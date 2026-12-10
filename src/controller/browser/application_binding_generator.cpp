@@ -3,6 +3,7 @@
 #include "src/backend/media/live/live_capture_geometry.h"
 #include "src/backend/media/live/live_detection_policy.h"
 #include "src/backend/models/rfdetr/contract/training_metrics.h"
+#include "src/controller/contracts/annotation.h"
 #include "src/controller/contracts/application_systems.h"
 #include "src/controller/subsystems/live/live_system.h"
 #include "src/controller/subsystems/annotation/annotation_system.h"
@@ -1710,6 +1711,7 @@ private:
   EmitValueConstraints<mmltk::controller::AnnotationAssistRequest>();
   EmitValueConstraints<imaging::AnnotationColor>();
   EmitAuthoringSelector<imaging::AnnotationColor, float>("AnnotationColorChannel");
+  EmitAuthoringSelector<mmltk::controller::contracts::AnnotationColorRange, imaging::AnnotationColor>("AnnotationColorRangeMember");
   EmitAuthoringSelector<imaging::AssistColorSelection, imaging::AnnotationColor>("AssistColorMember");
   EmitValueConstraints<imaging::AssistEdgeSelection>();
   EmitValueConstraints<imaging::AssistHintFill>();

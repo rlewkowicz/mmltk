@@ -3,6 +3,7 @@
 #include "src/controller/presentation/abi/workspace_surface_import_abi.h"
 #include "src/controller/browser/application_materializer.h"
 #include "src/controller/browser/application_schema.h"
+#include "src/controller/contracts/annotation.h"
 #include "src/controller/contracts/gui_settings_mutation.h"
 #include "src/controller/contracts/model_selection.h"
 #include "src/controller/services/file_dialog/file_dialog_catalog.h"
@@ -277,10 +278,18 @@ TEST_CASE("Rust Protocol-17 client fixtures are accepted by native codec", "[con
  namespace imaging = backend::imaging;
  using LiveEndpoint = ReflectedEndpoint<ReflectedSystem<ApplicationSystems, ^^ApplicationSystems::live>, ^^LiveSystem::EditPolicy>;
  using MaskEndpoint = ReflectedEndpoint<ReflectedSystem<ApplicationSystems, ^^ApplicationSystems::annotation>, ^^AnnotationSystem::Edit>;
+ const auto authored = materialize_intent_fixture<MaskEndpoint>(fixtures, "Intent:annotation.Edit.12", 112);
+ const auto* ranges = std::get_if<AnnotationMaskColorsEdit>(&authored.edit.value);
+ REQUIRE(ranges);
+ const contracts::AnnotationColorRange supported{.center = {10, 0.11F, 0.12F}, .minus = {20, 0.21F, 0.22F}, .plus = {30, 0.31F, 0.32F}, .sampling = true};
+ const contracts::AnnotationColorRange unsupported{.center = {40, 0.41F, 0.42F}, .minus = {50, 0.51F, 0.52F}, .plus = {60, 0.61F, 0.62F}, .sampling = false};
+ CHECK(ranges->sup == supported);
+ CHECK(ranges->nosup == unsupported);
  const auto mask_edit = materialize_intent_fixture<MaskEndpoint>(fixtures, "Intent:annotation.Edit.invalid-hue", 149);
  const auto* colors = std::get_if<AnnotationMaskColorsEdit>(&mask_edit.edit.value);
  REQUIRE(colors);
  CHECK(colors->sup.center.hue == 361.F);
+ CHECK_FALSE(colors->sup.valid());
  const auto invalid = materialize_intent_fixture<LiveEndpoint>(fixtures, "Intent:live.EditPolicy.invalid-hue", 29);
  const auto* invalid_layer = std::get_if<live::LiveLayerEdit>(&invalid.mutation);
  REQUIRE(invalid_layer);

@@ -1,6 +1,9 @@
 use super::sidebar::{ColorRangeDraft, Component, Message, class_label};
 use crate::fluent_theme::Element;
-use crate::generated::{AnnotationHandleRole, AnnotationShape, AnnotationSplineHandleMode};
+use crate::generated::{
+    AnnotationColorChannel, AnnotationColorRangeMember, AnnotationHandleRole, AnnotationShape,
+    AnnotationSplineHandleMode,
+};
 use crate::view::shared::{
     card,
     controls::{action_cell, grid, selected_cell, toggle_cell},
@@ -261,12 +264,8 @@ pub(super) fn view<'a>(
                     true,
                     Message::MaskSamplingChanged
                 ),
-                color_range_controls("Supported range", inspector.mask_sup_draft.as_ref(), true),
-                color_range_controls(
-                    "Unsupported range",
-                    inspector.mask_nosup_draft.as_ref(),
-                    false
-                ),
+                color_range_controls(inspector.mask_sup_draft.as_ref(), true),
+                color_range_controls(inspector.mask_nosup_draft.as_ref(), false),
                 action_cell(
                     "Apply mask colors",
                     available.then_some(Message::MaskColorsRequested)
@@ -325,52 +324,48 @@ pub(super) fn view<'a>(
     .id(super::SIDEBAR_ID)
     .into()
 }
-fn color_range_controls<'a>(
-    title: &'static str,
-    draft: Option<&'a ColorRangeDraft>,
-    supported: bool,
-) -> Element<'a, Message> {
+fn color_range_controls(draft: Option<&ColorRangeDraft>, supported: bool) -> Element<'_, Message> {
     let Some(draft) = draft else {
         return column![].into();
     };
-    [
-        ("Center", &draft.center),
-        ("Minus", &draft.minus),
-        ("Plus", &draft.plus),
-    ]
-    .into_iter()
-    .enumerate()
-    .fold(
-        column![
-            text(title),
-            row![
-                iced::widget::space().width(40),
-                text("Hue").size(12).width(Fill),
-                text("Sat.").size(12).width(Fill),
-                text("Value").size(12).width(Fill)
-            ]
-            .spacing(4)
-        ]
-        .spacing(3),
-        |column, (part, (label, values))| {
-            column.push(["hue", "saturation", "value"].into_iter().enumerate().fold(
-                row![text(label).size(12).width(40)].spacing(4),
-                |row, (channel, label)| {
-                    row.push(
-                        text_input(label, &values[channel])
-                            .on_focus(Message::TextFocused)
-                            .on_input(move |value| Message::MaskChannelChanged {
-                                supported,
-                                part,
-                                channel,
-                                value,
-                            }),
-                    )
-                },
-            ))
-        },
-    )
-    .into()
+    let (title, range_id) = if supported {
+        ("Supported range", "sup")
+    } else {
+        ("Unsupported range", "nosup")
+    };
+    let labels = |channel| match channel {
+        AnnotationColorChannel::Hue => ("Hue", "hue"),
+        AnnotationColorChannel::Saturation => ("Sat.", "saturation"),
+        AnnotationColorChannel::Value => ("Value", "value"),
+    };
+    let mut header = row![iced::widget::space().width(40)].spacing(4);
+    for &channel in AnnotationColorChannel::ALL {
+        header = header.push(text(labels(channel).0).size(12).width(Fill));
+    }
+    let mut controls = column![text(title), header].spacing(3);
+    for &member in AnnotationColorRangeMember::ALL {
+        let label = match member {
+            AnnotationColorRangeMember::Center => "Center",
+            AnnotationColorRangeMember::Minus => "Minus",
+            AnnotationColorRangeMember::Plus => "Plus",
+        };
+        let mut fields = row![text(label).size(12).width(40)].spacing(4);
+        for &channel in AnnotationColorChannel::ALL {
+            fields = fields.push(
+                text_input(labels(channel).1, draft.text(member, channel))
+                    .id(format!("annotation.mask.{range_id}.{member:?}.{channel:?}"))
+                    .on_focus(Message::TextFocused)
+                    .on_input(move |value| Message::MaskChannelChanged {
+                        supported,
+                        member,
+                        channel,
+                        value,
+                    }),
+            );
+        }
+        controls = controls.push(fields);
+    }
+    controls.into()
 }
 
 fn selected_shape(state: &crate::generated::AnnotationUiState, shape: AnnotationShape) -> bool {

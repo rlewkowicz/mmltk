@@ -1,8 +1,9 @@
 use crate::fluent_theme::Element;
 use crate::generated::{
-    AnnotationColorRange, AnnotationEdit, AnnotationEditRequest, AnnotationHandleRole,
-    AnnotationMaskColorsEdit, AnnotationObject, AnnotationPoint, AnnotationPointerTarget,
-    AnnotationShape, AnnotationSplineHandleEdit, AnnotationSplineHandleMode,
+    AnnotationColorChannel, AnnotationColorRange, AnnotationColorRangeMember, AnnotationEdit,
+    AnnotationEditRequest, AnnotationHandleRole, AnnotationMaskColorsEdit, AnnotationObject,
+    AnnotationPoint, AnnotationPointerTarget, AnnotationShape, AnnotationSplineHandleEdit,
+    AnnotationSplineHandleMode,
 };
 use crate::view::shared::controls::selected_cell;
 use iced::Fill;
@@ -37,8 +38,8 @@ pub enum Message {
     MaskSamplingChanged(bool),
     MaskChannelChanged {
         supported: bool,
-        part: usize,
-        channel: usize,
+        member: AnnotationColorRangeMember,
+        channel: AnnotationColorChannel,
         value: String,
     },
     MaskColorsRequested,
@@ -57,43 +58,41 @@ pub(super) enum Outcome {
 
 #[derive(Debug, Clone)]
 pub struct ColorRangeDraft {
-    pub center: [String; 3],
-    pub minus: [String; 3],
-    pub plus: [String; 3],
-    pub sampling: bool,
+    fields: [[String; AnnotationColorChannel::ALL.len()]; AnnotationColorRangeMember::ALL.len()],
+    sampling: bool,
 }
 
 impl ColorRangeDraft {
     fn from_generated(value: &AnnotationColorRange) -> Self {
-        let color = |value: &crate::generated::AnnotationColor| {
-            [
-                value.hue.to_string(),
-                value.saturation.to_string(),
-                value.value.to_string(),
-            ]
-        };
         Self {
-            center: color(&value.center),
-            minus: color(&value.minus),
-            plus: color(&value.plus),
+            fields: std::array::from_fn(|row| {
+                let color = AnnotationColorRangeMember::ALL[row].get(value);
+                std::array::from_fn(|column| {
+                    AnnotationColorChannel::ALL[column].get(color).to_string()
+                })
+            }),
             sampling: value.sampling,
         }
     }
 
-    fn generated(&self) -> Option<AnnotationColorRange> {
-        let color = |value: &[String; 3]| {
-            Some(crate::generated::AnnotationColor {
-                hue: value[0].parse().ok()?,
-                saturation: value[1].parse().ok()?,
-                value: value[2].parse().ok()?,
-            })
-        };
-        Some(AnnotationColorRange {
-            center: color(&self.center)?,
-            minus: color(&self.minus)?,
-            plus: color(&self.plus)?,
-            sampling: self.sampling,
-        })
+    pub(super) fn text(
+        &self,
+        member: AnnotationColorRangeMember,
+        channel: AnnotationColorChannel,
+    ) -> &str {
+        &self.fields[member as usize][channel as usize]
+    }
+
+    fn generated(&self, current: &AnnotationColorRange) -> Option<AnnotationColorRange> {
+        let mut range = current.clone();
+        for &member in AnnotationColorRangeMember::ALL {
+            let color = member.get_mut(&mut range);
+            for &channel in AnnotationColorChannel::ALL {
+                *channel.get_mut(color) = self.text(member, channel).parse().ok()?;
+            }
+        }
+        range.sampling = self.sampling;
+        Some(range)
     }
 }
 
@@ -257,7 +256,7 @@ impl Component {
             }
             Message::MaskChannelChanged {
                 supported,
-                part,
+                member,
                 channel,
                 value,
             } => {
@@ -269,16 +268,7 @@ impl Component {
                 let Some(draft) = draft.as_mut() else {
                     return Err("Select a mask object before editing its colors.".to_owned());
                 };
-                let channels = match part {
-                    0 => &mut draft.center,
-                    1 => &mut draft.minus,
-                    2 => &mut draft.plus,
-                    _ => return Err("Mask color range is unavailable.".to_owned()),
-                };
-                let Some(channel) = channels.get_mut(channel) else {
-                    return Err("Mask color channel is unavailable.".to_owned());
-                };
-                *channel = value;
+                draft.fields[member as usize][channel as usize] = value;
                 self.mark_mask_dirty();
                 return Ok(None);
             }
@@ -350,15 +340,10 @@ impl Component {
             self.selected_enabled_dirty = false;
         }
         if object.shape == AnnotationShape::Mask {
-            let staged = (
-                self.mask_sup_draft
-                    .as_ref()
-                    .and_then(ColorRangeDraft::generated),
-                self.mask_nosup_draft
-                    .as_ref()
-                    .and_then(ColorRangeDraft::generated),
-            );
-            if !self.mask_dirty || staged == (Some(object.sup.clone()), Some(object.nosup.clone()))
+            if !self.mask_dirty
+                || self
+                    .mask_colors(object)
+                    .is_some_and(|edit| edit.sup == object.sup && edit.nosup == object.nosup)
             {
                 self.mask_sup_draft = Some(ColorRangeDraft::from_generated(&object.sup));
                 self.mask_nosup_draft = Some(ColorRangeDraft::from_generated(&object.nosup));
@@ -524,10 +509,14 @@ impl Component {
         let (_, object) = self.selected_object(model)?;
         (object.shape == AnnotationShape::Mask).then_some(())?;
         Some(AnnotationEditRequest {
-            edit: AnnotationEdit::AnnotationMaskColorsEdit(AnnotationMaskColorsEdit {
-                sup: self.mask_sup_draft.as_ref()?.generated()?,
-                nosup: self.mask_nosup_draft.as_ref()?.generated()?,
-            }),
+            edit: AnnotationEdit::AnnotationMaskColorsEdit(self.mask_colors(object)?),
+        })
+    }
+
+    fn mask_colors(&self, object: &AnnotationObject) -> Option<AnnotationMaskColorsEdit> {
+        Some(AnnotationMaskColorsEdit {
+            sup: self.mask_sup_draft.as_ref()?.generated(&object.sup)?,
+            nosup: self.mask_nosup_draft.as_ref()?.generated(&object.nosup)?,
         })
     }
 
@@ -546,9 +535,11 @@ impl Component {
     #[cfg(test)]
     pub(super) fn stage_component_reset_fixture(&mut self) {
         let range = ColorRangeDraft {
-            center: ["901".into(), "902".into(), "903".into()],
-            minus: ["904".into(), "905".into(), "906".into()],
-            plus: ["907".into(), "908".into(), "909".into()],
+            fields: std::array::from_fn(|row| {
+                std::array::from_fn(|column| {
+                    (901 + row * AnnotationColorChannel::ALL.len() + column).to_string()
+                })
+            }),
             sampling: true,
         };
         self.selected_object = Some(u16::MAX);
@@ -672,15 +663,6 @@ mod tests {
         }
     }
 
-    fn color_range() -> AnnotationColorRange {
-        AnnotationColorRange {
-            center: color(10.0, 0.1, 0.2),
-            minus: color(20.0, 0.3, 0.4),
-            plus: color(30.0, 0.5, 0.6),
-            sampling: true,
-        }
-    }
-
     fn object(shape: AnnotationShape, enabled: bool) -> AnnotationObject {
         let point = AnnotationPoint { x: 1.0, y: 2.0 };
         AnnotationObject {
@@ -697,8 +679,18 @@ mod tests {
                 cleanup: crate::generated::AnnotationMaskCleanup::LargestComponent,
                 present: shape == AnnotationShape::Mask,
             },
-            sup: color_range(),
-            nosup: color_range(),
+            sup: AnnotationColorRange {
+                center: color(10.0, 0.11, 0.12),
+                minus: color(20.0, 0.21, 0.22),
+                plus: color(30.0, 0.31, 0.32),
+                sampling: true,
+            },
+            nosup: AnnotationColorRange {
+                center: color(40.0, 0.41, 0.42),
+                minus: color(50.0, 0.51, 0.52),
+                plus: color(60.0, 0.61, 0.62),
+                sampling: false,
+            },
             maskpoints: Vec::new(),
             splineknots: vec![crate::generated::AnnotationSplineKnot {
                 point,
@@ -741,13 +733,103 @@ mod tests {
     }
 
     #[test]
-    fn color_range_draft_round_trips_and_rejects_invalid_channels() {
-        let generated = color_range();
-        let mut draft = ColorRangeDraft::from_generated(&generated);
-        draft.center[0] = "77".into();
-        assert_eq!(draft.generated().unwrap().center.hue, 77.0);
-        draft.plus[2] = "invalid".into();
-        assert!(draft.generated().is_none());
+    fn mask_drafts_submit_all_channels_and_rebase_on_matching_native_ranges() {
+        let mut model = model_with_objects();
+        let mut inspector = Component::default();
+        inspector.rebase(&model);
+        let object = &model.snapshot.as_ref().unwrap().ui.scene.objects[0];
+        let mut expected = AnnotationMaskColorsEdit {
+            sup: object.sup.clone(),
+            nosup: object.nosup.clone(),
+        };
+        let submit = |inspector: &mut Component, model: &crate::view_model::AnnotationModel| {
+            let Some(Outcome::EditRequested(request)) = inspector
+                .update(model, Message::MaskColorsRequested)
+                .unwrap()
+            else {
+                panic!("expected a mask edit request")
+            };
+            let AnnotationEdit::AnnotationMaskColorsEdit(edit) = request.edit else {
+                panic!("expected mask colors")
+            };
+            edit
+        };
+        assert_eq!(submit(&mut inspector, &model), expected);
+        for (supported, range) in [(true, &mut expected.sup), (false, &mut expected.nosup)] {
+            for &member in AnnotationColorRangeMember::ALL {
+                for &channel in AnnotationColorChannel::ALL {
+                    let field = channel.get_mut(member.get_mut(range));
+                    *field /= 2.0;
+                    inspector
+                        .update(
+                            &model,
+                            Message::MaskChannelChanged {
+                                supported,
+                                member,
+                                channel,
+                                value: field.to_string(),
+                            },
+                        )
+                        .unwrap();
+                }
+            }
+        }
+        let member = AnnotationColorRangeMember::Plus;
+        let channel = AnnotationColorChannel::Value;
+        let change = |value: &str| Message::MaskChannelChanged {
+            supported: false,
+            member,
+            channel,
+            value: value.into(),
+        };
+        for value in ["", "invalid"] {
+            inspector.update(&model, change(value)).unwrap();
+            inspector.rebase(&model);
+            assert_eq!(
+                inspector
+                    .mask_nosup_draft
+                    .as_ref()
+                    .unwrap()
+                    .text(member, channel),
+                value
+            );
+            assert!(
+                inspector
+                    .update(&model, Message::MaskColorsRequested)
+                    .is_err()
+            );
+        }
+        expected.nosup.plus.value = 0.625;
+        inspector.update(&model, change("0.6250")).unwrap();
+        assert_eq!(submit(&mut inspector, &model), expected);
+
+        model.snapshot.as_mut().unwrap().ui.scene.objects[0].sup = expected.sup.clone();
+        inspector.rebase(&model);
+        assert!(inspector.mask_dirty);
+        let snapshot = model.snapshot.as_mut().unwrap();
+        snapshot.revision += 1;
+        snapshot.ui.scene.objects[0].nosup = expected.nosup.clone();
+        inspector.rebase(&model);
+        assert!(!inspector.mask_dirty);
+        assert_eq!(
+            inspector
+                .mask_nosup_draft
+                .as_ref()
+                .unwrap()
+                .text(member, channel),
+            "0.625"
+        );
+        assert_eq!(submit(&mut inspector, &model), expected);
+        for sampling in [false, true] {
+            inspector
+                .update(&model, Message::MaskSamplingChanged(sampling))
+                .unwrap();
+            let edit = submit(&mut inspector, &model);
+            assert_eq!(
+                (edit.sup.sampling, edit.nosup.sampling),
+                (sampling, sampling)
+            );
+        }
     }
 
     #[test]
@@ -759,19 +841,27 @@ mod tests {
             inspector.selected_object(&model).map(|(index, _)| index),
             Some(0)
         );
-        inspector.mask_sup_draft.as_mut().unwrap().center[0] = "77".into();
-        inspector.mark_mask_dirty();
+        let member = AnnotationColorRangeMember::Center;
+        let channel = AnnotationColorChannel::Hue;
+        inspector
+            .update(
+                &model,
+                Message::MaskChannelChanged {
+                    supported: true,
+                    member,
+                    channel,
+                    value: "77".into(),
+                },
+            )
+            .unwrap();
         inspector.rebase(&model);
         assert_eq!(
             inspector
                 .mask_sup_draft
                 .as_ref()
                 .unwrap()
-                .generated()
-                .unwrap()
-                .center
-                .hue,
-            77.0
+                .text(member, channel),
+            "77"
         );
 
         let snapshot = model.snapshot.as_mut().unwrap();

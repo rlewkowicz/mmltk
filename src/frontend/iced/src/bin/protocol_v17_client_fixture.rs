@@ -1171,17 +1171,31 @@ fn annotation_edit_fixtures() -> Result<
     Vec<(&'static str, mmltk_browser_app::generated::AnnotationEdit)>,
     Box<dyn std::error::Error>,
 > {
+    use generated::{AnnotationColorChannel, AnnotationColorRangeMember};
     use mmltk_browser_app::generated;
-    let color = generated::AnnotationColor {
-        hue: 120.0,
-        saturation: 0.5,
-        value: 0.75,
-    };
-    let range = generated::AnnotationColorRange {
-        center: color.clone(),
-        minus: color.clone(),
-        plus: color,
-        sampling: true,
+    let range = |values: [[f32; 3]; 3], sampling| -> io::Result<_> {
+        let color = generated::AnnotationColor {
+            hue: 0.0,
+            saturation: 0.0,
+            value: 0.0,
+        };
+        let mut range = generated::AnnotationColorRange {
+            center: color.clone(),
+            minus: color.clone(),
+            plus: color,
+            sampling,
+        };
+        for &member in AnnotationColorRangeMember::ALL {
+            for &channel in AnnotationColorChannel::ALL {
+                let value = values[member as usize][channel as usize];
+                *channel.get_mut(member.get_mut(&mut range)) = value;
+                require(
+                    *channel.get(member.get(&range)) == value,
+                    "mask color selectors must read the edited channel",
+                )?;
+            }
+        }
+        Ok(range)
     };
     Ok(vec![
         (
@@ -1274,8 +1288,14 @@ fn annotation_edit_fixtures() -> Result<
             "Intent:annotation.Edit.12",
             generated::AnnotationEdit::AnnotationMaskColorsEdit(
                 generated::AnnotationMaskColorsEdit {
-                    sup: range.clone(),
-                    nosup: range,
+                    sup: range(
+                        [[10.0, 0.11, 0.12], [20.0, 0.21, 0.22], [30.0, 0.31, 0.32]],
+                        true,
+                    )?,
+                    nosup: range(
+                        [[40.0, 0.41, 0.42], [50.0, 0.51, 0.52], [60.0, 0.61, 0.62]],
+                        false,
+                    )?,
                 },
             ),
         ),
