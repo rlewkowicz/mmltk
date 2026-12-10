@@ -116,10 +116,7 @@ impl App {
                 self.retire_peer(UiError::transport(reason));
             }
             TransportEvent::Rejected(record) => {
-                if !(0..)
-                    .map_while(crate::generated::interaction_endpoint)
-                    .any(|endpoint| endpoint == record.endpointid)
-                {
+                if crate::generated::application_interaction_system(record.endpointid).is_none() {
                     self.model.report_error(
                         crate::view_model::notices::Origin::Protocol,
                         UiError::protocol(

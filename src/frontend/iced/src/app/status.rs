@@ -13,7 +13,10 @@ impl App {
             self.status.focus,
             self.status.open,
         );
-        let modal_active = self.modal_active();
+        let foreground = self.status.foreground(
+            displayed_model(&self.model, self.integration.as_ref()),
+            &self.settings,
+        );
         let notices = if let Some(integration) = self.integration.as_mut() {
             integration.status_notices(&mut self.model.notices)
         } else {
@@ -33,7 +36,7 @@ impl App {
         let mut focus = None;
         match message {
             StatusMessage::Activate(Control::Settings, _) => {
-                if !modal_active {
+                if self.status.contains_control(foreground, Control::Settings) {
                     self.status.close();
                     self.settings.open();
                 }
@@ -53,6 +56,9 @@ impl App {
                 }
             }
             StatusMessage::Activate(Control::Copy(id), _) | StatusMessage::CopyDetail(id) => {
+                if !self.status.open {
+                    return Task::none();
+                }
                 let (control, payload) = if matches!(message, StatusMessage::CopyDetail(_)) {
                     (Control::Detail(id), self.status.copy_detail(id))
                 } else {
@@ -93,21 +99,20 @@ impl App {
             }
             StatusMessage::Focused(control, focused) => {
                 if focused {
-                    if self.status.contains_control(control)
-                        && !(modal_active && control == Control::Settings)
-                    {
+                    if self.status.contains_control(foreground, control) {
                         self.status.focus = Some(control);
                     }
                 } else if self.status.focus == Some(control) {
                     return crate::view::status::check_focus(
-                        self.status.controls(notices),
+                        self.status.controls(foreground),
                         self.interaction_revision,
                     );
                 }
             }
             StatusMessage::FocusChecked { revision, focused } => {
                 if revision != self.interaction_revision
-                    || focused.is_some_and(|control| !self.status.contains_control(control))
+                    || focused
+                        .is_some_and(|control| !self.status.contains_control(foreground, control))
                 {
                     return Task::none();
                 }
@@ -118,8 +123,8 @@ impl App {
             }
             StatusMessage::Traverse(reverse) => {
                 if self.status.open {
-                    focus = Some(self.status.traverse(reverse, notices));
-                } else if modal_active {
+                    focus = Some(self.status.traverse(reverse));
+                } else if foreground != crate::view::modal::Surface::Page {
                     return crate::view::modal::traverse(reverse);
                 } else {
                     return if reverse {

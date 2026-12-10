@@ -73,11 +73,7 @@ pub fn view<'a>(
     settings_component: &'a settings::Component,
     status_component: &'a status::Component,
 ) -> Element<'a, Message> {
-    let foreground = if status_component.open {
-        modal::Surface::Status
-    } else {
-        modal::Surface::modal(model, settings_component)
-    };
+    let foreground = status_component.foreground(model, settings_component);
     let page_active = foreground == modal::Surface::Page;
     let base = responsive(move |size| {
         let layout = canvas_layout(size.width);

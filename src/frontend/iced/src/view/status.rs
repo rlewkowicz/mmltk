@@ -3,8 +3,11 @@ pub mod environment;
 mod overlay;
 #[cfg(test)]
 mod tests;
+use super::modal::Surface;
 use crate::fluent_theme::{Element, Theme};
-use crate::generated::{ApplicationSystem, FeatureId, application_intent_system};
+use crate::generated::{
+    ApplicationSystem, FeatureId, application_intent_system, application_interaction_system,
+};
 use crate::view_model::notices::{
     CopyState, CopyToken, NoticeId, NoticeStore, Origin, Presentation, Severity,
 };
@@ -20,7 +23,7 @@ pub const SCROLL_ID: &str = "status.scroll";
 pub const STATUS_WIDTH: f32 = 192.0;
 pub const SETTINGS_WIDTH: f32 = 96.0;
 pub const CONTROL_HEIGHT: f32 = 34.0;
-fn source_label(origin: Origin) -> Option<&'static str> {
+fn source_label(origin: Origin) -> &'static str {
     use super::navigation::label;
     use ApplicationSystem as System;
     let system = match origin {
@@ -28,10 +31,14 @@ fn source_label(origin: Origin) -> Option<&'static str> {
         | Origin::InferenceCapacity(feature)
         | Origin::Model(feature)
         | Origin::Gpu(feature)
-        | Origin::Editor(feature) => return Some(label(feature)),
+        | Origin::Editor(feature) => return label(feature),
         Origin::Request(endpoint, _) | Origin::Admission(endpoint) => {
             application_intent_system(endpoint)
         }
+        Origin::Interaction(endpoint) => match application_interaction_system(endpoint) {
+            Some(system) => system,
+            None => return "Workspace input",
+        },
         Origin::TrainingValidationCapacity
         | Origin::TrainingLimitation
         | Origin::TrainingSupport
@@ -55,12 +62,12 @@ fn source_label(origin: Origin) -> Option<&'static str> {
         Origin::Presentation => System::Presentation,
         Origin::Upscale => System::Upscale,
         Origin::Settings => System::Settings,
-        Origin::Transport => return Some("Connection"),
-        Origin::Protocol => return Some("Protocol"),
-        Origin::Clipboard => return Some("Clipboard"),
-        Origin::Interaction(_) | Origin::Overflow => return None,
+        Origin::Transport => return "Connection",
+        Origin::Protocol => return "Protocol",
+        Origin::Clipboard => return "Clipboard",
+        Origin::Overflow => return "Status history",
     };
-    Some(match system {
+    match system {
         System::Training => label(FeatureId::Train),
         System::Validation => label(FeatureId::Validate),
         System::ExportSystem => label(FeatureId::Export),
@@ -74,7 +81,25 @@ fn source_label(origin: Origin) -> Option<&'static str> {
         System::Presentation => "Presentation",
         System::Upscale => "Upscale",
         System::Settings => "Settings",
-    })
+    }
+}
+impl Severity {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Warning => "Warning",
+            Self::Error => "Error",
+        }
+    }
+}
+#[cfg(any(target_arch = "wasm32", test))]
+fn description(notice: &crate::view_model::notices::Notice) -> String {
+    format!(
+        "{} · {}\n{}\n\n{}",
+        source_label(notice.origin),
+        notice.severity.label(),
+        notice.title,
+        notice.detail
+    )
 }
 impl CopyState {
     fn label(self) -> &'static str {
@@ -96,6 +121,16 @@ pub enum Control {
     Dismiss(NoticeId),
 }
 impl Control {
+    fn row(id: NoticeId) -> [Self; 3] {
+        [Self::Copy(id), Self::Detail(id), Self::Dismiss(id)]
+    }
+    fn header_action(surface: Surface) -> Option<Self> {
+        match surface {
+            Surface::Page => Some(Self::Settings),
+            Surface::Status => Some(Self::Close),
+            Surface::FileDialog | Surface::Settings | Surface::Reset => None,
+        }
+    }
     fn style(
         self,
         theme: &Theme,
@@ -192,6 +227,17 @@ impl Default for Component {
     }
 }
 impl Component {
+    pub(crate) fn foreground(
+        &self,
+        model: &crate::view_model::ApplicationModel,
+        settings: &super::settings::Component,
+    ) -> Surface {
+        if self.open {
+            Surface::Status
+        } else {
+            Surface::modal(model, settings)
+        }
+    }
     /// Reconcile only actual row changes; return a focus operation only when its row retired.
     pub fn sync(&mut self, notices: &NoticeStore) -> Option<Control> {
         if self.presentation.as_ref() == Some(notices.presentation()) {
@@ -303,32 +349,27 @@ impl Component {
             self.latch = false;
         }
     }
-    pub fn contains_control(&self, control: Control) -> bool {
+    pub(crate) fn contains_control(&self, surface: Surface, control: Control) -> bool {
         match control {
             Control::Trigger => true,
-            Control::Settings => !self.open,
-            Control::Close => self.open,
+            Control::Settings | Control::Close => Control::header_action(surface) == Some(control),
             Control::Copy(id) | Control::Detail(id) | Control::Dismiss(id) => {
-                self.open && self.details.contains_key(&id)
+                surface == Surface::Status && self.details.contains_key(&id)
             }
         }
     }
-    pub fn controls(&self, notices: &NoticeStore) -> Vec<Control> {
-        let mut controls = vec![Control::Trigger];
-        if self.open {
-            controls.push(Control::Close);
-            for notice in notices.rows() {
-                controls.extend([
-                    Control::Copy(notice.id),
-                    Control::Detail(notice.id),
-                    Control::Dismiss(notice.id),
-                ]);
-            }
-        }
-        controls
+    pub(crate) fn controls(&self, surface: Surface) -> impl Iterator<Item = Control> + '_ {
+        let rows = if surface == Surface::Status {
+            self.order.as_slice()
+        } else {
+            &[]
+        };
+        std::iter::once(Control::Trigger)
+            .chain(Control::header_action(surface))
+            .chain(rows.iter().flat_map(|&id| Control::row(id)))
     }
-    pub fn traverse(&self, reverse: bool, notices: &NoticeStore) -> Control {
-        let controls = self.controls(notices);
+    pub fn traverse(&self, reverse: bool) -> Control {
+        let controls: Vec<_> = self.controls(Surface::Status).collect();
         let index = self
             .focus
             .and_then(|focused| controls.iter().position(|control| *control == focused))
@@ -391,17 +432,16 @@ impl Component {
             )
         };
         let rows = keyed_column(notices.rows().map(|notice| {
+            let severity = text(notice.severity.label());
             let severity = match notice.severity {
-                Severity::Warning => text("Warning").style(crate::fluent_theme::text_warning),
-                Severity::Error => text("Error").style(|theme: &Theme| iced::widget::text::Style {
+                Severity::Warning => severity.style(crate::fluent_theme::text_warning),
+                Severity::Error => severity.style(|theme: &Theme| iced::widget::text::Style {
                     color: Some(theme.tokens().status_danger_foreground1),
                 }),
             };
-            let source = source_label(notice.origin).map(|source| {
-                text(source)
-                    .size(14)
-                    .style(crate::fluent_theme::text_secondary)
-            });
+            let source = text(source_label(notice.origin))
+                .size(14)
+                .style(crate::fluent_theme::text_secondary);
             let heading = row![text(notice.title).size(18), severity.size(14), source]
                 .align_y(Center)
                 .spacing(8)
@@ -508,7 +548,10 @@ pub fn alert_style(theme: &Theme, pulse: f32, alert: bool) -> iced::widget::butt
     style
 }
 
-pub fn check_focus(controls: Vec<Control>, revision: u64) -> iced::Task<crate::message::Message> {
+pub fn check_focus(
+    controls: impl Iterator<Item = Control>,
+    revision: u64,
+) -> iced::Task<crate::message::Message> {
     struct Find {
         controls: Vec<(iced::advanced::widget::Id, Control)>,
         focused: Option<Control>,
@@ -540,7 +583,6 @@ pub fn check_focus(controls: Vec<Control>, revision: u64) -> iced::Task<crate::m
     }
     iced::advanced::widget::operate(Find {
         controls: controls
-            .into_iter()
             .map(|control| (control.id().into(), control))
             .collect(),
         focused: None,

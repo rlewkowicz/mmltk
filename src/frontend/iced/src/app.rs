@@ -226,13 +226,8 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
     } else {
         Task::none()
     };
-    let notices = &app
-        .integration
-        .as_ref()
-        .map_or(&app.model, |integration| {
-            integration.status_model(&app.model)
-        })
-        .notices;
+    let model = displayed_model(&app.model, app.integration.as_ref());
+    let notices = &model.notices;
     if let Some(control) = app.status.sync(notices) {
         app.interaction_revision = app.interaction_revision.saturating_add(1);
         task = Task::batch([task, iced::widget::operation::focus(control.id())]);
@@ -241,7 +236,8 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
     if interaction != previous_interaction {
         app.interaction_revision = app.interaction_revision.saturating_add(1);
     }
-    crate::view::status::environment::sync(&app.status, notices);
+    let foreground = app.status.foreground(model, &app.settings);
+    crate::view::status::environment::sync(&app.status, notices, foreground);
     Task::batch([
         task,
         prediction_settings_task,
@@ -805,12 +801,16 @@ mod route_tests {
     }
 }
 
+fn displayed_model<'a>(
+    model: &'a ApplicationModel,
+    integration: Option<&'a crate::integration_control::Controller>,
+) -> &'a ApplicationModel {
+    integration.map_or(model, |integration| integration.status_model(model))
+}
+
 pub fn view(app: &App) -> Element<'_, Message> {
-    let model = app.integration.as_ref().map_or(&app.model, |integration| {
-        integration.status_model(&app.model)
-    });
     let content = crate::view::view(
-        model,
+        displayed_model(&app.model, app.integration.as_ref()),
         app.presentation.surface(),
         &app.diagnostics,
         &app.workspace,
@@ -1636,6 +1636,14 @@ mod tests {
         ));
         drop(update(
             &mut app,
+            Message::Status(StatusMessage::Activate(
+                Control::Settings,
+                Opening::Keyboard,
+            )),
+        ));
+        assert!(app.status.open && !app.settings.is_open());
+        drop(update(
+            &mut app,
             Message::Status(StatusMessage::Focused(Control::Detail(ids[0]), true)),
         ));
         let pending_focus = app.interaction_revision;
@@ -1660,15 +1668,92 @@ mod tests {
         }
         assert_eq!(app.status.focus, Some(Control::Copy(ids[1])));
         assert!(app.status.open);
+        let token = app.model.notices.begin_copy(ids[1]).unwrap();
         drop(update(&mut app, Message::Status(StatusMessage::Close)));
         for message in [
             StatusMessage::Focused(Control::Detail(ids[1]), true),
             StatusMessage::SelectDetail(ids[1], iced::widget::text_editor::Action::SelectAll),
+            StatusMessage::CopyResolved {
+                token,
+                result: Ok(()),
+            },
         ] {
             drop(update(&mut app, Message::Status(message)));
         }
         assert_eq!(app.status.focus, Some(Control::Trigger));
         assert!(!app.status.open);
+        assert_eq!(
+            app.model.notices.get(ids[1]).unwrap().copy_state,
+            crate::view_model::notices::CopyState::Copied
+        );
+    }
+
+    #[test]
+    fn interaction_rejections_acknowledge_and_rearm_each_endpoint_on_its_own() {
+        use crate::generated::{
+            ENDPOINT_Explore_Input as INPUT, ENDPOINT_Explore_UpdateViewport as VIEWPORT,
+        };
+        use crate::view_model::notices::Origin;
+        let (mut app, task) = boot();
+        drop(task);
+        install_default_bootstrap(&mut app);
+        app.workspace.select(FeatureId::Train);
+        let (mut connection, _capture) = Connection::test_channel();
+        app.connection = Some(connection.clone());
+        let reject = |app: &mut App, endpointid| {
+            drop(app.on_transport(TransportEvent::Rejected(
+                crate::generated::InteractionRejected {
+                    protocolversion: crate::generated::BROWSER_PROTOCOL_VERSION,
+                    endpointid,
+                    error: crate::generated::ApplicationErrorRecord {
+                        category: crate::generated::ApplicationErrorCategory::Unavailable,
+                        detail: "Workspace unavailable".into(),
+                    },
+                },
+            )));
+        };
+        reject(&mut app, INPUT);
+        let first = app.model.notices.latest().unwrap().id;
+        reject(&mut app, VIEWPORT);
+        let second = app.model.notices.latest().unwrap().id;
+        assert_ne!(first, second);
+        assert_eq!(
+            app.model.notices.get(first).unwrap().origin,
+            Origin::Interaction(INPUT)
+        );
+        assert_eq!(
+            app.model.notices.get(second).unwrap().origin,
+            Origin::Interaction(VIEWPORT)
+        );
+        app.model.notices.dismiss(first);
+        reject(&mut app, INPUT);
+        reject(&mut app, VIEWPORT);
+        assert_eq!(app.model.notices.len(), 1);
+        assert_eq!(app.model.notices.latest().unwrap().id, second);
+        app.model.notices.dismiss(second);
+        let mut mouse =
+            crate::workspace_input::record(crate::generated::WorkspaceMouseKind::Cancel, None);
+        mouse.source = PresentationSourceKind::Explore;
+        connection.send_workspace_mouse(mouse).unwrap();
+        connection.flush(|_| Ok(())).unwrap();
+        reject(&mut app, VIEWPORT);
+        assert!(app.model.notices.is_empty());
+        reject(&mut app, INPUT);
+        let rearmed = app.model.notices.latest().unwrap();
+        assert_ne!(rearmed.id, first);
+        assert_eq!(rearmed.origin, Origin::Interaction(INPUT));
+        for invalid in [crate::generated::ENDPOINT_Explore_Open, u64::MAX] {
+            let before = app.model.notices.len();
+            reject(&mut app, invalid);
+            assert_eq!(app.model.notices.len(), before + 1);
+            let row = app.model.notices.latest().unwrap();
+            assert_eq!(row.origin, Origin::Protocol);
+            assert_eq!(
+                row.detail,
+                "InteractionRejected named an unknown interaction endpoint"
+            );
+            app.model.notices.clear_condition(Origin::Protocol);
+        }
     }
 
     #[test]

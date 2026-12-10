@@ -2025,12 +2025,36 @@ export function mmltkIntegrationStatusExercise(stage, measured, focused, callbac
     if (semanticObserver) assert(semanticMutations + semanticObserver.takeRecords().length === 0, 'unchanged Status rebuilt semantic content');
     finish('observed');
   }));
-  const semantics = state => {
+  const semanticControls = () => {
     const root = document.getElementById('status.accessibility');
-    const trigger = document.getElementById('accessible.navigation.status');
-    assert(root && trigger?.getAttribute('aria-expanded') === 'true', 'expanded Status semantic tree missing');
-    const nodes = new Map(Array.from(root.querySelectorAll('[data-iced-control]'), node => [node.getAttribute('data-iced-control'), node]));
-    assert(nodes.has('status.close') && Array.from(nodes.keys()).some(id => /^status\.\d+\.detail$/.test(id)), 'Status row semantics missing');
+    assert(root?.firstElementChild?.getAttribute('data-iced-control') === 'navigation.status' &&
+      root.firstElementChild.getAttribute('aria-expanded') === String(opened()), 'Status semantic trigger does not match the canvas');
+    const ids = Array.from(root.children, node => node.getAttribute('data-iced-control'));
+    if (opened()) {
+      assert(ids[1] === 'status.close' && ids.length >= 5 && (ids.length - 2) % 3 === 0, 'Status semantic controls do not match the popup');
+      for (let i = 2; i < ids.length; i += 3) {
+        const row = /^status\.(\d+)\.copy$/.exec(ids[i])?.[1];
+        assert(row && ids[i+1] === `status.${row}.detail` && ids[i+2] === `status.${row}.dismiss`, 'Status semantic row traversal order');
+        const description = root.children[i].getAttribute('aria-description');
+        assert(description && root.children[i+1].getAttribute('aria-description') === description &&
+          root.children[i+2].getAttribute('aria-description') === description, 'Status row controls describe different notices');
+      }
+    } else {
+      const page = modal[2] === 0 && resetConfirm[2] === 0 && dialog[2] === 0;
+      assert(ids.length === (page ? 2 : 1) && (!page || ids[1] === 'navigation.settings'), 'semantic Settings eligibility does not match the foreground');
+    }
+    return root;
+  };
+  const semantics = state => {
+    const root = semanticControls();
+    const nodes = new Map(Array.from(root.children, node => [node.getAttribute('data-iced-control'), node]));
+    for (const [id,node] of nodes) {
+      if (!id.endsWith('.detail')) continue;
+      const description = node.getAttribute('aria-description');
+      assert(description?.startsWith('Train · Error\nOperation failed\n\nCUDA out of memory: first line\n') &&
+        description.includes('\nAllocation 40: CUDA memory\n') && description.endsWith('\nCUDA allocation failed: last line'),
+        'Status description omitted the source, severity or training failure detail');
+    }
     if (state.semanticNodes) {
       assert(nodes.size === state.semanticNodes.size && Array.from(nodes).every(([id,node]) => state.semanticNodes.get(id) === node), 'unchanged Status replaced semantic nodes');
     } else { state.semanticNodes = nodes; }
@@ -2128,6 +2152,9 @@ export function mmltkIntegrationStatusExercise(stage, measured, focused, callbac
     owner.statusExercise ??= {run:run.slice(), tabs:tabs.slice(), modal:undefined, pulse:[]};
     const state=owner.statusExercise;
 
+    // Compare semantic header eligibility with the measured page, Settings, reset
+    // and file-dialog surfaces, including Status above each modal.
+    if ([20,21,22,39,40,41,45,46,47,49].includes(stage)) semanticControls();
     if(stage <= 15 && stage !== 11) assert(run.every((value,index)=>Math.abs(value-state.run[index])<1) && tabs.every((value,index)=>Math.abs(value-state.tabs[index])<1), 'Status shifted Run or tabs');
     if (stage === 0) assert(detail[3] > panel[3] && panel[3] <= 600 && panel[1]+panel[3] <= css.height/scale, 'long Status detail must scroll inside its viewport');
     if (stage === 51) {
@@ -2214,7 +2241,13 @@ export function mmltkIntegrationStatusExercise(stage, measured, focused, callbac
       case 34: header(true); assert(click(themeToggle),'healthy theme restore'); break;
       case 35: assert(click(settingsClose),'healthy Settings close'); break;
       case 36: assert(!opened() && modal[2]===0,'healthy modal restore failed'); header(true); break;
-      case 37: assert(!opened() && modal[2]===0,'Settings restoration before reset failed'); assert(click(settings),'reset Settings dispatch'); break;
+      case 37: {
+        assert(!opened() && modal[2]===0,'Settings restoration before reset failed');
+        const settingsButton = document.getElementById('accessible.navigation.settings');
+        assert(settingsButton, 'semantic Settings action missing on the page');
+        settingsButton.click();
+        break;
+      }
       case 38: assert(modal[2]>0 && reset[2]>0,'Settings reset control missing'); assert(click(reset),'reset confirmation dispatch'); break;
       case 39: assert(resetConfirm[2]>0,'reset confirmation absent'); move(outside); frame(()=> { move(trigger); after(); }); return;
       case 40: modalPixels(modal); assert(resetConfirm[2]>0,'reset confirmation lost'); touchCovered(resetCancel); break;

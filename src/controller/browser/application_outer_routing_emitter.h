@@ -1,4 +1,5 @@
 #pragma once
+#include <concepts>
 #include <cstddef>
 #include <meta>
 #include <ostream>
@@ -42,7 +43,7 @@ void emit_application_outer_routing(Writer& writer) {
  });
  for (const std::string_view symbol :
   {"ApplicationSystem", "ApplicationEndpoint", "ApplicationIntentEndpoint", "EncodedApplicationIntent", "application_system_stable_id", "application_system_from_stable_id",
-   "application_endpoint_stable_id", "application_intent_endpoint_stable_id", "decode_application_intent_endpoint", "application_intent_system", "application_reply_endpoint", "ApplicationSnapshot",
+   "application_endpoint_stable_id", "application_intent_endpoint_stable_id", "decode_application_intent_endpoint", "application_intent_system", "application_interaction_system", "application_reply_endpoint", "ApplicationSnapshot",
    "ApplicationEvent", "ApplicationReply", "APPLICATION_SNAPSHOT_COUNT", "application_snapshot_kind", "application_snapshot_system", "application_event_system", "application_bootstrap_complete",
    "decode_application_snapshot", "decode_application_event", "application_event_delivery", "decode_application_reply", "dispatch_application_snapshot", "dispatch_application_event",
    "dispatch_application_reply", "ApplicationProjection"}) {
@@ -80,7 +81,11 @@ void emit_application_outer_routing(Writer& writer) {
   if constexpr (!Endpoint::interaction)
    output << "    ApplicationIntentEndpoint::" << variant(Endpoint::system_cell::name, Endpoint::name) << " => ApplicationSystem::" << variant(Endpoint::system_cell::name) << ",\n";
  });
- output << "} }\n#[derive(Debug, Clone, PartialEq)]\npub struct EncodedApplicationIntent { "
+ output << "} }\npub const fn application_interaction_system(stable_id: u64) -> Option<ApplicationSystem> { match stable_id {\n";
+ Schema::VisitEndpoints([&]<class Endpoint>() {
+  if constexpr (Endpoint::interaction) output << "    " << Endpoint::stable_id << " => Some(ApplicationSystem::" << variant(Endpoint::system_cell::name) << "),\n";
+ });
+ output << "    _ => None, } }\n#[derive(Debug, Clone, PartialEq)]\npub struct EncodedApplicationIntent { "
            "pub endpoint: ApplicationIntentEndpoint, pub record: Intent }\n";
  output << "\n#[derive(Debug, Clone, PartialEq)]\npub enum ApplicationSnapshot {\n";
  std::size_t snapshot_count = 0U;

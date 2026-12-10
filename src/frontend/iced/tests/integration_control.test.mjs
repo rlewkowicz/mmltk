@@ -1671,7 +1671,7 @@ test('Status focus evidence rejects focus loss before presentation', t => {
 });
 
 test('Status modal evidence requires current input and matching overlay draw geometry', t => {
-  const f = canvasFixture(t, true), results = [], inputs = [];
+  const f = statusSemanticFixture(t), results = [], inputs = [];
   f.canvas.dispatchEvent = event => { inputs.push([event.type,event.pointerType]); return true; };
   const bounds = Array.from({length:25}, () => [10,10,20,20]).flat();
   const facts = [10,10,20,20,0,0,1,0,0,0,0,0,0];
@@ -1793,9 +1793,15 @@ function statusSemanticFixture(t) {
     takeRecords() { const records = this.pending; this.pending = []; return records; }
     disconnect() { this.active = false; }
   });
-  const controls = ['navigation.status', 'status.close', 'status.1.copy', 'status.1.detail', 'status.1.dismiss', 'navigation.settings'];
-  const nodes = controls.map(id => ({getAttribute: name => name === 'data-iced-control' ? id : name === 'aria-expanded' ? 'true' : null}));
-  const root = {querySelectorAll: () => nodes};
+  const controls = ['navigation.status', 'status.close', 'status.1.copy', 'status.1.detail', 'status.1.dismiss'];
+  const nodes = controls.map(id => {
+    const attributes = {'data-iced-control':id};
+    if (id === 'navigation.status') attributes['aria-expanded'] = 'true';
+    if (id.startsWith('status.1.')) attributes['aria-description'] =
+      'Train · Error\nOperation failed\n\nCUDA out of memory: first line\nAllocation 40: CUDA memory\nCUDA allocation failed: last line';
+    return {getAttribute: name => attributes[name] ?? null};
+  });
+  const root = {children:nodes, firstElementChild:nodes[0]};
   document.getElementById = id => id === 'status.accessibility' ? root : id === 'accessible.navigation.status' ? nodes[0] : null;
   const bounds = Array.from({length:25}, () => [10,10,20,20]).flat();
   return {...fixture, observers, nodes, bounds};

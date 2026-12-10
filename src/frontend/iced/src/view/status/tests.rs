@@ -68,24 +68,56 @@ fn only_visible_controls_participate_in_status_traversal() {
     let mut notices = NoticeStore::default();
     notices.terminal(Origin::Provider, 0, 1, || Some(failure("one")));
     let id = notices.latest().unwrap().id;
-    assert_eq!(component.controls(&notices), [Control::Trigger]);
+    component.sync(&notices);
+    assert!(
+        component
+            .controls(Surface::Page)
+            .eq([Control::Trigger, Control::Settings])
+    );
+    for surface in [Surface::FileDialog, Surface::Settings, Surface::Reset] {
+        assert!(component.controls(surface).eq([Control::Trigger]));
+        assert!(!component.contains_control(surface, Control::Settings));
+    }
     component.activate(Opening::Keyboard, true);
+    assert!(component.controls(Surface::Status).eq([
+        Control::Trigger,
+        Control::Close,
+        Control::Copy(id),
+        Control::Detail(id),
+        Control::Dismiss(id)
+    ]));
+    assert!(!component.contains_control(Surface::Status, Control::Settings));
     component.focus = Some(Control::Trigger);
-    assert_eq!(component.traverse(false, &notices), Control::Close);
-    assert_eq!(component.traverse(true, &notices), Control::Dismiss(id));
+    assert_eq!(component.traverse(false), Control::Close);
+    assert_eq!(component.traverse(true), Control::Dismiss(id));
     notices.dismiss(id);
     component.close();
-    assert_eq!(component.controls(&notices), [Control::Trigger]);
+    assert!(
+        component
+            .controls(Surface::Page)
+            .eq([Control::Trigger, Control::Settings])
+    );
 }
 
 #[test]
 fn detail_selection_is_retained_read_only_and_replaced_only_with_its_content_version() {
     let mut component = Component::default();
     let mut notices = NoticeStore::default();
-    notices.terminal(Origin::Provider, 0, 1, || {
-        Some(failure("first\n\nmiddle\nlast"))
-    });
-    let id = notices.latest().unwrap().id;
+    let origin = Origin::Interaction(crate::generated::ENDPOINT_Annotation_Input);
+    for endpoint in [
+        crate::generated::ENDPOINT_Explore_Input,
+        crate::generated::ENDPOINT_Explore_UpdateViewport,
+    ] {
+        assert_eq!(source_label(Origin::Interaction(endpoint)), "Explore");
+    }
+    notices.terminal(origin, 0, 1, || Some(failure("first\n\nmiddle\nlast")));
+    let row = notices.latest().unwrap();
+    let id = row.id;
+    assert_eq!(
+        description(row),
+        "Annotate · Error\nOperation failed\n\nfirst\n\nmiddle\nlast"
+    );
+    assert_eq!(row.copy_text(), "Operation failed\n\nfirst\n\nmiddle\nlast");
     component.sync(&notices);
     assert_eq!(
         component.copy_detail(id).as_deref(),
@@ -109,7 +141,7 @@ fn detail_selection_is_retained_read_only_and_replaced_only_with_its_content_ver
         component.details[&id].content.selection().as_deref(),
         Some("first\n\nmiddle\nlast")
     );
-    notices.terminal(Origin::Provider, 0, 1, || Some(failure("updated")));
+    notices.terminal(origin, 0, 1, || Some(failure("updated")));
     component.sync(&notices);
     assert_eq!(component.details[&id].content.text(), "updated");
     component.select_detail(
@@ -196,6 +228,11 @@ fn bounded_eviction_retains_surviving_selection_and_overflow_identity() {
     let ids = component.order.clone();
     let selected = ids[1];
     let overflow = *ids.last().unwrap();
+    let summary = notices.get(overflow).unwrap();
+    assert_eq!(
+        description(summary),
+        format!("Status history · Warning\n{}", summary.copy_text())
+    );
     component.select_detail(selected, iced::widget::text_editor::Action::SelectAll);
     for generation in 130..=131 {
         notices.terminal(Origin::Provider, 0, generation, || Some(failure("added")));

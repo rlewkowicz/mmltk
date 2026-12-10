@@ -1,3 +1,5 @@
+use crate::view::modal::Surface;
+
 #[cfg(target_arch = "wasm32")]
 thread_local! {
     static ACCESSIBLE_OUTPUT: std::cell::RefCell<Option<iced::futures::channel::mpsc::UnboundedSender<super::Message>>> = const { std::cell::RefCell::new(None) };
@@ -98,7 +100,12 @@ pub fn subscription() -> iced::Subscription<super::Message> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn sync(_component: &super::Component, _notices: &crate::view_model::notices::NoticeStore) {}
+pub(crate) fn sync(
+    _component: &super::Component,
+    _notices: &crate::view_model::notices::NoticeStore,
+    _surface: Surface,
+) {
+}
 
 // Canvas controls expose a stable semantic tree alongside their Iced focus and
 // hit-test identities. Detached popup nodes retain their text/callbacks while
@@ -164,7 +171,7 @@ impl Drop for AccessibleControl {
 struct AccessibleTree {
     root: Option<web_sys::Element>,
     presentation: Option<crate::view_model::notices::Presentation>,
-    open: Option<bool>,
+    surface: Option<Surface>,
     controls: std::collections::HashMap<super::Control, AccessibleControl>,
 }
 #[cfg(target_arch = "wasm32")]
@@ -181,12 +188,13 @@ impl AccessibleTree {
         &mut self,
         component: &super::Component,
         notices: &crate::view_model::notices::NoticeStore,
+        surface: Surface,
     ) {
         use super::Control;
         use std::collections::hash_map::Entry;
         // No DOM query, row walk, text preparation or allocation on unchanged input.
         let changed = self.presentation.as_ref() != Some(notices.presentation());
-        if !changed && self.open == Some(component.open) {
+        if !changed && self.surface == Some(surface) {
             return;
         }
         let Some(document) = web_sys::window().and_then(|window| window.document()) else {
@@ -222,11 +230,7 @@ impl AccessibleTree {
             }
             for notice in notices.rows() {
                 let mut description = None;
-                for control in [
-                    Control::Copy(notice.id),
-                    Control::Detail(notice.id),
-                    Control::Dismiss(notice.id),
-                ] {
+                for control in Control::row(notice.id) {
                     if let Entry::Vacant(entry) = self.controls.entry(control) {
                         let Some(node) = AccessibleControl::new(&document, control) else {
                             return;
@@ -239,7 +243,8 @@ impl AccessibleTree {
                         if matches!(control, Control::Copy(_)) {
                             node.copy_feedback(notice.copy_state);
                         }
-                        let description = description.get_or_insert_with(|| notice.copy_text());
+                        let description =
+                            description.get_or_insert_with(|| super::description(notice));
                         if node
                             .element
                             .set_attribute("aria-description", description)
@@ -254,18 +259,16 @@ impl AccessibleTree {
             self.controls.retain(|_, node| node.present);
         }
         let root = self.root.as_ref().unwrap();
-        let mut controls = component.controls(notices);
-        controls.push(Control::Settings);
-        if !component.open {
+        if self.surface != Some(surface) {
             for (control, node) in &self.controls {
-                if !matches!(control, Control::Trigger | Control::Settings) {
+                if !component.contains_control(surface, *control) {
                     node.element.remove();
                 }
             }
         }
         // Keep existing nodes in place; insert only changed ordering/new controls.
         let mut cursor = root.first_child();
-        for control in controls {
+        for control in component.controls(surface) {
             let element = &self.controls[&control].element;
             if cursor
                 .as_ref()
@@ -276,23 +279,26 @@ impl AccessibleTree {
                 return;
             }
         }
-        if self.controls[&Control::Trigger]
-            .element
-            .set_attribute(
-                "aria-expanded",
-                if component.open { "true" } else { "false" },
-            )
-            .is_err()
+        let expanded = surface == Surface::Status;
+        if self.surface.map(|previous| previous == Surface::Status) != Some(expanded)
+            && self.controls[&Control::Trigger]
+                .element
+                .set_attribute("aria-expanded", if expanded { "true" } else { "false" })
+                .is_err()
         {
             return;
         }
         self.presentation = Some(notices.presentation().clone());
-        self.open = Some(component.open);
+        self.surface = Some(surface);
     }
 }
 #[cfg(target_arch = "wasm32")]
-pub fn sync(component: &super::Component, notices: &crate::view_model::notices::NoticeStore) {
-    ACCESSIBLE_TREE.with(|tree| tree.borrow_mut().sync(component, notices));
+pub(crate) fn sync(
+    component: &super::Component,
+    notices: &crate::view_model::notices::NoticeStore,
+    surface: Surface,
+) {
+    ACCESSIBLE_TREE.with(|tree| tree.borrow_mut().sync(component, notices, surface));
 }
 
 pub fn copy_feedback(notices: &super::NoticeStore, id: super::NoticeId) {

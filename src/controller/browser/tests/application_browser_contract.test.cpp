@@ -964,7 +964,7 @@ TEST_CASE("application fingerprint includes canonical integration command identi
  CHECK(actual == canonical);
  CHECK(actual != ApplicationSchemaFingerprint{schema.words()});
 }
-TEST_CASE("static outer routing derives intent-only ownership from an endpoint-only composition", "[controller][browser][reflection][routing]") {
+TEST_CASE("static outer routing derives intent and interaction ownership from an endpoint-only composition", "[controller][browser][reflection][routing]") {
  std::ostringstream output;
  RoutingTextWriter writer(output);
  emit_application_outer_routing<RoutingSystems>(writer);
@@ -996,6 +996,14 @@ TEST_CASE("static outer routing derives intent-only ownership from an endpoint-o
  CHECK(decode.find(std::to_string(application_stable_id("additional", "Apply"))) != std::string_view::npos);
  CHECK(decode.find(std::to_string(application_stable_id("counter", "Replace"))) == std::string_view::npos);
  CHECK(decode.find(std::to_string(application_stable_id("additional", "Observe"))) == std::string_view::npos);
+ const auto interaction_begin = text.find("pub const fn application_interaction_system");
+ const auto interaction_end = text.find("#[derive", interaction_begin);
+ const auto interactions = checked_slice(interaction_begin, interaction_end);
+ CHECK(interactions.find(std::to_string(application_stable_id("counter", "Replace")) + " => Some(ApplicationSystem::Counter)") != std::string_view::npos);
+ CHECK(interactions.find(std::to_string(application_stable_id("additional", "Observe")) + " => Some(ApplicationSystem::Additional)") != std::string_view::npos);
+ CHECK(interactions.find(std::to_string(application_stable_id("counter", "IncrementBy"))) == std::string_view::npos);
+ CHECK(interactions.find(std::to_string(application_stable_id("additional", "Apply"))) == std::string_view::npos);
+ CHECK(interactions.find("_ => None") != std::string_view::npos);
  const auto reply_begin = text.find("application_reply_endpoint");
  const auto reply_end = text.find("decode_application_snapshot", reply_begin);
  const auto replies = checked_slice(reply_begin, reply_end);
