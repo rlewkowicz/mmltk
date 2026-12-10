@@ -59,9 +59,16 @@ pub fn panel<'a, Message: Clone + 'a>(
             row![
                 text(format!("Sample #{}", selected)).size(20),
                 space::horizontal(),
-                container(button("Previous").on_press_maybe(previous)).id(ids.previous),
-                container(button("Next").on_press_maybe(next)).id(ids.next),
-                container(button("×").on_press_maybe(close).padding([2, 9])).id(ids.close),
+                button("Previous")
+                    .focusable()
+                    .id(ids.previous)
+                    .on_press_maybe(previous),
+                button("Next").focusable().id(ids.next).on_press_maybe(next),
+                button("×")
+                    .focusable()
+                    .id(ids.close)
+                    .on_press_maybe(close)
+                    .padding([2, 9]),
             ]
             .spacing(7)
             .align_y(Center),
@@ -81,12 +88,11 @@ pub fn panel<'a, Message: Clone + 'a>(
             ]
             .spacing(7)
             .align_y(Center),
-            container(
-                button("Open in Annotation")
-                    .on_press_maybe(annotate,)
-                    .style(crate::fluent_theme::button_primary)
-            )
-            .id(ids.annotate),
+            button("Open in Annotation")
+                .focusable()
+                .id(ids.annotate)
+                .on_press_maybe(annotate)
+                .style(crate::fluent_theme::button_primary),
         ]
         .spacing(10),
     )
@@ -118,25 +124,22 @@ fn upscale_controls<'a, Message: Clone + 'a>(
     let upscale = crate::generated::UPSCALE_KERNEL_VALUES
         .iter()
         .copied()
-        .fold(row![].spacing(5), |row, kernel| {
+        .zip(ids)
+        .fold(row![].spacing(5), |row, (kernel, id)| {
             row.push(
-                container(
-                    button(text(if pending == Some(kernel) {
-                        format!("{}…", upscale_label(kernel))
-                    } else {
-                        upscale_label(kernel).to_owned()
-                    }))
-                    .style(if active == Some(kernel) {
-                        crate::fluent_theme::button_primary
-                    } else {
-                        crate::fluent_theme::button_secondary
-                    })
-                    .on_press_maybe(upscale_available.then(|| upscale_requested(kernel))),
-                )
-                .id(ids[crate::generated::UPSCALE_KERNEL_VALUES
-                    .iter()
-                    .position(|value| *value == kernel)
-                    .expect("canonical kernel")]),
+                button(text(if pending == Some(kernel) {
+                    format!("{}…", upscale_label(kernel))
+                } else {
+                    upscale_label(kernel).to_owned()
+                }))
+                .style(if active == Some(kernel) {
+                    crate::fluent_theme::button_primary
+                } else {
+                    crate::fluent_theme::button_secondary
+                })
+                .focusable()
+                .id(id)
+                .on_press_maybe(upscale_available.then(|| upscale_requested(kernel))),
             )
         });
     upscale.into()
@@ -184,11 +187,10 @@ pub fn product_actions<'a>(
             )
         ]
         .spacing(7),
-        container(
-            button("Open in Annotation")
-                .on_press_maybe(annotation_available.then_some(ProductAction::Annotate))
-        )
-        .id(annotate),
+        button("Open in Annotation")
+            .focusable()
+            .id(annotate)
+            .on_press_maybe(annotation_available.then_some(ProductAction::Annotate)),
     ]
     .spacing(7)
     .into()

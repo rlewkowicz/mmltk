@@ -4376,7 +4376,9 @@ impl State {
             Phase::DetailFit => {
                 probes.await_viewer_draw();
                 driver.phase = Phase::AwaitDetailFit;
-                if !click(input_bounds) {
+                if driver.viewer_scenario == "semantics" {
+                    driver.activate_with_keyboard(control, false);
+                } else if !click(input_bounds) {
                     driver.fail("Firefox detail Fit click dispatch failed");
                 }
                 None
@@ -4499,16 +4501,12 @@ impl State {
             }
             Phase::DetailNext(selected) => {
                 driver.phase = Phase::AwaitNext(selected);
-                if !click(input_bounds) {
-                    driver.fail("Firefox click dispatch failed");
-                }
+                driver.activate_with_keyboard(control, false);
                 None
             }
             Phase::DetailPrevious(selected) => {
                 driver.phase = Phase::AwaitPrevious(selected);
-                if !click(input_bounds) {
-                    driver.fail("Firefox click dispatch failed");
-                }
+                driver.activate_with_keyboard(control, true);
                 None
             }
             Phase::GalleryImage(index) => {

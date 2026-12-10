@@ -132,27 +132,25 @@ pub fn view<'a>(
             device.totalvram as f64 / 1_073_741_824.0
         );
         content = content.push(
-            container(
-                checkbox(chosen)
-                    .label(label)
-                    .on_toggle_maybe(editable.then_some(move |_| Message::Device(device.ordinal))),
-            )
-            .id(format!("{name}.gpu.device.{}", device.ordinal)),
+            checkbox(chosen)
+                .focusable()
+                .id(format!("{name}.gpu.device.{}", device.ordinal))
+                .label(label)
+                .on_toggle_maybe(editable.then_some(move |_| Message::Device(device.ordinal))),
         );
     }
     for device in selection {
         if inventory.iter().all(|fact| fact.ordinal != *device) {
             let ordinal = *device;
             content = content.push(
-                container(
-                    checkbox(true)
-                        .label(format!("GPU {ordinal} · unavailable"))
-                        .on_toggle_maybe(
-                            (enabled && feature == FeatureId::Train && selection.len() > 1)
-                                .then_some(move |_| Message::Device(ordinal)),
-                        ),
-                )
-                .id(format!("{name}.gpu.device.{ordinal}")),
+                checkbox(true)
+                    .focusable()
+                    .id(format!("{name}.gpu.device.{ordinal}"))
+                    .label(format!("GPU {ordinal} · unavailable"))
+                    .on_toggle_maybe(
+                        (enabled && feature == FeatureId::Train && selection.len() > 1)
+                            .then_some(move |_| Message::Device(ordinal)),
+                    ),
             );
         }
     }
@@ -191,25 +189,13 @@ pub fn view<'a>(
                     generated::ComputePrecision::Float16 => ("fp16", "AMP FP16"),
                     generated::ComputePrecision::BFloat16 => ("bf16", "AMP BF16"),
                 };
-                content = content.push(
-                    container(
-                        iced::widget::radio(label, precision, Some(selected), move |value| {
-                            if editable {
-                                Message::Precision(value)
-                            } else {
-                                Message::Ignore
-                            }
-                        })
-                        .style(move |theme, status| {
-                            if editable {
-                                iced_fluent_theme::radio::default(theme, status)
-                            } else {
-                                iced_fluent_theme::radio::disabled(theme, status)
-                            }
-                        }),
-                    )
-                    .id(format!("{name}.precision.{suffix}")),
-                );
+                content = content.push(crate::view::shared::controls::radio_choice(
+                    format!("{name}.precision.{suffix}"),
+                    label,
+                    selected == precision,
+                    editable.then_some(Message::Precision(precision)),
+                    Message::Ignore,
+                ));
             }
             if !native {
                 content = content.push(text("ONNX and TensorRT use the precision stored in the model. These choices apply to native weights.").size(12));
@@ -305,10 +291,21 @@ mod tests {
         struct Target {
             id: widget::Id,
             bounds: Option<Rectangle>,
+            focus_bounds: Option<Rectangle>,
         }
         impl widget::Operation for Target {
             fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn widget::Operation)) {
                 operate(self);
+            }
+            fn focusable(
+                &mut self,
+                id: Option<&widget::Id>,
+                bounds: Rectangle,
+                _: &mut dyn widget::operation::Focusable,
+            ) {
+                if id == Some(&self.id) {
+                    self.focus_bounds = Some(bounds);
+                }
             }
             fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
                 if id == Some(&self.id) {
@@ -354,7 +351,16 @@ mod tests {
                         }
                         _ => unreachable!(),
                     }
-                    let settings = crate::view::settings::installed_settings_model();
+                    let mut settings = crate::view::settings::installed_settings_model();
+                    // Exercise weights and compiled-artifact policy at the two actual card widths.
+                    let format = if width > 200.0 {
+                        generated::ModelArtifactInputKind::Weights
+                    } else {
+                        generated::ModelArtifactInputKind::Onnx
+                    };
+                    let workflows = &mut settings.draft.as_mut().unwrap().workflows;
+                    workflows.validate.modelinput = format;
+                    workflows.predict.modelinput = format;
                     let mut element = view(feature, &model, &settings);
                     let mut tree = widget::Tree::new(&element);
                     tree.diff(&mut element);
@@ -367,6 +373,7 @@ mod tests {
                     let mut target = Target {
                         id: widget::Id::from(format!("{name}.gpu.device.1")),
                         bounds: None,
+                        focus_bounds: None,
                     };
                     element.as_widget_mut().operate(
                         &mut tree,
@@ -378,6 +385,7 @@ mod tests {
                         .bounds
                         .expect("native ordinal retains its stable widget identity");
                     assert!(bounds.width <= width);
+                    assert_eq!(target.focus_bounds, (!active).then_some(bounds));
                     let cursor =
                         mouse::Cursor::Available(Point::new(bounds.x + 8.0, bounds.y + 8.0));
                     let mut messages = Vec::new();
@@ -408,6 +416,49 @@ mod tests {
                             vec![Message::Device(1)]
                         }
                     );
+                    if matches!(
+                        feature,
+                        FeatureId::Train | FeatureId::Validate | FeatureId::Predict
+                    ) {
+                        let editable = !active
+                            && (feature == FeatureId::Train
+                                || format == generated::ModelArtifactInputKind::Weights);
+                        let mut radio = Target {
+                            id: widget::Id::from(format!("{name}.precision.bf16")),
+                            bounds: None,
+                            focus_bounds: None,
+                        };
+                        element.as_widget_mut().operate(
+                            &mut tree,
+                            Layout::new(&node),
+                            &renderer,
+                            &mut radio,
+                        );
+                        let bounds = radio.bounds.unwrap();
+                        assert_eq!(radio.focus_bounds, editable.then_some(bounds));
+                        messages.clear();
+                        element.as_widget_mut().update(
+                            &mut tree,
+                            &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                            Layout::new(&node),
+                            mouse::Cursor::Available(bounds.center()),
+                            &renderer,
+                            &mut Shell::new(
+                                &window::Headless,
+                                iced_runtime::core::shell::Waker::noop(),
+                                &mut messages,
+                            ),
+                            &viewport,
+                        );
+                        assert_eq!(
+                            messages,
+                            [if editable {
+                                Message::Precision(generated::ComputePrecision::BFloat16)
+                            } else {
+                                Message::Ignore
+                            }]
+                        );
+                    }
                 }
             }
         }

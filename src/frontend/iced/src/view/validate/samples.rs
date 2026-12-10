@@ -384,13 +384,15 @@ impl Component {
             "validate.detail.image",
         );
         let fit = row![
-            container(button("Fit").on_press(Message::Fit)).id("validate.detail.fit"),
-            container(
-                checkbox(self.original)
-                    .label("Original")
-                    .on_toggle(Message::Original)
-            )
-            .id("validate.detail.original"),
+            button("Fit")
+                .focusable()
+                .id("validate.detail.fit")
+                .on_press(Message::Fit),
+            checkbox(self.original)
+                .focusable()
+                .id("validate.detail.original")
+                .label("Original")
+                .on_toggle(Message::Original),
         ]
         .spacing(7)
         .align_y(Center);
@@ -518,10 +520,18 @@ mod tests {
         .unwrap();
         let component = Component::default();
         let model = crate::view_model::test_support::bootstrapped();
-        struct Bounds(std::collections::BTreeMap<String, iced::Rectangle>);
+        struct Bounds(std::collections::BTreeMap<String, iced::Rectangle>, usize);
         impl widget::Operation for Bounds {
             fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn widget::Operation)) {
                 operate(self);
+            }
+            fn focusable(
+                &mut self,
+                _: Option<&widget::Id>,
+                _: iced::Rectangle,
+                _: &mut dyn widget::operation::Focusable,
+            ) {
+                self.1 += 1;
             }
             fn container(&mut self, id: Option<&widget::Id>, bounds: iced::Rectangle) {
                 for name in ["validate.gt.group", "validate.pred.group"] {
@@ -539,7 +549,7 @@ mod tests {
             let node = controls
                 .as_widget_mut()
                 .layout(&mut tree, &renderer, &limits);
-            let mut bounds = Bounds(Default::default());
+            let mut bounds = Bounds(Default::default(), 0);
             controls
                 .as_widget_mut()
                 .operate(&mut tree, Layout::new(&node), &renderer, &mut bounds);
@@ -566,13 +576,15 @@ mod tests {
                 .as_widget_mut()
                 .layout(&mut tree, &renderer, &limits);
             assert_eq!(hidden.size(), node.size());
-            let mut hidden_ids = Bounds(Default::default());
+            let mut hidden_ids = Bounds(Default::default(), 0);
             footprint.as_widget_mut().operate(
                 &mut tree,
                 Layout::new(&hidden),
                 &renderer,
                 &mut hidden_ids,
             );
+            assert!(bounds.1 > 0);
+            assert_eq!(hidden_ids.1, 0);
             assert!(hidden_ids.0.is_empty());
         }
     }

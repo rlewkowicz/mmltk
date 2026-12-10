@@ -230,6 +230,7 @@ pub enum Message {
     Advance,
     WorkflowRedraw,
     NumberWheelDelivered,
+    KeyboardActivated(bool),
     ChartInputDelivered(bool),
     ChartGridMeasured(workflows::chart_grid::Observation),
     NumberInvalidDelivered,
@@ -420,6 +421,8 @@ extern "C" {
         completed: &wasm_bindgen::JsValue,
     );
 
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationWorkflowKeys)]
+    fn workflow_keys_js(steps: i32, activate: bool, space: bool, completed: &wasm_bindgen::JsValue);
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationClick)]
     fn click_js(x: f64, y: f64) -> u32;
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationKeypointPixels)]
@@ -1226,7 +1229,14 @@ pub struct Controller {
     widgets: widget_ops::RevealState,
 }
 
+struct KeyboardActivation {
+    control: String,
+    space: bool,
+    started: bool,
+}
+
 struct Driver {
+    keyboard: Option<KeyboardActivation>,
     reporting: reporting::Owner,
     generation: u64,
     phase: Phase,
@@ -1399,6 +1409,7 @@ impl Controller {
             probes: probe::Requests::default(),
             widgets: widget_ops::RevealState::default(),
             driver: Driver {
+                keyboard: None,
                 reporting: reporting::Owner::new(),
                 generation,
                 phase: if enabled {
@@ -1963,6 +1974,26 @@ impl Controller {
             }
             Message::StatusClipboardRead(result) => {
                 self.status.clipboard_read(&mut self.driver, result);
+                return None;
+            }
+            Message::KeyboardActivated(success) => {
+                if let Some(input) = self.driver.keyboard.take() {
+                    if success {
+                        reporting::emit(|sink| {
+                            sink.record(
+                                "integration.workflow_keyboard",
+                                &input.control,
+                                if input.space { "Space" } else { "Enter" },
+                                [1.0; 4],
+                            )
+                        });
+                    } else {
+                        self.driver.fail(&format!(
+                            "Keyboard traversal or activation failed for {}",
+                            input.control
+                        ));
+                    }
+                }
                 return None;
             }
             Message::DatasetInputDelivered(next, valid) => {
@@ -2606,6 +2637,13 @@ impl Driver {
         }
         self.phase = Phase::Failed;
     }
+    pub(super) fn activate_with_keyboard(&mut self, control: impl Into<String>, space: bool) {
+        self.keyboard = Some(KeyboardActivation {
+            control: control.into(),
+            space,
+            started: false,
+        });
+    }
     pub(super) fn click_located(&mut self, input_bounds: Rectangle) -> Option<train::Message> {
         if !click(input_bounds) {
             self.fail("Firefox click dispatch failed");
@@ -2792,6 +2830,16 @@ impl Controller {
         }
         if matches!(self.driver.phase, Phase::Failed | Phase::Disabled) {
             return self.status.cleanup(model);
+        }
+        if let Some(input) = &mut self.driver.keyboard {
+            if std::mem::replace(&mut input.started, true) {
+                return Task::none();
+            }
+            return widget_ops::activate_with_keyboard(
+                input.control.clone(),
+                input.space,
+                self.driver.generation,
+            );
         }
         if matches!(self.driver.phase, Phase::StatusExercise(_)) {
             self.driver.report_phase_progress();

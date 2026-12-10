@@ -45,6 +45,12 @@ struct State<P: text::Paragraph> {
     focus: ControlFocus,
 }
 
+/// The resolved paragraph used to draw this checkbox's label.
+#[cfg(feature = "advanced")]
+pub fn label_paragraph<P: text::Paragraph + 'static>(tree: &Tree) -> &P {
+    tree.state.downcast_ref::<State<P>>().label.raw()
+}
+
 impl<P: text::Paragraph> Default for State<P> {
     fn default() -> Self {
         Self {
@@ -506,7 +512,11 @@ where
             operation.focusable(self.id.as_ref(), layout.bounds(), &mut tree.state.downcast_mut::<State<Renderer::Paragraph>>().focus);
         }
         if let Some(label) = self.label.as_deref() {
-            operation.text(None, layout.bounds(), label);
+            if self.id.is_some() {
+                operation.traverse(&mut |operation| operation.text(None, layout.bounds(), label));
+            } else {
+                operation.text(None, layout.bounds(), label);
+            }
         }
     }
 }

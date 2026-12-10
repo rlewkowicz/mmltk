@@ -141,7 +141,9 @@ TEST_CASE("benchmark radio audit requires every real choice, current visibility 
  };
  for (std::size_t index = 0; index != sequence.size(); ++index) {
   const auto& step = sequence[index];
-  record("integration.benchmark_click", step.control, "real-click", {double(index), 1.0, 0.0, 0.0});
+  const bool keyboard = index == 2U || index == 3U;
+  record("integration.benchmark_click", step.control, keyboard ? "keyboard" : "real-click", {double(index), 1.0, 0.0, 0.0});
+  if (keyboard) record("integration.workflow_keyboard", step.control, index == 2U ? "Space" : "Enter", {});
   record("integration.benchmark_choice", step.control, "native-settled", {double(index), double(step.dataset), double(step.validation), 11.0 + double(index)});
   for (std::size_t choice = 0; choice != controls.size(); ++choice) {
    const double present = step.enabled && (choice < 2U || step.dataset == 1U) ? 1.0 : 0.0;
@@ -158,6 +160,7 @@ TEST_CASE("benchmark radio audit requires every real choice, current visibility 
  }
  SECTION("missing inactive evidence") { audit.benchmark_inactive = false; }
  SECTION("missing option") { audit.benchmark_choices.erase(3U); }
+ SECTION("missing focused activation") { audit.workflow_keyboard.erase(controls[3]); }
  SECTION("missing click") { audit.benchmark_clicks.erase(4U); }
  SECTION("missing hidden evidence") { audit.benchmark_visibility.erase({11U, controls[0]}); }
  SECTION("cumulative rendered control cannot prove hidden") { audit.benchmark_visibility.at({11U, controls[0]})[2] = 1.0; }
@@ -3292,7 +3295,7 @@ TEST_CASE("drawn Coconut geometry rejects clipping, alignment and text regressio
    // The real Setup sidebar leaves at most 205 pixels for this caption.
    // Correct small text therefore wraps even in the ordinary-width window.
    const double recovery_height = defect == "recovery-double-size" ? 62.4 : defect == "recovery-size" ? 36.4 : defect == "recovery-fractional" ? 39.0 : 31.2;
-   paint("train.dataset.coconut.recover_dropped_masks", {child_x, 90, 229, recovery_height}, {child_x + 24, 90, 205, recovery_height}, {10, 80, 380, 250}, 0, 0);
+   paint("train.dataset.coconut.recover_dropped_masks", {child_x, 90, 229, recovery_height}, {child_x + 24, 90, 205, recovery_height}, {10, 80, 380, 250}, 12, 15.6);
    if (defect != "missing-paint" && defect != "missing-reference")
     rectangle("integration.dataset_label_reference", "train.dataset.coconut.recover_dropped_masks",
      {defect == "recovery-reference" ? 204.0 : 205.0, defect == "recovery-fractional" ? 39.0 : 31.2, 12, defect == "recovery-line-height" ? 16.0 : 15.6});
@@ -3632,6 +3635,8 @@ TEST_CASE("workflow GPU evidence requires ordered cards and selected native runs
     for (const auto* precision : {"fp32", "fp16", "bf16"}) {
      audit.workflow_gpu_layout[{stage, name + ".precision." + precision}] = {112, y, 176, 24};
      y += 30;
+     audit.consume({{"event", "integration.workflow_precision_focus"}, {"control", name + ".precision." + precision}, {"a", 1U}});
+     audit.consume({{"event", "integration.workflow_keyboard"}, {"control", name + ".precision." + precision}, {"detail", "Enter"}});
      audit.consume({{"event", "integration.workflow_precision_selected"}, {"control", name}, {"detail", precision}, {"a", 3U}, {"b", 1U}});
     }
    }
@@ -3666,6 +3671,7 @@ TEST_CASE("workflow GPU evidence requires ordered cards and selected native runs
  SECTION("card above output") { audit.workflow_gpu_layout[{"light", "validate.card.gpu"}][1] = 0; }
  SECTION("narrow missing") { audit.workflow_gpu_layout.erase({"narrow", "train.card.gpu"}); }
  SECTION("precision radio missing") { audit.workflow_gpu_layout.erase({"light", "validate.precision.bf16"}); }
+ SECTION("precision focus absent") { audit.workflow_keyboard.erase("train.precision.fp16"); }
  SECTION("precision selection unsettled") { audit.workflow_precision_selected["predict"].erase("fp16"); }
  SECTION("multi GPU falls back to zero") {
   audit.workflow_gpu_selected["export"][0] = 0;

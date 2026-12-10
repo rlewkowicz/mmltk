@@ -272,6 +272,108 @@ pub(super) fn click_after_surface_draw(
     ) == 1
 }
 
+/// Distance along the actual Iced Tab cycle. Its extra stop is the
+/// unfocused state between the last and first eligible controls.
+struct TabDistance {
+    target: iced::widget::Id,
+    count: i32,
+    target_stop: Option<i32>,
+    focused: i32,
+}
+impl iced::advanced::widget::Operation<Option<i32>> for TabDistance {
+    fn traverse(
+        &mut self,
+        visit: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Option<i32>>),
+    ) {
+        visit(self);
+    }
+    fn focusable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        _: Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        self.count += 1;
+        if id == Some(&self.target) {
+            self.target_stop = Some(self.count);
+        }
+        if state.is_focused() {
+            self.focused = self.count;
+        }
+    }
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<Option<i32>> {
+        let stops = self.count + 1;
+        iced::advanced::widget::operation::Outcome::Some(self.target_stop.map(|target| {
+            let forward = (target - self.focused).rem_euclid(stops);
+            if forward > stops / 2 {
+                forward - stops
+            } else {
+                forward
+            }
+        }))
+    }
+}
+
+fn tab_distance(target: String) -> Task<Option<i32>> {
+    iced::advanced::widget::operate(TabDistance {
+        target: target.into(),
+        count: 0,
+        target_stop: None,
+        focused: 0,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn browser_keys(steps: i32, activate: bool, space: bool, generation: u64) -> bool {
+    if generation != super::probe::observer_generation() {
+        return false;
+    }
+    let (send, receive) = iced::futures::channel::oneshot::channel();
+    let completion = wasm_bindgen::closure::Closure::once_into_js(move |delivered: bool| {
+        let _ = send.send(delivered);
+    });
+    super::workflow_keys_js(steps, activate, space, &completion);
+    receive.await.unwrap_or(false)
+}
+#[cfg(not(target_arch = "wasm32"))]
+async fn browser_keys(_: i32, _: bool, _: bool, _: u64) -> bool {
+    false
+}
+
+/// Reveal/locate has already succeeded. Verify focus after real traversal,
+/// before sending the activation to the canvas with the pointer parked away.
+pub(super) fn activate_with_keyboard(
+    control: String,
+    space: bool,
+    generation: u64,
+) -> Task<RootMessage> {
+    tab_distance(control.clone())
+        .then(move |distance| {
+            let Some(steps) = distance else {
+                return Task::done(false);
+            };
+            let target = control.clone();
+            Task::future(browser_keys(steps, false, space, generation)).then(move |delivered| {
+                if !delivered {
+                    return Task::done(false);
+                }
+                tab_distance(target.clone()).then(move |remaining| {
+                    if remaining != Some(0) {
+                        return Task::done(false);
+                    }
+                    Task::future(browser_keys(0, true, space, generation))
+                })
+            })
+        })
+        .map(move |success| {
+            RootMessage::Integration(Message::Scoped {
+                generation,
+                receipt: None,
+                message: Box::new(Message::KeyboardActivated(success)),
+            })
+        })
+}
+
 pub(super) fn gallery_slot_bounds(
     bounds: Rectangle,
     columns: u32,

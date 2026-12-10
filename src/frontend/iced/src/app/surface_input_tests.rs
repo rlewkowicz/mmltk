@@ -735,6 +735,153 @@ fn passive_status_retains_anonymous_text_focus_and_named_field_selection() {
 }
 
 #[test]
+fn workflow_radios_keep_keyboard_focus_only_for_the_same_editable_choice() {
+    use crate::generated::ComputePrecision;
+    use crate::view::{router, train, workflow::gpu};
+    let (mut app, mut shell, _records) = fixture(FeatureId::Train);
+    shell.focus(&app, "train.precision.fp32");
+    shell.tab(&mut app, false, "train.precision.fp16");
+    shell.tab(&mut app, true, "train.precision.fp32");
+    shell.width = 1020.0;
+    assert_eq!(
+        shell.focused(&app),
+        [Some(widget::Id::new("train.precision.fp32"))]
+    );
+    assert_eq!(shell.cursor, mouse::Cursor::Unavailable);
+
+    let activations = |messages: &[Message]| {
+        messages
+            .iter()
+            .filter(|m| {
+                matches!(
+                    m,
+                    Message::Workspace(router::Message::Train(train::Message::Gpu(
+                        gpu::Message::Precision(ComputePrecision::Float32)
+                    )))
+                )
+            })
+            .count()
+    };
+    for key in [Named::Enter, Named::Space] {
+        let first = Shell::named_key(key, false);
+        let mut repeated = first.clone();
+        let Event::Keyboard(keyboard::Event::KeyPressed { repeat, .. }) = &mut repeated else {
+            unreachable!()
+        };
+        *repeat = true;
+        let Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            physical_key,
+            location,
+            modifiers,
+            ..
+        }) = &first
+        else {
+            unreachable!()
+        };
+        let release = Event::Keyboard(keyboard::Event::KeyReleased {
+            key: key.clone(),
+            modified_key: modified_key.clone(),
+            physical_key: *physical_key,
+            location: *location,
+            modifiers: *modifiers,
+        });
+        let cycle = [first, repeated, release].map(|event| (event, mouse::Cursor::Unavailable));
+        assert_eq!(activations(&shell.widget_input(&app, &cycle)), 1);
+    }
+    app.model.workflow.training.as_mut().unwrap().local.active = true;
+    assert!(shell.focused(&app).is_empty());
+    shell.focus(&app, "train.precision.fp32");
+    assert!(shell.focused(&app).is_empty());
+    assert_eq!(activations(&shell.key(&mut app, Named::Space, false)), 0);
+    app.model.workflow.training.as_mut().unwrap().local.active = false;
+    assert!(shell.focused(&app).is_empty());
+    shell.focus(&app, "train.precision.bf16");
+    app.workspace.select(FeatureId::Predict);
+    app.model.set_foreground_feature(FeatureId::Predict);
+    assert!(shell.focused(&app).is_empty());
+    assert!(
+        !shell
+            .key(&mut app, Named::Enter, false)
+            .iter()
+            .any(|m| matches!(m, Message::Workspace(_)))
+    );
+}
+
+#[test]
+fn replacing_or_disabling_a_radio_in_the_same_slot_retires_its_focus() {
+    let (_, mut shell, _records) = fixture(FeatureId::Train);
+    let mut cache = Cache::new();
+    for (id, enabled, set_focus, expected) in [
+        ("first", true, true, vec!["first"]),
+        ("first", true, false, vec!["first"]),
+        ("replacement", true, false, vec![]),
+        ("replacement", true, true, vec!["replacement"]),
+        ("replacement", false, false, vec![]),
+        ("replacement", true, false, vec![]),
+    ] {
+        let radio = crate::view::shared::controls::radio_choice(
+            id,
+            "Choice",
+            false,
+            enabled.then_some(id),
+            "ignored",
+        );
+        let mut ui =
+            UserInterface::build(radio, Size::new(200.0, 40.0), cache, &mut shell.renderer);
+        if set_focus {
+            ui.operate(
+                &shell.renderer,
+                &mut widget::operation::focusable::focus(id.into()),
+            );
+        }
+        let mut messages = Vec::new();
+        ui.update(
+            &iced::window::Headless,
+            &iced_runtime::core::shell::Waker::noop(),
+            &[(
+                Shell::named_key(Named::Enter, false),
+                mouse::Cursor::Unavailable,
+            )],
+            mouse::Cursor::Unavailable,
+            &mut shell.renderer,
+            &mut messages,
+        );
+        assert_eq!(messages, expected);
+        cache = ui.into_cache();
+    }
+}
+
+#[test]
+fn explore_detail_reserves_gallery_layout_and_excludes_covered_focus() {
+    use crate::view::explore;
+    let (mut app, mut shell, _records) = fixture(FeatureId::Explore);
+    crate::presentation_surface::reset_test_releases();
+    let (model, frame) = crate::view_model::test_support::explore_presentation();
+    app.model = model;
+    let gpu = crate::generated::constraint_workflowsexploredeviceid()
+        .stable_field_id
+        .to_string();
+    let before = shell.bounds(&app, explore::DATASET_PANE_ID);
+    shell.focus(&app, gpu.clone());
+    assert_eq!(shell.focused(&app), [Some(widget::Id::from(gpu.clone()))]);
+    assert!(crate::presentation_surface::accept_publication(frame));
+    shell.surface = crate::presentation_surface::metadata::surface(frame);
+    assert_eq!(shell.bounds(&app, explore::DATASET_PANE_ID), before);
+    shell.focus(&app, gpu.clone());
+    assert!(shell.focused(&app).is_empty());
+    shell.focus(&app, explore::DETAIL_CLOSE_ID);
+    shell.tab(&mut app, false, explore::DETAIL_FIT_ID);
+    shell.tab(&mut app, true, explore::DETAIL_CLOSE_ID);
+    shell.surface = None;
+    crate::presentation_surface::retire_publication(frame);
+    assert_eq!(shell.bounds(&app, explore::DATASET_PANE_ID), before);
+    shell.focus(&app, gpu.clone());
+    assert_eq!(shell.focused(&app), [Some(widget::Id::from(gpu))]);
+}
+
+#[test]
 fn keyboard_assist_preview_waits_for_explicit_apply_or_discard() {
     use crate::application_codec::IntoApplicationValue;
     use crate::generated::LiveClassEditOrLiveRegionEditOrLiveLayerEditOrLiveSeedEditOrLiveGainEditOrLivePolicyResetOrLiveCropRuleEditVariant as Mutation;

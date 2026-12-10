@@ -2626,7 +2626,9 @@ impl State {
             }
         };
         driver.phase = Phase::Workflows(Step::Keypoints(next));
-        if !widget_ops::click(input) {
+        if matches!(stage, Stage::Import(1) | Stage::UpscalePredict) {
+            driver.activate_with_keyboard(control, stage == Stage::UpscalePredict);
+        } else if !widget_ops::click(input) {
             driver.fail("Keypoint pointer input failed");
         }
     }

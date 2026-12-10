@@ -703,45 +703,33 @@ impl<M> Widget<M, Theme, iced::Renderer> for TextBoundary<'_, M> {
                 return;
             }
             use iced::advanced::text::Paragraph as _;
-            let label = match self.kind {
-                TextKind::Description => layout.bounds(),
-                _ => layout.children().nth(1).unwrap().bounds(),
-            };
-            let (size, line, font, shaping, wrapping, hint_factor) =
-                if tree.tag == widget::tree::Tag::of::<widget::text::State<RenderParagraph>>() {
-                    let paragraph = tree
-                        .state
+            let (label, paragraph) = match self.kind {
+                TextKind::Description => (
+                    layout.bounds(),
+                    tree.state
                         .downcast_ref::<widget::text::State<RenderParagraph>>()
-                        .raw();
-                    (
-                        paragraph.size().0,
-                        paragraph.line_height().to_absolute(paragraph.size()).0,
-                        paragraph.font(),
-                        paragraph.shaping(),
-                        paragraph.wrapping(),
-                        paragraph.hint_factor(),
-                    )
-                } else {
-                    (
-                        0.0,
-                        0.0,
-                        iced::Font::default(),
-                        iced::advanced::text::Shaping::default(),
-                        iced::advanced::text::Wrapping::default(),
-                        None,
-                    )
-                };
+                        .raw(),
+                ),
+                TextKind::Radio => (
+                    layout.child(1).bounds(),
+                    iced::widget::radio::label_paragraph::<RenderParagraph>(tree),
+                ),
+                TextKind::Checkbox => (
+                    layout.child(0).child(1).bounds(),
+                    iced::widget::checkbox::label_paragraph::<RenderParagraph>(tree),
+                ),
+            };
             paints.rows.push(Paint {
-                hint_factor,
-                font,
-                shaping,
-                wrapping,
+                hint_factor: paragraph.hint_factor(),
+                font: paragraph.font(),
+                shaping: paragraph.shaping(),
+                wrapping: paragraph.wrapping(),
                 id: self.id,
                 bounds: layout.bounds(),
                 label,
                 clip: *viewport,
-                size,
-                line,
+                size: paragraph.size().0,
+                line: paragraph.line_height().to_absolute(paragraph.size()).0,
             });
         });
     }

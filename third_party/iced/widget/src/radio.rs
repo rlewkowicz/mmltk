@@ -1,3 +1,4 @@
+use crate::control_focus::ControlFocus;
 use crate::core::alignment;
 use crate::core::border::{self, Border};
 use crate::core::layout;
@@ -31,6 +32,20 @@ where
     font: Option<Renderer::Font>,
     class: Theme::Class<'a>,
     last_status: Option<Status>,
+    id: Option<widget::Id>,
+    focusable: bool,
+}
+
+#[derive(Default)]
+struct State<P: text::Paragraph> {
+    label: widget::text::State<P>,
+    focus: ControlFocus,
+}
+
+/// The resolved paragraph used to draw this radio's label.
+#[cfg(feature = "advanced")]
+pub fn label_paragraph<P: text::Paragraph + 'static>(tree: &Tree) -> &P {
+    tree.state.downcast_ref::<State<P>>().label.raw()
 }
 
 impl<'a, Message, Theme, Renderer> Radio<'a, Message, Theme, Renderer>
@@ -62,7 +77,20 @@ where
             font: None,
             class: Theme::default(),
             last_status: None,
+            id: None,
+            focusable: false,
         }
+    }
+
+    pub fn id(mut self, id: impl Into<widget::Id>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// Include this choice in keyboard traversal when it can be selected.
+    pub fn focusable(mut self, enabled: bool) -> Self {
+        self.focusable = enabled;
+        self
     }
 
         pub fn size(mut self, size: impl Into<Pixels>) -> Self {
@@ -130,11 +158,37 @@ where
     Renderer: text::Renderer,
 {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<widget::text::State<Renderer::Paragraph>>()
+        tree::Tag::of::<State<Renderer::Paragraph>>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(widget::text::State::<Renderer::Paragraph>::default())
+        tree::State::new(State::<Renderer::Paragraph>::default())
+    }
+
+    fn diff(&mut self, tree: &mut Tree) {
+        let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
+        if state.focus.reconcile(&self.id, self.focusable) {
+            state.label = widget::text::State::default();
+        }
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        _renderer: &Renderer,
+        operation: &mut dyn widget::Operation,
+    ) {
+        if self.id.is_some() {
+            operation.container(self.id.as_ref(), layout.bounds());
+        }
+        if self.focusable {
+            let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
+            operation.focusable(self.id.as_ref(), layout.bounds(), &mut state.focus);
+        }
+        operation.traverse(&mut |operation| {
+            operation.text(None, layout.child(1).bounds(), &self.label);
+        });
     }
 
     fn size(&self) -> Size<Length> {
@@ -155,12 +209,10 @@ where
             self.spacing,
             |_| layout::Node::new(Size::new(self.size, self.size)),
             |limits| {
-                let state = tree
-                    .state
-                    .downcast_mut::<widget::text::State<Renderer::Paragraph>>();
+                let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
 
                 widget::text::layout(
-                    state,
+                    &mut state.label,
                     renderer,
                     limits,
                     &self.label,
@@ -183,7 +235,7 @@ where
 
     fn update(
         &mut self,
-        _tree: &mut Tree,
+        tree: &mut Tree,
         event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
@@ -191,6 +243,17 @@ where
         shell: &mut Shell<'_, Message>,
         _viewport: &Rectangle,
     ) {
+        if self.focusable {
+            let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
+            if state.focus.update(
+                event,
+                cursor.is_over(layout.bounds()),
+                Some(|| self.on_click.clone()),
+                shell,
+            ) {
+                return;
+            }
+        }
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
             | Event::Touch(touch::Event::FingerPressed { .. })
@@ -296,18 +359,26 @@ where
 
         {
             let label_layout = children.next().unwrap();
-            let state: &widget::text::State<Renderer::Paragraph> = tree.state.downcast_ref();
+            let state = tree.state.downcast_ref::<State<Renderer::Paragraph>>();
 
             crate::text::draw(
                 renderer,
                 defaults,
                 label_layout.bounds(),
-                state.raw(),
+                state.label.raw(),
                 crate::text::Style {
                     color: style.text_color,
                 },
                 viewport,
             );
+            if self.focusable {
+                state.focus.draw(
+                    renderer,
+                    layout.bounds(),
+                    style.text_color.unwrap_or(defaults.text_color),
+                    2.0.into(),
+                );
+            }
         }
     }
 }

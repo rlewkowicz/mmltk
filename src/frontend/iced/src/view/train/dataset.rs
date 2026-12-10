@@ -6,9 +6,10 @@ use crate::generated::{
     BenchmarkDatasetVariant, CoconutValidation, ImageResizeMode, RgbResizeMethod,
 };
 use crate::view::settings::{EditCadence, EditSchedule, SettingsModel};
+use crate::view::shared::controls::radio_choice;
 use crate::view::shared::{card_section_divider, disclosure};
 use iced::Fill;
-use iced::widget::{button, checkbox, column, container, radio, row, text};
+use iced::widget::{button, checkbox, column, container, row, text};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -224,28 +225,27 @@ pub fn view<'a>(
         .id(super::COMPILE_DIMENSIONS_ID),
     ]
     .spacing(crate::view::workflow::FIELD_SPACING);
-    let resize_radio = |label, mode| {
-        radio(label, mode, Some(train.compileresizemode), move |value| {
-            if enabled {
-                Message::ResizeModeChanged(value)
-            } else {
-                Message::Ignore
-            }
-        })
-        .style(move |theme, status| {
-            if enabled {
-                iced_fluent_theme::radio::default(theme, status)
-            } else {
-                iced_fluent_theme::radio::disabled(theme, status)
-            }
-        })
+    let resize_radio = |id, label, mode| {
+        radio_choice(
+            id,
+            label,
+            train.compileresizemode == mode,
+            enabled.then_some(Message::ResizeModeChanged(mode)),
+            Message::Ignore,
+        )
     };
     let fields = fields.push(
         row![
-            container(resize_radio("Stretch", ImageResizeMode::Stretch))
-                .id("train.dataset.resize.stretch"),
-            container(resize_radio("Letterbox", ImageResizeMode::Letterbox))
-                .id("train.dataset.resize.letterbox"),
+            resize_radio(
+                "train.dataset.resize.stretch",
+                "Stretch",
+                ImageResizeMode::Stretch
+            ),
+            resize_radio(
+                "train.dataset.resize.letterbox",
+                "Letterbox",
+                ImageResizeMode::Letterbox
+            ),
         ]
         .spacing(crate::view::workflow::FIELD_SPACING),
     );
@@ -355,43 +355,33 @@ fn benchmark_radio<'a, T: Copy + Eq + 'a>(
     enabled: bool,
     message: fn(T) -> Message,
 ) -> Element<'a, Message> {
-    container(observe_dataset_text(
+    observe_dataset_text(
         id,
         DatasetTextKind::Radio,
-        radio(label, value, Some(selected), move |value| {
-            if enabled {
-                message(value)
-            } else {
-                Message::Ignore
-            }
-        })
-        .style(move |theme, status| {
-            if enabled {
-                iced_fluent_theme::radio::default(theme, status)
-            } else {
-                iced_fluent_theme::radio::disabled(theme, status)
-            }
-        }),
-    ))
-    .id(id)
-    .into()
+        radio_choice(
+            id,
+            label,
+            value == selected,
+            enabled.then(|| message(value)),
+            Message::Ignore,
+        ),
+    )
 }
 
 fn benchmark_choices(
     train: &crate::generated::TrainViewState,
     enabled: bool,
 ) -> Element<'_, Message> {
-    let mut children = column![
-        container(observe_dataset_text(
-            super::RECOVER_DROPPED_MASKS_ID,
-            DatasetTextKind::Checkbox,
-            checkbox(train.benchmarkselection.recoverdroppedmasks)
-                .label("Recover dropped masks from original annotations")
-                .text_size(12)
-                .on_toggle_maybe(enabled.then_some(Message::RecoverDroppedMasksChanged))
-        ),)
-        .id(super::RECOVER_DROPPED_MASKS_ID),
-    ]
+    let mut children = column![observe_dataset_text(
+        super::RECOVER_DROPPED_MASKS_ID,
+        DatasetTextKind::Checkbox,
+        checkbox(train.benchmarkselection.recoverdroppedmasks)
+            .focusable()
+            .id(super::RECOVER_DROPPED_MASKS_ID)
+            .label("Recover dropped masks from original annotations")
+            .text_size(12)
+            .on_toggle_maybe(enabled.then_some(Message::RecoverDroppedMasksChanged))
+    ),]
     .spacing(crate::view::workflow::FIELD_SPACING);
     for (label, description, id, description_id, value) in [
         (

@@ -382,7 +382,7 @@ pub fn view<'a>(
     };
     let mut layers: Vec<Element<'a, Message>> = Vec::with_capacity(2);
     layers.push(
-        container(content)
+        container(super::modal::layer(detail.is_none(), content))
             .width(Length::Fixed(width))
             .height(Fill)
             .into(),

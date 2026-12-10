@@ -1111,6 +1111,8 @@ void WaylandSession::RunWorkflows() {
   const auto& resumed = browser.scratch_records.at("integration.scratch.resumed-session");
   scratch_->VerifyResume(resumed.at("control").get<std::string>(), resumed.at("detail").get<std::string>());
  } else if (profile_ == "keypoints") {
+  CHECK(browser.workflow_keyboard.contains("predict.annotate"));
+  CHECK(browser.workflow_keyboard.contains("predict.upscale.basic"));
   CHECK((workflow_steps_ == std::set<std::string>{
                              "live-reviewed-directory", "live-writer-pressure", "live-writer-failure", "keypoint-compile", "explore-export-empty", "explore-export-saved", "keypoint-explore",
                              "keypoint-explore-edit-save", "keypoint-train-oks", "keypoint-validate-oks", "keypoint-validate", "keypoint-export", "keypoint-predict", "keypoint-predict-upscale",
@@ -1228,6 +1230,8 @@ void WaylandSession::RunWorkflows() {
   CHECK(browser.validation_confidence_complete());
   CHECK(browser.validation_layout_complete());
   CHECK(browser.workflow_gpus_complete());
+  CHECK(browser.workflow_keyboard.contains("validate.detail.original"));
+  CHECK(browser.workflow_keyboard.contains("validate.detail.close"));
   CHECK(browser.training_sources_complete());
   mmltk::controller::contracts::GuiSettingsState persisted;
   REQUIRE(mmltk::controller::contracts::load_gui_settings_file((working.path() / ".mmltk-data" / "gui.json").string(), persisted));
@@ -2123,6 +2127,7 @@ void WaylandSession::RunScenario(const std::string& viewer_scenario, const bool 
   if (last) CHECK(native.shutdown_complete);
   CHECK_FALSE(native.worker_failed);
   if (viewer_scenario == "semantics") {
+   CHECK(browser.workflow_keyboard.contains("explore.detail.fit"));
    CHECK((browser.viewer_overlay_modes == std::set<std::uint64_t>{0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U}));
    CHECK_FALSE(browser.viewer_label_colors.empty());
    CHECK(browser.viewer_class_colors);

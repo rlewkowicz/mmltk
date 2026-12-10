@@ -8,6 +8,7 @@ export function mmltkIntegrationDriver(enabled) {
     restoreStatusFixture(integrationState);
     mmltkIntegrationRestoreCanvasSize();
     mmltkIntegrationCancelNumberEdit();
+    integrationDriver?.keyboardCompletion?.(false);
     integrationDriver = undefined;
     const pending = integrationState?.fpsPending;
     if (integrationState) integrationState.fpsPending = undefined;
@@ -1509,6 +1510,38 @@ function integrationKeyPress(canvas, name, code, control = false, shift = false)
     if (shift) integrationKey(canvas, 'keyup', 'Shift', 'ShiftLeft', control, false);
     if (control) integrationKey(canvas, 'keyup', 'Control', 'ControlLeft', false, false);
   }
+}
+
+// Traverse the same cycle measured by Iced, park the pointer outside the
+// choices, and allow the runtime to apply each normal Tab operation.
+export function mmltkIntegrationWorkflowKeys(steps, activate, space, completed) {
+  const owner = integrationDriver, canvas = document.querySelector('canvas');
+  if (!owner || !canvas || owner.keyboardCompletion) { completed(false); return; }
+  const finish = success => {
+    if (owner.keyboardCompletion !== finish) return;
+    owner.keyboardCompletion = undefined;
+    completed(success);
+  };
+  owner.keyboardCompletion = finish;
+  const settled = () => integrationFrame(() => integrationFrame(() => finish(true)));
+  integrationMicrotask(() => {
+    canvas.dispatchEvent(integrationPointer(canvas.getBoundingClientRect(), 0, 0, 'pointermove', 0));
+    if (activate) {
+      integrationKeyPress(canvas, space ? ' ' : 'Enter', space ? 'Space' : 'Enter');
+      settled();
+      return;
+    }
+    // Round-trip the final stop in both directions, including the case where
+    // the previous action already left focus on this control.
+    let remaining = Math.abs(steps) + 2;
+    const tab = () => {
+      const reverse = remaining > 2 ? steps < 0 : remaining === (space ? 1 : 2);
+      integrationKeyPress(canvas, 'Tab', 'Tab', false, reverse);
+      if (--remaining) integrationFrame(tab);
+      else settled();
+    };
+    tab();
+  });
 }
 
 export function mmltkIntegrationCancelNumberEdit() {

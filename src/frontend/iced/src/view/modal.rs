@@ -41,19 +41,16 @@ impl Surface {
     }
 }
 
-pub(super) fn layer<'a>(
-    active: bool,
-    content: impl Into<Element<'a, Message>>,
-) -> Element<'a, Message> {
+pub(super) fn layer<'a, M: 'a>(active: bool, content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     Element::new(Layer {
         active,
         content: content.into(),
     })
 }
 
-struct Layer<'a> {
+struct Layer<'a, M> {
     active: bool,
-    content: Element<'a, Message>,
+    content: Element<'a, M>,
 }
 
 #[derive(Default)]
@@ -63,8 +60,8 @@ struct State {
     return_focus: Option<widget::Id>,
 }
 
-fn focused(
-    content: &mut Element<'_, Message>,
+fn focused<M>(
+    content: &mut Element<'_, M>,
     tree: &mut widget::Tree,
     layout: Layout<'_>,
     renderer: &iced::Renderer,
@@ -82,12 +79,12 @@ fn focused(
 /// Both a physical Status entry and a newly composed modal end the outgoing
 /// gesture. Only its owner can publish a terminal action. Capture applies
 /// to the synthetic event and must not consume the next physical input.
-pub(super) fn retire_pointer(
-    content: &mut Element<'_, Message>,
+pub(super) fn retire_pointer<M>(
+    content: &mut Element<'_, M>,
     tree: &mut widget::Tree,
     layout: Layout<'_>,
     renderer: &iced::Renderer,
-    shell: &mut Shell<'_, Message>,
+    shell: &mut Shell<'_, M>,
     viewport: &Rectangle,
 ) {
     let mut terminal = Vec::new();
@@ -140,7 +137,7 @@ impl widget::Operation for Covered<'_> {
     }
 }
 
-impl Widget<Message, Theme, iced::Renderer> for Layer<'_> {
+impl<M> Widget<M, Theme, iced::Renderer> for Layer<'_, M> {
     fn size(&self) -> Size<Length> {
         self.content.as_widget().size()
     }
@@ -219,7 +216,7 @@ impl Widget<Message, Theme, iced::Renderer> for Layer<'_> {
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         renderer: &iced::Renderer,
-        shell: &mut Shell<'_, Message>,
+        shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
         let child = &mut tree.children[0];
@@ -324,7 +321,7 @@ impl Widget<Message, Theme, iced::Renderer> for Layer<'_> {
         renderer: &iced::Renderer,
         viewport: &Rectangle,
         translation: Vector,
-    ) -> Option<overlay::Element<'a, Message, Theme, iced::Renderer>> {
+    ) -> Option<overlay::Element<'a, M, Theme, iced::Renderer>> {
         if !self.active {
             return None;
         }
@@ -390,8 +387,8 @@ impl widget::Operation for Current {
         }
     }
 }
-fn current_focus(
-    content: &mut Element<'_, Message>,
+fn current_focus<M>(
+    content: &mut Element<'_, M>,
     tree: &mut widget::Tree,
     layout: Layout<'_>,
     renderer: &iced::Renderer,

@@ -964,7 +964,7 @@ impl State {
                         .clone();
                 }
                 let (control, enabled, _) = self.benchmark_choice(index);
-                // Parent states already matching need no synthetic toggle. Radio no-ops still receive real clicks.
+                // Parent states already matching need no synthetic toggle. Radio no-ops still receive input.
                 if control == BENCHMARK_OVERRIDE
                     && snapshot
                         .settingsstate
@@ -2094,14 +2094,17 @@ impl State {
             }
             Phase::BenchmarkChoice(index) => {
                 driver.phase = Phase::AwaitBenchmarkChoice(index);
-                if !click(input_bounds) {
+                let keyboard = matches!(index, 2 | 3);
+                if keyboard {
+                    driver.activate_with_keyboard(self.benchmark_choice(index).0, index == 2);
+                } else if !click(input_bounds) {
                     driver.fail("Firefox benchmark radio click dispatch failed");
                 }
                 reporting::emit(|sink| {
                     sink.record(
                         "integration.benchmark_click",
                         self.benchmark_choice(index).0,
-                        "real-click",
+                        if keyboard { "keyboard" } else { "real-click" },
                         [index as f64, 1.0, 0.0, 0.0],
                     )
                 });
@@ -2143,7 +2146,9 @@ impl State {
             }
             Phase::CompileResizeMode => {
                 driver.phase = Phase::AwaitCompileResizeMode;
-                if !click(input_bounds) {
+                if self.compile_resize_control() == COMPILE_LETTERBOX {
+                    driver.activate_with_keyboard(COMPILE_LETTERBOX, false);
+                } else if !click(input_bounds) {
                     driver.fail("Firefox dataset resize radio click dispatch failed");
                 }
                 None

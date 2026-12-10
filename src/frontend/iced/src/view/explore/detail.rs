@@ -95,13 +95,15 @@ pub(super) fn view<'a>(
                 .map(|request| request.kernel)
         });
     let fit = row![
-        container(button("Fit").on_press(Message::FitRequested)).id(super::DETAIL_FIT_ID),
-        container(
-            checkbox(original)
-                .label("Original content")
-                .on_toggle_maybe(available.then_some(Message::DetailSourceSelected))
-        )
-        .id(super::DETAIL_ORIGINAL_ID),
+        button("Fit")
+            .focusable()
+            .id(super::DETAIL_FIT_ID)
+            .on_press(Message::FitRequested),
+        checkbox(original)
+            .focusable()
+            .id(super::DETAIL_ORIGINAL_ID)
+            .label("Original content")
+            .on_toggle_maybe(available.then_some(Message::DetailSourceSelected)),
     ]
     .spacing(7)
     .align_y(Center);

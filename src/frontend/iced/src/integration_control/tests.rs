@@ -42,6 +42,55 @@ fn delivered_gallery_mouse_advances_placeholder_selection_for_the_current_driver
 }
 
 #[test]
+fn keyboard_completion_settles_only_the_current_scoped_workflow_request() {
+    for success in [true, false] {
+        let mut controller = Controller::new(
+            true,
+            false,
+            String::new(),
+            String::new(),
+            "512".into(),
+            String::new(),
+        );
+        let phase = Phase::Workflows(super::workflows::Step::PrecisionReady(FeatureId::Train, 1));
+        let control = "train.gpu.precision.fp16";
+        controller.driver.phase = phase.clone();
+        controller.driver.activate_with_keyboard(control, true);
+        controller.driver.keyboard.as_mut().unwrap().started = true;
+
+        controller.update(Message::KeyboardActivated(success));
+        controller.update(Message::Scoped {
+            generation: controller.driver.generation.wrapping_add(1),
+            receipt: None,
+            message: Box::new(Message::KeyboardActivated(success)),
+        });
+        let pending = controller.driver.keyboard.as_ref().unwrap();
+        assert_eq!(pending.control, control);
+        assert!(pending.space && pending.started);
+        assert_eq!(controller.driver.phase, phase);
+        assert!(controller.driver.failure.is_empty());
+
+        controller.update(Message::Scoped {
+            generation: controller.driver.generation,
+            receipt: None,
+            message: Box::new(Message::KeyboardActivated(success)),
+        });
+        assert!(controller.driver.keyboard.is_none());
+        assert_eq!(controller.driver.running(), success);
+        if success {
+            assert_eq!(controller.driver.phase, phase);
+            assert!(controller.driver.failure.is_empty());
+        } else {
+            assert_eq!(controller.driver.phase, Phase::Failed);
+            assert_eq!(
+                controller.driver.failure,
+                format!("Keyboard traversal or activation failed for {control}")
+            );
+        }
+    }
+}
+
+#[test]
 fn typed_capacity_commands_reject_duplicates_and_wrong_scenario() {
     use crate::generated::{IntegrationControlKind as Kind, IntegrationControlReceipt};
     for sequence in [1, 2] {

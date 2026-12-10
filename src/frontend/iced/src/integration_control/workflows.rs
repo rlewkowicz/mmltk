@@ -2997,7 +2997,11 @@ impl State {
                 return;
             }
         });
-        if !click(input) {
+        if let Step::PrecisionSelect(_, stage) = step {
+            driver.activate_with_keyboard(control, stage % 2 == 0);
+        } else if matches!(step, Step::CloseSample | Step::ValidationOriginal) {
+            driver.activate_with_keyboard(control, step == Step::ValidationOriginal);
+        } else if !click(input) {
             driver.fail("Workflow pointer dispatch failed");
         }
     }
@@ -5010,7 +5014,7 @@ fn precision_suffix(precision: crate::generated::ComputePrecision) -> &'static s
 struct GpuLayout {
     feature: FeatureId,
     stage: &'static str,
-    bounds: std::collections::BTreeMap<String, Rectangle>,
+    bounds: std::collections::BTreeMap<String, (Rectangle, bool)>,
 }
 impl GpuLayout {
     fn new(feature: FeatureId, stage: &'static str) -> Self {
@@ -5038,13 +5042,31 @@ impl iced::advanced::widget::Operation<RootMessage> for GpuLayout {
         ] {
             let control = format!("{}.{suffix}", gpu_name(self.feature));
             if id == Some(&iced::advanced::widget::Id::from(control.clone())) {
-                self.bounds.insert(control, bounds);
+                self.bounds.insert(control, (bounds, false));
             }
         }
     }
+    fn focusable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: Rectangle,
+        _: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        if let Some((actual, eligible)) = id.and_then(|id| self.bounds.get_mut(&id.to_string())) {
+            *eligible = *actual == bounds;
+        }
+    }
     fn finish(&self) -> iced::advanced::widget::operation::Outcome<RootMessage> {
-        for (control, bounds) in &self.bounds {
+        for (control, (bounds, eligible)) in &self.bounds {
             reporting::emit(|sink| {
+                if self.stage == "light" && control.contains(".precision.") {
+                    sink.record(
+                        "integration.workflow_precision_focus",
+                        control,
+                        "editable",
+                        [f64::from(u8::from(*eligible)), 0.0, 0.0, 0.0],
+                    );
+                }
                 sink.record(
                     "integration.workflow_gpu_layout",
                     control,

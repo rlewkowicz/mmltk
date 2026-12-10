@@ -692,6 +692,7 @@ void BrowserAudit::audit_dataset_geometry(std::uint64_t key) {
    continue;
   if (recovery != dataset_paints.end()) {
    const auto& c = recovery->second;
+   valid = valid && std::abs(c.font[0] - b.font[0]) < 0.1 && std::abs(c.font[1] - b.font[1]) < 0.1;
    const double recovery_lines = c.label[3] / b.font[1];
    valid = valid && std::abs(c.bounds[0] - a.bounds[0]) < 0.1 && recovery_lines >= 1.0 - 0.01 && std::abs(recovery_lines - std::round(recovery_lines)) < 0.01;
    if (dataset_draw_rows.contains("train.dataset.coconut.recover_dropped_masks")) {
@@ -912,6 +913,11 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
   validation_saved_samples.push_back(record);
  } else if (event == "integration.workflow_gpu_layout") {
   workflow_gpu_layout[{record.value("detail", ""), record.value("control", "")}] = {numeric(record, "a"), numeric(record, "b"), numeric(record, "c"), numeric(record, "d")};
+ } else if (event == "integration.workflow_precision_focus") {
+  workflow_precision_focus[record.value("control", "")] = numeric(record, "a") == 1.0;
+ } else if (event == "integration.workflow_keyboard") {
+  const auto key = record.value("detail", "");
+  if (key == "Space" || key == "Enter") workflow_keyboard[record.value("control", "")] = key;
  } else if (event == "integration.workflow_precision_selected") {
   if (numeric(record, "a") > 0 && numeric(record, "b") == 1) workflow_precision_selected[record.value("control", "")].insert(record.value("detail", ""));
  } else if (event == "integration.workflow_gpu_selected") {
@@ -1294,7 +1300,8 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
   if (record.value("detail", "") == "native-settled")
    benchmark_choices.insert_or_assign(scalar(record, "a"), std::pair{record.value("control", ""), std::array{numeric(record, "a"), numeric(record, "b"), numeric(record, "c"), numeric(record, "d")}});
  } else if (event == "integration.benchmark_click") {
-  if (record.value("detail", "") == "real-click" && numeric(record, "b") == 1.0) benchmark_clicks.insert_or_assign(scalar(record, "a"), record.value("control", ""));
+  const auto index = scalar(record, "a");
+  if (record.value("detail", "") == (index == 2U || index == 3U ? "keyboard" : "real-click") && numeric(record, "b") == 1.0) benchmark_clicks.insert_or_assign(index, record.value("control", ""));
  } else if (event == "integration.benchmark_visibility") {
   if (record.value("detail", "") == "current-tree")
    benchmark_visibility.insert_or_assign(
@@ -2367,6 +2374,7 @@ bool BrowserAudit::benchmark_choices_complete() const {
   if ((index >= 1U && index <= 9U) || changed) {
    const auto clicked = benchmark_clicks.find(index);
    if (clicked == benchmark_clicks.end() || clicked->second != control) return false;
+   if ((index == 2U || index == 3U) && !workflow_keyboard.contains(control)) return false;
   }
   for (std::size_t choice = 0; choice != benchmark_controls.size(); ++choice) {
    const auto visible = benchmark_visibility.find({index, benchmark_controls[choice]});
@@ -2517,6 +2525,10 @@ bool BrowserAudit::workflow_gpus_complete() const {
     for (const auto* precision : {"fp32", "fp16", "bf16"}) {
      const auto control = workflow_gpu_layout.find({stage, name + ".precision." + precision});
      if (control == workflow_gpu_layout.end()) return false;
+     const auto id = name + ".precision." + precision;
+     const bool editable = selected_precision->second.contains(precision);
+     const auto focus = workflow_precision_focus.find(id);
+     if (focus == workflow_precision_focus.end() || focus->second != editable || (editable && !workflow_keyboard.contains(id))) return false;
      const auto radio = bounds(control->second);
      if (!radio.valid() || !b.contains_horizontally(radio) || radio.y < previous_bottom || radio.y + radio.height > b.y + b.height) return false;
      previous_bottom = radio.y + radio.height;

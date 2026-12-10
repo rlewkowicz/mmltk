@@ -564,6 +564,7 @@ impl Requests {
                                 | Message::PrimaryActionMeasure { .. }
                                 | Message::PrimaryActionMeasured { .. }
                                 | Message::ChartInputDelivered(_)
+                                | Message::KeyboardActivated(_)
                         ),
                     }
             }

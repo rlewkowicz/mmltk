@@ -1,5 +1,5 @@
 use crate::fluent_theme::{CONTROL_GAP, Element, Theme, button_secondary};
-use iced::widget::{Button, Checkbox, Grid, button, checkbox, text};
+use iced::widget::{Button, Checkbox, Grid, Radio, button, checkbox, radio, text};
 use iced::{Fill, Length};
 
 /// Reflow only the measured child positions. Drafts, focus and pointer custody
@@ -47,6 +47,27 @@ pub(crate) fn selected_cell<'a, M: Clone + 'a>(
         crate::fluent_theme::button_primary
     } else {
         button_secondary
+    })
+}
+
+/// Workflow radios retain their press-time acknowledgement for unavailable edits.
+pub(crate) fn radio_choice<'a, M: Clone + 'a>(
+    id: impl Into<iced::widget::Id>,
+    label: &str,
+    selected: bool,
+    action: Option<M>,
+    ignored: M,
+) -> Radio<'a, M, Theme> {
+    let enabled = action.is_some();
+    radio(label, true, Some(selected), move |_| {
+        action.unwrap_or(ignored)
+    })
+    .id(id)
+    .focusable(enabled)
+    .style(if enabled {
+        iced_fluent_theme::radio::default
+    } else {
+        iced_fluent_theme::radio::disabled
     })
 }
 
