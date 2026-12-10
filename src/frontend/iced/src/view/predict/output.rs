@@ -2,11 +2,11 @@ use crate::fluent_theme::Element;
 use crate::generated::{
     PredictionCompiledSampling as Compiled, PredictionVideoSaving as Video, SourceKind,
 };
+use crate::view::shared::controls;
 use crate::view::workflow::fields;
-use iced::widget::{button, column, container, radio};
+use iced::widget::column;
 #[derive(Debug, Clone)]
 pub enum Message {
-    Ignore,
     Single(bool),
     CompiledEnabled(bool),
     CompiledMode(Compiled),
@@ -67,28 +67,19 @@ pub fn view<'a>(
     let mut total_constraint = crate::generated::constraint_workflowspredictsavingcompiledtotal();
     total_constraint.maximum = count.map(|value| value as f64);
     let compiled = column![
-        container(radio(
-            "Percent %",
-            Compiled::Percent,
-            Some(saving.compiledmode),
-            move |value| if enabled {
-                Message::CompiledMode(value)
-            } else {
-                Message::Ignore
-            }
-        ))
-        .id("predict.save.percent"),
-        container(radio(
-            "Total",
-            Compiled::Total,
-            Some(saving.compiledmode),
-            move |value| if enabled {
-                Message::CompiledMode(value)
-            } else {
-                Message::Ignore
-            }
-        ))
-        .id("predict.save.total"),
+        controls::grid(85.0, 2)
+            .push(controls::selected_cell(
+                "predict.save.percent",
+                "Percent",
+                saving.compiledmode == Compiled::Percent,
+                enabled.then_some(Message::CompiledMode(Compiled::Percent))
+            ))
+            .push(controls::selected_cell(
+                "predict.save.total",
+                "Total",
+                saving.compiledmode == Compiled::Total,
+                enabled.then_some(Message::CompiledMode(Compiled::Total))
+            )),
         crate::view::shared::disclosure(
             "predict.save.percent.value",
             saving.compiledmode == Compiled::Percent,
@@ -111,43 +102,33 @@ pub fn view<'a>(
                 Message::Total
             )
         ),
-        container(
-            button("Inspect dataset count").on_press_maybe(
-                (enabled
-                    && !draft.source.compiledpath.is_empty()
-                    && !model
-                        .predict_snapshot
-                        .as_ref()
-                        .is_some_and(|s| s.inspection.active))
-                .then(|| Message::Inspect(draft.source.compiledpath.clone()))
-            )
+        controls::action_cell(
+            "Inspect dataset count",
+            (enabled
+                && !draft.source.compiledpath.is_empty()
+                && !model
+                    .predict_snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.inspection.active))
+            .then(|| Message::Inspect(draft.source.compiledpath.clone()))
         )
         .id("predict.save.inspect"),
     ]
     .spacing(crate::view::workflow::FIELD_SPACING);
     let video = column![
-        container(radio(
-            "Samples",
-            Video::Samples,
-            Some(saving.videomode),
-            move |value| if enabled {
-                Message::VideoMode(value)
-            } else {
-                Message::Ignore
-            }
-        ))
-        .id("predict.save.video.samples"),
-        container(radio(
-            "Full",
-            Video::Full,
-            Some(saving.videomode),
-            move |value| if enabled {
-                Message::VideoMode(value)
-            } else {
-                Message::Ignore
-            }
-        ))
-        .id("predict.save.video.full"),
+        controls::grid(85.0, 2)
+            .push(controls::selected_cell(
+                "predict.save.video.samples",
+                "Samples",
+                saving.videomode == Video::Samples,
+                enabled.then_some(Message::VideoMode(Video::Samples))
+            ))
+            .push(controls::selected_cell(
+                "predict.save.video.full",
+                "Full video",
+                saving.videomode == Video::Full,
+                enabled.then_some(Message::VideoMode(Video::Full))
+            )),
         crate::view::shared::disclosure(
             "predict.save.video.count",
             saving.videomode == Video::Samples,
@@ -163,25 +144,27 @@ pub fn view<'a>(
     .spacing(crate::view::workflow::FIELD_SPACING);
     column![
         crate::view::shared::disclosure(
-            "predict.save.image",
+            "predict.save.image.section",
             draft.source.kind == SourceKind::SingleImage,
-            fields::toggle(
+            controls::toggle_cell(
                 "Save sample",
                 saving.singleenabled,
                 enabled,
                 Message::Single
             )
+            .id("predict.save.image")
         ),
         crate::view::shared::disclosure(
-            "predict.save.compiled",
+            "predict.save.compiled.section",
             draft.source.kind == SourceKind::CompiledDataset,
             column![
-                fields::toggle(
+                controls::toggle_cell(
                     "Save samples",
                     saving.compiledenabled,
                     enabled,
                     Message::CompiledEnabled
-                ),
+                )
+                .id("predict.save.compiled"),
                 crate::view::shared::disclosure(
                     "predict.save.compiled.options",
                     saving.compiledenabled,
@@ -191,15 +174,16 @@ pub fn view<'a>(
             .spacing(crate::view::workflow::FIELD_SPACING)
         ),
         crate::view::shared::disclosure(
-            "predict.save.video",
+            "predict.save.video.section",
             draft.source.kind == SourceKind::VideoFile,
             column![
-                fields::toggle(
+                controls::toggle_cell(
                     "Save video",
                     saving.videoenabled,
                     enabled,
                     Message::VideoEnabled
-                ),
+                )
+                .id("predict.save.video"),
                 crate::view::shared::disclosure(
                     "predict.save.video.options",
                     saving.videoenabled,
@@ -216,7 +200,7 @@ pub fn update(
     settings: &mut crate::view::settings::SettingsModel,
     message: Message,
 ) -> Result<crate::view::settings::EditSchedule, String> {
-    if matches!(message, Message::Ignore | Message::Inspect(_)) {
+    if matches!(message, Message::Inspect(_)) {
         return Err("Not a prediction saving edit".into());
     }
     settings.edit(
@@ -246,7 +230,7 @@ pub fn update(
             Message::Samples(value) => {
                 crate::generated::edit_workflowspredictsavingvideosamples(draft, value)
             }
-            Message::Ignore | Message::Inspect(_) => unreachable!("non-edit message was excluded"),
+            Message::Inspect(_) => unreachable!("non-edit message was excluded"),
         },
     )
 }

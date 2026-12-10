@@ -10,14 +10,13 @@ pub fn rgb_resize_method<'a, Message: Clone + 'a>(
     perceptual_downscale: Option<bool>,
     enabled: bool,
     changed: impl Fn(crate::generated::RgbResizeMethod, bool) -> Message + Copy + 'a,
-    ignored: Message,
 ) -> Element<'a, Message> {
     use crate::generated::RgbResizeMethod;
     let selected = (
         selected,
         selected == RgbResizeMethod::Native && perceptual_downscale == Some(true),
     );
-    let mut choices = column![text("Resize method").size(12)].spacing(super::FIELD_SPACING);
+    let mut choices = controls::grid(111.0, 2);
     for (suffix, label, method, perceptual) in [
         ("native", "AVIR", RgbResizeMethod::Native, false),
         (
@@ -42,28 +41,16 @@ pub fn rgb_resize_method<'a, Message: Clone + 'a>(
         if perceptual && perceptual_downscale.is_none() {
             continue;
         }
-        let ignored = ignored.clone();
-        choices = choices.push(
-            iced::widget::container(
-                iced::widget::radio(label, (method, perceptual), Some(selected), move |value| {
-                    if enabled {
-                        changed(value.0, value.1)
-                    } else {
-                        ignored.clone()
-                    }
-                })
-                .style(move |theme, status| {
-                    if enabled {
-                        iced_fluent_theme::radio::default(theme, status)
-                    } else {
-                        iced_fluent_theme::radio::disabled(theme, status)
-                    }
-                }),
-            )
-            .id(format!("{id}.{suffix}")),
-        );
+        choices = choices.push(controls::selected_cell(
+            format!("{id}.{suffix}"),
+            label,
+            selected == (method, perceptual),
+            enabled.then(|| changed(method, perceptual)),
+        ));
     }
-    choices.into()
+    column![text("Resize method").size(12), choices]
+        .spacing(super::FIELD_SPACING)
+        .into()
 }
 
 pub fn numeric_grid<'a, Message>() -> iced::widget::Grid<'a, Message, crate::fluent_theme::Theme> {

@@ -4,13 +4,30 @@ use crate::generated::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Training,
+    Evaluation,
+    Performance,
+}
+impl Group {
+    pub const ALL: [Self; 3] = [Self::Training, Self::Evaluation, Self::Performance];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Training => "Training",
+            Self::Evaluation => "Evaluation",
+            Self::Performance => "Performance",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Chart {
     Loss,
+    LearningRate,
+    Errors,
     Ap,
     AverageRecall,
     Confidence,
-    LearningRate,
-    Errors,
     Area,
     Throughput,
     Gpu,
@@ -18,11 +35,11 @@ pub enum Chart {
 impl Chart {
     pub const ALL: [Self; 9] = [
         Self::Loss,
+        Self::LearningRate,
+        Self::Errors,
         Self::Ap,
         Self::AverageRecall,
         Self::Confidence,
-        Self::LearningRate,
-        Self::Errors,
         Self::Area,
         Self::Throughput,
         Self::Gpu,
@@ -40,11 +57,21 @@ impl Chart {
             Self::Gpu => "GPU",
         }
     }
+    pub fn group(self) -> Group {
+        match self {
+            Self::Loss | Self::LearningRate | Self::Errors => Group::Training,
+            Self::Ap | Self::AverageRecall | Self::Confidence | Self::Area => Group::Evaluation,
+            Self::Throughput | Self::Gpu => Group::Performance,
+        }
+    }
     pub fn loss(self) -> bool {
         self == Self::Loss
     }
     pub fn main(self) -> bool {
-        Self::ALL[..5].contains(&self)
+        matches!(
+            self,
+            Self::Loss | Self::LearningRate | Self::Ap | Self::AverageRecall | Self::Confidence
+        )
     }
     pub fn performance(self) -> bool {
         matches!(self, Self::Throughput | Self::Gpu)

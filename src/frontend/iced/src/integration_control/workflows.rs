@@ -129,6 +129,8 @@ pub(super) enum Step {
     TrainAspect,
     ChartBounds,
     ChartTile(u8),
+    ChartTilePage(u8),
+    ChartFirstPage,
     ChartLegend,
     ChartLegendPending,
     ChartLegendChanged,
@@ -158,6 +160,13 @@ pub(super) enum Step {
     ChartAspect(u8),
     ChartAspectReady(u8),
     PerformanceSelector,
+    AdditionalGroup(u8),
+    AdditionalToggle(u8),
+    PerformanceGroup,
+    PerformanceBounds,
+    AllChartPage(u8),
+    AllChartTile(u8),
+    PerformancePage(u8),
     PerformanceToggle(u8),
     PerformanceClose,
     PerformanceExpand(u8),
@@ -199,6 +208,8 @@ pub(super) enum Step {
     Predict,
     Source(u8),
     SourceReady(u8),
+    SourceFields(u8, u8),
+    SourceOptions(u8),
     ResizeMethod(u8),
     ResizeMethodReady(u8),
     InspectPrediction,
@@ -695,7 +706,7 @@ impl TrainingFixture {
                     snapshot.trainexecution.aggregateroundimages
                 )),
                 self.metrics
-                    .view(820.0, 820.0, 265.0)
+                    .view(820.0, 820.0, 444.0)
                     .map(super::Message::TrainingFixture)
             ]
             .spacing(8),
@@ -718,7 +729,7 @@ impl State {
                 page = page.push(
                     fixture
                         .metrics
-                        .view(820.0, 820.0, 265.0)
+                        .view(820.0, 820.0, 444.0)
                         .map(move |message| {
                             RootMessage::Integration(super::Message::Scoped {
                                 generation,
@@ -1132,7 +1143,9 @@ mod tests {
         let mut fixture = super::TrainingFixture::new(&model).unwrap();
         fixture
             .metrics
-            .update(crate::view::metrics::Message::Selector);
+            .update(crate::view::metrics::Message::Selector(
+                crate::view::metrics::Selector::Sources,
+            ));
         let run = fixture.saved_run.run.as_ref().unwrap();
         let request = &run.configuration;
         use crate::generated::{
@@ -2544,6 +2557,18 @@ impl State {
             });
             return;
         }
+        if let Step::SourceFields(source, field) = step {
+            if (bounds.width > 0.0 && bounds.height > 0.0) != (source == field) {
+                driver.fail("Prediction must show exactly the selected source path field");
+                return;
+            }
+            driver.phase = Phase::Workflows(if field == 2 {
+                Step::SourceOptions(source)
+            } else {
+                Step::SourceFields(source, field + 1)
+            });
+            return;
+        }
         if step == Step::ChartAbsent {
             if bounds.width > 0.0 || bounds.height > 0.0 {
                 driver.fail("Hidden chart remains mounted in the rendered dashboard");
@@ -2603,9 +2628,11 @@ impl State {
                 }
                 return;
             }
-            Step::ChartBounds | Step::ExpandedBounds => {
+            Step::ChartBounds | Step::ExpandedBounds | Step::PerformanceBounds => {
                 self.chart_bounds = bounds;
-                driver.phase = Phase::Workflows(if step == Step::ExpandedBounds {
+                driver.phase = Phase::Workflows(if step == Step::PerformanceBounds {
+                    Step::AllChartPage(0)
+                } else if step == Step::ExpandedBounds {
                     Step::ExpandedChart
                 } else {
                     Step::ChartTile(0)
@@ -2655,8 +2682,8 @@ impl State {
                 });
                 return;
             }
-            Step::ChartTile(_) | Step::ExpandedChart => {
-                let index = if let Step::ChartTile(index) = step {
+            Step::ChartTile(_) | Step::AllChartTile(_) | Step::ExpandedChart => {
+                let index = if let Step::ChartTile(index) | Step::AllChartTile(index) = step {
                     index
                 } else {
                     0
@@ -2683,6 +2710,31 @@ impl State {
                     );
                     driver.phase = Phase::Workflows(Step::ChartSettle(Retention::Expanded));
                 } else {
+                    let columns = crate::view::metrics::Component::plot_columns(region.width);
+                    let gap = crate::fluent_theme::CONTROL_GAP;
+                    let tile_width = (region.width - gap * (columns - 1) as f32) / columns as f32;
+                    let expected_x =
+                        region.x + (usize::from(index) % columns) as f32 * (tile_width + gap);
+                    if (bounds.width - tile_width).abs() > 1.0
+                        || (bounds.x - expected_x).abs() > 1.0
+                    {
+                        driver.fail("Training chart does not occupy its reading-order column");
+                        return;
+                    }
+                    if matches!(step, Step::AllChartTile(_)) {
+                        completed(
+                            &format!("all_chart_tile_{index}"),
+                            [index as f64, bounds.width as f64, bounds.height as f64, 0.0],
+                        );
+                        driver.phase = Phase::Workflows(
+                            if usize::from(index) + 1 < crate::view::metrics::Chart::ALL.len() {
+                                Step::AllChartPage(index + 1)
+                            } else {
+                                Step::PerformancePage(0)
+                            },
+                        );
+                        return;
+                    }
                     completed(
                         &format!("chart_tile_{index}"),
                         [index as f64, bounds.width as f64, bounds.height as f64, 0.0],
@@ -2694,9 +2746,9 @@ impl State {
                                 .filter(|chart| chart.main())
                                 .count()
                         {
-                            Step::ChartTile(index + 1)
+                            Step::ChartTilePage(index + 1)
                         } else {
-                            Step::ChartLegend
+                            Step::ChartFirstPage
                         },
                     );
                 }
@@ -2846,6 +2898,10 @@ impl State {
             Step::PrecisionSelect(feature, stage) => Step::PrecisionReady(feature, stage),
             Step::ExpandChart => Step::ExpandedBounds,
             Step::BackToCharts => Step::ChartSettle(Retention::Back),
+            Step::ChartTilePage(index) => Step::ChartTile(index),
+            Step::AllChartPage(index) => Step::AllChartTile(index),
+            Step::ChartFirstPage => Step::ChartLegend,
+            Step::PerformancePage(index) => Step::PerformanceExpand(index),
             Step::ChartSelector => Step::ChartHide,
             Step::ChartHide => Step::ChartSettle(Retention::Hidden),
             Step::ChartShow => Step::ChartCloseSelector,
@@ -2853,7 +2909,11 @@ impl State {
             Step::ChartLeave => Step::ChartAway,
             Step::ChartReturn => Step::ChartSettle(Retention::Navigation),
             Step::ChartAspect(index) => Step::ChartAspectReady(index),
-            Step::PerformanceSelector => Step::PerformanceToggle(0),
+            Step::PerformanceSelector => Step::AdditionalGroup(0),
+            Step::AdditionalGroup(index) => Step::AdditionalToggle(index),
+            Step::AdditionalToggle(0) => Step::AdditionalGroup(1),
+            Step::AdditionalToggle(_) => Step::PerformanceGroup,
+            Step::PerformanceGroup => Step::PerformanceToggle(0),
             Step::PerformanceToggle(index)
                 if (index as usize + 1)
                     < crate::view::metrics::Chart::ALL
@@ -2864,7 +2924,7 @@ impl State {
                 Step::PerformanceToggle(index + 1)
             }
             Step::PerformanceToggle(_) => Step::PerformanceClose,
-            Step::PerformanceClose => Step::PerformanceExpand(0),
+            Step::PerformanceClose => Step::PerformanceBounds,
             Step::PerformanceExpand(index) => Step::Pixels(Picture::Performance, index),
             Step::PerformanceBack(index)
                 if (index as usize + 1)
@@ -2873,7 +2933,7 @@ impl State {
                         .filter(|chart| chart.performance())
                         .count() =>
             {
-                Step::PerformanceExpand(index + 1)
+                Step::PerformancePage(index + 1)
             }
             Step::PerformanceBack(_) => Step::PerformanceResetSelector,
             Step::PerformanceResetSelector => Step::PerformanceReset,
@@ -3297,7 +3357,7 @@ impl State {
                     return Task::none();
                 };
                 fixture.prepare_stage(0);
-                self.workflow_control(widgets, driver, "train.metrics.charts")
+                self.workflow_control(widgets, driver, "train.metrics.sources")
             }
             Step::TrainingFixture(index) => {
                 if self.source_fixture.is_none() {
@@ -3587,9 +3647,75 @@ impl State {
                 driver,
                 crate::view::navigation::stable_id(FeatureId::Train),
             ),
-            Step::ChartBounds | Step::ExpandedBounds => {
+            Step::ChartBounds | Step::ExpandedBounds | Step::PerformanceBounds => {
                 self.workflow_control(widgets, driver, "train.metrics.plot")
             }
+            Step::ChartTilePage(_)
+            | Step::AllChartPage(_)
+            | Step::ChartFirstPage
+            | Step::PerformancePage(_) => {
+                use crate::view::metrics::{Chart, Component};
+                let count = Chart::ALL.into_iter().filter(|chart| chart.main()).count();
+                let (position, total, next) = match step {
+                    Step::AllChartPage(index) => (
+                        usize::from(index),
+                        Chart::ALL.len(),
+                        Step::AllChartTile(index),
+                    ),
+                    Step::ChartTilePage(index) => {
+                        (usize::from(index), count, Step::ChartTile(index))
+                    }
+                    Step::PerformancePage(index) => (
+                        Chart::ALL.len() - 2 + usize::from(index),
+                        Chart::ALL.len(),
+                        Step::PerformanceExpand(index),
+                    ),
+                    _ => (0, count, Step::ChartLegend),
+                };
+                let capacity =
+                    Component::page_capacity(self.chart_bounds.width, self.chart_bounds.height);
+                if total <= capacity
+                    || matches!(step, Step::ChartTilePage(_) | Step::AllChartPage(_))
+                        && position % capacity != 0
+                {
+                    self.workflow_step(driver, next)
+                } else {
+                    self.workflow_control(
+                        widgets,
+                        driver,
+                        format!("train.metrics.page.{}", position / capacity),
+                    )
+                }
+            }
+            Step::AdditionalGroup(index) => self.workflow_control(
+                widgets,
+                driver,
+                if index == 0 {
+                    "train.metrics.group.Training"
+                } else {
+                    "train.metrics.group.Evaluation"
+                },
+            ),
+            Step::AdditionalToggle(index) => self.workflow_control(
+                widgets,
+                driver,
+                if index == 0 {
+                    "train.metrics.visible.Errors"
+                } else {
+                    "train.metrics.visible.Area"
+                },
+            ),
+            Step::PerformanceGroup => {
+                self.workflow_control(widgets, driver, "train.metrics.group.Performance")
+            }
+            Step::AllChartTile(index) => self.workflow_control(
+                widgets,
+                driver,
+                format!(
+                    "train.metrics.chart.{:?}",
+                    crate::view::metrics::Chart::ALL[usize::from(index)]
+                ),
+            ),
             Step::ChartTile(index) => {
                 let chart = crate::view::metrics::Chart::ALL
                     .into_iter()
@@ -4178,6 +4304,18 @@ impl State {
             {
                 self.generation = prediction.map_or(0, |value| value.operation.generationfrontier);
                 self.saving_redraw_ready = true;
+                self.workflow_step(driver, Step::SourceFields(index, 0))
+            }
+            Step::SourceFields(_, field) if widgets.begin_location() => {
+                let id = [
+                    crate::generated::constraint_workflowspredictsourcecompiledpath(),
+                    crate::generated::constraint_workflowspredictsourcesingleimagepath(),
+                    crate::generated::constraint_workflowspredictsourcevideofilepath(),
+                ][usize::from(field)]
+                .stable_field_id;
+                locate(id.to_string(), driver.generation)
+            }
+            Step::SourceOptions(index) => {
                 if index == 1 {
                     return self.workflow_step(driver, Step::ResizeMethod(0));
                 }
@@ -4766,10 +4904,9 @@ impl iced::advanced::widget::Operation<RootMessage> for ValidationLayout {
     }
     fn text(&mut self, _id: Option<&iced::advanced::widget::Id>, _bounds: Rectangle, text: &str) {
         if [
-            "Groundtruth",
+            "Ground truth",
             "Detections",
-            "Display confidence",
-            "Preview only",
+            "Display confidence (preview only)",
         ]
         .contains(&text)
         {

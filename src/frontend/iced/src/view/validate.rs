@@ -1,18 +1,17 @@
-use crate::view::shared::status_text;
+use crate::view::shared::{controls, status_text};
 pub mod results;
 pub mod samples;
 // CLEANUP-IGNORE: Validate declares the concrete dependencies required by its independent Iced component.
 use crate::fluent_theme::Element;
 use crate::presentation_surface::Surface;
 use crate::view_model::ApplicationModel;
-use iced::widget::{button, column, container, text};
+use iced::widget::{column, container, text};
 
 #[derive(Debug, Clone)]
 pub enum Message {
     Deployment(crate::view::shared::deployment::Message),
     Gpu(crate::view::workflow::gpu::Message),
     Output(crate::view::workflow::output::Message),
-    Loading(crate::view::workflow::loading::Message),
     Lanes(i32),
     StartRequested,
     StopRequested,
@@ -78,28 +77,29 @@ impl Component {
             .draft
             .as_ref()
             .map(|settings| &settings.workflows.validate);
-        let relevant_dialogs =
-            [crate::generated::constraint_workflowsvalidaterequestcompiledpath().stable_field_id];
-        let dialogs = model
+        let dataset_field =
+            crate::generated::constraint_workflowsvalidaterequestcompiledpath().stable_field_id;
+        let dataset_override = draft.map_or("", |value| value.request.compiledpath.as_str());
+        let source_path = if dataset_override.is_empty() {
+            model
+                .settings_snapshot
+                .as_ref()
+                .map_or("", |snapshot| snapshot.validationsource.as_str())
+        } else {
+            dataset_override
+        };
+        let browse = model
             .workflow
             .dialogs(crate::generated::FeatureId::Validate)
-            .filter(|fact| relevant_dialogs.contains(&fact.stable_field_id))
-            .fold(column![].spacing(6), |column, fact| {
-                column.push(
-                    container(
-                        button("Open Dataset")
-                            .style(crate::fluent_theme::button_primary)
-                            .on_press_maybe(
-                                model
-                                    .file_dialog_open_available(
-                                        fact,
-                                        crate::generated::FeatureId::Validate,
-                                    )
-                                    .then_some(Message::DialogRequested(fact.stable_field_id)),
-                            ),
-                    )
-                    .id(format!("dialog.{}", fact.stable_field_id)),
+            .find(|fact| fact.stable_field_id == dataset_field)
+            .map(|fact| {
+                controls::action_cell(
+                    "Choose dataset",
+                    model
+                        .file_dialog_open_available(fact, crate::generated::FeatureId::Validate)
+                        .then_some(Message::DialogRequested(dataset_field)),
                 )
+                .id(format!("dialog.{dataset_field}"))
             });
         let progress = crate::view::workflow::progress::compute(
             model
@@ -139,22 +139,22 @@ impl Component {
             crate::view::shared::identified(
                 "validate.card.inputs",
                 crate::view::shared::card(
-                    "Validation",
+                    "Validation dataset",
                     "",
                     column![
-                        status_text(
-                            draft
-                                .filter(|value| !value.request.compiledpath.is_empty())
-                                .map(|value| value.request.compiledpath.as_str())
-                                .or_else(|| model
-                                    .settings_snapshot
-                                    .as_ref()
-                                    .map(|value| value.validationsource.as_str()))
-                                .filter(|path| !path.is_empty())
-                                .unwrap_or("No dataset selected")
-                        )
+                        text(if dataset_override.is_empty() {
+                            "Training validation split"
+                        } else {
+                            "Dataset override"
+                        })
                         .size(12),
-                        dialogs,
+                        status_text(if source_path.is_empty() {
+                            "No dataset selected"
+                        } else {
+                            source_path
+                        })
+                        .size(12),
+                        browse,
                         progress,
                     ]
                     .spacing(crate::view::workflow::FIELD_SPACING)
@@ -233,15 +233,9 @@ impl Component {
             base.into()
         };
         let advanced = crate::view::shared::card(
-            "Advanced",
-            "Adjust validation and preview options.",
+            "Validation settings",
+            "",
             column![
-                crate::view::workflow::loading::view(
-                    crate::generated::FeatureId::Validate,
-                    settings,
-                    settings_edit_available
-                )
-                .map(Message::Loading),
                 crate::view::workflow::fields::numeric_grid()
                     .push(crate::view::workflow::fields::number_u64(
                         "Batch size",
@@ -262,20 +256,14 @@ impl Component {
                         crate::generated::constraint_workflowsvalidaterequestlanes(),
                         settings_edit_available,
                         Message::Lanes
+                    ))
+                    .push(crate::view::workflow::fields::decimal_f32(
+                        "Display confidence (preview only)",
+                        draft.map_or(0.4, |value| value.display.confidencethreshold),
+                        crate::generated::constraint_workflowsvalidatedisplayconfidencethreshold(),
+                        settings_edit_available,
+                        Message::DisplayConfidenceChanged,
                     )),
-                crate::view::workflow::fields::decimal_f32(
-                    "Display confidence",
-                    draft.map_or(0.4, |value| value.display.confidencethreshold),
-                    crate::generated::constraint_workflowsvalidatedisplayconfidencethreshold(),
-                    settings_edit_available,
-                    Message::DisplayConfidenceChanged,
-                ),
-                text("Preview only").size(12),
-                button("Stop").on_press_maybe(
-                    model
-                        .compute_stop_available(crate::generated::FeatureId::Validate)
-                        .then_some(Message::StopRequested),
-                ),
             ]
             .spacing(crate::view::workflow::FIELD_SPACING),
         );
@@ -333,13 +321,7 @@ impl Component {
                     crate::generated::edit_workflowsvalidaterequestlanes(draft, value)
                 })?,
             ),
-            Message::Loading(message) => {
-                Outcome::SettingsEdited(crate::view::workflow::loading::update(
-                    crate::generated::FeatureId::Validate,
-                    settings,
-                    message,
-                )?)
-            }
+
             Message::StartRequested => Outcome::StartRequested,
             Message::StopRequested => Outcome::StopRequested,
             // CLEANUP-IGNORE: Validate maps its dialog identity before the distinct model-card child outcome.

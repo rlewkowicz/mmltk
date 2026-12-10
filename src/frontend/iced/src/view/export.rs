@@ -1,7 +1,8 @@
 use crate::fluent_theme::Element;
 use crate::presentation_surface::Surface;
+use crate::view::shared::controls;
 use crate::view_model::ApplicationModel;
-use iced::widget::{button, column};
+use iced::widget::column;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -13,6 +14,7 @@ pub enum Message {
     Model(crate::view::workflow::model_card::Message),
     OnnxChanged(bool),
     TensorRtChanged(bool),
+    Packaging,
     OpsetChanged(i32),
     SimplifyChanged(bool),
     Workspace(crate::view::workspace::Message),
@@ -28,12 +30,14 @@ pub enum Outcome {
 }
 
 pub struct Component {
+    packaging_open: bool,
     model_card: crate::view::workflow::model_card::Component,
 }
 
 impl Default for Component {
     fn default() -> Self {
         Self {
+            packaging_open: false,
             model_card: crate::view::workflow::model_card::Component::new(
                 crate::generated::FeatureId::Export,
             ),
@@ -86,21 +90,28 @@ impl Component {
             crate::view::shared::identified(
                 "export.card.formats",
                 crate::view::shared::card(
-                    "Export",
-                    "Model artifacts, format, and output destination.",
+                    "Output formats",
+                    "",
                     column![
-                        crate::view::workflow::fields::toggle(
-                            "ONNX",
-                            draft.map_or(true, |value| value.exportonnx),
-                            settings_edit_available,
-                            Message::OnnxChanged
-                        ),
-                        crate::view::workflow::fields::toggle(
-                            "TensorRT",
-                            build_tensorrt,
-                            settings_edit_available,
-                            Message::TensorRtChanged
-                        ),
+                        controls::grid(92.0, 2)
+                            .push(
+                                controls::toggle_cell(
+                                    "ONNX",
+                                    draft.map_or(true, |value| value.exportonnx),
+                                    settings_edit_available,
+                                    Message::OnnxChanged
+                                )
+                                .id("export.format.onnx")
+                            )
+                            .push(
+                                controls::toggle_cell(
+                                    "TensorRT",
+                                    build_tensorrt,
+                                    settings_edit_available,
+                                    Message::TensorRtChanged
+                                )
+                                .id("export.format.tensorrt")
+                            ),
                         crate::view::workflow::progress::compute(operation),
                     ]
                     .spacing(crate::view::workflow::FIELD_SPACING)
@@ -149,7 +160,7 @@ impl Component {
                 settings_edit_available,
                 Message::OpsetChanged,
             ),
-            crate::view::workflow::fields::toggle(
+            controls::toggle_cell(
                 "Simplify ONNX",
                 draft.map_or_else(
                     || {
@@ -159,22 +170,25 @@ impl Component {
                 ),
                 settings_edit_available,
                 Message::SimplifyChanged,
-            ),
+            )
+            .id("export.simplify"),
         ]
         .spacing(crate::view::workflow::FIELD_SPACING);
-        let advanced = crate::view::shared::card(
-            "Advanced",
-            "Export precision, optimization, and packaging.",
-            column![
-                branch_advanced,
-                button("Stop").on_press_maybe(
-                    model
-                        .compute_stop_available(crate::generated::FeatureId::Export)
-                        .then_some(Message::StopRequested),
-                ),
-            ]
-            .spacing(crate::view::workflow::FIELD_SPACING),
-        );
+        let advanced = column![
+            controls::selected_cell(
+                "export.packaging",
+                "Advanced ONNX settings",
+                self.packaging_open,
+                Some(Message::Packaging)
+            ),
+            crate::view::shared::disclosure(
+                "export.packaging.options",
+                self.packaging_open,
+                crate::view::shared::card("ONNX packaging", "", branch_advanced)
+            ),
+        ]
+        .spacing(crate::view::workflow::FIELD_SPACING)
+        .into();
         let output_card = crate::view::workflow::output::view(
             crate::generated::FeatureId::Export,
             model,
@@ -205,6 +219,10 @@ impl Component {
         message: Message,
     ) -> Result<Option<Outcome>, String> {
         let outcome = match message {
+            Message::Packaging => {
+                self.packaging_open = !self.packaging_open;
+                return Ok(None);
+            }
             Message::Gpu(message) => Outcome::SettingsEdited(crate::view::workflow::gpu::update(
                 // CLEANUP-IGNORE: Page-specific GPU/output Message arms delegate editing to shared components using Export's native identity.
                 crate::generated::FeatureId::Export,

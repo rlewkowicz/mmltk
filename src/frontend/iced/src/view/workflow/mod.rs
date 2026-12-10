@@ -319,6 +319,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn editors_keep_focus_and_selection_only_while_their_key_exists() {
+        use iced::advanced::widget::Tree;
+        use iced::widget::text_input;
+        type InputState =
+            text_input::State<<iced::Renderer as iced::advanced::text::Renderer>::Paragraph>;
+        let mut tree = Tree::empty();
+        let rebuild = |tree: &mut Tree, keys: &[u8]| {
+            let mut column: Element<'_, String> =
+                iced::widget::keyed_column(keys.iter().map(|&key| {
+                    let field =
+                        iced::widget::TextInput::new("", "sample").on_input(std::convert::identity);
+                    (key, field.into())
+                }))
+                .into();
+            tree.diff(column.as_widget_mut());
+        };
+        let input = |child: &Tree| {
+            let editor = child.state.downcast_ref::<InputState>();
+            let selection = editor.cursor().selection(&text_input::Value::new("sample"));
+            (editor.is_focused(), selection)
+        };
+        rebuild(&mut tree, &[1]);
+        let editor = tree.children[0].state.downcast_mut::<InputState>();
+        editor.focus();
+        editor.select_range(1, 4);
+        for (keys, position) in [
+            (&[1][..], 0),
+            (&[2, 1, 3][..], 1),
+            (&[3, 2, 1][..], 2),
+            (&[1][..], 0),
+        ] {
+            rebuild(&mut tree, keys);
+            for (index, child) in tree.children.iter().enumerate() {
+                let expected = if index == position {
+                    (true, Some((1, 4)))
+                } else {
+                    (false, None)
+                };
+                assert_eq!(input(child), expected);
+            }
+        }
+        rebuild(&mut tree, &[4]);
+        assert_eq!(input(&tree.children[0]), (false, None));
+    }
+
+    #[test]
     fn keyed_regions_reconcile_empty_and_nested_widget_state() {
         let mut tree = iced::advanced::widget::Tree::empty();
         for count in [0, 2, 1, 0, 3, 0] {

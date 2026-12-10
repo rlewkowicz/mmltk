@@ -1,11 +1,12 @@
 use crate::fluent_theme::Element;
 use crate::generated::ProviderOfferIdentity;
 use crate::view::settings::{EditSchedule, SettingsModel};
-use crate::view::shared::status_text;
+use crate::view::shared::{controls, status_text};
 use crate::view_model::ApplicationModel;
 use iced::widget::{button, column, container, text};
 
 mod advanced;
+pub(crate) use advanced::RECIPE_OPTIONS_ID;
 pub(crate) mod dataset;
 mod lanes;
 pub mod output;
@@ -80,6 +81,8 @@ pub enum Outcome {
 
 #[derive(Default)]
 pub struct Component {
+    compile_options: bool,
+    recipe_options: bool,
     model_card: crate::view::workflow::model_card::Component,
     metrics: crate::view::metrics::Component,
 }
@@ -114,12 +117,8 @@ fn continuation_controls<'a>(
     enabled: bool,
 ) -> Element<'a, Message> {
     let scratch = train.is_some_and(|train| train.request.fromscratch);
-    let checkbox = container(
-        iced::widget::checkbox(scratch)
-            .label("From scratch")
-            .on_toggle_maybe(enabled.then_some(Message::FromScratch)),
-    )
-    .id(FROM_SCRATCH_ID);
+    let checkbox = controls::toggle_cell("From scratch", scratch, enabled, Message::FromScratch)
+        .id(FROM_SCRATCH_ID);
     let mut initialization = column![checkbox].spacing(crate::view::workflow::FIELD_SPACING);
     if scratch {
         initialization = initialization
@@ -132,33 +131,26 @@ fn continuation_controls<'a>(
     } else {
         ContinuationMode::Transfer
     };
-    let radio = |label, mode, available| {
-        iced::widget::radio(label, mode, Some(selected), Message::Continuation).style(
-            move |theme, status| {
-                if available {
-                    iced_fluent_theme::radio::default(theme, status)
-                } else {
-                    iced_fluent_theme::radio::disabled(theme, status)
-                }
-            },
-        )
-    };
-    let mut controls = column![
-        container(radio("Transfer", ContinuationMode::Transfer, enabled)).id(TRANSFER_ID),
-        container(radio(
-            "Resume",
-            ContinuationMode::Resume,
-            enabled
-                && current
-                && model
-                    .workflow
-                    .train_continuation
-                    .checkpoint()
-                    .is_some_and(|checkpoint| checkpoint.resumable)
+    let resumable = current
+        && model
+            .workflow
+            .train_continuation
+            .checkpoint()
+            .is_some_and(|checkpoint| checkpoint.resumable);
+    let choices = controls::grid(85.0, 2)
+        .push(controls::selected_cell(
+            TRANSFER_ID,
+            "Transfer",
+            !scratch && selected == ContinuationMode::Transfer,
+            enabled.then_some(Message::Continuation(ContinuationMode::Transfer)),
         ))
-        .id(RESUME_ID),
-    ]
-    .spacing(crate::view::workflow::FIELD_SPACING);
+        .push(controls::selected_cell(
+            RESUME_ID,
+            "Resume",
+            !scratch && selected == ContinuationMode::Resume,
+            (enabled && resumable).then_some(Message::Continuation(ContinuationMode::Resume)),
+        ));
+    let mut controls = column![choices].spacing(crate::view::workflow::FIELD_SPACING);
     if current {
         match &model.workflow.train_continuation.capability {
             crate::view_model::CheckpointCapability::Pending { .. } => {
@@ -221,6 +213,10 @@ impl Component {
                 model,
                 message,
             )?),
+            Message::Dataset(dataset::Message::Options) => {
+                self.compile_options = !self.compile_options;
+                return Ok(None);
+            }
             Message::FromScratch(value) => {
                 use crate::generated::{
                     ModelArtifactInputKind, ModelSelectionSource, SettingsFieldValue as Value,
@@ -285,6 +281,10 @@ impl Component {
                 dataset::Outcome::Compile => Outcome::CompileRequested,
                 dataset::Outcome::Stop => Outcome::DatasetStopRequested,
             },
+            Message::Advanced(advanced::Message::RecipeOptions) => {
+                self.recipe_options = !self.recipe_options;
+                return Ok(None);
+            }
             Message::Advanced(message) => {
                 let Some(schedule) = advanced::update(model, message)? else {
                     return Ok(None);
@@ -345,6 +345,8 @@ impl Component {
                         "{} ×{} · ${:.2}/hr · {}",
                         offer.gpuname, offer.gpucount, offer.hourlyprice, offer.location
                     )))
+                    .focusable()
+                    .id(format!("train.offer.{}", offer.offerid))
                     .on_press_maybe(
                         (settings_settled
                             && model.provider_select_available(&offer_identity(offer)))
@@ -377,6 +379,7 @@ impl Component {
                 model,
                 settings_edit_available,
                 settings_settled,
+                self.compile_options
             )
             .map(Message::Dataset),
             crate::view::workflow::primary_action(
@@ -410,9 +413,11 @@ impl Component {
             .training
             .as_ref()
             .filter(|run| run.local.active);
+        // Keep the established body-to-plot allocation, including height-limited
+        // portrait aspects. Opening a selector only reflows surrounding controls.
+        const DASHBOARD_HEIGHT_RESERVE: f32 = 140.0;
         let available_height = (body_height
-            - self.metrics.controls_height(chart_width)
-            - 64.0
+            - DASHBOARD_HEIGHT_RESERVE
             - if active_training.is_some() {
                 220.0
             } else {
@@ -444,8 +449,14 @@ impl Component {
             iced::widget::keyed_column([(
                 settings.recipe_model,
                 column![
-                    advanced::view(installed_train, settings, editable, model)
-                        .map(Message::Advanced),
+                    advanced::view(
+                        installed_train,
+                        settings,
+                        editable,
+                        model,
+                        self.recipe_options
+                    )
+                    .map(Message::Advanced),
                     crate::view::shared::deployment::view(
                         crate::generated::FeatureId::Train,
                         settings,
@@ -460,45 +471,50 @@ impl Component {
             "train.card.remote",
             crate::view::shared::card(
                 "Remote training",
-                "Offers and selected identities are retained from generated replies.",
+                "",
                 column![
-                    container(
-                        button("Find offers").on_press_maybe(
-                            (settings_settled && model.provider_query_available())
-                                .then_some(Message::QueryOffersRequested)
+                    controls::grid(96.0, 2)
+                        .push(
+                            controls::action_cell(
+                                "Find offers",
+                                (settings_settled && model.provider_query_available())
+                                    .then_some(Message::QueryOffersRequested)
+                            )
+                            .id("train.offers.find")
                         )
-                    )
-                    .id("train.offers.find"),
-                    container(
-                        button("Clear offers").on_press_maybe(
-                            model
-                                .provider_clear_available()
-                                .then_some(Message::ClearOffersRequested)
-                        )
-                    )
-                    .id("train.offers.clear"),
+                        .push(
+                            controls::action_cell(
+                                "Clear offers",
+                                model
+                                    .provider_clear_available()
+                                    .then_some(Message::ClearOffersRequested)
+                            )
+                            .id("train.offers.clear")
+                        ),
                     offers,
-                    container(
-                        button("Start remote").on_press_maybe(
-                            (settings_settled && model.remote_start_available())
-                                .then_some(Message::StartRemoteRequested)
+                    controls::grid(96.0, 2)
+                        .push(
+                            controls::action_cell(
+                                "Start remote",
+                                (settings_settled && model.remote_start_available())
+                                    .then_some(Message::StartRemoteRequested)
+                            )
+                            .id("train.remote.start")
                         )
-                    )
-                    .id("train.remote.start"),
-                    container(
-                        button("Stop remote").on_press_maybe(
-                            model
-                                .remote_stop_available()
-                                .then_some(Message::StopRemoteRequested)
-                        )
-                    )
-                    .id("train.remote.stop"),
-                    container(
-                        button("Retry reconciliation").on_press_maybe(
-                            model
-                                .remote_retry_available()
-                                .then_some(Message::RetryReconciliationRequested)
-                        )
+                        .push(
+                            controls::action_cell(
+                                "Stop remote",
+                                model
+                                    .remote_stop_available()
+                                    .then_some(Message::StopRemoteRequested)
+                            )
+                            .id("train.remote.stop")
+                        ),
+                    controls::action_cell(
+                        "Retry reconciliation",
+                        model
+                            .remote_retry_available()
+                            .then_some(Message::RetryReconciliationRequested)
                     )
                     .id("train.remote.retry_reconciliation"),
                 ]

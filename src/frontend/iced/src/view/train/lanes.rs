@@ -1,9 +1,9 @@
 use crate::fluent_theme::Element;
 use crate::generated::*;
 use crate::view::settings::{EditCadence, EditSchedule, SettingsModel};
-use crate::view::shared::{CardHeading, card_section};
+use crate::view::shared::{CardHeading, card_section, controls};
 use crate::view::workflow::fields;
-use iced::widget::{button, column, row, text};
+use iced::widget::{column, text};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Message {
@@ -141,22 +141,19 @@ pub fn execution<'a>(
 ) -> Element<'a, Message> {
     let configuration = &request.laneconfiguration;
     let enabled = enabled && !settings.training_membership_pending();
-    let mut modes = row![].spacing(6);
+    let mut modes = controls::grid(134.0, 3);
     for mode in TRAIN_LANE_MODE_VALUES {
         let label = match mode {
             TrainLaneMode::SharedGradients => "Shared gradients",
             TrainLaneMode::Independent => "Independent models",
             TrainLaneMode::PeriodicAveraging => "Periodic averaging",
         };
-        modes = modes.push(
-            button(label)
-                .on_press_maybe(enabled.then_some(Message::Mode(*mode)))
-                .style(if configuration.mode == *mode {
-                    crate::fluent_theme::button_selected
-                } else {
-                    crate::fluent_theme::button_secondary
-                }),
-        );
+        modes = modes.push(controls::selected_cell(
+            format!("train.mode.{mode:?}"),
+            label,
+            configuration.mode == *mode,
+            enabled.then_some(Message::Mode(*mode)),
+        ));
     }
     modes.into()
 }
@@ -168,20 +165,22 @@ pub fn recipe_scope<'a>(
 ) -> Element<'a, Message> {
     let configuration = &request.laneconfiguration;
     let enabled = enabled && !settings.training_membership_pending();
-    let mut scopes = row![button("Global defaults").on_press(Message::Scope(None))].spacing(6);
+    let mut scopes = controls::grid(100.0, 5).push(controls::selected_cell(
+        "train.recipe.global",
+        "Global defaults",
+        settings.recipe_model.is_none(),
+        Some(Message::Scope(None)),
+    ));
     for model in &configuration.models {
-        scopes = scopes.push(
-            button(text(format!("Model {}", model.modelid)))
-                .on_press(Message::Scope(Some(model.modelid)))
-                .style(if settings.recipe_model == Some(model.modelid) {
-                    crate::fluent_theme::button_selected
-                } else {
-                    crate::fluent_theme::button_secondary
-                }),
-        );
+        scopes = scopes.push(controls::selected_cell(
+            format!("train.recipe.model.{}", model.modelid),
+            text(format!("Model {}", model.modelid)),
+            settings.recipe_model == Some(model.modelid),
+            Some(Message::Scope(Some(model.modelid))),
+        ));
     }
     let mut content = column![
-        iced::widget::scrollable(scopes).direction(iced::widget::scrollable::Direction::Horizontal(iced::widget::scrollable::Scrollbar::default())),
+        scopes,
         text("New models copy the settled global recipe. Existing model recipes and overrides remain independent.").size(12),
     ].spacing(8);
     if let Some(model) = configuration
@@ -212,22 +211,19 @@ pub fn recipe_scope<'a>(
 }
 
 pub fn balancing<'a>(request: &'a TrainRequest, enabled: bool) -> Element<'a, Message> {
-    let mut balancing = row![].spacing(6);
+    let mut balancing = controls::grid(122.0, 3);
     for choice in TRAIN_BALANCING_VALUES {
         let label = match choice {
             TrainBalancing::Off => "Off",
             TrainBalancing::Stratified => "Stratified",
             TrainBalancing::RareRepeatsStratified => "Rare repeats + Stratified",
         };
-        balancing = balancing.push(
-            button(label)
-                .on_press_maybe(enabled.then_some(Message::Balancing(*choice)))
-                .style(if request.datapolicy.balancing == *choice {
-                    crate::fluent_theme::button_selected
-                } else {
-                    crate::fluent_theme::button_secondary
-                }),
-        );
+        balancing = balancing.push(controls::selected_cell(
+            format!("train.balancing.{choice:?}"),
+            label,
+            request.datapolicy.balancing == *choice,
+            enabled.then_some(Message::Balancing(*choice)),
+        ));
     }
     let mut content = column![text("Class balancing"), balancing,
         text("Balancing changes exposure; it cannot create missing class support. Unique images and repeated draws remain distinct.").size(12)].spacing(crate::view::workflow::FIELD_SPACING);
@@ -264,29 +260,30 @@ pub fn merging<'a>(request: &'a TrainRequest, enabled: bool) -> Element<'a, Mess
     let configuration = &request.laneconfiguration;
     let mut content = column![].spacing(crate::view::workflow::FIELD_SPACING);
     if configuration.mode == TrainLaneMode::PeriodicAveraging {
-        let mut cadence = row![].spacing(6);
+        let mut cadence = controls::grid(115.0, 2);
         for value in TRAIN_MERGE_CADENCE_VALUES {
-            cadence = cadence.push(
-                button(match value {
+            cadence = cadence.push(controls::selected_cell(
+                format!("train.merge.{value:?}"),
+                match value {
                     TrainMergeCadence::Epoch => "Each epoch",
                     TrainMergeCadence::Rounds => "Every N rounds",
-                })
-                .on_press_maybe(enabled.then_some(Message::Cadence(*value)))
-                .style(if configuration.mergecadence == *value {
-                    crate::fluent_theme::button_selected
-                } else {
-                    crate::fluent_theme::button_secondary
-                }),
-            );
+                },
+                configuration.mergecadence == *value,
+                enabled.then_some(Message::Cadence(*value)),
+            ));
         }
         content = content.push(text("Merge cadence")).push(cadence)
             .push(fields::number_u64("Merge rounds", configuration.mergerounds, constraint_trainlaneconfigurationmergerounds(), enabled && configuration.mergecadence == TrainMergeCadence::Rounds, Message::MergeRounds))
             .push(text("Experimental: periodic averaging supports mixed optimizers; optimizer state and EMA remain per model.").size(12));
     }
     let effective = effective_train_final_policy(configuration);
-    let mut policies =
-        row![button("Mode default").on_press_maybe(enabled.then_some(Message::FinalPolicy(None)))]
-            .spacing(6);
+    let mut policies = controls::grid(105.0, 5).push(
+        controls::action_cell(
+            "Mode default",
+            enabled.then_some(Message::FinalPolicy(None)),
+        )
+        .id("train.final.default"),
+    );
     for policy in TRAIN_FINAL_POLICY_VALUES {
         let label = match policy {
             TrainFinalPolicy::Off => "Off",
@@ -294,15 +291,12 @@ pub fn merging<'a>(request: &'a TrainRequest, enabled: bool) -> Element<'a, Mess
             TrainFinalPolicy::Explicit => "Explicit",
             TrainFinalPolicy::ValidationGreedy => "Validation-greedy",
         };
-        policies = policies.push(
-            button(label)
-                .on_press_maybe(enabled.then_some(Message::FinalPolicy(Some(*policy))))
-                .style(if effective == *policy {
-                    crate::fluent_theme::button_selected
-                } else {
-                    crate::fluent_theme::button_secondary
-                }),
-        );
+        policies = policies.push(controls::selected_cell(
+            format!("train.final.{policy:?}"),
+            label,
+            effective == *policy,
+            enabled.then_some(Message::FinalPolicy(Some(*policy))),
+        ));
     }
     content.push(card_section(
         "Final model soup",

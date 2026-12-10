@@ -1,22 +1,21 @@
 pub(crate) mod output;
 use crate::fluent_theme::Element;
+use crate::generated::SourceKind;
 use crate::presentation_surface::Surface;
-use crate::view::shared::status_text;
+use crate::view::shared::controls;
 use crate::view::workflow::overlay_controls::{self, KeypointSettingsMessage};
 use crate::view_model::ApplicationModel;
-use iced::widget::{button, column, container};
+use iced::widget::column;
 
 #[derive(Debug, Clone)]
 pub enum Message {
     Deployment(crate::view::shared::deployment::Message),
     Product(crate::view::image_viewer::ProductAction),
-    Ignore,
     ResizeMethodChanged(crate::generated::RgbResizeMethod),
     Gpu(crate::view::workflow::gpu::Message),
     Saving(output::Message),
     Output(crate::view::workflow::output::Message),
     ReportChanged(bool),
-    Loading(crate::view::workflow::loading::Message),
     Lanes(i32),
     StartRequested,
     StopRequested,
@@ -83,6 +82,75 @@ impl Component {
             .predict_snapshot
             .as_ref()
             .map(|snapshot| &snapshot.operation);
+        let source = draft.map(|value| value.source.kind);
+        let mut source_choices = controls::grid(94.0, 3);
+        for (kind, label, id) in [
+            (
+                SourceKind::CompiledDataset,
+                "Dataset",
+                "predict.source.compiled",
+            ),
+            (SourceKind::SingleImage, "Image", "predict.source.image"),
+            (SourceKind::VideoFile, "Video", "predict.source.video"),
+        ] {
+            source_choices = source_choices.push(controls::selected_cell(
+                id,
+                label,
+                source == Some(kind),
+                settings_edit_available.then_some(Message::SourceChanged(kind)),
+            ));
+        }
+        let active_path = draft.and_then(|value| {
+            let (label, field, path, change): (_, _, _, fn(String) -> Message) =
+                match value.source.kind {
+                    SourceKind::CompiledDataset => (
+                        "Compiled dataset",
+                        crate::generated::constraint_workflowspredictsourcecompiledpath(),
+                        &value.source.compiledpath,
+                        Message::CompiledPathChanged,
+                    ),
+                    SourceKind::SingleImage => (
+                        "Image file",
+                        crate::generated::constraint_workflowspredictsourcesingleimagepath(),
+                        &value.source.singleimagepath,
+                        Message::ImagePathChanged,
+                    ),
+                    SourceKind::VideoFile => (
+                        "Video file",
+                        crate::generated::constraint_workflowspredictsourcevideofilepath(),
+                        &value.source.videofilepath,
+                        Message::VideoPathChanged,
+                    ),
+                    _ => return None,
+                };
+            let id = field.stable_field_id;
+            let browse = model
+                .workflow
+                .dialogs(crate::generated::FeatureId::Predict)
+                .find(|fact| fact.stable_field_id == id)
+                .map(|fact| {
+                    controls::action_cell(
+                        fact.title,
+                        model
+                            .file_dialog_open_available(fact, crate::generated::FeatureId::Predict)
+                            .then_some(Message::DialogRequested(id)),
+                    )
+                    .id(format!("dialog.{id}"))
+                });
+            Some(iced::widget::keyed_column([(
+                id,
+                column![crate::view::workflow::fields::text_field(
+                    label,
+                    id,
+                    path,
+                    settings_edit_available,
+                    change
+                )]
+                .push_maybe(browse)
+                .spacing(crate::view::workflow::FIELD_SPACING)
+                .into(),
+            )]))
+        });
         let setup: Element<'a, Message> = column![
             self.model_card
                 .view(crate::view::workflow::model_card::State::from_settings(
@@ -116,34 +184,20 @@ impl Component {
             crate::view::shared::identified(
                 "predict.card.inputs",
                 crate::view::shared::card(
-                    "Prediction",
-                    "Select a compiled dataset, image, or local video file.",
+                    "Prediction source",
+                    "",
                     column![
-                        container(button("Compiled dataset").on_press_maybe(
-                            settings_edit_available.then_some(Message::SourceChanged(
-                                crate::generated::SourceKind::CompiledDataset
+                        source_choices,
+                        active_path,
+                        source
+                            .is_some_and(|kind| matches!(
+                                kind,
+                                SourceKind::ImageFolder | SourceKind::VideoStream
                             ))
-                        ))
-                        .id("predict.source.compiled"),
-                        container(button("Single image").on_press_maybe(
-                            settings_edit_available.then_some(Message::SourceChanged(
-                                crate::generated::SourceKind::SingleImage
-                            ))
-                        ))
-                        .id("predict.source.image"),
-                        container(button("Video file").on_press_maybe(
-                            settings_edit_available.then_some(Message::SourceChanged(
-                                crate::generated::SourceKind::VideoFile
-                            ))
-                        ))
-                        .id("predict.source.video"),
-                        status_text(draft.map_or("", |value| match value.source.kind {
-                            crate::generated::SourceKind::CompiledDataset =>
-                                "Source: compiled dataset",
-                            crate::generated::SourceKind::SingleImage => "Source: single image",
-                            crate::generated::SourceKind::VideoFile => "Source: local video file",
-                            _ => "Select a supported prediction source",
-                        })),
+                            .then(
+                                || iced::widget::text("Select a supported prediction source")
+                                    .size(12)
+                            ),
                         crate::view::shared::disclosure(
                             "predict.resampling",
                             draft.is_some_and(|value| value.source.kind
@@ -156,56 +210,8 @@ impl Component {
                                 None,
                                 settings_edit_available,
                                 |method, _| Message::ResizeMethodChanged(method),
-                                Message::Ignore,
                             ),
                         ),
-                        crate::view::workflow::fields::text_field(
-                            "Compiled dataset",
-                            crate::generated::constraint_workflowspredictsourcecompiledpath()
-                                .stable_field_id,
-                            draft.map_or("", |value| value.source.compiledpath.as_str()),
-                            settings_edit_available,
-                            Message::CompiledPathChanged,
-                        ),
-                        crate::view::workflow::fields::text_field(
-                            "Image",
-                            crate::generated::constraint_workflowspredictsourcesingleimagepath()
-                                .stable_field_id,
-                            draft.map_or("", |value| value.source.singleimagepath.as_str()),
-                            settings_edit_available,
-                            Message::ImagePathChanged,
-                        ),
-                        crate::view::workflow::fields::text_field(
-                            "Video file",
-                            crate::generated::constraint_workflowspredictsourcevideofilepath()
-                                .stable_field_id,
-                            draft.map_or("", |value| value.source.videofilepath.as_str()),
-                            settings_edit_available,
-                            Message::VideoPathChanged,
-                        ),
-                        model
-                            .workflow
-                            .dialogs(crate::generated::FeatureId::Predict)
-                            .filter(|fact| [
-                                crate::generated::constraint_workflowspredictsourcecompiledpath()
-                                    .stable_field_id,
-                                crate::generated::constraint_workflowspredictsourcesingleimagepath(
-                                )
-                                .stable_field_id,
-                                crate::generated::constraint_workflowspredictsourcevideofilepath()
-                                    .stable_field_id
-                            ]
-                            .contains(&fact.stable_field_id))
-                            .fold(column![], |column, fact| column.push(
-                                button(fact.title).on_press_maybe(
-                                    model
-                                        .file_dialog_open_available(
-                                            fact,
-                                            crate::generated::FeatureId::Predict
-                                        )
-                                        .then_some(Message::DialogRequested(fact.stable_field_id))
-                                )
-                            )),
                         crate::view::workflow::progress::compute(operation),
                     ]
                     .spacing(crate::view::workflow::FIELD_SPACING),
@@ -245,8 +251,40 @@ impl Component {
             self.input
                 .for_source(crate::generated::PresentationSourceKind::Predict, 0, None),
         );
+        let paused = model
+            .predict_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.paused);
+        let video = source == Some(SourceKind::VideoFile)
+            || model
+                .predict_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.video && snapshot.operation.active);
         let workspace = column![
             workspace,
+            video.then(|| controls::grid(120.0, 2)
+                .push(
+                    controls::action_cell(
+                        if paused {
+                            "Resume video"
+                        } else {
+                            "Pause video"
+                        },
+                        model
+                            .predict_pause_available()
+                            .then_some(Message::PauseRequested(!paused))
+                    )
+                    .id("predict.pause")
+                )
+                .push(
+                    controls::action_cell(
+                        "Stop prediction",
+                        model
+                            .compute_stop_available(crate::generated::FeatureId::Predict)
+                            .then_some(Message::StopRequested)
+                    )
+                    .id("predict.stop")
+                )),
             crate::view::image_viewer::product_actions(
                 crate::generated::FeatureId::Predict,
                 model.annotation_import_available()
@@ -265,37 +303,32 @@ impl Component {
         .spacing(8)
         .into();
         let advanced = crate::view::shared::card(
-            "Advanced",
-            "Prediction thresholds and preview behavior.",
+            "Prediction settings",
+            "",
             column![
-                crate::view::shared::identified(
-                    "predict.keypoints",
-                    crate::view::workflow::fields::toggle(
-                        "Skeletons",
-                        draft.is_none_or(|value| value.showkeypoints),
-                        settings_edit_available,
-                        |value| Message::KeypointSettings(KeypointSettingsMessage::Keypoints(
-                            value
-                        ))
+                controls::grid(130.0, 2)
+                    .push(
+                        controls::toggle_cell(
+                            "Skeletons",
+                            draft.is_none_or(|value| value.showkeypoints),
+                            settings_edit_available,
+                            |value| Message::KeypointSettings(KeypointSettingsMessage::Keypoints(
+                                value
+                            ))
+                        )
+                        .id("predict.keypoints")
                     )
-                ),
-                crate::view::shared::identified(
-                    "predict.uncertainty",
-                    crate::view::workflow::fields::toggle(
-                        "Joint uncertainty",
-                        draft.is_some_and(|value| value.showuncertainty),
-                        settings_edit_available,
-                        |value| Message::KeypointSettings(KeypointSettingsMessage::Uncertainty(
-                            value
-                        ))
-                    )
-                ),
-                crate::view::workflow::loading::view(
-                    crate::generated::FeatureId::Predict,
-                    settings,
-                    settings_edit_available
-                )
-                .map(Message::Loading),
+                    .push(
+                        controls::toggle_cell(
+                            "Joint uncertainty",
+                            draft.is_some_and(|value| value.showuncertainty),
+                            settings_edit_available,
+                            |value| Message::KeypointSettings(
+                                KeypointSettingsMessage::Uncertainty(value)
+                            )
+                        )
+                        .id("predict.uncertainty")
+                    ),
                 crate::view::workflow::fields::numeric_grid()
                     .push(crate::view::workflow::fields::read_only(
                         "Batch size",
@@ -314,46 +347,14 @@ impl Component {
                         crate::generated::constraint_workflowspredictrequestlanes(),
                         settings_edit_available,
                         Message::Lanes
-                    )),
-                crate::view::workflow::fields::number_f32(
-                    "Preview threshold",
-                    draft.map_or(0.0, |value| value.request.threshold),
-                    crate::generated::constraint_workflowspredictrequestthreshold(),
-                    settings_edit_available,
-                    Message::ThresholdChanged,
-                ),
-                container(
-                    button(
-                        if model
-                            .predict_snapshot
-                            .as_ref()
-                            .is_some_and(|snapshot| snapshot.paused)
-                        {
-                            "Resume"
-                        } else {
-                            "Pause"
-                        }
-                    )
-                    .on_press_maybe(model.predict_pause_available().then(
-                        || {
-                            Message::PauseRequested(
-                                !model
-                                    .predict_snapshot
-                                    .as_ref()
-                                    .is_some_and(|snapshot| snapshot.paused),
-                            )
-                        }
                     ))
-                )
-                .id("predict.pause"),
-                container(
-                    button("Stop").on_press_maybe(
-                        model
-                            .compute_stop_available(crate::generated::FeatureId::Predict)
-                            .then_some(Message::StopRequested),
-                    )
-                )
-                .id("predict.stop"),
+                    .push(crate::view::workflow::fields::number_f32(
+                        "Preview threshold",
+                        draft.map_or(0.0, |value| value.request.threshold),
+                        crate::generated::constraint_workflowspredictrequestthreshold(),
+                        settings_edit_available,
+                        Message::ThresholdChanged,
+                    )),
             ]
             .spacing(crate::view::workflow::FIELD_SPACING),
         );
@@ -375,16 +376,17 @@ impl Component {
                     .map(Message::Output),
                     output::view(model, draft, settings_edit_available).map(Message::Saving),
                     crate::view::shared::disclosure(
-                        "predict.save.json",
+                        "predict.save.json.options",
                         draft
                             .is_none_or(|value| value.source.kind
                                 != crate::generated::SourceKind::VideoFile),
-                        crate::view::workflow::fields::toggle(
+                        controls::toggle_cell(
                             "Save prediction JSON",
                             draft.is_none_or(|value| value.writereportjson),
                             settings_edit_available,
                             Message::ReportChanged,
-                        ),
+                        )
+                        .id("predict.save.json"),
                     ),
                 ]
                 .spacing(crate::view::workflow::FIELD_SPACING),
@@ -412,7 +414,6 @@ impl Component {
     ) -> Result<Option<Outcome>, String> {
         let outcome = match message {
             Message::Product(action) => Outcome::Product(action),
-            Message::Ignore => return Ok(None),
             Message::KeypointSettings(message) => Outcome::SettingsEdited(
                 overlay_controls::update_keypoint_settings(settings, message)?,
             ),
@@ -427,7 +428,6 @@ impl Component {
                 settings,
                 message,
             )?),
-            Message::Saving(output::Message::Ignore) => return Ok(None),
             Message::Saving(output::Message::Inspect(path)) => Outcome::Inspect(path),
             Message::Saving(message) => Outcome::SettingsEdited(output::update(settings, message)?),
             Message::ReportChanged(value) => Outcome::SettingsEdited(
@@ -450,13 +450,7 @@ impl Component {
                     crate::generated::edit_workflowspredictrequestlanes(draft, value)
                 })?,
             ),
-            Message::Loading(message) => {
-                Outcome::SettingsEdited(crate::view::workflow::loading::update(
-                    crate::generated::FeatureId::Predict,
-                    settings,
-                    message,
-                )?)
-            }
+
             Message::StartRequested => Outcome::StartRequested,
             // CLEANUP-IGNORE: Predict's Stop arm precedes its distinct child-domain reduction.
             Message::StopRequested => Outcome::StopRequested,
@@ -528,6 +522,13 @@ mod tests {
         use crate::generated::{RgbResizeMethod, SourceKind};
         let mut settings = crate::view::settings::installed_settings_model();
         let mut component = Component::default();
+        for change in [
+            Message::CompiledPathChanged("dataset.bin".into()),
+            Message::ImagePathChanged("image.png".into()),
+            Message::VideoPathChanged("video.mkv".into()),
+        ] {
+            component.update(&mut settings, None, change).unwrap();
+        }
         for method in [
             RgbResizeMethod::TorchBilinear,
             RgbResizeMethod::TorchBilinearAntialias,
@@ -545,6 +546,15 @@ mod tests {
                 component
                     .update(&mut settings, None, Message::SourceChanged(source))
                     .unwrap();
+                let paths = &settings.draft.as_ref().unwrap().workflows.predict.source;
+                assert_eq!(
+                    (
+                        paths.compiledpath.as_str(),
+                        paths.singleimagepath.as_str(),
+                        paths.videofilepath.as_str()
+                    ),
+                    ("dataset.bin", "image.png", "video.mkv")
+                );
                 assert_eq!(
                     settings
                         .draft

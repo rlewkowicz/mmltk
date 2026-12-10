@@ -164,7 +164,7 @@ impl Component {
                         "validate.gt.boxes",
                         "validate.gt.keypoints",
                     ],
-                    "Groundtruth",
+                    "Ground truth",
                 )
             } else {
                 (
@@ -184,19 +184,17 @@ impl Component {
             let full = overlays.clone();
             let fine = overlays.clone();
             column![
-                container(
-                    checkbox(layer)
-                        .label(name)
-                        .on_toggle_maybe(available.then_some(move |value| {
-                            let mut next = full.clone();
-                            if ground_truth {
-                                next.groundtruthlayer = value;
-                            } else {
-                                next.predictionlayer = value;
-                            }
-                            Message::Overlays(next)
-                        }))
-                )
+                crate::view::shared::controls::toggle_cell(name, layer, available, move |value| {
+                    let mut next = full.clone();
+                    if ground_truth {
+                        next.groundtruthlayer = value;
+                    } else {
+                        next.predictionlayer = value;
+                    }
+                    Message::Overlays(next)
+                })
+                .width(iced::Shrink)
+                .padding(0)
                 .id(if ground_truth {
                     "validate.gt.layer"
                 } else {
@@ -256,18 +254,21 @@ impl Component {
         vec![
             container(gt).id("validate.gt.group").into(),
             container(pred).id("validate.pred.group").into(),
-            container(
-                checkbox(overlays.uncertainty)
-                    .label("Joint uncertainty")
-                    .on_toggle_maybe(available.then_some({
-                        let current = overlays.clone();
-                        move |value| {
-                            let mut next = current.clone();
-                            next.uncertainty = value;
-                            Message::Overlays(next)
-                        }
-                    })),
+            crate::view::shared::controls::toggle_cell(
+                "Joint uncertainty",
+                overlays.uncertainty,
+                available,
+                {
+                    let current = overlays.clone();
+                    move |value| {
+                        let mut next = current.clone();
+                        next.uncertainty = value;
+                        Message::Overlays(next)
+                    }
+                },
             )
+            .width(iced::Shrink)
+            .padding(0)
             .id("validate.uncertainty")
             .into(),
         ]

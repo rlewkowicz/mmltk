@@ -4,10 +4,18 @@ mod chart;
 mod history;
 mod sources;
 use crate::fluent_theme::Element;
+use crate::view::shared::controls;
 pub use catalog::Chart;
 use catalog::Metric;
 use chart::RetainedChart;
-use iced::widget::{button, checkbox, column, container, row, text};
+use iced::widget::{button, column, container, row, text};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Selector {
+    Sources,
+    Charts,
+    Display,
+}
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -15,7 +23,10 @@ pub enum Message {
     Source(crate::generated::TrainingMetricSource),
     SelectedOutput(bool),
     Reset,
-    Selector,
+    Selector(Selector),
+    Page(usize),
+    PlotCapacity(usize),
+    Group(catalog::Group),
     Expand(Option<Chart>),
     Epoch(bool),
     Log(bool),
@@ -40,7 +51,10 @@ pub struct Component {
     log: bool,
     step_frequency: u64,
     ignore_outliers: bool,
-    selector: bool,
+    selector: Option<Selector>,
+    page: usize,
+    capacity: usize,
+    group: catalog::Group,
     expanded: Option<Chart>,
     live: sources::SourceHistories,
     saved: sources::SourceHistories,
@@ -62,7 +76,10 @@ impl Default for Component {
             log: false,
             step_frequency: 3,
             ignore_outliers: false,
-            selector: false,
+            selector: None,
+            page: 0,
+            capacity: Chart::ALL.len(),
+            group: catalog::Group::Training,
             expanded: None,
         }
     }
@@ -76,9 +93,7 @@ impl Component {
             legend_collapsed: chart.plot.legend_collapsed(),
             legend_control: chart.plot.legend_control_id(),
             plot_area_control: chart.plot.plot_area_control_id(),
-            visible: self
-                .expanded
-                .map_or(chart.visible, |expanded| expanded == kind),
+            visible: self.displayed_charts(self.capacity) & (1 << kind as usize) != 0,
         })
     }
     pub(crate) fn retained_source_facts(
@@ -179,18 +194,30 @@ impl Component {
                 }
             }
             Message::SelectedOutput(value) => self.sources_mut().show_selected_output(value),
+            Message::Group(group) => self.group = group,
+            Message::Page(page) => self.page = page,
+            Message::PlotCapacity(capacity) => {
+                let capacity = capacity.max(1);
+                if self.capacity == capacity {
+                    return;
+                }
+                self.capacity = capacity;
+            }
             Message::Visible(kind, visible) => {
                 if let Some(chart) = self.charts.iter_mut().find(|c| c.kind == kind) {
                     chart.visible = visible;
                 }
             }
             Message::Reset => {
+                self.page = 0;
                 for chart in &mut self.charts {
                     chart.visible = chart.kind.main();
                 }
                 self.expanded = None;
             }
-            Message::Selector => self.selector = !self.selector,
+            Message::Selector(panel) => {
+                self.selector = (self.selector != Some(panel)).then_some(panel)
+            }
             Message::Expand(chart) => self.expanded = chart,
             Message::Epoch(epoch) => {
                 self.epoch = epoch;
@@ -225,7 +252,24 @@ impl Component {
         }
         self.prepare();
     }
+    fn displayed_charts(&self, capacity: usize) -> u16 {
+        if self.sources().selected_output() {
+            return 0;
+        }
+        if let Some(kind) = self.expanded {
+            return 1 << kind as usize;
+        }
+        let count = self.charts.iter().filter(|chart| chart.visible).count();
+        let page = self.page.min(count.div_ceil(capacity).saturating_sub(1));
+        self.charts
+            .iter()
+            .filter(|chart| chart.visible)
+            .skip(page * capacity)
+            .take(capacity)
+            .fold(0, |mask, chart| mask | (1 << chart.kind as usize))
+    }
     fn prepare(&mut self) {
+        let displayed = self.displayed_charts(self.capacity);
         let history = if self.saved_selected {
             &self.saved
         } else {
@@ -233,11 +277,7 @@ impl Component {
         };
         for chart in &mut self.charts {
             chart.set_expanded(!history.selected_output() && self.expanded == Some(chart.kind));
-            if !history.selected_output()
-                && self
-                    .expanded
-                    .map_or(chart.visible, |kind| kind == chart.kind)
-            {
+            if displayed & (1 << chart.kind as usize) != 0 {
                 chart.prepare(
                     &history.history().curves,
                     &self.metrics,
@@ -248,350 +288,354 @@ impl Component {
             }
         }
     }
-    const CONTROL_HEIGHT: f32 = 32.0;
-    const CONTROL_GAP: f32 = 6.0;
-    const SELECTOR_MAX_HEIGHT: f32 = 320.0;
-    const TOOLBAR_WIDTHS: [f32; 5] = [68.0, 126.0, 150.0, 224.0, 326.0];
+    const TOOLBAR_HEIGHT: f32 = 36.0;
+    const GAP: f32 = crate::fluent_theme::CONTROL_GAP;
+    // Reserve room for the tick labels, legend toggle and axis titles at this width.
+    pub(crate) fn plot_columns(width: f32) -> usize {
+        if width >= 2.0 * 280.0 + Self::GAP {
+            2
+        } else {
+            1
+        }
+    }
+    pub(crate) fn page_capacity(width: f32, height: f32) -> usize {
+        // At least 140 px leaves a usable plot area below the title and axis labels.
+        let rows = ((height + Self::GAP) / (140.0 + Self::GAP))
+            .floor()
+            .max(1.0) as usize;
+        rows * Self::plot_columns(width)
+    }
 
-    // The same fixed item widths and row ranges drive layout and height accounting.
-    fn control_rows(
-        width: f32,
-        widths: impl IntoIterator<Item = f32>,
-    ) -> Vec<std::ops::Range<usize>> {
-        let mut rows = Vec::new();
-        let mut start = 0;
-        let mut used = 0.0;
-        let mut count = 0;
-        for (index, item) in widths.into_iter().enumerate() {
-            let item = item.min(width.max(1.0));
-            if index > start && used + Self::CONTROL_GAP + item > width {
-                rows.push(start..index);
-                start = index;
-                used = 0.0;
-            }
-            used += (if index > start {
-                Self::CONTROL_GAP
-            } else {
-                0.0
-            }) + item;
-            count = index + 1;
-        }
-        if count > start {
-            rows.push(start..count);
-        }
-        rows
-    }
     pub(crate) fn source_label(source: &crate::generated::TrainingMetricSource) -> String {
-        use crate::generated::TrainingRecordScope;
+        use crate::generated::{EvaluatedWeights, TrainingRecordScope};
+        let weights = match source.weights {
+            EvaluatedWeights::Ordinary => "Ordinary",
+            EvaluatedWeights::Ema => "EMA",
+            EvaluatedWeights::Soup => "Soup",
+        };
         match source.scope {
-            TrainingRecordScope::SynchronizedSession => {
-                format!("Synchronized · {:?}", source.weights)
+            TrainingRecordScope::SynchronizedSession => format!("Synchronized · {weights}"),
+            TrainingRecordScope::Session => format!("Session · {weights}"),
+            TrainingRecordScope::Model => format!("Model {} · {weights}", source.modelid),
+            TrainingRecordScope::SelectedOutput => {
+                format!("Selected model {} · {weights}", source.modelid)
             }
-            TrainingRecordScope::Session => format!("Session · {:?}", source.weights),
-            TrainingRecordScope::SelectedOutput | TrainingRecordScope::Model => {
-                format!("Model {} · {:?}", source.modelid, source.weights)
-            }
         }
     }
-    fn source_widths(&self) -> Vec<f32> {
-        let mut widths: Vec<_> = self
-            .sources()
-            .sources()
-            .iter()
-            .map(|source| Self::source_label(source).chars().count() as f32 * 7.0 + 24.0)
-            .collect();
-        if self.sources().selection().is_some() {
-            widths.push(150.0);
-        }
-        widths
-    }
-    fn choice_columns(width: f32) -> usize {
-        ((width + 8.0) / 243.0).floor().max(1.0) as usize
-    }
-    pub fn controls_height(&self, width: f32) -> f32 {
-        let toolbar = Self::control_rows(width, Self::TOOLBAR_WIDTHS).len();
-        let mut height = toolbar as f32 * (Self::CONTROL_HEIGHT + Self::CONTROL_GAP);
-        if self.selector {
-            let sources = Self::control_rows(width, self.source_widths()).len().max(1);
-            // Sources label/rows, Charts label/reset row, and checkbox rows.
-            let disclosure = 24.0
-                + sources as f32 * (Self::CONTROL_HEIGHT + Self::CONTROL_GAP)
-                + Self::CONTROL_HEIGHT
-                + Self::CONTROL_GAP
-                + self.charts.len().div_ceil(Self::choice_columns(width)) as f32 * 30.0;
-            height += disclosure.min(Self::SELECTOR_MAX_HEIGHT) + Self::CONTROL_GAP;
-        }
-        if self.expanded.is_some() {
-            height += Self::CONTROL_HEIGHT + Self::CONTROL_GAP;
-        }
-        height
-    }
-    pub fn view(&self, width: f32, plot_width: f32, height: f32) -> Element<'_, Message> {
-        let toolbar: Vec<Element<'_, Message>> = vec![
-            container(button("Charts").on_press(Message::Selector)).id("train.metrics.charts").into(),
-            checkbox(self.epoch).label("Epoch axis").on_toggle(Message::Epoch).into(),
-            checkbox(self.log).label("Log loss scale").on_toggle(Message::Log).into(),
-            iced::widget::tooltip(row![
-                text("Step frequency"),
-                iced_aw::number_input(&self.step_frequency, 1..=u64::MAX, Message::StepFrequency)
-                    .id("train.metrics.step_frequency")
-                    .ignore_scroll(true)
-                    .ignore_buttons(true)
-                    .width(84)
-            ].spacing(6).align_y(iced::Center),
-                container(text("Minimum recorded optimizer steps between plotted observations. Losses remain epoch-to-date means; collection and saved history are unchanged.").size(12)).width(300),
-                iced::widget::tooltip::Position::Bottom).into(),
-            container(checkbox(self.ignore_outliers)
-                .label("Ignore outliers in chart scaling")
-                .on_toggle(Message::IgnoreOutliers)).id("train.metrics.ignore_outliers").into(),
-        ];
-        let mut content = column![].spacing(Self::CONTROL_GAP);
-        let mut toolbar = toolbar.into_iter();
-        for range in Self::control_rows(width, Self::TOOLBAR_WIDTHS) {
-            let mut line = row![]
-                .spacing(Self::CONTROL_GAP)
-                .align_y(iced::Center)
-                .height(Self::CONTROL_HEIGHT);
-            for index in range {
-                line = line.push(
-                    container(toolbar.next().unwrap())
-                        .width(Self::TOOLBAR_WIDTHS[index].min(width))
-                        .clip(true),
-                );
-            }
-            content = content.push(line);
-        }
+    fn selector_body(&self, panel: Selector) -> Element<'_, Message> {
         let histories = self.sources();
-        let selection = histories.selection();
-        if self.selector {
-            let active = histories.selected_source();
-            let widths = self.source_widths();
-            let mut sources: Vec<Element<'_, Message>> = histories
-                .sources()
-                .iter()
-                .map(|source| {
-                    container(
-                        button(
-                            text(Self::source_label(source))
-                                .size(12)
-                                .wrapping(iced::widget::text::Wrapping::None),
-                        )
-                        .on_press(Message::Source(source.clone()))
-                        .style(
-                            if !histories.selected_output() && active == Some(source) {
-                                crate::fluent_theme::button_selected
-                            } else {
-                                crate::fluent_theme::button_secondary
-                            },
+        match panel {
+            Selector::Sources => {
+                let mut choices = controls::grid(175.0, 4);
+                for source in histories.sources() {
+                    choices = choices.push(controls::choice(
+                        format!(
+                            "train.metrics.source.{:?}.{}.{:?}",
+                            source.scope, source.modelid, source.weights
                         ),
+                        Self::source_label(source),
+                        !histories.selected_output() && histories.selected_source() == Some(source),
+                        Some(Message::Source(source.clone())),
+                    ));
+                }
+                if histories.selection().is_some() {
+                    choices = choices.push(controls::choice(
+                        "train.metrics.selected_output".into(),
+                        "Selected output",
+                        histories.selected_output(),
+                        Some(Message::SelectedOutput(true)),
+                    ));
+                }
+                if histories.sources().is_empty() && histories.selection().is_none() {
+                    text("No recorded sources").size(12).into()
+                } else {
+                    choices.into()
+                }
+            }
+            Selector::Charts => {
+                let mut groups = controls::grid(114.0, 4);
+                for group in catalog::Group::ALL {
+                    groups = groups.push(controls::selected_cell(
+                        format!("train.metrics.group.{group:?}"),
+                        group.label(),
+                        self.group == group,
+                        Some(Message::Group(group)),
+                    ));
+                }
+                groups = groups.push(
+                    controls::action_cell("Reset to main charts", Some(Message::Reset))
+                        .id("train.metrics.reset"),
+                );
+                let mut choices = controls::grid(145.0, 4);
+                for chart in self
+                    .charts
+                    .iter()
+                    .filter(|chart| chart.kind.group() == self.group)
+                {
+                    let kind = chart.kind;
+                    choices = choices.push(
+                        controls::toggle_cell(kind.label(), chart.visible, true, move |value| {
+                            Message::Visible(kind, value)
+                        })
+                        .id(format!("train.metrics.visible.{kind:?}")),
+                    );
+                }
+                column![groups, choices].spacing(Self::GAP).into()
+            }
+            Selector::Display => {
+                let frequency = iced_aw::number_input(
+                    &self.step_frequency,
+                    1..=u64::MAX,
+                    Message::StepFrequency,
+                )
+                .id("train.metrics.step_frequency")
+                .ignore_scroll(true)
+                .ignore_buttons(true)
+                .width(iced::Fill);
+                let field = row![text("Step frequency").size(12), frequency]
+                    .align_y(iced::Center)
+                    .spacing(Self::GAP);
+                let help = container(text(
+                    "Minimum recorded optimizer steps between plotted observations. Losses remain epoch-to-date means."
+                ).size(12)).width(280);
+                controls::grid(178.0, 4)
+                    .push(
+                        controls::toggle_cell("Epoch axis", self.epoch, true, Message::Epoch)
+                            .id("train.metrics.epoch"),
                     )
-                    .id(format!(
-                        "train.metrics.source.{:?}.{}.{:?}",
-                        source.scope, source.modelid, source.weights
+                    .push(
+                        controls::toggle_cell("Log loss scale", self.log, true, Message::Log)
+                            .id("train.metrics.log"),
+                    )
+                    .push(
+                        controls::toggle_cell(
+                            "Ignore scale outliers",
+                            self.ignore_outliers,
+                            true,
+                            Message::IgnoreOutliers,
+                        )
+                        .id("train.metrics.ignore_outliers"),
+                    )
+                    .push(iced::widget::tooltip(
+                        field,
+                        help,
+                        iced::widget::tooltip::Position::Bottom,
                     ))
                     .into()
-                })
-                .collect();
-            if selection.is_some() {
-                sources.push(
-                    container(
-                        button("Selected output")
-                            .on_press(Message::SelectedOutput(true))
-                            .style(if histories.selected_output() {
-                                crate::fluent_theme::button_selected
-                            } else {
-                                crate::fluent_theme::button_secondary
-                            }),
-                    )
-                    .id("train.metrics.selected_output")
-                    .into(),
-                );
             }
-            let mut choices = column![text("Sources").size(14)].spacing(Self::CONTROL_GAP);
-            if sources.is_empty() {
-                choices = choices.push(
-                    container(text("No recorded sources").size(12)).height(Self::CONTROL_HEIGHT),
-                );
-            }
-            let mut sources = sources.into_iter();
-            for range in Self::control_rows(width, widths.iter().copied()) {
-                let mut line = row![]
-                    .spacing(Self::CONTROL_GAP)
-                    .height(Self::CONTROL_HEIGHT);
-                for index in range {
-                    line = line.push(
-                        container(sources.next().unwrap())
-                            .width(widths[index].min(width))
-                            .clip(true),
-                    );
-                }
-                choices = choices.push(line);
-            }
-            choices = choices.push(
-                row![
-                    text("Charts").size(14),
-                    container(button("Reset to main charts").on_press(Message::Reset))
-                        .id("train.metrics.reset")
-                ]
-                .spacing(8)
-                .align_y(iced::Center)
-                .height(Self::CONTROL_HEIGHT),
-            );
-            for chunk in self.charts.chunks(Self::choice_columns(width)) {
-                let mut line = row![].spacing(8).height(24);
-                for chart in chunk {
-                    let kind = chart.kind;
-                    line = line.push(
-                        container(
-                            container(
-                                checkbox(chart.visible)
-                                    .label(kind.label())
-                                    .on_toggle(move |v| Message::Visible(kind, v)),
-                            )
-                            .id(format!("train.metrics.visible.{kind:?}")),
-                        )
-                        .width(iced::FillPortion(1)),
-                    );
-                }
-                choices = choices.push(line);
-            }
-            content = content.push(
-                container(iced::widget::scrollable(choices).height(iced::Shrink))
-                    .height(iced::Shrink.max(Self::SELECTOR_MAX_HEIGHT))
-                    .id("train.metrics.selector"),
-            );
         }
+    }
+    pub fn view(&self, width: f32, plot_width: f32, height: f32) -> Element<'_, Message> {
+        let histories = self.sources();
+        let selection = histories.selection();
+        let history_name = if self.saved_selected {
+            "Saved history"
+        } else {
+            "Current run"
+        };
+        let source = if histories.selected_output() {
+            "Selected output".to_owned()
+        } else {
+            histories
+                .selected_source()
+                .map_or_else(|| "No recorded source".into(), Self::source_label)
+        };
+        let count = self.charts.iter().filter(|chart| chart.visible).count();
+        let selector = |panel, id: &'static str, label: String| {
+            controls::selected_cell(
+                id,
+                text(label).size(13),
+                self.selector == Some(panel),
+                Some(Message::Selector(panel)),
+            )
+            .height(Self::TOOLBAR_HEIGHT)
+        };
+        let toolbar = row![
+            container(selector(
+                Selector::Sources,
+                "train.metrics.sources",
+                format!("{history_name} · {source}")
+            ))
+            .width(iced::FillPortion(3)),
+            container(selector(
+                Selector::Charts,
+                "train.metrics.charts",
+                format!("Charts ({count})")
+            ))
+            .width(iced::FillPortion(1)),
+            container(selector(
+                Selector::Display,
+                "train.metrics.display",
+                "Plot settings".into()
+            ))
+            .width(iced::FillPortion(1)),
+        ]
+        .push_maybe(self.expanded.map(|_| {
+            button("Back to charts")
+                .focusable()
+                .id("train.metrics.back")
+                .height(Self::TOOLBAR_HEIGHT)
+                .on_press(Message::Expand(None))
+        }))
+        .spacing(Self::GAP);
+        let capacity = Self::page_capacity(plot_width, height);
+        let pages = count.div_ceil(capacity);
+        let page = self.page.min(pages.saturating_sub(1));
+        let paging = (pages > 1
+            && self.expanded.is_none()
+            && !histories.selected_output()
+            && histories.sequence.is_some())
+        .then(|| {
+            let mut navigation = row![text("Chart pages").size(12)]
+                .align_y(iced::Center)
+                .spacing(Self::GAP);
+            for index in 0..pages {
+                navigation = navigation.push(
+                    controls::selected_cell(
+                        format!("train.metrics.page.{index}"),
+                        text((index + 1).to_string()),
+                        index == page,
+                        Some(Message::Page(index)),
+                    )
+                    .width(iced::Shrink),
+                );
+            }
+            navigation
+        });
+        let displayed = self.displayed_charts(capacity);
         let selected: Vec<_> = self
             .charts
             .iter()
-            .filter(|c| self.expanded.map_or(c.visible, |kind| kind == c.kind))
+            .filter(|chart| displayed & (1 << chart.kind as usize) != 0)
             .collect();
-        let workspace: Element<'_, Message> =
-            if histories.selected_output() && selection.is_some() {
-                let selection = selection.unwrap();
-                let mut facts = column![
-                    text(format!(
-                        "Selected output · {:?} · {:?}",
-                        selection.method, selection.artifact.weights
-                    )),
-                    text(selection.artifact.path.clone()),
-                    text(format!(
-                        "Validation box AP: {:.4}",
-                        selection.validation.bbox.ap
-                    ))
-                ]
-                .spacing(6);
-                if let Some(mask) = &selection.validation.mask {
-                    facts = facts.push(text(format!("Validation mask AP: {:.4}", mask.ap)));
-                }
-                for ingredient in &selection.ingredients {
-                    facts = facts.push(text(format!(
-                        "Model {} · coefficient {:.4} · {}",
-                        ingredient.modelid, ingredient.coefficient, ingredient.sha256
-                    )));
-                }
-                container(facts).center(iced::Fill).into()
-            } else if selected.is_empty() {
-                container(text("No charts selected"))
-                    .center(iced::Fill)
-                    .into()
-            } else if histories.sequence.is_none() {
-                container(text("No training data yet"))
-                    .center(iced::Fill)
-                    .into()
+        let workspace: Element<'_, Message> = if histories.selected_output() && selection.is_some()
+        {
+            let selection = selection.unwrap();
+            let mut facts = column![
+                text(format!(
+                    "Selected output · {:?} · {:?}",
+                    selection.method, selection.artifact.weights
+                )),
+                text(selection.artifact.path.clone()),
+                text(format!(
+                    "Validation box AP: {:.4}",
+                    selection.validation.bbox.ap
+                ))
+            ]
+            .spacing(6);
+            if let Some(mask) = &selection.validation.mask {
+                facts = facts.push(text(format!("Validation mask AP: {:.4}", mask.ap)));
+            }
+            for ingredient in &selection.ingredients {
+                facts = facts.push(text(format!(
+                    "Model {} · coefficient {:.4} · {}",
+                    ingredient.modelid, ingredient.coefficient, ingredient.sha256
+                )));
+            }
+            container(facts).center(iced::Fill).into()
+        } else if selected.is_empty() {
+            container(text("No charts selected"))
+                .center(iced::Fill)
+                .into()
+        } else if histories.sequence.is_none() {
+            container(text("No training data yet"))
+                .center(iced::Fill)
+                .into()
+        } else {
+            let columns = if self.expanded.is_some() {
+                1
             } else {
-                let columns = if self.expanded.is_some() {
-                    1
-                } else {
-                    ((selected.len() as f32 * plot_width / height.max(1.0) / 1.5)
-                        .sqrt()
-                        .round() as usize)
-                        .clamp(1, selected.len())
-                };
-                let rows = selected.len().div_ceil(columns);
-                let gap = 6.0_f32.min(height / (rows * 2) as f32);
-                let tile_height = (height - gap * (rows - 1) as f32) / rows as f32;
-                let mut grid = column![].spacing(gap);
-                for chunk in selected.chunks(columns) {
-                    let mut line = row![].spacing(6).height(tile_height);
-                    for chart in chunk {
-                        let kind = chart.kind;
-                        let header: Element<'_, Message> = container(
-                            container(button(text(kind.label()).size(12)).on_press(
-                                Message::Expand(if self.expanded.is_some() {
-                                    None
-                                } else {
-                                    Some(kind)
-                                }),
-                            ))
-                            .id(format!("train.metrics.expand.{kind:?}")),
-                        )
-                        .center_x(iced::Fill)
-                        .into();
-                        let has_data = self
-                            .history()
-                            .curves
-                            .iter()
-                            .zip(&self.metrics)
-                            .any(|(c, m)| m.chart == kind && !c.buckets.is_empty());
-                        let body: Element<'_, Message> = if has_data {
-                            chart.plot.view_with_header(
-                                header,
-                                (tile_height * 0.3).min(128.0),
-                                move |m| Message::Plot(kind, m),
-                            )
-                        } else {
-                            column![
-                                header,
-                                container(
-                                    text(
-                                        if kind.loss()
-                                            || kind == Chart::LearningRate
-                                            || kind.performance()
-                                        {
-                                            "No recorded measurements"
-                                        } else {
-                                            "Waiting for validation"
-                                        },
-                                    )
-                                    .size(12),
-                                )
-                                .center(iced::Fill)
-                            ]
-                            .spacing(2)
-                            .height(iced::Fill)
-                            .into()
-                        };
-                        line = line.push(
-                            container(body)
-                                .clip(true)
-                                .id(format!("train.metrics.chart.{kind:?}"))
-                                .width(iced::FillPortion(1))
-                                .height(iced::Fill)
-                                .style(crate::fluent_theme::container_workspace),
-                        );
-                    }
-                    grid = grid.push(line);
-                }
-                grid.into()
+                Self::plot_columns(plot_width)
             };
-        if self.expanded.is_some() {
-            content = content.push(
-                container(button("Back to charts").on_press(Message::Expand(None)))
-                    .id("train.metrics.back")
-                    .height(Self::CONTROL_HEIGHT),
-            );
-        }
-        content
-            .push(
+            let rows = selected.len().div_ceil(columns);
+            let gap = Self::GAP.min(height / (rows * 2) as f32);
+            let tile_height = (height - gap * (rows - 1) as f32) / rows as f32;
+            let mut grid = iced::widget::Grid::new()
+                .columns(columns)
+                .height(iced::Fill)
+                .spacing(gap);
+            for chart in selected {
+                let kind = chart.kind;
+                let header: Element<'_, Message> = container(
+                    button(text(kind.label()).size(12))
+                        .focusable()
+                        .id(format!("train.metrics.expand.{kind:?}"))
+                        .on_press(Message::Expand(if self.expanded.is_some() {
+                            None
+                        } else {
+                            Some(kind)
+                        })),
+                )
+                .center_x(iced::Fill)
+                .into();
+                let has_data = self
+                    .history()
+                    .curves
+                    .iter()
+                    .zip(&self.metrics)
+                    .any(|(c, m)| m.chart == kind && !c.buckets.is_empty());
+                let body: Element<'_, Message> = if has_data {
+                    chart
+                        .plot
+                        .view_with_header(header, (tile_height * 0.3).min(128.0), move |m| {
+                            Message::Plot(kind, m)
+                        })
+                } else {
+                    column![
+                        header,
+                        container(
+                            text(
+                                if kind.loss() || kind == Chart::LearningRate || kind.performance()
+                                {
+                                    "No recorded measurements"
+                                } else {
+                                    "Waiting for validation"
+                                },
+                            )
+                            .size(12),
+                        )
+                        .center(iced::Fill)
+                    ]
+                    .spacing(2)
+                    .height(iced::Fill)
+                    .into()
+                };
+                grid = grid.push(
+                    container(iced::widget::keyed_column([(kind, body)]).height(iced::Fill))
+                        .clip(true)
+                        .id(format!("train.metrics.chart.{kind:?}"))
+                        .width(iced::Fill)
+                        .height(iced::Fill)
+                        .style(crate::fluent_theme::container_workspace),
+                );
+            }
+            grid.into()
+        };
+        let panel = self.selector.map(|panel| {
+            container(iced::widget::scrollable(self.selector_body(panel)).height(iced::Shrink))
+                .height(iced::Shrink.max(224.0))
+                .padding(6)
+                .style(crate::fluent_theme::container_card)
+                .id("train.metrics.selector")
+        });
+        // The toolbar and its optional choices share one fixed position in the
+        // tree. Opening a selector leaves the plot tree and its aspect intact.
+        column![
+            column![toolbar].push_maybe(panel).spacing(Self::GAP),
+            iced::widget::sensor(
                 container(workspace)
                     .id("train.metrics.plot")
                     .width(plot_width)
-                    .height(height),
+                    .height(height)
             )
-            .align_x(iced::Center)
-            .width(width)
-            .into()
+            .on_show(|size| Message::PlotCapacity(Self::page_capacity(size.width, size.height)))
+            .on_resize(|size| Message::PlotCapacity(Self::page_capacity(size.width, size.height))),
+        ]
+        .push_maybe(paging)
+        .spacing(Self::GAP)
+        .align_x(iced::Center)
+        .width(width)
+        .into()
     }
 }
 
@@ -1188,6 +1232,18 @@ pub(crate) mod tests {
         assert!(component.charts.iter().all(|c| !c.visible));
         component.update(Message::Reset);
         assert_eq!(component.charts.iter().filter(|c| c.visible).count(), 5);
+        for kind in Chart::ALL {
+            component.update(Message::Visible(kind, true));
+        }
+        let capacity = Component::page_capacity(910.0, 511.875);
+        assert_eq!(capacity, 6);
+        component.update(Message::PlotCapacity(capacity));
+        assert_eq!(component.displayed_charts(capacity).count_ones(), 6);
+        component.update(Message::Page(1));
+        assert_eq!(component.displayed_charts(capacity).count_ones(), 3);
+        assert_eq!(Component::plot_columns(450.0), 1);
+        assert_eq!(Component::plot_columns(910.0), 2);
+        component.update(Message::Reset);
         component.clear();
         component.prepare();
         assert_eq!(component.charts[0].shapes[0], id);

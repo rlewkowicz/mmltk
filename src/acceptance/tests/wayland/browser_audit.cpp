@@ -2527,7 +2527,7 @@ bool BrowserAudit::workflow_gpus_complete() const {
  return true;
 }
 bool BrowserAudit::validation_layout_complete() const {
- for (const auto* label : {"Groundtruth", "Detections", "Display confidence", "Preview only"})
+ for (const auto* label : {"Ground truth", "Detections", "Display confidence (preview only)"})
   if (!validation_text.contains(label)) return false;
  for (const auto* stage : {"atlas", "narrow"}) {
   const auto find = [&](const char* control) -> std::optional<Bounds> {
@@ -2596,10 +2596,10 @@ bool BrowserAudit::scratch_complete() const {
    if (found == scratch_pixels.end()) return false;
    const auto& value = found->second;
    const bool disabled = index == 2 && stage < 2;
-   const bool colored = index == 0 ? stage == 1 : !disabled;
+   const bool colored = index == 0 ? stage == 1 : index == 2 && !disabled;
    if (value.value("control", "") != control_names[index] || !value.value("matched", false) || value.value("sampled", 0U) < 64 || value.value("checked", false) != (index == 0 && stage == 1) ||
        value.value("disabled", false) != disabled || (colored ? value.value("blue", 0U) < 8 : value.value("blue", 1U) != 0) ||
-       (disabled && (value.value("disabled_ink", 0U) < 8 || value.value("dark", 1U) != 0)))
+       (disabled && (value.value("disabled_ink", 0U) < 8 || value.value("dark", 1U) != 0)) || (index == 1 && value.value("dark", 0U) < 8))
     return false;
   }
  const auto prepared = scratch_records.find("integration.scratch.prepared");

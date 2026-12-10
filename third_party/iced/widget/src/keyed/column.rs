@@ -145,9 +145,8 @@ where
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(State {
-            keys: self.keys.clone(),
-        })
+        // Tree creates its child slots on the first diff.
+        tree::State::new(State::<Key> { keys: Vec::new() })
     }
 
     fn diff(&mut self, tree: &mut Tree) {
@@ -157,20 +156,38 @@ where
 
         let state = state.downcast_mut::<State<Key>>();
 
-        tree::diff_children_custom_with_search(
-            children,
-            &mut self.children,
-            |tree, child| tree.diff(child.as_widget_mut()),
-            |index| {
-                self.keys.get(index).or_else(|| self.keys.last()).copied()
-                    != Some(state.keys[index])
-            },
-            |child| Tree::new(child.as_widget()),
-        );
-
         if state.keys != self.keys {
+            let prefix = state.keys.iter()
+                .zip(&self.keys)
+                .take_while(|(a, b)| a == b)
+                .count();
+            let suffix = state.keys[prefix..].iter().rev()
+                .zip(self.keys[prefix..].iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let old_end = state.keys.len() - suffix;
+            let new_end = self.keys.len() - suffix;
+            let old_keys = &state.keys[prefix..old_end];
+            let new_keys = &self.keys[prefix..new_end];
+
+            if old_keys.len() == 1 && new_keys.len() == 1 {
+                children[prefix] = Tree::empty();
+            } else if old_keys.is_empty() || new_keys.is_empty() {
+                children.splice(prefix..old_end, new_keys.iter().map(|_| Tree::empty()));
+            } else {
+                // Match only the changed middle. A key can claim its old tree once.
+                let mut previous: Vec<_> = old_keys.iter()
+                    .zip(children.drain(prefix..old_end))
+                    .collect();
+                children.splice(prefix..prefix, new_keys.iter().map(|key| {
+                    previous.iter()
+                        .position(|(old, _)| *old == key)
+                        .map_or_else(Tree::empty, |index| previous.swap_remove(index).1)
+                }));
+            }
             state.keys.clone_from(&self.keys);
         }
+        tree.diff_children(&mut self.children);
 
         if self.width.is_fit() || self.height.is_fit() {
             for child in &self.children {

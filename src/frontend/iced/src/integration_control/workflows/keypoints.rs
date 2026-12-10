@@ -15,6 +15,7 @@ use iced::{Rectangle, Task};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
     SelectPage,
+    CompileOptions,
     Overwrite,
     OverwriteReady,
     Compile,
@@ -291,6 +292,9 @@ impl State {
                 driver,
                 crate::view::navigation::stable_id(FeatureId::Train),
             ),
+            Stage::CompileOptions if active == FeatureId::Train => {
+                control(widgets, driver, crate::view::train::dataset::OPTIONS_ID)
+            }
             Stage::Overwrite if active == FeatureId::Train && settled => {
                 let Some(snapshot) = model.settings_snapshot.as_ref() else {
                     return Task::none();
@@ -2412,7 +2416,8 @@ impl State {
             return;
         }
         let next = match stage {
-            Stage::SelectPage => Stage::Overwrite,
+            Stage::SelectPage => Stage::CompileOptions,
+            Stage::CompileOptions => Stage::Overwrite,
             Stage::Overwrite => {
                 let padding = crate::view::workflow::FIELD_SPACING * driver.input_scale;
                 input.y += padding;

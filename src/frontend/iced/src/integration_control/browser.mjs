@@ -726,7 +726,7 @@ function workflowCaptionPixels(owner, canvas, snapshot, control, stage, caseInde
 }
 
 // Scratch acceptance samples the real Iced checkbox, custom-source button and
-// Resume radio separately after reveal. Native state never substitutes for ink.
+// Resume choice separately after reveal. Native state never substitutes for ink.
 export function mmltkIntegrationScratchPixels(control, cssBounds, stage, index, completed) {
   completed = integrationCompletion(completed);
   const owner = integrationState;
@@ -753,9 +753,9 @@ export function mmltkIntegrationScratchPixels(control, cssBounds, stage, index, 
       }
       const checked = stage === 1;
       const disabled = index === 2 && stage < 2;
-      const colored = index === 0 ? checked : !disabled;
+      const colored = index === 0 ? checked : index === 2 && !disabled;
       const matched = maximum-minimum > 8 && (colored ? blue >= 8 : blue === 0)
-        && (!disabled || (disabledInk >= 8 && dark === 0));
+        && (!disabled || (disabledInk >= 8 && dark === 0)) && (index !== 1 || dark >= 8);
       report({event:'integration.scratch.pixels',control,stage,index,checked: index === 0 && checked,
         disabled,blue,dark,disabled_ink:disabledInk,sampled:width*height,matched});
       completed(matched ? 'observed' : 'failed',width*height,Math.max(blue,disabledInk,maximum-minimum));

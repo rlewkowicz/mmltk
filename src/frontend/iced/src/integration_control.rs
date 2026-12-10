@@ -736,6 +736,7 @@ enum Phase {
     TrainModelProgress,
     ReturnTrain,
     AwaitReturnTrain,
+    RecipeOptions,
     AdvancedField(usize),
     AdvancedSpinnerEdge {
         index: usize,
@@ -773,6 +774,10 @@ enum Phase {
     StatusDismiss,
     AwaitStatusDismissed,
     TrainCard,
+    CompileOptions,
+    CompileOptionsVisible {
+        clicked: bool,
+    },
     DatasetBrowse,
     BenchmarkOverride,
     AwaitBenchmarkOverride,
@@ -1758,6 +1763,17 @@ impl Controller {
             return None;
         }
         if bounds.width <= 0.0 || bounds.height <= 0.0 {
+            if let Phase::CompileOptionsVisible { clicked } = self.driver.phase
+                && control == DATASET_BROWSE
+            {
+                // A retained scenario may already have an open editor. After
+                // an actual click, wait for its animation to expose the field.
+                if !clicked {
+                    self.driver.phase = Phase::CompileOptions;
+                }
+                return None;
+            }
+
             reporting::emit(|sink| {
                 sink.record(
                     "integration.locate_failed",
@@ -1816,6 +1832,7 @@ impl Controller {
             | Phase::TrainModelPart(..)
             | Phase::TrainModelProgress
             | Phase::ReturnTrain
+            | Phase::RecipeOptions
             | Phase::AdvancedField(..)
             | Phase::AdvancedSpinnerEdge { .. }
             | Phase::AdvancedSpinnerWheel(..)
@@ -1830,6 +1847,8 @@ impl Controller {
             | Phase::StatusCopy
             | Phase::StatusDismiss
             | Phase::TrainCard
+            | Phase::CompileOptions
+            | Phase::CompileOptionsVisible { .. }
             | Phase::DatasetBrowse
             | Phase::BenchmarkOverride
             | Phase::BenchmarkRestore
@@ -2428,6 +2447,7 @@ impl Controller {
             | Phase::TrainModelProgress
             | Phase::ReturnTrain
             | Phase::AwaitReturnTrain
+            | Phase::RecipeOptions
             | Phase::AdvancedField(..)
             | Phase::AdvancedSpinnerEdge { .. }
             | Phase::AdvancedSpinnerWheel(..)
@@ -2457,6 +2477,8 @@ impl Controller {
             | Phase::StatusDismiss
             | Phase::AwaitStatusDismissed
             | Phase::TrainCard
+            | Phase::CompileOptions
+            | Phase::CompileOptionsVisible { .. }
             | Phase::DatasetBrowse
             | Phase::BenchmarkOverride
             | Phase::AwaitBenchmarkOverride

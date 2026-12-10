@@ -4,8 +4,9 @@ use crate::generated::{
     ModelArtifactInputKind, ModelSelectionSource,
 };
 use crate::view::settings::{EditCadence, EditSchedule, SettingsModel};
+use crate::view::shared::controls;
 use crate::view::workflow::{FIELD_SPACING, fields};
-use iced::widget::{button, column, container, row, text, text_input};
+use iced::widget::{column, text};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -59,14 +60,17 @@ fn choice(
     editable: bool,
     message: Message,
 ) -> Element<'static, Message> {
-    let caption = if selected {
-        format!("✓ {label}")
-    } else {
-        label.to_owned()
-    };
-    container(button(text(caption)).on_press_maybe((editable && !selected).then_some(message)))
-        .id(id)
-        .into()
+    controls::selected_cell(
+        id,
+        text(if selected {
+            format!("✓ {label}")
+        } else {
+            label.to_owned()
+        }),
+        selected,
+        (editable && !selected).then_some(message),
+    )
+    .into()
 }
 
 pub fn view<'a>(
@@ -102,7 +106,7 @@ pub fn view<'a>(
         };
         let enabled = binding.deployment.value;
         body = body.push(
-            container(fields::toggle(label, enabled, editable, Message::Enabled))
+            controls::toggle_cell(label, enabled, editable, Message::Enabled)
                 .id("deployment.enabled"),
         );
         if !enabled {
@@ -125,7 +129,7 @@ pub fn view<'a>(
         _ => None,
     };
     if let Some(target) = target {
-        let mut targets = row![].spacing(FIELD_SPACING);
+        let mut targets = controls::grid(90.0, 2);
         for (kind, name) in [
             (InferenceArtifactKind::Onnx, "ONNX"),
             (InferenceArtifactKind::TensorRt, "TensorRT"),
@@ -140,7 +144,7 @@ pub fn view<'a>(
         }
         body = body.push(text("Execution backend")).push(targets);
     }
-    let mut precisions = row![].spacing(FIELD_SPACING);
+    let mut precisions = controls::grid(98.0, 3);
     if supplied {
         precisions = precisions.push(choice(
             "deployment.supplied".into(),
@@ -168,7 +172,7 @@ pub fn view<'a>(
         } else {
             "Graph precision"
         }))
-        .push(precisions.wrap());
+        .push(precisions);
     if as_supplied || serialized {
         return body.into();
     }
@@ -182,7 +186,7 @@ pub fn view<'a>(
     if build.precision.value == DeploymentPrecision::MixedInt8Float16 {
         let calibration =
             generated::calibration_binding(feature, draft).expect("deployment calibration fields");
-        let mut sources = column![text("Calibration source")].spacing(FIELD_SPACING);
+        let mut sources = controls::grid(110.0, 2);
         for &source in generated::CALIBRATION_SOURCE_VALUES {
             if source == CalibrationSource::TrainingSplit && feature != FeatureId::Train {
                 continue;
@@ -195,18 +199,22 @@ pub fn view<'a>(
                 Message::Source(source),
             ));
         }
-        body = body.push(sources);
+        body = body.push(text("Calibration source")).push(sources);
         if calibration.source.value != CalibrationSource::TrainingSplit {
             let id = calibration.path.constraint.stable_field_id;
-            body = body.push(
-                row![
-                    text_input("Calibration path", &calibration.path.value)
+            body = body
+                .push(
+                    iced::widget::text_input("Calibration path", &calibration.path.value)
                         .id(id.to_string())
                         .on_input_maybe(editable.then_some(Message::Path)),
-                    button("Browse").on_press_maybe(editable.then_some(Message::Browse(id))),
-                ]
-                .spacing(FIELD_SPACING),
-            );
+                )
+                .push(
+                    controls::action_cell(
+                        "Browse calibration source",
+                        editable.then_some(Message::Browse(id)),
+                    )
+                    .id(format!("dialog.{id}")),
+                );
         }
         if calibration.source.value != CalibrationSource::NormalizedArray {
             body = body.push(fields::number_i32(

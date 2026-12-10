@@ -85,7 +85,17 @@ pub fn view<'a, Message: Clone + 'a>(
         .height(Fill)
         .align_x(iced::Center)
         .align_y(iced::Center);
+    let frame_id = composition.stable_id(Region::PrimaryAction);
+    let verb = if page == FeatureId::Annotate {
+        "save"
+    } else if active {
+        "stop"
+    } else {
+        "start"
+    };
     let action = button(label)
+        .id(format!("{frame_id}.{verb}"))
+        .focusable()
         .on_press_maybe(presentation.on_press)
         .style(if presentation.danger && activity == Activity::Preparing {
             crate::fluent_theme::button_workflow_preparing
@@ -103,7 +113,7 @@ pub fn view<'a, Message: Clone + 'a>(
         page,
     });
     let framed = container(decorated)
-        .id(composition.stable_id(Region::PrimaryAction))
+        .id(frame_id)
         .padding(FRAME_INSET)
         .width(Fill)
         .height(Length::Fixed(PRIMARY_ACTION_HEIGHT))
@@ -333,6 +343,123 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn execution_input_belongs_to_the_current_admitted_action() {
+        use iced::advanced::renderer::Headless;
+        use iced::keyboard::{self, key};
+        use iced_runtime::UserInterface;
+
+        let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            Default::default(),
+            Some("wgpu"),
+        ))
+        .expect("workflow input requires the container renderer");
+        let mut cache = iced_runtime::user_interface::Cache::default();
+        let mut send = |activity, enabled: bool, focus: Option<&'static str>, events: &[Event]| {
+            let mut ui = UserInterface::build(
+                view(
+                    FeatureId::Validate,
+                    activity,
+                    enabled.then_some(1),
+                    enabled.then_some(2),
+                ),
+                Size::new(200.0, PRIMARY_ACTION_HEIGHT),
+                std::mem::take(&mut cache),
+                &mut renderer,
+            );
+            if let Some(id) = focus {
+                ui.operate(
+                    &renderer,
+                    &mut widget::operation::focusable::focus(id.into()),
+                );
+            }
+            let cursor =
+                mouse::Cursor::Available(iced::Point::new(100.0, PRIMARY_ACTION_HEIGHT / 2.0));
+            let events = events
+                .iter()
+                .cloned()
+                .map(|event| (event, cursor))
+                .collect::<Vec<_>>();
+            let mut messages = Vec::new();
+            ui.update(
+                &iced::window::Headless,
+                &iced_runtime::core::shell::Waker::noop(),
+                &events,
+                cursor,
+                &mut renderer,
+                &mut messages,
+            );
+            cache = ui.into_cache();
+            messages
+        };
+        let keypress = |name, code| {
+            let key = keyboard::Key::Named(name);
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                modified_key: key.clone(),
+                key,
+                physical_key: key::Physical::Code(code),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::empty(),
+                text: None,
+                repeat: false,
+            })
+        };
+        let enter = keypress(key::Named::Enter, key::Code::Enter);
+        let space = keypress(key::Named::Space, key::Code::Space);
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        assert_eq!(
+            send(
+                Activity::Idle,
+                true,
+                Some("validate.primary.start"),
+                &[enter.clone(), press.clone()]
+            ),
+            [1]
+        );
+        assert!(
+            send(
+                Activity::Preparing,
+                true,
+                None,
+                &[release.clone(), enter.clone()]
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            send(
+                Activity::Preparing,
+                true,
+                Some("validate.primary.stop"),
+                std::slice::from_ref(&space)
+            ),
+            [2]
+        );
+        assert_eq!(
+            send(Activity::Running, true, None, std::slice::from_ref(&enter)),
+            [2]
+        );
+        assert!(
+            send(
+                Activity::Running,
+                false,
+                Some("validate.primary.stop"),
+                &[press.clone(), release.clone(), space]
+            )
+            .is_empty()
+        );
+        assert!(
+            send(
+                Activity::Idle,
+                false,
+                Some("validate.primary.start"),
+                &[enter]
+            )
+            .is_empty()
+        );
+        assert_eq!(send(Activity::Idle, true, None, &[press, release]), [1]);
+    }
+
     #[test]
     fn redraw_is_active_visible_and_has_a_continuous_clockwise_cycle() {
         let mut animation = Animation::default();

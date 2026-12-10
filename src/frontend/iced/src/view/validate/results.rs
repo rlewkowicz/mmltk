@@ -1,7 +1,7 @@
 use crate::fluent_theme::Element;
 use crate::generated::MetricSummary;
-use iced::Fill;
 use iced::widget::{column, container, row, text};
+use iced::{Fill, FillPortion};
 
 pub const ROW_NAMES: [&str; 12] = [
     "AP 50:95",
@@ -47,6 +47,27 @@ fn cell_text(summary: Option<&MetricSummary>, index: usize) -> String {
         value
     }
 }
+fn recall_heading(columns: &[(&str, Option<&MetricSummary>)], limit_index: usize) -> String {
+    let mut caps = Vec::with_capacity(columns.len());
+    for (_, summary) in columns {
+        if let Some(cap) = summary.map(|value| value.detectionlimits[limit_index])
+            && !caps.contains(&cap)
+        {
+            caps.push(cap);
+        }
+    }
+    match caps.as_slice() {
+        [] => "AR by detection cap".into(),
+        [cap] => format!("AR @ {cap}"),
+        _ => format!(
+            "AR @ {}",
+            caps.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" / ")
+        ),
+    }
+}
 pub fn view<'a, Message: 'a>(model: &crate::view_model::ApplicationModel) -> Element<'a, Message> {
     let summary = model
         .workflow
@@ -57,10 +78,10 @@ pub fn view<'a, Message: 'a>(model: &crate::view_model::ApplicationModel) -> Ele
     let masks = summary.and_then(|summary| summary.mask.as_ref());
     let keypoints = summary.and_then(|summary| summary.keypoint.as_ref());
     let columns = [("Boxes", boxes), ("Masks", masks), ("OKS", keypoints)];
-    let mut heading = row![container(text("COCO").size(12)).width(Fill)];
+    let mut heading = row![container(text("COCO").size(12)).width(FillPortion(2))];
     for (label, summary) in columns {
         if label == "Boxes" || summary.is_some() {
-            heading = heading.push(container(text(label).size(12)).width(100));
+            heading = heading.push(container(text(label).size(12)).width(FillPortion(2)));
         }
     }
     let mut rows = column![heading].spacing(3);
@@ -78,12 +99,22 @@ pub fn view<'a, Message: 'a>(model: &crate::view_model::ApplicationModel) -> Ele
         );
     }
     for (index, name) in ROW_NAMES.iter().enumerate() {
-        let mut cells = row![container(text(*name).size(12)).width(Fill)];
+        // Until native summaries arrive, there is one unavailable recall group.
+        // Once populated, each slot uses its own per-task native cap.
+        if summary.is_none() && (7..9).contains(&index) {
+            continue;
+        }
+        let label = if (6..9).contains(&index) {
+            recall_heading(&columns, index - 6)
+        } else {
+            (*name).into()
+        };
+        let mut cells = row![container(text(label).size(12)).width(FillPortion(2))];
         for (label, summary) in columns {
             if label != "Boxes" && summary.is_none() {
                 continue;
             }
-            let cell = container(text(cell_text(summary, index)).size(12)).width(100);
+            let cell = container(text(cell_text(summary, index)).size(12)).width(FillPortion(2));
             cells = cells.push(if label == "OKS" && index == 0 {
                 cell.id("validate.results.oks.ap")
             } else {
@@ -126,6 +157,15 @@ mod tests {
         assert_eq!(cell_text(Some(&boxes), 8), "— @ 300");
         assert_eq!(cell_text(Some(&joints), 6), "0.2000 @ 20");
         assert_eq!(cell_text(Some(&joints), 8), "— @ 20");
+        assert_eq!(
+            recall_heading(&[("Boxes", Some(&boxes)), ("OKS", Some(&joints))], 1),
+            "AR @ 10 / 20"
+        );
+        assert_eq!(
+            recall_heading(&[("Boxes", Some(&boxes)), ("Masks", Some(&boxes))], 2),
+            "AR @ 300"
+        );
+        assert_eq!(recall_heading(&[("Boxes", None)], 0), "AR by detection cap");
         boxes.available = false;
         assert_eq!(cell_text(Some(&boxes), 6), "— @ 1");
         assert_eq!(cell_text(None, 6), "—");

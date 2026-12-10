@@ -12,6 +12,7 @@ use iced::widget::{button, checkbox, column, container, radio, row, text};
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Options,
     Ignore,
     BenchmarkChanged(bool),
     DatasetChanged(BenchmarkDatasetVariant),
@@ -45,7 +46,7 @@ pub enum Outcome {
 pub fn update(model: &mut SettingsModel, message: Message) -> Result<Outcome, String> {
     let cadence = EditCadence::Debounced;
     let schedule = match message {
-        Message::Ignore => return Ok(Outcome::Ignored),
+        Message::Ignore | Message::Options => return Ok(Outcome::Ignored),
         Message::BenchmarkChanged(value) => model.edit(cadence, |draft| {
             crate::generated::edit_workflowstraincompilebenchmarkdatasetoverride(draft, value)
         })?,
@@ -104,18 +105,17 @@ pub fn update(model: &mut SettingsModel, message: Message) -> Result<Outcome, St
     Ok(Outcome::SettingsEdited(schedule))
 }
 
+pub(crate) const OPTIONS_ID: &str = "train.dataset.options";
+
 pub fn view<'a>(
     train: Option<&'a crate::generated::TrainViewState>,
     model: &'a crate::view_model::ApplicationModel,
     enabled: bool,
     settled: bool,
+    open: bool,
 ) -> Element<'a, Message> {
     let Some(train) = train else {
-        return crate::view::shared::card(
-            "Dataset",
-            "Compile and configure typed dataset facts.",
-            text("Dataset settings unavailable"),
-        );
+        return crate::view::shared::card("Dataset", "", text("Dataset settings unavailable"));
     };
     let benchmark_selection_enabled = enabled
         && !model
@@ -124,13 +124,12 @@ pub fn view<'a>(
             .as_ref()
             .is_some_and(|state| state.active);
     let benchmark = column![
-        container(
-            checkbox(train.compilebenchmarkdatasetoverride)
-                .label("Compile Benchmark Dataset Override")
-                .on_toggle_maybe(enabled.then_some(Message::BenchmarkChanged))
-                .style(crate::fluent_theme::checkbox_benchmark)
-        )
-        .id(super::BENCHMARK_OVERRIDE_ID),
+        checkbox(train.compilebenchmarkdatasetoverride)
+            .focusable()
+            .id(super::BENCHMARK_OVERRIDE_ID)
+            .label("Compile Benchmark Dataset Override")
+            .on_toggle_maybe(enabled.then_some(Message::BenchmarkChanged))
+            .style(crate::fluent_theme::checkbox_benchmark),
         benchmark_choices(train, benchmark_selection_enabled),
     ];
     let fields = column![
@@ -142,17 +141,15 @@ pub fn view<'a>(
             Message::SourceChanged,
         ))
         .id(super::DATASET_SOURCE_ID),
-        container(
-            button("Browse dataset source")
-                .on_press_maybe(
-                    (enabled && !train.compilebenchmarkdatasetoverride).then_some(Message::Browse(
-                        crate::generated::constraint_workflowstraindatasetsourcedir()
-                            .stable_field_id,
-                    ))
-                )
-                .style(crate::fluent_theme::button_primary)
-        )
-        .id(super::DATASET_BROWSE_ID),
+        button("Browse dataset source")
+            .focusable()
+            .id(super::DATASET_BROWSE_ID)
+            .on_press_maybe(
+                (enabled && !train.compilebenchmarkdatasetoverride).then_some(Message::Browse(
+                    crate::generated::constraint_workflowstraindatasetsourcedir().stable_field_id,
+                ))
+            )
+            .style(crate::fluent_theme::button_primary),
         container(crate::view::workflow::fields::text_field(
             "Compiled output",
             crate::generated::constraint_workflowstraincompileddatasetdir().stable_field_id,
@@ -162,6 +159,8 @@ pub fn view<'a>(
         ))
         .id(super::COMPILED_DIRECTORY_ID),
         button("Browse compiled output")
+            .focusable()
+            .id("train.dataset.browse_compiled")
             .on_press_maybe(enabled.then_some(Message::Browse(
                 crate::generated::constraint_workflowstraincompileddatasetdir().stable_field_id,
             )))
@@ -256,7 +255,6 @@ pub fn view<'a>(
         Some(train.compileperceptualdownscale),
         enabled,
         Message::ResizeMethodChanged,
-        Message::Ignore,
     ));
     let dimensions = column![
         fields,
@@ -310,18 +308,37 @@ pub fn view<'a>(
         super::DATASET_CARD_ID,
         crate::view::shared::card(
             "Dataset",
-            "Compile and configure typed dataset facts.",
+            "",
             column![
-                fields,
+                (!open).then(|| crate::view::shared::status_text(
+                    if train.usecompileddirectorydefaults {
+                        format!("Compiled directory · {}", train.compileddatasetdir)
+                    } else {
+                        format!("Train split · {}", train.request.traincompiledpath)
+                    }
+                )
+                .size(12)),
+                crate::view::shared::controls::selected_cell(
+                    OPTIONS_ID,
+                    "Compilation settings",
+                    open,
+                    Some(Message::Options)
+                ),
+                disclosure("train.dataset.options.fields", open, fields),
                 column![
                     text(format!(
-                        "Compile Size: {} x {}",
+                        "Compile size · {} × {}",
                         train.request.resolution, train.request.resolution
                     )),
                     container(progress::view(dataset)).id(super::COMPILE_PROGRESS_ID),
-                    container(action.width(Fill))
-                        .id(super::COMPILE_DATASET_ID)
-                        .width(Fill),
+                    iced::widget::keyed_column([(
+                        active,
+                        action
+                            .width(Fill)
+                            .focusable()
+                            .id(super::COMPILE_DATASET_ID)
+                            .into()
+                    )]),
                 ]
                 .spacing(crate::view::workflow::FIELD_SPACING)
             ]
@@ -499,7 +516,7 @@ mod tests {
         let mut train = settings.draft.as_ref().unwrap().workflows.train.clone();
         train.compilebenchmarkdatasetoverride = true;
         train.benchmarkselection.dataset = BenchmarkDatasetVariant::Coconut;
-        let mut element = view(Some(&train), &model, true, true);
+        let mut element = view(Some(&train), &model, true, true, true);
         let mut tree = widget::Tree::new(&element);
         tree.diff(&mut element);
         let size = Size::new(1000.0, 4000.0);

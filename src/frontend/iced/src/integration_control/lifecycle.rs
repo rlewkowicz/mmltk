@@ -533,8 +533,7 @@ impl State {
             }
             Phase::AwaitTrain if active == FeatureId::Train => {
                 if !driver.viewer_scenario.is_empty() {
-                    driver.phase = Phase::DatasetSource;
-                    return widgets.arm(driver, DATASET_SOURCE);
+                    return driver.advance_to(Phase::CompileOptionsVisible { clicked: false });
                 }
                 driver.phase = Phase::PageRegion {
                     page: FeatureId::Train,
@@ -573,7 +572,7 @@ impl State {
                 widgets.arm(driver, crate::view::navigation::stable_id(FeatureId::Train))
             }
             Phase::AwaitReturnTrain if active == FeatureId::Train => {
-                driver.phase = Phase::AdvancedField(0);
+                driver.phase = Phase::RecipeOptions;
                 reporting::emit(|sink| {
                     sink.record(
                         "integration.phase",
@@ -582,8 +581,9 @@ impl State {
                         [0.0; 4],
                     )
                 });
-                widgets.arm_scrolled(driver, advanced_field_id(0), RelativeOffset::END)
+                widgets.arm_scrolled(driver, train::RECIPE_OPTIONS_ID, RelativeOffset::END)
             }
+            Phase::RecipeOptions => widgets.arm(driver, train::RECIPE_OPTIONS_ID),
             Phase::AdvancedField(index) => {
                 if index == 2 || index == 4 {
                     self.spinner_baseline = advanced_control_value(settings, index, 0.0);
@@ -813,6 +813,20 @@ impl State {
                 Task::done(RootMessage::Integration(super::Message::Advance))
             }
             Phase::TrainCard => widgets.arm_scrolled(driver, TRAIN_CARD, RelativeOffset::START),
+            Phase::CompileOptions => {
+                widgets.arm_scrolled(driver, train::dataset::OPTIONS_ID, RelativeOffset::START)
+            }
+            Phase::CompileOptionsVisible { clicked } => {
+                if !widgets.begin_location() {
+                    return Task::none();
+                }
+                let measurement = widget_ops::locate(DATASET_BROWSE.to_owned(), driver.generation);
+                if clicked {
+                    measurement.then(widget_ops::after_presentation)
+                } else {
+                    measurement
+                }
+            }
             Phase::DatasetBrowse => widgets.arm(driver, DATASET_BROWSE),
             Phase::BenchmarkOverride => {
                 if let Some(draft) = &settings.draft {
@@ -1754,6 +1768,7 @@ impl State {
             Phase::TrainModelPart(index) => TRAIN_MODEL_PARTS[index].to_owned(),
             Phase::TrainModelProgress => TRAIN_MODEL_PROGRESS.to_owned(),
             Phase::ReturnTrain => crate::view::navigation::stable_id(FeatureId::Train).to_owned(),
+            Phase::RecipeOptions => train::RECIPE_OPTIONS_ID.into(),
             Phase::AdvancedField(index) => advanced_field_id(index),
             Phase::AdvancedSpinnerEdge { index, .. } => advanced_field_id(index),
             Phase::AdvancedSpinnerWheel(index) => advanced_field_id(index),
@@ -1770,7 +1785,8 @@ impl State {
             Phase::StatusCopy => format!("status.{}.copy", self.status_notice),
             Phase::StatusDismiss => format!("status.{}.dismiss", self.status_notice),
             Phase::TrainCard => TRAIN_CARD.to_owned(),
-            Phase::DatasetBrowse => DATASET_BROWSE.to_owned(),
+            Phase::CompileOptions => train::dataset::OPTIONS_ID.into(),
+            Phase::CompileOptionsVisible { .. } | Phase::DatasetBrowse => DATASET_BROWSE.to_owned(),
             Phase::BenchmarkOverride => BENCHMARK_OVERRIDE.to_owned(),
             Phase::BenchmarkRestore => BENCHMARK_OVERRIDE.to_owned(),
             Phase::BenchmarkChoice(index) => self.benchmark_choice(index).0.to_owned(),
@@ -2006,7 +2022,7 @@ impl State {
                 driver.phase = if index + 1 < 25 + AUGMENTATION_FIELDS.len() {
                     Phase::AdvancedLayout(index + 1)
                 } else {
-                    Phase::TriggerError
+                    Phase::CompileOptionsVisible { clicked: false }
                 };
                 None
             }
@@ -2039,8 +2055,30 @@ impl State {
                 }
                 None
             }
+            Phase::RecipeOptions => {
+                driver.phase = Phase::AdvancedField(0);
+                if !click(input_bounds) {
+                    driver.fail("Could not open training recipe settings");
+                }
+                None
+            }
             Phase::TrainCard => {
                 driver.phase = Phase::DatasetBrowse;
+                None
+            }
+            Phase::CompileOptions => {
+                driver.phase = Phase::CompileOptionsVisible { clicked: true };
+                if !click(input_bounds) {
+                    driver.fail("Could not open dataset compilation settings");
+                }
+                None
+            }
+            Phase::CompileOptionsVisible { .. } => {
+                driver.phase = if driver.viewer_scenario.is_empty() {
+                    Phase::TriggerError
+                } else {
+                    Phase::DatasetSource
+                };
                 None
             }
             Phase::DatasetBrowse => {

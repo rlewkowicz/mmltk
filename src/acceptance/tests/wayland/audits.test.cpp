@@ -88,14 +88,27 @@ TEST_CASE("display confidence audit requires exact edits and reversible paired p
 }
 TEST_CASE("validation controls require rendered names right-preview placement and narrow stacking", "[workspace][audit][validation]") {
  BrowserAudit audit;
- for (const char* label : {"Groundtruth", "Detections", "Display confidence", "Preview only"}) audit.consume({{"event", "integration.validation_text"}, {"control", label}});
+ for (const char* label : {"Ground truth", "Detections", "Display confidence (preview only)"}) audit.consume({{"event", "integration.validation_text"}, {"control", label}});
  for (const char* stage : {"atlas", "narrow"}) {
   audit.validation_layout[{stage, "validate.samples.atlas"}] = {500, 100, 300, 400};
   audit.validation_layout[{stage, "validate.gt.group"}] = {500, 510, 250, 47};
   audit.validation_layout[{stage, "validate.pred.group"}] = {500, 577, 250, 47};
  }
  REQUIRE(audit.validation_layout_complete());
- SECTION("old label") { audit.validation_text.erase("Groundtruth"); }
+ SECTION("old ground truth spelling") {
+  audit.validation_text.erase("Ground truth");
+  audit.validation_text.insert("Groundtruth");
+ }
+ SECTION("missing detections label") { audit.validation_text.erase("Detections"); }
+ SECTION("separate confidence and preview labels") {
+  audit.validation_text.erase("Display confidence (preview only)");
+  audit.validation_text.insert("Display confidence");
+  audit.validation_text.insert("Preview only");
+ }
+ SECTION("missing preview qualification") {
+  audit.validation_text.erase("Display confidence (preview only)");
+  audit.validation_text.insert("Display confidence");
+ }
  SECTION("left preview") { audit.validation_layout[{"atlas", "validate.gt.group"}][0] = 100; }
  SECTION("missing spacing") { audit.validation_layout[{"atlas", "validate.pred.group"}][1] = 557; }
  SECTION("unstacked narrow") { audit.validation_layout[{"narrow", "validate.pred.group"}] = {770, 510, 250, 47}; }

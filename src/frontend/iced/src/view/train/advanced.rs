@@ -1,9 +1,9 @@
 use crate::fluent_theme::Element;
 use crate::generated::{TrainLrSchedulerKind, TrainOptimizerKind, TrainRecipeSettingsEdit};
 use crate::view::settings::{EditCadence, EditSchedule, SettingsModel};
-use crate::view::shared::{CardHeading, card_section};
+use crate::view::shared::{CardHeading, card_section, controls, disclosure};
 use crate::view::workflow::fields;
-use iced::widget::{button, column, container, row, text};
+use iced::widget::{column, text};
 
 mod augmentation;
 mod supervision;
@@ -12,6 +12,7 @@ const DIVIDER_SPACING: f32 = 10.0;
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    RecipeOptions,
     Lanes(super::lanes::Message),
     BatchSize(u64),
     ValidationBatchSize(u64),
@@ -60,6 +61,7 @@ const fn scheduler_label(scheduler: TrainLrSchedulerKind) -> &'static str {
 pub fn update(model: &mut SettingsModel, message: Message) -> Result<Option<EditSchedule>, String> {
     let cadence = EditCadence::Debounced;
     match message {
+        Message::RecipeOptions => return Ok(None),
         Message::Lanes(message) => return super::lanes::update(model, message),
         Message::BatchSize(value) => model.edit(cadence, |draft| {
             crate::generated::edit_workflowstrainrequestbatchsize(draft, value)
@@ -101,24 +103,27 @@ pub fn update(model: &mut SettingsModel, message: Message) -> Result<Option<Edit
 }
 
 fn card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    // The shared card already inserts one field gap after its subtitle.
+    // Anchor the first section to the same inset as subsequent section breaks.
     let divider = crate::view::shared::card_section_divider().padding(
         iced::Padding::ZERO
             .top(DIVIDER_SPACING - crate::view::workflow::FIELD_SPACING)
             .bottom(DIVIDER_SPACING),
     );
     crate::view::shared::card(
-        "Advanced",
-        "Batching, model recipes, data, and supervision.",
+        "Training settings",
+        "",
         column![divider, content.into()].spacing(0),
     )
 }
+
+pub(crate) const RECIPE_OPTIONS_ID: &str = "train.recipe.options";
 
 pub fn view<'a>(
     train: Option<&'a crate::generated::TrainViewState>,
     settings: &'a SettingsModel,
     enabled: bool,
     model: &crate::view_model::ApplicationModel,
+    recipe_open: bool,
 ) -> Element<'a, Message> {
     let Some(train) = train else {
         return card(text("Training settings unavailable"));
@@ -208,45 +213,38 @@ pub fn view<'a>(
     let scheduler = crate::generated::effective_trainrecipesettings_lrscheduler(scoped_recipe);
     let weight_decay = crate::generated::effective_trainrecipesettings_weightdecay(scoped_recipe);
     let momentum = crate::generated::effective_trainrecipesettings_momentum(scoped_recipe);
-    let optimizer_choices =
-        crate::generated::TRAIN_RECIPE_CATALOG
-            .iter()
-            .fold(row![].spacing(6), |choices, recipe| {
-                choices.push(
-                    button(optimizer_label(recipe.optimizer))
-                        .on_press_maybe(enabled.then_some(Message::Recipe(
-                            TrainRecipeSettingsEdit::Optimizer(recipe.optimizer),
-                        )))
-                        .style(if scoped_recipe.optimizer == recipe.optimizer {
-                            crate::fluent_theme::button_selected
-                        } else {
-                            crate::fluent_theme::button_secondary
-                        }),
-                )
-            });
-    let scheduler_choices = crate::generated::TRAIN_LR_SCHEDULER_KIND_VALUES
-        .iter()
-        .copied()
-        .fold(row![].spacing(6), |choices, choice| {
-            choices.push(
-                button(scheduler_label(choice))
-                    .on_press_maybe(
-                        (enabled
-                            && crate::generated::train_scheduler_available(
-                                scoped_recipe.optimizer,
-                                choice,
-                            ))
-                        .then_some(Message::Recipe(
-                            TrainRecipeSettingsEdit::LrScheduler(choice),
-                        )),
-                    )
-                    .style(if scheduler == choice {
-                        crate::fluent_theme::button_selected
-                    } else {
-                        crate::fluent_theme::button_secondary
-                    }),
+    let optimizer_choices = controls::grid(110.0, 3).extend(
+        crate::generated::TRAIN_RECIPE_CATALOG.iter().map(|recipe| {
+            controls::selected_cell(
+                format!("train.recipe.optimizer.{:?}", recipe.optimizer),
+                optimizer_label(recipe.optimizer),
+                scoped_recipe.optimizer == recipe.optimizer,
+                enabled.then_some(Message::Recipe(TrainRecipeSettingsEdit::Optimizer(
+                    recipe.optimizer,
+                ))),
             )
-        });
+        }),
+    );
+    let scheduler_choices = controls::grid(130.0, 4).extend(
+        crate::generated::TRAIN_LR_SCHEDULER_KIND_VALUES
+            .iter()
+            .copied()
+            .map(|choice| {
+                controls::selected_cell(
+                    format!("train.recipe.scheduler.{choice:?}"),
+                    scheduler_label(choice),
+                    scheduler == choice,
+                    (enabled
+                        && crate::generated::train_scheduler_available(
+                            scoped_recipe.optimizer,
+                            choice,
+                        ))
+                    .then_some(Message::Recipe(
+                        TrainRecipeSettingsEdit::LrScheduler(choice),
+                    )),
+                )
+            }),
+    );
     let divider = || crate::view::shared::card_section_divider().padding([DIVIDER_SPACING, 0.0]);
     let mut distribution = column![].spacing(6);
     if let Some(training) = &model.workflow.training {
@@ -311,7 +309,9 @@ pub fn view<'a>(
             text("Validation runs on the primary training GPU. A batch of 0 uses the global training batch size.").size(12),
             ].spacing(crate::view::workflow::FIELD_SPACING)),
             divider(),
-            card_section("Model recipe and optimizer", CardHeading::H2, column![
+            controls::selected_cell(RECIPE_OPTIONS_ID, "Model recipe and optimizer",
+                recipe_open, Some(Message::RecipeOptions)),
+            disclosure("train.recipe.fields", recipe_open, column![card_section("Optimizer settings", CardHeading::H2, column![
             super::lanes::recipe_scope(request, settings, enabled).map(Message::Lanes),
             card_section(if settings.recipe_model.is_some() { "Model optimizer" } else { "Global optimizer defaults" }, CardHeading::H3, column![
             optimizer_choices,
@@ -344,9 +344,8 @@ pub fn view<'a>(
                     enabled,
                     |value| Message::Recipe(TrainRecipeSettingsEdit::Momentum(value)),
                 )),
-            fields::toggle("Nesterov momentum", crate::generated::effective_trainrecipesettings_nesterov(scoped_recipe), enabled, |value| Message::Recipe(TrainRecipeSettingsEdit::Nesterov(value))),
-            button("Use optimizer defaults")
-                .on_press_maybe(enabled.then_some(Message::Recipe(TrainRecipeSettingsEdit::Reset))),
+            controls::toggle_cell("Nesterov momentum", crate::generated::effective_trainrecipesettings_nesterov(scoped_recipe), enabled, |value| Message::Recipe(TrainRecipeSettingsEdit::Nesterov(value))).id("train.recipe.nesterov"),
+            controls::action_cell("Use optimizer defaults", enabled.then_some(Message::Recipe(TrainRecipeSettingsEdit::Reset))).id("train.recipe.reset"),
             ].spacing(crate::view::workflow::FIELD_SPACING)),
             ].spacing(2.0 * crate::view::workflow::FIELD_SPACING)),
             divider(),
@@ -360,31 +359,31 @@ pub fn view<'a>(
                 .push(fields::number_f64("Minimum LR factor", crate::generated::effective_trainrecipesettings_lrminfactor(scoped_recipe), crate::generated::constraint_workflowstrainrequestrecipelrminfactor(), enabled, |value| Message::Recipe(TrainRecipeSettingsEdit::LrMinFactor(value))))
                 .push(fields::number_i32("LR drop epoch", crate::generated::effective_trainrecipesettings_lrdrop(scoped_recipe), crate::generated::constraint_workflowstrainrequestrecipelrdrop(), enabled, |value| Message::Recipe(TrainRecipeSettingsEdit::LrDrop(value))))
                 .push(fields::number_f64("Bias warmup LR", crate::generated::effective_trainrecipesettings_warmupbiaslr(scoped_recipe), crate::generated::constraint_workflowstrainrequestrecipewarmupbiaslr(), enabled, |value| Message::Recipe(TrainRecipeSettingsEdit::WarmupBiasLr(value)))),
-            ].spacing(crate::view::workflow::FIELD_SPACING)),
+            ].spacing(crate::view::workflow::FIELD_SPACING))]),
             divider(),
             card_section("Precision and encoder", CardHeading::H2, column![
-            fields::toggle(
+            controls::toggle_cell(
                 "Exponential moving average",
                 request.useema,
                 enabled,
                 Message::Ema
-            ),
-            container(fields::toggle(
+            ).id("train.ema"),
+            controls::toggle_cell(
                 "Freeze encoder",
                 request.freezeencoder,
                 enabled,
                 Message::FreezeEncoder,
-            )).id(crate::generated::constraint_workflowstrainrequestfreezeencoder().stable_field_id.to_string()),
+            ).id(crate::generated::constraint_workflowstrainrequestfreezeencoder().stable_field_id.to_string()),
             fields::number_i32("Unfreeze encoder: final epochs", request.unfreezeencoderlastepochs, crate::generated::constraint_workflowstrainrequestunfreezeencoderlastepochs(), enabled, Message::UnfreezeLast),
             ].spacing(crate::view::workflow::FIELD_SPACING)),
             divider(),
             card_section("Data sampling and augmentation", CardHeading::H2, column![
             super::lanes::balancing(request, enabled).map(Message::Lanes),
             distribution,
-            container(fields::toggle("GPU augmentation", request.gpuaugmentation.enabled, enabled, Message::Augmentation))
+            controls::toggle_cell("GPU augmentation", request.gpuaugmentation.enabled, enabled, Message::Augmentation)
                 .id(crate::generated::constraint_workflowstrainrequestgpuaugmentationenabled().stable_field_id.to_string()),
             fields::number_i32("Disable augmentation: final epochs", request.disableaugmentationlastepochs, crate::generated::constraint_workflowstrainrequestdisableaugmentationlastepochs(), enabled, Message::DisableAugmentationLast),
-            container(fields::toggle("Perceptual augmentation downscaling", request.gpuaugmentation.perceptualdownscale, enabled, Message::PerceptualDownscale))
+            controls::toggle_cell("Perceptual augmentation downscaling", request.gpuaugmentation.perceptualdownscale, enabled, Message::PerceptualDownscale)
                 .id(crate::generated::constraint_workflowstrainrequestgpuaugmentationperceptualdownscale().stable_field_id.to_string()),
             augmentation::view(&request.gpuaugmentation, enabled),
             ].spacing(crate::view::workflow::FIELD_SPACING)),
