@@ -94,6 +94,7 @@ impl Check {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
     Page,
+    OpenPresets,
     Preset,
     CustomArtifact,
     ArtifactSelected,
@@ -148,7 +149,6 @@ pub(in crate::integration_control) struct State {
     coordinates: u64,
     generation: u64,
     sampling_generation: u64,
-    preset_row: usize,
     live_frame: Option<VisualFrame>,
     derived: Option<VisualFrame>,
     reset_done: bool,
@@ -234,12 +234,21 @@ impl State {
             {
                 control(widgets, driver, "live.masks")
             }
+            Stage::OpenPresets if active == FeatureId::Live && settled => control(
+                widgets,
+                driver,
+                crate::view::workflow::model_card::chooser_id(FeatureId::Live),
+            ),
             Stage::Preset if active == FeatureId::Live && settled => {
-                self.preset_row = RFDETR_PRESET_CATALOG
+                let preset = RFDETR_PRESET_CATALOG
                     .iter()
-                    .position(|p| p.task == ModelTask::Segmentation)
+                    .find(|preset| preset.task == ModelTask::Segmentation)
                     .unwrap();
-                control(widgets, driver, "live.model.presets")
+                control(
+                    widgets,
+                    driver,
+                    crate::view::workflow::model_card::preset_id(FeatureId::Live, preset),
+                )
             }
             Stage::Engine(check)
                 if settled
@@ -924,7 +933,8 @@ impl State {
         let mut input = surface::physical_bounds(bounds, driver.input_scale);
         let mut click = true;
         let next = match stage {
-            Stage::Page if driver.viewer_scenario == "live-screen-host" => Stage::Preset,
+            Stage::Page if driver.viewer_scenario == "live-screen-host" => Stage::OpenPresets,
+            Stage::OpenPresets => Stage::Preset,
             Stage::Page
                 if matches!(
                     driver.viewer_scenario.as_str(),
@@ -952,11 +962,7 @@ impl State {
                     Stage::Engine(Check::Onnx)
                 }
             }
-            Stage::Preset => {
-                input.y += (1.0 + self.preset_row as f32 * 22.0) * driver.input_scale;
-                input.height = 22.0 * driver.input_scale;
-                Stage::Enable
-            }
+            Stage::Preset => Stage::Enable,
             Stage::Rate(true) => Stage::Engine(Check::Onnx),
             Stage::Rate(false) => Stage::Engine(Check::TensorRt),
             Stage::Engine(check) => Stage::Reveal(check),

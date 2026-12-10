@@ -198,3 +198,163 @@ fn primary_action_measurement_uses_nested_scroll_coordinates_and_outer_frame() {
         assert_eq!(find.bounds, Some(outer));
     }
 }
+
+#[test]
+fn full_cell_activation_and_keyboard_focus_survive_grid_reflow() {
+    use crate::fluent_theme::Element;
+    use crate::view::shared::controls;
+    use iced::advanced::{Layout, Shell, layout, mouse, renderer::Headless, widget};
+    use iced::{Event, Point, Size, keyboard};
+
+    let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+        Default::default(),
+        Some("wgpu"),
+    ))
+    .expect("cell input requires the container renderer");
+    let view = |enabled| -> Element<'static, bool> {
+        controls::grid(110.0, 2)
+            .push(
+                controls::action_cell(
+                    "Select a model with a long display name that wraps",
+                    Some(false),
+                )
+                .id("select"),
+            )
+            .push(
+                controls::toggle_cell("Mask labels", false, enabled, |checked| checked)
+                    .id("labels"),
+            )
+            .into()
+    };
+    let mut element = view(true);
+    let mut tree = widget::Tree::new(&element);
+    let mut messages = Vec::new();
+    let key = |key: keyboard::Key, code, modifiers| {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: keyboard::key::Physical::Code(code),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        })
+    };
+    let down = || Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let up = || Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    for (width, enabled) in [(420.0, true), (190.0, true), (190.0, false)] {
+        element = view(enabled);
+        tree.diff(&mut element);
+        let size = Size::new(width, 300.0);
+        let node = element.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, size),
+        );
+        let layout = Layout::new(&node);
+        let first = layout.child(0).bounds();
+        let second = layout.child(1).bounds();
+        let label = layout.child(1).child(0).child(1).bounds();
+        let edge = Point::new(
+            second.x + second.width - 2.0,
+            second.y + second.height - 2.0,
+        );
+        let start = Point::new(label.x + 1.0, label.center_y());
+        let end = Point::new(label.x + label.width - 0.5, label.center_y());
+        let mut send = |event, position| {
+            let mut shell = Shell::new(
+                &iced::window::Headless,
+                iced_runtime::core::shell::Waker::new(|| {}),
+                &mut messages,
+            );
+            element.as_widget_mut().update(
+                &mut tree,
+                &event,
+                layout,
+                mouse::Cursor::Available(position),
+                &renderer,
+                &mut shell,
+                &Rectangle::with_size(size),
+            );
+            shell
+                .clipboard_mut()
+                .write
+                .take()
+                .map(|request| request.content)
+        };
+        if width > 200.0 {
+            assert_eq!(first.y, second.y);
+            assert_eq!(first.size(), second.size());
+            assert_eq!(second.x + second.width, width);
+            send(down(), edge);
+            send(up(), edge);
+            assert_eq!(messages, [true]);
+            continue;
+        }
+        assert_eq!(second.width, width);
+        assert!(second.y >= first.y + first.height);
+        for (name, code) in [
+            (keyboard::key::Named::Enter, keyboard::key::Code::Enter),
+            (keyboard::key::Named::Space, keyboard::key::Code::Space),
+        ] {
+            send(
+                key(keyboard::Key::Named(name), code, keyboard::Modifiers::NONE),
+                edge,
+            );
+        }
+        // Single-click the actual text, then select its first word by double click.
+        for _ in 0..2 {
+            send(down(), start);
+            send(up(), start);
+        }
+        let copy = || {
+            key(
+                keyboard::Key::Character("c".into()),
+                keyboard::key::Code::KeyC,
+                keyboard::Modifiers::CTRL,
+            )
+        };
+        assert_eq!(
+            send(copy(), start),
+            Some(iced::clipboard::Content::Text("Mask".into()))
+        );
+        send(down(), end);
+        send(
+            Event::Mouse(mouse::Event::CursorMoved { position: start }),
+            start,
+        );
+        send(up(), start);
+        assert_eq!(
+            send(copy(), start),
+            Some(iced::clipboard::Content::Text("Mask labels".into()))
+        );
+        send(
+            Event::Touch(iced::touch::Event::FingerPressed {
+                id: iced::touch::Finger(0),
+                position: edge,
+            }),
+            edge,
+        );
+        // Pointer click, Enter, Space, plain label click, and touch press toggle
+        // once each. Drag/word selection and every disabled activation stay local.
+        if !enabled {
+            send(
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+                start,
+            );
+            assert!(
+                element
+                    .as_widget_mut()
+                    .overlay(
+                        &mut tree,
+                        layout,
+                        &renderer,
+                        &Rectangle::with_size(size),
+                        iced::Vector::ZERO
+                    )
+                    .is_some()
+            );
+        }
+        assert_eq!(messages, [true; 5]);
+    }
+}

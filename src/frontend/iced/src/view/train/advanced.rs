@@ -262,7 +262,7 @@ pub fn view<'a>(
         column![
             card_section("Training batches and lanes", CardHeading::H2, column![
             super::lanes::execution(request, settings, enabled).map(Message::Lanes),
-            fields::numeric_grid()
+            crate::view::shared::identified(super::TRAINING_FIELDS_ID, fields::numeric_grid()
                 .push(fields::number_u64(
                     "Global batch (all GPUs)",
                     request.batchsize,
@@ -287,7 +287,7 @@ pub fn view<'a>(
                     enabled,
                     Message::Epochs,
                 ))
-                .push(fields::read_only("Images / session round", "train.aggregate_batch", fields::execution_facts(crate::generated::FeatureId::Train, false, model, settings).map_or_else(|| "Updating".into(), |facts| facts.aggregateroundimages.to_string()))),
+                .push(fields::read_only("Images / session round", "train.aggregate_batch", fields::execution_facts(crate::generated::FeatureId::Train, false, model, settings).map_or_else(|| "Updating".into(), |facts| facts.aggregateroundimages.to_string())))),
             text("Global batch is split across the selected GPUs for each microbatch. Every model uses all selected GPUs; lanes do not select GPUs.").size(12),
             text(if request.laneconfiguration.mode == crate::generated::TrainLaneMode::SharedGradients {
                 "One model: effective batch per update = global batch × training lanes × gradient accumulation."

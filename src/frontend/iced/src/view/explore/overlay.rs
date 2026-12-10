@@ -47,7 +47,7 @@ pub(super) fn view(
             "explore.gallery.keypoints",
         ]
     };
-    crate::view::workflow::overlay_controls::view(
+    let cells = crate::view::workflow::overlay_controls::cells(
         overlay.showlabels,
         overlay.showmasks,
         overlay.showboxes,
@@ -56,19 +56,27 @@ pub(super) fn view(
         available,
         ids,
         [true, true],
-    )
-    .map(|message| match message {
-        crate::view::workflow::overlay_controls::Message::Keypoints(value) => {
-            Message::KeypointsToggled(value)
-        }
-        crate::view::workflow::overlay_controls::Message::Labels(value) => {
-            Message::LabelsToggled(value)
-        }
-        crate::view::workflow::overlay_controls::Message::Masks(value) => {
-            Message::MasksToggled(value)
-        }
-        crate::view::workflow::overlay_controls::Message::Boxes(value) => {
-            Message::BoxesToggled(value)
-        }
-    })
+        |message| match message {
+            crate::view::workflow::overlay_controls::Message::Keypoints(value) => {
+                Message::KeypointsToggled(value)
+            }
+            crate::view::workflow::overlay_controls::Message::Labels(value) => {
+                Message::LabelsToggled(value)
+            }
+            crate::view::workflow::overlay_controls::Message::Masks(value) => {
+                Message::MasksToggled(value)
+            }
+            crate::view::workflow::overlay_controls::Message::Boxes(value) => {
+                Message::BoxesToggled(value)
+            }
+        },
+    );
+    if detail {
+        crate::view::shared::controls::grid(110.0, 4)
+            .extend(cells.map(Element::from))
+            .into()
+    } else {
+        // The gallery toolbar shares its fixed-height strip with progress.
+        crate::view::workflow::overlay_controls::toolbar(cells).into()
+    }
 }

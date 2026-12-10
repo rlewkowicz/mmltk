@@ -2003,7 +2003,7 @@ impl State {
                 None
             }
             Phase::AdvancedLayout(index) => {
-                driver.phase = if index + 1 < 24 + AUGMENTATION_FIELDS.len() {
+                driver.phase = if index + 1 < 25 + AUGMENTATION_FIELDS.len() {
                     Phase::AdvancedLayout(index + 1)
                 } else {
                     Phase::TriggerError
@@ -2278,9 +2278,10 @@ pub(super) fn advanced_layout_field(index: usize) -> (String, String) {
                 .to_string(),
             "validation-lanes".into(),
         ),
+        24 => (train::TRAINING_FIELDS_ID.into(), "training-grid".into()),
         _ => (
-            AUGMENTATION_FIELDS[index - 24].stable_field_id.to_string(),
-            format!("augmentation-{}", index - 24),
+            AUGMENTATION_FIELDS[index - 25].stable_field_id.to_string(),
+            format!("augmentation-{}", index - 25),
         ),
     }
 }
@@ -2440,7 +2441,7 @@ pub(super) const TRAIN_MODEL_PROGRESS: &str =
 
 pub(super) const TRAIN_MODEL_PARTS: [&str; 6] = [
     crate::view::workflow::model_card::TRAIN_SELECTOR_ID,
-    crate::view::workflow::model_card::TRAIN_PRESETS_ID,
+    crate::view::workflow::model_card::chooser_id(FeatureId::Train),
     crate::view::workflow::model_card::TRAIN_DIVIDER_ID,
     crate::view::workflow::model_card::TRAIN_CUSTOM_ID,
     crate::view::workflow::model_card::TRAIN_STATUS_ID,

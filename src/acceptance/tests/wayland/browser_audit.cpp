@@ -760,12 +760,33 @@ bool BrowserAudit::dataset_transitions_complete() const {
  return expanded > 0.0 && dataset_transition_frames.at(52U).back()[2] == 0.0 &&
         std::ranges::any_of(dataset_transition_frames.at(51U), [expanded](const auto& frame) { return frame[2] > 0.0 && frame[2] < expanded; });
 }
+bool BrowserAudit::Bounds::contains_full_input_grid(const std::span<const Bounds> fields) const {
+ if (!valid() || !std::isfinite(width) || fields.empty()) return false;
+ constexpr double gap = 6.0, minimum_width = 160.0;
+ const auto columns = std::min(fields.size(), static_cast<std::size_t>(std::clamp(std::floor((width + gap) / (minimum_width + gap)), 1.0, 4.0)));
+ const auto cell_width = (width - gap * static_cast<double>(columns - 1U)) / static_cast<double>(columns);
+ double previous_bottom = y;
+ for (auto remaining = fields; !remaining.empty();) {
+  const auto row = remaining.first(std::min(columns, remaining.size()));
+  double row_bottom = previous_bottom;
+  for (std::size_t column = 0; column < row.size(); ++column) {
+   const auto& field = row[column];
+   const auto cell_x = x + static_cast<double>(column) * (cell_width + gap);
+   if (!field.valid() || !contains(field) || std::abs(field.x - cell_x) >= 1.0 || std::abs(field.width - cell_width) >= 1.0 || field.y < previous_bottom - 1.0) return false;
+   row_bottom = std::max(row_bottom, field.y + field.height);
+  }
+  previous_bottom = row_bottom;
+  remaining = remaining.subspan(row.size());
+ }
+ return true;
+}
+
 bool BrowserAudit::compile_resize_complete(std::uint64_t generation) const {
  const auto found = compile_resize_steps.find(generation);
  return compile_resize_valid && found != compile_resize_steps.end() && found->second == std::set<unsigned>{0, 1, 2, 3};
 }
 bool BrowserAudit::dataset_presentation_complete() const {
- if (!dataset_status_valid || !dataset_status_fitted) return false;
+ if (!dataset_status_valid || !dataset_narrow_status_readable) return false;
  if (!dataset_presentation_valid || dataset_custody_cases != 6U || dataset_custody_state != 0U || dataset_custody_drains != 3U || dataset_retired_scope != 0U || dataset_fixture_cases.size() != 36U ||
      dataset_fixture_pixels.size() != 36U)
   return false;
@@ -1032,7 +1053,7 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
    model_progress = bounds;
   else if (control == TRAIN_MODEL_SELECTOR)
    model_parts[0] = bounds;
-  else if (control == TRAIN_MODEL_PRESETS)
+  else if (control == TRAIN_MODEL_CHOOSER)
    model_parts[1] = bounds;
   else if (control == TRAIN_MODEL_DIVIDER)
    model_parts[2] = bounds;
@@ -1105,6 +1126,8 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
   };
   if (field_detail == "container")
    advanced_container = bounds;
+  else if (field_detail == "training-grid")
+   advanced_training_grid = bounds;
   else if (field_detail == "assignment")
    advanced_assignment = bounds;
   else if (field_detail == "dn-toggle")
@@ -1182,6 +1205,10 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
    shared_primary.insert(record.value("control", ""));
    shared_primary_colors.insert_or_assign(record.value("control", ""), std::array{numeric(record, "a"), numeric(record, "b"), numeric(record, "c"), numeric(record, "d")});
    rendered_style_keys.insert_or_assign(record.value("control", ""), scalar(record, "render_key"));
+  }
+  if (record.value("detail", "") == "shared-secondary" && record.value("control", "") == TRAIN_MODEL_CUSTOM && numeric(record, "d") == 1.0) {
+   model_custom_color = std::array{numeric(record, "a"), numeric(record, "b"), numeric(record, "c"), numeric(record, "d")};
+   rendered_style_keys.insert_or_assign(TRAIN_MODEL_CUSTOM, scalar(record, "render_key"));
   }
   benchmark_purple =
    benchmark_purple || (record.value("control", "") == BENCHMARK_OVERRIDE && record.value("detail", "") == "benchmark-purple" && std::abs(numeric(record, "a") - 138.0 / 255.0) < 0.001 &&
@@ -1296,8 +1323,10 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
    dataset_label_pixels.emplace(key >= 121U, record.value("control", ""));
  } else if (event == "integration.dataset_status_font") {
   const double size = numeric(record, "a"), normal = numeric(record, "b"), line = numeric(record, "c"), height = numeric(record, "d");
-  const bool valid = std::isfinite(size) && std::isfinite(normal) && std::isfinite(line) && std::isfinite(height) && size >= 8.0 && size <= normal &&
-                     std::abs((normal - size) * 2.0 - std::round((normal - size) * 2.0)) < 0.01 && std::abs(line - normal * 1.3) < 0.1 && height <= line + 0.1;
+  const double minimum = std::min(normal, std::max(12.0, normal - 2.0));
+  const bool fitted = std::abs(size - minimum) < 0.01 || std::abs((normal - size) * 2.0 - std::round((normal - size) * 2.0)) < 0.01;
+  const bool valid = std::isfinite(size) && std::isfinite(normal) && std::isfinite(line) && std::isfinite(height) && size > 0.0 && size >= minimum && size <= normal &&
+                     fitted && std::abs(line - normal * 1.3) < 0.1 && height <= line + 0.1;
   dataset_status_valid = dataset_status_valid && valid;
   if (record.value("control", "") == "train.dataset.progress.pixels") {
    if (dataset_pixels_status_font) dataset_status_valid = false;
@@ -1429,8 +1458,8 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
    const auto& font = *dataset_pixels_status_font;
    const bool narrow_compiling = pixels != dataset_draw_rows.end() && pixels->second.second == "Pixels\nCompiling image pixels · 2,345 / 9,876 images" && std::isfinite(pixels->second.first[2]) &&
                                  pixels->second.first[2] > 0.0 && pixels->second.first[2] <= 200.1;
-   dataset_status_fitted =
-    dataset_status_fitted || (dataset_status_valid && narrow_compiling && font[0] >= 8.0 && font[0] < 12.0 && font[1] == 12.0 && std::abs(font[2] - 15.6) < 0.1 && std::abs(font[3] - 15.6) < 0.1);
+   dataset_narrow_status_readable =
+    dataset_narrow_status_readable || (dataset_status_valid && narrow_compiling && font[0] == 12.0 && font[1] == 12.0 && std::abs(font[2] - 15.6) < 0.1 && std::abs(font[3] - 15.6) < 0.1);
   }
   dataset_pixels_status_font.reset();
   dataset_viewport.reset();
@@ -1979,7 +2008,7 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
   TRAIN_MODEL_CARD,
   TRAIN_MODEL_PROGRESS,
   TRAIN_MODEL_SELECTOR,
-  TRAIN_MODEL_PRESETS,
+  TRAIN_MODEL_CHOOSER,
   TRAIN_MODEL_DIVIDER,
   TRAIN_MODEL_CUSTOM,
   TRAIN_MODEL_STATUS,
@@ -2095,10 +2124,13 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
  const bool model_progress_placement = model_card.valid() && model_progress.valid() && model_card.contains(model_progress);
  const bool model_composition = [&] {
   if (!std::ranges::all_of(model_parts, [](const Bounds& bounds) { return bounds.valid(); })) return false;
-  const auto& [selector, presets, divider, custom, status, action] = model_parts;
-  return std::ranges::all_of(model_parts, [this](const Bounds& part) { return model_card.contains(part); }) && model_card.contains(model_progress) && selector.contains(presets) &&
-         selector.contains(divider) && selector.contains(custom) && std::abs(custom.x - (selector.x + 2.0)) < 1.0 && std::abs(custom.width - (selector.width - 4.0)) < 1.0 &&
-         divider.y >= presets.y + presets.height - 1.0 && custom.y >= divider.y + divider.height - 1.0 && status.y >= selector.y + selector.height - 1.0 &&
+  const auto& [selector, chooser, divider, custom, status, action] = model_parts;
+  const bool paired = std::abs(chooser.y - custom.y) < 1.0;
+  const bool full_width = paired ? std::abs(custom.x + custom.width - selector.x - selector.width) < 1.0 && custom.x >= chooser.x + chooser.width
+                                 : std::abs(chooser.width - selector.width) < 1.0 && std::abs(custom.x - chooser.x) < 1.0 && custom.y >= chooser.y + chooser.height;
+  return std::ranges::all_of(model_parts, [this](const Bounds& part) { return model_card.contains(part); }) && model_card.contains(model_progress) && selector.contains(chooser) &&
+         selector.contains(divider) && selector.contains(custom) && std::abs(custom.width - chooser.width) < 1.0 && std::abs(chooser.x - selector.x) < 1.0 && full_width &&
+         chooser.y >= divider.y + divider.height - 1.0 && status.y >= selector.y + selector.height - 1.0 &&
          model_progress.y >= status.y + status.height - 1.0 && action.y >= model_progress.y + model_progress.height - 1.0;
  }();
  const double page_width = train_setup.width + train_center.width + train_diagnostics.width;
@@ -2143,38 +2175,26 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
   }
   return true;
  }();
- const auto aligned_grid = [this](const auto& fields) {
-  if (!std::ranges::all_of(fields, [](const Bounds& bounds) { return bounds.valid(); })) return false;
-  const Bounds& reference = fields.front();
-  for (std::size_t index = 0; index < fields.size(); ++index) {
-   const Bounds& bounds = fields[index];
-   if (std::abs(bounds.y - reference.y) >= 1.0 || std::abs(bounds.width - reference.width) >= 1.0 || bounds.x < advanced_container.x - 1.0 ||
-       bounds.x + bounds.width > advanced_container.x + advanced_container.width + 1.0 || bounds.y < advanced_container.y - 1.0 ||
-       bounds.y + bounds.height > advanced_container.y + advanced_container.height + 1.0 || (index != 0U && bounds.x < fields[index - 1U].x + fields[index - 1U].width - 1.0)) {
-    return false;
-   }
-  }
-  return true;
- };
- const std::array advanced_batch{advanced_fixed[0], advanced_rank_batch, advanced_fixed[3], advanced_effective[0]};
- const std::array advanced_general{advanced_train_lanes, advanced_fixed[2], advanced_aggregate_batch};
+ // All numeric sections span the same unindented card content. The first
+ // grid supplies the measured inner edges independently of its input bounds.
+ const Bounds advanced_inner{advanced_training_grid.x, advanced_container.y, advanced_training_grid.width, advanced_container.height};
+ const std::array advanced_training{advanced_fixed[0], advanced_rank_batch, advanced_fixed[3], advanced_effective[0], advanced_train_lanes, advanced_fixed[2], advanced_aggregate_batch};
  const std::array advanced_validation{advanced_fixed[1], advanced_validation_lanes, advanced_effective[1]};
  const std::array advanced_optimizer{advanced_fixed[4], advanced_fixed[5], advanced_fixed[6], advanced_fixed[7]};
  const bool augmentation_composition = [&] {
   const auto fields = std::span{advanced_augmentation};
   for (std::size_t index = 0; index < fields.size(); index += 3U) {
    const auto group = fields.subspan(index, std::min<std::size_t>(3U, fields.size() - index));
-   if (!aligned_grid(group) || std::abs(group.front().width - advanced_optimizer.front().width) >= 1.0 || (index > 0U && group.front().y < fields[index - 1U].y + fields[index - 1U].height - 1.0))
+   if (!advanced_inner.contains_full_input_grid(group) || (index > 0U && group.front().y < fields[index - 1U].y + fields[index - 1U].height - 1.0))
     return false;
   }
   return true;
  }();
  const bool advanced_composition =
-  aligned_grid(advanced_batch) && aligned_grid(advanced_general) && aligned_grid(advanced_validation) && aligned_grid(advanced_optimizer) && aligned_grid(advanced_match_free) &&
-  aligned_grid(advanced_denoising) && augmentation_composition && std::abs(advanced_batch.front().width - advanced_general.front().width) < 1.0 &&
-  advanced_general.front().y >= advanced_batch.front().y + advanced_batch.front().height - 1.0 && std::abs(advanced_general.front().width - advanced_optimizer.front().width) < 1.0 &&
-  std::abs(advanced_general.front().width - advanced_match_free.front().width) < 1.0 && std::abs(advanced_general.front().width - advanced_denoising.front().width) < 1.0 &&
-  advanced_validation.front().y >= advanced_general.front().y + advanced_general.front().height - 1.0 &&
+  advanced_container.contains(advanced_training_grid) && advanced_training_grid.contains_full_input_grid(advanced_training) &&
+  advanced_inner.contains_full_input_grid(advanced_validation) && advanced_inner.contains_full_input_grid(advanced_optimizer) && advanced_inner.contains_full_input_grid(advanced_match_free) &&
+  advanced_inner.contains_full_input_grid(advanced_denoising) && augmentation_composition &&
+  advanced_validation.front().y >= advanced_training_grid.y + advanced_training_grid.height - 1.0 &&
   advanced_optimizer.front().y >= advanced_validation.front().y + advanced_validation.front().height - 1.0 && advanced_assignment.valid() && advanced_denoising_toggle.valid() &&
   advanced_assignment.x >= advanced_container.x - 1.0 && advanced_assignment.x + advanced_assignment.width <= advanced_container.x + advanced_container.width + 1.0 &&
   advanced_assignment.y >= advanced_container.y - 1.0 && advanced_assignment.y + advanced_assignment.height <= advanced_container.y + advanced_container.height + 1.0 &&
@@ -2182,15 +2202,6 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
   advanced_denoising_toggle.x + advanced_denoising_toggle.width <= advanced_container.x + advanced_container.width + 1.0 && advanced_denoising_toggle.y >= advanced_container.y - 1.0 &&
   advanced_denoising_toggle.y + advanced_denoising_toggle.height <= advanced_container.y + advanced_container.height + 1.0 &&
   advanced_match_free.front().y >= advanced_denoising_toggle.y + advanced_denoising_toggle.height - 1.0;
- const bool advanced_compact = [&] {
-  const auto compact_row = [](const auto& fields) {
-   if (fields.size() < 2U) return false;
-   const double cell_pitch = fields[1].x - fields[0].x;
-   return cell_pitch > 0.0 && std::ranges::all_of(fields, [cell_pitch](const Bounds& bounds) { return bounds.width < cell_pitch * 0.70; });
-  };
-  return compact_row(advanced_batch) && compact_row(advanced_general) && compact_row(advanced_validation) && compact_row(advanced_optimizer) && compact_row(advanced_match_free) &&
-         compact_row(advanced_denoising);
- }();
  const bool status_composition = status_panel.valid() && status_copy.valid() && status_dismiss.valid() && status_copy.x < status_dismiss.x && status_copy.y >= status_panel.y - 1.0 &&
                                  status_dismiss.y >= status_panel.y - 1.0 && status_panel.contains_horizontally(status_copy) && status_panel.contains_horizontally(status_dismiss);
  const bool gallery_shader_fill = explore_gallery.valid() && std::ranges::any_of(surface_geometries, [this](const auto& geometry) {
@@ -2220,18 +2231,17 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
  static const std::array expected_primary{
   DATASET_BROWSE,
   COMPILE_DATASET,
-  TRAIN_MODEL_CUSTOM,
   TRAIN_MODEL_ACTION,
   EXPLORE_OPEN,
  };
  const bool uniform_primary = !shared_primary_colors.empty() && std::ranges::all_of(shared_primary_colors, [this](const auto& style) { return style.second == shared_primary_colors.begin()->second; });
  static const std::array expected_primary_labels{"Start Training", "Start Validation", "Run Predict", "Run Export", "Start Live", "Save Annotations"};
  return first_failed_check(std::ranges::all_of(expected_primary_labels, [this](const char* label) { return primary_idle_labels.contains(label); }), "primary action rendered labels",
-  bootstrap && fluent && uniform_primary && benchmark_purple && rendered_controls.contains(BENCHMARK_OVERRIDE) &&
+  bootstrap && fluent && uniform_primary && model_custom_color && *model_custom_color != shared_primary_colors.begin()->second && rendered_controls.contains(TRAIN_MODEL_CUSTOM) && benchmark_purple && rendered_controls.contains(BENCHMARK_OVERRIDE) &&
    std::ranges::all_of(expected_primary, [this](const std::string_view id) { return shared_primary.contains(id) && rendered_controls.contains(id); }),
   "shell and style", every_region, "ordinary workflow regions", primary_action_clearance, "primary action clearance", primary_action_geometry, "primary action geometry", primary_card_gaps,
   "primary card gaps match Export", sidebar_card_placement, "workflow output and Live GPU cards at top of right column", reference_columns, "workflow column geometry", vertical_composition,
-  "workflow vertical composition", advanced_composition, "Advanced composition", advanced_compact, "Advanced compact controls", explore_integer_controls.size() == 5U && explore_integer_precision,
+  "workflow vertical composition", advanced_composition, "Advanced aligned full-width fields", explore_integer_controls.size() == 5U && explore_integer_precision,
   "Explore integer editing and spinner suppression", explore_paste_restored, "Explore clipboard paste persistence and restoration", spinnerless_integer, "integer spinner suppression",
   spinnerless_floating, "floating spinner suppression", advanced_integer_persisted, "Advanced integer persistence", advanced_floating_persisted, "Advanced floating persistence",
   compile_progress_placement, "Dataset progress placement", model_progress_placement, "Model progress containment", model_composition && model_copy, "Model card composition",

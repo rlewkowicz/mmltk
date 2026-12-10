@@ -576,19 +576,19 @@ impl Editor {
             Some(Message::CancelAssist),
         ));
         if !ready {
-            content = content.push(status_text(if !drawn {
+            content = content.push(text(if !drawn {
                 "Waiting for the reviewed image to be drawn"
             } else {
                 "Preview the current selection before applying it"
             }));
         }
         if ready && t.object == 0 {
-            content = content.push(status_text(
+            content = content.push(text(
                 "Select an object to replace, add or subtract its mask",
             ));
         }
         if ready && t.category.is_none() {
-            content = content.push(status_text("Select a class to create a mask"));
+            content = content.push(text("Select a class to create a mask"));
         }
         let save = &s.trainingsave;
         let pending =

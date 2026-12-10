@@ -615,7 +615,7 @@ impl Draft {
     }
     pub(super) fn recovery(&self) -> Element<'static, Message> {
         if self.disconnected || self.refused {
-            column![status_text(if self.disconnected {"The connection changed. The draft is retained for inspection. Cancel to return to the installed policy."}else{"Policy delivery failed. Retry this edit or cancel the draft."}),row![choice("live.policy.retry".into(),"Retry",false,(!self.disconnected).then_some(Message::Policy(Edit::Retry))),choice("live.policy.cancel".into(),"Cancel draft",false,Some(Message::Policy(Edit::Cancel)))].spacing(4)].into()
+            column![text(if self.disconnected {"The connection changed. The draft is retained for inspection. Cancel to return to the installed policy."}else{"Policy delivery failed. Retry this edit or cancel the draft."}),row![choice("live.policy.retry".into(),"Retry",false,(!self.disconnected).then_some(Message::Policy(Edit::Retry))),choice("live.policy.cancel".into(),"Cancel draft",false,Some(Message::Policy(Edit::Cancel)))].spacing(4)].into()
         } else {
             column![].into()
         }
@@ -767,7 +767,7 @@ pub(super) fn view<'a>(
         )
     });
     if model.live_catalog_rows.is_empty() {
-        status_text("Enable a model to load its class catalog").into()
+        text("Enable a model to load its class catalog").into()
     } else {
         keyed_column(rows).spacing(8).into()
     }

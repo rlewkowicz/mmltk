@@ -202,7 +202,7 @@ impl Component {
                 } else {
                     "validate.pred.layer"
                 }),
-                overlay_controls::view(
+                overlay_controls::toolbar(overlay_controls::cells(
                     labels,
                     masks,
                     boxes,
@@ -214,38 +214,39 @@ impl Component {
                     true,
                     available,
                     ids,
-                    [true, true]
-                )
-                .map(move |message| {
-                    let mut next = fine.clone();
-                    match message {
-                        overlay_controls::Message::Keypoints(value) => {
-                            if ground_truth {
-                                next.groundtruthkeypoints = value;
-                            } else {
-                                next.predictionkeypoints = value;
+                    [true, true],
+                    move |message| {
+                        let mut next = fine.clone();
+                        match message {
+                            overlay_controls::Message::Keypoints(value) => {
+                                if ground_truth {
+                                    next.groundtruthkeypoints = value;
+                                } else {
+                                    next.predictionkeypoints = value;
+                                }
+                            }
+                            overlay_controls::Message::Labels(value) => {
+                                return Message::Labels(ground_truth, value);
+                            }
+                            overlay_controls::Message::Masks(value) => {
+                                if ground_truth {
+                                    next.groundtruthmasks = value;
+                                } else {
+                                    next.predictionmasks = value;
+                                }
+                            }
+                            overlay_controls::Message::Boxes(value) => {
+                                if ground_truth {
+                                    next.groundtruthboxes = value;
+                                } else {
+                                    next.predictionboxes = value;
+                                }
                             }
                         }
-                        overlay_controls::Message::Labels(value) => {
-                            return Message::Labels(ground_truth, value);
-                        }
-                        overlay_controls::Message::Masks(value) => {
-                            if ground_truth {
-                                next.groundtruthmasks = value;
-                            } else {
-                                next.predictionmasks = value;
-                            }
-                        }
-                        overlay_controls::Message::Boxes(value) => {
-                            if ground_truth {
-                                next.groundtruthboxes = value;
-                            } else {
-                                next.predictionboxes = value;
-                            }
-                        }
+                        Message::Overlays(next)
                     }
-                    Message::Overlays(next)
-                }),
+                ))
+                .wrap(),
             ]
             .spacing(3)
             .into()
@@ -529,7 +530,7 @@ mod tests {
                 }
             }
         }
-        for width in [1000.0, 300.0] {
+        for width in [1000.0, 455.0, 300.0] {
             let mut controls = component.controls(&model);
             let mut tree = widget::Tree::new(&controls);
             tree.diff(&mut controls);
@@ -543,6 +544,12 @@ mod tests {
                 .operate(&mut tree, Layout::new(&node), &renderer, &mut bounds);
             let gt = bounds.0["validate.gt.group"];
             let det = bounds.0["validate.pred.group"];
+            if width >= 455.0 {
+                // Compare the actual square and text line height with the two-line
+                // toolbar group to catch an extra row in the atlas.
+                assert!(gt.height < 48.0 && det.height < 48.0);
+                assert!(gt.width <= width && det.width <= width);
+            }
             if width > 500.0 {
                 assert_eq!(det.x - gt.x - gt.width, 20.0);
                 assert_eq!(det.y, gt.y);

@@ -339,6 +339,7 @@ pub(crate) struct State {
     reopen_wait_revision: u64,
     scroll_placeholder_reported: bool,
     resolved_primary: [f64; 4],
+    resolved_secondary: [f64; 4],
     resolved_benchmark: [f64; 4],
     pub(super) reported_style_bits: u8,
 }
@@ -1000,11 +1001,12 @@ impl State {
     pub(super) fn style(&mut self, control: &str, bounds: Rectangle) {
         let resolved_style = if control == BENCHMARK_OVERRIDE {
             Some(("benchmark-purple", self.resolved_benchmark))
+        } else if control == crate::view::workflow::model_card::TRAIN_CUSTOM_ID {
+            Some(("shared-secondary", self.resolved_secondary))
         } else if matches!(
             control,
             DATASET_BROWSE
                 | COMPILE_DATASET
-                | crate::view::workflow::model_card::TRAIN_CUSTOM_ID
                 | crate::view::workflow::model_card::TRAIN_ACTION_ID
                 | EXPLORE_OPEN
         ) {
@@ -1037,19 +1039,17 @@ impl State {
             .draft
             .as_ref()
             .is_some_and(|draft| draft.ui.darkmode);
-        let fluent = crate::fluent_theme::conformance(&crate::fluent_theme::app_theme(dark_mode));
-        self.resolved_primary = [
-            f64::from(fluent.primary_color.r),
-            f64::from(fluent.primary_color.g),
-            f64::from(fluent.primary_color.b),
-            f64::from(fluent.primary_color.a),
-        ];
-        self.resolved_benchmark = [
-            f64::from(fluent.benchmark_color.r),
-            f64::from(fluent.benchmark_color.g),
-            f64::from(fluent.benchmark_color.b),
-            f64::from(fluent.benchmark_color.a),
-        ];
+        let theme = crate::fluent_theme::app_theme(dark_mode);
+        let fluent = crate::fluent_theme::conformance(&theme);
+        let rgba = |color: iced::Color| [color.r, color.g, color.b, color.a].map(f64::from);
+        self.resolved_primary = rgba(fluent.primary_color);
+        self.resolved_benchmark = rgba(fluent.benchmark_color);
+        let secondary =
+            crate::fluent_theme::button_secondary(&theme, iced::widget::button::Status::Active);
+        self.resolved_secondary = rgba(match secondary.background {
+            Some(iced::Background::Color(color)) => color,
+            _ => iced::Color::TRANSPARENT,
+        });
         SINK.record(
             "integration.fluent_shell",
             "navigation",

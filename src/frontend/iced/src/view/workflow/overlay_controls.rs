@@ -1,5 +1,5 @@
-use crate::fluent_theme::Element;
-use iced::widget::{checkbox, container, row};
+use crate::fluent_theme::Theme;
+use crate::view::shared::controls;
 #[derive(Debug, Clone, Copy)]
 pub enum Message {
     Labels(bool),
@@ -28,7 +28,7 @@ pub fn update_keypoint_settings(
         },
     )
 }
-pub fn view(
+pub fn cells<'a, M: Clone + 'a>(
     labels: bool,
     masks: bool,
     boxes: bool,
@@ -37,9 +37,9 @@ pub fn view(
     native_enabled: bool,
     ids: [&'static str; 4],
     supported: [bool; 2],
-) -> Element<'static, Message> {
-    let mut controls = row![].spacing(7).align_y(iced::Center);
-    for (selected, label, enabled, visible, id, edit) in [
+    map: impl Fn(Message) -> M + Clone + 'a,
+) -> impl Iterator<Item = iced::widget::Checkbox<'a, M, Theme>> {
+    [
         (
             labels,
             "Labels",
@@ -65,17 +65,22 @@ pub fn view(
             ids[3],
             Message::Keypoints,
         ),
-    ] {
-        if visible {
-            controls = controls.push(
-                container(
-                    checkbox(selected)
-                        .label(label)
-                        .on_toggle_maybe(enabled.then_some(edit)),
-                )
-                .id(id),
-            );
-        }
-    }
-    controls.into()
+    ]
+    .into_iter()
+    .filter_map(move |(selected, label, enabled, visible, id, edit)| {
+        visible.then(|| {
+            let map = map.clone();
+            controls::toggle_cell(label, selected, enabled, move |value| map(edit(value))).id(id)
+        })
+    })
+}
+
+/// Intrinsic overlay controls share viewer toolbars with image navigation.
+pub(crate) fn toolbar<'a, M: Clone + 'a>(
+    cells: impl Iterator<Item = iced::widget::Checkbox<'a, M, Theme>>,
+) -> iced::widget::Row<'a, M, Theme> {
+    cells.fold(
+        iced::widget::Row::new().spacing(crate::fluent_theme::CONTROL_GAP),
+        |row, checkbox| row.push(checkbox.width(iced::Length::Shrink).padding(0)),
+    )
 }

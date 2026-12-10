@@ -95,7 +95,7 @@ impl IntrinsicWidth {
 fn normal_size(requested: Option<Pixels>, renderer: &iced::Renderer) -> f32 {
     let requested = requested.unwrap_or_else(|| renderer.default_size()).0;
     if requested.is_finite() {
-        requested.max(8.0)
+        requested.max(1.0)
     } else {
         12.0
     }
@@ -138,21 +138,26 @@ struct State {
 
 // O(log(normal-size range)) paragraph measurements, independent of message length.
 fn fit(normal: f32, mut fits: impl FnMut(f32) -> bool) -> f32 {
-    if fits(normal) {
+    // Respect a deliberately small user setting. Larger print may tighten
+    // by at most two pixels before ellipsizing, even in a very narrow cell.
+    let minimum = (normal - 2.0)
+        .max(crate::fluent_theme::SECONDARY_TEXT_SIZE)
+        .min(normal);
+    if normal == minimum || fits(normal) {
         return normal;
     }
     let mut low = 0_u32;
-    let mut high = ((normal - 8.0) * 2.0).ceil() as u32;
+    let mut high = ((normal - minimum) * 2.0).ceil() as u32;
     while low < high {
         let middle = low + (high - low + 1) / 2;
-        let size = (normal - middle as f32 * 0.5).max(8.0);
+        let size = (normal - middle as f32 * 0.5).max(minimum);
         if fits(size) {
             high = middle - 1;
         } else {
             low = middle;
         }
     }
-    (normal - (low + 1) as f32 * 0.5).max(8.0)
+    (normal - (low + 1) as f32 * 0.5).max(minimum)
 }
 
 impl<Message> Widget<Message, Theme, iced::Renderer> for StatusText<'_> {
@@ -354,15 +359,16 @@ mod tests {
     #[test]
     fn largest_half_pixel_fit_preserves_normal_and_floor() {
         for (width, expected) in [
-            (100.0, 12.0),
-            (47.0, 11.5),
-            (32.0, 8.0),
-            (0.0, 8.0),
-            (f32::INFINITY, 12.0),
+            (100.0, 14.0),
+            (54.0, 13.5),
+            (32.0, 12.0),
+            (0.0, 12.0),
+            (f32::INFINITY, 14.0),
         ] {
-            assert_eq!(fit(12.0, |size| size * 4.0 <= width), expected);
+            assert_eq!(fit(14.0, |size| size * 4.0 <= width), expected);
         }
-        assert_eq!(fit(12.0, |_| true), 12.0);
+        assert_eq!(fit(20.0, |_| false), 18.0);
+        assert_eq!(fit(10.0, |_| false), 10.0);
     }
     #[test]
     fn flattened_unicode_line_breaks_preserve_every_source_byte_boundary() {
@@ -407,7 +413,7 @@ mod tests {
                 assert!((node.size().height - 15.6).abs() < 0.01);
                 let state = tree.children[0].state.downcast_ref::<State>();
                 assert_eq!(state.key.unwrap().3, Some(scale));
-                assert!((8.0..=12.0).contains(&state.resolved));
+                assert_eq!(state.resolved, 12.0);
                 assert_eq!(state.flat, original.replace('\n', " "));
                 let paragraph = tree.children[0].children[0]
                     .state
@@ -428,7 +434,7 @@ mod tests {
                 .state
                 .downcast_ref::<widget::text::State<Paragraph>>()
                 .raw();
-            assert_eq!(paragraph.size(), Pixels(8.0));
+            assert_eq!(paragraph.size(), Pixels(12.0));
             let reference = Paragraph::with_text(text::Text {
                 content: "…",
                 bounds: Size::INFINITE,

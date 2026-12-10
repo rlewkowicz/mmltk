@@ -1,3 +1,4 @@
+pub(crate) mod controls;
 pub(crate) mod deployment;
 pub(crate) mod image_assist;
 pub mod status_text;
@@ -14,15 +15,15 @@ pub fn card<'a, Message: 'a>(
     subtitle: &'a str,
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
+    let header = column![text(title).size(18)].push_maybe((!subtitle.is_empty()).then(|| {
+        text(subtitle)
+            .size(crate::fluent_theme::SECONDARY_TEXT_SIZE)
+            .style(crate::fluent_theme::text_secondary)
+    }));
     container(
-        column![
-            text(title).size(18),
-            text(subtitle)
-                .size(12)
-                .style(crate::fluent_theme::text_secondary),
-            content.into(),
-        ]
-        .spacing(crate::fluent_theme::FIELD_SPACING),
+        header
+            .push(content.into())
+            .spacing(crate::fluent_theme::FIELD_SPACING),
     )
     .padding(crate::fluent_theme::CARD_PADDING)
     .width(Fill)

@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -133,6 +134,7 @@ struct BrowserAudit final {
   double width = 0.0;
   double height = 0.0;
   [[nodiscard]] bool valid() const noexcept { return width > 0.0 && height > 0.0; }
+  [[nodiscard]] bool contains_full_input_grid(std::span<const Bounds> fields) const;
   [[nodiscard]] bool contains_horizontally(const Bounds& inner, const double tolerance = 1.0) const noexcept { return inner.x >= x - tolerance && inner.x + inner.width <= x + width + tolerance; }
   [[nodiscard]] bool contains(const Bounds& inner, const double tolerance = 1.0) const noexcept {
    return contains_horizontally(inner, tolerance) && inner.y >= y - tolerance && inner.y + inner.height <= y + height + tolerance;
@@ -180,6 +182,7 @@ struct BrowserAudit final {
  Bounds benchmark_override;
  bool perceptual_controls_round_trip = false;
  Bounds advanced_container;
+ Bounds advanced_training_grid;
  std::array<Bounds, 8> advanced_fixed;
  std::array<Bounds, 2> advanced_effective;
  Bounds advanced_rank_batch;
@@ -228,6 +231,7 @@ struct BrowserAudit final {
  std::uint64_t final_cursor_generation = 0U;
  // CLEANUP-IGNORE: Rendered cursor evidence and UI assertions are separate from native lifecycle audit flags.
  std::uint64_t final_cursor_slot_count = 0U;
+ std::optional<std::array<double, 4>> model_custom_color;
  bool benchmark_purple = false;
  bool model_copy = false;
  std::set<std::string> explore_integer_controls;
@@ -292,7 +296,7 @@ struct BrowserAudit final {
  std::set<std::pair<bool, std::string>> dataset_label_pixels;
  bool dataset_geometry_valid = true;
  bool dataset_status_valid = true;
- bool dataset_status_fitted = false;
+ bool dataset_narrow_status_readable = false;
  std::optional<std::array<double, 4>> dataset_pixels_status_font;
  bool dataset_partial_clip = false;
  void audit_dataset_geometry(std::uint64_t key);
@@ -482,7 +486,7 @@ private:
  static constexpr const char* TRAIN_MODEL_CARD = "train.card.model";
  static constexpr const char* TRAIN_MODEL_PROGRESS = "train.card.model.progress";
  static constexpr const char* TRAIN_MODEL_SELECTOR = "train.model.selector";
- static constexpr const char* TRAIN_MODEL_PRESETS = "train.model.presets";
+ static constexpr const char* TRAIN_MODEL_CHOOSER = "train.model.choose";
  static constexpr const char* TRAIN_MODEL_DIVIDER = "train.model.divider";
  static constexpr const char* TRAIN_MODEL_CUSTOM = "train.model.custom_weights";
  static constexpr const char* TRAIN_MODEL_STATUS = "train.model.status";

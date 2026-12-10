@@ -37,4 +37,3 @@ The snapshot creates PNG, layout JSON and interactive HTML evidence. Open the PN
 The default endpoint is loopback port 2828; use the documented `--port` option for another endpoint. An authorized fresh launch uses `MMLTK_GUI_INSPECT_PORT=2828 ./mmltk --gui`; this replaces the checkout's GUI session.
 
 Store critique reports under `build/validation/` when AGENTS.md requires it; do not create the normal `.impeccable/critique/` archive in that case. For an application-wide review, retain a coverage matrix naming workflow, state, capture, finding and source owner. Keep common widgets, styling and layout primitives shared while retaining each workflow's interaction and native domain ownership.
-

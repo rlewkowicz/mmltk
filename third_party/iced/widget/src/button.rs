@@ -1,11 +1,13 @@
 use crate::core::border::{self, Border};
 use crate::core::layout;
+use crate::control_focus::ControlFocus;
 use crate::core::mouse;
 use crate::core::overlay;
 use crate::core::renderer;
 use crate::core::theme::palette;
 use crate::core::touch;
 use crate::core::widget::Operation;
+use crate::core::widget::Id;
 use crate::core::widget::tree::{self, Tree};
 use crate::core::window;
 use crate::core::{
@@ -26,6 +28,8 @@ where
     clip: bool,
     class: Theme::Class<'a>,
     status: Option<Status>,
+    focusable: bool,
+    id: Option<Id>,
 }
 
 enum OnPress<'a, Message> {
@@ -59,6 +63,8 @@ where
             clip: false,
             class: Theme::default(),
             status: None,
+            focusable: false,
+            id: None,
         }
     }
 
@@ -92,6 +98,17 @@ where
         self
     }
 
+    /// Participate in keyboard traversal and activate on Space or Enter.
+    pub fn focusable(mut self) -> Self {
+        self.focusable = true;
+        self
+    }
+
+    pub fn id(mut self, id: impl Into<Id>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
             pub fn clip(mut self, clip: bool) -> Self {
         self.clip = clip;
         self
@@ -114,9 +131,10 @@ where
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Default)]
 struct State {
     is_pressed: bool,
+    focus: ControlFocus,
 }
 
 impl<'a, Message, Theme, Renderer> Widget<Message, Theme, Renderer>
@@ -135,6 +153,10 @@ where
     }
 
     fn diff(&mut self, tree: &mut Tree) {
+        let state = tree.state.downcast_mut::<State>();
+        if state.focus.reconcile(&self.id, self.focusable && self.on_press.is_some()) || self.on_press.is_none() {
+            state.is_pressed = false;
+        }
         tree.diff_children(std::slice::from_mut(&mut self.content));
 
         let size = self.content.as_widget().size();
@@ -169,7 +191,10 @@ where
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        operation.container(None, layout.bounds());
+        operation.container(self.id.as_ref(), layout.bounds());
+        if self.focusable && self.on_press.is_some() {
+            operation.focusable(self.id.as_ref(), layout.bounds(), &mut tree.state.downcast_mut::<State>().focus);
+        }
         operation.traverse(&mut |operation| {
             self.content.as_widget_mut().operate(
                 &mut tree.children[0],
@@ -193,6 +218,15 @@ where
         // The button owns primary activation. Its content may still be
         // selectable or otherwise event-aware, but it cannot consume the
         // release that completes an activation already admitted here.
+        if self.focusable {
+            let state = tree.state.downcast_mut::<State>();
+            if state.focus.update(event, cursor.is_over(layout.bounds()), self.on_press.as_ref().map(|action| move || action.get()), shell) {
+                return;
+            }
+            if matches!(event, Event::Window(window::Event::Unfocused)) {
+                state.is_pressed = false;
+            }
+        }
         let activation_captured = match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
             | Event::Touch(touch::Event::FingerPressed { .. })
@@ -342,6 +376,9 @@ where
             cursor,
             &viewport,
         );
+        if self.focusable {
+            tree.state.downcast_ref::<State>().focus.draw(renderer, bounds, style.text_color, style.border.radius);
+        }
     }
 
     fn mouse_interaction(

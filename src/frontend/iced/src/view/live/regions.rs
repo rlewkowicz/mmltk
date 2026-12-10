@@ -278,7 +278,7 @@ impl Editor {
                     ))
                     .id("live.region.allow-cutoff"),
                 )
-                .push(status_text(if r.allowcutoff {
+                .push(text(if r.allowcutoff {
                     if r.kind == LiveRuleKind::Allowed {
                         "Clip crossing boxes and masks to this region."
                     } else {

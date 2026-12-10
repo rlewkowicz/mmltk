@@ -92,7 +92,7 @@ pub(super) fn view<'a>(
     );
     let mut export = column![
         text("Dataset export").size(18),
-        status_text("Exports all matching images with a visible-class object that has every checked annotation type. Masks and skeletons include their boxes."),
+        text("Exports all matching images with a visible-class object that has every checked annotation type. Masks and skeletons include their boxes."),
         Element::from(output).map(Message::Output),
         container(iced::widget::button("Export visible classes").on_press_maybe(can_export.then_some(Message::Export))).id(super::EXPORT_ID),
     ].spacing(8);

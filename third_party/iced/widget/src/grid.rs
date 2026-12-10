@@ -15,6 +15,7 @@ pub struct Grid<'a, Message, Theme = crate::Theme, Renderer = crate::Renderer> {
 
 enum Constraint {
     MaxWidth(Pixels),
+    MinWidth { minimum: Pixels, maximum_columns: usize },
     Amount(usize),
 }
 
@@ -70,6 +71,16 @@ where
 
             pub fn fluid(mut self, max_width: impl Into<Pixels>) -> Self {
         self.columns = Constraint::MaxWidth(max_width.into());
+        self
+    }
+
+    /// Fit as many equal-width columns as the available width permits, up to
+    /// the given limit. A narrow viewport always gets at least one column.
+    pub fn responsive_columns(mut self, minimum: impl Into<Pixels>, maximum_columns: usize) -> Self {
+        self.columns = Constraint::MinWidth {
+            minimum: minimum.into(),
+            maximum_columns: maximum_columns.max(1),
+        };
         self
     }
 
@@ -154,6 +165,10 @@ where
             Constraint::MaxWidth(pixels) => {
                 ((available.width + self.spacing) / (pixels.0 + self.spacing)).ceil() as usize
             }
+            Constraint::MinWidth { minimum, maximum_columns } => {
+                let fit = ((available.width + self.spacing) / (minimum.0.max(1.0) + self.spacing)) as usize;
+                fit.max(1).min(maximum_columns).min(self.children.len())
+            }
             Constraint::Amount(amount) => amount,
         };
 
@@ -181,34 +196,38 @@ where
         );
 
         let mut nodes = Vec::with_capacity(self.children.len());
-        let mut x = 0.0;
         let mut y = 0.0;
-        let mut row_height = 0.0f32;
-
-        for (i, (child, tree)) in self.children.iter_mut().zip(&mut tree.children).enumerate() {
-            let node = child
-                .as_widget_mut()
-                .layout(tree, renderer, &cell_limits)
-                .move_to((x, y));
-
-            let size = node.size();
-
-            x += size.width + self.spacing;
-            row_height = row_height.max(size.height);
-
-            if (i + 1) % cells_per_row == 0 {
-                y += cell_height.unwrap_or(row_height) + self.spacing;
-                x = 0.0;
-                row_height = 0.0;
+        let equalize = cell_height.is_none() && matches!(self.columns, Constraint::MinWidth { .. });
+        for (children, states) in self.children.chunks_mut(cells_per_row)
+            .zip(tree.children.chunks_mut(cells_per_row))
+        {
+            let start = nodes.len();
+            if start > 0 {
+                y += self.spacing;
             }
-
-            nodes.push(node);
-        }
-
-        if x == 0.0 {
-            y -= self.spacing;
-        } else {
-            y += cell_height.unwrap_or(row_height);
+            let mut x = 0.0;
+            let mut height = 0.0_f32;
+            let mut uneven = false;
+            for (child, state) in children.iter_mut().zip(states.iter_mut()) {
+                let node = child.as_widget_mut().layout(state, renderer, &cell_limits).move_to((x, y));
+                uneven |= equalize && nodes.len() != start && node.size().height != height;
+                height = height.max(node.size().height);
+                x += node.size().width + self.spacing;
+                nodes.push(node);
+            }
+            // A wrapped label sets the row height. Only shorter siblings need
+            // another layout to make their entire allocated cell interactive.
+            if uneven {
+                let size = Size::new(cell_width, height);
+                let limits = layout::Limits::new(size, size);
+                for (node, (child, state)) in nodes[start..].iter_mut().zip(children.iter_mut().zip(states)) {
+                    if node.size().height < height {
+                        let position = node.bounds().position();
+                        *node = child.as_widget_mut().layout(state, renderer, &limits).move_to(position);
+                    }
+                }
+            }
+            y += cell_height.unwrap_or(height);
         }
 
         layout::Node::with_children(Size::new(available.width, y), nodes)

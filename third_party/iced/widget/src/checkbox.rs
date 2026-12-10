@@ -1,3 +1,4 @@
+use crate::control_focus::ControlFocus;
 use crate::core::alignment;
 use crate::core::layout;
 use crate::core::mouse;
@@ -10,7 +11,7 @@ use crate::core::widget;
 use crate::core::widget::tree::{self, Tree};
 use crate::core::window;
 use crate::core::{
-    Background, Border, Color, Element, Event, Layout, Length, Pixels, Rectangle, Shell, Size,
+    Background, Border, Color, Element, Event, Layout, Length, Padding, Pixels, Rectangle, Shell, Size,
     Theme, Vector, Widget,
 };
 
@@ -33,11 +34,15 @@ where
     icon: Icon<Renderer::Font>,
     class: Theme::Class<'a>,
     last_status: Option<Status>,
+    focusable: bool,
+    id: Option<widget::Id>,
+    padding: Padding,
 }
 
 struct State<P: text::Paragraph> {
     label: widget::text::State<P>,
     pressed: bool,
+    focus: ControlFocus,
 }
 
 impl<P: text::Paragraph> Default for State<P> {
@@ -45,6 +50,7 @@ impl<P: text::Paragraph> Default for State<P> {
         Self {
             label: widget::text::State::default(),
             pressed: false,
+            focus: ControlFocus::default(),
         }
     }
 }
@@ -78,6 +84,9 @@ where
             },
             class: Theme::default(),
             last_status: None,
+            focusable: false,
+            id: None,
+            padding: Padding::ZERO,
         }
     }
 
@@ -104,6 +113,25 @@ where
 
         pub fn size(mut self, size: impl Into<Pixels>) -> Self {
         self.size = size.into().0;
+        self
+    }
+
+    fn content_layout<'b>(&self, layout: Layout<'b>) -> Layout<'b> {
+        if self.focusable || self.padding != Padding::ZERO { layout.child(0) } else { layout }
+    }
+
+    pub fn focusable(mut self) -> Self {
+        self.focusable = true;
+        self
+    }
+
+    pub fn id(mut self, id: impl Into<widget::Id>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    pub fn padding(mut self, padding: impl Into<Padding>) -> Self {
+        self.padding = padding.into();
         self
     }
 
@@ -178,6 +206,17 @@ where
         tree::State::new(State::<Renderer::Paragraph>::default())
     }
 
+    fn diff(&mut self, tree: &mut Tree) {
+        let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
+        if state.focus.reconcile(&self.id, self.focusable && self.on_toggle.is_some()) {
+            state.label = widget::text::State::default();
+            state.pressed = false;
+        }
+        if self.on_toggle.is_none() {
+            state.pressed = false;
+        }
+    }
+
     fn size(&self) -> Size<Length> {
         Size {
             width: self.width,
@@ -191,8 +230,8 @@ where
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        layout::next_to_each_other(
-            &limits.width(self.width),
+        let mut controls = |limits: &layout::Limits| layout::next_to_each_other(
+            limits,
             if self.label.is_some() {
                 self.spacing
             } else {
@@ -209,7 +248,7 @@ where
                         limits,
                         label,
                         widget::text::Format {
-                            width: self.width,
+                            width: if self.focusable { Length::Shrink } else { self.width },
                             height: Length::Shrink,
                             line_height: self.line_height,
                             size: self.text_size,
@@ -225,7 +264,12 @@ where
                     layout::Node::new(Size::ZERO)
                 }
             },
-        )
+        );
+        if !self.focusable && self.padding == Padding::ZERO {
+            return controls(&limits.width(self.width));
+        }
+        layout::positioned(limits, self.width, Length::Shrink, self.padding, |limits| controls(&limits.loose()),
+            |content, space| content.align(alignment::Alignment::Start, alignment::Alignment::Center, space))
     }
 
     fn update(
@@ -239,8 +283,13 @@ where
         _viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
+        let next = !self.is_checked;
+        if self.focusable && state.focus.update(event, cursor.is_over(layout.bounds()),
+            self.on_toggle.as_ref().map(|toggle| move || toggle(next)), shell) {
+            return;
+        }
         if self.label.is_some() {
-            let label_bounds = layout
+            let label_bounds = self.content_layout(layout)
                 .children()
                 .nth(1)
                 .expect("checkbox label layout exists")
@@ -327,7 +376,7 @@ where
         _renderer: &Renderer,
     ) -> mouse::Interaction {
         if self.label.is_some()
-            && let Some(label) = layout.children().nth(1)
+            && let Some(label) = self.content_layout(layout).children().nth(1)
             && cursor.is_over(label.bounds())
         {
             return widget::text::selection_mouse_interaction(label.bounds(), cursor);
@@ -349,7 +398,7 @@ where
         _cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let mut children = layout.children();
+        let mut children = self.content_layout(layout).children();
 
         let style = theme.style(
             &self.class,
@@ -402,6 +451,12 @@ where
             }
         }
 
+        if self.focusable {
+            tree.state.downcast_ref::<State<Renderer::Paragraph>>().focus.draw(
+                renderer, layout.bounds(), style.text_color.unwrap_or(defaults.text_color), style.border.radius,
+            );
+        }
+
         if self.label.is_none() {
             return;
         }
@@ -439,11 +494,17 @@ where
 
     fn operate(
         &mut self,
-        _tree: &mut Tree,
+        tree: &mut Tree,
         layout: Layout<'_>,
         _renderer: &Renderer,
         operation: &mut dyn widget::Operation,
     ) {
+        if self.id.is_some() {
+            operation.container(self.id.as_ref(), layout.bounds());
+        }
+        if self.focusable && self.on_toggle.is_some() {
+            operation.focusable(self.id.as_ref(), layout.bounds(), &mut tree.state.downcast_mut::<State<Renderer::Paragraph>>().focus);
+        }
         if let Some(label) = self.label.as_deref() {
             operation.text(None, layout.bounds(), label);
         }

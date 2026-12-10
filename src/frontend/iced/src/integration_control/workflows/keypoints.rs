@@ -113,6 +113,7 @@ pub(crate) enum Stage {
     FailedCrop,
     Failed,
     ModelPage,
+    OpenPresets(FeatureId),
     SelectPe,
     PeSelected,
     PeSource,
@@ -1515,6 +1516,11 @@ impl State {
                 driver,
                 crate::view::navigation::stable_id(FeatureId::Train),
             ),
+            Stage::OpenPresets(feature) if active == feature && settled => control(
+                widgets,
+                driver,
+                crate::view::workflow::model_card::chooser_id(feature),
+            ),
             Stage::SelectPe | Stage::SelectPose
                 if active
                     == if stage == Stage::SelectPe {
@@ -1542,11 +1548,10 @@ impl State {
                 control(
                     widgets,
                     driver,
-                    if stage == Stage::SelectPe {
-                        "predict.model.presets"
-                    } else {
-                        "train.model.presets"
-                    },
+                    crate::view::workflow::model_card::preset_id(
+                        active,
+                        &RFDETR_PRESET_CATALOG[self.model_row],
+                    ),
                 )
             }
             Stage::PeSelected | Stage::PoseSelected
@@ -1866,7 +1871,14 @@ impl State {
                     .iter()
                     .position(|preset| preset.task == ModelTask::Keypoints)
                     .unwrap();
-                control(widgets, driver, "live.model.presets")
+                control(
+                    widgets,
+                    driver,
+                    crate::view::workflow::model_card::preset_id(
+                        active,
+                        &RFDETR_PRESET_CATALOG[self.model_row],
+                    ),
+                )
             }
             Stage::LivePresetSelected
                 if settled
@@ -2571,8 +2583,10 @@ impl State {
             }
             Stage::FailedStart => Stage::FailedCrop,
             Stage::FailedCrop => Stage::Failed,
-            Stage::ModelPage => Stage::SelectPe,
-            Stage::PosePage => Stage::SelectPose,
+            Stage::ModelPage => Stage::OpenPresets(FeatureId::Predict),
+            Stage::OpenPresets(FeatureId::Predict) => Stage::SelectPe,
+            Stage::PosePage => Stage::OpenPresets(FeatureId::Train),
+            Stage::OpenPresets(FeatureId::Train) => Stage::SelectPose,
             Stage::PeSource => Stage::PeSourceReady,
             Stage::PreparePe => Stage::PePrepared,
             Stage::StartPe => Stage::PeRunning,
@@ -2595,19 +2609,12 @@ impl State {
             Stage::UpscaleLive => Stage::UpscaledLive,
             Stage::ClearImported => Stage::ClearedImported,
             Stage::RestoreImported => Stage::RestoredImported,
-            Stage::LivePresetPage => Stage::SelectLivePreset,
+            Stage::LivePresetPage => Stage::OpenPresets(FeatureId::Live),
+            Stage::OpenPresets(FeatureId::Live) => Stage::SelectLivePreset,
 
-            Stage::SelectPe | Stage::SelectPose | Stage::SelectLivePreset => {
-                input.y += (1.0 + self.model_row as f32 * 22.0) * driver.input_scale;
-                input.height = 22.0 * driver.input_scale;
-                if stage == Stage::SelectPe {
-                    Stage::PeSelected
-                } else if stage == Stage::SelectPose {
-                    Stage::PoseSelected
-                } else {
-                    Stage::LivePresetSelected
-                }
-            }
+            Stage::SelectPe => Stage::PeSelected,
+            Stage::SelectPose => Stage::PoseSelected,
+            Stage::SelectLivePreset => Stage::LivePresetSelected,
             _ => {
                 driver.fail("Unexpected Keypoint input continuation");
                 return;

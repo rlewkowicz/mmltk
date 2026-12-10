@@ -1,9 +1,8 @@
 use crate::fluent_theme::Element;
-use iced::widget::{checkbox, column, row, space, text, text_input};
-use iced::{Fill, Length};
+use iced::Fill;
+use iced::widget::{column, text, text_input};
 
-const NUMERIC_INPUT_PORTION: u16 = 2;
-const NUMERIC_TRAILING_PORTION: u16 = 3;
+use crate::view::shared::controls;
 
 pub fn rgb_resize_method<'a, Message: Clone + 'a>(
     id: &'static str,
@@ -68,10 +67,7 @@ pub fn rgb_resize_method<'a, Message: Clone + 'a>(
 }
 
 pub fn numeric_grid<'a, Message>() -> iced::widget::Grid<'a, Message, crate::fluent_theme::Theme> {
-    iced::widget::Grid::new()
-        .columns(4)
-        .height(iced::Length::Shrink)
-        .spacing(10)
+    controls::grid(160.0, 4)
 }
 
 fn labeled_field<'a, Message: 'a>(
@@ -81,22 +77,6 @@ fn labeled_field<'a, Message: 'a>(
     column![text(label).size(12), control]
         .spacing(super::FIELD_SPACING)
         .into()
-}
-
-fn labeled_numeric_field<'a, Message: 'a>(
-    label: &'static str,
-    control: Element<'a, Message>,
-) -> Element<'a, Message> {
-    column![
-        text(label).size(12),
-        row![
-            control,
-            space::horizontal().width(Length::FillPortion(NUMERIC_TRAILING_PORTION)),
-        ]
-        .width(Fill),
-    ]
-    .spacing(super::FIELD_SPACING)
-    .into()
 }
 
 pub fn text_field<'a, Message: Clone + 'a>(
@@ -127,14 +107,14 @@ pub fn number_i32<'a, Message: Clone + 'a>(
     let minimum = constraint.minimum.map_or(i32::MIN, |value| value as i32);
     let maximum = constraint.maximum.map_or(i32::MAX, |value| value as i32);
     // CLEANUP-IGNORE: Integer adapters retain their generated field type and callback without extra numeric traits.
-    labeled_numeric_field(
+    labeled_field(
         label,
         iced_aw::number_input(&value, minimum..=maximum, on_input)
             .id(stable_field_id.to_string())
             .ignore_scroll(true)
             .ignore_buttons(true)
             .on_input_maybe(enabled.then_some(on_input))
-            .width(Length::FillPortion(NUMERIC_INPUT_PORTION))
+            .width(Fill)
             .into(),
     )
 }
@@ -149,14 +129,14 @@ pub fn number_u64<'a, Message: Clone + 'a>(
     let stable_field_id = constraint.stable_field_id;
     let minimum = constraint.minimum.map_or(u64::MIN, |value| value as u64);
     let maximum = constraint.maximum.map_or(u64::MAX, |value| value as u64);
-    labeled_numeric_field(
+    labeled_field(
         label,
         iced_aw::number_input(&value, minimum..=maximum, on_input)
             .id(stable_field_id.to_string())
             .ignore_scroll(true)
             .ignore_buttons(true)
             .on_input_maybe(enabled.then_some(on_input))
-            .width(Length::FillPortion(NUMERIC_INPUT_PORTION))
+            .width(Fill)
             .into(),
     )
 }
@@ -192,7 +172,7 @@ fn number_f32_input<'a, Message: Clone + 'a>(
     let stable_field_id = constraint.stable_field_id;
     let minimum = constraint.minimum.map_or(f32::MIN, |value| value as f32);
     let maximum = constraint.maximum.map_or(f32::MAX, |value| value as f32);
-    labeled_numeric_field(
+    labeled_field(
         label,
         iced_aw::number_input(&value, minimum..=maximum, on_input)
             .id(stable_field_id.to_string())
@@ -201,7 +181,7 @@ fn number_f32_input<'a, Message: Clone + 'a>(
             .ignore_scroll(true)
             .ignore_buttons(true)
             .on_input_maybe(enabled.then_some(on_input))
-            .width(Length::FillPortion(NUMERIC_INPUT_PORTION))
+            .width(Fill)
             .into(),
     )
 }
@@ -216,7 +196,7 @@ pub fn number_f64<'a, Message: Clone + 'a>(
     let stable_field_id = constraint.stable_field_id;
     let minimum = constraint.minimum.unwrap_or(f64::MIN);
     let maximum = constraint.maximum.unwrap_or(f64::MAX);
-    labeled_numeric_field(
+    labeled_field(
         label,
         iced_aw::number_input(&value, minimum..=maximum, on_input)
             .id(stable_field_id.to_string())
@@ -224,7 +204,7 @@ pub fn number_f64<'a, Message: Clone + 'a>(
             .ignore_scroll(true)
             .ignore_buttons(true)
             .on_input_maybe(enabled.then_some(on_input))
-            .width(Length::FillPortion(NUMERIC_INPUT_PORTION))
+            .width(Fill)
             .into(),
     )
 }
@@ -235,7 +215,7 @@ pub fn read_only<'a, Message: Clone + 'a>(
     id: impl Into<String>,
     value: String,
 ) -> Element<'a, Message> {
-    labeled_numeric_field(
+    labeled_field(
         label,
         text_input("", &value)
             .id(id.into())
@@ -247,7 +227,7 @@ pub fn read_only<'a, Message: Clone + 'a>(
                 style.border.color = iced::Color::TRANSPARENT;
                 style
             })
-            .width(Length::FillPortion(NUMERIC_INPUT_PORTION))
+            .width(Fill)
             .into(),
     )
 }
@@ -371,28 +351,13 @@ pub fn toggle<'a, Message: Clone + 'a>(
     enabled: bool,
     on_toggle: impl Fn(bool) -> Message + 'a,
 ) -> Element<'a, Message> {
-    let control = checkbox(value).label(label);
-    if enabled {
-        control.on_toggle(on_toggle).into()
-    } else {
-        control.into()
-    }
+    controls::toggle_cell(label, value, enabled, on_toggle).into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_numeric_adapter_uses_the_uniform_compact_layout_policy() {
-        assert_eq!(NUMERIC_INPUT_PORTION, 2);
-        assert_eq!(NUMERIC_TRAILING_PORTION, 3);
-        assert_eq!(
-            NUMERIC_INPUT_PORTION + NUMERIC_TRAILING_PORTION,
-            5,
-            "integer and floating adapters share one two-fifths input width"
-        );
-    }
     #[test]
     fn effective_facts_require_matching_drafts_revisions_and_admitted_generation() {
         use crate::generated::*;

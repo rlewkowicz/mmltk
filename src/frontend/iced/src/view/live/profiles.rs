@@ -3,7 +3,7 @@ use crate::fluent_theme::Element;
 use crate::generated::*;
 use crate::view::shared::{card, identified};
 use crate::view_model::ApplicationModel;
-use iced::widget::{button, column, container, pick_list, row, text_input};
+use iced::widget::{button, column, container, pick_list, row, text, text_input};
 
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -106,10 +106,8 @@ impl Editor {
                     ]
                     .spacing(6)
                     .wrap(),
-                    crate::view::shared::status_text(
-                        "Apply crop and assist edits before saving. Stop Live before loading."
-                    )
-                    .size(12),
+                    text("Apply crop and assist edits before saving. Stop Live before loading.")
+                        .size(12),
                 ]
                 .spacing(6),
             ),

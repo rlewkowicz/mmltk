@@ -1007,7 +1007,7 @@ impl Component {
                         state.documentrevision
                     )
                 )),
-                status_text(ui.map_or("Open an image to begin", |state| tool_hint(
+                text(ui.map_or("Open an image to begin", |state| tool_hint(
                     state.editor.tool
                 )))
                 .size(12),

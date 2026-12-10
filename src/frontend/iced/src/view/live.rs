@@ -996,17 +996,30 @@ impl Component {
         }
         workspace = workspace.push(image);
         let mut display = column![
-            overlay_controls::view(
-                draft.is_some_and(|s| s.display.labels),
-                draft.is_some_and(|s| s.display.masks),
-                draft.is_some_and(|s| s.display.boxes),
-                draft.is_some_and(|s| s.display.skeletons),
-                settings_edit_available,
-                settings_edit_available,
-                ["live.labels", "live.masks", "live.boxes", "live.keypoints"],
-                [true, true],
-            )
-            .map(Message::Overlay)
+            crate::view::shared::controls::grid(110.0, 5)
+                .extend(
+                    overlay_controls::cells(
+                        draft.is_some_and(|s| s.display.labels),
+                        draft.is_some_and(|s| s.display.masks),
+                        draft.is_some_and(|s| s.display.boxes),
+                        draft.is_some_and(|s| s.display.skeletons),
+                        settings_edit_available,
+                        settings_edit_available,
+                        ["live.labels", "live.masks", "live.boxes", "live.keypoints"],
+                        [true, true],
+                        Message::Overlay,
+                    )
+                    .map(Element::from)
+                )
+                .push_maybe(draft.map(|live| {
+                    crate::view::shared::controls::toggle_cell(
+                        "Neon masks",
+                        live.display.neonmasks,
+                        settings_edit_available,
+                        Message::NeonMasks,
+                    )
+                    .id("live.neon-masks")
+                }))
         ]
         .spacing(6);
         if let Some(live) = draft {
@@ -1014,29 +1027,16 @@ impl Component {
                 crate::generated::constraint_workflowslivedisplaymaskopacity(),
             );
             display = display.push(
-                row![
-                    crate::view::shared::identified(
-                        "live.neon-masks",
-                        crate::view::workflow::fields::toggle(
-                            "Neon green masks",
-                            live.display.neonmasks,
-                            settings_edit_available,
-                            Message::NeonMasks
-                        )
-                    ),
-                    container(crate::view::shared::image_assist::scalar(
-                        "live.mask-opacity".into(),
-                        "Neon opacity (%)",
-                        live.display.maskopacity * 100.0,
-                        range.start() * 100.0..=range.end() * 100.0,
-                        1.0,
-                        |v| Message::MaskOpacity(v / 100.0),
-                        Message::MaskOpacityFinished
-                    ))
-                    .width(220)
-                ]
-                .spacing(16)
-                .wrap(),
+                container(crate::view::shared::image_assist::scalar(
+                    "live.mask-opacity".into(),
+                    "Neon opacity (%)",
+                    live.display.maskopacity * 100.0,
+                    range.start() * 100.0..=range.end() * 100.0,
+                    1.0,
+                    |v| Message::MaskOpacity(v / 100.0),
+                    Message::MaskOpacityFinished,
+                ))
+                .width(220),
             );
         }
         if skeletons {
@@ -1089,7 +1089,7 @@ impl Component {
         });
         let mut advanced = column![panels.wrap()].spacing(8);
         if editing_assist && matches!(self.panel, Panel::Classes | Panel::Regions) {
-            advanced = advanced.push(status_text(
+            advanced = advanced.push(iced::widget::text(
                 "Apply or cancel the pending Assist recipe before changing other policy settings.",
             ));
         }
@@ -3232,9 +3232,12 @@ mod tests {
             .iter()
             .find(|p| p.task == ModelTask::Segmentation)
             .unwrap();
-        assert!(card.task_summary(detection).starts_with("Detection · "));
         assert!(
-            card.task_summary(segmentation)
+            card.task_summary(Some(detection))
+                .starts_with("Detection · ")
+        );
+        assert!(
+            card.task_summary(Some(segmentation))
                 .starts_with("Segmentation · ")
         );
         card.source = ModelSelectionSource::Custom;
@@ -3268,7 +3271,7 @@ mod tests {
             snapshot.modelphase = phase;
             card.admitted_task = ready_model(&snapshot, &draft).map(|ready| ready.task);
             assert_eq!(
-                card.task_summary(detection),
+                card.task_summary(Some(detection)),
                 if phase == LiveModelPhase::Ready {
                     "Keypoints · Custom artifact"
                 } else {
@@ -3282,7 +3285,10 @@ mod tests {
         card.admitted_task = ready_model(&snapshot, &draft).map(|ready| ready.task);
         assert_eq!(card.admitted_task, Some(ModelTask::Keypoints));
         card.source = ModelSelectionSource::Canonical;
-        assert!(card.task_summary(detection).starts_with("Keypoints · "));
+        assert!(
+            card.task_summary(Some(detection))
+                .starts_with("Keypoints · ")
+        );
 
         let mut model = crate::view_model::test_support::bootstrapped();
         let component = Component::default();

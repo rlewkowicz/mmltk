@@ -1,9 +1,9 @@
 use crate::fluent_theme::{Element, Theme};
 use crate::generated::{FeatureId, WorkflowOutputFacts, workflow_output_binding};
 use crate::view::settings::{EditCadence, EditSchedule, SettingsModel};
-use crate::view::shared::status_text;
+use crate::view::shared::{controls, status_text};
 use crate::view_model::ApplicationModel;
-use iced::widget::{Column, button, checkbox, column, container};
+use iced::widget::{Column, column};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -34,24 +34,22 @@ pub fn content<'a>(
         .dialogs(workflow)
         .find(|fact| fact.stable_field_id == fields.directory.constraint.stable_field_id);
     let (_, browse_id) = widget_ids(workflow);
+    let browse = dialog
+        .filter(|fact| {
+            !settings.has_local_edits() && model.file_dialog_open_available(fact, workflow)
+        })
+        .map(|fact| Message::Browse(fact.stable_field_id));
     let mut content = column![
-        checkbox(automatic)
-            .label("Auto Output")
-            .on_toggle_maybe(model.settings_edit_available().then_some(Message::Auto)),
-        container(
-            button("Browse Output")
-                .style(crate::fluent_theme::button_primary)
-                .width(iced::Fill)
-                .on_press_maybe(
-                    dialog
-                        .filter(|fact| !settings.has_local_edits()
-                            && model.file_dialog_open_available(fact, workflow))
-                        .map(|fact| Message::Browse(fact.stable_field_id))
-                )
-        )
-        .id(browse_id),
-        status_text(directory).size(12),
+        controls::grid(114.0, 2)
+            .push(controls::toggle_cell(
+                "Auto output",
+                automatic,
+                model.settings_edit_available(),
+                Message::Auto
+            ))
+            .push(controls::action_cell("Browse output", browse).id(browse_id))
     ]
+    .push_maybe((!directory.is_empty()).then(|| status_text(directory).size(12)))
     .spacing(super::FIELD_SPACING);
     if !manual_directory.is_empty() && manual_directory != directory {
         content = content.push(status_text(format!("Next output: {manual_directory}")).size(12));

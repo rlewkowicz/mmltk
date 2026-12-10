@@ -13,6 +13,7 @@ pub(crate) mod progress;
 
 use crate::view_model::ContinuationMode;
 
+pub(crate) const TRAINING_FIELDS_ID: &str = "train.advanced.training_fields";
 pub const FROM_SCRATCH_ID: &str = "train.model.from_scratch";
 pub const CONTINUATION_ID: &str = "train.model.continuation";
 pub const RESUME_ID: &str = "train.model.resume";
@@ -597,16 +598,18 @@ mod tests {
             ),
             Message::Model,
         );
-        let mut validate =
-            crate::view::workflow::model_card::view(state(crate::generated::FeatureId::Validate));
+        let validation = crate::view::workflow::model_card::Component::new(
+            crate::generated::FeatureId::Validate,
+        );
+        let mut validate = validation.view(state(crate::generated::FeatureId::Validate));
         let mut train_tree = iced::advanced::widget::Tree::new(&train);
         let mut validate_tree = iced::advanced::widget::Tree::new(&validate);
         train_tree.diff(&mut train);
         validate_tree.diff(&mut validate);
-        let body = |tree: &iced::advanced::widget::Tree| tree.children[2].children.len();
+        let body = |tree: &iced::advanced::widget::Tree| tree.children[1].children.len();
         assert_eq!(body(&train_tree), 2);
         assert_eq!(body(&validate_tree), 1);
-        assert_eq!(train_tree.children[2].children[1].children.len(), 2);
+        assert_eq!(train_tree.children[1].children[1].children.len(), 2);
     }
 
     #[test]

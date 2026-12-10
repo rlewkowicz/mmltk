@@ -3390,7 +3390,7 @@ TEST_CASE("Dataset presentation requires complete scoped custody evidence", "[wo
   BrowserAudit audit;
   // Supply the independent existing fixture predicate; custody cannot borrow
   // success from those geometry/pixel cases or from native lifecycle facts.
-  audit.dataset_status_fitted = true;
+  audit.dataset_narrow_status_readable = true;
   for (const auto base : {200U, 209U, 218U, 227U}) {
    for (unsigned stage = 0; stage < 9U; ++stage) {
     const auto key = base + stage;
@@ -3485,34 +3485,51 @@ TEST_CASE("Dataset presentation requires complete scoped custody evidence", "[wo
   CHECK(audit.dataset_presentation_complete() == (defect == "none"));
  }
 }
-TEST_CASE("status paragraphs retain one normal-height line with half-pixel fitting", "[workspace][audit]") {
- for (const auto size : {12.0, 11.5, 8.0}) {
+TEST_CASE("all seven training inputs fill their measured cells at desktop widths", "[workspace][audit]") {
+ using Bounds = BrowserAudit::Bounds;
+ const auto check = [](const Bounds grid, std::array<Bounds, 7> fields) {
+  CHECK(grid.contains_full_input_grid(fields));
+  auto changed = fields;
+  for (auto& field : changed) field.width *= 0.4;
+  CHECK_FALSE(grid.contains_full_input_grid(changed));
+  changed = fields;
+  changed[1].x = changed[0].x + changed[0].width - 3.0;
+  CHECK_FALSE(grid.contains_full_input_grid(changed));
+  changed = fields;
+  changed.back().x += 6.0;
+  CHECK_FALSE(grid.contains_full_input_grid(changed));
+  changed = fields;
+  changed.back().y = fields.front().y;
+  CHECK_FALSE(grid.contains_full_input_grid(changed));
+ };
+ // Different label heights keep input baselines independent within a row.
+ check({20, 40, 612, 190}, {{{20, 66, 200, 28}, {226, 82, 200, 28}, {432, 66, 200, 28},
+                              {20, 131, 200, 28}, {226, 131, 200, 28}, {432, 147, 200, 28}, {20, 197, 200, 28}}});
+ check({20, 40, 818, 125}, {{{20, 66, 200, 28}, {226, 66, 200, 28}, {432, 82, 200, 28}, {638, 66, 200, 28},
+                              {20, 131, 200, 28}, {226, 131, 200, 28}, {432, 131, 200, 28}}});
+}
+TEST_CASE("status paragraphs preserve a readable text size and one normal-height line", "[workspace][audit]") {
+ for (const auto [size, normal] : {std::pair{12.0, 12.0}, {13.5, 14.0}, {18.0, 20.0}, {10.0, 10.0}}) {
   BrowserAudit audit;
-  audit.consume({{"event", "integration.dataset_status_font"}, {"control", "train.dataset.progress.pixels"}, {"a", size}, {"b", 12.0}, {"c", 15.6}, {"d", 15.6}});
+  audit.consume({{"event", "integration.dataset_status_font"}, {"a", size}, {"b", normal}, {"c", normal * 1.3}, {"d", normal * 1.3}});
   CHECK(audit.dataset_status_valid);
-  CHECK_FALSE(audit.dataset_status_fitted);
-  audit.consume(
-   {{"event", "integration.dataset_draw"}, {"control", "train.dataset.progress.pixels"}, {"detail", "Pixels\nCompiling image pixels · 2,345 / 9,876 images"}, {"a", 12}, {"b", 30}, {"c", 200},
-    {"d", 43.2}});
-  audit.consume({{"event", "integration.dataset_frame"}, {"a", 200U}});
-  CHECK(audit.dataset_status_fitted == (size < 12.0));
  }
- for (const auto values : {std::array{7.5, 15.6, 15.6}, std::array{12.5, 15.6, 15.6}, std::array{11.25, 15.6, 15.6}, std::array{8.0, 10.4, 10.4}, std::array{8.0, 15.6, 31.2}}) {
+ for (const auto values : {std::array{8.0, 15.6, 15.6}, std::array{12.5, 15.6, 15.6}, std::array{11.5, 15.6, 15.6}, std::array{12.0, 10.4, 10.4}, std::array{12.0, 15.6, 31.2}}) {
   BrowserAudit audit;
   audit.consume({{"event", "integration.dataset_status_font"}, {"a", values[0]}, {"b", 12.0}, {"c", values[1]}, {"d", values[2]}});
   CHECK_FALSE(audit.dataset_status_valid);
  }
 }
-TEST_CASE("Dataset fitted pixels require the exact narrow compiling frame", "[workspace][audit]") {
+TEST_CASE("Dataset readable text requires the exact narrow compiling frame", "[workspace][audit]") {
  for (const std::string defect :
-  {"none", "wide-frame", "native-frame", "short-caption", "wrong-caption", "wide-row", "missing-fit", "normal-size", "wrong-step", "short-line", "wrapped", "stale-frame"}) {
+  {"none", "wide-frame", "native-frame", "short-caption", "wrong-caption", "wide-row", "missing-fit", "too-small", "wrong-step", "short-line", "wrapped", "stale-frame"}) {
   BrowserAudit audit;
   if (defect != "missing-fit")
    audit.consume(
     {{"event", "integration.dataset_status_font"}, {"control", "train.dataset.progress.pixels"},
-     {"a", defect == "normal-size"  ? 12.0
+     {"a", defect == "too-small"  ? 9.5
            : defect == "wrong-step" ? 9.25
-                                    : 9.5},
+                                    : 12.0},
      {"b", 12.0}, {"c", defect == "short-line" ? 12.35 : 15.6}, {"d", defect == "wrapped" ? 31.2 : 15.6}});
   if (defect == "stale-frame") audit.consume({{"event", "integration.dataset_frame"}, {"a", 209U}});
   audit.consume(
@@ -3522,7 +3539,7 @@ TEST_CASE("Dataset fitted pixels require the exact narrow compiling frame", "[wo
                                            : "Pixels\nCompiling image pixels · 2,345 / 9,876 images"},
     {"a", 12}, {"b", 30}, {"c", defect == "wide-row" ? 336.0 : 200.0}, {"d", 43.2}});
   audit.consume({{"event", "integration.dataset_frame"}, {"a", defect == "wide-frame" ? 209U : defect == "native-frame" ? 100U : 200U}});
-  CHECK(audit.dataset_status_fitted == (defect == "none"));
+  CHECK(audit.dataset_narrow_status_readable == (defect == "none"));
   CHECK_FALSE(audit.dataset_pixels_status_font);
  }
 }
