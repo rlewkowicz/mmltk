@@ -115,6 +115,9 @@ cudaError_t hint_components(
 cudaError_t hint_apply(Layer, Rect, const std::uint8_t* eligible, const unsigned* labels, const unsigned* counts, const unsigned long long* largest, bool dominant, bool include_edges,
  const std::uint8_t* envelope, const HintColor*, float tolerance, std::uint8_t* output, std::uint8_t* support, cudaStream_t);
 cudaError_t mask_preview(Layer, Rect, const std::uint8_t*, float weight, float* field, std::uint8_t* selection, cudaStream_t);
+// Marks labels touching an existing mask (including edge/diagonal neighbors),
+// then retains every pixel of each marked component, preserving soft weights.
+cudaError_t touching_components(Layer, const unsigned* labels, const std::uint8_t* anchor, const float* suppression, bool eight, unsigned* touched, float* selected, cudaStream_t);
 cudaError_t island_sort_storage(int count, std::size_t&, cudaStream_t);
 cudaError_t cleanup_components(Layer, Rect area, std::uint8_t*, const unsigned* labels, ComponentScratch, bool holes, unsigned maximum, unsigned minimum, cudaStream_t);
 cudaError_t cleanup_apply(Layer, Rect area, const std::uint8_t*, std::uint8_t* mask, float* field, const std::uint8_t* limit, cudaStream_t);

@@ -45,7 +45,7 @@ if [[ "${operation}" == --ensure && -x "${checkout}/mmltk" && -x "${checkout}/bu
 # Read-only operations retain their no-build/no-pull admission on a cold checkout.
 if [[ "${operation}" == --ensure ]]; then
     case "${3:-}:${4:-}" in
-        --logs:*|--diagnose-processes:*|--diagnose-native-symbols:*|--diagnose-native-link:*|--diagnose-gpu-program:*|--diagnose-gpu-environment:*|--diagnose-io:*|--diagnose-benchmark-image:*|--diagnose-nvidia-payload:development|--test:log-query-tool|--test:headless-compositor-tool|--test=log-query-tool:*|--test=headless-compositor-tool:*)
+        --gui-inspect:*|--logs:*|--diagnose-processes:*|--diagnose-native-symbols:*|--diagnose-native-link:*|--diagnose-gpu-program:*|--diagnose-gpu-environment:*|--diagnose-io:*|--diagnose-benchmark-image:*|--diagnose-nvidia-payload:development|--test:log-query-tool|--test:headless-compositor-tool|--test=log-query-tool:*|--test=headless-compositor-tool:*)
             printf '%s\n' 'mmltk: native tools are missing or stale; run ./mmltk --build-tools first (diagnostic did not build or pull)' >&2
             exit 1;;
     esac

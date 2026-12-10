@@ -25,6 +25,7 @@ mod transport;
 mod workflows;
 
 pub(crate) const SETTINGS_PERSIST_DEBOUNCE_MS: u32 = 450;
+pub(crate) const LIVE_INPUT_DEBOUNCE_MS: u32 = 100;
 
 pub struct App {
     config: TransportConfig,
@@ -34,6 +35,7 @@ pub struct App {
     presentation: presentation::Controller,
     workspace: crate::view::router::Router,
     settings: crate::view::settings::Component,
+    settings_debounce: Option<u64>,
     diagnostics: crate::view::diagnostics::Component,
     status: crate::view::status::Component,
     interaction_revision: u64,
@@ -89,6 +91,7 @@ pub fn boot() -> (App, Task<Message>) {
             presentation: presentation::Controller::default(),
             workspace: crate::view::router::Router::default(),
             settings: crate::view::settings::Component::default(),
+            settings_debounce: None,
             diagnostics: crate::view::diagnostics::Component::default(),
             status: crate::view::status::Component::default(),
             interaction_revision: 0,
@@ -113,6 +116,7 @@ pub fn scale_factor(app: &App) -> f32 {
 
 pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch([
+        crate::gui_inspector::subscription(app.config.inspector).map(Message::Inspector),
         crate::view::status::environment::subscription().map(Message::Status),
         crate::transport::subscription(app.config.clone()).map(Message::Transport),
         iced::window::events().filter_map(|(_, event)| {
@@ -177,6 +181,18 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             {
                 task = app.on_workspace(crate::view::router::Message::Train(message));
             }
+        }
+        Message::Inspector(message) => {
+            return if app.config.inspector {
+                crate::gui_inspector::update(
+                    message,
+                    app.settings.applied_scale(),
+                    app.interaction_revision,
+                )
+                .map(Message::Inspector)
+            } else {
+                Task::none()
+            };
         }
     }
     if !previous_interaction.1 && app.modal_active() {

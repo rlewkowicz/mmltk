@@ -412,6 +412,7 @@ LiveModelState LiveAnalyzerWorker::state() const {
 }
 bool LiveAnalyzerWorker::display(const LiveAnalyzedInput& input, bool publish) {
  std::lock_guard lock(mutex_);
+ if (input.completion && !input.HasFinalDecisions()) return false;
  if (!input.generation()) return !paired_;
  if (input.display_revision != display_revision_ || (input.decisions && (input.decisions->request != policy_ || input.decisions->view != view_))) return false;
  if (input.decisions && input.decisions->tracking != display_.tracking) return false;
@@ -558,8 +559,9 @@ void LiveAnalyzerWorker::evaluate_decisions(DecisionQueue& queue, std::stop_toke
    };
    {
     std::lock_guard lock(mutex_);
-    if (frame.generation() == generation_ && (materialization_refused || policy == policy_) && state_.phase == LiveModelPhase::Ready && !invalid_output) state_.error = refusal;
-    if (!initial && refusal.empty() && policy == policy_ && view == view_ && completed_.completion == frame.completion) {
+    if (frame.generation() == generation_ && (materialization_refused || policy == policy_) && state_.phase == LiveModelPhase::Ready && !invalid_output)
+     state_.error = !refusal.empty() || !frame.decisions ? refusal : frame.decisions->assist_failure;
+    if (!initial && refusal.empty() && frame.HasFinalDecisions() && policy == policy_ && view == view_ && completed_.completion == frame.completion) {
      completed_ = std::move(frame);
      ++display_revision_;
     }
@@ -574,10 +576,10 @@ void LiveAnalyzerWorker::evaluate_decisions(DecisionQueue& queue, std::stop_toke
      const auto& geometry = completion.capture();
      const auto matching = std::ranges::count_if(policy->policy.regions, [&](const auto& region) { return region.enabled && region.binding.matches(spatial_binding(geometry)); });
      log.trace(
-      R"({{"event":"live.collection.decision","session":{},"frame":{},"model":{},"policy":{},"regions":{},"matching_regions":{},"candidates":{},"background":{},"qualifying":{},"credit":{},"active":{},"refused":{}}})",
+      R"({{"event":"live.collection.decision","session":{},"frame":{},"model":{},"policy":{},"regions":{},"matching_regions":{},"candidates":{},"background":{},"qualifying":{},"credit":{},"active":{},"refused":{},"refinement_complete":{}}})",
       completion.frame().session, completion.frame().sequence, completion.generation(), policy->edit_revision, policy->policy.regions.size(), matching, decision ? decision->candidates.size() : 0,
       decision ? std::ranges::count(decision->candidates, true, &LiveDecision::background) : 0, decision ? std::ranges::count(decision->candidates, true, &LiveDecision::collect) : 0,
-      bool(initial->credit), config_.samples && config_.samples->active(), !completion.refusal_.empty());
+      bool(initial->credit), config_.samples && config_.samples->active(), !completion.refusal_.empty(), decision && decision->refinement_complete);
      if (!decision || policy->policy.regions.empty()) return;
      const auto candidate = std::ranges::find_if(decision->candidates, [](const auto& value) { return value.raw >= value.threshold; });
      if (candidate == decision->candidates.end()) return;
@@ -610,7 +612,7 @@ void LiveAnalyzerWorker::evaluate_decisions(DecisionQueue& queue, std::stop_toke
      // The newer input may have advanced from pending to the provider stage.
      const auto id = completion.frame();
      const bool newer = latest_ && latest_->frame.session == id.session && latest_->frame.sequence > id.sequence;
-     if (frame.decisions && current() && !(initial->startup == ForwardStartup::Cold && newer)) {
+     if (frame.HasFinalDecisions() && current() && !(initial->startup == ForwardStartup::Cold && newer)) {
       completed_ = std::move(frame);
       revisit_ |= policy != policy_ || view != view_;
       published = true;
@@ -904,7 +906,8 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
       pending_.reset();
      }
     }
-    if (lane->output) for (auto& annotation : lane->output->output) annotation.count.Reset();
+    if (lane->output)
+     for (auto& annotation : lane->output->output) annotation.count.Reset();
     if (retire && !retire_provider()) return;
     changed_();
    }

@@ -2065,6 +2065,7 @@ TEST_CASE("Named Live profiles restore only Live settings and reject invalid rec
   auto& live_record = record["live"];
   live_record["display"].erase("neon_masks");
   live_record["display"].erase("mask_opacity");
+  live_record["policy"]["layers"][0].erase("touching_mask_only");
   auto& recipe = live_record["policy"]["layers"][0]["recipe"];
   for (const auto* key : {"closed_only", "smooth_mask", "contour_radius", "density_threshold", "remove_islands", "maximum_islands", "minimum_island_area", "fill_holes", "hint"}) recipe.erase(key);
   recipe["edge"].erase("gap_radius");

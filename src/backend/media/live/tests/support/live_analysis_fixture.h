@@ -201,8 +201,9 @@ struct LiveAnalysisFixture final {
  }
  static void Display(LiveAnalysisProduct& product, std::shared_ptr<const LiveDetectionCompletion> completion, std::shared_ptr<const LivePolicyRead> policy) {
   auto decision = completion->initial()->request == policy ? completion->initial() : DisplayDecision(completion, std::move(policy));
-  product.Bind(std::make_shared<const LiveAnalyzedInput>(LiveAnalyzedInput{.completion = std::move(completion), .decisions = std::move(decision)}));
+  Display(product, LiveAnalyzedInput{.completion = std::move(completion), .decisions = std::move(decision)});
  }
+ static void Display(LiveAnalysisProduct& product, LiveAnalyzedInput input) { product.Bind(std::make_shared<const LiveAnalyzedInput>(std::move(input))); }
 
 private:
  static std::shared_ptr<const LiveFrameDecisions> DisplayDecision(std::shared_ptr<const LiveDetectionCompletion> completion, std::shared_ptr<const LivePolicyRead> policy) {

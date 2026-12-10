@@ -137,6 +137,26 @@ model scores and training mask pixels unchanged.
 Integer-valued assist controls pair a slider with a numeric input. Type an exact
 pixel count, island limit or percentage; both controls edit the same value.
 
+**Only islands touching the current mask** keeps whole connected components of
+the layer's selection when they overlap or touch the mask produced so far.
+The base can be a detection or an earlier additive layer. Detached components
+are excluded; accepted components keep their fractional preview strength. The
+recipe's four/eight-neighbor connectivity controls diagonal contact. With no
+base mask, this option adds nothing. Turn it off on the initial mask-building
+layer to establish a base.
+This selection option is disabled for **Fill from hint**, which grows directly
+from the current mask instead of selecting independent color/edge islands.
+
+For subtraction, **Only islands touching prior suppression** uses a separate
+accumulated suppression field for the same class group. Detection pixels do not
+seed it. Establish suppression with an unrestricted earlier subtraction layer,
+then extend it with touching components. **Suppression group** previews the
+group's accumulated subtraction support using the existing suppression color.
+Selected-layer previews show the same filtered support used by the mask edit.
+These preferences are saved with the ordered layers; existing profiles default
+to unrestricted selection. Components and support remain in reusable CUDA
+workspace storage and are recalculated from each frame's masks.
+
 Assists run on the live feed. **Hold drawn frame** retains the analyzed image
 currently on screen; **Hold next analysis** waits for the next eligible result,
 including an empty result. Capture continues. **Resume** follows capture again.
@@ -263,7 +283,14 @@ Live refinement changes displayed and saved mask geometry. **Keep** and
 fitted boxes, on clean resized image pixels. Authored masks have class labels
 without a fabricated confidence value. Their layer identity is saved in provenance.
 Each new frame starts from its own model results and evaluates the current
-region recipes; masks are not propagated as if their pixels tracked an object.
+region recipes in layer order. Region admission precedes stitching and class
+caps. Only the final decisions paired to that exact frame can enter drawing;
+masks are not propagated as if their pixels tracked an object. The compositor
+reuses fixed clean-image and alpha-overlay buffers sized for the capture's crop
+union. It clears the overlay once per submitted result and publishes the pair
+after drawing completes. The shared workspace finalizer blends those planes on
+the GPU. An unchanged frame and display revision does not submit another draw;
+explicit policy, display or manual-overlay edits can redraw a retained frame.
 
 The tolerance, solid-coverage, grow and feather controls follow the interaction concepts in
 [Krita's contiguous selection tool](https://docs.krita.org/en/reference_manual/tools/contiguous_select.html).
@@ -271,7 +298,10 @@ The tolerance, solid-coverage, grow and feather controls follow the interaction 
 Layer operations never change model confidence. Thresholds filter the original
 model score; color selection is pixel evidence for editing a mask, not a new
 probability that an object exists. A failed refinement preserves the original
-candidate and reports the failure in Status. Held edits evaluate the same
+candidate for inspection and reports the failure in Status. The workspace keeps
+its last completed image instead of displaying original or partly edited masks.
+A preview-only failure can omit that overlay while still displaying completed
+mask edits. Held edits evaluate the same
 source pixels again without another model forward pass.
 [Assist controls](../src/frontend/iced/src/view/live/assist.rs) · [Shared selection controls](../src/frontend/iced/src/view/shared/image_assist.rs) · [GPU image assistance](gpu-execution.md#image-assistance)
 

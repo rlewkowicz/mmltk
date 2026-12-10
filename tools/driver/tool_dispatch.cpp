@@ -20,6 +20,7 @@ import mmltk.tools.format_declarations;
 import mmltk.tools.generate_cleanup_json;
 import mmltk.tools.headless_compositor;
 import mmltk.tools.log_query;
+import mmltk.tools.gui_inspect;
 import mmltk.tools.module_safe_compiler_launcher;
 import mmltk.tools.run_codex_actionplan;
 import mmltk.tools.run_static_analysis;
@@ -67,6 +68,8 @@ constexpr auto implementation() {
   return &mmltk_tool_headless_compositor;
  else if constexpr (Selected == Command::log_query)
   return &mmltk::log_query::entry;
+ else if constexpr (Selected == Command::gui_inspect)
+  return &mmltk_tool_gui_inspect;
  else if constexpr (Selected == Command::module_safe_compiler_launcher)
   return &mmltk_tool_module_safe_compiler_launcher;
  else if constexpr (Selected == Command::run_codex_actionplan)

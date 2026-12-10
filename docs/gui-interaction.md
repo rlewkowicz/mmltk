@@ -394,6 +394,14 @@ frames and graphics-buffer reuse, without retaining pixel storage. A different
 source, crop or derived image ends the stroke. A clean-color pick
 or selection operation acquires the exact drawn source on either a following or
 held image. Expired sources are refused without sampling a newer frame.
+Live confidence and continuous assist edits update their local draft immediately
+and use a 100 ms trailing debounce for native submission. Adjacent unsent values
+for the same slider coalesce. Release/Apply flushes the final value; stale timers
+and earlier replies cannot bypass a newer timer. A value whose timer expires
+during an in-flight request sends after that request settles. Stop remains
+admissible while a policy, preview or pixel-pick request is pending, and each
+request retains its independent reply correlation.
+
 The Assist panel groups workspace preview, ordered layers, class/region scope,
 mask operation, color, edge and wand/paint controls. Detailed HSV controls use
 an expandable section. Each layer's Edit button opens its settings immediately,

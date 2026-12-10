@@ -159,6 +159,7 @@ struct Work : Layout {
  Slot detections, preview_sum, refined, refined_morph, refined_close, bounds;
  Slot cleanup, cleanup_smooth, cleanup_labels, component_counts, largest_component, ranked_components, sort_scratch;
  Slot edge_closed, hint_envelope, hint_candidate, hint_histogram, hint_color, hint_open;
+ Slot touch_eligible, touch_labels, touch_anchor, suppression;
 };
 struct Buffer {
  void* data{};
@@ -182,6 +183,7 @@ struct Needs {
  bool detections{};
  bool cleanup{}, closed{}, rank_islands{};
  bool hint{};
+ bool touching{}, suppression{};
  unsigned gap_radius{};
  std::size_t edge_pixels{}, cleanup_pixels{};
 };
@@ -400,7 +402,11 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
   w.vert = w.take<short>(edge_n);
   w.edge_labels = w.take<unsigned>(needs.canny ? edge_n : 0);
   w.edge_strong = w.take<unsigned>(needs.canny ? edge_n + 1 : 0);
-  w.selected = w.take<float>((needs.folds || needs.radius || needs.feather || needs.cleanup) ? n : 0);
+  w.selected = w.take<float>((needs.folds || needs.radius || needs.feather || needs.cleanup || needs.touching) ? n : 0);
+  w.touch_eligible = w.take(needs.touching ? n : 0);
+  w.touch_labels = w.take<unsigned>(needs.touching ? n : 0);
+  w.touch_anchor = w.take(needs.touching ? n : 0);
+  w.suppression = w.take<float>(needs.suppression ? n : 0);
   w.inclusive = w.take<float>(needs.inclusive ? n : 0);
   w.feather = w.take<float>(needs.feather ? n : 0);
   w.morph = w.take<float>(needs.radius ? n : 0);
@@ -408,11 +414,11 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
   const auto radius = needs.radius;
   const auto side = 2 * radius + 1;
   w.mask = w.take(radius ? side * side : 0);
-  w.npp_scratch = w.take(needs.canny || needs.folds || needs.cleanup || needs.closed ? query() : 0);
+  w.npp_scratch = w.take(needs.canny || needs.folds || needs.cleanup || needs.closed || needs.touching ? query() : 0);
   w.cleanup = w.take(clean_n);
   w.cleanup_smooth = w.take(clean_n);
   w.cleanup_labels = w.take<unsigned>(clean_n);
-  w.component_counts = w.take<unsigned>(std::max(needs.cleanup ? clean_n + 1 : 0, needs.closed ? n + 1 : 0));
+  w.component_counts = w.take<unsigned>(std::max(needs.cleanup ? clean_n + 1 : 0, needs.closed || needs.touching ? n + 1 : 0));
   w.largest_component = w.take<unsigned long long>(needs.cleanup ? (needs.rank_islands ? clean_n + 1 : 1) : 0);
   w.ranked_components = w.take<unsigned long long>(needs.rank_islands ? clean_n + 1 : 0);
   w.hint_envelope = w.take(needs.hint ? clean_n : 0);
@@ -624,6 +630,8 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
  }
  Needs inspect(std::span<const AssistLayer> layers, AssistPreview preview, bool combined, const AssistSeedQuery* seed, std::span<const AssistRefinement> targets) const {
   Needs needs{};
+  needs.suppression =
+   preview.suppression || std::ranges::any_of(layers, [](const auto& layer) { return layer.recipe && layer.touching_mask_only && layer.mask_operation == AssistMaskOperation::Subtract; });
   require(std::isfinite(preview.opacity) && preview.opacity >= 0 && preview.opacity <= 1 && (!preview.edges || preview.selection) && (!preview.black_white || preview.selection) &&
            (!preview.selection || preview.layer) && (!preview.layer || *preview.layer < layers.size()),
    "invalid image assist preview");
@@ -632,11 +640,12 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
    const bool show = layer.visible && (wanted(preview, i) || (preview.heatmap && !preview.layer));
    const bool refine = !targets.empty() && layer.recipe && layer.mask_operation != AssistMaskOperation::None;
    const bool hint = refine && layer.recipe->hint.enabled;
-   const bool field = !hint && uses_membership(layer, combined, (show && !preview.edges) || refine);
+   const bool field = !hint && uses_membership(layer, combined, (show && !preview.edges) || refine || (needs.suppression && layer.mask_operation == AssistMaskOperation::Subtract));
    if (!field && !refine && !(show && preview.edges) && !(seed && seed->layer == i)) continue;
    const auto& r = *layer.recipe;
    require(r.valid() && std::isfinite(layer.signed_weight) && std::abs(layer.signed_weight) <= 1 && (!layer.domain || layer.domain->fits_within(extent())), "invalid image assist layer or domain");
    needs.combined |= field && combined && layer.contributes_evidence && layer.signed_weight != 0;
+   needs.touching |= field && layer.touching_mask_only;
    needs.detections |= layer.detections.has_value();
    needs.single |= wanted(preview, i) && preview.heatmap;
    const bool query = seed && seed->layer == i;
@@ -743,6 +752,7 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
   clear(w.single);
   clear(w.selection);
   clear(w.bounds);
+  clear(w.suppression);
   const auto clip_target = [&](std::size_t i) {
    auto& target = targets[i];
    const auto regions = instances[i].clip_regions;
@@ -769,7 +779,8 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
    const bool show = input.visible && wanted(preview, i);
    const bool refine = largest && input.recipe && input.mask_operation != AssistMaskOperation::None;
    const bool hint = refine && input.recipe->hint.enabled;
-   const bool field = !hint && uses_membership(input, sum != nullptr, (show && !preview.edges) || refine || (input.visible && preview.heatmap && !preview.layer));
+   const bool subtract = input.mask_operation == AssistMaskOperation::Subtract;
+   const bool field = !hint && uses_membership(input, sum != nullptr, (show && !preview.edges) || refine || (input.visible && preview.heatmap && !preview.layer) || (needs.suppression && subtract));
    const auto* click = seed && seed->layer == i ? seed : nullptr;
    if (!field && !refine && !click && !(show && preview.edges)) continue;
    const auto& recipe = *input.recipe;
@@ -803,6 +814,7 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
     if (!field) continue;
    }
    const auto* membership_field = field ? membership(recipe, domain, layer, w, cached_edges, selected) : nullptr;
+   bool inverted = input.inverted;
    if (field && recipe.cleans_mask() && !refine) {
     ensure_cuda_ok(device::accumulate(layer, membership_field, false, 1, nullptr, selected, nullptr, native()), "prepare selection cleanup");
     clean_mask(recipe, layer, rect(selection_area(input, extent)), nullptr, selected, w, cached_edges);
@@ -816,16 +828,44 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
     npp(nppiFilterBoxBorder_32f_C1R_Ctx(selected, pitch, size, {}, softened, pitch, size, {side, side}, {radius, radius}, NPP_BORDER_REPLICATE, npp_context), "feather image assist selection");
     membership_field = softened;
    }
+   if (field && input.touching_mask_only) {
+    auto* eligible = w.touch_eligible.at(scratch.data);
+    auto* labels = w.touch_labels.at<unsigned>(scratch.data);
+    auto* anchor = w.touch_anchor.at(scratch.data);
+    // Materialize once, after inversion, so the same connected support drives
+    // refinement and preview. Components are labeled only in the active ROI.
+    ensure_cuda_ok(device::accumulate(layer, membership_field, inverted, 1, nullptr, selected, eligible, native()), "prepare touching mask components");
+    const auto scope = selection_area(input, extent);
+    const auto offset = std::size_t(scope.y) * extent.width + scope.x;
+    npp(nppiLabelMarkersUF_8u32u_C1R_Ctx(eligible + offset, image.width, labels + offset, image.width * sizeof(unsigned), {int(scope.width), int(scope.height)},
+         recipe.connectivity == AssistConnectivity::Eight ? nppiNormInf : nppiNormL1, w.npp_scratch.at(scratch.data), npp_context),
+     "label touching mask components");
+    if (!subtract) {
+     clear(w.touch_anchor);
+     for (std::size_t t = 0; t < targets.size(); ++t) {
+      const auto& target = targets[t];
+      const auto& box = instances[t].box;
+      if (!target.mask || (box[2] > box[0] && box[3] > box[1] && input.require_containment && input.domain && !input.outside_domain && !input.domain->contains(box))) continue;
+      ensure_cuda_ok(device::mask_preview(layer, rect(target.area), target.mask, 1, nullptr, anchor, native()), "gather prior mask support");
+     }
+    }
+    ensure_cuda_ok(device::touching_components(layer, labels, anchor, subtract ? w.suppression.at<float>(scratch.data) : nullptr, recipe.connectivity == AssistConnectivity::Eight,
+                    w.component_counts.at<unsigned>(scratch.data), selected, native()),
+     "retain touching mask islands");
+    membership_field = selected;
+    inverted = false;
+   }
+   if (field && subtract && needs.suppression)
+    ensure_cuda_ok(device::accumulate(layer, membership_field, inverted, -1, w.suppression.at<float>(scratch.data), nullptr, nullptr, native()), "accumulate suppression mask");
    if (field) {
     auto* evidence_sum = input.contributes_evidence ? sum : nullptr;
     auto* shown_field = show ? single : nullptr;
     auto* shown_selection = show && !preview.edges ? selection : nullptr;
     if (evidence_sum || shown_field || shown_selection)
-     ensure_cuda_ok(device::accumulate(layer, membership_field, input.inverted, input.signed_weight, evidence_sum, shown_field, shown_selection, native(), preview.monochrome),
+     ensure_cuda_ok(device::accumulate(layer, membership_field, inverted, input.signed_weight, evidence_sum, shown_field, shown_selection, native(), preview.monochrome),
       "accumulate signed image assist membership");
     if (input.visible && w.preview_sum.bytes)
-     ensure_cuda_ok(
-      device::accumulate(layer, membership_field, input.inverted, input.signed_weight, w.preview_sum.at<float>(scratch.data), nullptr, nullptr, native()), "accumulate visible assist layers");
+     ensure_cuda_ok(device::accumulate(layer, membership_field, inverted, input.signed_weight, w.preview_sum.at<float>(scratch.data), nullptr, nullptr, native()), "accumulate visible assist layers");
    }
    if (refine) {
     const auto operation = [&] {
@@ -855,9 +895,10 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
        w.refined_close.at<float>(scratch.data));
      }
      ensure_cuda_ok(
-      device::refine_mask(layer, membership_field, input.inverted, selection_edit ? operation : device::MaskOperation::None, rect(target.area), local, target.mask, native()), "refine detection mask");
+      device::refine_mask(layer, membership_field, inverted, selection_edit ? operation : device::MaskOperation::None, rect(target.area), local, target.mask, native()), "refine detection mask");
      target.clipped |= layer.clip_to_domain;
      if (recipe.cleans_mask()) clean_mask(recipe, layer, rect(target.area), target.mask, nullptr, w, cached_edges);
+     clip_target(target_index);
      if (hint && !preview.edges) {
       if (show) ensure_cuda_ok(device::mask_preview(layer, rect(target.area), target.mask, preview.monochrome ? 1.F : input.signed_weight, single, selection, native()), "preview hint-refined mask");
       if (input.visible && w.preview_sum.bytes)
@@ -872,8 +913,6 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
     ensure_cuda_ok(device::accumulate(layer, nullptr, false, 1, nullptr, nullptr, selection, native()), "preview image assist edges");
    }
   }
-  if (!layers.empty())
-   for (std::size_t i = 0; i < targets.size(); ++i) clip_target(i);
   auto* evidence = w.evidence.at<float>(scratch.data);
   for (std::size_t start = 0; start < count; start += device::candidate_batch) {
    if (stop.stop_requested()) return std::nullopt;
@@ -890,7 +929,12 @@ struct ImageAssistWorkspace::Impl : std::enable_shared_from_this<Impl> {
   if (preview.black_white)
    ensure_cuda_ok(device::black_white(pixels(), selection, rgba, native()), "render black and white edge map");
   else if (rgba)
-   ensure_cuda_ok(device::heatmap(pixels(), preview.layer ? single : w.preview_sum.at<float>(scratch.data), preview.opacity, preview.monochrome, rgba, native()), "render image assist heatmap");
+   ensure_cuda_ok(device::heatmap(pixels(),
+                   preview.suppression ? w.suppression.at<float>(scratch.data)
+                   : preview.layer     ? single
+                                       : w.preview_sum.at<float>(scratch.data),
+                   preview.opacity, preview.monochrome, rgba, native()),
+    "render image assist heatmap");
   if (count) enqueue_read(host_evidence, evidence, w.evidence.bytes);
   if (w.bounds.bytes) {
    auto* bounds = w.bounds.at<device::Rect>(scratch.data);

@@ -682,8 +682,8 @@ Compositor startup and process-group teardown have their own bounded waits in
 `workspace-wayland` requires the packaged Release graph; GDB additionally requires
 `--headless-compositor`. The debugger wraps the acceptance executable inside the
 private compositor session and returns its child result.
-`browser-app` accepts Cargo test arguments after `--` but does not support
-native executable, environment, or debugger options. Optional prefix selectors
+`browser-app` accepts Cargo test arguments after `--` and explicit `--env`
+diagnostic variables, but does not support native executable or debugger options. Optional prefix selectors
 must precede ordinary Cargo arguments:
 
 | Browser selector | Behavior |

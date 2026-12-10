@@ -19,11 +19,11 @@ constexpr std::uint32_t kInitialFirefoxWindowHeight = 1'125U;
 [[nodiscard]] bool environment_entry_has_key(const std::string_view entry, const std::string_view key) noexcept {
  return entry.size() > key.size() && entry.starts_with(key) && entry[key.size()] == '=';
 }
-[[nodiscard]] std::vector<std::string> firefox_environment(
- const std::filesystem::path& runtime_root, const std::filesystem::path& workspace_import_socket, const bool integration, const bool integration_high_dpi) {
- static constexpr std::array<std::string_view, 12U> kOverridden{
+[[nodiscard]] std::vector<std::string> firefox_environment(const std::filesystem::path& runtime_root, const std::filesystem::path& workspace_import_socket, const bool integration,
+ const bool integration_high_dpi, const std::uint16_t inspector_port, const std::filesystem::path& inspector_module) {
+ static constexpr std::array<std::string_view, 14U> kOverridden{
   "DISPLAY", "GDK_BACKEND", "LD_LIBRARY_PATH", "MOZILLA_FIVE_HOME", "MOZ_CRASHREPORTER_DISABLE", "MOZ_DBUS_REMOTE", "MOZ_DEFAULT_PREFS", "MOZ_ENABLE_WAYLAND", "MOZ_NOREMOTE", "NO_AT_BRIDGE",
-  "XDG_SESSION_TYPE", "MMLTK_WORKSPACE_IMPORT_SOCKET"
+  "XDG_SESSION_TYPE", "MMLTK_WORKSPACE_IMPORT_SOCKET", "MMLTK_GUI_INSPECT_MODULE", "MMLTK_GUI_INSPECT_PORT"
  };
  std::vector<std::string> result;
  std::string inherited_library_path;
@@ -50,6 +50,10 @@ constexpr std::uint32_t kInitialFirefoxWindowHeight = 1'125U;
    "pref(\"permissions.fullscreen.allowed\", true);\n"
    "pref(\"full-screen-api.warning.timeout\", 0);\n";
   default_preferences += integration_high_dpi ? "pref(\"layout.css.devPixelsPerPx\", \"1.5\");\n" : "pref(\"layout.css.devPixelsPerPx\", \"1\");\n";
+ }
+ if (inspector_port) {
+  result.emplace_back("MMLTK_GUI_INSPECT_MODULE=" + inspector_module.string());
+  result.emplace_back("MMLTK_GUI_INSPECT_PORT=" + std::to_string(inspector_port));
  }
  result.emplace_back("MOZ_DEFAULT_PREFS=" + std::move(default_preferences));
  std::string library_path = "LD_LIBRARY_PATH=" + runtime_root.string();
@@ -215,7 +219,9 @@ public:
        stop_grace_(config.stop_grace),
        restart_after_segfault_(config.restart_after_segfault),
        integration_(config.integration),
-       integration_high_dpi_(config.integration_high_dpi) {}
+       integration_high_dpi_(config.integration_high_dpi),
+       inspector_port_(config.inspector_port),
+       inspector_module_(std::move(config.inspector_module)) {}
  ~Implementation() noexcept {
   request_stop();
   wait();
@@ -252,7 +258,7 @@ public:
     executable_.string(), "--no-remote", "--new-instance", "--profile", profile_.string(), "--width", std::to_string(kInitialFirefoxWindowWidth), "--height",
     std::to_string(kInitialFirefoxWindowHeight), page_url_
    };
-   environment.emplace(firefox_environment(executable_.parent_path(), workspace_import_socket_, integration_, integration_high_dpi_));
+   environment.emplace(firefox_environment(executable_.parent_path(), workspace_import_socket_, integration_, integration_high_dpi_, inspector_port_, inspector_module_));
   } catch (...) { return startup_failed("start.arguments_refused"); }
   std::array<char*, 11U> arguments{
    argument_storage[0].data(), argument_storage[1].data(), argument_storage[2].data(), argument_storage[3].data(), argument_storage[4].data(), argument_storage[5].data(), argument_storage[6].data(),
@@ -605,6 +611,8 @@ private:
  const bool restart_after_segfault_;
  const bool integration_;
  const bool integration_high_dpi_;
+ const std::uint16_t inspector_port_;
+ const std::filesystem::path inspector_module_;
  mutable std::mutex mutex_;
  std::filesystem::path profile_;
  ChildCustody custody_;

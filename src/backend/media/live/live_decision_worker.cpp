@@ -77,8 +77,13 @@ std::optional<PreviewGroup> resolve_preview(const LiveAssistPreview& preview, co
  const bool black_white = preview.view == LiveAssistView::EdgesBlackWhite;
  const bool edges = preview.view == LiveAssistView::Edges || black_white;
  PreviewGroup group{
-  policy.Class(reference).layers,
-  {.opacity = preview.opacity, .heatmap = !edges, .selection = edges, .monochrome = preview.view == LiveAssistView::Selection, .edges = edges, .black_white = black_white}
+  policy.Class(reference).layers, {.opacity = preview.opacity,
+                                   .heatmap = !edges,
+                                   .selection = edges,
+                                   .monochrome = preview.view == LiveAssistView::Selection,
+                                   .edges = edges,
+                                   .black_white = black_white,
+                                   .suppression = preview.view == LiveAssistView::Suppression}
  };
  if (preview.view == LiveAssistView::Combined) {
   // The combined overlay includes class-targeted layers even when that class
@@ -205,6 +210,12 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
     const auto& l = compiled->Policy().layers[n];
     if (!(meaning.layers & (1U << n)) || l.mask_effect() == imaging::AssistMaskOperation::None) continue;
     active = true;
+    if (l.touching_mask_only && l.mask_effect() == imaging::AssistMaskOperation::Add && !l.detection_domain && (!l.domain || l.outside_domain)) {
+     // A connected island may extend beyond the original box. Reserve its
+     // admitted crop once; component filtering decides which pixels survive.
+     const auto& scope = region.source_region;
+     box = {float(scope.x), float(scope.y), float(scope.x + scope.width), float(scope.y + scope.height)};
+    }
     if (!l.detection_domain && l.recipe.morphology != imaging::AssistMorphology::None) margin += l.recipe.radius;
     if (l.recipe.smooth_mask) margin += l.recipe.contour_radius;
     if (l.recipe.hint.enabled) margin += l.recipe.hint.growth;
@@ -316,6 +327,7 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
     stored.contributes_evidence = false;
     stored.require_containment = !layer.allow_cutoff;
     stored.clip_to_domain = layer.allow_cutoff;
+    stored.touching_mask_only = layer.touching_mask_only;
     stored.visible = !std::ranges::contains(preview.hidden, layer.id);
     if (authored && !begun) stored.recipe = nullptr;
    }
@@ -337,7 +349,7 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
    std::array<raster::AssistLayer, kLiveLayerCapacity> storage;
    const auto layers = prepare_layers(bits, storage);
    const bool displaying = preview_group && bits == preview_group->bits;
-   if (!try_assist(workspace_, displaying ? preview_failure : decision->assist_failure, [&] {
+   if (!try_assist(workspace_, group.empty() ? preview_failure : decision->assist_failure, [&] {
     instances_.clear();
     instances_.reserve(group.size());
     evidence_.resize(group.size());
@@ -409,7 +421,6 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
   refined.reset();
   decision->authored.clear();
  }
- if (!preview_failure.empty()) decision->assist_failure = std::move(preview_failure);
  const bool cancelled = frame && stop.stop_requested();
  if (cancelled) {
   input.preview.reset();
@@ -452,6 +463,10 @@ void LiveDecisionWorker::Evaluate(LiveAnalyzedInput& input, std::shared_ptr<cons
     d.display = d.training = false;
   }
  if (frame) workspace_->ReleaseFrame(*frame);
+ // A preview refusal may hide only the diagnostic overlay. A failed mask edit
+ // leaves model facts available, but must never publish a partly edited frame.
+ decision->refinement_complete = !cancelled && decision->assist_failure.empty();
+ if (decision->assist_failure.empty()) decision->assist_failure = std::move(preview_failure);
  for (std::size_t i = 0; i < regions.size(); ++i)
   if (negative_crops[i]) decision->negative_crops.push_back(static_cast<std::uint16_t>(i));
  decision->preview_applied = static_cast<bool>(input.preview);

@@ -97,6 +97,7 @@ void LiveCompositor::stop() noexcept {
 LiveCompositor::CompositeSlot* LiveCompositor::reserve() noexcept { return reserve_live_slot(slots_.get(), slot_count_).slot; }
 bool LiveCompositor::process(LiveAnalyzedInput input) {
  if (!running_.load(std::memory_order_acquire) || !input.source() || (analyzer_ && !analyzer_->display(input))) return false;
+ if (input.completion && !input.HasFinalDecisions()) return false;
  if (input.source()->width > width_ || input.source()->height > height_ || (input.completion && input.origin()->device != cuda_.device()))
   throw std::logic_error("Live compositor input does not belong to this target");
  const auto manual = manual_overlay_ ? manual_overlay_->latest() : LiveManualOverlayWorker::Revision{};

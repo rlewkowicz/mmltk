@@ -149,7 +149,6 @@ pub enum Message {
     SecondaryFontSizeChanged(f32),
     MonoFontSizeChanged(f32),
     TextInputFontSizeChanged(f32),
-    #[cfg(target_arch = "wasm32")]
     DebounceElapsed(u64),
     ResetRequested,
     ResetConfirmed,
@@ -160,7 +159,6 @@ pub enum Message {
 #[derive(Debug, Clone)]
 pub enum Outcome {
     SettingsEdited(EditSchedule),
-    #[cfg(target_arch = "wasm32")]
     DebounceElapsed(u64),
     ResetRequested,
     Closed,
@@ -218,7 +216,6 @@ pub fn update(state: &mut SettingsModel, message: Message) -> Result<Option<Outc
                 })
                 .map(|schedule| Some(Outcome::SettingsEdited(schedule)));
         }
-        #[cfg(target_arch = "wasm32")]
         Message::DebounceElapsed(generation) => {
             return Ok(Some(Outcome::DebounceElapsed(generation)));
         }

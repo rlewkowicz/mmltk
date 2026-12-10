@@ -10,6 +10,7 @@ use iced::futures::{FutureExt, Sink, SinkExt, StreamExt};
 pub struct TransportConfig {
     pub websocket_url: String,
     pub integration: bool,
+    pub inspector: bool,
     pub surface_trace: bool,
     pub pixel_trace: bool,
     pub integration_pixel_fixture: bool,
@@ -43,6 +44,7 @@ impl TransportConfig {
                 .and_then(|params| params.get("mmltk_ws_url"))
                 .unwrap_or_default(),
             integration,
+            inspector: flag("mmltk_inspect"),
             surface_trace,
             pixel_trace: surface_trace && flag("mmltk_pixel_trace"),
             integration_pixel_fixture: integration && flag("mmltk_integration_pixel_fixture"),
@@ -82,6 +84,7 @@ impl TransportConfig {
         Self {
             websocket_url: String::new(),
             integration: false,
+            inspector: false,
             surface_trace: false,
             pixel_trace: false,
             integration_pixel_fixture: false,

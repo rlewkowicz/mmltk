@@ -8,6 +8,7 @@
 | --- | --- |
 | [Build](build.md) | Bootstrap, toolchains, packaging, generated files, and build/model caches |
 | [Commands](commands.md) | Wrapper, application CLI, process inspection, and model tooling |
+| [GUI inspection](gui-inspection.md) | PNG snapshots, Iced layout trees, control input and visual review |
 | [RF-DETR workflows](rfdetr-workflows.md) | Model selection, scratch/Transfer/Resume, [live pass counts and saved history](rfdetr-workflows.md#live-training-progress), evaluation, prediction and [deployment precision and calibration](rfdetr-workflows.md#deployment-precision) |
 | [Collect and review Live samples](live-samples.md) | Class confidence, background regions, image assists, holding a frame, automatic collection, and corrections in Annotation |
 | [Merging and continuation](model-merging.md) | Session formats, provenance, Resume, Transfer, averaging, and final selection |

@@ -45,5 +45,9 @@ struct LiveAnalyzedInput {
  [[nodiscard]] std::uint64_t generation() const noexcept { return completion ? completion->generation() : 0; }
  [[nodiscard]] const auto& origin() const noexcept { return completion->origin_; }
  [[nodiscard]] const auto& annotations() const noexcept { return completion->annotations_; }
+ [[nodiscard]] bool HasFinalDecisions() const noexcept {
+  return completion && completion->candidates() && completion->candidates()->ready() && decisions && decisions->refinement_complete && decisions->policy && decisions->frame == completion->frame() &&
+         decisions->model == generation() && decisions->source.lock() == completion->candidates() && decisions->policy->binding == spatial_binding(completion->capture());
+ }
 };
 }  // namespace mmltk::backend::media::live

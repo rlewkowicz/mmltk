@@ -15,6 +15,7 @@
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/media/live/detail/live_video_ingress.h"
 #include "src/backend/media/live/detail/live_compositor_owner.h"
+#include "src/backend/media/live/detail/live_instance_drawing.h"
 #include "src/backend/media/live/detail/live_raw_frame_cache.h"
 #include "src/backend/media/live/tests/support/live_release_fault.h"
 #include "src/backend/media/capture/tests/support/observed_screen.h"
@@ -3023,17 +3024,27 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
   auto invalid = std::make_shared<LivePolicyRead>(*policy);
   invalid->policy.layers[failed].recipe.color.swatch.saturation = 2;
   const auto& healthy = policy->policy.layers[1 - failed];
-  const auto result = render(invalid, {LiveAssistView::Layer, healthy.id}, current);
+  LiveAnalyzedInput unfinished{.completion = completion};
+  const auto& origin = *unfinished.origin();
+  LiveDecisionWorker evaluator(origin.device, origin.execution, origin.release);
+  evaluator.Evaluate(unfinished, invalid, {}, {++revision, {LiveAssistView::Layer, healthy.id}});
+  const auto result = unfinished.decisions;
+  REQUIRE(result);
   REQUIRE(result->preview_applied);
   CHECK_FALSE(result->assist_failure.empty());
+  CHECK_FALSE(result->refinement_complete);
+  CHECK_FALSE(unfinished.HasFinalDecisions());
+  const auto previous = current.decisions();
+  CHECK_THROWS_AS(renderer.Render(selected, current, invalid, {++revision, {LiveAssistView::Layer, healthy.id}}, {}, {}), std::invalid_argument);
+  CHECK(current.decisions() == previous);
   for (std::size_t i = 0; i < categories.size(); ++i) {
    auto expected = baseline[i];
    if (expected.class_reference == static_cast<std::int32_t>(failed)) {
     expected.evidence_available = false;
     expected.evidence = 0;
     expected.adjusted = expected.raw;
-    // Failed pixel edits fall back to the original model masks. Their original
-    // duplicates therefore join again, even when suppression erased that class.
+    // Inference facts remain inspectable after an edit fails, but this partial
+    // decision cannot replace the final image or its annotations.
     expected.duplicate = i >= 3;
     expected.collect = expected.background && !expected.duplicate;
     if (expected.duplicate)
@@ -4468,9 +4479,11 @@ TEST_CASE("Stationary manual revisions preserve reader pixels through reversed c
    return result;
   };
   REQUIRE(compositor.process({source}));
+  CHECK_FALSE(compositor.process({source}));
   REQUIRE(cudaDeviceSynchronize() == cudaSuccess);
   REQUIRE(compositor.drain_completions());
   auto original = acquire();
+  CHECK_FALSE(compositor.process({source}));
   const auto semantic_pixel = [&](const LiveCompositeOutputLease& lease) { return pixel(lease.view().semantic + lease.view().semantic_pitch_bytes + 4); };
   CHECK(semantic_pixel(original)[3] == 0);
   publish_mask(document, manual, 32, 4, 80);
@@ -4949,6 +4962,28 @@ TEST_CASE("Live class limits rank allowed objects after region filtering and sti
  CHECK(input.decisions->candidates[1].display);
  CHECK_FALSE(input.decisions->candidates[1].duplicate);
  CHECK(input.decisions->candidates[1].raw == .7F);
+ LiveAnalysisProduct final;
+ Fixture::Display(final, input);
+ const auto admitted = final.decisions();
+ for (const auto mismatch : {0, 1, 2, 3, 4}) {
+  CAPTURE(mismatch);
+  auto unfinished = input;
+  auto decisions = std::make_shared<LiveFrameDecisions>(*input.decisions);
+  if (mismatch == 0)
+   unfinished.decisions.reset();
+  else {
+   if (mismatch == 1) ++decisions->frame.sequence;
+   if (mismatch == 2) ++decisions->model;
+   if (mismatch == 3) decisions->source.reset();
+   if (mismatch == 4) decisions->refinement_complete = false;
+   unfinished.decisions = std::move(decisions);
+  }
+  CHECK_THROWS_AS(Fixture::Display(final, unfinished), std::invalid_argument);
+  CHECK(final.decisions() == admitted);
+  LiveInstanceDrawing drawing;
+  CHECK_THROWS_AS(drawing.Prepare(unfinished), std::invalid_argument);
+  CHECK(drawing.Enqueue(unfinished, 0, 0, 0, 0, nullptr) == cudaErrorInvalidValue);
+ }
  policy = std::make_shared<LivePolicyRead>(*policy);
  policy->policy.regions[0].allow_cutoff = true;
  worker.Evaluate(input, policy, {});

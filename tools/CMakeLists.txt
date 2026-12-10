@@ -73,6 +73,7 @@ if(MMLTK_TOOLS_BUILD_DRIVER)
         diagnostics/diagnose_native_process.cpp
         diagnostics/diagnose_native_symbols.cpp
         diagnostics/diagnose_nvidia_payload.cpp
+        diagnostics/gui_inspect.cpp
         cleanup/format_declarations.cpp
         cleanup/generate_cleanup_json.cpp
         wayland/headless_compositor.cpp

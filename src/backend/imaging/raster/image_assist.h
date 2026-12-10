@@ -99,7 +99,8 @@ struct AssistLayer {
  // detection's confidence. They still participate in ordered mask refinement.
  bool contributes_evidence = true;
  bool require_containment = false;  // Restrict refinement to instances fully within the rectangular domain.
- bool clip_to_domain = false;  // Remove the crossing instance's pixels outside this layer's domain.
+ bool clip_to_domain = false;       // Remove the crossing instance's pixels outside this layer's domain.
+ bool touching_mask_only = false;
 };
 enum class AssistMaskFormat { Binary8, Logits16, Logits32 };
 struct AssistInstance {
@@ -129,10 +130,11 @@ struct AssistPreview {
  std::optional<std::size_t> layer{};  // No layer requests the combined signed field.
  float opacity = 1;
  bool heatmap = false;
- bool selection = false;   // One layer's post-inversion support (membership > 0).
- bool monochrome = false;  // White coverage preview retains fractional selection strength.
- bool edges = false;       // Show its edge barriers instead of the final selection.
- bool black_white = false; // Opaque black background and white selected pixels.
+ bool selection = false;    // One layer's post-inversion support (membership > 0).
+ bool monochrome = false;   // White coverage preview retains fractional selection strength.
+ bool edges = false;        // Show its edge barriers instead of the final selection.
+ bool black_white = false;  // Opaque black background and white selected pixels.
+ bool suppression = false;  // Accumulated subtraction support for this ordered layer group.
 };
 struct AssistDeviceResult {
  VisualExtent extent{};
@@ -159,7 +161,7 @@ struct AssistSubmission {
  // after the exact post-inversion selection and any consumer work have settled.
  AssistCompactSelection* compact_selection{};
  std::span<AssistRefinement> refinements{};  // Empty or parallel to instances; null targets bypass refinement.
- bool fit_bounds = true;  // Defer compact bounds when a following device edit fits them.
+ bool fit_bounds = true;                     // Defer compact bounds when a following device edit fits them.
 };
 class AssistFrame final {
  friend class ImageAssistWorkspace;

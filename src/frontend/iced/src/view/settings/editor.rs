@@ -240,6 +240,7 @@ impl SettingsModel {
         })
     }
 
+    #[cfg(test)]
     pub fn debounce_elapsed(&self, generation: u64) -> bool {
         generation != 0
             && generation == self.debounce_generation

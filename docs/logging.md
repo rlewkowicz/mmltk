@@ -782,13 +782,14 @@ gesture admission when investigating an editing issue.
 At native trace level, `live.mask.frame` records visible model and authored counts,
 policy/view revisions and assist refusal for each newly prepared drawing.
 `live.mask.geometry` identifies each drawn mask as `model`, `refined` or
-`authored`, with its class, candidate, track or authoring layer, observed and
+`authored`, with its class, active allowed-region count, candidate, track or authoring layer, observed and
 displayed boxes, mask placement and storage address. Coordinates are relative to
 the combined captured image. Merged members share the observed group box and
 display transform; their placements identify their individual mask storage.
 Join these records to `live.composite.completed` by session/frame to distinguish
 prepared drawings from published ones. Collection adds no GPU readback and is
-disabled with native logging off.
+disabled with native logging off. `live.collection.decision.refinement_complete`
+distinguishes completed edits from a refused partial result that cannot enter drawing.
 
 ```bash
 ./mmltk --logs '.mmltk-data/logs/live-native*' --last-lines 100000 \

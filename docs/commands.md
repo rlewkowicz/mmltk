@@ -38,6 +38,7 @@ container-visible. Runtime containers are repository-labeled and stream app outp
 | `./mmltk --test data-profile -- --help` | Prepare the opt-in target and show CPU compile/pipeline/archive/pixels/resample, full Coconut, and CUDA loader options |
 | `./mmltk --test cuda-vulkan -- --help` | Build/select the standalone CUDA/Vulkan diagnostic and show its positional options |
 | `./mmltk --logs --help` | Show log-query grammar and options |
+| `./mmltk --gui-inspect --help` | Capture PNG/layout reports and operate an opt-in running GUI; see [GUI inspection](gui-inspection.md) |
 | `./mmltk --diagnose-processes [WRAPPER_MODE]` | Inspect processes in this repository's running wrapper containers |
 | `./mmltk --diagnose-benchmark-image --image-id ID [OPTIONS]` | Compare retained image headers with normalized annotation geometry |
 | `./mmltk --diagnose-io FILE` | Report eligible CPU/core/SMT/frequency-policy facts and a compiled file's storage/GPU capabilities |

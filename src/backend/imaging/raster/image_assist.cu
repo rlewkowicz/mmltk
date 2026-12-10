@@ -256,6 +256,26 @@ __global__ void black_white_kernel(unsigned count, const std::uint8_t* selection
   output[i] = make_uchar4(value, value, value, 255);
  }
 }
+__global__ void touching_labels_kernel(Layer layer, const unsigned* labels, const std::uint8_t* anchor, const float* suppression, bool eight, unsigned* touched, const float* selected) {
+ const unsigned i = pixel_index();
+ if (i >= layer.image.width * layer.image.height || selected[i] <= 0) return;
+ const int x = int(i % layer.image.width), y = int(i / layer.image.width);
+ for (int dy = -1; dy <= 1; ++dy)
+  for (int dx = -1; dx <= 1; ++dx) {
+   if (!eight && dx && dy) continue;
+   const int nx = x + dx, ny = y + dy;
+   if (nx < 0 || ny < 0 || nx >= layer.image.width || ny >= layer.image.height) continue;
+   const auto at = std::size_t(ny) * layer.image.width + nx;
+   if (suppression ? suppression[at] < 0 : anchor[at] != 0) {
+    atomicOr(touched + labels[i], 1U);
+    return;
+   }
+  }
+}
+__global__ void touching_apply_kernel(unsigned count, const unsigned* labels, const unsigned* touched, float* selected) {
+ const unsigned i = pixel_index();
+ if (i < count && selected[i] > 0 && !touched[labels[i]]) selected[i] = 0;
+}
 struct SeedPacket {
  Seed values[seed_packet_capacity];
 };
@@ -459,6 +479,7 @@ cudaError_t prepare_kernels() {
   accumulate_kernel, heatmap_kernel, partial_kernel, finish_kernel, boxes_kernel, initialize_mask_kernel, occlude_masks_kernel<true>, occlude_masks_kernel<false>, mask_membership_kernel,
   refine_mask_kernel, clip_mask_kernel, initialize_bounds_kernel, mask_bounds_kernel);
  prepare(hint_histogram_kernel, hint_color_kernel, hint_eligibility_kernel, hint_overlap_kernel, hint_close_kernel, hint_apply_kernel, mask_preview_kernel);
+ prepare(touching_labels_kernel, touching_apply_kernel);
  return status;
 }
 cudaError_t detection_boxes(int width, Candidates boxes, int count, unsigned* output, cudaStream_t stream) {
@@ -602,6 +623,14 @@ cudaError_t hint_apply(Layer layer, Rect area, const std::uint8_t* eligible, con
 }
 cudaError_t mask_preview(Layer layer, Rect area, const std::uint8_t* mask, float weight, float* field, std::uint8_t* selection, cudaStream_t stream) {
  mask_preview_kernel<<<blocks(int(area.width * area.height)), threads, 0, stream>>>(layer, area, mask, weight, field, selection);
+ return cudaGetLastError();
+}
+cudaError_t touching_components(Layer layer, const unsigned* labels, const std::uint8_t* anchor, const float* suppression, bool eight, unsigned* touched, float* selected, cudaStream_t stream) {
+ const int count = layer.image.width * layer.image.height;
+ if (const auto status = cudaMemsetAsync(touched, 0, (std::size_t(count) + 1) * sizeof(unsigned), stream); status != cudaSuccess) return status;
+ touching_labels_kernel<<<blocks(count), threads, 0, stream>>>(layer, labels, anchor, suppression, eight, touched, selected);
+ if (const auto status = cudaGetLastError(); status != cudaSuccess) return status;
+ touching_apply_kernel<<<blocks(count), threads, 0, stream>>>(unsigned(count), labels, touched, selected);
  return cudaGetLastError();
 }
 cudaError_t black_white(int count, const std::uint8_t* selection, std::uint8_t* rgba, cudaStream_t stream) {

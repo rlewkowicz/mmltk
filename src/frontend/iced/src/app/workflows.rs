@@ -1348,8 +1348,27 @@ impl App {
                 }
                 return self.handle_settings_schedule(schedule);
             }
-            crate::view::live::Outcome::PolicyQueued => self.drain_live_policy(),
+            crate::view::live::Outcome::PolicyQueued => {
+                self.drain_live_policy();
+                self.drain_live_preview();
+            }
+            crate::view::live::Outcome::PolicyDebounced(generation) => {
+                return super::settings::delayed_message(
+                    LIVE_INPUT_DEBOUNCE_MS,
+                    Message::Workspace(crate::view::router::Message::Live(
+                        crate::view::live::Message::PolicyDebounceElapsed(generation),
+                    )),
+                );
+            }
             crate::view::live::Outcome::PreviewQueued => self.drain_live_preview(),
+            crate::view::live::Outcome::PreviewDebounced(generation) => {
+                return super::settings::delayed_message(
+                    LIVE_INPUT_DEBOUNCE_MS,
+                    Message::Workspace(crate::view::router::Message::Live(
+                        crate::view::live::Message::PreviewDebounceElapsed(generation),
+                    )),
+                );
+            }
             crate::view::live::Outcome::Dialog(id) => {
                 self.open_dialog(id);
             }
@@ -1505,7 +1524,7 @@ impl App {
                 }
             }
             crate::view::live::Outcome::SettingsEdited(schedule) => {
-                return self.handle_settings_schedule(schedule);
+                return self.handle_settings_schedule_after(schedule, LIVE_INPUT_DEBOUNCE_MS);
             }
         }
         Task::none()
@@ -2375,6 +2394,106 @@ mod tests {
             assert!(!app.workspace.live().edit_pending());
         }
         surface::reset_test_releases();
+    }
+
+    #[test]
+    fn live_stop_admits_during_pending_edits_and_keeps_their_correlations() {
+        use crate::view::live::Outcome;
+        for pending in [
+            ApplicationIntentEndpoint::LiveEditPolicy,
+            ApplicationIntentEndpoint::LivePreviewAssist,
+            ApplicationIntentEndpoint::LiveAssistClick,
+            ApplicationIntentEndpoint::LiveHold,
+            ApplicationIntentEndpoint::LiveResume,
+        ] {
+            let (mut app, mut capture) = start_app();
+            app.model.live_snapshot.as_mut().unwrap().running = true;
+            let edit = app.model.begin_intent(pending).unwrap();
+            assert!(app.model.live_stop_available());
+            drop(app.on_live(Outcome::StopRequested));
+            let stop = next_intent(&mut capture, ApplicationIntentEndpoint::LiveStop);
+            assert!(stop.correlation > edit);
+            assert_eq!(app.model.pending_intent(edit), Some(pending));
+            assert!(!app.model.live_stop_available());
+            assert!(
+                app.model
+                    .begin_intent(ApplicationIntentEndpoint::LiveStop)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn live_settings_debounce_survives_replies_and_sends_the_last_edit_once() {
+        use crate::view::live::Outcome;
+        use crate::view::settings::Message as SettingsMessage;
+        for reply_before_timer in [false, true] {
+            let (mut app, mut capture) = start_app();
+            let schedule = app
+                .settings
+                .state_mut()
+                .edit(EditCadence::Immediate, |draft| {
+                    crate::generated::edit_workflowslivedisplayconfidence(draft, 0.2)
+                })
+                .unwrap();
+            drop(app.on_live(Outcome::SettingsEdited(schedule)));
+            let first = next_intent(&mut capture, ApplicationIntentEndpoint::SettingsUpdate);
+            let authoritative = app.settings.draft().unwrap().clone();
+            let mut generations = Vec::new();
+            for value in [0.3, 0.4, 0.5] {
+                let schedule = app
+                    .settings
+                    .state_mut()
+                    .edit(EditCadence::Debounced, |draft| {
+                        crate::generated::edit_workflowslivedisplayconfidence(draft, value)
+                    })
+                    .unwrap();
+                let EditSchedule::Debounce(generation) = schedule else {
+                    panic!()
+                };
+                generations.push(generation);
+                drop(app.on_live(Outcome::SettingsEdited(schedule)));
+            }
+            app.flush_settings_edits();
+            drop(app.on_settings(SettingsMessage::DebounceElapsed(generations[0])));
+            assert!(capture.try_recv().is_err());
+            let settle = |app: &mut App| {
+                let mut snapshot = app.model.settings_snapshot.clone().unwrap();
+                snapshot.settingsstate = authoritative.clone();
+                snapshot.revision += 1;
+                app.model.reduce_reply(
+                    first.correlation,
+                    Ok(crate::generated::ApplicationReply::SettingsUpdate(snapshot)),
+                );
+                app.settle_settings_reply(
+                    Some(ApplicationIntentEndpoint::SettingsUpdate),
+                    true,
+                    false,
+                );
+            };
+            if reply_before_timer {
+                settle(&mut app);
+            }
+            assert!(capture.try_recv().is_err());
+            drop(app.on_settings(SettingsMessage::DebounceElapsed(generations[2])));
+            if !reply_before_timer {
+                assert!(capture.try_recv().is_err());
+                settle(&mut app);
+            }
+            next_intent(&mut capture, ApplicationIntentEndpoint::SettingsUpdate);
+            assert_eq!(
+                app.settings
+                    .draft()
+                    .unwrap()
+                    .workflows
+                    .live
+                    .display
+                    .confidence,
+                0.5
+            );
+            drop(app.on_settings(SettingsMessage::DebounceElapsed(generations[2])));
+            assert!(capture.try_recv().is_err());
+        }
     }
 
     #[test]

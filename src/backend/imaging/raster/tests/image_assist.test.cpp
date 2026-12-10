@@ -451,6 +451,84 @@ TEST_CASE("hint fill follows source color and earlier mask layers within its dom
  CHECK(actual == first);
  CHECK(f.workspace.device_capacity_bytes() == capacity);
 }
+TEST_CASE("ordered pixel islands connect to prior masks and independent suppression groups", "[raster][assist][touching][cuda]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ Fixture f;
+ constexpr unsigned width = 32, height = 24, count = width * height;
+ const auto island = [](unsigned x, unsigned y) { return y >= 8 && y < 16 && ((x >= 8 && x < 16) || (x >= 24 && x < 28)); };
+ f.bind(width, height, [&](auto x, auto y) { return island(x, y) ? red : blue; });
+ auto recipe = red_recipe();
+ auto anchor_recipe = red_recipe();
+ anchor_recipe.color.swatch = {240, 1, 1};
+ bool suppress = false, earlier = false, seed = true, touching = true, diagonal = false, eight = false;
+ SECTION("addition retains a whole island touching the model") {}
+ SECTION("a preceding layer supplies the positive mask") { earlier = true; }
+ SECTION("suppression extends only prior suppression") { suppress = true; }
+ SECTION("a detection alone cannot seed a suppression group") {
+  suppress = true;
+  seed = false;
+ }
+ SECTION("no mask cannot seed an addition") { seed = false; }
+ SECTION("the option can be disabled") {
+  touching = false;
+  seed = false;
+ }
+ SECTION("four neighbors reject diagonal contact") { diagonal = true; }
+ SECTION("eight neighbors admit diagonal contact") { diagonal = eight = true; }
+ recipe.connectivity = eight ? img::AssistConnectivity::Eight : img::AssistConnectivity::Four;
+ auto storage = std::make_shared<Upload>();
+ storage->bytes.assign(count * 2, 0);
+ const unsigned anchor_x = 7, anchor_y = diagonal ? 7 : 10;
+ if (suppress)
+  std::fill_n(storage->bytes.begin(), count, 255);
+ else if (seed && !earlier)
+  storage->bytes[anchor_y * width + anchor_x] = 255;
+ REQUIRE(cudaMalloc(reinterpret_cast<void**>(&storage->pixels), storage->bytes.size()) == cudaSuccess);
+ REQUIRE(cudaMemcpy(storage->pixels, storage->bytes.data(), storage->bytes.size(), cudaMemcpyHostToDevice) == cudaSuccess);
+ std::array instances{raster::AssistInstance{{0, 0, width, height}, storage->pixels, count, raster::AssistMaskFormat::Binary8, {width, height}, {0, 0, width, height}}};
+ std::array targets{raster::AssistRefinement{storage->pixels + count, count, {0, 0, width, height}}};
+ const auto operation = suppress ? img::AssistMaskOperation::Subtract : img::AssistMaskOperation::Add;
+ std::array layers{
+  raster::AssistLayer{
+   .recipe = seed && (earlier || suppress) ? &anchor_recipe : nullptr,
+   .domain = img::VisualRegion{anchor_x, anchor_y, 1, 1},
+   .signed_weight = suppress ? -1.F : 1.F,
+   .mask_operation = operation,
+   .contributes_evidence = false
+  },
+  raster::AssistLayer{
+   .recipe = &recipe, .domain = img::VisualRegion{4, 4, 26, 16}, .signed_weight = suppress ? -1.F : 1.F, .mask_operation = operation, .contributes_evidence = false, .touching_mask_only = touching
+  }
+ };
+ std::array<float, 1> evidence{};
+ std::vector<std::uint8_t> preview(count), actual(count), rgba(count * 4);
+ const auto run = [&] {
+  REQUIRE(f.workspace.Evaluate(f.frame, layers, instances, evidence, {.layer = 1, .heatmap = true, .selection = true, .suppression = suppress},
+   {.custody = raster::AssistLease::Allocation(storage), .refinements = targets}, [&](auto result, auto stream) {
+   const auto cuda_stream = reinterpret_cast<cudaStream_t>(stream);
+   CUDA_ASSERT_OK(cudaMemcpyAsync(preview.data(), result.selection, count, cudaMemcpyDeviceToHost, cuda_stream));
+   CUDA_ASSERT_OK(cudaMemcpyAsync(rgba.data(), result.heatmap_rgba, count * 4, cudaMemcpyDeviceToHost, cuda_stream));
+  }));
+  f.workspace.Wait();
+  REQUIRE(cudaMemcpy(actual.data(), targets[0].mask, count, cudaMemcpyDeviceToHost) == cudaSuccess);
+ };
+ run();
+ for (unsigned y = 0; y < height; ++y)
+  for (unsigned x = 0; x < width; ++x) {
+   const auto at = y * width + x;
+   const bool selected = island(x, y) && (!touching || (seed && (!diagonal || eight) && x < 16));
+   const bool anchor = seed && x == anchor_x && y == anchor_y;
+   CHECK((preview[at] != 0) == selected);
+   CHECK((actual[at] != 0) == (suppress ? !(selected || anchor) : selected || anchor));
+   if (suppress) CHECK((rgba[at * 4 + 3] != 0) == (selected || anchor));
+  }
+ CHECK(evidence[0] == 0.F);
+ const auto capacity = f.workspace.device_capacity_bytes();
+ const auto first = actual;
+ run();
+ CHECK(actual == first);
+ CHECK(f.workspace.device_capacity_bytes() == capacity);
+}
 TEST_CASE("edge gaps close and region previews retain source coordinates with smaller scratch", "[raster][assist][edges][cuda]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  const auto run = [](bool scoped, unsigned gap, bool fill_white = false) {

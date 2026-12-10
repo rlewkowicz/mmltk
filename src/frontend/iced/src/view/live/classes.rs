@@ -49,6 +49,8 @@ pub(super) struct Draft {
     dragging_class: Option<LiveClassKey>,
     region_inherits_preview: bool,
     last_assist_slider: Option<super::assist::Slider>,
+    debounce_generation: u64,
+    debounce_pending: bool,
 }
 
 fn list<T: Clone>(
@@ -145,8 +147,10 @@ fn reflect_edit(policy: &mut LiveDetectionPolicy, mutation: &Mutation) -> bool {
 fn replaces(a: &Mutation, b: &Mutation) -> bool {
     match (a, b) {
         (Mutation::LiveClassEdit(a), Mutation::LiveClassEdit(b)) => {
-            a.operation == LiveListOperation::Replace
-                && a.operation == b.operation
+            matches!(
+                a.operation,
+                LiveListOperation::Insert | LiveListOperation::Replace
+            ) && b.operation == LiveListOperation::Replace
                 && a.index == b.index
         }
         (Mutation::LiveRegionEdit(a), Mutation::LiveRegionEdit(b)) => {
@@ -243,8 +247,8 @@ impl Draft {
             });
         }
     }
-    pub(super) fn queue(&mut self, edit: Edit, installed: &LiveDetectionPolicy) {
-        self.queue_with_slider(edit, installed, None);
+    pub(super) fn queue(&mut self, edit: Edit, installed: &LiveDetectionPolicy) -> Option<u64> {
+        self.queue_with_slider(edit, installed, None)
     }
     pub(super) fn end_assist_slider(&mut self) {
         self.last_assist_slider = None;
@@ -254,28 +258,32 @@ impl Draft {
         edit: Edit,
         installed: &LiveDetectionPolicy,
         assist_slider: Option<super::assist::Slider>,
-    ) {
+    ) -> Option<u64> {
+        let continuous = assist_slider.is_some()
+            || matches!(&edit, Edit::Class(_, Some(_), LiveEditDelivery::Preview));
         let prior_slider = self.last_assist_slider.take();
         if let Edit::AbortRegion(id) = edit {
             self.abort_region(id, installed);
-            return;
+            self.debounce_pending = false;
+            return None;
         }
         let edit = if let Edit::ReleaseClass(key) = edit {
             if self.dragging_class.take().as_ref() != Some(&key) {
-                return;
+                return None;
             }
             Edit::Apply
         } else {
             edit
         };
         if matches!(edit, Edit::Apply) && self.authored.is_none() {
-            return;
+            return None;
         }
         if matches!(edit, Edit::Retry) {
             if !self.disconnected {
                 self.refused = false;
             }
-            return;
+            self.debounce_pending = false;
+            return None;
         }
         if matches!(edit, Edit::Cancel) {
             if self.refused || self.disconnected {
@@ -296,7 +304,7 @@ impl Draft {
             }
         }
         if !self.accepts_edits() {
-            return;
+            return None;
         }
         let mut begins_region = matches!(edit, Edit::FirstRegionPreview(_));
         if begins_region {
@@ -355,7 +363,7 @@ impl Draft {
                     )
                 } else {
                     if index.is_none() {
-                        return;
+                        return None;
                     }
                     (LiveListOperation::Remove, None)
                 };
@@ -371,10 +379,10 @@ impl Draft {
             }
             other => other,
         };
-        let (mutation, delivery) = match edit {
+        let (mut mutation, delivery) = match edit {
             Edit::Mutation(m, d) => {
                 if !reflect_edit(draft, &m) {
-                    return;
+                    return None;
                 }
                 (m, d)
             }
@@ -411,7 +419,15 @@ impl Draft {
                 q.delivery == delivery && (same_slider || replaces(&q.mutation, &mutation))
             })
         {
-            begins_region |= self.queue.pop_back().unwrap().begins_region;
+            let previous = self.queue.pop_back().unwrap();
+            begins_region |= previous.begins_region;
+            // A not-yet-sent first override must remain an insertion while
+            // adopting the latest value from the gesture.
+            if let (Mutation::LiveClassEdit(prior), Mutation::LiveClassEdit(current)) =
+                (&previous.mutation, &mut mutation)
+            {
+                current.operation = prior.operation;
+            }
         }
         self.queue.push_back(Queued {
             mutation,
@@ -421,9 +437,28 @@ impl Draft {
                 .then(|| draft.clone()),
         });
         self.last_assist_slider = assist_slider;
+        self.debounce_pending = continuous;
+        if continuous {
+            self.debounce_generation = self.debounce_generation.wrapping_add(1).max(1);
+            Some(self.debounce_generation)
+        } else {
+            None
+        }
+    }
+    pub(super) fn debounce_elapsed(&mut self, generation: u64) -> bool {
+        if self.debounce_pending && self.debounce_generation == generation {
+            self.debounce_pending = false;
+            true
+        } else {
+            false
+        }
+    }
+    pub(super) fn flush_debounce(&mut self) {
+        self.debounce_pending = false;
     }
     pub(super) fn next(&self, model: &ApplicationModel) -> Option<LivePolicyEdit> {
-        if self.click.is_some()
+        if self.debounce_pending
+            || self.click.is_some()
             || !model.live_edit_dispatch_available()
             || self.refused
             || self.disconnected
@@ -460,6 +495,7 @@ impl Draft {
         }
     }
     pub(super) fn reconnect(&mut self) {
+        self.debounce_pending = false;
         self.end_assist_slider();
         self.queue.clear();
         self.awaiting = None;
@@ -810,7 +846,6 @@ mod tests {
         assert_eq!(expected.classes[0].threshold, 0.7);
         for (id, delivery) in [
             (10, LiveEditDelivery::Preview),
-            (11, LiveEditDelivery::Preview),
             (12, LiveEditDelivery::Apply),
         ] {
             assert_eq!(draft.next(&model).unwrap().delivery, delivery);
@@ -825,6 +860,46 @@ mod tests {
         snapshot.livepolicyversion += 1;
         draft.sync(&model);
         assert!(!draft.pending() && !draft.active());
+    }
+
+    #[test]
+    fn confidence_debounce_retains_latest_value_across_inflight_replies() {
+        let (model, installed) = policy_model();
+        let mut draft = Draft::default();
+        let key = default_liveclassoverride().unwrap().key;
+        let change = |value| Edit::Class(key.clone(), Some(value), LiveEditDelivery::Preview);
+        let first = draft.queue(change(0.4), &installed).unwrap();
+        let latest = draft.queue(change(0.5), &installed).unwrap();
+        assert!(!draft.debounce_elapsed(first));
+        assert!(draft.next(&model).is_none());
+        assert!(draft.debounce_elapsed(latest));
+        let Mutation::LiveClassEdit(edit) = draft.next(&model).unwrap().mutation else {
+            panic!()
+        };
+        assert_eq!(edit.operation, LiveListOperation::Insert);
+        assert_eq!(edit.value.unwrap().threshold, 0.5);
+        draft.sent(Some(1));
+        let pending = draft.queue(change(0.6), &installed).unwrap();
+        draft.settle(1, true);
+        assert!(draft.next(&model).is_none());
+        assert!(draft.debounce_elapsed(pending));
+        draft.sent(Some(2));
+        let final_edit = draft.queue(change(0.7), &installed).unwrap();
+        assert!(draft.debounce_elapsed(final_edit));
+        assert!(draft.next(&model).is_none());
+        draft.settle(2, true);
+        let Mutation::LiveClassEdit(edit) = draft.next(&model).unwrap().mutation else {
+            panic!()
+        };
+        assert_eq!(edit.operation, LiveListOperation::Replace);
+        assert_eq!(edit.value.unwrap().threshold, 0.7);
+        draft.sent(Some(3));
+        draft.settle(3, true);
+        assert!(!draft.debounce_elapsed(final_edit));
+        assert!(draft.next(&model).is_none());
+        let stale = draft.queue(change(0.8), &installed).unwrap();
+        draft.reconnect();
+        assert!(!draft.debounce_elapsed(stale));
     }
 
     #[test]

@@ -30,7 +30,7 @@ struct LivePolicyRead final {
   return settings_version == other.settings_version && edit_revision == other.edit_revision && inherited_confidence == other.inherited_confidence;
  }
 };
-enum class LiveAssistView : std::uint8_t { Off, Combined, Layer, Selection, Edges, EdgesBlackWhite };
+enum class LiveAssistView : std::uint8_t { Off, Combined, Layer, Selection, Edges, EdgesBlackWhite, Suppression };
 struct LiveAssistPreview final {
  LiveAssistView view = LiveAssistView::Off;
  LiveLayerId layer{};
@@ -104,8 +104,9 @@ struct LiveAuthoredMask final {
  imaging::raster::AssistRefinement mask{};
  [[nodiscard]] imaging::raster::AssistInstance Instance() const {
   const auto b = mask.bounds;
-  return {{float(b.x), float(b.y), float(b.x + b.width), float(b.y + b.height)}, mask.mask, mask.mask_bytes, imaging::raster::AssistMaskFormat::Binary8,
-   {mask.area.width, mask.area.height}, mask.area};
+  return {
+   {float(b.x), float(b.y), float(b.x + b.width), float(b.y + b.height)}, mask.mask, mask.mask_bytes, imaging::raster::AssistMaskFormat::Binary8, {mask.area.width, mask.area.height}, mask.area
+  };
  }
 };
 // Display-only grouping; original candidates remain the training authority.
@@ -121,6 +122,7 @@ struct LiveFrameDecisions final {
  std::weak_ptr<const LiveCandidateProduct> source;
  std::vector<LiveDecision> candidates{};
  std::string assist_failure{};
+ bool refinement_complete = true;
  LiveViewRequest view{};
  std::shared_ptr<const LivePolicyRead> request{};
  bool preview_applied{};

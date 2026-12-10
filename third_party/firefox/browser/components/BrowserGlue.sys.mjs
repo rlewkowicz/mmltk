@@ -64,6 +64,19 @@ BrowserGlue.prototype = {
       case "browser-delayed-startup-finished":
         this._onFirstWindowLoaded(subject);
         Services.obs.removeObserver(this, "browser-delayed-startup-finished");
+        // Optional application-owned diagnostics; the ordinary browser does
+        // not import the module or open an inspection endpoint.
+        if (Services.env.exists("MMLTK_GUI_INSPECT_MODULE")) {
+          try {
+            const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
+            file.initWithPath(Services.env.get("MMLTK_GUI_INSPECT_MODULE"));
+            Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler)
+              .setSubstitution("mmltk-inspector", Services.io.newFileURI(file.parent));
+            ChromeUtils.importESModule(`resource://mmltk-inspector/${file.leafName}`).start(subject);
+          } catch (error) {
+            dump(`fatal: GUI inspector startup: ${error}\n`);
+          }
+        }
         break;
       case "sessionstore-windows-restored":
         this._onWindowsRestored();

@@ -104,6 +104,8 @@ pub enum Message {
     Deployment(crate::view::shared::deployment::Message),
     Panel(Panel),
     Policy(classes::Edit),
+    PolicyDebounceElapsed(u64),
+    PreviewDebounceElapsed(u64),
     Region(regions::Action),
     Assist(assist::Action),
     AssistLayer(u32, assist::Action),
@@ -151,6 +153,8 @@ pub enum Outcome {
     Profile(crate::generated::LiveProfileRequest),
     SourceEdited(crate::view::settings::EditSchedule),
     PolicyQueued,
+    PolicyDebounced(u64),
+    PreviewDebounced(u64),
     PreviewQueued,
     Command(Command),
     Dialog(u64),
@@ -347,6 +351,10 @@ impl Component {
             while let Some((id, action)) = self.deferred_assist.actions.pop_front() {
                 self.edit_assist(model, &settings.settingsstate.workflows.live, id, action);
             }
+            // These inputs already waited behind the pick and coalesced there.
+            // Their outcomes were not returned to App to schedule a new timer.
+            self.policy.flush_debounce();
+            self.assist.flush_debounce();
         }
         self.deferred_assist.clear();
     }
@@ -389,6 +397,15 @@ impl Component {
         owner: Option<u32>,
         action: assist::Action,
     ) -> Option<Outcome> {
+        if matches!(
+            action,
+            assist::Action::Editor(crate::view::shared::image_assist::Message::Finish)
+        ) {
+            self.policy.flush_debounce();
+            self.policy.end_assist_slider();
+            self.assist.flush_debounce();
+            return Some(Outcome::PolicyQueued);
+        }
         if !self.policy.accepts_edits()
             && action.reserves_policy(owner, self.policy.policy(live))
             && !matches!(action, assist::Action::Cancel)
@@ -402,10 +419,20 @@ impl Component {
         {
             Some(assist::Result::Edit(edit)) => {
                 self.assist_dirty = true;
-                self.policy.queue_with_slider(edit, &live.policy, slider);
-                return Some(Outcome::PolicyQueued);
+                return Some(
+                    match self.policy.queue_with_slider(edit, &live.policy, slider) {
+                        Some(generation) => Outcome::PolicyDebounced(generation),
+                        None => Outcome::PolicyQueued,
+                    },
+                );
             }
-            Some(assist::Result::Preview) => Some(Outcome::PreviewQueued),
+            Some(assist::Result::Preview) => {
+                self.assist.flush_debounce();
+                Some(Outcome::PreviewQueued)
+            }
+            Some(assist::Result::PreviewDebounced(generation)) => {
+                Some(Outcome::PreviewDebounced(generation))
+            }
             None => None,
         };
         self.policy.end_assist_slider();
@@ -477,7 +504,7 @@ impl Component {
 
     pub(crate) fn profile_reply(&mut self, ok: bool) {
         if self.profiles.settle(ok) {
-            self.assist = assist::Editor::default();
+            self.assist.reset();
             self.regions = regions::Editor::default();
         }
     }
@@ -1190,9 +1217,25 @@ impl Component {
             Message::Policy(e) => {
                 if let Some(s) = &model.settings_snapshot {
                     self.deferred_assist.last_slider = None;
-                    self.policy.queue(e, &s.settingsstate.workflows.live.policy);
+                    if let Some(generation) =
+                        self.policy.queue(e, &s.settingsstate.workflows.live.policy)
+                    {
+                        return Ok(Some(Outcome::PolicyDebounced(generation)));
+                    }
                 }
                 Outcome::PolicyQueued
+            }
+            Message::PolicyDebounceElapsed(generation) => {
+                return Ok(self
+                    .policy
+                    .debounce_elapsed(generation)
+                    .then_some(Outcome::PolicyQueued));
+            }
+            Message::PreviewDebounceElapsed(generation) => {
+                return Ok(self
+                    .assist
+                    .debounce_elapsed(generation)
+                    .then_some(Outcome::PreviewQueued));
             }
             Message::Region(a)
                 if self.editing_assist(model) && !matches!(a, regions::Action::Select(_)) =>

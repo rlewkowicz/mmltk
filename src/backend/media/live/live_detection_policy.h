@@ -31,7 +31,7 @@ struct LiveClassOverride final {
  LiveClassKey key{};
  MMLTK_FINITE MMLTK_MINIMUM(float, 0) MMLTK_MAXIMUM(float, 1) float threshold = kDefaultLiveConfidence;
  std::uint32_t maximum_detections = 0;  // Zero keeps all qualifying stitched detections.
- std::uint32_t mask_order = 0;  // Equal orders overlap; higher orders cut masks behind them.
+ std::uint32_t mask_order = 0;          // Equal orders overlap; higher orders cut masks behind them.
  bool operator==(const LiveClassOverride&) const = default;
 };
 enum class LiveRuleKind : std::uint8_t { Allowed, Background };
@@ -43,7 +43,7 @@ struct LivePolicyRegion final {
  std::optional<LiveClassKey> target{};
  LiveSpatialBinding binding{};
  imaging::VisualRegion area{};  // Source coordinates
- bool allow_cutoff = false;  // Admit overlap; allowed regions clip the resulting box and mask.
+ bool allow_cutoff = false;     // Admit overlap; allowed regions clip the resulting box and mask.
  bool operator==(const LivePolicyRegion&) const = default;
 };
 struct LiveAssistLayer final {
@@ -62,6 +62,7 @@ struct LiveAssistLayer final {
  bool detection_domain = false;
  bool create_mask = false;
  imaging::AssistMaskOperation mask_operation = imaging::AssistMaskOperation::None;
+ bool touching_mask_only = false;  // Whole selected components must touch the prior mask, or prior suppression for Subtract.
  [[nodiscard]] static constexpr bool suppresses_color(imaging::AssistPolarity effect, bool color) noexcept { return color && effect == imaging::AssistPolarity::Suppress; }
  [[nodiscard]] bool suppresses_color() const noexcept { return suppresses_color(polarity, recipe.color.enabled); }
  [[nodiscard]] imaging::AssistMaskOperation mask_effect() const noexcept { return suppresses_color() ? imaging::AssistMaskOperation::Subtract : mask_operation; }
@@ -115,7 +116,7 @@ struct LivePolicyReset final {
  bool operator==(const LivePolicyReset&) const = default;
 };
 struct LiveCropRuleEdit final {
- MMLTK_MAXIMUM(std::uint16_t, ml::runtime::kMaximumAnalysisRegions - 1) std::uint16_t index{};
+ MMLTK_MAXIMUM(std::uint16_t, ml::runtime::kMaximumAnalysisRegions - 1) std::uint16_t index {};
  LiveCropRule value{};
  bool operator==(const LiveCropRuleEdit&) const = default;
 };

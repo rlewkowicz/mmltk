@@ -1,5 +1,6 @@
 #pragma once
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -18,6 +19,8 @@ struct FirefoxProcessConfig final {
  bool restart_after_segfault = true;
  bool integration = false;
  bool integration_high_dpi = false;
+ std::uint16_t inspector_port = 0;
+ std::filesystem::path inspector_module{};
  std::chrono::milliseconds stop_grace{std::chrono::seconds{5}};
 };
 struct FirefoxProcessObservationTarget final {

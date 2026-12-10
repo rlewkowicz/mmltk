@@ -14,6 +14,7 @@
 #include <sys/timerfd.h>
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <arpa/inet.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <sys/resource.h>
@@ -204,6 +205,18 @@ public:
     *existing = std::move(entry);
   };
   if (!private_bus.empty()) configure("DBUS_SESSION_BUS_ADDRESS", private_bus.c_str());
+  if (viewer_scenario == "live-screen-masks") {
+   ScopedFd reservation{::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)};
+   sockaddr_in address{.sin_family = AF_INET, .sin_port = 0, .sin_addr = {.s_addr = htonl(INADDR_LOOPBACK)}, .sin_zero = {}};
+   socklen_t size = sizeof(address);
+   if (reservation.get() < 0 || ::bind(reservation.get(), reinterpret_cast<const sockaddr*>(&address), size) != 0 ||
+       ::getsockname(reservation.get(), reinterpret_cast<sockaddr*>(&address), &size) != 0)
+    throw std::runtime_error("cannot reserve GUI inspector acceptance port");
+   inspector_port_ = ntohs(address.sin_port);
+   configure("MMLTK_GUI_INSPECT_PORT", std::to_string(inspector_port_).c_str());
+  } else {
+   configure("MMLTK_GUI_INSPECT_PORT", nullptr);
+  }
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS", private_bus.empty() ? "0" : "1");
   if (viewer_scenario == "scratch" || viewer_scenario == "live-screen" || viewer_scenario == "live-screen-masks" || viewer_scenario == "live-screen-dma") {
    const char* inherited_path = std::getenv("PATH");
@@ -275,6 +288,7 @@ public:
  [[nodiscard]] bool explore_control_closed() const noexcept { return explore_control_closed_; }
  [[nodiscard]] int pidfd() const noexcept { return pidfd_.get(); }
  [[nodiscard]] bool active() const noexcept { return child_ > 0 && pidfd_.get() >= 0; }
+ [[nodiscard]] unsigned inspector_port() const noexcept { return inspector_port_; }
  [[nodiscard]] int status() const noexcept { return status_; }
  void interrupt() noexcept {
   control_write_.reset();
@@ -377,6 +391,7 @@ public:
  }
 
 private:
+ unsigned inspector_port_{};
  [[nodiscard]] pid_t browser_peer(const std::string_view stage) const {
   std::string observed;
   pid_t selected = -1;
@@ -1204,6 +1219,53 @@ void WaylandSession::RunWorkflows() {
   CHECK(browser.primary_active_themes.contains(false));
   CHECK(browser.primary_active_themes.contains(true));
   CHECK_FALSE(surface_audit.surfaces.empty());
+ }
+ if (process.inspector_port()) {
+  // Exercise the shipped diagnostic against the actual retained Iced layout
+  // after the workflow settles; it owns no synthetic product-state route.
+  namespace child = mmltk::frameworks::process;
+  const auto tool = latest_wayland_artifact("unused").parent_path().parent_path() / "tools" / "mmltk";
+  const auto inspect = [&](std::vector<std::string> arguments) {
+   arguments.insert(arguments.begin(), {tool.string(), "--tool", "gui-inspect", "--"});
+   arguments.insert(arguments.end(), {"--port", std::to_string(process.inspector_port())});
+   const child::ArgvBuffer command{std::move(arguments)};
+   const auto result = child::run_captured_child_process("GUI inspector", "GUI inspector output: ", [&](int output, int setup) {
+    child::prepare_captured_output_child(output, setup);
+    ::execv(command.program(), command.data());
+    child::fail_child_setup(setup, child::ChildSetupStage::Exec);
+   }, {}, std::chrono::seconds{30}, -1, false, 4U << 20);
+   INFO(result.output);
+   REQUIRE_FALSE(result.setup_failure);
+   REQUIRE(result.status == 0);
+   return nlohmann::json::parse(result.output);
+  };
+  const auto find = [](const nlohmann::json& layout, const std::string& id) {
+   const auto& nodes = layout.at("nodes");
+   const auto found = std::ranges::find_if(nodes, [&](const auto& node) { return node.at("id") == id; });
+   REQUIRE(found != nodes.end());
+   return *found;
+  };
+  auto layout = inspect({"layout"});
+  REQUIRE(layout.at("kind") == "iced-operation-tree");
+  REQUIRE_FALSE(layout.at("truncated").get<bool>());
+  CHECK_FALSE(find(layout, "navigation.status").at("visible").is_null());
+  layout = inspect({"click", "--id", "navigation.settings"});
+  CHECK_FALSE(find(layout, "settings.close").at("visible").is_null());
+  layout = inspect({"click", "--id", "settings.close"});
+  const auto name = find(layout, "live.profile.name");
+  const auto dy = static_cast<int>(name.at("css")[1].get<double>() - layout.at("viewport")[1].get<double>() / 2);
+  layout = inspect({"scroll", "--x", "12", "--y", "250", "--dy", std::to_string(dy)});
+  CHECK_FALSE(find(layout, "live.profile.name").at("visible").is_null());
+  layout = inspect({"type", "--id", "live.profile.name", "--text", "Inspector fixture"});
+  CHECK(std::ranges::any_of(layout.at("nodes"), [](const auto& node) { return node.at("kind") == "focusable" && node.at("focused") == true; }));
+  inspect({"highlight", "--id", "live.profile.name"});
+  const auto prefix = latest_wayland_artifact("gui-inspector");
+  const auto snapshot = inspect({"snapshot", "--out", prefix.string()});
+  REQUIRE(std::filesystem::file_size(snapshot.at("png").get<std::string>()) > 100U);
+  REQUIRE(std::filesystem::file_size(snapshot.at("layout").get<std::string>()) > 100U);
+  REQUIRE(std::filesystem::file_size(snapshot.at("report").get<std::string>()) > 100U);
+  CHECK(snapshot.at("stable").get<bool>());
+  inspect({"highlight", "--id", ""});
  }
  process.interrupt();
  arm_timerfd(deadline.get(), kWaylandShutdownDeadline, "workflow shutdown");

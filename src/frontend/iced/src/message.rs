@@ -16,4 +16,5 @@ pub enum Message {
     Status(status::Message),
     Diagnostics(diagnostics::Message),
     Integration(crate::integration_control::Message),
+    Inspector(crate::gui_inspector::Message),
 }

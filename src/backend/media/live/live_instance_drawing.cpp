@@ -25,9 +25,9 @@ void observe_geometry(const LiveAnalyzedInput& input) {
   const auto emit = [&](const char* kind, std::int32_t category, std::size_t candidate, std::uint64_t track, std::uint32_t layer, const std::array<float, 4>& observed,
                      const std::array<float, 4>& displayed, imaging::VisualRegion placement, std::uintptr_t storage, bool clipped) {
    log.trace(
-    R"({{"event":"live.mask.geometry","session":{},"frame":{},"policy":{},"kind":"{}","class":{},"candidate":{},"track":{},"layer":{},"observed":[{},{},{},{}],"displayed":[{},{},{},{}],"placement":[{},{},{},{}],"storage":{},"clipped":{}}})",
-    source.frame.session, source.frame.sequence, decisions.policy->revision, kind, category, candidate, track, layer, observed[0], observed[1], observed[2], observed[3], displayed[0], displayed[1],
-    displayed[2], displayed[3], placement.x, placement.y, placement.width, placement.height, storage, clipped);
+    R"({{"event":"live.mask.geometry","session":{},"frame":{},"policy":{},"kind":"{}","class":{},"allowed_regions":{},"candidate":{},"track":{},"layer":{},"observed":[{},{},{},{}],"displayed":[{},{},{},{}],"placement":[{},{},{},{}],"storage":{},"clipped":{}}})",
+    source.frame.session, source.frame.sequence, decisions.policy->revision, kind, category, decisions.policy->Class(category).allowed.size(), candidate, track, layer, observed[0], observed[1],
+    observed[2], observed[3], displayed[0], displayed[1], displayed[2], displayed[3], placement.x, placement.y, placement.width, placement.height, storage, clipped);
   };
   for (const auto& group : decisions.groups) {
    const auto& shown = decisions.candidates[group.representative];
@@ -49,6 +49,8 @@ void observe_geometry(const LiveAnalyzedInput& input) {
 }
 }  // namespace
 void LiveInstanceDrawing::Prepare(const LiveAnalyzedInput& input) {
+ if (input.completion && !input.HasFinalDecisions())
+  throw std::invalid_argument(input.decisions && !input.decisions->assist_failure.empty() ? input.decisions->assist_failure : "Live drawing requires final decisions for its exact frame");
  if (!draws_instances(input) || std::ranges::any_of(*input.annotations(), [](const auto& region) { return region.count.pending(); }) || !input.decisions) {
   visible_.reset();
   source_.reset();
@@ -186,6 +188,8 @@ cudaError_t LiveInstanceDrawing::Release() noexcept {
  return device == cudaSuccess ? static_cast<cudaError_t>(host) : device;
 }
 cudaError_t LiveInstanceDrawing::Enqueue(const LiveAnalyzedInput& input, CUdeviceptr clean, std::size_t clean_pitch, CUdeviceptr semantic, std::size_t semantic_pitch, cudaStream_t stream) noexcept {
+ if (input.completion && (!input.HasFinalDecisions() || (draws_instances(input) && (!visible_ || source_.lock() != input.completion || decisions_.lock() != input.decisions))))
+  return cudaErrorInvalidValue;
  const auto& source = *input.source();
  cudaError_t status = cudaStreamWaitEvent(stream, source.ready, 0U);
  if (status == cudaSuccess) {
@@ -211,13 +215,13 @@ cudaError_t LiveInstanceDrawing::Enqueue(const LiveAnalyzedInput& input, CUdevic
     const auto& annotation = (*input.annotations())[r];
     const auto& display = input.display;
     if (mask_pass ? !(display.masks && (annotation.masks_available || (input.decisions && input.decisions->refined))) : !(display.boxes || display.labels)) continue;
-    const auto instance_count = visible_ || !annotation.count.device_view() ? annotation.count.value() : annotation.value_capacity;
-    const auto count = visible_ ? (mask_pass ? regions_[r].mask_count : regions_[r].count) : instance_count;
+    const auto instance_count = annotation.count.value();
+    const auto count = mask_pass ? regions_[r].mask_count : regions_[r].count;
     if (count) {
      const auto& area = annotation.source_region;
      const auto* packed = static_cast<const std::byte*>(indices_.active());
      raster::IntRect coverage{};
-     if (visible_ && mask_pass) {
+     if (mask_pass) {
       const auto& bounds = regions_[r].mask_bounds;
       coverage = {
        static_cast<int>(std::clamp(std::floor(bounds[0]), 0.F, static_cast<float>(source.width))), static_cast<int>(std::clamp(std::floor(bounds[1]), 0.F, static_cast<float>(source.height))),
@@ -226,36 +230,29 @@ cudaError_t LiveInstanceDrawing::Enqueue(const LiveAnalyzedInput& input, CUdevic
       if (coverage.x2 <= coverage.x1 || coverage.y2 <= coverage.y1) continue;
      }
      raster::InstanceOverlayRgbaWork inference_overlay{
-      .overlay =
-       visible_
-        ? raster::MutableBytes{reinterpret_cast<std::uint8_t*>(semantic), semantic_pitch, static_cast<int>(source.width), static_cast<int>(source.height)}
-        : raster::
-           MutableBytes{reinterpret_cast<std::uint8_t*>(semantic) + area.y * semantic_pitch + std::size_t{area.x} * 4, semantic_pitch, static_cast<int>(area.width), static_cast<int>(area.height)},
+      .overlay = {reinterpret_cast<std::uint8_t*>(semantic), semantic_pitch, static_cast<int>(source.width), static_cast<int>(source.height)},
       .instances =
-       {visible_ ? reinterpret_cast<const float*>(packed + boxes_offset_) + regions_[r].boxes * 4 : reinterpret_cast<const float*>(annotation.boxes_xyxy.address),
-        reinterpret_cast<const std::uint8_t*>(annotation.colors_rgb.address), reinterpret_cast<const int*>(annotation.class_references.address), static_cast<int>(instance_count),
-        visible_ ? nullptr : annotation.count.device_view()},
+       {reinterpret_cast<const float*>(packed + boxes_offset_) + regions_[r].boxes * 4, reinterpret_cast<const std::uint8_t*>(annotation.colors_rgb.address),
+        reinterpret_cast<const int*>(annotation.class_references.address), static_cast<int>(instance_count), nullptr},
       .masks = mask_pass && annotation.masks.element_type == ml::runtime::AnalysisElementType::Uint8 ? reinterpret_cast<const bool*>(annotation.masks.address) : nullptr,
       .mask_alpha = display.neon_masks ? static_cast<std::uint8_t>(std::lround(display.mask_opacity * 255)) : std::uint8_t{115},
       .box_thickness = !mask_pass && display.boxes ? 2 : 0,
       .stream = stream,
       .labels = !mask_pass && display.labels,
       .blend = mask_pass ? raster::OverlayBlend::MaximumAlpha : raster::OverlayBlend::SourceOver,
-      .confidences = visible_ ? nullptr : reinterpret_cast<const float*>(annotation.confidences.address),
-      .confidence_threshold = display.confidence,
       .mask_logits =
        {mask_pass && annotation.masks.element_type != ml::runtime::AnalysisElementType::Uint8 ? reinterpret_cast<const void*>(annotation.masks.address) : nullptr, annotation.masks.shape.extents[2],
         annotation.masks.shape.extents[1], annotation.masks.element_type == ml::runtime::AnalysisElementType::Float16},
-      .indices = visible_ ? reinterpret_cast<const std::uint32_t*>(packed + (mask_pass ? mask_indices_offset_ : 0)) + (mask_pass ? regions_[r].masks : regions_[r].offset) : nullptr,
-      .index_count = visible_ ? static_cast<int>(count) : 0,
+      .indices = reinterpret_cast<const std::uint32_t*>(packed + (mask_pass ? mask_indices_offset_ : 0)) + (mask_pass ? regions_[r].masks : regions_[r].offset),
+      .index_count = static_cast<int>(count),
       .mask_projection =
-       visible_ && mask_pass ? raster::MaskProjection{reinterpret_cast<const float*>(packed + transforms_offset_) + regions_[r].boxes * 4, area.width, area.height,
+       mask_pass ? raster::MaskProjection{reinterpret_cast<const float*>(packed + transforms_offset_) + regions_[r].boxes * 4, area.width, area.height,
         reinterpret_cast<const raster::MaskPatch*>(packed + patches_offset_) + regions_[r].boxes} : raster::MaskProjection{},
       .region = coverage,
       .mask_stack = mask_pass && owners ? raster::MaskStack{owners, source.width, reinterpret_cast<const std::uint32_t*>(packed + orders_offset_) + regions_[r].boxes} : raster::MaskStack{},
       .uniform_mask_color = display.neon_masks,
       .mask_color = {0, 255, 0},
-      .allowed_regions = visible_ ? reinterpret_cast<const raster::RegionClip*>(packed + clips_offset_) + regions_[r].boxes : nullptr
+      .allowed_regions = reinterpret_cast<const raster::RegionClip*>(packed + clips_offset_) + regions_[r].boxes
      };
      status = static_cast<cudaError_t>(raster::raster_instance_overlay_rgba(inference_overlay));
     }

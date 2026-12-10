@@ -6,6 +6,8 @@ mod fluent_theme;
 #[allow(non_snake_case, non_upper_case_globals, unused_mut, unused_variables)]
 pub mod generated;
 #[cfg(any(target_arch = "wasm32", test))]
+mod gui_inspector;
+#[cfg(any(target_arch = "wasm32", test))]
 mod integration_control;
 #[cfg(any(target_arch = "wasm32", test))]
 mod message;

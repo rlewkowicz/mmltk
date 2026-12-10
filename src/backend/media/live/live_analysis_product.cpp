@@ -115,9 +115,13 @@ LiveMaskRead LiveRetainedMasks::Read(std::size_t instance, std::unique_ptr<frame
  return {read(storage.device, source, bytes, scratch), w, h, plane.element_type};
 }
 LiveRetainedMasks LiveRetainedMasks::Binary(const imaging::raster::AssistRefinement& mask, std::shared_ptr<const void> custody, int device) {
- return {{.address = reinterpret_cast<std::uintptr_t>(mask.mask), .capacity_bytes = mask.mask_bytes,
-          .shape = {.rank = 3, .extents = {1, mask.area.height, mask.area.width}}, .element_type = runtime::AnalysisElementType::Uint8},
-         {std::move(custody), device}, 1};
+ return {
+  {.address = reinterpret_cast<std::uintptr_t>(mask.mask),
+   .capacity_bytes = mask.mask_bytes,
+   .shape = {.rank = 3, .extents = {1, mask.area.height, mask.area.width}},
+   .element_type = runtime::AnalysisElementType::Uint8},
+  {std::move(custody), device}, 1
+ };
 }
 struct LiveCandidateProduct::Impl final {
  struct Transfer {
@@ -184,17 +188,15 @@ void LiveCandidateProduct::Reset(LiveFrameId frame) noexcept {
  impl_->building.clear();
  impl_->views.clear();
 }
-void LiveCandidateProduct::ReserveReadback(const runtime::AnalysisAnnotationStorage& output) {
- ReserveReadback(std::span{&output, 1});
-}
+void LiveCandidateProduct::ReserveReadback(const runtime::AnalysisAnnotationStorage& output) { ReserveReadback(std::span{&output, 1}); }
 void LiveCandidateProduct::ReserveReadback(std::span<const runtime::AnalysisAnnotationStorage> outputs) {
  if (!*impl_->settled) throw std::logic_error("Live analysis readback still has physical custody");
  Reset();
  for (const auto& output : outputs) {
- impl_->reserve(sizeof(std::int64_t));
- runtime::visit_analysis_planes(output, [&]<std::meta::info>(runtime::AnalysisPlaneRule rule, const runtime::AnalysisDeviceBuffer& plane) {
-  if (rule.head != runtime::AnalysisPlaneHead::Masks && plane.capacity_bytes) impl_->reserve(plane.capacity_bytes);
- });
+  impl_->reserve(sizeof(std::int64_t));
+  runtime::visit_analysis_planes(output, [&]<std::meta::info>(runtime::AnalysisPlaneRule rule, const runtime::AnalysisDeviceBuffer& plane) {
+   if (rule.head != runtime::AnalysisPlaneHead::Masks && plane.capacity_bytes) impl_->reserve(plane.capacity_bytes);
+  });
  }
  impl_->ensure();
 }
@@ -351,7 +353,7 @@ void LiveAnalysisProduct::CopyFrom(const LiveAnalysisProduct& source) {
  rendering_ = source.rendering_;
 }
 void LiveAnalysisProduct::Bind(std::shared_ptr<const LiveAnalyzedInput> input) {
- if (!input || !input->completion || !input->completion->candidates() || !input->completion->candidates()->ready()) throw std::invalid_argument("Live rendered analysis requires completed candidates");
+ if (!input || !input->HasFinalDecisions()) throw std::invalid_argument("Live rendered analysis requires final decisions for its exact frame");
  owned_.Reset();
  values_ = input->completion->candidates().get();
  rendering_ = std::move(input);

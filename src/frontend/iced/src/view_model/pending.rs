@@ -120,13 +120,14 @@ impl ApplicationModel {
                 };
                 // All correlations settle independently. Cancel can withdraw an
                 // admitted screen edit, and Stop can withdraw the entire run.
-                let supersedes = matches!(
-                    (expected, pending.endpoint),
-                    (
-                        LiveStop | LiveCancelCropEdit,
-                        LiveStart | LiveBeginCropEdit | LiveApplyCrop | LiveUndoCrop
-                    ) | (LiveStop, LiveCancelCropEdit)
-                );
+                let supersedes = (expected == LiveStop && pending.endpoint != LiveStop)
+                    || matches!(
+                        (expected, pending.endpoint),
+                        (
+                            LiveCancelCropEdit,
+                            LiveStart | LiveBeginCropEdit | LiveApplyCrop | LiveUndoCrop
+                        )
+                    );
                 let inventory = ApplicationIntentEndpoint::LiveRefreshVideoDevices;
                 let catalog = ApplicationIntentEndpoint::LiveReadCatalog;
                 let independent_query = (expected == inventory) != (pending.endpoint == inventory)

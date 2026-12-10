@@ -27,6 +27,7 @@ pub enum Action {
     DetectionDomain(bool),
     CreateMask(bool),
     MaskOperation(AssistMaskOperation),
+    TouchingMaskOnly(bool),
     Target(Option<LiveClassKey>),
     Domain(Option<(LiveSpatialBinding, VisualRegion)>),
     Outside(bool),
@@ -55,6 +56,7 @@ impl Action {
             | Self::DetectionDomain(_)
             | Self::CreateMask(_)
             | Self::MaskOperation(_)
+            | Self::TouchingMaskOnly(_)
             | Self::Target(_)
             | Self::Domain(_)
             | Self::Outside(_)
@@ -96,6 +98,8 @@ pub(super) struct Editor {
     preview: Option<LiveAssistPreview>,
     sent_preview: Option<LiveAssistPreview>,
     refused_preview: bool,
+    preview_generation: u64,
+    preview_debounce: bool,
 }
 pub(super) enum ClickResult {
     Command(Command),
@@ -104,6 +108,7 @@ pub(super) enum ClickResult {
 pub(super) enum Result {
     Edit(Edit),
     Preview,
+    PreviewDebounced(u64),
 }
 
 fn layer_edit(
@@ -124,6 +129,12 @@ fn layer_edit(
 }
 
 impl Editor {
+    pub(super) fn reset(&mut self) {
+        *self = Self {
+            preview_generation: self.preview_generation,
+            ..Self::default()
+        };
+    }
     fn select_layer(&mut self, model: &ApplicationModel, id: u32) -> bool {
         self.layer = Some(id);
         self.tool = ClickTool::Navigate;
@@ -166,13 +177,15 @@ impl Editor {
             .find(|(_, l)| Some(l.id.value) == self.layer)
     }
     pub(super) fn disconnect(&mut self) {
+        self.preview_debounce = false;
         self.sent_preview = None;
         self.refused_preview = self.preview.is_some();
         self.history.clear();
         self.pressed = false;
     }
     pub(super) fn next_preview(&mut self, model: &ApplicationModel) -> Option<LivePreviewRequest> {
-        if self.refused_preview
+        if self.preview_debounce
+            || self.refused_preview
             || self.sent_preview.is_some()
             || !model.live_edit_dispatch_available()
         {
@@ -203,6 +216,16 @@ impl Editor {
         } else if self.preview.as_ref() == Some(&sent) {
             self.preview = None;
         }
+    }
+    pub(super) fn debounce_elapsed(&mut self, generation: u64) -> bool {
+        if !self.preview_debounce || self.preview_generation != generation {
+            return false;
+        }
+        self.preview_debounce = false;
+        true
+    }
+    pub(super) fn flush_debounce(&mut self) {
+        self.preview_debounce = false;
     }
     pub(super) fn accepted_seed(&mut self, layer: &LiveAssistLayer) {
         self.history.insert(layer.id.value, layer.clone());
@@ -255,6 +278,7 @@ impl Editor {
             self.binding = binding;
             self.choosing_region = false;
             self.preview = None;
+            self.preview_debounce = false;
             self.sent_preview = None;
             self.refused_preview = false;
             self.tool = ClickTool::Navigate;
@@ -513,6 +537,7 @@ impl Editor {
                 l.maskoperation = v;
                 l.polarity = AssistPolarity::Amplify;
             }
+            TouchingMaskOnly(v) => l.touchingmaskonly = v,
             CreateMask(v) => {
                 l.createmask = v;
                 if v {
@@ -582,6 +607,7 @@ impl Editor {
             }
             Editor(Input::Redo) => l.recipe.seeds.push(self.redo_seed(layer)?.clone()),
             Preview(_) | Editor(Input::Edit(image_assist::Change::Opacity(_))) => {
+                let continuous = matches!(a, Editor(Input::Edit(image_assist::Change::Opacity(_))));
                 let mut preview = self
                     .preview
                     .clone()
@@ -599,6 +625,11 @@ impl Editor {
                 }
                 self.preview = Some(preview);
                 self.refused_preview = false;
+                self.preview_debounce = continuous;
+                if continuous {
+                    self.preview_generation = self.preview_generation.wrapping_add(1).max(1);
+                    return Some(Result::PreviewDebounced(self.preview_generation));
+                }
                 return Some(Result::Preview);
             }
             _ => return None,
@@ -655,6 +686,7 @@ impl Editor {
                     LiveAssistView::Combined => "All layers",
                     LiveAssistView::Layer => "Selected layer",
                     LiveAssistView::Selection => "Selected pixels",
+                    LiveAssistView::Suppression => "Suppression group",
                     LiveAssistView::Edges => "Edge outlines",
                     LiveAssistView::EdgesBlackWhite => return row,
                 };
@@ -937,6 +969,24 @@ impl Editor {
                         .wrap(),
                 )
                 .push(
+                    container(
+                        checkbox(l.touchingmaskonly)
+                            .label(
+                                if suppress_color
+                                    || l.maskoperation == AssistMaskOperation::Subtract
+                                {
+                                    "Only islands touching prior suppression"
+                                } else {
+                                    "Only islands touching the current mask"
+                                },
+                            )
+                            .on_toggle_maybe((!l.recipe.hint.enabled).then_some(move |value| {
+                                Message::AssistLayer(id, Action::TouchingMaskOnly(value))
+                            })),
+                    )
+                    .id(format!("{prefix}.touching-mask")),
+                )
+                .push(
                     row![
                         select(
                             format!("{id}.choose-region"),
@@ -1137,8 +1187,12 @@ mod tests {
         )));
         assert!(matches!(
             editor.update(&model, &authored, Some(l.id.value), opacity),
-            Some(Result::Preview)
+            Some(Result::PreviewDebounced(1))
         ));
+        assert!(!editor.debounce_elapsed(0));
+        assert!(editor.preview_debounce);
+        assert!(editor.debounce_elapsed(1));
+        assert!(!editor.debounce_elapsed(1));
         let preview = editor.preview.as_ref().unwrap();
         assert_eq!((&preview.layer, preview.opacity), (&l.id, 0.35));
         model.live_snapshot.as_mut().unwrap().hold = LiveHoldPhase::Following;
@@ -1152,5 +1206,19 @@ mod tests {
             Some(Result::Preview)
         ));
         assert_eq!(editor.preview.as_ref().unwrap().view, LiveAssistView::Edges);
+        editor.reset();
+        assert!(matches!(
+            editor.update(
+                &model,
+                &authored,
+                Some(l.id.value),
+                Action::Editor(image_assist::Message::Edit(image_assist::Change::Opacity(
+                    0.7
+                )))
+            ),
+            Some(Result::PreviewDebounced(2))
+        ));
+        assert!(!editor.debounce_elapsed(1));
+        assert!(editor.debounce_elapsed(2));
     }
 }

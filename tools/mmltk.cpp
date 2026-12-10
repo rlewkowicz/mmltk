@@ -1417,7 +1417,7 @@ class Wrapper {
    append(args, {"--env", "DBUS_SESSION_BUS_ADDRESS=" + replace(address, "unix:path=" + dbus_host, "unix:path=" + dbus_container)});
   else if (!headless && starts(address, "unix:abstract="))
    append(args, {"--env", "DBUS_SESSION_BUS_ADDRESS=" + address});
-  for (const auto* name : {"__NV_PRIME_RENDER_OFFLOAD", "MMLTK_GUI_PIXEL_TRACE"})
+  for (const auto* name : {"__NV_PRIME_RENDER_OFFLOAD", "MMLTK_GUI_PIXEL_TRACE", "MMLTK_GUI_INSPECT_PORT"})
    if (!env(name).empty()) append(args, {"--env", std::string(name) + "=" + env(name)});
   for (const auto* name : {"MMLTK_GUI_TRACE_FILE", "MMLTK_FIREFOX_LOG_FILE"})
    if (!env(name).empty()) append(args, {"--env", std::string(name) + "=" + host_path(env(name))});
@@ -1525,6 +1525,7 @@ class Wrapper {
    execution_policy(args);
    append(args, {"--gpus", "all", "--env", "NVIDIA_DRIVER_CAPABILITIES=" + capabilities});
   }
+  explicit_test_environment(args);
   append(args, {build_image, "-lc", command});
   return docker(std::move(args), std::move(options));
  }
@@ -1972,6 +1973,19 @@ class Wrapper {
   args.push_back(id);
   auto invocation = tool_arguments(fixture ? Command::test_log_query : Command::log_query, arguments);
   append(args, tail(invocation));
+  return owned_docker(name, args).status;
+ }
+ int gui_inspect(const Args& arguments) {
+  require(repo.find(':') == std::string::npos, "--gui-inspect repository path cannot contain ':'");
+  const auto id = existing_diagnostic_image(build_image, "docker daemon is unavailable; GUI inspector did not start");
+  const auto name = container_name + "-gui-inspect";
+  Args args{
+   "run", "--rm", "--init", "--name", name, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--network", "host", "--user", user(), "--volume", repo + ":/workspace:rw",
+   "--workdir", "/workspace", "--entrypoint", "/workspace/build/tools/mmltk"
+  };
+  labels(args, mode);
+  args.push_back(id);
+  append(args, tail(tool_arguments(Command::gui_inspect, arguments)));
   return owned_docker(name, args).status;
  }
  int gpu_environment(const std::string& selected) {
@@ -3001,7 +3015,6 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    require(test_config == "release", "--test browser-app owns its GUI graph and does not accept --config");
    require(test_executable.empty(), "--test browser-app does not accept --executable");
    require(!debugger, "--test browser-app does not accept --gdb");
-   require(test_environment.empty(), "--test browser-app does not yet consume native test environments");
    begin_test(selected);
    return browser_tests(arguments);
   }
@@ -3315,7 +3328,7 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    require(argument != "--cleanup-report" && !starts(argument, "--cleanup-report="), "--cleanup-report must be the standalone operation before its profile");
    require(argument != "--raw-cpd" && argument != "--format-declarations" && argument != "--audit-includes", "--raw-cpd, --format-declarations and --audit-includes must be standalone operations");
    for (const auto* standalone :
-    {"--logs", "--diagnose-gpu-environment", "--diagnose-gpu-program", "--diagnose-native-symbols", "--diagnose-rfdetr-upstream", "--diagnose-processes", "--diagnose-benchmark-image",
+    {"--logs", "--gui-inspect", "--diagnose-gpu-environment", "--diagnose-gpu-program", "--diagnose-native-symbols", "--diagnose-rfdetr-upstream", "--diagnose-processes", "--diagnose-benchmark-image",
      "--diagnose-native-link"})
     if (argument == standalone)
      die(argument + (argument == "--diagnose-rfdetr-upstream" ? " must be first and standalone; use './mmltk " : " must be the standalone operation; use './mmltk ") + argument + " --help'");
@@ -3409,6 +3422,10 @@ public:
   if (initial == "--logs") {
    mode = "logs";
    return log_tool(false, arguments);
+  }
+  if (initial == "--gui-inspect") {
+   mode = "gui-inspect";
+   return gui_inspect(arguments);
   }
   if (initial == "--diagnose-gpu-program") {
    mode = "diagnose-gpu-program";

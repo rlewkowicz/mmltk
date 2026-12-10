@@ -27,6 +27,7 @@ enum class Command {
  generate_cleanup_json[[= ProgramName{"generate_cleanup_json.mjs"}]],
  headless_compositor[[= ProgramName{"headless_compositor"}]],
  log_query[[= ProgramName{"log_query.py"}]],
+ gui_inspect[[= ProgramName{"gui_inspect"}]],
  module_safe_compiler_launcher[[= ProgramName{"module_safe_compiler_launcher.sh"}]],
  run_codex_actionplan[[= ProgramName{"run_codex_actionplan.sh"}]],
  run_static_analysis[[= ProgramName{"run_static_analysis.sh"}]],

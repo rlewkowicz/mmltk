@@ -163,7 +163,9 @@ and independently fingerprinted runtime-base preparation can overlap; Ninja can
 overlap native compilation, browser bundling, and Firefox's coarse edge.
 Firefox internally uses Mach/RecursiveMake/Cargo.
 
-The canonical bundle is `build/browser-app/dist`, mounted read-only by `--gui`.
+The Release graph publishes its bundle at
+`.cache/cmake/release/frontend/iced/dist`; packaging installs it under
+`share/mmltk/browser-app` alongside the native runtime.
 Missing/incompatible bundles fail launch; rebuild after native contract changes.
 [Frontend CMake](../src/frontend/iced/CMakeLists.txt) tracks Iced, iced_aw,
 iced_plot, iced-fluent-theme sources/manifests, and plot WGSL. Host Rust tests

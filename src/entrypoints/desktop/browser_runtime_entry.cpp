@@ -189,6 +189,17 @@ int main(int argc, char** argv) {
   config.training_executable = mmltk::controller::services::resolve_sibling_mmltk_cli(mmltk::common::system::runtime_paths::current_executable_path());
   const char* const pixel_trace = std::getenv("MMLTK_GUI_PIXEL_TRACE");
   const char* const lifecycle_trace = std::getenv("MMLTK_GUI_TRACE_FILE");
+  std::uint16_t inspector_port = 0;
+  if (const char* value = std::getenv("MMLTK_GUI_INSPECT_PORT"); value && *value) {
+   unsigned port{};
+   const std::string_view text{value};
+   const auto parsed = std::from_chars(text.data(), text.data() + text.size(), port);
+   if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || port == 0 || port > 65535) {
+    mmltk::common::logging::report_fatal("GUI inspector", "MMLTK_GUI_INSPECT_PORT must be between 1 and 65535");
+    return 1;
+   }
+   inspector_port = static_cast<std::uint16_t>(port);
+  }
   const bool pixel_probes = pixel_trace != nullptr && std::string_view{pixel_trace} == "1" && lifecycle_trace != nullptr && *lifecycle_trace != '\0';
   config.pixel_probes = pixel_probes;
   config.presentation = std::move(runtime.presentation);
@@ -258,6 +269,10 @@ int main(int argc, char** argv) {
     if (!page_query.empty()) page_query += '&';
     page_query += "mmltk_pixel_trace=1";
    }
+   if (inspector_port) {
+    if (!page_query.empty()) page_query += '&';
+    page_query += "mmltk_inspect=1";
+   }
    if (!shell.start_browser_host({.asset_root = assets, .session_token = session_token(), .page_query = std::move(page_query)})) { return fail_closed(shell, "browser host start failed"); }
    auto& server = shell.browser_server();
    if (!server.running()) { return fail_closed(shell, "browser server stopped during startup"); }
@@ -269,7 +284,9 @@ int main(int argc, char** argv) {
      .log_file = firefox_log_file(),
      .crash_file = std::filesystem::current_path() / ".mmltk-data" / "firefox-crash.jsonl",
      .integration = integration,
-     .integration_high_dpi = integration_high_dpi});
+     .integration_high_dpi = integration_high_dpi,
+     .inspector_port = inspector_port,
+     .inspector_module = inspector_port ? assets / "gui_inspector_host.sys.mjs" : std::filesystem::path{}});
    if (process_start == mmltk::controller::services::FirefoxProcessStartResult::Terminal) {
     const auto firefox = shell.firefox_lifecycle();
     const auto detail = firefox_error_detail(firefox.error_code);
