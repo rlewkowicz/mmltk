@@ -231,6 +231,7 @@ pub enum Message {
     WorkflowRedraw,
     NumberWheelDelivered,
     ChartInputDelivered(bool),
+    ChartGridMeasured(workflows::chart_grid::Observation),
     NumberInvalidDelivered,
     NumberClipboardPrepared {
         revision: u64,
@@ -2117,6 +2118,12 @@ impl Controller {
                 return None;
             }
             Message::Scoped { .. } | Message::ProbeCompleted { .. } | Message::Advance => {
+                return None;
+            }
+            Message::ChartGridMeasured(observation) => {
+                self.widgets.location_completed();
+                self.workflows
+                    .chart_grid_measured(&mut self.driver, observation);
                 return None;
             }
             Message::ChartInputDelivered(delivered) => {

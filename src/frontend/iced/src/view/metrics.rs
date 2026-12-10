@@ -25,7 +25,7 @@ pub enum Message {
     Reset,
     Selector(Selector),
     Page(usize),
-    PlotCapacity(usize),
+    PlotSize(iced::Size),
     Group(catalog::Group),
     Expand(Option<Chart>),
     Epoch(bool),
@@ -44,6 +44,39 @@ pub(crate) struct ChartView {
     pub plot_area_control: String,
     pub visible: bool,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct GridSize {
+    columns: usize,
+    capacity: usize,
+}
+impl GridSize {
+    fn measured(width: f32, height: f32) -> Self {
+        // Leave room for the title, axis labels and legend in each cell.
+        let gap = Component::GAP;
+        let columns = if width >= 2.0 * 280.0 + gap { 2 } else { 1 };
+        let rows = ((height + gap) / (140.0 + gap)).floor().max(1.0) as usize;
+        Self {
+            columns,
+            capacity: rows * columns,
+        }
+    }
+}
+
+struct ChartPage {
+    selected_count: usize,
+    index: usize,
+    pages: usize,
+    visible: u16,
+    columns: usize,
+}
+impl ChartPage {
+    fn contains(&self, kind: Chart) -> bool {
+        self.visible & (1 << kind as usize) != 0
+    }
+    fn rows(&self) -> usize {
+        (self.visible.count_ones() as usize).div_ceil(self.columns)
+    }
+}
 pub struct Component {
     charts: Vec<RetainedChart>,
     metrics: Vec<Metric>,
@@ -53,7 +86,7 @@ pub struct Component {
     ignore_outliers: bool,
     selector: Option<Selector>,
     page: usize,
-    capacity: usize,
+    grid_size: GridSize,
     group: catalog::Group,
     expanded: Option<Chart>,
     live: sources::SourceHistories,
@@ -78,7 +111,10 @@ impl Default for Component {
             ignore_outliers: false,
             selector: None,
             page: 0,
-            capacity: Chart::ALL.len(),
+            grid_size: GridSize {
+                columns: 1,
+                capacity: Chart::ALL.len(),
+            },
             group: catalog::Group::Training,
             expanded: None,
         }
@@ -93,7 +129,7 @@ impl Component {
             legend_collapsed: chart.plot.legend_collapsed(),
             legend_control: chart.plot.legend_control_id(),
             plot_area_control: chart.plot.plot_area_control_id(),
-            visible: self.displayed_charts(self.capacity) & (1 << kind as usize) != 0,
+            visible: self.chart_page(self.grid_size).contains(kind),
         })
     }
     pub(crate) fn retained_source_facts(
@@ -196,12 +232,12 @@ impl Component {
             Message::SelectedOutput(value) => self.sources_mut().show_selected_output(value),
             Message::Group(group) => self.group = group,
             Message::Page(page) => self.page = page,
-            Message::PlotCapacity(capacity) => {
-                let capacity = capacity.max(1);
-                if self.capacity == capacity {
+            Message::PlotSize(size) => {
+                let grid_size = GridSize::measured(size.width, size.height);
+                if self.grid_size == grid_size {
                     return;
                 }
-                self.capacity = capacity;
+                self.grid_size = grid_size;
             }
             Message::Visible(kind, visible) => {
                 if let Some(chart) = self.charts.iter_mut().find(|c| c.kind == kind) {
@@ -252,24 +288,34 @@ impl Component {
         }
         self.prepare();
     }
-    fn displayed_charts(&self, capacity: usize) -> u16 {
+    fn chart_page(&self, grid: GridSize) -> ChartPage {
+        let selected = self.charts.iter().filter(|chart| chart.visible);
+        let selected_count = selected.clone().count();
+        let mut page = ChartPage {
+            selected_count,
+            index: 0,
+            pages: 1,
+            visible: 0,
+            columns: grid.columns,
+        };
         if self.sources().selected_output() {
-            return 0;
+            return page;
         }
         if let Some(kind) = self.expanded {
-            return 1 << kind as usize;
+            page.columns = 1;
+            page.visible = 1 << kind as usize;
+        } else {
+            page.pages = selected_count.div_ceil(grid.capacity);
+            page.index = self.page.min(page.pages.saturating_sub(1));
+            page.visible = selected
+                .skip(page.index * grid.capacity)
+                .take(grid.capacity)
+                .fold(0, |mask, chart| mask | (1 << chart.kind as usize));
         }
-        let count = self.charts.iter().filter(|chart| chart.visible).count();
-        let page = self.page.min(count.div_ceil(capacity).saturating_sub(1));
-        self.charts
-            .iter()
-            .filter(|chart| chart.visible)
-            .skip(page * capacity)
-            .take(capacity)
-            .fold(0, |mask, chart| mask | (1 << chart.kind as usize))
+        page
     }
     fn prepare(&mut self) {
-        let displayed = self.displayed_charts(self.capacity);
+        let page = self.chart_page(self.grid_size);
         let history = if self.saved_selected {
             &self.saved
         } else {
@@ -277,7 +323,7 @@ impl Component {
         };
         for chart in &mut self.charts {
             chart.set_expanded(!history.selected_output() && self.expanded == Some(chart.kind));
-            if displayed & (1 << chart.kind as usize) != 0 {
+            if page.contains(chart.kind) {
                 chart.prepare(
                     &history.history().curves,
                     &self.metrics,
@@ -290,22 +336,6 @@ impl Component {
     }
     const TOOLBAR_HEIGHT: f32 = 36.0;
     const GAP: f32 = crate::fluent_theme::CONTROL_GAP;
-    // Reserve room for the tick labels, legend toggle and axis titles at this width.
-    pub(crate) fn plot_columns(width: f32) -> usize {
-        if width >= 2.0 * 280.0 + Self::GAP {
-            2
-        } else {
-            1
-        }
-    }
-    pub(crate) fn page_capacity(width: f32, height: f32) -> usize {
-        // At least 140 px leaves a usable plot area below the title and axis labels.
-        let rows = ((height + Self::GAP) / (140.0 + Self::GAP))
-            .floor()
-            .max(1.0) as usize;
-        rows * Self::plot_columns(width)
-    }
-
     pub(crate) fn source_label(source: &crate::generated::TrainingMetricSource) -> String {
         use crate::generated::{EvaluatedWeights, TrainingRecordScope};
         let weights = match source.weights {
@@ -440,7 +470,7 @@ impl Component {
                 .selected_source()
                 .map_or_else(|| "No recorded source".into(), Self::source_label)
         };
-        let count = self.charts.iter().filter(|chart| chart.visible).count();
+        let page = self.chart_page(GridSize::measured(plot_width, height));
         let selector = |panel, id: &'static str, label: String| {
             controls::selected_cell(
                 id,
@@ -460,7 +490,7 @@ impl Component {
             container(selector(
                 Selector::Charts,
                 "train.metrics.charts",
-                format!("Charts ({count})")
+                format!("Charts ({})", page.selected_count)
             ))
             .width(iced::FillPortion(1)),
             container(selector(
@@ -478,23 +508,16 @@ impl Component {
                 .on_press(Message::Expand(None))
         }))
         .spacing(Self::GAP);
-        let capacity = Self::page_capacity(plot_width, height);
-        let pages = count.div_ceil(capacity);
-        let page = self.page.min(pages.saturating_sub(1));
-        let paging = (pages > 1
-            && self.expanded.is_none()
-            && !histories.selected_output()
-            && histories.sequence.is_some())
-        .then(|| {
+        let paging = (page.pages > 1 && histories.sequence.is_some()).then(|| {
             let mut navigation = row![text("Chart pages").size(12)]
                 .align_y(iced::Center)
                 .spacing(Self::GAP);
-            for index in 0..pages {
+            for index in 0..page.pages {
                 navigation = navigation.push(
                     controls::selected_cell(
                         format!("train.metrics.page.{index}"),
                         text((index + 1).to_string()),
-                        index == page,
+                        index == page.index,
                         Some(Message::Page(index)),
                     )
                     .width(iced::Shrink),
@@ -502,12 +525,6 @@ impl Component {
             }
             navigation
         });
-        let displayed = self.displayed_charts(capacity);
-        let selected: Vec<_> = self
-            .charts
-            .iter()
-            .filter(|chart| displayed & (1 << chart.kind as usize) != 0)
-            .collect();
         let workspace: Element<'_, Message> = if histories.selected_output() && selection.is_some()
         {
             let selection = selection.unwrap();
@@ -533,7 +550,7 @@ impl Component {
                 )));
             }
             container(facts).center(iced::Fill).into()
-        } else if selected.is_empty() {
+        } else if page.visible == 0 {
             container(text("No charts selected"))
                 .center(iced::Fill)
                 .into()
@@ -542,19 +559,14 @@ impl Component {
                 .center(iced::Fill)
                 .into()
         } else {
-            let columns = if self.expanded.is_some() {
-                1
-            } else {
-                Self::plot_columns(plot_width)
-            };
-            let rows = selected.len().div_ceil(columns);
+            let rows = page.rows();
             let gap = Self::GAP.min(height / (rows * 2) as f32);
             let tile_height = (height - gap * (rows - 1) as f32) / rows as f32;
             let mut grid = iced::widget::Grid::new()
-                .columns(columns)
+                .columns(page.columns)
                 .height(iced::Fill)
                 .spacing(gap);
-            for chart in selected {
+            for chart in self.charts.iter().filter(|chart| page.contains(chart.kind)) {
                 let kind = chart.kind;
                 let header: Element<'_, Message> = container(
                     button(text(kind.label()).size(12))
@@ -584,14 +596,11 @@ impl Component {
                     column![
                         header,
                         container(
-                            text(
-                                if kind.loss() || kind == Chart::LearningRate || kind.performance()
-                                {
-                                    "No recorded measurements"
-                                } else {
-                                    "Waiting for validation"
-                                },
-                            )
+                            text(match kind.group() {
+                                catalog::Group::Evaluation => "Waiting for validation",
+                                catalog::Group::Training | catalog::Group::Performance =>
+                                    "No recorded measurements",
+                            })
                             .size(12),
                         )
                         .center(iced::Fill)
@@ -628,8 +637,8 @@ impl Component {
                     .width(plot_width)
                     .height(height)
             )
-            .on_show(|size| Message::PlotCapacity(Self::page_capacity(size.width, size.height)))
-            .on_resize(|size| Message::PlotCapacity(Self::page_capacity(size.width, size.height))),
+            .on_show(Message::PlotSize)
+            .on_resize(Message::PlotSize),
         ]
         .push_maybe(paging)
         .spacing(Self::GAP)
@@ -766,7 +775,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(super) fn evaluation() -> EvalSummary {
+    pub(crate) fn evaluation() -> EvalSummary {
         EvalSummary {
             bbox: MetricSummary {
                 ap: 0.42,
@@ -1159,7 +1168,10 @@ pub(crate) mod tests {
                 expected
             );
         }
-        for chart in Chart::ALL.into_iter().filter(|chart| chart.performance()) {
+        for chart in Chart::ALL
+            .into_iter()
+            .filter(|chart| chart.group() == catalog::Group::Performance)
+        {
             assert!(
                 component
                     .charts
@@ -1235,14 +1247,18 @@ pub(crate) mod tests {
         for kind in Chart::ALL {
             component.update(Message::Visible(kind, true));
         }
-        let capacity = Component::page_capacity(910.0, 511.875);
-        assert_eq!(capacity, 6);
-        component.update(Message::PlotCapacity(capacity));
-        assert_eq!(component.displayed_charts(capacity).count_ones(), 6);
-        component.update(Message::Page(1));
-        assert_eq!(component.displayed_charts(capacity).count_ones(), 3);
-        assert_eq!(Component::plot_columns(450.0), 1);
-        assert_eq!(Component::plot_columns(910.0), 2);
+        for (width, columns, capacity) in [(450.0, 1, 3), (910.0, 2, 6)] {
+            component.update(Message::PlotSize(Size::new(width, 511.875)));
+            component.update(Message::Page(0));
+            let page = component.chart_page(component.grid_size);
+            assert_eq!(page.columns, columns);
+            assert_eq!(page.visible.count_ones(), capacity);
+            component.update(Message::Page(usize::MAX));
+            let page = component.chart_page(component.grid_size);
+            assert_eq!(page.index, page.pages - 1);
+            assert!(page.contains(Chart::Gpu));
+            assert_eq!(page.visible.count_ones(), 3);
+        }
         component.update(Message::Reset);
         component.clear();
         component.prepare();
@@ -1362,7 +1378,7 @@ pub(crate) mod tests {
             .collect()
     }
 
-    fn dashboard(saved: bool) -> (Component, crate::view_model::ApplicationModel) {
+    pub(crate) fn dashboard(saved: bool) -> (Component, crate::view_model::ApplicationModel) {
         let mut component = Component::default();
         let mut model = metric_model();
         for sample in dashboard_records(false) {
@@ -2171,6 +2187,9 @@ pub(crate) mod tests {
         component.rebase(&model, true);
         assert_eq!(component.live.selected_source(), Some(&live_source));
         assert!(component.live.selected_output());
+        let page = component.chart_page(component.grid_size);
+        assert_eq!(page.visible, 0);
+        assert!(page.pages <= 1);
         assert!(!component.saved.selected_output());
         assert_eq!(
             component.live.selection().unwrap().artifact.path,

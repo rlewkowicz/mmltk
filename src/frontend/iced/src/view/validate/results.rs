@@ -1,71 +1,78 @@
 use crate::fluent_theme::Element;
-use crate::generated::MetricSummary;
+use crate::generated::{EvaluationMetricKind, MetricSummary, MetricSummaryField};
 use iced::widget::{column, container, row, text};
 use iced::{Fill, FillPortion};
 
-pub const ROW_NAMES: [&str; 12] = [
-    "AP 50:95",
-    "AP50",
-    "AP75",
-    "AP small",
-    "AP medium",
-    "AP large",
-    "AR",
-    "AR",
-    "AR",
-    "AR small",
-    "AR medium",
-    "AR large",
-];
-fn values(summary: Option<&MetricSummary>) -> [Option<f64>; 12] {
-    let Some(value) = summary.filter(|value| value.available) else {
-        return [None; 12];
-    };
-    [
-        Some(value.ap),
-        Some(value.ap50),
-        Some(value.ap75),
-        value.areaap[0],
-        value.areaap[1],
-        value.areaap[2],
-        value.averagerecall[0],
-        value.averagerecall[1],
-        value.averagerecall[2],
-        value.areaar[0],
-        value.areaar[1],
-        value.areaar[2],
-    ]
+// The table groups the generated slots differently from the plotted series.
+fn table_fields(populated: bool) -> impl Iterator<Item = MetricSummaryField> {
+    use MetricSummaryField::*;
+    let fields = MetricSummary::FIELDS.iter().map(|&(field, _)| field);
+    [Ap, Ap50, Ap75]
+        .into_iter()
+        .chain(fields.clone().filter(|field| matches!(field, AreaAp(_))))
+        .chain(
+            fields.clone().filter(
+                move |field| matches!(field, AverageRecall(index) if populated || *index == 0),
+            ),
+        )
+        .chain(fields.filter(|field| matches!(field, AreaAr(_))))
 }
-fn cell_text(summary: Option<&MetricSummary>, index: usize) -> String {
-    let value =
-        values(summary)[index].map_or_else(|| "—".to_owned(), |value| format!("{value:.4}"));
-    if (6..9).contains(&index) {
-        summary.map_or(value.clone(), |summary| {
-            format!("{value} @ {}", summary.detectionlimits[index - 6])
-        })
-    } else {
-        value
+
+fn cell_text(summary: Option<&MetricSummary>, field: MetricSummaryField) -> String {
+    let value = summary
+        .filter(|summary| summary.available)
+        .and_then(|summary| summary.value(field))
+        .map_or_else(|| "—".to_owned(), |value| format!("{value:.4}"));
+    if let MetricSummaryField::AverageRecall(index) = field
+        && let Some(cap) = summary.and_then(|summary| summary.detectionlimits.get(index))
+    {
+        return format!("{value} @ {cap}");
     }
+    value
 }
-fn recall_heading(columns: &[(&str, Option<&MetricSummary>)], limit_index: usize) -> String {
-    let mut caps = Vec::with_capacity(columns.len());
-    for (_, summary) in columns {
-        if let Some(cap) = summary.map(|value| value.detectionlimits[limit_index])
-            && !caps.contains(&cap)
+
+fn heading(
+    field: MetricSummaryField,
+    columns: &[(EvaluationMetricKind, Option<&MetricSummary>)],
+) -> String {
+    use MetricSummaryField::*;
+    let index = match field {
+        Ap => return "AP 50:95".into(),
+        Ap50 => return "AP50".into(),
+        Ap75 => return "AP75".into(),
+        AreaAp(index) | AreaAr(index) => {
+            let metric = if matches!(field, AreaAp(_)) {
+                "AP"
+            } else {
+                "AR"
+            };
+            return match ["small", "medium", "large"].get(index) {
+                Some(area) => format!("{metric} {area}"),
+                None => format!("{metric} area {index}"),
+            };
+        }
+        AverageRecall(index) => index,
+        Available | DetectionLimits(_) | ConfidenceThreshold | Confidence(_) => unreachable!(),
+    };
+    use std::fmt::Write;
+    let cap = |summary: Option<&MetricSummary>| {
+        summary.and_then(|s| s.detectionlimits.get(index).copied())
+    };
+    let mut label = String::new();
+    for (i, (_, summary)) in columns.iter().enumerate() {
+        if let Some(limit) = cap(*summary)
+            && !columns[..i]
+                .iter()
+                .any(|(_, prior)| cap(*prior) == Some(limit))
         {
-            caps.push(cap);
+            label.push_str(if label.is_empty() { "AR @ " } else { " / " });
+            write!(label, "{limit}").unwrap();
         }
     }
-    match caps.as_slice() {
-        [] => "AR by detection cap".into(),
-        [cap] => format!("AR @ {cap}"),
-        _ => format!(
-            "AR @ {}",
-            caps.iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" / ")
-        ),
+    if label.is_empty() {
+        "AR by detection cap".into()
+    } else {
+        label
     }
 }
 pub fn view<'a, Message: 'a>(model: &crate::view_model::ApplicationModel) -> Element<'a, Message> {
@@ -77,14 +84,21 @@ pub fn view<'a, Message: 'a>(model: &crate::view_model::ApplicationModel) -> Ele
     let boxes = summary.map(|summary| &summary.bbox);
     let masks = summary.and_then(|summary| summary.mask.as_ref());
     let keypoints = summary.and_then(|summary| summary.keypoint.as_ref());
-    let columns = [("Boxes", boxes), ("Masks", masks), ("OKS", keypoints)];
-    let mut heading = row![container(text("COCO").size(12)).width(FillPortion(2))];
-    for (label, summary) in columns {
-        if label == "Boxes" || summary.is_some() {
-            heading = heading.push(container(text(label).size(12)).width(FillPortion(2)));
-        }
+    use EvaluationMetricKind::{Box, Keypoint, Mask};
+    let columns = [(Box, boxes), (Mask, masks), (Keypoint, keypoints)];
+    let visible = columns
+        .into_iter()
+        .filter(|(kind, summary)| *kind == Box || summary.is_some());
+    let mut header = row![container(text("COCO").size(12)).width(FillPortion(2))];
+    for (kind, _) in visible.clone() {
+        let label = match kind {
+            Box => "Boxes",
+            Mask => "Masks",
+            Keypoint => "OKS",
+        };
+        header = header.push(container(text(label).size(12)).width(FillPortion(2)));
     }
-    let mut rows = column![heading].spacing(3);
+    let mut rows = column![header].spacing(3);
     if let Some(result) = model
         .workflow
         .validation
@@ -98,24 +112,12 @@ pub fn view<'a, Message: 'a>(model: &crate::view_model::ApplicationModel) -> Ele
             .size(12),
         );
     }
-    for (index, name) in ROW_NAMES.iter().enumerate() {
-        // Until native summaries arrive, there is one unavailable recall group.
-        // Once populated, each slot uses its own per-task native cap.
-        if summary.is_none() && (7..9).contains(&index) {
-            continue;
-        }
-        let label = if (6..9).contains(&index) {
-            recall_heading(&columns, index - 6)
-        } else {
-            (*name).into()
-        };
-        let mut cells = row![container(text(label).size(12)).width(FillPortion(2))];
-        for (label, summary) in columns {
-            if label != "Boxes" && summary.is_none() {
-                continue;
-            }
-            let cell = container(text(cell_text(summary, index)).size(12)).width(FillPortion(2));
-            cells = cells.push(if label == "OKS" && index == 0 {
+    for field in table_fields(summary.is_some()) {
+        let mut cells =
+            row![container(text(heading(field, &columns)).size(12)).width(FillPortion(2))];
+        for (kind, summary) in visible.clone() {
+            let cell = container(text(cell_text(summary, field)).size(12)).width(FillPortion(2));
+            cells = cells.push(if kind == Keypoint && field == MetricSummaryField::Ap {
                 cell.id("validate.results.oks.ap")
             } else {
                 cell
@@ -132,49 +134,169 @@ pub fn view<'a, Message: 'a>(model: &crate::view_model::ApplicationModel) -> Ele
 #[cfg(test)]
 mod tests {
     use super::*;
+    use EvaluationMetricKind::{Box, Keypoint, Mask};
+    use MetricSummaryField::{Ap, Ap50, Ap75, AreaAp, AreaAr, AverageRecall};
     #[test]
     fn recall_cells_keep_each_native_metric_limit_and_missing_value() {
-        let mut boxes = MetricSummary {
-            ap: 0.5,
-            ap50: 0.6,
-            ap75: 0.4,
-            available: true,
-            averagerecall: [Some(0.2), Some(0.4), None],
-            detectionlimits: [1, 10, 300],
-            areaap: [None; 3],
-            areaar: [None; 3],
-            confidencethreshold: 0.5,
-            confidence: crate::generated::ConfidenceMetrics {
-                precision: 0.5,
-                recall: 0.5,
-                f1: 0.5,
-            },
-        };
+        let mut boxes = crate::view::metrics::tests::evaluation().bbox;
+        boxes.averagerecall[2] = None;
         let mut joints = boxes.clone();
         joints.detectionlimits = [20, 20, 20];
-        assert_eq!(cell_text(Some(&boxes), 6), "0.2000 @ 1");
-        assert_eq!(cell_text(Some(&boxes), 7), "0.4000 @ 10");
-        assert_eq!(cell_text(Some(&boxes), 8), "— @ 300");
-        assert_eq!(cell_text(Some(&joints), 6), "0.2000 @ 20");
-        assert_eq!(cell_text(Some(&joints), 8), "— @ 20");
+        assert_eq!(cell_text(Some(&boxes), AverageRecall(0)), "0.2000 @ 1");
+        assert_eq!(cell_text(Some(&boxes), AverageRecall(1)), "0.4000 @ 10");
+        assert_eq!(cell_text(Some(&boxes), AverageRecall(2)), "— @ 300");
+        assert_eq!(cell_text(Some(&joints), AverageRecall(0)), "0.2000 @ 20");
+        assert_eq!(cell_text(Some(&joints), AverageRecall(2)), "— @ 20");
         assert_eq!(
-            recall_heading(&[("Boxes", Some(&boxes)), ("OKS", Some(&joints))], 1),
+            heading(
+                AverageRecall(1),
+                &[(Box, Some(&boxes)), (Keypoint, Some(&joints))]
+            ),
             "AR @ 10 / 20"
         );
         assert_eq!(
-            recall_heading(&[("Boxes", Some(&boxes)), ("Masks", Some(&boxes))], 2),
+            heading(
+                AverageRecall(2),
+                &[(Box, Some(&boxes)), (Mask, Some(&boxes))]
+            ),
             "AR @ 300"
         );
-        assert_eq!(recall_heading(&[("Boxes", None)], 0), "AR by detection cap");
+        assert_eq!(
+            heading(AverageRecall(0), &[(Box, None)]),
+            "AR by detection cap"
+        );
         boxes.available = false;
-        assert_eq!(cell_text(Some(&boxes), 6), "— @ 1");
-        assert_eq!(cell_text(None, 6), "—");
-        assert_eq!(cell_text(Some(&joints), 0), "0.5000");
+        assert_eq!(cell_text(Some(&boxes), AverageRecall(0)), "— @ 1");
+        assert_eq!(cell_text(None, AverageRecall(0)), "—");
+        assert_eq!(cell_text(Some(&joints), Ap), "0.4200");
     }
     #[test]
     fn unavailable_coco_values_are_missing_and_the_summary_has_twelve_rows() {
-        assert_eq!(values(None), [None; 12]);
-        assert_eq!(ROW_NAMES.len(), 12);
-        assert_eq!(&ROW_NAMES[3..6], &["AP small", "AP medium", "AP large"]);
+        let expected = [
+            Ap,
+            Ap50,
+            Ap75,
+            AreaAp(0),
+            AreaAp(1),
+            AreaAp(2),
+            AverageRecall(0),
+            AverageRecall(1),
+            AverageRecall(2),
+            AreaAr(0),
+            AreaAr(1),
+            AreaAr(2),
+        ];
+        assert!(table_fields(true).eq(expected));
+        let unavailable = table_fields(false).collect::<Vec<_>>();
+        assert_eq!(unavailable.len(), 10);
+        assert_eq!(
+            unavailable
+                .iter()
+                .filter(|f| matches!(f, AverageRecall(_)))
+                .count(),
+            1
+        );
+        assert!(
+            unavailable
+                .iter()
+                .all(|field| cell_text(None, *field) == "—")
+        );
+        assert_eq!(
+            unavailable
+                .iter()
+                .map(|f| heading(*f, &[]))
+                .collect::<Vec<_>>(),
+            [
+                "AP 50:95",
+                "AP50",
+                "AP75",
+                "AP small",
+                "AP medium",
+                "AP large",
+                "AR by detection cap",
+                "AR small",
+                "AR medium",
+                "AR large"
+            ]
+        );
+    }
+    #[test]
+    fn validation_table_presents_each_reported_task_and_its_recall_caps() {
+        use iced::advanced::{Layout, layout, renderer::Headless, widget};
+        use iced::{Rectangle, Size};
+        #[derive(Default)]
+        struct Table {
+            text: Vec<String>,
+            oks_ap: Option<Rectangle>,
+        }
+        impl widget::Operation for Table {
+            fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
+                visit(self);
+            }
+            fn text(&mut self, _: Option<&widget::Id>, _: Rectangle, text: &str) {
+                self.text.push(text.into());
+            }
+            fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
+                if id == Some(&widget::Id::new("validate.results.oks.ap")) {
+                    self.oks_ap = Some(bounds);
+                }
+            }
+        }
+
+        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            Default::default(),
+            Some("wgpu"),
+        ))
+        .expect("validation results require the container renderer");
+        let mut model = crate::view_model::test_support::bootstrapped();
+        let mut summary = crate::view::metrics::tests::evaluation();
+        let mut masks = summary.bbox.clone();
+        masks.detectionlimits = [2, 25, 400];
+        masks.averagerecall[1] = None;
+        let mut joints = summary.bbox.clone();
+        joints.detectionlimits = [20; 3];
+        joints.available = false;
+        let size = Size::new(900.0, 500.0);
+        for (populated, mask, oks) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+            (true, true, true),
+        ] {
+            summary.mask = mask.then(|| masks.clone());
+            summary.keypoint = oks.then(|| joints.clone());
+            model.workflow.validation.as_mut().unwrap().metrics =
+                populated.then(|| summary.clone());
+            let mut element = view::<()>(&model);
+            let mut tree = widget::Tree::new(&element);
+            let node = element.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(size, size),
+            );
+            let mut table = Table::default();
+            element
+                .as_widget_mut()
+                .operate(&mut tree, Layout::new(&node), &renderer, &mut table);
+            let has = |label: &str| table.text.iter().any(|text| text == label);
+            assert!(has("Boxes"));
+            assert_eq!(has("Masks"), mask);
+            assert_eq!(has("OKS"), oks);
+            assert_eq!(table.oks_ap.is_some(), oks);
+            if let Some(cell) = table.oks_ap {
+                let columns = if mask { 4.0 } else { 3.0 };
+                assert!((cell.width - (size.width - 16.0) / columns).abs() < 1.0);
+            }
+            assert_eq!(has("AR by detection cap"), !populated);
+            assert_eq!(has("0.4000 @ 10"), populated);
+            assert_eq!(has("— @ 25"), mask);
+            assert_eq!(has("— @ 20"), oks);
+            if mask && oks {
+                assert!(has("AR @ 1 / 2 / 20"));
+                assert!(has("AR @ 10 / 25 / 20"));
+                assert!(has("AR @ 300 / 400 / 20"));
+            }
+        }
     }
 }

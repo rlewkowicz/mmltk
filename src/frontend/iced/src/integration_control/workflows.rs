@@ -1,4 +1,6 @@
 //! Real model workflows driven through the packaged Iced interface.
+pub(super) mod chart_grid;
+use chart_grid::Selection as ChartSelection;
 pub(super) mod keypoints;
 pub(super) mod live_review;
 pub(super) mod live_screen;
@@ -127,9 +129,9 @@ pub(super) enum Step {
     Trained,
     NoImageWorkspace,
     TrainAspect,
-    ChartBounds,
-    ChartTile(u8),
-    ChartTilePage(u8),
+    ChartPlot(ChartSelection, usize, usize),
+    ChartGrid(ChartSelection, usize, usize),
+    ChartNextPage(ChartSelection, usize, usize),
     ChartFirstPage,
     ChartLegend,
     ChartLegendPending,
@@ -149,8 +151,6 @@ pub(super) enum Step {
     ChartAway,
     ChartReturn,
     ExpandChart,
-    ExpandedBounds,
-    ExpandedChart,
     ChartWheel(u8, bool),
     ChartWheelPending(u8, bool),
     ChartWheelSettle(u8, bool),
@@ -163,9 +163,6 @@ pub(super) enum Step {
     AdditionalGroup(u8),
     AdditionalToggle(u8),
     PerformanceGroup,
-    PerformanceBounds,
-    AllChartPage(u8),
-    AllChartTile(u8),
     PerformancePage(u8),
     PerformanceToggle(u8),
     PerformanceClose,
@@ -262,7 +259,8 @@ pub(super) struct State {
     gpu_target: i32,
     precision_original: Option<crate::generated::ComputePrecision>,
     gpu_revision: u64,
-    chart_bounds: Rectangle,
+    chart_page: usize,
+    performance_pages: [Option<usize>; chart_grid::PERFORMANCE.len()],
     chart_view: Option<crate::view::metrics::ChartView>,
     chart_sequence: Option<u64>,
     wheel_y: f32,
@@ -2324,6 +2322,88 @@ impl State {
         true
     }
 
+    pub(super) fn chart_grid_measured(
+        &mut self,
+        driver: &mut Driver,
+        mut grid: chart_grid::Observation,
+    ) {
+        let Phase::Workflows(Step::ChartGrid(selection, page, first)) = driver.phase else {
+            return;
+        };
+        let expected = selection.expected();
+        // At least 280 logical pixels per chart, with a Fluent gap between columns.
+        let columns = if selection == ChartSelection::Expanded
+            || grid.plot.width < 560.0 + crate::fluent_theme::CONTROL_GAP
+        {
+            1
+        } else {
+            2
+        };
+        reporting::emit(|sink| {
+            let stage = format!("{selection:?} page {page}");
+            let record = |id: &str, bounds: Rectangle| {
+                sink.record(
+                    "integration.chart_grid",
+                    id,
+                    &stage,
+                    [bounds.x, bounds.y, bounds.width, bounds.height].map(f64::from),
+                )
+            };
+            record("train.metrics.plot", grid.plot);
+            for (name, tile) in &grid.tiles {
+                record(&format!("train.metrics.chart.{name}"), *tile);
+            }
+        });
+        if let Err(error) = grid.check(&expected[first..], columns) {
+            driver.fail(&error);
+            return;
+        }
+        let end = first + grid.tiles.len();
+        let more = end < expected.len();
+        if !grid.pages.iter().copied().eq(0..grid.pages.len())
+            || (more || page > 0) && !grid.pages.contains(&page)
+            || more != grid.pages.contains(&(page + 1))
+        {
+            driver.fail("Chart page controls disagree with the measured chart selection");
+            return;
+        }
+        self.chart_page = page;
+        for (offset, (name, tile)) in grid.tiles.iter().enumerate() {
+            if selection == ChartSelection::Expanded {
+                completed(
+                    "chart_expanded",
+                    [tile.width as f64, tile.height as f64, 0.0, 0.0],
+                );
+                continue;
+            }
+            let index = first + offset;
+            let tag = if selection == ChartSelection::All {
+                "all_chart_tile"
+            } else {
+                "chart_tile"
+            };
+            completed(
+                &format!("{tag}_{index}"),
+                [index as f64, tile.width as f64, tile.height as f64, 0.0],
+            );
+            if let Some(index) = chart_grid::PERFORMANCE
+                .iter()
+                .position(|chart| *chart == name.as_str())
+            {
+                self.performance_pages[index] = Some(page);
+            }
+        }
+        driver.phase = Phase::Workflows(if more {
+            Step::ChartNextPage(selection, page + 1, end)
+        } else {
+            match selection {
+                ChartSelection::Defaults => Step::ChartFirstPage,
+                ChartSelection::All => Step::PerformancePage(0),
+                ChartSelection::Expanded => Step::ChartSettle(Retention::Expanded),
+            }
+        });
+    }
+
     fn chart_wheel_control(&self, expanded: bool) -> String {
         if expanded {
             self.chart_view.as_ref().unwrap().plot_area_control.clone()
@@ -2596,7 +2676,7 @@ impl State {
             if bounds.width <= 0.0 || bounds.height <= 0.0 {
                 driver.fail("Train workspace aspect selector is missing");
             } else {
-                driver.phase = Phase::Workflows(Step::ChartBounds);
+                driver.phase = Phase::Workflows(Step::ChartPlot(ChartSelection::Defaults, 0, 0));
             }
             return;
         }
@@ -2630,6 +2710,10 @@ impl State {
                 }
                 return;
             }
+            Step::ChartPlot(selection, page, first) => {
+                driver.phase = Phase::Workflows(Step::ChartGrid(selection, page, first));
+                return;
+            }
             Step::ChartLegend | Step::ChartPan => {
                 driver.phase = Phase::Workflows(if step == Step::ChartLegend {
                     Step::ChartLegendPending
@@ -2641,17 +2725,6 @@ impl State {
                 if !widget_ops::chart_input(Some(input), step == Step::ChartPan) {
                     driver.fail("Chart pointer dispatch failed");
                 }
-                return;
-            }
-            Step::ChartBounds | Step::ExpandedBounds | Step::PerformanceBounds => {
-                self.chart_bounds = bounds;
-                driver.phase = Phase::Workflows(if step == Step::PerformanceBounds {
-                    Step::AllChartPage(0)
-                } else if step == Step::ExpandedBounds {
-                    Step::ExpandedChart
-                } else {
-                    Step::ChartTile(0)
-                });
                 return;
             }
             Step::ChartWheel(index, expanded) => {
@@ -2697,78 +2770,6 @@ impl State {
                 });
                 return;
             }
-            Step::ChartTile(_) | Step::AllChartTile(_) | Step::ExpandedChart => {
-                let index = if let Step::ChartTile(index) | Step::AllChartTile(index) = step {
-                    index
-                } else {
-                    0
-                };
-                let region = self.chart_bounds;
-                if bounds.x < region.x - 1.0
-                    || bounds.y < region.y - 1.0
-                    || bounds.x + bounds.width > region.x + region.width + 1.0
-                    || bounds.y + bounds.height > region.y + region.height + 1.0
-                {
-                    driver.fail("Training chart extends outside its workspace");
-                    return;
-                }
-                if step == Step::ExpandedChart {
-                    if (bounds.width - region.width).abs() > 2.0
-                        || (bounds.height - region.height).abs() > 2.0
-                    {
-                        driver.fail("Expanded chart does not fill its workspace");
-                        return;
-                    }
-                    completed(
-                        "chart_expanded",
-                        [bounds.width as f64, bounds.height as f64, 0.0, 0.0],
-                    );
-                    driver.phase = Phase::Workflows(Step::ChartSettle(Retention::Expanded));
-                } else {
-                    let columns = crate::view::metrics::Component::plot_columns(region.width);
-                    let gap = crate::fluent_theme::CONTROL_GAP;
-                    let tile_width = (region.width - gap * (columns - 1) as f32) / columns as f32;
-                    let expected_x =
-                        region.x + (usize::from(index) % columns) as f32 * (tile_width + gap);
-                    if (bounds.width - tile_width).abs() > 1.0
-                        || (bounds.x - expected_x).abs() > 1.0
-                    {
-                        driver.fail("Training chart does not occupy its reading-order column");
-                        return;
-                    }
-                    if matches!(step, Step::AllChartTile(_)) {
-                        completed(
-                            &format!("all_chart_tile_{index}"),
-                            [index as f64, bounds.width as f64, bounds.height as f64, 0.0],
-                        );
-                        driver.phase = Phase::Workflows(
-                            if usize::from(index) + 1 < crate::view::metrics::Chart::ALL.len() {
-                                Step::AllChartPage(index + 1)
-                            } else {
-                                Step::PerformancePage(0)
-                            },
-                        );
-                        return;
-                    }
-                    completed(
-                        &format!("chart_tile_{index}"),
-                        [index as f64, bounds.width as f64, bounds.height as f64, 0.0],
-                    );
-                    driver.phase = Phase::Workflows(
-                        if (index as usize + 1)
-                            < crate::view::metrics::Chart::ALL
-                                .into_iter()
-                                .filter(|chart| chart.main())
-                                .count()
-                        {
-                            Step::ChartTilePage(index + 1)
-                        } else {
-                            Step::ChartFirstPage
-                        },
-                    );
-                }
-                return;
-            }
             _ => {}
         }
         driver
@@ -2778,7 +2779,11 @@ impl State {
         // the checkbox square so hide/show exercises the toggle itself.
         let bounds = if matches!(
             step,
-            Step::ChartHide | Step::ChartShow | Step::GpuSelect(..)
+            Step::ChartHide
+                | Step::ChartShow
+                | Step::AdditionalToggle(_)
+                | Step::PerformanceToggle(_)
+                | Step::GpuSelect(..)
         ) {
             Rectangle {
                 width: bounds.width.min(bounds.height),
@@ -2911,12 +2916,14 @@ impl State {
         driver.phase = Phase::Workflows(match step {
             Step::GpuSelect(feature, _) => Step::GpuReady(feature),
             Step::PrecisionSelect(feature, stage) => Step::PrecisionReady(feature, stage),
-            Step::ExpandChart => Step::ExpandedBounds,
+            Step::ExpandChart => Step::ChartPlot(ChartSelection::Expanded, 0, 0),
             Step::BackToCharts => Step::ChartSettle(Retention::Back),
-            Step::ChartTilePage(index) => Step::ChartTile(index),
-            Step::AllChartPage(index) => Step::AllChartTile(index),
+            Step::ChartNextPage(selection, page, first) => Step::ChartPlot(selection, page, first),
             Step::ChartFirstPage => Step::ChartLegend,
-            Step::PerformancePage(index) => Step::PerformanceExpand(index),
+            Step::PerformancePage(index) => {
+                self.chart_page = self.performance_pages[index as usize].unwrap();
+                Step::PerformanceExpand(index)
+            }
             Step::ChartSelector => Step::ChartHide,
             Step::ChartHide => Step::ChartSettle(Retention::Hidden),
             Step::ChartShow => Step::ChartCloseSelector,
@@ -2930,23 +2937,15 @@ impl State {
             Step::AdditionalToggle(_) => Step::PerformanceGroup,
             Step::PerformanceGroup => Step::PerformanceToggle(0),
             Step::PerformanceToggle(index)
-                if (index as usize + 1)
-                    < crate::view::metrics::Chart::ALL
-                        .into_iter()
-                        .filter(|chart| chart.performance())
-                        .count() =>
+                if (index as usize + 1) < chart_grid::PERFORMANCE.len() =>
             {
                 Step::PerformanceToggle(index + 1)
             }
             Step::PerformanceToggle(_) => Step::PerformanceClose,
-            Step::PerformanceClose => Step::PerformanceBounds,
+            Step::PerformanceClose => Step::ChartPlot(ChartSelection::All, 0, 0),
             Step::PerformanceExpand(index) => Step::Pixels(Picture::Performance, index),
             Step::PerformanceBack(index)
-                if (index as usize + 1)
-                    < crate::view::metrics::Chart::ALL
-                        .into_iter()
-                        .filter(|chart| chart.performance())
-                        .count() =>
+                if (index as usize + 1) < chart_grid::PERFORMANCE.len() =>
             {
                 Step::PerformancePage(index + 1)
             }
@@ -3662,44 +3661,42 @@ impl State {
                 driver,
                 crate::view::navigation::stable_id(FeatureId::Train),
             ),
-            Step::ChartBounds | Step::ExpandedBounds | Step::PerformanceBounds => {
-                self.workflow_control(widgets, driver, "train.metrics.plot")
+            Step::ChartPlot(..) => self.workflow_control(widgets, driver, "train.metrics.plot"),
+            Step::ChartGrid(..) => {
+                if !widgets.begin_location() {
+                    return Task::none();
+                }
+                let generation = driver.generation;
+                widget_ops::after_presentation(()).then(move |_| {
+                    iced::advanced::widget::operate(chart_grid::Observation::default()).map(
+                        move |observed| {
+                            RootMessage::Integration(super::Message::Scoped {
+                                generation,
+                                receipt: None,
+                                message: Box::new(super::Message::ChartGridMeasured(observed)),
+                            })
+                        },
+                    )
+                })
             }
-            Step::ChartTilePage(_)
-            | Step::AllChartPage(_)
-            | Step::ChartFirstPage
-            | Step::PerformancePage(_) => {
-                use crate::view::metrics::{Chart, Component};
-                let count = Chart::ALL.into_iter().filter(|chart| chart.main()).count();
-                let (position, total, next) = match step {
-                    Step::AllChartPage(index) => (
-                        usize::from(index),
-                        Chart::ALL.len(),
-                        Step::AllChartTile(index),
-                    ),
-                    Step::ChartTilePage(index) => {
-                        (usize::from(index), count, Step::ChartTile(index))
+            Step::ChartNextPage(_, page, _) => {
+                self.workflow_control(widgets, driver, format!("train.metrics.page.{page}"))
+            }
+            Step::ChartFirstPage | Step::PerformancePage(_) => {
+                let (page, next) = match step {
+                    Step::PerformancePage(index) => {
+                        let Some(page) = self.performance_pages[index as usize] else {
+                            driver.fail("Performance chart was absent from all observed pages");
+                            return Task::none();
+                        };
+                        (page, Step::PerformanceExpand(index))
                     }
-                    Step::PerformancePage(index) => (
-                        Chart::ALL.len() - 2 + usize::from(index),
-                        Chart::ALL.len(),
-                        Step::PerformanceExpand(index),
-                    ),
-                    _ => (0, count, Step::ChartLegend),
+                    _ => (0, Step::ChartLegend),
                 };
-                let capacity =
-                    Component::page_capacity(self.chart_bounds.width, self.chart_bounds.height);
-                if total <= capacity
-                    || matches!(step, Step::ChartTilePage(_) | Step::AllChartPage(_))
-                        && position % capacity != 0
-                {
+                if page == self.chart_page {
                     self.workflow_step(driver, next)
                 } else {
-                    self.workflow_control(
-                        widgets,
-                        driver,
-                        format!("train.metrics.page.{}", position / capacity),
-                    )
+                    self.workflow_control(widgets, driver, format!("train.metrics.page.{page}"))
                 }
             }
             Step::AdditionalGroup(index) => self.workflow_control(
@@ -3723,27 +3720,8 @@ impl State {
             Step::PerformanceGroup => {
                 self.workflow_control(widgets, driver, "train.metrics.group.Performance")
             }
-            Step::AllChartTile(index) => self.workflow_control(
-                widgets,
-                driver,
-                format!(
-                    "train.metrics.chart.{:?}",
-                    crate::view::metrics::Chart::ALL[usize::from(index)]
-                ),
-            ),
-            Step::ChartTile(index) => {
-                let chart = crate::view::metrics::Chart::ALL
-                    .into_iter()
-                    .filter(|chart| chart.main())
-                    .nth(index as usize)
-                    .unwrap();
-                self.workflow_control(widgets, driver, format!("train.metrics.chart.{chart:?}"))
-            }
             Step::ExpandChart => {
                 self.workflow_control(widgets, driver, "train.metrics.expand.Loss")
-            }
-            Step::ExpandedChart => {
-                self.workflow_control(widgets, driver, "train.metrics.chart.Loss")
             }
             Step::BackToCharts => self.workflow_control(widgets, driver, "train.metrics.back"),
             Step::ChartAspect(index) => {
@@ -3792,17 +3770,13 @@ impl State {
                 self.workflow_control(widgets, driver, "train.metrics.charts")
             }
             Step::PerformanceToggle(index) | Step::PerformanceExpand(index) => {
-                let chart = crate::view::metrics::Chart::ALL
-                    .into_iter()
-                    .filter(|chart| chart.performance())
-                    .nth(index as usize)
-                    .unwrap();
+                let chart = chart_grid::PERFORMANCE[index as usize];
                 let action = if matches!(step, Step::PerformanceToggle(_)) {
                     "visible"
                 } else {
                     "expand"
                 };
-                self.workflow_control(widgets, driver, format!("train.metrics.{action}.{chart:?}"))
+                self.workflow_control(widgets, driver, format!("train.metrics.{action}.{chart}"))
             }
             Step::PerformanceBack(_) => {
                 self.workflow_control(widgets, driver, "train.metrics.back")

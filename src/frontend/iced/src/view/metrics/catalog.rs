@@ -73,9 +73,6 @@ impl Chart {
             Self::Loss | Self::LearningRate | Self::Ap | Self::AverageRecall | Self::Confidence
         )
     }
-    pub fn performance(self) -> bool {
-        matches!(self, Self::Throughput | Self::Gpu)
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -123,7 +120,7 @@ pub(super) fn catalog() -> Vec<Metric> {
                 source: Source::Scalar(*field),
             }
         })
-        .partition(|metric| !metric.chart.performance());
+        .partition(|metric| metric.chart.group() != Group::Performance);
     let (mut keypoints, mut metrics): (Vec<_>, Vec<_>) = metrics.into_iter().partition(|metric| {
         matches!(
             metric.source,
@@ -287,19 +284,35 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 Chart::Loss,
+                Chart::LearningRate,
                 Chart::Ap,
                 Chart::AverageRecall,
-                Chart::Confidence,
-                Chart::LearningRate
+                Chart::Confidence
             ]
         );
-        assert_eq!(
-            Chart::ALL
-                .into_iter()
-                .filter(|chart| chart.performance())
-                .collect::<Vec<_>>(),
-            [Chart::Throughput, Chart::Gpu]
-        );
+        for (group, expected) in [
+            (
+                Group::Training,
+                &[Chart::Loss, Chart::LearningRate, Chart::Errors][..],
+            ),
+            (
+                Group::Evaluation,
+                &[
+                    Chart::Ap,
+                    Chart::AverageRecall,
+                    Chart::Confidence,
+                    Chart::Area,
+                ][..],
+            ),
+            (Group::Performance, &[Chart::Throughput, Chart::Gpu][..]),
+        ] {
+            assert!(
+                Chart::ALL
+                    .into_iter()
+                    .filter(|chart| chart.group() == group)
+                    .eq(expected.iter().copied())
+            );
+        }
     }
 
     #[test]

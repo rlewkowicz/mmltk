@@ -530,6 +530,12 @@ impl Requests {
                         }
                         #[cfg(target_arch = "wasm32")]
                         None if matches!(message, Message::StatusExercised { .. }) => true,
+                        None if matches!(message, Message::ChartGridMeasured(_)) => {
+                            matches!(
+                                driver.phase,
+                                Phase::Workflows(super::workflows::Step::ChartGrid(..))
+                            )
+                        }
                         None if matches!(message, Message::TrainingFixture(_)) => {
                             matches!(driver.phase, Phase::Workflows(_))
                         }
