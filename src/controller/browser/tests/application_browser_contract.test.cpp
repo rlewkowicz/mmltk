@@ -1,6 +1,7 @@
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "src/frameworks/reflection/record_projection.h"
 #include "src/controller/contracts/application_systems.h"
+#include "src/controller/contracts/source_selection.h"
 #include "src/controller/browser/application_schema.h"
 #include "src/controller/browser/application_workspace_abi_emitter.h"
 #include "src/controller/browser/application_materializer.h"
@@ -812,8 +813,8 @@ TEST_CASE("closed application categories discover nested reflected declarations 
 TEST_CASE("annotation fingerprints preserve encoded identifiers typed values and order", "[controller][browser][reflection]") {
  namespace policy = mmltk::frameworks::reflection;
  using Annotations = policy::MaterializedAnnotations<policy::Minimum<std::int32_t>{-2}, policy::Maximum<std::uint16_t>{7U}, policy::Finite{}, policy::MinBytes{1U}, policy::MaxBytes{8U},
-  policy::MaxItems{3U}, policy::Presentation<policy::PresentationKind::Norm>{}, policy::RuntimeDestination{}>;
- STATIC_REQUIRE(Annotations::annotation_count == 8U);
+  policy::MaxItems{3U}, policy::Presentation<policy::PresentationKind::Norm>{}, policy::RuntimeDestination{}, contracts::PredictionSourcePath{contracts::SourceKind::VideoFile}>;
+ STATIC_REQUIRE(Annotations::annotation_count == 9U);
  application_schema_detail::FingerprintSink actual;
  application_schema_detail::append_annotations<Annotations>(actual);
  application_schema_detail::FingerprintSink expected;
@@ -833,6 +834,8 @@ TEST_CASE("annotation fingerprints preserve encoded identifiers typed values and
  expected.append("A");
  expected.append_number(std::uint8_t{5U});
  expected.append("A");
+ expected.append("A");
+ expected.append_number(std::uint8_t{4U});
  CHECK(actual.words() == expected.words());
 }
 TEST_CASE("protocol-17 fingerprint is deterministic and covers stable composition identity", "[controller][browser][reflection]") {
@@ -1277,6 +1280,38 @@ TEST_CASE("reflected recipe overrides resolve and clear independently in each se
  r::reset_train_recipe(scopes.global);
  CHECK(scopes.global == global);
  CHECK(scopes.model == model);
+}
+TEST_CASE("Prediction source fields resolve their own settings dialogs", "[controller][browser][reflection][dialog][predict]") {
+ using contracts::SourceKind;
+ struct SourceField {
+  SourceKind kind;
+  std::string_view path;
+  std::uint64_t id;
+ };
+ constexpr std::array expected{
+  SourceField{SourceKind::CompiledDataset, "workflows.predict.source.compiled_path", 13983369556148956396ULL},
+  SourceField{SourceKind::SingleImage, "workflows.predict.source.single_image_path", 8479137234372904519ULL},
+  SourceField{SourceKind::VideoFile, "workflows.predict.source.video_file_path", 8537909668349541807ULL},
+ };
+ std::size_t index = 0U;
+ VisitPredictionSourceSettings([&]<SourceKind Kind, auto Path>() {
+  constexpr auto path = mmltk::frameworks::reflection::reflected_member_path<contracts::GuiSettingsState, Path>();
+  constexpr auto id = application_settings_field_stable_id(path.view());
+  REQUIRE(index < expected.size());
+  CHECK(Kind == expected[index].kind);
+  CHECK(path.view() == expected[index].path);
+  CHECK(id == expected[index].id);
+  const auto target = services::FileDialogTarget{services::SettingsFieldTarget{id}};
+  const auto resolved = services::file_dialog_catalog().resolve({.target = target});
+  REQUIRE(resolved);
+  CHECK(resolved->target == target);
+  CHECK(resolved->descriptor.field_path.view() == path.view());
+  CHECK(resolved->descriptor.workflows.allows(contracts::FeatureId::Predict));
+  CHECK_FALSE(resolved->descriptor.defer_apply());
+  CHECK(resolved->descriptor.mode == contracts::FileDialogMode::OpenFile);
+  ++index;
+ });
+ CHECK(index == expected.size());
 }
 TEST_CASE("custom model dialogs derive from the canonical compatibility catalog", "[controller][browser][reflection][dialog][model]") {
  const auto entries = services::file_dialog_catalog().entries();

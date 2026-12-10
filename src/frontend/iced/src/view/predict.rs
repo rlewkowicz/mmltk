@@ -1,11 +1,24 @@
 pub(crate) mod output;
 use crate::fluent_theme::Element;
-use crate::generated::SourceKind;
+use crate::generated::{self, SourceKind};
 use crate::presentation_surface::Surface;
 use crate::view::shared::controls;
 use crate::view::workflow::overlay_controls::{self, KeypointSettingsMessage};
 use crate::view_model::ApplicationModel;
 use iced::widget::column;
+
+type SourcePathEdit =
+    fn(&mut generated::GuiSettingsState, String) -> generated::SettingsValueUpdate;
+
+fn source_labels(kind: SourceKind) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        SourceKind::CompiledDataset => ("Dataset", "Compiled dataset", "predict.source.compiled"),
+        SourceKind::SingleImage => ("Image", "Image file", "predict.source.image"),
+        SourceKind::VideoFile => ("Video", "Video file", "predict.source.video"),
+        SourceKind::ImageFolder => ("Folder", "Image directory", "predict.source.folder"),
+        SourceKind::VideoStream => ("Stream", "Video stream", "predict.source.stream"),
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -24,9 +37,7 @@ pub enum Message {
     ThresholdChanged(f32),
     KeypointSettings(KeypointSettingsMessage),
     SourceChanged(crate::generated::SourceKind),
-    CompiledPathChanged(String),
-    ImagePathChanged(String),
-    VideoPathChanged(String),
+    SourcePathChanged(SourcePathEdit, String),
     DialogRequested(u64),
     Workspace(crate::view::workspace::Message),
 }
@@ -84,15 +95,8 @@ impl Component {
             .map(|snapshot| &snapshot.operation);
         let source = draft.map(|value| value.source.kind);
         let mut source_choices = controls::grid(94.0, 3);
-        for (kind, label, id) in [
-            (
-                SourceKind::CompiledDataset,
-                "Dataset",
-                "predict.source.compiled",
-            ),
-            (SourceKind::SingleImage, "Image", "predict.source.image"),
-            (SourceKind::VideoFile, "Video", "predict.source.video"),
-        ] {
+        for &kind in generated::PREDICTION_SOURCE_KINDS {
+            let (label, _, id) = source_labels(kind);
             source_choices = source_choices.push(controls::selected_cell(
                 id,
                 label,
@@ -100,30 +104,14 @@ impl Component {
                 settings_edit_available.then_some(Message::SourceChanged(kind)),
             ));
         }
-        let active_path = draft.and_then(|value| {
-            let (label, field, path, change): (_, _, _, fn(String) -> Message) =
-                match value.source.kind {
-                    SourceKind::CompiledDataset => (
-                        "Compiled dataset",
-                        crate::generated::constraint_workflowspredictsourcecompiledpath(),
-                        &value.source.compiledpath,
-                        Message::CompiledPathChanged,
-                    ),
-                    SourceKind::SingleImage => (
-                        "Image file",
-                        crate::generated::constraint_workflowspredictsourcesingleimagepath(),
-                        &value.source.singleimagepath,
-                        Message::ImagePathChanged,
-                    ),
-                    SourceKind::VideoFile => (
-                        "Video file",
-                        crate::generated::constraint_workflowspredictsourcevideofilepath(),
-                        &value.source.videofilepath,
-                        Message::VideoPathChanged,
-                    ),
-                    _ => return None,
-                };
-            let id = field.stable_field_id;
+        let active_field = settings.draft.as_ref().and_then(|state| {
+            let kind = state.workflows.predict.source.kind;
+            generated::prediction_source_field(state, kind).map(|field| (kind, field))
+        });
+        let unsupported = source.is_some() && active_field.is_none();
+        let active_path = active_field.map(|(kind, field)| {
+            let (_, label, _) = source_labels(kind);
+            let id = field.constraint.stable_field_id;
             let browse = model
                 .workflow
                 .dialogs(crate::generated::FeatureId::Predict)
@@ -137,19 +125,19 @@ impl Component {
                     )
                     .id(format!("dialog.{id}"))
                 });
-            Some(iced::widget::keyed_column([(
+            iced::widget::keyed_column([(
                 id,
                 column![crate::view::workflow::fields::text_field(
                     label,
                     id,
-                    path,
+                    field.value,
                     settings_edit_available,
-                    change
+                    move |value| Message::SourcePathChanged(field.edit, value)
                 )]
                 .push_maybe(browse)
                 .spacing(crate::view::workflow::FIELD_SPACING)
                 .into(),
-            )]))
+            )])
         });
         let setup: Element<'a, Message> = column![
             self.model_card
@@ -189,15 +177,10 @@ impl Component {
                     column![
                         source_choices,
                         active_path,
-                        source
-                            .is_some_and(|kind| matches!(
-                                kind,
-                                SourceKind::ImageFolder | SourceKind::VideoStream
-                            ))
-                            .then(
-                                || iced::widget::text("Select a supported prediction source")
-                                    .size(12)
-                            ),
+                        unsupported.then(|| iced::widget::text(
+                            "Select a supported prediction source"
+                        )
+                        .size(12)),
                         crate::view::shared::disclosure(
                             "predict.resampling",
                             draft.is_some_and(|value| value.source.kind
@@ -483,19 +466,9 @@ impl Component {
                     crate::generated::edit_workflowspredictsourcekind(draft, value)
                 })?,
             ),
-            Message::CompiledPathChanged(value) => Outcome::SettingsEdited(
+            Message::SourcePathChanged(edit, value) => Outcome::SettingsEdited(
                 settings.edit(crate::view::settings::EditCadence::Debounced, |draft| {
-                    crate::generated::edit_workflowspredictsourcecompiledpath(draft, value)
-                })?,
-            ),
-            Message::ImagePathChanged(value) => Outcome::SettingsEdited(
-                settings.edit(crate::view::settings::EditCadence::Debounced, |draft| {
-                    crate::generated::edit_workflowspredictsourcesingleimagepath(draft, value)
-                })?,
-            ),
-            Message::VideoPathChanged(value) => Outcome::SettingsEdited(
-                settings.edit(crate::view::settings::EditCadence::Debounced, |draft| {
-                    crate::generated::edit_workflowspredictsourcevideofilepath(draft, value)
+                    edit(draft, value)
                 })?,
             ),
             // CLEANUP-IGNORE: This local outcome mapping and adjacent test scaffolding have no shared product policy with Export.
@@ -522,12 +495,35 @@ mod tests {
         use crate::generated::{RgbResizeMethod, SourceKind};
         let mut settings = crate::view::settings::installed_settings_model();
         let mut component = Component::default();
+        let kinds = [
+            SourceKind::CompiledDataset,
+            SourceKind::SingleImage,
+            SourceKind::VideoFile,
+        ];
+        assert_eq!(generated::PREDICTION_SOURCE_KINDS, kinds);
+        let [dataset, image, video] = kinds.map(|kind| {
+            generated::prediction_source_field(settings.draft.as_ref().unwrap(), kind)
+                .unwrap()
+                .edit
+        });
         for change in [
-            Message::CompiledPathChanged("dataset.bin".into()),
-            Message::ImagePathChanged("image.png".into()),
-            Message::VideoPathChanged("video.mkv".into()),
+            Message::SourcePathChanged(dataset, "dataset.bin".into()),
+            Message::SourceChanged(SourceKind::SingleImage),
+            Message::SourcePathChanged(image, "draft.png".into()),
+            Message::SourceChanged(SourceKind::VideoFile),
+            Message::SourcePathChanged(image, "image.png".into()),
+            Message::SourcePathChanged(video, "video.mkv".into()),
         ] {
             component.update(&mut settings, None, change).unwrap();
+        }
+        for kind in [SourceKind::ImageFolder, SourceKind::VideoStream] {
+            component
+                .update(&mut settings, None, Message::SourceChanged(kind))
+                .unwrap();
+            assert!(
+                generated::prediction_source_field(settings.draft.as_ref().unwrap(), kind)
+                    .is_none()
+            );
         }
         for method in [
             RgbResizeMethod::TorchBilinear,

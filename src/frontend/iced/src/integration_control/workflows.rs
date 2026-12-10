@@ -206,24 +206,24 @@ pub(super) enum Step {
     Explore,
     Gallery,
     Predict,
-    Source(u8),
-    SourceReady(u8),
-    SourceFields(u8, u8),
-    SourceOptions(u8),
+    Source(SourceKind),
+    SourceReady(SourceKind),
+    SourceFields(SourceKind, usize, bool),
+    SourceOptions(SourceKind),
     ResizeMethod(u8),
     ResizeMethodReady(u8),
     InspectPrediction,
     InspectedPrediction,
-    SavingControl(u8),
-    SavingReady(u8),
-    PredictionReport(u8),
-    StartPredict(u8),
-    Predicting(u8),
-    WithoutMediaConfigure(u8),
-    WithoutMediaReady(u8),
-    StartWithoutMedia(u8),
-    WithoutMediaRunning(u8),
-    RestoreMedia(u8),
+    SavingControl(SourceKind),
+    SavingReady(SourceKind),
+    PredictionReport(SourceKind),
+    StartPredict(SourceKind),
+    Predicting(SourceKind),
+    WithoutMediaConfigure(SourceKind),
+    WithoutMediaReady(SourceKind),
+    StartWithoutMedia(SourceKind),
+    WithoutMediaRunning(SourceKind),
+    RestoreMedia(SourceKind),
     Pause,
     Paused,
     Resume,
@@ -1025,13 +1025,25 @@ fn validation_caption_patches(
     }
 }
 
-fn source(index: u8) -> SourceKind {
-    match index {
-        0 => SourceKind::CompiledDataset,
-        1 => SourceKind::SingleImage,
-        _ => SourceKind::VideoFile,
-    }
-}
+// Independent rendered contract: selector, numeric editor identity and corresponding browse button.
+const PREDICTION_SOURCES: [(SourceKind, &str, u64); 3] = [
+    (
+        SourceKind::CompiledDataset,
+        "predict.source.compiled",
+        13_983_369_556_148_956_396,
+    ),
+    (
+        SourceKind::SingleImage,
+        "predict.source.image",
+        8_479_137_234_372_904_519,
+    ),
+    (
+        SourceKind::VideoFile,
+        "predict.source.video",
+        8_537_909_668_349_541_807,
+    ),
+];
+
 fn control(
     widgets: &mut widget_ops::RevealState,
     driver: &mut Driver,
@@ -2474,8 +2486,8 @@ impl State {
                     Picture::Detail if self.validation_original < 2 => Step::ValidationOriginal,
                     Picture::Detail => Step::CloseSample,
                     Picture::Gallery => Step::Predict,
-                    Picture::Compiled => Step::Source(1),
-                    Picture::Image => Step::Source(2),
+                    Picture::Compiled => Step::Source(SourceKind::SingleImage),
+                    Picture::Image => Step::Source(SourceKind::VideoFile),
                     Picture::Video => Step::Restart,
                     Picture::Stop => Step::Export,
                     Picture::Theme => Step::Pixels(Picture::Progress, 4),
@@ -2557,15 +2569,18 @@ impl State {
             });
             return;
         }
-        if let Step::SourceFields(source, field) = step {
-            if (bounds.width > 0.0 && bounds.height > 0.0) != (source == field) {
-                driver.fail("Prediction must show exactly the selected source path field");
+        if let Step::SourceFields(kind, field, browse) = step {
+            if (bounds.width > 0.0 && bounds.height > 0.0) != (kind == PREDICTION_SOURCES[field].0)
+            {
+                driver.fail("Prediction must show only the selected path editor and browse target");
                 return;
             }
-            driver.phase = Phase::Workflows(if field == 2 {
-                Step::SourceOptions(source)
+            driver.phase = Phase::Workflows(if !browse {
+                Step::SourceFields(kind, field, true)
+            } else if field + 1 < PREDICTION_SOURCES.len() {
+                Step::SourceFields(kind, field + 1, false)
             } else {
-                Step::SourceFields(source, field + 1)
+                Step::SourceOptions(kind)
             });
             return;
         }
@@ -2956,14 +2971,14 @@ impl State {
             Step::ValidationLayer(detail, index) => Step::ValidationLayerReady(detail, index),
             Step::CloseSample => Step::ClosedSample,
             Step::Explore => Step::Gallery,
-            Step::Predict => Step::Source(0),
-            Step::Source(index) => Step::SourceReady(index),
+            Step::Predict => Step::Source(SourceKind::CompiledDataset),
+            Step::Source(kind) => Step::SourceReady(kind),
             Step::ResizeMethod(index) => Step::ResizeMethodReady(index),
             Step::InspectPrediction => Step::InspectedPrediction,
-            Step::SavingControl(index) => Step::SavingReady(index),
-            Step::PredictionReport(index) => Step::SavingReady(index),
-            Step::StartPredict(index) => Step::Predicting(index),
-            Step::StartWithoutMedia(index) => Step::WithoutMediaRunning(index),
+            Step::SavingControl(kind) => Step::SavingReady(kind),
+            Step::PredictionReport(kind) => Step::SavingReady(kind),
+            Step::StartPredict(kind) => Step::Predicting(kind),
+            Step::StartWithoutMedia(kind) => Step::WithoutMediaRunning(kind),
             Step::Pause => Step::Paused,
             Step::Resume => Step::VideoEnd,
             Step::Restart => Step::Restarted,
@@ -3022,7 +3037,7 @@ impl State {
         let entry = match step {
             Step::StartTrain => Some(FeatureId::Train),
             Step::StartValidate => Some(FeatureId::Validate),
-            Step::Source(0) => Some(FeatureId::Predict),
+            Step::Source(SourceKind::CompiledDataset) => Some(FeatureId::Predict),
             Step::PrepareExport => Some(FeatureId::Export),
             _ => None,
         };
@@ -4286,37 +4301,52 @@ impl State {
                 driver,
                 crate::view::navigation::stable_id(FeatureId::Predict),
             ),
-            Step::Source(index) if active == FeatureId::Predict && settled => self
-                .workflow_control(
-                    widgets,
-                    driver,
-                    [
-                        "predict.source.compiled",
-                        "predict.source.image",
-                        "predict.source.video",
-                    ][usize::from(index)],
-                ),
-            Step::SourceReady(index)
+            Step::Source(kind) if active == FeatureId::Predict && settled => {
+                let Some(&(_, selector, _)) =
+                    PREDICTION_SOURCES.iter().find(|entry| entry.0 == kind)
+                else {
+                    driver.fail("Unexpected prediction source in rendered scenario");
+                    return Task::none();
+                };
+                self.workflow_control(widgets, driver, selector)
+            }
+            Step::SourceReady(kind)
                 if settled
-                    && settings.draft.as_ref().is_some_and(|value| {
-                        value.workflows.predict.source.kind == source(index)
-                    }) =>
+                    && settings
+                        .draft
+                        .as_ref()
+                        .is_some_and(|value| value.workflows.predict.source.kind == kind) =>
             {
                 self.generation = prediction.map_or(0, |value| value.operation.generationfrontier);
                 self.saving_redraw_ready = true;
-                self.workflow_step(driver, Step::SourceFields(index, 0))
+                self.workflow_step(driver, Step::SourceFields(kind, 0, false))
             }
-            Step::SourceFields(_, field) if widgets.begin_location() => {
-                let id = [
-                    crate::generated::constraint_workflowspredictsourcecompiledpath(),
-                    crate::generated::constraint_workflowspredictsourcesingleimagepath(),
-                    crate::generated::constraint_workflowspredictsourcevideofilepath(),
-                ][usize::from(field)]
-                .stable_field_id;
-                locate(id.to_string(), driver.generation)
+            Step::SourceFields(_, index, browse) if widgets.begin_location() => {
+                let (kind, _, expected_id) = PREDICTION_SOURCES[index];
+                let Some(field) = settings
+                    .draft
+                    .as_ref()
+                    .and_then(|draft| crate::generated::prediction_source_field(draft, kind))
+                else {
+                    driver.fail("Prediction source has no projected settings field");
+                    return Task::none();
+                };
+                let id = field.constraint.stable_field_id;
+                if id != expected_id {
+                    driver.fail("Prediction source field lost its stable identity");
+                    return Task::none();
+                }
+                locate(
+                    if browse {
+                        format!("dialog.{id}")
+                    } else {
+                        id.to_string()
+                    },
+                    driver.generation,
+                )
             }
-            Step::SourceOptions(index) => {
-                if index == 1 {
+            Step::SourceOptions(kind) => {
+                if kind == SourceKind::SingleImage {
                     return self.workflow_step(driver, Step::ResizeMethod(0));
                 }
                 widget_ops::scroll_control_into_view(
@@ -4325,10 +4355,10 @@ impl State {
                 )
                 .chain(self.workflow_step(
                     driver,
-                    if index == 0 {
+                    if kind == SourceKind::CompiledDataset {
                         Step::InspectPrediction
                     } else {
-                        Step::SavingControl(index)
+                        Step::SavingControl(kind)
                     },
                 ))
             }
@@ -4372,7 +4402,7 @@ impl State {
                     "predict.card.output".into(),
                     AnnotationReveal::Control,
                 )
-                .chain(self.workflow_step(driver, Step::SavingControl(1)))
+                .chain(self.workflow_step(driver, Step::SavingControl(SourceKind::SingleImage)))
             }
             Step::InspectPrediction => {
                 self.inspection_revision = prediction.map_or(0, |value| value.revision);
@@ -4382,9 +4412,16 @@ impl State {
                 if prediction.is_some_and(|value| {
                     value.revision > self.inspection_revision
                         && !value.inspection.active
-                        && settings.draft.as_ref().is_some_and(|draft| {
-                            value.inspection.path == draft.workflows.predict.source.compiledpath
-                        })
+                        && settings
+                            .draft
+                            .as_ref()
+                            .and_then(|draft| {
+                                crate::generated::prediction_source_field(
+                                    draft,
+                                    SourceKind::CompiledDataset,
+                                )
+                            })
+                            .is_some_and(|field| value.inspection.path == field.value)
                 }) =>
             {
                 let count = settings.draft.as_ref().and_then(|draft| {
@@ -4394,18 +4431,18 @@ impl State {
                     driver.fail("prediction dataset saving inspection did not return the selected source count");
                     return Task::none();
                 }
-                self.workflow_step(driver, Step::SavingControl(0))
+                self.workflow_step(driver, Step::SavingControl(SourceKind::CompiledDataset))
             }
-            Step::SavingControl(index) => {
-                if index == 1 {
-                    self.workflow_step(driver, Step::SavingReady(index))
+            Step::SavingControl(kind) => {
+                if kind == SourceKind::SingleImage {
+                    self.workflow_step(driver, Step::SavingReady(kind))
                 } else if !std::mem::take(&mut self.saving_redraw_ready) {
                     Task::none()
                 } else {
                     self.workflow_control(
                         widgets,
                         driver,
-                        if index == 0 {
+                        if kind == SourceKind::CompiledDataset {
                             "predict.save.percent"
                         } else {
                             "predict.save.video.full"
@@ -4416,40 +4453,45 @@ impl State {
             Step::PredictionReport(_) => {
                 self.workflow_control(widgets, driver, "predict.save.json")
             }
-            Step::SavingReady(index) if settled => {
+            Step::SavingReady(kind) if settled => {
                 let Some(draft) = settings.draft.as_ref() else {
                     return Task::none();
                 };
-                if index < 2 && draft.workflows.predict.writereportjson {
-                    return self.workflow_step(driver, Step::PredictionReport(index));
+                if kind != SourceKind::VideoFile && draft.workflows.predict.writereportjson {
+                    return self.workflow_step(driver, Step::PredictionReport(kind));
                 }
                 let saving = &draft.workflows.predict.saving;
-                let valid = match index {
-                    0 => {
+                let valid = match kind {
+                    SourceKind::CompiledDataset => {
                         saving.compiledenabled
                             && saving.compiledmode
                                 == crate::generated::PredictionCompiledSampling::Percent
                             && saving.compiledpercent == 10
                     }
-                    1 => saving.singleenabled,
-                    _ => {
+                    SourceKind::SingleImage => saving.singleenabled,
+                    SourceKind::VideoFile => {
                         saving.videoenabled
                             && saving.videomode == crate::generated::PredictionVideoSaving::Full
                     }
+                    _ => false,
                 };
                 if !valid {
                     driver.fail("prediction saving controls did not preserve source defaults");
                     return Task::none();
                 }
                 reporting::emit(|sink| {
+                    let scenario = PREDICTION_SOURCES
+                        .iter()
+                        .position(|entry| entry.0 == kind)
+                        .unwrap();
                     sink.record(
                         "integration.prediction.saving",
                         "",
                         "source-default",
-                        [f64::from(index), 1.0, 0.0, 0.0],
+                        [scenario as f64, 1.0, 0.0, 0.0],
                     )
                 });
-                self.workflow_step(driver, Step::StartPredict(index))
+                self.workflow_step(driver, Step::StartPredict(kind))
             }
             Step::StartPredict(_) | Step::Restart
                 if settings.draft.as_ref().is_some_and(|draft| {
@@ -4458,18 +4500,18 @@ impl State {
             {
                 self.workflow_control(widgets, driver, primary(FeatureId::Predict))
             }
-            Step::Predicting(index)
+            Step::Predicting(kind)
                 if prediction
                     .is_some_and(|value| value.operation.generationfrontier > self.generation) =>
             {
                 let snapshot = prediction.unwrap();
-                if index == 2 {
+                if kind == SourceKind::VideoFile {
                     if snapshot.operation.active && snapshot.operation.progress.completed >= 2 {
                         self.video_index = snapshot.operation.progress.completed;
                         return self.workflow_step(driver, Step::Pause);
                     }
                 } else if success(&snapshot.operation) {
-                    let picture = if index == 0 {
+                    let picture = if kind == SourceKind::CompiledDataset {
                         Picture::Compiled
                     } else {
                         Picture::Image
@@ -4480,7 +4522,11 @@ impl State {
                     }
                     if !prediction_output_evidence(
                         snapshot,
-                        if index == 0 { "compiled" } else { "image" },
+                        if kind == SourceKind::CompiledDataset {
+                            "compiled"
+                        } else {
+                            "image"
+                        },
                     ) {
                         driver.fail("Prediction samples did not publish their completed output");
                         return Task::none();
@@ -4494,35 +4540,37 @@ impl State {
                             0.0,
                         ],
                     );
-                    return self.workflow_step(driver, Step::WithoutMediaConfigure(index));
+                    return self.workflow_step(driver, Step::WithoutMediaConfigure(kind));
                 }
                 Task::none()
             }
-            Step::WithoutMediaConfigure(index) => {
+            Step::WithoutMediaConfigure(kind) => {
                 self.generation = prediction.map_or(0, |value| value.operation.generationfrontier);
-                self.workflow_step(driver, Step::WithoutMediaReady(index))
+                self.workflow_step(driver, Step::WithoutMediaReady(kind))
                     .chain(Task::done(RootMessage::Workspace(
                         crate::view::router::Message::Predict(
-                            crate::view::predict::Message::Saving(if index == 0 {
-                                crate::view::predict::output::Message::CompiledEnabled(false)
-                            } else {
-                                crate::view::predict::output::Message::Single(false)
-                            }),
+                            crate::view::predict::Message::Saving(
+                                if kind == SourceKind::CompiledDataset {
+                                    crate::view::predict::output::Message::CompiledEnabled(false)
+                                } else {
+                                    crate::view::predict::output::Message::Single(false)
+                                },
+                            ),
                         ),
                     )))
             }
-            Step::WithoutMediaReady(index)
+            Step::WithoutMediaReady(kind)
                 if settled
                     && settings.draft.as_ref().is_some_and(|draft| {
                         let saving = &draft.workflows.predict.saving;
-                        !(if index == 0 {
+                        !(if kind == SourceKind::CompiledDataset {
                             saving.compiledenabled
                         } else {
                             saving.singleenabled
                         })
                     }) =>
             {
-                self.workflow_step(driver, Step::StartWithoutMedia(index))
+                self.workflow_step(driver, Step::StartWithoutMedia(kind))
             }
             Step::StartWithoutMedia(_)
                 if settings.draft.as_ref().is_some_and(|draft| {
@@ -4531,7 +4579,7 @@ impl State {
             {
                 self.workflow_control(widgets, driver, primary(FeatureId::Predict))
             }
-            Step::WithoutMediaRunning(index)
+            Step::WithoutMediaRunning(kind)
                 if prediction.is_some_and(|value| {
                     value.operation.generationfrontier > self.generation
                         && success(&value.operation)
@@ -4552,26 +4600,32 @@ impl State {
                     sink.record(
                         "integration.prediction.no_output",
                         &output.directory,
-                        if index == 0 { "compiled" } else { "image" },
+                        if kind == SourceKind::CompiledDataset {
+                            "compiled"
+                        } else {
+                            "image"
+                        },
                         [snapshot.operation.terminal.completed as f64, 0.0, 0.0, 0.0],
                     )
                 });
-                self.workflow_step(driver, Step::RestoreMedia(index))
+                self.workflow_step(driver, Step::RestoreMedia(kind))
                     .chain(Task::done(RootMessage::Workspace(
                         crate::view::router::Message::Predict(
-                            crate::view::predict::Message::Saving(if index == 0 {
-                                crate::view::predict::output::Message::CompiledEnabled(true)
-                            } else {
-                                crate::view::predict::output::Message::Single(true)
-                            }),
+                            crate::view::predict::Message::Saving(
+                                if kind == SourceKind::CompiledDataset {
+                                    crate::view::predict::output::Message::CompiledEnabled(true)
+                                } else {
+                                    crate::view::predict::output::Message::Single(true)
+                                },
+                            ),
                         ),
                     )))
             }
-            Step::RestoreMedia(index)
+            Step::RestoreMedia(kind)
                 if settled
                     && settings.draft.as_ref().is_some_and(|draft| {
                         let saving = &draft.workflows.predict.saving;
-                        if index == 0 {
+                        if kind == SourceKind::CompiledDataset {
                             saving.compiledenabled
                         } else {
                             saving.singleenabled
@@ -4581,7 +4635,7 @@ impl State {
                 self.workflow_step(
                     driver,
                     Step::Pixels(
-                        if index == 0 {
+                        if kind == SourceKind::CompiledDataset {
                             Picture::Compiled
                         } else {
                             Picture::Image

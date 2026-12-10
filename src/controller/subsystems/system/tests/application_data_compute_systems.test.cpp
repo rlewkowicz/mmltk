@@ -421,6 +421,7 @@ TEST_CASE("Predict materialized routing keeps one producer across input changes 
  const auto run = [&](bool expect_image) {
   const auto previous = prediction.ObserveSource().frame.revision;
   const auto admitted = prediction.Start({});
+  REQUIRE(admitted.operation.active);
   std::unique_lock lock(mutex);
   const auto settled = changed.wait_for(lock, std::chrono::seconds{2},
    [&] { return !routing_failure.empty() || (terminal_generation >= admitted.operation.generation_frontier && (!expect_image || displayed.completed.revision > previous)); });
@@ -452,6 +453,17 @@ TEST_CASE("Predict materialized routing keeps one producer across input changes 
   const auto next = run(true);
   CHECK(next.image_id == same.image_id);
   CHECK((next.content_identity == same.content_identity) == (kind == contracts::SourceKind::VideoFile));
+ }
+ const auto retained = prediction.snapshot();
+ for (const auto unsupported : {contracts::SourceKind::ImageFolder, contracts::SourceKind::VideoStream}) {
+  static_cast<void>(settings.Update({.updates = {{.path = "workflows.predict.source.kind", .value = static_cast<std::int64_t>(unsupported)}}}));
+  const auto failed = run(false);
+  CHECK(failed.operation.terminal.outcome == contracts::ComputeOperationOutcome::Failed);
+  CHECK(failed.operation.terminal.detail == "select a compiled dataset, image, or local video file");
+  CHECK(failed.frame == retained.frame);
+  CHECK(failed.content_identity == retained.content_identity);
+  CHECK(failed.document == retained.document);
+  CHECK(prediction.ImageSnapshot(retained.frame).has_value());
  }
 }
 TEST_CASE("Predict compact publication and source observation do not reread retained labels", "[controller][systems][predict][presentation]") {

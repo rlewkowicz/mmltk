@@ -8,6 +8,7 @@
 #include "src/controller/subsystems/live/live_system.h"
 #include "src/controller/subsystems/annotation/annotation_system.h"
 #include "src/controller/contracts/workflow_output.h"
+#include "src/controller/contracts/source_selection.h"
 #include "src/controller/contracts/workspace_input.h"
 #include "src/controller/browser/application_outer_routing_emitter.h"
 #include "src/controller/browser/application_visual_projection_emitter.h"
@@ -431,6 +432,7 @@ public:
   ReserveGeneratedStruct("WorkflowSettingsField", "reflected workflow settings field", {"value", "constraint", "edit"});
   output_ << "pub struct WorkflowSettingsField<T, V = T> { pub value: V, pub constraint: SettingsLeafConstraint, "
              "pub edit: fn(&mut GuiSettingsState, T) -> SettingsValueUpdate }\n";
+  EmitPredictionSourceBinding();
   EmitWorkflowSettingsBinding<mmltk::backend::data::DataLoadingOptions>("DataLoadingBinding", "data_loading_binding", DraftAccess::Copy);
   EmitWorkflowSettingsBinding<mmltk::controller::contracts::WorkflowOutputSelection>("WorkflowOutputBinding", "workflow_output_binding", DraftAccess::BorrowOptional);
   namespace rf = mmltk::backend::models::rfdetr;
@@ -1063,6 +1065,26 @@ private:
   else
    return expression + ".clone()";
  }
+ void EmitWorkflowSettingsField(const std::string& value, const std::string_view path) {
+  const auto leaf = rust_identifier(path, false);
+  output_ << "WorkflowSettingsField { value: " << value << ", constraint: constraint_" << leaf << "(), edit: edit_" << leaf << " }";
+ }
+ void EmitPredictionSourceBinding() {
+  using namespace mmltk::controller::contracts;
+  const auto source = NativeSource<SourceSelectionState>();
+  symbols_.Reserve("module", "PREDICTION_SOURCE_KINDS", source);
+  symbols_.Reserve("module", "prediction_source_field", source);
+  output_ << "pub const PREDICTION_SOURCE_KINDS: &[SourceKind] = &[";
+  visit_prediction_source_fields([&]<SourceKind Kind, auto>() { output_ << "SourceKind::" << rust_identifier(reflect::enum_name(Kind), true) << ","; });
+  output_ << "];\npub fn prediction_source_field(state: &GuiSettingsState, kind: SourceKind) -> Option<WorkflowSettingsField<String, &str>> { match kind {\n";
+  mmltk::controller::browser::VisitPredictionSourceSettings([&]<SourceKind Kind, auto path>() {
+   constexpr auto name = reflect::reflected_member_path<GuiSettingsState, path>();
+   output_ << "SourceKind::" << rust_identifier(reflect::enum_name(Kind), true) << " => Some(";
+   EmitWorkflowSettingsField("&state." + RustMemberPath<GuiSettingsState, path>(), name.view());
+   output_ << "),\n";
+  });
+  output_ << "_ => None, } }\n";
+ }
  enum class DraftAccess { Copy, BorrowOptional };
  template <class Group>
  void EmitWorkflowSettingsBinding(const std::string& binding, const std::string_view function, const DraftAccess access) {
@@ -1111,9 +1133,10 @@ private:
     output_ << "let group = &" << parent << ";\n";
    output_ << "Some(" << binding << " {\n";
    VisitRustFields<Group>([&]<class Field, class>(const auto&, const std::string& member) {
-    const auto leaf = rust_identifier(group.leaves.at(member), false);
     const auto value = borrowed ? "group.map(|group| &group." + member + ")" : OwnedSetting<Field>("group." + member);
-    output_ << member << ": WorkflowSettingsField { value: " << value << ", constraint: constraint_" << leaf << "(), edit: edit_" << leaf << " },\n";
+    output_ << member << ": ";
+    EmitWorkflowSettingsField(value, group.leaves.at(member));
+    output_ << ",\n";
    });
    output_ << "}) },\n";
   }

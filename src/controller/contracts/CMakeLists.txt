@@ -68,6 +68,7 @@ mmltk_register_public_headers(
         settings.h
         settings_commands.h
         settings_vocabulary.h
+        source_selection.h
         terminal_presentation.h
         prediction_output.h
         validation_display.h

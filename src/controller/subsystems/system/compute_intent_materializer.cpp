@@ -13,6 +13,7 @@
 #include "src/backend/data/catalog/class_catalog.h"
 #include "src/controller/contracts/gui_settings_mutation.h"
 #include "src/controller/contracts/model.h"
+#include "src/controller/contracts/source_selection.h"
 #include "src/controller/contracts/model_selection.h"
 namespace mmltk::controller::subsystems::system {
 namespace {
@@ -177,24 +178,31 @@ ComputeIntentMaterializer::PredictionMaterialization ComputeIntentMaterializer::
  request.image_inputs.clear();
  request.video_path.clear();
  const auto& source = settings.workflows.predict.source;
- if (source.kind == mmltk::controller::contracts::SourceKind::CompiledDataset) {
-  const auto compiled = current_artifact_split(artifact, source.compiled_path, "prediction dataset artifact is unavailable");
-  if (!compiled) return std::unexpected(compiled.error());
-  request.source_kind = mmltk::backend::models::rfdetr::PredictSourceKind::CompiledDataset;
-  request.compiled_path = (*compiled)->path;
- } else if (source.kind == mmltk::controller::contracts::SourceKind::SingleImage) {
-  if (source.single_image_path.empty()) return std::unexpected(refused("prediction image is unavailable"));
-  request.source_kind = mmltk::backend::models::rfdetr::PredictSourceKind::ImageFiles;
-  request.image_inputs.push_back({.image_path = source.single_image_path, .source_name = std::filesystem::path{source.single_image_path}.filename().string(), .image_id = 0});
- } else if (source.kind == mmltk::controller::contracts::SourceKind::VideoFile) {
-  if (source.video_file_path.empty()) return std::unexpected(refused("prediction video is unavailable"));
-  request.source_kind = mmltk::backend::models::rfdetr::PredictSourceKind::VideoFile;
-  request.output_path.clear();
-  request.video_path = source.video_file_path;
- } else {
-  return std::unexpected(refused("select a compiled dataset, image, or local video file"));
+ if (const auto member = contracts::prediction_source_member(source.kind)) {
+  const auto& path = source.*member;
+  switch (source.kind) {
+   case contracts::SourceKind::CompiledDataset: {
+    const auto compiled = current_artifact_split(artifact, path, "prediction dataset artifact is unavailable");
+    if (!compiled) return std::unexpected(compiled.error());
+    request.source_kind = backend::models::rfdetr::PredictSourceKind::CompiledDataset;
+    request.compiled_path = (*compiled)->path;
+    return request;
+   }
+   case contracts::SourceKind::SingleImage:
+    if (path.empty()) return std::unexpected(refused("prediction image is unavailable"));
+    request.source_kind = backend::models::rfdetr::PredictSourceKind::ImageFiles;
+    request.image_inputs.push_back({.image_path = path, .source_name = std::filesystem::path{path}.filename().string(), .image_id = 0});
+    return request;
+   case contracts::SourceKind::VideoFile:
+    if (path.empty()) return std::unexpected(refused("prediction video is unavailable"));
+    request.source_kind = backend::models::rfdetr::PredictSourceKind::VideoFile;
+    request.output_path.clear();
+    request.video_path = path;
+    return request;
+   default: break;
+  }
  }
- return request;
+ return std::unexpected(refused("select a compiled dataset, image, or local video file"));
 }
 ComputeIntentMaterializer::PredictionMaterialization ComputeIntentMaterializer::PredictionModel(
  const mmltk::controller::contracts::GuiSettingsState& settings, const mmltk::controller::contracts::ModelSelection& model) noexcept {

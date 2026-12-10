@@ -1,4 +1,5 @@
 #include "src/controller/presentation/annotation_palette.h"
+#include "src/controller/contracts/source_selection.h"
 #include "src/backend/models/rfdetr/inference/prediction_delivery.h"
 #include "predict_system.h"
 #include <cuda_runtime_api.h>
@@ -231,10 +232,9 @@ public:
    RequireStartAdmissionLocked();
    const auto prior = state_;
    const auto& source = settings.settings.workflows.predict.source;
-   const auto key = std::to_string(static_cast<unsigned>(source.kind)) + ":" +
-                    (source.kind == contracts::SourceKind::CompiledDataset ? source.compiled_path
-                     : source.kind == contracts::SourceKind::SingleImage   ? source.single_image_path
-                                                                           : source.video_file_path);
+   const auto source_member = contracts::prediction_source_member(source.kind);
+   auto key = std::to_string(static_cast<unsigned>(source.kind)) + ":";
+   if (source_member) key += source.*source_member;
    const auto generation = contracts::next_compute_generation(state_.operation.generation_frontier);
    if (!generation) throw contracts::FailedError("prediction operation generation exhausted");
    state_.revision = detail::PredictRevision::Admit(state_.revision);
@@ -250,12 +250,12 @@ public:
    try {
     run_.Start({
      .policy = configuration.worker_policy(),
-     .work = [this, settings = settings.settings, intent, selection, evidence = std::move(evidence), source_key = key, video = state_.video, generation = *generation, configuration,
+     .work = [this, settings = settings.settings, intent, selection, evidence = std::move(evidence), source_key = std::move(key), source_member, video = state_.video, generation = *generation, configuration,
               receiver_execution](const std::stop_token stop) mutable -> direct::LocalRun::Notification {
      if (!preview_retirement_->admission_open()) throw contracts::UnavailableError("prediction receiver custody is unobservable");
      contracts::ArtifactInspection inspection;
-     if (!stop.stop_requested() && settings.workflows.predict.source.kind == contracts::SourceKind::CompiledDataset)
-      inspection = dataset_.Inspect({settings.workflows.predict.source.compiled_path, {}, {}}, selection.key.preset, selection.key.resolution, stop);
+     if (!stop.stop_requested() && source_member && settings.workflows.predict.source.kind == contracts::SourceKind::CompiledDataset)
+      inspection = dataset_.Inspect({settings.workflows.predict.source.*source_member, {}, {}}, selection.key.preset, selection.key.resolution, stop);
      if (stop.stop_requested()) return [this, generation] { Settled(contracts::make_compute_terminal(contracts::ComputeOperationOutcome::Cancelled, generation)); };
      settings.workflows.predict.saving = intent.saving;
      auto request = subsystems::system::ComputeIntentMaterializer::Predict(settings, inspection, selection);

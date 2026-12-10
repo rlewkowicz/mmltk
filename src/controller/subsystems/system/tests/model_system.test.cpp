@@ -703,6 +703,10 @@ TEST_CASE("compute inputs retain normalized full-path identity and image indepen
  CHECK(image->source_kind == mmltk::backend::models::rfdetr::PredictSourceKind::ImageFiles);
  REQUIRE(image->image_inputs.size() == 1U);
  CHECK(image->image_inputs.front().image_path == "/images/frame.png");
+ CHECK(image->image_inputs.front().source_name == "frame.png");
+ CHECK(image->image_inputs.front().image_id == 0);
+ CHECK(image->output_path == "predictions.json");
+ CHECK(image->video_path.empty());
  CHECK(image->compiled_path.empty());
  CHECK(image->batch_size == 1U);
  settings.workflows.predict.source.kind = contracts::SourceKind::VideoFile;
@@ -711,14 +715,30 @@ TEST_CASE("compute inputs retain normalized full-path identity and image indepen
  REQUIRE(video);
  CHECK(video->source_kind == mmltk::backend::models::rfdetr::PredictSourceKind::VideoFile);
  CHECK(video->video_path == "/videos/local.mp4");
+ CHECK(video->output_path.empty());
  CHECK(video->image_inputs.empty());
  CHECK(video->compiled_path.empty());
  CHECK(video->batch_size == 1U);
- settings.workflows.predict.source.kind = contracts::SourceKind::VideoStream;
- CHECK_FALSE(subsystems::system::ComputeIntentMaterializer::Predict(settings, {}, selection));
+ for (const auto kind : {contracts::SourceKind::ImageFolder, contracts::SourceKind::VideoStream}) {
+  settings.workflows.predict.source.kind = kind;
+  const auto unsupported = subsystems::system::ComputeIntentMaterializer::Predict(settings, inspected, selection);
+  REQUIRE_FALSE(unsupported);
+  CHECK(unsupported.error().detail == "select a compiled dataset, image, or local video file");
+ }
  settings.workflows.predict.source.kind = contracts::SourceKind::CompiledDataset;
  settings.workflows.predict.source.compiled_path.clear();
  CHECK_FALSE(subsystems::system::ComputeIntentMaterializer::Predict(settings, inspected, selection));
+ settings.workflows.predict.source.compiled_path = "/third/compiled.mmltk";
+ CHECK_FALSE(subsystems::system::ComputeIntentMaterializer::Predict(settings, inspected, selection));
+ settings.workflows.predict.source.compiled_path = "/second/./compiled.mmltk";
+ settings.workflows.predict.write_report_json = false;
+ const auto compiled = subsystems::system::ComputeIntentMaterializer::Predict(settings, inspected, selection);
+ REQUIRE(compiled);
+ CHECK(compiled->source_kind == mmltk::backend::models::rfdetr::PredictSourceKind::CompiledDataset);
+ CHECK(compiled->compiled_path == "/second/compiled.mmltk");
+ CHECK(compiled->image_inputs.empty());
+ CHECK(compiled->video_path.empty());
+ CHECK(compiled->output_path.empty());
 }
 TEST_CASE("model input materialization exhausts the canonical compatibility catalog", "[controller][systems][compute][model]") {
  const auto check_case = [](const contracts::FeatureId workflow, const contracts::ModelSelectionSource source, const contracts::ModelArtifactInputKind selected_input, const bool build_tensorrt) {

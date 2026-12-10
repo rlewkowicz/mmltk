@@ -25,6 +25,7 @@
 #include "src/controller/contracts/workflow_path_dialogs.h"
 #include "src/controller/contracts/integration_control.h"
 #include "src/controller/contracts/settings_vocabulary.h"
+#include "src/controller/contracts/source_selection.h"
 #include "src/controller/contracts/workflows.h"
 #include "src/controller/presentation/visual_system_types.h"
 #include "mmltk/frameworks/reflection/member_relation.h"
@@ -839,6 +840,8 @@ void append_annotation(FingerprintSink& sink, const Annotation& annotation) {
  } else if constexpr (mmltk::controller::contracts::reflection::is_feature_scope_annotation<A>) {
   sink.append_number(annotation.values.size());
   for (const auto feature : annotation.values) sink.append_number(static_cast<std::uint8_t>(feature));
+ } else if constexpr (std::same_as<A, mmltk::controller::contracts::PredictionSourcePath>) {
+  sink.append_number(static_cast<std::uint8_t>(annotation.kind));
  } else if constexpr (mmltk::controller::contracts::reflection::is_file_dialog_annotation<A>) {
   sink.append(A::title);
   sink.append(A::filter);
@@ -1160,6 +1163,15 @@ template <class Composition>
 template <class Settings, class Visitor>
 void VisitSettingsLeaves(Visitor&& visitor) {
  application_schema_detail::visit_settings_leaves<Settings, Settings>(visitor, {}, application_schema_detail::all_feature_workflows());
+}
+template <class Visitor>
+constexpr void VisitPredictionSourceSettings(Visitor&& visitor) {
+ using namespace mmltk::controller::contracts;
+ visit_prediction_source_fields([&]<SourceKind Kind, auto Member>() {
+  constexpr auto path = mmltk::frameworks::reflection::member_path<&GuiSettingsState::workflows, &WorkflowSettingsState::predict, &PredictViewState::source, Member>;
+  static_assert(application_schema_detail::kUniqueMutableSettingsLeaf<GuiSettingsState, path>);
+  visitor.template operator()<Kind, path>();
+ });
 }
 template <class Composition>
 struct ApplicationSchema final {
