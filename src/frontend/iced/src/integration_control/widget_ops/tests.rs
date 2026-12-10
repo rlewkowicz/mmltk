@@ -36,6 +36,7 @@ fn annotation_reveal_proves_subregions_without_rescaling_full_geometry() {
         target: full,
         page: viewport,
         horizontal: viewport,
+        nested: Vec::new(),
     };
     let visible = measured.visible().unwrap();
     assert_eq!(visible, viewport);
@@ -43,6 +44,24 @@ fn annotation_reveal_proves_subregions_without_rescaling_full_geometry() {
         visible,
         measured.requested(AnnotationReveal::Control).unwrap()
     ));
+    let detail = ControlBounds {
+        target: Rectangle {
+            y: viewport.y,
+            x: viewport.x,
+            width: viewport.width,
+            height: viewport.height * 3.0,
+        },
+        ..measured.clone()
+    };
+    assert!(!contains_rectangle(
+        viewport,
+        detail.requested(AnnotationReveal::Control).unwrap()
+    ));
+    assert!(contains_rectangle(
+        viewport,
+        detail.requested(AnnotationReveal::Geometry).unwrap()
+    ));
+    assert_eq!(detail.target.width, viewport.width);
     let request = AnnotationReveal::Source {
         extent: [1000.0, 1600.0],
         region: Rectangle {
@@ -67,7 +86,7 @@ fn annotation_reveal_proves_subregions_without_rescaling_full_geometry() {
     assert_eq!(measured.target, full);
     let trailing = ControlBounds {
         target: Rectangle { y: 400.0, ..full },
-        ..measured
+        ..measured.clone()
     };
     assert!(!contains_rectangle(
         viewport,
@@ -79,7 +98,7 @@ fn annotation_reveal_proves_subregions_without_rescaling_full_geometry() {
             width: 100.0,
             ..full
         },
-        ..measured
+        ..measured.clone()
     };
     assert!(!contains_rectangle(
         clamped.visible().unwrap(),
@@ -87,13 +106,13 @@ fn annotation_reveal_proves_subregions_without_rescaling_full_geometry() {
     ));
     let missing = ControlBounds {
         page: Rectangle::default(),
-        ..measured
+        ..measured.clone()
     };
     assert!(missing.visible().is_none());
     assert!(missing.requested(request).is_none());
     let absent = ControlBounds {
         target: Rectangle::default(),
-        ..measured
+        ..measured.clone()
     };
     assert!(absent.visible().is_none());
     assert!(absent.requested(request).is_none());
@@ -127,14 +146,7 @@ fn primary_action_measurement_uses_nested_scroll_coordinates_and_outer_frame() {
         (300.0, 600.0, true),
     ] {
         let id = Id::from("train.primary");
-        let mut find = FindControl {
-            target: id.clone(),
-            translation: Vector::ZERO,
-            pending_translation: Vector::ZERO,
-            bounds: None,
-            page: Rectangle::default(),
-            horizontal: Rectangle::default(),
-        };
+        let mut find = FindControl::new(id.clone());
         let horizontal = Rectangle {
             x: 0.0,
             y: 0.0,
@@ -177,7 +189,6 @@ fn primary_action_measurement_uses_nested_scroll_coordinates_and_outer_frame() {
         );
         assert_eq!(measured.page.x, -horizontal_offset);
         assert_eq!(measured.horizontal, horizontal);
-        assert_eq!(find.translation, Vector::ZERO);
         let inner = Rectangle {
             x: measured.target.x + 1.0,
             y: measured.target.y + 1.0,
@@ -195,7 +206,7 @@ fn primary_action_measurement_uses_nested_scroll_coordinates_and_outer_frame() {
         );
         // A sibling must not inherit either scroller's translation.
         find.container(Some(&id), outer);
-        assert_eq!(find.bounds, Some(outer));
+        assert!(matches!(find.finish(), Outcome::Some(sibling) if sibling.target == outer));
     }
 }
 

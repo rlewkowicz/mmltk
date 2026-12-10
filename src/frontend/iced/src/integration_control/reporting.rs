@@ -132,7 +132,7 @@ pub(super) fn benchmark_visibility(
         ]
         .into_iter()
         .map(move |(control, expected)| {
-            super::widget_ops::measure_control(control.to_owned()).then(move |bounds| {
+            super::widget_ops::measure_control(control.into()).then(move |bounds| {
                 emit(|sink| {
                     let present = bounds.target.width > 0.0 && bounds.target.height > 0.0;
                     sink.record(
@@ -310,7 +310,7 @@ impl Owner {
                 .iter_mut()
                 .filter_map(Option::take)
                 .map(|(control, token)| {
-                    super::widget_ops::measure_control(control.clone()).map(move |bounds| {
+                    super::widget_ops::measure_control(control.clone().into()).map(move |bounds| {
                         crate::message::Message::Integration(super::Message::Scoped {
                             generation,
                             receipt: None,

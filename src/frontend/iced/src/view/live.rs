@@ -15,7 +15,10 @@ use crate::generated::{
 };
 use crate::generated::{LiveCaptureMode, LiveSource};
 use crate::presentation_surface::{self, Surface};
-use crate::view::shared::status_text;
+use crate::view::shared::{
+    controls::{self, grid},
+    status_text,
+};
 use crate::view::workflow::overlay_controls;
 use crate::view_model::{ApplicationModel, LiveDraw};
 use iced::widget::{button, column, container, row};
@@ -103,6 +106,7 @@ pub enum Message {
     Profile(profiles::Action),
     Deployment(crate::view::shared::deployment::Message),
     Panel(Panel),
+    ClassSummary(crate::generated::LiveCatalogCursor),
     Policy(classes::Edit),
     PolicyDebounceElapsed(u64),
     PreviewDebounceElapsed(u64),
@@ -222,6 +226,8 @@ pub struct Component {
     panel: Panel,
     deferred_assist: DeferredAssist,
     assist_dirty: bool,
+    class_summary: Option<crate::generated::LiveCatalogCursor>,
+    class_open: bool,
     policy: classes::Draft,
     regions: regions::Editor,
     assist: assist::Editor,
@@ -240,6 +246,8 @@ impl Default for Component {
             panel: Default::default(),
             deferred_assist: Default::default(),
             assist_dirty: false,
+            class_summary: None,
+            class_open: false,
             policy: Default::default(),
             regions: Default::default(),
             assist: Default::default(),
@@ -318,6 +326,15 @@ impl Component {
         else {
             return;
         };
+        if self
+            .class_summary
+            .as_ref()
+            .is_some_and(|cursor| !model.has_live_catalog_row(cursor))
+        {
+            self.policy.finish_class_drag();
+            self.class_summary = None;
+            self.class_open = false;
+        }
         if model.live_picker_workspace() {
             self.finish_spatial_input(model);
         }
@@ -438,6 +455,24 @@ impl Component {
         self.policy.end_assist_slider();
         outcome
     }
+    fn select_panel(&mut self, model: &ApplicationModel, panel: Panel) -> Option<Outcome> {
+        if self.panel == panel {
+            return None;
+        }
+        let settled = self.finish_editor_input(model);
+        self.panel = panel;
+        settled
+    }
+
+    pub(crate) fn finish_editor_input(&mut self, model: &ApplicationModel) -> Option<Outcome> {
+        let spatial = self.finish_spatial_input(model);
+        if self.policy.finish_class_drag() {
+            Some(Outcome::PolicyQueued)
+        } else {
+            spatial
+        }
+    }
+
     pub(crate) fn finish_spatial_input(&mut self, model: &ApplicationModel) -> Option<Outcome> {
         self.assist.end_pointer();
         let edit = self.regions.cancel_stroke()?;
@@ -522,7 +557,7 @@ impl Component {
         let draft = settings.draft.as_ref().map(|draft| &draft.workflows.live);
         let active = model.primary_action_active(crate::generated::FeatureId::Live);
         let source_choices = crate::generated::LIVE_SOURCE_VALUES.iter().copied().fold(
-            row![].spacing(6),
+            grid(95.0, 2),
             |choices, source| {
                 let (id, label) = match source {
                     LiveSource::Screen => ("live.source.screen", "Screen"),
@@ -531,6 +566,8 @@ impl Component {
                 choices.push(
                     container(
                         button(label)
+                            .focusable()
+                            .width(iced::Fill)
                             .style(if source == self.source {
                                 crate::fluent_theme::button_primary
                             } else {
@@ -565,6 +602,8 @@ impl Component {
                     == u64::from(rate.numerator) * u64::from(cap.denominator)
             });
             button(iced::widget::text(label))
+                .focusable()
+                .width(iced::Fill)
                 .style(if selected {
                     crate::fluent_theme::button_primary
                 } else {
@@ -572,17 +611,16 @@ impl Component {
                 })
                 .on_press_maybe(settings_edit_available.then_some(Message::Rate(rate)))
         };
-        let mut rates = row![
+        let mut rates = grid(95.0, 2).push(
             container(rate_button(
                 "Source controlled".into(),
                 SourceRate {
                     numerator: 0,
-                    denominator: 1
-                }
+                    denominator: 1,
+                },
             ))
-            .id("live.rate.source")
-        ]
-        .spacing(6);
+            .id("live.rate.source"),
+        );
         if let Some(rate) = source_rate {
             rates = rates.push(
                 container(rate_button(rate_label(rate), rate.clone())).id("live.rate.preferred"),
@@ -630,7 +668,7 @@ impl Component {
         card.admitted_task = ready.map(|ready| ready.task);
         let engine_choices = crate::generated::INFERENCE_ARTIFACT_KIND_VALUES
             .iter()
-            .fold(row![].spacing(6), |choices, &engine| {
+            .fold(grid(64.0, 3), |choices, &engine| {
                 let (name, id) = match engine {
                     InferenceArtifactKind::Weights => ("Native", "live.engine.native"),
                     InferenceArtifactKind::Onnx => ("ONNX", "live.engine.onnx"),
@@ -639,6 +677,8 @@ impl Component {
                 choices.push(
                     container(
                         button(name)
+                            .focusable()
+                            .width(iced::Fill)
                             .style(if draft.is_some_and(|s| s.engine == engine) {
                                 crate::fluent_theme::button_primary
                             } else {
@@ -716,7 +756,7 @@ impl Component {
                 "live.card.capture",
                 crate::view::shared::card(
                     "Live capture",
-                    "Choose a capture source.",
+                    "",
                     column![
                         source_choices,
                         (self.source == LiveSource::VideoDevice).then(|| video_devices::view(
@@ -725,7 +765,7 @@ impl Component {
                             settings_edit_available && !active,
                         )),
                         status_text("Frame rate"),
-                        rates.wrap(),
+                        rates,
                         row![
                             custom,
                             container(button("Set cap").on_press_maybe(apply_rate))
@@ -861,8 +901,9 @@ impl Component {
                 .style(crate::fluent_theme::container_workspace)
                 .into()
         } else {
-            let editor_on = (self.panel == Panel::Regions && !editing_assist)
-                || (self.panel == Panel::Assist && self.assist.captures());
+            let editor_on =
+                (self.panel == Panel::Regions && !editing_assist && self.policy.accepts_edits())
+                    || (self.panel == Panel::Assist && self.assist.captures());
             let mut gesture_source = None;
             let stroke_binding = self.regions.stroke_binding();
             let panel = self.panel;
@@ -914,6 +955,8 @@ impl Component {
                             return presentation_surface::labels::Source::LiveRegions {
                                 content: objects,
                                 rectangles,
+                                resize_handles: self.panel == Panel::Regions
+                                    && gesture_source.is_some(),
                                 continue_drag,
                             };
                         }
@@ -996,7 +1039,7 @@ impl Component {
         }
         workspace = workspace.push(image);
         let mut display = column![
-            crate::view::shared::controls::grid(110.0, 5)
+            grid(140.0, 5)
                 .extend(
                     overlay_controls::cells(
                         draft.is_some_and(|s| s.display.labels),
@@ -1013,7 +1056,7 @@ impl Component {
                 )
                 .push_maybe(draft.map(|live| {
                     crate::view::shared::controls::toggle_cell(
-                        "Neon masks",
+                        "Neon green masks",
                         live.display.neonmasks,
                         settings_edit_available,
                         Message::NeonMasks,
@@ -1036,7 +1079,7 @@ impl Component {
                     |v| Message::MaskOpacity(v / 100.0),
                     Message::MaskOpacityFinished,
                 ))
-                .width(220),
+                .width(iced::Length::Fill.max(470)),
             );
         }
         if skeletons {
@@ -1079,15 +1122,15 @@ impl Component {
             (Panel::Samples, "Samples"),
         ]
         .into_iter()
-        .fold(row![].spacing(5), |r, (panel, label)| {
-            r.push(crate::view::shared::image_assist::choice(
+        .fold(grid(105.0, 4), |r, (panel, label)| {
+            r.push(controls::choice(
                 format!("live.panel.{label}"),
                 label,
                 self.panel == panel,
                 Some(Message::Panel(panel)),
             ))
         });
-        let mut advanced = column![panels.wrap()].spacing(8);
+        let mut advanced = column![panels].spacing(8);
         if editing_assist && matches!(self.panel, Panel::Classes | Panel::Regions) {
             advanced = advanced.push(iced::widget::text(
                 "Apply or cancel the pending Assist recipe before changing other policy settings.",
@@ -1100,9 +1143,26 @@ impl Component {
                     self.policy.recovery()
                 } else {
                     match self.panel {
-                        Panel::Classes => {
-                            classes::view(model, policy, live.display.confidence, !editing_assist)
-                        }
+                        Panel::Classes => classes::view(
+                            model,
+                            policy,
+                            live.display.confidence,
+                            !editing_assist,
+                            self.class_summary.as_ref(),
+                            self.class_open,
+                            controls.as_ref().and_then(|draw| {
+                                let state = model.live_snapshot.as_ref()?;
+                                if state.heldcatalog.is_some() {
+                                    return draw.held();
+                                }
+                                let image = draw.native()?;
+                                (image.analyzed
+                                    && state.admittedmodel.as_ref().is_some_and(|model| {
+                                        model.generation == image.modelgeneration
+                                    }))
+                                .then_some(image)
+                            }),
+                        ),
                         Panel::Regions => column![
                             self.regions.view(
                                 policy,
@@ -1176,15 +1236,19 @@ impl Component {
                         || !model.primary_action_active(crate::generated::FeatureId::Live));
                 return Ok(self.profiles.update(action, available));
             }
-            Message::Panel(v) => {
-                let settled = if self.panel != v {
-                    self.finish_spatial_input(model)
-                } else {
-                    None
-                };
-                self.panel = v;
-                return Ok(settled);
+            Message::ClassSummary(cursor) => {
+                if self.panel == Panel::Classes && model.has_live_catalog_row(&cursor) {
+                    self.class_open =
+                        self.class_summary.as_ref() != Some(&cursor) || !self.class_open;
+                    self.class_summary = Some(cursor);
+                    return Ok(self
+                        .policy
+                        .finish_class_drag()
+                        .then_some(Outcome::PolicyQueued));
+                }
+                return Ok(None);
             }
+            Message::Panel(panel) => return Ok(self.select_panel(model, panel)),
             Message::Command(Command::Hold(Some(ref frame)))
                 if model
                     .live_draw()
@@ -1238,7 +1302,8 @@ impl Component {
                     .then_some(Outcome::PreviewQueued));
             }
             Message::Region(a)
-                if self.editing_assist(model) && !matches!(a, regions::Action::Select(_)) =>
+                if self.editing_assist(model)
+                    && !matches!(a, regions::Action::Select(_) | regions::Action::Close) =>
             {
                 return Ok(None);
             }
@@ -1265,10 +1330,12 @@ impl Component {
                 Outcome::PolicyQueued
             }
             Message::Assist(action) => {
-                if matches!(action, assist::Action::AddFor(_)) {
-                    self.panel = Panel::Assist;
-                }
-                return Ok(self.assist_input(model, None, action));
+                let settled = if matches!(action, assist::Action::AddFor(_)) {
+                    self.select_panel(model, Panel::Assist)
+                } else {
+                    None
+                };
+                return Ok(self.assist_input(model, None, action).or(settled));
             }
             Message::AssistLayer(id, action) => {
                 return Ok(self.assist_input(model, Some(id), action));
@@ -1630,6 +1697,7 @@ mod tests {
     }
 
     pub(crate) struct LiveTree {
+        width: f32,
         renderer: iced::Renderer,
         tree: widget::Tree,
     }
@@ -1637,6 +1705,7 @@ mod tests {
     impl LiveTree {
         pub(crate) fn new() -> Self {
             Self {
+                width: 1280.0,
                 renderer: iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
                     Default::default(),
                     Some("wgpu"),
@@ -1646,12 +1715,20 @@ mod tests {
             }
         }
 
-        fn visit(&mut self, mut page: Element<'_, Message>, focus_width: bool) -> LiveControls {
+        fn visit(&mut self, page: Element<'_, Message>, focus_width: bool) -> LiveControls {
+            self.visit_width(page, focus_width, 1280.0)
+        }
+        fn visit_width(
+            &mut self,
+            mut page: Element<'_, Message>,
+            focus_width: bool,
+            width: f32,
+        ) -> LiveControls {
             self.tree.diff(&mut page);
             let node = page.as_widget_mut().layout(
                 &mut self.tree,
                 &self.renderer,
-                &layout::Limits::new(iced::Size::ZERO, iced::Size::new(1280.0, 1500.0)),
+                &layout::Limits::new(iced::Size::ZERO, iced::Size::new(width, 1500.0)),
             );
             let mut controls = LiveControls {
                 focus_width,
@@ -1672,7 +1749,7 @@ mod tests {
             event: iced::mouse::Event,
             offset: f32,
         ) -> Option<Message> {
-            self.input(&mut page, event, |controls| {
+            self.input(&mut page, iced::Event::Mouse(event), |controls| {
                 let bounds = controls.workspace_bounds.expect("Live viewer workspace");
                 iced::Point::new(bounds.center_x() + offset, bounds.center_y())
             })
@@ -1683,11 +1760,11 @@ mod tests {
         fn input(
             &mut self,
             page: &mut Element<'_, Message>,
-            event: iced::mouse::Event,
+            event: iced::Event,
             position: impl FnOnce(&LiveControls) -> iced::Point,
         ) -> Vec<Message> {
             self.tree.diff(&mut *page);
-            let size = iced::Size::new(1280.0, 1500.0);
+            let size = iced::Size::new(self.width, 1500.0);
             let node = page.as_widget_mut().layout(
                 &mut self.tree,
                 &self.renderer,
@@ -1701,15 +1778,18 @@ mod tests {
                 &mut controls,
             );
             let position = position(&controls);
-            let event = if matches!(event, iced::mouse::Event::CursorMoved { .. }) {
-                iced::mouse::Event::CursorMoved { position }
+            let event = if matches!(
+                event,
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. })
+            ) {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position })
             } else {
                 event
             };
             let mut messages = Vec::new();
             page.as_widget_mut().update(
                 &mut self.tree,
-                &iced::Event::Mouse(event),
+                &event,
                 Layout::new(&node),
                 iced::mouse::Cursor::Available(position),
                 &self.renderer,
@@ -1733,7 +1813,7 @@ mod tests {
                 iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left),
                 iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left),
             ] {
-                messages.extend(self.input(&mut page, event, position));
+                messages.extend(self.input(&mut page, iced::Event::Mouse(event), position));
             }
             assert_eq!(messages.len(), 1, "one activation for {id}: {messages:?}");
             messages.pop().unwrap()
@@ -2386,6 +2466,205 @@ mod tests {
     }
 
     #[test]
+    fn drawn_class_regions_move_and_resize_from_the_workspace() {
+        use crate::generated::*;
+        use crate::presentation_surface as surface;
+        use crate::view_model::test_support::{
+            bootstrapped, draw_live_image, live_image, screen_editing,
+        };
+        use iced::mouse::{Button, Event as Mouse};
+        surface::reset_test_releases();
+        let mut model = bootstrapped();
+        let mut state = screen_editing();
+        state.capture.mode = LiveCaptureMode::Processing;
+        let image = live_image(&state, 5, false);
+        state.frame = image.frame.clone();
+        model.live_snapshot = Some(state);
+        let read = draw_live_image(&mut model, &image, 1);
+        let displayed = model.live_draw().unwrap().surface;
+        let live = &model
+            .settings_snapshot
+            .as_ref()
+            .unwrap()
+            .settingsstate
+            .workflows
+            .live;
+        let mut class = default_liveclassoverride().unwrap().key;
+        class.catalog = 1;
+        class.name.value = "Class rectangle".into();
+        let motion = || Mouse::CursorMoved {
+            position: iced::Point::ORIGIN,
+        };
+        let input = |page: &mut LivePage, event: Mouse, x: f32, y: f32| {
+            let width = page.tree.width;
+            let messages = page.tree.input(
+                &mut page
+                    .component
+                    .view(&model, &page.settings, Some(displayed), width),
+                iced::Event::Mouse(event),
+                |controls| {
+                    let bounds = controls.workspace_bounds.unwrap();
+                    iced::Point::new(bounds.center_x() + x, bounds.center_y() + y)
+                },
+            );
+            for message in messages {
+                page.component
+                    .update(&model, &mut page.settings, message)
+                    .unwrap();
+            }
+        };
+        let select = |page: &mut LivePage, action| {
+            page.component
+                .update(&model, &mut page.settings, Message::Region(action))
+                .unwrap();
+        };
+        for (width, zoom) in [(1500.0, false), (1020.0, true)] {
+            let mut page = LivePage::new();
+            page.tree.width = width;
+            page.component
+                .update(&model, &mut page.settings, Message::Panel(Panel::Regions))
+                .unwrap();
+            if zoom {
+                input(
+                    &mut page,
+                    Mouse::WheelScrolled {
+                        delta: iced::mouse::ScrollDelta::Lines { x: 0.0, y: 2.0 },
+                    },
+                    0.0,
+                    0.0,
+                );
+                input(&mut page, Mouse::ButtonPressed(Button::Right), 0.0, 0.0);
+                input(&mut page, motion(), 14.0, 9.0);
+                input(&mut page, Mouse::ButtonReleased(Button::Right), 14.0, 9.0);
+            }
+            let draw = |page: &mut LivePage, dx: f32, dy: f32| {
+                select(page, regions::Action::New(LiveRuleKind::Allowed));
+                select(page, regions::Action::Target(Some(class.clone())));
+                input(page, Mouse::ButtonPressed(Button::Left), -dx, -dy);
+                input(page, motion(), dx, dy);
+                input(page, Mouse::ButtonReleased(Button::Left), dx, dy);
+                page.component
+                    .displayed_policy(live)
+                    .regions
+                    .last()
+                    .unwrap()
+                    .clone()
+            };
+            let outer = draw(&mut page, 77.0, 62.0);
+            let inner = draw(&mut page, 23.0, 17.0);
+            select(&mut page, regions::Action::Select(outer.id.value));
+            input(&mut page, Mouse::ButtonPressed(Button::Left), 0.0, 0.0);
+            input(&mut page, Mouse::ButtonReleased(Button::Left), 0.0, 0.0);
+            let regions = page.component.displayed_policy(live);
+            assert_eq!(
+                page.component.regions.selected(regions).unwrap().1.id,
+                inner.id
+            );
+            assert_eq!(regions.regions, [outer.clone(), inner.clone()]);
+            select(&mut page, regions::Action::Select(outer.id.value));
+            input(&mut page, Mouse::ButtonPressed(Button::Left), 0.0, 0.0);
+            input(&mut page, motion(), 12.0, 8.0);
+            input(&mut page, Mouse::ButtonReleased(Button::Left), 12.0, 8.0);
+            let regions = &page.component.displayed_policy(live).regions;
+            assert_eq!(regions[0], outer);
+            let moved = regions[1].area.clone();
+            assert!(moved.x > inner.area.x && moved.y > inner.area.y);
+            assert_eq!(
+                (moved.width, moved.height),
+                (inner.area.width, inner.area.height)
+            );
+            select(&mut page, regions::Action::Select(outer.id.value));
+            input(&mut page, Mouse::ButtonPressed(Button::Left), 35.0, 8.0);
+            input(&mut page, motion(), 46.0, 8.0);
+            input(&mut page, Mouse::ButtonReleased(Button::Left), 46.0, 8.0);
+            let regions = &page.component.displayed_policy(live).regions;
+            assert_eq!(regions[0], outer);
+            assert!(regions[1].area.width > moved.width);
+            assert_eq!(
+                (regions[1].area.x, regions[1].area.y, regions[1].area.height),
+                (moved.x, moved.y, moved.height)
+            );
+            select(&mut page, regions::Action::Delete);
+            select(&mut page, regions::Action::Select(outer.id.value));
+            select(&mut page, regions::Action::Delete);
+            for (hx, hy) in [
+                (0, 0),
+                (-1, 0),
+                (1, 0),
+                (0, -1),
+                (0, 1),
+                (-1, -1),
+                (1, -1),
+                (-1, 1),
+                (1, 1),
+            ] {
+                let original = draw(&mut page, 59.0, 47.0);
+                assert_eq!(original.target.as_ref(), Some(&class));
+                if hx <= 0 {
+                    select(&mut page, regions::Action::Close);
+                }
+                let (x, y) = (hx as f32 * 59.0, hy as f32 * 47.0);
+                input(&mut page, Mouse::ButtonPressed(Button::Left), x, y);
+                assert!(page.component.regions.stroke_binding().is_some());
+                input(&mut page, motion(), x + 15.0, y + 10.0);
+                input(
+                    &mut page,
+                    Mouse::ButtonReleased(Button::Left),
+                    x + 15.0,
+                    y + 10.0,
+                );
+                let edited = page
+                    .component
+                    .displayed_policy(live)
+                    .regions
+                    .last()
+                    .unwrap();
+                assert_eq!(
+                    (&edited.binding, &edited.target),
+                    (&original.binding, &original.target)
+                );
+                let (a, b) = (&original.area, &edited.area);
+                assert_eq!(b.x > a.x, hx < 0 || (hx, hy) == (0, 0));
+                assert_eq!(b.y > a.y, hy < 0 || (hx, hy) == (0, 0));
+                assert_eq!(b.width.cmp(&a.width), hx.cmp(&0));
+                assert_eq!(b.height.cmp(&a.height), hy.cmp(&0));
+                assert!(page.component.regions.stroke_binding().is_none());
+                select(&mut page, regions::Action::Delete);
+            }
+            let chosen = draw(&mut page, 59.0, 47.0);
+            select(&mut page, regions::Action::Select(chosen.id.value));
+            if zoom {
+                // Refusal displays the recovery controls and retains the draft.
+                page.component.policy_sent(None);
+            } else {
+                // The Regions page keeps selection during an active Assist edit.
+                page.component
+                    .update(&model, &mut page.settings, Message::Panel(Panel::Assist))
+                    .unwrap();
+                page.component
+                    .update(
+                        &model,
+                        &mut page.settings,
+                        Message::Assist(assist::Action::Add),
+                    )
+                    .unwrap();
+                page.component
+                    .update(&model, &mut page.settings, Message::Panel(Panel::Regions))
+                    .unwrap();
+                assert!(page.component.editing_assist(&model));
+            }
+            input(&mut page, Mouse::ButtonPressed(Button::Left), 0.0, 0.0);
+            input(&mut page, motion(), 16.0, 12.0);
+            input(&mut page, Mouse::ButtonReleased(Button::Left), 16.0, 12.0);
+            let current = page.component.displayed_policy(live);
+            assert_eq!(page.component.regions.selected(current).unwrap().1, &chosen);
+            assert!(page.component.regions.stroke_binding().is_none());
+        }
+        drop(read);
+        surface::reset_test_releases();
+    }
+
+    #[test]
     fn workspace_pointer_owns_region_release_and_assist_click_across_draw_changes() {
         use crate::generated::*;
         use crate::presentation_surface as surface;
@@ -2842,6 +3121,20 @@ mod tests {
             .map(|l| l.id.value)
             .collect();
         assert_eq!(ids.len(), 2);
+        let policy = component.displayed_policy(live);
+        let layer = ids[1];
+        for (id, enabled) in [
+            (format!("live.assist.layer.{layer}.color"), true),
+            ("live.assist.view.EdgesBlackWhite".into(), false),
+        ] {
+            crate::view::shared::image_assist::check_toggle_input(
+                component.assist.view(&model, policy, false, false, None),
+                id,
+                910.0,
+                enabled,
+                |message| matches!(message, Message::AssistLayer(id, assist::Action::Editor(crate::view::shared::image_assist::Message::Edit(crate::view::shared::image_assist::Change::Recipe(crate::view::shared::image_assist::RecipeEdit::ColorEnabled(_))))) if *id == layer),
+            );
+        }
         for moved in [false, true] {
             if moved {
                 component
@@ -3079,6 +3372,11 @@ mod tests {
             },
             next: None,
             key: Some(key),
+            color: Some(AnnotationColor {
+                hue: 120.0,
+                saturation: 1.0,
+                value: 1.0,
+            }),
             schema: ClassKeypointSchema {
                 names: vec![],
                 skeleton: vec![],
@@ -3086,7 +3384,97 @@ mod tests {
                 okssigmas: vec![],
             },
         });
-        let classes = tree.visit(component.view(&model, &settings, None, 1280.0), false);
+        for index in 1..6 {
+            let mut page = model.live_catalog_rows[0].clone();
+            page.cursor.row = index;
+            page.key.as_mut().unwrap().name.value = if index == 1 {
+                "A long class name that wraps across the summary".repeat(3)
+            } else {
+                format!("Class {index}")
+            };
+            model.live_catalog_rows.push(page);
+        }
+        let bounds =
+            |controls: &LiveControls, id: &str| controls.bounds[&widget::Id::from(id.to_owned())];
+        let initial = tree.visit_width(
+            component.view(&model, &settings, None, 1500.0),
+            false,
+            1500.0,
+        );
+        let canvas = initial.workspace_bounds.unwrap();
+        assert_eq!((canvas.width, canvas.height), (910.0, 511.875));
+        let first = bounds(&initial, "live.class.5.0");
+        for index in 0..6 {
+            let cell = bounds(&initial, &format!("live.class.5.{index}"));
+            assert_eq!(cell.y == first.y, index < 3);
+            assert!((cell.width - first.width).abs() < 0.01);
+        }
+        assert_eq!(
+            bounds(&initial, "live.class.5.3").y,
+            bounds(&initial, "live.class.5.5").y
+        );
+        for ids in [
+            &[
+                "live.labels",
+                "live.boxes",
+                "live.masks",
+                "live.keypoints",
+                "live.neon-masks",
+            ][..],
+            &[
+                "live.panel.Classes",
+                "live.panel.Regions",
+                "live.panel.Assist",
+                "live.panel.Samples",
+            ][..],
+        ] {
+            let first = bounds(&initial, ids[0]);
+            let mut previous = first;
+            for id in &ids[1..] {
+                let cell = bounds(&initial, id);
+                assert!(cell.x >= previous.x + previous.width);
+                previous = cell;
+                assert_eq!(cell.y, first.y);
+                assert!((cell.width - first.width).abs() < 0.01);
+            }
+        }
+        assert!(
+            !initial
+                .ids
+                .contains(&widget::Id::from("live.class.5.0.threshold"))
+        );
+        let mut settings = settings;
+        let open = tree.click(
+            component.view(&model, &settings, None, 1280.0),
+            "live.class.5.0",
+        );
+        assert!(
+            component
+                .update(&model, &mut settings, open.clone())
+                .unwrap()
+                .is_none()
+        );
+        assert!(!component.policy.pending());
+        let classes = tree.visit_width(
+            component.view(&model, &settings, None, 1500.0),
+            false,
+            1500.0,
+        );
+        let editor = bounds(&classes, "live.class.5.0.editor");
+        assert_eq!(classes.workspace_bounds.unwrap(), canvas);
+        assert_eq!(editor.width, canvas.width);
+        assert!(editor.y >= first.y + first.height);
+        assert!(bounds(&classes, "live.class.5.3").y >= editor.y + editor.height);
+        let narrow = tree.visit_width(
+            component.view(&model, &settings, None, 1020.0),
+            false,
+            1020.0,
+        );
+        assert_eq!(
+            bounds(&narrow, "live.class.5.0").y,
+            bounds(&narrow, "live.class.5.1").y
+        );
+        assert!(bounds(&narrow, "live.class.5.2").y > bounds(&narrow, "live.class.5.0.editor").y);
         assert!(
             classes
                 .ids
@@ -3095,6 +3483,286 @@ mod tests {
         for caption in ["flower", "Inherits global confidence"] {
             assert!(classes.labels.iter().any(|label| label == caption));
         }
+        // The focused summary retains its identity through a two-column reflow.
+        let key = iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter);
+        let close = tree.input(
+            &mut component.view(&model, &settings, None, 1280.0),
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                modified_key: key.clone(),
+                key,
+                physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::Enter),
+                location: iced::keyboard::Location::Standard,
+                modifiers: iced::keyboard::Modifiers::empty(),
+                text: None,
+                repeat: false,
+            }),
+            |_| iced::Point::ORIGIN,
+        );
+        assert_eq!(close.len(), 1);
+        assert!(
+            matches!(&close[0], Message::ClassSummary(cursor) if cursor == &model.live_catalog_rows[0].cursor)
+        );
+        assert!(
+            component
+                .update(&model, &mut settings, close.into_iter().next().unwrap())
+                .unwrap()
+                .is_none()
+        );
+        let closed = tree.visit(component.view(&model, &settings, None, 1280.0), false);
+        assert!(
+            !closed
+                .ids
+                .contains(&widget::Id::from("live.class.5.0.threshold"))
+        );
+        assert!(!component.policy.pending());
+        assert!(
+            component
+                .update(&model, &mut settings, open.clone())
+                .unwrap()
+                .is_none()
+        );
+        let key = model.live_catalog_rows[0].key.clone().unwrap();
+        let drag = Message::Policy(classes::Edit::Class(
+            key,
+            Some(0.7),
+            LiveEditDelivery::Preview,
+        ));
+        assert!(matches!(
+            component.update(&model, &mut settings, drag).unwrap(),
+            Some(Outcome::PolicyDebounced(_))
+        ));
+        assert!(matches!(
+            component.update(&model, &mut settings, open).unwrap(),
+            Some(Outcome::PolicyQueued)
+        ));
+        assert!(component.finish_editor_input(&model).is_none());
+        for refused in [false, true] {
+            let mut editor = Component::default();
+            let mut mounted = LiveTree::new();
+            let original = model.live_catalog_rows.clone();
+            let selected = Message::ClassSummary(original[0].cursor.clone());
+            assert!(
+                editor
+                    .update(&model, &mut settings, selected.clone())
+                    .unwrap()
+                    .is_none()
+            );
+            let mut pointer = |editor: &mut Component,
+                               model: &ApplicationModel,
+                               settings: &mut crate::view::settings::SettingsModel,
+                               event: iced::mouse::Event,
+                               fraction: f32| {
+                let inputs = mounted.input(
+                    &mut editor.view(model, settings, None, 1280.0),
+                    iced::Event::Mouse(event),
+                    |controls| {
+                        controls
+                            .bounds
+                            .get(&widget::Id::from("live.class.5.0.threshold"))
+                            .map_or(iced::Point::ORIGIN, |bounds| {
+                                iced::Point::new(
+                                    bounds.x + bounds.width * fraction,
+                                    bounds.center_y(),
+                                )
+                            })
+                    },
+                );
+                inputs
+                    .into_iter()
+                    .filter_map(|message| editor.update(model, settings, message).unwrap())
+                    .collect::<Vec<_>>()
+            };
+            assert!(matches!(
+                pointer(
+                    &mut editor,
+                    &model,
+                    &mut settings,
+                    iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left),
+                    0.45
+                )
+                .as_slice(),
+                [Outcome::PolicyDebounced(_)]
+            ));
+            editor.sync_policy(&model);
+            let moved = pointer(
+                &mut editor,
+                &model,
+                &mut settings,
+                iced::mouse::Event::CursorMoved {
+                    position: iced::Point::ORIGIN,
+                },
+                0.70,
+            );
+            let [Outcome::PolicyDebounced(generation)] = moved.as_slice() else {
+                panic!("confidence drag retained across snapshot")
+            };
+            editor
+                .update(
+                    &model,
+                    &mut settings,
+                    Message::PolicyDebounceElapsed(*generation),
+                )
+                .unwrap();
+            let preview = editor.next_policy(&model).unwrap();
+            assert_eq!(preview.delivery, LiveEditDelivery::Preview);
+            let classes::Mutation::LiveClassEdit(edit) = &preview.mutation else {
+                panic!("expected a class confidence edit")
+            };
+            let value = edit.value.as_ref().unwrap();
+            assert_eq!(Some(&value.key), original[0].key.as_ref());
+            assert_eq!(value.threshold, 0.70);
+            editor.policy_sent(Some(101));
+            editor.policy_reply(101, !refused);
+            if !refused {
+                model.live_catalog_rows.clear();
+            }
+            editor.sync_policy(&model);
+            assert!(
+                pointer(
+                    &mut editor,
+                    &model,
+                    &mut settings,
+                    iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left),
+                    0.7
+                )
+                .is_empty()
+            );
+            if refused {
+                assert!(editor.next_policy(&model).is_none());
+                editor
+                    .update(&model, &mut settings, Message::Policy(classes::Edit::Retry))
+                    .unwrap();
+                assert_eq!(editor.next_policy(&model).unwrap(), preview);
+                editor.policy_sent(Some(102));
+                editor.policy_reply(102, true);
+            }
+            assert_eq!(
+                editor.next_policy(&model).unwrap().delivery,
+                LiveEditDelivery::Apply
+            );
+            editor.policy_sent(Some(103));
+            editor.policy_reply(103, true);
+            model.live_catalog_rows = original;
+            assert!(
+                editor
+                    .update(
+                        &model,
+                        &mut settings,
+                        Message::ClassSummary(model.live_catalog_rows[1].cursor.clone())
+                    )
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(editor.next_policy(&model).is_none());
+        }
+        let mut editor = Component::default();
+        let mut mounted = LiveTree::new();
+        let open = mounted.click(
+            editor.view(&model, &settings, None, 1280.0),
+            "live.class.5.0",
+        );
+        editor.update(&model, &mut settings, open).unwrap();
+        let key = iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp);
+        let inputs = mounted.input(
+            &mut editor.view(&model, &settings, None, 1280.0),
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                modified_key: key.clone(),
+                key,
+                physical_key: iced::keyboard::key::Physical::Code(
+                    iced::keyboard::key::Code::ArrowUp,
+                ),
+                location: iced::keyboard::Location::Standard,
+                modifiers: iced::keyboard::Modifiers::empty(),
+                text: None,
+                repeat: false,
+            }),
+            |controls| bounds(controls, "live.class.5.0.threshold").center(),
+        );
+        let [change] = inputs.as_slice() else {
+            panic!("one slider edit")
+        };
+        assert!(matches!(
+            editor
+                .update(&model, &mut settings, change.clone())
+                .unwrap(),
+            Some(Outcome::PolicyDebounced(_))
+        ));
+        let installed = &model
+            .settings_snapshot
+            .as_ref()
+            .unwrap()
+            .settingsstate
+            .workflows
+            .live;
+        let class_only = editor.displayed_policy(installed).clone();
+        let add = mounted.click(
+            editor.view(&model, &settings, None, 1280.0),
+            "live.class.5.0.assist",
+        );
+        assert!(matches!(
+            editor.update(&model, &mut settings, add).unwrap(),
+            Some(Outcome::PolicyQueued)
+        ));
+        let preview = editor.next_policy(&model).unwrap();
+        assert_eq!(preview.delivery, LiveEditDelivery::Preview);
+        let classes::Mutation::LiveClassEdit(edit) = preview.mutation else {
+            panic!("class confidence preview")
+        };
+        let value = edit.value.unwrap();
+        assert_eq!(value.threshold, 0.26);
+        assert_eq!(Some(&value.key), model.live_catalog_rows[0].key.as_ref());
+        editor.policy_sent(Some(104));
+        editor.policy_reply(104, true);
+        assert_eq!(
+            editor.next_policy(&model).unwrap().delivery,
+            LiveEditDelivery::Apply
+        );
+        editor.policy_sent(Some(105));
+        editor.policy_reply(105, true);
+        assert!(editor.next_policy(&model).is_none());
+        let snapshot = model.settings_snapshot.as_mut().unwrap();
+        snapshot.livepolicyversion += 1;
+        snapshot.settingsstate.workflows.live.policy = class_only.clone();
+        editor.sync_policy(&model);
+        let layer = editor.next_policy(&model).unwrap();
+        assert_eq!(layer.delivery, LiveEditDelivery::Preview);
+        let classes::Mutation::LiveLayerEdit(edit) = layer.mutation else {
+            panic!("targeted layer preview")
+        };
+        assert_eq!(edit.value.unwrap().target, Some(value.key));
+        editor.policy_sent(Some(106));
+        editor.policy_reply(106, true);
+        for panel in [Panel::Samples, Panel::Assist] {
+            assert!(
+                editor
+                    .update(&model, &mut settings, Message::Panel(panel))
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(editor.next_policy(&model).is_none());
+        }
+        editor
+            .update(
+                &model,
+                &mut settings,
+                Message::Assist(assist::Action::Cancel),
+            )
+            .unwrap();
+        assert_eq!(
+            editor.next_policy(&model).unwrap().delivery,
+            LiveEditDelivery::Cancel
+        );
+        editor.policy_sent(Some(107));
+        editor.policy_reply(107, true);
+        let installed = &model
+            .settings_snapshot
+            .as_ref()
+            .unwrap()
+            .settingsstate
+            .workflows
+            .live;
+        assert_eq!(editor.displayed_policy(installed), &class_only);
+        assert!(editor.next_policy(&model).is_none());
         component.panel = Panel::Samples;
         let state = model.live_snapshot.as_mut().unwrap();
         state.collection.pressure = true;

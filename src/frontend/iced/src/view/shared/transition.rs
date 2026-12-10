@@ -8,12 +8,12 @@ use iced::{Element, Event, Length, Rectangle, Size, Vector};
 /// A reservation retains only the largest measured height for its generation and
 /// width. Passing `None` releases it; a new generation starts a fresh reservation.
 pub fn disclosure<'a, Message: 'a>(
-    id: &'static str,
+    id: impl Into<widget::Id>,
     visible: bool,
     content: impl Into<crate::fluent_theme::Element<'a, Message>>,
 ) -> HeightTransition<'a, Message> {
     HeightTransition {
-        id: widget::Id::from(id),
+        id: id.into(),
         visible,
         animate_resize: false,
         reservation: None,
@@ -231,6 +231,23 @@ where
                 renderer,
                 &mut UnfocusClipped(self.visible.then_some(bounds)),
             );
+        }
+        if !self.visible
+            && matches!(
+                event,
+                Event::Keyboard(iced::keyboard::Event::ModifiersChanged(_))
+            )
+        {
+            self.content.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                child_layout,
+                mouse::Cursor::Unavailable,
+                renderer,
+                &mut shell.local(&mut Vec::new()),
+                &Rectangle::default(),
+            );
+            return;
         }
         let clip = match clip {
             Some(clip) => clip,

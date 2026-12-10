@@ -1,7 +1,7 @@
 use super::Message;
 use crate::fluent_theme::Element;
 use crate::generated::{self, LiveViewState};
-use crate::view::shared::{card, identified, status_text};
+use crate::view::shared::{card, controls::grid, identified, status_text};
 use crate::view::workflow::fields;
 use iced::widget::column;
 
@@ -43,20 +43,21 @@ pub(super) fn view<'a>(draft: Option<&LiveViewState>, enabled: bool) -> Element<
                         Message::Tracking(Edit::Smooth(v))
                     })
                 ),
-                fields::number_u64(
-                    "Smoothing frames",
-                    u64::from(value.historyframes),
-                    generated::constraint_workflowslivedisplaytrackinghistoryframes(),
-                    enabled && value.smoothboxes,
-                    |v| Message::Tracking(Edit::History(v))
-                ),
-                fields::number_u64(
-                    "Keep lost tracks (frames)",
-                    u64::from(value.lostframes),
-                    generated::constraint_workflowslivedisplaytrackinglostframes(),
-                    enabled && (value.enabled || value.smoothboxes),
-                    |v| Message::Tracking(Edit::Lost(v))
-                ),
+                grid(108.0, 2)
+                    .push(fields::number_u64(
+                        "Smoothing frames",
+                        u64::from(value.historyframes),
+                        generated::constraint_workflowslivedisplaytrackinghistoryframes(),
+                        enabled && value.smoothboxes,
+                        |v| Message::Tracking(Edit::History(v))
+                    ))
+                    .push(fields::number_u64(
+                        "Keep lost (frames)",
+                        u64::from(value.lostframes),
+                        generated::constraint_workflowslivedisplaytrackinglostframes(),
+                        enabled && (value.enabled || value.smoothboxes),
+                        |v| Message::Tracking(Edit::Lost(v))
+                    )),
             ]
             .spacing(8),
         ),

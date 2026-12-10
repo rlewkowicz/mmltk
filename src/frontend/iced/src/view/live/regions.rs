@@ -6,9 +6,12 @@ use super::{
 use crate::fluent_theme::Element;
 use crate::generated::*;
 use crate::presentation_surface::{SurfaceGesture, SurfaceGestureKind, geometry::Handle};
-use crate::view::shared::{image_assist::choice, status_text};
+use crate::view::shared::{
+    controls::{choice, grid, summary_detail},
+    status_text,
+};
 use crate::view::workflow::fields;
-use iced::widget::{column, container, keyed_column, row, text};
+use iced::widget::{column, container, text};
 
 pub(super) fn next_id(ids: impl Iterator<Item = u32>) -> Option<u32> {
     ids.max().unwrap_or(0).checked_add(1)
@@ -18,6 +21,7 @@ pub(super) fn next_id(ids: impl Iterator<Item = u32>) -> Option<u32> {
 pub enum Action {
     Crop(u16, LiveCropRule),
     Select(u32),
+    Close,
     New(LiveRuleKind),
     Target(Option<LiveClassKey>),
     Kind(LiveRuleKind),
@@ -34,6 +38,7 @@ struct Stroke {
 #[derive(Default)]
 pub(super) struct Editor {
     selected: Option<u32>,
+    collapsed_region: Option<u32>,
     new: Option<LiveRuleKind>,
     target: Option<LiveClassKey>,
     stroke: Option<Stroke>,
@@ -81,12 +86,19 @@ impl Editor {
                 Mutation::LiveCropRuleEdit(LiveCropRuleEdit { index, value }),
                 LiveEditDelivery::Commit,
             )),
+            Action::Close => {
+                self.collapsed_region = self.selected.take();
+                self.new = None;
+                None
+            }
             Action::Select(id) => {
+                self.collapsed_region = None;
                 self.selected = Some(id);
                 self.new = None;
                 None
             }
             Action::New(kind) => {
+                self.collapsed_region = None;
                 self.new = Some(kind);
                 self.selected = None;
                 None
@@ -139,7 +151,7 @@ impl Editor {
                 label,
                 selected,
                 action
-                    .filter(|a| editable || matches!(a, Action::Select(_)))
+                    .filter(|a| editable || matches!(a, Action::Select(_) | Action::Close))
                     .map(Message::Region),
             )
         };
@@ -157,30 +169,26 @@ impl Editor {
                 self.active(),
             ));
         }
-        let mut fields = column![
-            row![
-                button(
-                    "new.allowed".into(),
-                    "Draw class rectangle".into(),
-                    self.new == Some(LiveRuleKind::Allowed),
-                    add.then_some(Action::New(LiveRuleKind::Allowed))
-                ),
-                button(
-                    "new.background".into(),
-                    "Draw background".into(),
-                    self.new == Some(LiveRuleKind::Background),
-                    add.then_some(Action::New(LiveRuleKind::Background))
-                )
-            ]
-            .spacing(4)
-            .wrap()
-        ]
+        let mut fields = column![grid(166.0, 2).extend([
+            button(
+                "new.allowed".into(),
+                "Draw class rectangle".into(),
+                self.new == Some(LiveRuleKind::Allowed),
+                add.then_some(Action::New(LiveRuleKind::Allowed))
+            ),
+            button(
+                "new.background".into(),
+                "Draw background".into(),
+                self.new == Some(LiveRuleKind::Background),
+                add.then_some(Action::New(LiveRuleKind::Background))
+            )
+        ])]
         .spacing(5);
         if !crops.is_empty() {
             let left = crops.iter().map(|r| r.x).min();
             let right = crops.iter().map(|r| r.x).max();
-            fields = fields.push(
-                keyed_column(crops.iter().enumerate().map(|(index, crop)| {
+            fields = fields.push(grid(210.0, 3).extend(crops.iter().enumerate().map(
+                |(index, crop)| {
                     let rule = policy.crops.get(index).cloned().unwrap_or_else(|| {
                         default_livecroprule().expect("generated crop defaults")
                     });
@@ -197,78 +205,81 @@ impl Editor {
                     };
                     let background = rule.clone();
                     let saving = rule.clone();
-                    (
-                        index,
+                    column![
+                        text(title),
                         column![
-                            text(title),
-                            row![
-                                container(fields::toggle(
-                                    "Background",
-                                    rule.background,
-                                    editable,
-                                    move |v| {
-                                        Message::Region(Action::Crop(
-                                            index as u16,
-                                            LiveCropRule {
-                                                background: v,
-                                                ..background.clone()
-                                            },
-                                        ))
-                                    }
-                                ))
-                                .id(format!("live.crop.{index}.background"))
-                                .width(iced::Fill),
-                                container(fields::toggle(
-                                    "Include in saves",
-                                    rule.savefalsepositives,
-                                    editable && rule.background,
-                                    move |v| {
-                                        Message::Region(Action::Crop(
-                                            index as u16,
-                                            LiveCropRule {
-                                                savefalsepositives: v,
-                                                ..saving.clone()
-                                            },
-                                        ))
-                                    }
-                                ))
-                                .id(format!("live.crop.{index}.save"))
-                                .width(iced::Fill)
-                            ]
-                            .spacing(12)
-                            .wrap(),
+                            container(crate::view::shared::controls::toggle_cell(
+                                "Background",
+                                rule.background,
+                                editable,
+                                move |v| {
+                                    Message::Region(Action::Crop(
+                                        index as u16,
+                                        LiveCropRule {
+                                            background: v,
+                                            ..background.clone()
+                                        },
+                                    ))
+                                }
+                            ))
+                            .id(format!("live.crop.{index}.background"))
+                            .width(iced::Fill),
+                            container(crate::view::shared::controls::toggle_cell(
+                                "Include in saves",
+                                rule.savefalsepositives,
+                                editable && rule.background,
+                                move |v| {
+                                    Message::Region(Action::Crop(
+                                        index as u16,
+                                        LiveCropRule {
+                                            savefalsepositives: v,
+                                            ..saving.clone()
+                                        },
+                                    ))
+                                }
+                            ))
+                            .id(format!("live.crop.{index}.save"))
+                            .width(iced::Fill)
                         ]
-                        .spacing(5)
-                        .into(),
-                    )
-                }))
-                .spacing(10),
-            );
+                        .spacing(2),
+                    ]
+                    .spacing(5)
+                    .into()
+                },
+            )));
         }
-        fields = fields.push(keyed_column(policy.regions.iter().map(|r| {
-            (
-                r.id.value,
-                button(
-                    r.id.value.to_string(),
-                    format!(
-                        "{:?} {} · {} · ({}, {}) {} × {}{}",
-                        r.kind,
-                        r.id.value,
-                        r.target.as_ref().map_or("All classes", |k| &k.name.value),
-                        r.area.x,
-                        r.area.y,
-                        r.area.width,
-                        r.area.height,
-                        if r.enabled { "" } else { " · disabled" }
-                    ),
-                    self.selected == Some(r.id.value),
-                    Some(Action::Select(r.id.value)),
+        let summaries = grid(220.0, 3).extend(policy.regions.iter().map(|r| {
+            button(
+                r.id.value.to_string(),
+                format!(
+                    "{:?} {} · {} · ({}, {}) {} × {}{}",
+                    r.kind,
+                    r.id.value,
+                    r.target.as_ref().map_or("All classes", |k| &k.name.value),
+                    r.area.x,
+                    r.area.y,
+                    r.area.width,
+                    r.area.height,
+                    if r.enabled { "" } else { " · disabled" }
                 ),
+                self.selected == Some(r.id.value),
+                Some(if self.selected == Some(r.id.value) {
+                    Action::Close
+                } else {
+                    Action::Select(r.id.value)
+                }),
             )
-        })));
-        let selected = self.selected(policy).map(|(_, r)| r);
+        }));
+        let mut detail = column![].spacing(6);
+        let retained = self.selected.or(self.collapsed_region);
+        let displayed = policy
+            .regions
+            .iter()
+            .enumerate()
+            .find(|(_, r)| Some(r.id.value) == retained);
+        let selected = displayed.map(|(_, region)| region);
         if let Some(r) = selected {
-            fields = fields
+            detail = detail
                 .push(
                     container(fields::toggle(
                         "Allow cutoff",
@@ -287,19 +298,19 @@ impl Editor {
                 } else {
                     "The entire object box must fit inside this region."
                 }));
-            fields = fields.push(
-                row![
+            detail = detail.push(
+                grid(140.0, 3).extend([
                     button(
                         "enabled".into(),
                         if r.enabled { "Disable" } else { "Enable" }.into(),
                         false,
-                        Some(Action::Toggle)
+                        Some(Action::Toggle),
                     ),
                     button(
                         "delete".into(),
                         "Delete".into(),
                         false,
-                        Some(Action::Delete)
+                        Some(Action::Delete),
                     ),
                     button(
                         "kind".into(),
@@ -316,22 +327,20 @@ impl Editor {
                             r.target
                                 .as_ref()
                                 .map(|_| Action::Kind(LiveRuleKind::Allowed))
-                        }
-                    )
-                ]
-                .spacing(4)
-                .wrap(),
+                        },
+                    ),
+                ]),
             );
             if mapping != Some(&r.binding) {
-                fields = fields.push(status_text(
+                detail = detail.push(status_text(
                     "This rectangle belongs to a different source crop",
                 ));
             }
         }
-        if self.active() {
+        if self.new.is_some() || selected.is_some() {
             let target = selected.map_or(self.target.as_ref(), |r| r.target.as_ref());
             let kind = selected.map(|r| r.kind).or(self.new);
-            let mut choices = row![].spacing(4);
+            let mut choices = grid(130.0, 4);
             if kind == Some(LiveRuleKind::Background) {
                 choices = choices.push(button(
                     "all".into(),
@@ -348,9 +357,9 @@ impl Editor {
                     Some(Action::Target(Some(key.clone()))),
                 ));
             }
-            fields = fields
+            detail = detail
                 .push(text("Class assignment"))
-                .push(choices.wrap())
+                .push(choices)
                 .push(status_text(
                     if self.new == Some(LiveRuleKind::Allowed) && target.is_none() {
                         "Choose a class, then drag its rectangle on the image"
@@ -360,6 +369,22 @@ impl Editor {
                         "Drag the rectangle to move it, or drag an edge or corner to resize"
                     },
                 ));
+        }
+        if let Some((index, region)) = displayed {
+            fields = fields.push(summary_detail(
+                summaries,
+                self.selected.is_some(),
+                Some((
+                    index,
+                    format!("live.region.{}.editor", region.id.value),
+                    detail.into(),
+                )),
+            ));
+        } else {
+            fields = fields.push(summary_detail(summaries, false, None));
+            if self.new.is_some() {
+                fields = fields.push(detail);
+            }
         }
         fields.into()
     }
@@ -404,23 +429,44 @@ impl Editor {
                     previewed_region: None,
                 });
             } else {
-                let hit = |r: &LivePolicyRegion| {
-                    if r.binding != *b {
+                let point = iced::Point::new(x as f32, y as f32);
+                let hit = |region: &LivePolicyRegion| {
+                    if region.binding != *b {
                         return None;
                     }
-                    let area = iced::Rectangle {
-                        x: (r.area.x - b.sampled.x) as f32,
-                        y: (r.area.y - b.sampled.y) as f32,
-                        width: r.area.width as f32,
-                        height: r.area.height as f32,
+                    let rect = iced::Rectangle {
+                        x: (region.area.x - b.sampled.x) as f32,
+                        y: (region.area.y - b.sampled.y) as f32,
+                        width: region.area.width as f32,
+                        height: region.area.height as f32,
                     };
-                    Handle::hit(area, iced::Point::new(x as f32, y as f32))
+                    Handle::hit(rect, point).map(|handle| (rect, handle))
                 };
-                let (r, h) = self
+                let mut picked = self
                     .selected(policy)
-                    .and_then(|(_, r)| Some((r, hit(r)?)))
-                    .or_else(|| policy.regions.iter().rev().find_map(|r| Some((r, hit(r)?))))?;
+                    .and_then(|(_, region)| Some((region, hit(region)?)));
+                // A visible selected handle owns its resize. Within a selected
+                // body the outlines beneath the cursor are still reachable:
+                // prefer a strictly enclosed region, preserving paint order
+                // for unrelated overlaps and selection for coincident shapes.
+                if !picked.is_some_and(|(_, (rect, handle))| {
+                    handle != crate::presentation_surface::geometry::MOVE
+                        && handle.bounds(rect).contains(point)
+                }) {
+                    for region in policy.regions.iter().rev() {
+                        let Some((rect, handle)) = hit(region) else {
+                            continue;
+                        };
+                        if picked.is_none_or(|(_, (outer, _))| {
+                            outer != rect && outer.intersection(&rect) == Some(rect)
+                        }) {
+                            picked = Some((region, (rect, handle)));
+                        }
+                    }
+                }
+                let (r, (_, h)) = picked?;
                 self.selected = Some(r.id.value);
+                self.collapsed_region = None;
                 let area = VisualRegion {
                     x: r.area.x - b.sampled.x,
                     y: r.area.y - b.sampled.y,
@@ -580,5 +626,87 @@ mod tests {
                 .gesture(&policy, &geometry, false, point(19.5, 29.5, false))
                 .is_none()
         );
+        // Touching outlines still reserve the selected region's own handle.
+        let mut outer = policy.regions[0].clone();
+        outer.area = VisualRegion {
+            x: 80,
+            y: 90,
+            width: 160,
+            height: 120,
+        };
+        let mut inner = outer.clone();
+        inner.id.value += 1;
+        inner.area = VisualRegion {
+            x: 180,
+            y: 130,
+            width: 60,
+            height: 40,
+        };
+        policy.regions = vec![outer.clone(), inner];
+        editor.update(&policy, Action::Select(outer.id.value));
+        assert!(
+            editor
+                .gesture(&policy, &geometry, true, point(200.0, 100.0, true))
+                .is_none()
+        );
+        let Some(Edit::FirstRegionPreview(resize)) =
+            editor.gesture(&policy, &geometry, false, point(216.0, 100.0, true))
+        else {
+            panic!("selected right handle")
+        };
+        let resized = resize.value.unwrap();
+        assert_eq!(resized.id, outer.id);
+        assert_eq!(resized.area.x, outer.area.x);
+        assert_eq!(resized.area.width, outer.area.width + 16);
+
+        outer.area.x = geometry.sampled.x;
+        outer.area.y = geometry.sampled.y;
+        let inner = &mut policy.regions[1];
+        inner.area = VisualRegion {
+            x: geometry.sampled.x + 30,
+            y: geometry.sampled.y + 1,
+            width: 24,
+            height: 3,
+        };
+        let inner_id = inner.id.clone();
+        policy.regions[0] = outer.clone();
+        for (start_x, id, expected) in [
+            (
+                42.0,
+                inner_id,
+                VisualRegion {
+                    x: geometry.sampled.x + 30,
+                    y: geometry.sampled.y + 21,
+                    width: 24,
+                    height: 3,
+                },
+            ),
+            (
+                68.0,
+                outer.id.clone(),
+                VisualRegion {
+                    x: geometry.sampled.x,
+                    y: geometry.sampled.y + 20,
+                    width: 160,
+                    height: 100,
+                },
+            ),
+        ] {
+            let mut editor = Editor::default();
+            editor.update(&policy, Action::Select(outer.id.value));
+            assert!(
+                editor
+                    .gesture(&policy, &geometry, true, point(start_x, 3.0, true))
+                    .is_none()
+            );
+            let Some(Edit::FirstRegionPreview(preview)) =
+                editor.gesture(&policy, &geometry, false, point(start_x, 23.0, true))
+            else {
+                panic!("region drag between painted handles")
+            };
+            let region = preview.value.unwrap();
+            assert_eq!(region.id, id);
+            assert_eq!(region.area, expected);
+        }
     }
 }

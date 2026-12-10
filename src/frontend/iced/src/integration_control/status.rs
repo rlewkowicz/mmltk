@@ -763,7 +763,7 @@ impl Evidence {
         let mut task = Task::done(Vec::new());
         for control in controls {
             task = task.then(move |mut bounds| {
-                super::widget_ops::measure_control(control.clone()).map(move |measured| {
+                super::widget_ops::measure_control(control.clone().into()).map(move |measured| {
                     bounds.push(measured.target);
                     bounds.clone()
                 })

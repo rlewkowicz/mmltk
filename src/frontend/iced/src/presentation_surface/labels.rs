@@ -432,6 +432,7 @@ pub(crate) enum Source {
     LiveRegions {
         content: std::sync::Arc<PredictionContent>,
         rectangles: Vec<(crate::generated::VisualRegion, bool, bool)>,
+        resize_handles: bool,
         continue_drag: Option<bool>,
     },
     Validation(std::sync::Arc<ValidationContent>, bool, bool),
@@ -938,6 +939,7 @@ impl<Message> Labelled<'_, Message> {
         if let Source::LiveRegions {
             content,
             rectangles,
+            resize_handles,
             ..
         } = &self.source
         {
@@ -964,7 +966,7 @@ impl<Message> Labelled<'_, Message> {
                         },
                         Color::TRANSPARENT,
                     );
-                    if *selected {
+                    if *selected && *resize_handles {
                         let source = Rectangle {
                             x: 0.0,
                             y: 0.0,
@@ -1422,7 +1424,7 @@ mod tests {
                     ),
                     scale,
                 ),
-                Color::WHITE,
+                Color::BLACK,
             )
         };
         let rgb = |image: &[u8], x: usize, y: usize| -> [u8; 3] {
@@ -1447,8 +1449,20 @@ mod tests {
                 false,
                 true,
             )],
+            resize_handles: false,
             continue_drag: None,
         };
+        let mut selected = draft.clone();
+        if let Source::LiveRegions { rectangles, .. } = &mut selected {
+            rectangles[0].1 = true;
+        }
+        let outlined = draw(selected.clone(), offered, canvas, 1.0, 1);
+        if let Source::LiveRegions { resize_handles, .. } = &mut selected {
+            *resize_handles = true;
+        }
+        let handles = draw(selected, offered, canvas, 1.0, 1);
+        assert_ne!(rgb(&outlined, 96, 64), rgb(&first, 96, 64));
+        assert_ne!(rgb(&outlined, 94, 72), rgb(&handles, 94, 72));
         let edited = draw(draft, offered, canvas, 1.0, 1);
         assert_eq!(rgb(&edited, 17, 13), [255, 0, 0]);
         assert_ne!(rgb(&edited, 96, 64), rgb(&first, 96, 64));

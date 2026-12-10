@@ -6,7 +6,7 @@ use crate::presentation_surface::{
     geometry::{HANDLES, Handle, MOVE},
 };
 use iced::advanced::{Layout, Renderer as _, Shell, Widget, layout, mouse, renderer, widget};
-use iced::widget::{button, column, container, row, text, text_input};
+use iced::widget::{button, column, container, text, text_input};
 use iced::{Border, Color, Event, Fill, Length, Rectangle, Size};
 
 const HANDLE_IDS: [&str; 8] = [
@@ -203,10 +203,12 @@ impl Editor {
         enabled: bool,
     ) -> Element<'a, Message> {
         let message = move |edit| Message::Crop(capture.identity.clone(), edit);
-        let mut choices = row![].spacing(8);
+        let mut choices = crate::view::shared::controls::grid(105.0, 6);
         for index in 0..self.crop.regions.len().max(1) {
             choices = choices.push(
                 button(text(format!("Crop {}", index + 1)))
+                    .focusable()
+                    .width(iced::Fill)
                     .style(if index == self.selected {
                         crate::fluent_theme::button_primary
                     } else {
@@ -217,66 +219,85 @@ impl Editor {
         }
         choices = choices.push(
             container(
-                button("Add crop").on_press_maybe(
-                    (enabled && self.crop.regions.len() < capture.maximumregions as usize)
-                        .then(|| message(Edit::Add)),
-                ),
+                button("Add crop")
+                    .focusable()
+                    .width(iced::Fill)
+                    .on_press_maybe(
+                        (enabled && self.crop.regions.len() < capture.maximumregions as usize)
+                            .then(|| message(Edit::Add)),
+                    ),
             )
             .id("live.crop.add"),
         );
         choices = choices.push(
-            container(button("Remove crop").on_press_maybe(
-                (enabled && self.crop.regions.len() > 1).then(|| message(Edit::Remove)),
-            ))
+            container(
+                button("Remove crop")
+                    .focusable()
+                    .width(iced::Fill)
+                    .on_press_maybe(
+                        (enabled && self.crop.regions.len() > 1).then(|| message(Edit::Remove)),
+                    ),
+            )
             .id("live.crop.remove"),
         );
-        let dimensions = row![
+        let dimensions = crate::view::shared::controls::grid(100.0, 4).extend([
             column![
                 text("Width (px)"),
                 text_input("Width", &self.width)
                     .id("live.crop.width")
                     .on_input_maybe(enabled.then_some(move |value| message(Edit::Width(value))))
-                    .width(95)
-            ],
+                    .width(iced::Fill)
+            ]
+            .into(),
             column![
                 text("Offset X (px)"),
                 text_input("0", &self.x)
                     .id("live.crop.x")
                     .on_input_maybe(enabled.then_some(move |v| message(Edit::X(v))))
-                    .width(95)
-            ],
+                    .width(iced::Fill)
+            ]
+            .into(),
             column![
                 text("Offset Y (px)"),
                 text_input("0", &self.y)
                     .id("live.crop.y")
                     .on_input_maybe(enabled.then_some(move |v| message(Edit::Y(v))))
-                    .width(95)
-            ],
+                    .width(iced::Fill)
+            ]
+            .into(),
             column![
                 text("Height (px)"),
                 text_input("Height", &self.height)
                     .id("live.crop.height")
                     .on_input_maybe(enabled.then_some(move |value| message(Edit::Height(value))))
-                    .width(95)
-            ],
-            container(button("Center").on_press_maybe(enabled.then(|| message(Edit::Center))))
+                    .width(iced::Fill)
+            ]
+            .into(),
+        ]);
+        let actions = crate::view::shared::controls::grid(134.0, 3)
+            .push(
+                crate::view::shared::controls::action_cell(
+                    "Center",
+                    enabled.then(|| message(Edit::Center)),
+                )
                 .id("live.crop.center"),
-            container(
-                button("Reset to saved layout")
-                    .on_press_maybe(enabled.then(|| message(Edit::Reset)))
             )
-            .id("live.crop.reset"),
-            container(
-                button("Apply and save")
-                    .style(crate::fluent_theme::button_primary)
-                    .on_press_maybe((enabled && self.valid(capture)).then(|| message(Edit::Apply)))
+            .push(
+                crate::view::shared::controls::action_cell(
+                    "Reset to saved layout",
+                    enabled.then(|| message(Edit::Reset)),
+                )
+                .id("live.crop.reset"),
             )
-            .id("live.crop.apply"),
-        ]
-        .spacing(8)
-        .align_y(iced::Bottom)
-        .wrap();
-        column![choices.wrap(), dimensions].spacing(8).into()
+            .push(
+                crate::view::shared::controls::action_cell(
+                    "Apply and save",
+                    (enabled && self.valid(capture)).then(|| message(Edit::Apply)),
+                )
+                .style(crate::fluent_theme::button_primary)
+                .id("live.crop.apply"),
+            );
+        column![choices, dimensions, actions].spacing(6).into()
     }
 
     pub(super) fn overlay<'a>(

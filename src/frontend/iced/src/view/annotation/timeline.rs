@@ -1,6 +1,7 @@
 use crate::fluent_theme::Element;
+use crate::view::shared::controls::{action_cell, grid};
 use iced::Fill;
-use iced::widget::{button, column, container, text};
+use iced::widget::{column, container, text};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -34,24 +35,35 @@ impl Component {
         available: bool,
     ) -> Element<'a, Message> {
         let state = model.snapshot.as_ref().map(|snapshot| &snapshot.ui);
-        let controls = crate::generated::ANNOTATION_SETUP_ACTION_VALUES
-            .iter()
-            .copied()
-            .fold(column![].spacing(4), |controls, action| {
-                controls.push(
-                    container(
-                        button(text(format!("{action:?}"))).on_press_maybe(
-                            state
-                                .is_some_and(|state| available && action_available(state))
-                                .then_some(Message::Action(action)),
-                        ),
+        let navigable = state.is_some_and(action_available);
+        let controls = navigable.then(|| {
+            use crate::generated::AnnotationSetupAction::*;
+            crate::generated::ANNOTATION_SETUP_ACTION_VALUES
+                .iter()
+                .copied()
+                .fold(grid(125.0, 5), |controls, action| {
+                    let caption = match action {
+                        StartLive => "Start live input",
+                        StopLive => "Stop live input",
+                        ReloadFrame => "Reload frame",
+                        PreviousFrame => "Previous frame",
+                        NextFrame => "Next frame",
+                    };
+                    controls.push(
+                        action_cell(caption, available.then_some(Message::Action(action)))
+                            .id(action_id(action)),
                     )
-                    .id(action_id(action)),
-                )
-            });
+                })
+        });
         container(crate::view::shared::card(
             "Timeline",
-            "Imported image. Video and live navigation require a frame provider.",
+            if navigable {
+                ""
+            } else if state.is_some_and(|state| state.scene.frameready) {
+                "Still image · frame navigation is unavailable."
+            } else {
+                "Open a frame source to navigate."
+            },
             column![
                 controls,
                 text(state.map_or_else(

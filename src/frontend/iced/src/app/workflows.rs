@@ -1274,7 +1274,7 @@ impl App {
         if self
             .workspace
             .live_editor()
-            .finish_spatial_input(&self.model)
+            .finish_editor_input(&self.model)
             .is_some()
         {
             self.drain_live_policy();

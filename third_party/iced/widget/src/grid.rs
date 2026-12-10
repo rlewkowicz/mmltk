@@ -8,6 +8,7 @@ use crate::core::{Element, Event, Length, Pixels, Rectangle, Shell, Size, Vector
 pub struct Grid<'a, Message, Theme = crate::Theme, Renderer = crate::Renderer> {
     spacing: f32,
     columns: Constraint,
+    detail_after: Option<usize>,
     width: Option<Pixels>,
     height: Sizing,
     children: Vec<Element<'a, Message, Theme, Renderer>>,
@@ -43,6 +44,7 @@ where
         Self {
             spacing: 0.0,
             columns: Constraint::Amount(3),
+            detail_after: None,
             width: None,
             height: Sizing::AspectRatio(1.0),
             children,
@@ -81,6 +83,22 @@ where
             minimum: minimum.into(),
             maximum_columns: maximum_columns.max(1),
         };
+        self
+    }
+
+    /// Lay out a full-width detail after the row containing the chosen cell.
+    /// Its tree stays in a dedicated slot as the cell count or width changes.
+    pub fn detail_after(
+        mut self,
+        cell: usize,
+        detail: impl Into<Element<'a, Message, Theme, Renderer>>,
+    ) -> Self {
+        if self.detail_after.replace(cell).is_some() {
+            self.children[0] = detail.into();
+        } else {
+            self.children.insert(0, detail.into());
+        }
+        self.height = Sizing::EvenlyDistribute(Length::Shrink);
         self
     }
 
@@ -161,18 +179,21 @@ where
             return layout::Node::new(Size::ZERO);
         }
 
+        let detail_count = usize::from(self.detail_after.is_some());
+        let (details, cells) = self.children.split_at_mut(detail_count);
+        let (detail_states, cell_states) = tree.children.split_at_mut(detail_count);
         let cells_per_row = match self.columns {
             Constraint::MaxWidth(pixels) => {
                 ((available.width + self.spacing) / (pixels.0 + self.spacing)).ceil() as usize
             }
             Constraint::MinWidth { minimum, maximum_columns } => {
                 let fit = ((available.width + self.spacing) / (minimum.0.max(1.0) + self.spacing)) as usize;
-                fit.max(1).min(maximum_columns).min(self.children.len())
+                fit.max(1).min(maximum_columns).min(cells.len())
             }
             Constraint::Amount(amount) => amount,
         };
 
-        if self.children.is_empty() || cells_per_row == 0 {
+        if cells.is_empty() || cells_per_row == 0 {
             return layout::Node::new(limits.resolve(size.width, size.height, Size::ZERO));
         }
 
@@ -183,7 +204,7 @@ where
             Sizing::AspectRatio(ratio) => Some(cell_width / ratio),
             Sizing::EvenlyDistribute(Length::Shrink) => None,
             Sizing::EvenlyDistribute(_) => {
-                let total_rows = self.children.len().div_ceil(cells_per_row);
+                let total_rows = cells.len().div_ceil(cells_per_row);
                 Some(
                     (available.height - self.spacing * (total_rows - 1) as f32) / total_rows as f32,
                 )
@@ -195,14 +216,23 @@ where
             Size::new(cell_width, cell_height.unwrap_or(available.height)),
         );
 
-        let mut nodes = Vec::with_capacity(self.children.len());
+        let mut nodes = Vec::with_capacity(detail_count + cells.len());
+        let detail = details.first_mut().zip(detail_states.first_mut()).map(|(child, state)| {
+            child.as_widget_mut().layout(state, renderer, &layout::Limits::new(
+                Size::new(available.width, 0.0),
+                Size::new(available.width, f32::INFINITY),
+            ))
+        });
+        let detail_height = detail.as_ref().map_or(0.0, |node| node.size().height);
+        nodes.extend(detail);
+        let detail_row = self.detail_after.map(|index| index.min(cells.len() - 1) / cells_per_row);
         let mut y = 0.0;
         let equalize = cell_height.is_none() && matches!(self.columns, Constraint::MinWidth { .. });
-        for (children, states) in self.children.chunks_mut(cells_per_row)
-            .zip(tree.children.chunks_mut(cells_per_row))
+        for (row, (children, states)) in cells.chunks_mut(cells_per_row)
+            .zip(cell_states.chunks_mut(cells_per_row)).enumerate()
         {
             let start = nodes.len();
-            if start > 0 {
+            if row > 0 {
                 y += self.spacing;
             }
             let mut x = 0.0;
@@ -228,6 +258,13 @@ where
                 }
             }
             y += cell_height.unwrap_or(height);
+            if detail_row == Some(row) {
+                if detail_height > 0.0 {
+                    y += self.spacing;
+                }
+                nodes[0].move_to_mut((0.0, y));
+                y += detail_height;
+            }
         }
 
         layout::Node::with_children(Size::new(available.width, y), nodes)
@@ -242,15 +279,18 @@ where
     ) {
         operation.container(None, layout.bounds());
         operation.traverse(&mut |operation| {
-            self.children
-                .iter_mut()
-                .zip(&mut tree.children)
-                .zip(layout.children())
-                .for_each(|((child, state), layout)| {
-                    child
-                        .as_widget_mut()
-                        .operate(state, layout, renderer, operation);
-                });
+            let mut children = self.children.iter_mut().zip(&mut tree.children).zip(layout.children());
+            let mut detail = self.detail_after.and_then(|_| children.next());
+            for ((child, state), cell) in children {
+                if detail.as_ref().is_some_and(|(_, body)| body.bounds().y < cell.bounds().y)
+                    && let Some(((editor, editor_state), body)) = detail.take() {
+                    editor.as_widget_mut().operate(editor_state, body, renderer, operation);
+                }
+                child.as_widget_mut().operate(state, cell, renderer, operation);
+            }
+            if let Some(((editor, state), body)) = detail {
+                editor.as_widget_mut().operate(state, body, renderer, operation);
+            }
         });
     }
 

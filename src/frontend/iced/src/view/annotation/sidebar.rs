@@ -4,9 +4,9 @@ use crate::generated::{
     AnnotationMaskColorsEdit, AnnotationObject, AnnotationPoint, AnnotationPointerTarget,
     AnnotationShape, AnnotationSplineHandleEdit, AnnotationSplineHandleMode,
 };
-use crate::view::shared::status_text;
+use crate::view::shared::controls::selected_cell;
 use iced::Fill;
-use iced::widget::{button, checkbox, column, container, row, text, text_input};
+use iced::widget::{column, row, text};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -53,10 +53,6 @@ pub(super) enum Outcome {
     EditRequested(AnnotationEditRequest),
     BrushRadiusChanged(i32),
     StopRequested,
-}
-
-pub(super) fn tool_id(tool: crate::generated::AnnotationTool) -> String {
-    format!("annotation.tool.{tool:?}").to_ascii_lowercase()
 }
 
 #[derive(Debug, Clone)]
@@ -596,536 +592,74 @@ impl Component {
             && !self.mask_dirty
     }
 
-    pub(super) fn view<'a>(
-        &'a self,
+    pub(super) fn objects<'a>(
+        &self,
         model: &'a crate::view_model::AnnotationModel,
-        settings: &'a crate::view::settings::SettingsModel,
         available: bool,
-        settings_available: bool,
-        stop_available: bool,
     ) -> Element<'a, Message> {
-        let ui = model.snapshot.as_ref().map(|snapshot| &snapshot.ui);
-        let brush_radius = settings.draft.as_ref().map_or(
-            crate::generated::default_uiannotationbrushradius().unwrap_or(12),
-            |draft| draft.ui.annotationbrushradius,
-        );
-        let brush_control = container(crate::view::workflow::fields::number_i32(
-            "Brush radius",
-            brush_radius,
-            crate::generated::constraint_uiannotationbrushradius(),
-            settings.draft.is_some() && settings_available,
-            Message::BrushRadiusChanged,
-        ))
-        .id("annotation.brush_radius");
-        let tools = crate::generated::ANNOTATION_TOOL_VALUES
-            .iter()
-            .copied()
-            .fold(column![].spacing(5), |tools, tool| {
-                tools.push(
-                    container(
-                        button(text(format!(
-                            "{}{}",
-                            if ui.is_some_and(|state| state.editor.tool == tool) {
-                                "● "
-                            } else {
-                                ""
-                            },
-                            tool_label(tool)
-                        )))
-                        .width(Fill)
-                        .on_press_maybe(
-                            (available && ui.is_some_and(|state| tool_available(state, tool)))
-                                .then_some(Message::ToolSelected(tool)),
-                        ),
-                    )
-                    .id(tool_id(tool)),
-                )
-            });
-        let active_class: Element<'a, Message> = ui
-            .and_then(|state| {
-                let index = state
-                    .editor
-                    .selectedobject
-                    .and_then(|index| {
-                        state
-                            .scene
-                            .objects
-                            .get(index as usize)
-                            .map(|object| object.category)
-                    })
-                    .or(state.editor.selectedcategory)? as usize;
-                let name = &state.scene.categories.get(index)?.value;
-                let color = crate::presentation_surface::labels::class_color(
-                    state.scene.palette.get(index)?,
+        let Some(state) = model.snapshot.as_ref().map(|snapshot| &snapshot.ui) else {
+            return column![].into();
+        };
+        let count = state.scene.objects.len();
+        let selected = state.editor.selectedobject;
+        let list = state.scene.objects.iter().enumerate().fold(
+            column![].spacing(3),
+            |list, (index, object)| {
+                let category = object.category as usize;
+                let name = state
+                    .scene
+                    .categories
+                    .get(category)
+                    .map_or("Unknown class", |name| name.value.as_str());
+                let label = format!(
+                    "{} · {name} · {}{}",
+                    index + 1,
+                    shape_label(object.shape),
+                    if object.enabled { "" } else { " (hidden)" }
                 );
-                Some(
-                    iced::widget::row![
-                        container(iced::widget::space::horizontal())
-                            .width(16)
-                            .height(16)
-                            .style(move |_| iced::widget::container::Style {
-                                background: Some(color.into()),
-                                ..Default::default()
-                            })
-                            .id("annotation.class.active.swatch"),
-                        text(name).width(Fill)
-                    ]
-                    .spacing(8)
-                    .into(),
-                )
-            })
-            .unwrap_or_else(|| text("Select a class to draw").into());
-        let sidebar = crate::generated::ANNOTATION_SIDEBAR_COMMAND_VALUES
-            .iter()
-            .copied()
-            .filter(|command| {
-                !matches!(
-                    command,
-                    crate::generated::AnnotationSidebarCommand::Undo
-                        | crate::generated::AnnotationSidebarCommand::Redo
-                )
-            })
-            .filter(|command| ui.is_some_and(|state| sidebar_available(state, *command)))
-            .fold(column![].spacing(4), |row, command| {
-                row.push(
-                    container(
-                        button(text(command_label(command))).on_press_maybe(
-                            ui.is_some_and(|state| available && sidebar_available(state, command))
-                                .then_some(Message::Sidebar(command)),
-                        ),
-                    )
-                    .id(format!("annotation.command.{command:?}")),
-                )
-            });
-        let specialized: Element<'a, Message> = ui.map_or_else(
-            || column![].into(),
-            |state| {
-                let selected_object = self.selected_object(model).map(|(_, object)| object);
-                let selected_spline = self.selected_shape(model, AnnotationShape::Spline);
-                let selected_mask = self.selected_shape(model, AnnotationShape::Mask);
-                let selected_skeleton = self.selected_shape(model, AnnotationShape::Skeleton);
-                let objects = state.scene.objects.iter().enumerate().fold(
-                    column![text(format!("Objects ({})", state.scene.objects.len()))].spacing(4),
-                    |list, (index, object)| {
-                        let name = state
-                            .scene
-                            .categories
-                            .get(object.category as usize)
-                            .map_or("Unknown class", |name| name.value.as_str());
-                        let swatch = state
-                            .scene
-                            .palette
-                            .get(object.category as usize)
-                            .map(crate::presentation_surface::labels::class_color)
-                            .unwrap_or(iced::Color::WHITE);
-                        list.push(
-                            container(
-                                button(
-                                    row![
-                                        text("●").color(swatch),
-                                        text(format!(
-                                            "{}{} · {}{}",
-                                            if state.editor.selectedobject == Some(index as u16) {
-                                                "✓ "
-                                            } else {
-                                                ""
-                                            },
-                                            name,
-                                            shape_label(object.shape),
-                                            if object.enabled { "" } else { " (hidden)" }
-                                        ))
-                                        .width(Fill)
-                                    ]
-                                    .spacing(6),
-                                )
-                                .width(Fill)
-                                .on_press_maybe(
-                                    available.then_some(Message::ObjectSelected(index as u16)),
-                                ),
-                            )
-                            .id(format!("annotation.object.{index}")),
-                        )
-                    },
-                );
-                let categories = state.scene.categories.iter().enumerate().fold(
-                    column![text("Class for new objects")].spacing(4),
-                    |list, (index, name)| {
-                        let swatch = state
-                            .scene
-                            .palette
-                            .get(index)
-                            .map(crate::presentation_surface::labels::class_color)
-                            .unwrap_or(iced::Color::WHITE);
-                        list.push(
-                            container(
-                                button(
-                                    row![
-                                        text("●").color(swatch),
-                                        text(format!(
-                                            "{}{}",
-                                            if state.editor.selectedcategory == Some(index as u16) {
-                                                "✓ "
-                                            } else {
-                                                ""
-                                            },
-                                            name.value
-                                        ))
-                                        .width(Fill)
-                                    ]
-                                    .spacing(6),
-                                )
-                                .width(Fill)
-                                .on_press_maybe(
-                                    available.then_some(Message::ClassSelected(index as u16)),
-                                ),
-                            )
-                            .id(format!("annotation.class.{index}")),
-                        )
-                    },
-                );
-                let reclassify = button("Apply current class to selected object")
-                    .width(Fill)
-                    .on_press_maybe(
-                        state
-                            .editor
-                            .selectedcategory
-                            .filter(|_| available && selected_object.is_some())
-                            .map(Message::SelectedObjectApplied),
-                    );
-                let spline_segments = selected_spline.map_or_else(
-                    || column![].spacing(4),
-                    |object| {
-                        object.splineknots.iter().enumerate().fold(
-                            column![].spacing(4),
-                            |row, (index, _)| {
-                                row.push(button(text(format!("Knot {index}"))).on_press_maybe(
-                                    available.then_some(Message::SplineSelected(index as u16)),
-                                ))
-                            },
-                        )
-                    },
-                );
-                let handle_roles = crate::generated::ANNOTATION_HANDLE_ROLE_VALUES
-                    .iter()
-                    .copied()
-                    .fold(column![].spacing(4), |row, role| {
-                        let supported = matches!(
-                            role,
-                            AnnotationHandleRole::SplineInHandle
-                                | AnnotationHandleRole::SplineOutHandle
-                        );
-                        row.push(
-                            button(text(handle_label(role))).on_press_maybe(
-                                (available && selected_spline.is_some() && supported)
-                                    .then_some(Message::HandleSelected(role)),
-                            ),
-                        )
-                    });
-                let handle_modes = crate::generated::ANNOTATION_SPLINE_HANDLE_MODE_VALUES
-                    .iter()
-                    .copied()
-                    .fold(column![].spacing(4), |row, mode| {
-                        row.push(
-                            button(text(mode_label(mode))).on_press_maybe(
-                                (available
-                                    && selected_spline.is_some()
-                                    && self.selected_spline_segment(model).is_some()
-                                    && self.handle_target_available(model))
-                                .then_some(Message::HandleModeChanged(mode)),
-                            ),
-                        )
-                    });
-                let skeleton_nodes = selected_skeleton.map_or_else(
-                    || column![].spacing(4),
-                    |object| {
-                        object.skeletonnodes.iter().enumerate().fold(
-                            column![].spacing(4),
-                            |row, (index, node)| {
-                                let mut controls = iced::widget::row![
-                                    iced::widget::container(
-                                        button(text(format!(
-                                            "{} · {:?}",
-                                            node.key, node.visibility
-                                        )))
-                                        .on_press_maybe(
-                                            available
-                                                .then_some(Message::SkeletonSelected(index as u16)),
-                                        )
-                                    )
-                                    .id(format!("annotation.joint.{index}"))
-                                ]
-                                .spacing(4);
-                                if let Some(first) = state
-                                    .editor
-                                    .selectedskeletonjoint
-                                    .filter(|first| *first as usize != index)
-                                {
-                                    let second = index as u16;
-                                    let connected = object.skeletonedges.iter().any(|edge| {
-                                        (edge.source == first && edge.target == second)
-                                            || (edge.target == first && edge.source == second)
-                                    });
-                                    controls = controls.push(
-                                        container(
-                                            button(if connected {
-                                                "Disconnect"
-                                            } else {
-                                                "Connect"
-                                            })
-                                            .on_press_maybe(available.then_some(
-                                                Message::SkeletonConnection {
-                                                    first,
-                                                    second,
-                                                    connected: !connected,
-                                                },
-                                            )),
-                                        )
-                                        .id(format!("annotation.connection.{first}.{second}")),
-                                    );
-                                }
-                                row.push(controls)
-                            },
-                        )
-                    },
-                );
-                let cleanup = crate::generated::ANNOTATION_MASK_CLEANUP_VALUES
-                    .iter()
-                    .copied()
-                    .fold(column![].spacing(4), |row, operation| {
-                        row.push(
-                            button(text(cleanup_label(operation))).on_press_maybe(
-                                (available && selected_mask.is_some())
-                                    .then_some(Message::MaskCleanup(operation)),
-                            ),
-                        )
-                    });
-                column![
-                    objects,
-                    categories,
-                    reclassify,
-                    spline_segments,
-                    handle_roles,
-                    handle_modes,
-                    column![
-                        text_input("Handle x", &self.handle_x_draft)
-                            .on_focus(Message::TextFocused)
-                            .on_input(Message::HandleXChanged),
-                        text_input("Handle y", &self.handle_y_draft)
-                            .on_focus(Message::TextFocused)
-                            .on_input(Message::HandleYChanged),
-                        button("Apply handle").on_press_maybe(
-                            (available && self.handle_target_available(model))
-                                .then_some(Message::HandleApplied)
-                        ),
-                    ]
-                    .spacing(4),
-                    skeleton_nodes,
-                    cleanup,
-                    color_range_controls("Supported range", self.mask_sup_draft.as_ref(), true),
-                    color_range_controls(
-                        "Unsupported range",
-                        self.mask_nosup_draft.as_ref(),
-                        false
-                    ),
-                    column![
-                        text_input("New category", &self.category_draft)
-                            .on_focus(Message::TextFocused)
-                            .on_input(Message::CategoryDraftChanged),
-                        button("Add category").on_press_maybe(
-                            (available && !self.category_draft.is_empty())
-                                .then_some(Message::CategoryApplied)
-                        ),
-                        checkbox(self.selected_enabled)
-                            .label("Selected object enabled")
-                            .on_toggle(Message::SelectedObjectEnabled),
-                    ]
-                    .spacing(4),
-                    column![
-                        checkbox(self.mask_sampling())
-                            .label("Sample mask colors")
-                            .on_toggle(Message::MaskSamplingChanged),
-                        button("Mask colors").on_press_maybe(
-                            (available && selected_mask.is_some())
-                                .then_some(Message::MaskColorsRequested)
-                        ),
-                        iced::widget::container(
-                            button("Clear scene objects").on_press_maybe(
-                                (available && !state.scene.objects.is_empty())
-                                    .then_some(Message::SceneResetRequested)
-                            )
-                        )
-                        .id("annotation.scene.clear"),
-                    ]
-                    .spacing(4),
-                ]
-                .spacing(5)
-                .into()
+                list.push(selected_cell(
+                    format!("annotation.object.{index}"),
+                    class_label(state, category, label),
+                    selected == Some(index as u16),
+                    available.then_some(Message::ObjectSelected(index as u16)),
+                ))
             },
         );
-        container(crate::view::shared::card(
-            "Annotation tools",
-            "Select an object on the image. Drag its box to move; drag a corner to resize.",
+        let heading = selected.map_or_else(
+            || format!("{count} objects"),
+            |index| format!("Object {} of {count}", usize::from(index) + 1),
+        );
+        crate::view::shared::card(
+            "Objects",
+            "",
             column![
-                active_class,
-                tools,
-                row![
-                    container(
-                        button("Undo").on_press_maybe(
-                            (available && ui.is_some_and(|state| state.canundo))
-                                .then_some(Message::UndoRequested)
-                        )
-                    )
-                    .id("annotation.undo"),
-                    container(
-                        button("Redo").on_press_maybe(
-                            (available && ui.is_some_and(|state| state.canredo))
-                                .then_some(Message::RedoRequested)
-                        )
-                    )
-                    .id("annotation.redo"),
-                    button(ui.map_or("Hold", |state| if state.editor.holdsave {
-                        "Release hold"
-                    } else {
-                        "Hold"
-                    }))
-                    .on_press_maybe(ui.and_then(|state| {
-                        available.then_some(Message::HoldChanged(!state.editor.holdsave))
-                    })),
-                ]
-                .spacing(6)
-                .width(Fill)
-                .wrap()
-                .vertical_spacing(6),
-                sidebar,
-                brush_control,
-                status_text(ui.map_or_else(
-                    || "No document open".into(),
-                    |state| format!(
-                        "{} objects · {} classes · revision {}",
-                        state.scene.objects.len(),
-                        state.scene.categories.len(),
-                        state.documentrevision
-                    )
-                )),
-                text(ui.map_or("Open an image to begin", |state| tool_hint(
-                    state.editor.tool
-                )))
-                .size(12),
-                specialized,
-                container(
-                    status_text(model.snapshot.as_ref().map_or_else(
-                        || "Operation unavailable".to_owned(),
-                        |snapshot| format!(
-                            "{}",
-                            if snapshot.cancellationrequested {
-                                "stopping"
-                            } else if snapshot.busy {
-                                "active"
-                            } else if snapshot.ui.documentrevision != snapshot.ui.savedrevision {
-                                "Unsaved changes"
-                            } else {
-                                "All changes saved"
-                            },
-                        )
-                    ))
-                    .size(12)
-                )
-                .id("annotation.operation"),
-                container(
-                    button("Stop")
-                        .on_press_maybe(stop_available.then_some(Message::StopRequested))
-                        .width(Fill)
-                )
-                .id("annotation.stop")
-                .width(Fill),
+                text(heading).size(12),
+                iced::widget::scrollable(list)
+                    .id(super::OBJECT_LIST_ID)
+                    .height(iced::Length::Shrink.max(super::LIST_MAX_HEIGHT))
+                    .width(Fill)
             ]
-            .spacing(8),
-        ))
-        .id(super::SIDEBAR_ID)
-        .into()
+            .spacing(5),
+        )
     }
 }
 
-fn color_range_controls<'a>(
-    title: &'static str,
-    draft: Option<&'a ColorRangeDraft>,
-    supported: bool,
-) -> Element<'a, Message> {
-    let Some(draft) = draft else {
-        return column![].into();
-    };
-    [
-        ("Center", &draft.center),
-        ("Minus", &draft.minus),
-        ("Plus", &draft.plus),
-    ]
-    .into_iter()
-    .enumerate()
-    .fold(
-        column![text(title)].spacing(3),
-        |column, (part, (label, values))| {
-            column.push(["hue", "saturation", "value"].into_iter().enumerate().fold(
-                row![text(label)].spacing(4),
-                |row, (channel, label)| {
-                    row.push(
-                        text_input(label, &values[channel])
-                            .on_focus(Message::TextFocused)
-                            .on_input(move |value| Message::MaskChannelChanged {
-                                supported,
-                                part,
-                                channel,
-                                value,
-                            }),
-                    )
-                },
-            ))
-        },
-    )
-    .into()
-}
-
-fn selected_shape(state: &crate::generated::AnnotationUiState, shape: AnnotationShape) -> bool {
-    state
-        .editor
-        .selectedobject
-        .and_then(|index| state.scene.objects.get(usize::from(index)))
-        .is_some_and(|object| object.shape == shape)
-}
-
-fn sidebar_available(
+pub(super) fn class_label<'a>(
     state: &crate::generated::AnnotationUiState,
-    command: crate::generated::AnnotationSidebarCommand,
-) -> bool {
-    use crate::generated::AnnotationSidebarCommand;
-    match command {
-        AnnotationSidebarCommand::Assist => state.editor.assistavailable,
-        AnnotationSidebarCommand::Delete | AnnotationSidebarCommand::Duplicate => state
-            .editor
-            .selectedobject
-            .is_some_and(|index| state.scene.objects.get(usize::from(index)).is_some()),
-        AnnotationSidebarCommand::Undo => state.canundo,
-        AnnotationSidebarCommand::Redo => state.canredo,
-        AnnotationSidebarCommand::RedrawBox => {
-            selected_shape(state, AnnotationShape::Box)
-                && state.editor.tool != crate::generated::AnnotationTool::Box
-        }
-        AnnotationSidebarCommand::SplineInsertKnot
-        | AnnotationSidebarCommand::SplineClose
-        | AnnotationSidebarCommand::SplineReopen => selected_shape(state, AnnotationShape::Spline),
-        AnnotationSidebarCommand::SplineDeleteKnot => {
-            selected_shape(state, AnnotationShape::Spline)
-                && state.editor.selectedsplinesegment.is_some()
-        }
-        AnnotationSidebarCommand::SkeletonSkip
-        | AnnotationSidebarCommand::SkeletonHide
-        | AnnotationSidebarCommand::SkeletonShow
-        | AnnotationSidebarCommand::SkeletonOccluded
-        | AnnotationSidebarCommand::SkeletonReseed => {
-            selected_shape(state, AnnotationShape::Skeleton)
-        }
-    }
+    index: usize,
+    label: String,
+) -> Element<'a, Message> {
+    let swatch = state
+        .scene
+        .palette
+        .get(index)
+        .map(crate::presentation_surface::labels::class_color);
+    row![]
+        .spacing(6)
+        .push_maybe(swatch.map(|color| text("●").color(color)))
+        .push(text(label).width(Fill))
+        .into()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1352,77 +886,6 @@ mod tests {
     }
 }
 
-fn tool_label(tool: crate::generated::AnnotationTool) -> &'static str {
-    use crate::generated::AnnotationTool;
-    match tool {
-        AnnotationTool::Select => "Select / move",
-        AnnotationTool::Box => "Draw rectangle",
-        AnnotationTool::MaskPaint => "Paint mask",
-        AnnotationTool::MaskErase => "Erase mask",
-        AnnotationTool::MaskFill => "Fill mask region",
-        AnnotationTool::Spline => "Draw spline",
-        AnnotationTool::Point => "Place point",
-        AnnotationTool::Skeleton => "Add skeleton joint",
-        AnnotationTool::ColorSample => "Sample image color",
-    }
-}
-fn tool_available(
-    state: &crate::generated::AnnotationUiState,
-    tool: crate::generated::AnnotationTool,
-) -> bool {
-    state
-        .toolcapabilities
-        .iter()
-        .any(|capability| capability.tool == tool && capability.available)
-}
-
-fn tool_hint(tool: crate::generated::AnnotationTool) -> &'static str {
-    use crate::generated::AnnotationTool;
-    match tool {
-        AnnotationTool::Select => {
-            "Click an object to select it. Drag its body or a visible handle. Click empty image space to deselect."
-        }
-        AnnotationTool::Box => "Drag from one corner to the opposite corner to create a rectangle.",
-        AnnotationTool::MaskPaint => {
-            "Drag to paint a continuous circular stroke. Select an existing mask to extend it."
-        }
-        AnnotationTool::MaskErase => "Drag to erase support from the selected mask.",
-        AnnotationTool::MaskFill => {
-            "Click an empty connected region to fill it in the selected mask."
-        }
-        AnnotationTool::Spline => {
-            "Click to add knots. Select mode moves knots and handles. Deselect first to start another spline."
-        }
-        AnnotationTool::Point => "Click to create a point. Use Select to move it.",
-        AnnotationTool::Skeleton => {
-            "Click to append connected joints. Use Select to reposition them."
-        }
-        AnnotationTool::ColorSample => {
-            "Click the clean image to sample the selected mask's supported HSV color."
-        }
-    }
-}
-
-fn command_label(command: crate::generated::AnnotationSidebarCommand) -> &'static str {
-    use crate::generated::AnnotationSidebarCommand::*;
-    match command {
-        Assist => "Run assistance",
-        Delete => "Delete selected object",
-        Duplicate => "Duplicate selected object",
-        Undo => "Undo",
-        Redo => "Redo",
-        RedrawBox => "Redraw rectangle",
-        SplineInsertKnot => "Insert spline knot",
-        SplineClose => "Close spline",
-        SplineReopen => "Open spline",
-        SplineDeleteKnot => "Delete selected knot",
-        SkeletonSkip => "Select next joint",
-        SkeletonHide => "Unannotated",
-        SkeletonShow => "Visible",
-        SkeletonOccluded => "Occluded",
-        SkeletonReseed => "Reset selected joint",
-    }
-}
 fn shape_label(shape: AnnotationShape) -> &'static str {
     match shape {
         AnnotationShape::Box => "Rectangle",
@@ -1430,33 +893,5 @@ fn shape_label(shape: AnnotationShape) -> &'static str {
         AnnotationShape::Spline => "Spline",
         AnnotationShape::Point => "Point",
         AnnotationShape::Skeleton => "Skeleton",
-    }
-}
-fn handle_label(role: AnnotationHandleRole) -> &'static str {
-    match role {
-        AnnotationHandleRole::Point => "Point",
-        AnnotationHandleRole::SplineKnot => "Knot",
-        AnnotationHandleRole::SplineInHandle => "Incoming handle",
-        AnnotationHandleRole::SplineOutHandle => "Outgoing handle",
-        AnnotationHandleRole::SkeletonNode => "Joint",
-        AnnotationHandleRole::BoxCorner => "Rectangle corner",
-    }
-}
-fn mode_label(mode: AnnotationSplineHandleMode) -> &'static str {
-    match mode {
-        AnnotationSplineHandleMode::Corner => "Independent handles",
-        AnnotationSplineHandleMode::Smooth => "Smooth tangent",
-        AnnotationSplineHandleMode::Mirrored => "Mirrored handles",
-    }
-}
-fn cleanup_label(operation: crate::generated::AnnotationMaskCleanup) -> &'static str {
-    use crate::generated::AnnotationMaskCleanup::*;
-    match operation {
-        LargestComponent => "Keep largest region",
-        FillHoles => "Fill enclosed holes",
-        Dilate => "Expand mask",
-        Erode => "Shrink mask",
-        Open => "Remove small protrusions",
-        Close => "Close small gaps",
     }
 }

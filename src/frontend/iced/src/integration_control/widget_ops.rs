@@ -7,100 +7,16 @@ use crate::integration_control::{
     click_after_surface_draw_js, click_js, paste_number_js, replace_number_js, wheel_js,
 };
 use crate::message::Message as RootMessage;
-use iced::advanced::widget;
-use iced::advanced::widget::operation::Outcome;
-use iced::advanced::widget::{Id, Operation};
+use crate::view::shared::scroll::reveal_measured;
+pub(super) use crate::view::shared::scroll::{
+    ControlBounds, measure_control, scroll_target_into_view,
+};
+#[cfg(test)]
+use crate::view::shared::scroll::{FindControl, reveal_axis};
 use iced::widget::operation::{AbsoluteOffset, RelativeOffset};
-use iced::{Rectangle, Task, Vector};
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct ControlBounds {
-    pub(super) target: Rectangle,
-    pub(super) page: Rectangle,
-    pub(super) horizontal: Rectangle,
-}
-
-pub(super) struct FindControl {
-    pub(super) target: Id,
-    pub(super) translation: Vector,
-    pub(super) pending_translation: Vector,
-    pub(super) bounds: Option<Rectangle>,
-    pub(super) page: Rectangle,
-    pub(super) horizontal: Rectangle,
-}
-
-impl FindControl {
-    pub(super) fn capture(&mut self, id: Option<&Id>, bounds: Rectangle) {
-        if id == Some(&self.target) {
-            self.bounds = Some(Rectangle {
-                x: bounds.x - self.translation.x,
-                y: bounds.y - self.translation.y,
-                ..bounds
-            });
-        }
-    }
-}
-
-impl Operation<ControlBounds> for FindControl {
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<ControlBounds>)) {
-        let parent_translation = self.translation;
-        self.translation += self.pending_translation;
-        self.pending_translation = Vector::ZERO;
-        operate(self);
-        self.translation = parent_translation;
-    }
-
-    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
-        self.capture(id, bounds);
-    }
-
-    fn scrollable(
-        &mut self,
-        id: Option<&Id>,
-        bounds: Rectangle,
-        _content_bounds: Rectangle,
-        translation: Vector,
-        _state: &mut dyn iced::advanced::widget::operation::Scrollable,
-    ) {
-        self.capture(id, bounds);
-        let visible = Rectangle {
-            x: bounds.x - self.translation.x,
-            y: bounds.y - self.translation.y,
-            ..bounds
-        };
-        if id == Some(&Id::from(crate::view::PAGE_SCROLL_ID)) {
-            self.page = visible;
-        } else if id == Some(&Id::from(crate::view::HORIZONTAL_SCROLL_ID)) {
-            self.horizontal = visible;
-        }
-        self.pending_translation += translation;
-    }
-
-    fn field(&mut self, id: Option<&Id>, bounds: Rectangle, _: widget::operation::Field<'_>) {
-        self.capture(id, bounds);
-    }
-
-    fn finish(&self) -> Outcome<ControlBounds> {
-        Outcome::Some(ControlBounds {
-            target: self.bounds.unwrap_or_default(),
-            page: self.page,
-            horizontal: self.horizontal,
-        })
-    }
-}
-
-pub(super) fn measure_control(control: String) -> Task<ControlBounds> {
-    widget::operate(FindControl {
-        target: Id::from(control),
-        translation: Vector::ZERO,
-        pending_translation: Vector::ZERO,
-        bounds: None,
-        page: Rectangle::default(),
-        horizontal: Rectangle::default(),
-    })
-}
-
+use iced::{Rectangle, Task};
 pub(super) fn locate(control: String, generation: u64) -> Task<RootMessage> {
-    measure_control(control.clone()).map(move |bounds| {
+    measure_control(control.clone().into()).map(move |bounds| {
         RootMessage::Integration(Message::Scoped {
             generation,
             receipt: None,
@@ -110,22 +26,6 @@ pub(super) fn locate(control: String, generation: u64) -> Task<RootMessage> {
             }),
         })
     })
-}
-
-pub(super) fn reveal_axis(start: f32, size: f32, viewport_start: f32, viewport_size: f32) -> f32 {
-    if viewport_size <= 0.0 || size <= 0.0 {
-        return 0.0;
-    }
-    // Scrollable rounds its translation to whole logical pixels. Leave room
-    // for that rounding while still requiring the entire target to be visible.
-    let inset = ((viewport_size - size) * 0.5).clamp(0.0, 1.0);
-    let viewport_start = viewport_start + inset;
-    let viewport_size = viewport_size - inset * 2.0;
-    if start < viewport_start || size > viewport_size {
-        start - viewport_start
-    } else {
-        (start + size - viewport_start - viewport_size).max(0.0)
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -155,14 +55,7 @@ pub(super) fn contains_rectangle(outer: Rectangle, inner: Rectangle) -> bool {
 }
 
 impl ControlBounds {
-    pub(super) fn visible(self) -> Option<Rectangle> {
-        self.target
-            .intersection(&self.page)?
-            .intersection(&self.horizontal)
-            .filter(|bounds| bounds.width > 0.0 && bounds.height > 0.0)
-    }
-
-    pub(super) fn requested(self, reveal: AnnotationReveal) -> Option<Rectangle> {
+    pub(super) fn requested(&self, reveal: AnnotationReveal) -> Option<Rectangle> {
         if self.page.width <= 0.0
             || self.page.height <= 0.0
             || self.horizontal.width <= 0.0
@@ -210,26 +103,11 @@ pub(super) fn scroll_control_into_view(
     control: String,
     reveal: AnnotationReveal,
 ) -> Task<RootMessage> {
-    measure_control(control).then(move |bounds| {
-        let Some(target) = bounds.requested(reveal) else {
-            return Task::none();
-        };
-        scroll_target_into_view(target, bounds.page, bounds.horizontal)
+    measure_control(control.clone().into()).then(move |bounds| {
+        reveal_measured(control.clone().into(), bounds, move |bounds| {
+            bounds.requested(reveal)
+        })
     })
-}
-
-pub(super) fn scroll_target_into_view(
-    target: Rectangle,
-    page: Rectangle,
-    horizontal: Rectangle,
-) -> Task<RootMessage> {
-    let x = reveal_axis(target.x, target.width, horizontal.x, horizontal.width);
-    let y = reveal_axis(target.y, target.height, page.y, page.height);
-    iced::widget::operation::scroll_by(crate::view::PAGE_SCROLL_ID, AbsoluteOffset { x: 0.0, y })
-        .chain(iced::widget::operation::scroll_by(
-            crate::view::HORIZONTAL_SCROLL_ID,
-            AbsoluteOffset { x, y: 0.0 },
-        ))
 }
 
 /// Release a located control only after the browser can draw the scrolled tree.
@@ -257,17 +135,21 @@ pub(super) fn reveal_control(
     generation: u64,
     reveal: AnnotationReveal,
 ) -> Task<RootMessage> {
-    measure_control(control.clone()).then(move |before| {
+    measure_control(control.clone().into()).then(move |before| {
         let control = control.clone();
         scroll_control_into_view(control.clone(), reveal).chain(
-            measure_control(control.clone()).map(move |bounds| {
-                let viewport = bounds.page.intersection(&bounds.horizontal);
+            measure_control(control.clone().into()).map(move |bounds| {
+                let viewport = bounds.viewport();
                 let verified = bounds.visible().is_some()
                     && viewport.zip(bounds.requested(reveal)).is_some_and(
                         |(viewport, requested)| contains_rectangle(viewport, requested),
                     );
                 let tail_verified = if let AnnotationReveal::Tail { count, narrow } = reveal {
-                    let before_viewport = before.page.intersection(&before.horizontal);
+                    let before_viewport = before
+                        .nested
+                        .last()
+                        .map(|(_, pane)| *pane)
+                        .or_else(|| before.viewport());
                     let offscreen_gap = before_viewport.map_or(-1.0, |viewport| {
                         before.target.y - viewport.y - viewport.height
                     });

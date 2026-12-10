@@ -2,7 +2,10 @@ use super::{Message, Outcome};
 use crate::fluent_theme::Element;
 use crate::generated::*;
 use crate::view::settings::{EditCadence, SettingsModel};
-use crate::view::shared::{image_assist::choice, status_text};
+use crate::view::shared::{
+    controls::{choice, grid},
+    status_text,
+};
 use crate::view_model::{ApplicationModel, LiveDraw};
 use iced::widget::{column, container, row, text};
 
@@ -104,33 +107,31 @@ pub(super) fn retention<'a>(
     });
     let button =
         |id: &str, label: &str, action| choice(format!("live.sample.{id}"), label, false, action);
-    let actions = row![
+    let actions = grid(145.0, 5).extend([
         button(
             "hold",
             "Hold drawn frame",
             drawn
                 .filter(|i| hold && i.analyzed)
-                .map(|i| Message::Command(super::Command::Hold(Some(i.frame.clone()))))
+                .map(|i| Message::Command(super::Command::Hold(Some(i.frame.clone())))),
         ),
         button(
             "next",
             "Hold next analysis",
-            hold.then_some(Message::Command(super::Command::Hold(None)))
+            hold.then_some(Message::Command(super::Command::Hold(None))),
         ),
         button(
             "resume",
             "Resume",
-            (available && !following).then_some(Message::Command(super::Command::Resume))
+            (available && !following).then_some(Message::Command(super::Command::Resume)),
         ),
         button(
             "keep",
             "Keep",
-            keep.map(|i| Message::Command(super::Command::Keep(i.frame.clone())))
+            keep.map(|i| Message::Command(super::Command::Keep(i.frame.clone()))),
         ),
-        button("refine", "Refine in Annotation", refine)
-    ]
-    .spacing(5)
-    .wrap();
+        button("refine", "Refine in Annotation", refine),
+    ]);
     let status = if state.hold == LiveHoldPhase::Next {
         "Waiting for the next analyzed frame"
     } else if !following && held.is_none() {
@@ -256,11 +257,11 @@ pub(super) fn view<'a>(
     let settings = &live.samples;
     let geometry = &s.savegeometry;
     let collection = &s.collection;
-    let mut fields = column![text("Saved image size")].spacing(7);
-    fields = fields.push(
+    let mut size = column![text("Saved image size")].spacing(6);
+    size = size.push(
         LIVE_SAVE_SIZE_VALUES
             .iter()
-            .fold(row![].spacing(4), |row, &v| {
+            .fold(grid(106.0, 3), |row, &v| {
                 row.push(choice(
                     format!("live.samples.size.{v:?}"),
                     match v {
@@ -271,34 +272,30 @@ pub(super) fn view<'a>(
                     settings.size == v,
                     enabled.then_some(Message::SampleEdit(Edit::Size(v))),
                 ))
-            })
-            .wrap(),
+            }),
     );
     if settings.size == LiveSaveSize::Custom {
-        fields = fields.push(
-            row![
-                dimension(
-                    "Saved width",
-                    settings.custom.width,
-                    constraint_workflowslivesamplescustomwidth(),
-                    enabled,
-                    Edit::Width
-                ),
-                dimension(
-                    "Saved height",
-                    settings.custom.height,
-                    constraint_workflowslivesamplescustomheight(),
-                    enabled,
-                    Edit::Height
-                )
-            ]
-            .spacing(5),
-        );
+        size = size.push(grid(100.0, 2).extend([
+            dimension(
+                "Saved width",
+                settings.custom.width,
+                constraint_workflowslivesamplescustomwidth(),
+                enabled,
+                Edit::Width,
+            ),
+            dimension(
+                "Saved height",
+                settings.custom.height,
+                constraint_workflowslivesamplescustomheight(),
+                enabled,
+                Edit::Height,
+            ),
+        ]));
     }
-    fields = fields.push(text("Resize geometry")).push(
+    let resize = column![text("Resize geometry")].spacing(6).push(
         LIVE_RESIZE_PREFERENCE_VALUES
             .iter()
-            .fold(row![].spacing(4), |row, &v| {
+            .fold(grid(106.0, 3), |row, &v| {
                 row.push(choice(
                     format!("live.samples.resize.{v:?}"),
                     match v {
@@ -309,8 +306,7 @@ pub(super) fn view<'a>(
                     settings.resize == v,
                     enabled.then_some(Message::SampleEdit(Edit::Resize(v))),
                 ))
-            })
-            .wrap(),
+            }),
     );
     let dialog = |fact: SettingsLeafConstraint, label: &str| {
         let id = fact.stable_field_id;
@@ -325,7 +321,8 @@ pub(super) fn view<'a>(
             (available && enabled).then_some(Message::Dialog(id)),
         )
     };
-    fields = fields
+    let bin = column![]
+        .spacing(5)
         .push(status_text(format!(
             "Compiled bin · {}{}",
             if geometry.source.compiledsource.is_empty() {
@@ -339,19 +336,19 @@ pub(super) fn view<'a>(
                 .map_or(String::new(), |e| format!(" · {} × {}", e.width, e.height))
         )))
         .push(
-            row![
+            grid(132.0, 2).extend([
                 dialog(constraint_workflowslivesamplesbinoverride(), "Select bin"),
                 choice(
                     "live.samples.bin.reset".into(),
                     "Use selected dataset",
                     false,
                     (enabled && !settings.binoverride.is_empty())
-                        .then_some(Message::SampleEdit(Edit::ResetBin))
-                )
-            ]
-            .spacing(4)
-            .wrap(),
-        )
+                        .then_some(Message::SampleEdit(Edit::ResetBin)),
+                ),
+            ]),
+        );
+    let destination = column![]
+        .spacing(5)
         .push(status_text(format!(
             "Destination · {}",
             settings.destination
@@ -366,43 +363,65 @@ pub(super) fn view<'a>(
         LiveCollectionPhase::Preparing | LiveCollectionPhase::Collecting
     );
     let reason = collection_reason(model, live);
-    fields = fields
-        .push(status_text(
-            if geometry.phase == LiveSaveGeometryPhase::Ready {
-                format!(
-                    "Saved images · {} × {} · {:?}",
-                    geometry.extent.width, geometry.extent.height, geometry.resize
-                )
-            } else {
-                format!("Save size {:?} · {}", geometry.phase, geometry.detail)
-            },
-        ))
-        .push(
-            row![
-                choice(
-                    "live.samples.start".into(),
-                    "Start collection",
-                    false,
-                    (!active && reason.is_empty())
-                        .then_some(Message::Command(super::Command::StartCollection))
-                ),
-                choice(
-                    "live.samples.stop".into(),
-                    "Stop collection",
-                    false,
-                    (active && available)
-                        .then_some(Message::Command(super::Command::StopCollection))
-                )
-            ]
-            .spacing(4),
-        )
-        .push(
-            container(status_text(format!(
-                "{:?} · {} published · {} pending · {} failed",
-                collection.phase, collection.saved, collection.pending, collection.failed
-            )))
-            .id("live.samples.pending"),
-        );
+    let backgrounds = live
+        .policy
+        .crops
+        .iter()
+        .filter(|rule| rule.background)
+        .count();
+    let included = live
+        .policy
+        .crops
+        .iter()
+        .filter(|rule| rule.background && rule.savefalsepositives)
+        .count();
+    let mut fields = column![
+        grid(340.0, 2).push(size).push(resize),
+        grid(340.0, 2).push(bin).push(destination)
+    ]
+    .spacing(8)
+    .push(status_text(
+        if geometry.phase == LiveSaveGeometryPhase::Ready {
+            format!(
+                "Saved images · {} × {} · {:?}",
+                geometry.extent.width, geometry.extent.height, geometry.resize
+            )
+        } else {
+            format!("Save size {:?} · {}", geometry.phase, geometry.detail)
+        },
+    ))
+    .push(
+        text(if backgrounds == 0 {
+            "Collection uses the background rectangles in Regions".to_owned()
+        } else {
+            format!("Background crops · {included} of {backgrounds} included in saves")
+        })
+        .size(12),
+    )
+    .push(
+        grid(142.0, 2).extend([
+            choice(
+                "live.samples.start".into(),
+                "Start collection",
+                false,
+                (!active && reason.is_empty())
+                    .then_some(Message::Command(super::Command::StartCollection)),
+            ),
+            choice(
+                "live.samples.stop".into(),
+                "Stop collection",
+                false,
+                (active && available).then_some(Message::Command(super::Command::StopCollection)),
+            ),
+        ]),
+    )
+    .push(
+        container(status_text(format!(
+            "{:?} · {} published · {} pending · {} failed",
+            collection.phase, collection.saved, collection.pending, collection.failed
+        )))
+        .id("live.samples.pending"),
+    );
     if !reason.is_empty() {
         fields = fields.push(status_text(reason));
     }

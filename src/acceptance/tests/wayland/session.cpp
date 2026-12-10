@@ -2141,7 +2141,7 @@ void WaylandSession::RunScenario(const std::string& viewer_scenario, const bool 
     const auto found = browser.annotation_reachable.find(layout);
     REQUIRE(found != browser.annotation_reachable.end());
     const auto& controls = found->second;
-    for (const auto control : {"annotation.save", "annotation.timeline", "annotation.stop"}) CHECK(controls.contains(control));
+    for (const auto control : {"annotation.save", "annotation.timeline", "annotation.stop", "annotation.objects.list", "annotation.classes.list", "annotation.properties.apply"}) CHECK(controls.contains(control));
     // The source imports one object and six classes. Setup creates
     // three shapes and 32 disabled duplicates/classes. Each full
     // product pass adds four further objects.

@@ -132,6 +132,8 @@ pub(crate) enum Stage {
     ProfileLayer,
     ProfileClose,
     ProfileReopen,
+    ProfileGrid,
+    ProfileDetails,
     ProfileEditor,
     Receiver(Check),
     AfterRaw,
@@ -158,6 +160,7 @@ pub(in crate::integration_control) struct State {
     retries: u8,
     expected_open: Option<AnnotationOpen>,
     profile_layer: u32,
+    profile_grid: Rectangle,
     pub(in crate::integration_control) annotation_open: Option<(AnnotationOpen, u64)>,
 }
 fn phase(stage: Stage) -> Phase {
@@ -887,6 +890,21 @@ impl State {
                 format!("live.assist.layer.{}", self.profile_layer),
             ),
             Stage::ProfileClose => control(widgets, driver, "live.assist.close"),
+            Stage::ProfileGrid | Stage::ProfileDetails => {
+                if !widgets.begin_location() {
+                    return Task::none();
+                }
+                let id = if stage == Stage::ProfileGrid {
+                    "live.assist.layers".into()
+                } else {
+                    format!("live.assist.layer.{}.editor", self.profile_layer)
+                };
+                widget_ops::reveal_control(
+                    id,
+                    driver.generation,
+                    widget_ops::AnnotationReveal::Geometry,
+                )
+            }
             Stage::ProfileEditor => control(
                 widgets,
                 driver,
@@ -1082,7 +1100,22 @@ impl State {
             Stage::ProfileLoaded => Stage::ProfileLayer,
             Stage::ProfileLayer => Stage::ProfileClose,
             Stage::ProfileClose => Stage::ProfileReopen,
-            Stage::ProfileReopen => Stage::ProfileEditor,
+            Stage::ProfileReopen => Stage::ProfileGrid,
+            Stage::ProfileGrid => {
+                self.profile_grid = bounds;
+                click = false;
+                Stage::ProfileDetails
+            }
+            Stage::ProfileDetails => {
+                if (bounds.x - self.profile_grid.x).abs() > 1.0
+                    || (bounds.width - self.profile_grid.width).abs() > 1.0
+                {
+                    driver.fail("Assist editor does not span the layer grid");
+                    return;
+                }
+                click = false;
+                Stage::ProfileEditor
+            }
             Stage::ProfileEditor => {
                 driver.phase = Phase::Complete;
                 return;

@@ -2150,8 +2150,8 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
   annotation_workspace != nullptr && annotation_diagnostics != nullptr && annotation_setup != nullptr && annotation_center != nullptr && annotation_advanced != nullptr && annotation_save != nullptr &&
   annotation_sidebar.valid() && annotation_timeline.valid() && annotation_operation.valid() && annotation_stop.valid() && annotation_brush.valid() && annotation_tool_control.valid() &&
   annotation_diagnostics->contains_horizontally(annotation_sidebar) && annotation_diagnostics->contains_horizontally(annotation_operation) &&
-  annotation_diagnostics->contains_horizontally(annotation_stop) && annotation_diagnostics->contains_horizontally(annotation_brush) &&
-  annotation_diagnostics->contains_horizontally(annotation_tool_control) && annotation_center->contains_horizontally(annotation_timeline) && annotation_setup->contains(*annotation_save) &&
+  annotation_diagnostics->contains_horizontally(annotation_stop) && annotation_center->contains_horizontally(annotation_brush) &&
+  annotation_center->contains_horizontally(annotation_tool_control) && annotation_center->contains_horizontally(annotation_timeline) && annotation_setup->contains(*annotation_save) &&
   annotation_advanced->y >= annotation_workspace->y + annotation_workspace->height - 1.0 && std::abs(annotation_setup->width / page_width - 0.19) < 0.002 &&
   std::abs(annotation_center->width / page_width - 0.62) < 0.002 && std::abs(annotation_diagnostics->width / page_width - 0.19) < 0.002 &&
   std::abs(annotation_center->x - annotation_setup->x - annotation_setup->width) < 1.0 && std::abs(annotation_diagnostics->x - annotation_center->x - annotation_center->width) < 1.0;

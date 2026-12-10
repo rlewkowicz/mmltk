@@ -1,6 +1,7 @@
 pub(crate) mod controls;
 pub(crate) mod deployment;
 pub(crate) mod image_assist;
+pub(crate) mod scroll;
 pub mod status_text;
 pub use status_text::status_text;
 pub mod transition;

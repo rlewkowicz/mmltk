@@ -127,10 +127,15 @@ impl App {
                 } else if foreground != crate::view::modal::Surface::Page {
                     return crate::view::modal::traverse(reverse);
                 } else {
-                    return if reverse {
+                    let traverse = if reverse {
                         iced::widget::operation::focus_previous()
                     } else {
                         iced::widget::operation::focus_next()
+                    };
+                    return if self.workspace.active() == FeatureId::Annotate {
+                        traverse.chain(crate::view::annotation::reveal_focused_row())
+                    } else {
+                        traverse
                     };
                 }
             }

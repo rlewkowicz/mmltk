@@ -1,5 +1,5 @@
 use crate::fluent_theme::{CONTROL_GAP, Element, Theme, button_secondary};
-use iced::widget::{Button, Checkbox, Grid, button, checkbox};
+use iced::widget::{Button, Checkbox, Grid, button, checkbox, text};
 use iced::{Fill, Length};
 
 /// Reflow only the measured child positions. Drafts, focus and pointer custody
@@ -35,4 +35,42 @@ pub(crate) fn toggle_cell<'a, M: Clone + 'a>(
         .width(Fill)
         .padding([5, 8])
         .on_toggle_maybe(enabled.then_some(change))
+}
+
+pub(crate) fn selected_cell<'a, M: Clone + 'a>(
+    id: impl Into<iced::widget::Id>,
+    content: impl Into<Element<'a, M>>,
+    selected: bool,
+    action: Option<M>,
+) -> Button<'a, M, Theme> {
+    action_cell(content, action).id(id).style(if selected {
+        crate::fluent_theme::button_primary
+    } else {
+        button_secondary
+    })
+}
+
+pub(crate) fn choice<'a, M: Clone + 'a>(
+    id: String,
+    label: impl Into<String>,
+    selected: bool,
+    action: Option<M>,
+) -> Element<'a, M> {
+    selected_cell(id, text(label.into()), selected, action).into()
+}
+
+/// Keep summary controls in place. Only the editor for a replacement identity
+/// starts a fresh widget tree; reflow changes its position without remounting it.
+pub(crate) fn summary_detail<'a, M: 'a>(
+    summaries: Grid<'a, M, Theme>,
+    visible: bool,
+    editor: Option<(usize, String, Element<'a, M>)>,
+) -> Element<'a, M> {
+    match editor {
+        Some((index, id, content)) => {
+            summaries.detail_after(index, super::disclosure(id, visible, content))
+        }
+        None => summaries.detail_after(0, iced::widget::space().height(0)),
+    }
+    .into()
 }

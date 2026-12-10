@@ -1800,6 +1800,7 @@ LiveCatalogPage LiveSystem::ReadCatalog(LiveCatalogCursor cursor) const {
   const auto& catalog = *admitted;
   const auto& schema = catalog.keypoints(cursor.row);
   page.key = live::LiveCompiledPolicy::Key(catalog, cursor.row);
+  page.color = annotation_class_color(cursor.row, catalog.size());
   // At most 16 UTF-8 names plus 16 values from each other canonical schema column.
   // A maximum-width individual class can span any number of replies.
   frameworks::reflection::visit_materialized_members<backend::data::catalog::ClassKeypointSchema>([&]<class Member>(const auto&) {

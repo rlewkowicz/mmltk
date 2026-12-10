@@ -704,6 +704,63 @@ fn outgoing_real_controls_retire_mouse_and_touch_presses_before_reopening() {
 }
 
 #[test]
+fn retained_slider_tracks_modifiers_while_closed() {
+    let renderer = renderer();
+    let body = |open| {
+        super::disclosure(
+            "slider",
+            open,
+            iced::widget::slider(0..=100, 0, |_| true).on_release(false),
+        )
+        .into()
+    };
+    let held = iced::keyboard::Modifiers::CTRL;
+    for released in [false, true] {
+        let mut input = InputHarness::new(body(true), &renderer);
+        let modifiers = |value| Event::Keyboard(iced::keyboard::Event::ModifiersChanged(value));
+        assert!(
+            input
+                .send(modifiers(held), mouse::Cursor::Unavailable)
+                .is_empty()
+        );
+        input.replace(body(false));
+        let now = Instant::now() + Duration::from_millis(250);
+        input.send(
+            Event::Window(window::Event::RedrawRequested(now)),
+            mouse::Cursor::Unavailable,
+        );
+        if released {
+            assert!(
+                input
+                    .send(
+                        modifiers(iced::keyboard::Modifiers::empty()),
+                        mouse::Cursor::Unavailable
+                    )
+                    .is_empty()
+            );
+        }
+        input.replace(body(true));
+        input.send(
+            Event::Window(window::Event::RedrawRequested(
+                now + Duration::from_millis(500),
+            )),
+            mouse::Cursor::Unavailable,
+        );
+        input.layout();
+        let p = Point::new(35.0, 6.0);
+        let cursor = mouse::Cursor::Available(p);
+        assert_eq!(
+            input.send(pointer_event(true, false, p), cursor),
+            if released { vec![true] } else { vec![] }
+        );
+        assert_eq!(
+            input.send(pointer_event(false, false, p), cursor),
+            if released { vec![false] } else { vec![] }
+        );
+    }
+}
+
+#[test]
 fn composed_scrollers_admit_visible_touch_and_settle_offscreen_control_releases() {
     let renderer = renderer();
     for nested in [false, true] {

@@ -6,11 +6,12 @@ use super::{
 use crate::fluent_theme::Element;
 use crate::generated::*;
 use crate::view::shared::{
-    image_assist::{self, ClickTool, bounds, choice, scalar},
+    controls::{choice, grid, summary_detail, toggle_cell},
+    image_assist::{self, ClickTool, bounds, scalar},
     status_text,
 };
 use crate::view_model::{ApplicationModel, LiveDraw};
-use iced::widget::{checkbox, column, container, keyed_column, row, text, text_input};
+use iced::widget::{column, container, row, text, text_input};
 
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -88,6 +89,7 @@ impl Action {
 pub(super) struct Editor {
     advanced_color: bool,
     layer: Option<u32>,
+    collapsed_layer: Option<u32>,
     tool: ClickTool,
     pressed: bool,
     choosing_region: bool,
@@ -137,6 +139,7 @@ impl Editor {
     }
     fn select_layer(&mut self, model: &ApplicationModel, id: u32) -> bool {
         self.layer = Some(id);
+        self.collapsed_layer = None;
         self.tool = ClickTool::Navigate;
         self.choosing_region = false;
         self.end_pointer();
@@ -156,7 +159,7 @@ impl Editor {
         true
     }
     fn close(&mut self) {
-        self.layer = None;
+        self.collapsed_layer = self.layer.take();
         self.tool = ClickTool::Navigate;
         self.choosing_region = false;
         self.advanced_color = false;
@@ -680,7 +683,7 @@ impl Editor {
         let active_preview = self.preview.as_ref().unwrap_or(&s.view.preview);
         let previews = LIVE_ASSIST_VIEW_VALUES
             .iter()
-            .fold(row![].spacing(4), |row, &v| {
+            .fold(grid(126.0, 6), |row, &v| {
                 let label = match v {
                     LiveAssistView::Off => "Off",
                     LiveAssistView::Combined => "All layers",
@@ -709,21 +712,16 @@ impl Editor {
                 "Workspace overlay",
                 crate::view::shared::CardHeading::H3,
                 column![
-                    container(
-                        checkbox(active_preview.view == LiveAssistView::EdgesBlackWhite)
-                            .label("Black & white edge preview")
-                            .on_toggle_maybe((!pending && (active_preview.view == LiveAssistView::EdgesBlackWhite
+                    toggle_cell("Black & white edge preview", active_preview.view == LiveAssistView::EdgesBlackWhite, (!pending && (active_preview.view == LiveAssistView::EdgesBlackWhite
                                 || (image.is_some() && self.selected(p).is_some_and(|(_, layer)|
-                                    layer.enabled && layer.recipe.edge.algorithm != AssistEdgeAlgorithm::Bypass))))
-                                .then_some(move |enabled| dispatch(Action::Preview(if enabled {
+                                    layer.enabled && layer.recipe.edge.algorithm != AssistEdgeAlgorithm::Bypass)))), move |enabled| dispatch(Action::Preview(if enabled {
                                     LiveAssistView::EdgesBlackWhite
                                 } else {
                                     LiveAssistView::Off
-                                }))))
-                    ).id("live.assist.view.EdgesBlackWhite"),
+                                }))).id("live.assist.view.EdgesBlackWhite"),
                     text("Shows the selected layer’s edge map. Choose Canny, Sobel or Scharr in Edge detection below.")
                         .size(12).style(crate::fluent_theme::text_secondary),
-                    previews.wrap(),
+                    previews,
                     text("Preview only · Orange selects · Blue suppresses")
                         .size(12)
                         .style(crate::fluent_theme::text_secondary)
@@ -739,72 +737,81 @@ impl Editor {
                 (p.layers.len() < constraint_livedetectionpolicylayers().maximum_items)
                     .then_some(Action::Add)
             ),
-            keyed_column(p.layers.iter().enumerate().map(|(index, l)| {
-                let visible = active_preview.view != LiveAssistView::Off
-                    && !active_preview
-                        .hidden
-                        .iter()
-                        .any(|id| id.value == l.id.value);
-                (
-                    l.id.value,
-                    row![
-                        select(
-                            format!("layer.{}", l.id.value),
-                            format!(
-                                "Edit · {}. {}{}",
-                                index + 1,
-                                if l.name.is_empty() {
-                                    format!("Layer {}", l.id.value)
-                                } else {
-                                    l.name.clone()
-                                },
-                                if l.enabled { "" } else { " · disabled" }
-                            ),
-                            self.layer == Some(l.id.value),
-                            Some(Action::Select(l.id.value))
-                        ),
-                        choice(
-                            format!("live.assist.{}.visible", l.id.value),
-                            if visible { "Hide" } else { "Show" },
-                            visible,
-                            Some(Message::AssistLayer(l.id.value, Action::Visible(!visible))),
-                        ),
-                        choice(
-                            format!("live.assist.{}.delete", l.id.value),
-                            "Delete",
-                            false,
-                            Some(Message::AssistLayer(l.id.value, Action::Delete)),
-                        ),
-                        choice(
-                            format!("live.assist.{}.edges", l.id.value),
-                            "Edges",
-                            active_preview.view == LiveAssistView::Edges && active_preview.layer == l.id,
-                            (image.is_some() && !pending && l.enabled && l.recipe.edge.algorithm != AssistEdgeAlgorithm::Bypass)
-                                .then_some(Message::AssistLayer(l.id.value, Action::Preview(LiveAssistView::Edges))),
-                        )
-                    ]
-                    .spacing(4)
-                    .wrap()
-                    .into(),
-                )
-            }))
-        ]
-        .spacing(6);
+        ].spacing(6);
+        let summaries = grid(236.0, 3).extend(p.layers.iter().enumerate().map(|(index, l)| {
+            let visible = active_preview.view != LiveAssistView::Off
+                && !active_preview
+                    .hidden
+                    .iter()
+                    .any(|id| id.value == l.id.value);
+            column![
+                select(
+                    format!("layer.{}", l.id.value),
+                    format!(
+                        "{}. {}{}",
+                        index + 1,
+                        if l.name.is_empty() {
+                            format!("Layer {}", l.id.value)
+                        } else {
+                            l.name.clone()
+                        },
+                        if l.enabled { "" } else { " · disabled" }
+                    ),
+                    self.layer == Some(l.id.value),
+                    Some(Action::Select(l.id.value))
+                ),
+                grid(62.0, 3).extend([
+                    choice(
+                        format!("live.assist.{}.visible", l.id.value),
+                        if visible { "Hide" } else { "Show" },
+                        visible,
+                        Some(Message::AssistLayer(l.id.value, Action::Visible(!visible))),
+                    ),
+                    choice(
+                        format!("live.assist.{}.delete", l.id.value),
+                        "Delete",
+                        false,
+                        Some(Message::AssistLayer(l.id.value, Action::Delete)),
+                    ),
+                    choice(
+                        format!("live.assist.{}.edges", l.id.value),
+                        "Edges",
+                        active_preview.view == LiveAssistView::Edges
+                            && active_preview.layer == l.id,
+                        (image.is_some()
+                            && !pending
+                            && l.enabled
+                            && l.recipe.edge.algorithm != AssistEdgeAlgorithm::Bypass)
+                            .then_some(Message::AssistLayer(
+                                l.id.value,
+                                Action::Preview(LiveAssistView::Edges)
+                            )),
+                    )
+                ])
+            ]
+            .spacing(4)
+            .into()
+        }));
         if p.layers.is_empty() {
             fields = fields.push(text("Add a layer to select pixels, refine detections, or create a class-labeled mask.")
                 .size(12).style(crate::fluent_theme::text_secondary));
         }
-        if let Some((i, l)) = self.selected(p) {
+        let retained = self.layer.or(self.collapsed_layer);
+        let detail = if let Some((i, l)) = p
+            .layers
+            .iter()
+            .enumerate()
+            .find(|(_, layer)| Some(layer.id.value) == retained)
+        {
             let suppress_color = live_assist_suppresses_color(l.polarity, l.recipe.color.enabled);
             let id = l.id.value;
             let prefix = format!("live.assist.layer.{id}");
-            let mut scopes = row![select(
+            let mut scopes = grid(140.0, 4).push(select(
                 format!("{id}.all"),
                 "All classes".into(),
                 l.target.is_none(),
-                Some(Action::Target(None))
-            )]
-            .spacing(4);
+                Some(Action::Target(None)),
+            ));
             for key in model
                 .live_catalog_rows
                 .iter()
@@ -817,13 +824,12 @@ impl Editor {
                     Some(Action::Target(Some(key.clone()))),
                 ));
             }
-            let mut domain = row![select(
+            let mut domain = grid(140.0, 4).push(select(
                 format!("{id}.whole"),
                 "Whole image".into(),
                 l.domain.is_none(),
-                Some(Action::Domain(None))
-            )]
-            .spacing(4);
+                Some(Action::Domain(None)),
+            ));
             if let Some(image) = draw.and_then(LiveDraw::native) {
                 let binding = image.capture.spatial_binding();
                 for region in p
@@ -864,81 +870,67 @@ impl Editor {
                         .on_input(move |name| Message::AssistLayer(id, Action::Name(name))),
                 )
                 .push(
-                    container(
-                        checkbox(l.enabled)
-                            .label("Enable layer")
-                            .on_toggle(move |v| Message::AssistLayer(id, Action::Enabled(v))),
-                    )
+                    toggle_cell("Enable layer", l.enabled, true, move |v| {
+                        Message::AssistLayer(id, Action::Enabled(v))
+                    })
                     .id(format!("{prefix}.enabled")),
                 )
-                .push(
-                    row![
-                        select(
-                            format!("{id}.up"),
-                            "Move up".into(),
-                            false,
-                            (i > 0).then_some(Action::Move(-1))
-                        ),
-                        select(
-                            format!("{id}.down"),
-                            "Move down".into(),
-                            false,
-                            (i + 1 < p.layers.len()).then_some(Action::Move(1))
-                        ),
-                        select(
-                            format!("{id}.reset"),
-                            "Reset layer".into(),
-                            false,
-                            Some(Action::Reset)
-                        )
-                    ]
-                    .spacing(4)
-                    .wrap(),
-                )
+                .push(grid(145.0, 3).extend([
+                    select(
+                        format!("{id}.up"),
+                        "Move up".into(),
+                        false,
+                        (i > 0).then_some(Action::Move(-1)),
+                    ),
+                    select(
+                        format!("{id}.down"),
+                        "Move down".into(),
+                        false,
+                        (i + 1 < p.layers.len()).then_some(Action::Move(1)),
+                    ),
+                    select(
+                        format!("{id}.reset"),
+                        "Reset layer".into(),
+                        false,
+                        Some(Action::Reset),
+                    ),
+                ]))
                 .push(text("Target class").size(14))
-                .push(scopes.wrap())
+                .push(scopes)
                 .push(text("Limit to region").size(14))
-                .push(domain.wrap())
+                .push(domain)
                 .push(
-                    container(
-                        checkbox(l.allowcutoff)
-                            .label("Allow cutoff")
-                            .on_toggle_maybe(l.domain.as_ref().filter(|_| !l.outsidedomain).map(
-                                |_| {
-                                    move |value| {
-                                        Message::AssistLayer(id, Action::AllowCutoff(value))
-                                    }
-                                },
-                            )),
+                    toggle_cell(
+                        "Allow cutoff",
+                        l.allowcutoff,
+                        l.domain.is_some() && !l.outsidedomain,
+                        move |value| Message::AssistLayer(id, Action::AllowCutoff(value)),
                     )
                     .id(format!("{prefix}.allow-cutoff")),
                 )
                 .push(
-                    row![
+                    grid(145.0, 3).extend([
                         select(
                             format!("{id}.refine"),
                             "Refine detections".into(),
                             !l.createmask,
-                            Some(Action::CreateMask(false))
+                            Some(Action::CreateMask(false)),
                         ),
                         select(
                             format!("{id}.create"),
                             "Build masks in region".into(),
                             l.createmask,
                             (l.target.is_some() && l.domain.is_some())
-                                .then_some(Action::CreateMask(true))
+                                .then_some(Action::CreateMask(true)),
                         ),
-                    ]
-                    .spacing(4)
-                    .wrap(),
+                    ]),
                 )
                 .push(
-                    container(
-                        checkbox(l.detectiondomain)
-                            .label("Inside detected boxes")
-                            .on_toggle_maybe((!l.createmask).then_some(move |value| {
-                                Message::AssistLayer(id, Action::DetectionDomain(value))
-                            })),
+                    toggle_cell(
+                        "Inside detected boxes",
+                        l.detectiondomain,
+                        (!l.createmask),
+                        move |value| Message::AssistLayer(id, Action::DetectionDomain(value)),
                     )
                     .id(format!("{prefix}.detections")),
                 )
@@ -947,7 +939,7 @@ impl Editor {
                 .push(
                     ASSIST_MASK_OPERATION_VALUES
                         .iter()
-                        .fold(row![].spacing(4), |row, &op| {
+                        .fold(grid(140.0, 5), |row, &op| {
                             row.push(select(
                                 format!("{id}.mask.{op:?}"),
                                 match op {
@@ -965,43 +957,41 @@ impl Editor {
                                 },
                                 Some(Action::MaskOperation(op)),
                             ))
-                        })
-                        .wrap(),
+                        }),
                 )
                 .push(
-                    container(
-                        checkbox(l.touchingmaskonly)
-                            .label(
-                                if suppress_color
-                                    || l.maskoperation == AssistMaskOperation::Subtract
-                                {
-                                    "Only islands touching prior suppression"
-                                } else {
-                                    "Only islands touching the current mask"
-                                },
-                            )
-                            .on_toggle_maybe((!l.recipe.hint.enabled).then_some(move |value| {
-                                Message::AssistLayer(id, Action::TouchingMaskOnly(value))
-                            })),
+                    toggle_cell(
+                        if suppress_color || l.maskoperation == AssistMaskOperation::Subtract {
+                            "Only islands touching prior suppression"
+                        } else {
+                            "Only islands touching the current mask"
+                        },
+                        l.touchingmaskonly,
+                        (!l.recipe.hint.enabled),
+                        move |value| Message::AssistLayer(id, Action::TouchingMaskOnly(value)),
                     )
                     .id(format!("{prefix}.touching-mask")),
                 )
                 .push(
-                    row![
+                    grid(145.0, 3).extend([
                         select(
                             format!("{id}.choose-region"),
                             "Use drawn region".into(),
                             self.choosing_region,
                             draw.and_then(LiveDraw::native)
-                                .filter(|image| p.regions.iter().any(|region| region.enabled
-                                    && region.binding == image.capture.spatial_binding()))
-                                .map(|_| Action::ChooseRegion)
+                                .filter(|image| {
+                                    p.regions.iter().any(|region| {
+                                        region.enabled
+                                            && region.binding == image.capture.spatial_binding()
+                                    })
+                                })
+                                .map(|_| Action::ChooseRegion),
                         ),
                         select(
                             format!("{id}.inside"),
                             "Inside".into(),
                             !l.outsidedomain,
-                            l.domain.as_ref().map(|_| Action::Outside(false))
+                            l.domain.as_ref().map(|_| Action::Outside(false)),
                         ),
                         select(
                             format!("{id}.outside"),
@@ -1010,11 +1000,9 @@ impl Editor {
                             l.domain
                                 .as_ref()
                                 .filter(|_| !l.createmask)
-                                .map(|_| Action::Outside(true))
+                                .map(|_| Action::Outside(true)),
                         ),
-                    ]
-                    .spacing(4)
-                    .wrap(),
+                    ]),
                 );
             let editor = image_assist::Editor {
                 advanced_color: self.advanced_color,
@@ -1028,20 +1016,22 @@ impl Editor {
                 can_click: image.is_some() && !s.assistpending,
                 can_redo: self.redo_seed(l).is_some(),
             };
-            fields = fields
+            let body = layer_fields
                 .push(crate::view::shared::card_section_divider())
-                .push(keyed_column([(
-                    id,
-                    layer_fields
-                        .push(crate::view::shared::card_section_divider())
-                        .push(
-                            editor
-                                .view()
-                                .map(move |m| Message::AssistLayer(id, Action::Editor(m))),
-                        )
-                        .into(),
-                )]));
-        }
+                .push(
+                    editor
+                        .view()
+                        .map(move |m| Message::AssistLayer(id, Action::Editor(m))),
+                );
+            Some((i, format!("live.assist.layer.{id}.editor"), body.into()))
+        } else {
+            None
+        };
+        fields = fields.push(
+            container(summary_detail(summaries, self.layer.is_some(), detail))
+                .width(iced::Fill)
+                .id("live.assist.layers"),
+        );
         fields = fields.push(scalar(
             "live.assist.opacity".into(),
             "Overlay opacity",
@@ -1057,24 +1047,20 @@ impl Editor {
         ));
         fields
             .push(crate::view::shared::card_section_divider())
-            .push(
-                row![
-                    select(
-                        "apply".into(),
-                        "Save assist settings".into(),
-                        false,
-                        dirty.then_some(Action::Apply)
-                    ),
-                    select(
-                        "cancel".into(),
-                        "Discard changes".into(),
-                        false,
-                        dirty.then_some(Action::Cancel)
-                    )
-                ]
-                .spacing(4)
-                .wrap(),
-            )
+            .push(grid(145.0, 3).extend([
+                select(
+                    "apply".into(),
+                    "Save assist settings".into(),
+                    false,
+                    dirty.then_some(Action::Apply),
+                ),
+                select(
+                    "cancel".into(),
+                    "Discard changes".into(),
+                    false,
+                    dirty.then_some(Action::Cancel),
+                ),
+            ]))
             .into()
     }
 }

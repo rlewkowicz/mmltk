@@ -973,6 +973,15 @@ impl ApplicationModel {
             self.set_foreground_visual(Some(PresentationSourceKind::Live));
         }
     }
+    pub(crate) fn has_live_catalog_row(
+        &self,
+        cursor: &crate::generated::LiveCatalogCursor,
+    ) -> bool {
+        self.live_catalog_rows
+            .get(cursor.row as usize)
+            .is_some_and(|row| row.cursor == *cursor)
+    }
+
     pub(crate) fn next_live_catalog_page(&self) -> Option<crate::generated::LiveCatalogCursor> {
         if self.pending.len() >= super::MAX_PENDING_INTENTS
             || self.live_catalog_requested == self.live_catalog_cursor
@@ -1252,6 +1261,7 @@ mod tests {
                 cursor: cursor.clone(),
                 next,
                 key: None,
+                color: None,
                 schema: ClassKeypointSchema {
                     names: (offset..offset + 16)
                         .map(|i| format!("joint-{i:03}{}", "x".repeat(247)))

@@ -10,6 +10,7 @@ use iced_runtime::{Action, UserInterface, user_interface::Cache};
 /// window runtime does. Apply widget tasks to that tree, including chained Tab
 /// operations and asynchronous focus observations.
 struct Shell {
+    width: f32,
     renderer: iced::Renderer,
     cache: Cache,
     cursor: mouse::Cursor,
@@ -33,7 +34,7 @@ impl Shell {
                 &app.settings,
                 &app.status,
             ),
-            Size::new(1500.0, 1100.0),
+            Size::new(self.width, 1100.0),
             std::mem::take(&mut self.cache),
             &mut self.renderer,
         );
@@ -236,6 +237,7 @@ fn fixture(feature: FeatureId) -> (App, Shell, crate::transport_connection::Capt
         });
     app.status.sync(&app.model.notices);
     let shell = Shell {
+        width: 1500.0,
         renderer: block_on(<iced::Renderer as Headless>::new(
             Default::default(),
             Some("wgpu"),
@@ -727,4 +729,79 @@ fn passive_status_retains_anonymous_text_focus_and_named_field_selection() {
     let mut text = ProfileText(String::new());
     shell.ui(&app, |ui, r| ui.operate(r, &mut text));
     assert_eq!(text.0, "abcdx");
+}
+
+#[test]
+fn annotation_traversal_reveals_each_focused_list_choice() {
+    use crate::generated::{AnnotationColor, ClassName};
+    use crate::view::{annotation, router, shared::scroll::FindControl};
+    use crate::view_model::test_support::annotation_object;
+    for width in [1500.0, 1020.0] {
+        let (mut app, mut shell, _) = fixture(FeatureId::Annotate);
+        shell.width = width;
+        let snapshot = app.model.annotation.snapshot.as_mut().unwrap();
+        snapshot.ready = true;
+        snapshot.ui.documentrevision = 24;
+        snapshot.ui.scene.objects = (0..50).map(|i| annotation_object(i % 6)).collect();
+        snapshot.ui.scene.categories = (0..12)
+            .map(|i| ClassName {
+                value: format!("Class {i}"),
+            })
+            .collect();
+        snapshot.ui.scene.palette = vec![
+            AnnotationColor {
+                hue: 30.0,
+                saturation: 1.0,
+                value: 1.0
+            };
+            12
+        ];
+        let visible_focus = |shell: &mut Shell, app: &App, id: widget::Id| {
+            assert_eq!(shell.focused(app), vec![Some(id.clone())]);
+            let mut find = FindControl::new(id);
+            shell.ui(app, |ui, renderer| {
+                ui.operate(renderer, &mut widget::operation::black_box(&mut find))
+            });
+            use widget::Operation;
+            let widget::operation::Outcome::Some(bounds) = find.finish() else {
+                panic!("missing focused row")
+            };
+            let clip = bounds.visible().unwrap();
+            assert!(
+                (clip.width - bounds.target.width).abs() < 0.1
+                    && (clip.height - bounds.target.height).abs() < 0.1
+            );
+        };
+        shell.focus(&app, "annotation.class.0");
+        for i in 1..12 {
+            shell.key(&mut app, Named::Tab, false);
+            visible_focus(&mut shell, &app, format!("annotation.class.{i}").into());
+        }
+        for i in (0..11).rev() {
+            shell.key(&mut app, Named::Tab, true);
+            visible_focus(&mut shell, &app, format!("annotation.class.{i}").into());
+        }
+        shell.focus(&app, "annotation.object.0");
+        for i in 1..50 {
+            shell.key(&mut app, Named::Tab, false);
+            visible_focus(&mut shell, &app, format!("annotation.object.{i}").into());
+        }
+        assert_eq!(
+            app.model
+                .annotation
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .ui
+                .documentrevision,
+            24
+        );
+        let activation = shell.key(&mut app, Named::Enter, false);
+        assert!(activation.iter().any(|message| matches!(
+            message,
+            Message::Workspace(router::Message::Annotation(annotation::Message::Sidebar(
+                annotation::sidebar::Message::ObjectSelected(49)
+            )))
+        )));
+    }
 }

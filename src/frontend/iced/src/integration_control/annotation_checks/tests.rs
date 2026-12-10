@@ -89,3 +89,89 @@ pub(in crate::integration_control) fn assert_copy_completion(
     assert_eq!(state.copy_capability_ready, capability);
     assert_eq!(state.copy_swatch_ready, swatch);
 }
+
+#[test]
+fn populated_editor_keeps_properties_and_canvas_independent_of_object_count() {
+    use crate::generated::{AnnotationColor, AnnotationTool, ClassName};
+    use crate::view::annotation;
+    use crate::view::shared::scroll::FindControl;
+    use crate::view_model::test_support;
+    use iced::advanced::{
+        layout,
+        renderer::Headless,
+        widget::{self, Operation},
+    };
+    let mut model = test_support::bootstrapped();
+    let ui = &mut model.annotation.snapshot.as_mut().unwrap().ui;
+    ui.scene.categories = (0..6)
+        .map(|i| ClassName {
+            value: if i == 5 {
+                "Long category name for a wrapped class choice".repeat(3)
+            } else {
+                format!("Class {i}")
+            },
+        })
+        .collect();
+    ui.scene.palette = (0..6)
+        .map(|i| AnnotationColor {
+            hue: i as f32 * 60.0,
+            saturation: 1.0,
+            value: 1.0,
+        })
+        .collect();
+    ui.scene.objects = (0..50)
+        .map(|i| test_support::annotation_object(i % 6))
+        .collect();
+    ui.editor.selectedobject = Some(49);
+    ui.editor.selectedcategory = Some(1);
+    ui.editor.tool = AnnotationTool::MaskPaint;
+    let settings = crate::view::settings::installed_settings_model();
+    let mut component = annotation::Component::default();
+    component.rebase(&model);
+    let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+        Default::default(),
+        Some("wgpu"),
+    ))
+    .unwrap();
+    let mut tree = widget::Tree::empty();
+    for width in [1500.0, 1020.0, 1500.0] {
+        let mut page = component.view(&model, &settings, None, width);
+        tree.diff(&mut page);
+        let node = page.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(iced::Size::ZERO, iced::Size::new(width, f32::INFINITY)),
+        );
+        let mut bounds = |id: &str| {
+            let mut find = FindControl::new(widget::Id::from(id.to_owned()));
+            page.as_widget_mut().operate(
+                &mut tree,
+                iced::advanced::Layout::new(&node),
+                &renderer,
+                &mut widget::operation::black_box(&mut find),
+            );
+            let widget::operation::Outcome::Some(found) = find.finish() else {
+                panic!("Missing {id}")
+            };
+            assert!(
+                found.target.width > 0.0 && found.target.height > 0.0,
+                "Missing {id}"
+            );
+            found.target
+        };
+        let canvas = bounds(annotation::WORKSPACE_ID);
+        let expected_width = width * crate::view::workflow::WORKSPACE_PORTION
+            - 2.0 * crate::view::workflow::CARD_PADDING;
+        assert!((canvas.width - expected_width).abs() < 0.01);
+        assert!((canvas.height - expected_width * 9.0 / 16.0).abs() < 0.01);
+        let objects = bounds(annotation::OBJECT_LIST_ID);
+        assert!(objects.height <= annotation::LIST_MAX_HEIGHT);
+        assert!(bounds("annotation.object.49").y >= objects.y + objects.height);
+        assert!(bounds("annotation.properties.apply").x > canvas.x + canvas.width);
+        assert!(bounds("annotation.brush_radius").y >= canvas.y + canvas.height);
+        for &tool in crate::generated::ANNOTATION_TOOL_VALUES {
+            bounds(&annotation::tool_id(tool));
+        }
+        bounds("annotation.class.5");
+    }
+}

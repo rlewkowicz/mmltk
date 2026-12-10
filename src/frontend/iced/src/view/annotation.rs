@@ -5,16 +5,36 @@ use crate::view_model::ApplicationModel;
 use iced::widget::{button, column, container, text};
 
 mod canvas;
+mod properties;
 mod review;
 pub(crate) mod sidebar;
 mod timeline;
+mod toolbar;
 
 pub const WORKSPACE_ID: &str = "annotation.workspace.surface";
 pub const SIDEBAR_ID: &str = "annotation.sidebar";
+pub(crate) const CLASS_LIST_ID: &str = "annotation.classes.list";
+pub(crate) const LIST_MAX_HEIGHT: f32 = 196.0;
+pub(crate) const OBJECT_LIST_ID: &str = "annotation.objects.list";
 pub const TIMELINE_ID: &str = "annotation.timeline";
 
-pub(crate) fn tool_id(tool: crate::generated::AnnotationTool) -> String {
-    sidebar::tool_id(tool)
+pub(crate) use toolbar::tool_id;
+
+/// Follow keyboard focus only for the two bounded selection lists. All other
+/// controls retain the ordinary page traversal and scroll position.
+pub(crate) fn reveal_focused_row() -> iced::Task<crate::message::Message> {
+    use crate::view::shared::scroll::{measure_control, reveal_measured};
+    use iced::advanced::widget::{self, Id};
+    widget::operate(widget::operation::focusable::find_focused()).then(|id| {
+        measure_control(id.clone()).then(move |bounds| {
+            if !bounds.nested.iter().any(|(pane, _)| {
+                pane == &Id::from(OBJECT_LIST_ID) || pane == &Id::from(CLASS_LIST_ID)
+            }) {
+                return iced::Task::none();
+            }
+            reveal_measured(id.clone(), bounds, |current| Some(current.target))
+        })
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -352,7 +372,7 @@ impl Component {
                 .on_input_maybe(settings_edit_available.then_some(Message::OutputDirectoryChanged))
             ],
             dialogs,
-            text(model.annotation.snapshot.as_ref().filter(|snapshot| snapshot.legacysourceattached).map_or("", |_| "Legacy document attached to current image; historical source identity is unavailable.")).size(12),
+            model.annotation.snapshot.as_ref().filter(|snapshot| snapshot.legacysourceattached).map(|_| text("Legacy document attached to current image; historical source identity is unavailable.").size(12)),
             button("Open")
                 .on_press_maybe(
                     (settings_settled && model.annotation_open_available())
@@ -367,6 +387,7 @@ impl Component {
                     .then_some(Message::SaveRequested),
                 None,
             ),
+            self.sidebar.objects(&model.annotation, model.annotation_edit_available()).map(Message::Sidebar),
         ]
         .spacing(crate::view::workflow::SECTION_SPACING)
         .into();
@@ -405,16 +426,20 @@ impl Component {
             .timeline
             .view(&model.annotation, model.annotation_edit_available())
             .map(Message::Timeline);
-        let diagnostics = self
-            .sidebar
-            .view(
-                &model.annotation,
-                settings,
-                model.annotation_edit_available(),
-                settings_edit_available,
-                model.annotation_stop_available(),
-            )
-            .map(Message::Sidebar);
+        let diagnostics = properties::view(
+            &self.sidebar,
+            &model.annotation,
+            model.annotation_edit_available(),
+            model.annotation_stop_available(),
+        )
+        .map(Message::Sidebar);
+        let tools = toolbar::view(
+            &model.annotation,
+            settings,
+            model.annotation_edit_available(),
+            settings_edit_available,
+        )
+        .map(Message::Sidebar);
         let image = column![
             iced::widget::row![button("Fit image (F)").on_press(Message::FitRequested),
                 button("Cancel gesture (Esc)").on_press(Message::CancelRequested)]
@@ -423,15 +448,14 @@ impl Component {
                 .wrap()
                 .vertical_spacing(8),
             text("V select · B rectangle · P paint · E erase · G point · S spline · K skeleton · Ctrl+Z undo · Ctrl+Shift+Z redo · Ctrl+S save · Wheel zoom / middle-drag pan").size(12),
-            workspace
+            workspace,
+            tools
         ].spacing(8);
         crate::view::workflow::Regions::new(
             crate::generated::FeatureId::Annotate,
             setup,
             image.into(),
-            column![self.review.view(model), text("Advanced"), advanced]
-                .spacing(8)
-                .into(),
+            column![advanced, self.review.view(model)].spacing(8).into(),
             diagnostics,
         )
         .render(width)

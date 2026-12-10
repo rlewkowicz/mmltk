@@ -2,11 +2,11 @@ use super::Message;
 use crate::fluent_theme::Element;
 use crate::generated::*;
 use crate::view::shared::{
-    image_assist::{bounds, choice, scalar},
-    status_text,
+    controls::{choice, grid, summary_detail},
+    image_assist::{bounds, scalar},
 };
 use crate::view_model::ApplicationModel;
-use iced::widget::{column, container, keyed_column, row, text};
+use iced::widget::{column, row, text};
 use std::collections::VecDeque;
 
 pub(super) use crate::generated::LiveClassEditOrLiveRegionEditOrLiveLayerEditOrLiveSeedEditOrLiveGainEditOrLivePolicyResetOrLiveCropRuleEditVariant as Mutation;
@@ -250,6 +250,24 @@ impl Draft {
     pub(super) fn queue(&mut self, edit: Edit, installed: &LiveDetectionPolicy) -> Option<u64> {
         self.queue_with_slider(edit, installed, None)
     }
+    fn queue_apply(&mut self) {
+        if let Some(draft) = &self.authored {
+            self.queue.push_back(Queued {
+                mutation: Mutation::LivePolicyReset(LivePolicyReset {}),
+                delivery: LiveEditDelivery::Apply,
+                committed: Some(draft.clone()),
+                begins_region: false,
+            });
+            self.debounce_pending = false;
+        }
+    }
+    pub(super) fn finish_class_drag(&mut self) -> bool {
+        if self.dragging_class.take().is_none() {
+            return false;
+        }
+        self.queue_apply();
+        true
+    }
     pub(super) fn end_assist_slider(&mut self) {
         self.last_assist_slider = None;
     }
@@ -267,15 +285,17 @@ impl Draft {
             self.debounce_pending = false;
             return None;
         }
-        let edit = if let Edit::ReleaseClass(key) = edit {
-            if self.dragging_class.take().as_ref() != Some(&key) {
-                return None;
+        if let Edit::ReleaseClass(key) = &edit {
+            if self.dragging_class.as_ref() == Some(key) {
+                self.finish_class_drag();
             }
-            Edit::Apply
-        } else {
-            edit
-        };
-        if matches!(edit, Edit::Apply) && self.authored.is_none() {
+            return None;
+        }
+        if matches!(edit, Edit::Apply) {
+            if self.accepts_edits() {
+                self.dragging_class = None;
+                self.queue_apply();
+            }
             return None;
         }
         if matches!(edit, Edit::Retry) {
@@ -286,6 +306,7 @@ impl Draft {
             return None;
         }
         if matches!(edit, Edit::Cancel) {
+            self.dragging_class = None;
             if self.refused || self.disconnected {
                 self.queue.clear();
                 self.refused = false;
@@ -386,10 +407,6 @@ impl Draft {
                 }
                 (m, d)
             }
-            Edit::Apply => (
-                Mutation::LivePolicyReset(LivePolicyReset {}),
-                LiveEditDelivery::Apply,
-            ),
             Edit::Cancel => {
                 let released = self
                     .queue
@@ -403,7 +420,8 @@ impl Draft {
                     LiveEditDelivery::Cancel,
                 )
             }
-            Edit::Retry
+            Edit::Apply
+            | Edit::Retry
             | Edit::Class(..)
             | Edit::Maximum(..)
             | Edit::MaskOrder(..)
@@ -477,6 +495,9 @@ impl Draft {
     pub(super) fn sent(&mut self, id: Option<u64>) {
         self.sent = id;
         self.refused = id.is_none();
+        if self.refused {
+            self.finish_class_drag();
+        }
     }
     pub(super) fn settle(&mut self, id: u64, ok: bool) {
         if self.sent != Some(id) {
@@ -485,6 +506,7 @@ impl Draft {
         self.sent = None;
         if !ok {
             self.refused = true;
+            self.finish_class_drag();
             return;
         }
         if let Some(q) = self.queue.pop_front() {
@@ -634,143 +656,182 @@ pub(super) fn view<'a>(
     policy: &'a LiveDetectionPolicy,
     global: f32,
     editable: bool,
+    selection: Option<&LiveCatalogCursor>,
+    open: bool,
+    image: Option<&LiveImageMetadata>,
 ) -> Element<'a, Message> {
-    let rows = model.live_catalog_rows.iter().map(|page| {
-        let reference = page.cursor.row;
-        let prefix = format!("live.class.{}.{}", page.cursor.revision, reference);
-        let mut field = column![].spacing(4);
-        if let Some(key) = &page.key {
-            let entry = policy
-                .classes
-                .iter()
-                .enumerate()
-                .find(|(_, c)| c.key == *key);
-            let threshold = entry.map_or(global, |(_, c)| c.threshold);
-            let change = move |value, delivery| {
-                Message::Policy(Edit::Class(key.clone(), Some(value), delivery))
-            };
-            field =
-                field
-                    .push(text(key.name.value.as_str()))
-                    .push(status_text(if entry.is_some() {
-                        "Class override"
-                    } else {
-                        "Inherits global confidence"
-                    }));
-            if editable {
-                field = field.push(scalar(
-                    format!("{prefix}.threshold"),
-                    "Confidence",
-                    threshold,
-                    bounds(constraint_liveclassoverridethreshold()),
-                    0.01,
-                    move |v| change(v, LiveEditDelivery::Preview),
-                    Message::Policy(Edit::ReleaseClass(key.clone())),
-                ));
-            } else {
-                field = field.push(text(format!("Confidence {threshold:.2}")));
-            }
-            if entry.is_some() {
-                field = field.push(choice(
-                    format!("{prefix}.reset"),
-                    "Reset class overrides",
-                    false,
-                    editable.then(|| {
-                        Message::Policy(Edit::Class(key.clone(), None, LiveEditDelivery::Commit))
-                    }),
-                ));
-            } else {
-                field = field.push(choice(
-                    format!("{prefix}.override"),
-                    format!("Override {global:.2}"),
-                    false,
-                    (editable
-                        && policy.classes.len()
-                            < constraint_livedetectionpolicyclasses().maximum_items as usize)
-                        .then(|| change(global, LiveEditDelivery::Commit)),
-                ));
-            }
-            let maximum = entry.map_or(0, |(_, c)| c.maximumdetections);
-            let order = entry.map_or(0, |(_, c)| c.maskorder);
-            let front = policy
-                .classes
-                .iter()
-                .map(|c| c.maskorder)
-                .max()
-                .unwrap_or(0);
-            let can_override = editable
-                && (entry.is_some()
-                    || policy.classes.len()
-                        < constraint_livedetectionpolicyclasses().maximum_items as usize);
-            field =
-                field.push(
-                    column![
-                        text(if order == 0 {
-                            "Mask stacking · Back".into()
-                        } else {
-                            format!("Mask stacking · Layer {order}")
-                        }),
-                        row![
-                            choice(
-                                format!("{prefix}.front"),
-                                "Bring to front",
-                                false,
-                                (can_override && (order == 0 || order < front) && front < u32::MAX)
-                                    .then(|| Message::Policy(Edit::MaskOrder(
-                                        key.clone(),
-                                        front + 1,
-                                        global
-                                    )))
-                            ),
-                            choice(
-                                format!("{prefix}.back"),
-                                "Send to back",
-                                false,
-                                (can_override && order != 0).then(|| Message::Policy(
-                                    Edit::MaskOrder(key.clone(), 0, global)
-                                ))
-                            ),
-                        ]
-                        .spacing(4)
-                        .wrap(),
-                    ]
-                    .spacing(4),
-                );
-            let change_maximum =
-                move |value| Message::Policy(Edit::Maximum(key.clone(), value, global));
-            field = field
-                .push(
-                    column![
-                        text("Maximum detections · 0 = unlimited"),
-                        iced_aw::number_input(&maximum, 0..=u32::MAX, change_maximum)
-                            .id(format!("{prefix}.maximum"))
-                            .ignore_scroll(true)
-                            .on_input_maybe(editable.then_some(change_maximum)),
-                    ]
-                    .spacing(4),
-                )
-                .push(choice(
-                    format!("{prefix}.assist"),
-                    "Add assist layer",
-                    false,
-                    (editable
-                        && policy.layers.len()
-                            < constraint_livedetectionpolicylayers().maximum_items as usize)
-                        .then(|| Message::Assist(super::assist::Action::AddFor(key.clone()))),
-                ));
-        } else {
-            field = field.push(text(format!("Raw output slot {reference}")));
-        }
-        (
-            (page.cursor.revision, reference),
-            container(field).id(prefix).into(),
-        )
-    });
     if model.live_catalog_rows.is_empty() {
-        text("Enable a model to load its class catalog").into()
-    } else {
-        keyed_column(rows).spacing(8).into()
+        return text("Enable a model to load its class catalog").into();
     }
+    let mut summaries = grid(220.0, 3);
+    let mut editor = None;
+    let admitted = image.map(|image| {
+        let mut counts = vec![0usize; model.live_catalog_rows.len()];
+        for decision in image.decisions.iter().filter(|decision| decision.display) {
+            if let Some(count) = counts.get_mut(decision.classreference as usize) {
+                *count += 1;
+            }
+        }
+        counts
+    });
+    for (index, page) in model.live_catalog_rows.iter().enumerate() {
+        let reference = page.cursor.row;
+        let prefix = format!("live.class.{}.{reference}", page.cursor.revision);
+        let selected = selection == Some(&page.cursor);
+        let active = selected && open;
+        let rule = page
+            .key
+            .as_ref()
+            .and_then(|key| policy.classes.iter().find(|rule| rule.key == *key));
+        let name = page.key.as_ref().map(|key| key.name.value.as_str());
+        let heading = row![]
+            .spacing(6)
+            .push_maybe(page.color.as_ref().map(|color| {
+                text("●").color(crate::presentation_surface::labels::class_color(color))
+            }))
+            .push(text(name.map_or_else(
+                || format!("Raw output slot {reference}"),
+                str::to_owned,
+            )));
+        let mut summary = column![heading].spacing(2);
+        if name.is_some() {
+            summary = summary.push(
+                text(format!(
+                    "{} {:.2}",
+                    if rule.is_some() {
+                        "Override"
+                    } else {
+                        "Global confidence"
+                    },
+                    rule.map_or(global, |rule| rule.threshold)
+                ))
+                .size(12),
+            );
+        }
+        if let Some(count) = admitted
+            .as_ref()
+            .and_then(|counts| counts.get(reference as usize))
+        {
+            summary = summary.push(text(format!("{count} pass display rules")).size(12));
+        }
+        summaries = summaries.push(crate::view::shared::controls::selected_cell(
+            prefix.clone(),
+            summary,
+            active,
+            Some(Message::ClassSummary(page.cursor.clone())),
+        ));
+        if selected {
+            let body = match &page.key {
+                Some(key) => class_editor(key, &prefix, policy, rule, global, editable),
+                None => text(format!("Raw output slot {reference}")).into(),
+            };
+            editor = Some((index, format!("{prefix}.editor"), body));
+        }
+    }
+    summary_detail(summaries, open, editor)
+}
+
+fn class_editor<'a>(
+    key: &'a LiveClassKey,
+    prefix: &str,
+    policy: &LiveDetectionPolicy,
+    entry: Option<&LiveClassOverride>,
+    global: f32,
+    editable: bool,
+) -> Element<'a, Message> {
+    let threshold = entry.map_or(global, |rule| rule.threshold);
+    let change =
+        move |value, delivery| Message::Policy(Edit::Class(key.clone(), Some(value), delivery));
+    let can_override = editable
+        && (entry.is_some()
+            || policy.classes.len() < constraint_livedetectionpolicyclasses().maximum_items);
+    let confidence = if editable {
+        scalar(
+            format!("{prefix}.threshold"),
+            "Confidence",
+            threshold,
+            bounds(constraint_liveclassoverridethreshold()),
+            0.01,
+            move |value| change(value, LiveEditDelivery::Preview),
+            Message::Policy(Edit::ReleaseClass(key.clone())),
+        )
+    } else {
+        text(format!("Confidence {threshold:.2}")).into()
+    };
+    let reset = if entry.is_some() {
+        choice(
+            format!("{prefix}.reset"),
+            "Reset class overrides",
+            false,
+            editable
+                .then(|| Message::Policy(Edit::Class(key.clone(), None, LiveEditDelivery::Commit))),
+        )
+    } else {
+        choice(
+            format!("{prefix}.override"),
+            format!("Override {global:.2}"),
+            false,
+            can_override.then(|| change(global, LiveEditDelivery::Commit)),
+        )
+    };
+    let maximum = entry.map_or(0, |rule| rule.maximumdetections);
+    let order = entry.map_or(0, |rule| rule.maskorder);
+    let front = policy
+        .classes
+        .iter()
+        .map(|rule| rule.maskorder)
+        .max()
+        .unwrap_or(0);
+    let change_maximum = move |value| Message::Policy(Edit::Maximum(key.clone(), value, global));
+    let limits = grid(186.0, 2).push(confidence).push(
+        column![
+            text("Maximum detections · 0 = unlimited").size(12),
+            iced_aw::number_input(&maximum, 0..=u32::MAX, change_maximum)
+                .id(format!("{prefix}.maximum"))
+                .ignore_scroll(true)
+                .on_input_maybe(editable.then_some(change_maximum)),
+        ]
+        .spacing(4),
+    );
+    let stack = if order == 0 {
+        "Mask stacking · Back".to_owned()
+    } else {
+        format!("Mask stacking · Layer {order}")
+    };
+    let actions = grid(155.0, 4).extend([
+        choice(
+            format!("{prefix}.front"),
+            "Bring to front",
+            false,
+            (can_override && (order == 0 || order < front) && front < u32::MAX)
+                .then(|| Message::Policy(Edit::MaskOrder(key.clone(), front + 1, global))),
+        ),
+        choice(
+            format!("{prefix}.back"),
+            "Send to back",
+            false,
+            (can_override && order != 0)
+                .then(|| Message::Policy(Edit::MaskOrder(key.clone(), 0, global))),
+        ),
+        reset,
+        choice(
+            format!("{prefix}.assist"),
+            "Add assist layer",
+            false,
+            (editable
+                && policy.layers.len() < constraint_livedetectionpolicylayers().maximum_items)
+                .then(|| Message::Assist(super::assist::Action::AddFor(key.clone()))),
+        ),
+    ]);
+    crate::view::shared::card(
+        &key.name.value,
+        if entry.is_some() {
+            "Class override"
+        } else {
+            "Inherits global confidence"
+        },
+        column![limits, text(stack).size(12), actions].spacing(6),
+    )
 }
 
 #[cfg(test)]

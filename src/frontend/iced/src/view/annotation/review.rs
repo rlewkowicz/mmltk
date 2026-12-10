@@ -3,11 +3,12 @@ use crate::fluent_theme::Element;
 use crate::generated::*;
 use crate::presentation_surface::{SurfaceGesture, SurfaceGestureKind, annotation_draw_matches};
 use crate::view::shared::{
-    image_assist::{self, ClickTool, choice},
+    controls::{choice, grid},
+    image_assist::{self, ClickTool},
     status_text,
 };
 use crate::view_model::ApplicationModel;
-use iced::widget::{column, row, text};
+use iced::widget::{column, text};
 use std::collections::VecDeque;
 
 #[derive(Default)]
@@ -441,30 +442,26 @@ impl Editor {
                     index: i,
                 }))
             };
-            content = content.push(
-                row![
-                    choice(
-                        "annotation.review.previous".into(),
-                        "Previous",
-                        false,
-                        current.checked_sub(1).map(inspect)
-                    ),
-                    choice(
-                        "annotation.review.inspect".into(),
-                        format!("Inspect {}", current + 1),
-                        false,
-                        Some(inspect(current))
-                    ),
-                    choice(
-                        "annotation.review.next".into(),
-                        "Next",
-                        false,
-                        (current + 1 < s.candidatecount).then(|| inspect(current + 1))
-                    )
-                ]
-                .spacing(4)
-                .wrap(),
-            );
+            content = content.push(grid(140.0, 3).extend([
+                choice(
+                    "annotation.review.previous".into(),
+                    "Previous",
+                    false,
+                    current.checked_sub(1).map(inspect),
+                ),
+                choice(
+                    "annotation.review.inspect".into(),
+                    format!("Inspect {}", current + 1),
+                    false,
+                    Some(inspect(current)),
+                ),
+                choice(
+                    "annotation.review.next".into(),
+                    "Next",
+                    false,
+                    (current + 1 < s.candidatecount).then(|| inspect(current + 1)),
+                ),
+            ]));
         }
         if let Some(c) = &model.annotation.candidate {
             let f = &c.candidate;
@@ -522,7 +519,7 @@ impl Editor {
         let ready = s.assist.preview
             && can_click
             && annotation_draw_matches(&s.frame, Some(t.reciperevision));
-        let mut apply = row![].spacing(4);
+        let mut apply = grid(105.0, 4);
         for &mode in ANNOTATION_MASK_APPLICATION_VALUES {
             let available = ready
                 && (if mode == AnnotationMaskApplication::Create {
@@ -569,7 +566,7 @@ impl Editor {
                 }),
             )
         };
-        content = content.push(preview).push(apply.wrap()).push(choice(
+        content = content.push(preview).push(apply).push(choice(
             "annotation.review.cancel".into(),
             "Cancel selection",
             false,
@@ -679,6 +676,27 @@ mod tests {
             classdomain: live.catalog.domain,
         });
         s
+    }
+
+    #[test]
+    fn review_recipe_toggle_delivers_its_typed_action_from_the_whole_row() {
+        let mut model = crate::view_model::test_support::bootstrapped();
+        model.annotation.snapshot = Some(held_source());
+        let editor = Editor::default();
+        image_assist::check_toggle_input(
+            editor.view(&model),
+            "annotation.review.assist.color".into(),
+            910.0,
+            true,
+            |message| {
+                matches!(
+                    message,
+                    Message::AssistEdit(image_assist::Message::Edit(image_assist::Change::Recipe(
+                        image_assist::RecipeEdit::ColorEnabled(_)
+                    )))
+                )
+            },
+        );
     }
 
     #[test]

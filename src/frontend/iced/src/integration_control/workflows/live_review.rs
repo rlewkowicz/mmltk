@@ -66,6 +66,7 @@ pub(crate) enum Stage {
     NeonRestore,
     NeonOff,
     NeonRestored,
+    OpenClass,
     Override,
     Maximum,
     MaximumSet,
@@ -125,8 +126,16 @@ pub(crate) enum Stage {
     RemoveOutside,
     DeleteOutside,
     Draw,
+    AssignManipulationClass,
+    NewNested,
+    AssignNested,
+    DrawNested,
+    SelectOuter,
+    DragNested,
+    MovedNested,
     MoveRegion,
     ResizeRegion,
+    ResizeEdge,
     DisableRegion,
     DeleteRegion,
     AcquireLabel,
@@ -288,6 +297,8 @@ pub(in crate::integration_control) struct State {
     objects: usize,
     save_generation: u64,
     old_crop: Option<VisualRegion>,
+    manipulated_class: bool,
+    outer_region: Option<LivePolicyRegion>,
     inside: Option<[(f32, f32); 2]>,
     outside: Option<[(f32, f32); 2]>,
     early_epoch: u64,
@@ -325,7 +336,7 @@ impl State {
                 // Reflow can clamp a scroll offset when the preceding edit
                 // removes controls. Use the layout that was actually drawn.
                 let id = id.clone();
-                widget_ops::measure_control(id.clone()).map(move |bounds| {
+                widget_ops::measure_control(id.clone().into()).map(move |bounds| {
                     super::reporting::emit(|sink| {
                         sink.record(
                             "integration.live.input_location",
@@ -519,6 +530,7 @@ impl State {
             {
                 return self.pixels(widgets, driver, Pixel::Proposals);
             }
+            OpenClass => (self.class_id.clone(), Override),
             Override => (format!("{}.override", self.class_id), Maximum),
             Neon => ("live.neon-masks".into(), NeonPixels),
             NeonPixels
@@ -552,7 +564,7 @@ impl State {
                     && !settings.has_local_edits()
                     && image.is_some() =>
             {
-                driver.phase = phase(Override);
+                driver.phase = phase(OpenClass);
                 return Task::none();
             }
             Maximum if !live.policy.classes.is_empty() && ready => {
@@ -938,14 +950,73 @@ impl State {
                     && live.policy.regions.is_empty()
                     && decision.is_some_and(|d| d.allowed && d.display) =>
             {
-                ("live.region.new.background".into(), Draw)
+                if self.manipulated_class {
+                    ("live.region.new.background".into(), Draw)
+                } else {
+                    ("live.region.new.allowed".into(), AssignManipulationClass)
+                }
             }
+            AssignManipulationClass => (self.class_key.clone(), Draw),
             Draw if image.is_some() => {
                 self.gesture = Some([(0.08, 0.12), (0.23, 0.29)]);
-                (workspace.into(), MoveRegion)
+                (
+                    workspace.into(),
+                    if self.manipulated_class {
+                        MoveRegion
+                    } else {
+                        NewNested
+                    },
+                )
+            }
+            NewNested if ready && live.policy.regions.len() == 1 => {
+                self.outer_region = Some(live.policy.regions[0].clone());
+                ("live.region.new.allowed".into(), AssignNested)
+            }
+            AssignNested => (self.class_key.clone(), DrawNested),
+            DrawNested => {
+                self.gesture = Some([(0.12, 0.16), (0.19, 0.24)]);
+                (workspace.into(), SelectOuter)
+            }
+            SelectOuter if ready && live.policy.regions.len() == 2 => {
+                let outer = self.outer_region.as_ref().unwrap();
+                self.old_crop = Some(live.policy.regions[1].area.clone());
+                (format!("live.region.{}", outer.id.value), DragNested)
+            }
+            DragNested => {
+                self.gesture = Some([(0.15, 0.20), (0.17, 0.22)]);
+                (workspace.into(), MovedNested)
+            }
+            MovedNested
+                if ready
+                    && live.policy.regions.len() == 2
+                    && self.old_crop.as_ref().is_some_and(|old| {
+                        &live.policy.regions[1].area != old
+                            || live.policy.regions.first() != self.outer_region.as_ref()
+                    }) =>
+            {
+                let inner = &live.policy.regions[1].area;
+                let old = self.old_crop.as_ref().unwrap();
+                if live.policy.regions.first() != self.outer_region.as_ref()
+                    || inner.x <= old.x
+                    || inner.y <= old.y
+                    || inner.width != old.width
+                    || inner.height != old.height
+                {
+                    driver.fail(
+                        "Dragging the enclosed class rectangle must move only that rectangle",
+                    );
+                    return Task::none();
+                }
+                ("live.region.delete".into(), MoveRegion)
             }
             MoveRegion if ready && live.policy.regions.len() == 1 => {
                 let r = &live.policy.regions[0];
+                if !self.manipulated_class
+                    && (r.kind != LiveRuleKind::Allowed || r.target.is_none())
+                {
+                    driver.fail("Class-region manipulation requires an assigned class rectangle");
+                    return Task::none();
+                }
                 self.old_crop = Some(r.area.clone());
                 self.gesture = Some([(0.16, 0.20), (0.20, 0.24)]);
                 (workspace.into(), ResizeRegion)
@@ -953,9 +1024,12 @@ impl State {
             ResizeRegion
                 if ready
                     && live.policy.regions.first().is_some_and(|r| {
-                        self.old_crop
-                            .as_ref()
-                            .is_some_and(|old| old.x != r.area.x && old.width == r.area.width)
+                        self.old_crop.as_ref().is_some_and(|old| {
+                            old.x < r.area.x
+                                && old.y < r.area.y
+                                && old.width == r.area.width
+                                && old.height == r.area.height
+                        })
                     }) =>
             {
                 let r = &live.policy.regions[0].area;
@@ -966,9 +1040,9 @@ impl State {
                     ((r.y - b.y + r.height) as f32) / b.height as f32,
                 );
                 self.gesture = Some([xy, (xy.0 + 0.04, xy.1 + 0.05)]);
-                (workspace.into(), DisableRegion)
+                (workspace.into(), ResizeEdge)
             }
-            DisableRegion
+            ResizeEdge
                 if ready
                     && live
                         .policy
@@ -979,10 +1053,40 @@ impl State {
                             r.area.width > old.width && r.area.height > old.height
                         }) =>
             {
+                let r = &live.policy.regions[0].area;
+                let b = &s.capture.committed;
+                let edge = (
+                    ((r.x - b.x + r.width) as f32) / b.width as f32,
+                    ((r.y - b.y) as f32 + 0.5 * r.height as f32) / b.height as f32,
+                );
+                self.old_crop = Some(r.clone());
+                self.gesture = Some([edge, (edge.0 + 0.035, edge.1)]);
+                (workspace.into(), DisableRegion)
+            }
+            DisableRegion
+                if ready
+                    && live
+                        .policy
+                        .regions
+                        .first()
+                        .zip(self.old_crop.as_ref())
+                        .is_some_and(|(r, old)| {
+                            r.area.x == old.x
+                                && r.area.y == old.y
+                                && r.area.height == old.height
+                                && r.area.width > old.width
+                        }) =>
+            {
                 ("live.region.enabled".into(), DeleteRegion)
             }
             DeleteRegion if ready && live.policy.regions.first().is_some_and(|r| !r.enabled) => {
-                ("live.region.delete".into(), AcquireLabel)
+                let next = if self.manipulated_class {
+                    AcquireLabel
+                } else {
+                    self.manipulated_class = true;
+                    DeleteOutside
+                };
+                ("live.region.delete".into(), next)
             }
             AcquireLabel if ready && live.policy.regions.is_empty() && !live.display.labels => {
                 ("live.labels".into(), LabelsOff)
@@ -2297,7 +2401,7 @@ impl State {
                 if driver.viewer_scenario == "live-screen-masks" {
                     Stage::Neon
                 } else {
-                    Stage::Override
+                    Stage::OpenClass
                 }
             }
             Pixel::Neon => Stage::NeonOpacity,

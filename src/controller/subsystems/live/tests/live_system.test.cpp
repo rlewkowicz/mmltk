@@ -14,6 +14,7 @@
 #include "src/controller/subsystems/live/tests/support/live_system_fixture.h"
 #include "src/controller/presentation/tests/support/visual_system_fixture.h"
 #include "src/controller/subsystems/live/live_system.h"
+#include "src/controller/presentation/annotation_palette.h"
 #include "src/controller/subsystems/live/live_receiver_copy.h"
 #include "src/backend/media/live/tests/support/live_analysis_fixture.h"
 #include "src/backend/media/live/tests/support/live_capture_fixture.h"
@@ -1159,6 +1160,7 @@ void exercise_live_selection(SelectionCase selection_case) {
  while (page_cursor) {
   const auto page = live.ReadCatalog(*page_cursor);
   REQUIRE(page.key == media::LiveCompiledPolicy::Key(*state->catalog.catalog, 0));
+  CHECK(page.color == annotation_class_palette(observed_catalog.rows).at(page.cursor.row));
   REQUIRE(page.schema.names.size() <= 16);
   frameworks::reflection::visit_materialized_members<catalog::ClassKeypointSchema>([&]<class Member>(const auto&) { (assembled.*Member::pointer).append_range(page.schema.*Member::pointer); });
   page_cursor = page.next;

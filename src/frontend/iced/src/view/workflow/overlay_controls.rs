@@ -48,6 +48,7 @@ pub fn cells<'a, M: Clone + 'a>(
             ids[0],
             Message::Labels as fn(bool) -> Message,
         ),
+        (boxes, "Boxes", native_enabled, true, ids[2], Message::Boxes),
         (
             masks,
             "Masks",
@@ -56,7 +57,6 @@ pub fn cells<'a, M: Clone + 'a>(
             ids[1],
             Message::Masks,
         ),
-        (boxes, "Boxes", native_enabled, true, ids[2], Message::Boxes),
         (
             keypoints,
             "Skeletons",

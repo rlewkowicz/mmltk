@@ -4,6 +4,7 @@
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "src/backend/media/live/live_analysis_product.h"
 #include "src/backend/media/live/live_frame_id.h"
+#include "src/controller/contracts/annotation.h"
 #include "src/controller/contracts/workspace_input.h"
 #include "src/controller/contracts/model.h"
 #include "src/controller/contracts/explore_filter.h"
@@ -192,6 +193,7 @@ struct LiveCatalogPage final {
  LiveCatalogCursor cursor{};
  std::optional<LiveCatalogCursor> next{};
  std::optional<backend::media::live::LiveClassKey> key{};
+ std::optional<contracts::AnnotationColor> color{};
  backend::data::catalog::ClassKeypointSchema schema{};
 };
 enum class LiveHoldPhase : std::uint8_t { Following, Next, Held };

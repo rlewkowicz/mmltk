@@ -1,9 +1,13 @@
 use super::{Message, Outcome};
 use crate::fluent_theme::Element;
 use crate::generated::*;
-use crate::view::shared::{card, identified};
+use crate::view::shared::{
+    card,
+    controls::{action_cell, grid},
+    identified,
+};
 use crate::view_model::ApplicationModel;
-use iced::widget::{button, column, container, pick_list, row, text, text_input};
+use iced::widget::{column, container, pick_list, text, text_input};
 
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -77,37 +81,41 @@ impl Editor {
             "live.card.profiles",
             card(
                 "Live profiles",
-                "Crops, source, model, class rules and assist layers.",
+                "",
                 column![
                     container(
                         pick_list(selected, names, |profile| profile.name.clone())
                             .on_select(|profile| Message::Profile(Action::Select(profile.name)))
                             .placeholder("Choose a profile")
+                            .width(iced::Fill)
                     )
                     .id("live.profile.select"),
                     text_input("Profile name", &self.name)
                         .id("live.profile.name")
                         .on_input(|name| Message::Profile(Action::Name(name))),
-                    row![
-                        container(
-                            button(if overwrite {
-                                "Update profile"
-                            } else {
-                                "Save profile"
-                            })
-                            .on_press_maybe(save.then_some(Message::Profile(Action::Save)))
+                    grid(94.0, 2)
+                        .push(
+                            action_cell(
+                                if overwrite {
+                                    "Update profile"
+                                } else {
+                                    "Save profile"
+                                },
+                                save.then_some(Message::Profile(Action::Save))
+                            )
+                            .id("live.profile.save")
                         )
-                        .id("live.profile.save"),
-                        container(
-                            button("Load profile")
-                                .on_press_maybe(load.then_some(Message::Profile(Action::Load)))
-                        )
-                        .id("live.profile.load"),
-                    ]
-                    .spacing(6)
-                    .wrap(),
-                    text("Apply crop and assist edits before saving. Stop Live before loading.")
-                        .size(12),
+                        .push(
+                            action_cell(
+                                "Load profile",
+                                load.then_some(Message::Profile(Action::Load))
+                            )
+                            .id("live.profile.load")
+                        ),
+                    (!available || model.primary_action_active(FeatureId::Live)).then(|| text(
+                        "Apply crop and assist edits before saving. Stop Live before loading."
+                    )
+                    .size(12)),
                 ]
                 .spacing(6),
             ),

@@ -1,7 +1,8 @@
 use crate::fluent_theme::Element;
 use crate::generated::*;
+use crate::view::shared::controls::{choice, grid, toggle_cell};
 use crate::view::shared::{CardHeading, card_section, card_section_divider};
-use iced::widget::{button, checkbox, column, container, row, slider, text};
+use iced::widget::{column, container, row, slider, text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClickTool {
@@ -251,25 +252,6 @@ impl ToleranceRow {
     }
 }
 
-pub(crate) fn choice<'a, M: Clone + 'a>(
-    id: String,
-    label: impl Into<String>,
-    selected: bool,
-    action: Option<M>,
-) -> Element<'a, M> {
-    container(
-        button(text(label.into()))
-            .style(if selected {
-                crate::fluent_theme::button_primary
-            } else {
-                crate::fluent_theme::button_secondary
-            })
-            .on_press_maybe(action),
-    )
-    .id(id)
-    .into()
-}
-
 pub(crate) fn scalar<'a, M: Clone + 'a>(
     id: String,
     label: &str,
@@ -303,17 +285,14 @@ pub(crate) fn scalar<'a, M: Clone + 'a>(
     } else {
         iced::widget::space().into()
     };
-    column![
-        row![
-            text(label.to_owned()).size(12),
-            iced::widget::space::horizontal(),
-            displayed
-        ]
-        .align_y(iced::Center),
-        container(field).id(id)
-    ]
-    .spacing(4)
-    .into()
+    grid(172.0, 2)
+        .push(
+            row![text(label.to_owned()).size(12).width(iced::Fill), displayed]
+                .spacing(4)
+                .align_y(iced::Center),
+        )
+        .push(container(field).id(id).center_y(iced::Length::Shrink))
+        .into()
 }
 
 pub(crate) fn bounds(constraint: SettingsLeafConstraint) -> std::ops::RangeInclusive<f32> {
@@ -348,11 +327,9 @@ impl<'a> Editor<'a> {
         };
         let swatch = crate::presentation_surface::labels::class_color(&recipe.color.swatch);
         let mut color = column![
-            container(
-                checkbox(recipe.color.enabled)
-                    .label("Match a color")
-                    .on_toggle(|enabled| RecipeEdit::ColorEnabled(enabled).into())
-            )
+            toggle_cell("Match a color", recipe.color.enabled, true, |enabled| {
+                RecipeEdit::ColorEnabled(enabled).into()
+            })
             .id(id("color")),
             row![
                 container(text("     "))
@@ -365,7 +342,7 @@ impl<'a> Editor<'a> {
                 ))
             ]
             .spacing(6),
-            row![
+            grid(134.0, 2).extend([
                 click("navigate", "Navigate", ClickTool::Navigate, true),
                 click(
                     "pick",
@@ -373,9 +350,7 @@ impl<'a> Editor<'a> {
                     ClickTool::Pick,
                     self.can_click
                 )
-            ]
-            .spacing(4)
-            .wrap(),
+            ]),
         ]
         .spacing(6);
         if recipe.color.enabled {
@@ -404,28 +379,30 @@ impl<'a> Editor<'a> {
                     .style(crate::fluent_theme::text_secondary)
             ]
             .spacing(8);
-            for pair in ToleranceRow::ROWS.chunks(2) {
-                let groups = pair.iter().fold(row![].spacing(16), |groups, tolerance| {
-                    let mut controls = column![text(tolerance.title).size(14)].spacing(8);
-                    for &channel in AnnotationColorChannel::ALL {
-                        let (label, step) = match channel {
-                            AnnotationColorChannel::Hue => ("Hue", 1.0),
-                            AnnotationColorChannel::Saturation => ("Saturation", 0.01),
-                            AnnotationColorChannel::Value => ("Value", 0.01),
-                        };
-                        let member = tolerance.member;
-                        controls = controls.push(scalar(
-                            id(&format!("{}.{label}", tolerance.id)),
-                            label,
-                            *channel.get(member.get(&recipe.color)),
-                            tolerance.range(&recipe.color, channel),
-                            step,
-                            move |value| RecipeEdit::Tolerance(member, channel, value).into(),
-                            Message::Finish,
-                        ));
-                    }
-                    groups.push(container(controls).width(iced::Length::FillPortion(1)))
-                });
+            {
+                let groups = ToleranceRow::ROWS
+                    .iter()
+                    .fold(grid(210.0, 2), |groups, tolerance| {
+                        let mut controls = column![text(tolerance.title).size(14)].spacing(8);
+                        for &channel in AnnotationColorChannel::ALL {
+                            let (label, step) = match channel {
+                                AnnotationColorChannel::Hue => ("Hue", 1.0),
+                                AnnotationColorChannel::Saturation => ("Saturation", 0.01),
+                                AnnotationColorChannel::Value => ("Value", 0.01),
+                            };
+                            let member = tolerance.member;
+                            controls = controls.push(scalar(
+                                id(&format!("{}.{label}", tolerance.id)),
+                                label,
+                                *channel.get(member.get(&recipe.color)),
+                                tolerance.range(&recipe.color, channel),
+                                step,
+                                move |value| RecipeEdit::Tolerance(member, channel, value).into(),
+                                Message::Finish,
+                            ));
+                        }
+                        groups.push(container(controls).width(iced::Length::FillPortion(1)))
+                    });
                 advanced = advanced.push(groups);
             }
             color = color.push(crate::view::shared::disclosure(
@@ -439,7 +416,7 @@ impl<'a> Editor<'a> {
             card_section_divider()
         ]
         .spacing(8);
-        let mut edges = row![].spacing(4);
+        let mut edges = grid(102.0, 4);
         for &algorithm in ASSIST_EDGE_ALGORITHM_VALUES {
             edges = edges.push(choice(
                 id(&format!("edge.{algorithm:?}")),
@@ -451,11 +428,9 @@ impl<'a> Editor<'a> {
                 Some(RecipeEdit::EdgeAlgorithm(algorithm).into()),
             ));
         }
-        fields = fields
-            .push(text("Edge detector").size(14))
-            .push(edges.wrap());
+        fields = fields.push(text("Edge detector").size(14)).push(edges);
         if recipe.edge.algorithm != AssistEdgeAlgorithm::Bypass {
-            let mut kernels = row![text("Kernel")].spacing(4);
+            let mut kernels = grid(90.0, 4);
             for &kernel in assist_edge_kernels(recipe.edge.algorithm) {
                 kernels = kernels.push(choice(
                     id(&format!("kernel.{kernel}")),
@@ -464,7 +439,7 @@ impl<'a> Editor<'a> {
                     Some(RecipeEdit::Kernel(kernel).into()),
                 ));
             }
-            fields = fields.push(kernels.wrap()).push(scalar(
+            fields = fields.push(text("Kernel")).push(kernels).push(scalar(
                 id("smoothing"),
                 "Smooth image before finding edges (px)",
                 f32::from(recipe.edge.smoothing),
@@ -513,23 +488,19 @@ impl<'a> Editor<'a> {
         fields = fields
             .push(card_section_divider())
             .push(text("Smart fill").size(14))
-            .push(container(checkbox(recipe.hint.enabled)
-                .label("Fill from current mask")
-                .on_toggle(|v| RecipeEdit::HintFill(v).into())).id(id("hint-fill")))
+            .push(toggle_cell("Fill from current mask", recipe.hint.enabled, true, |v| RecipeEdit::HintFill(v).into()).id(id("hint-fill")))
             .push(text("Use the current mask or selection as a hint. Grow matching colors toward edges, within the chosen area.")
                 .size(12).style(crate::fluent_theme::text_secondary));
         if recipe.hint.enabled {
             let tolerance = bounds(constraint_assisthintfillcolortolerance());
             fields = fields
-                .push(scalar(id("hint-tolerance"), "Color tolerance (%)", recipe.hint.colortolerance * 100.0,
+                .push(grid(195.0, 2).push(scalar(id("hint-tolerance"), "Color tolerance (%)", recipe.hint.colortolerance * 100.0,
                     *tolerance.start() * 100.0..=*tolerance.end() * 100.0, 1.0,
                     |v| RecipeEdit::HintTolerance(v / 100.0).into(), Message::Finish))
                 .push(scalar(id("hint-growth"), "Maximum growth (px)", recipe.hint.growth as f32,
                     bounds(constraint_assisthintfillgrowth()), 1.0,
-                    |v| RecipeEdit::HintGrowth(v as u16).into(), Message::Finish))
-                .push(container(checkbox(recipe.hint.dominantcomponent)
-                    .label("Keep the shape best supported by the hint")
-                    .on_toggle(|v| RecipeEdit::HintDominant(v).into())).id(id("hint-dominant")))
+                    |v| RecipeEdit::HintGrowth(v as u16).into(), Message::Finish)))
+                .push(toggle_cell("Keep the shape best supported by the hint", recipe.hint.dominantcomponent, true, |v| RecipeEdit::HintDominant(v).into()).id(id("hint-dominant")))
                 .push(text("Color is sampled from the current mask with small outliers removed. Empty hints stay empty. Use a color or paint layer first to create a hint.")
                     .size(12).style(crate::fluent_theme::text_secondary));
         }
@@ -537,57 +508,54 @@ impl<'a> Editor<'a> {
             .push(card_section_divider())
             .push(text("Wand and paint").size(14))
             .push(
-                container(
-                    checkbox(recipe.connected)
-                        .label("Limit selection with wand or paint")
-                        .on_toggle(|v| RecipeEdit::Connected(v).into()),
+                toggle_cell(
+                    "Limit selection with wand or paint",
+                    recipe.connected,
+                    true,
+                    |v| RecipeEdit::Connected(v).into(),
                 )
                 .id(id("connected")),
             );
         if recipe.connected || recipe.hint.enabled {
             if recipe.edge.algorithm != AssistEdgeAlgorithm::Bypass {
                 fields = fields
-                    .push(container(checkbox(recipe.edge.fillwhite)
-                        .label("Fill white areas instead")
-                        .on_toggle(|v| RecipeEdit::FillWhite(v).into())).id(id("fill-white")))
+                    .push(toggle_cell("Fill white areas instead", recipe.edge.fillwhite, true, |v| RecipeEdit::FillWhite(v).into()).id(id("fill-white")))
                     .push(text("Default: fill black areas, stopping at white edges. Flip to fill white areas and stop at black.")
                         .size(12).style(crate::fluent_theme::text_secondary));
             }
-            let connectivity =
-                ASSIST_CONNECTIVITY_VALUES
-                    .iter()
-                    .fold(row![].spacing(4), |row, &v| {
-                        row.push(choice(
-                            id(&format!("connect.{v:?}")),
-                            match v {
-                                AssistConnectivity::Four => "4 neighbors",
-                                AssistConnectivity::Eight => "8 neighbors",
-                            },
-                            recipe.connectivity == v,
-                            Some(RecipeEdit::Connectivity(v).into()),
-                        ))
-                    });
+            let connectivity = ASSIST_CONNECTIVITY_VALUES
+                .iter()
+                .fold(grid(124.0, 2), |row, &v| {
+                    row.push(choice(
+                        id(&format!("connect.{v:?}")),
+                        match v {
+                            AssistConnectivity::Four => "4 neighbors",
+                            AssistConnectivity::Eight => "8 neighbors",
+                        },
+                        recipe.connectivity == v,
+                        Some(RecipeEdit::Connectivity(v).into()),
+                    ))
+                });
             fields = fields
-                .push(connectivity.wrap())
+                .push(connectivity)
                 .push(
-                    container(
-                        checkbox(recipe.closedonly)
-                            .label("Closed boundaries only")
-                            .on_toggle(|v| RecipeEdit::ClosedOnly(v).into()),
-                    )
+                    toggle_cell("Closed boundaries only", recipe.closedonly, true, |v| {
+                        RecipeEdit::ClosedOnly(v).into()
+                    })
                     .id(id("closed-only")),
                 )
                 .push(
-                    container(
-                        checkbox(recipe.includeedges)
-                            .label("Include the edge boundary")
-                            .on_toggle(|v| RecipeEdit::IncludeEdges(v).into()),
+                    toggle_cell(
+                        "Include the edge boundary",
+                        recipe.includeedges,
+                        true,
+                        |v| RecipeEdit::IncludeEdges(v).into(),
                     )
                     .id(id("include-edges")),
                 );
         }
         if recipe.connected {
-            let mut seeds = row![].spacing(4);
+            let mut seeds = grid(125.0, 2);
             for &op in ASSIST_SEED_OPERATION_VALUES {
                 seeds = seeds.push(click(
                     &format!("seed.{op:?}"),
@@ -603,7 +571,7 @@ impl<'a> Editor<'a> {
                             < constraint_imageassistrecipeseeds().maximum_items as usize,
                 ));
             }
-            let mut brushes = row![].spacing(4);
+            let mut brushes = grid(125.0, 2);
             for &op in ASSIST_SEED_OPERATION_VALUES {
                 brushes = brushes.push(click(
                     &format!("brush.{op:?}"),
@@ -620,9 +588,9 @@ impl<'a> Editor<'a> {
             fields = fields
                 .push(text("Reject regions that reach the image or region boundary. Use Keep selected to remove everything outside your wand selection.")
                     .size(12).style(crate::fluent_theme::text_secondary))
-                .push(seeds.wrap())
-                .push(brushes.wrap())
-                .push(scalar(
+                .push(seeds)
+                .push(brushes)
+                .push(grid(195.0, 3).push(scalar(
                     id("spread"),
                     "Solid coverage",
                     recipe.spread,
@@ -648,9 +616,9 @@ impl<'a> Editor<'a> {
                     0.01,
                     |v| RecipeEdit::BrushHardness(v).into(),
                     Message::Finish,
-                ))
+                )))
                 .push(
-                    row![
+                    grid(134.0, 2).extend([
                         choice(
                             id("undo"),
                             "Undo selection",
@@ -663,14 +631,12 @@ impl<'a> Editor<'a> {
                             false,
                             self.can_redo.then_some(Message::Redo)
                         )
-                    ]
-                    .spacing(4)
-                    .wrap(),
+                    ]),
                 );
             fields = fields.push(text("Click the image to add or subtract a connected area. Color and edges set its boundaries.")
                 .size(12).style(crate::fluent_theme::text_secondary));
         }
-        let mut morphology = row![].spacing(4);
+        let mut morphology = grid(112.0, 4);
         for &v in ASSIST_MORPHOLOGY_VALUES {
             morphology = morphology.push(choice(
                 id(&format!("morph.{v:?}")),
@@ -687,30 +653,24 @@ impl<'a> Editor<'a> {
         fields = fields
             .push(card_section_divider())
             .push(text("Shape and cleanup").size(14))
-            .push(container(checkbox(recipe.smoothmask)
-                .label("Smooth mask contours")
-                .on_toggle(|v| RecipeEdit::SmoothMask(v).into())).id(id("smooth-mask")))
-            .push(scalar(id("contour-radius"), "Contour smoothing (px)", recipe.contourradius as f32,
+            .push(toggle_cell("Smooth mask contours", recipe.smoothmask, true, |v| RecipeEdit::SmoothMask(v).into()).id(id("smooth-mask")))
+            .push(grid(195.0, 2).push(scalar(id("contour-radius"), "Contour smoothing (px)", recipe.contourradius as f32,
                 bounds(constraint_imageassistrecipecontourradius()), 1.0,
                 |v| RecipeEdit::ContourRadius(v as u8).into(), Message::Finish))
             .push(scalar(id("density-threshold"), "Smoothed mask density (%)", recipe.densitythreshold * 100.0,
                 bounds(constraint_imageassistrecipedensitythreshold()).start() * 100.0..=bounds(constraint_imageassistrecipedensitythreshold()).end() * 100.0, 1.0,
-                |v| RecipeEdit::DensityThreshold(v / 100.0).into(), Message::Finish))
-            .push(container(checkbox(recipe.removeislands)
-                .label("Filter islands")
-                .on_toggle(|v| RecipeEdit::RemoveIslands(v).into())).id(id("remove-islands")))
-            .push(scalar(id("maximum-islands"), "Maximum islands to keep", recipe.maximumislands as f32,
+                |v| RecipeEdit::DensityThreshold(v / 100.0).into(), Message::Finish)))
+            .push(toggle_cell("Filter islands", recipe.removeislands, true, |v| RecipeEdit::RemoveIslands(v).into()).id(id("remove-islands")))
+            .push(grid(195.0, 2).push(scalar(id("maximum-islands"), "Maximum islands to keep", recipe.maximumislands as f32,
                 bounds(constraint_imageassistrecipemaximumislands()), 1.0,
                 |v| RecipeEdit::MaximumIslands(v as u16).into(), Message::Finish))
             .push(scalar(id("minimum-island-area"), "Minimum island size (pixels)", recipe.minimumislandarea as f32,
                 bounds(constraint_imageassistrecipeminimumislandarea()), 1.0,
-                |v| RecipeEdit::MinimumIslandArea(v as u32).into(), Message::Finish))
-            .push(container(checkbox(recipe.fillholes)
-                .label("Fill enclosed holes")
-                .on_toggle(|v| RecipeEdit::FillHoles(v).into())).id(id("fill-holes")))
+                |v| RecipeEdit::MinimumIslandArea(v as u32).into(), Message::Finish)))
+            .push(toggle_cell("Fill enclosed holes", recipe.fillholes, true, |v| RecipeEdit::FillHoles(v).into()).id(id("fill-holes")))
             .push(text("Full-resolution pixels. Cleanup changes the mask and saved labels; preview opacity only changes its appearance.")
                 .size(12).style(crate::fluent_theme::text_secondary))
-            .push(morphology.wrap());
+            .push(morphology);
         if recipe.morphology != AssistMorphology::None {
             fields = fields.push(scalar(
                 id("radius"),
@@ -732,10 +692,11 @@ impl<'a> Editor<'a> {
             Message::Finish,
         ));
         fields = fields.push(
-            container(
-                checkbox(self.inverted)
-                    .label("Invert selection within the chosen area")
-                    .on_toggle(|v| Message::Edit(Change::Invert(v))),
+            toggle_cell(
+                "Invert selection within the chosen area",
+                self.inverted,
+                true,
+                |v| Message::Edit(Change::Invert(v)),
             )
             .id(id("inverted")),
         );
@@ -751,6 +712,109 @@ impl<'a> Editor<'a> {
             ));
         }
         fields.into()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn check_toggle_input<M>(
+    mut view: Element<'_, M>,
+    id: String,
+    width: f32,
+    enabled: bool,
+    expected: impl Fn(&M) -> bool,
+) {
+    use crate::view::shared::scroll::FindControl;
+    use iced::advanced::{
+        Layout, Shell, layout,
+        renderer::Headless,
+        widget::{self, Operation},
+    };
+    use iced::{Event, keyboard, mouse, touch};
+    let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+        Default::default(),
+        Some("wgpu"),
+    ))
+    .unwrap();
+    let mut tree = widget::Tree::new(&view);
+    tree.diff(&mut view);
+    let node = view.as_widget_mut().layout(
+        &mut tree,
+        &renderer,
+        &layout::Limits::new(iced::Size::ZERO, iced::Size::new(width, f32::INFINITY)),
+    );
+    let layout = Layout::new(&node);
+    let mut find = FindControl::new(id.clone().into());
+    view.as_widget_mut().operate(
+        &mut tree,
+        layout,
+        &renderer,
+        &mut widget::operation::black_box(&mut find),
+    );
+    let widget::operation::Outcome::Some(bounds) = find.finish() else {
+        panic!("Missing {id}")
+    };
+    assert!(
+        bounds.target.width > width * 0.7,
+        "{id} must fill its available row"
+    );
+    let position = iced::Point::new(
+        bounds.target.x + bounds.target.width - 2.0,
+        bounds.target.center_y(),
+    );
+    let key = |named, code| {
+        let key = keyboard::Key::Named(named);
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: keyboard::key::Physical::Code(code),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        })
+    };
+    view.as_widget_mut().operate(
+        &mut tree,
+        layout,
+        &renderer,
+        &mut widget::operation::focusable::focus(id.into()),
+    );
+    for events in [
+        vec![key(keyboard::key::Named::Enter, keyboard::key::Code::Enter)],
+        vec![key(keyboard::key::Named::Space, keyboard::key::Code::Space)],
+        vec![
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+        vec![
+            Event::Touch(touch::Event::FingerPressed {
+                id: touch::Finger(1),
+                position,
+            }),
+            Event::Touch(touch::Event::FingerLifted {
+                id: touch::Finger(1),
+                position,
+            }),
+        ],
+    ] {
+        let mut messages = Vec::new();
+        for event in events {
+            view.as_widget_mut().update(
+                &mut tree,
+                &event,
+                layout,
+                mouse::Cursor::Available(position),
+                &renderer,
+                &mut Shell::new(
+                    &iced::window::Headless,
+                    iced_runtime::core::shell::Waker::noop(),
+                    &mut messages,
+                ),
+                &layout.bounds(),
+            );
+        }
+        assert_eq!(messages.len(), usize::from(enabled));
+        assert!(messages.iter().all(&expected));
     }
 }
 

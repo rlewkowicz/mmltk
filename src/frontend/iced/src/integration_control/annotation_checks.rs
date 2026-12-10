@@ -554,7 +554,7 @@ impl State {
                     )
                 } else if step == 1 {
                     self.annotation_arm(widgets, driver, probes, "workflow.diagnostics")
-                } else if step < 7 {
+                } else if step < 10 {
                     self.annotation_arm_scrolled(
                         widgets,
                         driver,
@@ -588,7 +588,7 @@ impl State {
                     != current_receipt("workflow.visual.workspace")
                 {
                     self.copy_swatch_ready = false;
-                    return advance_annotation(driver, Phase::CopyLayout(7));
+                    return advance_annotation(driver, Phase::CopyLayout(10));
                 }
                 if self.copy_swatch_ready {
                     advance_annotation(driver, Phase::CopyProductStart)
@@ -614,7 +614,13 @@ impl State {
                         .as_ref()
                         .is_some_and(|draft| draft.ui.darkmode),
                 );
-                let style = iced_fluent_theme::button::rounded::secondary(
+                let tool_style = if ui.editor.tool == crate::generated::AnnotationTool::ColorSample
+                {
+                    crate::fluent_theme::button_primary
+                } else {
+                    crate::fluent_theme::button_secondary
+                };
+                let style = tool_style(
                     &theme,
                     if self.copy_capability_available {
                         iced::widget::button::Status::Active
@@ -901,10 +907,13 @@ impl State {
                         false,
                     );
                 }
-                let Some(tool) = crate::generated::ANNOTATION_TOOL_VALUES
+                let Some(tool) = snapshot
+                    .ui
+                    .toolcapabilities
                     .iter()
-                    .copied()
-                    .find(|tool| *tool != snapshot.ui.editor.tool)
+                    .filter(|cap| cap.available && cap.tool != snapshot.ui.editor.tool)
+                    .min_by_key(|cap| cap.tool != crate::generated::AnnotationTool::MaskPaint)
+                    .map(|cap| cap.tool)
                 else {
                     driver.fail("generated Annotation tool inventory has no selectable tool");
                     return Task::none();
@@ -987,6 +996,18 @@ impl State {
                 });
                 if self.copy_step == 8 {
                     advance_annotation(driver, Phase::CopyProductWait)
+                } else if matches!(
+                    tool,
+                    crate::generated::AnnotationTool::MaskPaint
+                        | crate::generated::AnnotationTool::MaskErase
+                ) {
+                    advance_annotation(
+                        driver,
+                        Phase::AnnotationBrush {
+                            revision: snapshot.ui.interactionrevision,
+                            tool,
+                        },
+                    )
                 } else {
                     self.annotation_arm_surface(
                         widgets,
@@ -1582,6 +1603,9 @@ impl State {
             4 => VIEWER_SAVE.into(),
             5 => ANNOTATION_TIMELINE.into(),
             6 => ANNOTATION_STOP.into(),
+            7 => annotation::OBJECT_LIST_ID.into(),
+            8 => annotation::CLASS_LIST_ID.into(),
+            9 => "annotation.properties.apply".into(),
             _ => "annotation.class.active.swatch".into(),
         }
     }
@@ -1679,7 +1703,13 @@ impl State {
                 driver.phase = Phase::CopyLayout(2);
                 None
             }
-            Phase::CopyLayout(step @ 2..=6) => {
+            Phase::CopyLayout(step @ 2..=9) => {
+                if matches!(step, 7 | 8)
+                    && (bounds.height <= 0.0 || bounds.height > annotation::LIST_MAX_HEIGHT + 0.01)
+                {
+                    driver.fail("Annotation inspector list exceeded its visible height");
+                    return None;
+                }
                 reporting::emit(|sink| {
                     sink.record(
                         "integration.annotation_reachable",
@@ -1819,11 +1849,11 @@ impl State {
                 None
             }
             Phase::AnnotationStop { revision, tool } => {
-                driver.phase = Phase::AnnotationBrush { revision, tool };
+                driver.phase = Phase::AnnotationTimeline { revision, tool };
                 None
             }
-            Phase::AnnotationBrush { revision, tool } => {
-                driver.phase = Phase::AnnotationTimeline { revision, tool };
+            Phase::AnnotationBrush { revision, .. } => {
+                driver.phase = Phase::AnnotationSurface(revision);
                 None
             }
             Phase::AnnotationTimeline { revision, tool } => {
@@ -1913,7 +1943,16 @@ impl State {
             let reveal = self.annotation_reveal(driver, probes, &control);
             let task = reveal_control(control.clone(), driver.generation, reveal);
             if matches!(reveal, AnnotationReveal::Tail { .. }) {
-                iced::widget::operation::snap_to(crate::view::PAGE_SCROLL_ID, RelativeOffset::START)
+                let list = if matches!(driver.phase, Phase::CopyLayout(2)) {
+                    annotation::OBJECT_LIST_ID
+                } else {
+                    annotation::CLASS_LIST_ID
+                };
+                iced::widget::operation::snap_to(list, RelativeOffset::START)
+                    .chain(iced::widget::operation::snap_to(
+                        crate::view::PAGE_SCROLL_ID,
+                        RelativeOffset::START,
+                    ))
                     .chain(iced::widget::operation::snap_to(
                         crate::view::HORIZONTAL_SCROLL_ID,
                         RelativeOffset::START,
