@@ -522,7 +522,7 @@ pub fn update_state<P: Paragraph, Message>(
             }
             _ => {}
         },
-        Event::Window(window::Event::Unfocused) => {
+        Event::Window(window::Event::Unfocused) | Event::Touch(crate::touch::Event::FingerLost { .. }) => {
             state.dragging = None;
             state.context_menu.close();
         }

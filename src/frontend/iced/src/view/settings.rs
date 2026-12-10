@@ -3,6 +3,11 @@ use crate::view_model::ApplicationModel;
 use iced::widget::{button, checkbox, column, container, row, slider, space, text};
 use iced::{Center, Fill, Length};
 
+pub const CLOSE_ID: &str = "settings.close";
+pub const RESET_ID: &str = "settings.reset";
+pub const CANCEL_RESET_ID: &str = "settings.reset.cancel";
+pub const CONFIRM_RESET_ID: &str = "settings.reset.confirm";
+
 pub mod editor;
 pub use editor::{EditCadence, EditSchedule, SettingsModel};
 
@@ -239,7 +244,10 @@ pub fn view<'a>(model: &'a ApplicationModel, state: &'a SettingsModel) -> Elemen
             "Settings",
             column![
                 text("Waiting for the typed Settings snapshot."),
-                button("Close").on_press(Message::Close)
+                button("Close")
+                    .id(CLOSE_ID)
+                    .focusable()
+                    .on_press(Message::Close)
             ]
             .spacing(12)
             .into(),
@@ -353,19 +361,17 @@ pub fn view<'a>(model: &'a ApplicationModel, state: &'a SettingsModel) -> Elemen
     );
     let footer = container(
         row![
-            container(
-                button("Reset")
-                    .on_press_maybe(reset_available.then_some(Message::ResetRequested))
-                    .style(crate::fluent_theme::button_danger)
-            )
-            .id("settings.reset"),
+            button("Reset")
+                .id(RESET_ID)
+                .focusable()
+                .on_press_maybe(reset_available.then_some(Message::ResetRequested))
+                .style(crate::fluent_theme::button_danger),
             space::horizontal(),
-            container(
-                button("Close")
-                    .on_press(Message::Close)
-                    .style(crate::fluent_theme::button_secondary)
-            )
-            .id("settings.close"),
+            button("Close")
+                .id(CLOSE_ID)
+                .focusable()
+                .on_press(Message::Close)
+                .style(crate::fluent_theme::button_secondary),
         ]
         .spacing(8)
         .align_y(Center),
@@ -381,14 +387,16 @@ pub fn reset_confirmation(available: bool) -> Element<'static, Message> {
         column![
             text("Restore every native-defined GUI and workflow default?"),
             row![
-                button("Cancel").on_press(Message::ResetCancelled),
+                button("Cancel")
+                    .id(CANCEL_RESET_ID)
+                    .focusable()
+                    .on_press(Message::ResetCancelled),
                 space::horizontal(),
-                container(
-                    button("Reset all")
-                        .on_press_maybe(available.then_some(Message::ResetConfirmed))
-                        .style(crate::fluent_theme::button_danger)
-                )
-                .id("settings.reset.confirm"),
+                button("Reset all")
+                    .id(CONFIRM_RESET_ID)
+                    .focusable()
+                    .on_press_maybe(available.then_some(Message::ResetConfirmed))
+                    .style(crate::fluent_theme::button_danger),
             ]
             .spacing(8),
         ]

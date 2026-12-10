@@ -179,7 +179,10 @@ impl Capture {
                 }
                 self.inside = false;
             }
-            Event::Window(iced::window::Event::Unfocused) => {
+            Event::Touch(iced::touch::Event::FingerLost { .. })
+                if self.pressed.is_empty() && !self.inside => {}
+            Event::Touch(iced::touch::Event::FingerLost { .. })
+            | Event::Window(iced::window::Event::Unfocused) => {
                 binding.send(send(WorkspaceMouseKind::Cancel));
                 self.pressed.clear();
                 self.inside = false;

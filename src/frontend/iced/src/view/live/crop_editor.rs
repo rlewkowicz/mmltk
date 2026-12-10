@@ -401,6 +401,7 @@ impl Overlay<'_> {
         }
         match event {
             Event::Window(iced::window::Event::Unfocused)
+            | Event::Touch(iced::touch::Event::FingerLost { .. })
             | Event::Mouse(mouse::Event::CursorLeft) => {
                 *drag = None;
                 return;

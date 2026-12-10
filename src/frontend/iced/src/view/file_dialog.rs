@@ -1,7 +1,7 @@
 use crate::fluent_theme::Element;
 use crate::view::shared::status_text;
 use crate::view_model::ApplicationModel;
-use iced::widget::{button, column, container, text};
+use iced::widget::{button, column, text};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Message {
@@ -35,16 +35,15 @@ pub fn view(model: &ApplicationModel) -> Option<Element<'_, Message>> {
             column![
                 text(context.title).size(24),
                 status_text("The native file chooser is open."),
-                container(
-                    button("Cancel file selection")
-                        .on_press_maybe(
-                            model
-                                .dialog_stop_available()
-                                .then_some(Message::StopRequested)
-                        )
-                        .style(crate::fluent_theme::button_secondary),
-                )
-                .id(STOP_STABLE_ID),
+                button("Cancel file selection")
+                    .id(STOP_STABLE_ID)
+                    .focusable()
+                    .on_press_maybe(
+                        model
+                            .dialog_stop_available()
+                            .then_some(Message::StopRequested)
+                    )
+                    .style(crate::fluent_theme::button_secondary),
             ]
             .spacing(14),
         )

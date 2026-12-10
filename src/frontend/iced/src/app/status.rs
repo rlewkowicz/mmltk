@@ -1,10 +1,11 @@
 use super::*;
-use crate::view::status::{Control, Message as StatusMessage, Opening};
+use crate::view::status::{Control, Message as StatusMessage};
 impl App {
     pub(super) fn modal_active(&self) -> bool {
-        self.settings.is_open()
-            || self.settings.reset_confirmation()
-            || self.model.dialog_context().is_some()
+        self.modal_surface() != crate::view::modal::Surface::Page
+    }
+    pub(super) fn modal_surface(&self) -> crate::view::modal::Surface {
+        crate::view::modal::Surface::modal(&self.model, &self.settings)
     }
     pub(super) fn on_status(&mut self, message: StatusMessage) -> Task<Message> {
         crate::integration_control::status::interaction(
@@ -18,6 +19,17 @@ impl App {
         } else {
             &mut self.model.notices
         };
+        let restore_after_close = self.status.open
+            && matches!(
+                &message,
+                StatusMessage::Close
+                    | StatusMessage::Outside
+                    | StatusMessage::Hover(_)
+                    | StatusMessage::Activate(
+                        Control::Close | Control::Dismiss(_) | Control::Trigger,
+                        _
+                    )
+            );
         let mut focus = None;
         match message {
             StatusMessage::Activate(Control::Settings, _) => {
@@ -28,9 +40,7 @@ impl App {
             }
             StatusMessage::Activate(Control::Trigger, opening) => {
                 self.status.activate(opening, !notices.is_empty());
-                if opening != Opening::Mouse {
-                    focus = Some(Control::Trigger);
-                }
+                focus = Some(Control::Trigger);
             }
             StatusMessage::Activate(Control::Detail(id), _) => {
                 if self.status.open && notices.get(id).is_some() {
@@ -67,34 +77,24 @@ impl App {
                 notices.dismiss(id);
                 if notices.is_empty() {
                     self.status.close();
-                    focus = Some(Control::Trigger);
                 }
             }
-            StatusMessage::Activate(Control::Close, _) | StatusMessage::Close => {
+            StatusMessage::Activate(Control::Close, _)
+            | StatusMessage::Close
+            | StatusMessage::Outside => {
                 self.status.close();
-                focus = Some(Control::Trigger);
-            }
-            StatusMessage::Outside => {
-                self.status.close();
-                if self.status.focus.is_some() {
-                    focus = Some(Control::Trigger);
-                }
             }
             StatusMessage::Hover(inside) => {
-                let was_open = self.status.open;
                 self.status.hover(inside, !notices.is_empty());
-                if was_open
-                    && !self.status.open
-                    && self.status.focus.is_some_and(|control| {
-                        !matches!(control, Control::Trigger | Control::Settings)
-                    })
-                {
-                    focus = Some(Control::Trigger);
+                if self.status.open && self.status.focus == Some(Control::Settings) {
+                    self.status.focus = None;
                 }
             }
             StatusMessage::Focused(control, focused) => {
                 if focused {
-                    if self.status.contains_control(control) {
+                    if self.status.contains_control(control)
+                        && !(modal_active && control == Control::Settings)
+                    {
                         self.status.focus = Some(control);
                     }
                 } else if self.status.focus == Some(control) {
@@ -111,13 +111,15 @@ impl App {
                     return Task::none();
                 }
                 self.status.focus = focused;
-                if focused.is_none() && self.status.open {
+                if focused.is_none() && self.status.open && !self.status.hover_opened() {
                     self.status.close();
                 }
             }
             StatusMessage::Traverse(reverse) => {
-                if self.status.open && self.status.focus.is_some() {
+                if self.status.open {
                     focus = Some(self.status.traverse(reverse, notices));
+                } else if modal_active {
+                    return crate::view::modal::traverse(reverse);
                 } else {
                     return if reverse {
                         iced::widget::operation::focus_previous()
@@ -136,6 +138,10 @@ impl App {
             }
             #[cfg(target_arch = "wasm32")]
             StatusMessage::Environment(environment) => self.status.environment = environment,
+        }
+        if restore_after_close && !self.status.open {
+            focus = (!self.status.hover_opened()).then_some(Control::Trigger);
+            self.status.focus = focus;
         }
         if let Some(control) = focus {
             self.status.focus = Some(control);

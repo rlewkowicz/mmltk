@@ -1122,6 +1122,7 @@ impl<Message> Update<Message> {
                 }
                 _ => None,
             },
+            Event::Touch(crate::core::touch::Event::FingerLost { .. }) | Event::Window(window::Event::Unfocused) => Some(Update::Release),
             Event::InputMethod(event) => match event {
                 input_method::Event::Opened | input_method::Event::Closed => Some(
                     Update::InputMethod(Ime::Toggle(matches!(event, input_method::Event::Opened))),

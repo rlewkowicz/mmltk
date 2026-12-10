@@ -14,6 +14,13 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+/// Read-only field observations remain available when an input subtree is
+/// suspended. They cannot move focus, change a selection, or edit a field.
+pub enum Field<'a> {
+    Focusable(&'a dyn Focusable),
+    TextInput(&'a dyn TextInput),
+}
+
 pub trait Operation<T = ()>: Send {
                             fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>));
 
@@ -29,9 +36,15 @@ pub trait Operation<T = ()>: Send {
     ) {
     }
 
-        fn focusable(&mut self, _id: Option<&Id>, _bounds: Rectangle, _state: &mut dyn Focusable) {}
+    fn field(&mut self, _id: Option<&Id>, _bounds: Rectangle, _field: Field<'_>) {}
 
-        fn text_input(&mut self, _id: Option<&Id>, _bounds: Rectangle, _state: &mut dyn TextInput) {}
+    fn focusable(&mut self, id: Option<&Id>, bounds: Rectangle, state: &mut dyn Focusable) {
+        self.field(id, bounds, Field::Focusable(state));
+    }
+
+    fn text_input(&mut self, id: Option<&Id>, bounds: Rectangle, state: &mut dyn TextInput) {
+        self.field(id, bounds, Field::TextInput(state));
+    }
 
         fn text(&mut self, _id: Option<&Id>, _bounds: Rectangle, _text: &str) {}
 
@@ -72,6 +85,10 @@ where
 
     fn text_input(&mut self, id: Option<&Id>, bounds: Rectangle, state: &mut dyn TextInput) {
         self.as_mut().text_input(id, bounds, state);
+    }
+
+    fn field(&mut self, id: Option<&Id>, bounds: Rectangle, field: Field<'_>) {
+        self.as_mut().field(id, bounds, field);
     }
 
     fn text(&mut self, id: Option<&Id>, bounds: Rectangle, text: &str) {
@@ -148,6 +165,10 @@ where
 
         fn text_input(&mut self, id: Option<&Id>, bounds: Rectangle, state: &mut dyn TextInput) {
             self.operation.text_input(id, bounds, state);
+        }
+
+        fn field(&mut self, id: Option<&Id>, bounds: Rectangle, field: Field<'_>) {
+            self.operation.field(id, bounds, field);
         }
 
         fn text(&mut self, id: Option<&Id>, bounds: Rectangle, text: &str) {
@@ -233,6 +254,10 @@ where
                     self.operation.text_input(id, bounds, state);
                 }
 
+                fn field(&mut self, id: Option<&Id>, bounds: Rectangle, field: Field<'_>) {
+                    self.operation.field(id, bounds, field);
+                }
+
                 fn text(&mut self, id: Option<&Id>, bounds: Rectangle, text: &str) {
                     self.operation.text(id, bounds, text);
                 }
@@ -269,6 +294,10 @@ where
 
         fn text_input(&mut self, id: Option<&Id>, bounds: Rectangle, state: &mut dyn TextInput) {
             self.operation.text_input(id, bounds, state);
+        }
+
+        fn field(&mut self, id: Option<&Id>, bounds: Rectangle, field: Field<'_>) {
+            self.operation.field(id, bounds, field);
         }
 
         fn text(&mut self, id: Option<&Id>, bounds: Rectangle, text: &str) {
@@ -348,6 +377,10 @@ where
 
         fn text_input(&mut self, id: Option<&Id>, bounds: Rectangle, state: &mut dyn TextInput) {
             self.operation.text_input(id, bounds, state);
+        }
+
+        fn field(&mut self, id: Option<&Id>, bounds: Rectangle, field: Field<'_>) {
+            self.operation.field(id, bounds, field);
         }
 
         fn text(&mut self, id: Option<&Id>, bounds: Rectangle, text: &str) {

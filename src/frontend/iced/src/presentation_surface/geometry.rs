@@ -338,25 +338,23 @@ impl ViewportOwner {
         if self.content_session == Some(session) {
             return None;
         }
-        let cancellation = self
-            .pointer_active
-            .then(|| self.last_pointer_sample)
-            .flatten()
-            .map(|mut sample| {
-                sample.pressed = false;
-                SurfaceGesture {
-                    kind: SurfaceGestureKind::Cancel,
-                    sample,
-                }
-            });
+        let cancellation = self.cancel_pointer();
         self.zoom = 1.0;
         self.pan_x = 0.0;
         self.pan_y = 0.0;
-        self.pan_origin = None;
-        self.pointer_active = false;
-        self.last_pointer_sample = None;
         self.content_session = Some(session);
         cancellation
+    }
+
+    fn cancel_pointer(&mut self) -> Option<SurfaceGesture> {
+        self.pan_origin = None;
+        let active = std::mem::take(&mut self.pointer_active);
+        let mut sample = self.last_pointer_sample.take().filter(|_| active)?;
+        sample.pressed = false;
+        Some(SurfaceGesture {
+            kind: SurfaceGestureKind::Cancel,
+            sample,
+        })
     }
 
     fn finish_pointer(&mut self, sample: Option<SurfaceSample>) -> Option<SurfaceGesture> {
@@ -385,6 +383,15 @@ impl ViewportOwner {
             return Some(publish.map_or_else(shader::Action::capture, |publish| {
                 publish(gesture).and_capture()
             }));
+        }
+        if matches!(
+            event,
+            Event::Window(iced::window::Event::Unfocused)
+                | Event::Touch(iced::touch::Event::FingerLost { .. })
+        ) {
+            return self
+                .cancel_pointer()
+                .and_then(|gesture| publish.map(|send| send(gesture).and_capture()));
         }
         self.constrain_live_pan(surface, bounds);
         match event {
@@ -1497,6 +1504,49 @@ mod tests {
             Some(&publish),
         );
         assert!(viewport.pan_origin.is_none());
+        let camera = (viewport.zoom, viewport.pan_x, viewport.pan_y);
+        let send = |event, viewport: &mut ViewportOwner| {
+            viewport.update(
+                &event,
+                bounds,
+                mouse::Cursor::Available(second),
+                surface,
+                Placement::Contain,
+                Some(&publish),
+            )
+        };
+        for button in [mouse::Button::Left, mouse::Button::Right] {
+            let _ = send(
+                Event::Mouse(mouse::Event::ButtonPressed(button)),
+                &mut viewport,
+            );
+        }
+        captured.borrow_mut().clear();
+        for _ in 0..2 {
+            let _ = send(
+                Event::Touch(iced::touch::Event::FingerLost {
+                    id: iced::touch::Finger(0),
+                    position: Point::ORIGIN,
+                }),
+                &mut viewport,
+            );
+        }
+        let terminal = captured.borrow();
+        assert_eq!(terminal.len(), 1);
+        assert_eq!(terminal[0].kind, SurfaceGestureKind::Cancel);
+        assert!(!terminal[0].sample.pressed);
+        drop(terminal);
+        assert!(
+            viewport.pan_origin.is_none()
+                && !viewport.pointer_active
+                && viewport.last_pointer_sample.is_none()
+        );
+        let _ = send(motion, &mut viewport);
+        assert_eq!((viewport.zoom, viewport.pan_x, viewport.pan_y), camera);
+        assert_eq!(
+            captured.borrow().last().unwrap().kind,
+            SurfaceGestureKind::Viewport
+        );
     }
 
     #[test]

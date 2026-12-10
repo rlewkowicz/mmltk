@@ -310,7 +310,7 @@ where
             return;
         }
 
-        if matches!(event, Event::Window(window::Event::Unfocused)) {
+        if matches!(event, Event::Window(window::Event::Unfocused) | Event::Touch(touch::Event::FingerLost { .. })) {
             state.pressed = false;
         }
 

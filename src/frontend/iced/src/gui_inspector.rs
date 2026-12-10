@@ -25,6 +25,21 @@ pub struct Snapshot {
     truncated: bool,
 }
 
+#[cfg(test)]
+impl Snapshot {
+    pub(crate) fn private_field_bounds(&self, id: &str) -> Option<Rectangle> {
+        let node = self
+            .nodes
+            .iter()
+            .find(|node| node.kind == "text_input" && node.id.as_deref() == Some(id))?;
+        assert!(
+            node.text.is_none(),
+            "inspection must not expose the field value"
+        );
+        Some(node.bounds)
+    }
+}
+
 #[derive(Default)]
 struct Inspect {
     snapshot: Snapshot,
@@ -106,24 +121,17 @@ impl Operation<Snapshot> for Inspect {
             self.snapshot.nodes[i].text = Some(text.chars().take(4096).collect());
         }
     }
-    fn text_input(
-        &mut self,
-        id: Option<&Id>,
-        bounds: Rectangle,
-        _state: &mut dyn operation::TextInput,
-    ) {
-        // Operation does not disclose whether a field is a password. Values
-        // stay in the control; the inspector exposes identity and geometry.
-        self.record("text_input", id, bounds);
-    }
-    fn focusable(
-        &mut self,
-        id: Option<&Id>,
-        bounds: Rectangle,
-        state: &mut dyn operation::Focusable,
-    ) {
-        if let Some(i) = self.record("focusable", id, bounds) {
-            self.snapshot.nodes[i].focused = Some(state.is_focused());
+    fn field(&mut self, id: Option<&Id>, bounds: Rectangle, field: operation::Field<'_>) {
+        match field {
+            operation::Field::TextInput(_) => {
+                // Field values may be passwords; expose only their geometry.
+                self.record("text_input", id, bounds);
+            }
+            operation::Field::Focusable(state) => {
+                if let Some(i) = self.record("focusable", id, bounds) {
+                    self.snapshot.nodes[i].focused = Some(state.is_focused());
+                }
+            }
         }
     }
     fn custom(&mut self, id: Option<&Id>, bounds: Rectangle, _state: &mut dyn std::any::Any) {

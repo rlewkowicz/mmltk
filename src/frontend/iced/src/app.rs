@@ -21,6 +21,8 @@ mod explore;
 pub mod presentation;
 mod settings;
 mod status;
+#[cfg(test)]
+mod surface_input_tests;
 mod transport;
 mod workflows;
 
@@ -147,7 +149,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
 }
 
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
-    let previous_interaction = (app.status.open, app.modal_active(), app.workspace.active());
+    let previous_interaction = (app.status.open, app.modal_surface(), app.workspace.active());
     let previous_surface = app.presentation.surface();
     let mut task = Task::none();
     match message {
@@ -195,7 +197,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             };
         }
     }
-    if !previous_interaction.1 && app.modal_active() {
+    if previous_interaction.1 == crate::view::modal::Surface::Page && app.modal_active() {
         app.status.close();
         app.status.focus = None;
     }
@@ -235,7 +237,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         app.interaction_revision = app.interaction_revision.saturating_add(1);
         task = Task::batch([task, iced::widget::operation::focus(control.id())]);
     }
-    let interaction = (app.status.open, app.modal_active(), app.workspace.active());
+    let interaction = (app.status.open, app.modal_surface(), app.workspace.active());
     if interaction != previous_interaction {
         app.interaction_revision = app.interaction_revision.saturating_add(1);
     }
@@ -252,7 +254,7 @@ mod route_tests {
     use super::*;
     use crate::application_codec::IntoApplicationValue;
 
-    fn installed_app() -> App {
+    pub(super) fn installed_app() -> App {
         let (mut app, task) = boot();
         drop(task);
         let snapshots = crate::generated::application_snapshot_defaults()

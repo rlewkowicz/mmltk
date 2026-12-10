@@ -7,6 +7,7 @@ pub mod file_dialog;
 pub mod image_viewer;
 pub mod live;
 pub mod metrics;
+pub(crate) mod modal;
 pub mod navigation;
 pub mod predict;
 pub mod router;
@@ -72,6 +73,12 @@ pub fn view<'a>(
     settings_component: &'a settings::Component,
     status_component: &'a status::Component,
 ) -> Element<'a, Message> {
+    let foreground = if status_component.open {
+        modal::Surface::Status
+    } else {
+        modal::Surface::modal(model, settings_component)
+    };
+    let page_active = foreground == modal::Surface::Page;
     let base = responsive(move |size| {
         let layout = canvas_layout(size.width);
         let canvas_width = layout.canvas_width;
@@ -127,9 +134,14 @@ pub fn view<'a>(
         .id("navigation.connection");
         let navigation = responsive(move |available| {
             iced::widget::row![
-                scrollable(router.navigation(typography).map(Message::Workspace))
-                    .direction(Direction::Horizontal(compact_scrollbar()))
-                    .width(Length::Shrink.max((available.width - status::STATUS_WIDTH).max(0.0))),
+                modal::layer(
+                    page_active,
+                    scrollable(router.navigation(typography).map(Message::Workspace))
+                        .direction(Direction::Horizontal(compact_scrollbar()))
+                        .width(
+                            Length::Shrink.max((available.width - status::STATUS_WIDTH).max(0.0))
+                        )
+                ),
                 container(
                     status_component
                         .trigger(&model.notices)
@@ -143,13 +155,19 @@ pub fn view<'a>(
         let header = container(
             iced::widget::row![
                 navigation,
-                iced::widget::row![connection, status_component.settings().map(Message::Status)]
+                modal::layer(
+                    page_active,
+                    iced::widget::row![
+                        connection,
+                        status_component.settings().map(Message::Status)
+                    ]
                     .spacing(if connection_width > 0.0 {
                         SETTINGS_SPACING
                     } else {
                         0.0
                     })
-                    .align_y(iced::Center),
+                    .align_y(iced::Center)
+                ),
             ]
             .spacing(HEADER_GROUP_SPACING)
             .align_y(iced::Center),
@@ -164,9 +182,14 @@ pub fn view<'a>(
             .style(crate::fluent_theme::scrollable_default)
             .width(Fill)
             .height(Fill);
-        let shell = iced::widget::column![header, body].spacing(0).height(Fill);
+        let shell = iced::widget::column![header, modal::layer(page_active, body)]
+            .spacing(0)
+            .height(Fill);
         let shell = if settings_component.state().diagnostics_visible() {
-            shell.push(diagnostics::view(model, diagnostics_component).map(Message::Diagnostics))
+            shell.push(modal::layer(
+                page_active,
+                diagnostics::view(model, diagnostics_component).map(Message::Diagnostics),
+            ))
         } else {
             shell
         };
@@ -190,28 +213,36 @@ pub fn view<'a>(
     let file_dialog_overlay =
         file_dialog::view(model).map(|dialog| opaque_fill(dialog.map(Message::FileDialog)));
 
-    let overlays = [file_dialog_overlay, settings_overlay, reset_overlay];
+    let overlays = [
+        (modal::Surface::FileDialog, file_dialog_overlay),
+        (modal::Surface::Settings, settings_overlay),
+        (modal::Surface::Reset, reset_overlay),
+    ];
     let mut layers: Vec<Element<'a, Message>> = Vec::with_capacity(5);
     layers.push(base.into());
-    layers.extend(overlays.into_iter().map(|overlay| {
+    layers.extend(overlays.into_iter().map(|(surface, overlay)| {
         overlay.map_or_else(
             || space::horizontal().width(0).height(0).into(),
             |overlay| {
-                iced::widget::column![
-                    space::vertical().height(NAVIGATION_HEIGHT),
-                    container(overlay)
-                        .width(Fill)
-                        .height(Fill)
-                        .style(modal_backdrop)
-                ]
-                .height(Fill)
-                .into()
+                modal::layer(
+                    foreground == surface,
+                    iced::widget::column![
+                        space::vertical().height(NAVIGATION_HEIGHT),
+                        container(overlay)
+                            .width(Fill)
+                            .height(Fill)
+                            .style(modal_backdrop)
+                    ]
+                    .height(Fill),
+                )
             },
         )
     }));
     status_component.wrap(
         stack(layers).width(Fill).height(Fill).into(),
         &model.notices,
+        foreground,
+        foreground.fallback(model),
     )
 }
 

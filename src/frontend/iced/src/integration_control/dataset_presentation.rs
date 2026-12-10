@@ -491,18 +491,19 @@ impl widget::Operation for Capture {
         }
         self.pending_translation += translation;
     }
-    fn text_input(
+    fn field(
         &mut self,
         id: Option<&widget::Id>,
         bounds: Rectangle,
-        state: &mut dyn widget::operation::TextInput,
+        field: widget::operation::Field<'_>,
     ) {
-        if id
-            == Some(&widget::Id::from(
-                constraint_workflowstrainrequesttraincompiledpath()
-                    .stable_field_id
-                    .to_string(),
-            ))
+        if let widget::operation::Field::TextInput(state) = field
+            && id
+                == Some(&widget::Id::from(
+                    constraint_workflowstrainrequesttraincompiledpath()
+                        .stable_field_id
+                        .to_string(),
+                ))
         {
             self.frame.selected = state.selected_text();
             self.frame.rows.push(Row {

@@ -10,6 +10,7 @@ use iced::{Center, Fill, Length};
 use std::collections::HashMap;
 
 pub const TRIGGER_ID: &str = "navigation.status";
+pub const SETTINGS_ID: &str = "navigation.settings";
 pub const CLOSE_ID: &str = "status.close";
 pub const PANEL_ID: &str = "status.panel";
 pub const SCROLL_ID: &str = "status.scroll";
@@ -42,7 +43,7 @@ impl Control {
     pub fn id(self) -> String {
         match self {
             Self::Trigger => TRIGGER_ID.into(),
-            Self::Settings => "navigation.settings".into(),
+            Self::Settings => SETTINGS_ID.into(),
             Self::Close => CLOSE_ID.into(),
             Self::Copy(id) => format!("status.{}.copy", id.0),
             Self::Detail(id) => format!("status.{}.detail", id.0),
@@ -99,7 +100,7 @@ pub struct Component {
     pub open: bool,
     pub environment: environment::State,
     pub focus: Option<Control>,
-    opening: Opening,
+    opening: Option<Opening>,
     hover: bool,
     latch: bool,
     presentation: Option<Presentation>,
@@ -112,7 +113,7 @@ impl Default for Component {
             open: false,
             environment: environment::State::default(),
             focus: None,
-            opening: Opening::Mouse,
+            opening: None,
             hover: false,
             latch: false,
             presentation: None,
@@ -143,7 +144,7 @@ impl Component {
             }
         }
         self.details.retain(|_, detail| detail.present);
-        let fallback = match self.focus {
+        let mut fallback = match self.focus {
             Some(Control::Copy(id) | Control::Detail(id) | Control::Dismiss(id))
                 if !self.details.contains_key(&id) =>
             {
@@ -167,11 +168,15 @@ impl Component {
             }
             _ => None,
         };
+        if notices.is_empty() {
+            if self.open && self.hover_opened() {
+                self.focus = None;
+                fallback = None;
+            }
+            self.close();
+        }
         if let Some(control) = fallback {
             self.focus = Some(control);
-        }
-        if notices.is_empty() {
-            self.close();
         }
         self.order.clear();
         self.order.extend(notices.rows().map(|notice| notice.id));
@@ -194,9 +199,15 @@ impl Component {
                 .unwrap_or_else(|| detail.content.text())
         })
     }
+    pub fn hover_opened(&self) -> bool {
+        self.opening.is_none()
+    }
     pub fn close(&mut self) {
         self.open = false;
         self.latch = self.hover;
+    }
+    fn opens_on_entry(&self, nonempty: bool, rearmed: bool) -> bool {
+        !self.open && (!self.latch || rearmed) && nonempty
     }
     pub fn hover(&mut self, inside: bool, nonempty: bool) {
         if inside == self.hover {
@@ -205,27 +216,28 @@ impl Component {
         self.hover = inside;
         if !inside {
             self.latch = false;
-            if self.opening == Opening::Mouse {
+            if matches!(self.opening, None | Some(Opening::Mouse)) {
                 self.open = false;
             }
-        } else if !self.open && !self.latch && nonempty {
+        } else if self.opens_on_entry(nonempty, false) {
             self.open = true;
-            self.opening = Opening::Mouse;
+            self.opening = None;
         }
         crate::integration_control::status::hover_transition(inside, self.open, self.latch);
     }
     pub fn activate(&mut self, opening: Opening, nonempty: bool) {
-        if self.open && self.opening != Opening::Mouse {
+        if self.open && !matches!(self.opening, None | Some(Opening::Mouse)) {
             self.close();
         } else if nonempty {
             self.open = true;
-            self.opening = opening;
+            self.opening = Some(opening);
             self.latch = false;
         }
     }
     pub fn contains_control(&self, control: Control) -> bool {
         match control {
-            Control::Trigger | Control::Settings => true,
+            Control::Trigger => true,
+            Control::Settings => !self.open,
             Control::Close => self.open,
             Control::Copy(id) | Control::Detail(id) | Control::Dismiss(id) => {
                 self.open && self.details.contains_key(&id)
@@ -290,12 +302,14 @@ impl Component {
             self.environment,
         )
     }
-    pub fn wrap<'a>(
+    pub(super) fn wrap<'a>(
         &'a self,
         content: Element<'a, crate::message::Message>,
         notices: &'a NoticeStore,
+        surface: super::modal::Surface,
+        fallback: Option<&'static str>,
     ) -> Element<'a, crate::message::Message> {
-        overlay::host(content, self, notices)
+        overlay::host(content, self, notices, surface, fallback)
     }
     fn panel<'a>(&'a self, notices: &'a NoticeStore, max_height: f32) -> Element<'a, Message> {
         let rows = keyed_column(notices.rows().map(|notice| {

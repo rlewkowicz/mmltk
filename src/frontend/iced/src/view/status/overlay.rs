@@ -1,5 +1,6 @@
 use super::*;
 use crate::message::Message as AppMessage;
+use crate::view::modal::Surface;
 use iced::advanced::Renderer as _;
 use iced::advanced::{Layout, Shell, Widget, layout, mouse, overlay, renderer, widget};
 use iced::widget::overlay::menu;
@@ -163,12 +164,22 @@ impl Widget<Message, Theme, iced::Renderer> for Button<'_> {
             shell.request_redraw();
         }
         match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if over => {
-                state.pressed = true;
-                if self.control == Control::Settings {
-                    shell.request_redraw();
+            Event::Window(iced::window::Event::Unfocused) => state.pressed = false,
+            // Touch activates on press. The shared trigger keeps its actual
+            // mouse press when hover retires the outgoing surface's pointer.
+            Event::Touch(iced::touch::Event::FingerLost { .. })
+                if self.control != Control::Trigger =>
+            {
+                state.pressed = false;
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                state.pressed = over;
+                if over {
+                    if self.control == Control::Settings {
+                        shell.request_redraw();
+                    }
+                    shell.capture_event();
                 }
-                shell.capture_event();
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.pressed => {
                 state.pressed = false;
@@ -317,13 +328,20 @@ struct Host<'a> {
     panel: Element<'a, AppMessage>,
     component: &'a Component,
     nonempty: bool,
+    surface: Surface,
+    fallback: Option<&'static str>,
 }
 // Pointer transitions are widget state: Iced can deliver several moves before
 // applying the resulting application messages. Keep every edge in that batch.
 #[derive(Default)]
 struct PointerRegion {
     inside: bool,
+    rearmed: bool,
+    pending_open: bool,
     trigger: Rectangle,
+    settings: Rectangle,
+    surface: Surface,
+    fallback: Option<&'static str>,
 }
 impl PointerRegion {
     fn observe(&mut self, event: &Event, inside: bool) -> Option<Message> {
@@ -336,6 +354,10 @@ impl PointerRegion {
             return None;
         }
         self.inside = inside;
+        if !inside {
+            self.rearmed = true;
+            self.pending_open = false;
+        }
         Some(Message::Hover(inside))
     }
 }
@@ -343,6 +365,8 @@ pub(super) fn host<'a>(
     content: Element<'a, AppMessage>,
     component: &'a Component,
     notices: &'a NoticeStore,
+    surface: Surface,
+    fallback: Option<&'static str>,
 ) -> Element<'a, AppMessage> {
     Element::new(Host {
         content,
@@ -353,6 +377,8 @@ pub(super) fn host<'a>(
         },
         component,
         nonempty: !notices.is_empty(),
+        surface,
+        fallback,
     })
 }
 pub(super) fn panel_bounds(bounds: Size, height: f32, trigger: Rectangle) -> Rectangle {
@@ -411,6 +437,11 @@ impl Widget<AppMessage, Theme, iced::Renderer> for Host<'_> {
         Size::new(Length::Fill, Length::Fill)
     }
     fn diff(&mut self, tree: &mut widget::Tree) {
+        let region = tree.state.downcast_mut::<PointerRegion>();
+        if self.component.hover == region.inside {
+            region.pending_open = false;
+            region.rearmed = false;
+        }
         tree.diff_children(&mut [self.content.as_widget_mut(), self.panel.as_widget_mut()]);
     }
     fn layout(
@@ -423,35 +454,50 @@ impl Widget<AppMessage, Theme, iced::Renderer> for Host<'_> {
             .content
             .as_widget_mut()
             .layout(&mut tree.children[0], renderer, limits);
-        // Resolve once per layout, stopping at the header control before the
-        // page body. Hover and popup placement then use the same painted bounds.
-        struct Anchor {
-            id: widget::Id,
-            bounds: Option<Rectangle>,
+        // Both anchors live before the page body; ordinary layouts only
+        // visit the header. Popup placement uses the painted trigger.
+        #[derive(Default)]
+        struct Anchors {
+            trigger: Option<Rectangle>,
+            settings: Option<Rectangle>,
         }
-        impl widget::Operation for Anchor {
+        impl widget::Operation for Anchors {
             fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn widget::Operation)) {
-                if self.bounds.is_none() {
+                if self.settings.is_none() {
                     operate(self);
                 }
             }
             fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
-                if id == Some(&self.id) {
-                    self.bounds = Some(bounds);
+                if id == Some(&widget::Id::new(TRIGGER_ID)) {
+                    self.trigger = Some(bounds);
+                } else if id == Some(&widget::Id::new(SETTINGS_ID)) {
+                    self.settings = Some(bounds);
                 }
             }
         }
-        let mut anchor = Anchor {
-            id: TRIGGER_ID.into(),
-            bounds: None,
-        };
-        self.content.as_widget_mut().operate(
-            &mut tree.children[0],
-            Layout::new(&node),
-            renderer,
-            &mut anchor,
-        );
-        tree.state.downcast_mut::<PointerRegion>().trigger = anchor.bounds.unwrap_or_default();
+        let mut anchors = Anchors::default();
+        let layout = Layout::new(&node);
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, &mut anchors);
+        let state = tree.state.downcast_mut::<PointerRegion>();
+        state.trigger = anchors.trigger.unwrap_or_default();
+        state.settings = anchors.settings.unwrap_or_default();
+        if (state.surface, state.fallback) != (self.surface, self.fallback) {
+            let leaving_status = state.surface == Surface::Status;
+            state.surface = self.surface;
+            state.fallback = self.fallback;
+            if self.surface != Surface::Status {
+                crate::view::modal::handoff(
+                    &mut self.content,
+                    &mut tree.children[0],
+                    layout,
+                    renderer,
+                    self.fallback,
+                    leaving_status,
+                );
+            }
+        }
         node
     }
     fn operate(
@@ -479,12 +525,56 @@ impl Widget<AppMessage, Theme, iced::Renderer> for Host<'_> {
             let trigger = tree.state.downcast_ref::<PointerRegion>().trigger
                 + (layout.position() - Point::ORIGIN);
             let inside = cursor.is_over(trigger);
-            if let Some(message) = tree
-                .state
-                .downcast_mut::<PointerRegion>()
-                .observe(event, inside)
-            {
+            let region = tree.state.downcast_mut::<PointerRegion>();
+            if let Some(message) = region.observe(event, inside) {
+                region.pending_open =
+                    region.inside && self.component.opens_on_entry(self.nonempty, region.rearmed);
+                if region.pending_open {
+                    // The outgoing tree still owns any held press in this batch.
+                    // Settle it before the next event can reach the trigger.
+                    crate::view::modal::retire_pointer(
+                        &mut self.content,
+                        &mut tree.children[0],
+                        layout,
+                        renderer,
+                        shell,
+                        viewport,
+                    );
+                }
                 shell.publish(AppMessage::Status(message));
+            }
+            // The runtime reduces hover after collecting this window event
+            // batch. The physical edge already admitted Status. Keep only the
+            // real trigger's press/release, lifecycle and modifier bookkeeping.
+            if region.pending_open && self.nonempty {
+                if traverse_status(event, shell) {
+                    return;
+                }
+                match event {
+                    Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                        key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                        ..
+                    }) => {
+                        shell.publish(AppMessage::Status(Message::Close));
+                        region.pending_open = false;
+                        shell.capture_event();
+                        return;
+                    }
+                    Event::Window(_)
+                    | Event::Waken
+                    | Event::Keyboard(iced::keyboard::Event::ModifiersChanged(_)) => {}
+                    Event::Mouse(
+                        mouse::Event::ButtonPressed(_) | mouse::Event::ButtonReleased(_),
+                    )
+                    | Event::Touch(
+                        iced::touch::Event::FingerPressed { .. }
+                        | iced::touch::Event::FingerLifted { .. },
+                    ) if pointer(event, cursor).is_some_and(|p| trigger.contains(p)) => {}
+                    _ => {
+                        shell.capture_event();
+                        return;
+                    }
+                }
             }
         }
         self.content.as_widget_mut().update(
@@ -496,9 +586,53 @@ impl Widget<AppMessage, Theme, iced::Renderer> for Host<'_> {
             shell,
             viewport,
         );
+        if shell.is_event_captured()
+            && matches!(
+                event,
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                    | Event::Touch(iced::touch::Event::FingerPressed { .. })
+            )
+            && let Some(point) = pointer(event, cursor)
+        {
+            let state = tree.state.downcast_ref::<PointerRegion>();
+            let offset = layout.position() - Point::ORIGIN;
+            let target = if (state.trigger + offset).contains(point) {
+                Some(TRIGGER_ID)
+            } else if self.surface == Surface::Page && (state.settings + offset).contains(point) {
+                Some(SETTINGS_ID)
+            } else {
+                None
+            };
+            if let Some(id) = target {
+                self.content.as_widget_mut().operate(
+                    &mut tree.children[0],
+                    layout,
+                    renderer,
+                    &mut widget::operation::focusable::focus(id.into()),
+                );
+            } else {
+                // A modal may consume the press before its underlying header
+                // sees it. Only an accepted press elsewhere retires header focus.
+                self.content.as_widget_mut().operate(
+                    &mut tree.children[0],
+                    layout,
+                    renderer,
+                    &mut crate::view::modal::release_header(true),
+                );
+            }
+            shell.request_redraw();
+        }
         if !shell.is_event_captured() {
             // CLEANUP-IGNORE: CPD joins this Tab action to required Iced draw/mouse methods; DetailText publishes a distinct focus observation.
-            traverse_status(event, shell);
+            if !traverse_status(event, shell)
+                && self.component.open
+                && matches!(
+                    event,
+                    Event::Keyboard(_) | Event::InputMethod(_) | Event::Clipboard(_)
+                )
+            {
+                shell.capture_event();
+            }
         }
         // CLEANUP-IGNORE: CPD joins the update terminator to required draw/mouse trait forwarding; Host and DetailText own distinct messages and state.
     }
@@ -557,7 +691,6 @@ impl Widget<AppMessage, Theme, iced::Renderer> for Host<'_> {
                 content: &mut self.panel,
                 tree: &mut tree.children[1],
                 pointer_region: tree.state.downcast_mut::<PointerRegion>(),
-                component: self.component,
                 viewport: *viewport,
                 trigger,
             })))
@@ -576,7 +709,6 @@ struct Popup<'a, 'b> {
     content: &'a mut Element<'b, AppMessage>,
     tree: &'a mut widget::Tree,
     pointer_region: &'a mut PointerRegion,
-    component: &'a Component,
     viewport: Rectangle,
     trigger: Rectangle,
 }
@@ -689,7 +821,7 @@ impl overlay::Overlay<AppMessage, Theme, iced::Renderer> for Popup<'_, '_> {
             shell.capture_event();
             return;
         }
-        if !menu_open && self.component.focus.is_some() && traverse_status(event, shell) {
+        if !menu_open && traverse_status(event, shell) {
             return;
         }
         self.content.as_widget_mut().update(
@@ -701,8 +833,16 @@ impl overlay::Overlay<AppMessage, Theme, iced::Renderer> for Popup<'_, '_> {
             shell,
             &self.viewport,
         );
-        if point.is_some_and(|point| panel.contains(point))
-            && matches!(event, Event::Mouse(_) | Event::Touch(_))
+        if (menu_open
+            && matches!(
+                event,
+                Event::Keyboard(
+                    iced::keyboard::Event::KeyPressed { .. }
+                        | iced::keyboard::Event::KeyReleased { .. }
+                )
+            ))
+            || (point.is_some_and(|point| panel.contains(point))
+                && matches!(event, Event::Mouse(_) | Event::Touch(_)))
         {
             shell.capture_event();
         }
@@ -990,16 +1130,11 @@ mod tests {
         let mut tree = widget::Tree::new(&detail);
         tree.diff(detail.as_widget_mut());
         let window = iced::window::Headless;
-        let component = Component {
-            open: true,
-            ..Default::default()
-        };
         let mut pointer_region = PointerRegion::default();
         let mut popup = overlay::Nested::new(overlay::Element::new(Box::new(Popup {
             content: &mut detail,
             tree: &mut tree,
             pointer_region: &mut pointer_region,
-            component: &component,
             viewport: bounds,
             trigger: Rectangle::new(Point::new(80.0, 0.0), Size::new(192.0, 34.0)),
         })));

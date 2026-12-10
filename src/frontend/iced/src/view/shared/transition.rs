@@ -209,42 +209,17 @@ where
         let clip = bounds
             .intersection(viewport)
             .filter(|clip| clip.height > 0.0 && self.visible);
-        let cancellations = if cancel_input {
-            // Checkbox mouse presses and selectable-text gestures retire on
-            // window unfocus. Buttons and text-input/slider drags retire on
-            // FingerLost. Neither event completes a checkbox/button activation.
-            [
-                Some(Event::Window(iced::window::Event::Unfocused)),
-                Some(Event::Touch(iced::touch::Event::FingerLost {
-                    id: iced::touch::Finger(0),
-                    position: iced::Point::ORIGIN,
-                })),
-            ]
-        } else if clip.is_none()
-            && matches!(
-                event,
-                Event::Window(iced::window::Event::Unfocused)
-                    | Event::Touch(iced::touch::Event::FingerLost { .. })
-            )
-        {
-            // Forward each cancellation through retained nested disclosures once.
-            [Some(event.clone()), None]
-        } else {
-            [None, None]
-        };
-        for cancellation in cancellations.into_iter().flatten() {
-            // A slider can emit its release message even for FingerLost. Keep
-            // every cancellation effect local to outgoing widget custody.
+        let child_layout = layout.children().next().unwrap();
+        if cancel_input {
+            // Closing a disclosure abandons its child actions.
             let mut discarded = Vec::new();
-            let mut local = shell.local(&mut discarded);
-            self.content.as_widget_mut().update(
+            cancel_widget_input(
+                &mut self.content,
                 &mut tree.children[0],
-                &cancellation,
-                layout.children().next().unwrap(),
-                mouse::Cursor::Unavailable,
+                child_layout,
                 renderer,
-                &mut local,
-                &Rectangle::default(),
+                &mut shell.local(&mut discarded),
+                viewport,
             );
         }
         if cancel_input
@@ -266,7 +241,12 @@ where
                 && matches!(
                     event,
                     Event::Mouse(mouse::Event::ButtonReleased(_))
-                        | Event::Touch(iced::touch::Event::FingerLifted { .. })
+                        | Event::Touch(
+                            iced::touch::Event::FingerLifted { .. }
+                                | iced::touch::Event::FingerLost { .. }
+                        )
+                        | Event::Window(iced::window::Event::Unfocused)
+                        | Event::Keyboard(iced::keyboard::Event::ModifiersChanged(_))
                 ) =>
             {
                 Rectangle::default()
@@ -406,6 +386,30 @@ impl<'a, Message: 'a, Theme: 'a, Renderer: renderer::Renderer + 'a>
     }
 }
 
+/// Retire the current pointer without moving keyboard focus. The original
+/// gesture owner may publish its terminal cancellation or settle its slider.
+pub(crate) fn cancel_widget_input<M, T, R: renderer::Renderer>(
+    content: &mut Element<'_, M, T, R>,
+    tree: &mut widget::Tree,
+    layout: Layout<'_>,
+    renderer: &R,
+    shell: &mut Shell<'_, M>,
+    viewport: &Rectangle,
+) {
+    content.as_widget_mut().update(
+        tree,
+        &Event::Touch(iced::touch::Event::FingerLost {
+            id: iced::touch::Finger(0),
+            position: iced::Point::ORIGIN,
+        }),
+        layout,
+        mouse::Cursor::Unavailable,
+        renderer,
+        shell,
+        viewport,
+    );
+}
+
 fn animation(height: f32) -> Animation<f32> {
     Animation::new(height).quick().easing(Easing::EaseInOut)
 }
@@ -454,6 +458,16 @@ impl widget::Operation for VisibleOperation<'_> {
     fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
         if let Some(bounds) = self.clip.intersection(&bounds) {
             self.operation.container(id, bounds);
+        }
+    }
+    fn field(
+        &mut self,
+        id: Option<&widget::Id>,
+        bounds: Rectangle,
+        field: widget::operation::Field<'_>,
+    ) {
+        if contains(self.clip, bounds) {
+            self.operation.field(id, bounds, field);
         }
     }
     fn focusable(
