@@ -8,7 +8,6 @@
 #include "mozilla/Components.h"
 #include "mozilla/dom/BindingUtils.h"
 #include "mozilla/dom/CanonicalBrowsingContext.h"
-#include "mozilla/dom/Clipboard.h"
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/MimeType.h"
 #include "mozilla/dom/Promise.h"
@@ -597,7 +596,7 @@ NS_IMETHODIMP nsBaseClipboard::GetDataSnapshot(
     return NS_ERROR_FAILURE;
   }
 
-  if (mozilla::dom::Clipboard::HasUnrestrictedAccess(*aRequestingPrincipal)) {
+  if (nsContentUtils::HasUnrestrictedClipboardAccess(*aRequestingPrincipal)) {
     GetDataSnapshotInternal(aFlavorList, aWhichClipboard,
                             aRequestingWindowContext, aCallback);
     return NS_OK;

@@ -19,8 +19,8 @@ constexpr std::uint32_t kInitialFirefoxWindowHeight = 1'125U;
 [[nodiscard]] bool environment_entry_has_key(const std::string_view entry, const std::string_view key) noexcept {
  return entry.size() > key.size() && entry.starts_with(key) && entry[key.size()] == '=';
 }
-[[nodiscard]] std::vector<std::string> firefox_environment(const std::filesystem::path& runtime_root, const std::filesystem::path& workspace_import_socket, const std::string_view page_url, const bool integration,
- const bool integration_high_dpi, const std::uint16_t inspector_port, const std::filesystem::path& inspector_module) {
+[[nodiscard]] std::vector<std::string> firefox_environment(const std::filesystem::path& runtime_root, const std::filesystem::path& workspace_import_socket, const std::string& application_origin,
+ const bool integration, const bool integration_high_dpi, const std::uint16_t inspector_port, const std::filesystem::path& inspector_module) {
  static constexpr std::array<std::string_view, 15U> kOverridden{
   "DISPLAY", "GDK_BACKEND", "LD_LIBRARY_PATH", "MOZILLA_FIVE_HOME", "MOZ_CRASHREPORTER_DISABLE", "MOZ_DBUS_REMOTE", "MOZ_DEFAULT_PREFS", "MOZ_ENABLE_WAYLAND", "MOZ_NOREMOTE", "NO_AT_BRIDGE",
   "XDG_SESSION_TYPE", "MMLTK_WORKSPACE_IMPORT_SOCKET", "MMLTK_APPLICATION_ORIGIN", "MMLTK_GUI_INSPECT_MODULE", "MMLTK_GUI_INSPECT_PORT"
@@ -40,13 +40,7 @@ constexpr std::uint32_t kInitialFirefoxWindowHeight = 1'125U;
  result.emplace_back("NO_AT_BRIDGE=1");
  result.emplace_back("XDG_SESSION_TYPE=wayland");
  result.emplace_back("MMLTK_WORKSPACE_IMPORT_SOCKET=" + workspace_import_socket.string());
- // Only the application server's assigned origin travels to Gecko, without the
- // session query or any permission for other sites opened in the same runtime.
- constexpr std::string_view loopback = "http://127.0.0.1:";
- if (page_url.starts_with(loopback)) {
-  const auto path = page_url.find_first_not_of("0123456789", loopback.size());
-  if (path != std::string_view::npos && path > loopback.size() && page_url[path] == '/') result.emplace_back("MMLTK_APPLICATION_ORIGIN=" + std::string{page_url.substr(0, path)});
- }
+ if (!application_origin.empty()) result.emplace_back("MMLTK_APPLICATION_ORIGIN=" + application_origin);
  std::string default_preferences =
   "pref(\"toolkit.shutdown.fastShutdownStage\", 0);\n"
   "pref(\"dom.allow_scripts_to_close_windows\", true);\n"
@@ -219,6 +213,7 @@ public:
      : workspace_import_socket_(std::move(workspace_import_socket)),
        executable_(std::move(config.executable)),
        page_url_(std::move(config.page_url)),
+       application_origin_(std::move(config.application_origin)),
        log_file_(std::move(config.log_file)),
        crash_file_(std::move(config.crash_file)),
        observations_(observations),
@@ -265,7 +260,7 @@ public:
     executable_.string(), "--no-remote", "--new-instance", "--profile", profile_.string(), "--width", std::to_string(kInitialFirefoxWindowWidth), "--height",
     std::to_string(kInitialFirefoxWindowHeight), page_url_
    };
-   environment.emplace(firefox_environment(executable_.parent_path(), workspace_import_socket_, page_url_, integration_, integration_high_dpi_, inspector_port_, inspector_module_));
+   environment.emplace(firefox_environment(executable_.parent_path(), workspace_import_socket_, application_origin_, integration_, integration_high_dpi_, inspector_port_, inspector_module_));
   } catch (...) { return startup_failed("start.arguments_refused"); }
   std::array<char*, 11U> arguments{
    argument_storage[0].data(), argument_storage[1].data(), argument_storage[2].data(), argument_storage[3].data(), argument_storage[4].data(), argument_storage[5].data(), argument_storage[6].data(),
@@ -610,6 +605,7 @@ private:
  const std::filesystem::path workspace_import_socket_;
  const std::filesystem::path executable_;
  const std::string page_url_;
+ const std::string application_origin_;
  const std::filesystem::path log_file_;
  const std::filesystem::path crash_file_;
  const FirefoxProcessObservationTarget observations_;

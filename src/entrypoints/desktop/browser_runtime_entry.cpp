@@ -276,11 +276,12 @@ int main(int argc, char** argv) {
    if (!shell.start_browser_host({.asset_root = assets, .session_token = session_token(), .page_query = std::move(page_query)})) { return fail_closed(shell, "browser host start failed"); }
    auto& server = shell.browser_server();
    if (!server.running()) { return fail_closed(shell, "browser server stopped during startup"); }
-   auto page = server.page_url();
+   auto page = server.launch_page();
    if (!page) return fail_closed(shell, "browser page URL unavailable");
    const auto process_start = shell.start_firefox(
     {.executable = configured_root("MMLTK_FIREFOX_RUNTIME_ROOT_OVERRIDE", MMLTK_FIREFOX_RUNTIME_ROOT) / "firefox",
-     .page_url = std::move(*page),
+     .page_url = std::move(page->url),
+     .application_origin = std::move(page->origin),
      .log_file = firefox_log_file(),
      .crash_file = std::filesystem::current_path() / ".mmltk-data" / "firefox-crash.jsonl",
      .integration = integration,

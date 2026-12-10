@@ -38,7 +38,6 @@ class Clipboard : public DOMEventTargetHelper {
                                       ErrorResult& aRv);
 
   static LogModule* GetClipboardLog();
-  static bool HasUnrestrictedAccess(nsIPrincipal& aPrincipal);
 
   static Span<const nsLiteralCString> MandatoryDataTypes();
 

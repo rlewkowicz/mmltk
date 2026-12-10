@@ -5,12 +5,10 @@
 #include "mozilla/dom/Clipboard.h"
 
 #include <algorithm>
-#include <cstdlib>
 
 #include "imgIContainer.h"
 #include "imgITools.h"
 #include "mozilla/AbstractThread.h"
-#include "mozilla/BasePrincipal.h"
 #include "mozilla/RefPtr.h"
 #include "mozilla/Result.h"
 #include "mozilla/ResultVariant.h"
@@ -32,6 +30,7 @@
 #include "nsIClipboard.h"
 #include "nsIInputStream.h"
 #include "nsIParserUtils.h"
+#include "nsIPrincipal.h"
 #include "nsISupportsPrimitives.h"
 #include "nsITransferable.h"
 #include "nsNetUtil.h"
@@ -53,16 +52,6 @@ Clipboard::Clipboard(nsPIDOMWindowInner* aWindow)
     : DOMEventTargetHelper(aWindow) {}
 
 Clipboard::~Clipboard() = default;
-
-bool Clipboard::HasUnrestrictedAccess(nsIPrincipal& aPrincipal) {
-  if (aPrincipal.IsSystemPrincipal()) {
-    return true;
-  }
-  const char* appOrigin = std::getenv("MMLTK_APPLICATION_ORIGIN");
-  nsAutoCString origin;
-  return appOrigin && *appOrigin && aPrincipal.GetIsContentPrincipal() &&
-         NS_SUCCEEDED(aPrincipal.GetOrigin(origin)) && origin.Equals(appOrigin);
-}
 
 static const nsLiteralCString kMandatoryDataTypes[] = {
     nsLiteralCString(kHTMLMime), nsLiteralCString(kTextMime),
@@ -339,7 +328,7 @@ already_AddRefed<Promise> Clipboard::ReadHelper(nsIPrincipal& aSubjectPrincipal,
     }
   }
 
-  if (HasUnrestrictedAccess(aSubjectPrincipal)) {
+  if (nsContentUtils::HasUnrestrictedClipboardAccess(aSubjectPrincipal)) {
     MOZ_LOG(GetClipboardLog(), LogLevel::Debug,
             ("%s: principal has clipboard access", __FUNCTION__));
   } else {
@@ -844,7 +833,7 @@ already_AddRefed<Promise> Clipboard::Write(
     return p.forget();
   }
 
-  if (!HasUnrestrictedAccess(aSubjectPrincipal) &&
+  if (!nsContentUtils::HasUnrestrictedClipboardAccess(aSubjectPrincipal) &&
       !nsContentUtils::IsCutCopyAllowed(doc, aSubjectPrincipal)) {
     MOZ_LOG(GetClipboardLog(), LogLevel::Debug,
             ("Clipboard, Write, Not allowed to write to clipboard\n"));

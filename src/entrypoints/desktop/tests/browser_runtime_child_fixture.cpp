@@ -2,6 +2,7 @@
 #include <cerrno>
 #include <csignal>
 #include <cstdint>
+#include <cstdlib>
 #include <string_view>
 #include "browser_runtime_fixture_args.hpp"
 namespace {
@@ -55,6 +56,7 @@ int main(const int argc, char* argv[]) {
  if (!valid_browser_runtime_fixture_args(argc, argv)) { return 64; }
  const std::string_view argument{argv[9]};
  if (argument == "normal-exit") return 0;
+ if (argument.ends_with("/normal-exit")) return std::getenv("MMLTK_APPLICATION_ORIGIN") == nullptr ? 0 : 78;
  if (argument == "failure-exit") return 75;
  if (argument == "segfault") { return crash_browser_runtime_fixture(); }
  if (argument == "term-ack") return wait_for_term(-1);

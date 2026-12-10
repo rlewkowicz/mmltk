@@ -348,10 +348,10 @@ struct BrowserServer::Impl final : std::enable_shared_from_this<Impl> {
   close_requested.store(true, std::memory_order_release);
   static_cast<void>(request_wake());
  }
- [[nodiscard]] std::optional<std::string> page_url() const {
+ [[nodiscard]] std::optional<LaunchPage> launch_page() const {
   std::scoped_lock lock(lifecycle_mutex);
   if (!urls) return std::nullopt;
-  return urls->page;
+  return LaunchPage{.url = urls->page, .origin = expected_origin};
  }
  [[nodiscard]] std::optional<std::string> websocket_url() const {
   std::scoped_lock lock(lifecycle_mutex);
@@ -553,6 +553,6 @@ BrowserRecordPush BrowserServer::publish(BrowserOutputRecord record) noexcept { 
 bool BrowserServer::running() const noexcept { return impl_->running.load(std::memory_order_acquire); }
 bool BrowserServer::connected() const noexcept { return impl_->connected.load(std::memory_order_acquire); }
 std::size_t BrowserServer::queued_records() const noexcept { return impl_->output.size(); }
-std::optional<std::string> BrowserServer::page_url() const { return impl_->page_url(); }
+std::optional<BrowserServer::LaunchPage> BrowserServer::launch_page() const { return impl_->launch_page(); }
 std::optional<std::string> BrowserServer::websocket_url() const { return impl_->websocket_url(); }
 }  // namespace mmltk::frameworks::transport

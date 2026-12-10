@@ -8,8 +8,10 @@
 #include <initializer_list>
 #include <memory>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include "src/test_support/filesystem_test_utils.hpp"
@@ -98,10 +100,21 @@ TEST_CASE("browser server rejects output without an active peer epoch", "[framew
  mmltk::testsupport::BrowserAssetDirectory assets{"mmltk-browser-server"};
  const auto facts = std::make_shared<CallbackFacts>();
  BrowserServer server;
- REQUIRE(server.start({.asset_root = assets.path(), .session_token = "test-capability"}, callbacks(facts)));
+ CHECK_FALSE(server.launch_page());
+ CHECK_FALSE(server.websocket_url());
+ REQUIRE(server.start({.asset_root = assets.path(), .session_token = "test-capability", .page_query = "fixture=two%20words"}, callbacks(facts)));
  REQUIRE(server.running());
- REQUIRE(server.page_url());
- REQUIRE(server.websocket_url());
+ const auto page = server.launch_page();
+ const auto websocket = server.websocket_url();
+ REQUIRE(page);
+ REQUIRE(websocket);
+ constexpr std::string_view origin_prefix = "http://127.0.0.1:";
+ REQUIRE(page->origin.starts_with(origin_prefix));
+ const auto port = page->origin.substr(origin_prefix.size());
+ REQUIRE_FALSE(port.empty());
+ REQUIRE(port.find_first_not_of("0123456789") == std::string::npos);
+ CHECK(*websocket == "ws://127.0.0.1:" + port + "/mmltk?session=test-capability");
+ CHECK(page->url == page->origin + "/?session=test-capability&mmltk_ws_url=ws%3A%2F%2F127.0.0.1%3A" + port + "%2Fmmltk%3Fsession%3Dtest-capability&fixture=two%20words");
  CHECK(server.publish(output(BrowserRecordPriority::Transient, 1U)) == BrowserRecordPush::Dropped);
  CHECK(server.queued_records() == 0U);
  CHECK(server.publish(output(BrowserRecordPriority::Transient, 0U)) == BrowserRecordPush::Dropped);
@@ -116,7 +129,7 @@ TEST_CASE("browser server rejects output without an active peer epoch", "[framew
  server.run();
  CHECK_FALSE(server.running());
  CHECK_FALSE(server.connected());
- CHECK_FALSE(server.page_url());
+ CHECK_FALSE(server.launch_page());
  CHECK_FALSE(server.websocket_url());
  CHECK(server.queued_records() == 0U);
  CHECK(facts->closed == 0U);
@@ -142,8 +155,15 @@ TEST_CASE("off-owner close reports owner finalization obligation", "[frameworks]
  REQUIRE(server->start({.asset_root = assets.path(), .session_token = "close-before-run"}, callbacks(facts)));
  server->close_peer();
  bool worker_finalized = true;
- std::thread worker([&server, &worker_finalized] { worker_finalized = server->close(); });
+ std::optional<BrowserServer::LaunchPage> page;
+ std::thread worker([&] {
+  page = server->launch_page();
+  worker_finalized = server->close();
+ });
  worker.join();
+ REQUIRE(page);
+ const std::string expected_url{page->url};
+ const std::string expected_origin{page->origin};
  CHECK_FALSE(worker_finalized);
  facts.reset();
  CHECK_FALSE(released.expired());
@@ -151,7 +171,7 @@ TEST_CASE("off-owner close reports owner finalization obligation", "[frameworks]
  CHECK(released.expired());
  CHECK_FALSE(server->running());
  CHECK_FALSE(server->connected());
- CHECK_FALSE(server->page_url());
+ CHECK_FALSE(server->launch_page());
  CHECK_FALSE(server->websocket_url());
  CHECK(server->queued_records() == 0U);
  CHECK(server->close());
@@ -161,6 +181,8 @@ TEST_CASE("off-owner close reports owner finalization obligation", "[frameworks]
  CHECK_FALSE(server->running());
  std::thread destroyer([server = std::move(server)]() mutable { server.reset(); });
  destroyer.join();
+ CHECK(page->url == expected_url);
+ CHECK(page->origin == expected_origin);
 }
 }  // namespace
 }  // namespace mmltk::frameworks::transport

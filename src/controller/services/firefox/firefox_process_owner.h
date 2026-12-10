@@ -14,6 +14,7 @@ namespace mmltk::controller::services {
 struct FirefoxProcessConfig final {
  std::filesystem::path executable;
  std::string page_url;
+ std::string application_origin{};
  std::filesystem::path log_file{};
  std::filesystem::path crash_file{};
  bool restart_after_segfault = true;

@@ -44,6 +44,10 @@ public:
   std::string page_query{};
   std::size_t maximum_output_bytes = 8U * 1024U * 1024U;
  };
+ struct LaunchPage final {
+  std::string url;
+  std::string origin;
+ };
  BrowserServer();
  // If physical initialization occurred, destruction must happen on the
  // construction thread or after that thread completed close() finalization.
@@ -68,7 +72,7 @@ public:
  [[nodiscard]] bool running() const noexcept;
  [[nodiscard]] bool connected() const noexcept;
  [[nodiscard]] std::size_t queued_records() const noexcept;
- [[nodiscard]] std::optional<std::string> page_url() const;
+ [[nodiscard]] std::optional<LaunchPage> launch_page() const;
  [[nodiscard]] std::optional<std::string> websocket_url() const;
 
 private:

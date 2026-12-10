@@ -12,6 +12,7 @@
 #include <functional>
 #include <future>
 #include "src/test_support/async_test_utils.hpp"
+#include "src/test_support/environment_test_utils.hpp"
 #include "src/test_support/filesystem_test_utils.hpp"
 #include <csignal>
 #include <string>
@@ -128,9 +129,10 @@ private:
 }
 TEST_CASE("Firefox process owner reaps a normal pidfd terminal") {
  REQUIRE(services::block_browser_runtime_signals());
+ mmltk::testsupport::ScopedEnvironmentVariable inherited_origin{"MMLTK_APPLICATION_ORIGIN", "http://127.0.0.1:1"};
  ProcessDiagnostics diagnostics{GENERATE(false, true)};
  FirefoxObservations observations;
- auto owner = make_firefox_owner(observations, "normal-exit", diagnostics.target());
+ auto owner = make_firefox_owner(observations, "http://127.0.0.1:43210/normal-exit", diagnostics.target());
  REQUIRE(owner.start() == services::FirefoxProcessStartResult::ChildInstalled);
  owner.wait();
  CHECK(observations.process_group > 0);
