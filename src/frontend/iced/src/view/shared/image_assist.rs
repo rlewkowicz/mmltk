@@ -275,7 +275,13 @@ pub(crate) fn scalar<'a, M: Clone + 'a>(
         .width(84)
         .into()
     } else {
-        text(format!("{value:.2}")).size(12).into()
+        iced_aw::number_input(&value, bounds.clone(), change)
+            .id(format!("{id}.value"))
+            .step(step)
+            .typed_only(true)
+            .on_submit(release.clone())
+            .width(84)
+            .into()
     };
     let field: Element<'a, M> = if bounds.start() < bounds.end() {
         slider(bounds, value, change)

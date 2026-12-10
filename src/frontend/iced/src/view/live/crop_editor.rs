@@ -6,7 +6,7 @@ use crate::presentation_surface::{
     geometry::{HANDLES, Handle, MOVE},
 };
 use iced::advanced::{Layout, Renderer as _, Shell, Widget, layout, mouse, renderer, widget};
-use iced::widget::{button, column, container, text, text_input};
+use iced::widget::{button, column, text, text_input};
 use iced::{Border, Color, Event, Fill, Length, Rectangle, Size};
 
 const HANDLE_IDS: [&str; 8] = [
@@ -207,6 +207,7 @@ impl Editor {
         for index in 0..self.crop.regions.len().max(1) {
             choices = choices.push(
                 button(text(format!("Crop {}", index + 1)))
+                    .id(format!("live.crop.select.{index}"))
                     .focusable()
                     .width(iced::Fill)
                     .style(if index == self.selected {
@@ -218,27 +219,23 @@ impl Editor {
             );
         }
         choices = choices.push(
-            container(
-                button("Add crop")
-                    .focusable()
-                    .width(iced::Fill)
-                    .on_press_maybe(
-                        (enabled && self.crop.regions.len() < capture.maximumregions as usize)
-                            .then(|| message(Edit::Add)),
-                    ),
-            )
-            .id("live.crop.add"),
+            button("Add crop")
+                .id("live.crop.add")
+                .focusable()
+                .width(iced::Fill)
+                .on_press_maybe(
+                    (enabled && self.crop.regions.len() < capture.maximumregions as usize)
+                        .then(|| message(Edit::Add)),
+                ),
         );
         choices = choices.push(
-            container(
-                button("Remove crop")
-                    .focusable()
-                    .width(iced::Fill)
-                    .on_press_maybe(
-                        (enabled && self.crop.regions.len() > 1).then(|| message(Edit::Remove)),
-                    ),
-            )
-            .id("live.crop.remove"),
+            button("Remove crop")
+                .id("live.crop.remove")
+                .focusable()
+                .width(iced::Fill)
+                .on_press_maybe(
+                    (enabled && self.crop.regions.len() > 1).then(|| message(Edit::Remove)),
+                ),
         );
         let dimensions = crate::view::shared::controls::grid(100.0, 4).extend([
             column![

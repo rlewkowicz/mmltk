@@ -7,11 +7,10 @@ use crate::fluent_theme::Element;
 use crate::generated::*;
 use crate::presentation_surface::{SurfaceGesture, SurfaceGestureKind, geometry::Handle};
 use crate::view::shared::{
-    controls::{choice, grid, summary_detail},
+    controls::{choice, grid, summary_detail, toggle_cell},
     status_text,
 };
-use crate::view::workflow::fields;
-use iced::widget::{column, container, text};
+use iced::widget::{column, text};
 
 pub(super) fn next_id(ids: impl Iterator<Item = u32>) -> Option<u32> {
     ids.max().unwrap_or(0).checked_add(1)
@@ -208,23 +207,17 @@ impl Editor {
                     column![
                         text(title),
                         column![
-                            container(crate::view::shared::controls::toggle_cell(
-                                "Background",
-                                rule.background,
-                                editable,
-                                move |v| {
-                                    Message::Region(Action::Crop(
-                                        index as u16,
-                                        LiveCropRule {
-                                            background: v,
-                                            ..background.clone()
-                                        },
-                                    ))
-                                }
-                            ))
-                            .id(format!("live.crop.{index}.background"))
-                            .width(iced::Fill),
-                            container(crate::view::shared::controls::toggle_cell(
+                            toggle_cell("Background", rule.background, editable, move |v| {
+                                Message::Region(Action::Crop(
+                                    index as u16,
+                                    LiveCropRule {
+                                        background: v,
+                                        ..background.clone()
+                                    },
+                                ))
+                            })
+                            .id(format!("live.crop.{index}.background")),
+                            toggle_cell(
                                 "Include in saves",
                                 rule.savefalsepositives,
                                 editable && rule.background,
@@ -237,9 +230,8 @@ impl Editor {
                                         },
                                     ))
                                 }
-                            ))
+                            )
                             .id(format!("live.crop.{index}.save"))
-                            .width(iced::Fill)
                         ]
                         .spacing(2),
                     ]
@@ -281,12 +273,9 @@ impl Editor {
         if let Some(r) = selected {
             detail = detail
                 .push(
-                    container(fields::toggle(
-                        "Allow cutoff",
-                        r.allowcutoff,
-                        editable,
-                        |value| Message::Region(Action::AllowCutoff(value)),
-                    ))
+                    toggle_cell("Allow cutoff", r.allowcutoff, editable, |value| {
+                        Message::Region(Action::AllowCutoff(value))
+                    })
                     .id("live.region.allow-cutoff"),
                 )
                 .push(text(if r.allowcutoff {

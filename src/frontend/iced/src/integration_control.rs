@@ -523,6 +523,7 @@ extern "C" {
         value: &str,
         selection_length: u32,
         completed: &wasm_bindgen::JsValue,
+        tab_direction: i8,
     ) -> u32;
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationConfidenceInput)]
     fn confidence_input_js(

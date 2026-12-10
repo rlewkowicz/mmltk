@@ -68,6 +68,14 @@ impl Shell {
         self.events(app, &[(event, self.cursor)])
     }
     fn events(&mut self, app: &mut App, events: &[(Event, mouse::Cursor)]) -> Vec<Message> {
+        let messages = self.widget_input(app, events);
+        for message in messages.iter().cloned() {
+            let task = update(app, message);
+            self.effects(app, task);
+        }
+        messages
+    }
+    fn widget_input(&mut self, app: &App, events: &[(Event, mouse::Cursor)]) -> Vec<Message> {
         self.cursor = events.last().map_or(self.cursor, |(_, cursor)| *cursor);
         let cursor = self.cursor;
         let mut messages = Vec::new();
@@ -81,10 +89,6 @@ impl Shell {
                 &mut messages,
             );
         });
-        for message in messages.iter().cloned() {
-            let task = update(app, message);
-            self.effects(app, task);
-        }
         messages
     }
     fn key(&mut self, app: &mut App, named: Named, shift: bool) -> Vec<Message> {
@@ -146,7 +150,7 @@ impl Shell {
         };
         snapshot
     }
-    fn focus(&mut self, app: &App, id: &'static str) {
+    fn focus(&mut self, app: &App, id: impl Into<widget::Id>) {
         self.ui(app, |ui, r| {
             ui.operate(r, &mut widget::operation::focusable::focus(id.into()))
         });
@@ -174,28 +178,27 @@ impl Shell {
         result.0
     }
     fn bounds(&mut self, app: &App, id: &'static str) -> Rectangle {
-        struct Bounds(widget::Id, Option<Rectangle>);
-        impl widget::Operation for Bounds {
-            fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
-                visit(self);
-            }
-            fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
-                if id == Some(&self.0) {
-                    self.1 = Some(bounds);
-                }
-            }
-            fn field(
-                &mut self,
-                id: Option<&widget::Id>,
-                bounds: Rectangle,
-                _: widget::operation::Field<'_>,
-            ) {
-                self.container(id, bounds);
-            }
-        }
-        let mut bounds = Bounds(id.into(), None);
-        self.ui(app, |ui, r| ui.operate(r, &mut bounds));
-        bounds.1.expect("measurable control")
+        use widget::Operation;
+        let mut find = crate::view::shared::scroll::FindControl::new(id.into());
+        self.ui(app, |ui, r| {
+            ui.operate(r, &mut widget::operation::black_box(&mut find))
+        });
+        let widget::operation::Outcome::Some(bounds) = find.finish() else {
+            panic!("missing {id}")
+        };
+        assert!(
+            bounds.target.width > 0.0 && bounds.target.height > 0.0,
+            "missing {id}"
+        );
+        bounds.target
+    }
+    fn reveal(&mut self, app: &mut App, id: &'static str) {
+        use crate::view::shared::scroll::{measure_control, reveal_measured};
+        self.effects(
+            app,
+            measure_control(id.into())
+                .then(move |bounds| reveal_measured(id.into(), bounds, |b| Some(b.target))),
+        );
     }
     fn move_to(&mut self, app: &mut App, id: &'static str) {
         let position = self.bounds(app, id).center();
@@ -729,6 +732,256 @@ fn passive_status_retains_anonymous_text_focus_and_named_field_selection() {
     let mut text = ProfileText(String::new());
     shell.ui(&app, |ui, r| ui.operate(r, &mut text));
     assert_eq!(text.0, "abcdx");
+}
+
+#[test]
+fn keyboard_assist_preview_waits_for_explicit_apply_or_discard() {
+    use crate::application_codec::IntoApplicationValue;
+    use crate::generated::LiveClassEditOrLiveRegionEditOrLiveLayerEditOrLiveSeedEditOrLiveGainEditOrLivePolicyResetOrLiveCropRuleEditVariant as Mutation;
+    use crate::generated::*;
+    use crate::transport_connection::CapturedRecord;
+    for (action, delivery) in [
+        ("live.assist.apply", LiveEditDelivery::Apply),
+        ("live.assist.cancel", LiveEditDelivery::Cancel),
+    ] {
+        let (mut app, mut shell, mut records) = fixture(FeatureId::Live);
+        let snapshot = app.model.settings_snapshot.as_mut().unwrap();
+        snapshot.livepolicyversion = 1;
+        let version = snapshot.livepolicyversion;
+        let mut layer = default_liveassistlayer().unwrap();
+        layer.id.value = 3;
+        layer.recipe.connected = true;
+        layer.recipe.brushhardness = 0.5;
+        snapshot.settingsstate.workflows.live.policy.layers = vec![layer.clone()];
+        app.settings.install(snapshot);
+        for id in ["live.panel.Assist", "live.assist.layer.3"] {
+            shell.focus(&app, "live.assist.layer.3.brush-hardness.value");
+            assert!(shell.focused(&app).is_empty());
+            shell.focus(&app, id);
+            shell.key(&mut app, Named::Enter, false);
+        }
+        shell.focus(&app, "live.assist.layer.3.brush-radius.value");
+        shell.tab(&mut app, false, "live.assist.layer.3.brush-hardness.value");
+        assert_eq!(shell.cursor, mouse::Cursor::Unavailable);
+        shell.type_char(&mut app, '7');
+        shell.key(&mut app, Named::Enter, false);
+        let mut policy_message = || {
+            while let Ok(record) = records.try_recv() {
+                if let CapturedRecord::Intent(intent) = record
+                    && decode_application_intent_endpoint(intent.endpoint_id)
+                        == Some(ApplicationIntentEndpoint::LiveEditPolicy)
+                {
+                    return Some(intent);
+                }
+            }
+            None
+        };
+        let preview = policy_message().expect("typed assist preview");
+        layer.recipe.brushhardness = 0.57;
+        assert_eq!(
+            preview,
+            encode_live_EditPolicy(
+                preview.correlation,
+                LivePolicyEdit {
+                    version,
+                    delivery: LiveEditDelivery::Preview,
+                    mutation: Mutation::LiveLayerEdit(LiveLayerEdit {
+                        operation: LiveListOperation::Replace,
+                        index: 0,
+                        destination: 0,
+                        value: Some(layer)
+                    })
+                }
+            )
+            .record
+        );
+        let result = Ok(app
+            .model
+            .live_snapshot
+            .as_ref()
+            .unwrap()
+            .clone()
+            .into_application_transport_value());
+        app.reduce_reply(IntentReply {
+            correlation: preview.correlation,
+            result,
+        });
+        assert!(policy_message().is_none());
+        let installed = &app
+            .model
+            .settings_snapshot
+            .as_ref()
+            .unwrap()
+            .settingsstate
+            .workflows
+            .live;
+        assert_eq!(installed.policy.layers[0].recipe.brushhardness, 0.5);
+        shell.focus(&app, action);
+        shell.key(&mut app, Named::Enter, false);
+        let settled = policy_message().expect("explicit assist action");
+        assert_eq!(
+            settled,
+            encode_live_EditPolicy(
+                settled.correlation,
+                LivePolicyEdit {
+                    version,
+                    delivery,
+                    mutation: Mutation::LivePolicyReset(LivePolicyReset {})
+                }
+            )
+            .record
+        );
+    }
+}
+
+#[test]
+fn annotation_source_and_output_actions_activate_by_keyboard() {
+    use crate::generated::{
+        ExploreMode, PresentationSourceKind, constraint_workflowsannotateoutputdir,
+    };
+    use crate::view::{annotation, router};
+    let (mut app, mut shell, _) = fixture(FeatureId::Annotate);
+    let explore = app.model.explore.snapshot.as_mut().unwrap();
+    explore.mode = ExploreMode::Detail;
+    explore.selectedimage = Some(0);
+    explore.frame =
+        crate::view_model::test_support::visual_frame(PresentationSourceKind::Explore, 1);
+    let snapshot = app.model.annotation.snapshot.as_mut().unwrap();
+    snapshot.ready = true;
+    snapshot.ui.documentrevision = 1;
+    let output = constraint_workflowsannotateoutputdir().stable_field_id;
+    let mut activate = |id: widget::Id| {
+        shell.focus(&app, id.clone());
+        assert_eq!(shell.focused(&app), [Some(id)]);
+        let events = [(
+            Shell::named_key(Named::Enter, false),
+            mouse::Cursor::Unavailable,
+        )];
+        let mut messages = shell
+            .widget_input(&app, &events)
+            .into_iter()
+            .filter_map(|message| match message {
+                Message::Workspace(router::Message::Annotation(m)) => Some(m),
+                _ => None,
+            });
+        let action = messages.next().expect("keyboard action");
+        assert!(messages.next().is_none());
+        action
+    };
+    assert!(
+        matches!(activate(format!("dialog.{output}").into()), annotation::Message::DialogRequested(id) if id == output)
+    );
+    assert!(matches!(
+        activate("annotation.open".into()),
+        annotation::Message::OpenRequested
+    ));
+    assert!(matches!(
+        activate("annotation.load".into()),
+        annotation::Message::LoadRequested
+    ));
+}
+
+#[test]
+fn contextual_annotation_commands_retire_an_accepted_press_with_its_owner() {
+    use crate::generated::AnnotationSidebarCommand;
+    use crate::view::{annotation, router};
+    use crate::view_model::test_support::annotation_object;
+    let assist = "annotation.command.Assist";
+    let delete = "annotation.command.Delete";
+    let command = |message: &Message| match message {
+        Message::Workspace(router::Message::Annotation(annotation::Message::Sidebar(
+            annotation::sidebar::Message::Sidebar(command),
+        ))) => Some(*command),
+        _ => None,
+    };
+    let (mut app, mut shell, _) = fixture(FeatureId::Annotate);
+    let snapshot = app.model.annotation.snapshot.as_mut().unwrap();
+    snapshot.ready = true;
+    snapshot.ui.documentrevision = 24;
+    snapshot.ui.scene.objects = vec![annotation_object(0)];
+    snapshot.ui.editor.selectedobject = Some(0);
+    app.workspace.rebase_annotation(&app.model);
+    for touch in [false, true] {
+        app.model
+            .annotation
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .ui
+            .editor
+            .assistavailable = true;
+        shell.reveal(&mut app, assist);
+        shell.move_to(&mut app, assist);
+        let position = shell.bounds(&app, assist).center();
+        let press = if touch {
+            Event::Touch(iced::touch::Event::FingerPressed {
+                id: iced::touch::Finger(1),
+                position,
+            })
+        } else {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+        };
+        assert!(
+            shell
+                .event(&mut app, press)
+                .iter()
+                .all(|m| command(m).is_none())
+        );
+        assert_eq!(shell.focused(&app), [Some(widget::Id::new(assist))]);
+        app.model
+            .annotation
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .ui
+            .editor
+            .assistavailable = false;
+        let replacement = shell.bounds(&app, delete);
+        assert!(
+            replacement.contains(position),
+            "replacement command must occupy the pressed cell"
+        );
+        let release = if touch {
+            Event::Touch(iced::touch::Event::FingerLifted {
+                id: iced::touch::Finger(1),
+                position,
+            })
+        } else {
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+        };
+        assert!(
+            shell
+                .event(&mut app, release)
+                .iter()
+                .all(|m| command(m).is_none())
+        );
+        assert!(shell.focused(&app).is_empty());
+        assert!(
+            shell
+                .key(&mut app, Named::Enter, false)
+                .iter()
+                .all(|m| command(m).is_none())
+        );
+    }
+    shell.focus(&app, delete);
+    shell.width = 1020.0;
+    assert_eq!(shell.focused(&app), [Some(widget::Id::new(delete))]);
+    assert_eq!(
+        shell
+            .key(&mut app, Named::Space, false)
+            .iter()
+            .filter_map(command)
+            .collect::<Vec<_>>(),
+        [AnnotationSidebarCommand::Delete]
+    );
+    app.model.annotation.snapshot.as_mut().unwrap().ready = false;
+    assert!(shell.focused(&app).is_empty());
+    assert!(
+        shell
+            .key(&mut app, Named::Enter, false)
+            .iter()
+            .all(|m| command(m).is_none())
+    );
 }
 
 #[test]

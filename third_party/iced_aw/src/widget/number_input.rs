@@ -39,6 +39,7 @@ where
     Renderer: iced_core::text::Renderer<Font = iced_core::Font>,
     Theme: number_input::ExtendedCatalog,
 {
+    id: Option<widget::Id>,
     value: T,
     step: T,
     min: Bound<T>,
@@ -79,6 +80,7 @@ where
         let padding = DEFAULT_PADDING;
 
         Self {
+            id: None,
             value: value.clone(),
             step: T::one(),
             min: bounds.start_bound().cloned(),
@@ -103,7 +105,9 @@ where
 
     #[must_use]
     pub fn id(mut self, id: impl Into<widget::Id>) -> Self {
-        self.content = self.content.id(id.into());
+        let id = id.into();
+        self.content = self.content.id(id.clone());
+        self.id = Some(id);
         self
     }
 
@@ -409,13 +413,13 @@ where
 
     fn valid(&self, value: &T) -> bool {
         (match &self.min {
-            Bound::Included(n) if *n > *value => false,
-            Bound::Excluded(n) if *n >= *value => false,
-            _ => true,
+            Bound::Included(n) => value >= n,
+            Bound::Excluded(n) => value > n,
+            Bound::Unbounded => true,
         }) && (match &self.max {
-            Bound::Included(n) if *n < *value => false,
-            Bound::Excluded(n) if *n <= *value => false,
-            _ => true,
+            Bound::Included(n) => value <= n,
+            Bound::Excluded(n) => value < n,
+            Bound::Unbounded => true,
         })
     }
 
@@ -453,37 +457,36 @@ where
         Tag::of::<ModifierState>()
     }
     fn state(&self) -> State {
-        State::new(ModifierState::default())
+        State::new(ModifierState {
+            id: self.id.clone(),
+            ..ModifierState::default()
+        })
     }
 
     fn diff(&mut self, tree: &mut Tree) {
-        let retained = &mut tree.state.downcast_mut::<ModifierState>().edit;
-        if let Some(edit) = retained {
+        let state = tree.state.downcast_mut::<ModifierState>();
+        if state.id != self.id {
+            *state = ModifierState {
+                id: self.id.clone(),
+                ..ModifierState::default()
+            };
+            tree.children.clear();
+            self.content.set_text(&self.value.to_string());
+        }
+        if let Some(edit) = &state.edit {
             if edit.value == self.value.to_string() {
                 self.content.set_text(&edit.text);
             } else {
-                *retained = None;
+                state.edit = None;
             }
         }
         tree.children.truncate(2);
-        if let Some(content_tree) = tree.children.first_mut() {
-            if content_tree.tag != self.content.tag() {
-                *content_tree = Tree {
-                    tag: self.content.tag(),
-                    state: self.content.state(),
-                    children: Vec::new(),
-                };
-            }
-            self.content.diff(content_tree);
-        } else {
-            let mut content_tree = Tree {
-                tag: self.content.tag(),
-                state: self.content.state(),
-                children: Vec::new(),
-            };
-            self.content.diff(&mut content_tree);
-            tree.children.push(content_tree);
+        if tree.children.is_empty() {
+            tree.children.push(Tree::empty());
         }
+        tree.children[0].diff(
+            &mut self.content as &mut dyn Widget<InternalMessage<T>, Theme, Renderer>,
+        );
     }
 
     fn size(&self) -> Size<Length> {
@@ -581,7 +584,6 @@ where
         let mouse_over_button = mouse_over_inc || mouse_over_dec;
 
         let modifiers = state.state.downcast_mut::<ModifierState>();
-        let mut value = self.content.text().to_owned();
 
         let child = state.children.get_mut(0).expect("fail to get child");
         let text_input = child
@@ -605,7 +607,11 @@ where
 
         let supports_negative = self.min() < T::zero();
         let check_value = |value: &str| {
-            T::from_str(value).is_ok() || value.is_empty() || value == "-" && supports_negative
+            T::from_str(value).is_ok()
+                || value.is_empty()
+                || value == "-" && supports_negative
+                || (value == "." || value == "-." && supports_negative)
+                    && T::from_str("0.0").is_ok()
         };
 
         match &event {
@@ -630,7 +636,28 @@ where
                                 .as_ref()
                                 .is_some_and(|t| t.chars().any(|c| !c.is_control()));
 
+                        let mut value = self.content.text().to_owned();
                         match key.as_ref() {
+                            keyboard::Key::Named(keyboard::key::Named::ArrowDown)
+                                if can_decrease && !has_value && !self.typed_only =>
+                            {
+                                shell.capture_event();
+                                shell.request_redraw();
+                                self.decrease_value(shell);
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowUp)
+                                if can_increase && !has_value && !self.typed_only =>
+                            {
+                                shell.capture_event();
+                                shell.request_redraw();
+
+                                self.increase_value(shell);
+                            }
+                            // A clipboard or IME commit can contain arbitrary graphemes.
+                            // Let the text editor handle recovery and its own cursor indices.
+                            _ if !value.is_ascii() || !check_value(&value) => {
+                                forward_to_text(self, child);
+                            }
                             keyboard::Key::Named(keyboard::key::Named::Enter) => {
                                 forward_to_text(self, child);
                             }
@@ -700,21 +727,6 @@ where
                                 } else {
                                     return;
                                 }
-                            }
-                            keyboard::Key::Named(keyboard::key::Named::ArrowDown)
-                                if can_decrease && !has_value && !self.typed_only =>
-                            {
-                                shell.capture_event();
-                                shell.request_redraw();
-                                self.decrease_value(shell);
-                            }
-                            keyboard::Key::Named(keyboard::key::Named::ArrowUp)
-                                if can_increase && !has_value && !self.typed_only =>
-                            {
-                                shell.capture_event();
-                                shell.request_redraw();
-
-                                self.increase_value(shell);
                             }
                             keyboard::Key::Named(
                                 keyboard::key::Named::ArrowLeft
@@ -792,6 +804,8 @@ where
 
         let mut invalidate_layout = false;
         let mut invalidate_widgets = false;
+        // A step gesture formats the new number. A text edit keeps its spelling.
+        let mut restore_value = previous_value != self.value;
         shell.merge_maybe(sub_shell, |message| {
             invalidate_layout = true;
             match message {
@@ -802,15 +816,10 @@ where
                     }
                 }
                 InternalMessage::OnSubmit(result) => {
-                    if let Err(text) = result {
-                        assert!(
-                            text.is_empty(),
-                            "We shouldn't be able to submit a number input with an invalid value"
-                        );
+                    if result.is_ok_and(|value| self.valid(&value)) {
+                        return self.on_submit.clone();
                     }
-                    if let Some(on_submit) = &self.on_submit {
-                        return Some(on_submit.clone());
-                    }
+                    restore_value = true;
                 }
                 InternalMessage::OnPaste(value) => {
                     if self.valid(&value) && self.value != value {
@@ -830,15 +839,15 @@ where
         if invalidate_widgets {
             shell.invalidate_widgets();
         }
-        // Keep incomplete and equivalent spellings ("", "0.", "0.40")
-        // through unrelated view rebuilds, but discard rejected numbers.
         let retained = &mut state.state.downcast_mut::<ModifierState>().edit;
-        if previous_value != self.value
-            || retained
-                .as_ref()
-                .is_none_or(|edit| edit.text != self.content.text())
-        {
-            if T::from_str(self.content.text()).is_ok_and(|value| value != self.value) {
+        if restore_value || retained.as_ref().is_none_or(|edit| edit.text != self.content.text()) {
+            // A submitted decimal may pass through values below its lower bound
+            // while typing. Its draft is separate from the last admitted value.
+            let rejected_number = || {
+                T::from_str(self.content.text()).is_ok_and(|value| value != self.value)
+                    && (self.on_submit.is_none() || T::from_str("0.0").is_err())
+            };
+            if restore_value || rejected_number() {
                 self.content.set_text(&self.value.to_string());
             }
             let edit = retained.get_or_insert_default();
@@ -1030,6 +1039,7 @@ where
 pub struct ModifierState {
     pub decrease_pressed: bool,
     pub increase_pressed: bool,
+    id: Option<widget::Id>,
     edit: Option<RetainedEdit>,
 }
 
@@ -1136,13 +1146,13 @@ mod tests {
         assert_eq!(trace.0, expected);
     }
 
-    fn deliver(
-        input: &mut TestNumberInput<'_>,
+    fn deliver<M>(
+        input: &mut dyn Widget<M, iced_widget::Theme, Renderer>,
         tree: &mut Tree,
         node: &Node,
         event: Event,
         cursor: Cursor,
-    ) -> Vec<TestMessage> {
+    ) -> Vec<M> {
         let mut messages = Vec::new();
         let mut shell = Shell::new(
             &iced_core::window::Headless,
@@ -1178,55 +1188,133 @@ mod tests {
 
     #[test]
     fn decimal_edit_survives_rebuilds_and_external_values_replace_it() {
-        type DecimalInput<'a> = NumberInput<'a, f32, f32, iced_widget::Theme, Renderer>;
-        let mut value = 0.4;
-        let mut tree = Tree::empty();
-        for (index, (character, expected)) in [
-            ("0", 0.0),
-            (".", 0.0),
-            ("4", 0.4),
-            ("3", 0.43),
-            ("7", 0.437),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let mut input = DecimalInput::new(&value, 0.0..=1.0, |value| value).typed_only(true);
-            tree.diff(&mut input as &mut dyn Widget<f32, iced_widget::Theme, Renderer>);
+        #[derive(Clone, Debug, PartialEq)]
+        enum Message {
+            Changed(f32),
+            Submit,
+        }
+        type DecimalInput = NumberInput<'static, f32, Message, iced_widget::Theme, Renderer>;
+        let mount = |value, minimum, id: &'static str, tree: &mut Tree| {
+            let mut input = DecimalInput::new(&value, minimum..=1.0, Message::Changed)
+                .id(id)
+                .step(0.01)
+                .typed_only(true)
+                .on_submit(Message::Submit);
+            tree.diff(&mut input as &mut dyn Widget<Message, iced_widget::Theme, Renderer>);
             let node = input.layout(
-                &mut tree,
+                tree,
                 &Renderer,
                 &Limits::new(Size::ZERO, Size::new(240.0, 100.0)),
             );
-            if index == 0 {
-                let text = tree.children[0]
-                    .state
-                    .downcast_mut::<text_input::State<Paragraph>>();
-                text.focus();
-                text.select_all();
-            }
-            let mut messages = Vec::new();
-            let mut shell = Shell::new(
-                &iced_core::window::Headless,
-                iced_core::shell::Waker::new(|| {}),
-                &mut messages,
-            );
-            input.update(
-                &mut tree,
-                &key(keyboard::key::Named::Space, Some(character), false),
-                Layout::new(&node),
-                Cursor::Unavailable,
-                &Renderer,
-                &mut shell,
-                &Rectangle::with_size(Size::new(240.0, 100.0)),
-            );
-            value = messages.last().copied().unwrap_or(value);
-            assert_eq!(value, expected);
+            (input, node)
+        };
+        fn text_state(tree: &mut Tree) -> &mut text_input::State<Paragraph> {
+            tree.children[0]
+                .state
+                .downcast_mut::<text_input::State<Paragraph>>()
         }
-        for (value, text) in [(0.437, "0.437"), (0.2, "0.2"), (0.437, "0.437")] {
-            let mut input = DecimalInput::new(&value, 0.0..=1.0, |value| value);
-            tree.diff(&mut input as &mut dyn Widget<f32, iced_widget::Theme, Renderer>);
-            assert_eq!(input.content.text(), text);
+        let mut tree = Tree::empty();
+        // Rebuild after every character, including equivalent spellings and
+        // prefixes that have not reached the minimum yet.
+        for (minimum, initial, edits) in [
+            (0.0, 0.4, [
+                ("0", "0", Some(0.0)),
+                (".", "0.", None),
+                ("4", "0.4", Some(0.4)),
+                ("3", "0.43", Some(0.43)),
+                ("7", "0.437", Some(0.437)),
+            ]),
+            (0.1, 0.3, [
+                ("0", "0", None),
+                (".", "0.", None),
+                ("4", "0.4", Some(0.4)),
+                ("5", "0.45", Some(0.45)),
+                ("0", "0.450", None),
+            ]),
+        ] {
+            let mut value = initial;
+            let (mut input, mut node) = mount(value, minimum, "high", &mut tree);
+            text_state(&mut tree).focus();
+            text_state(&mut tree).select_all();
+            for (character, spelling, changed) in edits {
+                let messages = deliver(
+                    &mut input,
+                    &mut tree,
+                    &node,
+                    key(keyboard::key::Named::Space, Some(character), false),
+                    Cursor::Unavailable,
+                );
+                if let Some(changed) = changed {
+                    assert_eq!(messages, [Message::Changed(changed)]);
+                    value = changed;
+                } else {
+                    assert!(messages.is_empty());
+                }
+                (input, node) = mount(value, minimum, "high", &mut tree);
+                assert!(text_state(&mut tree).is_focused());
+                assert_eq!(input.content.text(), spelling);
+            }
+        }
+        let value = 0.45;
+        let (mut input, mut node) = mount(value, 0.1, "high", &mut tree);
+        let enter = || key(keyboard::key::Named::Enter, None, false);
+        assert_eq!(
+            deliver(&mut input, &mut tree, &node, enter(), Cursor::Unavailable),
+            [Message::Submit]
+        );
+
+        for rejected in ["é💡", "NaN", "inf", "0.01", "2"] {
+            text_state(&mut tree).select_all();
+            let commit = Event::InputMethod(iced_core::input_method::Event::Commit(rejected.into()));
+            assert!(deliver(&mut input, &mut tree, &node, commit, Cursor::Unavailable).is_empty());
+            (input, node) = mount(value, 0.1, "high", &mut tree);
+            assert_eq!(input.content.text(), rejected);
+            if rejected == "é💡" {
+                let backspace = key(keyboard::key::Named::Backspace, None, false);
+                assert!(
+                    deliver(&mut input, &mut tree, &node, backspace, Cursor::Unavailable).is_empty()
+                );
+                assert_eq!(input.content.text(), "é");
+            }
+            assert!(deliver(&mut input, &mut tree, &node, enter(), Cursor::Unavailable).is_empty());
+            assert_eq!(input.content.text(), "0.45");
+        }
+        text_state(&mut tree).select_all();
+        let commit = Event::InputMethod(iced_core::input_method::Event::Commit("0.620".into()));
+        assert_eq!(
+            deliver(&mut input, &mut tree, &node, commit, Cursor::Unavailable),
+            [Message::Changed(0.62)]
+        );
+        (input, node) = mount(0.62, 0.1, "high", &mut tree);
+        assert_eq!(
+            deliver(&mut input, &mut tree, &node, enter(), Cursor::Unavailable),
+            [Message::Submit]
+        );
+
+        text_state(&mut tree).select_range(2, 4);
+        tree.state.downcast_mut::<ModifierState>().increase_pressed = true;
+        (input, _) = mount(0.62, 0.1, "high", &mut tree);
+        assert_eq!(input.content.text(), "0.620");
+        assert_eq!(
+            text_state(&mut tree).cursor().selection(&Value::new("0.620")),
+            Some((2, 4))
+        );
+        (input, node) = mount(0.62, 0.1, "low", &mut tree);
+        assert_eq!(input.content.text(), "0.62");
+        assert!(!text_state(&mut tree).is_focused());
+        assert!(text_state(&mut tree).cursor().selection(&Value::new("0.62")).is_none());
+        assert!(!tree.state.downcast_ref::<ModifierState>().increase_pressed);
+        for event in [key(keyboard::key::Named::Space, Some("9"), false), enter()] {
+            assert!(deliver(&mut input, &mut tree, &node, event, Cursor::Unavailable).is_empty());
+        }
+        assert_eq!(input.content.text(), "0.62");
+        text_state(&mut tree).focus();
+        let trailing_zero = key(keyboard::key::Named::Space, Some("0"), false);
+        assert!(deliver(&mut input, &mut tree, &node, trailing_zero, Cursor::Unavailable).is_empty());
+        assert_eq!(input.content.text(), "0.620");
+        for (external, spelling) in [(0.62, "0.620"), (0.2, "0.2"), (0.62, "0.62")] {
+            (input, _) = mount(external, 0.1, "low", &mut tree);
+            assert_eq!(input.content.text(), spelling);
         }
     }
 
@@ -1615,6 +1703,13 @@ mod tests {
         assert!(input.valid(&0));
         assert!(input.valid(&100));
         assert!(!input.valid(&150));
+
+        let fractional = NumberInput::<f32, (), iced_widget::Theme, Renderer>::new(
+            &0.5, 0.0..=1.0, |_| (),
+        );
+        assert!(fractional.valid(&0.375));
+        assert!(!fractional.valid(&f32::NAN));
+        assert!(!fractional.valid(&f32::INFINITY));
     }
 
     #[test]

@@ -318,19 +318,18 @@ impl Component {
             })
             .fold(column![].spacing(7), |column, fact| {
                 column.push(
-                    container(
-                        button(fact.title)
-                            .on_press_maybe(
-                                model
-                                    .file_dialog_open_available(
-                                        fact,
-                                        crate::generated::FeatureId::Annotate,
-                                    )
-                                    .then_some(Message::DialogRequested(fact.stable_field_id)),
-                            )
-                            .style(crate::fluent_theme::button_secondary),
-                    )
-                    .id(format!("dialog.{}", fact.stable_field_id)),
+                    button(fact.title)
+                        .id(format!("dialog.{}", fact.stable_field_id))
+                        .focusable()
+                        .on_press_maybe(
+                            model
+                                .file_dialog_open_available(
+                                    fact,
+                                    crate::generated::FeatureId::Annotate,
+                                )
+                                .then_some(Message::DialogRequested(fact.stable_field_id)),
+                        )
+                        .style(crate::fluent_theme::button_secondary),
                 )
             });
         let setup: Element<'a, Message> = column![
@@ -374,12 +373,15 @@ impl Component {
             dialogs,
             model.annotation.snapshot.as_ref().filter(|snapshot| snapshot.legacysourceattached).map(|_| text("Legacy document attached to current image; historical source identity is unavailable.").size(12)),
             button("Open")
+                .id("annotation.open")
+                .focusable()
                 .on_press_maybe(
                     (settings_settled && model.annotation_open_available())
                         .then_some(Message::OpenRequested)
                 )
                 .style(crate::fluent_theme::button_secondary),
-            container(button("Reload saved annotations").on_press_maybe((settings_settled && model.annotation_save_available()).then_some(Message::LoadRequested))).id("annotation.load"),
+            button("Reload saved annotations").id("annotation.load").focusable()
+                .on_press_maybe((settings_settled && model.annotation_save_available()).then_some(Message::LoadRequested)),
             crate::view::workflow::primary_action(
                 crate::generated::FeatureId::Annotate,
                 model.primary_action_active(crate::generated::FeatureId::Annotate),

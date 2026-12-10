@@ -62,11 +62,11 @@ pub(super) fn view<'a>(
         .filter(|command| ui.is_some_and(|state| sidebar_available(state, *command)))
         .fold(grid(108.0, 2), |row, command| {
             row.push(
-                container(action_cell(
+                action_cell(
                     text(command_label(command)),
                     ui.is_some_and(|state| available && sidebar_available(state, command))
                         .then_some(Message::Sidebar(command)),
-                ))
+                )
                 .id(format!("annotation.command.{command:?}")),
             )
         });
@@ -100,10 +100,13 @@ pub(super) fn view<'a>(
                 object.splineknots.iter().enumerate().fold(
                     column![].spacing(4),
                     |row, (index, _)| {
-                        row.push(action_cell(
-                            text(format!("Knot {index}")),
-                            available.then_some(Message::SplineSelected(index as u16)),
-                        ))
+                        row.push(
+                            action_cell(
+                                text(format!("Knot {index}")),
+                                available.then_some(Message::SplineSelected(index as u16)),
+                            )
+                            .id(format!("annotation.knot.{index}")),
+                        )
                     },
                 )
             },
@@ -147,16 +150,13 @@ pub(super) fn view<'a>(
                     column![].spacing(4),
                     |row, (index, node)| {
                         let mut controls = grid(90.0, 2).push(
-                            iced::widget::container(
-                                button(text(format!("{} · {:?}", node.key, node.visibility)))
-                                    .focusable()
-                                    .width(Fill)
-                                    .on_press_maybe(
-                                        available
-                                            .then_some(Message::SkeletonSelected(index as u16)),
-                                    ),
-                            )
-                            .id(format!("annotation.joint.{index}")),
+                            button(text(format!("{} · {:?}", node.key, node.visibility)))
+                                .id(format!("annotation.joint.{index}"))
+                                .focusable()
+                                .width(Fill)
+                                .on_press_maybe(
+                                    available.then_some(Message::SkeletonSelected(index as u16)),
+                                ),
                         );
                         if let Some(first) = state
                             .editor
@@ -169,19 +169,17 @@ pub(super) fn view<'a>(
                                     || (edge.target == first && edge.source == second)
                             });
                             controls = controls.push(
-                                container(
-                                    button(if connected { "Disconnect" } else { "Connect" })
-                                        .focusable()
-                                        .width(Fill)
-                                        .on_press_maybe(available.then_some(
-                                            Message::SkeletonConnection {
-                                                first,
-                                                second,
-                                                connected: !connected,
-                                            },
-                                        )),
-                                )
-                                .id(format!("annotation.connection.{first}.{second}")),
+                                button(if connected { "Disconnect" } else { "Connect" })
+                                    .id(format!("annotation.connection.{first}.{second}"))
+                                    .focusable()
+                                    .width(Fill)
+                                    .on_press_maybe(available.then_some(
+                                        Message::SkeletonConnection {
+                                            first,
+                                            second,
+                                            connected: !connected,
+                                        },
+                                    )),
                             );
                         }
                         row.push(controls)

@@ -426,6 +426,7 @@ fn dispatch_number_input(
         value,
         selection_length,
         completed,
+        0,
     ) == 1
 }
 

@@ -564,23 +564,14 @@ impl Component {
                     LiveSource::VideoDevice => (VIDEO_DEVICE_ID, "Video device"),
                 };
                 choices.push(
-                    container(
-                        button(label)
-                            .focusable()
-                            .width(iced::Fill)
-                            .style(if source == self.source {
-                                crate::fluent_theme::button_primary
-                            } else {
-                                crate::fluent_theme::button_secondary
-                            })
-                            .on_press_maybe(
-                                (settings_edit_available
-                                    && !active
-                                    && model.live_snapshot.is_some())
-                                .then_some(Message::Source(source)),
-                            ),
+                    controls::selected_cell(
+                        id,
+                        label,
+                        source == self.source,
+                        (settings_edit_available && !active && model.live_snapshot.is_some())
+                            .then_some(Message::Source(source)),
                     )
-                    .id(id),
+                    .padding(button::DEFAULT_PADDING),
                 )
             },
         );
@@ -596,42 +587,39 @@ impl Component {
             .map(|c| &c.cadence.negotiated)
             .filter(|rate| rate.numerator > 0);
         let cap = draft.map(|s| &s.ratecap).filter(|rate| rate.numerator > 0);
-        let rate_button = |label: String, rate: SourceRate| {
+        let rate_button = |id: &'static str, label: String, rate: SourceRate| {
             let selected = cap.map_or(rate.numerator == 0, |cap| {
                 u64::from(cap.numerator) * u64::from(rate.denominator)
                     == u64::from(rate.numerator) * u64::from(cap.denominator)
             });
-            button(iced::widget::text(label))
-                .focusable()
-                .width(iced::Fill)
-                .style(if selected {
-                    crate::fluent_theme::button_primary
-                } else {
-                    crate::fluent_theme::button_secondary
-                })
-                .on_press_maybe(settings_edit_available.then_some(Message::Rate(rate)))
+            controls::selected_cell(
+                id,
+                iced::widget::text(label),
+                selected,
+                settings_edit_available.then_some(Message::Rate(rate)),
+            )
+            .padding(button::DEFAULT_PADDING)
         };
-        let mut rates = grid(95.0, 2).push(
-            container(rate_button(
-                "Source controlled".into(),
-                SourceRate {
-                    numerator: 0,
-                    denominator: 1,
-                },
-            ))
-            .id("live.rate.source"),
-        );
+        let mut rates = grid(95.0, 2).push(rate_button(
+            "live.rate.source",
+            "Source controlled".into(),
+            SourceRate {
+                numerator: 0,
+                denominator: 1,
+            },
+        ));
         if let Some(rate) = source_rate {
-            rates = rates.push(
-                container(rate_button(rate_label(rate), rate.clone())).id("live.rate.preferred"),
-            );
+            rates = rates.push(rate_button(
+                "live.rate.preferred",
+                rate_label(rate),
+                rate.clone(),
+            ));
             if let Some(denominator) = rate.denominator.checked_mul(2) {
                 let half = SourceRate {
                     numerator: rate.numerator,
                     denominator,
                 };
-                rates = rates
-                    .push(container(rate_button(rate_label(&half), half)).id("live.rate.half"));
+                rates = rates.push(rate_button("live.rate.half", rate_label(&half), half));
             }
         }
         let mut custom = iced::widget::text_input("FPS or fraction", &self.custom_rate);
@@ -675,20 +663,13 @@ impl Component {
                     InferenceArtifactKind::TensorRt => ("TensorRT", "live.engine.tensorrt"),
                 };
                 choices.push(
-                    container(
-                        button(name)
-                            .focusable()
-                            .width(iced::Fill)
-                            .style(if draft.is_some_and(|s| s.engine == engine) {
-                                crate::fluent_theme::button_primary
-                            } else {
-                                crate::fluent_theme::button_secondary
-                            })
-                            .on_press_maybe(
-                                settings_edit_available.then_some(Message::Engine(engine)),
-                            ),
+                    controls::selected_cell(
+                        id,
+                        name,
+                        draft.is_some_and(|s| s.engine == engine),
+                        settings_edit_available.then_some(Message::Engine(engine)),
                     )
-                    .id(id),
+                    .padding(button::DEFAULT_PADDING),
                 )
             });
         let mut options = column![
@@ -768,8 +749,10 @@ impl Component {
                         rates,
                         row![
                             custom,
-                            container(button("Set cap").on_press_maybe(apply_rate))
+                            button("Set cap")
                                 .id("live.rate.apply")
+                                .focusable()
+                                .on_press_maybe(apply_rate)
                         ]
                         .spacing(6),
                         status_text({
@@ -1009,33 +992,31 @@ impl Component {
             && capture.mode == LiveCaptureMode::Processing
             && !crop_pending
         {
-            workspace =
-                workspace.push(
-                    row![
-                        container(
-                            button("Edit crops").on_press_maybe(
-                                model
-                                    .live_crop_available(LiveCaptureMode::Processing)
-                                    .then_some(Message::BeginCrop),
-                            ),
-                        )
-                        .id("live.crop.begin"),
-                        container(button("Undo crop").on_press_maybe(
-                            model.live_undo_available().then_some(Message::UndoCrop)
-                        ))
+            workspace = workspace.push(
+                row![
+                    button("Edit crops")
+                        .id("live.crop.begin")
+                        .focusable()
+                        .on_press_maybe(
+                            model
+                                .live_crop_available(LiveCaptureMode::Processing)
+                                .then_some(Message::BeginCrop),
+                        ),
+                    button("Undo crop")
                         .id("live.crop.undo")
-                    ]
-                    .spacing(8),
-                );
+                        .focusable()
+                        .on_press_maybe(model.live_undo_available().then_some(Message::UndoCrop))
+                ]
+                .spacing(8),
+            );
         }
         if model.live_cancel_available() || crop_pending {
-            workspace =
-                workspace.push(
-                    container(button("Cancel").on_press_maybe(
-                        model.live_cancel_available().then_some(Message::CancelCrop),
-                    ))
-                    .id("live.crop.cancel"),
-                );
+            workspace = workspace.push(
+                button("Cancel")
+                    .id("live.crop.cancel")
+                    .focusable()
+                    .on_press_maybe(model.live_cancel_available().then_some(Message::CancelCrop)),
+            );
         }
         workspace = workspace.push(image);
         let mut display = column![
@@ -1629,6 +1610,26 @@ mod tests {
     use crate::generated::ApplicationIntentEndpoint;
 
     use iced::advanced::{Layout, layout, renderer::Headless, widget};
+    use iced::keyboard::{
+        self, Key,
+        key::{Code, Named},
+    };
+
+    fn key_press(key: Key, code: Code) -> iced::Event {
+        let text = match &key {
+            Key::Character(s) => Some(s.clone()),
+            _ => None,
+        };
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: keyboard::key::Physical::Code(code),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text,
+            repeat: false,
+        })
+    }
 
     #[derive(Default)]
     struct LiveControls {
@@ -1720,27 +1721,36 @@ mod tests {
         }
         fn visit_width(
             &mut self,
-            mut page: Element<'_, Message>,
+            page: Element<'_, Message>,
             focus_width: bool,
             width: f32,
         ) -> LiveControls {
+            let mut controls = LiveControls {
+                focus_width,
+                ..Default::default()
+            };
+            self.operate(page, width, &mut controls);
+            controls
+        }
+
+        fn operate(
+            &mut self,
+            mut page: Element<'_, Message>,
+            width: f32,
+            operation: &mut dyn widget::Operation,
+        ) {
             self.tree.diff(&mut page);
             let node = page.as_widget_mut().layout(
                 &mut self.tree,
                 &self.renderer,
                 &layout::Limits::new(iced::Size::ZERO, iced::Size::new(width, 1500.0)),
             );
-            let mut controls = LiveControls {
-                focus_width,
-                ..Default::default()
-            };
             page.as_widget_mut().operate(
                 &mut self.tree,
                 Layout::new(&node),
                 &self.renderer,
-                &mut controls,
+                operation,
             );
-            controls
         }
 
         pub(crate) fn pointer(
@@ -1817,6 +1827,26 @@ mod tests {
             }
             assert_eq!(messages.len(), 1, "one activation for {id}: {messages:?}");
             messages.pop().unwrap()
+        }
+
+        fn click_and_enter<'a>(
+            &mut self,
+            view: impl Fn() -> Element<'a, Message>,
+            id: &'static str,
+        ) -> [Message; 2] {
+            let pointer = self.click(view(), id);
+            self.operate(
+                view(),
+                self.width,
+                &mut widget::operation::focusable::focus(id.into()),
+            );
+            let mut keys = self.input(
+                &mut view(),
+                key_press(Key::Named(Named::Enter), Code::Enter),
+                |_| iced::Point::ORIGIN,
+            );
+            assert_eq!(keys.len(), 1, "keyboard activation of {id}");
+            [pointer, keys.pop().unwrap()]
         }
 
         fn assert_workspace(&mut self, page: Element<'_, Message>, picker: bool) {
@@ -3354,13 +3384,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn empty_catalog_rows_and_writer_failures_remain_inspectable() {
+    fn class_model() -> ApplicationModel {
         use crate::generated::*;
         let mut model = crate::view_model::test_support::bootstrapped();
-        let settings = crate::view::settings::installed_settings_model();
-        let mut component = Component::default();
-        let mut tree = LiveTree::new();
         let mut key = default_liveclassoverride().unwrap().key;
         key.name.value = "flower".into();
         key.catalog = 3;
@@ -3384,6 +3410,77 @@ mod tests {
                 okssigmas: vec![],
             },
         });
+        model
+    }
+
+    #[test]
+    fn typed_class_confidence_submits_the_preview_and_applies_it_once() {
+        use crate::generated::LiveEditDelivery;
+        let mut model = class_model();
+        let mut settings = crate::view::settings::installed_settings_model();
+        let mut editor = Component::default();
+        let mut mounted = LiveTree::new();
+        let open = mounted.click(
+            editor.view(&model, &settings, None, 1280.0),
+            "live.class.5.0",
+        );
+        editor.update(&model, &mut settings, open).unwrap();
+        mounted.operate(
+            editor.view(&model, &settings, None, 1280.0),
+            1280.0,
+            &mut widget::operation::focusable::focus("live.class.5.0.threshold.value".into()),
+        );
+        for event in [
+            key_press(Key::Character("7".into()), Code::Digit7),
+            key_press(Key::Named(Named::Enter), Code::Enter),
+            key_press(Key::Named(Named::Enter), Code::Enter),
+        ] {
+            let messages = mounted.input(
+                &mut editor.view(&model, &settings, None, 1280.0),
+                event,
+                |_| iced::Point::ORIGIN,
+            );
+            assert_eq!(messages.len(), 1);
+            editor
+                .update(&model, &mut settings, messages.into_iter().next().unwrap())
+                .unwrap();
+        }
+        let typed = editor.next_policy(&model).expect("submitted class preview");
+        assert_eq!(typed.delivery, LiveEditDelivery::Preview);
+        let classes::Mutation::LiveClassEdit(edit) = typed.mutation else {
+            panic!("class threshold")
+        };
+        let typed = edit.value.unwrap();
+        assert_eq!(Some(&typed.key), model.live_catalog_rows[0].key.as_ref());
+        assert_eq!(typed.threshold, 0.257);
+        editor.policy_sent(Some(11));
+        editor.policy_reply(11, true);
+        assert_eq!(
+            editor.next_policy(&model).unwrap().delivery,
+            LiveEditDelivery::Apply
+        );
+        editor.policy_sent(Some(12));
+        editor.policy_reply(12, true);
+        let snapshot = model.settings_snapshot.as_mut().unwrap();
+        snapshot.livepolicyversion += 1;
+        snapshot
+            .settingsstate
+            .workflows
+            .live
+            .policy
+            .classes
+            .push(typed);
+        editor.sync_policy(&model);
+        assert!(editor.next_policy(&model).is_none());
+    }
+
+    #[test]
+    fn empty_catalog_rows_and_writer_failures_remain_inspectable() {
+        use crate::generated::*;
+        let mut model = class_model();
+        let settings = crate::view::settings::installed_settings_model();
+        let mut component = Component::default();
+        let mut tree = LiveTree::new();
         for index in 1..6 {
             let mut page = model.live_catalog_rows[0].clone();
             page.cursor.row = index;
@@ -3484,18 +3581,9 @@ mod tests {
             assert!(classes.labels.iter().any(|label| label == caption));
         }
         // The focused summary retains its identity through a two-column reflow.
-        let key = iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter);
         let close = tree.input(
             &mut component.view(&model, &settings, None, 1280.0),
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                modified_key: key.clone(),
-                key,
-                physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::Enter),
-                location: iced::keyboard::Location::Standard,
-                modifiers: iced::keyboard::Modifiers::empty(),
-                text: None,
-                repeat: false,
-            }),
+            key_press(Key::Named(Named::Enter), Code::Enter),
             |_| iced::Point::ORIGIN,
         );
         assert_eq!(close.len(), 1);
@@ -3662,20 +3750,14 @@ mod tests {
             "live.class.5.0",
         );
         editor.update(&model, &mut settings, open).unwrap();
-        let key = iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp);
+        mounted.operate(
+            editor.view(&model, &settings, None, 1280.0),
+            1280.0,
+            &mut widget::operation::focusable::focus("live.class.5.0.threshold.value".into()),
+        );
         let inputs = mounted.input(
             &mut editor.view(&model, &settings, None, 1280.0),
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                modified_key: key.clone(),
-                key,
-                physical_key: iced::keyboard::key::Physical::Code(
-                    iced::keyboard::key::Code::ArrowUp,
-                ),
-                location: iced::keyboard::Location::Standard,
-                modifiers: iced::keyboard::Modifiers::empty(),
-                text: None,
-                repeat: false,
-            }),
+            key_press(Key::Named(Named::ArrowUp), Code::ArrowUp),
             |controls| bounds(controls, "live.class.5.0.threshold").center(),
         );
         let [change] = inputs.as_slice() else {
@@ -3992,19 +4074,152 @@ mod tests {
         );
         assert!(model.live_start_available(LiveSource::Screen));
         assert!(!model.live_start_available(LiveSource::VideoDevice));
-        component
-            .update(
-                &model,
-                &mut settings,
-                Message::Source(LiveSource::VideoDevice),
-            )
-            .unwrap();
+        let mut tree = LiveTree::new();
+        component.custom_rate = "60000/1001".into();
+        let view = || component.view(&model, &settings, None, 1280.0);
+        for input in tree.click_and_enter(view, "live.rate.apply") {
+            assert!(matches!(
+                input,
+                Message::Rate(SourceRate {
+                    numerator: 60000,
+                    denominator: 1001
+                })
+            ));
+        }
+        for input in tree.click_and_enter(view, "live.rate.source") {
+            assert!(matches!(
+                input,
+                Message::Rate(SourceRate {
+                    numerator: 0,
+                    denominator: 1
+                })
+            ));
+        }
+        for input in tree.click_and_enter(view, "live.engine.onnx") {
+            assert!(matches!(
+                input,
+                Message::Engine(InferenceArtifactKind::Onnx)
+            ));
+        }
+        for input in tree.click_and_enter(view, VIDEO_DEVICE_ID) {
+            assert!(matches!(input, Message::Source(LiveSource::VideoDevice)));
+            component.update(&model, &mut settings, input).unwrap();
+        }
         assert_eq!(component.source(), LiveSource::VideoDevice);
         model.live_snapshot.as_mut().unwrap().running = true;
         component
             .update(&model, &mut settings, Message::Source(LiveSource::Screen))
             .unwrap();
         assert_eq!(component.source(), LiveSource::VideoDevice);
+        let mut live = crate::view_model::test_support::screen_editing();
+        live.capture.cadence.source = SourceRate {
+            numerator: 60,
+            denominator: 1,
+        };
+        live.capture.previouscrop = Some(live.capture.committed.clone());
+        model.live_snapshot = Some(live);
+        let view = || component.view(&model, &settings, None, 1280.0);
+        for input in tree.click_and_enter(view, "live.crop.cancel") {
+            assert!(matches!(input, Message::CancelCrop));
+        }
+        model.live_snapshot.as_mut().unwrap().capture.mode = LiveCaptureMode::Processing;
+        let view = || component.view(&model, &settings, None, 1280.0);
+        for input in tree.click_and_enter(view, "live.crop.begin") {
+            assert!(matches!(input, Message::BeginCrop));
+        }
+        for input in tree.click_and_enter(view, "live.crop.undo") {
+            assert!(matches!(input, Message::UndoCrop));
+        }
+        for (id, d) in [("live.rate.preferred", 1), ("live.rate.half", 2)] {
+            for input in tree.click_and_enter(view, id) {
+                assert!(
+                    matches!(input, Message::Rate(rate) if rate.numerator == 60 && rate.denominator == d)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn adding_a_crop_retires_focus_before_the_new_selector_occupies_its_cell() {
+        let mut capture = crate::view_model::test_support::screen_editing().capture;
+        capture.maximumregions = 2;
+        capture.regions = vec![capture.committed.clone()];
+        let mut crop = None;
+        crop_editor::Editor::sync(&mut crop, Some(&capture));
+        let mut crop = crop.unwrap();
+        let mut picker = LiveTree::new();
+        let add = picker.click(crop.controls(&capture, true), "live.crop.add");
+        let Message::Crop(identity, edit @ CropEdit::Add) = add else {
+            panic!("add crop")
+        };
+        crop.edit(&identity, edit, &capture);
+        let enter = |picker: &mut LiveTree, crop: &crop_editor::Editor| {
+            picker.input(
+                &mut crop.controls(&capture, true),
+                key_press(Key::Named(Named::Enter), Code::Enter),
+                |_| iced::Point::ORIGIN,
+            )
+        };
+        assert!(enter(&mut picker, &crop).is_empty());
+        for (id, index) in [("live.crop.select.0", 0), ("live.crop.select.1", 1)] {
+            picker.operate(
+                crop.controls(&capture, true),
+                1020.0,
+                &mut widget::operation::focusable::focus(id.into()),
+            );
+            assert!(matches!(enter(&mut picker, &crop).as_slice(),
+                [Message::Crop(owner, CropEdit::Select(i))] if owner == &identity && *i == index));
+        }
+        picker.operate(
+            crop.controls(&capture, true),
+            1280.0,
+            &mut widget::operation::focusable::focus("live.crop.add".into()),
+        );
+        assert!(enter(&mut picker, &crop).is_empty());
+        let remove = picker.click(crop.controls(&capture, true), "live.crop.remove");
+        assert!(matches!(remove, Message::Crop(_, CropEdit::Remove)));
+    }
+
+    #[test]
+    fn region_toggles_submit_the_selected_crop_and_cutoff() {
+        use crate::generated::*;
+        let mut policy = crate::view::settings::installed_settings_model()
+            .draft
+            .unwrap()
+            .workflows
+            .live
+            .policy;
+        let mut region = default_livepolicyregion().unwrap();
+        region.id.value = 3;
+        region.allowcutoff = false;
+        policy.regions.push(region);
+        policy.crops = vec![LiveCropRule {
+            background: true,
+            savefalsepositives: false,
+        }];
+        let crops = [crate::view_model::test_support::screen_editing()
+            .capture
+            .committed];
+        let mut editor = regions::Editor::default();
+        editor.update(&policy, regions::Action::Select(3));
+        let view = || editor.view(&policy, &[], true, None, &crops);
+        let mut tree = LiveTree::new();
+        for input in tree.click_and_enter(view, "live.crop.0.background") {
+            assert!(
+                matches!(input, Message::Region(regions::Action::Crop(0, rule)) if !rule.background && !rule.savefalsepositives)
+            );
+        }
+        for input in tree.click_and_enter(view, "live.crop.0.save") {
+            assert!(
+                matches!(input, Message::Region(regions::Action::Crop(0, rule)) if rule.background && rule.savefalsepositives)
+            );
+        }
+        for input in tree.click_and_enter(view, "live.region.allow-cutoff") {
+            assert!(matches!(
+                input,
+                Message::Region(regions::Action::AllowCutoff(true))
+            ));
+        }
     }
 
     #[test]

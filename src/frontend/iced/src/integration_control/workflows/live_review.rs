@@ -73,6 +73,8 @@ pub(crate) enum Stage {
     MaskFront,
     MaskBack,
     MaskRestored,
+    TypedThreshold,
+    RestoreThreshold,
     Threshold,
     Reset,
     ResetClick,
@@ -215,6 +217,8 @@ pub(crate) enum Stage {
     ReviewPick,
     ReviewPickPoint,
     ReviewColor,
+    TypedReviewOpacity,
+    RestoreReviewOpacity,
     ReviewDetails,
     ReviewOuterMinus,
     ReviewOuterPlus,
@@ -307,6 +311,8 @@ pub(in crate::integration_control) struct State {
     mark_text: bool,
     after: Option<Stage>,
     field: Option<(String, usize)>,
+    original_scalar: f32,
+    original_review_inverted: bool,
     fraction: Option<f32>,
     gesture: Option<[(f32, f32); 2]>,
     expected: Option<VisualFrame>,
@@ -318,8 +324,15 @@ pub(in crate::integration_control) struct State {
     zoom_capture: Option<LiveFrameGeometry>,
 }
 impl State {
-    fn field(&mut self, value: u32, old: u32) {
+    fn field(&mut self, value: impl ToString, old: impl ToString) {
         self.field = Some((value.to_string(), old.to_string().len()));
+    }
+    fn fractional_edit(&self) -> f32 {
+        if self.original_scalar == 0.37 {
+            0.63
+        } else {
+            0.37
+        }
     }
     fn input(
         &mut self,
@@ -609,6 +622,27 @@ impl State {
                         .classes
                         .first()
                         .is_some_and(|c| c.maskorder == 0) =>
+            {
+                self.original_scalar = live.policy.classes[0].threshold;
+                self.field(self.fractional_edit(), self.original_scalar);
+                (format!("{}.maximum", self.class_id), TypedThreshold)
+            }
+            TypedThreshold
+                if ready
+                    && decision.is_some_and(|d| d.threshold == self.fractional_edit())
+                    && live.policy.classes.first().is_some_and(|c| {
+                        c.threshold == self.fractional_edit() && c.maximumdetections == 0
+                    }) =>
+            {
+                self.field(self.original_scalar, self.fractional_edit());
+                (format!("{}.maximum", self.class_id), RestoreThreshold)
+            }
+            RestoreThreshold
+                if ready
+                    && decision.is_some_and(|d| d.threshold == self.original_scalar)
+                    && live.policy.classes.first().is_some_and(|c| {
+                        c.threshold == self.original_scalar && c.maximumdetections == 0
+                    }) =>
             {
                 driver.phase = phase(Threshold);
                 return Task::none();
@@ -1469,6 +1503,29 @@ impl State {
                 (workspace.into(), ReviewColor)
             }
             ReviewColor if annotation.is_some_and(|s| s.assist.swatch.is_some()) => {
+                let assist = &annotation.unwrap().assist;
+                self.original_scalar = assist.opacity;
+                self.original_review_inverted = assist.inverted;
+                self.field(self.fractional_edit(), self.original_scalar);
+                (format!("{review}.inverted"), TypedReviewOpacity)
+            }
+            TypedReviewOpacity
+                if annotation.is_some_and(|a| {
+                    a.assist.opacity == self.fractional_edit()
+                        && a.assist.inverted == self.original_review_inverted
+                        && a.ui.scene.objects.len() == self.objects
+                }) =>
+            {
+                self.field(self.original_scalar, self.fractional_edit());
+                (format!("{review}.inverted"), RestoreReviewOpacity)
+            }
+            RestoreReviewOpacity
+                if annotation.is_some_and(|a| {
+                    a.assist.opacity == self.original_scalar
+                        && a.assist.inverted == self.original_review_inverted
+                        && a.ui.scene.objects.len() == self.objects
+                }) =>
+            {
                 (format!("{review}.color"), ReviewDetails)
             }
             ReviewDetails if annotation.is_some_and(|s| s.assist.recipe.color.enabled) => {
@@ -2153,6 +2210,11 @@ impl State {
                     value,
                     *length as u32,
                     &callback,
+                    match self.after {
+                        Some(Stage::TypedThreshold | Stage::RestoreThreshold) => -1,
+                        Some(Stage::TypedReviewOpacity | Stage::RestoreReviewOpacity) => 1,
+                        _ => 0,
+                    },
                 )
             } else {
                 let physical = capture_probe_js(id);

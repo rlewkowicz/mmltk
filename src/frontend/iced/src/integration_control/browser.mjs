@@ -1497,24 +1497,38 @@ function integrationKey(canvas, type, key, code, control, shift) {
   return Number(accepted) + Number(event.defaultPrevented);
 }
 
+function integrationKeyPress(canvas, name, code, control = false, shift = false) {
+  // Winit reports modifier changes after their key event. Press modifiers
+  // first so the following shortcut observes them.
+  try {
+    if (control) integrationKey(canvas, 'keydown', 'Control', 'ControlLeft', true, false);
+    if (shift) integrationKey(canvas, 'keydown', 'Shift', 'ShiftLeft', control, true);
+    integrationKey(canvas, 'keydown', name, code, control, shift);
+    integrationKey(canvas, 'keyup', name, code, control, shift);
+  } finally {
+    if (shift) integrationKey(canvas, 'keyup', 'Shift', 'ShiftLeft', control, false);
+    if (control) integrationKey(canvas, 'keyup', 'Control', 'ControlLeft', false, false);
+  }
+}
+
 export function mmltkIntegrationCancelNumberEdit() {
   integrationDriver?.numberEdit?.complete(false);
 }
 
-export function mmltkIntegrationReplaceNumber(x, y, value, selectionLength, completed) {
+export function mmltkIntegrationReplaceNumber(x, y, value, selectionLength, completed, tabDirection = 0) {
   if (typeof value !== 'string' || !Number.isInteger(selectionLength) || selectionLength < 0) return 0;
   const complete = typeof completed === 'function'
     ? integrationCompletion(success => completed(success === true)) : undefined;
   const finish = complete
     ? success => integrationFrame(() => integrationFrame(() => complete(success))) : undefined;
-  return integrationNumberEdit(x, y, value, selectionLength, finish);
+  return integrationNumberEdit(x, y, value, selectionLength, finish, tabDirection);
 }
 
 export function mmltkIntegrationPasteNumber(x, y, completed) {
   return integrationNumberEdit(x, y, undefined, 0, completed);
 }
 
-function integrationNumberEdit(x, y, value, selectionLength, completed) {
+function integrationNumberEdit(x, y, value, selectionLength, completed, tabDirection = 0) {
   if (!integrationDriver || !Number.isFinite(x) || !Number.isFinite(y)) {
     completed?.(false);
     return 0;
@@ -1582,8 +1596,13 @@ function integrationNumberEdit(x, y, value, selectionLength, completed) {
     const pointerEvents = [
       integrationPointer(rect, x, y, 'pointermove', 0),
       integrationPointer(rect, x, y, 'pointerdown', 1),
-      integrationPointer(rect, x, y, 'pointerup', 0),
     ];
+    if (tabDirection) {
+      // Focus the measured neighbor on press. Releasing outside keeps a
+      // checkbox's value intact and leaves the pointer clear of both controls.
+      pointerEvents.push(integrationPointer(rect, -1, y, 'pointermove', 1));
+    }
+    pointerEvents.push(integrationPointer(rect, tabDirection ? -1 : x, y, 'pointerup', 0));
     const pointerResult = pointerEvents.reduce(
       (total, event) => total + Number(canvas.dispatchEvent(event)) + Number(event.defaultPrevented),
       0,
@@ -1598,7 +1617,7 @@ function integrationNumberEdit(x, y, value, selectionLength, completed) {
       d: '0',
     });
     observeKeyStage('awaiting-control-down', pointerResult);
-    frame(() => {
+    const selectAndType = () => {
       let keyResult = key('keydown', 'Control', 'ControlLeft', true);
       observeKeyStage('control-down', keyResult);
       frame(() => {
@@ -1642,12 +1661,27 @@ function integrationNumberEdit(x, y, value, selectionLength, completed) {
               c: value ?? 'clipboard',
               d: String(selectionLength),
             });
-            editing.complete(true);
+            if (tabDirection) {
+              frame(() => {
+                integrationKeyPress(canvas, 'Enter', 'Enter');
+                editing.complete(true);
+              });
+            } else {
+              editing.complete(true);
+            }
           };
           frame(enter);
         });
       });
-    });
+    };
+    if (tabDirection) {
+      frame(() => {
+        integrationKeyPress(canvas, 'Tab', 'Tab', false, tabDirection < 0);
+        frame(selectAndType);
+      });
+    } else {
+      frame(selectAndType);
+    }
   }));
   return 1;
 }
@@ -1997,18 +2031,8 @@ export function mmltkIntegrationStatusExercise(stage, measured, focused, callbac
   const move = (r, fx, fy) => { const [x,y] = point(r,fx,fy); canvas.dispatchEvent(integrationPointer(css,x,y,'pointermove',0)); };
   const click = r => { const [x,y] = point(r); return mmltkIntegrationClick(x,y) > 0; };
   const key = (name, shift = false, control = false) => {
-    // Winit reports changed modifiers after the triggering key. Establish
-    // them with their own press before delivering the actual shortcut.
     const code = name === ' ' ? 'Space' : /^[a-z]$/i.test(name) ? `Key${name.toUpperCase()}` : name;
-    try {
-      if (control) integrationKey(canvas,'keydown','Control','ControlLeft',true,false);
-      if (shift) integrationKey(canvas,'keydown','Shift','ShiftLeft',control,true);
-      integrationKey(canvas,'keydown',name,code,control,shift);
-      integrationKey(canvas,'keyup',name,code,control,shift);
-    } finally {
-      if (shift) integrationKey(canvas,'keyup','Shift','ShiftLeft',control,false);
-      if (control) integrationKey(canvas,'keyup','Control','ControlLeft',false,false);
-    }
+    integrationKeyPress(canvas, name, code, control, shift);
     report({event:'integration.status.key',control:'status.panel',detail:name,
       a:String(Number(control)),b:String(Number(shift)),c:code});
   };
