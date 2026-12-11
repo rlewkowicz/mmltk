@@ -213,9 +213,7 @@ void write_sample(Job& job, Lane& lane, std::size_t worker, const common::system
   for (std::size_t p = 0; p < authored.size(); ++p) {
    const auto& object = *authored[p];
    const auto runs = pixels.masks[positives.size() + p];
-   if (!runs || runs->empty()) continue;
-   const auto box = object.Instance().box;
-   const auto shape = geometry.Project({box[0], box[1], box[2], box[3]}, std::span<const data::RLEPair>{*runs}, {}, 0);
+   const auto shape = LiveTrainingSample::ProjectAuthored(object, geometry, runs);
    if (!shape) continue;
    labels.push_back(data::directory::object({.name = segment.catalog.catalog->names()[object.class_reference], .box = shape->box, .area = shape->area, .mask = std::span<const data::RLEPair>{*runs}}));
    origins.push_back({{"line", labels.size()}, {"authored_layer", object.layer.value}});

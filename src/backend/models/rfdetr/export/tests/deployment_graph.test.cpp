@@ -803,6 +803,7 @@ Json compare_physical_outputs(const std::map<std::string, torch::Tensor>& actual
  REQUIRE(boxes.sizes() == expected_boxes.sizes());
  REQUIRE(logits.sizes() == expected_logits.sizes());
  REQUIRE(boxes.size(0) == 1);
+ // CLEANUP-IGNORE: The box and logit outputs independently require finite values before geometric assignment; continuation compares different tensor semantics.
  REQUIRE(torch::isfinite(boxes).all().item<bool>());
  REQUIRE(torch::isfinite(logits).all().item<bool>());
  // TopK tie order differs between CPU and CUDA. Match the unordered query
@@ -938,6 +939,12 @@ Json engine_ap(const rf::EvaluationDatasetOwner& evaluator) {
  }
  return result;
 }
+void run_probe_lane(mmltk::backend::ml::runtime::RuntimeBackend& lane, const torch::Tensor& input, std::span<mmltk::backend::ml::runtime::RuntimeTensorBuffer> outputs, cudaStream_t stream) {
+ const auto& binding = lane.model_info().input;
+ auto receipt = lane.Run({input.data_ptr(), input.nbytes(), binding.shape, binding.element_type}, outputs, {}, {}, {});
+ REQUIRE(cudaStreamSynchronize(stream) == cudaSuccess);
+ lane.ReleaseAfterCompletion(std::move(receipt));
+}
 std::map<std::string, torch::Tensor> run_engine_probe(const std::shared_ptr<mmltk::backend::ml::runtime::TensorRtEngine>& engine, const torch::Tensor& host) {
  namespace runtime = mmltk::backend::ml::runtime;
  auto stream = mmltk::backend::ml::cuda::getStreamFromPool(false, 0);
@@ -957,9 +964,7 @@ std::map<std::string, torch::Tensor> run_engine_probe(const std::shared_ptr<mmlt
   tensors.push_back(torch::empty(at::IntArrayRef(output.shape.extents.data(), output.shape.rank), input.options()));
   buffers.push_back({tensors.back().data_ptr(), tensors.back().nbytes(), output.shape, output.element_type});
  }
- auto receipt = lane->Run({input.data_ptr(), input.nbytes(), metadata.input.shape, metadata.input.element_type}, buffers, {}, {}, {});
- REQUIRE(cudaStreamSynchronize(stream.stream()) == cudaSuccess);
- lane->ReleaseAfterCompletion(std::move(receipt));
+ run_probe_lane(*lane, input, buffers, stream.stream());
  std::map<std::string, torch::Tensor> results;
  for (std::size_t i = 0; i < tensors.size(); ++i) results.emplace(metadata.outputs[i].name, tensors[i].cpu());
  REQUIRE(lane->Close() == runtime::kRuntimeSuccess);
@@ -1092,9 +1097,7 @@ void check_engine_archive(const fs::path& graph_path, const fs::path& engine_pat
   auto host_input = normalized_row(held, side, i);
   auto input = torch::empty(host_input.sizes(), torch::TensorOptions().device(torch::kCUDA).dtype(torch::kFloat32));
   REQUIRE(cudaMemcpyAsync(input.data_ptr(), host_input.data_ptr(), input.nbytes(), cudaMemcpyHostToDevice, stream.stream()) == cudaSuccess);
-  auto receipt = lane->Run({input.data_ptr(), input.nbytes(), metadata.input.shape, metadata.input.element_type}, buffers, {}, {}, {});
-  REQUIRE(cudaStreamSynchronize(stream.stream()) == cudaSuccess);
-  lane->ReleaseAfterCompletion(std::move(receipt));
+  run_probe_lane(*lane, input, buffers, stream.stream());
   std::map<std::string, torch::Tensor> host;
   for (const auto& [name, tensor] : values) host.emplace(name, tensor.cpu());
   const auto id = samples.at(i).at("image_id").get<std::int64_t>();

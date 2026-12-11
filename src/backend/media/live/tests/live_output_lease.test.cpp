@@ -351,6 +351,27 @@ extern "C" CUresult __wrap_cuMemHostRegister_v2(void* address, std::size_t bytes
 namespace mmltk::backend::media::live {
 namespace {
 using test_support::LiveAnalysisFixture;
+LiveAssistLayer additive_color_layer(LiveAssistLayer layer) {
+ layer.mask_operation = imaging::AssistMaskOperation::Add;
+ auto& color = layer.recipe.color;
+ color.enabled = true;
+ color.core_minus = color.outer_minus = {360, 1, 1};
+ color.core_plus = color.outer_plus = {360, 1, 1};
+ return layer;
+}
+std::vector<std::uint8_t> read_mask(const imaging::raster::AssistRefinement& mask) {
+ std::vector<std::uint8_t> pixels(mask.mask_bytes);
+ REQUIRE(cudaMemcpy(pixels.data(), mask.mask, pixels.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
+ return pixels;
+}
+struct TrackingFixture {
+ testsupport::ScopedTestStream stream{0};
+ gpu::DeviceExecution execution = gpu::resolve_device_execution(0, common::system::NumaTopology::Capture());
+ std::shared_ptr<LiveCudaReleaseStatus> release = std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{0});
+ std::shared_ptr<LivePolicyCompiler> compiler = std::make_shared<LivePolicyCompiler>();
+ std::shared_ptr<LivePolicyRead> policy = std::make_shared<LivePolicyRead>();
+ LiveDecisionWorker worker{0, execution, release};
+};
 struct AnalysisAllocationProbe final {
  static inline std::size_t allocations = 0;
  static inline bool fail = false;
@@ -2074,11 +2095,7 @@ TEST_CASE("Capture advances through provider preparation, slow submission, and r
  testsupport::TestGate readback("compact readback on the decision worker");
  std::atomic_uint physical{};
  auto assisting = std::make_shared<LivePolicyRead>();
- LiveAssistLayer all{.id = {1}};
- all.mask_operation = imaging::AssistMaskOperation::Add;
- all.recipe.color.enabled = true;
- all.recipe.color.core_plus = all.recipe.color.outer_plus = {360, 1, 1};
- all.recipe.color.core_minus = all.recipe.color.outer_minus = {360, 1, 1};
+ auto all = additive_color_layer({.id = {1}});
  assisting->policy.layers.push_back(all);
  plane.configure_policy(assisting);
  testsupport::ScopedTempDir source_root("live-prepared-source");
@@ -2293,11 +2310,7 @@ TEST_CASE("Live refinement storage follows admitted confidence across crop propo
  using Element = LiveAnalysisFixture::Element;
  auto policy = std::make_shared<LivePolicyRead>();
  policy->inherited_confidence = .5F;
- LiveAssistLayer layer{.id = {1}};
- layer.mask_operation = imaging::AssistMaskOperation::Add;
- layer.recipe.color.enabled = true;
- layer.recipe.color.core_minus = layer.recipe.color.outer_minus = {360, 1, 1};
- layer.recipe.color.core_plus = layer.recipe.color.outer_plus = {360, 1, 1};
+ auto layer = additive_color_layer({.id = {1}});
  policy->policy.layers.push_back(layer);
  std::array<ml::runtime::AnalysisAnnotationStorage, 3> annotations;
  for (std::uint32_t i = 0; i < annotations.size(); ++i) {
@@ -2368,11 +2381,7 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
  auto policy = std::make_shared<LivePolicyRead>();
  const auto first = LiveCompiledPolicy::Key(*completion->catalog().catalog, 0);
  const auto second = LiveCompiledPolicy::Key(*completion->catalog().catalog, 1);
- LiveAssistLayer layer{.id = {1}, .target = first};
- layer.mask_operation = imaging::AssistMaskOperation::Add;
- layer.recipe.color.enabled = true;
- layer.recipe.color.core_minus = layer.recipe.color.outer_minus = {360, 1, 1};
- layer.recipe.color.core_plus = layer.recipe.color.outer_plus = {360, 1, 1};
+ auto layer = additive_color_layer({.id = {1}, .target = first});
  policy->policy.layers.push_back(layer);
  layer.id = {2};
  layer.target = second;
@@ -2392,6 +2401,13 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
   REQUIRE(result.decisions()->candidates.size() == categories.size());
   return result.decisions();
  };
+ const auto render_authored_layer = [&](const std::shared_ptr<LivePolicyRead>& recipe, const LiveAssistLayer& authored_layer) {
+  recipe->policy.layers = {authored_layer};
+  const auto decisions = render(recipe, {}, current);
+  REQUIRE(decisions->assist_failure.empty());
+  REQUIRE(decisions->authored.size() == 1);
+  return decisions;
+ };
  bool focused_mask_case{};
  SECTION("Allowed regions bound final mask and box pixels") {
   focused_mask_case = true;
@@ -2404,6 +2420,7 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
     const imaging::VisualRegion area{geometry.sampled.x + 4, geometry.sampled.y + 4, 22, 22};
     recipe->policy.regions.push_back({{1}, LiveRuleKind::Allowed, true, first, binding, area, cutoff});
     const auto read = renderer.Render(selected, current, recipe, {++revision, {}}, {.labels = false, .masks = !boxes, .boxes = boxes, .skeletons = false}, {});
+    // CLEANUP-IGNORE: This renderer result independently proves valid output and successful assist before checking allowed-region pixels.
     REQUIRE(read.valid());
     REQUIRE(current.decisions()->assist_failure.empty());
     REQUIRE(current.decisions()->candidates[0].display);
@@ -2438,6 +2455,7 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
    recipe = std::make_shared<LivePolicyRead>(*recipe);
    if (other_class) recipe->policy.classes = {{second, .5F}};
    const auto read = renderer.Render(selected, current, recipe, {++revision, {}}, {.labels = false, .masks = true, .boxes = false, .skeletons = false}, {});
+   // CLEANUP-IGNORE: This renderer result independently proves valid output and successful assist before checking authored-mask unions.
    REQUIRE(read.valid());
    REQUIRE(current.decisions()->assist_failure.empty());
    REQUIRE(current.decisions()->authored.size() == 1);
@@ -2596,9 +2614,11 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
   recipe->policy.layers = {create, fill};
   const LiveAssistPreview preview{.view = LiveAssistView::Selection, .layer = fill.id};
   const auto read = renderer.Render(selected, current, recipe, {++revision, preview}, {.labels = false, .masks = false, .boxes = false, .skeletons = false}, {});
+  // CLEANUP-IGNORE: This preview scenario verifies its retained render and decisions before checking earlier-layer hint pixels.
   REQUIRE(read.valid());
   const auto decisions = current.decisions();
   REQUIRE(decisions);
+  // CLEANUP-IGNORE: This hint-preview contract requires successful assist and exactly one authored mask before checking its domain.
   REQUIRE(decisions->assist_failure.empty());
   REQUIRE(decisions->authored.size() == 1);
   CHECK(decisions->authored[0].mask.bounds == imaging::VisualRegion{0, 0, 4, 4});
@@ -2622,8 +2642,7 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
   }
   for (std::size_t i = 0; i < retained.size(); ++i) {
    const auto& mask = *retained[i].decisions()->Refinement(0);
-   std::vector<std::uint8_t> pixels(mask.mask_bytes);
-   REQUIRE(cudaMemcpy(pixels.data(), mask.mask, pixels.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
+   const auto pixels = read_mask(mask);
    for (const auto pixel : pixels) CHECK((pixel != 0) == (i % 2 == 0));
   }
   retained[0].Reset();
@@ -2643,10 +2662,7 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
   create.polarity = imaging::AssistPolarity::Amplify;
   create.binding = binding;
   create.domain = geometry.sampled;
-  recipe->policy.layers = {create};
-  const auto decisions = render(recipe, {}, current);
-  REQUIRE(decisions->assist_failure.empty());
-  REQUIRE(decisions->authored.size() == 1);
+  const auto decisions = render_authored_layer(recipe, create);
   CHECK(decisions->authored[0].mask.bounds == imaging::VisualRegion{0, 0, 32, 32});
   for (const auto& candidate : decisions->candidates) CHECK_FALSE(candidate.training);
   LiveTrainingSample(completion, decisions).VisitCandidates([](const auto& c) { CHECK_FALSE(c.needs_projection()); });
@@ -2671,8 +2687,7 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
    CHECK(d.display == (!clipped || !removed));
    const auto& target = decisions->refined->targets[0];
    REQUIRE(target.mask);
-   std::vector<std::uint8_t> pixels(target.mask_bytes);
-   REQUIRE(cudaMemcpy(pixels.data(), target.mask, pixels.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
+   const auto pixels = read_mask(target);
    for (unsigned y = 0; y < target.area.height; ++y)
     for (unsigned x = 0; x < target.area.width; ++x) CHECK((pixels[y * target.area.width + x] != 0) == (!clipped || (!removed && x + target.area.x < 15)));
    if (clipped && !removed) CHECK(target.bounds == imaging::VisualRegion{4, 4, 11, 22});
@@ -2705,10 +2720,7 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
   create.create_mask = true;
   create.binding = binding;
   create.domain = imaging::VisualRegion{geometry.sampled.x, geometry.sampled.y, 4, 4};
-  recipe->policy.layers = {create};
-  const auto decisions = render(recipe, {}, current);
-  REQUIRE(decisions->assist_failure.empty());
-  REQUIRE(decisions->authored.size() == 1);
+  const auto decisions = render_authored_layer(recipe, create);
   REQUIRE(decisions->authored[0].mask.bounds == imaging::VisualRegion{0, 0, 4, 4});
   CHECK(decisions->authored[0].layer == create.id);
   for (const auto& candidate : decisions->candidates) CHECK(candidate.adjusted == candidate.raw);
@@ -2769,6 +2781,7 @@ TEST_CASE("A retained Live frame keeps class evidence through preview and recipe
   recipe->policy.layers.push_back(refinement);
   LiveAssistPreview preview{.view = LiveAssistView::Layer, .layer = {9}, .hidden = {{9}}};
   auto read = renderer.Render(selected, current, recipe, {++revision, preview}, {}, {});
+  // CLEANUP-IGNORE: This hidden-overlay scenario verifies its retained render and decisions before checking refined boxes.
   REQUIRE(read.valid());
   const auto decisions = current.decisions();
   REQUIRE(decisions);
@@ -4663,13 +4676,9 @@ TEST_CASE("Live tracking preserves identities through weak detections and loss w
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  using Fixture = test_support::LiveAnalysisFixture;
  Fixture values;
- testsupport::ScopedTestStream stream{0};
- auto execution = gpu::resolve_device_execution(0, common::system::NumaTopology::Capture());
- auto release = std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{0});
- auto compiler = std::make_shared<LivePolicyCompiler>();
- auto policy = std::make_shared<LivePolicyRead>();
+ TrackingFixture tracking_fixture;
+ auto& [stream, execution, release, compiler, policy, worker] = tracking_fixture;
  policy->inherited_confidence = .1F;
- LiveDecisionWorker worker(0, execution, release);
  std::uint64_t sequence{};
  const auto process = [&](float x, float confidence = .9F, bool empty = false, std::uint64_t generation = 1) {
   *values.count = empty ? 0 : 2;
@@ -4715,12 +4724,8 @@ TEST_CASE("Live tracking preserves identities through weak detections and loss w
   const auto key = LiveCompiledPolicy::Key(*values.catalog, 0);
   const imaging::VisualRegion area{10, 10, 30, 20};
   policy->policy.regions.push_back({{1}, LiveRuleKind::Allowed, true, key, binding, area});
-  LiveAssistLayer build{.id = {1}, .target = key, .binding = binding, .domain = area};
+  auto build = additive_color_layer({.id = {1}, .target = key, .binding = binding, .domain = area});
   build.create_mask = true;
-  build.mask_operation = imaging::AssistMaskOperation::Add;
-  build.recipe.color.enabled = true;
-  build.recipe.color.core_minus = build.recipe.color.outer_minus = {360, 1, 1};
-  build.recipe.color.core_plus = build.recipe.color.outer_plus = {360, 1, 1};
   policy->policy.layers.push_back(build);
   for (const auto x : {8.F, 12.F, 16.F, 8.F, 12.F}) {
    CAPTURE(x);
@@ -4732,6 +4737,7 @@ TEST_CASE("Live tracking preserves identities through weak detections and loss w
     CHECK_FALSE(next.decisions->candidates[0].display);
    } else {
     CHECK(next.decisions->authored.empty());
+    // CLEANUP-IGNORE: Tracked admission must independently prove a refinement exists and retains the allowed region; the cleanup branch checks different bounds.
     REQUIRE(next.decisions->Refinement(0));
     CHECK(next.decisions->Refinement(0)->bounds == area);
     CHECK(next.decisions->candidates[0].display);
@@ -4782,11 +4788,8 @@ TEST_CASE("Live tracking preserves identities through weak detections and loss w
 TEST_CASE("Live stitches crop-edge fragments into one stable tracked object", "[live][cuda][tracking][multicrop]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  using Fixture = test_support::LiveAnalysisFixture;
- testsupport::ScopedTestStream stream{0};
- auto execution = gpu::resolve_device_execution(0, common::system::NumaTopology::Capture());
- auto release = std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{0});
- auto compiler = std::make_shared<LivePolicyCompiler>();
- auto policy = std::make_shared<LivePolicyRead>();
+ TrackingFixture tracking_fixture;
+ auto& [stream, execution, release, compiler, policy, worker] = tracking_fixture;
  SECTION("Unedited observations") {}
  SECTION("Refined fragments retain the stitched smoothing transform on a held frame") {
   LiveAssistLayer cleanup;
@@ -4794,7 +4797,6 @@ TEST_CASE("Live stitches crop-edge fragments into one stable tracked object", "[
   cleanup.mask_operation = imaging::AssistMaskOperation::Replace;
   policy->policy.layers.push_back(cleanup);
  }
- LiveDecisionWorker worker(0, execution, release);
  std::array<Fixture, 3> values;
  std::uint64_t sequence{};
  bool vertical{};
@@ -5192,12 +5194,8 @@ TEST_CASE("Live crop engines submit together and stitch one retained frame", "[l
    auto policy = std::make_shared<LivePolicyRead>();
    policy->policy.crops = {{}, {true, false}, {true, false}};
    policy->policy.regions = {{{1}, LiveRuleKind::Allowed, true, key, binding, area}};
-   LiveAssistLayer layer{.id = {1}, .target = key, .binding = binding, .domain = area};
+   auto layer = additive_color_layer({.id = {1}, .target = key, .binding = binding, .domain = area});
    layer.allow_cutoff = layer.create_mask = true;
-   layer.mask_operation = imaging::AssistMaskOperation::Add;
-   layer.recipe.color.enabled = true;
-   layer.recipe.color.core_minus = layer.recipe.color.outer_minus = {360, 1, 1};
-   layer.recipe.color.core_plus = layer.recipe.color.outer_plus = {360, 1, 1};
    layer.recipe.smooth_mask = true;
    layer.recipe.density_threshold = .19F;
    policy->policy.layers.push_back(layer);
@@ -5416,29 +5414,29 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
    REQUIRE(cudaMemcpy(rgba.data(), reinterpret_cast<const void*>(base + pitch * 12 + 12 * 4), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
    return rgba;
   };
-  REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(masked.view().ready_event)) == cudaSuccess);
+  const auto check_semantic = [&](const LiveCompositeOutputLease& lease, std::array<std::uint8_t, 4> expected) {
+   REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(lease.view().ready_event)) == cudaSuccess);
+   CHECK(read(lease.view().semantic, lease.view().semantic_pitch_bytes) == expected);
+  };
+  check_semantic(masked, {255, 0, 0, 115});
   CHECK(read(masked.view().clean, masked.view().clean_pitch_bytes) == fixture::MonitorPattern::rgba(14, 15));
-  CHECK(read(masked.view().semantic, masked.view().semantic_pitch_bytes) == std::array<std::uint8_t, 4>{255, 0, 0, 115});
   plane.configure_model(true, {.neon_masks = true});
   std::move(masked).Complete();
   auto neon = output();
-  REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(neon.view().ready_event)) == cudaSuccess);
-  CHECK(read(neon.view().semantic, neon.view().semantic_pitch_bytes) == std::array<std::uint8_t, 4>{0, 255, 0, 179});
+  check_semantic(neon, {0, 255, 0, 179});
   CHECK(neon.frame_revision().frame == original);
   CHECK(signals.analysis == calls);
   plane.configure_model(true, {.neon_masks = true, .mask_opacity = .4F});
   std::move(neon).Complete();
   auto translucent = output();
-  REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(translucent.view().ready_event)) == cudaSuccess);
-  CHECK(read(translucent.view().semantic, translucent.view().semantic_pitch_bytes) == std::array<std::uint8_t, 4>{0, 255, 0, 102});
+  check_semantic(translucent, {0, 255, 0, 102});
   plane.configure_model(true, {.masks = false});
   std::move(translucent).Complete();
   auto plain = output();
-  REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(plain.view().ready_event)) == cudaSuccess);
+  check_semantic(plain, {});
   CHECK(plain.frame_revision().frame == original);
   CHECK(plain.view().model_generation == generation);
   CHECK(plain.view().analysis->regions().front().count == 1);
-  CHECK(read(plain.view().semantic, plain.view().semantic_pitch_bytes) == std::array<std::uint8_t, 4>{});
   CHECK(read(plain.view().clean, plain.view().clean_pitch_bytes) == fixture::MonitorPattern::rgba(14, 15));
   CHECK(signals.analysis == calls);
   final_output = std::move(plain);

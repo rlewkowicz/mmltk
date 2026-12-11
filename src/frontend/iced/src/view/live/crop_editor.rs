@@ -703,26 +703,7 @@ mod tests {
         };
         capture.maximumcrop = capture.sourceextent.clone();
         capture.maximumregions = 16;
-        capture.regions = vec![
-            VisualRegion {
-                x: 744,
-                y: 274,
-                width: 432,
-                height: 432,
-            },
-            VisualRegion {
-                x: 344,
-                y: 324,
-                width: 432,
-                height: 432,
-            },
-            VisualRegion {
-                x: 1144,
-                y: 324,
-                width: 432,
-                height: 432,
-            },
-        ];
+        capture.regions = crate::view_model::test_support::offset_live_crops();
         capture.defaultregions = capture.regions.clone();
         capture.committed = VisualRegion {
             x: 344,

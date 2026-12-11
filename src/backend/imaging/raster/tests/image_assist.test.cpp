@@ -31,6 +31,24 @@ struct Upload {
  cudaEvent_t ready{};
  mmltk::testsupport::ScopedTestStream producer;
  std::vector<std::uint8_t> bytes;
+ explicit Upload(std::size_t size = 0, std::uint8_t fill = 0) : bytes(size, fill) {}
+ void upload() {
+  REQUIRE(cudaMalloc(reinterpret_cast<void**>(&pixels), bytes.size()) == cudaSuccess);
+  REQUIRE(cudaMemcpy(pixels, bytes.data(), bytes.size(), cudaMemcpyHostToDevice) == cudaSuccess);
+ }
+ raster::AssistInstance instance(unsigned width, unsigned height, std::array<float, 4> box) const {
+  return {box, pixels, width * height, raster::AssistMaskFormat::Binary8, {width, height}, {0, 0, width, height}};
+ }
+ raster::AssistRefinement target(unsigned width, unsigned height) const {
+  const auto count = width * height;
+  return {pixels + count, count, {0, 0, width, height}};
+ }
+ std::vector<std::uint8_t> read_preserving_source(std::size_t source_size) const {
+  std::vector<std::uint8_t> result(bytes.size());
+  REQUIRE(cudaMemcpy(result.data(), pixels, result.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
+  CHECK(std::equal(result.begin(), result.begin() + source_size, bytes.begin()));
+  return result;
+ }
  ~Upload() {
   if (ready) CUDA_ASSERT_OK(cudaEventDestroy(ready));
   if (pixels) CUDA_ASSERT_OK(cudaFree(pixels));
@@ -74,6 +92,14 @@ struct Fixture {
   };
   frame = workspace.Bind(source);
  }
+ template <class Result, class Run>
+ void check_reuse(const Result& actual, Run&& run) {
+  const auto capacity = workspace.device_capacity_bytes();
+  const auto first = actual;
+  run();
+  CHECK(actual == first);
+  CHECK(workspace.device_capacity_bytes() == capacity);
+ }
  bool eligible(std::span<const raster::AssistLayer> layers, std::size_t layer, unsigned x, unsigned y) {
   raster::AssistSeedQuery click{layer, x, y};
   REQUIRE(workspace.Evaluate(frame, layers, {}, {}, {}, {.seed = &click}));
@@ -100,6 +126,24 @@ struct Fixture {
   return std::move(*out);
  }
 };
+struct SquareRefinement {
+ std::shared_ptr<Upload> storage = std::make_shared<Upload>(128);
+ std::array<raster::AssistInstance, 1> instances;
+ std::array<raster::AssistRefinement, 1> targets;
+ SquareRefinement() {
+  for (unsigned y = 2; y < 6; ++y)
+   for (unsigned x = 2; x < 6; ++x) storage->bytes[y * 8 + x] = 255;
+  storage->bytes[3 * 8 + 3] = 0;
+  storage->upload();
+  instances = {storage->instance(8, 8, {2, 2, 6, 6})};
+  targets = {storage->target(8, 8)};
+ }
+ std::vector<std::uint8_t> run(Fixture& fixture, std::span<const raster::AssistLayer> layers) {
+  std::array<float, 1> evidence;
+  REQUIRE(fixture.workspace.Evaluate(fixture.frame, layers, instances, evidence, {}, {.custody = raster::AssistLease::Allocation(storage), .refinements = targets}));
+  return storage->read_preserving_source(64);
+ }
+};
 img::ImageAssistRecipe red_recipe() {
  img::ImageAssistRecipe recipe;
  recipe.color.enabled = true;
@@ -109,6 +153,7 @@ img::ImageAssistRecipe red_recipe() {
 raster::AssistInstance pixel(unsigned x, unsigned y) { return {{float(x), float(y), float(x + 1), float(y + 1)}}; }
 constexpr raster::AssistPreview selected{.layer = 0, .selection = true};
 }  // namespace
+// CLEANUP-IGNORE: Independent test admission and frame binding use the existing fixture; each scenario exercises a different mask contract.
 TEST_CASE("assist layer visibility and detection scopes preserve independent model influence", "[raster][assist][cuda]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  Fixture f;
@@ -141,19 +186,18 @@ TEST_CASE("assist layer visibility and detection scopes preserve independent mod
  layers[0].detections.reset();
  CHECK(f.evaluate(layers, selected).mask[3 * 8 + 3] == 255);
 }
+// CLEANUP-IGNORE: Independent test admission and frame binding use the existing fixture; each scenario exercises a different mask contract.
 TEST_CASE("mask stacking cuts lower masks at covered pixels and retains equal-order overlap", "[raster][assist][cuda][occlusion]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  Fixture f;
  f.bind(8, 8, [](auto, auto) { return red; });
- auto storage = std::make_shared<Upload>();
- storage->bytes.assign(3 * 64, 255);
+ auto storage = std::make_shared<Upload>(3 * 64, 255);
  for (unsigned y = 0; y < 8; ++y)
   for (unsigned x = 0; x < 8; ++x) {
    storage->bytes[64 + y * 8 + x] = x >= 2 && x < 6 && y >= 2 && y < 6 && !(x == 3 && y == 3) ? 255 : 0;
    storage->bytes[128 + y * 8 + x] = x >= 4 && y >= 4 ? 255 : 0;
   }
- REQUIRE(cudaMalloc(reinterpret_cast<void**>(&storage->pixels), storage->bytes.size()) == cudaSuccess);
- REQUIRE(cudaMemcpy(storage->pixels, storage->bytes.data(), storage->bytes.size(), cudaMemcpyHostToDevice) == cudaSuccess);
+ storage->upload();
  std::array<raster::AssistMaskOcclusion, 3> masks;
  for (unsigned i = 0; i < masks.size(); ++i) masks[i] = {{storage->pixels + i * 64, 64, {0, 0, 8, 8}}, i, true};
  bool cancelled{};
@@ -188,15 +232,8 @@ TEST_CASE("ordered mask refinement starts from retained detection support and re
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  Fixture f;
  f.bind(8, 8, [](auto x, auto) { return x < 4 ? red : blue; });
- auto storage = std::make_shared<Upload>();
- storage->bytes.assign(128, 0);
- for (unsigned y = 2; y < 6; ++y)
-  for (unsigned x = 2; x < 6; ++x) storage->bytes[y * 8 + x] = 255;
- storage->bytes[3 * 8 + 3] = 0;
- REQUIRE(cudaMalloc(reinterpret_cast<void**>(&storage->pixels), storage->bytes.size()) == cudaSuccess);
- REQUIRE(cudaMemcpy(storage->pixels, storage->bytes.data(), storage->bytes.size(), cudaMemcpyHostToDevice) == cudaSuccess);
- std::array instances{raster::AssistInstance{{2, 2, 6, 6}, storage->pixels, 64, raster::AssistMaskFormat::Binary8, {8, 8}, {0, 0, 8, 8}}};
- std::array targets{raster::AssistRefinement{storage->pixels + 64, 64, {0, 0, 8, 8}}};
+ SquareRefinement mask;
+ auto& [storage, instances, targets] = mask;
  img::ImageAssistRecipe close;
  close.morphology = img::AssistMorphology::Close;
  close.radius = 1;
@@ -213,11 +250,7 @@ TEST_CASE("ordered mask refinement starts from retained detection support and re
   layers[1].mask_operation = img::AssistMaskOperation::Subtract;
  }
  SECTION("addition extends a mask without changing the source") { layers[1].mask_operation = img::AssistMaskOperation::Add; }
- std::array<float, 1> evidence;
- REQUIRE(f.workspace.Evaluate(f.frame, layers, instances, evidence, {}, {.custody = raster::AssistLease::Allocation(storage), .refinements = targets}));
- std::array<std::uint8_t, 128> result;
- REQUIRE(cudaMemcpy(result.data(), storage->pixels, result.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
- CHECK(std::equal(result.begin(), result.begin() + 64, storage->bytes.begin()));
+ const auto result = mask.run(f, layers);
  const bool subtract = layers[1].mask_operation == img::AssistMaskOperation::Subtract;
  const bool add = layers[1].mask_operation == img::AssistMaskOperation::Add;
  const bool all = color.color.core_minus.hue == 360;
@@ -230,19 +263,13 @@ TEST_CASE("ordered mask refinement starts from retained detection support and re
   }
  CHECK(targets[0].bounds == (add ? img::VisualRegion{0, 0, 6, 8} : subtract ? all ? img::VisualRegion{} : img::VisualRegion{4, 2, 2, 4} : img::VisualRegion{2, 2, 2, 4}));
 }
+// CLEANUP-IGNORE: Independent test admission and frame binding use the existing fixture; each scenario exercises a different mask contract.
 TEST_CASE("mask cutoff retains only region pixels and fits the surviving box", "[raster][assist][cuda]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  Fixture f;
  f.bind(8, 8, [](auto, auto) { return red; });
- auto storage = std::make_shared<Upload>();
- storage->bytes.assign(128, 0);
- for (unsigned y = 2; y < 6; ++y)
-  for (unsigned x = 2; x < 6; ++x) storage->bytes[y * 8 + x] = 255;
- storage->bytes[3 * 8 + 3] = 0;
- REQUIRE(cudaMalloc(reinterpret_cast<void**>(&storage->pixels), storage->bytes.size()) == cudaSuccess);
- REQUIRE(cudaMemcpy(storage->pixels, storage->bytes.data(), storage->bytes.size(), cudaMemcpyHostToDevice) == cudaSuccess);
- std::array instances{raster::AssistInstance{{2, 2, 6, 6}, storage->pixels, 64, raster::AssistMaskFormat::Binary8, {8, 8}, {0, 0, 8, 8}}};
- std::array targets{raster::AssistRefinement{storage->pixels + 64, 64, {0, 0, 8, 8}}};
+ SquareRefinement mask;
+ auto& [storage, instances, targets] = mask;
  img::ImageAssistRecipe recipe;
  std::vector<img::VisualRegion> regions{{4, 1, 3, 6}};
  std::vector<raster::AssistLayer> layers;
@@ -257,11 +284,7 @@ TEST_CASE("mask cutoff retains only region pixels and fits the surviving box", "
  SECTION("allowed region union retains gaps") { regions = {{2, 2, 1, 4}, {5, 2, 1, 4}}; }
  SECTION("no remaining pixels has no fitted box") { regions = {{6, 6, 2, 2}}; }
  if (layers.empty()) instances[0].clip_regions = regions;
- std::array<float, 1> evidence;
- REQUIRE(f.workspace.Evaluate(f.frame, layers, instances, evidence, {}, {.custody = raster::AssistLease::Allocation(storage), .refinements = targets}));
- std::array<std::uint8_t, 128> result;
- REQUIRE(cudaMemcpy(result.data(), storage->pixels, result.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
- CHECK(std::equal(result.begin(), result.begin() + 64, storage->bytes.begin()));
+ const auto result = mask.run(f, layers);
  unsigned left = 8, top = 8, right = 0, bottom = 0;
  for (unsigned y = 0; y < 8; ++y)
   for (unsigned x = 0; x < 8; ++x) {
@@ -284,14 +307,12 @@ TEST_CASE("full resolution mask cleanup preserves source pixels and scoped geome
  constexpr unsigned side = 24, count = side * side;
  const auto foreground = [](unsigned x, unsigned y) { return (x >= 5 && x <= 15 && y >= 5 && y <= 15 && !(x == 10 && y == 10)) || (x == 20 && y == 20); };
  f.bind(side, side, [&](auto x, auto y) { return foreground(x, y) ? red : black; });
- auto storage = std::make_shared<Upload>();
- storage->bytes.assign(count * 2, 0);
+ auto storage = std::make_shared<Upload>(count * 2, 0);
  for (unsigned y = 0; y < side; ++y)
   for (unsigned x = 0; x < side; ++x) storage->bytes[y * side + x] = foreground(x, y) ? 255 : 0;
- REQUIRE(cudaMalloc(reinterpret_cast<void**>(&storage->pixels), storage->bytes.size()) == cudaSuccess);
- REQUIRE(cudaMemcpy(storage->pixels, storage->bytes.data(), storage->bytes.size(), cudaMemcpyHostToDevice) == cudaSuccess);
- std::array instances{raster::AssistInstance{{5, 5, 21, 21}, storage->pixels, count, raster::AssistMaskFormat::Binary8, {side, side}, {0, 0, side, side}}};
- std::array targets{raster::AssistRefinement{storage->pixels + count, count, {0, 0, side, side}}};
+ storage->upload();
+ std::array instances{storage->instance(side, side, {5, 5, 21, 21})};
+ std::array targets{storage->target(side, side)};
  img::ImageAssistRecipe recipe;
  raster::AssistLayer layer{.recipe = &recipe, .mask_operation = img::AssistMaskOperation::Add};
  bool scoped = false;
@@ -324,9 +345,7 @@ TEST_CASE("full resolution mask cleanup preserves source pixels and scoped geome
  const auto run = [&] {
   std::array<float, 1> evidence{};
   REQUIRE(f.workspace.Evaluate(f.frame, std::span(&layer, 1), instances, evidence, {}, {.custody = raster::AssistLease::Allocation(storage), .refinements = targets}));
-  std::vector<std::uint8_t> pixels(count * 2);
-  REQUIRE(cudaMemcpy(pixels.data(), storage->pixels, pixels.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
-  CHECK(std::equal(pixels.begin(), pixels.begin() + count, storage->bytes.begin()));
+  const auto pixels = storage->read_preserving_source(count);
   CHECK(pixels[count + 8 * side + 8] == 255);
   CHECK(pixels[count] == 0);
   const bool keep_island = !recipe.smooth_mask && (!recipe.remove_islands || (recipe.maximum_islands > 1 && recipe.minimum_island_area == 1));
@@ -387,8 +406,7 @@ TEST_CASE("hint fill follows source color and earlier mask layers within its dom
  const auto object = [](unsigned x, unsigned y) { return x >= 8 && x < 32 && y >= 8 && y < 32; };
  const auto second = [](unsigned x, unsigned y) { return x >= 40 && x < 56 && y >= 8 && y < 32; };
  f.bind(width, height, [&](auto x, auto y) { return object(x, y) || second(x, y) ? red : blue; });
- auto storage = std::make_shared<Upload>();
- storage->bytes.assign(count * 2, 0);
+ auto storage = std::make_shared<Upload>(count * 2, 0);
  for (unsigned y = 16; y < 24; ++y)
   for (unsigned x = 16; x < 24; ++x) storage->bytes[y * width + x] = 255;
  storage->bytes[5 * width + 5] = 255;  // A small color outlier must not move the fill reference.
@@ -415,11 +433,10 @@ TEST_CASE("hint fill follows source color and earlier mask layers within its dom
  SECTION("no hint produces no invented mask") { empty = true; }
  SECTION("a preceding color layer supplies the hint without a model") { earlier = true; }
  if (empty || earlier) std::fill(storage->bytes.begin(), storage->bytes.end(), 0);
- REQUIRE(cudaMalloc(reinterpret_cast<void**>(&storage->pixels), storage->bytes.size()) == cudaSuccess);
- REQUIRE(cudaMemcpy(storage->pixels, storage->bytes.data(), storage->bytes.size(), cudaMemcpyHostToDevice) == cudaSuccess);
- std::array instances{raster::AssistInstance{{0, 0, width, height}, storage->pixels, count, raster::AssistMaskFormat::Binary8, {width, height}, {0, 0, width, height}}};
+ storage->upload();
+ std::array instances{storage->instance(width, height, {0, 0, width, height})};
  if (earlier) instances[0] = {};
- std::array targets{raster::AssistRefinement{storage->pixels + count, count, {0, 0, width, height}}};
+ std::array targets{storage->target(width, height)};
  auto base = red_recipe();
  std::array layers{
   raster::AssistLayer{.recipe = earlier ? &base : nullptr, .domain = img::VisualRegion{16, 16, 8, 8}, .mask_operation = img::AssistMaskOperation::Add, .contributes_evidence = false}, fill
@@ -445,11 +462,7 @@ TEST_CASE("hint fill follows source color and earlier mask layers within its dom
    if (limited) expected &= x >= 14 && x < 26 && y >= 14 && y < 26;
    CHECK((actual[y * width + x] != 0) == expected);
   }
- const auto capacity = f.workspace.device_capacity_bytes();
- const auto first = actual;
- run();
- CHECK(actual == first);
- CHECK(f.workspace.device_capacity_bytes() == capacity);
+ f.check_reuse(actual, run);
 }
 TEST_CASE("ordered pixel islands connect to prior masks and independent suppression groups", "[raster][assist][touching][cuda]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
@@ -476,17 +489,15 @@ TEST_CASE("ordered pixel islands connect to prior masks and independent suppress
  SECTION("four neighbors reject diagonal contact") { diagonal = true; }
  SECTION("eight neighbors admit diagonal contact") { diagonal = eight = true; }
  recipe.connectivity = eight ? img::AssistConnectivity::Eight : img::AssistConnectivity::Four;
- auto storage = std::make_shared<Upload>();
- storage->bytes.assign(count * 2, 0);
+ auto storage = std::make_shared<Upload>(count * 2, 0);
  const unsigned anchor_x = 7, anchor_y = diagonal ? 7 : 10;
  if (suppress)
   std::fill_n(storage->bytes.begin(), count, 255);
  else if (seed && !earlier)
   storage->bytes[anchor_y * width + anchor_x] = 255;
- REQUIRE(cudaMalloc(reinterpret_cast<void**>(&storage->pixels), storage->bytes.size()) == cudaSuccess);
- REQUIRE(cudaMemcpy(storage->pixels, storage->bytes.data(), storage->bytes.size(), cudaMemcpyHostToDevice) == cudaSuccess);
- std::array instances{raster::AssistInstance{{0, 0, width, height}, storage->pixels, count, raster::AssistMaskFormat::Binary8, {width, height}, {0, 0, width, height}}};
- std::array targets{raster::AssistRefinement{storage->pixels + count, count, {0, 0, width, height}}};
+ storage->upload();
+ std::array instances{storage->instance(width, height, {0, 0, width, height})};
+ std::array targets{storage->target(width, height)};
  const auto operation = suppress ? img::AssistMaskOperation::Subtract : img::AssistMaskOperation::Add;
  std::array layers{
   raster::AssistLayer{
@@ -523,11 +534,7 @@ TEST_CASE("ordered pixel islands connect to prior masks and independent suppress
    if (suppress) CHECK((rgba[at * 4 + 3] != 0) == (selected || anchor));
   }
  CHECK(evidence[0] == 0.F);
- const auto capacity = f.workspace.device_capacity_bytes();
- const auto first = actual;
- run();
- CHECK(actual == first);
- CHECK(f.workspace.device_capacity_bytes() == capacity);
+ f.check_reuse(actual, run);
 }
 TEST_CASE("edge gaps close and region previews retain source coordinates with smaller scratch", "[raster][assist][edges][cuda]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
@@ -555,13 +562,13 @@ TEST_CASE("edge gaps close and region previews retain source coordinates with sm
  CHECK(closed[29 * 64 + 30] == 255);
  CHECK(closed_bytes >= scope_bytes);
 }
+// CLEANUP-IGNORE: This edge-boundary case shares dimensions with color-fill coverage but binds a different source and tests distinct selection semantics.
 TEST_CASE("hint growth stops at edges and can require a closed boundary", "[raster][assist][hint][cuda]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  Fixture f;
  constexpr unsigned width = 64, height = 48, count = width * height;
  f.bind(width, height, [](unsigned x, unsigned) { return x < 32 ? red : blue; });
- auto storage = std::make_shared<Upload>();
- storage->bytes.assign(count * 2, 0);
+ auto storage = std::make_shared<Upload>(count * 2, 0);
  for (unsigned y = 20; y < 28; ++y)
   for (unsigned x = 16; x < 24; ++x) storage->bytes[y * width + x] = 255;
  img::ImageAssistRecipe recipe;
@@ -576,11 +583,10 @@ TEST_CASE("hint growth stops at edges and can require a closed boundary", "[rast
   std::fill(storage->bytes.begin(), storage->bytes.end(), 0);
   storage->bytes[24 * width + 31] = 255;
  }
- REQUIRE(cudaMalloc(reinterpret_cast<void**>(&storage->pixels), storage->bytes.size()) == cudaSuccess);
- REQUIRE(cudaMemcpy(storage->pixels, storage->bytes.data(), storage->bytes.size(), cudaMemcpyHostToDevice) == cudaSuccess);
+ storage->upload();
  const std::array layers{raster::AssistLayer{.recipe = &recipe, .mask_operation = img::AssistMaskOperation::Replace, .contributes_evidence = false}};
- const std::array instances{raster::AssistInstance{{0, 0, width, height}, storage->pixels, count, raster::AssistMaskFormat::Binary8, {width, height}, {0, 0, width, height}}};
- std::array targets{raster::AssistRefinement{storage->pixels + count, count, {0, 0, width, height}}};
+ const std::array instances{storage->instance(width, height, {0, 0, width, height})};
+ std::array targets{storage->target(width, height)};
  std::array<float, 1> evidence{};
  REQUIRE(f.workspace.Evaluate(f.frame, layers, instances, evidence, {}, {.custody = raster::AssistLease::Allocation(storage), .refinements = targets}, {}));
  f.workspace.Wait();

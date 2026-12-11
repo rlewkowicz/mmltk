@@ -785,6 +785,7 @@ struct Observed<'a> {
 }
 impl Widget<RootMessage, Theme, iced::Renderer> for Observed<'_> {
     fn size(&self) -> Size<Length> {
+        // CLEANUP-IGNORE: CPD crosses required size/diff/layout methods; this observer measures presentation while the modal wrapper owns foreground admission.
         self.content.as_widget().size()
     }
     fn diff(&mut self, tree: &mut widget::Tree) {

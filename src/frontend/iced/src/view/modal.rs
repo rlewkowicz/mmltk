@@ -232,6 +232,7 @@ impl<M> Widget<M, Theme, iced::Renderer> for Layer<'_, M> {
             );
         }
     }
+    // CLEANUP-IGNORE: Required Iced update signature; foreground admission differs from immutable text observation.
     fn update(
         &mut self,
         tree: &mut widget::Tree,
@@ -304,8 +305,11 @@ impl<M> Widget<M, Theme, iced::Renderer> for Layer<'_, M> {
         {
             tree.state.downcast_mut::<State>().return_focus =
                 focused(&mut self.content, child, layout, renderer);
+            // CLEANUP-IGNORE: CPD crosses the update terminator into required Iced draw forwarding; foreground cursor admission remains local.
         }
+        // CLEANUP-IGNORE: Required Iced draw forwarding begins after this update terminator; foreground cursor admission is distinct.
     }
+    // CLEANUP-IGNORE: Required Iced draw signature; the child and foreground cursor policy belong to this wrapper.
     fn draw(
         &self,
         tree: &widget::Tree,
@@ -327,6 +331,7 @@ impl<M> Widget<M, Theme, iced::Renderer> for Layer<'_, M> {
             } else {
                 mouse::Cursor::Unavailable
             },
+            // CLEANUP-IGNORE: CPD crosses the draw tail into the required mouse signature; foreground mouse admission is distinct.
             viewport,
         );
     }

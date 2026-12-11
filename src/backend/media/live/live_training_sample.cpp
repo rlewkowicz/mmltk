@@ -17,6 +17,12 @@ LiveTrainingSample::LiveTrainingSample(std::shared_ptr<const LiveDetectionComple
      selection_->model != source_->generation())
   throw std::invalid_argument("Live training decisions are unavailable for this frame");
 }
+std::optional<data::SampleGeometry::Shape> LiveTrainingSample::ProjectAuthored(
+ const LiveAuthoredMask& object, const data::SampleGeometry& geometry, std::optional<std::span<const data::RLEPair>> runs) {
+ if (!runs || runs->empty()) return {};
+ const auto box = object.Instance().box;
+ return geometry.Project({box[0], box[1], box[2], box[3]}, runs, {}, 0);
+}
 void LiveTrainingSample::VisitCandidates(std::function_ref<void(Candidate)> visit) const {
  const auto regions = source_->candidates()->regions();
  const auto& decisions = selection_->candidates;

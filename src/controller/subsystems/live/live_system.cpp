@@ -237,17 +237,18 @@ VisualTrainingDocument refine_document(const live::LiveTrainingSample& sample, V
   support = workspace.PrepareMasks(std::move(image), geometry, instances, sample.custody(), contracts::kAnnotationMaskRunCapacity);
  }
  std::size_t remaining = contracts::kAnnotationMaskRunCapacity;
+ const auto install_mask = [&](contracts::AnnotationObject& object, std::span<const backend::data::RLEPair> runs) {
+  object.mask.present = true;
+  object.mask.runs = split_selection_rows(runs, extent.width, extent.height, remaining);
+  remaining -= object.mask.runs.size();
+ };
  for (std::size_t i = 0; i < positives.size(); ++i) {
   const auto& candidate = positives[i];
   const std::optional<std::span<const backend::data::RLEPair>> runs = support[i];
   contracts::AnnotationObject object;
   const auto projected = candidate.Project(geometry, runs);
   if (!projected) continue;
-  if (runs) {
-   object.mask.present = true;
-   object.mask.runs = split_selection_rows(*runs, extent.width, extent.height, remaining);
-   remaining -= object.mask.runs.size();
-  }
+  if (runs) install_mask(object, *runs);
   const auto& box = projected->shape.box;
   object.box = {{float(box[0]), float(box[1])}, {float(box[2]), float(box[3])}};
   object.category = static_cast<std::uint16_t>(candidate.decision.class_reference);
@@ -258,14 +259,10 @@ VisualTrainingDocument refine_document(const live::LiveTrainingSample& sample, V
  for (std::size_t i = 0; i < authored.size(); ++i) {
   const auto& value = *authored[i];
   const auto& runs = support[positives.size() + i];
-  if (!runs || runs->empty()) continue;
-  const auto box = value.Instance().box;
-  const auto shape = geometry.Project({box[0], box[1], box[2], box[3]}, std::span<const backend::data::RLEPair>{*runs}, {}, 0);
+  const auto shape = live::LiveTrainingSample::ProjectAuthored(value, geometry, runs);
   if (!shape) continue;
   contracts::AnnotationObject object;
-  object.mask.present = true;
-  object.mask.runs = split_selection_rows(*runs, extent.width, extent.height, remaining);
-  remaining -= object.mask.runs.size();
+  install_mask(object, *runs);
   object.box = {{float(shape->box[0]), float(shape->box[1])}, {float(shape->box[2]), float(shape->box[3])}};
   object.category = static_cast<std::uint16_t>(value.class_reference);
   object.name = contracts::AnnotationText::From("layer " + std::to_string(value.layer.value));

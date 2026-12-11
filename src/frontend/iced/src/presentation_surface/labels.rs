@@ -1103,26 +1103,7 @@ mod tests {
             width: 1232,
             height: 482,
         };
-        metadata.capture.cropregions = vec![
-            VisualRegion {
-                x: 744,
-                y: 274,
-                width: 432,
-                height: 432,
-            },
-            VisualRegion {
-                x: 344,
-                y: 324,
-                width: 432,
-                height: 432,
-            },
-            VisualRegion {
-                x: 1144,
-                y: 324,
-                width: 432,
-                height: 432,
-            },
-        ];
+        metadata.capture.cropregions = crate::view_model::test_support::offset_live_crops();
         let content = Arc::new(PredictionContent::from_live(Arc::new(metadata)));
         let mut layout = CaptionLayout::default();
         let view = caption_view(

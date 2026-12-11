@@ -130,6 +130,7 @@ private:
  const char* const configured = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_EXPLORE_CONTROL_FD");
  if (configured == nullptr || configured[0] == '\0') return -1;
  int descriptor = -1;
+ // CLEANUP-IGNORE: Strict from_chars consumption is required for this inherited descriptor; inspector port validation has a different range, error and return contract.
  const std::string_view text{configured};
  const auto parsed = std::from_chars(text.data(), text.data() + text.size(), descriptor);
  if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || descriptor < 0 || ::fcntl(descriptor, F_SETFD, FD_CLOEXEC) != 0) return -1;

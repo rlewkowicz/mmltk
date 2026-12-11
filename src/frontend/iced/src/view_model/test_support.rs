@@ -597,6 +597,18 @@ pub(crate) fn collection_progress(
     collection
 }
 
+pub(crate) fn offset_live_crops() -> Vec<crate::generated::VisualRegion> {
+    [(744, 274), (344, 324), (1144, 324)]
+        .into_iter()
+        .map(|(x, y)| crate::generated::VisualRegion {
+            x,
+            y,
+            width: 432,
+            height: 432,
+        })
+        .collect()
+}
+
 pub(crate) fn screen_editing() -> crate::generated::LiveSnapshot {
     use crate::generated::{
         LiveCaptureMode, LiveGeometryIdentity, LiveSource, VisualExtent, VisualRegion,

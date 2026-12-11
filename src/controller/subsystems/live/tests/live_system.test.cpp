@@ -2373,6 +2373,7 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
   const auto s = live.snapshot();
   return !s.assist_pending && s.assist_result.has_value();
  }));
+ // CLEANUP-IGNORE: This following-mode click must independently prove its sampled swatch and retained hold phase before policy edits.
  REQUIRE(live.snapshot().assist_result->swatch);
  CHECK(live.snapshot().assist_result->swatch->value == 1.F);
  CHECK(live.snapshot().hold == LiveHoldPhase::Following);

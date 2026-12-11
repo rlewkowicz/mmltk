@@ -42,6 +42,7 @@ public:
   // with no surviving pixels have distinct training meaning.
   [[nodiscard]] std::optional<Object> Project(const data::SampleGeometry&, std::optional<std::span<const data::RLEPair>>) const;
  };
+ [[nodiscard]] static std::optional<data::SampleGeometry::Shape> ProjectAuthored(const LiveAuthoredMask&, const data::SampleGeometry&, std::optional<std::span<const data::RLEPair>>);
  void VisitCandidates(std::function_ref<void(Candidate)>) const;
 
 private:

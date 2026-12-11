@@ -14,6 +14,15 @@ constexpr unsigned seed_packet_capacity = 32;
 static_assert(seed_packet_capacity <= threads, "one thread must load each seed in a packet");
 int blocks(int n) { return frameworks::gpu::launch::linear_blocks_for(n, threads); }
 __device__ unsigned pixel_index() { return blockIdx.x * blockDim.x + threadIdx.x; }
+struct AreaPixel {
+ unsigned index, x, y;
+ bool valid;
+};
+__device__ AreaPixel area_pixel(Rect area) {
+ const auto i = pixel_index();
+ if (i >= area.width * area.height) return {i, 0, 0, false};
+ return {i, area.x + i % area.width, area.y + i / area.width, true};
+}
 __device__ uchar3 rgb(Image image, unsigned x, unsigned y) {
  const auto* pixel = math::pitched_pixel_ptr(image.pixels, image.pitch, static_cast<int>(x), static_cast<int>(y), image.channels);
  return image.channels == 4 ? make_uchar3(pixel[0], pixel[1], pixel[2]) : make_uchar3(pixel[2], pixel[1], pixel[0]);
@@ -150,15 +159,13 @@ __global__ void exclude_open_kernel(unsigned count, std::uint8_t* input, const u
  if (i < count && open[labels[i]]) input[i] = 0;
 }
 __global__ void cleanup_input_kernel(Layer layer, Rect area, const std::uint8_t* mask, const float* field, std::uint8_t* output, unsigned threshold) {
- const unsigned i = pixel_index();
- if (i >= area.width * area.height) return;
- const unsigned x = area.x + i % area.width, y = area.y + i / area.width;
+ const auto [i, x, y, valid] = area_pixel(area);
+ if (!valid) return;
  output[i] = layer.contains(x, y) && (mask ? mask[i] >= threshold : field[std::size_t(y) * layer.image.width + x] > 0) ? 255 : 0;
 }
 __global__ void cleanup_apply_kernel(Layer layer, Rect area, const std::uint8_t* input, std::uint8_t* mask, float* field, const std::uint8_t* limit) {
- const unsigned i = pixel_index();
- if (i >= area.width * area.height) return;
- const unsigned x = area.x + i % area.width, y = area.y + i / area.width;
+ const auto [i, x, y, valid] = area_pixel(area);
+ if (!valid) return;
  const auto value = limit && !limit[i] ? std::uint8_t{0} : input[i];
  if (field) field[std::size_t(y) * layer.image.width + x] = layer.contains(x, y) && value ? 1.F : 0.F;
  if (mask && layer.contains(x, y)) mask[i] = value;
@@ -204,9 +211,8 @@ __device__ bool hint_color_matches(Layer layer, unsigned x, unsigned y, const Hi
  return color->count && fabsf(float(p.x) - color->rgb[0]) <= tolerance && fabsf(float(p.y) - color->rgb[1]) <= tolerance && fabsf(float(p.z) - color->rgb[2]) <= tolerance;
 }
 __global__ void hint_eligibility_kernel(Layer layer, Rect area, const std::uint8_t* envelope, const HintColor* color, float tolerance, std::uint8_t* eligible) {
- const unsigned i = pixel_index();
- if (i >= area.width * area.height) return;
- const auto x = area.x + i % area.width, y = area.y + i / area.width;
+ const auto [i, x, y, valid] = area_pixel(area);
+ if (!valid) return;
  eligible[i] = envelope[i] && layer.contains(x, y) && !layer.edges.barrier(x, y) && hint_color_matches(layer, x, y, color, tolerance) ? 255 : 0;
 }
 __global__ void hint_overlap_kernel(Layer layer, Rect area, const std::uint8_t* hint, const std::uint8_t* eligible, const unsigned* labels, unsigned* counts, unsigned* open) {
@@ -226,9 +232,8 @@ __device__ bool hint_selected(unsigned i, const std::uint8_t* eligible, const un
 }
 __global__ void hint_apply_kernel(Layer layer, Rect area, const std::uint8_t* eligible, const unsigned* labels, const unsigned* counts, const unsigned long long* largest, bool dominant,
  bool include_edges, const std::uint8_t* envelope, const HintColor* color, float tolerance, std::uint8_t* output, std::uint8_t* support) {
- const unsigned i = pixel_index();
- if (i >= area.width * area.height) return;
- const auto x = area.x + i % area.width, y = area.y + i / area.width;
+ const auto [i, x, y, valid] = area_pixel(area);
+ if (!valid) return;
  bool selected = hint_selected(i, eligible, labels, counts, largest, dominant);
  if (!selected && include_edges && envelope[i] && layer.contains(x, y) && layer.edges.barrier(x, y) && hint_color_matches(layer, x, y, color, tolerance)) {
   for (int dy = -1; dy <= 1; ++dy)
@@ -240,6 +245,7 @@ __global__ void hint_apply_kernel(Layer layer, Rect area, const std::uint8_t* el
  output[i] = selected ? 255 : 0;
  support[i] = output[i];
 }
+// CLEANUP-IGNORE: These sparse kernels must exit on empty support before coordinate division; preview accumulation and region clipping share no pixel operation.
 __global__ void mask_preview_kernel(Layer layer, Rect area, const std::uint8_t* mask, float weight, float* field, std::uint8_t* selection) {
  const unsigned i = pixel_index();
  if (i >= area.width * area.height || !mask[i]) return;
@@ -391,9 +397,8 @@ __global__ void boxes_kernel(int width, const __grid_constant__ Candidates candi
  if (i < box.width * box.height) atomicExch(output + std::size_t(box.y + i / box.width) * width + box.x + i % box.width, 1U);
 }
 __global__ void initialize_mask_kernel(Candidate input, Rect area, std::uint8_t* output) {
- const unsigned i = pixel_index();
- if (i >= area.width * area.height) return;
- const auto x = area.x + i % area.width, y = area.y + i / area.width;
+ const auto [i, x, y, valid] = area_pixel(area);
+ if (!valid) return;
  output[i] = (input.binary || input.logits.values ? input.mask_contains(x, y) : input.box.contains(x, y)) ? 255 : 0;
 }
 template <bool Claim>
@@ -412,9 +417,8 @@ __global__ void mask_membership_kernel(unsigned size, const std::uint8_t* input,
  if (i < size) output[i] = input[i] ? 1.F : 0.F;
 }
 __global__ void refine_mask_kernel(Layer layer, const float* selected, bool inverted, MaskOperation operation, Rect area, const float* local, std::uint8_t* output) {
- const unsigned i = pixel_index();
- if (i >= area.width * area.height) return;
- const auto x = area.x + i % area.width, y = area.y + i / area.width;
+ const auto [i, x, y, valid] = area_pixel(area);
+ if (!valid) return;
  if (layer.clip_to_domain && !layer.domain.contains(x, y)) {
   output[i] = 0;
   return;

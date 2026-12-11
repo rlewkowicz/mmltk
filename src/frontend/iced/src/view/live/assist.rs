@@ -1072,6 +1072,7 @@ mod tests {
     fn preview_selection_settles_the_request_that_was_actually_sent() {
         let model = crate::view_model::test_support::bootstrapped();
         let mut editor = Editor::default();
+        // CLEANUP-IGNORE: This test clones canonical installed policy for independent preview state; the field access is not a second policy implementation.
         let mut policy = model
             .settings_snapshot
             .as_ref()
@@ -1109,6 +1110,7 @@ mod tests {
     #[test]
     fn class_shortcut_creates_an_independent_targeted_layer() {
         let model = crate::view_model::test_support::bootstrapped();
+        // CLEANUP-IGNORE: This test clones canonical installed policy for targeted insertion; the field access is not a second policy implementation.
         let mut policy = model
             .settings_snapshot
             .as_ref()

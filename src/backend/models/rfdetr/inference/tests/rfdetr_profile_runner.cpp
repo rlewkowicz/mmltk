@@ -238,20 +238,32 @@ void write_latency_report(const Options& options, const nlohmann::json& report) 
   file.close();
  }
 }
+struct LatencyContext {
+ const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+ rf::ValidateRequest request;
+ c10::DeviceIndex device;
+ c10::cuda::CUDAGuard guard;
+ c10::cuda::CUDAStream stream;
+ c10::cuda::CUDAStreamGuard stream_guard;
+ explicit LatencyContext(const Options& options)
+     : request(validation_request(options)), device(static_cast<c10::DeviceIndex>(options.device_id)), guard(device), stream(c10::cuda::getStreamFromPool(false, device)), stream_guard(stream) {}
+ rf::RfdetrRuntimeBackendOptions backend(const Options& options) const {
+  rf::RfdetrRuntimeBackendOptions result;
+  result.artifacts = static_cast<const rf::ModelArtifactRequest&>(request);
+  result.backend = request.deployment ? rf::InferenceArtifactKind::TensorRt : request.single_input_kind();
+  result.deployment = request.deployment;
+  result.lane.device = options.device_id;
+  result.lane.save_compiled_model_path = options.save_engine_path;
+  result.lane.command_stream = {reinterpret_cast<std::uintptr_t>(stream.stream()), true};
+  return result;
+ }
+};
 void run_model(const Options& options) {
- const auto preparation_started = std::chrono::steady_clock::now();
- const auto request = validation_request(options);
- const auto device = static_cast<c10::DeviceIndex>(options.device_id);
- c10::cuda::CUDAGuard guard(device);
- const auto stream = c10::cuda::getStreamFromPool(false, device);
- c10::cuda::CUDAStreamGuard stream_guard(stream);
- rf::RfdetrRuntimeBackendOptions selection;
- selection.artifacts = static_cast<const rf::ModelArtifactRequest&>(request);
- selection.backend = request.deployment ? rf::InferenceArtifactKind::TensorRt : request.single_input_kind();
- selection.deployment = request.deployment;
- selection.lane.device = options.device_id;
- selection.lane.save_compiled_model_path = options.save_engine_path;
- selection.lane.command_stream = {reinterpret_cast<std::uintptr_t>(stream.stream()), true};
+ LatencyContext latency(options);
+ const auto& request = latency.request;
+ const auto device = latency.device;
+ const auto& stream = latency.stream;
+ auto selection = latency.backend(options);
  const auto source = mmltk::backend::data::CompiledDataset::open(options.compiled_path);
  const auto side = source.header().image_width;
  if (!source.eligible_count() || source.header().image_height != side) throw std::invalid_argument("model profile requires square eligible compiled images");
@@ -287,7 +299,7 @@ void run_model(const Options& options) {
   input = input.to(binding.element_type == runtime::RuntimeElementType::Float16 ? torch::kFloat16 : torch::kFloat32);
  }
  stream.synchronize();
- const auto preparation_seconds = seconds_from_ns(elapsed_ns_since(preparation_started));
+ const auto preparation_seconds = seconds_from_ns(elapsed_ns_since(latency.started));
  const auto measured_frames = static_cast<std::size_t>(options.model_frames) * static_cast<std::size_t>(options.repetitions);
  FrameTiming timing(measured_frames);
  namespace cuda_scope = mmltk::backend::ml::cuda;
@@ -330,22 +342,14 @@ void run_model(const Options& options) {
 // Exercise the actual Live provider with a bounded, preloaded set of source images.
 // No disk, host transfer, engine construction or JSON work enters the measured loop.
 void run_analysis(const Options& options) {
- const auto preparation_started = std::chrono::steady_clock::now();
- const auto request = validation_request(options);
- const auto device = static_cast<c10::DeviceIndex>(options.device_id);
- c10::cuda::CUDAGuard guard(device);
- const auto stream = c10::cuda::getStreamFromPool(false, device);
- c10::cuda::CUDAStreamGuard stream_guard(stream);
+ LatencyContext latency(options);
+ const auto& request = latency.request;
+ const auto device = latency.device;
+ const auto& stream = latency.stream;
  cudaDeviceProp properties{};
  ensure_cuda_ok(cudaGetDeviceProperties(&properties, options.device_id), "profile GPU properties");
  const auto uuid = mmltk::common::types::hex_encode({reinterpret_cast<const std::uint8_t*>(properties.uuid.bytes), sizeof(properties.uuid.bytes)});
- rf::RfdetrRuntimeBackendOptions backend;
- backend.artifacts = static_cast<const rf::ModelArtifactRequest&>(request);
- backend.backend = request.deployment ? rf::InferenceArtifactKind::TensorRt : request.single_input_kind();
- backend.deployment = request.deployment;
- backend.lane.device = options.device_id;
- backend.lane.save_compiled_model_path = options.save_engine_path;
- backend.lane.command_stream = {reinterpret_cast<std::uintptr_t>(stream.stream()), true};
+ auto backend = latency.backend(options);
  backend.lane.native_precision = request.precision;
  // Keep inputs and output storage alive until provider shutdown, including exceptional retirement.
  std::vector<torch::Tensor> images, planes;
@@ -380,7 +384,7 @@ void run_analysis(const Options& options) {
  at::cuda::CUDAEvent ready(cudaEventDisableTiming);
  ready.record(stream);
  ready.synchronize();
- const auto preparation_seconds = seconds_from_ns(elapsed_ns_since(preparation_started));
+ const auto preparation_seconds = seconds_from_ns(elapsed_ns_since(latency.started));
  const auto measured_frames = static_cast<std::size_t>(options.analysis_frames) * static_cast<std::size_t>(options.repetitions);
  FrameTiming timing(measured_frames);
  for (std::size_t frame = 0; frame < measured_frames + static_cast<std::size_t>(options.warmup_runs); ++frame) {

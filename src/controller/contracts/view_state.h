@@ -323,7 +323,6 @@ inline void apply_model_artifacts(State& s, const ModelArtifactSelectionState& a
  if constexpr (requires { destination.onnx_path; }) { destination.onnx_path = artifact_state.onnx_path; }
  if constexpr (requires { destination.tensorrt_path; }) { destination.tensorrt_path = artifact_state.tensorrt_path; }
 }
-// CLEANUP-IGNORE: The view-state reflection inventory is authoritative declarative schema, not executable duplication.
 // CLEANUP-IGNORE: ResolvedVideoCrop remains a separately named reflected settings type.
 MMLTK_REFLECT_FIELDS(ResolvedVideoCrop)
 MMLTK_REFLECT_FIELDS(WorkflowModelSelectionState)

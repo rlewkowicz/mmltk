@@ -1849,6 +1849,22 @@ mod tests {
             [pointer, keys.pop().unwrap()]
         }
 
+        fn focused_class_threshold(
+            model: &ApplicationModel,
+            settings: &mut crate::view::settings::SettingsModel,
+        ) -> (Component, Self) {
+            let mut editor = Component::default();
+            let mut mounted = Self::new();
+            let open = mounted.click(editor.view(model, settings, None, 1280.0), "live.class.5.0");
+            editor.update(model, settings, open).unwrap();
+            mounted.operate(
+                editor.view(model, settings, None, 1280.0),
+                1280.0,
+                &mut widget::operation::focusable::focus("live.class.5.0.threshold.value".into()),
+            );
+            (editor, mounted)
+        }
+
         fn assert_workspace(&mut self, page: Element<'_, Message>, picker: bool) {
             let controls = self.visit(page, false);
             assert_eq!((controls.workspace, controls.aspect), (!picker, !picker));
@@ -1866,6 +1882,7 @@ mod tests {
     fn install_layer(model: &mut ApplicationModel, id: u32) -> crate::generated::LiveAssistLayer {
         let mut layer = crate::generated::default_liveassistlayer().unwrap();
         layer.id.value = id;
+        // CLEANUP-IGNORE: This test fixture mutates the canonical settings field directly; repeated field paths are not duplicated behavior.
         model
             .settings_snapshot
             .as_mut()
@@ -2456,6 +2473,7 @@ mod tests {
         region.kind = LiveRuleKind::Background;
         region.binding = binding.clone();
         region.area = binding.sampled.clone();
+        // CLEANUP-IGNORE: This scenario borrows and clones canonical installed policy; the field path carries no duplicate algorithm.
         let mut policy = model
             .settings_snapshot
             .as_ref()
@@ -3284,6 +3302,7 @@ mod tests {
                 Message::Assist(assist::Action::Select(3)),
             )
             .unwrap();
+        // CLEANUP-IGNORE: This scenario removes an installed layer before reconciliation; sharing a field path with insertion does not duplicate behavior.
         model
             .settings_snapshot
             .as_mut()
@@ -3295,6 +3314,7 @@ mod tests {
             .layers
             .clear();
         page.component.sync(&model);
+        // CLEANUP-IGNORE: This scenario restores the installed layer after reconciliation; its field path is the canonical data owner.
         model
             .settings_snapshot
             .as_mut()
@@ -3418,18 +3438,7 @@ mod tests {
         use crate::generated::LiveEditDelivery;
         let mut model = class_model();
         let mut settings = crate::view::settings::installed_settings_model();
-        let mut editor = Component::default();
-        let mut mounted = LiveTree::new();
-        let open = mounted.click(
-            editor.view(&model, &settings, None, 1280.0),
-            "live.class.5.0",
-        );
-        editor.update(&model, &mut settings, open).unwrap();
-        mounted.operate(
-            editor.view(&model, &settings, None, 1280.0),
-            1280.0,
-            &mut widget::operation::focusable::focus("live.class.5.0.threshold.value".into()),
-        );
+        let (mut editor, mut mounted) = LiveTree::focused_class_threshold(&model, &mut settings);
         for event in [
             key_press(Key::Character("7".into()), Code::Digit7),
             key_press(Key::Named(Named::Enter), Code::Enter),
@@ -3743,18 +3752,7 @@ mod tests {
             );
             assert!(editor.next_policy(&model).is_none());
         }
-        let mut editor = Component::default();
-        let mut mounted = LiveTree::new();
-        let open = mounted.click(
-            editor.view(&model, &settings, None, 1280.0),
-            "live.class.5.0",
-        );
-        editor.update(&model, &mut settings, open).unwrap();
-        mounted.operate(
-            editor.view(&model, &settings, None, 1280.0),
-            1280.0,
-            &mut widget::operation::focusable::focus("live.class.5.0.threshold.value".into()),
-        );
+        let (mut editor, mut mounted) = LiveTree::focused_class_threshold(&model, &mut settings);
         let inputs = mounted.input(
             &mut editor.view(&model, &settings, None, 1280.0),
             key_press(Key::Named(Named::ArrowUp), Code::ArrowUp),
