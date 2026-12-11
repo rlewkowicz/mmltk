@@ -1,6 +1,6 @@
 use super::{
-    catalog::Chart,
-    history::{BUCKETS, Curve},
+    catalog::{Chart, Metric},
+    history::{BUCKETS, History},
 };
 use iced_plot::{
     AxisScale, LineStyle, MarkerStyle, PlotWidget, PlotWidgetBuilder, ScrollAction, Series, ShapeId,
@@ -13,21 +13,38 @@ struct Observation {
     order: Option<u64>,
 }
 
+#[derive(Default)]
+pub(super) struct RetainedSeries {
+    pub(super) catalog_index: usize,
+    pub(super) shape: Option<ShapeId>,
+    label: String,
+    observations: Vec<Observation>,
+}
+
 pub(super) struct RetainedChart {
     pub kind: Chart,
     pub visible: bool,
     pub dirty: bool,
     pub plot: PlotWidget,
-    pub shapes: Vec<Option<ShapeId>>,
+    pub(super) series: Vec<RetainedSeries>,
     positions: Vec<[f64; 2]>,
-    observations: Vec<Vec<Observation>>,
     next_observations: Vec<Observation>,
-    labels: Vec<String>,
     axes: Option<(bool, bool)>,
     expanded: bool,
 }
 impl RetainedChart {
-    pub fn new(kind: Chart, count: usize) -> Self {
+    pub(super) fn from_catalog(metrics: &[Metric]) -> Vec<Self> {
+        let mut charts: Vec<_> = Chart::ALL.into_iter().map(Self::new).collect();
+        for (catalog_index, metric) in metrics.iter().enumerate() {
+            charts[metric.chart as usize].series.push(RetainedSeries {
+                catalog_index,
+                ..Default::default()
+            });
+        }
+        charts
+    }
+
+    fn new(kind: Chart) -> Self {
         let mut plot = PlotWidgetBuilder::new()
             .with_autoscale_on_updates(true)
             .with_axis_label_size(11.0)
@@ -42,16 +59,19 @@ impl RetainedChart {
         Self {
             axes: None,
             expanded: false,
-            labels: vec![String::new(); count],
             kind,
             visible: kind.main(),
             dirty: true,
             plot,
-            shapes: vec![None; count],
+            series: Vec::new(),
             positions: Vec::with_capacity(BUCKETS * 5),
-            observations: vec![Vec::new(); count],
             next_observations: Vec::with_capacity(BUCKETS * 5),
         }
+    }
+    pub(super) fn has_data(&self, history: &History) -> bool {
+        self.series
+            .iter()
+            .any(|series| !history.curves[series.catalog_index].buckets.is_empty())
     }
     /// Scroll custody follows the dashboard placement, independent of data or remounts.
     pub fn set_expanded(&mut self, expanded: bool) {
@@ -67,8 +87,7 @@ impl RetainedChart {
     }
     pub fn prepare(
         &mut self,
-        curves: &[Curve],
-        metrics: &[super::catalog::Metric],
+        history: &History,
         epoch: bool,
         log: bool,
         step_frequency: u64,
@@ -95,12 +114,8 @@ impl RetainedChart {
             });
             self.axes = Some((epoch, log));
         }
-        for (index, (curve, _metric)) in curves
-            .iter()
-            .zip(metrics)
-            .enumerate()
-            .filter(|(_, (_, metric))| metric.chart == self.kind)
-        {
+        for retained in &mut self.series {
+            let curve = &history.curves[retained.catalog_index];
             self.positions.clear();
             self.next_observations.clear();
             let mut segment = None;
@@ -138,8 +153,8 @@ impl RetainedChart {
                 }
             }
             crate::integration_control::report_metric_projection(&curve.name, &self.positions);
-            if let Some(id) = self.shapes[index] {
-                let previous = &self.observations[index];
+            if let Some(id) = retained.shape {
+                let previous = &retained.observations;
                 let next = &self.next_observations;
                 let reindexed = !next.starts_with(previous);
                 let ordered = reindexed && next.is_sorted();
@@ -155,16 +170,16 @@ impl RetainedChart {
                     }
                 };
                 self.plot.set_series_projection(&id, &self.positions, reindexed.then_some(&resolve));
-                if self.labels[index] != curve.name {
+                if retained.label != curve.name {
                     let _ = self
                         .plot
                         .update_series(&id, |series| series.label = Some(curve.name.clone()));
-                    self.labels[index].clone_from(&curve.name);
+                    retained.label.clone_from(&curve.name);
                 }
             } else if !self.positions.is_empty() {
                 let color = crate::presentation_surface::labels::class_color(
                     &crate::generated::AnnotationColor {
-                        hue: index as f32 * 137.5,
+                        hue: retained.catalog_index as f32 * 137.5,
                         saturation: 0.8,
                         value: 0.8,
                     },
@@ -176,11 +191,11 @@ impl RetainedChart {
                 )
                 .with_label(curve.name.clone())
                 .with_color(color);
-                self.shapes[index] = Some(series.id);
-                self.labels[index].clone_from(&curve.name);
+                retained.shape = Some(series.id);
+                retained.label.clone_from(&curve.name);
                 let _ = self.plot.add_series(series);
             }
-            std::mem::swap(&mut self.observations[index], &mut self.next_observations);
+            std::mem::swap(&mut retained.observations, &mut self.next_observations);
         }
         self.dirty = false;
     }

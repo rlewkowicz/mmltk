@@ -98,10 +98,7 @@ impl Default for Component {
     fn default() -> Self {
         let metrics = catalog::catalog();
         Self {
-            charts: Chart::ALL
-                .into_iter()
-                .map(|kind| RetainedChart::new(kind, metrics.len()))
-                .collect(),
+            charts: RetainedChart::from_catalog(&metrics),
             live: sources::SourceHistories::new(&metrics),
             saved: sources::SourceHistories::new(&metrics),
             saved_selected: false,
@@ -323,21 +320,17 @@ impl Component {
     }
     fn prepare(&mut self) {
         let page = self.chart_page(self.grid_size);
-        let history = if self.saved_selected {
+        let histories = if self.saved_selected {
             &self.saved
         } else {
             &self.live
         };
+        let expanded = self.expanded.filter(|_| !histories.selected_output());
+        let history = histories.history();
         for chart in &mut self.charts {
-            chart.set_expanded(!history.selected_output() && self.expanded == Some(chart.kind));
+            chart.set_expanded(expanded == Some(chart.kind));
             if page.contains(chart.kind) {
-                chart.prepare(
-                    &history.history().curves,
-                    &self.metrics,
-                    self.epoch,
-                    self.log,
-                    self.step_frequency,
-                );
+                chart.prepare(history, self.epoch, self.log, self.step_frequency);
             }
         }
     }
@@ -554,6 +547,7 @@ impl Component {
                 .columns(page.columns)
                 .height(iced::Fill)
                 .spacing(gap);
+            let history = histories.history();
             for chart in self.charts.iter().filter(|chart| page.contains(chart.kind)) {
                 let kind = chart.kind;
                 let header = crate::view::shared::header_frame(
@@ -570,13 +564,7 @@ impl Component {
                     .center_x(iced::Fill),
                     crate::fluent_theme::container_workspace,
                 );
-                let has_data = self
-                    .history()
-                    .curves
-                    .iter()
-                    .zip(&self.metrics)
-                    .any(|(c, m)| m.chart == kind && !c.buckets.is_empty());
-                let body: Element<'_, Message> = if has_data {
+                let body: Element<'_, Message> = if chart.has_data(history) {
                     chart.plot.view_with_header(
                         header,
                         (tile_height * 0.3).min(128.0),
@@ -1159,31 +1147,21 @@ pub(crate) mod tests {
                 expected
             );
         }
-        for chart in Chart::ALL
+        for kind in Chart::ALL
             .into_iter()
             .filter(|chart| chart.group() == catalog::Group::Performance)
         {
-            assert!(
-                component
-                    .charts
-                    .iter()
-                    .find(|c| c.kind == chart)
-                    .unwrap()
-                    .shapes
-                    .iter()
-                    .all(Option::is_none)
-            );
-            component.update(Message::Visible(chart, true));
-            assert!(
-                component
-                    .charts
-                    .iter()
-                    .find(|c| c.kind == chart)
-                    .unwrap()
-                    .shapes
-                    .iter()
-                    .any(Option::is_some)
-            );
+            let chart = &component.charts[kind as usize];
+            assert!(chart.has_data(component.history()));
+            assert!(chart.series.iter().all(|series| series.shape.is_none()));
+            component.update(Message::Visible(kind, true));
+            let chart = &component.charts[kind as usize];
+            let shapes: Vec<_> = chart
+                .series
+                .iter()
+                .map(|series| series.shape.unwrap())
+                .collect();
+            assert_eq!(chart.plot.series_ids(), shapes);
         }
         sample.sequence += 1;
         sample.progress.elapsedseconds += 1.0;
@@ -1208,14 +1186,24 @@ pub(crate) mod tests {
     #[test]
     fn main_charts_retention_controls_and_live_epoch_coordinates() {
         let mut component = Component::default();
+        let mut assigned = Vec::new();
+        for chart in &component.charts {
+            assert!(chart.series.is_sorted_by_key(|series| series.catalog_index));
+            for series in &chart.series {
+                assert_eq!(component.metrics[series.catalog_index].chart, chart.kind);
+                assigned.push(series.catalog_index);
+            }
+            assert!(!chart.has_data(component.history()));
+        }
+        assigned.sort_unstable();
+        assert!(assigned.into_iter().eq(0..component.metrics.len()));
         assert_eq!(component.charts.iter().filter(|c| c.visible).count(), 5);
         assert!(component.epoch);
         let mut sample = record();
         component.live = histories(&component.metrics);
         component.live.ingest(&sample, &component.metrics);
         component.prepare();
-        let id = component.charts[0].shapes[0];
-        assert!(id.is_some());
+        let shape = component.charts[0].series[0].shape.unwrap();
         assert_eq!(
             component.live.history().curves[0].buckets[0].first.epoch,
             1.1
@@ -1228,7 +1216,7 @@ pub(crate) mod tests {
         assert_eq!(component.live.ingest(&sample, &component.metrics), 0);
         component.update(Message::Expand(Some(Chart::Loss)));
         component.update(Message::Expand(None));
-        assert_eq!(component.charts[0].shapes[0], id);
+        assert_eq!(component.charts[0].series[0].shape, Some(shape));
         for kind in Chart::ALL {
             component.update(Message::Visible(kind, false));
         }
@@ -1253,10 +1241,10 @@ pub(crate) mod tests {
         component.update(Message::Reset);
         component.clear();
         component.prepare();
-        assert_eq!(component.charts[0].shapes[0], id);
+        assert_eq!(component.charts[0].series[0].shape, Some(shape));
         component.charts[0]
             .plot
-            .update_series(&id.unwrap(), |s| assert!(s.positions.is_empty()))
+            .update_series(&shape, |s| assert!(s.positions.is_empty()))
             .unwrap();
     }
     type PlotState = <PlotWidget as Program<PlotUiMessage>>::State;
@@ -1483,7 +1471,7 @@ pub(crate) mod tests {
         let mut input = DashboardInput::new();
         let away = mouse::Cursor::Unavailable;
         input.frame(&mut component, true, away);
-        let series_id = *component.charts[kind as usize].shapes.iter().flatten().next().unwrap();
+        let series_id = component.charts[kind as usize].series[0].shape.unwrap();
         let [first, second] = [0, 1].map(|point_index| DashboardInput::location(
             &component, kind, iced_plot::PointId { series_id, point_index },
         ));
@@ -1598,7 +1586,7 @@ pub(crate) mod tests {
                 append(&mut component, n, n == before);
             }
             input.frame(&mut component, true, away);
-            let series_id = *component.charts[kind as usize].shapes.iter().flatten().next().unwrap();
+            let series_id = component.charts[kind as usize].series[0].shape.unwrap();
             let id = |point_index| iced_plot::PointId { series_id, point_index };
             let location = DashboardInput::location(&component, kind, id(old_index));
             input.click(&mut component, location);
@@ -1751,6 +1739,8 @@ pub(crate) mod tests {
         redraw(&mut component, kind, &mut state);
         assert_center(&component, kind, [20.0, 0.5]);
         pan(&mut component, kind, &mut state);
+        let recall = Chart::AverageRecall as usize;
+        let recall_shape = component.charts[recall].series[0].shape.unwrap();
         let sample = model
             .workflow
             .training
@@ -1762,11 +1752,21 @@ pub(crate) mod tests {
         sample.sequence += 1;
         sample.progress.epoch = 9;
         sample.progress.globaloptimizerstep = 80;
-        sample.progress.val.as_mut().unwrap().bbox.ap50 = 0.95;
+        let bbox = &mut sample.progress.val.as_mut().unwrap().bbox;
+        bbox.ap50 = 0.95;
+        bbox.detectionlimits[0] = 5;
         component.rebase(&model, false);
         component.rebase(&model, true);
         redraw(&mut component, kind, &mut PlotState::default());
         assert_center(&component, kind, [45.0, 0.575]);
+        let chart = &mut component.charts[recall];
+        assert_eq!(chart.series[0].shape, Some(recall_shape));
+        chart
+            .plot
+            .update_series(&recall_shape, |series| {
+                assert_eq!(series.label.as_deref(), Some("Box AR@5"));
+            })
+            .unwrap();
     }
 
     fn select_saved_run(
@@ -2018,10 +2018,12 @@ pub(crate) mod tests {
             component
                 .charts
                 .iter()
-                .all(|c| c.shapes.iter().all(Option::is_none))
+                .flat_map(|chart| &chart.series)
+                .all(|series| series.shape.is_none())
         );
+        assert!(component.charts[Chart::Loss as usize].has_data(component.history()));
         component.rebase(&model, true);
-        let shape = component.charts[0].shapes[0].unwrap();
+        let shape = component.charts[0].series[0].shape.unwrap();
         component.charts[0]
             .plot
             .update_series(&shape, |series| {
@@ -2035,6 +2037,7 @@ pub(crate) mod tests {
         saved.attemptid = "saved-attempt".into();
         saved.progress.epoch = 9;
         saved.progress.scalars.total = Some(77.0);
+        saved.progress.scalars.gputemperaturecelsius = Some(72.0);
         model.workflow.output.saved_mut().unwrap().page = Some(TrainingHistoryPage {
             generation: 3,
             nextcursor: 100,
@@ -2044,7 +2047,8 @@ pub(crate) mod tests {
         component.rebase(&model, true);
         assert!(component.saved_selected);
         assert_eq!(component.history().curves[0].buckets[0].first.value, 77.0);
-        assert_eq!(component.charts[0].shapes[0], Some(shape));
+        assert_eq!(component.charts[0].series[0].shape, Some(shape));
+        assert!(component.charts[Chart::Gpu as usize].has_data(component.history()));
         component.charts[0]
             .plot
             .update_series(&shape, |series| {
@@ -2075,7 +2079,8 @@ pub(crate) mod tests {
         model.workflow.output.live();
         component.rebase(&model, true);
         assert!(!component.saved_selected);
-        assert_eq!(component.charts[0].shapes[0], Some(shape));
+        assert_eq!(component.charts[0].series[0].shape, Some(shape));
+        assert!(!component.charts[Chart::Gpu as usize].has_data(component.history()));
         component.charts[0]
             .plot
             .update_series(&shape, |series| {
@@ -2087,13 +2092,15 @@ pub(crate) mod tests {
         let snapshot = model.workflow.training.as_mut().unwrap();
         snapshot.local.active = true;
         snapshot.local.progress.sequence = 0;
+        component.rebase(&model, false);
+        assert!(!component.charts[Chart::Loss as usize].has_data(component.history()));
         component.rebase(&model, true);
         assert!(component.live.sequence.is_none());
         assert_eq!(
             component.saved.history().curves[0].buckets[0].first.value,
             77.0
         );
-        assert_eq!(component.charts[0].shapes[0], Some(shape));
+        assert_eq!(component.charts[0].series[0].shape, Some(shape));
         component.charts[0]
             .plot
             .update_series(&shape, |series| {
@@ -2362,7 +2369,8 @@ pub(crate) mod tests {
                 component.update(Message::Source(source.clone()));
                 let buckets = &curve(&component.saved, &component.metrics, Chart::Ap).buckets;
                 let storage = buckets.as_slices().0.as_ptr();
-                let shape = component.charts[Chart::Ap as usize].shapes.clone();
+                let chart = &component.charts[Chart::Ap as usize];
+                let shapes: Vec<_> = chart.series.iter().map(|series| series.shape).collect();
                 let mut plot = PlotState::default();
                 redraw(&mut component, Chart::Ap, &mut plot);
                 for _ in 0..3 {
@@ -2389,7 +2397,11 @@ pub(crate) mod tests {
                     ap.buckets.back().unwrap().last.order,
                     (points as u64 - 1) * count + source.modelid + 1
                 );
-                assert_eq!(component.charts[Chart::Ap as usize].shapes, shape);
+                assert!(component.charts[Chart::Ap as usize]
+                    .series
+                    .iter()
+                    .map(|series| series.shape)
+                    .eq(shapes));
                 let loss = curve(&component.saved, &component.metrics, Chart::Loss);
                 assert_eq!(
                     loss.buckets.len(),
