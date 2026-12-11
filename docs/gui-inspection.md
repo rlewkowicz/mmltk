@@ -36,18 +36,21 @@ fonts and widgets without operation callbacks are not synthesized. Input values
 are omitted because the operation API does not distinguish password fields.
 Inspect the screenshot and the owning Rust component for styling details.
 
-`bounds` are Iced logical coordinates after ancestor scroll offsets. `css`
-maps those bounds into CSS pixels. `visible` additionally clips to the
-enclosing scrollers. Input by ID targets the center of the intersection with
+Each text observation retains up to 4096 characters of the widget's source
+text, including characters hidden by an ellipsis. `bounds` are Iced logical
+coordinates after ancestor scroll offsets. `css` maps those bounds into CSS
+pixels. `visible` additionally clips to the enclosing scrollers.
+Input by ID targets the center of the intersection with
 the actual viewport. A collapsed disclosure can expose a zero-height layout
 boundary. Covered page and modal controls can also report geometry, while
 only the foreground surface accepts input. Scroll the owning list or pane to
 reach an offscreen row. Coordinate input also supports controls without IDs.
 
 ```sh
-./mmltk --gui-inspect click --id navigation.status
-./mmltk --gui-inspect click --id status.close
-./mmltk --gui-inspect scroll --x 12 --y 250 --dy 400
+./mmltk --gui-inspect click --id navigation.settings
+./mmltk --gui-inspect click --id settings.close
+./mmltk --gui-inspect click --id navigation.live
+./mmltk --gui-inspect scroll --x 12 --y 250 --dy -50000
 ./mmltk --gui-inspect type --id live.profile.name --text 'Scope capture'
 ./mmltk --gui-inspect highlight --id live.profile.name
 ./mmltk --gui-inspect highlight --id ''
@@ -85,8 +88,10 @@ Capture the state of interest, inspect its PNG and layout report, edit the ownin
 Rust/Iced component, then rebuild through `./mmltk --build`. Compare captures at
 the same viewport, scale and scroll position. Check clipping, alignment, spacing,
 text overflow, focus visibility and whether busy/error states move controls.
-The report supplies evidence for critique; it does not infer contrast or font
-metrics that Iced's operation API does not expose.
+For a long checkpoint filename, inspect the fitted title and its hover tooltip
+in the PNG. Compare the pasted text with the selected filename to verify the
+clipboard result. Use the rendered image to assess contrast and typography,
+and a screen reader to check spoken announcements.
 
 [Native client](../tools/diagnostics/gui_inspect.cpp) ·
 [Iced traversal and bridge](../src/frontend/iced/src/gui_inspector.rs) ·

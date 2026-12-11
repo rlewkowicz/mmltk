@@ -330,15 +330,17 @@ Its JavaScript selection includes
 which exercises the native bundle publisher's Wasm-reference admission and
 the index's gated window observations. This runs with the existing integration,
 graphics, and recovery adapter cases.
-The browser test route explicitly requests NVIDIA graphics access, selects the
-container's NVIDIA Vulkan ICD files, and sets the renderer backend to Vulkan.
-It applies this setup whether called directly or from `all`; missing NVIDIA
-Vulkan ICDs fail the route. The browser-app/iced_plot Cargo invocation sets
-`RUST_TEST_THREADS=1` to serialize cases that own independent Vulkan devices.
-The separate iced_aw library invocation retains its
-own test scheduling. `iced_plot` owns its native test dependencies in
-its [manifest](../third_party/iced_plot/Cargo.toml), including package-selected
-tests and doctests.
+Whether invoked directly or through `all`, `browser-app` requests NVIDIA
+graphics access, requires the container's NVIDIA Vulkan ICD manifests and
+sets `WGPU_BACKEND=vulkan`. The wrapper preloads the NVIDIA Vulkan ICD,
+`libGLX_nvidia.so.0`, for the frontend test command. This reserves static
+thread-local storage for `libnvidia-tls` at process startup and keeps the
+driver loaded as tests create and release headless devices. [Browser test launcher](../tools/mmltk.cpp)
+
+The browser-app/iced_plot Cargo invocation sets `RUST_TEST_THREADS=1` to
+serialize cases that own independent Vulkan devices. The iced_aw library
+invocation retains its own test scheduling. `iced_plot` declares the native
+dependencies for its package tests and doctests. [Plot manifest](../third_party/iced_plot/Cargo.toml)
 
 These are first-party application suites. `browser-runtime` exercises desktop
 startup and process ownership with fixtures; `workspace-wayland` runs the
@@ -840,10 +842,13 @@ Compatible scenarios reuse browsers. Startup-latched settings and destructive
 exits require separate lifetimes.
 Window-close uses lifecycle diagnostics without probes. Quiet scenarios retain
 real input pressure, typed control, settlement, and drawn readiness. The
-acceptance driver owns presentation-completion callbacks across frames even
-when reporting is disabled. Closing the driver retires its pending callbacks.
-Reopening waits for its submitted Open to settle and publish a new gallery frame
-before pointer selection.
+acceptance driver allocates its set of pending callbacks on the first request
+to wait for presentation. With reporting disabled, clicks waiting for a matching
+draw and pressure gestures run without allocating that set. Closing the driver
+settles each outstanding callback once. Reopening waits for its submitted Open
+to settle and publish a new gallery frame before pointer selection.
+[Input and callback cases](../src/frontend/iced/tests/integration_control.test.mjs)
+
 The recovery lifetime keeps one native host alive across two browser processes,
 verifies their distinct identities and the bounded crash record, then requires
 a healthy requested shutdown.
@@ -901,11 +906,19 @@ ordinary actions/viewers, sibling CLI, and product systems:
 The `live-screen-masks` profile also requests native window widths of 1019,
 1020, 1500, 1920 and 2560 CSS pixels and the monitor's available width at scale
 one. It checks column proportions against the measured viewport, including
-when the compositor limits a request. It exercises all seven pages at 1020
-and 1500, Explore's nested lists and persisted order, and the fixed footer
-in a short Settings window. The `workflows` profile checks chart rows and
-columns with populated history at increased UI scale. Inspector snapshots use
-the `build/validation/ui-redesign/` directory. [Packaged session checks](../src/acceptance/tests/wayland/session.cpp) · [Working with snapshots](gui-inspection.md)
+when the compositor limits a request. At 1020 and 1500 it captures all seven
+workflow pages. The harness scrolls each ordinary page to the top before
+capture. Explore keeps its independent pane positions. Train, Validate and
+Export show the fixture checkpoint
+`model-0-epoch-0-ema-a826dda1bd854567e7e85c6ee858c182.pt` for inspecting
+long titles. Separate Explore captures show the open dataset after the
+nested-list and persisted-order checks. A short Settings window exercises its
+fixed footer.
+
+The `workflows` profile checks chart rows and columns with populated history
+at increased UI scale. Both profiles write inspector snapshots under
+`build/validation/ui-redesign/`. For example, `navigation.train-1020.png`
+shows Train at the smaller navigation capture width. [Packaged session checks](../src/acceptance/tests/wayland/session.cpp) · [Workflow fixture](../src/acceptance/tests/workflow_wayland_inputs.cpp) · [Working with snapshots](gui-inspection.md)
 
 The [keypoint driver](../src/frontend/iced/src/integration_control/workflows/keypoints.rs)
 also exercises dataset compilation, named-joint Explore/Annotate edits and saved

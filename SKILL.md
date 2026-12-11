@@ -67,11 +67,12 @@ not a DOM containing every painted object:
   layout/interaction state matched around the screenshot; it does **not** mean
   a Live capture stopped or both observations refer to the same video frame.
 
-For the Live page, these examples scroll, replace a local profile-name draft,
-and highlight its control. Resolve visibility from the current tree first:
+On Live, scroll to the top to reach the profile controls, then replace the
+local name draft and highlight its field. Check its visible bounds in the
+returned layout before typing.
 
 ```bash
-./mmltk --gui-inspect scroll --x 12 --y 250 --dy 400
+./mmltk --gui-inspect scroll --x 12 --y 250 --dy -50000
 ./mmltk --gui-inspect type --id live.profile.name --text 'Scope capture'
 ./mmltk --gui-inspect highlight --id live.profile.name
 ./mmltk --gui-inspect highlight --id ''

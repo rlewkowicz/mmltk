@@ -69,12 +69,16 @@ is in flight survive its reply. [Picker component](../src/frontend/iced/src/view
 
 ## Training, validation, and prediction
 
-Train/Validate/Predict/Export place **Output** then **GPU** at right, setup/primary
-action at left. The model card identifies the selected preset or artifact,
-shows its task when known and reports preparation state. **Choose preset**
-opens the workflow's catalog in a responsive grid. **Hide presets** folds it
-away. **Custom Weights** opens the
-file picker directly, labeled **Custom artifact** on Live. The chooser state
+Train, Validate, Predict and Export place **Output** above **GPU** on the right,
+with setup and the primary action on the left. The model card they share with
+Live shows the preset name or custom filename, its task when known and its
+preparation state. A filename that exceeds the available width ends in an
+ellipsis. Hover to read the full name. To copy it, click the title and press
+Ctrl+A followed by Ctrl+C.
+
+**Choose preset** opens the workflow's catalog in a responsive grid.
+**Hide presets** folds it away. **Custom Weights** opens the file picker
+directly, labeled **Custom artifact** on Live. The chooser state
 belongs to each workflow and survives ordinary settings updates. [Model card](../src/frontend/iced/src/view/workflow/model_card.rs) · [Workflow inputs, artifacts and continuation](rfdetr-workflows.md)
 
 | Page | Controls/workspace |
@@ -492,11 +496,16 @@ opens the panel nor steals focus. Healthy hover-close restores borderless
 appearance after pointer leave; keyboard use restores focus outline without
 changing focus target.
 
-Click/key/touch toggles. Hover opens across trigger/gap/panel; leaving closes a
-hover-opened panel. Explicit close/Escape inside latches closed until leave/
-reentry or activation. The panel uses the trigger's measured position and fits
-its rows. Width is at most 60% of the viewport and 720 logical pixels. Rows
-scroll within the available height, up to 600 px, with 12 px outer margins.
+With notices present, hovering over or clicking Status opens the panel. It
+stays open as the pointer crosses the gap to the panel and closes when the
+pointer leaves both. A panel opened with the keyboard or by touch stays open
+after pointer exit, and activating Status again closes it.
+Closing it with **Close** or Escape suppresses hover reopening until the
+pointer leaves and reenters or the user activates Status again.
+
+The panel uses the trigger's measured position and fits its rows. Width is at
+most 60% of the viewport and 720 logical pixels. Rows scroll within the
+available height, up to 600 px, with 12 px outer margins.
 Each row shows its source, severity, title and wrapping, selectable detail.
 Accessible row controls expose the same source, severity, title and detail.
 **Copy details** writes the title, two newlines and the complete detail. The
@@ -561,15 +570,21 @@ extra boundary spacing; Advanced uses the spacing specified above.
 
 ## Compact operational text
 
-[Status text](../src/frontend/iced/src/view/shared/status_text.rs) fits ordinary
-status, progress and paths on one line. It can tighten by at most 2 px, in
-0.5 px steps, down to 12 px or the user's smaller starting size. Further
-overflow uses an ellipsis. Hover exposes the original text. Display replaces
-line breaks with spacing while selection and copy retain them.
-Headings/help/fields/tables/Status notices retain ordinary wrapping.
-Bounded binary search caches content/width/normal size/font/scale; intrinsic and
-finite layouts retain separate sizes, toolbars separate paragraphs. Unchanged
-redraw reuses measurements and leaves disclosure/progress reservations intact.
+Status, progress and path text can tighten by up to 2 px in 0.5 px steps to
+fit one line, down to 12 px or the user's smaller starting size. Further
+overflow uses an ellipsis. Hover reveals the original text. Line breaks appear
+as spaces on the fitted line and survive selection and copy. Card headings,
+help, fields, tables and Status notices keep their ordinary wrapping.
+
+The full-text tooltip, **Step frequency** help in Train's **Plot settings**,
+and Live's **TTD** help use an opaque Fluent background and a 1 px border in
+both themes. [Tooltip style](../src/frontend/iced/src/fluent_theme.rs)
+
+Text fitting uses a bounded binary search and caches measurements by content,
+width, starting size, font and scale. Intrinsic and finite widths have separate
+cache entries. Toolbars use separate paragraphs for intrinsic measurement.
+Redrawing with the same inputs reuses the measurement and preserves the space
+reserved for progress and disclosures. [Status text](../src/frontend/iced/src/view/shared/status_text.rs)
 
 ## Shared primary actions
 
