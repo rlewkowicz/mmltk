@@ -247,6 +247,36 @@ pub(super) enum Step {
     VerifyProgress(u8),
 }
 
+impl Step {
+    pub(super) fn fixture_transition(
+        self,
+        scenario: &str,
+    ) -> Result<Option<(u32, Self)>, &'static str> {
+        let transition = match self {
+            Self::TrustedChartWheel(index) => {
+                (u32::from(index), Self::ChartWheelSettle(index, true))
+            }
+            Self::Review(live_review::Stage::AwaitWriter(gate)) => {
+                (gate.index(scenario), Self::Review(gate.ready()))
+            }
+            Self::Screen(live_screen::Stage::AwaitFixture(index)) => {
+                (index, Self::Screen(live_screen::Stage::FixtureReady))
+            }
+            Self::Scratch(scratch::Stage::AwaitMutation) => {
+                (0, Self::Scratch(scratch::Stage::SourceRemoved))
+            }
+            Self::Keypoints(keypoints::Stage::AwaitMutation(index)) => (
+                index
+                    .checked_add(2)
+                    .ok_or("artifact mutation ordinal exhausted")?,
+                Self::Keypoints(keypoints::Stage::MutationReady(index)),
+            ),
+            _ => return Ok(None),
+        };
+        Ok(Some(transition))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub(super) keypoints: keypoints::State,
@@ -773,27 +803,19 @@ impl State {
 }
 
 fn ready_gallery_tile(model: &ApplicationModel) -> Option<(super::probe::ProbeReceipt, [f64; 5])> {
-    let (surface, content) = crate::presentation_surface::gallery::displayed()?;
     let current = model.explore.snapshot.as_ref()?;
     if model.foreground_visual() != Some(crate::generated::PresentationSourceKind::Explore)
         || current.mode != crate::generated::ExploreMode::Gallery
-        || content.metadata.frame != current.frame
-        || content.metadata.dataset.identity != current.dataset.identity
-        || content.metadata.order.matchingcount == 0
     {
         return None;
     }
-    let receipt = super::probe::current_receipt(crate::view::explore::GALLERY_WORKSPACE_ID)?;
-    if receipt.surface.frame != surface.frame {
+    let (receipt, draw) = super::probe::current_gallery_draw()?;
+    if draw.snapshot.frame != current.frame
+        || draw.snapshot.dataset.identity != current.dataset.identity
+        || draw.snapshot.order.matchingcount == 0
+    {
         return None;
     }
-    let draw = super::pixel_checks::AtlasDraw {
-        surface,
-        snapshot: content.metadata.clone(),
-        bounds: receipt.bounds,
-        image: receipt.image,
-        clip: receipt.clip,
-    };
     let (compiled, tile) = draw
         .ready_tiles()
         .find(|(_, tile)| tile.width >= 8.0 && tile.height >= 8.0)?;

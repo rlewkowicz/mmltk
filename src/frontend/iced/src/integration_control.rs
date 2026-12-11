@@ -1517,56 +1517,21 @@ impl Controller {
                 return Err("invalid capacity control identity");
             }
             if receipt.kind == Kind::ArtifactMutationReady {
-                if let Phase::Workflows(workflows::Step::TrustedChartWheel(index)) = self.driver.phase
-                    && receipt.compiledindex == u32::from(index)
-                {
-                    self.driver.phase = Phase::Workflows(workflows::Step::ChartWheelSettle(index, true));
-                    return Ok(());
-                }
-                if let Phase::Workflows(workflows::Step::Review(
-                    workflows::live_review::Stage::AwaitWriter(gate),
-                )) = self.driver.phase
-                    && gate.index(&self.driver.viewer_scenario) == receipt.compiledindex
-                {
-                    self.driver.phase = Phase::Workflows(workflows::Step::Review(gate.ready()));
-                    return Ok(());
-                }
-                if let Phase::Workflows(workflows::Step::Screen(
-                    workflows::live_screen::Stage::AwaitFixture(index),
-                )) = self.driver.phase
-                    && receipt.compiledindex == index
-                {
-                    self.driver.phase = Phase::Workflows(workflows::Step::Screen(
-                        workflows::live_screen::Stage::FixtureReady,
-                    ));
-                    return Ok(());
-                }
-                if self.driver.phase
-                    == Phase::Workflows(workflows::Step::Scratch(
-                        workflows::scratch::Stage::AwaitMutation,
-                    ))
-                    && receipt.compiledindex == 0
-                {
-                    self.driver.phase = Phase::Workflows(workflows::Step::Scratch(
-                        workflows::scratch::Stage::SourceRemoved,
-                    ));
-                    return Ok(());
-                }
-                let Phase::Workflows(workflows::Step::Keypoints(
-                    workflows::keypoints::Stage::AwaitMutation(index),
-                )) = self.driver.phase
-                else {
-                    return Err("unexpected artifact mutation completion");
+                let transition = match self.driver.phase {
+                    Phase::Workflows(step) => step.fixture_transition(&self.driver.viewer_scenario),
+                    _ => Ok(None),
                 };
-                if index.checked_add(2) != Some(receipt.compiledindex) {
-                    self.driver
-                        .fail("Uncorrelated artifact mutation completion");
-                    return Err("artifact mutation order");
-                }
-                self.driver.phase = Phase::Workflows(workflows::Step::Keypoints(
-                    workflows::keypoints::Stage::MutationReady(index),
-                ));
-                return Ok(());
+                return match transition {
+                    Ok(Some((ordinal, next))) if ordinal == receipt.compiledindex => {
+                        self.driver.phase = Phase::Workflows(next);
+                        Ok(())
+                    }
+                    Err(_) | Ok(Some((_, workflows::Step::Keypoints(_)))) => {
+                        self.driver.fail("Uncorrelated artifact mutation completion");
+                        Err("artifact mutation order")
+                    }
+                    _ => Err("unexpected artifact mutation completion"),
+                };
             }
             if receipt.kind == Kind::GalleryReadCompletionHeld {
                 return self
@@ -1679,27 +1644,27 @@ impl Controller {
             return;
         }
         use crate::generated::IntegrationControlKind as Kind;
-        let kind = match self.driver.phase {
+        let (kind, compiledindex, readgeneration) = match self.driver.phase {
             Phase::Disabled => return,
-            Phase::Workflows(workflows::Step::TrustedChartWheel(_)) => Kind::ArtifactMutationRequested,
-            Phase::Workflows(workflows::Step::Review(
-                workflows::live_review::Stage::AwaitWriter(_),
-            )) => Kind::ArtifactMutationRequested,
-            Phase::Workflows(workflows::Step::Screen(
-                workflows::live_screen::Stage::AwaitFixture(_),
-            )) => Kind::ArtifactMutationRequested,
-            Phase::Workflows(workflows::Step::Scratch(
-                workflows::scratch::Stage::AwaitMutation,
-            )) => Kind::ArtifactMutationRequested,
-            Phase::Workflows(workflows::Step::Keypoints(
-                workflows::keypoints::Stage::AwaitMutation(_),
-            )) => Kind::ArtifactMutationRequested,
-            Phase::Complete | Phase::Workflows(workflows::Step::Screen(workflows::live_screen::Stage::TimingReload)) => Kind::Settled,
-            Phase::Failed => Kind::Failed,
-            Phase::AwaitCapacityArm => Kind::CapacityArmRequested,
-            Phase::AwaitVisibleReadArm(_) => Kind::VisibleReadArmRequested,
-            Phase::VisibleReadRelease(_, _) => Kind::VisibleReadReleaseRequested,
-            _ => Kind::Progress,
+            Phase::Complete
+            | Phase::Workflows(workflows::Step::Screen(
+                workflows::live_screen::Stage::TimingReload,
+            )) => (Kind::Settled, 0, 0),
+            Phase::Workflows(step) => match step.fixture_transition(&self.driver.viewer_scenario) {
+                Ok(Some((ordinal, _))) => (Kind::ArtifactMutationRequested, ordinal, 0),
+                Ok(None) => (Kind::Progress, 0, 0),
+                Err(reason) => {
+                    self.driver.fail(reason);
+                    (Kind::Failed, 0, 0)
+                }
+            },
+            Phase::Failed => (Kind::Failed, 0, 0),
+            Phase::AwaitCapacityArm => (Kind::CapacityArmRequested, 0, 0),
+            Phase::AwaitVisibleReadArm(index) => (Kind::VisibleReadArmRequested, index, 0),
+            Phase::VisibleReadRelease(index, generation) => {
+                (Kind::VisibleReadReleaseRequested, index, generation)
+            }
+            _ => (Kind::Progress, 0, 0),
         };
         let class = match self.driver.phase.deadline_class() {
             "startup" => 1,
@@ -1719,24 +1684,8 @@ impl Controller {
             kind,
             sequence: self.driver.control_sequence,
             progress,
-            readgeneration: match self.driver.phase {
-                Phase::VisibleReadRelease(_, generation) => generation,
-                _ => 0,
-            },
-            compiledindex: match self.driver.phase {
-                Phase::Workflows(workflows::Step::TrustedChartWheel(index)) => u32::from(index),
-                Phase::Workflows(workflows::Step::Review(
-                    workflows::live_review::Stage::AwaitWriter(gate),
-                )) => gate.index(&self.driver.viewer_scenario),
-                Phase::AwaitVisibleReadArm(index) | Phase::VisibleReadRelease(index, _) => index,
-                Phase::Workflows(workflows::Step::Screen(
-                    workflows::live_screen::Stage::AwaitFixture(index),
-                )) => index,
-                Phase::Workflows(workflows::Step::Keypoints(
-                    workflows::keypoints::Stage::AwaitMutation(index),
-                )) => index + 2,
-                _ => 0,
-            },
+            readgeneration,
+            compiledindex,
             failure: self.driver.failure.clone(),
             failureline: if matches!(self.driver.phase, Phase::Failed) {
                 self.driver.failure_line

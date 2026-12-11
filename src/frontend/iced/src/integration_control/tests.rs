@@ -1,12 +1,17 @@
-use crate::generated::FeatureId;
+use crate::application_codec::FromApplicationValue;
+use crate::generated::{
+    FeatureId, IntegrationControl, IntegrationControlKind as Kind, IntegrationControlReceipt,
+};
 use crate::integration_control::probe::ViewerDraw;
 use crate::integration_control::retained::EXPLORE_CARD;
 use crate::integration_control::{Controller, Message, Phase, initialize_reporting};
+use crate::transport_connection::Connection;
 use crate::view_model::ApplicationModel;
 use iced::Rectangle;
-pub(super) fn advance_receipt(sequence: u64) -> crate::generated::IntegrationControlReceipt {
-    crate::generated::IntegrationControlReceipt {
-        kind: crate::generated::IntegrationControlKind::Advance,
+
+pub(super) fn advance_receipt(sequence: u64) -> IntegrationControlReceipt {
+    IntegrationControlReceipt {
+        kind: Kind::Advance,
         sequence,
         progress: 0,
         failureline: 0,
@@ -14,6 +19,247 @@ pub(super) fn advance_receipt(sequence: u64) -> crate::generated::IntegrationCon
         readgeneration: 0,
         compiledindex: 0,
     }
+}
+
+fn published_control(controller: &mut Controller, connection: &mut Connection) -> IntegrationControl {
+    controller.publish_control(connection);
+    let mut result = None;
+    connection
+        .flush(|| 4, |bytes| {
+            let envelope = crate::protocol::decode_envelope(bytes).unwrap();
+            assert_eq!(envelope.kind, "IntegrationControl");
+            let control = IntegrationControl::from_application_value(envelope.payload).unwrap();
+            assert!(result.replace(control).is_none(), "duplicate control");
+            Ok(())
+        })
+        .unwrap();
+    result.expect("published control")
+}
+
+fn workflow_controller(scenario: &str) -> Controller {
+    Controller::new(
+        true,
+        false,
+        String::new(),
+        String::new(),
+        "512".into(),
+        scenario.into(),
+    )
+}
+
+#[test]
+fn workflow_fixture_replies_advance_the_published_step() {
+    use super::workflows::{Step, keypoints, live_review, live_screen, scratch};
+    use live_review::Stage::{AwaitWriter, FailedWriter, TriggerWriter};
+    use live_review::WriterGate;
+
+    fn check(scenario: &str, steps: impl IntoIterator<Item = (Step, u32, Step)>) {
+        let mut controller = workflow_controller(scenario);
+        let (mut connection, _capture) = Connection::test_channel();
+        let mut progress = 0;
+        for (waiting, ordinal, next) in steps {
+            controller.driver.phase = Phase::Workflows(waiting);
+            let request = published_control(&mut controller, &mut connection).receipt;
+            assert_eq!(request.kind, Kind::ArtifactMutationRequested);
+            assert_eq!(request.sequence, 1);
+            assert_eq!(request.compiledindex, ordinal);
+            assert_eq!(request.readgeneration, 0);
+            assert!(request.progress > progress);
+            controller.publish_control(&mut connection);
+
+            let reply = IntegrationControlReceipt {
+                kind: Kind::ArtifactMutationReady,
+                compiledindex: request.compiledindex,
+                ..advance_receipt(request.sequence)
+            };
+            controller.receive_control(reply.clone()).unwrap();
+            assert_eq!(controller.driver.phase, Phase::Workflows(next));
+            assert_eq!(
+                controller.receive_control(reply),
+                Err("unexpected artifact mutation completion"),
+            );
+            assert_eq!(controller.driver.phase, Phase::Workflows(next));
+            let resumed = published_control(&mut controller, &mut connection).receipt;
+            assert_eq!(resumed.kind, Kind::Progress);
+            assert_eq!((resumed.compiledindex, resumed.readgeneration), (0, 0));
+            assert!(resumed.progress > request.progress);
+            progress = resumed.progress;
+        }
+    }
+
+    check(
+        "workflows",
+        (0..2).map(|index| {
+            (
+                Step::TrustedChartWheel(index),
+                u32::from(index),
+                Step::ChartWheelSettle(index, true),
+            )
+        }),
+    );
+    check(
+        "live-screen-dma",
+        (0..5).map(|index| {
+            (
+                Step::Screen(live_screen::Stage::AwaitFixture(index)),
+                index,
+                Step::Screen(live_screen::Stage::FixtureReady),
+            )
+        }),
+    );
+    for (scenario, offset) in [("keypoints", 0), ("live-screen-masks", 1)] {
+        check(
+            scenario,
+            [
+                (
+                    Step::Review(AwaitWriter(WriterGate::Arm)),
+                    offset,
+                    Step::Review(TriggerWriter),
+                ),
+                (
+                    Step::Review(AwaitWriter(WriterGate::Release)),
+                    offset + 1,
+                    Step::Review(FailedWriter),
+                ),
+            ],
+        );
+    }
+    check(
+        "scratch",
+        [(
+            Step::Scratch(scratch::Stage::AwaitMutation),
+            0,
+            Step::Scratch(scratch::Stage::SourceRemoved),
+        )],
+    );
+    check(
+        "keypoints",
+        (0..5).map(|index| {
+            (
+                Step::Keypoints(keypoints::Stage::AwaitMutation(index)),
+                index + 2,
+                Step::Keypoints(keypoints::Stage::MutationReady(index)),
+            )
+        }),
+    );
+}
+
+#[test]
+fn fixture_receipts_preserve_sequence_direction_and_ordinal_failures() {
+    use super::workflows::{Step, keypoints};
+    let mut controller = workflow_controller("workflows");
+    let waiting = Phase::Workflows(Step::TrustedChartWheel(1));
+    controller.driver.phase = waiting.clone();
+    let mut reply = IntegrationControlReceipt {
+        kind: Kind::ArtifactMutationReady,
+        compiledindex: 0,
+        ..advance_receipt(1)
+    };
+    assert_eq!(
+        controller.receive_control(reply.clone()),
+        Err("unexpected artifact mutation completion"),
+    );
+    assert_eq!(controller.driver.phase, waiting);
+    reply.compiledindex = 1;
+    controller.driver.control_sequence = 2;
+    assert_eq!(
+        controller.receive_control(reply.clone()),
+        Err("invalid capacity control identity"),
+    );
+    assert_eq!(controller.driver.phase, Phase::Failed);
+
+    let mut controller = workflow_controller("workflows");
+    controller.driver.phase = waiting;
+    reply.kind = Kind::ArtifactMutationRequested;
+    assert_eq!(
+        controller.receive_control(reply.clone()),
+        Err("invalid integration control policy"),
+    );
+    assert_eq!(controller.driver.phase, Phase::Failed);
+
+    reply.kind = Kind::ArtifactMutationReady;
+    for index in [0, u32::MAX] {
+        let mut controller = workflow_controller("keypoints");
+        controller.driver.phase =
+            Phase::Workflows(Step::Keypoints(keypoints::Stage::AwaitMutation(index)));
+        assert_eq!(
+            controller.receive_control(reply.clone()),
+            Err("artifact mutation order"),
+        );
+        assert_eq!(controller.driver.phase, Phase::Failed);
+        assert_eq!(
+            controller.driver.failure,
+            "Uncorrelated artifact mutation completion",
+        );
+    }
+    let mut controller = workflow_controller("keypoints");
+    controller.driver.phase =
+        Phase::Workflows(Step::Keypoints(keypoints::Stage::AwaitMutation(u32::MAX)));
+    let (mut connection, _capture) = Connection::test_channel();
+    let failure = published_control(&mut controller, &mut connection).receipt;
+    assert_eq!(failure.kind, Kind::Failed);
+    assert_eq!(failure.failure, "artifact mutation ordinal exhausted");
+}
+
+#[test]
+fn fixture_publication_retries_when_outbound_capacity_returns() {
+    use super::workflows::Step;
+    use crate::transport_connection::OutboundSendError;
+    let mut controller = workflow_controller("workflows");
+    controller.driver.phase = Phase::Workflows(Step::TrustedChartWheel(1));
+    let (mut connection, _capture) = Connection::test_channel();
+    let progress = IntegrationControlReceipt {
+        kind: Kind::Progress,
+        progress: 5,
+        ..advance_receipt(1)
+    };
+    loop {
+        match connection.send_integration_control(progress.clone()) {
+            Ok(_) => continue,
+            Err(OutboundSendError::Capacity) => break,
+            Err(error) => panic!("{error}"),
+        }
+    }
+    controller.publish_control(&mut connection);
+    connection.flush(|| 4, |_| Ok(())).unwrap();
+    let request = published_control(&mut controller, &mut connection).receipt;
+    assert_eq!(request.kind, Kind::ArtifactMutationRequested);
+    assert_eq!((request.compiledindex, request.progress), (1, 6));
+}
+
+#[test]
+fn visible_reads_and_screen_timing_remount_keep_their_control_kinds() {
+    use super::workflows::{Step, live_screen};
+    let mut controller = workflow_controller("live-screen");
+    let (mut connection, _capture) = Connection::test_channel();
+    for (phase, kind, index, generation) in [
+        (
+            Phase::AwaitVisibleReadArm(7),
+            Kind::VisibleReadArmRequested,
+            7,
+            0,
+        ),
+        (
+            Phase::VisibleReadRelease(7, 12),
+            Kind::VisibleReadReleaseRequested,
+            7,
+            12,
+        ),
+        (
+            Phase::Workflows(Step::Screen(live_screen::Stage::TimingReload)),
+            Kind::Settled,
+            0,
+            0,
+        ),
+    ] {
+        controller.driver.phase = phase;
+        let request = published_control(&mut controller, &mut connection).receipt;
+        assert_eq!(
+            (request.kind, request.compiledindex, request.readgeneration),
+            (kind, index, generation),
+        );
+    }
+    assert!(controller.receive_control(advance_receipt(2)).is_err());
 }
 
 #[test]
@@ -92,7 +338,6 @@ fn keyboard_completion_settles_only_the_current_scoped_workflow_request() {
 
 #[test]
 fn typed_capacity_commands_reject_duplicates_and_wrong_scenario() {
-    use crate::generated::{IntegrationControlKind as Kind, IntegrationControlReceipt};
     for sequence in [1, 2] {
         let mut driver = Controller::new(
             true,
@@ -225,7 +470,6 @@ fn destructive_profile_continues_viewer_completion_into_annotation() {
 
 #[test]
 fn quiet_failure_receipts_preserve_ui_error_kind_and_bounded_utf8() {
-    use crate::application_codec::FromApplicationValue;
     for detail in [
         "inconsistent frame revision".to_owned(),
         "λ".repeat(crate::generated::INTEGRATION_FAILURE_MAX_BYTES),
@@ -263,18 +507,7 @@ fn quiet_failure_receipts_preserve_ui_error_kind_and_bounded_utf8() {
                 .is_char_boundary(driver.driver.failure.len())
         );
         let (mut connection, _capture) = crate::transport_connection::Connection::test_channel();
-        driver.publish_control(&mut connection);
-        let mut wire = Vec::new();
-        connection
-            .flush(|| 4, |bytes| {
-                wire.push(bytes.to_vec());
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(wire.len(), 1);
-        let envelope = crate::protocol::decode_envelope(&wire[0]).unwrap();
-        let control =
-            crate::generated::IntegrationControl::from_application_value(envelope.payload).unwrap();
+        let control = published_control(&mut driver, &mut connection);
         assert_eq!(control.receipt.failure, driver.driver.failure);
         assert_eq!(
             control.receipt.kind,
