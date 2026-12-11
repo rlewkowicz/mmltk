@@ -803,7 +803,10 @@ pub(super) fn sampleable_presentation(
 pub(super) fn displayed_detail(
     surface: Option<crate::presentation_surface::Surface>,
     snapshot: &crate::generated::ExploreSnapshot,
-) -> Option<crate::presentation_surface::Surface> {
+) -> Option<(
+    crate::presentation_surface::Surface,
+    crate::presentation_surface::DetailContent,
+)> {
     let crate::presentation_surface::ExploreDisplay::Detail(shown, content) =
         crate::presentation_surface::explore_display(surface)?
     else {
@@ -814,7 +817,7 @@ pub(super) fn displayed_detail(
             .selectedimage
             .map(|image| (snapshot.dataset.identity, image))
         && content.input_frame() == &snapshot.frame)
-        .then_some(shown)
+        .then_some((shown, content))
 }
 
 pub(super) fn fully_drawn_gallery(

@@ -988,9 +988,11 @@ void check_studio_navigation(const BrowserHostProcess& process, const std::files
   layout = await_control("explore.gallery.ready", "layout.products.slot && layout.products.slot.columns === layout.products.columns");
   const auto tile = layout.at("products").at("slot");
   const auto epoch = layout.at("products").at("epoch");
-  const auto selected = tile.at("index").dump();
+  REQUIRE(tile.at("dataset").is_string());
+  auto selected = "layout.products.selectedDataset === " + tile.at("dataset").dump() + " && layout.products.selected === " + tile.at("index").dump();
+  if (width == 1500) selected += " && layout.products.completedBasic === true";
   inspect_pointer(process, directory / "studio-input.json", tile.at("x").get<double>(), tile.at("y").get<double>(), 0);
-  layout = await_control("explore.detail.open_annotation", "layout.products.selected === " + selected);
+  layout = await_control("explore.detail.open_annotation", selected);
   reveal_inspected_control(process, std::move(layout), "explore.detail.open_annotation");
   process.Inspect({"click", "--id", "explore.detail.open_annotation"});
   layout = await_control("annotation.workspace.surface", "layout.products.annotation && BigInt(layout.products.epoch) > BigInt(" + epoch.dump() + ")");

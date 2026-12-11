@@ -1659,6 +1659,10 @@ impl DetailContent {
         &self.explore.frame
     }
 
+    pub(crate) fn input_document(&self) -> &crate::generated::VisualDocumentFacts {
+        &self.explore.document
+    }
+
     pub(crate) fn original_dimensions(&self) -> bool {
         self.explore.detail.showoriginaldimensions
     }

@@ -314,43 +314,24 @@ pub(crate) fn inspected_products(model: &crate::view_model::ApplicationModel) ->
     };
     if let Some(explore) = model.explore.snapshot.as_ref() {
         set(&result, "columns", explore.viewport.columns.into());
-        if let Some(receipt) = current_receipt(EXPLORE_GALLERY)
-            && let Some((shown, gallery)) = surface::gallery::displayed()
-            && shown.frame == receipt.surface.frame
-            && let Some(frame) = shown.frame
-            && gallery.metadata.frame == explore.frame
-            && gallery.metadata.viewport == explore.viewport
+        if let Some((_, draw)) = current_gallery_draw()
+            && let Some(frame) = draw.surface.frame
+            && let Some((index, tile)) = inspected_gallery_slot(&draw, explore)
         {
-            let draw = AtlasDraw {
-                surface: shown,
-                snapshot: gallery.metadata.clone(),
-                bounds: receipt.bounds,
-                image: receipt.image,
-                clip: receipt.clip,
-            };
-            if let Some((index, tile)) = draw.ready_tiles().next() {
-                let slot = js_sys::Object::new();
-                set(&slot, "index", index.into());
-                set(&slot, "columns", draw.snapshot.viewport.columns.into());
-                set(&slot, "source", frame.content_sequence.to_string().into());
-                set(&slot, "presentation", frame.presentation_revision.to_string().into());
-                set(&slot, "x", tile.center_x().into());
-                set(&slot, "y", tile.center_y().into());
-                set(&result, "slot", slot.into());
-            }
+            let slot = js_sys::Object::new();
+            set(&slot, "dataset", draw.snapshot.dataset.identity.to_string().into());
+            set(&slot, "index", index.into());
+            set(&slot, "columns", draw.snapshot.viewport.columns.into());
+            set(&slot, "source", frame.content_sequence.to_string().into());
+            set(&slot, "presentation", frame.presentation_revision.to_string().into());
+            set(&slot, "x", tile.center_x().into());
+            set(&slot, "y", tile.center_y().into());
+            set(&result, "slot", slot.into());
         }
-        if explore.mode == crate::generated::ExploreMode::Detail
-            && let Some(index) = explore.selectedimage
-            && let Some(surface::ExploreDisplay::Detail(displayed, detail)) = surface::explore_display(None)
-            && detail.viewer_identity() == Some((explore.dataset.identity, index))
-            && detail.input_frame() == &explore.frame
-            && let Some((drawn, _)) = surface::drawn_detail()
-            && drawn.viewer_identity == Some((explore.dataset.identity, u64::from(index)))
-            && let Some(frame) = drawn.frame
-            && displayed.frame == Some(frame)
-            && surface::metadata::product(frame).as_ref() == Some(detail.frame())
-        {
+        if let Some((dataset, index, basic)) = inspected_detail_selection(model, None) {
+            set(&result, "selectedDataset", dataset.to_string().into());
             set(&result, "selected", index.into());
+            set(&result, "completedBasic", basic.into());
         }
     }
     let workspace = current_receipt(crate::view::workspace::STABLE_ID).and_then(|receipt| receipt.surface.frame);
@@ -390,6 +371,67 @@ pub(crate) fn inspected_products(model: &crate::view_model::ApplicationModel) ->
 
 pub(super) fn current_receipt(control: &str) -> Option<ProbeReceipt> {
     SURFACE_DRAW_OBSERVER.with(|observer| observer.borrow().receipts.get(control).cloned())
+}
+
+pub(super) fn current_gallery_draw() -> Option<(ProbeReceipt, AtlasDraw)> {
+    let receipt = current_receipt(EXPLORE_GALLERY)?;
+    let (surface, gallery) = crate::presentation_surface::gallery::displayed()?;
+    if surface.frame? != receipt.surface.frame? {
+        return None;
+    }
+    let draw = AtlasDraw {
+        surface,
+        snapshot: gallery.metadata.clone(),
+        bounds: receipt.bounds,
+        image: receipt.image,
+        clip: receipt.clip,
+    };
+    Some((receipt, draw))
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn inspected_gallery_slot(
+    draw: &AtlasDraw,
+    explore: &crate::generated::ExploreSnapshot,
+) -> Option<(u32, Rectangle)> {
+    if draw.snapshot.frame != explore.frame
+        || draw.snapshot.dataset.identity != explore.dataset.identity
+        || draw.snapshot.viewport != explore.viewport
+    {
+        return None;
+    }
+    draw.ready_tiles().next()
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn inspected_detail_selection(
+    model: &ApplicationModel,
+    requested: Option<crate::presentation_surface::Surface>,
+) -> Option<(u64, u32, bool)> {
+    use crate::generated::{ExploreMode, UpscaleKernel};
+    use crate::presentation_surface as surface;
+    let explore = model
+        .explore
+        .snapshot
+        .as_ref()
+        .filter(|snapshot| snapshot.mode == ExploreMode::Detail)?;
+    let (displayed, detail) = pixel_checks::displayed_detail(requested, explore)?;
+    let (dataset, index) = detail.viewer_identity()?;
+    let (drawn, _) = surface::drawn_detail()?;
+    let frame = drawn.frame?;
+    if drawn.viewer_identity != Some((dataset, u64::from(index)))
+        || displayed.frame != Some(frame)
+        || surface::metadata::product(frame).as_ref() != Some(detail.frame())
+    {
+        return None;
+    }
+    let completed_basic = detail.input_document() == &explore.document
+        && model.current_upscale().is_some_and(|upscale| {
+            upscale.kernel == UpscaleKernel::Default && &upscale.frame == detail.frame()
+        })
+        && model.upscale_kernel_for_draw(detail.input_frame(), detail.input_document(), drawn)
+            == Some(UpscaleKernel::Default);
+    Some((dataset, index, completed_basic))
 }
 
 pub(super) fn probe_output(control: &str) -> Option<ScenarioOutput> {

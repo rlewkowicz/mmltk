@@ -367,6 +367,36 @@ fn first_native_gallery_draw_reports_placeholders_and_retains_pixels_in_enabled_
             assert_eq!(observer.receipts.is_empty(), !enabled);
             assert_eq!(observer.atlas.is_some(), enabled);
         });
+        let current = super::current_gallery_draw();
+        assert_eq!(current.is_some(), enabled);
+        if let Some((receipt, draw)) = current {
+            assert_eq!(draw.surface.frame, Some(frame));
+            assert_eq!(
+                (draw.bounds, draw.image, draw.clip),
+                (bounds, receipt.image, receipt.clip)
+            );
+            let stale = surface::Surface {
+                frame: Some(surface::FrameReady { slot: 1, ..frame }),
+                ..received
+            };
+            record_probe_draw(EXPLORE_GALLERY, stale, received, bounds, bounds, bounds, 1.0);
+            assert!(super::current_gallery_draw().is_none());
+
+            SURFACE_DRAW_OBSERVER.with_borrow_mut(|observer| {
+                let output = observer.output.as_mut().unwrap();
+                while output.try_send(Message::Advance).is_ok() {}
+            });
+            let clip = Rectangle {
+                height: bounds.height / 2.0,
+                ..bounds
+            };
+            record_probe_draw(EXPLORE_GALLERY, received, received, bounds, bounds, clip, 1.0);
+            let (receipt, draw) = super::current_gallery_draw().unwrap();
+            assert_eq!(receipt.surface.frame, Some(frame));
+            assert_eq!((draw.bounds, draw.image, draw.clip), (bounds, bounds, clip));
+            assert!(!super::observe_atlas_draw(&draw, 0, 1.0));
+            SURFACE_DRAW_OBSERVER.with_borrow(|observer| assert!(observer.atlas.is_none()));
+        }
         surface::retire_samples();
         surface::retire_publication(frame);
         surface::discard_sample(frame);
@@ -392,12 +422,13 @@ fn quiet_driver_and_disabled_frontend_collect_no_probe_state() {
     assert!(!pixel_fixture_enabled());
     assert!(driver.driver.reporting.state_is_absent());
     let (mut model, frame) = crate::view_model::test_support::explore_presentation();
-    let mut surface = crate::view_model::test_support::physical_surface(frame);
-    surface.viewer_identity = model.explore.snapshot.as_ref().and_then(|snapshot| {
-        snapshot
-            .selectedimage
-            .map(|image| (snapshot.dataset.identity, u64::from(image)))
-    });
+    let snapshot = model.explore.snapshot.as_mut().unwrap();
+    snapshot.dataset.identity = u64::MAX;
+    snapshot.dataset.imagewidth = frame.content_width;
+    snapshot.dataset.imageheight = frame.content_height;
+    snapshot.detail.showoriginaldimensions = false;
+    crate::presentation_surface::metadata::install_explore(frame, snapshot);
+    let surface = crate::presentation_surface::metadata::surface(frame).unwrap();
     let bounds = Rectangle::new(iced::Point::ORIGIN, iced::Size::new(640.0, 480.0));
     record_probe_draw(
         EXPLORE_GALLERY,
@@ -415,10 +446,6 @@ fn quiet_driver_and_disabled_frontend_collect_no_probe_state() {
         assert!(observer.subscription.is_none());
         assert_eq!(observer.identity, (0, 0));
     });
-    let snapshot = model.explore.snapshot.as_mut().unwrap();
-    snapshot.dataset.imagewidth = frame.content_width;
-    snapshot.dataset.imageheight = frame.content_height;
-    snapshot.detail.showoriginaldimensions = false;
     driver.driver.viewer_scenario = "quiet".into();
     driver.driver.phase = Phase::AwaitDetail(0);
     let settings = crate::view::settings::SettingsModel::default();
@@ -479,6 +506,7 @@ fn quiet_driver_and_disabled_frontend_collect_no_probe_state() {
         assert!(driver.driver.reporting.state_is_absent());
         SURFACE_DRAW_OBSERVER.with(|observer| assert!(observer.borrow().receipts.is_empty()));
     }
+    check_inspected_detail_selection(&mut model, surface);
     crate::presentation_surface::clear_drawn_detail();
     driver.driver.phase = Phase::Complete;
     driver
@@ -508,6 +536,86 @@ fn quiet_driver_and_disabled_frontend_collect_no_probe_state() {
         SURFACE_DRAW_OBSERVER.with(|observer| observer.borrow().generation),
         generation
     );
+}
+
+fn check_inspected_detail_selection(
+    model: &mut crate::view_model::ApplicationModel,
+    base: crate::presentation_surface::Surface,
+) {
+    use crate::generated::{
+        ApplicationSystem, ExploreImageMetadata, PresentationSourceKind, UpscaleImageMetadata,
+        UpscaleKernel, UpscaleRequest,
+    };
+    use crate::presentation_surface::{self as surface, metadata::encode_product};
+    use crate::view_model::test_support::product_surface;
+
+    let selection = |model: &crate::view_model::ApplicationModel, shown| {
+        super::inspected_detail_selection(model, Some(shown))
+    };
+    let explore = model.explore.snapshot.as_ref().unwrap();
+    let source = ExploreImageMetadata::from(explore);
+    let kernel = UpscaleKernel::Default;
+    let request = UpscaleRequest {
+        source: source.frame.clone(),
+        document: source.document.clone(),
+        kernel,
+    };
+    model.request_upscale(request.clone());
+    let upscale = model.upscale_snapshot.as_mut().unwrap();
+    upscale.busy = true;
+    upscale.pending = Some(request.clone());
+    assert_eq!(selection(model, base), Some((u64::MAX, 0, false)));
+    model.explore.snapshot.as_mut().unwrap().dataset.identity -= 1;
+    assert_eq!(selection(model, base), None);
+    model.explore.snapshot.as_mut().unwrap().dataset.identity = source.dataset.identity;
+
+    let upscale = model.upscale_snapshot.as_mut().unwrap();
+    upscale.busy = false;
+    upscale.pending = None;
+    upscale.ready = true;
+    upscale.kernel = kernel;
+    upscale.input = source.frame.clone();
+    upscale.preparedextent = source.frame.extent.clone();
+    upscale.preparedcontent = source.frame.content.clone();
+    upscale.frame = source.frame.clone();
+    upscale.frame.source.kind = PresentationSourceKind::Upscale;
+    let scale = UpscaleImageMetadata::OUTPUT_SCALE;
+    upscale.frame.extent = upscale.preparedextent.checked_scale(scale).unwrap();
+    upscale.frame.content = upscale.preparedcontent.checked_scale(scale).unwrap();
+    let method = &mut upscale.methods[kernel as usize];
+    method.available = true;
+    method.completed = Some(request.clone());
+    method.frame = upscale.frame.clone();
+    let derived = product_surface(
+        &upscale.frame,
+        encode_product(
+            ApplicationSystem::Upscale,
+            UpscaleImageMetadata::from(&*upscale),
+        ),
+        Some(encode_product(ApplicationSystem::Explore, source)),
+        base.frame.unwrap().presentation_revision + 2,
+    );
+    assert!(surface::accept_publication(derived.frame.unwrap()));
+    assert_eq!(selection(model, base), Some((u64::MAX, 0, false)));
+    assert_eq!(selection(model, derived), None);
+    surface::record_drawn_detail(derived, derived.content_region());
+    assert_eq!(selection(model, derived), Some((u64::MAX, 0, true)));
+
+    // Reusing the same input and output does not change the document paired
+    // with the encoded image, even when the logical request has completed.
+    let explore = model.explore.snapshot.as_mut().unwrap();
+    explore.document.meaningidentity += 1;
+    let changed = UpscaleRequest {
+        document: explore.document.clone(),
+        ..request
+    };
+    model.upscale_snapshot.as_mut().unwrap().methods[kernel as usize].completed =
+        Some(changed.clone());
+    model.request_upscale(changed);
+    assert!(model.current_upscale().is_some());
+    assert_eq!(selection(model, derived), Some((u64::MAX, 0, false)));
+    surface::retire_publication(derived.frame.unwrap());
+    surface::retire_publication(base.frame.unwrap());
 }
 
 #[test]
@@ -1045,6 +1153,7 @@ pub(in crate::integration_control) fn check_empty_atlas_draws(
 #[test]
 fn atlas_pixel_evidence_covers_only_ready_interiors_inside_the_real_clip() {
     let mut snapshot = crate::view_model::test_support::explore_snapshot();
+    snapshot.dataset.identity = u64::MAX;
     snapshot.viewport.columns = 2;
     snapshot.viewport.rowcount = 2;
     snapshot.gallery.slots = vec![true, true, false, true];
@@ -1082,6 +1191,7 @@ fn atlas_pixel_evidence_covers_only_ready_interiors_inside_the_real_clip() {
         },
     };
     assert_eq!(atlas_pixel_rectangles(&draw).len(), 12);
+    assert_eq!(super::inspected_gallery_slot(&draw, &snapshot).unwrap().0, 0);
     draw.clip = Rectangle {
         x: 10.0,
         y: 120.0,
@@ -1089,6 +1199,7 @@ fn atlas_pixel_evidence_covers_only_ready_interiors_inside_the_real_clip() {
         height: 100.0,
     };
     assert!(atlas_pixel_rectangles(&draw).is_empty());
+    assert!(super::inspected_gallery_slot(&draw, &snapshot).is_none());
     draw.clip = Rectangle {
         x: 150.0,
         y: 150.0,
@@ -1100,6 +1211,16 @@ fn atlas_pixel_evidence_covers_only_ready_interiors_inside_the_real_clip() {
     for (actual, expected) in rectangles.iter().zip([150.0, 150.0, 40.0, 30.0]) {
         assert!((actual - expected).abs() < 0.001);
     }
+    assert_eq!(super::inspected_gallery_slot(&draw, &snapshot).unwrap().0, 3);
+    let mut other = snapshot.clone();
+    other.dataset.identity -= 1;
+    assert!(super::inspected_gallery_slot(&draw, &other).is_none());
+    other.dataset.identity = snapshot.dataset.identity;
+    other.viewport.firstrow += 1;
+    assert!(super::inspected_gallery_slot(&draw, &other).is_none());
+    other.viewport = snapshot.viewport.clone();
+    other.frame.revision += 1;
+    assert!(super::inspected_gallery_slot(&draw, &other).is_none());
     initialize_reporting(true, true);
     let mut controller = Controller::new(
         true,

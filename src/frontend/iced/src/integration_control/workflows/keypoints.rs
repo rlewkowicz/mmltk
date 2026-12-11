@@ -441,23 +441,8 @@ impl State {
             }
             Stage::ExportMasks => control(widgets, driver, crate::view::explore::GALLERY_MASKS_ID),
             Stage::Gallery => {
-                let Some((display, content)) = surface::gallery::displayed() else {
+                let Some((_, draw)) = probe::current_gallery_draw() else {
                     return Task::none();
-                };
-                let Some(receipt) =
-                    probe::current_receipt(crate::view::explore::GALLERY_WORKSPACE_ID)
-                else {
-                    return Task::none();
-                };
-                if receipt.surface.frame != display.frame {
-                    return Task::none();
-                }
-                let draw = crate::integration_control::pixel_checks::AtlasDraw {
-                    surface: display,
-                    snapshot: content.metadata.clone(),
-                    bounds: receipt.bounds,
-                    image: receipt.image,
-                    clip: receipt.clip,
                 };
                 let Some((_, tile)) = draw.ready_tiles().find(|(index, _)| *index == 1) else {
                     return Task::none();
