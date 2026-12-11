@@ -12,7 +12,7 @@ use crate::view::settings::{EditCadence, EditSchedule, SettingsModel};
 use crate::view_model::{ApplicationModel, ExploreModel};
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{column, container, row, scrollable, stack, text};
-use iced::{Fill, Length, Padding};
+use iced::{Fill, Length};
 
 pub const DATASET_PANE_ID: &str = "explore.pane.dataset_filters";
 pub const DETAILS_PANE_ID: &str = "explore.pane.dataset_details";
@@ -338,10 +338,9 @@ pub(super) fn sidebar<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     container(column![
-        container(text(title).size(14).font(crate::fluent_theme::HEADING_FONT))
-            .padding(Padding::from([8, 12]))
-            .width(Fill)
-            .style(crate::fluent_theme::container_header),
+        crate::view::shared::card_header(
+            text(title).size(14).font(crate::fluent_theme::HEADING_FONT)
+        ),
         scrollable(container(content).padding(12).width(Fill))
             .id(scroll_id)
             .direction(Direction::Vertical(

@@ -59,7 +59,7 @@ pub fn numeric_grid<'a, Message>() -> iced::widget::Grid<'a, Message, crate::flu
 
 pub const NUMBER_WIDTH: f32 = 112.0;
 
-fn labeled_field<'a, Message: 'a>(
+pub(crate) fn labeled_field<'a, Message: 'a>(
     label: &'static str,
     control: Element<'a, Message>,
 ) -> Element<'a, Message> {

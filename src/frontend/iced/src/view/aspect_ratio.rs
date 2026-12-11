@@ -81,13 +81,14 @@ pub fn selector<'a, Message: Clone + 'a>(
                 )
             },
         );
-    container(options)
-        .id("workflow.workspace.aspect")
-        .padding([4, 8])
-        .height(HEADER_HEIGHT)
-        .width(Length::Fill)
-        .style(crate::fluent_theme::container_header)
-        .into()
+    crate::view::shared::header_frame(
+        container(options)
+            .id("workflow.workspace.aspect")
+            .padding([3, 7])
+            .height(HEADER_HEIGHT - 2.0)
+            .width(Length::Fill),
+        crate::fluent_theme::container_sidebar,
+    )
 }
 
 #[cfg(test)]

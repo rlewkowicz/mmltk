@@ -137,11 +137,13 @@ pub(super) fn view<'a>(
             .id(super::EXPORT_ID).style(crate::fluent_theme::button_primary))
         .spacing(6);
     if running {
-        export = export.push(rule::horizontal(1)).push(
-            text("Current export")
-                .size(14)
-                .font(crate::fluent_theme::HEADING_FONT),
-        );
+        export = export
+            .push(rule::horizontal(1))
+            .push(crate::view::shared::card_header(
+                text("Current export")
+                    .size(14)
+                    .font(crate::fluent_theme::HEADING_FONT),
+            ));
     }
     if let Some(result) = snapshot.map(|value| &value.datasetexport) {
         use crate::generated::ExploreExportStatus::*;
@@ -195,9 +197,11 @@ pub(super) fn view<'a>(
         ))
     });
     let content = column![
-        text("Selection")
-            .size(14)
-            .font(crate::fluent_theme::HEADING_FONT),
+        crate::view::shared::card_header(
+            text("Selection")
+                .size(14)
+                .font(crate::fluent_theme::HEADING_FONT)
+        ),
         text(selected)
     ]
     .push(metadata)

@@ -26,6 +26,7 @@ where
     Renderer: text::Renderer,
 {
     id: Option<widget::Id>,
+    position: Option<&'a ScrollPosition>,
     width: Length,
     height: Length,
     direction: Direction,
@@ -51,6 +52,7 @@ where
     ) -> Self {
         Scrollable {
             id: None,
+            position: None,
             width: Length::Fit,
             height: Length::Fit,
             direction: direction.into(),
@@ -73,6 +75,12 @@ where
 
         pub fn id(mut self, id: impl Into<widget::Id>) -> Self {
         self.id = Some(id.into());
+        self
+    }
+
+    /// Restore this pane's position when its widget tree is mounted again.
+    pub fn remember(mut self, position: &'a ScrollPosition) -> Self {
+        self.position = Some(position);
         self
     }
 
@@ -286,7 +294,11 @@ where
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(State::new())
+        let mut state = State::new();
+        if let Some(offsets) = self.position.and_then(|position| position.0.get()) {
+            (state.offset_x, state.offset_y) = offsets;
+        }
+        tree::State::new(state)
     }
 
     fn diff(&mut self, tree: &mut Tree) {
@@ -432,6 +444,9 @@ where
         let translation = state.content_translation(self.direction, bounds, content_bounds, renderer);
 
         operation.scrollable(self.id.as_ref(), bounds, content_bounds, translation, state);
+        if let Some(position) = self.position {
+            position.0.set(Some((state.offset_x, state.offset_y)));
+        }
 
         operation.traverse(&mut |operation| {
             self.content.as_widget_mut().operate(
@@ -886,6 +901,11 @@ where
         };
 
         update();
+        if let Some(position) = self.position
+            && last_offsets != (state.offset_x, state.offset_y)
+        {
+            position.0.set(Some((state.offset_x, state.offset_y)));
+        }
 
         let status = if state.scrollers_grabbed() {
             Status::Dragged {
@@ -1429,6 +1449,10 @@ impl operation::Scrollable for State {
         State::scroll_by(self, offset, bounds, content_bounds);
     }
 }
+
+/// Only the offsets survive a route change; pointer and keyboard gestures end with the widget.
+#[derive(Default)]
+pub struct ScrollPosition(std::cell::Cell<Option<(Offset, Offset)>>);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Offset {

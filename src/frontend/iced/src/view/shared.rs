@@ -1,11 +1,11 @@
 pub(crate) mod controls;
 pub(crate) mod deployment;
-pub(crate) mod image_assist;
 pub(crate) mod icons;
+pub(crate) mod image_assist;
 pub(crate) mod scroll;
 pub(crate) mod separator;
-pub(crate) mod tooltip;
 pub mod status_text;
+pub(crate) mod tooltip;
 pub use status_text::status_text;
 pub mod transition;
 pub use transition::disclosure;
@@ -27,16 +27,37 @@ pub fn card<'a, Message: 'a>(
         }),
     );
     container(column![
-        container(header.spacing(4))
-            .padding([6, 10])
-            .width(Fill)
-            .style(crate::fluent_theme::container_header),
+        card_header(header.spacing(4)),
         container(content.into())
             .padding(crate::fluent_theme::CARD_PADDING)
             .width(Fill)
     ])
     .width(Fill)
     .style(crate::fluent_theme::container_card)
+    .into()
+}
+
+pub fn card_header<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    header_frame(
+        container(content).padding([5, 9]).width(Fill),
+        crate::fluent_theme::container_card,
+    )
+}
+
+pub fn header_frame<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    surround: fn(&crate::fluent_theme::Theme) -> iced::widget::container::Style,
+) -> Element<'a, Message> {
+    container(
+        container(content)
+            .width(Fill)
+            .style(crate::fluent_theme::card_header_inner),
+    )
+    .padding(1)
+    .width(Fill)
+    .style(move |theme| crate::fluent_theme::card_header_outer(surround(theme)))
     .into()
 }
 
@@ -80,9 +101,11 @@ pub fn card_section<'a, Message: 'a>(
         CardHeading::H3 => (13, 1.5 * crate::fluent_theme::FIELD_SPACING),
     };
     column![
-        text(title)
-            .size(size)
-            .font(crate::fluent_theme::HEADING_FONT),
+        card_header(
+            text(title)
+                .size(size)
+                .font(crate::fluent_theme::HEADING_FONT)
+        ),
         content.into()
     ]
     .spacing(spacing)

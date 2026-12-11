@@ -95,7 +95,8 @@ impl Composition {
     fn inspector_settings(self) -> bool {
         matches!(
             self.page,
-            crate::generated::FeatureId::Validate
+            crate::generated::FeatureId::Live
+                | crate::generated::FeatureId::Validate
                 | crate::generated::FeatureId::Predict
                 | crate::generated::FeatureId::Export
         )
@@ -128,7 +129,7 @@ impl Composition {
                 crate::generated::FeatureId::Validate => "validate.card.output",
                 crate::generated::FeatureId::Predict => "predict.card.output",
                 crate::generated::FeatureId::Export => "export.card.output",
-                crate::generated::FeatureId::Live => "live.card.gpu",
+                crate::generated::FeatureId::Live => "live.card.tools",
                 _ => panic!("this workflow does not audit a diagnostics card"),
             },
             Region::PrimaryAction => match self.page {
@@ -150,12 +151,19 @@ impl Composition {
     }
 }
 
+#[derive(Default)]
+pub struct EditorScroll {
+    setup: iced::widget::scrollable::ScrollPosition,
+    inspector: iced::widget::scrollable::ScrollPosition,
+}
+
 pub struct Regions<'a, Message> {
     page: crate::generated::FeatureId,
     setup: Element<'a, Message>,
     workspace: Element<'a, Message>,
     advanced: Element<'a, Message>,
     diagnostics: Option<Element<'a, Message>>,
+    editor_footer: Option<(Element<'a, Message>, &'a EditorScroll)>,
 }
 
 impl<'a, Message: 'a> Regions<'a, Message> {
@@ -172,7 +180,17 @@ impl<'a, Message: 'a> Regions<'a, Message> {
             workspace,
             advanced,
             diagnostics: diagnostics.into(),
+            editor_footer: None,
         }
+    }
+
+    pub fn with_editor_footer(
+        mut self,
+        footer: Element<'a, Message>,
+        scroll: &'a EditorScroll,
+    ) -> Self {
+        self.editor_footer = Some((footer, scroll));
+        self
     }
 
     /// Compose Output and GPU with the workflow's optional tools.
@@ -244,7 +262,38 @@ pub fn view<'a, Message: 'a>(
 ) -> Element<'a, Message> {
     let composition = Composition::new(regions.page, page_width);
     let layout = composition.layout();
-    let setup = iced::widget::keyed_column([(regions.page, regions.setup)]);
+    let editor = regions.editor_footer.is_some();
+    let height = if editor { Fill } else { Length::Shrink };
+    let scroll = regions.editor_footer.as_ref().map(|(_, scroll)| *scroll);
+    let pane = |content, id, position| -> Element<'a, Message> {
+        if let Some(position) = position {
+            iced::widget::scrollable(content)
+                .remember(position)
+                .id(id)
+                .direction(iced::widget::scrollable::Direction::Vertical(
+                    super::compact_scrollbar().spacing(0),
+                ))
+                .width(Fill)
+                .height(Fill)
+                .style(crate::fluent_theme::scrollable_default)
+                .into()
+        } else {
+            content
+        }
+    };
+    let setup = pane(
+        regions.setup,
+        "workflow.setup.scroll",
+        scroll.map(|p| &p.setup),
+    );
+    let setup = match regions.editor_footer {
+        Some((footer, _)) => iced::widget::column![setup, footer]
+            .spacing(SECTION_SPACING)
+            .height(Fill)
+            .into(),
+        None => setup,
+    };
+    let setup = iced::widget::keyed_column([(regions.page, setup)]).height(height);
     let mut workspace = Some(regions.workspace);
     let mut advanced = Some(
         container(iced::widget::keyed_column([(
@@ -256,10 +305,13 @@ pub fn view<'a, Message: 'a>(
     let center_content = composition.center_regions().iter().fold(
         iced::widget::Column::new()
             .spacing(SECTION_SPACING)
-            .width(Fill),
+            .width(Fill)
+            .height(height),
         |column, region| match region {
             Region::Workspace => column.push(
                 container(workspace.take().expect("one workflow workspace"))
+                    .width(Fill)
+                    .height(height)
                     .id(composition.stable_id(*region)),
             ),
             Region::Advanced => column.push(advanced.take().expect("one workflow settings region")),
@@ -276,7 +328,7 @@ pub fn view<'a, Message: 'a>(
                 ..Padding::ZERO
             })
             .width(Length::Fixed(width))
-            .height(Length::Shrink)
+            .height(height)
             .style(crate::fluent_theme::container_sidebar)
     };
     let center = container(center_content)
@@ -288,7 +340,7 @@ pub fn view<'a, Message: 'a>(
             ..Padding::ZERO
         })
         .width(Length::Fixed(layout.workspace_width))
-        .height(Length::Shrink)
+        .height(height)
         .style(crate::fluent_theme::container_sidebar);
 
     let mut setup = Some(sidebar(Region::Setup, setup, layout.setup_width));
@@ -296,11 +348,24 @@ pub fn view<'a, Message: 'a>(
     let mut diagnostics = regions.diagnostics.map(|content| {
         let mut content = iced::widget::column![content].spacing(SECTION_SPACING);
         if composition.inspector_settings() {
-            content = content.push(advanced.take().expect("one inspector settings region"));
+            let tools = advanced.take().expect("one inspector settings region");
+            content = if editor {
+                iced::widget::column![tools, content].spacing(SECTION_SPACING)
+            } else {
+                content.push(tools)
+            };
         }
         sidebar(
             Region::Diagnostics,
-            iced::widget::keyed_column([(regions.page, content.into())]),
+            iced::widget::keyed_column([(
+                regions.page,
+                pane(
+                    content.into(),
+                    "workflow.inspector.scroll",
+                    scroll.map(|p| &p.inspector),
+                ),
+            )])
+            .height(height),
             layout.diagnostics_width,
         )
     });
@@ -311,7 +376,7 @@ pub fn view<'a, Message: 'a>(
             iced::widget::Row::new()
                 .spacing(0)
                 .width(Length::Fixed(page_width))
-                .height(Length::Shrink),
+                .height(height),
             |row, region| match region {
                 Region::Setup => row.push(setup.take().expect("one setup region")),
                 Region::Center => row.push(center.take().expect("one center region")),

@@ -489,13 +489,21 @@ impl Component {
                     .wrapping(iced::advanced::text::Wrapping::WordOrGlyph)
                     .into()
             };
-            let row = container(
-                column![
+            let header = super::shared::header_frame(
+                container(
                     row![heading, actions]
                         .align_y(Center)
                         .spacing(32)
                         .wrap()
                         .vertical_spacing(8),
+                )
+                .padding([5, 9])
+                .width(Fill),
+                crate::fluent_theme::container_bordered_box,
+            );
+            let row = container(
+                column![
+                    header,
                     overlay::detail_text(notice.id, notice.presentation().clone(), detail)
                 ]
                 .spacing(8),

@@ -851,8 +851,8 @@ impl Editor {
             }
             let layer_fields = column![]
                 .spacing(6)
-                .push(
-                    row![
+                .push(crate::view::shared::card_header(
+                    column![
                         text("Layer settings").size(16).width(iced::Length::Fill),
                         select(
                             "close".into(),
@@ -862,8 +862,8 @@ impl Editor {
                         ),
                     ]
                     .spacing(6)
-                    .align_y(iced::Alignment::Center),
-                )
+                    .width(iced::Fill),
+                ))
                 .push(
                     text_input("Layer name", &l.name)
                         .id(format!("{prefix}.name"))

@@ -43,17 +43,13 @@ impl Component {
 
 pub(super) fn view(
     surface: Option<crate::presentation_surface::Surface>,
-    aspect: crate::generated::WorkspaceAspectRatio,
-    settings_available: bool,
-    width: f32,
     input: crate::workspace_input::Binding,
     assist_frame: Option<crate::generated::VisualFrame>,
     keyboard: std::sync::Arc<std::sync::atomic::AtomicBool>,
     show_fps: bool,
 ) -> crate::fluent_theme::Element<'static, super::Message> {
     use crate::view::workspace;
-    use iced::widget::{column, container};
-    let (width, height) = workspace::surface_extent(width, aspect);
+    use iced::widget::container;
     let image: crate::fluent_theme::Element<'static, super::Message> =
         crate::presentation_surface::labels::view(
             crate::presentation_surface::Program {
@@ -90,20 +86,15 @@ pub(super) fn view(
     } else {
         image
     };
-    column![
-        crate::view::aspect_ratio::selector(aspect, settings_available, |aspect| {
-            super::Message::Workspace(workspace::Message::AspectSelected(aspect))
-        }),
-        container(
-            container(image)
-                .id(workspace::STABLE_ID)
-                .width(iced::Length::Fixed(width))
-                .height(iced::Length::Fixed(height))
-        )
-        .id(super::WORKSPACE_ID)
-        .style(crate::fluent_theme::container_workspace)
-    ]
-    .spacing(8)
+    container(
+        container(image)
+            .id(workspace::STABLE_ID)
+            .width(iced::Fill)
+            .height(iced::Fill),
+    )
+    .id(super::WORKSPACE_ID)
+    .style(crate::fluent_theme::container_workspace)
     .width(iced::Fill)
+    .height(iced::Fill)
     .into()
 }

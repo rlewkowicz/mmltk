@@ -229,11 +229,11 @@ pub(super) fn view<'a>(
         .push(controls::grid(98.0, 2).push(open).push(stop))
         .push(status_text(model.explore.presentation_title()))
         .push(rule::horizontal(1))
-        .push(
+        .push(crate::view::shared::card_header(
             text("Sample filters")
                 .size(14)
                 .font(crate::fluent_theme::HEADING_FONT),
-        )
+        ))
         .spacing(6);
     if let Some(committed) = snapshot.filter(|value| value.ready) {
         browse = browse.push(text(format!(
@@ -284,9 +284,11 @@ pub(super) fn view<'a>(
                 mutation_available,
                 Message::MaximumInstancesChanged
             )),
-        text("Order & range")
-            .size(14)
-            .font(crate::fluent_theme::HEADING_FONT),
+        crate::view::shared::card_header(
+            text("Order & range")
+                .size(14)
+                .font(crate::fluent_theme::HEADING_FONT)
+        ),
         container(
             row![
                 order_button(

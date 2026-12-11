@@ -1,9 +1,8 @@
 use crate::fluent_theme::Element;
 use crate::presentation_surface::Surface;
-use crate::view::shared::controls::button;
 use crate::view::{shared, workspace};
 use crate::view_model::ApplicationModel;
-use iced::widget::{column, container, text};
+use iced::widget::{column, text};
 
 mod canvas;
 mod properties;
@@ -88,6 +87,7 @@ pub enum Outcome {
 
 #[derive(Default)]
 pub struct Component {
+    scroll: crate::view::workflow::EditorScroll,
     review: review::Editor,
     sidebar: sidebar::Component,
     canvas: canvas::Component,
@@ -284,8 +284,6 @@ impl Component {
             surface.fit_revision = surface.fit_revision.wrapping_add(self.fit_revision);
             surface
         });
-        let composition =
-            crate::view::workflow::Composition::new(crate::generated::FeatureId::Annotate, width);
         let settings_edit_available = settings.draft.is_some() && model.settings_edit_available();
         let settings_settled = !settings.has_local_edits();
         let draft = settings
@@ -366,21 +364,11 @@ impl Component {
                 .style(crate::fluent_theme::button_secondary),
             crate::view::shared::controls::action_cell("Reload annotations", None).id("annotation.load").focusable()
                 .on_press_maybe((settings_settled && model.annotation_save_available()).then_some(Message::LoadRequested)),
-            crate::view::workflow::primary_action(
-                crate::generated::FeatureId::Annotate,
-                model.primary_action_active(crate::generated::FeatureId::Annotate),
-                (settings_settled && model.annotation_save_available())
-                    .then_some(Message::SaveRequested),
-                None,
-            ),
+            toolbar::palette(&model.annotation, model.annotation_edit_available()).map(Message::Sidebar),
             self.sidebar.objects(&model.annotation, model.annotation_edit_available()).map(Message::Sidebar),
         ]
         .spacing(crate::view::workflow::SECTION_SPACING)
         .into();
-        let aspect = settings.draft.as_ref().map_or(
-            crate::generated::WorkspaceAspectRatio::Widescreen,
-            |draft| draft.ui.workspaceaspectratio,
-        );
         let review_frame = model
             .annotation
             .snapshot
@@ -390,11 +378,8 @@ impl Component {
                     && self.review.tool != crate::view::shared::image_assist::ClickTool::Navigate
             })
             .map(|s| s.frame.clone());
-        let workspace: Element<'a, Message> = container(canvas::view(
+        let workspace: Element<'a, Message> = canvas::view(
             surface,
-            aspect,
-            settings_edit_available,
-            composition.center_width(),
             self.canvas.binding(
                 model,
                 settings.draft.as_ref().map_or_else(
@@ -406,8 +391,7 @@ impl Component {
             review_frame,
             self.keyboard_canvas.clone(),
             crate::workspace_fps::enabled(settings),
-        ))
-        .into();
+        );
         let advanced = self
             .timeline
             .view(&model.annotation, model.annotation_edit_available())
@@ -419,35 +403,40 @@ impl Component {
             model.annotation_stop_available(),
         )
         .map(Message::Sidebar);
-        let tools = toolbar::view(
-            &model.annotation,
-            settings,
-            model.annotation_edit_available(),
-            settings_edit_available,
-        )
-        .map(Message::Sidebar);
         let image = column![
-            tools,
+            toolbar::actions(
+                &model.annotation,
+                settings,
+                model.annotation_edit_available(),
+                settings_edit_available
+            ),
             workspace,
-            iced::widget::row![
-                button("Fit image (F)").on_press(Message::FitRequested),
-                button("Cancel gesture (Esc)").on_press(Message::CancelRequested)
-            ]
-            .spacing(8)
-            .width(iced::Fill)
-            .wrap()
-            .vertical_spacing(8),
-            text("Ctrl-wheel to zoom · right-drag to pan · Ctrl+Z undo · Ctrl+Shift+Z redo · Ctrl+S save")
+            text("Ctrl-wheel to zoom · Right-drag to pan · Esc to cancel · Ctrl+S to save")
                 .size(12)
                 .style(crate::fluent_theme::text_secondary)
         ]
-        .spacing(8);
+        .height(iced::Fill)
+        .spacing(6);
         crate::view::workflow::Regions::new(
             crate::generated::FeatureId::Annotate,
             setup,
             image.into(),
-            column![advanced, self.review.view(model)].spacing(8).into(),
-            diagnostics,
+            advanced,
+            Some(
+                column![diagnostics, self.review.view(model)]
+                    .spacing(8)
+                    .into(),
+            ),
+        )
+        .with_editor_footer(
+            crate::view::workflow::primary_action(
+                crate::generated::FeatureId::Annotate,
+                model.primary_action_active(crate::generated::FeatureId::Annotate),
+                (settings_settled && model.annotation_save_available())
+                    .then_some(Message::SaveRequested),
+                None,
+            ),
+            &self.scroll,
         )
         .render(width)
     }
@@ -669,18 +658,18 @@ pub(crate) fn shortcuts() -> iced::Subscription<Message> {
                 _ => None,
             };
         }
-        use crate::generated::AnnotationTool as Tool;
-        let tool = match key.as_str() {
-            "f" => return Some(Message::Shortcut(Shortcut::Fit)),
-            "v" => Tool::Select,
-            "b" => Tool::Box,
-            "p" => Tool::MaskPaint,
-            "e" => Tool::MaskErase,
-            "g" => Tool::Point,
-            "s" => Tool::Spline,
-            "k" => Tool::Skeleton,
-            _ => return None,
-        };
-        Some(Message::Shortcut(Shortcut::Tool(tool)))
+        if key == "f" {
+            return Some(Message::Shortcut(Shortcut::Fit));
+        }
+        let mut chars = key.chars();
+        let letter = chars.next()?.to_ascii_uppercase();
+        if chars.next().is_some() {
+            return None;
+        }
+        crate::generated::ANNOTATION_TOOL_VALUES
+            .iter()
+            .copied()
+            .find(|tool| toolbar::binding(*tool).1 == Some(letter))
+            .map(|tool| Message::Shortcut(Shortcut::Tool(tool)))
     })
 }

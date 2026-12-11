@@ -322,18 +322,20 @@ pub(super) fn view<'a>(
             )
         },
     );
-    let toolbar = container(
-        column![
-            navigation,
-            augmentation,
-            row![overlay_controls, space::horizontal(), progress].align_y(Center)
-        ]
-        .spacing(4),
-    )
-    .padding(Padding::from([6, 10]))
-    .width(Fill)
-    .height(Length::Fixed(TOOLBAR_HEIGHT))
-    .style(crate::fluent_theme::container_header);
+    let toolbar = crate::view::shared::header_frame(
+        container(
+            column![
+                navigation,
+                augmentation,
+                row![overlay_controls, space::horizontal(), progress].align_y(Center)
+            ]
+            .spacing(4),
+        )
+        .padding(Padding::from([5, 9]))
+        .width(Fill)
+        .height(Length::Fixed(TOOLBAR_HEIGHT - 2.0)),
+        crate::fluent_theme::container_card,
+    );
 
     let empty_source = model
         .foreground_visual()

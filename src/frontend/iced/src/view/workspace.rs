@@ -74,6 +74,29 @@ pub fn view(
     show_fps: bool,
 ) -> Element<'static, Message> {
     let (surface_width, surface_height) = surface_extent(center_width, selected);
+    iced::widget::column![
+        container(crate::view::aspect_ratio::selector(
+            selected,
+            settings_edit_available,
+            Message::AspectSelected,
+        ))
+        .width(Length::Fixed(surface_width)),
+        image(surface, labels, input, show_fps)
+            .width(Length::Fixed(surface_width))
+            .height(Length::Fixed(surface_height)),
+    ]
+    .spacing(crate::view::workflow::SECTION_SPACING)
+    .width(Fill)
+    .align_x(Center)
+    .into()
+}
+
+pub fn image(
+    surface: Option<Surface>,
+    labels: crate::presentation_surface::labels::Source,
+    input: crate::workspace_input::Binding,
+    show_fps: bool,
+) -> iced::widget::Container<'static, Message, crate::fluent_theme::Theme> {
     let content: Element<'static, Message> = crate::presentation_surface::labels::view(
         crate::presentation_surface::Program {
             live_capture: None,
@@ -99,23 +122,11 @@ pub fn view(
     } else {
         content
     };
-    iced::widget::column![
-        container(crate::view::aspect_ratio::selector(
-            selected,
-            settings_edit_available,
-            Message::AspectSelected,
-        ))
-        .width(Length::Fixed(surface_width)),
-        container(content)
-            .id(STABLE_ID)
-            .width(Length::Fixed(surface_width))
-            .height(Length::Fixed(surface_height))
-            .style(crate::fluent_theme::container_workspace),
-    ]
-    .spacing(crate::view::workflow::SECTION_SPACING)
-    .width(Fill)
-    .align_x(Center)
-    .into()
+    container(content)
+        .id(STABLE_ID)
+        .width(Fill)
+        .height(Fill)
+        .style(crate::fluent_theme::container_workspace)
 }
 
 #[cfg(test)]

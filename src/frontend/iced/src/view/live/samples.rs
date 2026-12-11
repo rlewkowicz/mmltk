@@ -7,7 +7,7 @@ use crate::view::shared::{
     status_text,
 };
 use crate::view_model::{ApplicationModel, LiveDraw};
-use iced::widget::{column, container, row, text};
+use iced::widget::{column, container, text};
 
 #[derive(Debug, Clone)]
 pub enum Edit {
@@ -44,16 +44,16 @@ fn dimension(
     let input = move |v| Message::SampleEdit(change(v));
     let low = fact.minimum.map_or(1, |v| v as u32);
     let high = fact.maximum.map_or(u32::MAX, |v| v as u32);
-    column![
-        text(label),
+    crate::view::workflow::fields::labeled_field(
+        label,
         iced_aw::number_input(&value, low..=high, input)
             .id(fact.stable_field_id.to_string())
             .ignore_scroll(true)
             .ignore_buttons(true)
             .width(crate::view::workflow::fields::NUMBER_WIDTH)
             .on_input_maybe(available.then_some(input))
-    ]
-    .into()
+            .into(),
+    )
 }
 
 pub(super) fn retention<'a>(
@@ -231,20 +231,19 @@ pub(super) fn save_fps<'a>(
         .live_snapshot
         .as_ref()
         .map_or(0, |s| s.collection.saved);
-    row![
-        control,
-        container(
-            text(format!("{saved} images saved"))
-                .size(12)
-                .font(iced::Font::MONOSPACE)
+    grid(100.0, 2)
+        .push(control)
+        .push(
+            container(
+                text(format!("{saved} images saved"))
+                    .size(12)
+                    .font(iced::Font::MONOSPACE),
+            )
+            .id("live.samples.saved")
+            .width(iced::Length::Shrink)
+            .align_x(iced::alignment::Horizontal::Right),
         )
-        .id("live.samples.saved")
-        .width(176)
-        .align_x(iced::alignment::Horizontal::Right),
-    ]
-    .spacing(10)
-    .align_y(iced::alignment::Vertical::Center)
-    .into()
+        .into()
 }
 
 pub(super) fn view<'a>(

@@ -510,12 +510,7 @@ fn settings_group<'a>(
     title: &'static str,
     content: Element<'a, Message>,
 ) -> Element<'a, Message> {
-    container(column![text(title).size(16), content].spacing(4))
-        .id(id)
-        .padding(8)
-        .width(Fill)
-        .style(crate::fluent_theme::container_card)
-        .into()
+    crate::view::shared::identified(id, crate::view::shared::card(title, "", content))
 }
 
 fn modal<'a>(title: &'a str, body: Element<'a, Message>) -> Element<'a, Message> {

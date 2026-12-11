@@ -30,6 +30,7 @@ pub enum Outcome {
 }
 
 pub struct Router {
+    pub(super) ordinary_scroll: iced::widget::scrollable::ScrollPosition,
     active: FeatureId,
     train: train::Component,
     validate: validate::Component,
@@ -44,6 +45,7 @@ impl Default for Router {
     fn default() -> Self {
         Self {
             active: FeatureId::Train,
+            ordinary_scroll: Default::default(),
             train: train::Component::default(),
             validate: validate::Component::default(),
             predict: predict::Component::default(),
@@ -348,10 +350,14 @@ impl Router {
                 .predict
                 .view(model, settings.state(), surface, width)
                 .map(Message::Predict),
-            FeatureId::Live => self
-                .live
-                .view(model, settings.state(), surface, width)
-                .map(Message::Live),
+            FeatureId::Live => iced::widget::container(
+                self.live
+                    .view(model, settings.state(), surface, width)
+                    .map(Message::Live),
+            )
+            .height(body_height)
+            .width(iced::Fill)
+            .into(),
             FeatureId::Export => self
                 .export
                 .view(model, settings.state(), surface, width)
@@ -360,10 +366,14 @@ impl Router {
                 .explore
                 .view(model, settings.state(), surface, width)
                 .map(Message::Explore),
-            FeatureId::Annotate => self
-                .annotation
-                .view(model, settings.state(), surface, width)
-                .map(Message::Annotation),
+            FeatureId::Annotate => iced::widget::container(
+                self.annotation
+                    .view(model, settings.state(), surface, width)
+                    .map(Message::Annotation),
+            )
+            .height(body_height)
+            .width(iced::Fill)
+            .into(),
         }
     }
 }

@@ -260,6 +260,32 @@ pub fn container_header(theme: &Theme) -> iced::widget::container::Style {
     )
 }
 
+fn inverse_rgb(color: Color) -> Color {
+    Color::from_rgb(1.0 - color.r, 1.0 - color.g, 1.0 - color.b)
+}
+
+fn inverse_fill_border(style: iced::widget::container::Style) -> Border {
+    let Some(iced::Background::Color(fill)) = style.background else {
+        return Border::default();
+    };
+    Border::default().width(1).color(inverse_rgb(fill))
+}
+
+pub fn card_header_inner(theme: &Theme) -> iced::widget::container::Style {
+    let mut style = container_header(theme);
+    style.border = inverse_fill_border(style);
+    style
+}
+
+pub fn card_header_outer(
+    surround: iced::widget::container::Style,
+) -> iced::widget::container::Style {
+    iced::widget::container::Style {
+        border: inverse_fill_border(surround),
+        ..Default::default()
+    }
+}
+
 pub fn container_modal(theme: &Theme) -> iced::widget::container::Style {
     let mut style = container_card(theme);
     style.border.width = 0.0;

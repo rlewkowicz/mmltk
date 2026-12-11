@@ -23,6 +23,11 @@ impl Focusable for ControlFocus {
 }
 
 impl ControlFocus {
+    pub(crate) fn pointer(&mut self, focused: bool) {
+        self.focused = focused;
+        self.visible = false;
+    }
+
     /// Tell the owner when a different control took this tree slot.
     pub(crate) fn reconcile(&mut self, id: &Option<Id>, enabled: bool) -> bool {
         let changed = &self.id != id;
@@ -59,8 +64,7 @@ impl ControlFocus {
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
             | Event::Touch(touch::Event::FingerPressed { .. }) => {
-                self.focused = action.is_some() && over;
-                self.visible = false;
+                self.pointer(action.is_some() && over);
             }
             Event::Window(window::Event::Unfocused) => self.unfocus(),
             _ => {}

@@ -365,6 +365,33 @@ fn fixture(feature: FeatureId) -> (App, Shell, crate::transport_connection::Capt
 }
 
 #[test]
+fn ordinary_form_restores_its_absolute_scroll_after_each_bounded_editor() {
+    let (mut app, mut shell, _records) = fixture(FeatureId::Train);
+    shell.height = 310.0;
+    let initial = shell.measured(&app, "workflow.setup".into()).target.y;
+    shell.effects(
+        &mut app,
+        iced::widget::operation::scroll_by(
+            crate::view::PAGE_SCROLL_ID,
+            iced::widget::operation::AbsoluteOffset { x: 0.0, y: 164.0 },
+        ),
+    );
+    let scrolled = shell.measured(&app, "workflow.setup".into()).target.y;
+    assert!(initial - scrolled >= 160.0);
+    for editor in [FeatureId::Live, FeatureId::Annotate] {
+        app.workspace.select(editor);
+        let pane = shell.measured(&app, "workflow.setup.scroll".into());
+        assert!(pane.named_clip(crate::view::PAGE_SCROLL_ID).is_none());
+        assert_eq!(pane.target.y, initial);
+        app.workspace.select(FeatureId::Train);
+        assert_eq!(
+            shell.measured(&app, "workflow.setup".into()).target.y,
+            scrolled
+        );
+    }
+}
+
+#[test]
 fn settings_preferences_accept_tab_and_typed_values_away_from_the_sliders() {
     let (mut app, mut shell, _records) = fixture(FeatureId::Train);
     shell.height = 310.0;

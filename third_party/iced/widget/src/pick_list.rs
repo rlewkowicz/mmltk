@@ -1,3 +1,5 @@
+use crate::control_focus::ControlFocus;
+use crate::core::widget::{Id, Operation, operation::Focusable};
 use crate::core::alignment;
 use crate::core::keyboard;
 use crate::core::layout;
@@ -27,6 +29,9 @@ where
     Renderer: text::Renderer,
 {
     options: L,
+    id: Option<Id>,
+    wheel_selection: bool,
+    option_id: Option<Box<dyn Fn(&T) -> Id + 'a>>,
     to_string: Box<dyn Fn(&T) -> String + 'a>,
     on_select: Option<Box<dyn Fn(T) -> Message + 'a>>,
     on_open: Option<Message>,
@@ -45,6 +50,7 @@ where
     menu_class: <Theme as menu::Catalog>::Class<'a>,
     last_status: Option<Status>,
     menu_height: Length,
+    menu_width: Option<f32>,
 }
 
 impl<'a, T, L, V, Message, Theme, Renderer> PickList<'a, T, L, V, Message, Theme, Renderer>
@@ -58,6 +64,9 @@ where
 {
             pub fn new(selected: Option<V>, options: L, to_string: impl Fn(&T) -> String + 'a) -> Self {
         Self {
+            id: None,
+            wheel_selection: true,
+            option_id: None,
             to_string: Box::new(to_string),
             on_select: None,
             on_open: None,
@@ -77,7 +86,66 @@ where
             menu_class: <Theme as Catalog>::default_menu(),
             last_status: None,
             menu_height: Length::Shrink,
+            menu_width: None,
         }
+    }
+
+    fn measure_menu(&self, state: &mut State<Renderer::Paragraph>, renderer: &Renderer) -> f32 {
+        let font = self.font.unwrap_or_else(|| renderer.default_font());
+        let text_size = self.text_size.unwrap_or_else(|| renderer.default_size());
+        let options = self.options.borrow();
+
+        let option_text = Text {
+            content: "",
+            bounds: Size::new(
+                f32::INFINITY,
+                self.line_height.to_absolute(text_size).into(),
+            ),
+            size: text_size,
+            line_height: self.line_height,
+            font,
+            align_x: text::Alignment::Default,
+            align_y: alignment::Vertical::Center,
+            shaping: self.shaping,
+            wrapping: text::Wrapping::None,
+            ellipsis: self.ellipsis,
+            hint_factor: renderer.scale_factor(),
+        };
+
+        if let Some(placeholder) = &self.placeholder {
+            let _ = state.placeholder.update(Text {
+                content: placeholder,
+                ..option_text
+            });
+        }
+
+        state.options.resize_with(options.len(), Default::default);
+        let mut width = 0.0_f32;
+        for (option, paragraph) in options.iter().zip(&mut state.options) {
+            let label = (self.to_string)(option);
+            paragraph.update(Text {
+                content: &label,
+                ..option_text
+            });
+            width = width.max(paragraph.min_width());
+        }
+        width
+    }
+
+    pub fn id(mut self, id: impl Into<Id>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// Disable cycling for lists containing actions that require an explicit selection.
+    pub fn wheel_selection(mut self, enabled: bool) -> Self {
+        self.wheel_selection = enabled;
+        self
+    }
+
+    pub fn option_id(mut self, identify: impl Fn(&T) -> Id + 'a) -> Self {
+        self.option_id = Some(Box::new(identify));
+        self
     }
 
         pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
@@ -196,6 +264,25 @@ where
         tree::State::new(State::<Renderer::Paragraph>::new())
     }
 
+    fn diff(&mut self, tree: &mut Tree) {
+        let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
+        if state.focus.reconcile(&self.id, self.on_select.is_some()) || self.on_select.is_none() {
+            state.is_open = false;
+            state.hovered_option = None;
+        }
+    }
+
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, _: &Renderer, operation: &mut dyn Operation) {
+        operation.container(self.id.as_ref(), layout.bounds());
+        if self.id.is_some() && self.on_select.is_some() {
+            let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
+            operation.focusable(self.id.as_ref(), layout.bounds(), &mut state.focus);
+            if !state.focus.is_focused() {
+                state.is_open = false;
+            }
+        }
+    }
+
     fn size(&self) -> Size<Length> {
         Size {
             width: self.width,
@@ -210,60 +297,14 @@ where
         limits: &layout::Limits,
     ) -> layout::Node {
         let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
-
-        let font = self.font.unwrap_or_else(|| renderer.default_font());
         let text_size = self.text_size.unwrap_or_else(|| renderer.default_size());
-        let options = self.options.borrow();
-
-        let option_text = Text {
-            content: "",
-            bounds: Size::new(
-                limits.max().width,
-                self.line_height.to_absolute(text_size).into(),
-            ),
-            size: text_size,
-            line_height: self.line_height,
-            font,
-            align_x: text::Alignment::Default,
-            align_y: alignment::Vertical::Center,
-            shaping: self.shaping,
-            wrapping: text::Wrapping::None,
-            ellipsis: self.ellipsis,
-            hint_factor: renderer.scale_factor(),
-        };
-
-        if let Some(placeholder) = &self.placeholder {
-            let _ = state.placeholder.update(Text {
-                content: placeholder,
-                ..option_text
-            });
-        }
-
-        let max_width = match self.width {
-            Length::Shrink => {
-                state.options.resize_with(options.len(), Default::default);
-
-                for (option, paragraph) in options.iter().zip(state.options.iter_mut()) {
-                    let label = (self.to_string)(option);
-
-                    let _ = paragraph.update(Text {
-                        content: &label,
-                        ..option_text
-                    });
-                }
-
-                let labels_width = state.options.iter().fold(0.0, |width, paragraph| {
-                    f32::max(width, paragraph.min_width())
-                });
-
-                labels_width.max(
-                    self.placeholder
-                        .as_ref()
-                        .map(|_| state.placeholder.min_width())
-                        .unwrap_or(0.0),
-                )
-            }
-            _ => 0.0,
+        self.menu_width = None;
+        let max_width = if self.width == Length::Shrink {
+            let width = self.measure_menu(state, renderer);
+            self.menu_width = Some(width);
+            width.max(self.placeholder.as_ref().map_or(0.0, |_| state.placeholder.min_width()))
+        } else {
+            0.0
         };
 
         let size = {
@@ -290,9 +331,60 @@ where
         cursor: mouse::Cursor,
         _renderer: &Renderer,
         shell: &mut Shell<'_, Message>,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
+
+        if self.id.is_some() {
+            let enabled = self.on_select.is_some();
+            match event {
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                | Event::Touch(touch::Event::FingerPressed { .. }) => {
+                    state.focus.pointer(enabled && cursor.is_over(layout.bounds()) && cursor.is_over(*viewport));
+                }
+                Event::Window(window::Event::Unfocused) => {
+                    state.focus.unfocus();
+                    state.is_open = false;
+                }
+                Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(key), modifiers, repeat, .. })
+                    if enabled && state.focus.is_focused() && modifiers.is_empty() && !shell.is_event_captured() => {
+                    use keyboard::key::Named;
+                    let options = self.options.borrow();
+                    match key {
+                        Named::Enter | Named::Space if !repeat => {
+                            if state.is_open {
+                                if let Some(option) = state.hovered_option.and_then(|index| options.get(index)) {
+                                    shell.publish(self.on_select.as_ref().unwrap()(option.clone()));
+                                }
+                                state.is_open = false;
+                            } else {
+                                state.is_open = true;
+                                state.hovered_option = options.iter().position(|option| Some(option) == self.selected.as_ref().map(Borrow::borrow)).or(Some(0));
+                                state.menu.reveal(state.hovered_option);
+                                if let Some(message) = &self.on_open { shell.publish(message.clone()); }
+                            }
+                        }
+                        Named::ArrowDown | Named::ArrowUp if state.is_open && !options.is_empty() => {
+                            let last = options.len() - 1;
+                            let current = state.hovered_option.unwrap_or(0).min(last);
+                            state.hovered_option = Some(if *key == Named::ArrowDown { (current + 1).min(last) } else { current.saturating_sub(1) });
+                            state.menu.reveal(state.hovered_option);
+                        }
+                        Named::Escape if state.is_open => {
+                            state.is_open = false;
+                            if let Some(message) = &self.on_close { shell.publish(message.clone()); }
+                        }
+                        Named::Tab => { state.is_open = false; return; }
+                        _ => return,
+                    }
+                    shell.invalidate_layout_with(crate::core::shell::Diff::Overlay);
+                    shell.request_redraw();
+                    shell.capture_event();
+                    return;
+                }
+                _ => {}
+            }
+        }
 
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
@@ -305,7 +397,7 @@ where
                     }
 
                     shell.capture_event();
-                } else if cursor.is_over(layout.bounds()) {
+                } else if self.on_select.is_some() && cursor.is_over(layout.bounds()) && cursor.is_over(*viewport) {
                     let selected = self.selected.as_ref().map(Borrow::borrow);
 
                     state.is_open = true;
@@ -315,6 +407,9 @@ where
                         .iter()
                         .position(|option| Some(option) == selected);
 
+                    if self.id.is_some() {
+                        state.menu.reveal(state.hovered_option);
+                    }
                     if let Some(on_open) = &self.on_open {
                         shell.publish(on_open.clone());
                     }
@@ -329,7 +424,7 @@ where
                     return;
                 };
 
-                if state.keyboard_modifiers.command()
+                if self.wheel_selection && state.keyboard_modifiers.command()
                     && cursor.is_over(layout.bounds())
                     && !state.is_open
                 {
@@ -451,6 +546,8 @@ where
             style.background,
         );
 
+        state.focus.draw(renderer, bounds, style.text_color, style.border.radius);
+
         let handle = match &self.handle {
             Handle::Arrow { size } => Some((
                 Renderer::ICON_FONT,
@@ -565,6 +662,8 @@ where
         if state.is_open {
             let bounds = layout.bounds();
 
+            let width = self.menu_width.unwrap_or_else(|| self.measure_menu(state, renderer));
+            self.menu_width = Some(width);
             let mut menu = Menu::new(
                 &mut state.menu,
                 self.options.borrow(),
@@ -578,7 +677,9 @@ where
                 None,
                 &self.menu_class,
             )
-            .width(bounds.width)
+            .width(bounds.width.max(width + self.padding.x()))
+            .line_height(self.line_height)
+            .option_id(self.option_id.as_deref())
             .padding(self.padding)
             .font(font)
             .ellipsis(self.ellipsis)
@@ -618,6 +719,7 @@ where
 #[derive(Debug)]
 struct State<P: text::Paragraph> {
     menu: menu::State,
+    focus: ControlFocus,
     keyboard_modifiers: keyboard::Modifiers,
     is_open: bool,
     hovered_option: Option<usize>,
@@ -629,6 +731,7 @@ impl<P: text::Paragraph> State<P> {
         fn new() -> Self {
         Self {
             menu: menu::State::default(),
+            focus: ControlFocus::default(),
             keyboard_modifiers: keyboard::Modifiers::default(),
             is_open: bool::default(),
             hovered_option: Option::default(),

@@ -9,6 +9,12 @@ pub(crate) enum Icon {
     Tool(AnnotationTool),
     Undo,
     Redo,
+    Add,
+    Remove,
+    Center,
+    Apply,
+    Close,
+    Fit,
 }
 
 fn line(path: &mut Builder, points: &[(f32, f32)]) {
@@ -80,6 +86,34 @@ impl Icon {
                 line(p, &[(10., 3.), (17., 10.)]);
                 line(p, &[(13., 5.), (16., 2.), (18., 4.), (15., 7.)]);
             }
+            Self::Add | Self::Remove => {
+                line(p, &[(3., 10.), (17., 10.)]);
+                if self == Self::Add {
+                    line(p, &[(10., 3.), (10., 17.)]);
+                }
+            }
+            Self::Apply => line(p, &[(3., 10.), (8., 15.), (17., 5.)]),
+            Self::Close => {
+                line(p, &[(4., 4.), (16., 16.)]);
+                line(p, &[(16., 4.), (4., 16.)]);
+            }
+            Self::Center => {
+                p.circle(Point::new(10., 10.), 6.);
+                for (a, b) in [
+                    ((10., 1.), (10., 6.)),
+                    ((10., 14.), (10., 19.)),
+                    ((1., 10.), (6., 10.)),
+                    ((14., 10.), (19., 10.)),
+                ] {
+                    line(p, &[a, b]);
+                }
+            }
+            Self::Fit => {
+                line(p, &[(3., 8.), (3., 3.), (8., 3.)]);
+                line(p, &[(12., 3.), (17., 3.), (17., 8.)]);
+                line(p, &[(17., 12.), (17., 17.), (12., 17.)]);
+                line(p, &[(8., 17.), (3., 17.), (3., 12.)]);
+            }
             Self::Undo | Self::Redo => {
                 let x = |x| if self == Self::Undo { x } else { 20. - x };
                 line(p, &[(x(8.), 3.), (x(3.), 8.), (x(8.), 13.)]);
@@ -117,6 +151,10 @@ impl<M> canvas::Program<M, Theme> for Glyph {
         let tokens = theme.tokens();
         let ink = if !self.enabled {
             tokens.neutral_foreground_disabled
+        } else if self.icon == Icon::Apply {
+            tokens.status_success_foreground1
+        } else if self.icon == Icon::Close {
+            tokens.status_danger_foreground1
         } else if self.selected {
             tokens.brand_foreground1
         } else {

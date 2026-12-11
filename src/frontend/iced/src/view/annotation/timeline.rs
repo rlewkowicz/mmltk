@@ -55,39 +55,26 @@ impl Component {
                     )
                 })
         });
-        container(crate::view::shared::card(
-            "Timeline",
-            if navigable {
-                ""
-            } else if state.is_some_and(|state| state.scene.frameready) {
-                "Still image · frame navigation is unavailable."
-            } else {
-                "Open a frame source to navigate."
-            },
-            column![
-                controls,
-                text(state.map_or_else(
-                    || "No annotation frame".to_owned(),
-                    |state| format!(
-                        "Frame {} · {} × {} · {}",
+        let caption = state.map_or_else(
+            || "No annotation frame".to_owned(),
+            |state| {
+                if !state.scene.frameready {
+                    "Waiting for an annotation frame".to_owned()
+                } else {
+                    format!(
+                        "{} · Frame {} · {} × {}",
+                        if navigable { "Timeline" } else { "Still image" },
                         state.scene.frameindex,
                         state.scene.framewidth,
-                        state.scene.frameheight,
-                        if state.scene.frameready {
-                            "ready"
-                        } else {
-                            "pending"
-                        }
+                        state.scene.frameheight
                     )
-                ))
-                .size(12),
-            ]
-            .spacing(6)
-            .width(Fill),
-        ))
-        .id(super::TIMELINE_ID)
-        .width(Fill)
-        .into()
+                }
+            },
+        );
+        container(column![text(caption).size(12), controls].spacing(4))
+            .id(super::TIMELINE_ID)
+            .width(Fill)
+            .into()
     }
 }
 

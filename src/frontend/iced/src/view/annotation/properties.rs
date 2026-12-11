@@ -257,19 +257,29 @@ pub(super) fn view<'a>(
             .spacing(4)),
             selected_skeleton.map(|_| column![text("Skeleton joints"), skeleton_nodes].spacing(4)),
             selected_mask.map(|_| column![
-                text("Mask cleanup"),
-                cleanup,
-                toggle_cell(
-                    "Sample mask colors",
-                    inspector.mask_sampling(),
-                    true,
-                    Message::MaskSamplingChanged
+                crate::view::shared::card_section(
+                    "Mask",
+                    crate::view::shared::CardHeading::H3,
+                    cleanup
                 ),
-                color_range_controls(inspector.mask_sup_draft.as_ref(), true),
-                color_range_controls(inspector.mask_nosup_draft.as_ref(), false),
-                action_cell(
-                    "Apply mask colors",
-                    available.then_some(Message::MaskColorsRequested)
+                crate::view::shared::card_section(
+                    "Color",
+                    crate::view::shared::CardHeading::H3,
+                    column![
+                        toggle_cell(
+                            "Sample mask colors",
+                            inspector.mask_sampling(),
+                            true,
+                            Message::MaskSamplingChanged
+                        ),
+                        color_range_controls(inspector.mask_sup_draft.as_ref(), true),
+                        color_range_controls(inspector.mask_nosup_draft.as_ref(), false),
+                        action_cell(
+                            "Apply mask colors",
+                            available.then_some(Message::MaskColorsRequested)
+                        )
+                    ]
+                    .spacing(5)
                 )
             ]
             .spacing(5)),
@@ -283,7 +293,7 @@ pub(super) fn view<'a>(
         .spacing(6)
     });
     container(card(
-        "Object properties",
+        "Object",
         "",
         column![
             active_class,

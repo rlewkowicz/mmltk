@@ -120,7 +120,9 @@ impl Checklist {
                 .id(id)
                 .into()
         };
-        column![header, checklist].spacing(6).into()
+        column![crate::view::shared::card_header(header), checklist]
+            .spacing(6)
+            .into()
     }
 }
 

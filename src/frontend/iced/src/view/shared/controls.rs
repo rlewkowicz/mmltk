@@ -61,7 +61,7 @@ pub(crate) fn selected_cell<'a, M: Clone + 'a>(
 pub(crate) fn icon_action<'a, M: Clone + 'a>(
     id: impl Into<iced::widget::Id>,
     icon: super::icons::Icon,
-    label: &'a str,
+    label: impl iced::widget::text::IntoFragment<'a>,
     selected: bool,
     action: Option<M>,
 ) -> Element<'a, M> {

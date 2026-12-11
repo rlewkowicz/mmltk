@@ -268,20 +268,23 @@ impl Component {
                     )
                     .id("predict.stop")
                 )),
-            crate::view::image_viewer::product_actions(
-                crate::generated::FeatureId::Predict,
-                model.annotation_import_available()
-                    && model
-                        .viewer_annotation_request(crate::generated::FeatureId::Predict)
-                        .is_some(),
-                model.displayed_upscale_kernel(),
-                model
-                    .requested_upscale
-                    .as_ref()
-                    .map(|request| request.kernel),
-                model.upscale_start_available(),
+            iced::widget::Column::with_children(
+                crate::view::image_viewer::product_actions(
+                    crate::generated::FeatureId::Predict,
+                    model.annotation_import_available()
+                        && model
+                            .viewer_annotation_request(crate::generated::FeatureId::Predict)
+                            .is_some(),
+                    model.displayed_upscale_kernel(),
+                    model
+                        .requested_upscale
+                        .as_ref()
+                        .map(|request| request.kernel),
+                    model.upscale_start_available(),
+                )
+                .map(|action| action.map(Message::Product))
             )
-            .map(Message::Product)
+            .spacing(7)
         ]
         .spacing(8)
         .into();

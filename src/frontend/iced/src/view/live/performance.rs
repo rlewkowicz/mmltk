@@ -20,10 +20,12 @@ fn fps(value: f64) -> String {
 }
 
 pub(super) fn view<'a, Message: 'a>(snapshot: Option<&LiveSnapshot>) -> Element<'a, Message> {
-    let Some(snapshot) = snapshot else {
+    let Some(snapshot) =
+        snapshot.filter(|s| s.running || s.capture.identity.session != 0 || s.completedframes != 0)
+    else {
         return identified(
             "live.card.ttd",
-            card("TTD", "Live pipeline", status_text("Waiting for capture")),
+            card("TTD", "", status_text("Start Live to measure frame timing")),
         );
     };
     let metrics = &snapshot.performance;
@@ -39,7 +41,7 @@ pub(super) fn view<'a, Message: 'a>(snapshot: Option<&LiveSnapshot>) -> Element<
     let dropped = metrics.capturedropped + metrics.ingressdropped + metrics.modeldropped;
     identified("live.card.ttd", crate::view::shared::tooltip::passive(card(
         "TTD",
-        "Live pipeline",
+        "",
         column![
             status_text(format!("Last {} frames", metrics.windowsize)),
             status_text(format!("Initial decision · {}", fps(metrics.detectionfps))),

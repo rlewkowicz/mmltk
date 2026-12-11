@@ -6,6 +6,7 @@ use crate::core::overlay;
 use crate::core::renderer;
 use crate::core::text::{self, Text};
 use crate::core::touch;
+use crate::core::widget::{Id, Operation};
 use crate::core::widget::tree::{self, Tree};
 use crate::core::window;
 use crate::core::{
@@ -23,6 +24,7 @@ where
 {
     state: &'a mut State,
     options: &'a [T],
+    option_id: Option<&'a (dyn Fn(&T) -> Id + 'a)>,
     hovered_option: &'a mut Option<usize>,
     to_string: &'a dyn Fn(&T) -> String,
     on_selected: Box<dyn FnMut(T) -> Message + 'a>,
@@ -57,6 +59,7 @@ where
         Menu {
             state,
             options,
+            option_id: None,
             hovered_option,
             to_string,
             on_selected: Box::new(on_selected),
@@ -70,6 +73,11 @@ where
             font: None,
             class,
         }
+    }
+
+    pub(crate) fn option_id(mut self, identify: Option<&'a (dyn Fn(&T) -> Id + 'a)>) -> Self {
+        self.option_id = identify;
+        self
     }
 
         pub fn width(mut self, width: f32) -> Self {
@@ -126,13 +134,20 @@ where
 
 #[derive(Debug)]
 pub struct State {
+    reveal: Option<usize>,
     tree: Tree,
 }
 
 impl State {
+    pub(crate) fn reveal(&mut self, index: Option<usize>) {
+        self.reveal = index;
+    }
+
+
         pub fn new() -> Self {
         Self {
             tree: Tree::empty(),
+            reveal: None,
         }
     }
 }
@@ -150,6 +165,8 @@ where
 {
     position: Point,
     viewport: Rectangle,
+    reveal: &'a mut Option<usize>,
+    option_count: usize,
     tree: &'a mut Tree,
     list: Scrollable<'a, Message, Theme, Renderer>,
     width: f32,
@@ -177,6 +194,7 @@ where
         let Menu {
             state,
             options,
+            option_id,
             hovered_option,
             to_string,
             on_selected,
@@ -193,6 +211,7 @@ where
 
         let mut list = Scrollable::new(List {
             options,
+            option_id,
             hovered_option,
             to_string,
             on_selected,
@@ -205,7 +224,8 @@ where
             padding,
             class,
         })
-        .height(menu_height);
+        .height(menu_height)
+        .spacing(0);
 
         state.tree.diff(&mut list as &mut dyn Widget<_, _, _>);
 
@@ -213,11 +233,44 @@ where
             position,
             viewport,
             tree: &mut state.tree,
+            reveal: &mut state.reveal,
+            option_count: options.len(),
             list,
             width,
             target_height,
             class,
         }
+    }
+}
+
+// The menu owns one scrollport. Reveal only an explicit keyboard or opening selection.
+struct RevealRow {
+    index: usize,
+    count: usize,
+}
+
+impl Operation for RevealRow {
+    fn traverse(&mut self, _: &mut dyn FnMut(&mut dyn Operation)) {}
+
+    fn scrollable(
+        &mut self,
+        _: Option<&Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        offset: Vector,
+        state: &mut dyn crate::core::widget::operation::Scrollable,
+    ) {
+        let height = content.height / self.count as f32;
+        let top = self.index as f32 * height;
+        let bottom = top + height;
+        let y = if top < offset.y || height > bounds.height {
+            top.floor()
+        } else if bottom > offset.y + bounds.height {
+            (bottom - bounds.height).ceil()
+        } else {
+            return;
+        };
+        state.scroll_to(scrollable::AbsoluteOffset { x: None, y: Some(y) });
     }
 }
 
@@ -234,24 +287,43 @@ where
         let limits = layout::Limits::new(
             Size::ZERO,
             Size::new(
-                bounds.width - self.position.x,
+                bounds.width,
                 if space_below > space_above {
                     space_below
                 } else {
                     space_above
                 },
             ),
-        )
-        .width(self.width);
-
-        let node = self.list.layout(self.tree, renderer, &limits);
+        );
+        let width = self.width.min(bounds.width);
+        let mut node = self.list.layout(self.tree, renderer, &limits.width(width));
+        let row_width = node.children()[0].size().width;
+        if row_width < width && width < bounds.width {
+            // Preserve the measured label area when a long list reserves a scrollbar.
+            let width = (width + (width - row_width)).min(bounds.width);
+            node = self.list.layout(self.tree, renderer, &limits.width(width));
+        }
         let size = node.size();
 
-        node.move_to(if space_below > space_above {
-            self.position + Vector::new(0.0, self.target_height)
+        if let Some(index) = self.reveal.take().filter(|index| *index < self.option_count) {
+            self.list.operate(
+                self.tree,
+                Layout::new(&node),
+                renderer,
+                &mut RevealRow { index, count: self.option_count },
+            );
+        }
+        let x = self.position.x.clamp(0.0, (bounds.width - size.width).max(0.0));
+        let y = if space_below > space_above {
+            self.position.y + self.target_height
         } else {
-            self.position - Vector::new(0.0, size.height)
-        })
+            self.position.y - size.height
+        };
+        node.move_to(Point::new(x, y))
+    }
+
+    fn operate(&mut self, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
+        self.list.operate(self.tree, layout, renderer, operation);
     }
 
     fn update(
@@ -263,6 +335,12 @@ where
         shell: &mut Shell<'_, Message>,
     ) {
         let bounds = layout.bounds();
+        let cursor = match event {
+            Event::Touch(touch::Event::FingerPressed { position, .. }) => {
+                mouse::Cursor::Available(*position)
+            }
+            _ => cursor,
+        };
 
         self.list
             .update(self.tree, event, layout, cursor, renderer, shell, &bounds);
@@ -312,6 +390,7 @@ where
     Renderer: text::Renderer,
 {
     options: &'a [T],
+    option_id: Option<&'a (dyn Fn(&T) -> Id + 'a)>,
     hovered_option: &'a mut Option<usize>,
     to_string: &'a dyn Fn(&T) -> String,
     on_selected: Box<dyn FnMut(T) -> Message + 'a>,
@@ -327,6 +406,15 @@ where
 
 struct ListState {
     is_hovered: Option<bool>,
+}
+
+impl<T, Message, Theme: Catalog, Renderer: text::Renderer>
+    List<'_, '_, T, Message, Theme, Renderer>
+{
+    fn option_height(&self, renderer: &Renderer) -> f32 {
+        let size = self.text_size.unwrap_or_else(|| renderer.default_size());
+        f32::from(self.line_height.to_absolute(size)) + self.padding.y()
+    }
 }
 
 impl<T, Message, Theme, Renderer> Widget<Message, Theme, Renderer>
@@ -357,22 +445,26 @@ where
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        use std::f32;
-
-        let text_size = self.text_size.unwrap_or_else(|| renderer.default_size());
-
-        let text_line_height = self.line_height.to_absolute(text_size);
-
         let size = {
             let intrinsic = Size::new(
                 0.0,
-                (f32::from(text_line_height) + self.padding.y()) * self.options.len() as f32,
+                self.option_height(renderer) * self.options.len() as f32,
             );
 
             limits.resolve(Length::Fill, Length::Shrink, intrinsic)
         };
 
         layout::Node::new(size)
+    }
+
+    fn operate(&mut self, _: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
+        if let Some(identify) = self.option_id {
+            let height = self.option_height(renderer);
+            let bounds = layout.bounds();
+            for (index, option) in self.options.iter().enumerate() {
+                operation.container(Some(&identify(option)), Rectangle { y: bounds.y + index as f32 * height, height, ..bounds });
+            }
+        }
     }
 
     fn update(
@@ -383,55 +475,32 @@ where
         cursor: mouse::Cursor,
         renderer: &Renderer,
         shell: &mut Shell<'_, Message>,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
+        let bounds = layout.bounds();
+        let hit = || {
+            let point = cursor.position_over(bounds.intersection(viewport)?)?;
+            let height = self.option_height(renderer);
+            let index = ((point.y - bounds.y) / height) as usize;
+            (index < self.options.len()).then_some(index)
+        };
         match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                if cursor.is_over(layout.bounds())
-                    && let Some(index) = *self.hovered_option
-                    && let Some(option) = self.options.get(index)
-                {
-                    shell.publish((self.on_selected)(option.clone()));
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            | Event::Touch(touch::Event::FingerPressed { .. }) => {
+                if let Some(index) = hit() {
+                    shell.publish((self.on_selected)(self.options[index].clone()));
                     shell.capture_event();
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                if let Some(cursor_position) = cursor.position_in(layout.bounds()) {
-                    let text_size = self.text_size.unwrap_or_else(|| renderer.default_size());
-
-                    let option_height =
-                        f32::from(self.line_height.to_absolute(text_size)) + self.padding.y();
-
-                    let new_hovered_option = (cursor_position.y / option_height) as usize;
-
-                    if *self.hovered_option != Some(new_hovered_option)
-                        && let Some(option) = self.options.get(new_hovered_option)
-                    {
-                        if let Some(on_option_hovered) = self.on_option_hovered {
-                            shell.publish(on_option_hovered(option.clone()));
-                        }
-
-                        shell.request_redraw();
+                if let Some(index) = hit()
+                    && *self.hovered_option != Some(index)
+                {
+                    if let Some(on_hover) = self.on_option_hovered {
+                        shell.publish(on_hover(self.options[index].clone()));
                     }
-
-                    *self.hovered_option = Some(new_hovered_option);
-                }
-            }
-            Event::Touch(touch::Event::FingerPressed { .. }) => {
-                if let Some(cursor_position) = cursor.position_in(layout.bounds()) {
-                    let text_size = self.text_size.unwrap_or_else(|| renderer.default_size());
-
-                    let option_height =
-                        f32::from(self.line_height.to_absolute(text_size)) + self.padding.y();
-
-                    *self.hovered_option = Some((cursor_position.y / option_height) as usize);
-
-                    if let Some(index) = *self.hovered_option
-                        && let Some(option) = self.options.get(index)
-                    {
-                        shell.publish((self.on_selected)(option.clone()));
-                        shell.capture_event();
-                    }
+                    *self.hovered_option = Some(index);
+                    shell.request_redraw();
                 }
             }
             _ => {}
@@ -480,7 +549,7 @@ where
         let bounds = layout.bounds();
 
         let text_size = self.text_size.unwrap_or_else(|| renderer.default_size());
-        let option_height = f32::from(self.line_height.to_absolute(text_size)) + self.padding.y();
+        let option_height = self.option_height(renderer);
 
         let offset = viewport.y - bounds.y;
         let start = (offset / option_height) as usize;

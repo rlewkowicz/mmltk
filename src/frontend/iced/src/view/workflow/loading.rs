@@ -45,7 +45,7 @@ pub fn view<'a>(
         return space::vertical().height(0).into();
     };
     column![
-        text("Data loading & execution").size(18),
+        crate::view::shared::card_header(text("Data loading & execution").size(18)),
         container(super::fields::toggle(
             "Use H2D data loading",
             fields.h2ddataloader.value,

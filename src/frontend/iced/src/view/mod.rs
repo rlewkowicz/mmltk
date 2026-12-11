@@ -76,15 +76,18 @@ pub fn view<'a>(
                 top: 10.0,
                 ..Padding::ZERO
             });
-            if router.active() == crate::generated::FeatureId::Explore {
+            if matches!(
+                router.active(),
+                crate::generated::FeatureId::Explore
+                    | crate::generated::FeatureId::Annotate
+                    | crate::generated::FeatureId::Live
+            ) {
                 page.width(Fill).height(Fill).into()
             } else {
-                // Iced stores wheel offsets absolutely and unsnaps scrollbar
-                // drags immediately. Keep this scroll tree/identity mounted:
-                // intrinsic form reflow preserves the viewport, with ordinary
-                // content-boundary clamping and no automatic reveal operation.
+                // Ordinary forms share their scroll position across bounded editor visits.
                 scrollable(page)
                     .id(PAGE_SCROLL_ID)
+                    .remember(&router.ordinary_scroll)
                     .direction(Direction::Vertical(compact_scrollbar()))
                     .style(crate::fluent_theme::scrollable_default)
                     .width(Fill)

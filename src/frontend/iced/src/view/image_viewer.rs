@@ -155,7 +155,7 @@ pub fn product_actions<'a>(
     active: Option<crate::generated::UpscaleKernel>,
     requested: Option<crate::generated::UpscaleKernel>,
     upscale_available: bool,
-) -> Element<'a, ProductAction> {
+) -> [Element<'a, ProductAction>; 2] {
     let (annotate, upscale) = match page {
         crate::generated::FeatureId::Live => (
             "live.annotate",
@@ -175,7 +175,7 @@ pub fn product_actions<'a>(
         ),
     };
     let pending = requested.filter(|kernel| Some(*kernel) != active);
-    column![
+    [
         row![
             text("Upscale"),
             upscale_controls(
@@ -186,14 +186,15 @@ pub fn product_actions<'a>(
                 ProductAction::Upscale
             )
         ]
-        .spacing(7),
+        .spacing(5)
+        .align_y(Center)
+        .into(),
         button("Open in Annotation")
             .focusable()
             .id(annotate)
-            .on_press_maybe(annotation_available.then_some(ProductAction::Annotate)),
+            .on_press_maybe(annotation_available.then_some(ProductAction::Annotate))
+            .into(),
     ]
-    .spacing(7)
-    .into()
 }
 pub fn upscale_label(kernel: crate::generated::UpscaleKernel) -> &'static str {
     match kernel {

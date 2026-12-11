@@ -404,9 +404,6 @@ impl Editor {
         let drawn = annotation_draw_matches(&s.frame, None);
         let can_click = drawn && !s.busy && self.queue.is_empty();
         let mut content = column![
-            text("Review held sample")
-                .size(14)
-                .font(crate::fluent_theme::HEADING_FONT),
             status_text(format!(
                 "Capture {}/{} · model {} · {:?} · {} × {}",
                 src.frame.session,
@@ -641,7 +638,7 @@ impl Editor {
                 Some(Message::Review(ReviewAction::Confirm(save.clone()))),
             ));
         }
-        content.into()
+        crate::view::shared::card("Review held sample", "", content)
     }
     pub(super) fn cancel(&mut self, s: &AnnotationSnapshot) -> Option<Outcome> {
         self.enqueue(s, request(s, &s.assist, AnnotationAssistOperation::Cancel))

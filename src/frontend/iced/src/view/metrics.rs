@@ -567,18 +567,20 @@ impl Component {
                 .spacing(gap);
             for chart in self.charts.iter().filter(|chart| page.contains(chart.kind)) {
                 let kind = chart.kind;
-                let header: Element<'_, Message> = container(
-                    button(text(kind.label()).size(12))
-                        .focusable()
-                        .id(format!("train.metrics.expand.{kind:?}"))
-                        .on_press(Message::Expand(if self.expanded.is_some() {
-                            None
-                        } else {
-                            Some(kind)
-                        })),
-                )
-                .center_x(iced::Fill)
-                .into();
+                let header = crate::view::shared::header_frame(
+                    container(
+                        button(text(kind.label()).size(12))
+                            .focusable()
+                            .id(format!("train.metrics.expand.{kind:?}"))
+                            .on_press(Message::Expand(if self.expanded.is_some() {
+                                None
+                            } else {
+                                Some(kind)
+                            })),
+                    )
+                    .center_x(iced::Fill),
+                    crate::fluent_theme::container_workspace,
+                );
                 let has_data = self
                     .history()
                     .curves
