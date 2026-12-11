@@ -429,7 +429,7 @@ where
         let bounds = layout.bounds();
         let content_layout = layout.children().next().unwrap();
         let content_bounds = content_layout.bounds();
-        let translation = state.translation(self.direction, bounds, content_bounds);
+        let translation = state.content_translation(self.direction, bounds, content_bounds, renderer);
 
         operation.scrollable(self.id.as_ref(), bounds, content_bounds, translation, state);
 
@@ -451,14 +451,15 @@ where
         cursor: mouse::Cursor,
         renderer: &Renderer,
         shell: &mut Shell<'_, Message>,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
         const AUTOSCROLL_DEADZONE: f32 = 20.0;
         const AUTOSCROLL_SMOOTHNESS: f32 = 1.5;
 
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
-        let cursor_over_scrollable = cursor.position_over(bounds);
+        let visible_bounds = bounds.intersection(viewport).unwrap_or_default();
+        let cursor_over_scrollable = cursor.position_over(visible_bounds);
 
         let content = layout.children().next().unwrap();
         let content_bounds = content.bounds();
@@ -640,7 +641,7 @@ where
             if state.last_scrolled.is_none()
                 || !matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. }))
             {
-                let translation = state.translation(self.direction, bounds, content_bounds);
+                let translation = state.content_translation(self.direction, bounds, content_bounds, renderer);
 
                 let cursor = match cursor_over_scrollable {
                     Some(cursor_position)
@@ -660,11 +661,7 @@ where
                     cursor,
                     renderer,
                     shell,
-                    &Rectangle {
-                        y: bounds.y + translation.y,
-                        x: bounds.x + translation.x,
-                        ..bounds
-                    },
+                    &(visible_bounds + translation),
                 );
 
                 if !had_input_method
@@ -949,7 +946,7 @@ where
         let cursor_over_scrollable = cursor.position_over(bounds);
         let (mouse_over_y_scrollbar, mouse_over_x_scrollbar) = scrollbars.is_mouse_over(cursor);
 
-        let translation = state.translation(self.direction, bounds, content_bounds);
+        let translation = state.content_translation(self.direction, bounds, content_bounds, renderer);
 
         let cursor = match cursor_over_scrollable {
             Some(cursor_position) if !(mouse_over_x_scrollbar || mouse_over_y_scrollbar) => {
@@ -969,9 +966,6 @@ where
         container::draw_background(renderer, &style.container, layout.bounds());
 
         if scrollbars.active() {
-            let scale_factor = renderer.scale_factor().unwrap_or(1.0);
-            let translation = (translation * scale_factor).round() / scale_factor;
-
             renderer.with_layer(visible_bounds, |renderer| {
                 renderer.with_translation(
                     Vector::new(-translation.x, -translation.y),
@@ -983,11 +977,7 @@ where
                             defaults,
                             content_layout,
                             cursor,
-                            &Rectangle {
-                                y: visible_bounds.y + translation.y,
-                                x: visible_bounds.x + translation.x,
-                                ..visible_bounds
-                            },
+                            &(visible_bounds + translation),
                         );
                     },
                 );
@@ -1074,11 +1064,7 @@ where
                 defaults,
                 content_layout,
                 cursor,
-                &Rectangle {
-                    x: visible_bounds.x + translation.x,
-                    y: visible_bounds.y + translation.y,
-                    ..visible_bounds
-                },
+                &(visible_bounds + translation),
             );
         }
     }
@@ -1088,7 +1074,7 @@ where
         tree: &Tree,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
         let state = tree.state.downcast_ref::<State>();
@@ -1106,7 +1092,7 @@ where
             return mouse::Interaction::None;
         }
 
-        let translation = state.translation(self.direction, bounds, content_bounds);
+        let translation = state.content_translation(self.direction, bounds, content_bounds, renderer);
 
         let cursor = match cursor_over_scrollable {
             Some(cursor_position) if !(mouse_over_x_scrollbar || mouse_over_y_scrollbar) => {
@@ -1119,11 +1105,7 @@ where
             &tree.children[0],
             content_layout,
             cursor,
-            &Rectangle {
-                y: bounds.y + translation.y,
-                x: bounds.x + translation.x,
-                ..bounds
-            },
+            &(bounds.intersection(viewport).unwrap_or_default() + translation),
             renderer,
         )
     }
@@ -1140,12 +1122,13 @@ where
         let bounds = layout.bounds();
         let content_layout = layout.children().next().unwrap();
         let content_bounds = content_layout.bounds();
-        let visible_bounds = bounds.intersection(viewport).unwrap_or(*viewport);
-        let offset = state.translation(self.direction, bounds, content_bounds);
+        // Overlay viewports and anchors are in window coordinates.
+        let visible_bounds = (bounds + translation).intersection(viewport).unwrap_or_default();
+        let offset = state.content_translation(self.direction, bounds, content_bounds, renderer);
 
         let overlay = self.content.as_widget_mut().overlay(
             &mut tree.children[0],
-            layout.children().next().unwrap(),
+            content_layout,
             renderer,
             &visible_bounds,
             translation - offset,
@@ -1602,6 +1585,17 @@ impl State {
                 0.0
             },
         )
+    }
+
+    fn content_translation(
+        &self,
+        direction: Direction,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+        renderer: &impl core::Renderer,
+    ) -> Vector {
+        let scale = renderer.scale_factor().unwrap_or(1.0);
+        (self.translation(direction, bounds, content_bounds) * scale).round() / scale
     }
 
     fn scrollers_grabbed(&self) -> bool {

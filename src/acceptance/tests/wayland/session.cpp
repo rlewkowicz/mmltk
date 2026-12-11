@@ -469,11 +469,62 @@ nlohmann::json resize_inspected_window(const BrowserHostProcess& process, int wi
  REQUIRE_FALSE(layout.at("truncated").get<bool>());
  return layout;
 }
-void capture_inspected_window(const BrowserHostProcess& process, const std::string_view name) {
+std::filesystem::path capture_inspected_window(const BrowserHostProcess& process, const std::string_view name) {
  const auto prefix = latest_wayland_artifact(name);
  const auto snapshot = process.Inspect({"snapshot", "--out", prefix.string()});
  for (const auto field : {"png", "layout", "report"}) { REQUIRE(std::filesystem::file_size(snapshot.at(field).get<std::string>()) > 100U); }
  CHECK(snapshot.at("stable").get<bool>());
+ return snapshot.at("png").get<std::string>();
+}
+using InspectorRect = std::array<double, 4>;
+const nlohmann::json* inspected_text(const nlohmann::json& layout, std::string_view text) {
+ const auto& nodes = layout.at("nodes");
+ const auto found = std::ranges::find_if(nodes, [&](const auto& node) { return node.at("text") == text && !node.at("visible").is_null(); });
+ return found == nodes.end() ? nullptr : &*found;
+}
+nlohmann::json inspect_script(const BrowserHostProcess& process, const std::filesystem::path& file, const std::string& body) {
+ mmltk::testsupport::write_text_file(file, body);
+ return process.Inspect({"script", "--script", file.string()});
+}
+nlohmann::json inspect_actions(const BrowserHostProcess& process, const std::filesystem::path& file, std::string_view source, const nlohmann::json& actions) {
+ mmltk::testsupport::write_text_file(file, nlohmann::json{{"actions", {{{"type", source}, {"id", source}, {"actions", actions}}}}}.dump());
+ return process.Inspect({"actions", "--actions", file.string()});
+}
+nlohmann::json inspect_pointer(const BrowserHostProcess& process, const std::filesystem::path& file, double x, double y, std::optional<int> button = {}) {
+ auto actions = nlohmann::json::array({{{"type", "pointerMove"}, {"x", std::lround(x)}, {"y", std::lround(y)}}});
+ if (button) {
+  actions.push_back({{"type", "pointerDown"}, {"button", *button}});
+  actions.push_back({{"type", "pointerUp"}, {"button", *button}});
+ }
+ return inspect_actions(process, file, "pointer", actions);
+}
+nlohmann::json refocus_with_keyboard(const BrowserHostProcess& process, const std::filesystem::path& file) {
+ const auto key = [](std::string_view type, std::string_view value) { return nlohmann::json{{"type", type}, {"value", value}}; };
+ return inspect_actions(process, file, "key", {key("keyDown", "\uE004"), key("keyUp", "\uE004"),
+  key("keyDown", "\uE008"), key("keyDown", "\uE004"), key("keyUp", "\uE004"), key("keyUp", "\uE008")});
+}
+nlohmann::json inspect_tooltip(const BrowserHostProcess& process, const std::filesystem::path& directory, std::string_view text) {
+ auto layout = inspect_script(process, directory / "tooltip.js", "const text = " + nlohmann::json(text).dump() + R"JS(;
+  return (async () => {
+    const until = performance.now() + 6000;
+    for (;;) {
+      const layout = await window.mmltkInspector.layout();
+      if (layout.nodes.some(n => n.text === text && n.visible)) return layout;
+      if (performance.now() >= until) throw new Error("Tooltip did not appear: " + text);
+      await new Promise(resolve => window.requestAnimationFrame(resolve));
+    }
+  })();
+ )JS");
+ REQUIRE_FALSE(layout.at("truncated").get<bool>());
+ const auto* label = inspected_text(layout, text);
+ REQUIRE(label);
+ const auto& overlay = layout.at("nodes").at(label->at("parent").get<std::size_t>());
+ const auto rect = overlay.at("css").get<InspectorRect>();
+ REQUIRE(rect[0] >= 0.0);
+ REQUIRE(rect[1] >= 0.0);
+ REQUIRE(rect[0] + rect[2] <= layout.at("viewport").at(0).get<double>() + 0.01);
+ REQUIRE(rect[1] + rect[3] <= layout.at("viewport").at(1).get<double>() + 0.01);
+ return layout;
 }
 void check_inspected_columns(const nlohmann::json& layout, bool explore) {
  const auto width = std::max(1020.0, layout.at("viewport").at(0).get<double>() / layout.at("scale").get<double>());
@@ -513,7 +564,139 @@ void check_inspected_settings(const BrowserHostProcess& process, int width, int 
  capture_inspected_window(process, "ui-redesign/settings-short-" + std::to_string(width) + "x" + std::to_string(height));
  process.Inspect({"click", "--id", "settings.close"});
 }
-void check_inspected_charts(const BrowserHostProcess& process) {
+void check_chart_tooltip(const BrowserHostProcess& process, const std::filesystem::path& directory, double scale) {
+ constexpr auto frequency = "train.metrics.step_frequency";
+ constexpr auto help = "Minimum recorded optimizer steps between plotted observations. Losses remain epoch-to-date means.";
+ const auto actions = directory / "tooltip-input.json";
+ const auto focused = [](const auto& layout) {
+  return std::ranges::any_of(layout.at("nodes"), [](const auto& node) { return node.at("id") == "train.metrics.step_frequency" && node.at("focused") == true; });
+ };
+ resize_inspected_window(process, static_cast<int>(900 * scale), static_cast<int>(502 * scale));
+ auto layout = process.Inspect({"click", "--id", "train.metrics.display"});
+ const auto page = inspected_control(layout, "application.page.scroll").at("visible").get<InspectorRect>();
+ const auto wheel = [&](double dx, double dy) {
+  return process.Inspect({"scroll", "--x", "12", "--y", std::to_string(static_cast<int>(page[1] + page[3] / 2)), "--dx", std::to_string(std::lround(dx)), "--dy", std::to_string(std::lround(dy))});
+ };
+ layout = wheel(50 * scale, 0);
+ REQUIRE(inspected_control(layout, "application.horizontal.scroll").at("scroll").at(0).get<double>() > 0);
+ const auto field = inspected_control(layout, frequency).at("visible").get<InspectorRect>();
+ inspect_pointer(process, actions, field[0] + field[2] / 2, field[1] + field[3] / 2);
+ layout = inspect_tooltip(process, directory, help);
+ REQUIRE_FALSE(focused(layout));
+ const auto hover = capture_inspected_window(process, "ui-redesign/chart-tooltip-hover");
+ const auto label_bounds = inspected_text(layout, help)->at("css").get<InspectorRect>();
+ process.Inspect({"click", "--id", frequency});
+ layout = inspect_pointer(process, actions, 2, 2);
+ REQUIRE(focused(layout));
+ REQUIRE_FALSE(inspected_text(layout, help));
+ const auto away = capture_inspected_window(process, "ui-redesign/chart-tooltip-mouse-leave");
+ const auto shown = mmltk::testsupport::read_rgba_image(hover), hidden = mmltk::testsupport::read_rgba_image(away);
+ REQUIRE(shown.width == hidden.width);
+ REQUIRE(shown.height == hidden.height);
+ const auto sx = shown.width / layout.at("viewport").at(0).get<double>(), sy = shown.height / layout.at("viewport").at(1).get<double>();
+ const int left = std::max(0, static_cast<int>(std::ceil(label_bounds[0] * sx))), top = std::max(0, static_cast<int>(std::ceil(label_bounds[1] * sy)));
+ const int right = std::min(shown.width, static_cast<int>((label_bounds[0] + label_bounds[2]) * sx)), bottom = std::min(shown.height, static_cast<int>((label_bounds[1] + label_bounds[3]) * sy));
+ unsigned changed = 0;
+ for (int y = top; y < bottom; ++y) {
+  for (int x = left; x < right; ++x) {
+   const auto index = 4 * (y * shown.width + x);
+   changed += std::memcmp(shown.pixels.get() + index, hidden.pixels.get() + index, 3) != 0;
+  }
+ }
+ REQUIRE(changed > 100);
+
+ // Enter the field through the keyboard so moving the pointer elsewhere
+ // leaves an independent focus hint throughout the scroll sequence.
+ refocus_with_keyboard(process, actions);
+ layout = inspect_tooltip(process, directory, help);
+ REQUIRE(focused(layout));
+ capture_inspected_window(process, "ui-redesign/chart-tooltip-focus");
+ const auto before = inspected_control(layout, frequency).at("css").get<InspectorRect>();
+ layout = wheel(0, 12);
+ const auto at = inspected_control(layout, frequency).at("css").get<InspectorRect>();
+ const auto movement = (before[1] - at[1]) / 12.0;
+ REQUIRE(movement > 0.0);
+ const auto pane = inspected_control(layout, "train.metrics.selector").at("css").get<InspectorRect>();
+ layout = wheel(0, (at[1] + at[3] / 2 - page[1]) / movement);
+ const auto partial = inspected_control(layout, frequency).at("visible").get<InspectorRect>();
+ REQUIRE(partial[3] > 0.0);
+ REQUIRE(partial[3] < at[3]);
+ REQUIRE(inspected_control(layout, "application.page.scroll").at("scroll").at(1).get<double>() > 0);
+ REQUIRE(inspected_control(layout, "application.horizontal.scroll").at("scroll").at(0).get<double>() > 0);
+ layout = inspect_tooltip(process, directory, help);
+ REQUIRE(focused(layout));
+ capture_inspected_window(process, "ui-redesign/chart-tooltip-partial");
+ layout = wheel(0, (pane[3] + at[3]) / movement);
+ REQUIRE(inspected_control(layout, "train.metrics.selector").at("visible").is_null());
+ REQUIRE(inspected_control(layout, frequency).at("visible").is_null());
+ REQUIRE(focused(layout));
+ REQUIRE_FALSE(inspected_text(layout, help));
+ capture_inspected_window(process, "ui-redesign/chart-tooltip-clipped");
+ wheel(0, -50000);
+ layout = inspect_tooltip(process, directory, help);
+ REQUIRE(focused(layout));
+ capture_inspected_window(process, "ui-redesign/chart-tooltip-restored");
+
+ // The selectable Step frequency text belongs to this tooltip's own child.
+ // Activate its context menu and verify the Copy row receives the click.
+ const auto* title = inspected_text(layout, "Step frequency");
+ REQUIRE(title);
+ const auto label = title->at("css").get<InspectorRect>();
+ const auto x = label[0] + 3 * scale, y = label[1] + label[3] / 2;
+ REQUIRE(inspect_script(process, directory / "tooltip.js", "return navigator.clipboard.writeText('Chart menu probe').then(() => true);") == true);
+ layout = inspect_pointer(process, actions, x, y, 2);
+ REQUIRE_FALSE(inspected_text(layout, help));
+ capture_inspected_window(process, "ui-redesign/chart-tooltip-context-menu");
+ inspect_pointer(process, actions, x + 10 * scale, y + 12 * scale, 0);
+ REQUIRE(inspect_script(process, directory / "tooltip.js", "return navigator.clipboard.readText();") == "Step");
+ wheel(-50000, 0);
+}
+void check_icon_tooltip(const BrowserHostProcess& process, const std::filesystem::path& directory, nlohmann::json layout) {
+ const auto actions = directory / "tooltip-input.json";
+ // Position a focused tool just inside its pane's top edge so its tooltip
+ // actually paints over a navigation button. Click that measured overlap.
+ const auto& nodes = layout.at("nodes");
+ const auto& train = inspected_control(layout, "navigation.train").at("visible");
+ const auto& live = inspected_control(layout, "navigation.live").at("visible");
+ for (const auto& [id, hint] : std::array{std::pair{"annotation.tool.select", "Select · V"}, std::pair{"annotation.tool.box", "Box · B"}, std::pair{"annotation.tool.maskpaint", "Paint · P"}}) {
+  const auto it = std::ranges::find_if(nodes, [&](const auto& n) { return n.at("id") == id && n.at("kind") == "focusable"; });
+  if (it == nodes.end()) continue;
+  auto icon = it->at("css").get<InspectorRect>();
+  const auto x = icon[0] + icon[2] / 2;
+  if (x < train.at(0).get<double>() || x > live.at(0).get<double>() + live.at(2).get<double>()) continue;
+  const auto* pane = &*it;
+  while (pane->at("kind") != "scrollable") pane = &nodes.at(pane->at("parent").get<std::size_t>());
+  const auto area = pane->at("visible").get<InspectorRect>();
+  const auto dy = std::lround(icon[1] - area[1] - 1.0);
+  layout = process.Inspect({"scroll", "--x", std::to_string(std::lround(x)), "--y", std::to_string(std::lround(area[1] + 2)), "--dy", std::to_string(dy)});
+  icon = inspected_control(layout, id).at("visible").get<InspectorRect>();
+  inspect_pointer(process, actions, x, icon[1] + icon[3] / 2);
+  inspect_tooltip(process, directory, hint);
+  process.Inspect({"click", "--id", id});
+  layout = inspect_pointer(process, actions, 2, 2);
+  REQUIRE_FALSE(inspected_text(layout, hint));
+  REQUIRE(std::ranges::any_of(layout.at("nodes"), [&](const auto& n) { return n.at("id") == id && n.at("focused") == true; }));
+  refocus_with_keyboard(process, actions);
+  layout = inspect_tooltip(process, directory, hint);
+  capture_inspected_window(process, "ui-redesign/icon-tooltip-window-edge");
+  const auto* label = inspected_text(layout, hint);
+  const auto tip = layout.at("nodes").at(label->at("parent").get<std::size_t>()).at("css").get<InspectorRect>();
+  for (const auto& [nav, outcome] : std::array{std::pair{"navigation.train", "train.primary"}, std::pair{"navigation.validate", "validate.primary"},
+       std::pair{"navigation.predict", "predict.primary"}, std::pair{"navigation.export", "export.primary"}, std::pair{"navigation.live", "live.primary"}}) {
+   const auto button = inspected_control(layout, nav).at("visible").get<InspectorRect>();
+   const auto left = std::max(button[0], tip[0]), right = std::min(button[0] + button[2], tip[0] + tip[2]);
+   const auto top = std::max(button[1], tip[1]), bottom = std::min(button[1] + button[3], tip[1] + tip[3]);
+   if (right - left < 2 || bottom - top < 2) continue;
+   layout = inspect_pointer(process, actions, (left + right) / 2, (top + bottom) / 2, 0);
+   REQUIRE(inspected_control(layout, outcome).at("id") == outcome);
+   REQUIRE_FALSE(inspected_text(layout, hint));
+   return;
+  }
+  FAIL("The measured icon tooltip did not overlap a navigation button");
+ }
+ FAIL("No enabled Annotation tool aligned with the navigation row");
+}
+void check_inspected_charts(const BrowserHostProcess& process, const std::filesystem::path& directory) {
  auto layout = process.Inspect({"layout"});
  const auto initial = layout.at("viewport").get<std::array<int, 2>>();
  const double scale = layout.at("scale").get<double>();
@@ -541,10 +724,11 @@ void check_inspected_charts(const BrowserHostProcess& process) {
   }
   capture_inspected_window(process, wide ? "ui-redesign/training-charts-columns" : "ui-redesign/training-charts-rows");
  }
+ check_chart_tooltip(process, directory, scale);
  check_inspected_settings(process, initial[0], static_cast<int>(std::round(340.0 * scale)));
  layout = resize_inspected_window(process, initial[0], initial[1]);
  REQUIRE(layout.at("viewport") == initial);
- process.Inspect({"click", "--id", "train.metrics.charts"});
+ process.Inspect({"click", "--id", "train.metrics.display"});
 }
 }  // namespace
 void report_consumed_record(const nlohmann::json& record, const std::string_view source) {
@@ -1429,7 +1613,7 @@ void WaylandSession::RunWorkflows() {
   CHECK(browser.primary_active_themes.contains(true));
   CHECK_FALSE(surface_audit.surfaces.empty());
  }
- if (profile_ == "workflows") check_inspected_charts(process);
+ if (profile_ == "workflows") check_inspected_charts(process, working.path());
  if (profile_ == "live-screen-masks") {
   auto layout = process.Inspect({"layout"});
   REQUIRE(layout.at("kind") == "iced-operation-tree");
@@ -1455,6 +1639,7 @@ void WaylandSession::RunWorkflows() {
      if (std::string_view(id) != "navigation.explore") layout = process.Inspect({"scroll", "--x", "12", "--y", "180", "--dy", "-50000"});
      check_inspected_columns(layout, std::string_view(id) == "navigation.explore");
      capture_inspected_window(process, std::string{"ui-redesign/"} + id + "-" + std::to_string(width));
+     if (width == 1020 && std::string_view(id) == "navigation.annotate") check_icon_tooltip(process, working.path(), layout);
     }
    }
    if (width == 1500) {
@@ -1543,17 +1728,13 @@ void WaylandSession::RunStatusClipboard() {
   }
  };
  const auto script = [&](const std::string& body) {
-  const auto file = working.path() / "status-input.js";
-  mmltk::testsupport::write_text_file(file, body);
-  return process.Inspect({"script", "--script", file.string()});
+  return inspect_script(process, working.path() / "status-input.js", body);
  };
  const auto press = [&](std::initializer_list<std::string> chord) {
   auto keys = nlohmann::json::array();
   for (const auto& key : chord) keys.push_back({{"type", "keyDown"}, {"value", key}});
   for (const auto& key : chord | std::views::reverse) keys.push_back({{"type", "keyUp"}, {"value", key}});
-  const auto file = working.path() / "status-keys.json";
-  mmltk::testsupport::write_text_file(file, nlohmann::json{{"actions", {{{"type", "key"}, {"id", "keyboard"}, {"actions", keys}}}}}.dump());
-  return process.Inspect({"actions", "--actions", file.string()});
+  return inspect_actions(process, working.path() / "status-keys.json", "key", keys);
  };
  browser_event("iced.transport.delivered");
  // Before the first input or same-origin write, exercise the parent read gate.

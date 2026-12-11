@@ -136,9 +136,22 @@ where
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            shell,
+            viewport,
+        );
+
         if let Event::Mouse(_) | Event::Window(window::Event::RedrawRequested(_)) = event {
             let state = tree.state.downcast_mut::<State>();
-            let now = Instant::now();
+            let now = match event {
+                Event::Window(window::Event::RedrawRequested(now)) => *now,
+                _ => Instant::now(),
+            };
             let visible = layout.bounds().intersection(viewport);
             let cursor_position = visible.and_then(|bounds| cursor.position_over(bounds));
             let focus_position = if self.show_on_focus && visible.is_some() {
@@ -150,60 +163,53 @@ where
             } else {
                 None
             };
+            state.focused = focus_position.is_some();
             let cursor_position = cursor_position.or(focus_position);
+            let visit = &mut state.visit;
 
-            match (*state, cursor_position) {
-                (State::Idle, Some(cursor_position)) => {
+            match (*visit, cursor_position) {
+                (Visit::Idle, Some(cursor_position)) => {
                     if self.delay == Duration::ZERO {
-                        *state = State::Open { cursor_position };
+                        *visit = Visit::Open { cursor_position };
                         shell.invalidate_layout_with(crate::core::shell::Diff::Overlay);
                     } else {
-                        *state = State::Hovered { at: now };
+                        *visit = Visit::Hovered { at: now };
                     }
 
                     shell.request_redraw_at(now + self.delay);
                 }
-                (State::Hovered { .. }, None) => {
-                    *state = State::Idle;
+                (Visit::Hovered { .. }, None) => {
+                    *visit = Visit::Idle;
                 }
-                (State::Hovered { at, .. }, _) if at.elapsed() < self.delay => {
-                    shell.request_redraw_at(now + self.delay - at.elapsed());
+                (Visit::Hovered { at }, _) if now < at + self.delay => {
+                    shell.request_redraw_at(at + self.delay);
                 }
-                (State::Hovered { .. }, Some(cursor_position)) => {
-                    *state = State::Open { cursor_position };
+                (Visit::Hovered { .. }, Some(cursor_position)) => {
+                    *visit = Visit::Open { cursor_position };
                     shell.invalidate_layout_with(crate::core::shell::Diff::Overlay);
                 }
                 (
-                    State::Open {
+                    Visit::Open {
                         cursor_position: last_position,
                     },
                     Some(cursor_position),
                 ) if self.position == Position::FollowCursor
                     && last_position != cursor_position =>
                 {
-                    *state = State::Open { cursor_position };
+                    *visit = Visit::Open { cursor_position };
                     shell.request_redraw();
                 }
-                (State::Open { .. }, None) => {
-                    *state = State::Idle;
+                (Visit::Open { .. }, None) => {
+                    *visit = Visit::Idle;
                     shell.invalidate_layout_with(crate::core::shell::Diff::Overlay);
                     if !matches!(event, Event::Window(window::Event::RedrawRequested(_)),) {
                         shell.request_redraw();
                     }
                 }
-                (State::Open { .. }, Some(_)) | (State::Idle, None) => (),
+                (Visit::Open { .. }, Some(_)) | (Visit::Idle, None) => (),
             }
         }
 
-        self.content.as_widget_mut().update(
-            &mut tree.children[0],
-            event,
-            layout,
-            cursor,
-            renderer,
-            shell,
-            viewport,
-        );
     }
 
     fn mouse_interaction(
@@ -264,8 +270,9 @@ where
             translation,
         );
 
-        let tooltip = if let State::Open { cursor_position } = *state
+        let tooltip = if let Visit::Open { cursor_position } = state.visit
             && content.is_none()
+            && (layout.bounds() + translation).intersects(viewport)
         {
             Some(overlay::Element::new(Box::new(Overlay {
                 position: layout.position() + translation,
@@ -336,8 +343,14 @@ pub enum Position {
         FollowCursor,
 }
 
+#[derive(Default)]
+struct State {
+    visit: Visit,
+    focused: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-enum State {
+enum Visit {
     #[default]
     Idle,
     Hovered {
@@ -346,6 +359,28 @@ enum State {
     Open {
         cursor_position: Point,
     },
+}
+
+/// End passive visits when a parent stops admitting pointer input to this
+/// subtree. Keyboard hints remain eligible while the subtree is visible.
+pub fn pointer_left<Message>(
+    tree: &mut widget::Tree,
+    visible: bool,
+    shell: &mut Shell<'_, Message>,
+) {
+    if tree.tag == widget::tree::Tag::of::<State>() {
+        let state = tree.state.downcast_mut::<State>();
+        if !visible || !state.focused {
+            let previous = std::mem::take(&mut state.visit);
+            if matches!(previous, Visit::Open { .. }) {
+                shell.invalidate_layout_with(crate::core::shell::Diff::Overlay);
+                shell.request_redraw();
+            }
+        }
+    }
+    for child in &mut tree.children {
+        pointer_left(child, visible, shell);
+    }
 }
 
 struct VisibleFocus(bool);
@@ -377,6 +412,20 @@ where
     gap: f32,
     padding: f32,
     class: &'b Theme::Class<'a>,
+}
+
+// Expose the painted label to text operations. A passive overlay has no
+// focus, fields, or other interaction state to contribute to traversal.
+struct LabelText<'a>(&'a mut dyn widget::Operation);
+
+impl widget::Operation for LabelText<'_> {
+    fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
+        visit(self);
+    }
+
+    fn text(&mut self, id: Option<&widget::Id>, bounds: Rectangle, text: &str) {
+        self.0.text(id, bounds, text);
+    }
 }
 
 impl<Message, Theme, Renderer> overlay::Overlay<Message, Theme, Renderer>
@@ -467,6 +516,23 @@ where
             vec![tooltip_layout.translate(Vector::new(self.padding, self.padding))],
         )
         .translate(Vector::new(tooltip_bounds.x, tooltip_bounds.y))
+    }
+
+    fn operate(
+        &mut self,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn widget::Operation,
+    ) {
+        operation.container(None, layout.bounds());
+        operation.traverse(&mut |operation| {
+            self.tooltip.as_widget_mut().operate(
+                self.tree,
+                layout.children().next().unwrap(),
+                renderer,
+                &mut LabelText(operation),
+            );
+        });
     }
 
     fn draw(

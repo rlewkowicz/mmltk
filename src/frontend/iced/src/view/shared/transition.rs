@@ -57,9 +57,17 @@ struct State {
     installed: bool,
     visible: bool,
     interactive: bool,
+    exposure: Exposure,
     width: f32,
     reservation: Option<u64>,
     reserved: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Exposure {
+    Hidden,
+    Visible,
+    Hovered,
 }
 
 impl State {
@@ -72,6 +80,7 @@ impl State {
             installed: false,
             visible: false,
             interactive: false,
+            exposure: Exposure::Hidden,
             width: 0.0,
             reservation: None,
             reserved: 0.0,
@@ -209,6 +218,16 @@ where
         let clip = bounds
             .intersection(viewport)
             .filter(|clip| clip.height > 0.0 && self.visible);
+        let exposure = match clip {
+            Some(clip) if cursor.is_over(clip) => Exposure::Hovered,
+            Some(_) => Exposure::Visible,
+            None => Exposure::Hidden,
+        };
+        if exposure < state.exposure {
+            // The rejected movement must not reach a captured drag handler.
+            iced::widget::tooltip::pointer_left(&mut tree.children[0], clip.is_some(), shell);
+        }
+        state.exposure = exposure;
         let child_layout = layout.children().next().unwrap();
         if cancel_input {
             // Closing a disclosure abandons its child actions.
@@ -381,7 +400,7 @@ where
         // cannot leave an independently interactive overlay behind.
         if !self.visible
             || layout.bounds().height < child.bounds().height
-            || layout.bounds().intersection(viewport).is_none()
+            || !(layout.bounds() + translation).intersects(viewport)
         {
             return None;
         }

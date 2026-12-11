@@ -581,6 +581,14 @@ impl<'a> InputHarness<'a> {
     }
 
     fn send(&mut self, event: Event, cursor: mouse::Cursor) -> Vec<bool> {
+        self.update(event, cursor).0
+    }
+
+    fn update(
+        &mut self,
+        event: Event,
+        cursor: mouse::Cursor,
+    ) -> (Vec<bool>, window::RedrawRequest, Option<iced_runtime::core::shell::Diff>) {
         let mut messages = Vec::new();
         let mut shell = Shell::new(
             &window::Headless,
@@ -596,7 +604,21 @@ impl<'a> InputHarness<'a> {
             &mut shell,
             &Rectangle::new(Point::ORIGIN, Size::new(200.0, 1000.0)),
         );
-        messages
+        let redraw = shell.redraw_request();
+        let invalid = shell.is_layout_invalid();
+        (messages, redraw, invalid)
+    }
+
+    fn has_overlay(&mut self) -> bool {
+        self.element.as_widget_mut()
+            .overlay(
+                &mut self.tree,
+                Layout::new(&self.node),
+                self.renderer,
+                &Rectangle::with_size(self.node.size()),
+                Vector::ZERO,
+            )
+            .is_some()
     }
 
     fn scroll(&mut self, offset: Vector) {
@@ -662,6 +684,89 @@ fn scrolled(
         .width(200)
         .height(200)
         .into()
+}
+
+#[test]
+fn nested_disclosures_end_tooltip_visits_on_pointer_departure_and_full_clipping() {
+    use iced_runtime::core::shell::Diff;
+    use window::RedrawRequest::{At, Wait};
+
+    let renderer = renderer();
+    let delay = Duration::from_secs(1);
+    let inside = Point::new(8.0, 108.0);
+    let outside = Point::new(180.0, 168.0);
+    let visible = Vector::new(0.0, 200.0);
+    let clipped = Vector::new(0.0, 500.0);
+    let moved = |position| Event::Mouse(mouse::Event::CursorMoved { position });
+    let redraw = |time| Event::Window(window::Event::RedrawRequested(time));
+    for scroll_out in [false, true] {
+        let tip = iced::widget::tooltip(
+            iced::widget::Space::new().width(120).height(30),
+            iced::widget::text("Retained hint"),
+            iced::widget::tooltip::Position::Top,
+        )
+        .delay(delay);
+        let mut input = InputHarness::new(scrolled(tip.into(), true, false), &renderer);
+        input.scroll(visible);
+        let start = Instant::now() - Duration::from_millis(200);
+        let cursor = mouse::Cursor::Available(inside);
+        assert_eq!(input.update(redraw(start), cursor).1, At(start + delay));
+        let depart = |input: &mut InputHarness<'_>, now| {
+            if scroll_out {
+                input.scroll(clipped);
+                input.update(redraw(now), cursor)
+            } else {
+                input.update(moved(outside), mouse::Cursor::Available(outside))
+            }
+        };
+        // A pointer can leave and return in one event batch. A scrolled-out
+        // disclosure can return beneath the same stationary pointer.
+        depart(&mut input, start + Duration::from_millis(50));
+        input.scroll(visible);
+        let reentry = Instant::now();
+        let event = if scroll_out { redraw(reentry) } else { moved(inside) };
+        let At(deadline) = input.update(event, cursor).1 else {
+            panic!("re-entry must schedule the complete tooltip delay");
+        };
+        assert!(deadline >= reentry + delay);
+        assert!(deadline > start + delay);
+        input.update(redraw(start + delay), cursor);
+        assert!(!input.has_overlay());
+        input.update(redraw(deadline), cursor);
+        assert!(input.has_overlay());
+        assert_eq!(depart(&mut input, deadline).2, Some(Diff::Overlay));
+        assert!(!input.has_overlay());
+        let (_, next, invalid) = depart(&mut input, deadline + delay);
+        assert_eq!(next, Wait);
+        assert_eq!(invalid, None);
+        input.scroll(visible);
+        assert_eq!(input.update(redraw(deadline + delay), cursor).1, At(deadline + delay + delay));
+        assert!(!input.has_overlay());
+    }
+
+    let button = iced::widget::button("Focus target").focusable().id("tool").on_press(true);
+    let tip = iced::widget::tooltip(button, iced::widget::text("Keyboard hint"), iced::widget::tooltip::Position::Top)
+        .show_on_focus()
+        .delay(delay);
+    let mut input = InputHarness::new(scrolled(tip.into(), true, false), &renderer);
+    input.scroll(visible);
+    input.element.as_widget_mut().operate(
+        &mut input.tree, Layout::new(&input.node), &renderer,
+        &mut widget::operation::focusable::focus(widget::Id::from("tool")),
+    );
+    let start = Instant::now();
+    let cursor = mouse::Cursor::Available(inside);
+    input.update(redraw(start), cursor);
+    input.update(redraw(start + delay), cursor);
+    assert!(input.has_overlay());
+    input.send(moved(outside), mouse::Cursor::Available(outside));
+    assert!(input.has_overlay(), "keyboard focus survives pointer departure");
+    input.element.as_widget_mut().operate(
+        &mut input.tree, Layout::new(&input.node), &renderer,
+        &mut widget::operation::focusable::unfocus(),
+    );
+    input.update(redraw(start + delay), mouse::Cursor::Available(outside));
+    assert!(!input.has_overlay());
 }
 
 #[test]

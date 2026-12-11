@@ -586,6 +586,7 @@ where
                         updated_at: now,
                         now,
                         is_window_focused: true,
+                        show_keyboard_focus: false,
                     })
                 } else {
                     None
@@ -753,6 +754,7 @@ where
                     updated_at: now,
                     now,
                     is_window_focused: true,
+                    show_keyboard_focus: false,
                 });
                 if !was_focused && let Some(on_focus) = self.on_focus.clone() {
                     shell.publish(on_focus);
@@ -1345,6 +1347,7 @@ struct Focus {
     updated_at: Instant,
     now: Instant,
     is_window_focused: bool,
+    show_keyboard_focus: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1383,6 +1386,7 @@ impl<P: text::Paragraph> State<P> {
             updated_at: now,
             now,
             is_window_focused: true,
+            show_keyboard_focus: true,
         });
 
         self.move_cursor_to_end();
@@ -1416,6 +1420,10 @@ impl<P: text::Paragraph> State<P> {
 impl<P: text::Paragraph> operation::Focusable for State<P> {
     fn is_focused(&self) -> bool {
         State::is_focused(self)
+    }
+
+    fn is_focus_visible(&self) -> bool {
+        self.is_focused.as_ref().is_some_and(|focus| focus.is_window_focused && focus.show_keyboard_focus)
     }
 
     fn focus(&mut self) {
