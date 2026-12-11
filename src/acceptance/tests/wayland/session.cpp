@@ -1452,6 +1452,7 @@ void WaylandSession::RunWorkflows() {
    if (width == 1020 || width == 1500) {
     for (const auto id : {"navigation.train", "navigation.validate", "navigation.predict", "navigation.export", "navigation.annotate", "navigation.explore", "navigation.live"}) {
      layout = process.Inspect({"click", "--id", id});
+     if (std::string_view(id) != "navigation.explore") layout = process.Inspect({"scroll", "--x", "12", "--y", "180", "--dy", "-50000"});
      check_inspected_columns(layout, std::string_view(id) == "navigation.explore");
      capture_inspected_window(process, std::string{"ui-redesign/"} + id + "-" + std::to_string(width));
     }

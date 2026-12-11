@@ -340,7 +340,9 @@ impl<'a, Message: 'a> From<StatusText<'a>> for Element<'a, Message> {
             Some(size) => original.size(size),
             None => original,
         };
-        tooltip(Element::new(value), original, tooltip::Position::Top).into()
+        tooltip(Element::new(value), original, tooltip::Position::Top)
+            .style(crate::fluent_theme::container_bordered_box)
+            .into()
     }
 }
 

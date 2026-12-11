@@ -446,11 +446,10 @@ impl Component {
                         )
                         .id("train.metrics.ignore_outliers"),
                     )
-                    .push(iced::widget::tooltip(
-                        field,
-                        help,
-                        iced::widget::tooltip::Position::Bottom,
-                    ))
+                    .push(
+                        iced::widget::tooltip(field, help, iced::widget::tooltip::Position::Bottom)
+                            .style(crate::fluent_theme::container_bordered_box),
+                    )
                     .into()
             }
         }

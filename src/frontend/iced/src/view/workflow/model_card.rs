@@ -712,7 +712,7 @@ fn shared_selector<'a>(state: &State<'_>, open: bool) -> Element<'a, Message> {
                 "live.model.custom_weights",
             )),
         );
-    let mut selector = column![text(name.to_owned())]
+    let mut selector = column![status_text(name.to_owned())]
         .push((!summary.is_empty()).then(|| {
             text(summary)
                 .size(crate::fluent_theme::SECONDARY_TEXT_SIZE)

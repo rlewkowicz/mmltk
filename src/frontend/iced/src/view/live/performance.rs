@@ -57,7 +57,7 @@ pub(super) fn view<'a, Message: 'a>(snapshot: Option<&LiveSnapshot>) -> Element<
             status_text("Drops since Start"),
             (metrics.capturesamples == 0).then(|| status_text("Capture timing needs a source timestamp.")),
         ].spacing(6),
-    ), text("FPS measures completed frames over the last 15 completions. Capture and inference overlap, so FPS is independent of total latency. Source → host includes driver delivery. Host → GPU includes scheduling, upload, conversion and completion callback dispatch. Producer ready ends when native pixels and matching analysis are committed. FPS-cap skips are excluded from drops.").width(320), tooltip::Position::Left))
+    ), text("FPS measures completed frames over the last 15 completions. Capture and inference overlap, so FPS is independent of total latency. Source → host includes driver delivery. Host → GPU includes scheduling, upload, conversion and completion callback dispatch. Producer ready ends when native pixels and matching analysis are committed. FPS-cap skips are excluded from drops.").width(320), tooltip::Position::Left).style(crate::fluent_theme::container_bordered_box))
 }
 
 #[cfg(test)]
