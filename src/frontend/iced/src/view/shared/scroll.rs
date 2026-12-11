@@ -4,69 +4,100 @@ use iced::widget::operation::AbsoluteOffset;
 use iced::{Rectangle, Task, Vector};
 use iced_runtime::futures::MaybeSend;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
+pub(crate) struct ScrollClip {
+    pub(crate) id: Option<Id>,
+    pub(crate) bounds: Rectangle,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct ControlBounds {
     pub(crate) target: Rectangle,
-    pub(crate) page: Rectangle,
-    pub(crate) horizontal: Rectangle,
-    pub(crate) nested: Vec<(Id, Rectangle)>,
+    pub(crate) root: Rectangle,
+    /// Outermost first. Anonymous scrollers clip their children too.
+    pub(crate) ancestors: Vec<ScrollClip>,
+}
+
+impl ControlBounds {
+    pub(crate) fn named_clip(&self, id: &'static str) -> Option<Rectangle> {
+        self.ancestors
+            .iter()
+            .find(|pane| pane.id.as_ref() == Some(&Id::new(id)))
+            .map(|pane| pane.bounds)
+    }
+
+    pub(crate) fn viewport(&self) -> Option<Rectangle> {
+        self.ancestors
+            .iter()
+            .try_fold(self.root, |clip, pane| clip.intersection(&pane.bounds))
+            .filter(|clip| clip.width > 0.0 && clip.height > 0.0)
+    }
+
+    // An enclosing addressable scroller can move this pane later. An anonymous
+    // enclosure moves with it, so only their common area can expose a child.
+    fn reveal_clip(&self, depth: usize) -> Option<Rectangle> {
+        let mut clip = self.ancestors[depth].bounds;
+        for parent in self.ancestors[..depth].iter().rev() {
+            if parent.id.is_some() {
+                return Some(clip);
+            }
+            clip = clip.intersection(&parent.bounds)?;
+        }
+        clip.intersection(&self.root)
+    }
+
+    pub(crate) fn visible(&self) -> Option<Rectangle> {
+        self.target.intersection(&self.viewport()?)
+    }
 }
 
 pub(crate) struct FindControl {
     target: Id,
+    root: Option<Rectangle>,
+    found: Option<ControlBounds>,
     translation: Vector,
-    pending_translation: Vector,
-    bounds: ControlBounds,
-    ancestors: Vec<(Id, Rectangle)>,
-    pending_pane: Option<(Id, Rectangle)>,
+    ancestors: Vec<ScrollClip>,
+    pending: Option<(ScrollClip, Vector)>,
 }
 
 impl FindControl {
     pub(crate) fn new(target: Id) -> Self {
         Self {
             target,
+            root: None,
+            found: None,
             translation: Vector::ZERO,
-            pending_translation: Vector::ZERO,
-            bounds: ControlBounds::default(),
             ancestors: Vec::new(),
-            pending_pane: None,
+            pending: None,
         }
     }
+
     fn capture(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        // The application's outer stack reports the logical window before
+        // traversing the page, modal layers and overlays.
+        let root = *self.root.get_or_insert(bounds);
         if id == Some(&self.target) {
-            // The shell can also contain covered scroll panes. Only ancestors
-            // of this target can clip it or participate in revealing it.
-            self.bounds.page = Rectangle::default();
-            self.bounds.horizontal = Rectangle::default();
-            self.bounds.nested.clear();
-            for (pane, clip) in &self.ancestors {
-                if pane == &Id::from(crate::view::PAGE_SCROLL_ID) {
-                    self.bounds.page = *clip;
-                } else if pane == &Id::from(crate::view::HORIZONTAL_SCROLL_ID) {
-                    self.bounds.horizontal = *clip;
-                } else {
-                    self.bounds.nested.push((pane.clone(), *clip));
-                }
-            }
-            self.bounds.target = Rectangle {
-                x: bounds.x - self.translation.x,
-                y: bounds.y - self.translation.y,
-                ..bounds
-            };
+            self.found = Some(ControlBounds {
+                target: bounds - self.translation,
+                root,
+                ancestors: self.ancestors.clone(),
+            });
         }
     }
 }
 
-impl Operation<ControlBounds> for FindControl {
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<ControlBounds>)) {
-        let parent_translation = self.translation;
-        self.translation += self.pending_translation;
-        self.pending_translation = Vector::ZERO;
-        let depth = self.ancestors.len();
-        self.ancestors.extend(self.pending_pane.take());
-        operate(self);
-        self.ancestors.truncate(depth);
-        self.translation = parent_translation;
+impl Operation<Option<ControlBounds>> for FindControl {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Option<ControlBounds>>)) {
+        if let Some((pane, offset)) = self.pending.take() {
+            let parent = self.translation;
+            self.translation += offset;
+            self.ancestors.push(pane);
+            operate(self);
+            self.ancestors.pop();
+            self.translation = parent;
+        } else {
+            operate(self);
+        }
     }
 
     fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
@@ -79,40 +110,36 @@ impl Operation<ControlBounds> for FindControl {
         bounds: Rectangle,
         _content_bounds: Rectangle,
         translation: Vector,
-        _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+        _state: &mut dyn widget::operation::Scrollable,
     ) {
         self.capture(id, bounds);
-        let visible = Rectangle {
-            x: bounds.x - self.translation.x,
-            y: bounds.y - self.translation.y,
-            ..bounds
-        };
-        self.pending_pane = id.map(|pane| (pane.clone(), visible));
-        self.pending_translation += translation;
+        self.pending = Some((
+            ScrollClip {
+                id: id.cloned(),
+                bounds: bounds - self.translation,
+            },
+            translation,
+        ));
     }
 
     fn field(&mut self, id: Option<&Id>, bounds: Rectangle, _: widget::operation::Field<'_>) {
         self.capture(id, bounds);
     }
 
-    fn finish(&self) -> Outcome<ControlBounds> {
-        Outcome::Some(self.bounds.clone())
+    fn finish(&self) -> Outcome<Option<ControlBounds>> {
+        Outcome::Some(self.found.clone())
     }
 }
 
-pub(crate) fn measure_control(control: Id) -> Task<ControlBounds> {
+pub(crate) fn measure_control(control: Id) -> Task<Option<ControlBounds>> {
     widget::operate(FindControl::new(control))
 }
 
 pub(crate) fn reveal_focused_in<T: MaybeSend + 'static>(panes: &'static [&'static str]) -> Task<T> {
     widget::operate(widget::operation::focusable::find_focused()).then(move |id| {
-        measure_control(id.clone()).then(move |bounds| {
-            if bounds
-                .nested
-                .iter()
-                .any(|(pane, _)| panes.iter().any(|&id| pane == &Id::from(id)))
-            {
-                reveal_measured(id.clone(), bounds, |current| Some(current.target))
+        measure_control(id.clone()).and_then(move |bounds| {
+            if panes.iter().any(|pane| bounds.named_clip(pane).is_some()) {
+                reveal_measured(id.clone(), &bounds, |current| Some(current.target))
             } else {
                 Task::none()
             }
@@ -139,84 +166,48 @@ pub(crate) fn reveal_axis(start: f32, size: f32, viewport_start: f32, viewport_s
     }
 }
 
-impl ControlBounds {
-    pub(crate) fn viewport(&self) -> Option<Rectangle> {
-        self.nested.iter().try_fold(
-            self.page.intersection(&self.horizontal)?,
-            |clip, (_, pane)| clip.intersection(pane),
-        )
-    }
-    pub(crate) fn visible(&self) -> Option<Rectangle> {
-        self.target
-            .intersection(&self.viewport()?)
-            .filter(|bounds| bounds.width > 0.0 && bounds.height > 0.0)
-    }
-}
-
 pub(crate) fn reveal_measured<T: MaybeSend + 'static>(
     control: Id,
-    bounds: ControlBounds,
+    bounds: &ControlBounds,
     requested: impl Fn(&ControlBounds) -> Option<Rectangle> + Copy + MaybeSend + 'static,
 ) -> Task<T> {
-    let Some(target) = requested(&bounds) else {
+    reveal_ancestors(control, bounds, bounds.ancestors.len(), requested)
+}
+
+fn reveal_ancestors<T: MaybeSend + 'static>(
+    control: Id,
+    bounds: &ControlBounds,
+    remaining: usize,
+    requested: impl Fn(&ControlBounds) -> Option<Rectangle> + Copy + MaybeSend + 'static,
+) -> Task<T> {
+    let Some(mut target) = requested(bounds) else {
         return Task::none();
     };
-    if bounds.nested.is_empty() {
-        return scroll_target_into_view(target, bounds.page, bounds.horizontal);
-    }
-    // Reveal from the innermost scroller out. Remeasure after each step:
-    // scroll limits can clamp the requested offset.
-    let mut task = Task::none();
-    for (pane, _) in bounds.nested.into_iter().rev() {
-        task = task.chain(measure_control(control.clone()).then(move |current| {
-            let Some((_, clip)) = current.nested.iter().find(|(id, _)| id == &pane) else {
+    for (depth, pane) in bounds.ancestors.iter().enumerate().rev() {
+        if depth < remaining
+            && let Some(id) = &pane.id
+        {
+            let Some(clip) = bounds.reveal_clip(depth) else {
                 return Task::none();
             };
-            let Some(target) = requested(&current) else {
-                return Task::none();
+            let offset = AbsoluteOffset {
+                x: reveal_axis(target.x, target.width, clip.x, clip.width),
+                y: reveal_axis(target.y, target.height, clip.y, clip.height),
             };
-            iced::widget::operation::scroll_by(
-                pane.clone(),
-                AbsoluteOffset {
-                    x: reveal_axis(target.x, target.width, clip.x, clip.width),
-                    y: reveal_axis(target.y, target.height, clip.y, clip.height),
-                },
-            )
-        }));
-    }
-    task.chain(measure_control(control.clone()).then(move |current| {
-        requested(&current).map_or_else(Task::none, |mut target| {
-            // The outer page can reveal only the portion exposed by an inner
-            // list. Oversize rows retain their visible portion without jumping
-            // past the list's viewport.
-            for (_, pane) in &current.nested {
-                if let Some(exposed) = target.intersection(pane) {
-                    target = exposed;
-                }
+            if offset.x != 0.0 || offset.y != 0.0 {
+                // Iced clamps and rounds the actual translation. A fresh path
+                // tells the parent which portion of the requested region moved.
+                return iced::widget::operation::scroll_by(id.clone(), offset).chain(
+                    measure_control(control.clone()).and_then(move |next| {
+                        reveal_ancestors(control.clone(), &next, depth, requested)
+                    }),
+                );
             }
-            scroll_target_into_view(target, current.page, current.horizontal)
-        })
-    }))
-}
-pub(crate) fn scroll_target_into_view<T: MaybeSend + 'static>(
-    target: Rectangle,
-    page: Rectangle,
-    horizontal: Rectangle,
-) -> Task<T> {
-    let x = reveal_axis(target.x, target.width, horizontal.x, horizontal.width);
-    let y = reveal_axis(target.y, target.height, page.y, page.height);
-    let mut task = Task::none();
-    if y != 0.0 {
-        task = iced::widget::operation::scroll_by(
-            crate::view::PAGE_SCROLL_ID,
-            AbsoluteOffset { x: 0.0, y },
-        );
+        }
+        let Some(exposed) = target.intersection(&pane.bounds) else {
+            return Task::none();
+        };
+        target = exposed;
     }
-    if x != 0.0 {
-        task = task.chain(iced::widget::operation::scroll_by(
-            crate::view::HORIZONTAL_SCROLL_ID,
-            AbsoluteOffset { x, y: 0.0 },
-        ));
-    }
-    task
+    Task::none()
 }

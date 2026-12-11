@@ -532,7 +532,7 @@ impl widget::Operation for Capture {
     fn text(&mut self, _id: Option<&widget::Id>, bounds: Rectangle, text: &str) {
         if text == "Infer train/validation splits" {
             self.frame.rows.push(Row {
-                id: "train.dataset.infer.observed",
+                id: crate::view::train::dataset::INFER_SPLITS_ID,
                 bounds: self.translated(bounds),
                 text: text.into(),
             });

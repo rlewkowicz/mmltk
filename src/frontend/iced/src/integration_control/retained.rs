@@ -11,10 +11,8 @@ use crate::integration_control::probe::{
     invalidate_atlas_observation, probe_output, rearm_viewer_observation,
 };
 use crate::integration_control::widget_ops::{
-    click, click_after_surface_draw, click_number_edge, paste_number_input, wheel_number_input,
-};
-use crate::integration_control::widget_ops::{
-    gallery_slot_bounds, sidebar_control_visible, sidebar_reveal_offset,
+    click, click_after_surface_draw, click_number_edge, gallery_slot_bounds, paste_number_input,
+    wheel_number_input,
 };
 use crate::integration_control::{
     COMPLETION_WITHOUT_INPUT, Driver, EXPLORE_AUGMENTATION_REROLL, EXPLORE_AUGMENTATION_TOGGLE,
@@ -42,8 +40,6 @@ pub(super) struct State {
     original_roundtrip: u8,
     gallery_completion_held: Option<(u64, u32)>,
     sweep_baseline: Option<(u64, crate::generated::ExploreViewport)>,
-    explore_dataset_pane: Option<Rectangle>,
-    explore_details_pane: Option<Rectangle>,
     upscale_button: Option<Rectangle>,
     upscale_pixels: Option<(u64, u64, u32, u32)>,
     upscale_repeat_revision: Option<u64>,
@@ -87,8 +83,6 @@ impl Default for State {
             original_roundtrip: 0,
             gallery_completion_held: None,
             sweep_baseline: None,
-            explore_dataset_pane: None,
-            explore_details_pane: None,
             upscale_button: None,
             upscale_pixels: None,
             upscale_repeat_revision: None,
@@ -1121,16 +1115,11 @@ impl State {
                 };
                 self.explore_integer_revision = snapshot.revision;
                 driver.phase = Phase::ExploreNumericControl { index, step: 0 };
-                widgets.arm(driver, explore_integer_id(index))
+                widgets.arm_revealed(driver, explore_integer_id(index))
             }
             Phase::ExploreNumericControl { index, .. } => {
-                widgets.arm(driver, explore_integer_id(index))
+                widgets.arm_revealed(driver, explore_integer_id(index))
             }
-            Phase::ExploreNumericReveal { index, .. } => widgets.arm_revealed(
-                driver,
-                explore::DATASET_SCROLL_ID,
-                explore_integer_id(index),
-            ),
             Phase::AwaitExploreNumeric { index, step } => {
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
@@ -1151,7 +1140,7 @@ impl State {
                         index,
                         step: step + 1,
                     };
-                    return widgets.arm(driver, explore_integer_id(index));
+                    return widgets.arm_revealed(driver, explore_integer_id(index));
                 }
                 if step == 3 {
                     if value != self.explore_integer_baseline {
@@ -1160,7 +1149,7 @@ impl State {
                     }
                     widgets.replace_numeric_value(self.explore_integer_target.to_string());
                     driver.phase = Phase::ExploreNumericControl { index, step: 4 };
-                    return widgets.arm(driver, explore_integer_id(index));
+                    return widgets.arm_revealed(driver, explore_integer_id(index));
                 }
                 let expected = if step == 4 || step == 6 {
                     self.explore_integer_target
@@ -1200,7 +1189,7 @@ impl State {
                         ));
                     }
                     driver.phase = Phase::ExploreNumericControl { index, step: 5 };
-                    widgets.arm(driver, explore_integer_id(index))
+                    widgets.arm_revealed(driver, explore_integer_id(index))
                 } else if index == 2 && step == 5 {
                     // The typed edit has already restored its baseline. Prepare
                     // clipboard contents separately; only the rendered widget
@@ -1247,7 +1236,7 @@ impl State {
                     self.explore_integer_revision = snapshot.revision;
                     widgets.replace_numeric_value(self.explore_integer_baseline.to_string());
                     driver.phase = Phase::ExploreNumericControl { index, step: 7 };
-                    widgets.arm(driver, explore_integer_id(index))
+                    widgets.arm_revealed(driver, explore_integer_id(index))
                 } else {
                     if step == 7 {
                         self.explore_paste_read = false;
@@ -1290,9 +1279,11 @@ impl State {
                     )
                 });
                 driver.phase = Phase::ExplorePolicyOrder(snapshot.revision);
-                widgets.arm(driver, explore::ORDER_SHUFFLED_ID)
+                widgets.arm_revealed(driver, explore::ORDER_SHUFFLED_ID)
             }
-            Phase::ExplorePolicyOrder(_) => widgets.arm(driver, explore::ORDER_SHUFFLED_ID),
+            Phase::ExplorePolicyOrder(_) => {
+                widgets.arm_revealed(driver, explore::ORDER_SHUFFLED_ID)
+            }
             Phase::AwaitExplorePolicyOrder(revision) => {
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
@@ -1311,14 +1302,11 @@ impl State {
                     return Task::none();
                 };
                 driver.phase = Phase::ExplorePolicyRange(snapshot.revision);
-                widgets.arm(driver, explore::RANGE_START_ONE_ID)
+                widgets.arm_revealed(driver, explore::RANGE_START_ONE_ID)
             }
-            Phase::ExplorePolicyRange(_) => widgets.arm(driver, explore::RANGE_START_ONE_ID),
-            Phase::ExplorePolicyRangeVisible(_) => widgets.arm_revealed(
-                driver,
-                explore::DATASET_SCROLL_ID,
-                explore::RANGE_START_ONE_ID,
-            ),
+            Phase::ExplorePolicyRange(_) => {
+                widgets.arm_revealed(driver, explore::RANGE_START_ONE_ID)
+            }
             Phase::AwaitExplorePolicyRange(revision) => {
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
@@ -1337,11 +1325,10 @@ impl State {
                     return Task::none();
                 };
                 driver.phase = Phase::ExplorePolicyOverlay(snapshot.revision);
-                widgets.arm(driver, explore::OVERLAY_NONE_ID)
+                widgets.arm_revealed(driver, explore::OVERLAY_NONE_ID)
             }
-            Phase::ExplorePolicyOverlay(_) => widgets.arm(driver, explore::OVERLAY_NONE_ID),
-            Phase::ExplorePolicyOverlayVisible(_) => {
-                widgets.arm_revealed(driver, explore::DETAILS_SCROLL_ID, explore::OVERLAY_NONE_ID)
+            Phase::ExplorePolicyOverlay(_) => {
+                widgets.arm_revealed(driver, explore::OVERLAY_NONE_ID)
             }
             Phase::AwaitExplorePolicyOverlay(revision) => {
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
@@ -4060,15 +4047,10 @@ impl State {
             Phase::ExploreCloseDetail => EXPLORE_DETAIL_CLOSE.to_owned(),
             Phase::ExploreDatasetPane => EXPLORE_DATASET_PANE.to_owned(),
             Phase::ExploreDetailsPane => EXPLORE_DETAILS_PANE.to_owned(),
-            Phase::ExploreNumericControl { index, .. }
-            | Phase::ExploreNumericReveal { index, .. } => explore_integer_id(index),
+            Phase::ExploreNumericControl { index, .. } => explore_integer_id(index),
             Phase::ExplorePolicyOrder(_) => explore::ORDER_SHUFFLED_ID.to_owned(),
-            Phase::ExplorePolicyRange(_) | Phase::ExplorePolicyRangeVisible(_) => {
-                explore::RANGE_START_ONE_ID.to_owned()
-            }
-            Phase::ExplorePolicyOverlay(_) | Phase::ExplorePolicyOverlayVisible(_) => {
-                explore::OVERLAY_NONE_ID.to_owned()
-            }
+            Phase::ExplorePolicyRange(_) => explore::RANGE_START_ONE_ID.to_owned(),
+            Phase::ExplorePolicyOverlay(_) => explore::OVERLAY_NONE_ID.to_owned(),
             Phase::ExploreAugmentationToggle { .. } => EXPLORE_AUGMENTATION_TOGGLE.to_owned(),
             Phase::ExploreAugmentationReroll { .. } => EXPLORE_AUGMENTATION_REROLL.to_owned(),
             Phase::ExploreReshuffle { .. } => EXPLORE_RESHUFFLE.to_owned(),
@@ -4118,12 +4100,10 @@ impl State {
                 None
             }
             Phase::ExploreDatasetPane => {
-                self.explore_dataset_pane = Some(bounds);
                 driver.phase = Phase::ExploreDetailsPane;
                 None
             }
             Phase::ExploreDetailsPane => {
-                self.explore_details_pane = Some(bounds);
                 driver.phase = Phase::ExploreNumericStart(if driver.viewer_scenario == "sparse" {
                     3
                 } else {
@@ -4131,17 +4111,7 @@ impl State {
                 });
                 None
             }
-            Phase::ExploreNumericControl { index, step }
-            | Phase::ExploreNumericReveal { index, step } => {
-                let Some(pane) = self.explore_dataset_pane else {
-                    driver.fail("Explore numeric input has no sidebar bounds");
-                    return None;
-                };
-                if let Some(offset) = sidebar_reveal_offset(pane, bounds) {
-                    widgets.measured_reveal(offset);
-                    driver.phase = Phase::ExploreNumericReveal { index, step };
-                    return None;
-                }
+            Phase::ExploreNumericControl { index, step } => {
                 let delivered = match step {
                     0 | 1 => click_number_edge(input_bounds, step == 0),
                     2 => wheel_number_input(input_bounds),
@@ -4167,30 +4137,6 @@ impl State {
                 None
             }
             Phase::ExplorePolicyRange(revision) => {
-                let Some(pane) = self.explore_dataset_pane else {
-                    driver.fail("Explore dataset pane bounds are unavailable");
-                    return None;
-                };
-                if let Some(offset) = sidebar_reveal_offset(pane, bounds) {
-                    widgets.measured_reveal(offset);
-                    driver.phase = Phase::ExplorePolicyRangeVisible(revision);
-                    return None;
-                }
-                driver.phase = Phase::AwaitExplorePolicyRange(revision);
-                if !click(input_bounds) {
-                    driver.fail("Firefox click dispatch failed");
-                }
-                None
-            }
-            Phase::ExplorePolicyRangeVisible(revision) => {
-                let Some(pane) = self.explore_dataset_pane else {
-                    driver.fail("Explore dataset pane bounds are unavailable");
-                    return None;
-                };
-                if !sidebar_control_visible(pane, bounds) {
-                    driver.fail("Explore range control was not revealed inside its sidebar");
-                    return None;
-                }
                 driver.phase = Phase::AwaitExplorePolicyRange(revision);
                 if !click(input_bounds) {
                     driver.fail("Firefox click dispatch failed");
@@ -4198,30 +4144,6 @@ impl State {
                 None
             }
             Phase::ExplorePolicyOverlay(revision) => {
-                let Some(pane) = self.explore_details_pane else {
-                    driver.fail("Explore details pane bounds are unavailable");
-                    return None;
-                };
-                if let Some(offset) = sidebar_reveal_offset(pane, bounds) {
-                    widgets.measured_reveal(offset);
-                    driver.phase = Phase::ExplorePolicyOverlayVisible(revision);
-                    return None;
-                }
-                driver.phase = Phase::AwaitExplorePolicyOverlay(revision);
-                if !click(input_bounds) {
-                    driver.fail("Firefox click dispatch failed");
-                }
-                None
-            }
-            Phase::ExplorePolicyOverlayVisible(revision) => {
-                let Some(pane) = self.explore_details_pane else {
-                    driver.fail("Explore details pane bounds are unavailable");
-                    return None;
-                };
-                if !sidebar_control_visible(pane, bounds) {
-                    driver.fail("Explore overlay control was not revealed inside its sidebar");
-                    return None;
-                }
                 driver.phase = Phase::AwaitExplorePolicyOverlay(revision);
                 if !click(input_bounds) {
                     driver.fail("Firefox click dispatch failed");

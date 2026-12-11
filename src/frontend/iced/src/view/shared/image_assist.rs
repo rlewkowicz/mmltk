@@ -756,7 +756,7 @@ pub(crate) fn check_toggle_input<M>(
         &renderer,
         &mut widget::operation::black_box(&mut find),
     );
-    let widget::operation::Outcome::Some(bounds) = find.finish() else {
+    let widget::operation::Outcome::Some(Some(bounds)) = find.finish() else {
         panic!("Missing {id}")
     };
     assert!(

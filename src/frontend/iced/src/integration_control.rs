@@ -837,10 +837,6 @@ enum Phase {
         index: u8,
         step: u8,
     },
-    ExploreNumericReveal {
-        index: u8,
-        step: u8,
-    },
     AwaitExploreNumeric {
         index: u8,
         step: u8,
@@ -853,11 +849,9 @@ enum Phase {
     AwaitExplorePolicyOrder(u64),
     ExplorePolicyRangeReady,
     ExplorePolicyRange(u64),
-    ExplorePolicyRangeVisible(u64),
     AwaitExplorePolicyRange(u64),
     ExplorePolicyOverlayReady,
     ExplorePolicyOverlay(u64),
-    ExplorePolicyOverlayVisible(u64),
     AwaitExplorePolicyOverlay(u64),
     AwaitExploreOverlayAll(u64),
     AwaitExploreOverlaySubset(u64),
@@ -1886,12 +1880,9 @@ impl Controller {
             | Phase::ExploreDatasetPane
             | Phase::ExploreDetailsPane
             | Phase::ExploreNumericControl { .. }
-            | Phase::ExploreNumericReveal { .. }
             | Phase::ExplorePolicyOrder(..)
             | Phase::ExplorePolicyRange(..)
-            | Phase::ExplorePolicyRangeVisible(..)
             | Phase::ExplorePolicyOverlay(..)
-            | Phase::ExplorePolicyOverlayVisible(..)
             | Phase::ExploreAugmentationToggle { .. }
             | Phase::ExploreAugmentationReroll { .. }
             | Phase::ExploreReshuffle { .. }
@@ -2346,18 +2337,15 @@ impl Controller {
             | Phase::ExploreDetailsPane
             | Phase::ExploreNumericStart(..)
             | Phase::ExploreNumericControl { .. }
-            | Phase::ExploreNumericReveal { .. }
             | Phase::AwaitExploreNumeric { .. }
             | Phase::ExplorePolicyOrderReady
             | Phase::ExplorePolicyOrder(..)
             | Phase::AwaitExplorePolicyOrder(..)
             | Phase::ExplorePolicyRangeReady
             | Phase::ExplorePolicyRange(..)
-            | Phase::ExplorePolicyRangeVisible(..)
             | Phase::AwaitExplorePolicyRange(..)
             | Phase::ExplorePolicyOverlayReady
             | Phase::ExplorePolicyOverlay(..)
-            | Phase::ExplorePolicyOverlayVisible(..)
             | Phase::AwaitExplorePolicyOverlay(..)
             | Phase::AwaitExploreOverlayAll(..)
             | Phase::AwaitExploreOverlaySubset(..)

@@ -395,7 +395,7 @@ impl State {
                 control(widgets, driver, crate::view::explore::OPEN_ID)
             }
             Stage::ExportSelection(masked) | Stage::ExportResult(masked) => {
-                use crate::view::explore::{DETAILS_SCROLL_ID, EXPORT_ID, EXPORT_STATUS_ID};
+                use crate::view::explore::{EXPORT_ID, EXPORT_STATUS_ID};
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -433,19 +433,7 @@ impl State {
                     }
                     EXPORT_STATUS_ID
                 };
-                if !widgets.begin_location() {
-                    return Task::none();
-                }
-                let generation = driver.generation;
-                widget_ops::measure_control(DETAILS_SCROLL_ID.into()).then(move |pane| {
-                    widget_ops::measure_control(id.into()).then(move |before| {
-                        let scroll = widget_ops::sidebar_reveal_offset(pane.target, before.target)
-                            .map_or_else(Task::none, |offset| {
-                                iced::widget::operation::scroll_by(DETAILS_SCROLL_ID, offset)
-                            });
-                        scroll.chain(widget_ops::locate(id.into(), generation))
-                    })
-                })
+                widgets.arm_revealed(driver, id)
             }
             Stage::ExportMasks => control(widgets, driver, crate::view::explore::GALLERY_MASKS_ID),
             Stage::Gallery => {

@@ -1499,7 +1499,7 @@ impl State {
         let train = &snapshot.settingsstate.workflows.train;
         let frame = self.presentation.frame.as_ref().unwrap().clone();
         let field = frame.row("train.dataset.split.input");
-        let infer = frame.row("train.dataset.infer.observed");
+        let infer = frame.row(crate::view::train::dataset::INFER_SPLITS_ID);
         let field_id = crate::generated::constraint_workflowstrainrequesttraincompiledpath()
             .stable_field_id
             .to_string();
@@ -1519,7 +1519,10 @@ impl State {
             };
             if !widget_ops::contains_rectangle(frame.page, row.bounds) {
                 // The next observed draw supplies the translated target before input.
-                return widget_ops::scroll_target_into_view(row.bounds, frame.page, frame.page);
+                return widget_ops::scroll_control_into_view(
+                    row.id.into(),
+                    AnnotationReveal::Control,
+                );
             }
             if !click(row.bounds * scale) {
                 driver.fail(failure);

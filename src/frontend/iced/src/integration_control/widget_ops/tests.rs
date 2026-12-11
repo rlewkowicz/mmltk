@@ -34,9 +34,8 @@ fn annotation_reveal_proves_subregions_without_rescaling_full_geometry() {
     };
     let measured = ControlBounds {
         target: full,
-        page: viewport,
-        horizontal: viewport,
-        nested: Vec::new(),
+        root: viewport,
+        ancestors: Vec::new(),
     };
     let visible = measured.visible().unwrap();
     assert_eq!(visible, viewport);
@@ -105,17 +104,17 @@ fn annotation_reveal_proves_subregions_without_rescaling_full_geometry() {
         clamped.target
     ));
     let missing = ControlBounds {
-        page: Rectangle::default(),
+        root: Rectangle::default(),
         ..measured.clone()
     };
     assert!(missing.visible().is_none());
     assert!(missing.requested(request).is_none());
-    let absent = ControlBounds {
+    let zero_sized = ControlBounds {
         target: Rectangle::default(),
         ..measured.clone()
     };
-    assert!(absent.visible().is_none());
-    assert!(absent.requested(request).is_none());
+    assert!(zero_sized.visible().is_none());
+    assert!(zero_sized.requested(request).is_none());
 }
 
 #[test]
@@ -159,6 +158,8 @@ fn primary_action_measurement_uses_nested_scroll_coordinates_and_outer_frame() {
             width: 1020.0,
             height: 300.0,
         };
+        find.container(None, horizontal);
+        assert!(matches!(find.finish(), Outcome::Some(None)));
         find.scrollable(
             Some(&Id::from(crate::view::HORIZONTAL_SCROLL_ID)),
             horizontal,
@@ -176,7 +177,7 @@ fn primary_action_measurement_uses_nested_scroll_coordinates_and_outer_frame() {
             );
             operation.traverse(&mut |operation| operation.container(Some(&id), outer));
         });
-        let Outcome::Some(measured) = find.finish() else {
+        let Outcome::Some(Some(measured)) = find.finish() else {
             panic!("measurement missing")
         };
         assert_eq!(
@@ -187,8 +188,26 @@ fn primary_action_measurement_uses_nested_scroll_coordinates_and_outer_frame() {
                 ..outer
             }
         );
-        assert_eq!(measured.page.x, -horizontal_offset);
-        assert_eq!(measured.horizontal, horizontal);
+        assert_eq!(measured.root, horizontal);
+        assert_eq!(measured.ancestors.len(), 2);
+        assert_eq!(
+            measured.ancestors[0].id,
+            Some(Id::new(crate::view::HORIZONTAL_SCROLL_ID))
+        );
+        assert_eq!(
+            measured.ancestors[1].id,
+            Some(Id::new(crate::view::PAGE_SCROLL_ID))
+        );
+        assert_eq!(
+            measured.named_clip(crate::view::PAGE_SCROLL_ID).unwrap(),
+            page - Vector::new(horizontal_offset, 0.0)
+        );
+        assert_eq!(
+            measured
+                .named_clip(crate::view::HORIZONTAL_SCROLL_ID)
+                .unwrap(),
+            horizontal
+        );
         let inner = Rectangle {
             x: measured.target.x + 1.0,
             y: measured.target.y + 1.0,
@@ -199,15 +218,61 @@ fn primary_action_measurement_uses_nested_scroll_coordinates_and_outer_frame() {
         assert_eq!(measured.target.height, 48.0);
         assert_eq!(
             measured
-                .page
-                .intersection(&measured.horizontal)
+                .viewport()
                 .is_some_and(|viewport| contains_rectangle(viewport, inner)),
             visible
         );
         // A sibling must not inherit either scroller's translation.
         find.container(Some(&id), outer);
-        assert!(matches!(find.finish(), Outcome::Some(sibling) if sibling.target == outer));
+        assert!(
+            matches!(find.finish(), Outcome::Some(Some(sibling)) if sibling.target == outer && sibling.ancestors.is_empty() && sibling.visible().is_none())
+        );
     }
+
+    let root = Rectangle::with_size(iced::Size::new(200.0, 180.0));
+    let id = Id::new("foreground target");
+    for (clip_y, expected_height) in [(160.0, Some(20.0)), (180.0, None)] {
+        // An anonymous scrollable can cover some or all of a present target.
+        let clip = Rectangle {
+            y: clip_y,
+            height: 40.0,
+            ..root
+        };
+        let target = Rectangle {
+            y: clip_y - 20.0,
+            ..clip
+        };
+        let mut find = FindControl::new(id.clone());
+        find.container(None, root);
+        find.scrollable(None, clip, target, Vector::new(0.0, 15.0), &mut Scroll);
+        find.traverse(&mut |op| op.container(Some(&id), target + Vector::new(0.0, 15.0)));
+        let Outcome::Some(Some(found)) = find.finish() else {
+            panic!("clipped target missing")
+        };
+        assert_eq!(found.target, target);
+        assert!(target.intersects(&root));
+        assert_eq!(found.ancestors.len(), 1);
+        assert_eq!(found.ancestors[0].id, None);
+        assert_eq!(found.ancestors[0].bounds, clip);
+        assert_eq!(found.viewport().map(|r| r.height), expected_height);
+        assert_eq!(found.visible().map(|r| r.height), expected_height);
+        assert_eq!(found.requested(AnnotationReveal::Control), Some(target));
+    }
+    let mut find = FindControl::new(id.clone());
+    find.container(None, root);
+    let target = Rectangle {
+        x: 40.0,
+        y: 20.0,
+        width: 50.0,
+        height: 30.0,
+    };
+    find.traverse(&mut |op| op.container(Some(&id), target));
+    let Outcome::Some(Some(found)) = find.finish() else {
+        panic!("root target missing")
+    };
+    assert!(found.ancestors.is_empty());
+    assert_eq!(found.viewport(), Some(root));
+    assert_eq!(found.visible(), Some(target));
 }
 
 #[test]

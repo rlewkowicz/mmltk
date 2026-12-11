@@ -150,7 +150,7 @@ fn populated_editor_keeps_properties_and_canvas_independent_of_object_count() {
                 &renderer,
                 &mut widget::operation::black_box(&mut find),
             );
-            let widget::operation::Outcome::Some(found) = find.finish() else {
+            let widget::operation::Outcome::Some(Some(found)) = find.finish() else {
                 panic!("Missing {id}")
             };
             assert!(

@@ -134,7 +134,9 @@ pub(super) fn benchmark_visibility(
         .map(move |(control, expected)| {
             super::widget_ops::measure_control(control.into()).then(move |bounds| {
                 emit(|sink| {
-                    let present = bounds.target.width > 0.0 && bounds.target.height > 0.0;
+                    let present = bounds.is_some_and(|bounds| {
+                        bounds.target.width > 0.0 && bounds.target.height > 0.0
+                    });
                     sink.record(
                         "integration.benchmark_visibility",
                         control,
@@ -317,7 +319,17 @@ impl Owner {
                             message: Box::new(super::Message::PrimaryActionMeasured {
                                 control: control.clone(),
                                 token,
-                                bounds: [bounds.target, bounds.page, bounds.horizontal],
+                                bounds: bounds.map_or_else(Default::default, |bounds| {
+                                    [
+                                        bounds.target,
+                                        bounds
+                                            .named_clip(crate::view::PAGE_SCROLL_ID)
+                                            .unwrap_or_default(),
+                                        bounds
+                                            .named_clip(crate::view::HORIZONTAL_SCROLL_ID)
+                                            .unwrap_or_default(),
+                                    ]
+                                }),
                             }),
                         })
                     })

@@ -764,7 +764,9 @@ impl Evidence {
         for control in controls {
             task = task.then(move |mut bounds| {
                 super::widget_ops::measure_control(control.clone().into()).map(move |measured| {
-                    bounds.push(measured.target);
+                    bounds.push(
+                        measured.map_or_else(iced::Rectangle::default, |bounds| bounds.target),
+                    );
                     bounds.clone()
                 })
             });

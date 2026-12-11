@@ -188,7 +188,7 @@ impl Shell {
         self.ui(app, |ui, r| {
             ui.operate(r, &mut widget::operation::black_box(&mut find))
         });
-        let widget::operation::Outcome::Some(bounds) = find.finish() else {
+        let widget::operation::Outcome::Some(Some(bounds)) = find.finish() else {
             panic!("missing {id:?}")
         };
         assert!(
@@ -203,31 +203,38 @@ impl Shell {
     fn visible_focus(&mut self, app: &App, id: widget::Id, panes: &[&'static str]) {
         assert_eq!(self.focused(app), [Some(id.clone())]);
         let bounds = self.measured(app, id);
-        for &expected in panes {
+        let measured: Vec<_> = bounds
+            .ancestors
+            .iter()
+            .filter_map(|pane| pane.id.clone())
+            .collect();
+        let expected: Vec<_> = panes.iter().copied().map(widget::Id::new).collect();
+        assert_eq!(
+            measured, expected,
+            "scroll ancestors from the shell to the focused control"
+        );
+        let screen = Rectangle::with_size(Size::new(self.width, self.height));
+        assert_eq!(bounds.root, screen);
+        assert!(
+            bounds.target.is_within(&screen),
+            "focused control must fit the window"
+        );
+        for (depth, pane) in bounds.ancestors.iter().enumerate() {
             assert!(
-                bounds
-                    .nested
-                    .iter()
-                    .any(|(pane, _)| pane == &widget::Id::from(expected))
+                bounds.target.is_within(&pane.bounds),
+                "focused control {:?} exceeds scroll ancestor {depth} {:?} at {:?}",
+                bounds.target,
+                pane.id,
+                pane.bounds,
             );
         }
-        let mut clip = Rectangle::with_size(Size::new(self.width, self.height));
-        for pane in [bounds.page, bounds.horizontal]
-            .into_iter()
-            .chain(bounds.nested.iter().map(|(_, pane)| *pane))
-            .filter(|pane| pane.width > 0.0 && pane.height > 0.0)
-        {
-            clip = clip
-                .intersection(&pane)
-                .expect("focused control has visible ancestors");
-        }
-        let visible = clip
-            .intersection(&bounds.target)
-            .expect("focused control is visible");
+        let visible = bounds
+            .visible()
+            .expect("focused control is visible through its ancestor clips");
         assert!(
             (visible.width - bounds.target.width).abs() < 0.1
                 && (visible.height - bounds.target.height).abs() < 0.1,
-            "focused control {:?} must fit its clip {clip:?}",
+            "focused control {:?} must fit its exposed rectangle {visible:?}",
             bounds.target
         );
     }
@@ -236,7 +243,7 @@ impl Shell {
         self.effects(
             app,
             measure_control(id.into())
-                .then(move |bounds| reveal_measured(id.into(), bounds, |b| Some(b.target))),
+                .and_then(move |bounds| reveal_measured(id.into(), &bounds, |b| Some(b.target))),
         );
     }
     fn move_to(&mut self, app: &mut App, id: &'static str) {
@@ -297,6 +304,14 @@ fn fixture(feature: FeatureId) -> (App, Shell, crate::transport_connection::Capt
 fn settings_preferences_accept_tab_and_typed_values_away_from_the_sliders() {
     let (mut app, mut shell, _records) = fixture(FeatureId::Train);
     shell.height = 310.0;
+    shell.width = 900.0;
+    shell.effects(
+        &mut app,
+        iced::widget::operation::scroll_by(
+            crate::view::HORIZONTAL_SCROLL_ID,
+            iced::widget::operation::AbsoluteOffset { x: 80.0, y: 0.0 },
+        ),
+    );
     shell.effects(
         &mut app,
         iced::widget::operation::scroll_by(
@@ -304,8 +319,18 @@ fn settings_preferences_accept_tab_and_typed_values_away_from_the_sliders() {
             iced::widget::operation::AbsoluteOffset { x: 0.0, y: 140.0 },
         ),
     );
-    let page_top = shell.bounds(&app, "workflow.setup").y;
-    assert!(page_top < 0.0);
+    let covered_page = shell.measured(&app, "workflow.setup".into());
+    assert!(covered_page.target.x < 0.0 && covered_page.target.y < 0.0);
+    assert!(
+        covered_page
+            .named_clip(crate::view::HORIZONTAL_SCROLL_ID)
+            .is_some()
+    );
+    assert!(
+        covered_page
+            .named_clip(crate::view::PAGE_SCROLL_ID)
+            .is_some()
+    );
     shell.click(&mut app, status::SETTINGS_ID);
     shell.cursor = mouse::Cursor::Unavailable;
     let pane = &[settings::PREFERENCES_SCROLL_ID];
@@ -369,7 +394,11 @@ fn settings_preferences_accept_tab_and_typed_values_away_from_the_sliders() {
         shell.visible_focus(&app, id.into(), pane);
     }
     shell.tab(&mut app, true, status::TRIGGER_ID);
-    assert_eq!(shell.bounds(&app, "workflow.setup").y, page_top);
+    shell.visible_focus(&app, status::TRIGGER_ID.into(), &[]);
+    assert_eq!(
+        shell.bounds(&app, "workflow.setup").position(),
+        covered_page.target.position()
+    );
     shell.focus(&app, model_card::chooser_id(FeatureId::Train));
     assert!(
         !shell
@@ -378,7 +407,10 @@ fn settings_preferences_accept_tab_and_typed_values_away_from_the_sliders() {
                 FeatureId::Train
             ))))
     );
-    assert_eq!(shell.bounds(&app, "workflow.setup").y, page_top);
+    assert_eq!(
+        shell.bounds(&app, "workflow.setup").position(),
+        covered_page.target.position()
+    );
 }
 
 #[test]
@@ -1427,9 +1459,42 @@ fn explore_class_rows_reveal_through_each_list_and_sidebar_in_both_directions() 
             .chain((0..31).rev().map(|i| (true, i)))
         {
             shell.key(&mut app, Named::Tab, reverse);
-            shell.visible_focus(&app, format!("{list}.27.{row}").into(), &[list, sidebar]);
+            shell.visible_focus(
+                &app,
+                format!("{list}.27.{row}").into(),
+                &[crate::view::HORIZONTAL_SCROLL_ID, sidebar, list],
+            );
         }
     }
+
+    shell.effects(
+        &mut app,
+        iced::widget::operation::snap_to(
+            explore::DATASET_SCROLL_ID,
+            iced::widget::operation::RelativeOffset::START,
+        ),
+    );
+    let shuffled = explore::ORDER_SHUFFLED_ID;
+    let before = shell.measured(&app, shuffled.into());
+    let sidebar = before.named_clip(explore::DATASET_SCROLL_ID).unwrap();
+    assert!(before.target.y >= sidebar.y + sidebar.height);
+    shell.reveal(&mut app, shuffled);
+    let after = shell.measured(&app, shuffled.into());
+    assert!(after.target.y < before.target.y);
+    assert!(after.target.is_within(&after.viewport().unwrap()));
+    assert!(
+        shell
+            .click(&mut app, shuffled)
+            .iter()
+            .any(|message| matches!(
+                message,
+                Message::Workspace(crate::view::router::Message::Explore(
+                    explore::Message::Dataset(explore::dataset::Message::OrderSelected(
+                        crate::generated::ExploreOrder::Shuffled
+                    ))
+                ))
+            ))
+    );
 }
 
 #[test]
@@ -1463,7 +1528,11 @@ fn annotation_traversal_reveals_each_focused_list_choice() {
             shell.visible_focus(
                 &app,
                 format!("annotation.class.{i}").into(),
-                &[annotation::CLASS_LIST_ID],
+                &[
+                    crate::view::HORIZONTAL_SCROLL_ID,
+                    crate::view::PAGE_SCROLL_ID,
+                    annotation::CLASS_LIST_ID,
+                ],
             );
         }
         for i in (0..11).rev() {
@@ -1471,7 +1540,11 @@ fn annotation_traversal_reveals_each_focused_list_choice() {
             shell.visible_focus(
                 &app,
                 format!("annotation.class.{i}").into(),
-                &[annotation::CLASS_LIST_ID],
+                &[
+                    crate::view::HORIZONTAL_SCROLL_ID,
+                    crate::view::PAGE_SCROLL_ID,
+                    annotation::CLASS_LIST_ID,
+                ],
             );
         }
         shell.focus(&app, "annotation.object.0");
@@ -1480,7 +1553,11 @@ fn annotation_traversal_reveals_each_focused_list_choice() {
             shell.visible_focus(
                 &app,
                 format!("annotation.object.{i}").into(),
-                &[annotation::OBJECT_LIST_ID],
+                &[
+                    crate::view::HORIZONTAL_SCROLL_ID,
+                    crate::view::PAGE_SCROLL_ID,
+                    annotation::OBJECT_LIST_ID,
+                ],
             );
         }
         assert_eq!(

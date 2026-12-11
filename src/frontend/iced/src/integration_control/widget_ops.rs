@@ -8,12 +8,10 @@ use crate::integration_control::{
 };
 use crate::message::Message as RootMessage;
 use crate::view::shared::scroll::reveal_measured;
-pub(super) use crate::view::shared::scroll::{
-    ControlBounds, measure_control, scroll_target_into_view,
-};
+pub(super) use crate::view::shared::scroll::{ControlBounds, measure_control};
 #[cfg(test)]
 use crate::view::shared::scroll::{FindControl, reveal_axis};
-use iced::widget::operation::{AbsoluteOffset, RelativeOffset};
+use iced::widget::operation::RelativeOffset;
 use iced::{Rectangle, Task};
 pub(super) fn locate(control: String, generation: u64) -> Task<RootMessage> {
     measure_control(control.clone().into()).map(move |bounds| {
@@ -22,7 +20,7 @@ pub(super) fn locate(control: String, generation: u64) -> Task<RootMessage> {
             receipt: None,
             message: Box::new(Message::Located {
                 control: control.clone(),
-                bounds: bounds.target,
+                bounds: bounds.map_or_else(Rectangle::default, |bounds| bounds.target),
             }),
         })
     })
@@ -56,10 +54,8 @@ pub(super) fn contains_rectangle(outer: Rectangle, inner: Rectangle) -> bool {
 
 impl ControlBounds {
     pub(super) fn requested(&self, reveal: AnnotationReveal) -> Option<Rectangle> {
-        if self.page.width <= 0.0
-            || self.page.height <= 0.0
-            || self.horizontal.width <= 0.0
-            || self.horizontal.height <= 0.0
+        if self.root.width <= 0.0
+            || self.root.height <= 0.0
             || self.target.width <= 0.0
             || self.target.height <= 0.0
         {
@@ -103,8 +99,8 @@ pub(super) fn scroll_control_into_view(
     control: String,
     reveal: AnnotationReveal,
 ) -> Task<RootMessage> {
-    measure_control(control.clone().into()).then(move |bounds| {
-        reveal_measured(control.clone().into(), bounds, move |bounds| {
+    measure_control(control.clone().into()).and_then(move |bounds| {
+        reveal_measured(control.clone().into(), &bounds, move |bounds| {
             bounds.requested(reveal)
         })
     })
@@ -132,6 +128,49 @@ pub(super) fn after_presentation<T: iced_runtime::futures::MaybeSend + 'static>(
     }
 }
 
+fn report_reveal_bounds(
+    control: &str,
+    before: Option<&ControlBounds>,
+    after: Option<&ControlBounds>,
+) {
+    reporting::emit(|sink| {
+        for (stage, measurement) in [("before", before), ("after", after)] {
+            let record = |detail: &str, rectangle: Rectangle| {
+                sink.record(
+                    "integration.reveal_bounds",
+                    control,
+                    &format!("{stage}-{detail}"),
+                    [
+                        f64::from(rectangle.x),
+                        f64::from(rectangle.y),
+                        f64::from(rectangle.width),
+                        f64::from(rectangle.height),
+                    ],
+                );
+            };
+            if let Some(measurement) = measurement {
+                record("root", measurement.root);
+                record("target", measurement.target);
+                for (depth, pane) in measurement.ancestors.iter().enumerate() {
+                    let id = pane
+                        .id
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| "anonymous".into());
+                    record(&format!("clip-{depth}-{id}"), pane.bounds);
+                }
+            } else {
+                sink.record(
+                    "integration.reveal_bounds",
+                    control,
+                    &format!("{stage}-absent"),
+                    [0.0; 4],
+                );
+            }
+        }
+    });
+}
+
 pub(super) fn reveal_control(
     control: String,
     generation: u64,
@@ -139,113 +178,74 @@ pub(super) fn reveal_control(
 ) -> Task<RootMessage> {
     measure_control(control.clone().into()).then(move |before| {
         let control = control.clone();
-        scroll_control_into_view(control.clone(), reveal).chain(
-            measure_control(control.clone().into()).map(move |bounds| {
-                let viewport = bounds.viewport();
-                let verified = bounds.visible().is_some()
+        let scroll = before.as_ref().map_or_else(Task::none, |bounds| {
+            reveal_measured(control.clone().into(), bounds, move |current| {
+                current.requested(reveal)
+            })
+        });
+        scroll.chain(measure_control(control.clone().into()).map(move |after| {
+            let bounds = after.as_ref();
+            let viewport = bounds.and_then(ControlBounds::viewport);
+            let verified = bounds.is_some_and(|bounds| {
+                bounds.visible().is_some()
                     && viewport.zip(bounds.requested(reveal)).is_some_and(
                         |(viewport, requested)| contains_rectangle(viewport, requested),
-                    );
-                let tail_verified = if let AnnotationReveal::Tail { count, narrow } = reveal {
-                    let before_viewport = before
-                        .nested
+                    )
+            });
+            let tail_verified = if let AnnotationReveal::Tail { count, narrow } = reveal {
+                let offscreen_gap = before.as_ref().and_then(|bounds| {
+                    let clip = bounds
+                        .ancestors
                         .last()
-                        .map(|(_, pane)| *pane)
-                        .or_else(|| before.viewport());
-                    let offscreen_gap = before_viewport.map_or(-1.0, |viewport| {
-                        before.target.y - viewport.y - viewport.height
-                    });
-                    let valid = count >= 32 && offscreen_gap > 0.0 && verified;
-                    if let Some(viewport) = viewport.filter(|_| valid) {
-                        reporting::emit(|sink| {
-                            sink.record(
-                                "integration.annotation_tail",
-                                &control,
-                                if narrow { "narrow" } else { "wide" },
-                                [
-                                    count as f64,
-                                    f64::from(offscreen_gap),
-                                    f64::from(bounds.target.y - viewport.y),
-                                    f64::from(
-                                        viewport.y + viewport.height
-                                            - bounds.target.y
-                                            - bounds.target.height,
-                                    ),
-                                ],
-                            )
-                        });
-                    }
-                    valid
-                } else {
-                    true
-                };
-                if !verified || !tail_verified {
+                        .map(|pane| pane.bounds)
+                        .or_else(|| bounds.viewport())?;
+                    Some(bounds.target.y - clip.y - clip.height)
+                });
+                if let (Some(gap), Some(viewport), Some(bounds)) = (
+                    offscreen_gap.filter(|gap| *gap > 0.0 && count >= 32 && verified),
+                    viewport,
+                    bounds,
+                ) {
                     reporting::emit(|sink| {
-                        for (detail, rectangle) in [
-                            ("before-target", before.target),
-                            ("before-page", before.page),
-                            ("before-horizontal", before.horizontal),
-                            ("after-target", bounds.target),
-                            ("after-page", bounds.page),
-                            ("after-horizontal", bounds.horizontal),
-                        ] {
-                            sink.record(
-                                "integration.reveal_bounds",
-                                &control,
-                                detail,
-                                [
-                                    f64::from(rectangle.x),
-                                    f64::from(rectangle.y),
-                                    f64::from(rectangle.width),
-                                    f64::from(rectangle.height),
-                                ],
-                            );
-                        }
+                        sink.record(
+                            "integration.annotation_tail",
+                            &control,
+                            if narrow { "narrow" } else { "wide" },
+                            [
+                                count as f64,
+                                f64::from(gap),
+                                f64::from(bounds.target.y - viewport.y),
+                                f64::from(
+                                    viewport.y + viewport.height
+                                        - bounds.target.y
+                                        - bounds.target.height,
+                                ),
+                            ],
+                        )
                     });
+                    true
+                } else {
+                    false
                 }
-                RootMessage::Integration(Message::Scoped {
-                    generation,
-                    receipt: None,
-                    message: Box::new(Message::Located {
-                        control: control.clone(),
-                        // Source conversion always retains full surface geometry.
-                        bounds: if verified && tail_verified {
-                            bounds.target
-                        } else {
-                            Rectangle::default()
-                        },
-                    }),
-                })
-            }),
-        )
+            } else {
+                true
+            };
+            if !verified || !tail_verified {
+                report_reveal_bounds(&control, before.as_ref(), bounds);
+            }
+            RootMessage::Integration(Message::Scoped {
+                generation,
+                receipt: None,
+                message: Box::new(Message::Located {
+                    control: control.clone(),
+                    // Source conversion always retains full surface geometry.
+                    bounds: bounds
+                        .filter(|_| verified && tail_verified)
+                        .map_or_else(Rectangle::default, |bounds| bounds.target),
+                }),
+            })
+        }))
     })
-}
-
-const SIDEBAR_HEADER_HEIGHT: f32 = 48.0;
-const SIDEBAR_REVEAL_INSET: f32 = 16.0;
-const SIDEBAR_VISIBLE_INSET: f32 = 8.0;
-
-pub(super) fn sidebar_reveal_offset(pane: Rectangle, target: Rectangle) -> Option<AbsoluteOffset> {
-    let visible_top = pane.y + SIDEBAR_HEADER_HEIGHT + SIDEBAR_REVEAL_INSET;
-    let visible_bottom = pane.y + pane.height - SIDEBAR_REVEAL_INSET;
-    let target_bottom = target.y + target.height;
-    let y = if target.y < visible_top {
-        target.y - visible_top
-    } else if target_bottom > visible_bottom {
-        target_bottom - visible_bottom
-    } else {
-        0.0
-    };
-    (y.abs() > f32::EPSILON).then_some(AbsoluteOffset { x: 0.0, y })
-}
-
-pub(super) fn sidebar_control_visible(pane: Rectangle, target: Rectangle) -> bool {
-    let visible_top = pane.y + SIDEBAR_HEADER_HEIGHT + SIDEBAR_VISIBLE_INSET;
-    let visible_bottom = pane.y + pane.height - SIDEBAR_VISIBLE_INSET;
-    target.x >= pane.x
-        && target.x + target.width <= pane.x + pane.width
-        && target.y >= visible_top
-        && target.y + target.height <= visible_bottom
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -584,58 +584,41 @@ pub(super) fn click_after_surface_draw(
 }
 
 /// Mutable observations owned by this scenario or mechanism.
+#[derive(Default)]
 pub(super) struct RevealState {
     location_pending: bool,
     numeric_replacement: String,
-    reveal_offset: AbsoluteOffset,
-}
-impl Default for RevealState {
-    fn default() -> Self {
-        Self {
-            location_pending: false,
-            numeric_replacement: String::new(),
-            reveal_offset: AbsoluteOffset::default(),
-        }
-    }
 }
 
 impl RevealState {
     pub(super) fn arm_revealed(
         &mut self,
-        driver: &mut Driver,
-        scrollable: &'static str,
+        driver: &Driver,
         control: impl Into<String>,
     ) -> Task<RootMessage> {
-        if self.location_pending {
+        if !self.begin_location() {
             return Task::none();
         }
-        self.location_pending = true;
-        iced::widget::operation::scroll_by(scrollable, self.reveal_offset)
-            .chain(locate(control.into(), driver.generation))
+        reveal_control(control.into(), driver.generation, AnnotationReveal::Control)
+            .then(after_presentation)
     }
-}
 
-impl RevealState {
     pub(super) fn arm(&mut self, driver: &Driver, control: impl Into<String>) -> Task<RootMessage> {
-        if self.location_pending {
+        if !self.begin_location() {
             return Task::none();
         }
-        self.location_pending = true;
         locate(control.into(), driver.generation)
     }
-}
 
-impl RevealState {
     pub(super) fn arm_scrolled(
         &mut self,
         driver: &Driver,
         control: impl Into<String>,
         offset: RelativeOffset,
     ) -> Task<RootMessage> {
-        if self.location_pending {
+        if !self.begin_location() {
             return Task::none();
         }
-        self.location_pending = true;
         let control = control.into();
         iced::widget::operation::snap_to(crate::view::PAGE_SCROLL_ID, offset)
             .chain(scroll_control_into_view(
@@ -665,9 +648,6 @@ impl RevealState {
     }
     pub(super) fn replace_numeric_input(&self, bounds: Rectangle, selection: usize) -> bool {
         replace_number_input(bounds, &self.numeric_replacement, selection)
-    }
-    pub(super) fn measured_reveal(&mut self, offset: AbsoluteOffset) {
-        self.reveal_offset = offset;
     }
 }
 

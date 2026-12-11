@@ -369,7 +369,7 @@ impl State {
                             ..
                         } = message.as_mut()
                         {
-                            if *previous != bounds.target {
+                            if bounds.is_none_or(|bounds| *previous != bounds.target) {
                                 *previous = Rectangle::default();
                             }
                         }

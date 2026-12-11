@@ -1,6 +1,8 @@
 use crate::integration_control::{DatasetTextKind, observe_dataset_text};
 pub(crate) mod progress;
 
+pub(crate) const INFER_SPLITS_ID: &str = "train.dataset.infer_splits";
+
 use crate::fluent_theme::Element;
 use crate::generated::{
     BenchmarkDatasetVariant, CoconutValidation, ImageResizeMode, RgbResizeMethod,
@@ -166,12 +168,13 @@ pub fn view<'a>(
                 crate::generated::constraint_workflowstraincompileddatasetdir().stable_field_id,
             )))
             .style(crate::fluent_theme::button_primary),
-        crate::view::workflow::fields::toggle(
+        crate::view::shared::controls::toggle_cell(
             "Infer train/validation splits",
             train.usecompileddirectorydefaults,
             enabled,
             Message::InferSplitsChanged,
-        ),
+        )
+        .id(INFER_SPLITS_ID),
     ]
     .spacing(crate::view::workflow::FIELD_SPACING);
     let splits = column![

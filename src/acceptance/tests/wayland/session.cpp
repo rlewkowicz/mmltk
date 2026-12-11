@@ -592,10 +592,96 @@ public:
 private:
  void add(const std::filesystem::path& directory) {
   std::filesystem::create_directories(directory);
-  if (::inotify_add_watch(descriptor_.get(), directory.c_str(), IN_CREATE | IN_MODIFY | IN_CLOSE_WRITE) < 0) throw std::runtime_error("failed to watch integration artifacts");
+  if (::inotify_add_watch(descriptor_.get(), directory.c_str(), IN_CREATE | IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_TO) < 0) throw std::runtime_error("failed to watch integration artifacts");
  }
  ScopedFd descriptor_;
 };
+namespace {
+void check_inspected_explore_order(const BrowserHostProcess& process, const std::filesystem::path& settings_file, int deadline) {
+ using namespace mmltk::controller::contracts;
+ const auto initial = process.Inspect({"layout"}).at("viewport").get<std::array<int, 2>>();
+ constexpr auto shuffled = "explore.dataset.order.shuffled";
+ constexpr auto sidebar = "explore.pane.dataset_filters.scroll";
+ ArtifactNotifications changes{settings_file, settings_file};
+ const auto await_frontend = [&](const nlohmann::json& expected) {
+  INFO("Waiting for rendered Explore control " << expected.dump());
+  const auto script = settings_file.parent_path().parent_path() / "explore-order.js";
+  mmltk::testsupport::write_text_file(script, "const expected = " + expected.dump() + R"JS(;
+   return (async () => {
+     const until = performance.now() + 6000;
+     const fields = Object.entries(expected);
+     for (;;) {
+       const layout = await window.mmltkInspector.layout();
+       if (layout.truncated) throw new Error("Incomplete Explore widget tree");
+       if (layout.nodes.some(node => fields.every(([key, value]) => node[key] === value))) return layout;
+       if (performance.now() >= until) {
+         throw new Error("Missing " + JSON.stringify(expected) + " at revision " + layout.revision + ", viewport " + layout.viewport);
+       }
+       await new Promise(resolve => window.requestAnimationFrame(resolve));
+     }
+   })();
+  )JS");
+  return process.Inspect({"script", "--script", script.string()});
+ };
+ const auto await_settings = [&](auto matches) {
+  arm_timerfd(deadline, kWaylandStartupDeadline, "Explore sidebar order");
+  for (;;) {
+   GuiSettingsState settings;
+   REQUIRE(load_gui_settings_file(settings_file.string(), settings));
+   if (matches(settings.workflows.explore)) return;
+   std::array<pollfd, 3> events{{
+    {.fd = changes.descriptor(), .events = POLLIN, .revents = 0}, {.fd = deadline, .events = POLLIN, .revents = 0}, {.fd = process.pidfd(), .events = POLLIN, .revents = 0},
+   }};
+   REQUIRE(mmltk::common::io::poll_descriptors(events) > 0);
+   REQUIRE(events[1].revents == 0);
+   REQUIRE(events[2].revents == 0);
+   changes.consume();
+  }
+ };
+ // This dataset is opened by ordinary pointer input after the screen fixture
+ // finishes. Its gallery reads may proceed immediately on the acceptance socket.
+ REQUIRE(process.command_explore(static_cast<std::uint8_t>(ExploreAcceptanceGate::ControlCommand::ReleaseAll)));
+ process.Inspect({"click", "--id", "explore.open"});
+ await_settings([](const auto& settings) { return settings.class_catalog_identity != 0U && settings.order == ExploreOrder::Sequential; });
+ auto layout = resize_inspected_window(process, initial[0], 380);
+ const auto short_size = layout.at("viewport").get<std::array<int, 2>>();
+ REQUIRE(short_size[1] > 0);
+ REQUIRE(short_size[1] < initial[1]);
+ layout = await_frontend({{"kind", "focusable"}, {"id", shuffled}});
+ REQUIRE(layout.at("viewport") == short_size);
+ const auto pane = inspected_control(layout, sidebar).at("visible").get<std::array<double, 4>>();
+ const auto wheel = [&](int dy) {
+  // The sidebar's outer padding receives the wheel even beside a scrollable class list.
+  return process.Inspect({"scroll", "--x", std::to_string(static_cast<int>(pane[0] + 2)), "--y", std::to_string(static_cast<int>(pane[1] + pane[3] * 0.5)), "--dy", std::to_string(dy)});
+ };
+ layout = wheel(-50000);
+ REQUIRE(inspected_control(layout, sidebar).at("scroll").at(1) == 0);
+ const auto& before = inspected_control(layout, shuffled);
+ REQUIRE(before.at("visible").is_null());
+ const auto rect = before.at("css").get<std::array<double, 4>>();
+ REQUIRE(rect[1] >= pane[1] + pane[3]);
+ layout = wheel(static_cast<int>(std::round(rect[1] + rect[3] * 0.5 - pane[1] - pane[3] * 0.5)));
+ REQUIRE(layout.at("viewport") == short_size);
+ const auto& revealed = inspected_control(layout, shuffled);
+ REQUIRE_FALSE(revealed.at("visible").is_null());
+ const auto exposed = revealed.at("visible").get<std::array<double, 4>>();
+ const auto whole = revealed.at("css").get<std::array<double, 4>>();
+ REQUIRE(whole[2] > 0.0);
+ REQUIRE(whole[3] > 0.0);
+ REQUIRE(whole[0] >= 0.0);
+ REQUIRE(whole[1] >= 0.0);
+ REQUIRE(whole[0] + whole[2] <= short_size[0]);
+ REQUIRE(whole[1] + whole[3] <= short_size[1]);
+ for (std::size_t i = 0; i < whole.size(); ++i) REQUIRE(std::abs(exposed[i] - whole[i]) < 0.1);
+ REQUIRE(std::ranges::any_of(layout.at("nodes"), [shuffled](const auto& node) { return node.at("kind") == "focusable" && node.at("id") == shuffled; }));
+ process.Inspect({"click", "--id", shuffled});
+ await_settings([](const auto& settings) { return settings.order == ExploreOrder::Shuffled; });
+ layout = await_frontend({{"kind", "text"}, {"text", "Shuffled order"}});
+ REQUIRE(layout.at("viewport") == short_size);
+ layout = resize_inspected_window(process, initial[0], initial[1]);
+ REQUIRE(layout.at("viewport") == initial);
+}
+}  // namespace
 [[nodiscard]] std::optional<int> await_shutdown(BrowserHostProcess& process, const int deadline) {
  for (;;) {
   std::array<pollfd, 2U> descriptors{{
@@ -1369,6 +1455,7 @@ void WaylandSession::RunWorkflows() {
    }
   }
   layout = process.Inspect({"click", "--id", "navigation.explore"});
+  check_inspected_explore_order(process, working.path() / ".mmltk-data" / "gui.json", deadline.get());
   process.Inspect({"scroll", "--id", "explore.pane.dataset_details.scroll", "--dy", "3000"});
   layout = process.Inspect({"click", "--id", "explore.details.render.toggle"});
   for (const int width : desktop_widths) {
