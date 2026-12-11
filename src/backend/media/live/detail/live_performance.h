@@ -2,9 +2,10 @@
 #include "src/backend/media/live/live_performance_window.h"
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include "src/common/system/time_utils.h"
 #include "src/backend/media/capture/capture_types.h"
-#include "src/backend/ml/runtime/backend_factory.h"
+#include "src/backend/ml/runtime/detector_execution.h"
 namespace mmltk::backend::media::live {
 // Product telemetry: fixed storage, constant work per completed frame. Diagnostics
 // consume these facts but never determine scheduling or buffer ownership.

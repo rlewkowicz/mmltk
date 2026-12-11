@@ -12,6 +12,8 @@
 #include <fstream>
 #include "src/backend/media/live/detail/live_analyzer_worker.h"
 #include "src/backend/media/live/detail/live_performance.h"
+#include "src/backend/media/live/live_display_timing.h"
+#include "src/backend/ml/runtime/detector_execution.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/media/live/detail/live_video_ingress.h"
 #include "src/backend/media/live/detail/live_compositor_owner.h"
@@ -1065,6 +1067,7 @@ TEST_CASE("TTD samples consecutive source arrivals and whole concurrent detector
  REQUIRE(all.include({8 * ms, 12 * ms}));
  REQUIRE(all.include({7 * ms, 10 * ms}));
  CHECK_FALSE(all.include({}));
+ CHECK_FALSE(all.include({11 * ms, 9 * ms}));
  tracker.detector({4, 3, 3 * ms}, all);
  auto current = tracker.snapshot().timing;
  CHECK(current.between.latest_ms == 1);
@@ -1085,7 +1088,7 @@ TEST_CASE("TTD backlog follows confirmed source identity through holds, drops, c
  timing.window_end_ns = performance::kTimingPeriodNs;
  performance::DisplayTiming display;
  const auto commit = [&](std::uint64_t ordinal, std::uint64_t revision, std::uint64_t at) {
-  display.committed({{8, ordinal, at * ms}, revision, (at + 4) * ms, true}, (at + 2) * ms);
+  display.committed({{8, ordinal, at * ms}, revision, (at + 4) * ms}, (at + 2) * ms);
  };
  const auto receipt = [&](std::uint64_t revision, std::uint64_t at, LivePresentationStatus status) {
   const auto changed = display.presented(timing, {8, revision, at * ms, status, 1, revision, 99 * ms, 100 * ms, 1}, 100 * ms);
@@ -1094,14 +1097,23 @@ TEST_CASE("TTD backlog follows confirmed source identity through holds, drops, c
  };
  { // Raw outputs do not consume an earlier initial detector result.
   performance::DisplayTiming raw;
-  raw.committed({{8, 3, 3 * ms}, 15, 5 * ms, false}, 0);
-  raw.committed({{8, 4, 4 * ms}, 16, 6 * ms, false}, 0);
-  raw.committed({{8, 3, 3 * ms}, 17, 9 * ms, true}, 7 * ms);
-  raw.committed({{8, 3, 3 * ms}, 18, 12 * ms, false}, 7 * ms);
+  raw.committed({{8, 3, 3 * ms}, 15, 5 * ms});
+  raw.committed({{8, 4, 4 * ms}, 16, 6 * ms});
+  raw.committed({{8, 3, 3 * ms}, 17, 9 * ms}, 7 * ms);
+  raw.committed({{8, 3, 3 * ms}, 18, 12 * ms});
   raw.merge(facts);
   CHECK(timing.post.samples == 1);
   CHECK(timing.post.average_ms == 2);
   CHECK(timing.source_to_product.samples == 2);
+  // An initial analyzed product can arrive behind a newer analyzed source as well.
+  raw.committed({{8, 5, 6 * ms}, 19, 14 * ms, 4}, 13 * ms);
+  raw.committed({{8, 2, 2 * ms}, 20, 19 * ms, 4}, 15 * ms);
+  raw.merge(facts);
+  CHECK(timing.source_to_product.samples == 4);
+  CHECK(timing.source_to_product.latest_ms == 17);
+  CHECK(timing.post.samples == 3);
+  CHECK(timing.post.latest_ms == 4);
+  CHECK(timing.screen.samples == 0);
  }
  commit(1, 21, 1);
  display.merge(facts);
@@ -1132,9 +1144,18 @@ TEST_CASE("TTD backlog follows confirmed source identity through holds, drops, c
  CHECK_FALSE(timing.display_frames_behind);
  display = {};
  timing.source_session = 9;
+ timing.newest_ordinal = 1;
  display.merge(facts);
  CHECK_FALSE(timing.display_frames_behind);
  CHECK_FALSE(timing.screen.latest_ms);
+ display.committed({{9, 1, 40 * ms}, 1, 42 * ms});
+ REQUIRE(display.presented(timing, {9, 1, 43 * ms, LivePresentationStatus::Presented, 2, 1, 43 * ms, 44 * ms, 1}, 45 * ms));
+ display.merge(facts);
+ CHECK(timing.source_to_product.samples == 1);
+ CHECK(timing.post.samples == 0);
+ CHECK(timing.screen.samples == 1);
+ CHECK(timing.source_to_display.latest_ms == 3);
+ CHECK(timing.display_frames_behind == 0);
 }
 TEST_CASE("TTD preserves delayed distinct sources, physical display order and surface lifetime", "[live][telemetry]") {
  constexpr auto ms = 1'000'000ULL;
@@ -1144,39 +1165,159 @@ TEST_CASE("TTD preserves delayed distinct sources, physical display order and su
  facts.timing.newest_ordinal = 9;
  facts.timing.window_end_ns = period;
  performance::DisplayTiming display;
- display.committed({{3, 8, ms}, 1, 3 * ms, false}, 0);
- display.committed({{3, 9, 2 * ms}, 2, 4 * ms, false}, 0);
- display.committed({{3, 7, ms}, 3, 6 * ms, true, 4}, 5 * ms);
- const auto receive = [&](unsigned rev, unsigned texture, unsigned stamp, LivePresentationStatus status, unsigned surface = 1) {
-  const auto changed = display.presented(facts.timing, {3, rev, stamp * ms, status, 2, texture, 90 * ms, 91 * ms, surface}, 100 * ms);
+ std::uint64_t interval = 0;
+ const auto receive = [&](unsigned rev, unsigned texture, unsigned stamp_ms, LivePresentationStatus status, unsigned surface = 1) {
+  const auto stamp_ns = stamp_ms ? interval + stamp_ms * ms : 0;
+  const auto changed = display.presented(facts.timing, {3, rev, stamp_ns, status, 2, texture, interval + 90 * ms, interval + 91 * ms, surface}, interval + 100 * ms);
   display.merge(facts);
   return changed;
  };
- REQUIRE(receive(3, 43, 0, LivePresentationStatus::Discarded));
- REQUIRE(receive(2, 42, 8, LivePresentationStatus::Presented));
- CHECK(facts.timing.display_frames_behind == 0);
- REQUIRE(receive(1, 41, 7, LivePresentationStatus::Estimated));
- CHECK(facts.timing.screen.samples == 2);
- CHECK(facts.timing.display_frames_behind == 0);
- REQUIRE(receive(3, 44, 11, LivePresentationStatus::Presented));
- CHECK(facts.timing.display_frames_behind == 2);
- CHECK(facts.timing.displayed_model_generation == 4);
- REQUIRE(receive(3, 0, 0, LivePresentationStatus::Hidden, 2));
- CHECK_FALSE(facts.timing.display_frames_behind);
- CHECK_FALSE(receive(3, 45, 18, LivePresentationStatus::Presented));
- REQUIRE(receive(3, 46, 19, LivePresentationStatus::Presented, 3));
- CHECK(facts.timing.screen.samples == 3);
- CHECK(facts.timing.display_frames_behind == 2);
- REQUIRE(display.retire_peer(20 * ms));
- display.merge(facts);
- CHECK_FALSE(facts.timing.display_frames_behind);
- CHECK(facts.timing.screen.samples == 3);
- CHECK_FALSE(receive(3, 47, 19, LivePresentationStatus::Presented, 1));
- REQUIRE(receive(3, 48, 21, LivePresentationStatus::Presented, 1));
- display.committed({{3, 9, 2 * ms}, 129, 22 * ms, false}, 0);
- REQUIRE(receive(1, 49, 23, LivePresentationStatus::Presented));
- CHECK_FALSE(facts.timing.display_frames_behind);
- CHECK(facts.timing.screen_window_incomplete);
+ SECTION("Distinct late receipts, physical ordering, peer retirement and product revision expiry") {
+  display.committed({{3, 8, ms}, 1, 3 * ms});
+  display.committed({{3, 9, 2 * ms}, 2, 4 * ms});
+  display.committed({{3, 7, ms}, 3, 6 * ms, 4}, 5 * ms);
+  REQUIRE(receive(3, 43, 0, LivePresentationStatus::Discarded));
+  REQUIRE(receive(2, 42, 8, LivePresentationStatus::Presented));
+  CHECK(facts.timing.display_frames_behind == 0);
+  REQUIRE(receive(1, 41, 7, LivePresentationStatus::Estimated));
+  CHECK(facts.timing.screen.samples == 2);
+  CHECK(facts.timing.display_frames_behind == 0);
+  REQUIRE(receive(3, 44, 11, LivePresentationStatus::Presented));
+  CHECK(facts.timing.display_frames_behind == 2);
+  CHECK(facts.timing.displayed_model_generation == 4);
+  REQUIRE(receive(3, 0, 0, LivePresentationStatus::Hidden, 2));
+  CHECK_FALSE(facts.timing.display_frames_behind);
+  CHECK_FALSE(receive(3, 45, 18, LivePresentationStatus::Presented));
+  REQUIRE(receive(3, 46, 19, LivePresentationStatus::Presented, 3));
+  CHECK(facts.timing.screen.samples == 3);
+  CHECK(facts.timing.display_frames_behind == 2);
+  REQUIRE(display.retire_peer(20 * ms));
+  display.merge(facts);
+  CHECK_FALSE(facts.timing.display_frames_behind);
+  CHECK(facts.timing.screen.samples == 3);
+  CHECK_FALSE(receive(3, 47, 19, LivePresentationStatus::Presented, 1));
+  REQUIRE(receive(3, 48, 21, LivePresentationStatus::Presented, 1));
+  display.committed({{3, 9, 2 * ms}, 129, 22 * ms});
+  REQUIRE(receive(1, 49, 23, LivePresentationStatus::Presented));
+  CHECK_FALSE(facts.timing.display_frames_behind);
+  CHECK(facts.timing.screen_window_incomplete);
+ }
+ SECTION("Raw and analyzed receipts span intervals and preserve the displayed source across a processing reset") {
+  const capture::SourceArrival source{3, 8, ms};
+  display.committed({source, 1, 3 * ms});
+  REQUIRE(receive(1, 41, 6, LivePresentationStatus::Estimated));
+  CHECK(facts.timing.source_to_product.samples == 1);
+  CHECK(facts.timing.post.samples == 0);
+  CHECK(facts.timing.screen.samples == 1);
+  CHECK(facts.timing.displayed_model_generation == 0);
+
+  interval += period;
+  facts.timing.window_end_ns = interval + period;
+  display.committed({source, 2, interval + 7 * ms, 4}, interval + 5 * ms);
+  REQUIRE(receive(2, 42, 8, LivePresentationStatus::Presented));
+  CHECK(facts.timing.source_to_product.samples == 0);
+  CHECK(facts.timing.post.samples == 1);
+  CHECK(facts.timing.post.latest_ms == 2);
+  CHECK(facts.timing.screen.samples == 0);
+  CHECK(facts.timing.source_to_display.samples == 0);
+  CHECK(facts.timing.displayed_model_generation == 4);
+  CHECK(facts.timing.display_frames_behind == 1);
+  CHECK(facts.timing.screen.latest_ms == 3);
+  CHECK(facts.timing.screen.latest_estimated);
+  CHECK(facts.timing.source_to_display.latest_ms == 5);
+
+  interval += period;
+  facts.timing.window_end_ns = interval + period;
+  facts.timing.newest_ordinal = 12;
+  // Both a redraw of the analyzed revision and a newly committed held view retain the source.
+  CHECK_FALSE(receive(2, 43, 4, LivePresentationStatus::Presented));
+  display.committed({source, 3, interval + 5 * ms, 4});
+  CHECK_FALSE(receive(3, 44, 6, LivePresentationStatus::Presented));
+  CHECK(facts.timing.post.samples == 0);
+  CHECK(facts.timing.source_to_product.samples == 0);
+  CHECK(facts.timing.screen.samples == 0);
+  CHECK(facts.timing.displayed_model_generation == 0);
+  CHECK(facts.timing.display_frames_behind == 4);
+  CHECK(facts.timing.screen.latest_ms == 3);
+  CHECK(facts.timing.source_to_display.latest_ms == 5);
+
+  display.reset_processing();
+  display.merge(facts);
+  CHECK(facts.timing.display_frames_behind == 4);
+  CHECK_FALSE(facts.timing.source_to_product.latest_ms);
+  CHECK_FALSE(facts.timing.post.latest_ms);
+  CHECK_FALSE(facts.timing.screen.latest_ms);
+  CHECK_FALSE(facts.timing.source_to_display.latest_ms);
+  CHECK_FALSE(receive(2, 45, 7, LivePresentationStatus::Presented));
+  CHECK(facts.timing.screen.samples == 0);
+  CHECK(facts.timing.displayed_model_generation == 0);
+
+  // A new processing result for the same capture source can supply D1 and S again.
+  display.committed({source, 4, interval + 9 * ms, 5}, interval + 5 * ms);
+  REQUIRE(receive(4, 46, 13, LivePresentationStatus::Presented));
+  CHECK(facts.timing.source_to_product.samples == 0);
+  CHECK(facts.timing.post.samples == 1);
+  CHECK(facts.timing.post.latest_ms == 4);
+  CHECK(facts.timing.screen.samples == 1);
+  CHECK(facts.timing.screen.latest_ms == 4);
+  CHECK_FALSE(facts.timing.screen.latest_estimated);
+  CHECK(facts.timing.source_to_display.latest_ms == interval / ms + 12);
+  CHECK(facts.timing.displayed_model_generation == 5);
+  CHECK(facts.timing.display_frames_behind == 4);
+  receive(3, 47, 14, LivePresentationStatus::Presented);
+  CHECK(facts.timing.screen.samples == 1);
+  CHECK(facts.timing.display_frames_behind == 4);
+  CHECK_FALSE(facts.timing.screen.latest_ms);
+  CHECK_FALSE(facts.timing.source_to_display.latest_ms);
+ }
+ SECTION("An expired source slot cannot borrow its replacement's product or screen observations") {
+  const capture::SourceArrival older{3, 8, ms}, newer{3, 136, 10 * ms};
+  display.committed({older, 1, 3 * ms});
+  REQUIRE(receive(1, 41, 5, LivePresentationStatus::Presented));
+  facts.timing.newest_ordinal = newer.ordinal;
+  display.committed({newer, 2, 14 * ms, 5}, 12 * ms);
+  display.merge(facts);
+  CHECK(facts.timing.display_frames_behind == 128);
+  CHECK(facts.timing.screen.latest_ms == 2);
+  // The older source now has neither a post sample nor a source slot for a new revision.
+  display.committed({older, 3, 17 * ms, 4}, 15 * ms);
+  REQUIRE(receive(2, 43, 21, LivePresentationStatus::Presented));
+  CHECK(facts.timing.source_to_product.samples == 2);
+  CHECK(facts.timing.post.samples == 1);
+  CHECK(facts.timing.post.latest_ms == 2);
+  CHECK(facts.timing.screen.samples == 2);
+  CHECK(facts.timing.screen.latest_ms == 7);
+  CHECK(facts.timing.source_to_display.latest_ms == 11);
+  CHECK(facts.timing.displayed_model_generation == 5);
+  REQUIRE(receive(3, 42, 19, LivePresentationStatus::Presented));
+  CHECK(facts.timing.screen_window_incomplete);
+  CHECK(facts.timing.display_frames_behind == 0);
+  CHECK(facts.timing.screen.latest_ms == 7);
+  REQUIRE(receive(1, 44, 24, LivePresentationStatus::Presented));
+  CHECK(facts.timing.presentation == LivePresentationStatus::Lost);
+  CHECK_FALSE(facts.timing.display_frames_behind);
+  CHECK_FALSE(facts.timing.screen.latest_ms);
+  CHECK_FALSE(facts.timing.source_to_display.latest_ms);
+ }
+ SECTION("Only ordered endpoints can consume a source observation") {
+  const capture::SourceArrival source{3, 9, 8 * ms};
+  display.committed({source, 1, 7 * ms, 5}, 6 * ms);
+  display.committed({source, 2, 10 * ms, 5}, 7 * ms);
+  display.committed({source, 3, 11 * ms, 5}, 12 * ms);
+  display.merge(facts);
+  CHECK(facts.timing.source_to_product.samples == 1);
+  CHECK(facts.timing.source_to_product.latest_ms == 2);
+  CHECK(facts.timing.post.samples == 0);
+  display.committed({source, 4, 14 * ms, 5}, 14 * ms);
+  REQUIRE(receive(4, 45, 14, LivePresentationStatus::Presented));
+  CHECK(facts.timing.post.samples == 1);
+  CHECK(facts.timing.post.latest_ms == 0);
+  CHECK(facts.timing.screen.samples == 1);
+  CHECK(facts.timing.source_to_display.latest_ms == 6);
+  REQUIRE(receive(1, 46, 15, LivePresentationStatus::Presented));
+  CHECK(facts.timing.presentation == LivePresentationStatus::Lost);
+  CHECK_FALSE(facts.timing.source_to_display.latest_ms);
+ }
 }
 TEST_CASE("Coalesced canvas candidates preserve measured presentation until an actual receipt loses its key", "[live][telemetry]") {
  using Frames = mozilla::webgpu::WorkspacePresentationFrames;
@@ -1188,7 +1329,7 @@ TEST_CASE("Coalesced canvas candidates preserve measured presentation until an a
  timing.newest_ordinal = 1;
  timing.window_end_ns = performance::kTimingPeriodNs;
  performance::DisplayTiming display;
- display.committed({{4, 1, ms}, 8, 2*ms, true, 3}, ms);
+ display.committed({{4, 1, ms}, 8, 2*ms, 3}, ms);
  const auto physical = [&](std::uint64_t texture, std::uint64_t stamp) {
   const auto observation = frames.Observe(texture, stamp);
   REQUIRE(observation);
@@ -1238,7 +1379,7 @@ TEST_CASE("Presentation loss covers each overlapping two-second interval while n
  timing.newest_ordinal = 4;
  performance::DisplayTiming display;
  const auto seen = [&](std::uint64_t id, std::uint64_t now) {
-  display.committed({{6, id, now - 7}, id, now - 2, true, 5}, now - 3);
+  display.committed({{6, id, now - 7}, id, now - 2, 5}, now - 3);
   REQUIRE(display.presented(timing, {6, id, now-1, LivePresentationStatus::Presented, 3, id, now-1, now, 1}, now));
  };
  const auto loss = [&](std::uint64_t first, std::uint64_t last, std::uint64_t now, std::uint64_t texture) {

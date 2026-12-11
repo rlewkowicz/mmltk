@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/ml/runtime/detector_execution.h"
 #include "src/common/io/file_digest.h"
 #include <algorithm>
 #include <array>
@@ -83,20 +84,6 @@ struct RuntimeTensorBuffer final {
 };
 // A submission-scoped, non-owning enqueue hook.  The context must remain valid
 // only for the synchronous duration of RuntimeBackend::Run.
-struct DetectorExecution final {
- std::uint64_t begin_ns{}, end_ns{};
- [[nodiscard]] bool valid() const noexcept { return begin_ns && end_ns >= begin_ns; }
- // Crop lanes can overlap. A frame spans the earliest detector start through
- // the final physical detector completion, independent of settlement order.
- bool include(DetectorExecution crop) noexcept {
-  if (!crop.valid()) return false;
-  begin_ns = begin_ns ? std::min(begin_ns, crop.begin_ns) : crop.begin_ns;
-  end_ns = std::max(end_ns, crop.end_ns);
-  return true;
- }
- // Stream-ordered host-clock observations. The lane owns storage until physical settlement.
- static void Stamp(std::uintptr_t stream, std::uint64_t& destination) noexcept;
-};
 struct RuntimeContinuation final {
  using Enqueue = void (*)(void*, std::int32_t, std::uintptr_t);
  void* context = nullptr;

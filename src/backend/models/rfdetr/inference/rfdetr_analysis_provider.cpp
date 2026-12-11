@@ -260,7 +260,8 @@ RfdetrAnalysisProvider::ProviderWorkResult RfdetrAnalysisProvider::DoAnalyze(con
    .terminal = runtime::AnalysisTerminal::Completed,
    .completed_ns = steady_now_ns(),
    .output_count = request.annotations.size(),
-   .completion = {.device = impl_->device, .event = event, .producer_stream = reinterpret_cast<std::uintptr_t>(impl_->stream), .detector = timing}
+   .completion = {.device = impl_->device, .event = event, .producer_stream = reinterpret_cast<std::uintptr_t>(impl_->stream)},
+   .detector = timing
   };
  } catch (...) { return {.identity = request.identity, .terminal = runtime::AnalysisTerminal::ExecutionFailure, .physical_status = rfdetr_physical_failure(std::current_exception())}; }
 }

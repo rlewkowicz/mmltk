@@ -81,7 +81,8 @@ mmltk_register_public_headers(
         analysis_provider.h
         analysis_terminal.h
         tensorrt_runtime.h
-        backend_factory.h)
+        backend_factory.h
+        detector_execution.h)
 target_include_directories(mmltk_backend_ml_runtime
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}

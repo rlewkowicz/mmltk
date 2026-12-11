@@ -1,4 +1,5 @@
 #include "src/backend/media/live/live_sample_collector.h"
+#include "src/backend/media/live/live_display_timing.h"
 #include "src/backend/media/live/live_performance_window.h"
 #include "src/common/system/time_utils.h"
 #include "src/common/types/generation.h"
@@ -1011,20 +1012,15 @@ private:
   observed.model_progress = model.phase == LiveModelPhase::Preparing ? preparation_progress_ : contracts::ModelProgress{};
   return observed;
  }
- [[nodiscard]] bool RecordProducerCompletion(const LivePublishedSample& sample, const LiveCaptureFacts& facts, live::LivePerformance& frame_performance) noexcept {
+ [[nodiscard]] static const live::LiveDetectionCompletion* ProducerCompletion(const LivePublishedSample& sample, const LiveCaptureFacts& facts) noexcept {
   const auto& completion = sample.analysis->completion();
-  if (!completion || !sample.analysis->analyzed() || !completion->initial() || !completion->refusal().empty() || !sample.model || sample.model->generation != completion->generation()) return false;
+  if (!completion || !sample.analysis->analyzed() || !completion->initial() || !completion->refusal().empty() || !sample.model || sample.model->generation != completion->generation()) return nullptr;
   const auto id = completion->capture_frame();
-  if (!id.valid() || id.session != facts.identity.session || id.sequence <= producer_watermark_ || completion->frame() != sample.analysis->frame()) return false;
+  if (!id.valid() || id.session != facts.identity.session || completion->frame() != sample.analysis->frame()) return nullptr;
   LiveFrameGeometry admitted{facts.source, facts.identity, facts.source_extent, facts.committed, false};
   admitted.crop_regions.assign_range(facts.regions);
-  if (facts.mode != LiveCaptureMode::Processing || completion->capture() != admitted || sample.metadata.capture != admitted) return false;
-  const auto completed = common::system::steady_clock_now_ns();
-  producer_watermark_ = id.sequence;
-  producer_.add(completion->produced_ns(), completed);
-  producer_.merge_producer(state_.performance);
-  frame_performance = state_.performance;
-  return true;
+  if (facts.mode != LiveCaptureMode::Processing || completion->capture() != admitted || sample.metadata.capture != admitted) return nullptr;
+  return completion.get();
  }
  bool GenerationChanged(const LiveSnapshot& next) const noexcept {
   return (next.admitted_model ? next.admitted_model->generation : 0) != (state_.admitted_model ? state_.admitted_model->generation : 0);
@@ -1454,19 +1450,27 @@ private:
      catalog_revision_ = catalog_revision;
      view_sequence_ = view_sequence;
      if (model_changed) InstallModelMeaning(latest_model, std::move(latest_model.error));
+     std::uint64_t detector_end{};
      if (publication) {
       preview_.reset();
       publication->pixels = std::move(pixels);
       committed_ = std::move(publication);
-      const bool first = !selected && RecordProducerCompletion(*committed_, facts, event_performance);
-      const auto* completion = committed_->analysis->completion().get();
-      receiver_timing_.committed({committed_->arrival, frame.revision, product_ns, first && completion && completion->detector().valid(), output->model_generation}, completion ? completion->detector().end_ns : 0);
-      if (first) committed_performance = &event_performance;
+      const auto* completion = selected ? nullptr : ProducerCompletion(*committed_, facts);
+      if (completion) {
+       const auto source_sequence = completion->capture_frame().sequence;
+       if (source_sequence > producer_watermark_) {
+        producer_watermark_ = source_sequence;
+        producer_.add(completion->produced_ns(), common::system::steady_clock_now_ns());
+        producer_.merge_producer(state_.performance);
+        committed_performance = &event_performance;
+       }
+       if (completion->detector().valid()) detector_end = completion->detector().end_ns;
+      }
       if (pin) InstallHeld(!held);
      } else {
-      receiver_timing_.committed({output->arrival, frame.revision, product_ns, false}, 0);
       preview_.emplace(std::move(pixels), std::move(*metadata));
      }
+     receiver_timing_.committed({output->arrival, frame.revision, product_ns, output->model_generation}, detector_end);
      receiver_timing_.merge(state_.performance);
      event_performance = state_.performance;
     };

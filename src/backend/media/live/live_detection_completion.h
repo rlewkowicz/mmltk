@@ -1,7 +1,7 @@
 #pragma once
 #include "live_analysis_product.h"
 #include "live_capture.h"
-#include "src/backend/ml/runtime/backend_factory.h"
+#include "src/backend/ml/runtime/detector_execution.h"
 #include "src/backend/media/capture/capture_types.h"
 #include "live_decision.h"
 #include "src/backend/imaging/raster/image_assist.h"
@@ -11,6 +11,7 @@
 #include "src/frameworks/gpu/cuda/device_execution.h"
 #include <memory>
 #include <string>
+#include <vector>
 namespace mmltk::backend::media::live {
 struct DeviceFrameView;
 struct LiveAnalysisOrigin;

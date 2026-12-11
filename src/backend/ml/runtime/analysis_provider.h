@@ -12,6 +12,7 @@
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/ml/runtime/analysis_terminal.h"
 #include "src/backend/ml/runtime/backend_factory.h"
+#include "src/backend/ml/runtime/detector_execution.h"
 namespace mmltk::backend::ml::runtime {
 struct AnalysisIdentity final {
  std::uint64_t operation = 0U;
@@ -31,8 +32,6 @@ struct AnalysisCompletion final {
  std::int32_t device = -1;
  std::uintptr_t event = 0U;
  std::uintptr_t producer_stream = 0U;
- // Optional lane-owned observations, readable only after successful physical settlement.
- const DetectorExecution* detector{};
  // A recorded event on the selected device may come from its default stream (handle zero).
  [[nodiscard]] constexpr bool valid() const noexcept { return device >= 0 && event != 0U; }
 };
@@ -191,6 +190,8 @@ protected:
   std::size_t output_count = 0U;
   AnalysisCompletion completion{};
   RuntimeStatus physical_status = kRuntimeSuccess;
+  // The lane retains these stream-written timestamps until successful physical settlement.
+  const DetectorExecution* detector{};
  };
  [[nodiscard]] virtual ProviderWorkResult DoAnalyze(const AnalysisRequest& request) noexcept = 0;
  [[nodiscard]] virtual RuntimeStatus ObserveCompletion(const AnalysisCompletion& completion) noexcept = 0;
@@ -301,7 +302,7 @@ private:
    failure_ = status;
    return AnalysisTerminal::ExecutionFailure;
   }
-  if (detector) *detector = terminal == AnalysisTerminal::Completed && work.completion.detector ? *work.completion.detector : DetectorExecution{};
+  if (detector) *detector = terminal == AnalysisTerminal::Completed && work.detector ? *work.detector : DetectorExecution{};
   active_work_ = {};
   active_annotations_ = {};
   state_ = ProviderState::Idle;
