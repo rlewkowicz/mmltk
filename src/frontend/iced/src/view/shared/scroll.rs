@@ -138,6 +138,7 @@ pub(crate) fn measure_control(control: Id) -> Task<Option<ControlBounds>> {
 pub(crate) fn reveal_focused_in<T: MaybeSend + 'static>(panes: &'static [&'static str]) -> Task<T> {
     widget::operate(widget::operation::focusable::find_focused()).then(move |id| {
         measure_control(id.clone()).and_then(move |bounds| {
+            crate::integration_control::report_focus_reveal(&id, &bounds);
             if panes.iter().any(|pane| bounds.named_clip(pane).is_some()) {
                 reveal_measured(id.clone(), &bounds, |current| Some(current.target))
             } else {

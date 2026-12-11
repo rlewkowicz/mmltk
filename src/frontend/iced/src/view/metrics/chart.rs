@@ -71,11 +71,11 @@ impl RetainedChart {
             self.plot
                 .set_x_axis_label(if epoch { "Epoch" } else { "Optimizer step" });
             self.plot.set_y_axis_label(match self.kind {
-                Chart::Loss => "Loss (epoch mean)",
+                Chart::Loss => "Loss",
                 Chart::LearningRate => "Rate",
                 Chart::Errors => "Error",
-                Chart::Throughput => "Images / second",
-                Chart::Gpu => "Value (units in legend)",
+                Chart::Throughput => "Images/s",
+                Chart::Gpu => "Value",
                 _ => "Score",
             });
             self.plot.set_y_axis_scale(if log {

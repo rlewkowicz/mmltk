@@ -3,6 +3,18 @@ use iced::advanced::widget::operation::{Focusable, Operation};
 use iced::time::Duration;
 use iced::{Point, window};
 
+// Interaction fixtures retain their child trees while observing the animation
+// endpoint. The measured timing and reversal cases exercise intermediate frames.
+pub(crate) fn settle(tree: &mut widget::Tree) {
+    if tree.tag == widget::tree::Tag::of::<State>() {
+        let state = tree.state.downcast_mut::<State>();
+        state.motion = animation(state.motion.value());
+    }
+    for child in &mut tree.children {
+        settle(child);
+    }
+}
+
 #[test]
 fn initial_installation_reversal_replacement_and_reservation_use_measured_extent() {
     let start = Instant::now();
@@ -746,6 +758,7 @@ fn retained_slider_tracks_modifiers_while_closed() {
             )),
             mouse::Cursor::Unavailable,
         );
+        settle(&mut input.tree);
         input.layout();
         let p = Point::new(35.0, 6.0);
         let cursor = mouse::Cursor::Available(p);

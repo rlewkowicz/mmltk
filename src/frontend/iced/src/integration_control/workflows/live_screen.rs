@@ -578,6 +578,17 @@ impl State {
                         if matches!(check, Check::Applied | Check::RestartedApplied)
                             && region(selected).map(|v| v as f32) != self.expected
                         {
+                            crate::integration_control::reporting::emit(|sink| {
+                                sink.record(
+                                    "integration.screen_crop_wait",
+                                    WORKSPACE,
+                                    &format!(
+                                        "{check:?}: expected={:?}, selected={:?}, committed={:?}",
+                                        self.expected, selected, state.capture.committed
+                                    ),
+                                    region(selected).map(f64::from),
+                                );
+                            });
                             return Task::none();
                         }
                         self.expected = region(selected).map(|v| v as f32);
@@ -754,10 +765,20 @@ impl State {
                     .zip(bounds(measured))
                     .any(|(a, b)| (a - b).abs() > 2.0)
                 {
-                    // Revealing can update widget layout before the GPU draw.
-                    // Its receipt change wakes this stage after rendering; do
-                    // not repeatedly remeasure within the same event turn.
-                    return Task::none();
+                    crate::integration_control::reporting::emit(|sink| {
+                        sink.record(
+                            "integration.screen_layout_wait",
+                            id,
+                            &format!(
+                                "{check:?}: located={:?}; drawn={measured:?}; scale={}",
+                                self.image, receipt.scale
+                            ),
+                            bounds(measured).map(f64::from),
+                        );
+                    });
+                    // A disclosure can finish after the original location.
+                    // Remeasure through the asynchronous reveal before sampling.
+                    return next(driver, Stage::Reveal(check));
                 }
                 driver.phase = phase(Stage::Pending(check));
                 #[cfg(target_arch = "wasm32")]

@@ -61,6 +61,20 @@ pub(crate) fn reporting_enabled() -> bool {
     REPORTING_ENABLED.with(std::cell::Cell::get)
 }
 
+pub(crate) fn report_focus_reveal(
+    id: &iced::advanced::widget::Id,
+    bounds: &crate::view::shared::scroll::ControlBounds,
+) {
+    reporting::emit(|sink| {
+        sink.record(
+            "integration.focus_reveal",
+            &format!("{id:?}"),
+            &format!("{bounds:?}"),
+            [0.0; 4],
+        );
+    });
+}
+
 pub(crate) fn notify_driver_draw(
     control: &'static str,
     source_revision: u64,
@@ -2751,6 +2765,7 @@ impl Controller {
         connection: Option<&crate::transport_connection::Connection>,
         surface: Option<crate::presentation_surface::Surface>,
         settings_pending: bool,
+        router: &crate::view::router::Router,
     ) -> Result<(), &'static str> {
         if receipt.kind != crate::generated::IntegrationControlKind::FailureContextRequested
             || !crate::generated::integration_receipt_valid(receipt)
@@ -2759,7 +2774,7 @@ impl Controller {
             return Err("invalid failure context request");
         }
         let detail = format!(
-            "acceptance deadline: phase={:?}; explore={:?}; requested={:?}/{:?}; foreground={:?}; mutable={}; settings_pending={}; presentation={:?}; surface={:?}; retained={:?}; detail={}; {}; {}; sampleable={:?}",
+            "acceptance deadline: phase={:?}; explore={:?}; requested={:?}/{:?}; foreground={:?}; mutable={}; settings_pending={}; presentation={:?}; surface={:?}; retained={:?}; detail={}; {}; {}; sampleable={:?}; compile_options={}",
             self.driver.phase,
             model.explore.snapshot.as_ref().map(|value| (
                 value.ready,
@@ -2785,7 +2800,8 @@ impl Controller {
                 || "no connection".into(),
                 |value| value.integration_failure_context()
             ),
-            self.probes.annotation_observation().frame_ready
+            self.probes.annotation_observation().frame_ready,
+            router.train().compile_options_visible(),
         );
         self.driver.fail(&detail);
         self.finish_transition();

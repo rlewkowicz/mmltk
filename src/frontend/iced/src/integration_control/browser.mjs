@@ -9,14 +9,16 @@ export function mmltkIntegrationDriver(enabled) {
     mmltkIntegrationRestoreCanvasSize();
     mmltkIntegrationCancelNumberEdit();
     integrationDriver?.keyboardCompletion?.(false);
+    const retired = integrationDriver;
     integrationDriver = undefined;
+    for (const complete of retired?.completions ?? []) complete('invalidated');
     const pending = integrationState?.fpsPending;
     if (integrationState) integrationState.fpsPending = undefined;
     pending?.completed('failed');
     return;
   }
   integrationDriver ??= {integrationFullscreenSettled:false, integrationAnnotationPointerEnd:null,
-    pendingSurfaceClick:undefined, readySurface:undefined};
+    pendingSurfaceClick:undefined, readySurface:undefined, completions:new Set()};
 }
 
 export function mmltkIntegrationInitialize(enabled) {
@@ -114,8 +116,7 @@ function integrationMicrotask(callback) {
     if (integrationDriver === owner) callback();
   });
 }
-function integrationCompletion(callback) {
-  const owner = integrationState;
+function integrationCompletion(callback, owner = integrationState) {
   let pending = true;
   const complete = (outcome, first = 0, second = 0) => {
     if (!pending) return;
@@ -1394,7 +1395,7 @@ export function mmltkIntegrationWheel(x, y, delta = -96, control = false, pixels
 // Let Iced render interaction changes before selecting an exact-frame sample.
 // This shared acceptance handoff mutates neither camera nor widget state.
 export function mmltkIntegrationPresentationSettled(completed) {
-  const finish = integrationCompletion(completed);
+  const finish = integrationCompletion(completed, integrationDriver);
   integrationFrame(() => integrationFrame(() => finish('observed')));
 }
 export function mmltkIntegrationChartInput(x, y, width, height, pan, completed) {
@@ -2665,16 +2666,20 @@ export function mmltkIntegrationReviewPixels(receipt,key,stage,points,completed)
       if (['Neon','NeonOpacity','BlackWhiteEdges'].includes(stage)) {
         const [x,y,w,h]=coords.map(Math.floor);
         const pixels=reader.getImageData(x,y,w,h).data;
-        let green=0,gray=0,black=0,white=0;
+        let green=0,gray=0,black=0,white=0,bright=0;
         for(let i=0;i<pixels.length;i+=4) {
           const [r,g,b]=pixels.subarray(i,i+3);
           if(g>r+40 && g>b+40) ++green;
           if(Math.max(r,g,b)-Math.min(r,g,b)<=3) ++gray;
           if(Math.max(r,g,b)<10) ++black;
           if(Math.min(r,g,b)>245) ++white;
+          if(Math.min(r,g,b)>127) ++bright;
         }
-        const match=stage==='BlackWhiteEdges' ? gray>pixels.length/4*.98 && black>8 && white>8 : green>8;
-        report({event:'integration.live.review_pixels',control:receipt.control,detail:stage,green,gray,black,white});
+        // Fitted viewers interpolate one-source-pixel edges. Require a visible
+        // bright edge population and a white peak without treating every edge
+        // pixel as an unscaled source sample.
+        const match=stage==='BlackWhiteEdges' ? gray>pixels.length/4*.98 && black>8 && bright>8 && white>0 : green>8;
+        report({event:'integration.live.review_pixels',control:receipt.control,detail:stage,green,gray,black,white,bright});
         done('observed',1,Number(match));
         return;
       }

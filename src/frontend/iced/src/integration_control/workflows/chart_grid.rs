@@ -144,6 +144,7 @@ mod tests {
             let height = 511.875;
             let mut view = component.view(width, width, height);
             let mut tree = widget::Tree::new(&view);
+            tree.diff(&mut view);
             let node = view.as_widget_mut().layout(
                 &mut tree,
                 &renderer,

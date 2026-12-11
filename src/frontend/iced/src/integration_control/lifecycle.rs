@@ -1543,6 +1543,11 @@ impl State {
                 if !super::canvas_size_settled_js(480.0, 900.0) {
                     return Task::none();
                 }
+                // The browser backing size can settle before Iced reports the
+                // resized draw. Never click coordinates from the prior viewport.
+                if (frame.page.width * scale - 480.0).abs() >= 1.0 {
+                    return Task::none();
+                }
                 click_row(driver, infer, 1, "Dataset split disclosure click failed")
             }
             1 if !train.usecompileddirectorydefaults => {

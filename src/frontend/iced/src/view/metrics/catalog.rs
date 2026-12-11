@@ -46,7 +46,7 @@ impl Chart {
     ];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Loss => "Loss",
+            Self::Loss => "Loss (epoch mean)",
             Self::Ap => "AP",
             Self::AverageRecall => "Average recall",
             Self::Confidence => "Precision / recall / F1",
@@ -54,7 +54,7 @@ impl Chart {
             Self::Errors => "Class / cardinality errors",
             Self::Area => "Area breakdowns",
             Self::Throughput => "Images / second",
-            Self::Gpu => "GPU",
+            Self::Gpu => "GPU (units in legend)",
         }
     }
     pub fn group(self) -> Group {

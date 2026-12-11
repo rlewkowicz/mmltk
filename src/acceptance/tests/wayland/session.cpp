@@ -469,6 +469,12 @@ nlohmann::json resize_inspected_window(const BrowserHostProcess& process, int wi
  REQUIRE_FALSE(layout.at("truncated").get<bool>());
  return layout;
 }
+void capture_inspected_window(const BrowserHostProcess& process, const std::string_view name) {
+ const auto prefix = latest_wayland_artifact(name);
+ const auto snapshot = process.Inspect({"snapshot", "--out", prefix.string()});
+ for (const auto field : {"png", "layout", "report"}) { REQUIRE(std::filesystem::file_size(snapshot.at(field).get<std::string>()) > 100U); }
+ CHECK(snapshot.at("stable").get<bool>());
+}
 void check_inspected_columns(const nlohmann::json& layout, bool explore) {
  const auto width = std::max(1020.0, layout.at("viewport").at(0).get<double>() / layout.at("scale").get<double>());
  const auto bounds = [&](const char* id) { return inspected_control(layout, id).at("bounds").get<std::array<double, 4>>(); };
@@ -504,6 +510,7 @@ void check_inspected_settings(const BrowserHostProcess& process, int width, int 
   REQUIRE(rect.at(1).get<double>() >= 0.0);
   REQUIRE(rect.at(1).get<double>() + rect.at(3).get<double>() <= layout.at("viewport").at(1).get<double>() + 1.0);
  }
+ capture_inspected_window(process, "ui-redesign/settings-short-" + std::to_string(width) + "x" + std::to_string(height));
  process.Inspect({"click", "--id", "settings.close"});
 }
 void check_inspected_charts(const BrowserHostProcess& process) {
@@ -532,6 +539,7 @@ void check_inspected_charts(const BrowserHostProcess& process) {
    CHECK(std::abs(rate[0] - loss[0]) < 1.0);
    CHECK(std::abs(loss[2] - plot[2]) < 1.0);
   }
+  capture_inspected_window(process, wide ? "ui-redesign/training-charts-columns" : "ui-redesign/training-charts-rows");
  }
  check_inspected_settings(process, initial[0], static_cast<int>(std::round(340.0 * scale)));
  layout = resize_inspected_window(process, initial[0], initial[1]);
@@ -832,6 +840,8 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
  }
  if (profile_ == "live-screen-host") initial_settings.workflows.live.capture_regions = {{0, 0, {640, 640}}};
  if (profile_ == "workflows" || profile_ == "workflows-oom" || profile_ == "keypoints") inputs_->workflows(profile_ == "keypoints").Configure(initial_settings, working.path());
+ // The camera crop workflow exercises one centered region; stitched screen coverage owns the three-region defaults.
+ if (profile_ == "keypoints") initial_settings.workflows.live.capture_regions = {{0, 0, {640, 640}}};
  if (profile_ == "live-screen" || profile_ == "live-screen-masks" || profile_ == "live-screen-dma") {
   const auto& screen_inputs = inputs_->workflows(true);
   screen_inputs.Configure(initial_settings, working.path());
@@ -1432,17 +1442,33 @@ void WaylandSession::RunWorkflows() {
   REQUIRE(scale == 1.0);
   const std::array desktop_widths{1019, 1020, 1500, 1920, 2560, monitor};
   for (const int width : desktop_widths) {
-   layout = resize_inspected_window(process, width, initial[1]);
+   layout = resize_inspected_window(process, width, width == 1500 ? 1100 : initial[1]);
    if (width <= initial[0]) REQUIRE(layout.at("viewport").at(0) == width);
    if (width >= 1920 && monitor >= 1920) REQUIRE(layout.at("viewport").at(0).get<int>() > 1500);
    check_inspected_columns(layout, false);
    const auto image_width = inspected_control(layout, "workflow.visual.workspace").at("bounds").at(2).get<double>();
    CHECK(std::abs(image_width - inspected_control(layout, "workflow.workspace_and_advanced").at("bounds").at(2).get<double>() + 20.0) < 1.0);
-   if (width == 1020) {
+   capture_inspected_window(process, "ui-redesign/live-width-" + std::to_string(width));
+   if (width == 1020 || width == 1500) {
     for (const auto id : {"navigation.train", "navigation.validate", "navigation.predict", "navigation.export", "navigation.annotate", "navigation.explore", "navigation.live"}) {
      layout = process.Inspect({"click", "--id", id});
      check_inspected_columns(layout, std::string_view(id) == "navigation.explore");
+     capture_inspected_window(process, std::string{"ui-redesign/"} + id + "-" + std::to_string(width));
     }
+   }
+   if (width == 1500) {
+    process.Inspect({"click", "--id", "navigation.train"});
+    process.Inspect({"scroll", "--x", "12", "--y", "180", "--dy", "-50000"});
+    capture_inspected_window(process, "ui-redesign/model-controls-light");
+    process.Inspect({"click", "--id", "navigation.settings"});
+    process.Inspect({"click", "--id", "settings.dark_mode"});
+    capture_inspected_window(process, "ui-redesign/settings-dark");
+    process.Inspect({"click", "--id", "settings.close"});
+    capture_inspected_window(process, "ui-redesign/model-controls-dark");
+    process.Inspect({"click", "--id", "navigation.settings"});
+    process.Inspect({"click", "--id", "settings.dark_mode"});
+    process.Inspect({"click", "--id", "settings.close"});
+    process.Inspect({"click", "--id", "navigation.live"});
    }
   }
   layout = process.Inspect({"click", "--id", "navigation.explore"});
@@ -1453,6 +1479,7 @@ void WaylandSession::RunWorkflows() {
    layout = resize_inspected_window(process, width, initial[1]);
    check_inspected_columns(layout, true);
    CHECK(std::ranges::any_of(layout.at("nodes"), [](const auto& node) { return node.at("text") == "Revision"; }));
+   capture_inspected_window(process, "ui-redesign/explore-width-" + std::to_string(width));
   }
   process.Inspect({"click", "--id", "navigation.live"});
   check_inspected_settings(process, 1020, 340);
@@ -1471,12 +1498,7 @@ void WaylandSession::RunWorkflows() {
   layout = process.Inspect({"type", "--id", "live.profile.name", "--text", "Inspector fixture"});
   CHECK(std::ranges::any_of(layout.at("nodes"), [](const auto& node) { return node.at("kind") == "focusable" && node.at("focused") == true; }));
   process.Inspect({"highlight", "--id", "live.profile.name"});
-  const auto prefix = latest_wayland_artifact("gui-inspector");
-  const auto snapshot = process.Inspect({"snapshot", "--out", prefix.string()});
-  REQUIRE(std::filesystem::file_size(snapshot.at("png").get<std::string>()) > 100U);
-  REQUIRE(std::filesystem::file_size(snapshot.at("layout").get<std::string>()) > 100U);
-  REQUIRE(std::filesystem::file_size(snapshot.at("report").get<std::string>()) > 100U);
-  CHECK(snapshot.at("stable").get<bool>());
+  capture_inspected_window(process, "gui-inspector");
   process.Inspect({"highlight", "--id", ""});
  }
  process.interrupt();

@@ -4829,6 +4829,11 @@ impl State {
                 ])
             }
             Step::Pixels(picture, index) => {
+                // Navigation settles independently of the click that selected Train.
+                // Reveal against the destination tree, including its retained scroll.
+                if (picture.chart() || picture == Picture::Progress) && active != FeatureId::Train {
+                    return Task::none();
+                }
                 self.caption_patches.clear();
                 self.caption_receipt = None;
                 self.gallery_tile.clear();

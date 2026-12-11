@@ -424,15 +424,11 @@ where
     }
 
     fn can_increase(&self) -> bool {
-        (self.value < self.max() - self.step.clone()
-            && self.valid(&(self.value.clone() + self.step.clone())))
-            || self.value < self.max()
+        self.value < self.max()
     }
 
     fn can_decrease(&self) -> bool {
-        (self.value.clone() > self.min() + self.step.clone()
-            && self.valid(&(self.value.clone() - self.step.clone())))
-            || self.value > self.min()
+        self.value > self.min()
     }
 
     fn disabled(&self) -> bool {
@@ -734,7 +730,9 @@ where
                                 | keyboard::key::Named::End,
                             ) if !has_value => forward_to_text(self, child),
                             _ => match text {
-                                Some(text) => {
+                                Some(text)
+                                    if text.chars().any(|character| !character.is_control()) =>
+                                {
                                     match cursor.state(&Value::new(&value)) {
                                         cursor::State::Index(idx) => {
                                             value.insert_str(idx, text);
@@ -753,7 +751,7 @@ where
                                         return;
                                     }
                                 }
-                                None => return,
+                                _ => return,
                             },
                         }
                     }
@@ -1701,10 +1699,10 @@ mod tests {
 
     #[test]
     fn number_input_cannot_increase_at_max() {
-        let value = 100u32;
-        let input = TestNumberInput::new(&value, 0..=100, TestMessage::Changed);
-
-        assert!(!input.can_increase());
+        for value in [0u32, 1, 100, u32::MAX] {
+            let input = TestNumberInput::new(&value, 0..=value, TestMessage::Changed);
+            assert!(!input.can_increase());
+        }
     }
 
     #[test]
@@ -1717,10 +1715,10 @@ mod tests {
 
     #[test]
     fn number_input_cannot_decrease_at_min() {
-        let value = 0u32;
-        let input = TestNumberInput::new(&value, 0..=100, TestMessage::Changed);
-
-        assert!(!input.can_decrease());
+        for value in [0u32, 1, 100, u32::MAX] {
+            let input = TestNumberInput::new(&value, value..=u32::MAX, TestMessage::Changed);
+            assert!(!input.can_decrease());
+        }
     }
 
     #[test]

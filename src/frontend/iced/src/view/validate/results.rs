@@ -270,6 +270,7 @@ mod tests {
                 populated.then(|| summary.clone());
             let mut element = view::<()>(&model);
             let mut tree = widget::Tree::new(&element);
+            tree.diff(&mut element);
             let node = element.as_widget_mut().layout(
                 &mut tree,
                 &renderer,

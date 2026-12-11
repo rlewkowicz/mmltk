@@ -121,7 +121,7 @@ impl Shell {
             } else {
                 keyboard::Modifiers::empty()
             },
-            text: None,
+            text: (named == Named::Tab).then(|| "\t".into()),
             repeat: false,
         })
     }
@@ -275,8 +275,17 @@ impl Shell {
             "focused control must fit the window"
         );
         for (depth, pane) in bounds.ancestors.iter().enumerate() {
+            // Nested f32 translations can differ by less than a thousandth of
+            // a logical pixel at a clamped edge. Keep every clip independently
+            // checked without treating that arithmetic noise as hidden content.
+            let clip = Rectangle {
+                x: pane.bounds.x - 0.001,
+                y: pane.bounds.y - 0.001,
+                width: pane.bounds.width + 0.002,
+                height: pane.bounds.height + 0.002,
+            };
             assert!(
-                bounds.target.is_within(&pane.bounds),
+                bounds.target.is_within(&clip),
                 "focused control {:?} exceeds scroll ancestor {depth} {:?} at {:?}",
                 bounds.target,
                 pane.id,
@@ -1808,8 +1817,8 @@ fn keyboard_assist_preview_waits_for_explicit_apply_or_discard() {
         shell.focus(&app, "live.assist.layer.3.brush-radius.value");
         shell.tab(&mut app, false, "live.assist.layer.3.brush-hardness.value");
         assert_eq!(shell.cursor, mouse::Cursor::Unavailable);
-        shell.type_char(&mut app, '7');
-        shell.key(&mut app, Named::Enter, false);
+        let edited = shell.type_char(&mut app, '7');
+        let submitted = shell.key(&mut app, Named::Enter, false);
         let mut policy_message = || {
             while let Ok(record) = records.try_recv() {
                 if let CapturedRecord::Intent(intent) = record
@@ -1821,7 +1830,12 @@ fn keyboard_assist_preview_waits_for_explicit_apply_or_discard() {
             }
             None
         };
-        let preview = policy_message().expect("typed assist preview");
+        let preview = policy_message().unwrap_or_else(|| {
+            panic!(
+                "typed assist preview: edits={edited:?}, submit={submitted:?}, field={}",
+                shell.field(&app, "live.assist.layer.3.brush-hardness.value")
+            )
+        });
         layer.recipe.brushhardness = 0.57;
         assert_eq!(
             preview,

@@ -202,7 +202,7 @@ pub(super) fn view<'a>(
             });
         column![
             text("Class for new objects").size(12),
-            iced::widget::scrollable(categories)
+            iced::widget::scrollable(container(categories).padding(iced::Padding::ZERO.bottom(1)))
                 .id(super::CLASS_LIST_ID)
                 .height(iced::Length::Shrink.max(super::LIST_MAX_HEIGHT))
                 .width(Fill),

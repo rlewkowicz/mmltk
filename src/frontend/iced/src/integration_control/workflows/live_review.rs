@@ -240,6 +240,8 @@ pub(crate) enum Stage {
     WhiteFill,
     BlackFill,
     LivePreview,
+    EdgeLow,
+    EdgeHigh,
     LivePick,
     BlackWhiteEdges,
     RestoreEdgeOverlay,
@@ -293,6 +295,8 @@ pub(in crate::integration_control) struct State {
     layer_id: u32,
     boxes: bool,
     labels: bool,
+    masks: bool,
+    skeletons: bool,
     neon_masks: bool,
     mask_opacity: f32,
     label: Option<AnnotationBox>,
@@ -479,6 +483,12 @@ impl State {
         };
         let principal = point(0, 0);
         let workspace = crate::view::workspace::STABLE_ID;
+        let overlays = [
+            ("live.labels", live.display.labels, self.labels),
+            ("live.boxes", live.display.boxes, self.boxes),
+            ("live.masks", live.display.masks, self.masks),
+            ("live.keypoints", live.display.skeletons, self.skeletons),
+        ];
         let (id, after) = match stage {
             Reveal => return control(widgets, driver, workspace),
             Hold => ("live.sample.next".into(), Classes),
@@ -528,6 +538,8 @@ impl State {
                 self.original_samples = Some(live.samples.clone());
                 self.boxes = live.display.boxes;
                 self.labels = live.display.labels;
+                self.masks = live.display.masks;
+                self.skeletons = live.display.skeletons;
                 self.neon_masks = live.display.neonmasks;
                 self.mask_opacity = live.display.maskopacity;
                 self.class_key = format!(
@@ -1207,7 +1219,14 @@ impl State {
             Assist if ready && live.policy.regions.is_empty() => {
                 ("live.panel.Assist".into(), Layer)
             }
-            Layer => ("live.assist.add".into(), Pick),
+            // Isolate assist preview pixels from ordinary detection overlays.
+            Layer if !settings.has_local_edits() => {
+                if let Some((id, _, _)) = overlays.iter().find(|(_, enabled, _)| *enabled) {
+                    ((*id).into(), Layer)
+                } else {
+                    ("live.assist.add".into(), Pick)
+                }
+            }
             Pick if ready && image.is_some() => {
                 let Some(layer) = draft.layers.last() else {
                     return Task::none();
@@ -1634,6 +1653,16 @@ impl State {
                     && current_layer
                         .is_some_and(|l| l.recipe.edge.algorithm == AssistEdgeAlgorithm::Canny) =>
             {
+                // The camera's red selection on a dark background has less
+                // luminance contrast than the default strong-edge threshold.
+                self.field(0.05, current_layer.unwrap().recipe.edge.low);
+                (format!("{layer}.low.value"), EdgeLow)
+            }
+            EdgeLow if ready && current_layer.is_some_and(|l| l.recipe.edge.low == 0.05) => {
+                self.field(0.15, current_layer.unwrap().recipe.edge.high);
+                (format!("{layer}.high.value"), EdgeHigh)
+            }
+            EdgeHigh if ready && current_layer.is_some_and(|l| l.recipe.edge.high == 0.15) => {
                 self.field(3, u32::from(current_layer.unwrap().recipe.edge.gapradius));
                 (format!("{layer}.edge-gap.value"), EdgeGap)
             }
@@ -1920,6 +1949,18 @@ impl State {
                 )
             }
             Finish
+                if !settings.has_local_edits()
+                    && overlays
+                        .iter()
+                        .any(|(_, current, original)| current != original) =>
+            {
+                let (id, _, _) = overlays
+                    .iter()
+                    .find(|(_, current, original)| current != original)
+                    .unwrap();
+                ((*id).into(), Finish)
+            }
+            Finish
                 if self.original_samples.as_ref() == Some(&live.samples)
                     && !settings.has_local_edits()
                     && live.policy.layers.is_empty()
@@ -1948,14 +1989,16 @@ impl State {
                         "integration.live.review_wait",
                         crate::view::workspace::STABLE_ID,
                         &format!(
-                            "stage={stage:?}; ready={ready}; labels={}; edits={}; frame={}; held={:?}; view={}; drawn={:?}; image={:?}",
+                            "stage={stage:?}; ready={ready}; labels={}; edits={}; frame={}; held={:?}; view={}; drawn={:?}; image={:?}; class={:?}; decision={:?}",
                             live.display.labels,
                             settings.has_local_edits(),
                             s.frame.revision,
                             s.heldframe.as_ref().map(|f| f.revision),
                             s.view.revision,
                             surface::drawn_live().map(|(_, p, i)| (p.revision, i.view.revision, i.labels.len(), i.analyzed)),
-                            image.as_ref().map(|i| (i.frame.revision, i.view.revision, i.labels.len()))
+                            image.as_ref().map(|i| (i.frame.revision, i.view.revision, i.labels.len())),
+                            live.policy.classes.first().map(|c| (c.threshold, c.maximumdetections)),
+                            decision.map(|d| d.threshold),
                         ),
                         [0, 0, 0, 0],
                     );

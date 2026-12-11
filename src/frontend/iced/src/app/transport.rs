@@ -89,6 +89,7 @@ impl App {
                             self.connection.as_ref(),
                             self.presentation.surface(),
                             self.settings.has_local_edits(),
+                            &self.workspace,
                         )
                     } else {
                         integration.receive_control(receipt)

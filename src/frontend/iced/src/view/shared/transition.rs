@@ -473,7 +473,11 @@ impl widget::Operation for VisibleOperation<'_> {
             .traverse(&mut |operation| operate(&mut VisibleOperation { operation, clip }));
     }
     fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
-        if let Some(bounds) = self.clip.intersection(&bounds) {
+        // Retain contained layout boundaries, including collapsed disclosures.
+        // Their zero extent never admits a field, focus stop or input target.
+        if bounds.is_within(&self.clip) {
+            self.operation.container(id, bounds);
+        } else if let Some(bounds) = self.clip.intersection(&bounds) {
             self.operation.container(id, bounds);
         }
     }
@@ -540,4 +544,4 @@ impl widget::Operation for VisibleOperation<'_> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

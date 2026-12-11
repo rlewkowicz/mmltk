@@ -122,9 +122,7 @@ impl App {
                 }
             }
             StatusMessage::Traverse(reverse) => {
-                use crate::view::{
-                    annotation, explore, modal, settings, shared::scroll::reveal_focused_in,
-                };
+                use crate::view::{modal, settings, shared::scroll::reveal_focused_in};
                 if self.status.open {
                     focus = Some(self.status.traverse(reverse));
                 } else {
@@ -142,17 +140,8 @@ impl App {
                         (modal::Surface::Settings, _) => {
                             traverse.chain(reveal_focused_in(&[settings::PREFERENCES_SCROLL_ID]))
                         }
-                        (modal::Surface::Page, FeatureId::Annotate) => {
-                            traverse.chain(reveal_focused_in(&[
-                                annotation::OBJECT_LIST_ID,
-                                annotation::CLASS_LIST_ID,
-                            ]))
-                        }
-                        (modal::Surface::Page, FeatureId::Explore) => {
-                            traverse.chain(reveal_focused_in(&[
-                                explore::FILTER_CLASSES_ID,
-                                explore::OVERLAY_CLASSES_ID,
-                            ]))
+                        (modal::Surface::Page, _) => {
+                            traverse.chain(reveal_focused_in(&[crate::view::HORIZONTAL_SCROLL_ID]))
                         }
                         _ => traverse,
                     };

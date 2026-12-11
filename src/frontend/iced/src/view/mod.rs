@@ -203,7 +203,8 @@ pub fn view<'a>(
             || space::horizontal().width(0).height(0).into(),
             |overlay| {
                 let layer = modal::layer(
-                    foreground == surface,
+                    foreground == surface
+                        && (surface != modal::Surface::FileDialog || model.dialog_stop_available()),
                     iced::widget::column![
                         space::vertical().height(NAVIGATION_HEIGHT),
                         container(overlay)

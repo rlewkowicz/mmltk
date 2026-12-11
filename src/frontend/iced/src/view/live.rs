@@ -3347,24 +3347,29 @@ mod tests {
         page.component
             .profiles
             .update(profiles::Action::Select("Saved layers".into()), true);
+        let message = page.tree.click(
+            page.component.view(&model, &page.settings, None, 1280.0),
+            "live.assist.layer.3",
+        );
+        page.component
+            .update(&model, &mut page.settings, message)
+            .unwrap();
         for (operation, ok) in [
             (profiles::Action::Save, true),
             (profiles::Action::Load, false),
             (profiles::Action::Load, true),
         ] {
-            let message = page.tree.click(
-                page.component.view(&model, &page.settings, None, 1280.0),
-                "live.assist.layer.3",
-            );
-            page.component
-                .update(&model, &mut page.settings, message)
-                .unwrap();
             let loaded = matches!(operation, profiles::Action::Load) && ok;
             assert!(matches!(
                 page.component.profiles.update(operation, true),
                 Some(Outcome::Profile(_))
             ));
             page.component.profile_reply(ok);
+            page.tree.visit(
+                page.component.view(&model, &page.settings, None, 1280.0),
+                false,
+            );
+            crate::view::shared::transition::tests::settle(&mut page.tree.tree);
             let controls = page.tree.visit(
                 page.component.view(&model, &page.settings, None, 1280.0),
                 false,
@@ -3384,6 +3389,11 @@ mod tests {
         page.component
             .update(&model, &mut page.settings, message)
             .unwrap();
+        page.tree.visit(
+            page.component.view(&model, &page.settings, None, 1280.0),
+            false,
+        );
+        crate::view::shared::transition::tests::settle(&mut page.tree.tree);
         let message = page.tree.click(
             page.component.view(&model, &page.settings, None, 1280.0),
             "live.assist.3.delete",

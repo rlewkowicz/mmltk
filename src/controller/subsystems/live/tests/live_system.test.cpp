@@ -606,8 +606,9 @@ void exercise_live_selection(SelectionCase selection_case) {
    decisions->frame = product.frame();
    decisions->model = capture->ready_generation;
    decisions->request = admission.policy;
-   decisions->policy = admission.compiler.Resolve(admission.policy, capture->catalog, {LiveSource::VideoDevice, {1, 1}, {7, 3}, {0, 0, 7, 3}});
-   LiveAnalysisFixture::AttachDecisions(product, std::move(decisions));
+   const media::LiveFrameGeometry geometry{LiveSource::VideoDevice, {1, 1}, {7, 3}, {0, 0, 7, 3}};
+   decisions->policy = admission.compiler.Resolve(admission.policy, capture->catalog, media::spatial_binding(geometry));
+   LiveAnalysisFixture::BindEmptyDecisions(product, std::move(decisions), geometry);
   }
  };
  state->on_start = [&](auto, std::stop_token stop) {
@@ -720,6 +721,7 @@ void exercise_live_selection(SelectionCase selection_case) {
  edit("workflows.live.rate_cap.numerator", std::int64_t{30});
  start();
  REQUIRE(events.Wait([&] { return live.snapshot().completed_frames == 1; }));
+ CHECK_THROWS_AS(live.Keep(live.snapshot().frame), contracts::UnavailableError);
  CHECK(state->applied_rate.load() == backend::media::capture::SourceRate{30, 1});
  CHECK(state->rate_sets == 1);
  CHECK(state->started_path == "/dev/video23");
@@ -1109,7 +1111,6 @@ void exercise_live_selection(SelectionCase selection_case) {
  CHECK(original_read.model()->task == ModelTask::Keypoints);
  const auto original_allocation = original_read.image().plane(0).plane().allocation;
  original_read = {};
- CHECK_THROWS_AS(live.Keep(retained.frame), contracts::UnavailableError);
  CHECK(live.StopCollection().collection.phase == media::LiveCollectionPhase::Idle);
  CHECK(live.snapshot().collection.saved == 0);
  CHECK_FALSE(std::filesystem::exists(draft.workflows.live.samples.destination));

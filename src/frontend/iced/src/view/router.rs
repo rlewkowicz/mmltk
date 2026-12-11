@@ -97,6 +97,9 @@ impl Router {
     pub(crate) fn live(&self) -> &live::Component {
         &self.live
     }
+    pub(crate) fn train(&self) -> &train::Component {
+        &self.train
+    }
     pub(crate) fn live_editor(&mut self) -> &mut live::Component {
         &mut self.live
     }

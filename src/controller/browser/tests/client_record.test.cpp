@@ -215,7 +215,7 @@ TEST_CASE("Rust Protocol-17 client fixtures are accepted by native codec", "[con
  STATIC_REQUIRE(kBrowserProtocolVersion == 17U);
  const auto fixtures = protocol_client_fixtures();
  constexpr auto annotation_alternatives = std::variant_size_v<decltype(AnnotationEdit::value)>;
- REQUIRE(std::ranges::count_if(fixtures, [](const auto& fixture) { return !fixture.kind.starts_with("IntegrationControl:"); }) == 9U + annotation_alternatives);
+ REQUIRE(std::ranges::count_if(fixtures, [](const auto& fixture) { return !fixture.kind.starts_with("IntegrationControl:"); }) == 10U + annotation_alternatives);
  for (const auto* name : {"IntegrationControl:capacity", "IntegrationControl:visible-arm", "IntegrationControl:visible-release"}) {
   const auto decoded = decode_client_record({.first = fixture_named(fixtures, name).bytes, .second = {}});
   // CLEANUP-IGNORE: Each decoded protocol alternative is explicitly checked before dereferencing its distinct fixture-specific receipt fields.

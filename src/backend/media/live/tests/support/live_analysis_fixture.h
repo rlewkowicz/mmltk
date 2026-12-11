@@ -130,8 +130,23 @@ struct LiveAnalysisFixture final {
   annotation.masks = Buffer(*retained, {2, 2, 2}, Element::Uint8);
   DeliverAnnotations(product, frame, std::span{&annotation, 1}, std::move(retained));
  }
- static void AttachDecisions(LiveAnalysisProduct& product, std::shared_ptr<const LiveFrameDecisions> decisions) {
-  product.rendering_ = std::make_shared<const LiveAnalyzedInput>(LiveAnalyzedInput{.decisions = std::move(decisions)});
+ // Controller fixtures supply pixels through their image backend. Retain the
+ // matching empty completion here; physical image consumers use WhitePixelCompletion.
+ static void BindEmptyDecisions(LiveAnalysisProduct& product, std::shared_ptr<LiveFrameDecisions> decisions, const LiveFrameGeometry& geometry) {
+  if (std::ranges::any_of(product.regions(), [](const auto& region) { return region.count != 0; })) throw std::invalid_argument("empty controller completion has candidates");
+  auto candidates = std::make_shared<LiveCandidateProduct>();
+  candidates->CopyFrom(product.owned_);
+  auto frame = std::make_shared<DeviceFrameView>();
+  frame->frame = product.frame();
+  frame->capture = geometry;
+  frame->capture_identity = {geometry.identity.session, geometry.identity.generation};
+  frame->capture_sequence = frame->frame.sequence;
+  auto completion = std::shared_ptr<LiveDetectionCompletion>(new LiveDetectionCompletion(std::move(frame), {}, {}, decisions->model, decisions->policy->catalog));
+  completion->candidates_ = std::move(candidates);
+  decisions->source = completion->candidates_;
+  decisions->refinement_complete = true;
+  completion->initial_ = decisions;
+  Display(product, LiveAnalyzedInput{.completion = std::move(completion), .decisions = std::move(decisions)});
  }
  static std::shared_ptr<const LiveDetectionCompletion> WhitePixelCompletion(LiveFrameId frame, VisualExtent extent, cudaStream_t stream, const gpu::DeviceExecution& execution,
   std::shared_ptr<LivePolicyCompiler> compiler, std::shared_ptr<const LivePolicyRead> policy, std::uint64_t generation = 0, ml::runtime::AnalysisCatalog source_catalog = {},

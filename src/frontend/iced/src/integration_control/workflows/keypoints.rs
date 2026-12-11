@@ -1163,9 +1163,11 @@ impl State {
                         })
                     || snapshot.performance.inferencesamples != 0
                 {
-                    driver.fail(
-                        "Camera Start did not open the centered 640×640 preview before inference",
-                    );
+                    driver.fail(&format!(
+                        "Camera Start did not open the centered 640×640 preview before inference: source={:?}, extent={:?}, committed={:?}, regions={:?}, inference_samples={}",
+                        capture.source, capture.sourceextent, capture.committed,
+                        capture.regions, snapshot.performance.inferencesamples
+                    ));
                     return Task::none();
                 }
                 self.camera_crop_identity = Some(capture.identity.clone());
@@ -1662,7 +1664,7 @@ impl State {
                     );
                     return Task::none();
                 }
-                phase(driver, Stage::PePixels)
+                control(widgets, driver, crate::view::workspace::STABLE_ID)
             }
             Stage::PePixels => {
                 let Some((display, content)) = requested.and_then(surface::drawable_prediction)
@@ -2342,6 +2344,12 @@ impl State {
             return;
         }
         let mut input = surface::physical_bounds(bounds, driver.input_scale);
+        if stage == Stage::PeRunning {
+            // Preparing a catalog model can leave its controls scrolled into
+            // view while the retained prediction workspace is offscreen.
+            driver.phase = Phase::Workflows(Step::Keypoints(Stage::PePixels));
+            return;
+        }
         if let Stage::Pixels(attempt) = stage {
             let Some(receipt) = self.receipt.as_ref() else {
                 driver.fail("Keypoint pixel request lost its paired receipt");

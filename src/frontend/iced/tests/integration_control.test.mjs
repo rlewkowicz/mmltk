@@ -377,11 +377,16 @@ test('diagnostic replacement preserves pending probes and does not cancel quiet 
   browser.mmltkIntegrationBoundaryPixels([0, 0, 1, 1, 0], '{}', gallery, largeSource, largePresentation);
   browser.mmltkIntegrationClickAfterSurfaceDraw(10, 20, gallery, 7, false);
   browser.mmltkIntegrationDriverDraw(gallery, 7, 11);
+  const presentations = [];
+  browser.mmltkIntegrationPresentationSettled(value => presentations.push(value));
   browser.mmltkIntegrationInitialize(false);
   assert.deepEqual(old, [['invalidated', 0, 0]]);
   f.flushMicrotasks();
   assert.deepEqual(f.events, ['pointermove', 'pointerdown', 'pointerup']);
   assert.deepEqual(f.reports, []);
+  browser.mmltkIntegrationPresentationSettled(value => presentations.push(value));
+  f.flushFrames();
+  assert.deepEqual(presentations, ['observed', 'observed']);
   browser.mmltkIntegrationInitialize(true);
   browser.mmltkIntegrationReceipt(gallery, 'new', largeSource, largePresentation);
   composition((...values) => current.push(values));

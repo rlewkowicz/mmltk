@@ -377,7 +377,9 @@ pub(super) fn view<'a>(
         super::DATASET_SCROLL_ID,
         "Dataset & filters",
         column![
-            Element::from(browse.push(filters)).map(super::Message::Dataset),
+            // Pending/ready summaries change within browse; filter drafts and
+            // focus retain their own child tree throughout native settlement.
+            Element::from(column![browse, filters].spacing(6)).map(super::Message::Dataset),
             controls::action_cell(
                 if state.loading_options {
                     "Hide loading options"

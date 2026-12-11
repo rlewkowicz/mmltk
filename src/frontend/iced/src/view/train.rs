@@ -88,6 +88,10 @@ pub struct Component {
 }
 
 impl Component {
+    pub(crate) fn compile_options_visible(&self) -> bool {
+        self.compile_options
+    }
+
     pub fn reset(&mut self, visible: bool) {
         self.model_card = Default::default();
         self.metrics.reset(visible);
