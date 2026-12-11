@@ -2,6 +2,7 @@
 // Application diagnostics live here; BrowserGlue only loads the selected module.
 const MAX_COMMAND = 1 << 20;
 const MAX_RESPONSE = 64 << 20;
+const MAX_PIXELS = 16 * 1024 * 1024;
 const ACTOR = "MmltkInspector";
 let connectionSequence = 0;
 
@@ -83,7 +84,7 @@ class Connection {
         // Gecko's compositor snapshot includes the WebGPU canvas. Keep viewport
         // CSS coordinates identical to the Iced layout report (scale = 1).
         const size = await this.actor().sendQuery("viewport", {});
-        if (size.width * size.height > 16 * 1024 * 1024) throw new Error("Inspector viewport exceeds 16 megapixels");
+        if (size.width * size.height > MAX_PIXELS) throw new Error("Inspector viewport exceeds 16 megapixels");
         const rect = new this.window.DOMRect(0, 0, size.width, size.height);
         const image = await this.window.gBrowser.selectedBrowser.browsingContext.currentWindowGlobal.drawSnapshot(rect, 1, "rgb(0,0,0)");
         try {
@@ -94,6 +95,20 @@ class Connection {
           result = canvas.toDataURL("image/png").split(",")[1];
           canvas.width = canvas.height = 0;
         } finally { image.close(); }
+      } else if (method === "resize") {
+        const {width, height} = params;
+        if (![width, height].every(n => Number.isSafeInteger(n) && n > 0 && n <= 8192)
+            || width * height > MAX_PIXELS) throw new Error("Invalid inspector viewport dimensions");
+        const actor = this.actor();
+        const before = await actor.sendQuery("viewport", {});
+        if (width === before.width && height === before.height) {
+          result = before;
+        } else {
+          // Request CSS content pixels while keeping the window manager's frame.
+          this.window.resizeTo(this.window.outerWidth + width - before.width,
+                               this.window.outerHeight + height - before.height);
+          result = await actor.sendQuery("resizedViewport", before);
+        }
       } else if (["script", "actions", "release"].includes(method)) {
         result = await this.actor().sendQuery(method, {...params, owner: this.identity});
       } else throw new Error(`Unknown inspector command: ${method}`);

@@ -49,6 +49,7 @@ pub const CUSTOM_SOURCE_ID: &str = "explore.dataset.custom_source";
 pub const CUSTOM_BROWSE_ID: &str = "explore.dataset.custom_browse";
 pub const ORDER_CONTROL_ID: &str = "explore.dataset.order";
 pub const RANGE_CONTROL_ID: &str = "explore.dataset.compiled_range";
+pub(crate) const FILTER_CLASSES_ID: &str = "explore.dataset.classes";
 pub const OVERLAY_CLASSES_ID: &str = "explore.details.overlay_classes";
 pub const ORDER_SHUFFLED_ID: &str = "explore.dataset.order.shuffled";
 pub const RANGE_START_ONE_ID: &str = "explore.dataset.range.start_one";
@@ -70,16 +71,22 @@ pub struct PaneLayout {
 }
 
 pub fn pane_layout(width: f32) -> PaneLayout {
+    let available = width - 2.0 * PANE_GAP;
+    let scale = (available / (1500.0 - 2.0 * PANE_GAP)).max(1.0);
+    let dataset = LEFT_PANE_WIDTH * scale;
+    let details = RIGHT_PANE_WIDTH * scale;
     PaneLayout {
-        dataset: LEFT_PANE_WIDTH,
-        center: (width - LEFT_PANE_WIDTH - RIGHT_PANE_WIDTH - PANE_GAP * 2.0).max(360.0),
-        details: RIGHT_PANE_WIDTH,
+        dataset,
+        center: (available - dataset - details).max(360.0),
+        details,
         gap: PANE_GAP,
     }
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    LoadingOptions(bool),
+    RenderDetails(bool),
     Dataset(dataset::Message),
     Gallery(gallery::Message),
     Detail(detail::Message),
@@ -223,6 +230,14 @@ impl Component {
     ) -> Result<Option<Outcome>, String> {
         let model = &mut application.explore;
         let outcome = match message {
+            Message::LoadingOptions(visible) => {
+                self.state.loading_options = visible;
+                return Ok(None);
+            }
+            Message::RenderDetails(visible) => {
+                self.state.render_details = visible;
+                return Ok(None);
+            }
             Message::Dataset(message) => {
                 match dataset::update(&self.state, model, settings, message)? {
                     dataset::Outcome::OpenRequested => Outcome::OpenRequested,
@@ -358,13 +373,13 @@ pub fn view<'a>(
         _ => None,
     };
     let content = row![
-        container(dataset::view(state, model, settings).map(Message::Dataset))
+        container(dataset::view(state, model, settings))
             .id(DATASET_PANE_ID)
             .width(Length::Fixed(layout.dataset))
             .height(Fill),
         gallery::view(state, model, settings, gallery, center_width, input.clone())
             .map(Message::Gallery),
-        container(details::view(state, model, settings).map(Message::Details))
+        container(details::view(state, model, settings))
             .id(DETAILS_PANE_ID)
             .width(Length::Fixed(layout.details))
             .height(Fill),
@@ -517,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn specialized_explore_regions_keep_fixed_sidebars() {
+    fn explore_preserves_supported_widths_and_scales_each_wide_pane() {
         assert_eq!(LEFT_PANE_WIDTH, 280.0);
         assert_eq!(RIGHT_PANE_WIDTH, 300.0);
         assert_eq!(
@@ -542,5 +557,14 @@ mod tests {
                 gap: 12.0,
             }
         );
+        for width in [1920.0, 2560.0] {
+            let layout = pane_layout(width);
+            assert!((layout.dataset / layout.center - 280.0 / 896.0).abs() < 0.0001);
+            assert!((layout.details / layout.center - 300.0 / 896.0).abs() < 0.0001);
+            assert!(
+                (layout.dataset + layout.center + layout.details + 2.0 * layout.gap - width).abs()
+                    < 0.01
+            );
+        }
     }
 }

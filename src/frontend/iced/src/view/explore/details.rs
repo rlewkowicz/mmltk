@@ -1,7 +1,7 @@
-use super::dataset::{class_checklist, class_selection, toggle_selection};
+use super::dataset::{class_checklist, class_scope, class_selection, toggle_selection};
 use super::filter_edit;
 use crate::fluent_theme::Element;
-use crate::view::shared::status_text;
+use crate::view::shared::{controls, disclosure, status_text};
 use crate::view_model::{ApplicationModel, ExploreModel};
 use iced::Center;
 use iced::widget::{column, container, row, rule, space, text};
@@ -67,16 +67,12 @@ pub(super) fn view<'a>(
     state: &'a super::state::State,
     model: &'a ApplicationModel,
     settings: &'a crate::view::settings::SettingsModel,
-) -> Element<'a, Message> {
+) -> Element<'a, super::Message> {
     let snapshot = model.explore.snapshot.as_ref();
     let filter = state.presented_filter(snapshot);
     let available = !settings.has_local_edits() && model.explore_mutation_available();
-    let status = if snapshot.is_some_and(|value| value.cancellationrequested) {
-        "Stopping Explore"
-    } else {
-        model.explore.presentation_title()
-    };
     let overlay_classes = class_checklist(
+        super::OVERLAY_CLASSES_ID,
         snapshot,
         filter.map(|filter| &filter.overlay.classselection),
         available,
@@ -90,12 +86,82 @@ pub(super) fn view<'a>(
         settings,
         None,
     );
+    let destination = settings
+        .draft
+        .as_ref()
+        .map(|draft| &draft.workflows.explore.output);
+    use crate::generated::ExploreExportStatus;
+    let running = snapshot.is_some_and(|value| {
+        matches!(
+            value.datasetexport.status,
+            ExploreExportStatus::Running | ExploreExportStatus::Cancelling
+        )
+    });
     let mut export = column![
-        text("Dataset export").size(18),
-        text("Exports all matching images with a visible-class object that has every checked annotation type. Masks and skeletons include their boxes."),
-        Element::from(output).map(Message::Output),
-        container(iced::widget::button("Export visible classes").on_press_maybe(can_export.then_some(Message::Export))).id(super::EXPORT_ID),
-    ].spacing(8);
+        text(if running {
+            "Next export"
+        } else {
+            "Export dataset"
+        })
+        .size(18)
+    ];
+    if let Some(value) = snapshot.filter(|value| value.ready) {
+        let overlay = &value.overlay;
+        let types = [
+            (overlay.showboxes, "boxes"),
+            (overlay.showmasks, "masks"),
+            (overlay.showkeypoints, "skeletons"),
+        ]
+        .into_iter()
+        .filter_map(|(enabled, name)| enabled.then_some(name))
+        .collect::<Vec<_>>();
+        export = export.push(text(format!(
+            "{} visible · {} matching samples",
+            class_scope(&overlay.classselection, value.dataset.classnames.len()),
+            value.order.matchingcount
+        )));
+        if overlay.classselection.mode == crate::generated::ExploreClassSelectionMode::Subset {
+            let names = overlay
+                .classselection
+                .classes
+                .iter()
+                .take(3)
+                .filter_map(|&index| value.dataset.classnames.get(index as usize))
+                .map(|name| name.value.as_str())
+                .collect::<Vec<_>>();
+            let extra = overlay
+                .classselection
+                .classes
+                .len()
+                .saturating_sub(names.len());
+            let mut summary = names.join(", ");
+            if extra > 0 {
+                summary.push_str(&format!(" and {extra} more"));
+            }
+            export = export.push(text(summary));
+        }
+        export = export.push(text(if types.is_empty() {
+            "Select an annotation type in the viewer.".into()
+        } else {
+            format!("Each object needs {}.", types.join(" + "))
+        }));
+    }
+    export = export
+        .push(text("Exports matching images in filtered order. Each exported object must belong to a visible class and have every selected annotation type. Masks and skeletons include their boxes."))
+        .push(text(match destination {
+            Some(selection) if selection.automatic => "Destination · automatic Explore output folder",
+            Some(selection) if !selection.directory.is_empty() => "Destination · selected output folder",
+            _ => "Choose an output folder",
+        }))
+        .push(Element::from(output).map(Message::Output))
+        .push(controls::action_cell("Export visible classes", can_export.then_some(Message::Export))
+            .id(super::EXPORT_ID).style(crate::fluent_theme::button_primary))
+        .spacing(6);
+    if running {
+        export = export
+            .push(rule::horizontal(1))
+            .push(text("Current export").size(18));
+    }
     if let Some(result) = snapshot.map(|value| &value.datasetexport) {
         use crate::generated::ExploreExportStatus::*;
         let status = match result.status {
@@ -124,101 +190,86 @@ pub(super) fn view<'a>(
         }
         if result.status == Running || result.status == Cancelling {
             export = export.push(
-                container(
-                    iced::widget::button("Cancel export").on_press_maybe(
-                        model
-                            .explore_export_cancel_available()
-                            .then_some(Message::CancelExport),
-                    ),
+                controls::action_cell(
+                    "Cancel export",
+                    model
+                        .explore_export_cancel_available()
+                        .then_some(Message::CancelExport),
                 )
                 .id(super::CANCEL_EXPORT_ID),
             );
         }
     }
+    let selected = snapshot.and_then(|value| value.selectedimage).map_or_else(
+        || "Select a gallery image to inspect it.".to_owned(),
+        |index| format!("Compiled image #{index}"),
+    );
+    let metadata = snapshot.filter(|value| value.ready).map(|value| {
+        text(format!(
+            "{} images · {} × {} px · {} classes",
+            value.dataset.imagecount,
+            value.dataset.imagewidth,
+            value.dataset.imageheight,
+            value.dataset.classnames.len()
+        ))
+    });
+    let content = column![text("Selection").size(18), text(selected)]
+        .push(metadata)
+        .push(rule::horizontal(1))
+        .push(
+            row![
+                text("Visible classes").size(18),
+                space::horizontal(),
+                iced::widget::button("All")
+                    .focusable()
+                    .on_press_maybe(available.then_some(Message::AllClasses)),
+                iced::widget::button("None")
+                    .focusable()
+                    .id(super::OVERLAY_NONE_ID)
+                    .on_press_maybe(available.then_some(Message::NoClasses)),
+            ]
+            .align_y(Center),
+        )
+        .push(overlay_classes)
+        .push(rule::horizontal(1))
+        .push(export)
+        .spacing(6);
+    let mut diagnostics = column![].spacing(4);
+    if let Some(value) = snapshot {
+        diagnostics = diagnostics
+            .push(fact(
+                "Viewport",
+                format!(
+                    "{} columns · {} rows",
+                    value.viewport.columns, value.viewport.rowcount
+                ),
+            ))
+            .push(fact("First row", value.viewport.firstrow.to_string()))
+            .push(fact("Workers", value.nproc.to_string()))
+            .push(fact("Shuffle seed", value.order.shuffleseed.to_string()))
+            .push(fact("Revision", value.revision.to_string()));
+    }
     super::sidebar(
         super::DETAILS_SCROLL_ID,
         "Dataset details",
         column![
-            text("Dataset metadata").size(20),
-            status_text(status).style(crate::fluent_theme::text_secondary),
-            fact(
-                "Images",
-                snapshot.map_or_else(
-                    || "—".to_owned(),
-                    |value| value.dataset.imagecount.to_string()
-                )
-            ),
-            fact(
-                "Compiled size",
-                snapshot.map_or_else(
-                    || "—".to_owned(),
-                    |value| format!(
-                        "{} × {}",
-                        value.dataset.imagewidth, value.dataset.imageheight
-                    )
-                )
-            ),
-            fact(
-                "Classes",
-                snapshot.map_or_else(
-                    || "—".to_owned(),
-                    |value| value.dataset.classnames.len().to_string()
-                )
-            ),
-            fact(
-                "Matches",
-                snapshot.map_or_else(
-                    || "—".to_owned(),
-                    |value| value.order.matchingcount.to_string()
-                )
-            ),
-            rule::horizontal(1),
-            text("Selected sample").size(18),
-            status_text(snapshot.and_then(|value| value.selectedimage).map_or_else(
-                || "None".to_owned(),
-                |index| format!("Compiled image #{index}")
-            )),
-            rule::horizontal(1),
-            text("Overlay").size(18),
-            row![
-                text("Visible classes"),
-                space::horizontal(),
-                iced::widget::button("All")
-                    .on_press_maybe(available.then_some(Message::AllClasses)),
-                container(
-                    iced::widget::button("None")
-                        .on_press_maybe(available.then_some(Message::NoClasses)),
-                )
-                .id(super::OVERLAY_NONE_ID),
-            ],
-            container(overlay_classes).id(super::OVERLAY_CLASSES_ID),
-            rule::horizontal(1),
-            export,
-            rule::horizontal(1),
-            text("Native render").size(18),
-            fact(
-                "Viewport",
-                snapshot.map_or_else(
-                    || "—".to_owned(),
-                    |value| format!(
-                        "{} columns · {} rows",
-                        value.viewport.columns, value.viewport.rowcount
-                    )
-                )
-            ),
-            fact(
-                "Shuffle seed",
-                snapshot.map_or_else(
-                    || "—".to_owned(),
-                    |value| value.order.shuffleseed.to_string()
-                )
-            ),
-            fact(
-                "Revision",
-                snapshot.map_or_else(|| "—".to_owned(), |value| value.revision.to_string())
+            Element::from(content).map(super::Message::Details),
+            controls::action_cell(
+                if state.render_details {
+                    "Hide render details"
+                } else {
+                    "Show render details"
+                },
+                Some(super::Message::RenderDetails(!state.render_details))
+            )
+            .id("explore.details.render.toggle"),
+            disclosure(
+                "explore.details.render",
+                state.render_details,
+                Element::from(diagnostics).map(super::Message::Details)
             ),
         ]
-        .spacing(10),
+        .spacing(8),
     )
 }
 

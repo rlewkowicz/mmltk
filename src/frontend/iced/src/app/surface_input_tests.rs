@@ -11,6 +11,7 @@ use iced_runtime::{Action, UserInterface, user_interface::Cache};
 /// operations and asynchronous focus observations.
 struct Shell {
     width: f32,
+    height: f32,
     renderer: iced::Renderer,
     cache: Cache,
     cursor: mouse::Cursor,
@@ -34,7 +35,7 @@ impl Shell {
                 &app.settings,
                 &app.status,
             ),
-            Size::new(self.width, 1100.0),
+            Size::new(self.width, self.height),
             std::mem::take(&mut self.cache),
             &mut self.renderer,
         );
@@ -177,20 +178,58 @@ impl Shell {
         self.ui(app, |ui, r| ui.operate(r, &mut result));
         result.0
     }
-    fn bounds(&mut self, app: &App, id: &'static str) -> Rectangle {
+    fn measured(
+        &mut self,
+        app: &App,
+        id: widget::Id,
+    ) -> crate::view::shared::scroll::ControlBounds {
         use widget::Operation;
-        let mut find = crate::view::shared::scroll::FindControl::new(id.into());
+        let mut find = crate::view::shared::scroll::FindControl::new(id.clone());
         self.ui(app, |ui, r| {
             ui.operate(r, &mut widget::operation::black_box(&mut find))
         });
         let widget::operation::Outcome::Some(bounds) = find.finish() else {
-            panic!("missing {id}")
+            panic!("missing {id:?}")
         };
         assert!(
             bounds.target.width > 0.0 && bounds.target.height > 0.0,
-            "missing {id}"
+            "missing {id:?}"
         );
-        bounds.target
+        bounds
+    }
+    fn bounds(&mut self, app: &App, id: &'static str) -> Rectangle {
+        self.measured(app, id.into()).target
+    }
+    fn visible_focus(&mut self, app: &App, id: widget::Id, panes: &[&'static str]) {
+        assert_eq!(self.focused(app), [Some(id.clone())]);
+        let bounds = self.measured(app, id);
+        for &expected in panes {
+            assert!(
+                bounds
+                    .nested
+                    .iter()
+                    .any(|(pane, _)| pane == &widget::Id::from(expected))
+            );
+        }
+        let mut clip = Rectangle::with_size(Size::new(self.width, self.height));
+        for pane in [bounds.page, bounds.horizontal]
+            .into_iter()
+            .chain(bounds.nested.iter().map(|(_, pane)| *pane))
+            .filter(|pane| pane.width > 0.0 && pane.height > 0.0)
+        {
+            clip = clip
+                .intersection(&pane)
+                .expect("focused control has visible ancestors");
+        }
+        let visible = clip
+            .intersection(&bounds.target)
+            .expect("focused control is visible");
+        assert!(
+            (visible.width - bounds.target.width).abs() < 0.1
+                && (visible.height - bounds.target.height).abs() < 0.1,
+            "focused control {:?} must fit its clip {clip:?}",
+            bounds.target
+        );
     }
     fn reveal(&mut self, app: &mut App, id: &'static str) {
         use crate::view::shared::scroll::{measure_control, reveal_measured};
@@ -241,6 +280,7 @@ fn fixture(feature: FeatureId) -> (App, Shell, crate::transport_connection::Capt
     app.status.sync(&app.model.notices);
     let shell = Shell {
         width: 1500.0,
+        height: 1100.0,
         renderer: block_on(<iced::Renderer as Headless>::new(
             Default::default(),
             Some("wgpu"),
@@ -251,6 +291,214 @@ fn fixture(feature: FeatureId) -> (App, Shell, crate::transport_connection::Capt
         cursor: mouse::Cursor::Unavailable,
     };
     (app, shell, records)
+}
+
+#[test]
+fn settings_preferences_accept_tab_and_typed_values_away_from_the_sliders() {
+    let (mut app, mut shell, _records) = fixture(FeatureId::Train);
+    shell.height = 310.0;
+    shell.effects(
+        &mut app,
+        iced::widget::operation::scroll_by(
+            crate::view::PAGE_SCROLL_ID,
+            iced::widget::operation::AbsoluteOffset { x: 0.0, y: 140.0 },
+        ),
+    );
+    let page_top = shell.bounds(&app, "workflow.setup").y;
+    assert!(page_top < 0.0);
+    shell.click(&mut app, status::SETTINGS_ID);
+    shell.cursor = mouse::Cursor::Unavailable;
+    let pane = &[settings::PREFERENCES_SCROLL_ID];
+    let last_input = "settings.text_input_font_size.input";
+    let last_before = shell.bounds(&app, last_input);
+    let clip = shell.bounds(&app, settings::PREFERENCES_SCROLL_ID);
+    assert!(last_before.y + last_before.height > clip.y + clip.height);
+    for id in [
+        status::TRIGGER_ID,
+        "settings.dark_mode",
+        "settings.show_fps",
+        "settings.ui_scale.input",
+    ] {
+        shell.tab(&mut app, false, id);
+    }
+    shell.visible_focus(&app, "settings.ui_scale.input".into(), pane);
+    let scale = app.settings.applied_scale();
+    shell.type_char(&mut app, '.');
+    shell.type_char(&mut app, '5');
+    assert!((app.settings.draft().unwrap().ui.uiscale - scale - 0.005).abs() < 0.0001);
+    assert_eq!(app.settings.applied_scale(), scale);
+    shell.key(&mut app, Named::Enter, false);
+    assert_eq!(
+        app.settings.applied_scale(),
+        app.settings.draft().unwrap().ui.uiscale
+    );
+    let old = app.settings.draft().unwrap().ui.clone();
+    for id in [
+        "settings.font_size.input",
+        "settings.secondary_font_size.input",
+        "settings.mono_font_size.input",
+        "settings.text_input_font_size.input",
+    ] {
+        shell.tab(&mut app, false, id);
+        shell.visible_focus(&app, id.into(), pane);
+        shell.type_char(&mut app, '.');
+        shell.type_char(&mut app, '5');
+        shell.key(&mut app, Named::Enter, false);
+    }
+    let edited = &app.settings.draft().unwrap().ui;
+    for (actual, original) in [
+        (edited.fontsize, old.fontsize),
+        (edited.secondaryfontsize, old.secondaryfontsize),
+        (edited.monofontsize, old.monofontsize),
+        (edited.textinputfontsize, old.textinputfontsize),
+    ] {
+        assert_eq!(actual, original + 0.5);
+    }
+    assert!(app.settings.has_local_edits());
+    shell.tab(&mut app, false, settings::CLOSE_ID);
+    for id in [
+        last_input,
+        "settings.mono_font_size.input",
+        "settings.secondary_font_size.input",
+        "settings.font_size.input",
+        "settings.ui_scale.input",
+        "settings.show_fps",
+        "settings.dark_mode",
+    ] {
+        shell.tab(&mut app, true, id);
+        shell.visible_focus(&app, id.into(), pane);
+    }
+    shell.tab(&mut app, true, status::TRIGGER_ID);
+    assert_eq!(shell.bounds(&app, "workflow.setup").y, page_top);
+    shell.focus(&app, model_card::chooser_id(FeatureId::Train));
+    assert!(
+        !shell
+            .focused(&app)
+            .contains(&Some(widget::Id::from(model_card::chooser_id(
+                FeatureId::Train
+            ))))
+    );
+    assert_eq!(shell.bounds(&app, "workflow.setup").y, page_top);
+}
+
+#[test]
+fn confirmed_reset_surfaces_local_refusals_and_settles_a_successful_retry() {
+    use crate::application_codec::IntoApplicationValue;
+    use crate::transport_connection::{CapturedRecord, OutboundSendError};
+    use crate::view_model::notices::Origin;
+    use widget::Operation;
+
+    // Read the fixed footer through the real foreground widget tree.
+    #[derive(Default)]
+    struct Text(String);
+    impl widget::Operation<String> for Text {
+        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation<String>)) {
+            visit(self);
+        }
+        fn text(&mut self, _: Option<&widget::Id>, _: Rectangle, content: &str) {
+            self.0.push_str(content);
+        }
+        fn finish(&self) -> widget::operation::Outcome<String> {
+            widget::operation::Outcome::Some(self.0.clone())
+        }
+    }
+    let footer = |shell: &mut Shell, app: &App| {
+        let mut read = widget::operation::scope("settings.save_state".into(), Text::default());
+        shell.ui(app, |ui, renderer| {
+            ui.operate(renderer, &mut widget::operation::black_box(&mut read))
+        });
+        let widget::operation::Outcome::Some(text) = read.finish() else {
+            panic!("Settings footer is missing")
+        };
+        text
+    };
+    let (mut app, mut shell, mut capture) = fixture(FeatureId::Train);
+    let endpoint = ApplicationIntentEndpoint::SettingsReset;
+    shell.click(&mut app, status::SETTINGS_ID);
+    shell.click(&mut app, settings::RESET_ID);
+    let mut channel = app.connection.clone().unwrap();
+    let mut queued = 0_u64;
+    loop {
+        assert!(queued < 1024, "outbound queue must reach bounded capacity");
+        let reset =
+            crate::generated::encode_settings_Reset(queued + 1, SettingsResetRequest {}).record;
+        match channel.send_intent(reset) {
+            Ok(_) => queued += 1,
+            Err(OutboundSendError::Capacity) => break,
+            Err(error) => panic!("unexpected queue refusal: {error}"),
+        }
+    }
+    shell.click(&mut app, settings::CONFIRM_RESET_ID);
+    assert!(!app.settings.reset_confirmation() && !app.model.has_pending(endpoint));
+    assert_eq!(footer(&mut shell, &app), "Save failed · see Status");
+    let notice = app.model.notices.latest().unwrap();
+    assert_eq!(notice.origin, Origin::Admission(endpoint));
+    assert_eq!(notice.detail, OutboundSendError::Capacity.to_string());
+    for _ in 0..queued {
+        assert!(matches!(capture.try_recv(), Ok(CapturedRecord::Intent(_))));
+    }
+    assert!(capture.try_recv().is_err());
+
+    // A pending edit can appear between confirmation and dispatch. Its draft
+    // and queued request belong to the edit, even when reset is refused.
+    let saved = app.model.settings_snapshot.clone().unwrap();
+    shell.click(&mut app, settings::RESET_ID);
+    let changed = !saved.settingsstate.ui.showworkspaceperformance;
+    app.settings
+        .update(settings::Message::PerformanceChanged(changed))
+        .unwrap();
+    let task = update(
+        &mut app,
+        Message::Settings(settings::Message::ResetConfirmed),
+    );
+    shell.effects(&mut app, task);
+    assert!(app.settings.has_local_edits() && !app.model.has_pending(endpoint));
+    assert_eq!(
+        app.settings.draft().unwrap().ui.showworkspaceperformance,
+        changed
+    );
+    assert_eq!(footer(&mut shell, &app), "Save failed · see Status");
+    assert!(capture.try_recv().is_err());
+    app.flush_settings_edits();
+    let Ok(CapturedRecord::Intent(edit)) = capture.try_recv() else {
+        panic!("independent edit was dropped")
+    };
+    assert_eq!(
+        crate::generated::decode_application_intent_endpoint(edit.endpoint_id),
+        Some(ApplicationIntentEndpoint::SettingsUpdate)
+    );
+    let mut applied = saved.clone();
+    applied.revision += 1;
+    applied.settingsstate.ui.showworkspaceperformance = changed;
+    app.reduce_reply(IntentReply {
+        correlation: edit.correlation,
+        result: Ok(applied.into_application_transport_value()),
+    });
+    assert_eq!(footer(&mut shell, &app), "Settings saved");
+
+    shell.click(&mut app, settings::RESET_ID);
+    shell.click(&mut app, settings::CONFIRM_RESET_ID);
+    assert!(app.model.has_pending(endpoint));
+    assert_eq!(footer(&mut shell, &app), "Restoring defaults…");
+    let Ok(CapturedRecord::Intent(reset)) = capture.try_recv() else {
+        panic!("reset retry missing")
+    };
+    assert_eq!(
+        crate::generated::decode_application_intent_endpoint(reset.endpoint_id),
+        Some(endpoint)
+    );
+    let mut defaults = saved;
+    defaults.revision += 2;
+    app.reduce_reply(IntentReply {
+        correlation: reset.correlation,
+        result: Ok(defaults.into_application_transport_value()),
+    });
+    assert!(!app.model.has_pending(endpoint));
+    assert_eq!(
+        app.settings.draft().unwrap().ui.showworkspaceperformance,
+        !changed
+    );
+    assert_eq!(footer(&mut shell, &app), "Settings saved");
 }
 
 #[test]
@@ -860,6 +1108,13 @@ fn explore_detail_reserves_gallery_layout_and_excludes_covered_focus() {
     crate::presentation_surface::reset_test_releases();
     let (model, frame) = crate::view_model::test_support::explore_presentation();
     app.model = model;
+    let task = update(
+        &mut app,
+        Message::Workspace(crate::view::router::Message::Explore(
+            explore::Message::LoadingOptions(true),
+        )),
+    );
+    shell.effects(&mut app, task);
     let gpu = crate::generated::constraint_workflowsexploredeviceid()
         .stable_field_id
         .to_string();
@@ -874,6 +1129,19 @@ fn explore_detail_reserves_gallery_layout_and_excludes_covered_focus() {
     shell.focus(&app, explore::DETAIL_CLOSE_ID);
     shell.tab(&mut app, false, explore::DETAIL_FIT_ID);
     shell.tab(&mut app, true, explore::DETAIL_CLOSE_ID);
+    for width in [1020.0, 1920.0, 2560.0, 1500.0] {
+        shell.width = width;
+        assert!(
+            (shell.bounds(&app, explore::DATASET_PANE_ID).width
+                - explore::pane_layout(width).dataset)
+                .abs()
+                < 0.1
+        );
+        assert_eq!(
+            shell.focused(&app),
+            [Some(widget::Id::new(explore::DETAIL_CLOSE_ID))]
+        );
+    }
     shell.surface = None;
     crate::presentation_surface::retire_publication(frame);
     assert_eq!(shell.bounds(&app, explore::DATASET_PANE_ID), before);
@@ -1132,9 +1400,42 @@ fn contextual_annotation_commands_retire_an_accepted_press_with_its_owner() {
 }
 
 #[test]
+fn explore_class_rows_reveal_through_each_list_and_sidebar_in_both_directions() {
+    use crate::view::explore;
+    let (mut app, mut shell, _records) = fixture(FeatureId::Explore);
+    shell.height = 380.0;
+    let snapshot = app.model.explore.snapshot.as_mut().unwrap();
+    snapshot.ready = true;
+    snapshot.dataset.classcatalogidentity = 27;
+    snapshot.dataset.classnames = (0..32)
+        .map(|i| crate::generated::ClassName {
+            value: format!("Category {i}"),
+        })
+        .collect();
+    for (list, sidebar) in [
+        (explore::FILTER_CLASSES_ID, explore::DATASET_SCROLL_ID),
+        (explore::OVERLAY_CLASSES_ID, explore::DETAILS_SCROLL_ID),
+    ] {
+        let first = format!("{list}.27.0");
+        let last = format!("{list}.27.31");
+        let before = shell.measured(&app, last.clone().into()).target;
+        let clip = shell.bounds(&app, list);
+        assert!(before.y + before.height > clip.y + clip.height);
+        shell.focus(&app, first);
+        for (reverse, row) in (1..32)
+            .map(|i| (false, i))
+            .chain((0..31).rev().map(|i| (true, i)))
+        {
+            shell.key(&mut app, Named::Tab, reverse);
+            shell.visible_focus(&app, format!("{list}.27.{row}").into(), &[list, sidebar]);
+        }
+    }
+}
+
+#[test]
 fn annotation_traversal_reveals_each_focused_list_choice() {
     use crate::generated::{AnnotationColor, ClassName};
-    use crate::view::{annotation, router, shared::scroll::FindControl};
+    use crate::view::{annotation, router};
     use crate::view_model::test_support::annotation_object;
     for width in [1500.0, 1020.0] {
         let (mut app, mut shell, _) = fixture(FeatureId::Annotate);
@@ -1156,35 +1457,31 @@ fn annotation_traversal_reveals_each_focused_list_choice() {
             };
             12
         ];
-        let visible_focus = |shell: &mut Shell, app: &App, id: widget::Id| {
-            assert_eq!(shell.focused(app), vec![Some(id.clone())]);
-            let mut find = FindControl::new(id);
-            shell.ui(app, |ui, renderer| {
-                ui.operate(renderer, &mut widget::operation::black_box(&mut find))
-            });
-            use widget::Operation;
-            let widget::operation::Outcome::Some(bounds) = find.finish() else {
-                panic!("missing focused row")
-            };
-            let clip = bounds.visible().unwrap();
-            assert!(
-                (clip.width - bounds.target.width).abs() < 0.1
-                    && (clip.height - bounds.target.height).abs() < 0.1
-            );
-        };
         shell.focus(&app, "annotation.class.0");
         for i in 1..12 {
             shell.key(&mut app, Named::Tab, false);
-            visible_focus(&mut shell, &app, format!("annotation.class.{i}").into());
+            shell.visible_focus(
+                &app,
+                format!("annotation.class.{i}").into(),
+                &[annotation::CLASS_LIST_ID],
+            );
         }
         for i in (0..11).rev() {
             shell.key(&mut app, Named::Tab, true);
-            visible_focus(&mut shell, &app, format!("annotation.class.{i}").into());
+            shell.visible_focus(
+                &app,
+                format!("annotation.class.{i}").into(),
+                &[annotation::CLASS_LIST_ID],
+            );
         }
         shell.focus(&app, "annotation.object.0");
         for i in 1..50 {
             shell.key(&mut app, Named::Tab, false);
-            visible_focus(&mut shell, &app, format!("annotation.object.{i}").into());
+            shell.visible_focus(
+                &app,
+                format!("annotation.object.{i}").into(),
+                &[annotation::OBJECT_LIST_ID],
+            );
         }
         assert_eq!(
             app.model

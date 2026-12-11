@@ -134,7 +134,7 @@ fn populated_editor_keeps_properties_and_canvas_independent_of_object_count() {
     ))
     .unwrap();
     let mut tree = widget::Tree::empty();
-    for width in [1500.0, 1020.0, 1500.0] {
+    for width in [1500.0, 1020.0, 1920.0, 2560.0, 1500.0] {
         let mut page = component.view(&model, &settings, None, width);
         tree.diff(&mut page);
         let node = page.as_widget_mut().layout(

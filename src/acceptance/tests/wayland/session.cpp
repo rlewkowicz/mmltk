@@ -206,7 +206,7 @@ public:
     *existing = std::move(entry);
   };
   if (!private_bus.empty()) configure("DBUS_SESSION_BUS_ADDRESS", private_bus.c_str());
-  if (viewer_scenario == "live-screen-masks" || viewer_scenario == "status-clipboard") {
+  if (viewer_scenario == "live-screen-masks" || viewer_scenario == "workflows" || viewer_scenario == "status-clipboard") {
    ScopedFd reservation{::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)};
    sockaddr_in address{.sin_family = AF_INET, .sin_port = 0, .sin_addr = {.s_addr = htonl(INADDR_LOOPBACK)}, .sin_zero = {}};
    socklen_t size = sizeof(address);
@@ -456,6 +456,99 @@ private:
  bool explore_control_closed_ = false;
  int status_ = -1;
 };
+namespace {
+const nlohmann::json& inspected_control(const nlohmann::json& layout, std::string_view id) {
+ const auto& nodes = layout.at("nodes");
+ const auto found = std::ranges::find_if(nodes, [&](const auto& node) { return node.at("id") == id; });
+ INFO(id);
+ REQUIRE(found != nodes.end());
+ return *found;
+}
+
+nlohmann::json resize_inspected_window(const BrowserHostProcess& process, int width, int height) {
+ const auto measured = process.Inspect({"resize", "--width", std::to_string(width), "--height", std::to_string(height)});
+ auto layout = process.Inspect({"layout"});
+ INFO("requested " << width << " × " << height << ", measured " << measured.dump());
+ REQUIRE(measured.at("width") == layout.at("viewport").at(0));
+ REQUIRE(measured.at("height") == layout.at("viewport").at(1));
+ REQUIRE_FALSE(layout.at("truncated").get<bool>());
+ return layout;
+}
+
+void check_inspected_columns(const nlohmann::json& layout, bool explore) {
+ const auto width = std::max(1020.0, layout.at("viewport").at(0).get<double>() / layout.at("scale").get<double>());
+ const auto bounds = [&](const char* id) { return inspected_control(layout, id).at("bounds").get<std::array<double, 4>>(); };
+ if (explore) {
+  const auto left = bounds("explore.pane.dataset_filters"), right = bounds("explore.pane.dataset_details");
+  const auto scale = std::max(1.0, (width - 24.0) / 1476.0);
+  CHECK(std::abs(left[2] - 280.0 * scale) < 1.0);
+  CHECK(std::abs(right[2] - 300.0 * scale) < 1.0);
+  CHECK(std::abs(right[0] + right[2] - left[0] - width) < 1.0);
+  const auto gallery = bounds("explore.gallery.workspace");
+  CHECK(std::abs(gallery[2] + left[2] + right[2] + 24.0 - width) < 1.0);
+ } else {
+  for (const auto& [id, portion] : std::array{std::pair{"workflow.setup", 0.19}, std::pair{"workflow.workspace_and_advanced", 0.62}, std::pair{"workflow.diagnostics", 0.19}}) {
+   CHECK(std::abs(bounds(id)[2] - width * portion) < 1.0);
+  }
+ }
+ for (const auto id : {"navigation.explore", "navigation.settings", "navigation.status"}) {
+  CHECK_FALSE(inspected_control(layout, id).at("visible").is_null());
+ }
+}
+
+void check_inspected_settings(const BrowserHostProcess& process, int width, int height) {
+ process.Inspect({"click", "--id", "navigation.settings"});
+ auto layout = resize_inspected_window(process, width, height);
+ const auto& pane = inspected_control(layout, "settings.preferences.scroll");
+ const auto scroll_before = pane.at("scroll").at(1).get<double>();
+ const auto& bounds = pane.at("visible");
+ REQUIRE_FALSE(bounds.is_null());
+ // The right edge of the scroll region is outside the individual sliders.
+ const auto x = static_cast<int>(bounds.at(0).get<double>() + bounds.at(2).get<double>() - 2.0);
+ const auto y = static_cast<int>(bounds.at(1).get<double>() + bounds.at(3).get<double>() * 0.5);
+ layout = process.Inspect({"scroll", "--x", std::to_string(x), "--y", std::to_string(y), "--dy", "400"});
+ CHECK(inspected_control(layout, "settings.preferences.scroll").at("scroll").at(1).get<double>() > scroll_before);
+ for (const auto id : {"settings.close", "settings.reset", "settings.save_state"}) {
+  const auto& rect = inspected_control(layout, id).at("css");
+  REQUIRE(rect.at(1).get<double>() >= 0.0);
+  REQUIRE(rect.at(1).get<double>() + rect.at(3).get<double>() <= layout.at("viewport").at(1).get<double>() + 1.0);
+ }
+ process.Inspect({"click", "--id", "settings.close"});
+}
+
+void check_inspected_charts(const BrowserHostProcess& process) {
+ auto layout = process.Inspect({"layout"});
+ const auto initial = layout.at("viewport").get<std::array<int, 2>>();
+ const double scale = layout.at("scale").get<double>();
+ REQUIRE(scale > 1.0);
+ // The workflow finished with a trained history and increased UI scale.
+ // Put the real chart selector on screen and retain it across both layouts.
+ process.Inspect({"scroll", "--x", "12", "--y", "180", "--dy", "-50000"});
+ layout = process.Inspect({"click", "--id", "train.metrics.charts"});
+ REQUIRE_FALSE(inspected_control(layout, "train.metrics.selector").at("visible").is_null());
+ for (const bool wide : {false, true}) {
+  layout = resize_inspected_window(process, initial[0], static_cast<int>(std::round((wide ? 900.0 : 502.0) * scale)));
+  const auto bounds = [&](const char* id) { return inspected_control(layout, id).at("bounds").get<std::array<double, 4>>(); };
+  const auto plot = bounds("train.metrics.plot"), loss = bounds("train.metrics.chart.Loss"), rate = bounds("train.metrics.chart.LearningRate");
+  CHECK_FALSE(inspected_control(layout, "train.metrics.selector").at("visible").is_null());
+  CHECK(std::abs(loss[0] - plot[0]) < 1.0);
+  CHECK(std::abs(loss[1] - plot[1]) < 1.0);
+  if (wide) {
+   CHECK(rate[0] >= loss[0] + loss[2]);
+   CHECK(std::abs(rate[1] - loss[1]) < 1.0);
+   CHECK(std::abs(rate[0] + rate[2] - plot[0] - plot[2]) < 1.0);
+  } else {
+   CHECK(rate[1] >= loss[1] + loss[3]);
+   CHECK(std::abs(rate[0] - loss[0]) < 1.0);
+   CHECK(std::abs(loss[2] - plot[2]) < 1.0);
+  }
+ }
+ check_inspected_settings(process, initial[0], static_cast<int>(std::round(340.0 * scale)));
+ layout = resize_inspected_window(process, initial[0], initial[1]);
+ REQUIRE(layout.at("viewport") == initial);
+ process.Inspect({"click", "--id", "train.metrics.charts"});
+}
+}  // namespace
 void report_consumed_record(const nlohmann::json& record, const std::string_view source) {
  const std::string event = record.value("event", "");
  const bool protocol_failure = event.find("protocol") != std::string::npos || (record.contains("terminal") && record.at("terminal").is_string() && record.at("terminal") == "protocol_failure");
@@ -1249,26 +1342,54 @@ void WaylandSession::RunWorkflows() {
   CHECK(browser.primary_active_themes.contains(true));
   CHECK_FALSE(surface_audit.surfaces.empty());
  }
- if (process.inspector_port()) {
-  // Exercise the shipped diagnostic against the actual retained Iced layout
-  // after the workflow settles; it owns no synthetic product-state route.
-  const auto find = [](const nlohmann::json& layout, const std::string& id) {
-   const auto& nodes = layout.at("nodes");
-   const auto found = std::ranges::find_if(nodes, [&](const auto& node) { return node.at("id") == id; });
-   REQUIRE(found != nodes.end());
-   return *found;
-  };
+ if (profile_ == "workflows") check_inspected_charts(process);
+ if (profile_ == "live-screen-masks") {
   auto layout = process.Inspect({"layout"});
   REQUIRE(layout.at("kind") == "iced-operation-tree");
   REQUIRE_FALSE(layout.at("truncated").get<bool>());
-  CHECK_FALSE(find(layout, "navigation.status").at("visible").is_null());
-  layout = process.Inspect({"click", "--id", "navigation.settings"});
-  CHECK_FALSE(find(layout, "settings.close").at("visible").is_null());
-  layout = process.Inspect({"click", "--id", "settings.close"});
-  const auto name = find(layout, "live.profile.name");
+  const auto initial = layout.at("viewport").get<std::array<int, 2>>();
+  const auto screen_script = working.path() / "inspector-screen.js";
+  mmltk::testsupport::write_text_file(screen_script, "return screen.availWidth;");
+  const auto monitor = process.Inspect({"script", "--script", screen_script.string()}).get<int>();
+  const double scale = layout.at("scale").get<double>();
+  REQUIRE(scale == 1.0);
+  const std::array desktop_widths{1019, 1020, 1500, 1920, 2560, monitor};
+  for (const int width : desktop_widths) {
+   layout = resize_inspected_window(process, width, initial[1]);
+   if (width <= initial[0]) REQUIRE(layout.at("viewport").at(0) == width);
+   if (width >= 1920 && monitor >= 1920) REQUIRE(layout.at("viewport").at(0).get<int>() > 1500);
+   check_inspected_columns(layout, false);
+   const auto image_width = inspected_control(layout, "workflow.visual.workspace").at("bounds").at(2).get<double>();
+   CHECK(std::abs(image_width - inspected_control(layout, "workflow.workspace_and_advanced").at("bounds").at(2).get<double>() + 20.0) < 1.0);
+   if (width == 1020) {
+    for (const auto id : {"navigation.train", "navigation.validate", "navigation.predict", "navigation.export", "navigation.annotate", "navigation.explore", "navigation.live"}) {
+     layout = process.Inspect({"click", "--id", id});
+     check_inspected_columns(layout, std::string_view(id) == "navigation.explore");
+    }
+   }
+  }
+  layout = process.Inspect({"click", "--id", "navigation.explore"});
+  process.Inspect({"scroll", "--id", "explore.pane.dataset_details.scroll", "--dy", "3000"});
+  layout = process.Inspect({"click", "--id", "explore.details.render.toggle"});
+  for (const int width : desktop_widths) {
+   layout = resize_inspected_window(process, width, initial[1]);
+   check_inspected_columns(layout, true);
+   CHECK(std::ranges::any_of(layout.at("nodes"), [](const auto& node) { return node.at("text") == "Revision"; }));
+  }
+  process.Inspect({"click", "--id", "navigation.live"});
+  check_inspected_settings(process, 1020, 340);
+  layout = resize_inspected_window(process, initial[0], initial[1]);
+  REQUIRE(layout.at("viewport") == initial);
+  process.Inspect({"scroll", "--x", "12", "--y", "250", "--dy", "-50000"});
+  layout = process.Inspect({"click", "--id", "workflow.visual.workspace"});
+  const auto offset = [](const auto& current) { return inspected_control(current, "application.page.scroll").at("scroll").at(1).template get<double>(); };
+  const auto baseline = offset(layout);
+  layout = process.Inspect({"scroll", "--x", "12", "--y", "250", "--dy", "400"});
+  CHECK(offset(layout) > baseline);
+  const auto name = inspected_control(layout, "live.profile.name");
   const auto dy = static_cast<int>(name.at("css")[1].get<double>() - layout.at("viewport")[1].get<double>() / 2);
   layout = process.Inspect({"scroll", "--x", "12", "--y", "250", "--dy", std::to_string(dy)});
-  CHECK_FALSE(find(layout, "live.profile.name").at("visible").is_null());
+  CHECK_FALSE(inspected_control(layout, "live.profile.name").at("visible").is_null());
   layout = process.Inspect({"type", "--id", "live.profile.name", "--text", "Inspector fixture"});
   CHECK(std::ranges::any_of(layout.at("nodes"), [](const auto& node) { return node.at("kind") == "focusable" && node.at("focused") == true; }));
   process.Inspect({"highlight", "--id", "live.profile.name"});

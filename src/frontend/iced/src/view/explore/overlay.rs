@@ -71,12 +71,5 @@ pub(super) fn view(
             }
         },
     );
-    if detail {
-        crate::view::shared::controls::grid(110.0, 4)
-            .extend(cells.map(Element::from))
-            .into()
-    } else {
-        // The gallery toolbar shares its fixed-height strip with progress.
-        crate::view::workflow::overlay_controls::toolbar(cells).into()
-    }
+    crate::view::workflow::overlay_controls::toolbar(cells).into()
 }

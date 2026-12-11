@@ -247,6 +247,8 @@ impl GalleryGeometry {
 
 #[derive(Debug, Default)]
 pub struct State {
+    pub(super) loading_options: bool,
+    pub(super) render_details: bool,
     dataset_identity: u64,
     pub(super) fit_revision: u64,
     detail_view: std::cell::Cell<Option<DetailView>>,

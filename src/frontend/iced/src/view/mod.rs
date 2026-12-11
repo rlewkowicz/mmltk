@@ -29,30 +29,14 @@ use iced::{Color, Fill, Length, Padding};
 pub const HORIZONTAL_SCROLL_ID: &str = "application.horizontal.scroll";
 pub const PAGE_SCROLL_ID: &str = "application.page.scroll";
 pub const PAGE_MIN_WIDTH: f32 = 1020.0;
-pub const PAGE_MAX_WIDTH: f32 = 1500.0;
 pub const NAVIGATION_HEIGHT: f32 = 52.0;
 const HEADER_PADDING: f32 = 10.0;
 const HEADER_GROUP_SPACING: f32 = 8.0;
 const SETTINGS_SPACING: f32 = 16.0;
 const SCROLLBAR_WIDTH: f32 = 5.0;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CanvasLayout {
-    pub canvas_width: f32,
-    pub page_width: f32,
-    pub page_offset: f32,
-    pub horizontal_overflow: bool,
-}
-
-pub fn canvas_layout(viewport_width: f32) -> CanvasLayout {
-    let canvas_width = viewport_width.max(PAGE_MIN_WIDTH);
-    let page_width = canvas_width.min(PAGE_MAX_WIDTH);
-    CanvasLayout {
-        canvas_width,
-        page_width,
-        page_offset: ((canvas_width - page_width) * 0.5).max(0.0),
-        horizontal_overflow: viewport_width < PAGE_MIN_WIDTH,
-    }
+pub fn page_width(viewport_width: f32) -> f32 {
+    viewport_width.max(PAGE_MIN_WIDTH)
 }
 
 fn compact_scrollbar() -> Scrollbar {
@@ -76,10 +60,7 @@ pub fn view<'a>(
     let foreground = status_component.foreground(model, settings_component);
     let page_active = foreground == modal::Surface::Page;
     let base = responsive(move |size| {
-        let layout = canvas_layout(size.width);
-        let canvas_width = layout.canvas_width;
-        let page_width = layout.page_width;
-        let page_offset = layout.page_offset;
+        let page_width = page_width(size.width);
         let body: Element<'_, Message> = responsive(move |body_size| -> Element<'_, Message> {
             let page = router
                 .view(
@@ -92,7 +73,6 @@ pub fn view<'a>(
                 .map(Message::Workspace);
             let page = container(page).padding(Padding {
                 top: 10.0,
-                left: page_offset,
                 ..Padding::ZERO
             });
             if router.active() == crate::generated::FeatureId::Explore {
@@ -172,7 +152,7 @@ pub fn view<'a>(
         .height(NAVIGATION_HEIGHT)
         .width(Fill)
         .style(crate::fluent_theme::container_header_shadow);
-        let body = scrollable(container(body).width(canvas_width).height(Fill))
+        let body = scrollable(container(body).width(page_width).height(Fill))
             .id(HORIZONTAL_SCROLL_ID)
             .direction(Direction::Horizontal(compact_scrollbar().spacing(0)))
             .style(crate::fluent_theme::scrollable_default)
@@ -346,20 +326,9 @@ mod tests {
     }
 
     #[test]
-    fn canvas_keeps_the_reference_minimum_maximum_and_horizontal_overflow() {
-        assert_eq!(
-            super::canvas_layout(700.0),
-            super::CanvasLayout {
-                canvas_width: 1020.0,
-                page_width: 1020.0,
-                page_offset: 0.0,
-                horizontal_overflow: true,
-            }
-        );
-        assert_eq!(super::canvas_layout(1020.0).page_width, 1020.0);
-        assert_eq!(super::canvas_layout(1500.0).page_width, 1500.0);
-        assert_eq!(super::canvas_layout(1800.0).page_width, 1500.0);
-        assert_eq!(super::canvas_layout(1800.0).page_offset, 150.0);
-        assert!(!super::canvas_layout(1500.0).horizontal_overflow);
+    fn canvas_grows_with_the_viewport_above_the_desktop_minimum() {
+        for width in [700.0, 1019.0, 1020.0, 1500.0, 1920.0, 2560.0] {
+            assert_eq!(super::page_width(width), width.max(super::PAGE_MIN_WIDTH));
+        }
     }
 }

@@ -1675,12 +1675,12 @@ impl State {
             }
             Phase::CopyLayout(1) => {
                 let image = self.copy_layout_bounds;
-                let page = crate::view::canvas_layout(self.copy_viewport_width);
-                let valid = (image.width / page.page_width - 0.62).abs() < 0.002
-                    && (bounds.width / page.page_width - 0.19).abs() < 0.002
+                let page_width = crate::view::page_width(self.copy_viewport_width);
+                let valid = (image.width / page_width - 0.62).abs() < 0.002
+                    && (bounds.width / page_width - 0.19).abs() < 0.002
                     && (bounds.x - image.x - image.width).abs() <= 1.0
                     && (bounds.y - image.y).abs() <= 1.0
-                    && page.horizontal_overflow == self.copy_narrow;
+                    && (page_width > self.copy_viewport_width) == self.copy_narrow;
                 if !valid {
                     driver.fail(
                         "Annotation must retain shared columns with narrow horizontal overflow",
@@ -1695,7 +1695,7 @@ impl State {
                         [
                             f64::from(image.width),
                             f64::from(bounds.width),
-                            f64::from(page.page_width),
+                            f64::from(page_width),
                             f64::from(self.copy_viewport_width),
                         ],
                     )

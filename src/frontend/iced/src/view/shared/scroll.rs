@@ -16,12 +16,9 @@ pub(crate) struct FindControl {
     target: Id,
     translation: Vector,
     pending_translation: Vector,
-    bounds: Option<Rectangle>,
-    pub(crate) page: Rectangle,
-    pub(crate) horizontal: Rectangle,
+    bounds: ControlBounds,
     ancestors: Vec<(Id, Rectangle)>,
     pending_pane: Option<(Id, Rectangle)>,
-    target_panes: Vec<(Id, Rectangle)>,
 }
 
 impl FindControl {
@@ -30,22 +27,32 @@ impl FindControl {
             target,
             translation: Vector::ZERO,
             pending_translation: Vector::ZERO,
-            bounds: None,
+            bounds: ControlBounds::default(),
             ancestors: Vec::new(),
             pending_pane: None,
-            target_panes: Vec::new(),
-            page: Rectangle::default(),
-            horizontal: Rectangle::default(),
         }
     }
     fn capture(&mut self, id: Option<&Id>, bounds: Rectangle) {
         if id == Some(&self.target) {
-            self.target_panes.clone_from(&self.ancestors);
-            self.bounds = Some(Rectangle {
+            // The shell can also contain covered scroll panes. Only ancestors
+            // of this target can clip it or participate in revealing it.
+            self.bounds.page = Rectangle::default();
+            self.bounds.horizontal = Rectangle::default();
+            self.bounds.nested.clear();
+            for (pane, clip) in &self.ancestors {
+                if pane == &Id::from(crate::view::PAGE_SCROLL_ID) {
+                    self.bounds.page = *clip;
+                } else if pane == &Id::from(crate::view::HORIZONTAL_SCROLL_ID) {
+                    self.bounds.horizontal = *clip;
+                } else {
+                    self.bounds.nested.push((pane.clone(), *clip));
+                }
+            }
+            self.bounds.target = Rectangle {
                 x: bounds.x - self.translation.x,
                 y: bounds.y - self.translation.y,
                 ..bounds
-            });
+            };
         }
     }
 }
@@ -80,13 +87,7 @@ impl Operation<ControlBounds> for FindControl {
             y: bounds.y - self.translation.y,
             ..bounds
         };
-        if id == Some(&Id::from(crate::view::PAGE_SCROLL_ID)) {
-            self.page = visible;
-        } else if id == Some(&Id::from(crate::view::HORIZONTAL_SCROLL_ID)) {
-            self.horizontal = visible;
-        } else if let Some(id) = id {
-            self.pending_pane = Some((id.clone(), visible));
-        }
+        self.pending_pane = id.map(|pane| (pane.clone(), visible));
         self.pending_translation += translation;
     }
 
@@ -95,17 +96,28 @@ impl Operation<ControlBounds> for FindControl {
     }
 
     fn finish(&self) -> Outcome<ControlBounds> {
-        Outcome::Some(ControlBounds {
-            target: self.bounds.unwrap_or_default(),
-            page: self.page,
-            horizontal: self.horizontal,
-            nested: self.target_panes.clone(),
-        })
+        Outcome::Some(self.bounds.clone())
     }
 }
 
 pub(crate) fn measure_control(control: Id) -> Task<ControlBounds> {
     widget::operate(FindControl::new(control))
+}
+
+pub(crate) fn reveal_focused_in<T: MaybeSend + 'static>(panes: &'static [&'static str]) -> Task<T> {
+    widget::operate(widget::operation::focusable::find_focused()).then(move |id| {
+        measure_control(id.clone()).then(move |bounds| {
+            if bounds
+                .nested
+                .iter()
+                .any(|(pane, _)| panes.iter().any(|&id| pane == &Id::from(id)))
+            {
+                reveal_measured(id.clone(), bounds, |current| Some(current.target))
+            } else {
+                Task::none()
+            }
+        })
+    })
 }
 
 pub(crate) fn reveal_axis(start: f32, size: f32, viewport_start: f32, viewport_size: f32) -> f32 {
@@ -193,9 +205,18 @@ pub(crate) fn scroll_target_into_view<T: MaybeSend + 'static>(
 ) -> Task<T> {
     let x = reveal_axis(target.x, target.width, horizontal.x, horizontal.width);
     let y = reveal_axis(target.y, target.height, page.y, page.height);
-    iced::widget::operation::scroll_by(crate::view::PAGE_SCROLL_ID, AbsoluteOffset { x: 0.0, y })
-        .chain(iced::widget::operation::scroll_by(
+    let mut task = Task::none();
+    if y != 0.0 {
+        task = iced::widget::operation::scroll_by(
+            crate::view::PAGE_SCROLL_ID,
+            AbsoluteOffset { x: 0.0, y },
+        );
+    }
+    if x != 0.0 {
+        task = task.chain(iced::widget::operation::scroll_by(
             crate::view::HORIZONTAL_SCROLL_ID,
             AbsoluteOffset { x, y: 0.0 },
-        ))
+        ));
+    }
+    task
 }

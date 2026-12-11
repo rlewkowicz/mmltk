@@ -1,6 +1,7 @@
 use super::{filter_edit, settings_edit};
 use crate::fluent_theme::Element;
 use crate::view::settings::{EditSchedule, SettingsModel};
+use crate::view::shared::{controls, disclosure, status_text};
 use crate::view_model::{ApplicationModel, ExploreModel};
 use iced::widget::{button, checkbox, column, container, row, rule, space, text, text_input};
 use iced::{Center, Fill};
@@ -24,6 +25,7 @@ pub enum Message {
     RequireBoxesToggled(bool),
     RequireMasksToggled(bool),
     ClassToggled(u32),
+    ClearFilters,
     AllClasses,
     NoClasses,
 }
@@ -128,6 +130,16 @@ pub(super) fn update(
                 toggle_selection(&mut request.filter.classselection, class_count, index);
             })?)
         }
+        Message::ClearFilters => {
+            let defaults = crate::generated::default_request_exploreUpdateFilterfilter()?;
+            Outcome::FilterEdited(filter_edit(state, model, |request| {
+                request.filter = crate::generated::ExploreFilter {
+                    order: request.filter.order,
+                    shuffleseed: request.filter.shuffleseed,
+                    ..defaults
+                };
+            })?)
+        }
         Message::AllClasses => Outcome::FilterEdited(filter_edit(state, model, |request| {
             request.filter.classselection =
                 class_selection(crate::generated::ExploreClassSelectionMode::All);
@@ -143,7 +155,7 @@ pub(super) fn view<'a>(
     state: &'a super::state::State,
     model: &'a ApplicationModel,
     settings_model: &'a SettingsModel,
-) -> Element<'a, Message> {
+) -> Element<'a, super::Message> {
     let snapshot = model.explore.snapshot.as_ref();
     let settings = settings_model
         .draft
@@ -160,21 +172,16 @@ pub(super) fn view<'a>(
     let sources = crate::generated::EXPLORE_DATASET_SOURCE_VALUES
         .iter()
         .copied()
-        .fold(column![].spacing(5), |column, source| {
-            column.push(
-                button(text(source_label(source)))
-                    .on_press_maybe(settings_available.then_some(Message::SourceSelected(source)))
-                    .style(
-                        if settings.is_some_and(|value| value.datasetsource == source) {
-                            crate::fluent_theme::button_selected
-                        } else {
-                            crate::fluent_theme::button_secondary
-                        },
-                    )
-                    .width(Fill),
-            )
+        .fold(controls::grid(96.0, 2), |grid, source| {
+            grid.push(controls::selected_cell(
+                format!("explore.dataset.source.{source:?}"),
+                text(source_label(source)),
+                settings.is_some_and(|value| value.datasetsource == source),
+                settings_available.then_some(Message::SourceSelected(source)),
+            ))
         });
     let classes = class_checklist(
+        super::FILTER_CLASSES_ID,
         snapshot,
         filter.map(|filter| &filter.filter.classselection),
         mutation_available,
@@ -182,26 +189,21 @@ pub(super) fn view<'a>(
     );
     let custom_controls: Element<'a, Message> = if custom_controls_visible(settings) {
         column![
-            container(
-                text_input(
-                    "Custom compiled dataset",
-                    settings.map_or("", |value| value.customcompiledpath.as_str())
-                )
-                .on_input_maybe(settings_available.then_some(Message::CustomSourceChanged))
+            text_input(
+                "Compiled dataset path",
+                settings.map_or("", |value| value.customcompiledpath.as_str())
             )
-            .id(super::CUSTOM_SOURCE_ID),
-            container(
-                button("Browse")
-                    .on_press_maybe(dialog.and_then(|fact| {
-                        model
-                            .file_dialog_open_available(fact, crate::generated::FeatureId::Explore)
-                            .then_some(Message::DialogRequested(fact.stable_field_id))
-                    }))
-                    .style(crate::fluent_theme::button_primary)
-                    .width(Fill)
+            .id(super::CUSTOM_SOURCE_ID)
+            .on_input_maybe(settings_available.then_some(Message::CustomSourceChanged)),
+            controls::action_cell(
+                "Browse dataset",
+                dialog.and_then(|fact| {
+                    model
+                        .file_dialog_open_available(fact, crate::generated::FeatureId::Explore)
+                        .then_some(Message::DialogRequested(fact.stable_field_id))
+                })
             )
-            .id(super::CUSTOM_BROWSE_ID)
-            .width(Fill),
+            .id(super::CUSTOM_BROWSE_ID),
         ]
         .spacing(5)
         .into()
@@ -209,176 +211,225 @@ pub(super) fn view<'a>(
         space::vertical().height(0).into()
     };
 
+    let source = model
+        .settings_snapshot
+        .as_ref()
+        .map(|value| value.exploresource.compiledsource.as_str())
+        .filter(|path| !path.is_empty());
+    let open = controls::action_cell(
+        if snapshot.is_some_and(|value| value.ready) {
+            "Reopen dataset"
+        } else {
+            "Open dataset"
+        },
+        (model.explore_open_available() && !settings_model.has_local_edits())
+            .then_some(Message::OpenRequested),
+    )
+    .id(super::OPEN_ID)
+    .style(crate::fluent_theme::button_primary);
+    let stop = controls::action_cell(
+        "Stop",
+        model
+            .explore_stop_available()
+            .then_some(Message::StopRequested),
+    )
+    .id(super::STOP_ID)
+    .style(crate::fluent_theme::button_danger);
+    let mut browse = column![sources, custom_controls]
+        .push(source.map(|path| status_text(path)))
+        .push(controls::grid(98.0, 2).push(open).push(stop))
+        .push(status_text(model.explore.presentation_title()))
+        .push(rule::horizontal(1))
+        .push(text("Sample filters").size(18))
+        .spacing(6);
+    if let Some(committed) = snapshot.filter(|value| value.ready) {
+        browse = browse.push(text(format!(
+            "{} of {} samples match · {} included",
+            committed.order.matchingcount,
+            committed.dataset.imagecount,
+            class_scope(
+                &committed.filter.classselection,
+                committed.dataset.classnames.len()
+            )
+        )));
+        if state.filter_pending() {
+            browse = browse.push(text("Applying changes…"));
+        }
+    }
+    let filters = column![
+        controls::action_cell(
+            "Clear sample filters",
+            mutation_available.then_some(Message::ClearFilters)
+        )
+        .id("explore.dataset.filters.clear"),
+        row![
+            text("Included classes"),
+            space::horizontal(),
+            button("All")
+                .focusable()
+                .on_press_maybe(mutation_available.then_some(Message::AllClasses)),
+            button("None")
+                .focusable()
+                .on_press_maybe(mutation_available.then_some(Message::NoClasses)),
+        ]
+        .align_y(Center),
+        classes,
+        controls::grid(108.0, 2)
+            .push(controls::toggle_cell(
+                "Require boxes",
+                filter.is_some_and(|request| request.filter.requireboxes),
+                mutation_available,
+                Message::RequireBoxesToggled
+            ))
+            .push(controls::toggle_cell(
+                "Require masks",
+                filter.is_some_and(|request| request.filter.requiremasks),
+                mutation_available,
+                Message::RequireMasksToggled
+            )),
+        controls::grid(108.0, 2)
+            .push(instance_number(
+                "Min. instances",
+                filter.map_or(0, |request| request.filter.minimuminstances),
+                crate::generated::constraint_workflowsexploremininstances(),
+                mutation_available,
+                Message::MinimumInstancesChanged
+            ))
+            .push(instance_number(
+                "Max. instances",
+                filter.map_or(0, |request| request.filter.maximuminstances),
+                crate::generated::constraint_workflowsexploremaxinstances(),
+                mutation_available,
+                Message::MaximumInstancesChanged
+            )),
+        text("Order & range").size(18),
+        container(
+            row![
+                order_button(
+                    "explore.dataset.order.sequential",
+                    "Sequential",
+                    crate::generated::ExploreOrder::Sequential,
+                    filter.as_ref().map(|request| request.filter.order),
+                    mutation_available,
+                ),
+                order_button(
+                    super::ORDER_SHUFFLED_ID,
+                    "Shuffled",
+                    crate::generated::ExploreOrder::Shuffled,
+                    filter.as_ref().map(|request| request.filter.order),
+                    mutation_available,
+                ),
+            ]
+            .spacing(5)
+        )
+        .id(super::ORDER_CONTROL_ID),
+        labeled_number(
+            "Shuffle seed",
+            crate::generated::constraint_workflowsexploreshuffleseed().stable_field_id,
+            filter
+                .as_ref()
+                .map_or(0, |request| request.filter.shuffleseed),
+            u64::MAX,
+            mutation_available,
+            Message::ShuffleSeedChanged,
+        ),
+        container(
+            column![
+                labeled_number(
+                    "First compiled index",
+                    crate::generated::constraint_workflowsexploremincompiledindex().stable_field_id,
+                    filter
+                        .as_ref()
+                        .map_or(0, |request| request.filter.minimumcompiledindex)
+                        .min(last_compiled_index),
+                    last_compiled_index,
+                    mutation_available,
+                    Message::MinimumCompiledIndexChanged,
+                ),
+                labeled_number(
+                    "Last compiled index",
+                    crate::generated::constraint_workflowsexploremaxcompiledindex().stable_field_id,
+                    filter
+                        .as_ref()
+                        .map_or(last_compiled_index, |request| request
+                            .filter
+                            .maximumcompiledindex
+                            .min(last_compiled_index)),
+                    last_compiled_index,
+                    mutation_available,
+                    Message::MaximumCompiledIndexChanged,
+                ),
+                button("Clear upper limit")
+                    .focusable()
+                    .on_press_maybe(mutation_available.then_some(Message::UnlimitedCompiledIndex)),
+                button("Start at 1")
+                    .focusable()
+                    .id(super::RANGE_START_ONE_ID)
+                    .on_press_maybe(
+                        (mutation_available && last_compiled_index >= 1)
+                            .then_some(Message::MinimumCompiledIndexChanged(1)),
+                    ),
+            ]
+            .spacing(5)
+        )
+        .id(super::RANGE_CONTROL_ID),
+    ]
+    .spacing(6);
+    let loading = column![
+        crate::view::workflow::loading::view(
+            crate::generated::FeatureId::Explore,
+            settings_model,
+            settings_available
+        )
+        .map(Message::Loading),
+        crate::view::workflow::fields::number_i32(
+            "CUDA device",
+            settings.map_or_else(
+                || crate::generated::default_workflowsexploredeviceid()
+                    .expect("native device default"),
+                |value| value.deviceid
+            ),
+            crate::generated::constraint_workflowsexploredeviceid(),
+            settings_available,
+            Message::DeviceChanged
+        ),
+    ]
+    .spacing(6);
     super::sidebar(
         super::DATASET_SCROLL_ID,
         "Dataset & filters",
         column![
-            text("Dataset").size(20),
-            sources,
-            custom_controls,
-            container(
-                button(if snapshot.is_some_and(|value| value.ready) {
-                    "Reopen Dataset"
+            Element::from(browse.push(filters)).map(super::Message::Dataset),
+            controls::action_cell(
+                if state.loading_options {
+                    "Hide loading options"
                 } else {
-                    "Open Dataset"
-                })
-                .on_press_maybe(
-                    (model.explore_open_available() && !settings_model.has_local_edits())
-                        .then_some(Message::OpenRequested),
-                )
-                .style(crate::fluent_theme::button_primary)
-                .width(Fill)
+                    "Show loading options"
+                },
+                Some(super::Message::LoadingOptions(!state.loading_options))
             )
-            .id(super::OPEN_ID)
-            .width(Fill),
-            container(
-                button("Stop")
-                    .on_press_maybe(
-                        model
-                            .explore_stop_available()
-                            .then_some(Message::StopRequested),
-                    )
-                    .style(crate::fluent_theme::button_danger)
-                    .width(Fill)
-            )
-            .id(super::STOP_ID)
-            .width(Fill),
-            rule::horizontal(1),
-            crate::view::workflow::loading::view(
-                crate::generated::FeatureId::Explore,
-                settings_model,
-                settings_available
-            )
-            .map(Message::Loading),
-            crate::view::workflow::fields::number_i32(
-                "CUDA device",
-                settings.map_or_else(
-                    || crate::generated::default_workflowsexploredeviceid()
-                        .expect("native device default"),
-                    |value| value.deviceid
-                ),
-                crate::generated::constraint_workflowsexploredeviceid(),
-                settings_available,
-                Message::DeviceChanged
+            .id("explore.dataset.loading.toggle"),
+            disclosure(
+                "explore.dataset.loading",
+                state.loading_options,
+                Element::from(loading).map(super::Message::Dataset)
             ),
-            rule::horizontal(1),
-            text("Sample filters").size(18),
-            checkbox(
-                filter
-                    .as_ref()
-                    .is_some_and(|request| request.filter.requireboxes)
-            )
-            .label("Require boxes")
-            .on_toggle_maybe(mutation_available.then_some(Message::RequireBoxesToggled)),
-            checkbox(
-                filter
-                    .as_ref()
-                    .is_some_and(|request| request.filter.requiremasks)
-            )
-            .label("Require masks")
-            .on_toggle_maybe(mutation_available.then_some(Message::RequireMasksToggled)),
-            instance_number(
-                "Minimum instances",
-                filter
-                    .as_ref()
-                    .map_or(0, |request| request.filter.minimuminstances),
-                crate::generated::constraint_workflowsexploremininstances(),
-                mutation_available,
-                Message::MinimumInstancesChanged,
-            ),
-            text("Order & range").size(18),
-            container(
-                row![
-                    order_button(
-                        "Sequential",
-                        crate::generated::ExploreOrder::Sequential,
-                        filter.as_ref().map(|request| request.filter.order),
-                        mutation_available,
-                    ),
-                    container(order_button(
-                        "Shuffled",
-                        crate::generated::ExploreOrder::Shuffled,
-                        filter.as_ref().map(|request| request.filter.order),
-                        mutation_available,
-                    ))
-                    .id(super::ORDER_SHUFFLED_ID),
-                ]
-                .spacing(5)
-            )
-            .id(super::ORDER_CONTROL_ID),
-            labeled_number(
-                "Shuffle seed",
-                crate::generated::constraint_workflowsexploreshuffleseed().stable_field_id,
-                filter
-                    .as_ref()
-                    .map_or(0, |request| request.filter.shuffleseed),
-                u64::MAX,
-                mutation_available,
-                Message::ShuffleSeedChanged,
-            ),
-            container(
-                column![
-                    labeled_number(
-                        "First compiled index",
-                        crate::generated::constraint_workflowsexploremincompiledindex()
-                            .stable_field_id,
-                        filter
-                            .as_ref()
-                            .map_or(0, |request| request.filter.minimumcompiledindex)
-                            .min(last_compiled_index),
-                        last_compiled_index,
-                        mutation_available,
-                        Message::MinimumCompiledIndexChanged,
-                    ),
-                    labeled_number(
-                        "Last compiled index",
-                        crate::generated::constraint_workflowsexploremaxcompiledindex()
-                            .stable_field_id,
-                        filter
-                            .as_ref()
-                            .map_or(last_compiled_index, |request| request
-                                .filter
-                                .maximumcompiledindex
-                                .min(last_compiled_index)),
-                        last_compiled_index,
-                        mutation_available,
-                        Message::MaximumCompiledIndexChanged,
-                    ),
-                    button("Use complete dataset").on_press_maybe(
-                        mutation_available.then_some(Message::UnlimitedCompiledIndex)
-                    ),
-                    container(
-                        button("Start at 1").on_press_maybe(
-                            (mutation_available && last_compiled_index >= 1)
-                                .then_some(Message::MinimumCompiledIndexChanged(1)),
-                        ),
-                    )
-                    .id(super::RANGE_START_ONE_ID),
-                ]
-                .spacing(5)
-            )
-            .id(super::RANGE_CONTROL_ID),
-            instance_number(
-                "Maximum instances",
-                filter
-                    .as_ref()
-                    .map_or(0, |request| request.filter.maximuminstances),
-                crate::generated::constraint_workflowsexploremaxinstances(),
-                mutation_available,
-                Message::MaximumInstancesChanged,
-            ),
-            rule::horizontal(1),
-            row![
-                text("Included classes").size(18),
-                space::horizontal(),
-                button("All").on_press_maybe(mutation_available.then_some(Message::AllClasses)),
-                button("None").on_press_maybe(mutation_available.then_some(Message::NoClasses)),
-            ]
-            .align_y(Center),
-            classes,
         ]
-        .spacing(9),
+        .spacing(8),
     )
+}
+
+pub(super) fn class_scope(
+    selection: &crate::generated::ExploreClassSelection,
+    total: usize,
+) -> String {
+    use crate::generated::ExploreClassSelectionMode::*;
+    match selection.mode {
+        All if total == 0 => "No classes".into(),
+        All => format!("All {total} classes"),
+        None => "No classes".into(),
+        Subset => format!("{} of {total} classes", selection.classes.len()),
+    }
 }
 
 pub(super) fn class_selection(
@@ -407,28 +458,40 @@ pub(crate) fn class_membership(
 }
 
 pub(super) fn class_checklist<'a, Message: Clone + 'a>(
+    id: &'static str,
     snapshot: Option<&crate::generated::ExploreSnapshot>,
     selection: Option<&crate::generated::ExploreClassSelection>,
     enabled: bool,
     on_toggle: impl Fn(u32) -> Message + Copy + 'a,
 ) -> Element<'a, Message> {
     let (Some(snapshot), Some(selection)) = (snapshot, selection) else {
-        return column![text("Class names appear after opening a dataset.")].into();
+        return container(text("Class names appear after opening a dataset."))
+            .id(id)
+            .into();
     };
     let membership = class_membership(selection, snapshot.dataset.classnames.len());
-    snapshot
-        .dataset
-        .classnames
-        .iter()
-        .enumerate()
-        .fold(column![].spacing(3), |column, (index, name)| {
+    let list = snapshot.dataset.classnames.iter().enumerate().fold(
+        column![].spacing(3),
+        |column, (index, name)| {
             let index = index as u32;
             column.push(
                 checkbox(membership[index as usize])
-                    .label(name.value.clone())
+                    .width(Fill)
+                    .focusable()
+                    .id(format!(
+                        "{id}.{}.{index}",
+                        snapshot.dataset.classcatalogidentity
+                    ))
+                    .label(name.value.as_str())
                     .on_toggle_maybe(enabled.then_some(move |_| on_toggle(index))),
             )
-        })
+        },
+    );
+    iced::widget::scrollable(list)
+        .id(id)
+        .height(iced::Length::Shrink.max(176.0))
+        .width(Fill)
+        .style(crate::fluent_theme::scrollable_default)
         .into()
 }
 
@@ -478,12 +541,15 @@ fn labeled_number(
 }
 
 fn order_button(
+    id: &'static str,
     label: &'static str,
     value: crate::generated::ExploreOrder,
     selected: Option<crate::generated::ExploreOrder>,
     available: bool,
 ) -> Element<'static, Message> {
     button(label)
+        .focusable()
+        .id(id)
         .on_press_maybe(available.then_some(Message::OrderSelected(value)))
         .style(if selected == Some(value) {
             crate::fluent_theme::button_selected
@@ -516,10 +582,10 @@ fn instance_number<'a>(
 
 fn source_label(source: crate::generated::ExploreDatasetSource) -> &'static str {
     match source {
-        crate::generated::ExploreDatasetSource::Train => "Train",
+        crate::generated::ExploreDatasetSource::Train => "Training",
         crate::generated::ExploreDatasetSource::Validation => "Validation",
         crate::generated::ExploreDatasetSource::Test => "Test",
-        crate::generated::ExploreDatasetSource::Custom => "Custom",
+        crate::generated::ExploreDatasetSource::Custom => "Custom path",
     }
 }
 
@@ -549,6 +615,38 @@ mod tests {
             snapshot: Some(snapshot),
             ..ExploreModel::default()
         }
+    }
+
+    #[test]
+    fn clearing_sample_filters_retains_pending_overlay_choices() {
+        let mut settings = installed_settings_model();
+        let model = ready_explore_model();
+        let mut state = super::super::state::State::default();
+        let mut pending = state
+            .presented_filter(model.snapshot.as_ref())
+            .unwrap()
+            .to_owned();
+        pending.filter.minimuminstances = 9;
+        pending.filter.order = crate::generated::ExploreOrder::Shuffled;
+        pending.filter.shuffleseed = 30;
+        pending.overlay.showmasks = false;
+        pending.overlay.classselection =
+            class_selection(crate::generated::ExploreClassSelectionMode::None);
+        state.record_submission(pending.clone());
+        let Outcome::FilterEdited(cleared) =
+            update(&state, &model, &mut settings, Message::ClearFilters).unwrap()
+        else {
+            panic!("expected a single filter request");
+        };
+        assert_eq!(
+            cleared.filter,
+            crate::generated::ExploreFilter {
+                order: pending.filter.order,
+                shuffleseed: pending.filter.shuffleseed,
+                ..crate::generated::default_request_exploreUpdateFilterfilter().unwrap()
+            }
+        );
+        assert_eq!(cleared.overlay, pending.overlay);
     }
 
     #[test]

@@ -7,7 +7,8 @@ export class MmltkInspectorChild extends JSWindowActorChild {
   tip = null;
 
   async receiveMessage({name, data}) {
-    if (name === "viewport") return {width: this.contentWindow.innerWidth, height: this.contentWindow.innerHeight};
+    if (name === "viewport") return this.viewport();
+    if (name === "resizedViewport") return this.resizedViewport(data);
     if (name === "release") {
       if (data.owner === this.owner) this.release();
       return null;
@@ -40,6 +41,32 @@ export class MmltkInspectorChild extends JSWindowActorChild {
       await this.painted();
     }
     return null;
+  }
+  viewport() {
+    return {width: this.contentWindow.innerWidth, height: this.contentWindow.innerHeight};
+  }
+  async resizedViewport(before) {
+    const win = this.contentWindow;
+    let timer, resized, paintTimeout;
+    try {
+      // An already-clamped window may receive no resize event. In that case
+      // measure its actual content extent after the compositor response window.
+      if (win.innerWidth === before.width && win.innerHeight === before.height) {
+        await new Promise(resolve => {
+          resized = resolve;
+          win.addEventListener("resize", resized, {once: true});
+          timer = win.setTimeout(resolve, 1500);
+        });
+      }
+      await Promise.race([this.painted(), new Promise((_, reject) => {
+        paintTimeout = win.setTimeout(() => reject(new Error("Inspector resize render timed out")), 3000);
+      })]);
+      return this.viewport();
+    } finally {
+      if (resized) win.removeEventListener("resize", resized);
+      win.clearTimeout(timer);
+      win.clearTimeout(paintTimeout);
+    }
   }
   painted() {
     return new Promise(resolve => this.contentWindow.requestAnimationFrame(() => this.contentWindow.requestAnimationFrame(resolve)));

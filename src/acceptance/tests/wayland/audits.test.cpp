@@ -3212,6 +3212,14 @@ void native_compile_resizes(BrowserAudit& audit, std::uint64_t generation, std::
  }
 }
 }  // namespace
+TEST_CASE("Annotation uses the full desktop width and overflows only below the minimum", "[workspace][audit]") {
+ for (const auto& [viewport, page] : std::array<std::pair<double, double>, 7>{{{1019, 1020}, {1020, 1020}, {1500, 1500}, {1920, 1920}, {2560, 2560}, {1920, 1500}, {1019, 1019}}}) {
+  BrowserAudit audit;
+  audit.consume({{"event", "integration.annotation_layout"}, {"detail", viewport < 1020 ? "narrow" : "wide"}, {"a", page * 0.62}, {"b", page * 0.19}, {"c", page}, {"d", viewport}});
+  CHECK(audit.annotation_layout_valid == (page == std::max(1020.0, viewport)));
+ }
+}
+
 TEST_CASE("active compile resize evidence requires current native state and a new presented root", "[workspace][audit]") {
  for (const std::string defect :
   {"none", "quiet-progress", "stale-root", "stale-ui-root", "stale-configure", "input-wakeup", "stale-progress", "stale-root-revision", "stale-draw", "stale-ui-draw", "stale-presentation",

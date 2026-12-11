@@ -1705,7 +1705,7 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
  } else if (event == "integration.annotation_layout") {
   annotation_layouts.insert(record.value("detail", ""));
   annotation_layout_valid = annotation_layout_valid && numeric(record, "a") > 0.0 && numeric(record, "b") > 0.0 && std::abs(numeric(record, "a") / numeric(record, "c") - 0.62) < 0.002 &&
-                            std::abs(numeric(record, "b") / numeric(record, "c") - 0.19) < 0.002 && numeric(record, "c") >= 1020.0 && numeric(record, "c") <= 1500.0 &&
+                            std::abs(numeric(record, "b") / numeric(record, "c") - 0.19) < 0.002 && numeric(record, "d") > 0.0 && std::abs(numeric(record, "c") - std::max(1020.0, numeric(record, "d"))) < 1.0 &&
                             (record.value("detail", "") == "narrow" ? numeric(record, "d") < 1020.0 : numeric(record, "d") >= 1020.0);
  } else if (event == "integration.annotation_product") {
   ++annotation_product_operations[record.value("detail", "")];
@@ -2145,8 +2145,10 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
                                 page_width > 0.0 && std::abs(train_setup.width / page_width - 0.19) < 0.002 && std::abs(train_center.width / page_width - 0.62) < 0.002 &&
                                 std::abs(train_diagnostics.width / page_width - 0.19) < 0.002;
  const bool vertical_composition = train_workspace.valid() && train_advanced.valid() && train_workspace.y + train_workspace.height <= train_advanced.y + 1.0;
+ const auto explore_inner_width = explore_details.x + explore_details.width - explore_dataset.x - 24.0;
+ const auto explore_scale = std::max(1.0, explore_inner_width / (1500.0 - 24.0));
  const bool explore_composition = explore_dataset.valid() && explore_gallery.valid() && explore_details.valid() && explore_dataset.x < explore_gallery.x && explore_gallery.x < explore_details.x &&
-                                  std::abs(explore_dataset.width - 280.0) < 1.0 && std::abs(explore_details.width - 300.0) < 1.0;
+                                  std::abs(explore_dataset.width - 280.0 * explore_scale) < 1.0 && std::abs(explore_details.width - 300.0 * explore_scale) < 1.0;
  const Bounds* const annotation_workspace = page_bound("Annotate", "workflow.workspace");
  const Bounds* const annotation_diagnostics = page_bound("Annotate", "workflow.diagnostics");
  const Bounds* const annotation_setup = page_bound("Annotate", "workflow.setup");

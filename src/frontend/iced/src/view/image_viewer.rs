@@ -64,7 +64,7 @@ pub fn panel<'a, Message: Clone + 'a>(
                     .id(ids.previous)
                     .on_press_maybe(previous),
                 button("Next").focusable().id(ids.next).on_press_maybe(next),
-                button("×")
+                button("Close")
                     .focusable()
                     .id(ids.close)
                     .on_press_maybe(close)
@@ -78,21 +78,20 @@ pub fn panel<'a, Message: Clone + 'a>(
                 .width(Fill)
                 .height(Fill)
                 .style(crate::fluent_theme::container_workspace),
+            row![text("Upscale"), upscale,].spacing(7).align_y(Center),
             row![
+                button("Open in Annotation")
+                    .focusable()
+                    .id(ids.annotate)
+                    .on_press_maybe(annotate)
+                    .style(crate::fluent_theme::button_primary),
+                space::horizontal(),
                 text("Wheel to zoom · right-drag to pan")
                     .size(12)
                     .style(crate::fluent_theme::text_secondary),
-                space::horizontal(),
-                text("Upscale"),
-                upscale,
             ]
             .spacing(7)
             .align_y(Center),
-            button("Open in Annotation")
-                .focusable()
-                .id(ids.annotate)
-                .on_press_maybe(annotate)
-                .style(crate::fluent_theme::button_primary),
         ]
         .spacing(10),
     )

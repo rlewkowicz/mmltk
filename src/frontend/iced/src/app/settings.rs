@@ -42,13 +42,16 @@ impl App {
             }
             self.reconcile_explore_viewport();
         }
+        if endpoint == Some(ApplicationIntentEndpoint::SettingsReset) && !succeeded {
+            self.settings.settle_reset(None);
+        }
         let successful_reset =
             endpoint == Some(ApplicationIntentEndpoint::SettingsReset) && succeeded;
         if successful_reset {
             self.settings_debounce = None;
             if let Some(authoritative) = self.model.settings_snapshot.clone() {
                 let authoritative_route = authoritative.settingsstate.currentview;
-                self.settings.reset(&authoritative);
+                self.settings.settle_reset(Some(&authoritative));
                 self.rebase_page(authoritative_route);
                 if let Some(integration) = self.integration.as_mut() {
                     integration.observe_reporting(|reporting| {
@@ -124,20 +127,25 @@ impl App {
                 }
             }
             Ok(Some(crate::view::settings::Outcome::ResetRequested)) => {
-                self.model
-                    .begin_admission(ApplicationIntentEndpoint::SettingsReset);
-                if self.settings.has_local_edits() || !self.model.settings_reset_available() {
-                    self.model.report_admission_error(
-                        ApplicationIntentEndpoint::SettingsReset,
-                        UiError::busy("Wait for the current settings mutation to finish."),
-                    );
-                } else {
-                    self.submit_intent(ApplicationIntentEndpoint::SettingsReset, |correlation| {
-                        crate::generated::encode_settings_Reset(
-                            correlation,
-                            SettingsResetRequest {},
-                        )
-                    });
+                let endpoint = ApplicationIntentEndpoint::SettingsReset;
+                self.model.begin_admission(endpoint);
+                let submitted =
+                    if self.settings.has_local_edits() || !self.model.settings_reset_available() {
+                        self.model.report_admission_error(
+                            endpoint,
+                            UiError::busy("Wait for the current settings mutation to finish."),
+                        );
+                        false
+                    } else {
+                        self.submit_intent(endpoint, |correlation| {
+                            crate::generated::encode_settings_Reset(
+                                correlation,
+                                SettingsResetRequest {},
+                            )
+                        })
+                    };
+                if !submitted {
+                    self.settings.settle_reset(None);
                 }
             }
             Ok(Some(crate::view::settings::Outcome::Closed)) | Ok(None) => {}

@@ -20,23 +20,6 @@ pub const TIMELINE_ID: &str = "annotation.timeline";
 
 pub(crate) use toolbar::tool_id;
 
-/// Follow keyboard focus only for the two bounded selection lists. All other
-/// controls retain the ordinary page traversal and scroll position.
-pub(crate) fn reveal_focused_row() -> iced::Task<crate::message::Message> {
-    use crate::view::shared::scroll::{measure_control, reveal_measured};
-    use iced::advanced::widget::{self, Id};
-    widget::operate(widget::operation::focusable::find_focused()).then(|id| {
-        measure_control(id.clone()).then(move |bounds| {
-            if !bounds.nested.iter().any(|(pane, _)| {
-                pane == &Id::from(OBJECT_LIST_ID) || pane == &Id::from(CLASS_LIST_ID)
-            }) {
-                return iced::Task::none();
-            }
-            reveal_measured(id.clone(), bounds, |current| Some(current.target))
-        })
-    })
-}
-
 #[derive(Debug, Clone)]
 pub enum Shortcut {
     Tool(crate::generated::AnnotationTool),

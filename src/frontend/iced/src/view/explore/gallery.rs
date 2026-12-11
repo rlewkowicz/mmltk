@@ -235,7 +235,7 @@ pub(super) fn view<'a>(
             ToolbarEntry::control(space::horizontal()),
             ToolbarEntry::caption(
                 status_text(snapshot.map_or("Order unavailable", |value| {
-                    if value.order.shuffleseed == 0 {
+                    if value.filter.order == crate::generated::ExploreOrder::Sequential {
                         "Sequential order"
                     } else {
                         "Shuffled order"
@@ -284,7 +284,7 @@ pub(super) fn view<'a>(
             .id(super::AUGMENTATION_SEED_ID),
             ToolbarEntry::control(
                 container(
-                    button("Reroll Augmentation")
+                    button("Reroll augmentation")
                         .on_press_maybe(
                             (mutation_available && augmentation_enabled)
                                 .then_some(Message::AugmentationRerollRequested),
@@ -360,13 +360,12 @@ pub(super) fn view<'a>(
     })
     .width(Fill)
     .height(Fill);
-    let status =
-        container(status_text(gallery_status(&model.explore, Some(presentation_title))).size(12))
-            .id(super::STATUS_CARD_ID)
-            .padding(Padding::from([6, 10]))
-            .width(Fill)
-            .height(Length::Fixed(STATUS_HEIGHT))
-            .style(crate::fluent_theme::container_header);
+    let status = container(status_text(presentation_title).size(12))
+        .id(super::STATUS_CARD_ID)
+        .padding(Padding::from([6, 10]))
+        .width(Fill)
+        .height(Length::Fixed(STATUS_HEIGHT))
+        .style(crate::fluent_theme::container_header);
     container(column![toolbar, gallery, status].spacing(0))
         .width(Length::Fixed(width))
         .height(Fill)
@@ -969,29 +968,6 @@ fn column_control(columns: u32, available: bool) -> Element<'static, Message> {
     }
 }
 
-fn gallery_status(model: &crate::view_model::ExploreModel, title: Option<&str>) -> String {
-    let status = model.snapshot.as_ref().map_or_else(
-        || "Waiting for the current typed Explore snapshot".to_owned(),
-        |value| {
-            format!(
-                "{} · rows {}–{} · {} workers · revision {}",
-                title.unwrap_or_else(|| model.presentation_title()),
-                value.viewport.firstrow,
-                value
-                    .viewport
-                    .firstrow
-                    .saturating_add(value.viewport.rowcount),
-                value.nproc,
-                value.revision
-            )
-        },
-    );
-    match model.gallery_progress() {
-        Some((ready, total)) => format!("{status} · {ready}/{total} tiles ready"),
-        None => status,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::state;
@@ -1076,7 +1052,7 @@ mod tests {
             vec![
                 ToolbarEntry::control(checkbox(true).label("Augmentation preview")),
                 caption,
-                ToolbarEntry::control(button("Reroll Augmentation")),
+                ToolbarEntry::control(button("Reroll augmentation")),
             ]
         };
         let ordinary = measure(

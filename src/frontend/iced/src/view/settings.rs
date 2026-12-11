@@ -1,8 +1,9 @@
 use crate::fluent_theme::Element;
 use crate::view_model::ApplicationModel;
-use iced::widget::{button, checkbox, column, container, row, slider, space, text};
+use iced::widget::{button, checkbox, column, container, row, scrollable, slider, space, text};
 use iced::{Center, Fill, Length};
 
+pub(crate) const PREFERENCES_SCROLL_ID: &str = "settings.preferences.scroll";
 pub const CLOSE_ID: &str = "settings.close";
 pub const RESET_ID: &str = "settings.reset";
 pub const CANCEL_RESET_ID: &str = "settings.reset.cancel";
@@ -50,7 +51,7 @@ impl Component {
                 self.ui_scale_drag_active = true;
                 Ok(outcome)
             }
-            Message::UiScaleReleased => {
+            Message::UiScaleReleased | Message::ValueSubmitted => {
                 self.apply_draft_scale();
                 Ok(None)
             }
@@ -98,8 +99,14 @@ impl Component {
         self.sync_applied_scale();
     }
 
-    pub fn reset(&mut self, snapshot: &crate::generated::SettingsUiState) {
+    pub fn settle_reset(&mut self, authoritative: Option<&crate::generated::SettingsUiState>) {
+        let Some(snapshot) = authoritative else {
+            // A refused reset has no authority to discard an independent edit.
+            self.state.save_failed = true;
+            return;
+        };
         self.state.settle_failure(Some(snapshot));
+        self.state.save_failed = false;
         self.ui_scale_drag_active = false;
         self.sync_applied_scale();
     }
@@ -150,6 +157,7 @@ pub enum Message {
     PerformanceChanged(bool),
     UiScaleChanged(f32),
     UiScaleReleased,
+    ValueSubmitted,
     FontSizeChanged(f32),
     SecondaryFontSizeChanged(f32),
     MonoFontSizeChanged(f32),
@@ -192,7 +200,7 @@ pub fn update(state: &mut SettingsModel, message: Message) -> Result<Option<Outc
                 })
                 .map(|schedule| Some(Outcome::SettingsEdited(schedule)));
         }
-        Message::UiScaleReleased => {}
+        Message::UiScaleReleased | Message::ValueSubmitted => {}
         Message::FontSizeChanged(value) => {
             return state
                 .edit(EditCadence::Debounced, |draft| {
@@ -243,7 +251,11 @@ pub fn view<'a>(model: &'a ApplicationModel, state: &'a SettingsModel) -> Elemen
         return modal(
             "Settings",
             column![
-                text("Waiting for the typed Settings snapshot."),
+                text(if state.save_failed {
+                    "Settings could not be saved. See Status for details."
+                } else {
+                    "Waiting for settings…"
+                }),
                 button("Close")
                     .id(CLOSE_ID)
                     .focusable()
@@ -273,18 +285,20 @@ pub fn view<'a>(model: &'a ApplicationModel, state: &'a SettingsModel) -> Elemen
         "settings.group.appearance",
         "Appearance",
         column![
-            container(
+            row![
                 checkbox(ui.darkmode)
+                    .focusable()
+                    .id("settings.dark_mode")
                     .label("Dark mode")
-                    .on_toggle_maybe(edit_available.then_some(Message::DarkModeChanged))
-            )
-            .id("settings.dark_mode"),
-            container(
+                    .on_toggle_maybe(edit_available.then_some(Message::DarkModeChanged)),
                 checkbox(ui.showworkspaceperformance)
-                    .label("Show FPS")
+                    .focusable()
+                    .id("settings.show_fps")
+                    .label("Show workspace FPS")
                     .on_toggle_maybe(edit_available.then_some(Message::PerformanceChanged))
-            )
-            .id("settings.show_fps"),
+            ]
+            .spacing(20)
+            .align_y(Center),
             container(setting_control(
                 "settings.ui_scale",
                 "UI scale",
@@ -305,7 +319,7 @@ pub fn view<'a>(model: &'a ApplicationModel, state: &'a SettingsModel) -> Elemen
         column![
             container(setting_control(
                 "settings.font_size",
-                "Primary font size",
+                "Primary text",
                 ui.fontsize,
                 font_size,
                 edit_available,
@@ -315,7 +329,7 @@ pub fn view<'a>(model: &'a ApplicationModel, state: &'a SettingsModel) -> Elemen
             .id("settings.font_size"),
             container(setting_control(
                 "settings.secondary_font_size",
-                "Secondary font size",
+                "Secondary text",
                 ui.secondaryfontsize,
                 secondary_font_size,
                 edit_available,
@@ -325,7 +339,7 @@ pub fn view<'a>(model: &'a ApplicationModel, state: &'a SettingsModel) -> Elemen
             .id("settings.secondary_font_size"),
             container(setting_control(
                 "settings.mono_font_size",
-                "Monospace font size",
+                "Monospace",
                 ui.monofontsize,
                 mono_font_size,
                 edit_available,
@@ -335,7 +349,7 @@ pub fn view<'a>(model: &'a ApplicationModel, state: &'a SettingsModel) -> Elemen
             .id("settings.mono_font_size"),
             container(setting_control(
                 "settings.text_input_font_size",
-                "Text input font size",
+                "Text fields",
                 ui.textinputfontsize,
                 text_input_font_size,
                 edit_available,
@@ -350,23 +364,21 @@ pub fn view<'a>(model: &'a ApplicationModel, state: &'a SettingsModel) -> Elemen
     let environment = settings_group(
         "settings.group.environment",
         "Environment",
-        column![
-            text("Browser: Firefox").size(12),
-            text("Renderer: hardware WebGPU").size(12),
-            text("Display: Wayland").size(12),
-            text("Changes save automatically").size(12),
-        ]
-        .spacing(4)
-        .into(),
+        column![text("Firefox · hardware WebGPU · Wayland"),]
+            .spacing(4)
+            .into(),
     );
+    let save_state = save_status(model, state);
     let footer = container(
         row![
-            button("Reset")
+            button("Reset GUI settings…")
                 .id(RESET_ID)
                 .focusable()
                 .on_press_maybe(reset_available.then_some(Message::ResetRequested))
-                .style(crate::fluent_theme::button_danger),
-            space::horizontal(),
+                .style(crate::fluent_theme::button_secondary),
+            container(text(save_state))
+                .center_x(Fill)
+                .id("settings.save_state"),
             button("Close")
                 .id(CLOSE_ID)
                 .focusable()
@@ -377,22 +389,51 @@ pub fn view<'a>(model: &'a ApplicationModel, state: &'a SettingsModel) -> Elemen
         .align_y(Center),
     )
     .id("settings.footer");
-    let body = column![appearance, typography, environment, footer].spacing(12);
-    modal("Settings", body.into())
+    let preferences = scrollable(
+        column![appearance, typography, environment]
+            .spacing(6)
+            .padding([0, 4]),
+    )
+    .id(PREFERENCES_SCROLL_ID)
+    .style(crate::fluent_theme::scrollable_default)
+    .width(Fill)
+    .height(Fill);
+    crate::view::shared::modal(
+        "settings.modal",
+        520.0,
+        column![text("Settings").size(25), preferences, footer]
+            .spacing(10)
+            .height(Length::Fill.max(420.0)),
+    )
+}
+
+fn save_status(model: &ApplicationModel, state: &SettingsModel) -> &'static str {
+    use crate::generated::ApplicationIntentEndpoint;
+    if model.has_pending(ApplicationIntentEndpoint::SettingsReset) {
+        "Restoring defaults…"
+    } else if state.save_failed {
+        "Save failed · see Status"
+    } else if state.update_in_flight() {
+        "Saving changes…"
+    } else if state.has_local_edits() {
+        "Changes queued"
+    } else {
+        "Settings saved"
+    }
 }
 
 pub fn reset_confirmation(available: bool) -> Element<'static, Message> {
     modal(
-        "Reset settings?",
+        "Reset GUI settings?",
         column![
-            text("Restore every native-defined GUI and workflow default?"),
+            text("Restore appearance, typography and all workflow settings to their defaults?"),
             row![
                 button("Cancel")
                     .id(CANCEL_RESET_ID)
                     .focusable()
                     .on_press(Message::ResetCancelled),
                 space::horizontal(),
-                button("Reset all")
+                button("Restore defaults")
                     .id(CONFIRM_RESET_ID)
                     .focusable()
                     .on_press_maybe(available.then_some(Message::ResetConfirmed))
@@ -414,38 +455,53 @@ fn setting_control<'a>(
     on_change: fn(f32) -> Message,
     on_release: Option<Message>,
 ) -> Element<'a, Message> {
-    let Some(range) = range else {
-        return setting_value_row(id, label, value);
-    };
-    if !available {
-        return setting_value_row(id, label, value);
-    }
-    let control = slider(range.0..=range.1, value, on_change);
-    let control: Element<'a, Message> = if let Some(message) = on_release {
-        control.on_release(message).into()
+    let scale = on_release.is_some();
+    let label = container(text(label))
+        .id(format!("{id}.label"))
+        .width(Length::Fixed(124.0));
+    let factor = if scale { 100.0 } else { 1.0 };
+    let unit = if scale { "%" } else { "px" };
+    let displayed = if scale {
+        (value * factor * 100.0).round() / 100.0
     } else {
-        control.into()
+        value
     };
-    column![setting_value_row(id, label, value), control]
-        .spacing(5)
-        .into()
-}
-
-fn setting_value_row<'a>(id: &'static str, label: &'a str, value: f32) -> Element<'a, Message> {
-    row![
-        container(text(label).width(Length::Fixed(180.0))).id(format!("{id}.label")),
-        space::horizontal(),
-        container(
-            text(format!("{value:.2}"))
-                .size(12)
-                .width(Length::Fixed(52.0))
-                .align_x(iced::Right)
-        )
-        .id(format!("{id}.value")),
-    ]
-    .width(Fill)
-    .align_y(Center)
-    .into()
+    let input: Element<'a, Message> = if let Some((min, max)) = range.filter(|_| available) {
+        let change = move |number| on_change(number / factor);
+        iced_aw::number_input(&displayed, min * factor..=max * factor, change)
+            .id(format!("{id}.input"))
+            .typed_only(true)
+            .on_submit(Message::ValueSubmitted)
+            .padding([2, 5])
+            .width(Fill)
+            .into()
+    } else {
+        text(displayed.to_string()).into()
+    };
+    let readout = container(row![input, text(unit)].spacing(3).align_y(Center))
+        .id(format!("{id}.value"))
+        .width(76);
+    let control = range.filter(|_| available).map(|(min, max)| {
+        let control = slider(min..=max, value, on_change);
+        if let Some(message) = on_release {
+            control.step(0.01).on_release(message)
+        } else {
+            control
+        }
+    });
+    if scale {
+        column![row![label, space::horizontal(), readout].align_y(Center)]
+            .push(control)
+            .spacing(2)
+            .into()
+    } else {
+        let track = control.map_or_else(|| Element::from(space::horizontal()), Element::from);
+        row![label, track, readout]
+            .spacing(8)
+            .align_y(Center)
+            .width(Fill)
+            .into()
+    }
 }
 
 fn settings_group<'a>(
@@ -453,9 +509,9 @@ fn settings_group<'a>(
     title: &'static str,
     content: Element<'a, Message>,
 ) -> Element<'a, Message> {
-    container(column![text(title).size(16), content].spacing(7))
+    container(column![text(title).size(16), content].spacing(4))
         .id(id)
-        .padding(10)
+        .padding(8)
         .width(Fill)
         .style(crate::fluent_theme::container_card)
         .into()
@@ -532,6 +588,26 @@ mod tests {
             .unwrap();
         drop(view(&model, &settings));
         assert!(settings.has_local_edits() || model.native_settings_unsettled());
+    }
+
+    #[test]
+    fn settings_footer_follows_queued_saving_failure_and_reset_settlement() {
+        let model = crate::view_model::test_support::bootstrapped();
+        let snapshot = model.settings_snapshot.as_ref().unwrap();
+        let mut component = Component::default();
+        component.install(snapshot);
+        assert_eq!(save_status(&model, component.state()), "Settings saved");
+        component.update(Message::FontSizeChanged(17.0)).unwrap();
+        assert_eq!(save_status(&model, component.state()), "Changes queued");
+        component.state_mut().take_request([true; 3]).unwrap();
+        assert_eq!(save_status(&model, component.state()), "Saving changes…");
+        component.settle_failure(Some(snapshot));
+        assert_eq!(
+            save_status(&model, component.state()),
+            "Save failed · see Status"
+        );
+        component.settle_reset(Some(snapshot));
+        assert_eq!(save_status(&model, component.state()), "Settings saved");
     }
 
     #[test]
@@ -635,7 +711,7 @@ mod tests {
         let mut reset = snapshot;
         reset.settingsstate.ui.uiscale = changed;
 
-        component.reset(&reset);
+        component.settle_reset(Some(&reset));
         assert_eq!(component.draft().unwrap().ui.uiscale, changed);
         assert_eq!(component.applied_scale(), changed);
 

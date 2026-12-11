@@ -114,12 +114,15 @@ std::pair<int, int> point(const Options& options, const json& layout) {
  require(options.contains("--x") && options.contains("--y"), "Input requires --id CONTROL or --x X --y Y (CSS pixels)");
  return {number(options, "--x"), number(options, "--y")};
 }
+json pointer_move(std::pair<int, int> p) {
+ return {{"type", "pointerMove"}, {"duration", 0}, {"origin", "viewport"}, {"x", p.first}, {"y", p.second}};
+}
 void click(Browser& browser, std::pair<int, int> p) {
  browser.actions(
   {{"type", "pointer"}, {"id", "inspector-pointer"}, {"parameters", {{"pointerType", "mouse"}}},
    {"actions",
     json::array(
-     {{{"type", "pointerMove"}, {"duration", 0}, {"origin", "viewport"}, {"x", p.first}, {"y", p.second}}, {{"type", "pointerDown"}, {"button", 0}}, {{"type", "pointerUp"}, {"button", 0}}})}});
+     {pointer_move(p), {{"type", "pointerDown"}, {"button", 0}}, {{"type", "pointerUp"}, {"button", 0}}})}});
 }
 std::string decode_png(const std::string& encoded) {
  require(!encoded.empty() && encoded.size() % 4 == 0 && encoded.size() <= maximum_packet, "Invalid screenshot encoding");
@@ -153,6 +156,7 @@ int run(int argc, char** argv) {
  if (argc < 2 || std::string_view(argv[1]) == "--help" || std::string_view(argv[1]) == "-h") {
   std::cout << "Usage: ./mmltk --gui-inspect COMMAND [--port 2828] [OPTIONS]\n"
                "Enable at launch: MMLTK_GUI_INSPECT_PORT=2828 ./mmltk --gui\n"
+               "  resize --width W --height H          Resize the native window; print measured content size\n"
                "  layout                              Iced operation tree as JSON\n"
                "  snapshot [--out PREFIX]              PNG, layout JSON and interactive HTML report\n"
                "  click --id CONTROL                  Click a visible control (or --x X --y Y)\n"
@@ -165,10 +169,10 @@ int run(int argc, char** argv) {
   return 0;
  }
  const std::string command = argv[1];
- const std::set<std::string> commands{"layout", "snapshot", "click", "scroll", "type", "highlight", "script", "actions"};
+ const std::set<std::string> commands{"resize", "layout", "snapshot", "click", "scroll", "type", "highlight", "script", "actions"};
  require(commands.contains(command), "Unknown GUI inspection command: " + command);
  Options options;
- const std::set<std::string> names{"--port", "--out", "--id", "--x", "--y", "--dx", "--dy", "--text", "--script", "--actions"};
+ const std::set<std::string> names{"--width", "--height", "--port", "--out", "--id", "--x", "--y", "--dx", "--dy", "--text", "--script", "--actions"};
  for (int i = 2; i < argc; i += 2) {
   require(i + 1 < argc && names.contains(argv[i]), "Unknown or incomplete GUI inspector option: " + std::string(argv[i]));
   require(options.emplace(argv[i], argv[i + 1]).second, "Repeated GUI inspector option: " + std::string(argv[i]));
@@ -176,6 +180,12 @@ int run(int argc, char** argv) {
  const auto port = number(options, "--port", 2828);
  require(port > 0 && port <= 65535, "Inspector port must be between 1 and 65535");
  Browser browser(static_cast<unsigned>(port));
+ if (command == "resize") {
+  const auto width = number(options, "--width"), height = number(options, "--height");
+  require(width > 0 && height > 0 && width <= 8192 && height <= 8192 && width * height <= 16 * 1024 * 1024, "resize requires --width and --height in 1–8192 (up to 16 megapixels)");
+  std::cout << browser.call("resize", {{"width", width}, {"height", height}}).dump(2) << '\n';
+  return 0;
+ }
  if (command == "script") {
   require(options.contains("--script"), "script requires --script FILE");
   std::cout << browser.script(read_text(options.at("--script"))).dump(2) << '\n';
@@ -209,6 +219,7 @@ int run(int argc, char** argv) {
   }
   const auto p = point(options, layout);
   if (command == "scroll") {
+   browser.actions({{"type", "pointer"}, {"id", "inspector-pointer"}, {"actions", json::array({pointer_move(p)})}});
    browser.actions(
     {{"type", "wheel"}, {"id", "inspector-wheel"},
      {"actions",

@@ -1,8 +1,8 @@
 use crate::fluent_theme::Element;
 use crate::presentation_surface::Surface;
 use crate::view_model::ApplicationModel;
-use iced::widget::{button, checkbox, container, row};
-use iced::{Center, Fill};
+use iced::Center;
+use iced::widget::{button, checkbox, row, space, text};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -95,22 +95,27 @@ pub(super) fn view<'a>(
                 .map(|request| request.kernel)
         });
     let fit = row![
-        button("Fit")
+        button("Fit to view")
             .focusable()
             .id(super::DETAIL_FIT_ID)
             .on_press(Message::FitRequested),
         checkbox(original)
             .focusable()
             .id(super::DETAIL_ORIGINAL_ID)
-            .label("Original content")
+            .label("Show original dimensions")
             .on_toggle_maybe(available.then_some(Message::DetailSourceSelected)),
     ]
     .spacing(7)
     .align_y(Center);
     let source = row![
         fit,
-        container(super::overlay::view(overlay, available, true).map(Message::Overlay))
-            .align_right(Fill),
+        space::horizontal(),
+        row![
+            text("Overlays"),
+            super::overlay::view(overlay, available, true).map(Message::Overlay)
+        ]
+        .spacing(8)
+        .align_y(Center),
     ]
     .spacing(20)
     .align_y(Center);

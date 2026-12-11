@@ -29,6 +29,7 @@ pub struct SettingsModel {
     debounce_generation: u64,
     update_in_flight: bool,
     flush_deferred: bool,
+    pub(super) save_failed: bool,
 }
 
 impl Default for SettingsModel {
@@ -46,6 +47,7 @@ impl Default for SettingsModel {
             debounce_generation: 0,
             update_in_flight: false,
             flush_deferred: false,
+            save_failed: false,
         }
     }
 }
@@ -369,6 +371,7 @@ impl SettingsModel {
     }
 
     pub fn settle_success(&mut self, authoritative: &SettingsUiState) {
+        self.save_failed = false;
         self.update_in_flight = false;
         if self.model_count_in_flight {
             if let Some(draft) = &mut self.draft {
@@ -396,6 +399,7 @@ impl SettingsModel {
     }
 
     pub fn settle_failure(&mut self, authoritative: Option<&SettingsUiState>) {
+        self.save_failed = true;
         self.update_in_flight = false;
         self.flush_deferred = false;
         self.queued.clear();
@@ -414,7 +418,6 @@ impl SettingsModel {
                 && self.queued_model_count.is_none())
     }
 
-    #[cfg(test)]
     pub fn update_in_flight(&self) -> bool {
         self.update_in_flight
     }
