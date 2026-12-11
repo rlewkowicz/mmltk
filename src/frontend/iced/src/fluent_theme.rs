@@ -95,25 +95,11 @@ pub fn button_primary(
     style
 }
 
-pub fn button_workflow_primary(
-    theme: &Theme,
-    status: iced::widget::button::Status,
-) -> iced::widget::button::Style {
-    button_primary(theme, status)
-}
-
-pub fn button_workflow_stop(
-    theme: &Theme,
-    status: iced::widget::button::Status,
-) -> iced::widget::button::Style {
-    button_danger(theme, status)
-}
-
 pub fn button_workflow_preparing(
     theme: &Theme,
     status: iced::widget::button::Status,
 ) -> iced::widget::button::Style {
-    let mut style = button_workflow_primary(theme, status);
+    let mut style = button_primary(theme, status);
     let tokens = theme.tokens();
     style.background = Some(
         match status {
@@ -419,23 +405,22 @@ mod tests {
                 Status::Pressed,
                 Status::Disabled,
             ] {
-                let idle = button_workflow_primary(&theme, status);
-                let stop = button_workflow_stop(&theme, status);
+                let idle = button_primary(&theme, status);
+                let stop = button_danger(&theme, status);
                 let preparing = button_workflow_preparing(&theme, status);
                 for style in [idle, stop, preparing] {
                     assert_eq!(style.border.width, 1.0);
                     assert_eq!(style.border.radius.top_left, CONTROL_RADIUS);
                     assert_eq!(style.shadow, Shadow::default());
                 }
-                assert_eq!(stop, button_danger(&theme, status));
-                if status != Status::Disabled {
-                    assert_ne!(idle.background, stop.background);
-                    assert_ne!(preparing.background, stop.background);
-                }
+                assert_eq!(idle.background == stop.background, status == Status::Disabled);
+                assert_ne!(preparing.background, stop.background);
+                assert_ne!(preparing.background, idle.background);
+                assert_eq!(preparing.border.color, theme.tokens().status_warning_border_active);
             }
             assert_ne!(
-                button_workflow_primary(&theme, Status::Active).background,
-                button_workflow_primary(&theme, Status::Disabled).background
+                button_primary(&theme, Status::Active).background,
+                button_primary(&theme, Status::Disabled).background
             );
             let frame = container_primary_frame(&theme);
             assert_eq!(frame.border.width, 0.0);

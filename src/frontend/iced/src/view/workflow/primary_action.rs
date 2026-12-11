@@ -6,7 +6,7 @@ use crate::fluent_theme::{Element, Theme};
 use crate::generated::FeatureId;
 use crate::view::shared::controls::button;
 use iced::advanced::{Layout, Shell, Widget, layout, mouse, renderer, widget};
-use iced::widget::{container, text};
+use iced::widget::{Button, button::{Status, Style}, container, text};
 use iced::{Event, Fill, Length, Rectangle, Size};
 
 const FRAME_INSET: f32 = 1.0;
@@ -40,32 +40,49 @@ fn label(page: FeatureId, active: bool) -> &'static str {
     }
 }
 
-enum Capability {
-    StartStop,
-    SaveOnly,
-}
 struct Action<Message> {
     label: &'static str,
-    danger: bool,
+    verb: &'static str,
+    style: fn(&Theme, Status) -> Style,
     on_press: Option<Message>,
 }
 impl<Message> Action<Message> {
-    fn new(page: FeatureId, active: bool, start: Option<Message>, stop: Option<Message>) -> Self {
-        let capability = if page == FeatureId::Annotate {
-            Capability::SaveOnly
-        } else {
-            Capability::StartStop
-        };
-        let (danger, on_press) = match (capability, active) {
-            (_, false) => (false, start),
-            (Capability::StartStop, true) => (true, stop),
-            (Capability::SaveOnly, true) => (false, None),
+    fn new(page: FeatureId, activity: Activity, start: Option<Message>, stop: Option<Message>) -> Self {
+        use crate::fluent_theme::{button_danger, button_primary, button_workflow_preparing};
+        let active = activity != Activity::Idle;
+        let (verb, style, on_press): (_, fn(&Theme, Status) -> Style, _) = match (page, activity) {
+            (FeatureId::Annotate, Activity::Idle) => ("save", button_primary, start),
+            (FeatureId::Annotate, _) => ("save", button_primary, None),
+            (_, Activity::Idle) => ("start", button_primary, start),
+            (_, Activity::Running) => ("stop", button_danger, stop),
+            (_, Activity::Preparing) => ("stop", button_workflow_preparing, stop),
         };
         Self {
             label: label(page, active),
-            danger,
+            verb,
+            style,
             on_press,
         }
+    }
+
+    fn button<'a>(self, frame_id: &str) -> Button<'a, Message, Theme>
+    where
+        Message: Clone + 'a,
+    {
+        let label = text(self.label)
+            .font(crate::fluent_theme::HEADING_FONT)
+            .width(Fill)
+            .height(Length::Shrink.min(PRIMARY_ACTION_HEIGHT - 2.0 * FRAME_INSET))
+            .align_x(iced::Center)
+            .align_y(iced::Center);
+        button(label)
+            .id(format!("{frame_id}.{}", self.verb))
+            .focusable()
+            .on_press_maybe(self.on_press)
+            .style(self.style)
+            .padding(0)
+            .width(Fill)
+            .height(Length::Shrink)
     }
 }
 
@@ -78,42 +95,13 @@ pub fn view<'a, Message: Clone + 'a>(
     let activity = activity.into();
     let active = activity != Activity::Idle;
     let composition = Composition::new(page, 0.0);
-    let presentation = Action::new(page, active, start, stop);
-    let enabled = presentation.on_press.is_some();
-    let label = text(presentation.label)
-        .font(crate::fluent_theme::HEADING_FONT)
-        .width(Fill)
-        .height(Length::Shrink.min(PRIMARY_ACTION_HEIGHT - 2.0 * FRAME_INSET))
-        .align_x(iced::Center)
-        .align_y(iced::Center);
+    let presentation = Action::new(page, activity, start, stop);
     let frame_id = composition.stable_id(Region::PrimaryAction);
-    let verb = if page == FeatureId::Annotate {
-        "save"
-    } else if active {
-        "stop"
-    } else {
-        "start"
-    };
-    let action = button(label)
-        .id(format!("{frame_id}.{verb}"))
-        .focusable()
-        .on_press_maybe(presentation.on_press)
-        .style(if presentation.danger && activity == Activity::Preparing {
-            crate::fluent_theme::button_workflow_preparing
-        } else if presentation.danger {
-            crate::fluent_theme::button_workflow_stop
-        } else {
-            crate::fluent_theme::button_workflow_primary
-        })
-        .padding(0)
-        .width(Fill)
-        .height(Length::Shrink);
     let decorated = Element::new(Decorated {
-        child: action.into(),
+        label: presentation.label,
+        child: presentation.button(frame_id),
         active,
-        activity,
-        enabled,
-        page,
+        frame_id,
     });
     let framed = container(decorated)
         .id(frame_id)
@@ -148,13 +136,12 @@ impl Animation {
 }
 
 struct Decorated<'a, Message> {
-    child: Element<'a, Message>,
+    child: Button<'a, Message, Theme>,
     active: bool,
-    activity: Activity,
-    enabled: bool,
-    page: FeatureId,
+    frame_id: &'static str,
+    label: &'static str,
 }
-impl<Message> Widget<Message, Theme, iced::Renderer> for Decorated<'_, Message> {
+impl<'a, Message: Clone + 'a> Widget<Message, Theme, iced::Renderer> for Decorated<'a, Message> {
     fn tag(&self) -> widget::tree::Tag {
         widget::tree::Tag::of::<Animation>()
     }
@@ -167,12 +154,12 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Decorated<'_, Message> 
             state.origin = None;
             state.phase = 0.0;
         }
-        tree.diff_children(std::slice::from_mut(&mut self.child));
+        tree.diff_children(&mut [&mut self.child as &mut dyn Widget<Message, Theme, iced::Renderer>]);
     }
     // CLEANUP-IGNORE: Iced's single-child size/layout forwarding is required independently of each widget's decoration policy.
     fn size(&self) -> Size<Length> {
         // CLEANUP-IGNORE: This child-size call begins the same required Iced forwarding, not shared product behavior.
-        self.child.as_widget().size()
+        self.child.size()
     }
     fn layout(
         &mut self,
@@ -181,7 +168,6 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Decorated<'_, Message> 
         limits: &layout::Limits,
     ) -> layout::Node {
         self.child
-            .as_widget_mut()
             .layout(&mut tree.children[0], renderer, limits)
     }
     fn operate(
@@ -192,7 +178,6 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Decorated<'_, Message> 
         operation: &mut dyn widget::Operation,
     ) {
         self.child
-            .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, operation);
         // CLEANUP-IGNORE: Required child event forwarding precedes this button's distinct active-only animation policy.
     }
@@ -207,7 +192,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Decorated<'_, Message> 
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        self.child.as_widget_mut().update(
+        self.child.update(
             &mut tree.children[0],
             event,
             layout,
@@ -240,7 +225,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Decorated<'_, Message> 
         viewport: &Rectangle,
         renderer: &iced::Renderer,
     ) -> mouse::Interaction {
-        self.child.as_widget().mouse_interaction(
+        self.child.mouse_interaction(
             &tree.children[0],
             layout,
             cursor,
@@ -259,7 +244,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Decorated<'_, Message> 
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        self.child.as_widget().draw(
+        self.child.draw(
             &tree.children[0],
             renderer,
             theme,
@@ -286,28 +271,10 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Decorated<'_, Message> 
         };
         if reporting {
             use iced::advanced::Renderer as _;
-            let status = if !self.enabled {
-                iced::widget::button::Status::Disabled
-            } else if cursor.is_over(layout.bounds()) {
-                iced::widget::button::Status::Hovered
-            } else {
-                iced::widget::button::Status::Active
-            };
-            let button_style = match self.activity {
-                Activity::Preparing => {
-                    crate::fluent_theme::button_workflow_preparing(theme, status)
-                }
-                Activity::Running if self.page != FeatureId::Annotate => {
-                    crate::fluent_theme::button_workflow_stop(theme, status)
-                }
-                _ => crate::fluent_theme::button_workflow_primary(theme, status),
-            };
-            let Some(iced::Background::Color(core)) = button_style.background else {
-                return;
-            };
+            let button_style = self.child.resolved_style(theme);
             crate::integration_control::primary_action_draw(
-                Composition::new(self.page, 0.0).stable_id(Region::PrimaryAction),
-                label(self.page, self.active),
+                self.frame_id,
+                self.label,
                 self.active,
                 theme.is_dark(),
                 state.phase,
@@ -316,7 +283,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Decorated<'_, Message> 
                 FRAME_INSET,
                 renderer.scale_factor().unwrap_or(1.0),
                 blue,
-                core,
+                button_style,
             );
         }
         if !self.active {
@@ -348,22 +315,30 @@ mod tests {
             (FeatureId::Live, "Start Live", "Stop Live"),
             (FeatureId::Annotate, "Save Annotations", "Save Annotations"),
         ] {
-            let idle_action = Action::new(page, false, Some(1), Some(2));
-            assert_eq!(idle_action.label, idle);
-            assert_eq!(idle_action.on_press, Some(1));
-            assert!(!idle_action.danger);
-            let active_action = Action::new(page, true, Some(1), Some(2));
-            assert_eq!(active_action.label, active);
-            assert_eq!(active_action.danger, page != FeatureId::Annotate);
-            assert_eq!(
-                active_action.on_press,
-                (page != FeatureId::Annotate).then_some(2)
-            );
-            assert!(
-                Action::new(page, true, Some(1), None::<i32>)
-                    .on_press
-                    .is_none()
-            );
+            use crate::fluent_theme::{button_danger, button_primary, button_workflow_preparing};
+            for activity in [Activity::Idle, Activity::Preparing, Activity::Running] {
+                let running = activity != Activity::Idle;
+                let save = page == FeatureId::Annotate;
+                let role: fn(&Theme, Status) -> Style = if !running || save {
+                    button_primary
+                } else if activity == Activity::Preparing {
+                    button_workflow_preparing
+                } else {
+                    button_danger
+                };
+                for admitted in [false, true] {
+                    let action = Action::new(page, activity, admitted.then_some(1), admitted.then_some(2));
+                    assert_eq!(action.label, if running { active } else { idle });
+                    assert_eq!(action.verb, if save { "save" } else if running { "stop" } else { "start" });
+                    assert_eq!(action.on_press, (admitted && !(running && save)).then_some(if running { 2 } else { 1 }));
+                    for dark in [false, true] {
+                        let theme = crate::fluent_theme::app_theme(dark);
+                        for status in [Status::Active, Status::Hovered, Status::Pressed, Status::Disabled] {
+                            assert_eq!((action.style)(&theme, status), role(&theme, status));
+                        }
+                    }
+                }
+            }
         }
     }
     #[test]
@@ -377,6 +352,37 @@ mod tests {
             Some("wgpu"),
         ))
         .expect("workflow input requires the container renderer");
+        let mut stop = Action::new(FeatureId::Validate, Activity::Running, Some(1), Some(2))
+            .button("validate.primary");
+        let mut tree = widget::Tree::empty();
+        tree.diff(&mut stop as &mut dyn Widget<i32, Theme, iced::Renderer>);
+        let size = Size::new(200.0, 46.0);
+        let node = stop.layout(&mut tree, &renderer, &layout::Limits::new(size, size));
+        let layout = Layout::new(&node);
+        let cursor = mouse::Cursor::Available(layout.bounds().center());
+        let redraw = Event::Window(iced::window::Event::RedrawRequested(iced::time::Instant::now()));
+        let mut received = Vec::new();
+        for (event, status) in [
+            (None, Status::Disabled),
+            (Some(redraw.clone()), Status::Hovered),
+            (Some(Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))), Status::Hovered),
+            (Some(redraw.clone()), Status::Pressed),
+            (Some(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))), Status::Pressed),
+            (Some(redraw), Status::Hovered),
+        ] {
+            if let Some(event) = event {
+                stop.update(
+                    &mut tree, &event, layout, cursor, &renderer,
+                    &mut Shell::new(&iced::window::Headless, iced_runtime::core::shell::Waker::noop(), &mut received),
+                    &layout.bounds(),
+                );
+            }
+            for dark in [false, true] {
+                let theme = crate::fluent_theme::app_theme(dark);
+                assert_eq!(stop.resolved_style(&theme), crate::fluent_theme::button_danger(&theme, status));
+            }
+        }
+        assert_eq!(received, [2]);
         let mut cache = iced_runtime::user_interface::Cache::default();
         let mut send = |activity, enabled: bool, focus: Option<&'static str>, events: &[Event]| {
             let mut ui = UserInterface::build(

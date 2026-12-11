@@ -449,14 +449,14 @@ function canvasPixelBounds(canvas, cssBounds, control) {
 export function mmltkIntegrationPrimaryAction(control, label, active, dark, facts) {
   const owner = integrationState;
   if (!owner || !integrationDriver) return 0;
-  if (facts.length !== 19 || !facts.every(Number.isFinite) || facts[2] <= 20 || facts[3] <= 20 || facts[8] <= 0 || facts[13] < 0 || facts[17] <= facts[18]/2 || facts[18] <= 0) return 0;
+  if (facts.length !== 25 || !facts.every(Number.isFinite) || facts[2] <= 20 || facts[3] < 46 || facts[8] <= 0 || facts[13] <= 0 || facts[17] <= facts[18]/2 || facts[18] <= 0) return 0;
   let state = owner.primaryActions.get(control);
   if (!state || state.label !== label || state.active !== active || state.dark !== dark ||
       state.latest[2] !== facts[2] || state.latest[3] !== facts[3] || state.latest[8] !== facts[8] ||
-      facts.slice(10).some((value,index) => state.latest[10+index] !== value)) {
+      facts.some((value,index) => index >= 10 && state.latest[index] !== value)) {
     if (!state && owner.primaryActions.size === 6) return 0;
-    state = {label, active, dark, captures: 0, attempts: 0, phase: undefined,
-      latest: new Float64Array(19), input: owner.primaryInput, request: undefined};
+    state = {label, active, dark, captures: 0, attempts: 0, firstContour: undefined,
+      latest: new Float64Array(facts.length), input: owner.primaryInput, request: undefined};
     owner.primaryActions.set(control, state);
   }
   // Layout/viewport facts are only an invalidation key, never canvas positions.
@@ -465,12 +465,12 @@ export function mmltkIntegrationPrimaryAction(control, label, active, dark, fact
   for (let index = 0; index < 9; ++index) changed ||= state.latest[index] !== facts[index];
   if (state.completed && !state.notified) changed ||= !sameGeometry(state.completed.geometry, canvasGeometry());
   if (changed) {
-    if (state.completed && !state.notified) { state.captures = 0; state.phase = undefined; }
+    if (state.completed && !state.notified) { state.captures = 0; state.firstContour = undefined; }
     state.request = undefined; state.completed = undefined; state.attempts = 0; state.input = owner.primaryInput;
   }
   state.latest.set(facts);
   if (state.captures >= (active ? 2 : 1) || state.attempts >= 32 || state.request) return 0;
-  if (active && state.phase !== undefined && ((facts[9] - state.phase + 1) % 1) < 0.025) return 0;
+  if (state.firstContour && !primarySegmentsMoved(facts[9], state.firstContour.phase)) return 0;
   const token = ++owner.primarySequence;
   state.request = {token, input: owner.primaryInput, geometry: canvasGeometry(), bounds: undefined};
   ++state.attempts;
@@ -497,6 +497,52 @@ export function mmltkIntegrationPrimaryActionCurrent(control, token) {
   return current;
 }
 
+// Ten equally spaced dashes return to the same pixels every tenth of a turn.
+function primarySegmentsMoved(phase, previous) {
+  const turn = (phase - previous + 1) % 1, shift = turn % 0.1;
+  return turn >= 0.025 && turn < 0.25 && Math.min(shift, 0.1 - shift) >= 0.018;
+}
+
+// Rotate the first sampled contour by the reported clockwise advance. Accept
+// the second raster only if it covers most of that distance in paint. An
+// unchanged ring or a few antialiased endpoints stay near the first contour.
+function primaryContourAdvanced(first, phase, ring) {
+  const samples = ring.length;
+  const shift = Math.round(((phase-first.phase+1)%1)*samples);
+  let expectedChanges = 0, differences = 0;
+  for (let i=0; i<samples; ++i) {
+    const rotated = first.ring[(i+samples-shift)%samples];
+    expectedChanges += Number(first.ring[i] !== rotated);
+    differences += Number(ring[i] !== rotated);
+  }
+  return expectedChanges > 0 && differences <= expectedChanges*0.4;
+}
+
+function rgbDistance(pixel, color) {
+  return Math.hypot(pixel[0]-color[0], pixel[1]-color[1], pixel[2]-color[2]);
+}
+
+// A backing pixel on the inner edge of the ordinary outline may contain
+// both outline and fill. Compare it with that entire range of AA colors.
+function primaryBandColors(facts) {
+  const rgb = offset => Array.from(facts.subarray(offset, offset+3), value => value*255);
+  const ink = rgb(10), fill = rgb(14), outline = rgb(19), focus = rgb(22);
+  const delta = outline.map((channel,i) => channel-fill[i]);
+  const lengthSquared = delta.reduce((sum, channel) => sum+channel*channel, 0);
+  const ordinary = pixel => {
+    const fraction = lengthSquared === 0 ? 0 : Math.max(0, Math.min(1,
+      ((pixel[0]-fill[0])*delta[0] + (pixel[1]-fill[1])*delta[1] + (pixel[2]-fill[2])*delta[2])/lengthSquared));
+    const edge = Math.hypot(pixel[0]-fill[0]-fraction*delta[0],
+      pixel[1]-fill[1]-fraction*delta[1], pixel[2]-fill[2]-fraction*delta[2]);
+    return Math.min(edge, rgbDistance(pixel,focus));
+  };
+  const painted = (pixel, backgroundDistance) => {
+    const distance = rgbDistance(pixel,ink);
+    return distance <= 65 && distance+2 < backgroundDistance;
+  };
+  return {ink, fill, outline, ordinary, painted};
+}
+
 export function mmltkIntegrationPrimaryActionMeasured(control, token, measured, callback) {
   if (!integrationState || !integrationDriver) { callback('invalidated', false); return; }
   const completed = integrationCompletion(callback), owner = integrationState;
@@ -511,8 +557,7 @@ export function mmltkIntegrationPrimaryActionMeasured(control, token, measured, 
   };
   if (!current()) { retire('invalidated'); return; }
   const facts = state.latest, inset = facts[13];
-  const [outerX, outerY, outerW, outerH, px, py, pw, ph, hx, hy, hw, hh] = measured;
-  const x = outerX + inset, y = outerY + inset, w = facts[2], h = facts[3];
+  const [outerX, outerY, outerW, outerH, x, y, w, h, clipX, clipY, clipW, clipH] = measured;
   const canvas = request.geometry.canvas;
   // The renderer's hint can remain at device scale while the application
   // changes UI scale. Measured widget positions are logical; convert them
@@ -520,12 +565,13 @@ export function mmltkIntegrationPrimaryActionMeasured(control, token, measured, 
   const scale = owner.primaryScale * canvas.width / request.geometry.css[2];
   const scaleY = owner.primaryScale * canvas.height / request.geometry.css[3];
   const contained = measured.length === 12 && Array.from(measured).every(Number.isFinite) &&
-    Math.abs(outerW-w-2*inset) < 0.01 && Math.abs(outerH-h-2*inset) < 0.01 &&
-    pw > 0 && ph > 0 && hw > 0 && hh > 0 && w > 0 && h > 0 &&
+    Math.abs(w-facts[2]) < 0.01 && Math.abs(h-facts[3]) < 0.01 && h >= 46 && outerH >= 48 &&
+    [x-outerX, y-outerY, outerX+outerW-x-w, outerY+outerH-y-h].every(edge => Math.abs(edge-inset) < 0.01) &&
+    clipW > 0 && clipH > 0 &&
     Number.isFinite(scale) && Number.isFinite(scaleY) && scale > 0 && scaleY > 0 &&
-    x >= Math.max(px,hx,0) && y >= Math.max(py,hy,0) &&
-    x+w <= Math.min(px+pw,hx+hw,canvas.width/scale) &&
-    y+h <= Math.min(py+ph,hy+hh,canvas.height/scaleY);
+    outerX >= Math.max(clipX,0) && outerY >= Math.max(clipY,0) &&
+    outerX+outerW <= Math.min(clipX+clipW,canvas.width/scale) &&
+    outerY+outerH <= Math.min(clipY+clipH,canvas.height/scaleY);
   if (!contained) { retire('invalidated'); return; }
   if (!request.bounds) {
     request.bounds = Float64Array.from(measured);
@@ -542,7 +588,10 @@ export function mmltkIntegrationPrimaryActionMeasured(control, token, measured, 
   // The final widget operation and this read run in the same browser turn.
   // Navigation, clipping, growth and programmatic scrolling cannot pair an
   // old position with a newly composited region.
-  const phase = facts[9], [red,green,blue] = facts.subarray(10,13);
+  const phase = facts[9];
+  if (state.firstContour && !primarySegmentsMoved(phase,state.firstContour.phase)) {
+    retire('retry'); return;
+  }
   const draw = state;
   try {
       const snapshot = canvasSnapshot(canvas);
@@ -552,7 +601,8 @@ export function mmltkIntegrationPrimaryActionMeasured(control, token, measured, 
         return pixels.data.subarray((iy*pixels.width+ix)*4,(iy*pixels.width+ix)*4+3);
       };
       const core = at(6, h/2);
-      const coreCorrect = facts.slice(14,17).every((value,index) => Math.abs(core[index]-value*255) <= 12);
+      const colors = primaryBandColors(facts);
+      const coreCorrect = rgbDistance(core, colors.fill) <= 6;
       const corner = facts[17], band = facts[18], halfBand = band/2;
       const straight = [w-2*corner, h-2*corner], radius = corner-halfBand, arc = Math.PI*radius/2;
       const perimeter = 2*(straight[0]+straight[1])+4*arc;
@@ -570,19 +620,21 @@ export function mmltkIntegrationPrimaryActionMeasured(control, token, measured, 
         }
         return [corner,halfBand,0,-1];
       };
-      const samples = 400, ring = [], expected = [red*255,green*255,blue*255];
-      let mismatch = 0, compared = 0, bandLeaks = 0;
+      const samples = 400, ring = new Uint8Array(samples);
+      let mismatch = 0, compared = 0, bandLeaks = 0, paintedSamples = 0;
       for (let index=0;index<samples;++index) {
         const fraction = (index+0.5)/samples, [px,py,nx,ny] = point(fraction*perimeter);
         const pixel = at(px,py), inner = at(px-nx*3,py-ny*3);
-        bandLeaks += Number(Math.hypot(...expected.map((channel,i)=>channel-inner[i])) < 95);
-        const isBlue = Math.hypot(...expected.map((channel,i)=>channel-pixel[i])) < 95;
-        ring.push(isBlue);
+        bandLeaks += Number(colors.painted(inner, colors.ordinary(inner)));
+        const ordinary = colors.ordinary(pixel);
+        const isBlue = colors.painted(pixel, ordinary);
+        paintedSamples += Number(isBlue);
+        ring[index] = Number(isBlue);
         const within = ((fraction-phase)%0.1+0.1)%0.1;
         // Ignore AA and a single compositor-frame ambiguity at a moving end.
-        if (Math.min(within, Math.abs(within-0.05), 0.1-within)*perimeter > 3) {
+        if (!draw.active || Math.min(within, Math.abs(within-0.05), 0.1-within)*perimeter > 3) {
           ++compared;
-          mismatch += Number(isBlue !== (draw.active && within < 0.05));
+          mismatch += Number(draw.active && within < 0.05 ? !isBlue : isBlue || ordinary > 18);
         }
       }
       let segments = 0;
@@ -593,10 +645,12 @@ export function mmltkIntegrationPrimaryActionMeasured(control, token, measured, 
         while (length<samples && ring[(i+length)%samples]) ++length;
         lengths.push(length);
       }
-      const valid = coreCorrect && bandLeaks===0 && (draw.active ? segments===10 && lengths.every(length=>length>=15 && length<=25) && mismatch<=compared*0.12 : segments===0);
+      const moved = !state.firstContour || primaryContourAdvanced(state.firstContour, phase, ring);
+      const valid = moved && coreCorrect && bandLeaks===0 && mismatch<=compared*0.12 &&
+        (draw.active ? segments===10 && lengths.every(length=>length>=15 && length<=25) : paintedSamples===0);
       if (!valid) {
         report({event:'integration.primary_action.rejected',control,detail:'primary action canvas mismatch',label:draw.label,
-          active:draw.active,dark:draw.dark,segments,lengths,core:Array.from(core),mismatch,compared,band_leaks:bandLeaks,phase,
+          active:draw.active,dark:draw.dark,segments,lengths,core:Array.from(core),mismatch,compared,band_leaks:bandLeaks,phase,moved,
           scale,scale_y:scaleY,ui_scale:owner.primaryScale,draw_scale:facts[8],
           screen_bounds:[x,y,w,h],draw_bounds:Array.from(facts.subarray(0,8)),measured_bounds:Array.from(measured),
           edge_pixels:[[w/2,1.5],[w-1.5,h/2],[w/2,h-1.5],[1.5,h/2]].map(([px,py])=>Array.from(at(px,py))),
@@ -605,8 +659,10 @@ export function mmltkIntegrationPrimaryActionMeasured(control, token, measured, 
         return;
       }
       report({event:'integration.primary_action.pixels',control,label:draw.label,active:draw.active,dark:draw.dark,phase,
-        segments,lengths,core:Array.from(core),mismatch,compared,band_leaks:bandLeaks,width:w,height:h,scale,scale_y:scaleY,blue:expected,screen_bounds:[x,y,w,h]});
-      state.phase = phase;
+        segments,lengths,core:Array.from(core),mismatch,compared,band_leaks:bandLeaks,width:w,height:h,scale,scale_y:scaleY,
+        blue:colors.ink,fill:colors.fill,outline:colors.outline,screen_bounds:[x,y,w,h],
+        frame_bounds:[outerX,outerY,outerW,outerH],clip_bounds:[clipX,clipY,clipW,clipH]});
+      state.firstContour = state.active && state.captures === 0 ? {phase, ring} : undefined;
       ++state.captures;
       state.completed = request;
       retire(state.captures >= (state.active ? 2 : 1) ? 'observed' : 'retry');

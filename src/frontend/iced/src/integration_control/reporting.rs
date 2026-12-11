@@ -13,6 +13,7 @@ use crate::integration_control::{
 };
 use crate::view::explore;
 use crate::view_model::ApplicationModel;
+use iced::advanced::widget::{self, Id, Operation, operation::Outcome};
 use iced::Rectangle;
 use std::cell::RefCell;
 
@@ -29,13 +30,16 @@ pub(crate) fn primary_action_draw(
     inset: f32,
     scale: f32,
     blue: iced::Color,
-    core: iced::Color,
+    style: iced::widget::button::Style,
 ) {
     if !reporting_enabled() {
         return;
     }
     #[cfg(target_arch = "wasm32")]
     {
+        let Some(iced::Background::Color(core)) = style.background else {
+            return;
+        };
         let token = primary_action_js(
             control,
             label,
@@ -61,6 +65,12 @@ pub(crate) fn primary_action_draw(
                 f64::from(core.b),
                 f64::from(crate::fluent_theme::CONTROL_RADIUS),
                 f64::from(crate::fluent_theme::ACTIVE_BORDER_WIDTH),
+                f64::from(style.border.color.r),
+                f64::from(style.border.color.g),
+                f64::from(style.border.color.b),
+                f64::from(style.text_color.r),
+                f64::from(style.text_color.g),
+                f64::from(style.text_color.b),
             ],
         );
         if token != 0
@@ -75,7 +85,7 @@ pub(crate) fn primary_action_draw(
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = (
-        control, label, active, dark, phase, bounds, viewport, inset, scale, blue, core,
+        control, label, active, dark, phase, bounds, viewport, inset, scale, blue, style,
     );
 }
 
@@ -267,6 +277,47 @@ pub(super) struct Owner {
     state: RefCell<Option<State>>,
 }
 
+// The frame and its first child (the concrete button) share local coordinates.
+// FindControl translates the actual mounted button through every scroll ancestor.
+struct PrimaryActionBounds {
+    frame_id: Id,
+    frame: Option<Rectangle>,
+    child: Option<(Id, Rectangle)>,
+}
+
+impl Operation<[Rectangle; 3]> for PrimaryActionBounds {
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&self.frame_id) {
+            self.frame = Some(bounds);
+        } else if self.frame.is_some() && self.child.is_none() {
+            self.child = id.map(|id| (id.clone(), bounds));
+        }
+    }
+
+    fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation<[Rectangle; 3]>)) {
+        if self.child.is_none() {
+            visit(self);
+            if self.child.is_none() {
+                self.frame = None;
+            }
+        }
+    }
+
+    fn finish(&self) -> Outcome<[Rectangle; 3]> {
+        let (Some(frame), Some((button_id, button))) = (self.frame, &self.child) else {
+            return Outcome::Some(Default::default());
+        };
+        let origin = frame.position() - button.position();
+        let find = crate::view::shared::scroll::FindControl::new(button_id.clone());
+        Outcome::Chain(Box::new(widget::operation::map(find, move |bounds| {
+            bounds.map_or_else(Default::default, |bounds| {
+                let outer = Rectangle::new(bounds.target.position() + origin, frame.size());
+                [outer, bounds.target, bounds.viewport().unwrap_or_default()]
+            })
+        })))
+    }
+}
+
 impl Owner {
     pub(super) fn new() -> Self {
         Self {
@@ -318,24 +369,18 @@ impl Owner {
                 .iter_mut()
                 .filter_map(Option::take)
                 .map(|(control, token)| {
-                    super::widget_ops::measure_control(control.clone().into()).map(move |bounds| {
+                    widget::operate(PrimaryActionBounds {
+                        frame_id: control.clone().into(),
+                        frame: None,
+                        child: None,
+                    }).map(move |bounds| {
                         crate::message::Message::Integration(super::Message::Scoped {
                             generation,
                             receipt: None,
                             message: Box::new(super::Message::PrimaryActionMeasured {
                                 control: control.clone(),
                                 token,
-                                bounds: bounds.map_or_else(Default::default, |bounds| {
-                                    [
-                                        bounds.target,
-                                        bounds
-                                            .named_clip(crate::view::PAGE_SCROLL_ID)
-                                            .unwrap_or_default(),
-                                        bounds
-                                            .named_clip(crate::view::HORIZONTAL_SCROLL_ID)
-                                            .unwrap_or_default(),
-                                    ]
-                                }),
+                                bounds,
                             }),
                         })
                     })

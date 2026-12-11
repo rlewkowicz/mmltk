@@ -922,16 +922,24 @@ test('superseded numeric delivery settles the old request and dispatch failure s
   assert.deepEqual(current, [false]);
 });
 
-// Local draw coordinates deliberately remain below the canvas. Only the
-// measured outer frame is permitted to place this action's pixel probe.
-function primaryFacts(phase = 0, scale = 1) {
-  return [451, 801, 200, 46, 300, 600, 640, 480, scale, phase, 0, 0.4, 1, 1, 53/255, 102/255, 140/255, 4, 2];
+// Local draw coordinates deliberately remain below the canvas. The measured
+// button and its enclosing frame place this action's pixel probe.
+const primaryPaint = {
+  light: {start:[53,102,140], stop:[197,15,31], save:[232,235,232], outline:[115,130,141],
+    preparing:[255,249,245], warning:[247,99,12], ink:[205,210,217], disabledText:[112,123,131]},
+  dark: {start:[56,106,145], stop:[197,15,31], save:[38,49,60], outline:[130,149,166],
+    preparing:[74,30,4], warning:[250,160,107], ink:[224,236,248], disabledText:[141,155,168]},
+};
+function primaryFacts(phase = 0, scale = 1, fill = primaryPaint.light.start, outline = fill,
+    ink = primaryPaint.light.ink, foreground = [255,255,255]) {
+  const rgb = color => color.map(channel => channel/255);
+  return [451, 801, 200, 46, 300, 600, 640, 480, scale, phase, ...rgb(ink), 1, ...rgb(fill), 4, 2, ...rgb(outline), ...rgb(foreground)];
 }
-function primaryBounds(x = 10, y = 100) {
-  return [x, y, 202, 48, 0, 52, 640, 428, 0, 0, 640, 480];
+function primaryBounds(x = 10, y = 100, height = 46, width = 200) {
+  return [x, y, width+2, height+2, x+1, y+1, width, height, 0, 52, 640, 428];
 }
-function primaryCapture(f, control, label, active, facts, bounds = primaryBounds()) {
-  const token = browser.mmltkIntegrationPrimaryAction(control, label, active, false, facts);
+function primaryCapture(f, control, label, active, facts, bounds = primaryBounds(), dark = false) {
+  const token = browser.mmltkIntegrationPrimaryAction(control, label, active, dark, facts);
   assert.ok(token > 0);
   const outcomes = [];
   const complete = (outcome, executing) => outcomes.push([outcome, executing]);
@@ -944,9 +952,9 @@ function primaryCapture(f, control, label, active, facts, bounds = primaryBounds
 
 // Paint a synthetic stroked rounded path at screen coordinates. This fixture
 // supplies pixels, independently of the adapter's 400 perimeter sample sites.
-function primaryRaster(f, phase, active = true, scale = 1, save = false) {
+function primaryRaster(f, phase, scale, fill, outline, ink, pattern = 'segments', width = 200) {
   const points = [], pixels = new Map(), radius = 3;
-  for (const [cx, cy, start] of [[196,4,-Math.PI/2], [196,42,0], [4,42,Math.PI/2], [4,4,Math.PI]]) {
+  for (const [cx, cy, start] of [[width-4,4,-Math.PI/2], [width-4,42,0], [4,42,Math.PI/2], [4,4,Math.PI]]) {
     for (let index = 0; index <= 64; ++index) {
       const angle = start + index * Math.PI / 128;
       points.push([cx + radius * Math.cos(angle), cy + radius * Math.sin(angle)]);
@@ -954,27 +962,34 @@ function primaryRaster(f, phase, active = true, scale = 1, save = false) {
   }
   const lengths = points.map((point, index) => Math.hypot(point[0]-points[(index+1)%points.length][0], point[1]-points[(index+1)%points.length][1]));
   const perimeter = lengths.reduce((total, length) => total+length, 0);
-  // The closed path starts at the top-right corner, 192px after the action's
-  // top-left tangent; this offset aligns the supplied component phase.
-  let travelled = 192;
+  // Start at the top-right corner, one straight edge after the top-left tangent.
+  let travelled = width-8;
   for (let index = 0; index < points.length; ++index) {
     const [x,y] = points[index], [nextX,nextY] = points[(index+1)%points.length];
     const length = lengths[index], steps = Math.ceil(length * scale * 4);
     for (let step = 0; step < steps; ++step) {
       const fraction = step / steps, distance = travelled + fraction * length;
-      const blue = active && ((distance/perimeter-phase)%0.1+0.1)%0.1 < 0.05;
+      const position = ((distance/perimeter-phase)%1+1)%1;
+      const blue = pattern === 'solid' || (pattern !== 'idle' && position%0.1 < 0.05 && !(pattern === 'missing' && position < 0.1));
       if (!blue) continue;
       const px = (11+x+(nextX-x)*fraction)*scale, py = (101+y+(nextY-y)*fraction)*scale;
       for (let row=Math.floor(py-1.4*scale); row<=Math.ceil(py+1.4*scale); ++row) {
         for (let column=Math.floor(px-1.4*scale); column<=Math.ceil(px+1.4*scale); ++column) {
-          if (Math.hypot(column+0.5-px,row+0.5-py)<=1.4*scale) pixels.set(`${column},${row}`, [0,102,255,255]);
+          if (Math.hypot(column+0.5-px,row+0.5-py)<=1.4*scale) pixels.set(`${column},${row}`, [...ink,255]);
         }
       }
     }
     travelled += length;
   }
-  const core = [53,102,140,255];
-  f.sampling.raster = (x,y) => pixels.get(`${x},${y}`) ?? core;
+  f.sampling.raster = (x,y) => {
+    const segment = pixels.get(`${x},${y}`);
+    if (segment) return segment;
+    const dx = Math.abs((x+0.5)/scale-11-width/2)-(width/2-4), dy = Math.abs((y+0.5)/scale-124)-19;
+    const inset = 4 - Math.hypot(Math.max(0,dx),Math.max(0,dy)) - Math.min(Math.max(dx,dy),0);
+    if (pattern === 'bleed' && inset >= 3 && inset <= 5) return [...ink,255];
+    const coverage = Math.max(0,Math.min(1,(1-inset)*scale+0.5));
+    return [...fill.map((channel,i) => Math.round(channel+coverage*(outline[i]-channel))),255];
+  };
 }
 
 test('primary action evidence measures the revealed inner frame and bounds all six idle receipts', t => {
@@ -999,27 +1014,46 @@ test('primary action evidence measures the revealed inner frame and bounds all s
   assert.deepEqual(f.reports.filter(report => report.event === 'integration.primary_action.pixels').map(report => report.height),[46,46,46,46,46,46]);
 });
 
-test('primary active evidence retains actual theme, ten segments, moving phases and two-capture limit', t => {
-  const f = canvasFixture(t, true);
-  for (const phase of [0,0.05]) {
-    primaryRaster(f,phase);
-    const {token,outcomes} = primaryCapture(f,'export.primary','Stop Export',true,primaryFacts(phase));
-    assert.equal(outcomes.at(-1)[0], phase === 0 ? 'retry' : 'observed');
-    if (phase !== 0) assert.equal(browser.mmltkIntegrationPrimaryActionCurrent('export.primary',token),true);
+for (const [mode, paint] of Object.entries(primaryPaint)) {
+  for (const [role,label,scale] of [['stop','Stop Export',1], ['save','Save Annotations',2], ['preparing','Stop Live',1.5]]) {
+    test(`${label} ${role} retains its ${mode} core and moving segments at scale ${scale}`, t => {
+      const f = canvasFixture(t,true), dark = mode === 'dark';
+      f.canvas.width *= scale; f.canvas.height *= scale;
+      const control = role === 'save' ? 'annotation.save' : role === 'stop' ? 'export.primary' : 'live.primary';
+      const fill = paint[role], outline = role === 'save' ? paint.outline : role === 'preparing' ? paint.warning : fill;
+      const facts = phase => primaryFacts(phase,scale,fill,outline,paint.ink,role === 'save' ? paint.disabledText : [255,255,255]);
+      for (const phase of [0,0.05]) {
+        primaryRaster(f,phase,scale,fill,outline,paint.ink);
+        const {token,outcomes} = primaryCapture(f,control,label,true,facts(phase),primaryBounds(),dark);
+        assert.equal(outcomes.at(-1)[0],phase === 0 ? 'retry' : 'observed');
+        if (phase === 0) assert.equal(browser.mmltkIntegrationPrimaryAction(control,label,true,dark,facts(0.1)),0);
+        else assert.equal(browser.mmltkIntegrationPrimaryActionCurrent(control,token),true);
+      }
+      assert.equal(browser.mmltkIntegrationPrimaryAction(control,label,true,dark,facts(0.09)),0);
+      assert.equal(f.allocations.reads,2);
+      const reports = f.reports.filter(report => report.event === 'integration.primary_action.pixels');
+      assert.deepEqual(reports.map(report => report.phase),[0,0.05]);
+      for (const report of reports) {
+        assert.deepEqual(report.core,fill);
+        assert.equal(report.label,label);
+        assert.equal(report.dark,dark);
+        assert.equal(report.segments,10);
+        assert.equal(report.band_leaks,0);
+      }
+    });
   }
-  assert.equal(browser.mmltkIntegrationPrimaryAction('export.primary','Stop Export',true,false,primaryFacts(0.1)),0);
-  assert.equal(f.allocations.reads,2);
-  const reports = f.reports.filter(report => report.event === 'integration.primary_action.pixels');
-  assert.equal(reports.length,2);
-  assert.ok(reports.every(report => report.segments === 10 && report.band_leaks === 0));
-  assert.deepEqual(reports.map(report => report.phase),[0,0.05]);
-});
+}
 
 test('primary measurements reject clipping and changed final geometry then retry after reveal', t => {
   const f = canvasFixture(t,true);
   f.sampling.pixel = () => [53,102,140,255];
   let facts = primaryFacts();
-  for (const bounds of [primaryBounds(10,470),primaryBounds(10,700),primaryBounds(-100,100)]) {
+  const mismatched = [[4,12],[5,103],[6,199],[7,45],[8,11],[9,101]].map(([index,value]) => {
+    const bounds = primaryBounds();
+    bounds[index] = value;
+    return bounds;
+  });
+  for (const bounds of [primaryBounds(10,470),primaryBounds(10,700),primaryBounds(-100,100),...mismatched]) {
     const token = browser.mmltkIntegrationPrimaryAction('train.primary','Start Training',false,false,facts);
     let outcome;
     browser.mmltkIntegrationPrimaryActionMeasured('train.primary',token,bounds,value => { outcome=value; });
@@ -1034,7 +1068,28 @@ test('primary measurements reject clipping and changed final geometry then retry
   const result = primaryCapture(f,'train.primary','Start Training',false,facts,primaryBounds(20,110));
   assert.equal(result.outcomes.at(-1)[0],'observed');
   assert.deepEqual(f.sampling.lastRead,[21,111,200,46]);
+  facts[3] = 74;
+  const wrapped = primaryCapture(f,'train.primary','Start Training',false,facts,primaryBounds(20,110,74));
+  assert.equal(wrapped.outcomes.at(-1)[0],'observed');
+  assert.deepEqual(f.sampling.lastRead,[21,111,200,74]);
+  facts[3] = 45;
+  assert.equal(browser.mmltkIntegrationPrimaryAction('train.primary','Start Training',false,false,facts),0);
 });
+
+for (const [mode,hover,pressed] of [['light',[43,88,124],[35,74,105]], ['dark',[66,123,165],[48,92,127]]]) {
+  test(`primary pixels follow the held and released ${mode} button`, t => {
+    const f = canvasFixture(t,true), dark = mode === 'dark', control = 'train.primary', label = 'Start Training';
+    for (const fill of [hover,pressed,hover]) {
+      f.sampling.pixel = () => [...fill,255];
+      const {token,outcomes} = primaryCapture(f,control,label,false,
+        primaryFacts(0,1,fill,fill,primaryPaint[mode].ink),primaryBounds(),dark);
+      assert.equal(outcomes.at(-1)[0],'observed');
+      assert.equal(browser.mmltkIntegrationPrimaryActionCurrent(control,token),true);
+    }
+    assert.deepEqual(f.reports.filter(report => report.event === 'integration.primary_action.pixels').map(report => report.core),
+      [hover,pressed,hover]);
+  });
+}
 
 test('primary capture rejects stale callbacks after scroll, navigation, layout, resize and scale changes', t => {
   const f = canvasFixture(t,true);
@@ -1109,19 +1164,59 @@ test('primary mismatches have bounded retries and quiet reporting has no observa
   assert.deepEqual(f.frames,[]);
 });
 
-test('Save Annotations active perimeter evidence keeps its themed save-only core', t => {
-  const f=canvasFixture(t,true);
-  for (const phase of [0,0.05]) {
-    primaryRaster(f,phase,true,1,true);
-    const result=primaryCapture(f,'annotation.save','Save Annotations',true,primaryFacts(phase));
-    assert.equal(result.outcomes.at(-1)[0],phase === 0 ? 'retry' : 'observed');
+for (const [mode, paint] of Object.entries(primaryPaint)) {
+  test(`disabled idle action accepts ordinary ${mode} fill and outline and rejects a solid ring`, t => {
+    const f = canvasFixture(t,true), dark = mode === 'dark';
+    const facts = primaryFacts(0,1,paint.save,paint.outline,paint.ink,paint.disabledText);
+    for (const pattern of ['solid','idle']) {
+      primaryRaster(f,0,1,paint.save,paint.outline,paint.ink,pattern);
+      const result = primaryCapture(f,'annotation.save','Save Annotations',false,facts,primaryBounds(),dark);
+      assert.equal(result.outcomes.at(-1)[0],pattern === 'solid' ? 'retry' : 'observed');
+    }
+  });
+}
+
+test('active Stop rejects a wrong core, solid or missing segments, and paint inside the band', t => {
+  const f = canvasFixture(t,true), {stop,start,ink} = primaryPaint.light;
+  for (const [pattern,fill] of [['segments',start], ['solid',stop], ['idle',stop], ['missing',stop], ['bleed',stop]]) {
+    primaryRaster(f,0,1,fill,fill,ink,pattern);
+    const result = primaryCapture(f,'export.primary','Stop Export',true,primaryFacts(0,1,stop,stop,ink));
+    assert.equal(result.outcomes.at(-1)[0],'retry');
   }
-  const reports=f.reports.filter(report=>report.event === 'integration.primary_action.pixels');
-  assert.equal(reports.length,2);
-  for (const report of reports) {
-    assert.equal(report.label,'Save Annotations');
-    assert.deepEqual(report.core,[53,102,140]);
-  }
+  assert.equal(f.reports.some(report => report.event === 'integration.primary_action.pixels'),false);
+});
+
+test('second active receipt requires displaced pixels when two reported phases admit the same raster', t => {
+  const f = canvasFixture(t,true), {stop,ink} = primaryPaint.light, scale = 2, width = 150;
+  f.canvas.width *= scale; f.canvas.height *= scale;
+  const capture = (phase,control = 'export.primary',label = 'Stop Export') => {
+    const facts = primaryFacts(phase,scale,stop,stop,ink);
+    facts[2] = width;
+    return primaryCapture(f,control,label,true,facts,primaryBounds(10,100,46,width));
+  };
+  const paint = phase => primaryRaster(f,phase,scale,stop,stop,ink,'segments',width);
+  const accepted = control => f.reports.filter(report => report.control === control &&
+    report.event === 'integration.primary_action.pixels').map(report => report.phase);
+
+  // Each reported phase individually fits these same sampled dash endpoints.
+  paint(0.00925);
+  capture(0.1185,'validate.primary','Stop Validation');
+  assert.deepEqual(accepted('validate.primary'),[0.1185]);
+  capture(0);
+  assert.deepEqual(accepted('export.primary'),[0]);
+
+  const frozen = capture(0.1185);
+  assert.equal(frozen.outcomes.at(-1)[0],'retry');
+  assert.equal(browser.mmltkIntegrationPrimaryActionCurrent('export.primary',frozen.token),false);
+  paint(0.0099); // Less than one backing pixel of endpoint variation.
+  assert.equal(capture(0.1185).outcomes.at(-1)[0],'retry');
+  assert.deepEqual(accepted('export.primary'),[0]);
+
+  paint(0.05);
+  const advanced = capture(0.05);
+  assert.equal(advanced.outcomes.at(-1)[0],'observed');
+  assert.equal(browser.mmltkIntegrationPrimaryActionCurrent('export.primary',advanced.token),true);
+  assert.deepEqual(accepted('export.primary'),[0,0.05]);
 });
 
 test('workflow chart proof includes flat boundary curves and excludes neutral axes and side legends', t => {

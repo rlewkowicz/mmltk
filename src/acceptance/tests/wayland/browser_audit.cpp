@@ -39,6 +39,15 @@ extern "C" {
 #include "browser_audit.h"
 namespace mmltk::acceptance::wayland {
 namespace {
+auto measured_bounds(const nlohmann::json& record, const char* field) -> std::optional<BrowserAudit::Bounds> {
+ const auto value = record.find(field);
+ if (value == record.end() || !value->is_array() || value->size() != 4U ||
+     !std::ranges::all_of(*value, [](const nlohmann::json& number) { return number.is_number() && std::isfinite(number.get<double>()); }))
+  return std::nullopt;
+ const auto [x, y, width, height] = value->get<std::array<double, 4>>();
+ const BrowserAudit::Bounds bounds{x, y, width, height};
+ return bounds.valid() ? std::optional{bounds} : std::nullopt;
+}
 // Inspect terminal files in the packaged process's shared filesystem. Decoding
 // holds one reusable frame and packet regardless of recording duration.
 struct SavedVideoDecode final {
@@ -288,21 +297,10 @@ auto AtlasDrawAudit::stage(const nlohmann::json& record) -> void {
  clear_last_draw(record);
 }
 auto AtlasDrawAudit::visible(const nlohmann::json& record) -> bool {
- const auto rectangle = [&](const char* field) {
-  if (!record.contains(field) || !record[field].is_array() || record[field].size() != 4U) return std::optional<std::array<double, 4U>>{};
-  std::array<double, 4U> result{};
-  for (std::size_t i = 0U; i != result.size(); ++i) {
-   if (!record[field][i].is_number()) return std::optional<std::array<double, 4U>>{};
-   result[i] = record[field][i].get<double>();
-   if (!std::isfinite(result[i])) return std::optional<std::array<double, 4U>>{};
-  }
-  if (result[2] <= 0.0 || result[3] <= 0.0) return std::optional<std::array<double, 4U>>{};
-  return std::optional{result};
- };
- const auto image = rectangle("image"), clip = rectangle("clip"), bounds = rectangle("bounds");
- if (!image || !clip || !bounds || (*clip)[0] < 0.0 || (*clip)[1] < 0.0) return false;
- return std::max((*image)[0], (*clip)[0]) < std::min((*image)[0] + (*image)[2], (*clip)[0] + (*clip)[2]) &&
-        std::max((*image)[1], (*clip)[1]) < std::min((*image)[1] + (*image)[3], (*clip)[1] + (*clip)[3]);
+ const auto image = measured_bounds(record, "image"), clip = measured_bounds(record, "clip"), bounds = measured_bounds(record, "bounds");
+ if (!image || !clip || !bounds || clip->x < 0.0 || clip->y < 0.0) return false;
+ return std::max(image->x, clip->x) < std::min(image->x + image->width, clip->x + clip->width) &&
+        std::max(image->y, clip->y) < std::min(image->y + image->height, clip->y + clip->height);
 }
 auto AtlasDrawAudit::consume(const nlohmann::json& record) -> void {
  const std::string event = record.value("event", "");
@@ -1180,7 +1178,12 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
    if (control == "annotation.save") return {"Save Annotations", "Save Annotations"};
    return {};
   }();
-  if (labels.first.empty() || label != (active ? labels.second : labels.first) || std::abs(record.value("height", 0.0) - 46.0) > 0.01 || record.value("segments", -1) != (active ? 10 : 0) ||
+  const auto button = measured_bounds(record, "screen_bounds"), frame = measured_bounds(record, "frame_bounds"), clip = measured_bounds(record, "clip_bounds");
+  const bool geometry = button && frame && clip && button->height >= 46.0 && frame->height >= 48.0 && clip->contains(*frame, 0.0) &&
+                        std::abs(button->width - record.value("width", 0.0)) < 0.01 && std::abs(button->height - record.value("height", 0.0)) < 0.01 &&
+                        std::abs(button->x - frame->x - 1.0) < 0.01 && std::abs(button->y - frame->y - 1.0) < 0.01 &&
+                        std::abs(frame->x + frame->width - button->x - button->width - 1.0) < 0.01 && std::abs(frame->y + frame->height - button->y - button->height - 1.0) < 0.01;
+  if (labels.first.empty() || label != (active ? labels.second : labels.first) || !geometry || record.value("segments", -1) != (active ? 10 : 0) ||
       record.value("band_leaks", -1) != 0) {
    failed = true;
   } else {
@@ -2097,7 +2100,7 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
   const std::string action = primary_action(page);
   const Bounds* const action_bounds = page_bound(page, action);
   const Bounds* const setup_bounds = page_bound(page, "workflow.setup");
-  return action_bounds != nullptr && setup_bounds != nullptr && std::abs(action_bounds->height - 48.0) < 0.01 && std::abs(action_bounds->width - (setup_bounds->width - 20.0)) < 1.0;
+  return action_bounds != nullptr && setup_bounds != nullptr && action_bounds->height >= 48.0 && std::abs(action_bounds->width - (setup_bounds->width - 20.0)) < 1.0;
  });
  const bool primary_card_gaps = [&] {
   const auto gap = [&page_bound, &primary_action](const std::string_view page, const std::string_view card) -> std::optional<double> {

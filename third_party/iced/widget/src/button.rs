@@ -123,6 +123,12 @@ where
         self
     }
 
+    /// Resolve the appearance used by the current draw, including the state
+    /// before the first redraw has supplied a status.
+    pub fn resolved_style(&self, theme: &Theme) -> Style {
+        theme.style(&self.class, self.status.unwrap_or(Status::Disabled))
+    }
+
         #[cfg(feature = "advanced")]
     #[must_use]
     pub fn class(mut self, class: impl Into<Theme::Class<'a>>) -> Self {
@@ -343,7 +349,7 @@ where
     ) {
         let bounds = layout.bounds();
         let content_layout = layout.children().next().unwrap();
-        let style = theme.style(&self.class, self.status.unwrap_or(Status::Disabled));
+        let style = self.resolved_style(theme);
 
         if style.background.is_some() || style.border.width > 0.0 || style.shadow.color.a > 0.0 {
             renderer.fill_quad(
