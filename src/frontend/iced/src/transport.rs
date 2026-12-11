@@ -482,18 +482,40 @@ impl iced::futures::Stream for SocketEvents {
 
 #[cfg(any(target_arch = "wasm32", test))]
 impl Connection {
-    pub(crate) fn canvas_presented(&mut self, peer: u64, session: u64, revision: u64, stamp: u64,
-                                   texture: u64, first: u64, last: u64, scope_and_quality: u64) -> bool {
+    pub(crate) fn canvas_presented(
+        &mut self,
+        peer: u64,
+        session: u64,
+        revision: u64,
+        stamp: u64,
+        texture: u64,
+        first: u64,
+        last: u64,
+        scope_and_quality: u64,
+    ) -> bool {
         use crate::generated::LivePresentationStatus::*;
         // Native CompositorTypes.h owns the platform callback values.
         let status = match scope_and_quality as u8 {
-            0 => Presented, 1 => Estimated, 2 => Discarded, 3 => Unmatched,
-            4 => UnsupportedClock, 5 => Lost, 6 => Hidden, _ => return false,
+            0 => Presented,
+            1 => Estimated,
+            2 => Discarded,
+            3 => Unmatched,
+            4 => UnsupportedClock,
+            5 => Lost,
+            6 => Hidden,
+            _ => return false,
         };
         let matched = matches!(status, Presented | Estimated) && stamp != 0;
         self.observe_presentation(crate::generated::LivePresentationFeedback {
-            capturesession: session, productrevision: revision, monotonicns: stamp, status, peerepoch: peer,
-            texture, firstobservedns: first, lastobservedns: last, surface: (scope_and_quality >> 8) as u32,
+            capturesession: session,
+            productrevision: revision,
+            monotonicns: stamp,
+            status,
+            peerepoch: peer,
+            texture,
+            firstobservedns: first,
+            lastobservedns: last,
+            surface: (scope_and_quality >> 8) as u32,
         }) && matched
     }
 }
@@ -502,7 +524,10 @@ impl Connection {
 #[wasm_bindgen::prelude::wasm_bindgen(module = "/src/presentation_surface/graphics.mjs")]
 extern "C" {
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = bindWorkspaceReceipts)]
-    fn bind_workspace_receipts(presentation: &js_sys::Function, departure: &js_sys::Function) -> js_sys::Function;
+    fn bind_workspace_receipts(
+        presentation: &js_sys::Function,
+        departure: &js_sys::Function,
+    ) -> js_sys::Function;
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -529,7 +554,8 @@ struct Socket {
     socket: WorkspaceSocket,
     writable: wasm_bindgen::closure::Closure<dyn FnMut()>,
     stop_receipts: js_sys::Function,
-    _presentation: wasm_bindgen::closure::Closure<dyn FnMut(u64, u64, u64, u64, u64, u64, u64, u64) -> bool>,
+    _presentation:
+        wasm_bindgen::closure::Closure<dyn FnMut(u64, u64, u64, u64, u64, u64, u64, u64) -> bool>,
     _departure: wasm_bindgen::closure::Closure<dyn FnMut(u64, u64, u64, u32)>,
     _open: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
     _message: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::MessageEvent)>,
@@ -584,17 +610,31 @@ impl Socket {
         socket.set_onerror(Some(error.as_ref().unchecked_ref()));
         socket.set_onclose(Some(close.as_ref().unchecked_ref()));
         let mut physical = connection.clone();
-        let presentation = Closure::wrap(Box::new(move |peer, session, revision, stamp, texture, first, last, scope| {
-            physical.canvas_presented(peer, session, revision, stamp, texture, first, last, scope)
-        }) as Box<dyn FnMut(u64, u64, u64, u64, u64, u64, u64, u64) -> bool>);
+        let presentation = Closure::wrap(Box::new(
+            move |peer, session, revision, stamp, texture, first, last, scope| {
+                physical
+                    .canvas_presented(peer, session, revision, stamp, texture, first, last, scope)
+            },
+        )
+            as Box<dyn FnMut(u64, u64, u64, u64, u64, u64, u64, u64) -> bool>);
         let mut retired = connection.clone();
         let departure = Closure::wrap(Box::new(move |peer, session, revision, surface| {
             retired.observe_presentation(crate::generated::LivePresentationFeedback {
-                capturesession: session, productrevision: revision, monotonicns: 0, status: crate::generated::LivePresentationStatus::Hidden,
-                peerepoch: peer, texture: 0, firstobservedns: 0, lastobservedns: 0, surface,
+                capturesession: session,
+                productrevision: revision,
+                monotonicns: 0,
+                status: crate::generated::LivePresentationStatus::Hidden,
+                peerepoch: peer,
+                texture: 0,
+                firstobservedns: 0,
+                lastobservedns: 0,
+                surface,
             });
         }) as Box<dyn FnMut(u64, u64, u64, u32)>);
-        let stop_receipts = bind_workspace_receipts(presentation.as_ref().unchecked_ref(), departure.as_ref().unchecked_ref());
+        let stop_receipts = bind_workspace_receipts(
+            presentation.as_ref().unchecked_ref(),
+            departure.as_ref().unchecked_ref(),
+        );
         Ok((
             Self {
                 socket: socket.unchecked_into(),
@@ -705,24 +745,29 @@ mod tests {
         let buffered = Cell::new(0_u32);
         let armed = Cell::new(None);
         let flush = |sent: &mut Vec<Vec<u8>>| {
-            events.flush(
-                &worker,
-                || buffered.get(),
-                |bytes| {
-                    buffered.set(buffered.get() + bytes.len() as u32);
-                    sent.push(bytes.to_vec());
-                    Ok(())
-                },
-                |threshold| {
-                    assert!(armed.replace(Some(threshold)).is_none());
-                    Ok(())
-                },
-            ).unwrap();
+            events
+                .flush(
+                    &worker,
+                    || buffered.get(),
+                    |bytes| {
+                        buffered.set(buffered.get() + bytes.len() as u32);
+                        sent.push(bytes.to_vec());
+                        Ok(())
+                    },
+                    |threshold| {
+                        assert!(armed.replace(Some(threshold)).is_none());
+                        Ok(())
+                    },
+                )
+                .unwrap();
         };
         // Drive the browser boundary separately from polling the worker. Posting
         // a task on arm and acknowledging bytes both use this same one-shot.
         let deliver_writable = || {
-            if armed.get().is_some_and(|threshold| buffered.get() <= threshold) {
+            if armed
+                .get()
+                .is_some_and(|threshold| buffered.get() <= threshold)
+            {
                 armed.set(None);
                 events.writable();
                 true
@@ -731,14 +776,16 @@ mod tests {
             }
         };
         let enqueue = |producer: &mut Connection, indices: std::ops::RangeInclusive<u64>| {
-            indices.map(|index| {
-                let receipt = presentation_fixture(index);
-                assert!(producer.observe_presentation(receipt.clone()));
-                crate::generated::encode_live_ObservePresentation(receipt)
-                    .unwrap()
-                    .encode()
-                    .unwrap()
-            }).collect::<Vec<_>>()
+            indices
+                .map(|index| {
+                    let receipt = presentation_fixture(index);
+                    assert!(producer.observe_presentation(receipt.clone()));
+                    crate::generated::encode_live_ObservePresentation(receipt)
+                        .unwrap()
+                        .encode()
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
         };
 
         // One ImageBridge batch exceeds the wake channel. Nothing else is sent.
@@ -762,7 +809,9 @@ mod tests {
         let expected = enqueue(&mut producer, 33..=43);
         let mut sent = Vec::new();
         let mut ordinary = Vec::new();
-        buffered.set(PRESENTATION_BUFFER_LIMIT - crate::transport_connection::PRESENTATION_RECORD_BYTES);
+        buffered.set(
+            PRESENTATION_BUFFER_LIMIT - crate::transport_connection::PRESENTATION_RECORD_BYTES,
+        );
         for correlation in 1..=2 {
             let command = crate::generated::encode_annotation_Stop(correlation).record;
             ordinary.push(command.clone().encode().unwrap());
@@ -803,7 +852,9 @@ mod tests {
         assert_eq!(sent.as_slice(), &expected[..MAX_PRESENTATION_BURST]);
         assert!(deliver_writable());
         events.close("peer closed while draining".into());
-        assert!(matches!(next(), Some(SocketEvent::Closed(reason)) if reason == "peer closed while draining"));
+        assert!(
+            matches!(next(), Some(SocketEvent::Closed(reason)) if reason == "peer closed while draining")
+        );
         worker.close();
         assert!(!producer.observe_presentation(presentation_fixture(52)));
 

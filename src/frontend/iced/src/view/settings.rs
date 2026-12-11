@@ -204,7 +204,11 @@ pub fn update(state: &mut SettingsModel, message: Message) -> Result<Option<Outc
                 .map(|schedule| Some(Outcome::SettingsEdited(schedule)));
         }
         Message::TooltipDelayChanged(value) => {
-            if !state.draft.as_ref().is_some_and(|draft| draft.ui.showtooltips) {
+            if !state
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.ui.showtooltips)
+            {
                 return Ok(None);
             }
             return state
@@ -314,16 +318,33 @@ pub fn view<'a>(model: &'a ApplicationModel, state: &'a SettingsModel) -> Elemen
         "Appearance",
         column![
             controls::grid(140.0, 2)
-                .push(controls::toggle_cell(
-                    "Dark mode", ui.darkmode, edit_available, Message::DarkModeChanged,
-                ).id("settings.dark_mode"))
-                .push(controls::toggle_cell(
-                    "Show workspace FPS", ui.showworkspaceperformance, edit_available,
-                    Message::PerformanceChanged,
-                ).id("settings.show_fps"))
-                .push(controls::toggle_cell(
-                    "Tooltips", ui.showtooltips, edit_available, Message::TooltipsChanged,
-                ).id("settings.show_tooltips"))
+                .push(
+                    controls::toggle_cell(
+                        "Dark mode",
+                        ui.darkmode,
+                        edit_available,
+                        Message::DarkModeChanged,
+                    )
+                    .id("settings.dark_mode")
+                )
+                .push(
+                    controls::toggle_cell(
+                        "Show workspace FPS",
+                        ui.showworkspaceperformance,
+                        edit_available,
+                        Message::PerformanceChanged,
+                    )
+                    .id("settings.show_fps")
+                )
+                .push(
+                    controls::toggle_cell(
+                        "Tooltips",
+                        ui.showtooltips,
+                        edit_available,
+                        Message::TooltipsChanged,
+                    )
+                    .id("settings.show_tooltips")
+                )
                 .push(crate::view::modal::layer(delay_enabled, delay)),
             container(setting_control(
                 "settings.ui_scale",
@@ -427,9 +448,15 @@ pub fn view<'a>(model: &'a ApplicationModel, state: &'a SettingsModel) -> Elemen
     crate::view::shared::modal(
         "settings.modal",
         520.0,
-        column![text("Settings").size(22).font(crate::fluent_theme::HEADING_FONT), preferences, footer]
-            .spacing(10)
-            .height(Length::Fill.max(420.0)),
+        column![
+            text("Settings")
+                .size(22)
+                .font(crate::fluent_theme::HEADING_FONT),
+            preferences,
+            footer
+        ]
+        .spacing(10)
+        .height(Length::Fill.max(420.0)),
     )
 }
 
@@ -542,7 +569,11 @@ fn modal<'a>(title: &'a str, body: Element<'a, Message>) -> Element<'a, Message>
     crate::view::shared::modal(
         "settings.modal",
         520.0,
-        column![text(title).size(22).font(crate::fluent_theme::HEADING_FONT), body].spacing(16),
+        column![
+            text(title).size(22).font(crate::fluent_theme::HEADING_FONT),
+            body
+        ]
+        .spacing(16),
     )
 }
 
@@ -640,12 +671,25 @@ mod tests {
         assert_eq!(component.draft().unwrap().ui.tooltipdelayms, 1000);
         component.update(Message::TooltipDelayChanged(0)).unwrap();
         component.update(Message::TooltipsChanged(false)).unwrap();
-        assert!(component.update(Message::TooltipDelayChanged(95)).unwrap().is_none());
+        assert!(
+            component
+                .update(Message::TooltipDelayChanged(95))
+                .unwrap()
+                .is_none()
+        );
         let mut saved = defaults.clone();
         saved.settingsstate.ui = component.draft().unwrap().ui.clone();
         let edits = component.state_mut().take_request([true; 3]).unwrap();
-        assert!(edits.updates.contains(&crate::generated::update_uitooltipdelayms(0)));
-        assert!(edits.updates.contains(&crate::generated::update_uishowtooltips(false)));
+        assert!(
+            edits
+                .updates
+                .contains(&crate::generated::update_uitooltipdelayms(0))
+        );
+        assert!(
+            edits
+                .updates
+                .contains(&crate::generated::update_uishowtooltips(false))
+        );
         component.settle_success(&saved);
         component.update(Message::TooltipsChanged(true)).unwrap();
         assert_eq!(component.draft().unwrap().ui.tooltipdelayms, 0);

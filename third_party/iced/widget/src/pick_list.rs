@@ -123,7 +123,7 @@ where
         let mut width = 0.0_f32;
         for (option, paragraph) in options.iter().zip(&mut state.options) {
             let label = (self.to_string)(option);
-            paragraph.update(Text {
+            let _ = paragraph.update(Text {
                 content: &label,
                 ..option_text
             });

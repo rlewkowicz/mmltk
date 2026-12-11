@@ -82,7 +82,7 @@ struct ScreenCaptureOptions final {
  std::function<void()> changed;
  // Empty selects the desktop session bus. A private desktop can supply its own address.
  std::string bus_address;
- SourceArrivalListener arrival;
+ SourceArrivalListener arrival{};
 };
 // One authorized monitor and one owner thread. Start returns immediately. State/frame
 // changes wake the supplied listener; it must only signal its consumer. A zero sequence

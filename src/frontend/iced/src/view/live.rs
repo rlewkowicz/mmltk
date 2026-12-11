@@ -2602,9 +2602,15 @@ mod tests {
                 .update(&model, &mut page.settings, Message::Panel(Panel::Regions))
                 .unwrap();
             if zoom {
-                page.tree.input(&mut page.component.view(&model, &page.settings, Some(displayed), width),
-                    iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(iced::keyboard::Modifiers::CTRL)),
-                    |_| iced::Point::ORIGIN);
+                page.tree.input(
+                    &mut page
+                        .component
+                        .view(&model, &page.settings, Some(displayed), width),
+                    iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+                        iced::keyboard::Modifiers::CTRL,
+                    )),
+                    |_| iced::Point::ORIGIN,
+                );
                 input(
                     &mut page,
                     Mouse::WheelScrolled {
@@ -4020,9 +4026,23 @@ mod tests {
         snapshot.running = true;
         snapshot.performance.timing.displayframesbehind = Some(0);
         let running = tree.visit_width(timing.view(Some(&snapshot)), false, 190.0);
-        let labels = ["Time between frames", "Time before detect", "Time to detect", "Time to post process",
-            "Time to screen", "Frame budget post detect", "Frame budget post processing", "Frame budget post display", "Display frames behind"];
-        let visible: Vec<_> = running.labels.iter().map(String::as_str).filter(|label| labels.contains(label)).collect();
+        let labels = [
+            "Time between frames",
+            "Time before detect",
+            "Time to detect",
+            "Time to post process",
+            "Time to screen",
+            "Frame budget post detect",
+            "Frame budget post processing",
+            "Frame budget post display",
+            "Display frames behind",
+        ];
+        let visible: Vec<_> = running
+            .labels
+            .iter()
+            .map(String::as_str)
+            .filter(|label| labels.contains(label))
+            .collect();
         assert_eq!(visible, labels);
         assert!(!running.labels.iter().any(|label| label == "Consumer drops"));
         assert!(running.labels.iter().any(|label| label == "0"));
@@ -4049,19 +4069,20 @@ mod tests {
         assert!(skipped.labels.iter().any(|label| label == "2"));
         snapshot.performance.timing.windowendns += 2_000_000_000;
         snapshot.performance.timing.between.samples = 0;
-        assert!(!tree.visit(coalesced.view(Some(&snapshot)), false).labels.iter().any(|s| s == "4.50 ms"));
+        assert!(
+            !tree
+                .visit(coalesced.view(Some(&snapshot)), false)
+                .labels
+                .iter()
+                .any(|s| s == "4.50 ms")
+        );
         snapshot.running = false;
         snapshot.capture.identity.session = 1;
         snapshot.performance.capturesamples = 1;
         snapshot.performance.capturems = 1.25;
         timing.set(performance::Preference::Compact, false);
         let stopped = tree.visit(timing.view(Some(&snapshot)), false);
-        assert!(
-            stopped
-                .labels
-                .iter()
-                .any(|s| s == "1.25 ms")
-        );
+        assert!(stopped.labels.iter().any(|s| s == "1.25 ms"));
     }
 
     #[test]
@@ -4224,13 +4245,29 @@ mod tests {
         // through the selector and its final Discard row.
         let mut ui = iced_runtime::UserInterface::build(
             component.view(&model, &settings, None, 1280.0),
-            iced::Size::new(1280.0, 1500.0), Default::default(), &mut tree.renderer);
-        ui.operate(&tree.renderer, &mut widget::operation::focusable::focus("live.crop.select".into()));
+            iced::Size::new(1280.0, 1500.0),
+            Default::default(),
+            &mut tree.renderer,
+        );
+        ui.operate(
+            &tree.renderer,
+            &mut widget::operation::focusable::focus("live.crop.select".into()),
+        );
         let cursor = iced::mouse::Cursor::Unavailable;
         let mut messages = Vec::new();
-        for (key, code) in [(Named::Enter, Code::Enter), (Named::ArrowDown, Code::ArrowDown), (Named::Enter, Code::Enter)] {
-            ui.update(&iced::window::Headless, &iced_runtime::core::shell::Waker::noop(),
-                &[(key_press(Key::Named(key), code), cursor)], cursor, &mut tree.renderer, &mut messages);
+        for (key, code) in [
+            (Named::Enter, Code::Enter),
+            (Named::ArrowDown, Code::ArrowDown),
+            (Named::Enter, Code::Enter),
+        ] {
+            ui.update(
+                &iced::window::Headless,
+                &iced_runtime::core::shell::Waker::noop(),
+                &[(key_press(Key::Named(key), code), cursor)],
+                cursor,
+                &mut tree.renderer,
+                &mut messages,
+            );
         }
         assert!(matches!(messages.as_slice(), [Message::CancelCrop]));
         drop(ui);
@@ -4276,7 +4313,8 @@ mod tests {
             renderer: &mut iced::Renderer,
             events: [(iced::Event, iced::Point); N],
         ) -> Vec<Message> {
-            let events = events.map(|(event, point)| (event, iced::mouse::Cursor::Available(point)));
+            let events =
+                events.map(|(event, point)| (event, iced::mouse::Cursor::Available(point)));
             let mut messages = Vec::new();
             ui.update(
                 &iced::window::Headless,
@@ -4425,29 +4463,62 @@ mod tests {
                 [Message::Crop(owner, CropEdit::Select(0))] if owner == &identity)
         );
         for _ in 0..2 {
-            let message = picker.click(crop_editor::strip(&model, Some(&editor), true, 14.0), "live.crop.remove");
-            let Message::Crop(owner, edit @ CropEdit::Remove) = message else { panic!("remove crop") };
+            let message = picker.click(
+                crop_editor::strip(&model, Some(&editor), true, 14.0),
+                "live.crop.remove",
+            );
+            let Message::Crop(owner, edit @ CropEdit::Remove) = message else {
+                panic!("remove crop")
+            };
             assert_eq!(owner, identity);
             editor.edit(&owner, edit, capture);
         }
         let strip = || crop_editor::strip(&model, Some(&editor), true, 14.0);
         let empty = picker.visit(strip(), false);
-        for id in ["live.crop.width", "live.crop.height", "live.crop.center", "live.crop.apply"] {
+        for id in [
+            "live.crop.width",
+            "live.crop.height",
+            "live.crop.center",
+            "live.crop.apply",
+        ] {
             assert!(!empty.bounds.contains_key(&widget::Id::new(id)));
         }
-        let Message::Crop(owner, edit @ CropEdit::Add) = picker.click(strip(), "live.crop.add") else { panic!("add to empty draft") };
+        let Message::Crop(owner, edit @ CropEdit::Add) = picker.click(strip(), "live.crop.add")
+        else {
+            panic!("add to empty draft")
+        };
         editor.edit(&owner, edit, capture);
         let strip = || crop_editor::strip(&model, Some(&editor), true, 14.0);
-        let apply = picker.visit(strip(), false).bounds[&widget::Id::new("live.crop.apply")].center();
-        let mouse = |pressed| iced::Event::Mouse(if pressed { iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left) }
-            else { iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left) });
-        assert!(picker.input(&mut strip(), mouse(true), |_| apply).is_empty());
+        let apply =
+            picker.visit(strip(), false).bounds[&widget::Id::new("live.crop.apply")].center();
+        let mouse = |pressed| {
+            iced::Event::Mouse(if pressed {
+                iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)
+            } else {
+                iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)
+            })
+        };
+        assert!(
+            picker
+                .input(&mut strip(), mouse(true), |_| apply)
+                .is_empty()
+        );
         let mut blocked_strip = crop_editor::strip(&model, Some(&editor), false, 14.0);
-        assert!(picker.input(&mut blocked_strip, mouse(false), |_| apply).is_empty());
+        assert!(
+            picker
+                .input(&mut blocked_strip, mouse(false), |_| apply)
+                .is_empty()
+        );
         drop(blocked_strip);
-        let Message::Crop(owner, edit @ CropEdit::Apply) = picker.click(strip(), "live.crop.apply") else { panic!("apply restored draft") };
+        let Message::Crop(owner, edit @ CropEdit::Apply) = picker.click(strip(), "live.crop.apply")
+        else {
+            panic!("apply restored draft")
+        };
         let saved = editor.edit(&owner, edit, capture).unwrap();
-        assert_eq!(saved.regions.as_slice(), std::slice::from_ref(&capture.defaultcrop));
+        assert_eq!(
+            saved.regions.as_slice(),
+            std::slice::from_ref(&capture.defaultcrop)
+        );
         let mut strip = crop_editor::strip(&model, Some(&editor), true, 14.0);
         assert!(picker.input(&mut strip, mouse(true), |_| apply).is_empty());
         drop(strip);
@@ -4455,8 +4526,13 @@ mod tests {
         capture.mode = LiveCaptureMode::Processing;
         capture.previouscrop = Some(capture.committed.clone());
         let processing = || crop_editor::strip(&model, None, false, 14.0);
-        let begin = picker.visit(processing(), false).bounds[&widget::Id::new("live.crop.begin")].center();
-        assert!(picker.input(&mut processing(), mouse(false), |_| begin).is_empty());
+        let begin =
+            picker.visit(processing(), false).bounds[&widget::Id::new("live.crop.begin")].center();
+        assert!(
+            picker
+                .input(&mut processing(), mouse(false), |_| begin)
+                .is_empty()
+        );
         assert!(matches!(
             picker.click(processing(), "live.crop.begin"),
             Message::BeginCrop

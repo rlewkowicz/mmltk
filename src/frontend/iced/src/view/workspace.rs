@@ -34,19 +34,6 @@ impl Message {
     }
 }
 
-#[derive(Debug, Clone)]
-pub enum Outcome {
-    Gesture(SurfaceGesture),
-    AspectSelected(crate::generated::WorkspaceAspectRatio),
-}
-
-pub fn update(message: Message) -> Outcome {
-    match message {
-        Message::PointerPressed(gesture) | Message::Gesture(gesture) => Outcome::Gesture(gesture),
-        Message::AspectSelected(aspect) => Outcome::AspectSelected(aspect),
-    }
-}
-
 pub fn edit_aspect(
     settings: &mut crate::view::settings::SettingsModel,
     aspect: crate::generated::WorkspaceAspectRatio,

@@ -869,9 +869,17 @@ mod tests {
         assert_eq!(applied.region, applied.regions[1]);
         // Each rectangle fits, but their horizontal span now covers 1242 pixels.
         capture.maximumcrop.width = 1241;
-        assert!(editor.edit(&capture.identity, Edit::Apply, &capture).is_none());
+        assert!(
+            editor
+                .edit(&capture.identity, Edit::Apply, &capture)
+                .is_none()
+        );
         capture.maximumcrop.width = 1242;
-        assert!(editor.edit(&capture.identity, Edit::Apply, &capture).is_some());
+        assert!(
+            editor
+                .edit(&capture.identity, Edit::Apply, &capture)
+                .is_some()
+        );
         editor.edit(&capture.identity, Edit::Add, &capture);
         assert_eq!(editor.regions.len(), 4);
         assert_eq!(editor.selected, 3);
@@ -879,7 +887,9 @@ mod tests {
         editor.edit(&capture.identity, Edit::Remove, &capture);
         assert_eq!(editor.regions, applied.regions);
         editor.edit(&capture.identity, Edit::Reset, &capture);
-        let reset = editor.edit(&capture.identity, Edit::Apply, &capture).unwrap();
+        let reset = editor
+            .edit(&capture.identity, Edit::Apply, &capture)
+            .unwrap();
         assert_eq!(reset.regions, capture.defaultregions);
         assert_eq!(reset.region, reset.regions[0]);
 
@@ -887,7 +897,9 @@ mod tests {
         capture.regions.truncate(1);
         Editor::sync(&mut draft, Some(&capture));
         let editor = draft.as_mut().unwrap();
-        let singleton = editor.edit(&capture.identity, Edit::Apply, &capture).unwrap();
+        let singleton = editor
+            .edit(&capture.identity, Edit::Apply, &capture)
+            .unwrap();
         assert_eq!(singleton.regions, capture.regions);
         assert_eq!(singleton.region, singleton.regions[0]);
         editor.edit(&capture.identity, Edit::Remove, &capture);
@@ -900,10 +912,19 @@ mod tests {
                 && editor.x.is_empty()
                 && editor.y.is_empty()
         );
-        assert!(editor.edit(&capture.identity, Edit::Apply, &capture).is_none());
+        assert!(
+            editor
+                .edit(&capture.identity, Edit::Apply, &capture)
+                .is_none()
+        );
         editor.edit(&capture.identity, Edit::Add, &capture);
-        let added = editor.edit(&capture.identity, Edit::Apply, &capture).unwrap();
-        assert_eq!(added.regions.as_slice(), std::slice::from_ref(&capture.defaultcrop));
+        let added = editor
+            .edit(&capture.identity, Edit::Apply, &capture)
+            .unwrap();
+        assert_eq!(
+            added.regions.as_slice(),
+            std::slice::from_ref(&capture.defaultcrop)
+        );
         assert_eq!(added.region, capture.defaultcrop);
     }
 
@@ -964,7 +985,10 @@ mod tests {
             capture.identity = new;
             Editor::sync(&mut draft, Some(&capture));
             let editor = draft.as_mut().unwrap();
-            assert_eq!(editor.regions.as_slice(), std::slice::from_ref(&capture.committed));
+            assert_eq!(
+                editor.regions.as_slice(),
+                std::slice::from_ref(&capture.committed)
+            );
             assert!(editor.edit(&old, Edit::Apply, &capture).is_none());
             editor.edit(&capture.identity, Edit::Reset, &capture);
         }
@@ -1005,13 +1029,30 @@ mod tests {
         ] {
             let bounds = Rectangle::with_size(size);
             let mut messages = Vec::new();
-            let mut shell = Shell::new(&iced::window::Headless, iced_runtime::core::shell::Waker::noop(), &mut messages);
+            let mut shell = Shell::new(
+                &iced::window::Headless,
+                iced_runtime::core::shell::Waker::noop(),
+                &mut messages,
+            );
             for event in [
-                Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -60.0 } }),
-                Event::Keyboard(iced::keyboard::Event::ModifiersChanged(iced::keyboard::Modifiers::CTRL)),
-                Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 } }),
+                Event::Mouse(mouse::Event::WheelScrolled {
+                    delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -60.0 },
+                }),
+                Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+                    iced::keyboard::Modifiers::CTRL,
+                )),
+                Event::Mouse(mouse::Event::WheelScrolled {
+                    delta: mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 },
+                }),
             ] {
-                overlay.input(&mut None, &event, bounds, mouse::Cursor::Available(inside), bounds, &mut shell);
+                overlay.input(
+                    &mut None,
+                    &event,
+                    bounds,
+                    mouse::Cursor::Available(inside),
+                    bounds,
+                    &mut shell,
+                );
                 assert!(!shell.is_event_captured());
             }
             assert!(messages.is_empty());

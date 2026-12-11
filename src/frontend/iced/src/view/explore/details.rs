@@ -77,13 +77,15 @@ pub(super) fn view<'a>(
             ExploreExportStatus::Running | ExploreExportStatus::Cancelling
         )
     });
-    let mut export = column![
-        crate::view::shared::card_header(
-            text(if running { "Next export" } else { "Export dataset" })
-                .size(16)
-                .font(crate::fluent_theme::HEADING_FONT)
-        )
-    ];
+    let mut export = column![crate::view::shared::card_header(
+        text(if running {
+            "Next export"
+        } else {
+            "Export dataset"
+        })
+        .size(16)
+        .font(crate::fluent_theme::HEADING_FONT)
+    )];
     if let Some(value) = snapshot.filter(|value| value.ready) {
         let overlay = &value.overlay;
         let types = [

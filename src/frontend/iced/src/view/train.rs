@@ -379,12 +379,7 @@ impl Component {
                 continuation_controls(model, installed_train, execution_edit_available),
                 Message::Model
             ),
-            dataset::view(
-                installed_train,
-                model,
-                settings_settled,
-            )
-            .map(Message::Dataset),
+            dataset::view(installed_train, model, settings_settled,).map(Message::Dataset),
             crate::view::workflow::primary_action(
                 crate::generated::FeatureId::Train,
                 model.primary_action_active(crate::generated::FeatureId::Train),
@@ -399,8 +394,13 @@ impl Component {
                     .training_stop_available()
                     .then_some(Message::TrainingStopRequested),
             ),
-            dataset::options(installed_train, model, settings_edit_available, self.compile_options)
-                .map(Message::Dataset),
+            dataset::options(
+                installed_train,
+                model,
+                settings_edit_available,
+                self.compile_options
+            )
+            .map(Message::Dataset),
         ]
         .spacing(crate::view::workflow::SECTION_SPACING)
         .into();

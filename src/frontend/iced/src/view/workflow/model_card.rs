@@ -758,7 +758,9 @@ fn preset_catalog<'a>(state: &State<'_>) -> Element<'a, Message> {
                 preset_id(workflow, entry),
                 text(entry.displayname.as_ref()),
                 selected,
-                state.settings_enabled.then_some(Message::PresetSelected(index)),
+                state
+                    .settings_enabled
+                    .then_some(Message::PresetSelected(index)),
             )
             .into()
         });
@@ -806,35 +808,42 @@ fn shared_selector<'a>(state: &State<'_>, open: bool) -> Element<'a, Message> {
             .unwrap_or(&state.artifact)
     };
     let summary = state.task_summary(selected);
-    let chooser_label = if open { "Hide presets" } else { "Choose preset" };
+    let chooser_label = if open {
+        "Hide presets"
+    } else {
+        "Choose preset"
+    };
     let chooser = controls::disclosure_button(
-        chooser_id(workflow), chooser_label, open, Message::TogglePresets,
-    ).width(Fill);
+        chooser_id(workflow),
+        chooser_label,
+        open,
+        Message::TogglePresets,
+    )
+    .width(Fill);
     let chooser = crate::view::shared::tooltip::passive(
         chooser,
-        text(format!("{chooser_label} · {name}")).wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        text(format!("{chooser_label} · {name}"))
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
     )
     .show_on_focus();
-    let actions = controls::grid(110.0, 2)
-        .push(chooser)
-        .push(
-            controls::action_cell(
-                if workflow == FeatureId::Live {
-                    "Artifact…"
-                } else {
-                    "Weights…"
-                },
-                state.settings_enabled.then_some(Message::BrowseRequested),
-            )
-            .id(selector_id(
-                workflow,
-                TRAIN_CUSTOM_ID,
-                "validate.model.custom_weights",
-                "predict.model.custom_weights",
-                "export.model.custom_weights",
-                "live.model.custom_weights",
-            )),
-        );
+    let actions = controls::grid(110.0, 2).push(chooser).push(
+        controls::action_cell(
+            if workflow == FeatureId::Live {
+                "Artifact…"
+            } else {
+                "Weights…"
+            },
+            state.settings_enabled.then_some(Message::BrowseRequested),
+        )
+        .id(selector_id(
+            workflow,
+            TRAIN_CUSTOM_ID,
+            "validate.model.custom_weights",
+            "predict.model.custom_weights",
+            "export.model.custom_weights",
+            "live.model.custom_weights",
+        )),
+    );
     let artifact: Element<'_, Message> = if state.source == ModelSelectionSource::Custom {
         status_text(if state.artifact.is_empty() {
             "No custom model selected".to_owned()
@@ -864,12 +873,16 @@ fn shared_selector<'a>(state: &State<'_>, open: bool) -> Element<'a, Message> {
     // so a long catalog cannot move the workflow's execution controls.
     let base = crate::view::modal::layer(
         !open,
-        container(summary).width(Fill).center_y(iced::Length::Shrink.min(80.0)),
+        container(summary)
+            .width(Fill)
+            .center_y(iced::Length::Shrink.min(80.0)),
     );
     let mut region = iced::widget::stack![base];
     if open {
         region = region.push(
-            container(preset_catalog(state)).width(Fill).height(Fill)
+            container(preset_catalog(state))
+                .width(Fill)
+                .height(Fill)
                 .style(|theme: &crate::fluent_theme::Theme| {
                     iced::widget::container::background(theme.tokens().neutral_background1)
                 }),
@@ -1032,7 +1045,10 @@ mod tests {
                 assert_ne!(stable_id(*workflow), stable_id(*other));
                 assert_ne!(artifact_id(*workflow), artifact_id(*other));
                 assert_ne!(progress_id(*workflow), progress_id(*other));
-                assert_ne!(selector_container_id(*workflow), selector_container_id(*other));
+                assert_ne!(
+                    selector_container_id(*workflow),
+                    selector_container_id(*other)
+                );
             }
         }
     }

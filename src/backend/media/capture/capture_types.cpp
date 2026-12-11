@@ -15,7 +15,8 @@ std::uint64_t allocate_capture_session_id() noexcept {
  return 0U;
 }
 FilledCaptureSlotLease::FilledCaptureSlotLease(const CaptureSessionIdentity identity, const std::uint32_t slot, const std::uint64_t sequence, const std::uint8_t* const data, const std::size_t bytes,
- const std::size_t stride_bytes, const std::uint32_t pixel_format, const CaptureRegion region, const std::uint64_t capture_ns_in, const bool short_frame_in, const std::uint64_t produced_ns, SourceArrival arrival) noexcept
+ const std::size_t stride_bytes, const std::uint32_t pixel_format, const CaptureRegion region, const std::uint64_t capture_ns_in, const bool short_frame_in, const std::uint64_t produced_ns,
+ SourceArrival arrival) noexcept
     : identity_(identity),
       slot_(slot),
       sequence_(sequence),

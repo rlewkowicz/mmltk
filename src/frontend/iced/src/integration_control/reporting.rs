@@ -13,8 +13,8 @@ use crate::integration_control::{
 };
 use crate::view::explore;
 use crate::view_model::ApplicationModel;
-use iced::advanced::widget::{self, Id, Operation, operation::Outcome};
 use iced::Rectangle;
+use iced::advanced::widget::{self, Id, Operation, operation::Outcome};
 use std::cell::RefCell;
 
 /// Only the opt-in acceptance observer sees presentation facts. It cannot
@@ -373,7 +373,8 @@ impl Owner {
                         frame_id: control.clone().into(),
                         frame: None,
                         child: None,
-                    }).map(move |bounds| {
+                    })
+                    .map(move |bounds| {
                         crate::message::Message::Integration(super::Message::Scoped {
                             generation,
                             receipt: None,
@@ -1910,10 +1911,13 @@ mod tests {
         let mut wire = Vec::new();
         driver.publish_control(&mut connection);
         connection
-            .flush(|| 4, |bytes| {
-                wire.push(bytes.to_vec());
-                Ok(())
-            })
+            .flush(
+                || 4,
+                |bytes| {
+                    wire.push(bytes.to_vec());
+                    Ok(())
+                },
+            )
             .unwrap();
         assert_eq!(
             wire,
@@ -1934,10 +1938,13 @@ mod tests {
             connection.send_workspace_mouse(mouse).unwrap();
         }
         connection
-            .flush(|| 4, |bytes| {
-                wire.push(bytes.to_vec());
-                Ok(())
-            })
+            .flush(
+                || 4,
+                |bytes| {
+                    wire.push(bytes.to_vec());
+                    Ok(())
+                },
+            )
             .unwrap();
         assert_eq!(wire.len(), sample_count + 1);
         assert_eq!(
@@ -1949,10 +1956,13 @@ mod tests {
         wire.clear();
         driver.publish_control(&mut connection);
         connection
-            .flush(|| 4, |bytes| {
-                wire.push(bytes.to_vec());
-                Ok(())
-            })
+            .flush(
+                || 4,
+                |bytes| {
+                    wire.push(bytes.to_vec());
+                    Ok(())
+                },
+            )
             .unwrap();
         assert_eq!(
             wire,
@@ -1965,10 +1975,13 @@ mod tests {
         driver.publish_control(&mut connection);
         wire.clear();
         connection
-            .flush(|| 4, |bytes| {
-                wire.push(bytes.to_vec());
-                Ok(())
-            })
+            .flush(
+                || 4,
+                |bytes| {
+                    wire.push(bytes.to_vec());
+                    Ok(())
+                },
+            )
             .unwrap();
         assert_eq!(
             wire,

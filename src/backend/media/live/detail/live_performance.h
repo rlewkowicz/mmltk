@@ -103,9 +103,16 @@ public:
    .capture_dropped = capture_dropped_,
    .ingress_dropped = ingress_dropped_,
    .model_dropped = model_dropped_,
-   .timing = {.between = between_.snapshot(end), .before = before_.snapshot(end), .detector = detector_.snapshot(end),
-    .source_to_detector = source_to_detector_.snapshot(end), .window_end_ns = end, .source_session = arrival_.session, .newest_ordinal = arrival_.ordinal,
-    .mean_interval_ms = interval_count_ ? std::optional{static_cast<double>(interval_sum_) / interval_count_ / 1'000'000.0} : std::nullopt}
+   .timing = {
+    .between = between_.snapshot(end),
+    .before = before_.snapshot(end),
+    .detector = detector_.snapshot(end),
+    .source_to_detector = source_to_detector_.snapshot(end),
+    .window_end_ns = end,
+    .source_session = arrival_.session,
+    .newest_ordinal = arrival_.ordinal,
+    .mean_interval_ms = interval_count_ ? std::optional{static_cast<double>(interval_sum_) / static_cast<double>(interval_count_) / 1'000'000.0} : std::nullopt
+   }
   };
  }
 

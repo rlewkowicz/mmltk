@@ -276,14 +276,15 @@ where
             // gesture ends. Retire that custody without offering a hit target;
             // nested disclosures must deliver the same release to their child.
             None if self.visible
-                && (lifecycle || matches!(
-                    event,
-                    Event::Mouse(mouse::Event::ButtonReleased(_))
-                        | Event::Touch(
-                            iced::touch::Event::FingerLifted { .. }
-                                | iced::touch::Event::FingerLost { .. }
-                        )
-                )) =>
+                && (lifecycle
+                    || matches!(
+                        event,
+                        Event::Mouse(mouse::Event::ButtonReleased(_))
+                            | Event::Touch(
+                                iced::touch::Event::FingerLifted { .. }
+                                    | iced::touch::Event::FingerLost { .. }
+                            )
+                    )) =>
             {
                 Rectangle::default()
             }

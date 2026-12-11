@@ -534,8 +534,7 @@ nlohmann::json inspect_pointer(const BrowserHostProcess& process, const std::fil
 }
 nlohmann::json refocus_with_keyboard(const BrowserHostProcess& process, const std::filesystem::path& file) {
  const auto key = [](std::string_view type, std::string_view value) { return nlohmann::json{{"type", type}, {"value", value}}; };
- return inspect_actions(process, file, "key", {key("keyDown", "\uE004"), key("keyUp", "\uE004"),
-  key("keyDown", "\uE008"), key("keyDown", "\uE004"), key("keyUp", "\uE004"), key("keyUp", "\uE008")});
+ return inspect_actions(process, file, "key", {key("keyDown", "\uE004"), key("keyUp", "\uE004"), key("keyDown", "\uE008"), key("keyDown", "\uE004"), key("keyUp", "\uE004"), key("keyUp", "\uE008")});
 }
 nlohmann::json inspect_tooltip(const BrowserHostProcess& process, const std::filesystem::path& directory, std::string_view text) {
  auto layout = inspect_script(process, directory / "tooltip.js", "const text = " + nlohmann::json(text).dump() + R"JS(;
@@ -631,8 +630,9 @@ void check_compact_timing(const nlohmann::json& layout) {
  const auto& nodes = layout.at("nodes");
  std::optional<double> right;
  double bottom = 0;
- for (const char* label : {"Time between frames", "Time before detect", "Time to detect", "Time to post process", "Time to screen", "Frame budget post detect",
-                           "Frame budget post processing", "Frame budget post display", "Display frames behind"}) {
+ for (const char* label :
+  {"Time between frames", "Time before detect", "Time to detect", "Time to post process", "Time to screen", "Frame budget post detect", "Frame budget post processing", "Frame budget post display",
+   "Display frames behind"}) {
   INFO(label);
   const auto title = std::ranges::find_if(nodes, [&](const auto& n) { return n.at("kind") == "text" && n.at("text") == label; });
   REQUIRE(title != nodes.end());
@@ -646,12 +646,12 @@ void check_compact_timing(const nlohmann::json& layout) {
   right = amount[0] + amount[2];
   bottom = caption[1] + caption[3];
  }
- CHECK_FALSE(std::ranges::any_of(nodes, [](const auto& n) {return n.at("id") == "live.ttd.details";}));
+ CHECK_FALSE(std::ranges::any_of(nodes, [](const auto& n) { return n.at("id") == "live.ttd.details"; }));
 }
 nlohmann::json inspect_wheel(const BrowserHostProcess& process, const std::filesystem::path& actions, int x, int y, int dy, bool ctrl) {
  const nlohmann::json wheel{{"type", "scroll"}, {"x", x}, {"y", y}, {"deltaX", 0}, {"deltaY", dy}};
  const nlohmann::json pause{{"type", "pause"}};
- const auto move = [](int x, int y) { return nlohmann::json{{"type", "pointerMove"}, {"x", x}, {"y", y}}; };
+ const auto move = [](int pointer_x, int pointer_y) { return nlohmann::json{{"type", "pointerMove"}, {"x", pointer_x}, {"y", pointer_y}}; };
  nlohmann::json sources = nlohmann::json::array();
  sources.push_back({{"type", "pointer"}, {"id", "pointer"}, {"actions", {move(x, ctrl ? 1 : y), pause, move(x, y)}}});
  if (ctrl) sources.push_back({{"type", "key"}, {"id", "control"}, {"actions", {pause, {{"type", "keyDown"}, {"value", "\uE009"}}, pause, pause, {{"type", "keyUp"}, {"value", "\uE009"}}}}});
@@ -661,9 +661,7 @@ nlohmann::json inspect_wheel(const BrowserHostProcess& process, const std::files
 }
 void apply_single_screen_crop(const BrowserHostProcess& process) {
  auto layout = process.Inspect({"layout"});
- const auto present = [&](std::string_view id) {
-  return std::ranges::any_of(layout.at("nodes"), [&](const auto& node) { return node.at("id") == id; });
- };
+ const auto present = [&](std::string_view id) { return std::ranges::any_of(layout.at("nodes"), [&](const auto& node) { return node.at("id") == id; }); };
  const auto click = [&](const char* id) { layout = process.Inspect({"click", "--id", id}); };
  const auto rectangle = [&] { return inspected_control(layout, "live.crop.rectangle").at("css").get<InspectorRect>(); };
  const auto first = rectangle();
@@ -673,9 +671,9 @@ void apply_single_screen_crop(const BrowserHostProcess& process) {
  REQUIRE_FALSE(present("live.crop.select.1"));
  REQUIRE(rectangle() != first);
  for (int count = 3; count > 0; --count) click("live.crop.remove");
- for (const char* id : {"live.crop.width", "live.crop.height", "live.crop.x", "live.crop.y", "live.crop.center", "live.crop.apply",
-                        "live.crop.rectangle", "live.crop.handle.nw", "live.crop.handle.n", "live.crop.handle.ne", "live.crop.handle.e",
-                        "live.crop.handle.se", "live.crop.handle.s", "live.crop.handle.sw", "live.crop.handle.w"}) {
+ for (const char* id :
+  {"live.crop.width", "live.crop.height", "live.crop.x", "live.crop.y", "live.crop.center", "live.crop.apply", "live.crop.rectangle", "live.crop.handle.nw", "live.crop.handle.n",
+   "live.crop.handle.ne", "live.crop.handle.e", "live.crop.handle.se", "live.crop.handle.s", "live.crop.handle.sw", "live.crop.handle.w"}) {
   INFO(id);
   REQUIRE_FALSE(present(id));
  }
@@ -701,8 +699,7 @@ void check_retained_live_wheel(const BrowserHostProcess& process, const std::fil
  const auto actions = directory / "wheel-actions.json";
  inspect_pointer(process, actions, x, y);
  const auto product = [&] {
-  const auto evidence = inspect_script(process, directory / "retained-product.js",
-   "return window.mmltkInspector.layout({products:true}).then(({products}) => ({products}));");
+  const auto evidence = inspect_script(process, directory / "retained-product.js", "return window.mmltkInspector.layout({products:true}).then(({products}) => ({products}));");
   REQUIRE(evidence.at("products").contains("live"));
   return evidence.at("products").at("live");
  };
@@ -788,7 +785,6 @@ void check_chart_tooltip(const BrowserHostProcess& process, const std::filesyste
   }
  }
  REQUIRE(changed > 100);
-
  // Enter the field through the keyboard so moving the pointer elsewhere
  // leaves an independent focus hint throughout the scroll sequence.
  refocus_with_keyboard(process, actions);
@@ -820,7 +816,6 @@ void check_chart_tooltip(const BrowserHostProcess& process, const std::filesyste
  layout = inspect_tooltip(process, directory, help);
  REQUIRE(focused(layout));
  capture_inspected_window(process, "ui-redesign/chart-tooltip-restored");
-
  // The selectable Step frequency text belongs to this tooltip's own child.
  // Activate its context menu and verify the Copy row receives the click.
  const auto* title = inspected_text(layout, "Step frequency");
@@ -865,8 +860,10 @@ void check_icon_tooltip(const BrowserHostProcess& process, const std::filesystem
   capture_inspected_window(process, "ui-redesign/icon-tooltip-window-edge");
   const auto* label = inspected_text(layout, hint);
   const auto tip = layout.at("nodes").at(label->at("parent").get<std::size_t>()).at("css").get<InspectorRect>();
-  for (const auto& [nav, outcome] : std::array{std::pair{"navigation.train", "train.primary"}, std::pair{"navigation.validate", "validate.primary"},
-       std::pair{"navigation.predict", "predict.primary"}, std::pair{"navigation.export", "export.primary"}, std::pair{"navigation.live", "live.primary"}}) {
+  for (const auto& [nav, outcome] : std::array{
+        std::pair{"navigation.train", "train.primary"}, std::pair{"navigation.validate", "validate.primary"}, std::pair{"navigation.predict", "predict.primary"},
+        std::pair{"navigation.export", "export.primary"}, std::pair{"navigation.live", "live.primary"}
+       }) {
    const auto button = inspected_control(layout, nav).at("visible").get<InspectorRect>();
    const auto left = std::max(button[0], tip[0]), right = std::min(button[0] + button[2], tip[0] + tip[2]);
    const auto top = std::max(button[1], tip[1]), bottom = std::min(button[1] + button[3], tip[1] + tip[3]);
@@ -983,8 +980,7 @@ void check_studio_navigation(const BrowserHostProcess& process, const std::files
  for (const int width : {1020, 1500}) {
   resize_inspected_window(process, width, height);
   auto layout = process.Inspect({"click", "--id", "navigation.explore"});
-  if (std::ranges::any_of(layout.at("nodes"), [](const auto& n) { return n.at("id") == "explore.detail.close"; }))
-   layout = process.Inspect({"click", "--id", "explore.detail.close"});
+  if (std::ranges::any_of(layout.at("nodes"), [](const auto& n) { return n.at("id") == "explore.detail.close"; })) layout = process.Inspect({"click", "--id", "explore.detail.close"});
   layout = await_control("explore.gallery.ready", "layout.products.slot && layout.products.slot.columns === layout.products.columns");
   const auto tile = layout.at("products").at("slot");
   const auto epoch = layout.at("products").at("epoch");
@@ -997,13 +993,11 @@ void check_studio_navigation(const BrowserHostProcess& process, const std::files
   process.Inspect({"click", "--id", "explore.detail.open_annotation"});
   layout = await_control("annotation.workspace.surface", "layout.products.annotation && BigInt(layout.products.epoch) > BigInt(" + epoch.dump() + ")");
   const auto document = layout.at("products").at("epoch");
-
   const auto canvas = inspected_control(layout, "annotation.workspace.surface").at("css");
   for (const auto& [tool, selected_tool] : {std::pair{"annotation.tool.box", "Box"}, std::pair{"annotation.tool.select", "Select"}}) {
    reveal_inspected_control(process, std::move(layout), tool);
    layout = process.Inspect({"click", "--id", tool});
-   layout = await_control("annotation.workspace.surface",
-    "layout.products.annotation?.tool === " + nlohmann::json(selected_tool).dump() + " && layout.products.epoch === " + document.dump());
+   layout = await_control("annotation.workspace.surface", "layout.products.annotation?.tool === " + nlohmann::json(selected_tool).dump() + " && layout.products.epoch === " + document.dump());
    CHECK(inspected_control(layout, "annotation.workspace.surface").at("css") == canvas);
   }
   capture_inspected_window(process, "studio-redesign/transferred-annotation-" + std::to_string(width));
@@ -1024,25 +1018,24 @@ void check_studio_navigation(const BrowserHostProcess& process, const std::files
   CHECK(control[0] + control[2] <= inspector[0] + inspector[2] + 1);
  }
 }
-void await_studio_settings(const BrowserHostProcess& process, const std::filesystem::path& settings_file,
- ArtifactNotifications& changes, int deadline, auto matches) {
-  using namespace mmltk::controller::contracts;
-  arm_timerfd(deadline, kWaylandStartupDeadline, "persisted studio control");
-  for (;;) {
-   GuiSettingsState settings;
-   REQUIRE(load_gui_settings_file(settings_file.string(), settings));
-   if (matches(settings.workflows)) return;
-   std::array<pollfd, 3> events{{
-    {.fd = changes.descriptor(), .events = POLLIN, .revents = 0},
-    {.fd = deadline, .events = POLLIN, .revents = 0},
-    {.fd = process.pidfd(), .events = POLLIN, .revents = 0},
-   }};
-   REQUIRE(mmltk::common::io::poll_descriptors(events) > 0);
-   REQUIRE(events[1].revents == 0);
-   REQUIRE(events[2].revents == 0);
-   changes.consume();
-  }
+void await_studio_settings(const BrowserHostProcess& process, const std::filesystem::path& settings_file, ArtifactNotifications& changes, int deadline, auto matches) {
+ using namespace mmltk::controller::contracts;
+ arm_timerfd(deadline, kWaylandStartupDeadline, "persisted studio control");
+ for (;;) {
+  GuiSettingsState settings;
+  REQUIRE(load_gui_settings_file(settings_file.string(), settings));
+  if (matches(settings.workflows)) return;
+  std::array<pollfd, 3> events{{
+   {.fd = changes.descriptor(), .events = POLLIN, .revents = 0},
+   {.fd = deadline, .events = POLLIN, .revents = 0},
+   {.fd = process.pidfd(), .events = POLLIN, .revents = 0},
+  }};
+  REQUIRE(mmltk::common::io::poll_descriptors(events) > 0);
+  REQUIRE(events[1].revents == 0);
+  REQUIRE(events[2].revents == 0);
+  changes.consume();
  }
+}
 void check_inspected_explore_order(BrowserHostProcess& process, const std::filesystem::path& settings_file, int deadline) {
  using mmltk::controller::ExploreOrder;
  using namespace mmltk::controller::contracts;
@@ -1074,7 +1067,8 @@ void check_inspected_explore_order(BrowserHostProcess& process, const std::files
  // finishes. Its gallery reads may proceed immediately on the acceptance socket.
  REQUIRE(process.command_explore(static_cast<std::uint8_t>(ExploreAcceptanceGate::ControlCommand::ReleaseAll)));
  process.Inspect({"click", "--id", "explore.open"});
- await_studio_settings(process, settings_file, changes, deadline, [](const auto& workflows) { return workflows.explore.class_catalog_identity != 0U && workflows.explore.order == ExploreOrder::Sequential; });
+ await_studio_settings(
+  process, settings_file, changes, deadline, [](const auto& workflows) { return workflows.explore.class_catalog_identity != 0U && workflows.explore.order == ExploreOrder::Sequential; });
  auto layout = resize_inspected_window(process, initial[0], 380);
  const auto short_size = layout.at("viewport").get<std::array<int, 2>>();
  REQUIRE(short_size[1] > 0);
@@ -1717,9 +1711,8 @@ void WaylandSession::RunWorkflows() {
     REQUIRE(event->compiled_index < 2);
     auto layout = process.Inspect({"layout"});
     const auto& nodes = layout.at("nodes");
-    const auto plot = std::ranges::find_if(nodes, [](const auto& n) {
-     return n.at("id").is_string() && n.at("id").template get<std::string>().starts_with("plot.area.") && !n.at("visible").is_null();
-    });
+    const auto plot =
+     std::ranges::find_if(nodes, [](const auto& n) { return n.at("id").is_string() && n.at("id").template get<std::string>().starts_with("plot.area.") && !n.at("visible").is_null(); });
     REQUIRE(plot != nodes.end());
     const auto box = plot->at("visible").get<InspectorRect>();
     inspect_wheel(process, working.path() / "chart-wheel.json", int(box[0] + box[2] * .6), int(box[1] + box[3] * .6), 8, event->compiled_index == 1);
@@ -1915,9 +1908,9 @@ void WaylandSession::RunWorkflows() {
                              "narrow", "chart_legend", "chart_pan", "chart_retained_expanded", "chart_retained_back", "chart_retained_hidden", "chart_retained_revealed", "chart_retained_navigation",
                              "chart_tile_0", "chart_tile_1", "chart_tile_2", "chart_tile_3", "chart_tile_4", "chart_expanded", "chart_aspect_0", "chart_aspect_1", "chart_aspect_2", "chart_aspect_3",
                              "chart_aspect_4", "chart_aspect_5", "chart_wheel_grid_0", "chart_wheel_grid_1", "chart_wheel_grid_2", "chart_wheel_grid_3", "chart_wheel_grid_4", "chart_wheel_grid_5",
-                             "chart_wheel_trusted_0", "chart_wheel_trusted_1", "chart_wheel_expanded_0", "chart_wheel_expanded_1", "chart_wheel_expanded_2", "chart_wheel_expanded_3", "chart_wheel_expanded_4", "chart_wheel_expanded_5",
-                             "performance_chart_0", "performance_chart_1", "all_chart_tile_0", "all_chart_tile_1", "all_chart_tile_2", "all_chart_tile_3", "all_chart_tile_4", "all_chart_tile_5",
-                             "all_chart_tile_6", "all_chart_tile_7", "all_chart_tile_8"
+                             "chart_wheel_trusted_0", "chart_wheel_trusted_1", "chart_wheel_expanded_0", "chart_wheel_expanded_1", "chart_wheel_expanded_2", "chart_wheel_expanded_3",
+                             "chart_wheel_expanded_4", "chart_wheel_expanded_5", "performance_chart_0", "performance_chart_1", "all_chart_tile_0", "all_chart_tile_1", "all_chart_tile_2",
+                             "all_chart_tile_3", "all_chart_tile_4", "all_chart_tile_5", "all_chart_tile_6", "all_chart_tile_7", "all_chart_tile_8"
                             }));
   CHECK((workflow_pixels_ == std::set<std::string>{"progress", "train", "performance", "validation", "validate-to-explore", "detail", "compiled", "image", "video", "stop", "theme", "narrow"}));
   INFO(browser.training_progress_bars);
@@ -2009,8 +2002,8 @@ void WaylandSession::RunWorkflows() {
    const auto image_width = inspected_control(layout, "workflow.visual.workspace").at("bounds").at(2).get<double>();
    CHECK(std::abs(image_width - inspected_control(layout, "workflow.workspace_and_advanced").at("bounds").at(2).get<double>() + 20.0) < 1.0);
    const auto canvas = inspected_control(layout, "workflow.visual.workspace").at("css");
-   const auto primary = inspected_control(layout, "live.primary").at("visible");
-   REQUIRE_FALSE(primary.is_null());
+   const auto live_primary = inspected_control(layout, "live.primary").at("visible");
+   REQUIRE_FALSE(live_primary.is_null());
    for (const auto target : {"live.crop.strip", "live.masks", "live.secondary.scroll"}) {
     const auto lower = inspected_control(layout, target).at("css");
     CHECK(lower[1].get<double>() >= canvas[1].get<double>() + canvas[3].get<double>() - 1);
@@ -2027,10 +2020,8 @@ void WaylandSession::RunWorkflows() {
      if (page == "train" || page == "validate" || page == "predict" || page == "export") {
       const auto primary = inspected_control(layout, std::string{page} + ".primary").at("css").get<InspectorRect>();
       const auto& nodes = layout.at("nodes");
-      const auto below = std::ranges::find_if(nodes, [&](const auto& node) {
-       return page == "train" ? node.at("id") == "train.dataset.options"
-                              : node.at("kind") == "text" && node.at("text") == "Deployment";
-      });
+      const auto below =
+       std::ranges::find_if(nodes, [&](const auto& node) { return page == "train" ? node.at("id") == "train.dataset.options" : node.at("kind") == "text" && node.at("text") == "Deployment"; });
       REQUIRE(below != nodes.end());
       const auto box = below->at("css").get<InspectorRect>();
       CHECK(box[1] >= primary[1] + primary[3] - 1);
@@ -2062,13 +2053,10 @@ void WaylandSession::RunWorkflows() {
   layout = reveal_inspected_control(process, process.Inspect({"layout"}), "live.rate.custom");
   process.Inspect({"type", "--id", "live.rate.custom", "--text", "60000/1001"});
   process.Inspect({"click", "--id", "live.rate.apply"});
-  await_studio_settings(process, settings_file, changes, deadline.get(), [](const auto& workflows) {
-   return workflows.live.rate_cap.numerator == 60000 && workflows.live.rate_cap.denominator == 1001;
-  });
+  await_studio_settings(
+   process, settings_file, changes, deadline.get(), [](const auto& workflows) { return workflows.live.rate_cap.numerator == 60000 && workflows.live.rate_cap.denominator == 1001; });
   process.Inspect({"click", "--id", "live.rate.source"});
-  await_studio_settings(process, settings_file, changes, deadline.get(), [](const auto& workflows) {
-   return workflows.live.rate_cap.numerator == 0 && workflows.live.rate_cap.denominator == 1;
-  });
+  await_studio_settings(process, settings_file, changes, deadline.get(), [](const auto& workflows) { return workflows.live.rate_cap.numerator == 0 && workflows.live.rate_cap.denominator == 1; });
   layout = process.Inspect({"click", "--id", "navigation.explore"});
   check_inspected_explore_order(process, settings_file, deadline.get());
   process.Inspect({"scroll", "--id", "explore.pane.dataset_details.scroll", "--dy", "3000"});
@@ -2143,9 +2131,7 @@ void WaylandSession::RunStatusClipboard() {
    if (waits[1].revents) notifications_->consume();
   }
  };
- const auto script = [&](const std::string& body) {
-  return inspect_script(process, working.path() / "status-input.js", body);
- };
+ const auto script = [&](const std::string& body) { return inspect_script(process, working.path() / "status-input.js", body); };
  const auto press = [&](std::initializer_list<std::string> chord) {
   auto keys = nlohmann::json::array();
   for (const auto& key : chord) keys.push_back({{"type", "keyDown"}, {"value", key}});

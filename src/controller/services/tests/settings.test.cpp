@@ -411,9 +411,9 @@ void test_ui_settings_round_trip() {
  CHECK(saved_training.at("remote_container_image") == "test-training-image");
  CHECK(saved_training.at("remote_launch_template") == "/tmp/launch-template");
  const nlohmann::json expected_ui{
-  {"show_tooltips", false}, {"tooltip_delay_ms", 375},
-  {"dark_mode", true}, {"show_workspace_performance", true}, {"ui_scale", 1.35f}, {"font_size", 18.0f}, {"secondary_font_size", 15.0f}, {"mono_font_size", 14.0f}, {"text_input_font_size", 17.0f},
-  {"crop_edge_hit_half_width", 11.0f}, {"crop_corner_hit_size", 24.0f}, {"crop_handle_radius", 7.5f}, {"workspace_aspect_ratio", 3}, {"annotation_brush_radius", 27}, {"mask_cleanup_radius", 6}
+  {"show_tooltips", false}, {"tooltip_delay_ms", 375}, {"dark_mode", true}, {"show_workspace_performance", true}, {"ui_scale", 1.35f}, {"font_size", 18.0f}, {"secondary_font_size", 15.0f},
+  {"mono_font_size", 14.0f}, {"text_input_font_size", 17.0f}, {"crop_edge_hit_half_width", 11.0f}, {"crop_corner_hit_size", 24.0f}, {"crop_handle_radius", 7.5f}, {"workspace_aspect_ratio", 3},
+  {"annotation_brush_radius", 27}, {"mask_cleanup_radius", 6}
  };
  CHECK(saved.at("ui") == expected_ui);
  REQUIRE((saved.at("ui").at("workspace_aspect_ratio") == 3));
@@ -1006,10 +1006,13 @@ void test_gui_json_persistence_enforces_reflected_field_policies() {
   bool repaired;
  };
  const std::array persistence_cases{
-  PersistenceCase{"legacy tooltip defaults", [](nlohmann::json& document) {
-   document["ui"].erase("show_tooltips");
-   document["ui"].erase("tooltip_delay_ms");
-  }, true, true},
+  PersistenceCase{
+   "legacy tooltip defaults",
+   [](nlohmann::json& document) {
+  document["ui"].erase("show_tooltips");
+  document["ui"].erase("tooltip_delay_ms");
+ }, true, true
+  },
   PersistenceCase{"immediate tooltip", [](nlohmann::json& document) { document["ui"]["tooltip_delay_ms"] = 0; }, true, false},
   PersistenceCase{"negative tooltip delay", [](nlohmann::json& document) { document["ui"]["tooltip_delay_ms"] = -1; }, true, true},
   PersistenceCase{"fractional tooltip delay", [](nlohmann::json& document) { document["ui"]["tooltip_delay_ms"] = 0.5; }, false, false},

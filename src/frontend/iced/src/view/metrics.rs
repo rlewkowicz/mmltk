@@ -203,16 +203,23 @@ impl Component {
             .workflow
             .training
             .as_ref()
-            .map_or_else(sources::Changes::default, |training| self.live.rebase_live(training, &self.metrics));
+            .map_or_else(sources::Changes::default, |training| {
+                self.live.rebase_live(training, &self.metrics)
+            });
         let selected = model.workflow.output.saved().is_some();
-        let saved_changed = model.workflow.output.saved().map_or_else(sources::Changes::default, |saved| {
-            self.saved.rebase_saved(
-                &saved.directory,
-                saved.run.as_ref(),
-                saved.page.as_ref(),
-                &self.metrics,
-            )
-        });
+        let saved_changed =
+            model
+                .workflow
+                .output
+                .saved()
+                .map_or_else(sources::Changes::default, |saved| {
+                    self.saved.rebase_saved(
+                        &saved.directory,
+                        saved.run.as_ref(),
+                        saved.page.as_ref(),
+                        &self.metrics,
+                    )
+                });
         let changed = if selected != self.saved_selected {
             sources::Changes::REPLACED
         } else if selected {
@@ -421,7 +428,10 @@ impl Component {
                 .ignore_scroll(true)
                 .ignore_buttons(true)
                 .width(crate::view::workflow::fields::NUMBER_WIDTH);
-                let field = crate::view::workflow::fields::labeled_field("Step frequency", frequency.into());
+                let field = crate::view::workflow::fields::labeled_field(
+                    "Step frequency",
+                    frequency.into(),
+                );
                 let help = container(text(
                     "Minimum recorded optimizer steps between plotted observations. Losses remain epoch-to-date means."
                 ).size(12)).width(280);
@@ -443,9 +453,7 @@ impl Component {
                         )
                         .id("train.metrics.ignore_outliers"),
                     )
-                    .push(
-                        crate::view::shared::tooltip::passive(field, help).show_on_focus(),
-                    )
+                    .push(crate::view::shared::tooltip::passive(field, help).show_on_focus())
                     .into()
             }
         }
@@ -467,20 +475,30 @@ impl Component {
         };
         let page = self.chart_page(GridSize::measured(plot_width, height));
         let selector = |panel, id: &'static str, label: String| {
-            controls::disclosure_button(id, label, self.selector == Some(panel), Message::Selector(panel))
+            controls::disclosure_button(
+                id,
+                label,
+                self.selector == Some(panel),
+                Message::Selector(panel),
+            )
         };
         let toolbar = row![
             selector(
                 Selector::Sources,
                 "train.metrics.sources",
                 format!("{history_name} · {source}")
-            ).width(iced::Fill),
+            )
+            .width(iced::Fill),
             selector(
                 Selector::Charts,
                 "train.metrics.charts",
                 format!("Charts ({})", page.selected_count)
             ),
-            selector(Selector::Display, "train.metrics.display", "Plot settings".into()),
+            selector(
+                Selector::Display,
+                "train.metrics.display",
+                "Plot settings".into()
+            ),
         ]
         .push(self.expanded.map(|_| {
             button("Back to charts")
@@ -1392,14 +1410,29 @@ pub(crate) mod tests {
         fn new() -> Self {
             use iced::advanced::renderer::Headless;
             let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-                Default::default(), Some("wgpu"),
-            )).expect("Train point picking requires the container renderer");
-            let mut appearance = crate::view::settings::installed_settings_model().draft.unwrap().ui;
+                Default::default(),
+                Some("wgpu"),
+            ))
+            .expect("Train point picking requires the container renderer");
+            let mut appearance = crate::view::settings::installed_settings_model()
+                .draft
+                .unwrap()
+                .ui;
             appearance.tooltipdelayms = 0;
-            Self { appearance, renderer, cache: iced_runtime::user_interface::Cache::new() }
+            Self {
+                appearance,
+                renderer,
+                cache: iced_runtime::user_interface::Cache::new(),
+            }
         }
 
-        fn send(&mut self, component: &mut Component, enabled: bool, event: Event, cursor: mouse::Cursor) -> Vec<String> {
+        fn send(
+            &mut self,
+            component: &mut Component,
+            enabled: bool,
+            event: Event,
+            cursor: mouse::Cursor,
+        ) -> Vec<String> {
             use iced::advanced::widget;
             #[derive(Default)]
             struct Labels(Vec<String>);
@@ -1416,12 +1449,20 @@ pub(crate) mod tests {
             self.appearance.showtooltips = enabled;
             let _scope = crate::view::shared::tooltip::appearance(Some(&self.appearance));
             let mut ui = iced_runtime::UserInterface::build(
-                component.view(900.0, 840.0, 500.0), Size::new(900.0, 700.0),
-                std::mem::take(&mut self.cache), &mut self.renderer,
+                component.view(900.0, 840.0, 500.0),
+                Size::new(900.0, 700.0),
+                std::mem::take(&mut self.cache),
+                &mut self.renderer,
             );
             let mut messages = Vec::new();
-            ui.update(&iced::window::Headless, &iced_runtime::core::shell::Waker::noop(),
-                &[(event, cursor)], cursor, &mut self.renderer, &mut messages);
+            ui.update(
+                &iced::window::Headless,
+                &iced_runtime::core::shell::Waker::noop(),
+                &[(event, cursor)],
+                cursor,
+                &mut self.renderer,
+                &mut messages,
+            );
             let mut labels = Labels::default();
             ui.operate(&self.renderer, &mut labels);
             self.cache = ui.into_cache();
@@ -1431,8 +1472,20 @@ pub(crate) mod tests {
             labels.0
         }
 
-        fn frame(&mut self, component: &mut Component, enabled: bool, cursor: mouse::Cursor) -> Vec<String> {
-            self.send(component, enabled, Event::Window(iced::window::Event::RedrawRequested(iced::time::Instant::now())), cursor)
+        fn frame(
+            &mut self,
+            component: &mut Component,
+            enabled: bool,
+            cursor: mouse::Cursor,
+        ) -> Vec<String> {
+            self.send(
+                component,
+                enabled,
+                Event::Window(iced::window::Event::RedrawRequested(
+                    iced::time::Instant::now(),
+                )),
+                cursor,
+            )
         }
 
         fn click(&mut self, component: &mut Component, position: Point) {
@@ -1472,9 +1525,16 @@ pub(crate) mod tests {
         let away = mouse::Cursor::Unavailable;
         input.frame(&mut component, true, away);
         let series_id = component.charts[kind as usize].series[0].shape.unwrap();
-        let [first, second] = [0, 1].map(|point_index| DashboardInput::location(
-            &component, kind, iced_plot::PointId { series_id, point_index },
-        ));
+        let [first, second] = [0, 1].map(|point_index| {
+            DashboardInput::location(
+                &component,
+                kind,
+                iced_plot::PointId {
+                    series_id,
+                    point_index,
+                },
+            )
+        });
         let moved = |position| Event::Mouse(mouse::Event::CursorMoved { position });
         let on_first = mouse::Cursor::Available(first);
         input.send(&mut component, true, moved(first), on_first);
@@ -1487,7 +1547,12 @@ pub(crate) mod tests {
         assert_eq!(both.len(), 2);
         assert!(both.contains(&picked[0]));
         assert!(both.iter().any(|label| label != &picked[0]));
-        input.send(&mut component, true, Event::Mouse(mouse::Event::CursorLeft), away);
+        input.send(
+            &mut component,
+            true,
+            Event::Mouse(mouse::Event::CursorLeft),
+            away,
+        );
         assert_eq!(input.frame(&mut component, true, away), picked);
         assert!(input.frame(&mut component, false, away).is_empty());
         assert_eq!(input.frame(&mut component, true, away), picked);
@@ -1501,20 +1566,39 @@ pub(crate) mod tests {
         component.rebase(&model, true);
         assert_eq!(input.frame(&mut component, true, away), picked);
         for visible in [false, true] {
-            component.update(Message::Plot(kind, PlotUiMessage::ToggleSeriesVisibility(series_id)));
+            component.update(Message::Plot(
+                kind,
+                PlotUiMessage::ToggleSeriesVisibility(series_id),
+            ));
             let labels = input.frame(&mut component, true, away);
-            if visible { assert_eq!(labels, picked); } else { assert!(labels.is_empty()); }
+            if visible {
+                assert_eq!(labels, picked);
+            } else {
+                assert!(labels.is_empty());
+            }
         }
 
         // A catalog correction keeps model scalars and their exact projection,
         // but a different weights choice is a new native metric source.
-        let ema = TrainingMetricSource { weights: EvaluatedWeights::Ema, ..source_catalog().defaultsource.unwrap() };
-        let catalog = TrainingSourceCatalog { available: vec![ema.clone()], defaultsource: Some(ema.clone()) };
+        let ema = TrainingMetricSource {
+            weights: EvaluatedWeights::Ema,
+            ..source_catalog().defaultsource.unwrap()
+        };
+        let catalog = TrainingSourceCatalog {
+            available: vec![ema.clone()],
+            defaultsource: Some(ema.clone()),
+        };
         model.workflow.training.as_mut().unwrap().sources.catalog = catalog;
         component.rebase(&model, true);
-        assert_eq!(component.charts[kind as usize].plot.point_position(
-            iced_plot::PointId { series_id, point_index: 0 }
-        ), Some([1.0, 0.001]));
+        assert_eq!(
+            component.charts[kind as usize]
+                .plot
+                .point_position(iced_plot::PointId {
+                    series_id,
+                    point_index: 0
+                }),
+            Some([1.0, 0.001])
+        );
         assert!(input.frame(&mut component, true, away).is_empty());
         input.click(&mut component, first);
         assert_eq!(input.frame(&mut component, true, away), picked);
@@ -1530,14 +1614,23 @@ pub(crate) mod tests {
         saved_sources.available.push(ema.clone());
         select_saved_run(&mut model).sources = saved_sources;
         model.workflow.output.saved_mut().unwrap().page = Some(TrainingHistoryPage {
-            generation: 3, nextcursor: 100, more: false, records: replay,
+            generation: 3,
+            nextcursor: 100,
+            more: false,
+            records: replay,
         });
         assert!(input.frame(&mut component, false, away).is_empty());
         component.rebase(&model, false);
         component.rebase(&model, true);
-        assert_eq!(component.charts[kind as usize].plot.point_position(
-            iced_plot::PointId { series_id, point_index: 0 }
-        ), Some([1.0, 0.001]));
+        assert_eq!(
+            component.charts[kind as usize]
+                .plot
+                .point_position(iced_plot::PointId {
+                    series_id,
+                    point_index: 0
+                }),
+            Some([1.0, 0.001])
+        );
         assert!(input.frame(&mut component, true, away).is_empty());
         input.click(&mut component, first);
         assert_eq!(input.frame(&mut component, true, away), picked);
@@ -1547,9 +1640,15 @@ pub(crate) mod tests {
         input.click(&mut component, first);
         assert_eq!(input.frame(&mut component, true, away), picked);
         component.update(Message::Epoch(false));
-        assert_eq!(component.charts[kind as usize].plot.point_position(
-            iced_plot::PointId { series_id, point_index: 0 }
-        ), Some([10.0, 0.001]));
+        assert_eq!(
+            component.charts[kind as usize]
+                .plot
+                .point_position(iced_plot::PointId {
+                    series_id,
+                    point_index: 0
+                }),
+            Some([10.0, 0.001])
+        );
         assert!(input.frame(&mut component, true, away).is_empty());
     }
 
@@ -1562,7 +1661,9 @@ pub(crate) mod tests {
         // at offset 1 and discards observation 3. With one identical reading in each
         // of 128 attempts, the next attempt replaces the oldest at the same offset.
         for (disconnected, before, old_index, new_index) in [
-            (false, 192, 3, Some(1)), (false, 192, 2, None), (true, 128, 0, None),
+            (false, 192, 3, Some(1)),
+            (false, 192, 2, None),
+            (true, 128, 0, None),
         ] {
             let mut model = metric_model();
             let mut component = Component::default();
@@ -1576,7 +1677,9 @@ pub(crate) mod tests {
                 let mut sample = record();
                 let step = if disconnected { 4 } else { n as i64 };
                 sample.sequence = if disconnected { 1 } else { n };
-                if disconnected { sample.attemptid = format!("attempt-{n}"); }
+                if disconnected {
+                    sample.attemptid = format!("attempt-{n}");
+                }
                 sample.progress.globaloptimizerstep = step;
                 sample.progress.scalars.learningrate = Some(step as f64);
                 model.workflow.training.as_mut().unwrap().metrics = Some(sample);
@@ -1587,7 +1690,10 @@ pub(crate) mod tests {
             }
             input.frame(&mut component, true, away);
             let series_id = component.charts[kind as usize].series[0].shape.unwrap();
-            let id = |point_index| iced_plot::PointId { series_id, point_index };
+            let id = |point_index| iced_plot::PointId {
+                series_id,
+                point_index,
+            };
             let location = DashboardInput::location(&component, kind, id(old_index));
             input.click(&mut component, location);
             let labels = input.frame(&mut component, true, away);
@@ -1609,7 +1715,9 @@ pub(crate) mod tests {
                 assert!(input.frame(&mut component, true, away).is_empty());
             } else {
                 assert!(current.is_empty());
-                if disconnected { assert_eq!(plot.point_position(id(old_index)), Some(sample)); }
+                if disconnected {
+                    assert_eq!(plot.point_position(id(old_index)), Some(sample));
+                }
             }
         }
     }
@@ -2397,11 +2505,13 @@ pub(crate) mod tests {
                     ap.buckets.back().unwrap().last.order,
                     (points as u64 - 1) * count + source.modelid + 1
                 );
-                assert!(component.charts[Chart::Ap as usize]
-                    .series
-                    .iter()
-                    .map(|series| series.shape)
-                    .eq(shapes));
+                assert!(
+                    component.charts[Chart::Ap as usize]
+                        .series
+                        .iter()
+                        .map(|series| series.shape)
+                        .eq(shapes)
+                );
                 let loss = curve(&component.saved, &component.metrics, Chart::Loss);
                 assert_eq!(
                     loss.buckets.len(),

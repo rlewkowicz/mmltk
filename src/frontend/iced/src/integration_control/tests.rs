@@ -21,17 +21,23 @@ pub(super) fn advance_receipt(sequence: u64) -> IntegrationControlReceipt {
     }
 }
 
-fn published_control(controller: &mut Controller, connection: &mut Connection) -> IntegrationControl {
+fn published_control(
+    controller: &mut Controller,
+    connection: &mut Connection,
+) -> IntegrationControl {
     controller.publish_control(connection);
     let mut result = None;
     connection
-        .flush(|| 4, |bytes| {
-            let envelope = crate::protocol::decode_envelope(bytes).unwrap();
-            assert_eq!(envelope.kind, "IntegrationControl");
-            let control = IntegrationControl::from_application_value(envelope.payload).unwrap();
-            assert!(result.replace(control).is_none(), "duplicate control");
-            Ok(())
-        })
+        .flush(
+            || 4,
+            |bytes| {
+                let envelope = crate::protocol::decode_envelope(bytes).unwrap();
+                assert_eq!(envelope.kind, "IntegrationControl");
+                let control = IntegrationControl::from_application_value(envelope.payload).unwrap();
+                assert!(result.replace(control).is_none(), "duplicate control");
+                Ok(())
+            },
+        )
         .unwrap();
     result.expect("published control")
 }

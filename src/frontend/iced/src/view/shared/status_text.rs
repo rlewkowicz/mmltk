@@ -318,7 +318,10 @@ mod tests {
     ) {
         let start = iced::time::Instant::now();
         let delay = crate::generated::default_uitooltipdelayms().unwrap();
-        for timestamp in [start, start + iced::time::Duration::from_millis(delay as u64)] {
+        for timestamp in [
+            start,
+            start + iced::time::Duration::from_millis(delay as u64),
+        ] {
             element.as_widget_mut().update(
                 tree,
                 &Event::Window(iced::window::Event::RedrawRequested(timestamp)),
@@ -457,7 +460,15 @@ mod tests {
         );
         let position = iced::Point::new(2.0, 7.0);
         let viewport = Rectangle::with_size(Size::new(1000.0, 1000.0));
-        hover_after_default_delay(&mut element, &mut tree, &node, &renderer, &mut shell, viewport, position);
+        hover_after_default_delay(
+            &mut element,
+            &mut tree,
+            &node,
+            &renderer,
+            &mut shell,
+            viewport,
+            position,
+        );
         {
             let mut tooltip = element
                 .as_widget_mut()
@@ -698,7 +709,15 @@ mod tests {
             &mut messages,
         );
         let position = iced::Point::new(2.0, 7.0);
-        hover_after_default_delay(&mut element, &mut tree, &node, &renderer, &mut shell, viewport, position);
+        hover_after_default_delay(
+            &mut element,
+            &mut tree,
+            &node,
+            &renderer,
+            &mut shell,
+            viewport,
+            position,
+        );
         let hover_bounds = {
             let mut tooltip = element
                 .as_widget_mut()

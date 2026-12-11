@@ -319,11 +319,19 @@ pub(crate) fn inspected_products(model: &crate::view_model::ApplicationModel) ->
             && let Some((index, tile)) = inspected_gallery_slot(&draw, explore)
         {
             let slot = js_sys::Object::new();
-            set(&slot, "dataset", draw.snapshot.dataset.identity.to_string().into());
+            set(
+                &slot,
+                "dataset",
+                draw.snapshot.dataset.identity.to_string().into(),
+            );
             set(&slot, "index", index.into());
             set(&slot, "columns", draw.snapshot.viewport.columns.into());
             set(&slot, "source", frame.content_sequence.to_string().into());
-            set(&slot, "presentation", frame.presentation_revision.to_string().into());
+            set(
+                &slot,
+                "presentation",
+                frame.presentation_revision.to_string().into(),
+            );
             set(&slot, "x", tile.center_x().into());
             set(&slot, "y", tile.center_y().into());
             set(&result, "slot", slot.into());
@@ -334,36 +342,79 @@ pub(crate) fn inspected_products(model: &crate::view_model::ApplicationModel) ->
             set(&result, "completedBasic", basic.into());
         }
     }
-    let workspace = current_receipt(crate::view::workspace::STABLE_ID).and_then(|receipt| receipt.surface.frame);
+    let workspace = current_receipt(crate::view::workspace::STABLE_ID)
+        .and_then(|receipt| receipt.surface.frame);
     if let Some(live) = model.live_controls()
         && let Some(frame) = workspace
         && live.surface.frame == Some(frame)
     {
         let product = js_sys::Object::new();
-        set(&product, "instance", live.product.source.instance.to_string().into());
-        set(&product, "session", frame.content_session.to_string().into());
-        set(&product, "source", frame.content_sequence.to_string().into());
-        set(&product, "presentation", frame.presentation_revision.to_string().into());
-        set(&product, "surface", format!("{:016x}{:016x}", frame.high, frame.low).into());
+        set(
+            &product,
+            "instance",
+            live.product.source.instance.to_string().into(),
+        );
+        set(
+            &product,
+            "session",
+            frame.content_session.to_string().into(),
+        );
+        set(
+            &product,
+            "source",
+            frame.content_sequence.to_string().into(),
+        );
+        set(
+            &product,
+            "presentation",
+            frame.presentation_revision.to_string().into(),
+        );
+        set(
+            &product,
+            "surface",
+            format!("{:016x}{:016x}", frame.high, frame.low).into(),
+        );
         set(&product, "slot", frame.slot.into());
         set(&result, "live", product.into());
     }
-    let epoch = model.annotation.snapshot.as_ref().map_or(0, |state| state.inputdocumentepoch);
+    let epoch = model
+        .annotation
+        .snapshot
+        .as_ref()
+        .map_or(0, |state| state.inputdocumentepoch);
     set(&result, "epoch", epoch.to_string().into());
     if let Some(state) = model.annotation.snapshot.as_ref()
-        && state.ready && epoch != 0
-        && let Some((shown, image)) = surface::retained_surface().and_then(surface::drawable_annotation)
+        && state.ready
+        && epoch != 0
+        && let Some((shown, image)) =
+            surface::retained_surface().and_then(surface::drawable_annotation)
         && let Some(frame) = shown.frame
         && surface::annotation_draw_matches(&state.frame, Some(image.metadata.assistrevision))
         && image.metadata.frame == state.frame
         && frame.content_sequence == state.frame.revision
         && workspace == Some(frame)
-        && image.metadata.diagnostics.as_ref().is_some_and(|facts| facts.documentepoch == epoch && facts.scenerevision == state.ui.scenerevision && facts.editor == state.ui.editor)
+        && image.metadata.diagnostics.as_ref().is_some_and(|facts| {
+            facts.documentepoch == epoch
+                && facts.scenerevision == state.ui.scenerevision
+                && facts.editor == state.ui.editor
+        })
     {
         let annotation = js_sys::Object::new();
-        set(&annotation, "tool", format!("{:?}", state.ui.editor.tool).into());
-        set(&annotation, "source", state.frame.revision.to_string().into());
-        set(&annotation, "presentation", frame.presentation_revision.to_string().into());
+        set(
+            &annotation,
+            "tool",
+            format!("{:?}", state.ui.editor.tool).into(),
+        );
+        set(
+            &annotation,
+            "source",
+            state.frame.revision.to_string().into(),
+        );
+        set(
+            &annotation,
+            "presentation",
+            frame.presentation_revision.to_string().into(),
+        );
         set(&result, "annotation", annotation.into());
     }
     result

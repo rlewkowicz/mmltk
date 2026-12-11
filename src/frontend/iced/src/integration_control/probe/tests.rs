@@ -379,7 +379,15 @@ fn first_native_gallery_draw_reports_placeholders_and_retains_pixels_in_enabled_
                 frame: Some(surface::FrameReady { slot: 1, ..frame }),
                 ..received
             };
-            record_probe_draw(EXPLORE_GALLERY, stale, received, bounds, bounds, bounds, 1.0);
+            record_probe_draw(
+                EXPLORE_GALLERY,
+                stale,
+                received,
+                bounds,
+                bounds,
+                bounds,
+                1.0,
+            );
             assert!(super::current_gallery_draw().is_none());
 
             SURFACE_DRAW_OBSERVER.with_borrow_mut(|observer| {
@@ -390,7 +398,15 @@ fn first_native_gallery_draw_reports_placeholders_and_retains_pixels_in_enabled_
                 height: bounds.height / 2.0,
                 ..bounds
             };
-            record_probe_draw(EXPLORE_GALLERY, received, received, bounds, bounds, clip, 1.0);
+            record_probe_draw(
+                EXPLORE_GALLERY,
+                received,
+                received,
+                bounds,
+                bounds,
+                clip,
+                1.0,
+            );
             let (receipt, draw) = super::current_gallery_draw().unwrap();
             assert_eq!(receipt.surface.frame, Some(frame));
             assert_eq!((draw.bounds, draw.image, draw.clip), (bounds, bounds, clip));
@@ -1191,7 +1207,10 @@ fn atlas_pixel_evidence_covers_only_ready_interiors_inside_the_real_clip() {
         },
     };
     assert_eq!(atlas_pixel_rectangles(&draw).len(), 12);
-    assert_eq!(super::inspected_gallery_slot(&draw, &snapshot).unwrap().0, 0);
+    assert_eq!(
+        super::inspected_gallery_slot(&draw, &snapshot).unwrap().0,
+        0
+    );
     draw.clip = Rectangle {
         x: 10.0,
         y: 120.0,
@@ -1211,7 +1230,10 @@ fn atlas_pixel_evidence_covers_only_ready_interiors_inside_the_real_clip() {
     for (actual, expected) in rectangles.iter().zip([150.0, 150.0, 40.0, 30.0]) {
         assert!((actual - expected).abs() < 0.001);
     }
-    assert_eq!(super::inspected_gallery_slot(&draw, &snapshot).unwrap().0, 3);
+    assert_eq!(
+        super::inspected_gallery_slot(&draw, &snapshot).unwrap().0,
+        3
+    );
     let mut other = snapshot.clone();
     other.dataset.identity -= 1;
     assert!(super::inspected_gallery_slot(&draw, &other).is_none());

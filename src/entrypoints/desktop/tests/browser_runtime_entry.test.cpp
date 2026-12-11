@@ -196,9 +196,7 @@ TEST_CASE("Firefox retains the instruction mapping beyond the general map prefix
  TemporaryFirefoxLog fixture;
  const std::string target = "80000000-80001000 r-xp 00020000 08:01 42 /opt/firefox/libxul.so";
  std::string maps;
- for (unsigned page = 1; page < 2048; ++page) {
-  maps += std::format("{:x}-{:x} rw-s 00000000 00:01 1 /dev/dri/renderD128\n", page * 4096, (page + 1) * 4096);
- }
+ for (unsigned page = 1; page < 2048; ++page) { maps += std::format("{:x}-{:x} rw-s 00000000 00:01 1 /dev/dri/renderD128\n", page * 4096, (page + 1) * 4096); }
  REQUIRE(maps.size() > 65536U);
  maps += target + '\n';
  mmltk::testsupport::write_text_file(fixture.path(), maps);
@@ -213,8 +211,10 @@ TEST_CASE("Firefox retains the instruction mapping beyond the general map prefix
   const auto fields = nlohmann::json::parse("{\"memory_map\":\"" + footer);
   CHECK(fields.at("memory_map") == maps.substr(0, 65536));
   CHECK(fields.at("memory_map_complete") == false);
-  if (address < 0x80001000U) CHECK(fields.at("instruction_mapping") == target);
-  else CHECK(fields.at("instruction_mapping").is_null());
+  if (address < 0x80001000U)
+   CHECK(fields.at("instruction_mapping") == target);
+  else
+   CHECK(fields.at("instruction_mapping").is_null());
  }
 }
 TEST_CASE("desktop pixel probes require explicit opt-in beyond lifecycle tracing", "[gui][browser-runtime][entry][pixel]") {

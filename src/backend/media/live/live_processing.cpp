@@ -127,7 +127,9 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
     std::ranges::find(formats, capture::ScreenDmaFormat{DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR}) != formats.end(), formats.size());
   });
   screen = std::make_unique<capture::ScreenCaptureSession>(
-   capture::ScreenCaptureOptions{.rate_cap = config.capture.rate_cap, .dma_formats = transfer->dma_formats(), .changed = [this] { owner.wake(); }, .bus_address = config.screen_bus_address, .arrival = arrived},
+   capture::ScreenCaptureOptions{
+    .rate_cap = config.capture.rate_cap, .dma_formats = transfer->dma_formats(), .changed = [this] { owner.wake(); }, .bus_address = config.screen_bus_address, .arrival = arrived
+   },
    owner.source_stop_.get_token());
   identity = screen->identity();
   return {capture::CaptureSessionStartPhase::Running, {}, identity};

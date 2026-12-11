@@ -61,7 +61,9 @@ pub(crate) fn selected_cell<'a, M: Clone + 'a>(
     selected: bool,
     action: Option<M>,
 ) -> Button<'a, M, Theme> {
-    action_cell(content, action).id(id).style(selection_style(selected))
+    action_cell(content, action)
+        .id(id)
+        .style(selection_style(selected))
 }
 
 /// A labeled toggle for an editor or option sheet. The arrow follows its disclosure.
@@ -71,9 +73,12 @@ pub(crate) fn disclosure_button<'a, M: Clone + 'a>(
     open: bool,
     change: M,
 ) -> Button<'a, M, Theme> {
-    let content = row![text(label), super::icons::Icon::Disclosure(open).view(open, true)]
-        .align_y(iced::Center)
-        .spacing(CONTROL_GAP);
+    let content = row![
+        text(label),
+        super::icons::Icon::Disclosure(open).view(open, true)
+    ]
+    .align_y(iced::Center)
+    .spacing(CONTROL_GAP);
     button(content)
         .id(id)
         .focusable()
@@ -101,10 +106,13 @@ pub(crate) fn icon_action<'a, M: Clone + 'a>(
         .padding(0)
         .style(selection_style(selected))
         .on_press_maybe(action);
-    super::tooltip::passive(target, text(name).wrapping(iced::widget::text::Wrapping::WordOrGlyph))
-        .for_target(id)
-        .show_on_focus()
-        .into()
+    super::tooltip::passive(
+        target,
+        text(name).wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+    )
+    .for_target(id)
+    .show_on_focus()
+    .into()
 }
 
 /// Workflow radios retain their press-time acknowledgement for unavailable edits.

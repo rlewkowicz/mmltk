@@ -2008,9 +2008,14 @@ impl SurfaceRenderer {
             (imported, pending.surface, &pending.content)
         } else {
             let imported = imported.as_ref()?;
-            (imported, imported.image.retained()?, &imported.image.content)
+            (
+                imported,
+                imported.image.retained()?,
+                &imported.image.content,
+            )
         };
-        retained_draw_admitted(surface, requested, placement).then_some((imported, surface, content))
+        retained_draw_admitted(surface, requested, placement)
+            .then_some((imported, surface, content))
     }
 
     fn prepare_draw(
@@ -2331,7 +2336,11 @@ impl SurfaceRenderer {
             && frame.matches_content(&image.frame)
             && image.capture.identity.session != 0
         {
-            resources.observe_canvas(mark_workspace_frame, image.capture.identity.session, image.frame.revision);
+            resources.observe_canvas(
+                mark_workspace_frame,
+                image.capture.identity.session,
+                image.frame.revision,
+            );
         }
         if let Some(observer) = &primitive.submission {
             resources.observe_submission(observer.clone());
@@ -3191,10 +3200,7 @@ mod tests {
         tree: &iced::advanced::widget::Tree,
         bounds: Rectangle,
     ) {
-        use iced::advanced::{
-            Layout, layout,
-            renderer::{Headless, Renderer as _},
-        };
+        use iced::advanced::{Layout, layout, renderer::Renderer as _};
 
         let element: crate::fluent_theme::Element<'_, Message> =
             iced::widget::shader(program).into();
@@ -3251,7 +3257,10 @@ mod tests {
         };
         let atlas = Program {
             role: Role::Auxiliary,
-            placement: Placement::FixedGrid { columns: 2, rows: 3 },
+            placement: Placement::FixedGrid {
+                columns: 2,
+                rows: 3,
+            },
             ..program.clone()
         };
         let mut element: crate::fluent_theme::Element<'_, ()> =
@@ -3941,47 +3950,46 @@ mod tests {
         let element: crate::fluent_theme::Element<'_, SurfaceGesture> =
             iced::widget::shader(program.clone()).into();
         let mut tree = widget::Tree::new(&element);
-        let motion = |program: &Program<SurfaceGesture>,
-                      tree: &mut widget::Tree,
-                      bounds,
-                      position,
-                      x,
-                      y| {
-            connection.flush(|| 4, |_| Ok(())).unwrap();
-            let gesture = program
-                .update(
-                    tree.state.downcast_mut(),
-                    &Event::Mouse(mouse::Event::CursorMoved { position }),
-                    bounds,
-                    mouse::Cursor::Available(position),
-                )
-                .unwrap()
-                .into_inner()
-                .0
-                .unwrap();
-            assert_eq!((gesture.sample.content_x, gesture.sample.content_y), (x, y));
-            let mut native = crate::workspace_input::record(
-                WorkspaceMouseKind::Motion,
-                Some(WorkspacePoint { x, y }),
-            );
-            native.source = PresentationSourceKind::Annotation;
-            native.documentepoch = 23;
-            native.peerepoch = 1;
-            let mut last = Vec::new();
-            connection
-                .flush(|| 4, |bytes| {
-                    last = bytes.to_vec();
-                    Ok(())
-                })
-                .unwrap();
-            assert_eq!(
-                last,
-                crate::generated::encode_workspace_mouse(native)
+        let motion =
+            |program: &Program<SurfaceGesture>, tree: &mut widget::Tree, bounds, position, x, y| {
+                connection.flush(|| 4, |_| Ok(())).unwrap();
+                let gesture = program
+                    .update(
+                        tree.state.downcast_mut(),
+                        &Event::Mouse(mouse::Event::CursorMoved { position }),
+                        bounds,
+                        mouse::Cursor::Available(position),
+                    )
                     .unwrap()
-                    .encode()
-                    .unwrap()
-            );
-        };
+                    .into_inner()
+                    .0
+                    .unwrap();
+                assert_eq!((gesture.sample.content_x, gesture.sample.content_y), (x, y));
+                let mut native = crate::workspace_input::record(
+                    WorkspaceMouseKind::Motion,
+                    Some(WorkspacePoint { x, y }),
+                );
+                native.source = PresentationSourceKind::Annotation;
+                native.documentepoch = 23;
+                native.peerepoch = 1;
+                let mut last = Vec::new();
+                connection
+                    .flush(
+                        || 4,
+                        |bytes| {
+                            last = bytes.to_vec();
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(
+                    last,
+                    crate::generated::encode_workspace_mouse(native)
+                        .unwrap()
+                        .encode()
+                        .unwrap()
+                );
+            };
         let initial = Rectangle::with_size(iced::Size::new(100.0, 100.0));
         motion(
             &program,
@@ -4008,7 +4016,12 @@ mod tests {
         let scroll = Event::Mouse(mouse::Event::WheelScrolled {
             delta: mouse::ScrollDelta::Pixels { x: 0.0, y: 500.0 },
         });
-        let _ = program.update(tree.state.downcast_mut(), &scroll, resized, mouse::Cursor::Available(position));
+        let _ = program.update(
+            tree.state.downcast_mut(),
+            &scroll,
+            resized,
+            mouse::Cursor::Available(position),
+        );
         draw_shader(&mut renderer, &program, &tree, resized);
         motion(&program, &mut tree, resized, position, 92.0, 40.0);
         for event in [
@@ -4210,7 +4223,12 @@ mod tests {
                     crop: Some([0, 0, 1, 1]),
                     ..surface
                 };
-                record_drawn_image(tile, tile.content_region(), Placement::Contain, Role::Auxiliary);
+                record_drawn_image(
+                    tile,
+                    tile.content_region(),
+                    Placement::Contain,
+                    Role::Auxiliary,
+                );
                 assert_eq!(drawn_detail(), Some((surface, crop)));
                 if !original {
                     record_drawn_detail(
@@ -4717,13 +4735,16 @@ mod tests {
         );
         struct CountWake(AtomicU64);
         impl std::task::Wake for CountWake {
-            fn wake(self: std::sync::Arc<Self>) { self.0.fetch_add(1, Ordering::Relaxed); }
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
         }
         let stream = std::rc::Rc::new(std::cell::RefCell::new(mailbox));
         let wake = std::rc::Rc::new(iced::futures::task::AtomicWaker::new());
         let calls = std::sync::Arc::new(CountWake(AtomicU64::new(0)));
         wake.register(&std::task::Waker::from(calls.clone()));
-        COMPLETION_WAKE.with(|slot| *slot.borrow_mut() = Some((std::rc::Rc::downgrade(&stream), wake)));
+        COMPLETION_WAKE
+            .with(|slot| *slot.borrow_mut() = Some((std::rc::Rc::downgrade(&stream), wake)));
         let (mut connection, _capture) = crate::transport_connection::Connection::test_channel();
         let physical = |socket: &mut crate::transport_connection::Connection, peer| {
             socket.canvas_presented(peer, 3, 7, 91, 8, 92, 92, 1 << 8)
@@ -4731,21 +4752,43 @@ mod tests {
         assert!(physical(&mut connection, 1));
         assert!(stream.borrow_mut().next_notification().is_none());
         let mut sent = 0;
-        connection.flush(|| 4, |_| { sent += 1; Ok(()) }).unwrap();
+        connection
+            .flush(
+                || 4,
+                |_| {
+                    sent += 1;
+                    Ok(())
+                },
+            )
+            .unwrap();
         assert_eq!(sent, 1);
         connection.close();
-        let (mut replacement, _capture2) = crate::transport_connection::Connection::test_channel_with_epoch(2);
+        let (mut replacement, _capture2) =
+            crate::transport_connection::Connection::test_channel_with_epoch(2);
         assert!(!physical(&mut connection, 1));
         assert!(!physical(&mut replacement, 1));
-        replacement.flush(|| 4, |_| panic!("obsolete physical feedback")).unwrap();
+        replacement
+            .flush(|| 4, |_| panic!("obsolete physical feedback"))
+            .unwrap();
         assert!(physical(&mut replacement, 2));
-        replacement.flush(|| 4, |_| { sent += 1; Ok(()) }).unwrap();
+        replacement
+            .flush(
+                || 4,
+                |_| {
+                    sent += 1;
+                    Ok(())
+                },
+            )
+            .unwrap();
         assert_eq!(sent, 2);
         assert!(stream.borrow_mut().next_notification().is_none());
         assert_eq!(calls.0.load(Ordering::Relaxed), 0);
         notify_surface(Notification::Drawn);
         assert_eq!(calls.0.load(Ordering::Relaxed), 1);
-        assert!(matches!(stream.borrow_mut().next_notification(), Some(Notification::Drawn)));
+        assert!(matches!(
+            stream.borrow_mut().next_notification(),
+            Some(Notification::Drawn)
+        ));
         assert!(stream.borrow_mut().next_notification().is_none());
         COMPLETION_WAKE.with(|slot| *slot.borrow_mut() = None);
         drop(stream);

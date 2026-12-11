@@ -21,7 +21,6 @@ void DisplayTiming::committed(Product product, std::uint64_t detector_end) noexc
  commit = {};
  const auto arrival = product.arrival;
  if (!arrival.session || !arrival.ordinal || !arrival.monotonic_ns || product.product_ns < arrival.monotonic_ns) return;
-
  // The first product is counted once during capture, even across processing resets.
  // A newer arrival sharing this slot expires the older identity.
  auto& source = sources_[arrival.ordinal % sources_.size()];
@@ -52,9 +51,7 @@ bool DisplayTiming::presented(const LiveTiming& timing, const LivePresentationFe
  auto status = feedback.status;
  const bool confirmed = status == LivePresentationStatus::Presented || status == LivePresentationStatus::Estimated;
  if (confirmed && (!matched || feedback.monotonic_ns < product.product_ns || feedback.monotonic_ns > now)) status = LivePresentationStatus::Lost;
- if (status == LivePresentationStatus::Lost || status == LivePresentationStatus::Unmatched) {
-  mark_loss(feedback.first_observed_ns, feedback.last_observed_ns, now);
- }
+ if (status == LivePresentationStatus::Lost || status == LivePresentationStatus::Unmatched) { mark_loss(feedback.first_observed_ns, feedback.last_observed_ns, now); }
  const bool active = feedback.surface == current_surface_;
  if (status != LivePresentationStatus::Presented && status != LivePresentationStatus::Estimated) {
   const bool lost = status == LivePresentationStatus::Lost || status == LivePresentationStatus::Unmatched;
@@ -63,8 +60,7 @@ bool DisplayTiming::presented(const LiveTiming& timing, const LivePresentationFe
   // its product is unknown. Untimed discard/loss uses the submitted texture.
   const bool timed_loss = lost && feedback.monotonic_ns && feedback.monotonic_ns <= now;
   if (timed_loss) {
-   if (feedback.monotonic_ns <= barrier_ns_ || feedback.monotonic_ns < last_display_ns_ ||
-       (feedback.monotonic_ns == last_display_ns_ && feedback.texture < current_.texture)) return true;
+   if (feedback.monotonic_ns <= barrier_ns_ || feedback.monotonic_ns < last_display_ns_ || (feedback.monotonic_ns == last_display_ns_ && feedback.texture < current_.texture)) return true;
    last_display_ns_ = feedback.monotonic_ns;
   } else if (feedback.texture && (feedback.texture < last_failure_texture_ || feedback.texture < current_.texture)) {
    return lost;
@@ -84,8 +80,9 @@ bool DisplayTiming::presented(const LiveTiming& timing, const LivePresentationFe
  const bool current_generation = commit.generation == generation_;
  bool sampled = false;
  if (current_generation && source.screen.generation != generation_) {
-  source.screen = {generation_, static_cast<double>(feedback.monotonic_ns - product.product_ns) / 1'000'000.0,
-   static_cast<double>(feedback.monotonic_ns - product.arrival.monotonic_ns) / 1'000'000.0, estimated};
+  source.screen = {
+   generation_, static_cast<double>(feedback.monotonic_ns - product.product_ns) / 1'000'000.0, static_cast<double>(feedback.monotonic_ns - product.arrival.monotonic_ns) / 1'000'000.0, estimated
+  };
   screen_.observe(product.product_ns, feedback.monotonic_ns, now, estimated);
   source_to_display_.observe(product.arrival.monotonic_ns, feedback.monotonic_ns, now, estimated);
   sampled = true;
@@ -96,9 +93,9 @@ bool DisplayTiming::presented(const LiveTiming& timing, const LivePresentationFe
   commit.pending_model_proof = false;
   sampled = true;
  }
- if (!active || hidden_surface_ == feedback.surface || feedback.monotonic_ns <= barrier_ns_ ||
-     feedback.monotonic_ns < last_display_ns_ || (feedback.monotonic_ns == last_display_ns_ && feedback.texture < current_.texture) ||
-     feedback.texture < uncertain_after_texture_) return sampled;
+ if (!active || hidden_surface_ == feedback.surface || feedback.monotonic_ns <= barrier_ns_ || feedback.monotonic_ns < last_display_ns_ ||
+     (feedback.monotonic_ns == last_display_ns_ && feedback.texture < current_.texture) || feedback.texture < uncertain_after_texture_)
+  return sampled;
  last_display_ns_ = feedback.monotonic_ns;
  const bool changed = current_.ordinal != product.arrival.ordinal || status_ != status;
  current_ = {product.arrival.ordinal, feedback.texture, current_generation ? source.screen : Screen{}};
@@ -138,7 +135,6 @@ void DisplayTiming::mark_loss(std::uint64_t first, std::uint64_t last, std::uint
  // visible interval overlapping the actual missing compositor observations.
  const auto epoch = now / kTimingPeriodNs;
  lost_[epoch % lost_.size()] = epoch + 1;
- if (epoch && first && first <= last && first / kTimingPeriodNs < epoch && last / kTimingPeriodNs >= epoch - 1)
-  lost_[(epoch - 1) % lost_.size()] = epoch;
+ if (epoch && first && first <= last && first / kTimingPeriodNs < epoch && last / kTimingPeriodNs >= epoch - 1) lost_[(epoch - 1) % lost_.size()] = epoch;
 }
 }  // namespace mmltk::backend::media::live::performance

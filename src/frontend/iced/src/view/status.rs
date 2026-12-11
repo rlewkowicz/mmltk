@@ -518,7 +518,9 @@ impl Component {
         container(
             column![
                 row![
-                    text(format!("Status ({})", notices.len())).size(20).font(crate::fluent_theme::HEADING_FONT),
+                    text(format!("Status ({})", notices.len()))
+                        .size(20)
+                        .font(crate::fluent_theme::HEADING_FONT),
                     space::horizontal(),
                     button(Control::Close, "Close", 64.0)
                 ]

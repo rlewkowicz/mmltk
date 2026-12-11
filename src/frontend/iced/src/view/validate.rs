@@ -184,7 +184,10 @@ impl Component {
         let half = center / 2.0;
         let paired = surface.and_then(crate::presentation_surface::drawable_validation);
         let samples = paired.as_ref().map(|(_, content)| {
-            content.metadata.samples.iter()
+            content
+                .metadata
+                .samples
+                .iter()
                 .filter(|sample| sample.available)
                 .count()
         });

@@ -100,10 +100,10 @@ int main(const int argc, char* argv[]) {
    if (!path) return 77;
    if (mode == "segfault-fifo" && ::mkfifo(path, 0600) != 0) return 77;
    if (mode == "segfault-link") {
-    const auto target = std::string{path} + ".link-target";
-    std::FILE* report = std::fopen(target.c_str(), "wx");
-    if (!report || std::fprintf(report, "{\"event\":\"firefox.fault\",\"process\":%d,\"signal\":%d}", ::getpid(), SIGSEGV) < 0 || std::fclose(report) != 0 ||
-        ::symlink(target.c_str(), path) != 0) return 77;
+    const auto link_target = std::string{path} + ".link-target";
+    std::FILE* report = std::fopen(link_target.c_str(), "wx");
+    if (!report || std::fprintf(report, "{\"event\":\"firefox.fault\",\"process\":%d,\"signal\":%d}", ::getpid(), SIGSEGV) < 0 || std::fclose(report) != 0 || ::symlink(link_target.c_str(), path) != 0)
+     return 77;
    }
    if (mode == "segfault-malformed" || mode == "segfault-oversized") {
     const int file = ::open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);

@@ -183,9 +183,7 @@ Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer, con
   frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
   return QueueV4l2Buffer(*index, true);
  }
- if (short_frame) {
-  ZeroFillShortFrame(slot, valid);
- }
+ if (short_frame) { ZeroFillShortFrame(slot, valid); }
  std::unique_lock lock(filled_mutex_);
  if (replaceable_filled_index_ < 0 && checked_out_host_slots_ >= maximum_host_reads(actual_v4l2_buffer_count_)) {
   lock.unlock();

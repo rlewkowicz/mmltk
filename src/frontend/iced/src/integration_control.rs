@@ -16,11 +16,11 @@ mod retained;
 mod widget_ops;
 pub use pixel_checks::{AtlasDraw, FpsPixelOutcome, ProbeOutcome};
 pub(crate) use pixel_checks::{report_atlas_draw, sample_boundary_pixels};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use probe::inspected_products;
 #[cfg(test)]
 pub(crate) use probe::tests::ProbeFixture;
 pub use probe::{ProbeReceipt, ViewerDraw};
-#[cfg(target_arch = "wasm32")]
-pub(crate) use probe::inspected_products;
 pub(crate) use probe::{record_probe_draw, report_surface_draw, report_workspace_fps};
 mod annotation_checks;
 mod annotation_product;
@@ -1527,7 +1527,8 @@ impl Controller {
                         Ok(())
                     }
                     Err(_) | Ok(Some((_, workflows::Step::Keypoints(_)))) => {
-                        self.driver.fail("Uncorrelated artifact mutation completion");
+                        self.driver
+                            .fail("Uncorrelated artifact mutation completion");
                         Err("artifact mutation order")
                     }
                     _ => Err("unexpected artifact mutation completion"),

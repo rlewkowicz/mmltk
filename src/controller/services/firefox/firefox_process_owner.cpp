@@ -504,8 +504,7 @@ private:
      std::string encoded(static_cast<std::size_t>(metadata.st_size), '\0');
      fault_file.pread_all(encoded.data(), encoded.size(), 0U);
      auto fault = nlohmann::json::parse(encoded, [](int depth, auto event, auto&) {
-      if (event == nlohmann::json::parse_event_t::array_start || (depth > 0 && event == nlohmann::json::parse_event_t::object_start))
-       throw std::runtime_error("unexpected nested fault report");
+      if (event == nlohmann::json::parse_event_t::array_start || (depth > 0 && event == nlohmann::json::parse_event_t::object_start)) throw std::runtime_error("unexpected nested fault report");
       return true;
      });
      if (fault.at("event") != "firefox.fault" || fault.at("process") != child.si_pid || fault.at("signal") != child.si_status) throw std::runtime_error("fault report identity mismatch");
@@ -516,9 +515,9 @@ private:
       detail += "; instruction=" + address;
      }
      record["fault"] = std::move(fault);
-    } catch (const nlohmann::json::exception&) {
-     record["fault_report_error"] = "invalid fault report JSON or fields";
-    } catch (const std::exception& error) { record["fault_report_error"] = error.what(); }
+    } catch (const nlohmann::json::exception&) { record["fault_report_error"] = "invalid fault report JSON or fields"; } catch (const std::exception& error) {
+     record["fault_report_error"] = error.what();
+    }
     // Retain only the latest crash. Normal output, image/tensor payloads and
     // memory contents are excluded; mappings are collected only on a fault.
     if (const auto failure = mmltk::common::io::write_json_file_atomic(crash_file_, record, -1)) {

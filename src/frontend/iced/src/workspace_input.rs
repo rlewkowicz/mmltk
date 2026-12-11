@@ -227,10 +227,13 @@ mod tests {
     fn assert_output(connection: &crate::transport_connection::Connection, expected: Vec<Vec<u8>>) {
         let mut actual = Vec::new();
         connection
-            .flush(|| 4, |bytes| {
-                actual.push(bytes.to_vec());
-                Ok(())
-            })
+            .flush(
+                || 4,
+                |bytes| {
+                    actual.push(bytes.to_vec());
+                    Ok(())
+                },
+            )
             .unwrap();
         assert_eq!(actual, expected);
     }
@@ -459,11 +462,29 @@ mod tests {
             }
         }
         for (delta, modifiers, mask) in [
-            (mouse::ScrollDelta::Lines { x: -0.5, y: 1.25 }, keyboard::Modifiers::empty(), 0),
-            (mouse::ScrollDelta::Pixels { x: 0.125, y: -0.25 }, keyboard::Modifiers::CTRL, 2),
-            (mouse::ScrollDelta::Pixels { x: 0.125, y: -0.25 }, keyboard::Modifiers::empty(), 0),
+            (
+                mouse::ScrollDelta::Lines { x: -0.5, y: 1.25 },
+                keyboard::Modifiers::empty(),
+                0,
+            ),
+            (
+                mouse::ScrollDelta::Pixels { x: 0.125, y: -0.25 },
+                keyboard::Modifiers::CTRL,
+                2,
+            ),
+            (
+                mouse::ScrollDelta::Pixels { x: 0.125, y: -0.25 },
+                keyboard::Modifiers::empty(),
+                0,
+            ),
         ] {
-            capture.event(&binding, &Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)), bounds, cursor, point.clone());
+            capture.event(
+                &binding,
+                &Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)),
+                bounds,
+                cursor,
+                point.clone(),
+            );
             capture.event(
                 &binding,
                 &Event::Mouse(mouse::Event::WheelScrolled { delta }),

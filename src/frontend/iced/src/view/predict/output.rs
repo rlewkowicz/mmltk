@@ -64,7 +64,10 @@ pub fn view<'a>(
     };
     let saving = &draft.saving;
     let count = matching_count(model, draft);
-    let inspection = model.predict_snapshot.as_ref().map(|state| &state.inspection);
+    let inspection = model
+        .predict_snapshot
+        .as_ref()
+        .map(|state| &state.inspection);
     let matching = inspection.filter(|inspection| {
         !inspection.path.is_empty() && inspection.path == draft.source.compiledpath
     });
@@ -107,7 +110,11 @@ pub fn view<'a>(
             )
         ),
         controls::action_cell(
-            if matching.is_some_and(|state| state.active) { "Counting samples…" } else { "Inspect dataset count" },
+            if matching.is_some_and(|state| state.active) {
+                "Counting samples…"
+            } else {
+                "Inspect dataset count"
+            },
             (enabled
                 && !draft.source.compiledpath.is_empty()
                 && !inspection.is_some_and(|state| state.active))
@@ -118,7 +125,9 @@ pub fn view<'a>(
             if state.error.is_empty() {
                 text(format!("{} samples in dataset", state.count)).size(12)
             } else {
-                text(state.error.as_str()).size(12).style(crate::fluent_theme::text_warning)
+                text(state.error.as_str())
+                    .size(12)
+                    .style(crate::fluent_theme::text_warning)
             }
         }),
     ]

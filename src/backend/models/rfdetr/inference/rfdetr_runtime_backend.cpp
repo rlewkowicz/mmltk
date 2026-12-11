@@ -285,8 +285,8 @@ std::uintptr_t RfdetrRuntimeBackend::stream() const noexcept { return lane_->com
 runtime::RuntimeElementType RfdetrRuntimeBackend::input_element_type() const noexcept { return lane_->model_info().input.element_type; }
 const runtime::RuntimeModelInfo& RfdetrRuntimeBackend::model_info() const noexcept { return lane_->model_info(); }
 runtime::RuntimeSubmission RfdetrRuntimeBackend::Prime(const runtime::RuntimeTensorBuffer& input) { return Submit(input, {}, {}, false, 0.F, runtime::RuntimeExecutionPurpose::Prime); }
-runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(
- const runtime::RuntimeTensorBuffer& input, std::span<runtime::AnalysisAnnotationStorage> annotations, std::span<RfdetrOutputSelection> selections, bool include_masks, float confidence_threshold, runtime::DetectorExecution* timing) {
+runtime::RuntimeSubmission RfdetrRuntimeBackend::Run(const runtime::RuntimeTensorBuffer& input, std::span<runtime::AnalysisAnnotationStorage> annotations, std::span<RfdetrOutputSelection> selections,
+ bool include_masks, float confidence_threshold, runtime::DetectorExecution* timing) {
  if (!(confidence_threshold >= 0.0F && confidence_threshold <= 1.0F)) throw std::invalid_argument("RF-DETR confidence threshold must be finite and between zero and one");
  if (input.shape.rank != 4U || input.shape.extents[0] <= 0 || annotations.size() != static_cast<std::size_t>(input.shape.extents[0])) {
   throw std::invalid_argument("RF-DETR annotation count must equal the input batch");
@@ -368,7 +368,8 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Submit(const runtime::RuntimeTe
  };
  const runtime::RuntimeContinuation continuation{
   .context = &context,
-  .enqueue = [](void* opaque, std::int32_t device, std::uintptr_t stream_value) {
+  .enqueue =
+   [](void* opaque, std::int32_t device, std::uintptr_t stream_value) {
   auto& call = *static_cast<Context*>(opaque);
   auto& owner = *call.owner;
   if (device != owner.lane_->device() || stream_value != owner.lane_->command_stream().native_handle) { throw std::runtime_error("RF-DETR continuation received the wrong lane"); }

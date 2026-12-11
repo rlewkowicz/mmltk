@@ -3513,17 +3513,26 @@ TEST_CASE("Dataset presentation requires complete scoped custody evidence", "[wo
 TEST_CASE("workflow action pixels require the full measured frame and its one pixel inset", "[workspace][audit]") {
  for (const auto height : {46.0, 68.0}) {
   const nlohmann::json record{
-   {"event", "integration.primary_action.pixels"}, {"control", "annotation.save"}, {"label", "Save Annotations"}, {"active", false},
-   {"width", 200.0}, {"height", height}, {"segments", 0}, {"band_leaks", 0},
-   {"screen_bounds", {11.0, 101.0, 200.0, height}}, {"frame_bounds", {10.0, 100.0, 202.0, height + 2.0}}, {"clip_bounds", {0.0, 52.0, 640.0, 428.0}},
+   {"event", "integration.primary_action.pixels"},
+   {"control", "annotation.save"},
+   {"label", "Save Annotations"},
+   {"active", false},
+   {"width", 200.0},
+   {"height", height},
+   {"segments", 0},
+   {"band_leaks", 0},
+   {"screen_bounds", {11.0, 101.0, 200.0, height}},
+   {"frame_bounds", {10.0, 100.0, 202.0, height + 2.0}},
+   {"clip_bounds", {0.0, 52.0, 640.0, 428.0}},
   };
   BrowserAudit audit;
   audit.consume(record);
   CHECK_FALSE(audit.failed);
   CHECK(audit.primary_idle_labels.contains("Save Annotations"));
   for (const auto& [field, index, value] : std::initializer_list<std::tuple<const char*, std::size_t, double>>{
-        {"screen_bounds", 0, 12.0}, {"screen_bounds", 1, 100.0}, {"screen_bounds", 2, 199.0}, {"screen_bounds", 3, height + 1.0},
-        {"frame_bounds", 2, 201.0}, {"frame_bounds", 3, height + 3.0}, {"clip_bounds", 0, 11.0}, {"clip_bounds", 1, 101.0}}) {
+        {"screen_bounds", 0, 12.0}, {"screen_bounds", 1, 100.0}, {"screen_bounds", 2, 199.0}, {"screen_bounds", 3, height + 1.0}, {"frame_bounds", 2, 201.0}, {"frame_bounds", 3, height + 3.0},
+        {"clip_bounds", 0, 11.0}, {"clip_bounds", 1, 101.0}
+       }) {
    auto shifted = record;
    shifted[field][index] = value;
    BrowserAudit mismatch;

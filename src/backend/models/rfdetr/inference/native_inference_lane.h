@@ -37,7 +37,8 @@ public:
  [[nodiscard]] ml::runtime::AnalysisOutputCapacity analysis_capacity() const noexcept;
  [[nodiscard]] std::size_t candidate_count() const noexcept;
  [[nodiscard]] c10::ScalarType input_type() const noexcept;
- void Run(const at::Tensor&, std::span<ml::runtime::AnalysisAnnotationStorage>, std::span<PostprocessedSelection>, bool include_masks, float threshold, ml::runtime::DetectorExecution* timing = nullptr);
+ void Run(
+  const at::Tensor&, std::span<ml::runtime::AnalysisAnnotationStorage>, std::span<PostprocessedSelection>, bool include_masks, float threshold, ml::runtime::DetectorExecution* timing = nullptr);
  [[nodiscard]] ml::runtime::RuntimeStatus Close() noexcept;
 
 private:

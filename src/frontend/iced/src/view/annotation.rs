@@ -1,6 +1,6 @@
 use crate::fluent_theme::Element;
 use crate::presentation_surface::Surface;
-use crate::view::{shared, workspace};
+use crate::view::shared;
 use crate::view_model::ApplicationModel;
 use iced::widget::{column, text};
 
@@ -67,7 +67,6 @@ pub enum Message {
     OutputDirectoryChanged(String),
     Sidebar(sidebar::Message),
     Timeline(timeline::Message),
-    Workspace(workspace::Message),
 }
 
 #[derive(Debug, Clone)]
@@ -255,18 +254,6 @@ impl Component {
             }
             Message::Timeline(message) => match self.timeline.update(message) {
                 timeline::Outcome::EditRequested(request) => Outcome::EditRequested(request),
-            },
-            Message::Workspace(message) => match workspace::update(message) {
-                workspace::Outcome::Gesture(gesture) => {
-                    if gesture.kind == crate::presentation_surface::SurfaceGestureKind::Pointer {
-                        self.keyboard_canvas
-                            .store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    return Ok(None);
-                }
-                workspace::Outcome::AspectSelected(aspect) => {
-                    Outcome::SettingsEdited(workspace::edit_aspect(settings, aspect)?)
-                }
             },
         };
         Ok(Some(outcome))
@@ -501,41 +488,6 @@ mod tests {
         }
     }
 
-    fn gesture(
-        kind: crate::presentation_surface::SurfaceGestureKind,
-    ) -> crate::presentation_surface::SurfaceGesture {
-        crate::presentation_surface::SurfaceGesture {
-            kind,
-            sample: crate::presentation_surface::SurfaceSample {
-                width: 640,
-                height: 480,
-                x: 20,
-                y: 30,
-                content_x: 20.0,
-                content_y: 30.0,
-                pressed: true,
-            },
-        }
-    }
-
-    fn assert_gesture_suppressed(
-        component: &mut Component,
-        model: &mut ApplicationModel,
-        settings: &mut crate::view::settings::SettingsModel,
-        kind: crate::presentation_surface::SurfaceGestureKind,
-    ) {
-        assert!(
-            component
-                .update(
-                    model,
-                    settings,
-                    Message::Workspace(workspace::Message::Gesture(gesture(kind))),
-                )
-                .unwrap()
-                .is_none()
-        );
-    }
-
     #[test]
     fn page_maps_sidebar_domain_outcomes_without_owning_raw_messages() {
         let mut model = ApplicationModel::default();
@@ -551,63 +503,6 @@ mod tests {
                 .unwrap(),
             Some(Outcome::EditRequested(_))
         ));
-    }
-
-    #[test]
-    fn unavailable_and_non_pointer_workspace_gestures_remain_local() {
-        let mut unavailable = ApplicationModel::default();
-        let mut component = Component::default();
-        let mut settings = crate::view::settings::SettingsModel::default();
-        assert_gesture_suppressed(
-            &mut component,
-            &mut unavailable,
-            &mut settings,
-            crate::presentation_surface::SurfaceGestureKind::Pointer,
-        );
-
-        let unavailable_configurations: [fn(&mut ApplicationModel); 3] = [
-            |model: &mut ApplicationModel| {
-                model
-                    .annotation
-                    .snapshot
-                    .as_mut()
-                    .unwrap()
-                    .ui
-                    .documentrevision = 0;
-            },
-            |model: &mut ApplicationModel| {
-                model
-                    .annotation
-                    .snapshot
-                    .as_mut()
-                    .unwrap()
-                    .cancellationrequested = true;
-            },
-            |model: &mut ApplicationModel| {
-                model
-                    .begin_intent(crate::view_model::ApplicationIntentEndpoint::AnnotationEdit)
-                    .unwrap();
-            },
-        ];
-        for configure in unavailable_configurations {
-            let mut unavailable = ready_model();
-            configure(&mut unavailable);
-            let mut component = Component::default();
-            assert_gesture_suppressed(
-                &mut component,
-                &mut unavailable,
-                &mut settings,
-                crate::presentation_surface::SurfaceGestureKind::Pointer,
-            );
-        }
-
-        let mut ready = ready_model();
-        assert_gesture_suppressed(
-            &mut component,
-            &mut ready,
-            &mut settings,
-            crate::presentation_surface::SurfaceGestureKind::Viewport,
-        );
     }
 
     #[test]

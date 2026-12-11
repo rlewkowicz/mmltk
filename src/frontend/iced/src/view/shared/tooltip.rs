@@ -37,10 +37,12 @@ pub(crate) fn appearance(ui: Option<&crate::generated::UiSettingsState>) -> Appe
 
 fn configured_delay(ui: Option<&crate::generated::UiSettingsState>) -> Option<Duration> {
     let (enabled, milliseconds) = ui.map_or_else(
-        || (
-            crate::generated::default_uishowtooltips().expect("native tooltip default"),
-            crate::generated::default_uitooltipdelayms().expect("native delay default"),
-        ),
+        || {
+            (
+                crate::generated::default_uishowtooltips().expect("native tooltip default"),
+                crate::generated::default_uitooltipdelayms().expect("native delay default"),
+            )
+        },
         |ui| (ui.showtooltips, ui.tooltipdelayms),
     );
     enabled.then(|| Duration::from_millis(milliseconds.max(0) as u64))

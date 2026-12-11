@@ -1088,15 +1088,13 @@ TEST_CASE("TTD backlog follows confirmed source identity through holds, drops, c
  timing.newest_ordinal = 1;
  timing.window_end_ns = performance::kTimingPeriodNs;
  performance::DisplayTiming display;
- const auto commit = [&](std::uint64_t ordinal, std::uint64_t revision, std::uint64_t at) {
-  display.committed({{8, ordinal, at * ms}, revision, (at + 4) * ms}, (at + 2) * ms);
- };
+ const auto commit = [&](std::uint64_t ordinal, std::uint64_t revision, std::uint64_t at) { display.committed({{8, ordinal, at * ms}, revision, (at + 4) * ms}, (at + 2) * ms); };
  const auto receipt = [&](std::uint64_t revision, std::uint64_t at, LivePresentationStatus status) {
   const auto changed = display.presented(timing, {8, revision, at * ms, status, 1, revision, 99 * ms, 100 * ms, 1}, 100 * ms);
   display.merge(facts);
   return changed;
  };
- { // Raw outputs do not consume an earlier initial detector result.
+ {  // Raw outputs do not consume an earlier initial detector result.
   performance::DisplayTiming raw;
   raw.committed({{8, 3, 3 * ms}, 15, 5 * ms});
   raw.committed({{8, 4, 4 * ms}, 16, 6 * ms});
@@ -1211,7 +1209,6 @@ TEST_CASE("TTD preserves delayed distinct sources, physical display order and su
   CHECK(facts.timing.post.samples == 0);
   CHECK(facts.timing.screen.samples == 1);
   CHECK(facts.timing.displayed_model_generation == 0);
-
   interval += period;
   facts.timing.window_end_ns = interval + period;
   display.committed({source, 2, interval + 7 * ms, 4}, interval + 5 * ms);
@@ -1226,7 +1223,6 @@ TEST_CASE("TTD preserves delayed distinct sources, physical display order and su
   CHECK(facts.timing.screen.latest_ms == 3);
   CHECK(facts.timing.screen.latest_estimated);
   CHECK(facts.timing.source_to_display.latest_ms == 5);
-
   interval += period;
   facts.timing.window_end_ns = interval + period;
   facts.timing.newest_ordinal = 12;
@@ -1241,7 +1237,6 @@ TEST_CASE("TTD preserves delayed distinct sources, physical display order and su
   CHECK(facts.timing.display_frames_behind == 4);
   CHECK(facts.timing.screen.latest_ms == 3);
   CHECK(facts.timing.source_to_display.latest_ms == 5);
-
   display.reset_processing();
   display.merge(facts);
   CHECK(facts.timing.display_frames_behind == 4);
@@ -1252,7 +1247,6 @@ TEST_CASE("TTD preserves delayed distinct sources, physical display order and su
   CHECK_FALSE(receive(2, 45, 7, LivePresentationStatus::Presented));
   CHECK(facts.timing.screen.samples == 0);
   CHECK(facts.timing.displayed_model_generation == 0);
-
   // A new processing result for the same capture source can supply D1 and S again.
   display.committed({source, 4, interval + 9 * ms, 5}, interval + 5 * ms);
   REQUIRE(receive(4, 46, 13, LivePresentationStatus::Presented));
@@ -1330,23 +1324,23 @@ TEST_CASE("Coalesced canvas candidates preserve measured presentation until an a
  timing.newest_ordinal = 1;
  timing.window_end_ns = performance::kTimingPeriodNs;
  performance::DisplayTiming display;
- display.committed({{4, 1, ms}, 8, 2*ms, 3}, ms);
+ display.committed({{4, 1, ms}, 8, 2 * ms, 3}, ms);
  const auto physical = [&](std::uint64_t texture, std::uint64_t stamp) {
   const auto observation = frames.Observe(texture, stamp);
   REQUIRE(observation);
   const auto& frame = observation->frame;
   const auto status = observation->expired ? LivePresentationStatus::Lost : LivePresentationStatus::Presented;
-  display.presented(timing, {frame.session, frame.revision, stamp, status, frame.peer, frame.texture, 5*ms, 6*ms, frame.surface}, 7*ms);
+  display.presented(timing, {frame.session, frame.revision, stamp, status, frame.peer, frame.texture, 5 * ms, 6 * ms, frame.surface}, 7 * ms);
   display.merge(facts);
  };
  frames.Remember({1, 4, 8, 2, 1});
- physical(1, 3*ms);
+ physical(1, 3 * ms);
  CHECK(timing.display_frames_behind == 0);
- CHECK_FALSE(frames.Observe(1, 3*ms));
+ CHECK_FALSE(frames.Observe(1, 3 * ms));
  // Only the selected wrapper reaches Wayland. More than one table of ready
  // candidates can coalesce without producing a physical observation.
  for (std::uint64_t id = 2; id <= 140; ++id) frames.Remember({id, 4, 8, 2, 1});
- physical(140, 4*ms);
+ physical(140, 4 * ms);
  CHECK(timing.screen.samples == 1);
  CHECK_FALSE(timing.screen_window_incomplete);
  SECTION("Reattaching a retained DMA-BUF preserves its exact workspace texture") {
@@ -1356,27 +1350,21 @@ TEST_CASE("Coalesced canvas candidates preserve measured presentation until an a
   REQUIRE_FALSE(retained.AssociateExternalBuffer(true, selected));
   REQUIRE_FALSE(retained.AssociateExternalBuffer(false, selected));
   REQUIRE(retained == selected);
-
   // Reattaching the retained surface reports a new physical time for the
   // same canvas frame, without adding another source sample.
-  physical(retained.mTextureId, 5*ms);
-  CHECK_FALSE(frames.Observe(selected.mTextureId, 5*ms));
+  physical(retained.mTextureId, 5 * ms);
+  CHECK_FALSE(frames.Observe(selected.mTextureId, 5 * ms));
   CHECK(timing.screen.samples == 1);
   CHECK(timing.display_frames_behind == 0);
-
   constexpr Texture other_process{73, selected.mTextureId};
-  SECTION("The same texture number in a different process is unmatched") {
-   REQUIRE(retained.AssociateExternalBuffer(false, other_process) == other_process);
-  }
+  SECTION("The same texture number in a different process is unmatched") { REQUIRE(retained.AssociateExternalBuffer(false, other_process) == other_process); }
   SECTION("A different texture number in the same process is unmatched") {
    constexpr Texture other_texture{selected.mProcessId, 141};
    REQUIRE(retained.AssociateExternalBuffer(false, other_texture) == other_texture);
   }
-  SECTION("An unmarked wrapper clears the retained association") {
-   REQUIRE_FALSE(retained.AssociateExternalBuffer(false, {}));
-  }
+  SECTION("An unmarked wrapper clears the retained association") { REQUIRE_FALSE(retained.AssociateExternalBuffer(false, {})); }
   CHECK(retained == Texture{});
-  CHECK_FALSE(frames.Observe(retained.mTextureId, 6*ms));
+  CHECK_FALSE(frames.Observe(retained.mTextureId, 6 * ms));
   REQUIRE(retained.AssociateExternalBuffer(false, selected) == selected);
   CHECK(retained == Texture{});
   REQUIRE_FALSE(retained.AssociateExternalBuffer(true, other_process));
@@ -1386,21 +1374,21 @@ TEST_CASE("Coalesced canvas candidates preserve measured presentation until an a
   frames.Remember({141, 4, 8, 2, 1});
   const auto retired = frames.Retire();
   REQUIRE(retired.texture == 141);
-  REQUIRE(display.presented(timing, {retired.session, retired.revision, 0, LivePresentationStatus::Hidden, retired.peer, retired.texture, 7*ms, 7*ms, retired.surface}, 7*ms));
+  REQUIRE(display.presented(timing, {retired.session, retired.revision, 0, LivePresentationStatus::Hidden, retired.peer, retired.texture, 7 * ms, 7 * ms, retired.surface}, 7 * ms));
   display.merge(facts);
   CHECK_FALSE(timing.display_frames_behind);
   CHECK_FALSE(timing.screen_window_incomplete);
   CHECK(timing.screen.samples == 1);
-  CHECK_FALSE(frames.Observe(140, 4*ms));
+  CHECK_FALSE(frames.Observe(140, 4 * ms));
  }
  SECTION("A later physical result for an expired active key is measured loss") {
-  physical(2, 3*ms);
+  physical(2, 3 * ms);
   CHECK(timing.screen_window_incomplete);
   CHECK(timing.screen.samples == 0);
   CHECK(timing.display_frames_behind == 0);
-  physical(3, 5*ms);
-  CHECK_FALSE(timing.display_frames_behind); // A newer physical time now has unknown content.
-  physical(140, 6*ms);
+  physical(3, 5 * ms);
+  CHECK_FALSE(timing.display_frames_behind);  // A newer physical time now has unknown content.
+  physical(140, 6 * ms);
   CHECK(timing.display_frames_behind == 0);
   CHECK(timing.screen_window_incomplete);
  }
@@ -1414,33 +1402,33 @@ TEST_CASE("Presentation loss covers each overlapping two-second interval while n
  performance::DisplayTiming display;
  const auto seen = [&](std::uint64_t id, std::uint64_t now) {
   display.committed({{6, id, now - 7}, id, now - 2, 5}, now - 3);
-  REQUIRE(display.presented(timing, {6, id, now-1, LivePresentationStatus::Presented, 3, id, now-1, now, 1}, now));
+  REQUIRE(display.presented(timing, {6, id, now - 1, LivePresentationStatus::Presented, 3, id, now - 1, now, 1}, now));
  };
  const auto loss = [&](std::uint64_t first, std::uint64_t last, std::uint64_t now, std::uint64_t texture) {
   REQUIRE(display.presented(timing, {6, texture, 0, LivePresentationStatus::Lost, 3, texture, first, last, 1}, now));
  };
- seen(1, period-20);
- seen(2, period+20);
- loss(period-5, period+3, period+25, 2);
+ seen(1, period - 20);
+ seen(2, period + 20);
+ loss(period - 5, period + 3, period + 25, 2);
  timing.window_end_ns = period;
  display.merge(facts);
  CHECK(timing.screen_window_incomplete);
  CHECK(timing.screen.samples == 0);
  CHECK(timing.post.samples == 1);
- loss(period+8, 2*period+2, 2*period+8, 2);
- seen(3, 2*period+20);
- timing.window_end_ns = 2*period;
+ loss(period + 8, 2 * period + 2, 2 * period + 8, 2);
+ seen(3, 2 * period + 20);
+ timing.window_end_ns = 2 * period;
  display.merge(facts);
  CHECK(timing.screen_window_incomplete);
  CHECK(timing.display_frames_behind == 1);
  REQUIRE(timing.screen.latest_ms);
  CHECK(timing.source_to_product.samples == 1);
- timing.window_end_ns = 3*period;
+ timing.window_end_ns = 3 * period;
  display.merge(facts);
  CHECK(timing.screen_window_incomplete);
  CHECK(timing.screen.samples == 0);
- seen(4, 3*period+20);
- timing.window_end_ns = 4*period;
+ seen(4, 3 * period + 20);
+ timing.window_end_ns = 4 * period;
  display.merge(facts);
  CHECK_FALSE(timing.screen_window_incomplete);
  CHECK(timing.display_frames_behind == 0);

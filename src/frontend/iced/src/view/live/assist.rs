@@ -11,7 +11,7 @@ use crate::view::shared::{
     status_text,
 };
 use crate::view_model::{ApplicationModel, LiveDraw};
-use iced::widget::{column, container, row, text, text_input};
+use iced::widget::{column, container, text, text_input};
 
 #[derive(Debug, Clone)]
 pub enum Action {

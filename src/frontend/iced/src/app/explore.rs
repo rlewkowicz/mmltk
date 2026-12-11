@@ -324,9 +324,12 @@ impl App {
         if self.settings.has_local_edits() {
             return;
         }
-        let Some(columns) = self.model.settings_snapshot.as_ref().map(|settings| {
-            settings.settingsstate.workflows.explore.gallery_columns()
-        }) else {
+        let Some(columns) = self
+            .model
+            .settings_snapshot
+            .as_ref()
+            .map(|settings| settings.settingsstate.workflows.explore.gallery_columns())
+        else {
             return;
         };
         let Some(snapshot) = self

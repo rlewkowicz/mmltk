@@ -6,7 +6,11 @@ use crate::fluent_theme::{Element, Theme};
 use crate::generated::FeatureId;
 use crate::view::shared::controls::button;
 use iced::advanced::{Layout, Shell, Widget, layout, mouse, renderer, widget};
-use iced::widget::{Button, button::{Status, Style}, container, text};
+use iced::widget::{
+    Button,
+    button::{Status, Style},
+    container, text,
+};
 use iced::{Event, Fill, Length, Rectangle, Size};
 
 const FRAME_INSET: f32 = 1.0;
@@ -47,7 +51,12 @@ struct Action<Message> {
     on_press: Option<Message>,
 }
 impl<Message> Action<Message> {
-    fn new(page: FeatureId, activity: Activity, start: Option<Message>, stop: Option<Message>) -> Self {
+    fn new(
+        page: FeatureId,
+        activity: Activity,
+        start: Option<Message>,
+        stop: Option<Message>,
+    ) -> Self {
         use crate::fluent_theme::{button_danger, button_primary, button_workflow_preparing};
         let active = activity != Activity::Idle;
         let (verb, style, on_press): (_, fn(&Theme, Status) -> Style, _) = match (page, activity) {
@@ -154,7 +163,9 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, iced::Renderer> for Decorat
             state.origin = None;
             state.phase = 0.0;
         }
-        tree.diff_children(&mut [&mut self.child as &mut dyn Widget<Message, Theme, iced::Renderer>]);
+        tree.diff_children(&mut [
+            &mut self.child as &mut dyn Widget<Message, Theme, iced::Renderer>
+        ]);
     }
     // CLEANUP-IGNORE: Iced's single-child size/layout forwarding is required independently of each widget's decoration policy.
     fn size(&self) -> Size<Length> {
@@ -167,8 +178,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, iced::Renderer> for Decorat
         renderer: &iced::Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        self.child
-            .layout(&mut tree.children[0], renderer, limits)
+        self.child.layout(&mut tree.children[0], renderer, limits)
     }
     fn operate(
         &mut self,
@@ -225,13 +235,8 @@ impl<'a, Message: Clone + 'a> Widget<Message, Theme, iced::Renderer> for Decorat
         viewport: &Rectangle,
         renderer: &iced::Renderer,
     ) -> mouse::Interaction {
-        self.child.mouse_interaction(
-            &tree.children[0],
-            layout,
-            cursor,
-            viewport,
-            renderer,
-        )
+        self.child
+            .mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
     }
     // CLEANUP-IGNORE: Iced requires this draw signature; the primary action owns its independent button animation.
     fn draw(
@@ -327,13 +332,31 @@ mod tests {
                     button_danger
                 };
                 for admitted in [false, true] {
-                    let action = Action::new(page, activity, admitted.then_some(1), admitted.then_some(2));
+                    let action =
+                        Action::new(page, activity, admitted.then_some(1), admitted.then_some(2));
                     assert_eq!(action.label, if running { active } else { idle });
-                    assert_eq!(action.verb, if save { "save" } else if running { "stop" } else { "start" });
-                    assert_eq!(action.on_press, (admitted && !(running && save)).then_some(if running { 2 } else { 1 }));
+                    assert_eq!(
+                        action.verb,
+                        if save {
+                            "save"
+                        } else if running {
+                            "stop"
+                        } else {
+                            "start"
+                        }
+                    );
+                    assert_eq!(
+                        action.on_press,
+                        (admitted && !(running && save)).then_some(if running { 2 } else { 1 })
+                    );
                     for dark in [false, true] {
                         let theme = crate::fluent_theme::app_theme(dark);
-                        for status in [Status::Active, Status::Hovered, Status::Pressed, Status::Disabled] {
+                        for status in [
+                            Status::Active,
+                            Status::Hovered,
+                            Status::Pressed,
+                            Status::Disabled,
+                        ] {
                             assert_eq!((action.style)(&theme, status), role(&theme, status));
                         }
                     }
@@ -360,26 +383,49 @@ mod tests {
         let node = stop.layout(&mut tree, &renderer, &layout::Limits::new(size, size));
         let layout = Layout::new(&node);
         let cursor = mouse::Cursor::Available(layout.bounds().center());
-        let redraw = Event::Window(iced::window::Event::RedrawRequested(iced::time::Instant::now()));
+        let redraw = Event::Window(iced::window::Event::RedrawRequested(
+            iced::time::Instant::now(),
+        ));
         let mut received = Vec::new();
         for (event, status) in [
             (None, Status::Disabled),
             (Some(redraw.clone()), Status::Hovered),
-            (Some(Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))), Status::Hovered),
+            (
+                Some(Event::Mouse(mouse::Event::ButtonPressed(
+                    mouse::Button::Left,
+                ))),
+                Status::Hovered,
+            ),
             (Some(redraw.clone()), Status::Pressed),
-            (Some(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))), Status::Pressed),
+            (
+                Some(Event::Mouse(mouse::Event::ButtonReleased(
+                    mouse::Button::Left,
+                ))),
+                Status::Pressed,
+            ),
             (Some(redraw), Status::Hovered),
         ] {
             if let Some(event) = event {
                 stop.update(
-                    &mut tree, &event, layout, cursor, &renderer,
-                    &mut Shell::new(&iced::window::Headless, iced_runtime::core::shell::Waker::noop(), &mut received),
+                    &mut tree,
+                    &event,
+                    layout,
+                    cursor,
+                    &renderer,
+                    &mut Shell::new(
+                        &iced::window::Headless,
+                        iced_runtime::core::shell::Waker::noop(),
+                        &mut received,
+                    ),
                     &layout.bounds(),
                 );
             }
             for dark in [false, true] {
                 let theme = crate::fluent_theme::app_theme(dark);
-                assert_eq!(stop.resolved_style(&theme), crate::fluent_theme::button_danger(&theme, status));
+                assert_eq!(
+                    stop.resolved_style(&theme),
+                    crate::fluent_theme::button_danger(&theme, status)
+                );
             }
         }
         assert_eq!(received, [2]);

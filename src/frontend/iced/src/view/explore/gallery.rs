@@ -207,9 +207,15 @@ pub(super) fn view<'a>(
     let augmentation_update_available = augmentation_toggle_available(model, settings);
     let shuffled = snapshot
         .is_some_and(|value| value.filter.order == crate::generated::ExploreOrder::Shuffled);
-    let counts = snapshot.map_or_else(|| "No dataset open".to_owned(), |value| {
-        format!("{} of {} samples", value.order.matchingcount, value.dataset.imagecount)
-    });
+    let counts = snapshot.map_or_else(
+        || "No dataset open".to_owned(),
+        |value| {
+            format!(
+                "{} of {} samples",
+                value.order.matchingcount, value.dataset.imagecount
+            )
+        },
+    );
     let order = snapshot.map_or("Order unavailable", |value| match value.filter.order {
         crate::generated::ExploreOrder::Sequential => "Sequential order",
         crate::generated::ExploreOrder::Shuffled => "Shuffled order",
@@ -275,16 +281,23 @@ pub(super) fn view<'a>(
     );
     let options = column![
         row![text("Columns"), column_control(columns, settings_available)]
-            .align_y(Center).spacing(crate::fluent_theme::CONTROL_GAP),
+            .align_y(Center)
+            .spacing(crate::fluent_theme::CONTROL_GAP),
         overlay_controls,
         augmentation,
-    ].spacing(crate::fluent_theme::CONTROL_GAP);
+    ]
+    .spacing(crate::fluent_theme::CONTROL_GAP);
     let summary = row![
         crate::view::shared::tooltip::passive(
-            text(counts.clone()).size(13).font(crate::fluent_theme::HEADING_FONT),
+            text(counts.clone())
+                .size(13)
+                .font(crate::fluent_theme::HEADING_FONT),
             text(counts),
         ),
-        status_text(order).size(12).compact().style(crate::fluent_theme::text_secondary),
+        status_text(order)
+            .size(12)
+            .compact()
+            .style(crate::fluent_theme::text_secondary),
     ]
     .align_y(Center)
     .spacing(10)
@@ -294,7 +307,8 @@ pub(super) fn view<'a>(
             summary,
             navigation,
             crate::view::shared::disclosure("explore.gallery.options", options_open, options),
-        ].spacing(crate::fluent_theme::FIELD_SPACING),
+        ]
+        .spacing(crate::fluent_theme::FIELD_SPACING),
     );
 
     let empty_source = model
@@ -657,8 +671,8 @@ mod tests {
     fn gallery_navigation_and_options_wrap_with_their_control_ids() {
         use crate::view::explore;
         use crate::view::shared::scroll::FindControl;
-        use iced::advanced::{renderer::Headless, widget};
         use iced::advanced::widget::Operation;
+        use iced::advanced::{renderer::Headless, widget};
         use iced_runtime::{UserInterface, user_interface::Cache};
 
         let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
@@ -712,8 +726,14 @@ mod tests {
                     panic!("incomplete measurement for {id}")
                 };
                 found.map(|control| {
-                    assert!(control.target.width > 0.0 && control.target.height > 0.0, "{id}");
-                    assert!(control.target.is_within(&iced::Rectangle::with_size(size)), "{id}");
+                    assert!(
+                        control.target.width > 0.0 && control.target.height > 0.0,
+                        "{id}"
+                    );
+                    assert!(
+                        control.target.is_within(&iced::Rectangle::with_size(size)),
+                        "{id}"
+                    );
                     control.target
                 })
             };
@@ -786,7 +806,9 @@ mod tests {
             element = readiness(counts);
             tree.diff(&mut element);
             let limits = layout::Limits::new(Size::ZERO, Size::new(width, 100.0));
-            let node = element.as_widget_mut().layout(&mut tree, &renderer, &limits);
+            let node = element
+                .as_widget_mut()
+                .layout(&mut tree, &renderer, &limits);
             let label = node.children()[0].children()[0].bounds();
             let bar = node.children()[1].children()[0].bounds();
             assert_eq!(bar.size(), Size::new(width.min(48.0), 5.0));
@@ -808,7 +830,9 @@ mod tests {
                     element = readiness(counts);
                     tree.diff(&mut element);
                 }
-                let same = element.as_widget_mut().layout(&mut tree, &renderer, &limits);
+                let same = element
+                    .as_widget_mut()
+                    .layout(&mut tree, &renderer, &limits);
                 assert_eq!(same.size(), node.size());
                 assert!(std::ptr::eq(settled.buffer(), caption(&tree).buffer()));
             }

@@ -143,13 +143,11 @@ pub fn view<'a>(
             "Dataset",
             "",
             column![
-                crate::view::shared::status_text(
-                    if train.usecompileddirectorydefaults {
-                        format!("Compiled directory · {}", train.compileddatasetdir)
-                    } else {
-                        format!("Train split · {}", train.request.traincompiledpath)
-                    }
-                )
+                crate::view::shared::status_text(if train.usecompileddirectorydefaults {
+                    format!("Compiled directory · {}", train.compileddatasetdir)
+                } else {
+                    format!("Train split · {}", train.request.traincompiledpath)
+                })
                 .size(12),
                 column![
                     text(format!(
@@ -353,7 +351,10 @@ pub fn options<'a>(
     ];
     column![
         crate::view::shared::controls::disclosure_button(
-            OPTIONS_ID, "Compilation settings", open, Message::Options,
+            OPTIONS_ID,
+            "Compilation settings",
+            open,
+            Message::Options,
         )
         .width(Fill),
         disclosure(

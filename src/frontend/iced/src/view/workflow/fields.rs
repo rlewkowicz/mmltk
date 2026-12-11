@@ -354,9 +354,16 @@ mod tests {
     #[test]
     fn wrapped_numeric_labels_share_their_row_input_baseline() {
         use iced::advanced::{layout, renderer::Headless, widget};
-        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(Default::default(), Some("wgpu"))).unwrap();
+        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            Default::default(),
+            Some("wgpu"),
+        ))
+        .unwrap();
         let mut form: Element<'_, ()> = controls::grid(120.0, 2)
-            .push(labeled_field("Global batch across all selected training devices", text_input("", "32").into()))
+            .push(labeled_field(
+                "Global batch across all selected training devices",
+                text_input("", "32").into(),
+            ))
             .push(labeled_field("Epochs", text_input("", "80").into()))
             .push(labeled_field("Training lanes", text_input("", "2").into()))
             .into();
@@ -368,10 +375,13 @@ mod tests {
         let wrapped = cells[0].children()[0].bounds();
         let short = cells[1].children()[0].bounds();
         assert!(wrapped.height > short.height + 8.0);
-        let inputs = cells.iter().map(|cell| {
-            let field = cell.children()[1].bounds();
-            cell.bounds().y + field.y + field.height
-        }).collect::<Vec<_>>();
+        let inputs = cells
+            .iter()
+            .map(|cell| {
+                let field = cell.children()[1].bounds();
+                cell.bounds().y + field.y + field.height
+            })
+            .collect::<Vec<_>>();
         assert!((inputs[0] - inputs[1]).abs() <= 1.0);
         assert!(inputs[2] > inputs[1] + short.height);
     }

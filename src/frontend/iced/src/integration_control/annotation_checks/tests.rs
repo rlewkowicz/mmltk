@@ -134,7 +134,13 @@ fn populated_editor_keeps_properties_and_canvas_independent_of_object_count() {
     ))
     .unwrap();
     let mut tree = widget::Tree::empty();
-    for (width, height) in [(1500.0, 900.0), (1020.0, 740.0), (1920.0, 1080.0), (2560.0, 1440.0), (1500.0, 900.0)] {
+    for (width, height) in [
+        (1500.0, 900.0),
+        (1020.0, 740.0),
+        (1920.0, 1080.0),
+        (2560.0, 1440.0),
+        (1500.0, 900.0),
+    ] {
         let mut page = component.view(&model, &settings, None, width);
         tree.diff(&mut page);
         let node = page.as_widget_mut().layout(
@@ -165,7 +171,10 @@ fn populated_editor_keeps_properties_and_canvas_independent_of_object_count() {
         assert!((canvas.width - expected_width).abs() < 0.01);
         assert!(canvas.height > height * 0.75);
         assert!(canvas.y + canvas.height <= height);
-        assert!(bounds("annotation.save").is_within(&iced::Rectangle::with_size(iced::Size::new(width, height))));
+        assert!(
+            bounds("annotation.save")
+                .is_within(&iced::Rectangle::with_size(iced::Size::new(width, height)))
+        );
         let objects = bounds(annotation::OBJECT_LIST_ID);
         assert!(objects.height <= annotation::LIST_MAX_HEIGHT);
         assert!(bounds("annotation.object.49").y >= objects.y + objects.height);

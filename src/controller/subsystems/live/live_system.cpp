@@ -53,7 +53,8 @@ void trace_live_performance(const LiveCaptureFacts& facts, const live::LivePerfo
  common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
   auto summary = std::format(R"({{"event":"live.performance.summary","session":{})", facts.identity.session);
   frameworks::reflection::visit_materialized_members<live::LivePerformance>([&]<class Field>(const auto& field) {
-   if constexpr (std::is_arithmetic_v<std::remove_cvref_t<decltype(performance.*Field::pointer)>> && std::meta::reflect_constant(Field::pointer) != std::meta::reflect_constant(&live::LivePerformance::window_size))
+   if constexpr (std::is_arithmetic_v<std::remove_cvref_t<decltype(performance.*Field::pointer)>> &&
+                 std::meta::reflect_constant(Field::pointer) != std::meta::reflect_constant(&live::LivePerformance::window_size))
     std::format_to(std::back_inserter(summary), R"(,"{}":{})", field.member_name, performance.*Field::pointer);
   });
   summary.push_back('}');
@@ -1137,7 +1138,8 @@ private:
     if (state_.capture.identity.session != facts.identity.session) {
      producer_watermark_ = {};
      receiver_timing_ = {};
-    } else receiver_timing_.reset_processing();
+    } else
+     receiver_timing_.reset_processing();
    }
    if (capture_changed) {
     if (held_ && facts.mode != state_.capture.mode && (facts.mode == LiveCaptureMode::Editing || state_.capture.mode == LiveCaptureMode::Editing)) RequestView();
@@ -1149,7 +1151,10 @@ private:
    auto catalog_revision = catalog_revision_;
    auto observed_model = ObserveModel(model, catalog_revision);
    if (observed_model) {
-    if (GenerationChanged(*observed_model)) { producer_ = {}; receiver_timing_.reset_processing(); }
+    if (GenerationChanged(*observed_model)) {
+     producer_ = {};
+     receiver_timing_.reset_processing();
+    }
     auto error = model.error;
     state_ = std::move(*observed_model);
     catalog_revision_ = catalog_revision;
@@ -1390,7 +1395,10 @@ private:
      const bool reset_producer = next && GenerationChanged(*next);
      if (model_changed) {
       next->performance = latest_model.performance;
-      if (!reset_producer) { producer_.merge_producer(next->performance); receiver_timing_.merge(next->performance); }
+      if (!reset_producer) {
+       producer_.merge_producer(next->performance);
+       receiver_timing_.merge(next->performance);
+      }
      }
      std::optional<event_type> ready;
      if (model_changed) {
@@ -1442,7 +1450,10 @@ private:
      static_assert(std::is_nothrow_move_assignable_v<LiveSnapshot> && std::is_nothrow_move_constructible_v<CropPreview>);
      auto pixels = runtime.CommitFinalizedOutput(std::move(candidate));
      const auto product_ns = common::system::steady_clock_now_ns();
-     if (reset_producer) { producer_ = {}; receiver_timing_.reset_processing(); }
+     if (reset_producer) {
+      producer_ = {};
+      receiver_timing_.reset_processing();
+     }
      if (next)
       state_ = std::move(*next);
      else

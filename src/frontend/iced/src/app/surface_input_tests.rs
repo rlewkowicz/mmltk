@@ -143,7 +143,7 @@ impl Shell {
     }
     fn inspect(&mut self, app: &App) -> crate::gui_inspector::Snapshot {
         use crate::gui_inspector as inspector;
-        let task = inspector::update(inspector::Message::Inspect(1), 1.0, 0);
+        let task = inspector::update(inspector::Message::Inspect(1), 1.0, 0, &app.model);
         let mut stream = iced_runtime::task::into_stream(task).unwrap();
         let Some(Action::Widget(mut operation)) = block_on(stream.next()) else {
             panic!("inspect operation");
@@ -335,6 +335,21 @@ impl Shell {
     }
 }
 
+fn shell() -> Shell {
+    Shell {
+        width: 1500.0,
+        height: 1100.0,
+        renderer: block_on(<iced::Renderer as Headless>::new(
+            Default::default(),
+            Some("wgpu"),
+        ))
+        .expect("shell input requires the container renderer"),
+        surface: None,
+        cache: Cache::new(),
+        cursor: mouse::Cursor::Unavailable,
+    }
+}
+
 fn fixture(feature: FeatureId) -> (App, Shell, crate::transport_connection::Capture) {
     let mut app = super::route_tests::installed_app();
     app.workspace.select(feature);
@@ -349,18 +364,7 @@ fn fixture(feature: FeatureId) -> (App, Shell, crate::transport_connection::Capt
             Some(crate::view_model::notices::failure("Details"))
         });
     app.status.sync(&app.model.notices);
-    let shell = Shell {
-        width: 1500.0,
-        height: 1100.0,
-        renderer: block_on(<iced::Renderer as Headless>::new(
-            Default::default(),
-            Some("wgpu"),
-        ))
-        .expect("shell input requires the container renderer"),
-        surface: None,
-        cache: Cache::new(),
-        cursor: mouse::Cursor::Unavailable,
-    };
+    let shell = shell();
     (app, shell, records)
 }
 
@@ -444,7 +448,9 @@ fn settings_preferences_accept_tab_and_typed_values_away_from_the_sliders() {
     shell.key(&mut app, Named::Space, false);
     assert!(app.settings.draft().unwrap().ui.showtooltips);
     let delay_id = widget::Id::from(
-        crate::generated::constraint_uitooltipdelayms().stable_field_id.to_string(),
+        crate::generated::constraint_uitooltipdelayms()
+            .stable_field_id
+            .to_string(),
     );
     shell.key(&mut app, Named::Tab, false);
     shell.visible_focus(&app, delay_id.clone(), pane);
@@ -496,7 +502,11 @@ fn settings_preferences_accept_tab_and_typed_values_away_from_the_sliders() {
     }
     shell.key(&mut app, Named::Tab, true);
     shell.visible_focus(&app, delay_id, pane);
-    for id in ["settings.show_tooltips", "settings.show_fps", "settings.dark_mode"] {
+    for id in [
+        "settings.show_tooltips",
+        "settings.show_fps",
+        "settings.dark_mode",
+    ] {
         shell.tab(&mut app, true, id);
         shell.visible_focus(&app, id.into(), pane);
     }
@@ -752,26 +762,66 @@ fn shell_routes_activation_to_the_foreground_and_restores_focus() {
 fn dismissing_presets_preserves_the_next_click_in_the_same_window_batch() {
     use crate::view::{router, train};
     let chooser = model_card::chooser_id(FeatureId::Train);
-    let field = crate::generated::constraint_workflowstraindatasetsourcedir().stable_field_id.to_string();
+    let field = crate::generated::constraint_workflowstraindatasetsourcedir()
+        .stable_field_id
+        .to_string();
     for settings in [false, true] {
         let (mut app, mut shell, _) = fixture(FeatureId::Train);
         shell.height = 6000.0;
         shell.click(&mut app, train::dataset::OPTIONS_ID);
         shell.click(&mut app, chooser);
-        let target = if settings { status::SETTINGS_ID } else { field.as_str() };
-        let point = shell.measured(&app, widget::Id::from(target.to_owned())).target.center();
+        let target = if settings {
+            status::SETTINGS_ID
+        } else {
+            field.as_str()
+        };
+        let point = shell
+            .measured(&app, widget::Id::from(target.to_owned()))
+            .target
+            .center();
         let cursor = mouse::Cursor::Available(point);
-        let messages = shell.events(&mut app, &[
-            (Shell::named_key(Named::Escape, false), mouse::Cursor::Unavailable),
-            (Event::Mouse(mouse::Event::CursorMoved { position: point }), cursor),
-            (Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)), cursor),
-            (Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)), cursor),
-        ]);
-        assert!(messages.iter().any(|m| matches!(m, Message::Workspace(router::Message::Train(train::Message::Model(model_card::Message::DismissPresets))))));
+        let messages = shell.events(
+            &mut app,
+            &[
+                (
+                    Shell::named_key(Named::Escape, false),
+                    mouse::Cursor::Unavailable,
+                ),
+                (
+                    Event::Mouse(mouse::Event::CursorMoved { position: point }),
+                    cursor,
+                ),
+                (
+                    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    cursor,
+                ),
+                (
+                    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                    cursor,
+                ),
+            ],
+        );
+        assert!(messages.iter().any(|m| matches!(
+            m,
+            Message::Workspace(router::Message::Train(train::Message::Model(
+                model_card::Message::DismissPresets
+            )))
+        )));
         assert_eq!(app.settings.is_open(), settings);
-        if !settings { assert_eq!(shell.focused(&app), [Some(widget::Id::from(field.clone()))]); }
-        assert!(!shell.key(&mut app, Named::Space, false).iter().any(|m| matches!(m,
-            Message::Workspace(router::Message::Train(train::Message::Model(model_card::Message::TogglePresets))))));
+        if !settings {
+            assert_eq!(shell.focused(&app), [Some(widget::Id::from(field.clone()))]);
+        }
+        assert!(
+            !shell
+                .key(&mut app, Named::Space, false)
+                .iter()
+                .any(|m| matches!(
+                    m,
+                    Message::Workspace(router::Message::Train(train::Message::Model(
+                        model_card::Message::TogglePresets
+                    )))
+                ))
+        );
     }
 }
 
@@ -1051,9 +1101,11 @@ fn picker_refresh_starts_a_new_filename_visit_under_a_stationary_pointer() {
     let point = shell.measured(&app, entry.into()).target.center();
     shell.cursor = mouse::Cursor::Available(point);
     let start = iced::time::Instant::now();
-    let frame = |ms| Event::Window(iced::window::Event::RedrawRequested(
-        start + iced::time::Duration::from_millis(ms),
-    ));
+    let frame = |ms| {
+        Event::Window(iced::window::Event::RedrawRequested(
+            start + iced::time::Duration::from_millis(ms),
+        ))
+    };
     let copies = |shell: &mut Shell, app: &App, value: &str| {
         let mut count = Count(value, 0);
         shell.ui(app, |ui, renderer| ui.operate(renderer, &mut count));
@@ -1493,10 +1545,13 @@ fn cover_settles_the_scale_slider_and_cancels_the_live_pointer_and_pan_once() {
         app.connection
             .as_ref()
             .unwrap()
-            .flush(|| 4, |bytes| {
-                output.push(bytes.to_vec());
-                Ok(())
-            })
+            .flush(
+                || 4,
+                |bytes| {
+                    output.push(bytes.to_vec());
+                    Ok(())
+                },
+            )
             .unwrap();
         output
     };
@@ -1670,7 +1725,10 @@ fn passive_status_retains_anonymous_text_focus_and_named_field_selection() {
     use crate::view::{annotation, router};
     let (mut app, mut shell, _records) = fixture(FeatureId::Annotate);
     shell.height = 4000.0;
-    let field = shell.inspect(&app).private_field_bounds(None).expect("anonymous category field");
+    let field = shell
+        .inspect(&app)
+        .private_field_bounds(None)
+        .expect("anonymous category field");
     shell.motion(&mut app, field.center());
     for event in [
         mouse::Event::ButtonPressed(mouse::Button::Left),
@@ -1683,9 +1741,9 @@ fn passive_status_retains_anonymous_text_focus_and_named_field_selection() {
         .type_char(&mut app, '3')
         .into_iter()
         .find_map(|m| match m {
-            Message::Workspace(router::Message::Annotation(annotation::Message::Sidebar(annotation::sidebar::Message::CategoryDraftChanged(value)))) => {
-                Some(value)
-            }
+            Message::Workspace(router::Message::Annotation(annotation::Message::Sidebar(
+                annotation::sidebar::Message::CategoryDraftChanged(value),
+            ))) => Some(value),
             _ => None,
         })
         .unwrap();
@@ -1698,7 +1756,10 @@ fn passive_status_retains_anonymous_text_focus_and_named_field_selection() {
     let (mut app, mut shell, _records) = fixture(FeatureId::Live);
     shell.reveal(&mut app, "live.profile.name");
     const PROFILE: &str = "live.profile.name";
-    let bounds = shell.inspect(&app).private_field_bounds(Some(PROFILE)).unwrap();
+    let bounds = shell
+        .inspect(&app)
+        .private_field_bounds(Some(PROFILE))
+        .unwrap();
     shell.click(&mut app, PROFILE);
     for c in "abcdef".chars() {
         shell.type_char(&mut app, c);
@@ -2306,5 +2367,88 @@ fn annotation_traversal_reveals_each_focused_list_choice() {
                 annotation::sidebar::Message::ObjectSelected(49)
             )))
         )));
+    }
+}
+
+fn annotation_surface() -> Surface {
+    Surface {
+        high: 1,
+        low: 1,
+        width: 640,
+        height: 480,
+        ..Surface::empty()
+    }
+}
+
+pub(super) fn annotation_pointer(app: &mut App, pressed: bool) {
+    let mut shell = shell();
+    shell.surface = Some(annotation_surface());
+    shell.move_to(app, crate::view::workspace::STABLE_ID);
+    let event = if pressed {
+        mouse::Event::ButtonPressed(mouse::Button::Left)
+    } else {
+        mouse::Event::ButtonReleased(mouse::Button::Left)
+    };
+    assert!(
+        !shell
+            .event(app, Event::Mouse(event))
+            .iter()
+            .any(|message| matches!(message, Message::Workspace(_)))
+    );
+}
+
+#[test]
+fn unavailable_and_non_pointer_workspace_gestures_remain_local() {
+    use crate::generated::PresentationSourceKind;
+    use crate::view_model::ApplicationIntentEndpoint;
+    for configuration in 0..5 {
+        let (mut app, mut shell, _records) = fixture(FeatureId::Annotate);
+        if configuration == 0 {
+            app.model = ApplicationModel::default();
+        } else {
+            let annotation = app.model.annotation.snapshot.as_mut().unwrap();
+            annotation.ready = true;
+            annotation.busy = false;
+            annotation.revision = 1;
+            annotation.uirevision = 1;
+            annotation.inputdocumentepoch = 1;
+            annotation.ui.documentrevision = 1;
+            annotation.frame = crate::view_model::test_support::visual_frame(
+                PresentationSourceKind::Annotation,
+                1,
+            );
+            match configuration {
+                1 => annotation.ui.documentrevision = 0,
+                2 => annotation.cancellationrequested = true,
+                3 => {
+                    let _ = app
+                        .model
+                        .begin_intent(ApplicationIntentEndpoint::AnnotationEdit)
+                        .unwrap();
+                }
+                _ => {}
+            }
+        }
+        shell.surface = Some(annotation_surface());
+        let pending = app.model.pending_count();
+        shell.move_to(&mut app, crate::view::workspace::STABLE_ID);
+        let event = if configuration == 4 {
+            let _ = shell.event(
+                &mut app,
+                Event::Keyboard(keyboard::Event::ModifiersChanged(keyboard::Modifiers::CTRL)),
+            );
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 },
+            })
+        } else {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+        };
+        assert!(
+            !shell
+                .event(&mut app, event)
+                .iter()
+                .any(|message| matches!(message, Message::Workspace(_)))
+        );
+        assert_eq!(app.model.pending_count(), pending);
     }
 }

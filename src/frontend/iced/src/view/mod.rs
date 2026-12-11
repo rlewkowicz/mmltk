@@ -24,8 +24,8 @@ use crate::message::Message;
 use crate::view_model::ApplicationModel;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{container, opaque, scrollable, space, stack};
-use shared::tooltip::responsive;
 use iced::{Color, Fill, Length, Padding};
+use shared::tooltip::responsive;
 
 pub const HORIZONTAL_SCROLL_ID: &str = "application.horizontal.scroll";
 pub const PAGE_SCROLL_ID: &str = "application.page.scroll";
@@ -59,7 +59,8 @@ pub fn view<'a>(
     status_component: &'a status::Component,
     picker: &'a file_dialog::Component,
 ) -> Element<'a, Message> {
-    let _appearance = shared::tooltip::appearance(settings_component.draft().map(|draft| &draft.ui));
+    let _appearance =
+        shared::tooltip::appearance(settings_component.draft().map(|draft| &draft.ui));
     let foreground = status_component.foreground(model, settings_component);
     let page_active = foreground == modal::Surface::Page;
     let base = responsive(move |size| {

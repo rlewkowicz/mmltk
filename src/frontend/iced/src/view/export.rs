@@ -157,18 +157,21 @@ impl Component {
                 settings_edit_available,
                 Message::OpsetChanged,
             ))
-            .push(controls::toggle_cell(
-                "Simplify ONNX",
-                draft.map_or_else(
-                    || {
-                        crate::generated::default_workflowsexportstatesimplify().unwrap_or_default()
-                    },
-                    |value| value.simplify,
-                ),
-                settings_edit_available,
-                Message::SimplifyChanged,
-            )
-            .id("export.simplify"));
+            .push(
+                controls::toggle_cell(
+                    "Simplify ONNX",
+                    draft.map_or_else(
+                        || {
+                            crate::generated::default_workflowsexportstatesimplify()
+                                .unwrap_or_default()
+                        },
+                        |value| value.simplify,
+                    ),
+                    settings_edit_available,
+                    Message::SimplifyChanged,
+                )
+                .id("export.simplify"),
+            );
         let advanced = crate::view::shared::identified(
             "export.packaging.options",
             crate::view::shared::card("ONNX packaging", "", branch_advanced),

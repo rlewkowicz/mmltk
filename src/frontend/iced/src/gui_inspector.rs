@@ -147,7 +147,12 @@ impl Operation<Snapshot> for Inspect {
     }
 }
 
-pub fn update(message: Message, scale: f32, revision: u64, model: &crate::view_model::ApplicationModel) -> Task<Message> {
+pub fn update(
+    message: Message,
+    scale: f32,
+    revision: u64,
+    model: &crate::view_model::ApplicationModel,
+) -> Task<Message> {
     match message {
         Message::Inspect(id) => {
             #[cfg(target_arch = "wasm32")]
@@ -172,10 +177,23 @@ unsafe extern "C" {
     fn observe(id: u32, stage: &str);
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = wantsProducts)]
     fn wants_products(id: u32) -> bool;
-    fn complete(id: u32, nodes: &js_sys::Array, truncated: bool, scale: f32, revision: &str, products: wasm_bindgen::JsValue);
+    fn complete(
+        id: u32,
+        nodes: &js_sys::Array,
+        truncated: bool,
+        scale: f32,
+        revision: &str,
+        products: wasm_bindgen::JsValue,
+    );
 }
 #[cfg(target_arch = "wasm32")]
-fn deliver(id: u32, snapshot: Snapshot, scale: f32, revision: u64, model: &crate::view_model::ApplicationModel) {
+fn deliver(
+    id: u32,
+    snapshot: Snapshot,
+    scale: f32,
+    revision: u64,
+    model: &crate::view_model::ApplicationModel,
+) {
     use wasm_bindgen::JsValue;
     let nodes = js_sys::Array::new();
     for node in snapshot.nodes {
@@ -210,11 +228,26 @@ fn deliver(id: u32, snapshot: Snapshot, scale: f32, revision: u64, model: &crate
     }
     let products = if wants_products(id) {
         crate::integration_control::inspected_products(model).into()
-    } else { JsValue::UNDEFINED };
-    complete(id, &nodes, snapshot.truncated, scale, &revision.to_string(), products);
+    } else {
+        JsValue::UNDEFINED
+    };
+    complete(
+        id,
+        &nodes,
+        snapshot.truncated,
+        scale,
+        &revision.to_string(),
+        products,
+    );
 }
 #[cfg(not(target_arch = "wasm32"))]
-fn deliver(_id: u32, snapshot: Snapshot, _scale: f32, _revision: u64, _model: &crate::view_model::ApplicationModel) {
+fn deliver(
+    _id: u32,
+    snapshot: Snapshot,
+    _scale: f32,
+    _revision: u64,
+    _model: &crate::view_model::ApplicationModel,
+) {
     // The native test build exercises traversal without a browser bridge.
     for node in snapshot.nodes {
         let _ = (

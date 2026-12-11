@@ -329,8 +329,9 @@ impl Component {
                     )),
                 crate::view::shared::disclosure(
                     "predict.resampling",
-                    draft.is_some_and(|value| value.source.kind
-                        == crate::generated::SourceKind::SingleImage),
+                    draft.is_some_and(
+                        |value| value.source.kind == crate::generated::SourceKind::SingleImage
+                    ),
                     crate::view::workflow::fields::rgb_resize_method(
                         "predict.resampling",
                         draft.map_or(crate::generated::RgbResizeMethod::Native, |value| {

@@ -14,7 +14,9 @@ pub(crate) const PRESENTATION_RECORD_BYTES: u32 = 256;
 #[derive(Debug)]
 struct PresentationReceipts(VecDeque<crate::generated::LivePresentationFeedback>);
 impl Default for PresentationReceipts {
-    fn default() -> Self { Self(VecDeque::with_capacity(Self::CAPACITY)) }
+    fn default() -> Self {
+        Self(VecDeque::with_capacity(Self::CAPACITY))
+    }
 }
 impl PresentationReceipts {
     const CAPACITY: usize = 128;
@@ -23,11 +25,20 @@ impl PresentationReceipts {
         if self.0.len() == Self::CAPACITY {
             // Physical feedback can arrive out of order. Preserve loss for the most
             // recent canvas lifetime, including every missing receipt for its capture.
-            let mut loss = self.0.iter().max_by_key(|item| (item.surface, item.texture))
-                .expect("full receipt queue").clone();
+            let mut loss = self
+                .0
+                .iter()
+                .max_by_key(|item| (item.surface, item.texture))
+                .expect("full receipt queue")
+                .clone();
             for pending in self.0.drain(..) {
-                if pending.peerepoch == loss.peerepoch && pending.capturesession == loss.capturesession {
-                    if pending.firstobservedns != 0 && (loss.firstobservedns == 0 || pending.firstobservedns < loss.firstobservedns) {
+                if pending.peerepoch == loss.peerepoch
+                    && pending.capturesession == loss.capturesession
+                {
+                    if pending.firstobservedns != 0
+                        && (loss.firstobservedns == 0
+                            || pending.firstobservedns < loss.firstobservedns)
+                    {
                         loss.firstobservedns = pending.firstobservedns;
                     }
                     loss.lastobservedns = loss.lastobservedns.max(pending.lastobservedns);
@@ -39,7 +50,9 @@ impl PresentationReceipts {
         }
         self.0.push_back(receipt);
     }
-    fn pop(&mut self) -> Option<crate::generated::LivePresentationFeedback> { self.0.pop_front() }
+    fn pop(&mut self) -> Option<crate::generated::LivePresentationFeedback> {
+        self.0.pop_front()
+    }
 }
 
 #[derive(Debug)]
@@ -202,7 +215,10 @@ impl Connection {
         self.send(OutboundRecord::Interaction(interaction), true)
     }
 
-    pub(crate) fn observe_presentation(&mut self, feedback: crate::generated::LivePresentationFeedback) -> bool {
+    pub(crate) fn observe_presentation(
+        &mut self,
+        feedback: crate::generated::LivePresentationFeedback,
+    ) -> bool {
         if self.outbound.is_closed() {
             return false;
         }
@@ -350,8 +366,12 @@ impl Connection {
                 return Ok(false);
             }
             for _ in 0..presentation_capacity().min(MAX_PRESENTATION_BURST) {
-                let Some(feedback) = retained.presentations.pop() else { break };
-                let Outbound { scratch, encoded, .. } = &mut *retained;
+                let Some(feedback) = retained.presentations.pop() else {
+                    break;
+                };
+                let Outbound {
+                    scratch, encoded, ..
+                } = &mut *retained;
                 crate::generated::encode_live_ObservePresentation_into(&feedback, scratch, encoded)
                     .map_err(|error| error.to_string())?;
                 send(encoded)?;
@@ -377,7 +397,9 @@ impl Connection {
             std::mem::take(&mut retained.epoch)
         };
         #[cfg(target_arch = "wasm32")]
-        if _previous != 0 { crate::presentation_surface::set_workspace_peer(_previous, 0); }
+        if _previous != 0 {
+            crate::presentation_surface::set_workspace_peer(_previous, 0);
+        }
         let _ = self.outbound.clone().try_send(OutboundRecord::Wake);
     }
     fn wake(&mut self) -> Result<(), OutboundSendError> {
@@ -470,12 +492,15 @@ impl Connection {
 #[cfg(test)]
 impl Capture {
     pub(crate) fn try_recv(&mut self) -> Result<CapturedRecord, String> {
-        self.connection.flush(|| 4, |bytes| {
-            self.records.push_back(
-                crate::protocol::decode_envelope(bytes).map_err(|error| error.to_string())?,
-            );
-            Ok(())
-        })?;
+        self.connection.flush(
+            || 4,
+            |bytes| {
+                self.records.push_back(
+                    crate::protocol::decode_envelope(bytes).map_err(|error| error.to_string())?,
+                );
+                Ok(())
+            },
+        )?;
         let envelope = self.records.pop_front().ok_or("no retained output")?;
         if envelope.kind != "Intent" {
             return Ok(CapturedRecord::Other);
@@ -530,7 +555,15 @@ mod tests {
         let expected_command = command.clone().encode().unwrap();
         connection.send_intent(command).unwrap();
         let mut sent = Vec::new();
-        connection.flush(|| 0, |bytes| { sent.push(bytes.to_vec()); Ok(()) }).unwrap();
+        connection
+            .flush(
+                || 0,
+                |bytes| {
+                    sent.push(bytes.to_vec());
+                    Ok(())
+                },
+            )
+            .unwrap();
         assert_eq!(sent, vec![expected_command]);
         let (count, first) = {
             let retained = connection.retained.lock().unwrap();
@@ -541,16 +574,46 @@ mod tests {
         assert_eq!(first.status, LivePresentationStatus::Lost);
         assert_eq!((first.firstobservedns, first.lastobservedns), (10, 2551));
         sent.clear();
-        connection.flush(|| usize::MAX, |bytes| { sent.push(bytes.to_vec()); Ok(()) }).unwrap();
+        connection
+            .flush(
+                || usize::MAX,
+                |bytes| {
+                    sent.push(bytes.to_vec());
+                    Ok(())
+                },
+            )
+            .unwrap();
         assert_eq!(sent.len(), 4);
-        assert_eq!(sent[0], crate::generated::encode_live_ObservePresentation(first).unwrap().encode().unwrap());
-        assert_eq!(connection.retained.lock().unwrap().presentations.0.len(), count - 4);
+        assert_eq!(
+            sent[0],
+            crate::generated::encode_live_ObservePresentation(first)
+                .unwrap()
+                .encode()
+                .unwrap()
+        );
+        assert_eq!(
+            connection.retained.lock().unwrap().presentations.0.len(),
+            count - 4
+        );
         let largest = LivePresentationFeedback {
-            capturesession: u64::MAX, productrevision: u64::MAX, monotonicns: u64::MAX,
-            peerepoch: u64::MAX, texture: u64::MAX, firstobservedns: u64::MAX,
-            lastobservedns: u64::MAX, surface: u32::MAX, ..presentation_fixture(1)
+            capturesession: u64::MAX,
+            productrevision: u64::MAX,
+            monotonicns: u64::MAX,
+            peerepoch: u64::MAX,
+            texture: u64::MAX,
+            firstobservedns: u64::MAX,
+            lastobservedns: u64::MAX,
+            surface: u32::MAX,
+            ..presentation_fixture(1)
         };
-        assert!(crate::generated::encode_live_ObservePresentation(largest).unwrap().encode().unwrap().len() <= PRESENTATION_RECORD_BYTES as usize);
+        assert!(
+            crate::generated::encode_live_ObservePresentation(largest)
+                .unwrap()
+                .encode()
+                .unwrap()
+                .len()
+                <= PRESENTATION_RECORD_BYTES as usize
+        );
         // A delayed callback for a retired surface can be last in a full queue.
         let mut mixed = PresentationReceipts::default();
         for index in 1..=128 {
@@ -563,10 +626,21 @@ mod tests {
         }
         mixed.push(presentation_fixture(129));
         let loss = mixed.pop().unwrap();
-        assert_eq!((loss.surface, loss.capturesession, loss.texture), (2, 9, 127));
+        assert_eq!(
+            (loss.surface, loss.capturesession, loss.texture),
+            (2, 9, 127)
+        );
         assert_eq!((loss.firstobservedns, loss.lastobservedns), (1270, 1271));
         connection.close();
-        assert!(connection.retained.lock().unwrap().presentations.0.is_empty());
+        assert!(
+            connection
+                .retained
+                .lock()
+                .unwrap()
+                .presentations
+                .0
+                .is_empty()
+        );
     }
 
     #[test]
@@ -623,10 +697,13 @@ mod tests {
         }
         let mut actual = Vec::new();
         connection
-            .flush(|| 4, |bytes| {
-                actual.push(bytes.to_vec());
-                Ok(())
-            })
+            .flush(
+                || 4,
+                |bytes| {
+                    actual.push(bytes.to_vec());
+                    Ok(())
+                },
+            )
             .unwrap();
         assert!(actual.is_empty());
         connection
@@ -639,10 +716,13 @@ mod tests {
             ))
             .unwrap();
         connection
-            .flush(|| 4, |bytes| {
-                actual.push(bytes.to_vec());
-                Ok(())
-            })
+            .flush(
+                || 4,
+                |bytes| {
+                    actual.push(bytes.to_vec());
+                    Ok(())
+                },
+            )
             .unwrap();
         assert_eq!(actual, expected);
         // Established connections keep the same reusable FIFO and encoder.
@@ -658,10 +738,13 @@ mod tests {
                 .unwrap(),
         );
         connection
-            .flush(|| 4, |bytes| {
-                actual.push(bytes.to_vec());
-                Ok(())
-            })
+            .flush(
+                || 4,
+                |bytes| {
+                    actual.push(bytes.to_vec());
+                    Ok(())
+                },
+            )
             .unwrap();
         assert_eq!(actual, expected);
     }
@@ -681,10 +764,13 @@ mod tests {
         );
         let mut old_records = Vec::new();
         assert!(
-            old.flush(|| 4, |bytes| {
-                old_records.push(bytes.to_vec());
-                Ok(())
-            })
+            old.flush(
+                || 4,
+                |bytes| {
+                    old_records.push(bytes.to_vec());
+                    Ok(())
+                }
+            )
             .is_err()
         );
         assert!(old_records.is_empty());
@@ -708,10 +794,13 @@ mod tests {
         assert!(replacement.observe(&bootstrap(9)).is_err());
         let mut actual = Vec::new();
         replacement
-            .flush(|| 4, |bytes| {
-                actual.push(bytes.to_vec());
-                Ok(())
-            })
+            .flush(
+                || 4,
+                |bytes| {
+                    actual.push(bytes.to_vec());
+                    Ok(())
+                },
+            )
             .unwrap();
         mouse.peerepoch = 8;
         assert_eq!(

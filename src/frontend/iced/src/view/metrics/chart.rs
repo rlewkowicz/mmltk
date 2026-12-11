@@ -85,13 +85,7 @@ impl RetainedChart {
             controls.bind_scroll(iced::keyboard::Modifiers::CTRL, ScrollAction::Zoom);
         }
     }
-    pub fn prepare(
-        &mut self,
-        history: &History,
-        epoch: bool,
-        log: bool,
-        step_frequency: u64,
-    ) {
+    pub fn prepare(&mut self, history: &History, epoch: bool, log: bool, step_frequency: u64) {
         if !self.dirty {
             return;
         }
@@ -125,7 +119,10 @@ impl RetainedChart {
                 if segment != Some(bucket.segment) {
                     if !self.positions.is_empty() {
                         self.positions.push([f64::NAN; 2]);
-                        self.next_observations.push(Observation { segment: bucket.segment, order: None });
+                        self.next_observations.push(Observation {
+                            segment: bucket.segment,
+                            order: None,
+                        });
                     }
                     segment = Some(bucket.segment);
                     anchor = None;
@@ -147,7 +144,10 @@ impl RetainedChart {
                             },
                             point.value,
                         ]);
-                        self.next_observations.push(Observation { segment: bucket.segment, order: Some(point.order) });
+                        self.next_observations.push(Observation {
+                            segment: bucket.segment,
+                            order: Some(point.order),
+                        });
                         anchor = Some(point.step);
                     }
                 }
@@ -159,7 +159,9 @@ impl RetainedChart {
                 let reindexed = !next.starts_with(previous);
                 let ordered = reindexed && next.is_sorted();
                 let resolve = |old: usize| {
-                    let observation = previous.get(old).filter(|observation| observation.order.is_some())?;
+                    let observation = previous
+                        .get(old)
+                        .filter(|observation| observation.order.is_some())?;
                     if next.get(old) == Some(observation) {
                         Some(old)
                     } else if ordered {
@@ -169,7 +171,11 @@ impl RetainedChart {
                         next.iter().position(|candidate| candidate == observation)
                     }
                 };
-                self.plot.set_series_projection(&id, &self.positions, reindexed.then_some(&resolve));
+                self.plot.set_series_projection(
+                    &id,
+                    &self.positions,
+                    reindexed.then_some(&resolve),
+                );
                 if retained.label != curve.name {
                     let _ = self
                         .plot

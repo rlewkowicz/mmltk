@@ -299,8 +299,7 @@ auto AtlasDrawAudit::stage(const nlohmann::json& record) -> void {
 auto AtlasDrawAudit::visible(const nlohmann::json& record) -> bool {
  const auto image = measured_bounds(record, "image"), clip = measured_bounds(record, "clip"), bounds = measured_bounds(record, "bounds");
  if (!image || !clip || !bounds || clip->x < 0.0 || clip->y < 0.0) return false;
- return std::max(image->x, clip->x) < std::min(image->x + image->width, clip->x + clip->width) &&
-        std::max(image->y, clip->y) < std::min(image->y + image->height, clip->y + clip->height);
+ return std::max(image->x, clip->x) < std::min(image->x + image->width, clip->x + clip->width) && std::max(image->y, clip->y) < std::min(image->y + image->height, clip->y + clip->height);
 }
 auto AtlasDrawAudit::consume(const nlohmann::json& record) -> void {
  const std::string event = record.value("event", "");
@@ -770,7 +769,8 @@ bool BrowserAudit::Bounds::contains_compact_inputs(const std::span<const Bounds>
    const auto& previous = fields[index - 1];
    if (field.x > previous.x + 1.0) {
     if (std::abs((field.y + field.height) - (previous.y + previous.height)) > 1.0) return false;
-   } else if (field.y < previous.y + previous.height + 3.0) return false;
+   } else if (field.y < previous.y + previous.height + 3.0)
+    return false;
   }
   for (const auto& previous : fields.first(index)) {
    const bool separate_rows = field.y >= previous.y + previous.height + 3.0 || previous.y >= field.y + field.height + 3.0;
@@ -1187,12 +1187,10 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
    return {};
   }();
   const auto button = measured_bounds(record, "screen_bounds"), frame = measured_bounds(record, "frame_bounds"), clip = measured_bounds(record, "clip_bounds");
-  const bool geometry = button && frame && clip && button->height >= 46.0 && frame->height >= 48.0 && clip->contains(*frame, 0.0) &&
-                        std::abs(button->width - record.value("width", 0.0)) < 0.01 && std::abs(button->height - record.value("height", 0.0)) < 0.01 &&
-                        std::abs(button->x - frame->x - 1.0) < 0.01 && std::abs(button->y - frame->y - 1.0) < 0.01 &&
+  const bool geometry = button && frame && clip && button->height >= 46.0 && frame->height >= 48.0 && clip->contains(*frame, 0.0) && std::abs(button->width - record.value("width", 0.0)) < 0.01 &&
+                        std::abs(button->height - record.value("height", 0.0)) < 0.01 && std::abs(button->x - frame->x - 1.0) < 0.01 && std::abs(button->y - frame->y - 1.0) < 0.01 &&
                         std::abs(frame->x + frame->width - button->x - button->width - 1.0) < 0.01 && std::abs(frame->y + frame->height - button->y - button->height - 1.0) < 0.01;
-  if (labels.first.empty() || label != (active ? labels.second : labels.first) || !geometry || record.value("segments", -1) != (active ? 10 : 0) ||
-      record.value("band_leaks", -1) != 0) {
+  if (labels.first.empty() || label != (active ? labels.second : labels.first) || !geometry || record.value("segments", -1) != (active ? 10 : 0) || record.value("band_leaks", -1) != 0) {
    failed = true;
   } else {
    if (!active)
@@ -2129,8 +2127,9 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
   const Bounds* const card = page_bound(page, std::string{page_prefix(page)} + (page == "Live" ? ".card.tools" : ".card.output"));
   const Bounds* const diagnostics = page_bound(page, "workflow.diagnostics");
   const Bounds* const center = page_bound(page, "workflow.workspace_and_advanced");
-  return card && diagnostics && center && card->valid() && diagnostics->valid() && center->valid() && (page == "Live" ? diagnostics->contains_horizontally(*card) : diagnostics->contains(*card)) && std::abs(card->y - diagnostics->y) < 1.0 &&
-         std::abs(card->x - diagnostics->x - 10.0) < 1.0 && std::abs(card->width - diagnostics->width + 20.0) < 1.0 && diagnostics->x >= center->x + center->width - 1.0;
+  return card && diagnostics && center && card->valid() && diagnostics->valid() && center->valid() && (page == "Live" ? diagnostics->contains_horizontally(*card) : diagnostics->contains(*card)) &&
+         std::abs(card->y - diagnostics->y) < 1.0 && std::abs(card->x - diagnostics->x - 10.0) < 1.0 && std::abs(card->width - diagnostics->width + 20.0) < 1.0 &&
+         diagnostics->x >= center->x + center->width - 1.0;
  });
  const bool compile_progress_placement = compile_progress.valid() && compile_action.valid() && compile_progress.y + compile_progress.height <= compile_action.y + 1.0 &&
                                          compile_action.y - compile_progress.y - compile_progress.height <= 5.0;

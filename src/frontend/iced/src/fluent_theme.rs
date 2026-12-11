@@ -439,10 +439,16 @@ mod tests {
                     assert_eq!(style.border.radius.top_left, CONTROL_RADIUS);
                     assert_eq!(style.shadow, Shadow::default());
                 }
-                assert_eq!(idle.background == stop.background, status == Status::Disabled);
+                assert_eq!(
+                    idle.background == stop.background,
+                    status == Status::Disabled
+                );
                 assert_ne!(preparing.background, stop.background);
                 assert_ne!(preparing.background, idle.background);
-                assert_eq!(preparing.border.color, theme.tokens().status_warning_border_active);
+                assert_eq!(
+                    preparing.border.color,
+                    theme.tokens().status_warning_border_active
+                );
             }
             assert_ne!(
                 button_primary(&theme, Status::Active).background,

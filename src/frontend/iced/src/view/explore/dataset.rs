@@ -439,8 +439,13 @@ fn order_button(
     selected: Option<crate::generated::ExploreOrder>,
     available: bool,
 ) -> Element<'static, Message> {
-    controls::selected_cell(id, label, selected == Some(value), available.then_some(Message::OrderSelected(value)))
-        .into()
+    controls::selected_cell(
+        id,
+        label,
+        selected == Some(value),
+        available.then_some(Message::OrderSelected(value)),
+    )
+    .into()
 }
 
 fn instance_number<'a>(

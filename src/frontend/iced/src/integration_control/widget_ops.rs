@@ -603,24 +603,37 @@ impl RevealState {
             .then(after_presentation)
     }
 
-    pub(super) fn arm_gallery_option(&mut self, driver: &Driver, id: &'static str) -> Task<RootMessage> {
-        if !self.begin_location() { return Task::none(); }
+    pub(super) fn arm_gallery_option(
+        &mut self,
+        driver: &Driver,
+        id: &'static str,
+    ) -> Task<RootMessage> {
+        if !self.begin_location() {
+            return Task::none();
+        }
         let generation = driver.generation;
         let scale = driver.input_scale;
         let marker = crate::view::explore::AUGMENTATION_TOGGLE_ID;
         let toggle = crate::view::explore::GALLERY_OPTIONS_ID;
         measure_control(marker.into()).then(move |option| {
             let reveal = move || reveal_control(id.into(), generation, AnnotationReveal::Control);
-            if option.is_some_and(|bounds| bounds.target.height > 0.0) { return reveal(); }
-            scroll_control_into_view(toggle.into(), AnnotationReveal::Control)
-                .chain(measure_control(toggle.into()).then(move |button| {
-                    if button.and_then(|bounds| bounds.visible()).is_some_and(|visible|
-                        click(crate::presentation_surface::physical_bounds(visible, scale))) {
+            if option.is_some_and(|bounds| bounds.target.height > 0.0) {
+                return reveal();
+            }
+            scroll_control_into_view(toggle.into(), AnnotationReveal::Control).chain(
+                measure_control(toggle.into()).then(move |button| {
+                    if button
+                        .and_then(|bounds| bounds.visible())
+                        .is_some_and(|visible| {
+                            click(crate::presentation_surface::physical_bounds(visible, scale))
+                        })
+                    {
                         after_presentation(()).then(move |()| reveal())
                     } else {
                         locate(id.into(), generation)
                     }
-                }))
+                }),
+            )
         })
     }
 

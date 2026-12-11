@@ -35,7 +35,8 @@ struct NativeInferenceLane::State {
   postprocess = std::make_unique<PostprocessLane>(model->class_layout());
   postprocess->Prepare(torch::Device(torch::kCUDA, static_cast<c10::DeviceIndex>(device)));
  }
- void Execute(const torch::Tensor& input, std::span<runtime::AnalysisAnnotationStorage> planes, std::span<PostprocessedSelection> selections, bool masks, float threshold, runtime::DetectorExecution* timing) {
+ void Execute(
+  const torch::Tensor& input, std::span<runtime::AnalysisAnnotationStorage> planes, std::span<PostprocessedSelection> selections, bool masks, float threshold, runtime::DetectorExecution* timing) {
   if (!nested_mask.defined() || nested_mask.size(0) != input.size(0)) nested_mask = torch::zeros({input.size(0), input.size(2), input.size(3)}, input.options().dtype(torch::kBool));
   const bool request_masks = capacity.candidates && masks && (!selections.empty() || std::ranges::any_of(planes, [](const auto& output) { return output.masks.address != 0; }));
   if (timing) runtime::DetectorExecution::Stamp(stream.native_handle, timing->begin_ns);
@@ -114,7 +115,8 @@ const std::shared_ptr<const ResolvedClassLayout>& NativeInferenceLane::class_lay
 runtime::AnalysisOutputCapacity NativeInferenceLane::analysis_capacity() const noexcept { return state_->capacity; }
 std::size_t NativeInferenceLane::candidate_count() const noexcept { return state_->options.maximum_detections; }
 c10::ScalarType NativeInferenceLane::input_type() const noexcept { return state_->input_type; }
-void NativeInferenceLane::Run(const at::Tensor& input, std::span<runtime::AnalysisAnnotationStorage> planes, std::span<PostprocessedSelection> selections, bool masks, float threshold, runtime::DetectorExecution* timing) {
+void NativeInferenceLane::Run(
+ const at::Tensor& input, std::span<runtime::AnalysisAnnotationStorage> planes, std::span<PostprocessedSelection> selections, bool masks, float threshold, runtime::DetectorExecution* timing) {
  struct Call {
   State& state;
   const at::Tensor& input;

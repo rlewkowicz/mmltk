@@ -1652,11 +1652,10 @@ TEST_CASE("Live display proof belongs to the current browser peer throughout a r
  EventGate events;
  const auto receipt_thread = std::this_thread::get_id();
  std::size_t receipt_events = 0;
- LiveSystem live{kDevice, fixture_live_factory(std::make_shared<FakeImageBackend>(), [state] { return std::make_unique<TimedCamera>(state); }, 2),
-  [&](LiveSystem::event_type) {
-   if (std::this_thread::get_id() == receipt_thread) ++receipt_events;
-   events.Advance();
-  }, {}, nullptr, nullptr, {.capture_width = 7, .capture_height = 3}};
+ LiveSystem live{kDevice, fixture_live_factory(std::make_shared<FakeImageBackend>(), [state] { return std::make_unique<TimedCamera>(state); }, 2), [&](LiveSystem::event_type) {
+  if (std::this_thread::get_id() == receipt_thread) ++receipt_events;
+  events.Advance();
+ }, {}, nullptr, nullptr, {.capture_width = 7, .capture_height = 3}};
  live.SetInputPeer(3);
  start_camera_frame(live, *state, {7, 3});
  const auto frame = await_frame(live, events, 1).frame;
@@ -1672,7 +1671,6 @@ TEST_CASE("Live display proof belongs to the current browser peer throughout a r
  const auto initial_events = receipt_events;
  CHECK(receipt(3, 9, Status::Presented).revision == initial.revision);
  CHECK(receipt_events == initial_events);
-
  const auto unmatched = receipt(3, 10, Status::Unmatched);
  REQUIRE(unmatched.revision > initial.revision);
  CHECK(unmatched.performance.timing.presentation == Status::Unmatched);
@@ -1681,7 +1679,6 @@ TEST_CASE("Live display proof belongs to the current browser peer throughout a r
  CHECK(receipt(3, 11, Status::Unmatched).revision == unmatched.revision);
  CHECK(receipt(3, 12, Status::Unmatched).revision == unmatched.revision);
  CHECK(receipt_events == initial_events + 1);
-
  const auto lost = receipt(3, 13, Status::Lost);
  CHECK(lost.revision > unmatched.revision);
  CHECK(lost.performance.timing.presentation == Status::Lost);
@@ -1696,7 +1693,6 @@ TEST_CASE("Live display proof belongs to the current browser peer throughout a r
  CHECK(recovered.revision > lost.revision);
  CHECK(recovered.performance.timing.display_frames_behind == 0);
  CHECK(receipt_events == initial_events + 3);
-
  live.SetInputPeer(0);
  REQUIRE_FALSE(live.snapshot().performance.timing.display_frames_behind);
  live.SetInputPeer(7);
@@ -1707,7 +1703,6 @@ TEST_CASE("Live display proof belongs to the current browser peer throughout a r
  CHECK(receipt_events == replacement_events + 1);
  CHECK(live.snapshot().frame == frame);
  CHECK(live.snapshot().running);
-
  stop_and_wait(live, events);
  const auto stopped = live.snapshot();
  const auto stopped_events = receipt_events;
@@ -1716,7 +1711,6 @@ TEST_CASE("Live display proof belongs to the current browser peer throughout a r
  CHECK(late.revision == stopped.revision);
  CHECK(receipt_events == stopped_events);
 }
-
 TEST_CASE("Live complete frames alternate native output slots without preparation copies") {
  auto backend = std::make_shared<FakeImageBackend>();
  backend->pitch_padding_bytes = 17U;

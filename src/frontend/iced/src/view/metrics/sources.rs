@@ -42,7 +42,10 @@ pub(super) struct Changes {
 }
 
 impl Changes {
-    pub(super) const REPLACED: Self = Self { charts: u16::MAX, source_replaced: true };
+    pub(super) const REPLACED: Self = Self {
+        charts: u16::MAX,
+        source_replaced: true,
+    };
 }
 
 /// One bounded run's source collection. The native catalog supplies order and
@@ -156,7 +159,11 @@ impl SourceHistories {
         self.selection = None;
         self.selected_output = false;
     }
-    pub(super) fn reconcile(&mut self, catalog: &TrainingSourceCatalog, metrics: &[Metric]) -> bool {
+    pub(super) fn reconcile(
+        &mut self,
+        catalog: &TrainingSourceCatalog,
+        metrics: &[Metric],
+    ) -> bool {
         if self.catalog == *catalog {
             return false;
         }
@@ -224,7 +231,11 @@ impl SourceHistories {
         }
         replaced
     }
-    pub(super) fn rebase_live(&mut self, training: &TrainingSnapshot, metrics: &[Metric]) -> Changes {
+    pub(super) fn rebase_live(
+        &mut self,
+        training: &TrainingSnapshot,
+        metrics: &[Metric],
+    ) -> Changes {
         if training.local.progress.sequence == 0
             && (training.local.active
                 || self.pending_live

@@ -2921,7 +2921,9 @@ impl State {
                     }
                 }
             }
-            Phase::AtlasOverlay(index) => widgets.arm_gallery_option(driver, overlay_control(index, false)),
+            Phase::AtlasOverlay(index) => {
+                widgets.arm_gallery_option(driver, overlay_control(index, false))
+            }
             Phase::AwaitAtlasOverlay(index) => {
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();

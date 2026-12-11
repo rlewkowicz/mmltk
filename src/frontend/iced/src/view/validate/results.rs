@@ -132,10 +132,10 @@ pub fn view<'a, Message: 'a>(model: &crate::view_model::ApplicationModel) -> Ele
             .id("validate.results.metrics.scroll")
             .style(crate::fluent_theme::scrollable_default),
     )
-        .padding([4, 8])
-        .width(Fill)
-        .height(Fill)
-        .into()
+    .padding([4, 8])
+    .width(Fill)
+    .height(Fill)
+    .into()
 }
 #[cfg(test)]
 mod tests {

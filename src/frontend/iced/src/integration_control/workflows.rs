@@ -2780,7 +2780,11 @@ impl State {
             }
             Step::ChartWheel(index, expanded) => {
                 self.wheel_y = bounds.y;
-                if expanded && index < 2 && driver.viewer_scenario == "workflows" && !self.trusted_chart_complete {
+                if expanded
+                    && index < 2
+                    && driver.viewer_scenario == "workflows"
+                    && !self.trusted_chart_complete
+                {
                     driver.phase = Phase::Workflows(Step::TrustedChartWheel(index));
                     return;
                 }
@@ -2808,11 +2812,19 @@ impl State {
                     });
                     return;
                 }
-                let trusted = expanded && driver.viewer_scenario == "workflows" && !self.trusted_chart_complete;
+                let trusted = expanded
+                    && driver.viewer_scenario == "workflows"
+                    && !self.trusted_chart_complete;
                 completed(
                     &format!(
                         "chart_wheel_{}_{}",
-                        if trusted { "trusted" } else if expanded { "expanded" } else { "grid" },
+                        if trusted {
+                            "trusted"
+                        } else if expanded {
+                            "expanded"
+                        } else {
+                            "grid"
+                        },
                         index
                     ),
                     [self.wheel_y as f64, bounds.y as f64, index as f64, 0.0],

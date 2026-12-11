@@ -1173,7 +1173,9 @@ impl State {
             Stage::UndoCameraCrop if model.live_undo_available() => {
                 control(widgets, driver, "live.crop.undo")
             }
-            Stage::OpenCameraCropMenu if model.live_preview_matches() => control(widgets, driver, "live.crop.select"),
+            Stage::OpenCameraCropMenu if model.live_preview_matches() => {
+                control(widgets, driver, "live.crop.select")
+            }
             Stage::CancelCameraCrop if model.live_preview_matches() => {
                 control(widgets, driver, "live.crop.cancel")
             }
@@ -1322,7 +1324,9 @@ impl State {
                 }
                 phase(driver, Stage::StopLive(index))
             }
-            Stage::InspectTiming(_) | Stage::RestoreTiming(_) => control(widgets, driver, "live.ttd.compact"),
+            Stage::InspectTiming(_) | Stage::RestoreTiming(_) => {
+                control(widgets, driver, "live.ttd.compact")
+            }
             Stage::ReadTiming(_) => control(widgets, driver, "live.ttd.details"),
             Stage::RevealLive(_) => control(widgets, driver, crate::view::workspace::STABLE_ID),
             Stage::StopLive(_) => control(widgets, driver, primary(FeatureId::Live)),

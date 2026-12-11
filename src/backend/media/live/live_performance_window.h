@@ -18,6 +18,7 @@ class TimedMeasurement final {
  std::uint64_t latest_at_{};
  std::uint64_t latest_ns_{};
  bool latest_estimated_{};
+
 public:
  void observe(std::uint64_t start, std::uint64_t end, std::uint64_t completed, bool estimated = false) noexcept {
   if (!start || end < start || !completed) return;

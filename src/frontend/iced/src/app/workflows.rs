@@ -842,8 +842,12 @@ impl App {
         workflow: FeatureId,
         outcome: crate::view::workflow::model_card::Outcome,
     ) -> Task<Message> {
-        let focus = matches!(outcome, crate::view::workflow::model_card::Outcome::ChooserDismissed(_))
-            && self.workspace.active() == workflow && !self.modal_active() && !self.status.open;
+        let focus = matches!(
+            outcome,
+            crate::view::workflow::model_card::Outcome::ChooserDismissed(_)
+        ) && self.workspace.active() == workflow
+            && !self.modal_active()
+            && !self.status.open;
         let focus = if focus {
             crate::view::workflow::model_card::focus_chooser(workflow)
         } else {
@@ -2764,10 +2768,13 @@ mod tests {
         );
         let mut sent = Vec::new();
         replacement
-            .flush(|| 4, |bytes| {
-                sent.push(bytes.to_vec());
-                Ok(())
-            })
+            .flush(
+                || 4,
+                |bytes| {
+                    sent.push(bytes.to_vec());
+                    Ok(())
+                },
+            )
             .unwrap();
         assert_eq!(sent.len(), 1);
         let envelope = crate::protocol::decode_envelope(&sent[0]).unwrap();

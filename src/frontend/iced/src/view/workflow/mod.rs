@@ -248,9 +248,10 @@ pub fn update_workspace(
     settings: &mut crate::view::settings::SettingsModel,
     message: crate::view::workspace::Message,
 ) -> Result<Option<crate::view::settings::EditSchedule>, String> {
-    match crate::view::workspace::update(message) {
-        crate::view::workspace::Outcome::Gesture(_) => Ok(None),
-        crate::view::workspace::Outcome::AspectSelected(aspect) => {
+    match message {
+        crate::view::workspace::Message::PointerPressed(_)
+        | crate::view::workspace::Message::Gesture(_) => Ok(None),
+        crate::view::workspace::Message::AspectSelected(aspect) => {
             crate::view::workspace::edit_aspect(settings, aspect).map(Some)
         }
     }
