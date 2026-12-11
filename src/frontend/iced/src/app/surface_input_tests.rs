@@ -433,10 +433,22 @@ fn settings_preferences_accept_tab_and_typed_values_away_from_the_sliders() {
         status::TRIGGER_ID,
         "settings.dark_mode",
         "settings.show_fps",
-        "settings.ui_scale.input",
+        "settings.show_tooltips",
     ] {
         shell.tab(&mut app, false, id);
     }
+    shell.key(&mut app, Named::Space, false);
+    assert!(!app.settings.draft().unwrap().ui.showtooltips);
+    shell.tab(&mut app, false, "settings.ui_scale.input");
+    shell.tab(&mut app, true, "settings.show_tooltips");
+    shell.key(&mut app, Named::Space, false);
+    assert!(app.settings.draft().unwrap().ui.showtooltips);
+    let delay_id = widget::Id::from(
+        crate::generated::constraint_uitooltipdelayms().stable_field_id.to_string(),
+    );
+    shell.key(&mut app, Named::Tab, false);
+    shell.visible_focus(&app, delay_id.clone(), pane);
+    shell.tab(&mut app, false, "settings.ui_scale.input");
     shell.visible_focus(&app, "settings.ui_scale.input".into(), pane);
     let scale = app.settings.applied_scale();
     shell.type_char(&mut app, '.');
@@ -478,9 +490,13 @@ fn settings_preferences_accept_tab_and_typed_values_away_from_the_sliders() {
         "settings.secondary_font_size.input",
         "settings.font_size.input",
         "settings.ui_scale.input",
-        "settings.show_fps",
-        "settings.dark_mode",
     ] {
+        shell.tab(&mut app, true, id);
+        shell.visible_focus(&app, id.into(), pane);
+    }
+    shell.key(&mut app, Named::Tab, true);
+    shell.visible_focus(&app, delay_id, pane);
+    for id in ["settings.show_tooltips", "settings.show_fps", "settings.dark_mode"] {
         shell.tab(&mut app, true, id);
         shell.visible_focus(&app, id.into(), pane);
     }
@@ -987,6 +1003,50 @@ fn file_picker_rows_keep_identity_and_reveal_through_the_modal_without_scrolling
         app.model.pending_intent(browse),
         Some(ApplicationIntentEndpoint::FileDialogBrowse)
     );
+}
+
+#[test]
+fn picker_refresh_starts_a_new_filename_visit_under_a_stationary_pointer() {
+    struct Count<'a>(&'a str, usize);
+    impl widget::Operation for Count<'_> {
+        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
+            visit(self);
+        }
+        fn text(&mut self, _: Option<&widget::Id>, _: Rectangle, value: &str) {
+            self.1 += usize::from(self.0 == value);
+        }
+    }
+    let (mut app, mut shell, _) = fixture(FeatureId::Train);
+    let mut dialog = active_picker(&app, 8, FileDialogMode::OpenFile, 3);
+    app.model.register_model_dialog(&dialog.target).unwrap();
+    picker_changed(&mut shell, &mut app, &dialog);
+    let entry = file_dialog::entry_id(8, "/fixture", "model-00.pt");
+    let point = shell.measured(&app, entry.into()).target.center();
+    shell.cursor = mouse::Cursor::Available(point);
+    let start = iced::time::Instant::now();
+    let frame = |ms| Event::Window(iced::window::Event::RedrawRequested(
+        start + iced::time::Duration::from_millis(ms),
+    ));
+    let copies = |shell: &mut Shell, app: &App, value: &str| {
+        let mut count = Count(value, 0);
+        shell.ui(app, |ui, renderer| ui.operate(renderer, &mut count));
+        count.1
+    };
+
+    shell.event(&mut app, frame(0));
+    assert_eq!(copies(&mut shell, &app, "model-00.pt"), 1);
+    shell.event(&mut app, frame(1000));
+    assert_eq!(copies(&mut shell, &app, "model-00.pt"), 2);
+
+    dialog.revision += 1;
+    dialog.page.as_mut().unwrap().entries[0].name = "changed-name.pt".into();
+    picker_changed(&mut shell, &mut app, &dialog);
+    assert_eq!(copies(&mut shell, &app, "changed-name.pt"), 1);
+    shell.event(&mut app, frame(1001));
+    shell.event(&mut app, frame(2000));
+    assert_eq!(copies(&mut shell, &app, "changed-name.pt"), 1);
+    shell.event(&mut app, frame(2001));
+    assert_eq!(copies(&mut shell, &app, "changed-name.pt"), 2);
 }
 
 #[test]

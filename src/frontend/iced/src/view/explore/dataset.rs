@@ -4,7 +4,7 @@ use crate::view::settings::{EditSchedule, SettingsModel};
 use crate::view::shared::controls::button;
 use crate::view::shared::{controls, disclosure, status_text};
 use crate::view_model::{ApplicationModel, ExploreModel};
-use iced::widget::{column, container, row, rule, space, text, text_input};
+use iced::widget::{column, container, rule, space, text, text_input};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -290,23 +290,21 @@ pub(super) fn view<'a>(
                 .font(crate::fluent_theme::HEADING_FONT)
         ),
         container(
-            row![
-                order_button(
+            controls::grid(104.0, 2)
+                .push(order_button(
                     "explore.dataset.order.sequential",
                     "Sequential",
                     crate::generated::ExploreOrder::Sequential,
                     filter.as_ref().map(|request| request.filter.order),
                     mutation_available,
-                ),
-                order_button(
+                ))
+                .push(order_button(
                     super::ORDER_SHUFFLED_ID,
                     "Shuffled",
                     crate::generated::ExploreOrder::Shuffled,
                     filter.as_ref().map(|request| request.filter.order),
                     mutation_available,
-                ),
-            ]
-            .spacing(5)
+                ))
         )
         .id(super::ORDER_CONTROL_ID),
         labeled_number(
@@ -426,8 +424,12 @@ fn labeled_number(
         .on_input_maybe(available.then_some(message))
         .ignore_buttons(true)
         .ignore_scroll(true)
-        .width(crate::view::workflow::fields::NUMBER_WIDTH);
-    column![text(label), input,].spacing(3).into()
+        .width(if maximum == u64::MAX {
+            iced::Fill.max(212.0)
+        } else {
+            iced::Length::Fixed(crate::view::workflow::fields::NUMBER_WIDTH)
+        });
+    crate::view::workflow::fields::labeled_field(label, input.into())
 }
 
 fn order_button(
@@ -437,15 +439,7 @@ fn order_button(
     selected: Option<crate::generated::ExploreOrder>,
     available: bool,
 ) -> Element<'static, Message> {
-    button(label)
-        .focusable()
-        .id(id)
-        .on_press_maybe(available.then_some(Message::OrderSelected(value)))
-        .style(if selected == Some(value) {
-            crate::fluent_theme::button_selected
-        } else {
-            crate::fluent_theme::button_secondary
-        })
+    controls::selected_cell(id, label, selected == Some(value), available.then_some(Message::OrderSelected(value)))
         .into()
 }
 
@@ -467,7 +461,7 @@ fn instance_number<'a>(
         .ignore_buttons(true)
         .ignore_scroll(true)
         .width(crate::view::workflow::fields::NUMBER_WIDTH);
-    column![text(label), input,].spacing(3).into()
+    crate::view::workflow::fields::labeled_field(label, input.into())
 }
 
 fn source_label(source: crate::generated::ExploreDatasetSource) -> &'static str {

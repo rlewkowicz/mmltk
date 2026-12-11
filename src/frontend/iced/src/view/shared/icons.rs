@@ -15,6 +15,7 @@ pub(crate) enum Icon {
     Apply,
     Close,
     Fit,
+    Disclosure(bool),
 }
 
 fn line(path: &mut Builder, points: &[(f32, f32)]) {
@@ -107,6 +108,10 @@ impl Icon {
                 ] {
                     line(p, &[a, b]);
                 }
+            }
+            Self::Disclosure(open) => {
+                let (edge, center) = if open { (12., 7.) } else { (8., 13.) };
+                line(p, &[(4., edge), (10., center), (16., edge)]);
             }
             Self::Fit => {
                 line(p, &[(3., 8.), (3., 3.), (8., 3.)]);

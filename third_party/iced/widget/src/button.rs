@@ -30,6 +30,7 @@ where
     status: Option<Status>,
     focusable: bool,
     id: Option<Id>,
+    accessible_name: Option<crate::core::text::Fragment<'a>>,
 }
 
 enum OnPress<'a, Message> {
@@ -65,6 +66,7 @@ where
             status: None,
             focusable: false,
             id: None,
+            accessible_name: None,
         }
     }
 
@@ -101,6 +103,12 @@ where
     /// Participate in keyboard traversal and activate on Space or Enter.
     pub fn focusable(mut self) -> Self {
         self.focusable = true;
+        self
+    }
+
+    /// Name an icon-only control for read-only widget observations.
+    pub fn accessible_name(mut self, name: impl crate::core::text::IntoFragment<'a>) -> Self {
+        self.accessible_name = Some(name.into_fragment());
         self
     }
 
@@ -202,6 +210,9 @@ where
             operation.focusable(self.id.as_ref(), layout.bounds(), &mut tree.state.downcast_mut::<State>().focus);
         }
         operation.traverse(&mut |operation| {
+            if let Some(name) = &self.accessible_name {
+                operation.field(self.id.as_ref(), layout.bounds(), crate::core::widget::operation::Field::AccessibleName(name));
+            }
             self.content.as_widget_mut().operate(
                 &mut tree.children[0],
                 layout.children().next().unwrap(),

@@ -251,12 +251,14 @@ where
                 &mut UnfocusClipped(self.visible.then_some(bounds)),
             );
         }
-        if !self.visible
-            && matches!(
-                event,
-                Event::Keyboard(iced::keyboard::Event::ModifiersChanged(_))
-            )
-        {
+        // Retained descendants need both halves of the window focus lifecycle,
+        // even when clipped or folded. A folded subtree has no input target.
+        let lifecycle = matches!(
+            event,
+            Event::Window(iced::window::Event::Focused | iced::window::Event::Unfocused)
+                | Event::Keyboard(iced::keyboard::Event::ModifiersChanged(_))
+        );
+        if !self.visible && lifecycle {
             self.content.as_widget_mut().update(
                 &mut tree.children[0],
                 event,
@@ -274,16 +276,14 @@ where
             // gesture ends. Retire that custody without offering a hit target;
             // nested disclosures must deliver the same release to their child.
             None if self.visible
-                && matches!(
+                && (lifecycle || matches!(
                     event,
                     Event::Mouse(mouse::Event::ButtonReleased(_))
                         | Event::Touch(
                             iced::touch::Event::FingerLifted { .. }
                                 | iced::touch::Event::FingerLost { .. }
                         )
-                        | Event::Window(iced::window::Event::Unfocused)
-                        | Event::Keyboard(iced::keyboard::Event::ModifiersChanged(_))
-                ) =>
+                )) =>
             {
                 Rectangle::default()
             }

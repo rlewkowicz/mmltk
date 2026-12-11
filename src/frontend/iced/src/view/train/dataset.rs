@@ -114,12 +114,73 @@ pub(crate) const OPTIONS_ID: &str = "train.dataset.options";
 pub fn view<'a>(
     train: Option<&'a crate::generated::TrainViewState>,
     model: &'a crate::view_model::ApplicationModel,
-    enabled: bool,
     settled: bool,
-    open: bool,
 ) -> Element<'a, Message> {
     let Some(train) = train else {
         return crate::view::shared::card("Dataset", "", text("Dataset settings unavailable"));
+    };
+    let dataset = model.workflow.dataset.as_ref();
+    let active = dataset.is_some_and(|state| state.active);
+    let action = if active {
+        button(if progress::cancelling(dataset) {
+            "Cancelling…"
+        } else {
+            "Cancel compilation"
+        })
+        .on_press_maybe(model.dataset_stop_available().then_some(Message::Stop))
+    } else {
+        button(if train.compilebenchmarkdatasetoverride {
+            "Compile Benchmark Dataset"
+        } else {
+            "Compile Dataset"
+        })
+        .on_press_maybe((settled && model.dataset_compile_available()).then_some(Message::Compile))
+        .style(crate::fluent_theme::button_primary)
+    };
+    crate::view::shared::identified(
+        super::DATASET_CARD_ID,
+        crate::view::shared::card(
+            "Dataset",
+            "",
+            column![
+                crate::view::shared::status_text(
+                    if train.usecompileddirectorydefaults {
+                        format!("Compiled directory · {}", train.compileddatasetdir)
+                    } else {
+                        format!("Train split · {}", train.request.traincompiledpath)
+                    }
+                )
+                .size(12),
+                column![
+                    text(format!(
+                        "Compile size · {} × {}",
+                        train.request.resolution, train.request.resolution
+                    )),
+                    container(progress::view(dataset)).id(super::COMPILE_PROGRESS_ID),
+                    iced::widget::keyed_column([(
+                        active,
+                        action
+                            .width(Fill)
+                            .focusable()
+                            .id(super::COMPILE_DATASET_ID)
+                            .into()
+                    )]),
+                ]
+                .spacing(crate::view::workflow::FIELD_SPACING)
+            ]
+            .spacing(crate::view::workflow::FIELD_SPACING),
+        ),
+    )
+}
+
+pub fn options<'a>(
+    train: Option<&'a crate::generated::TrainViewState>,
+    model: &'a crate::view_model::ApplicationModel,
+    enabled: bool,
+    open: bool,
+) -> Element<'a, Message> {
+    let Some(train) = train else {
+        return iced::widget::space::vertical().height(0).into();
     };
     let benchmark_selection_enabled = enabled
         && !model
@@ -290,65 +351,21 @@ pub fn view<'a>(
             .width(Fill),
         dimensions,
     ];
-    let dataset = model.workflow.dataset.as_ref();
-    let active = dataset.is_some_and(|state| state.active);
-    let action = if active {
-        button(if progress::cancelling(dataset) {
-            "Cancelling…"
-        } else {
-            "Cancel compilation"
-        })
-        .on_press_maybe(model.dataset_stop_available().then_some(Message::Stop))
-    } else {
-        button(if train.compilebenchmarkdatasetoverride {
-            "Compile Benchmark Dataset"
-        } else {
-            "Compile Dataset"
-        })
-        .on_press_maybe((settled && model.dataset_compile_available()).then_some(Message::Compile))
-        .style(crate::fluent_theme::button_primary)
-    };
-    crate::view::shared::identified(
-        super::DATASET_CARD_ID,
-        crate::view::shared::card(
-            "Dataset",
-            "",
-            column![
-                (!open).then(|| crate::view::shared::status_text(
-                    if train.usecompileddirectorydefaults {
-                        format!("Compiled directory · {}", train.compileddatasetdir)
-                    } else {
-                        format!("Train split · {}", train.request.traincompiledpath)
-                    }
-                )
-                .size(12)),
-                crate::view::shared::controls::selected_cell(
-                    OPTIONS_ID,
-                    "Compilation settings",
-                    open,
-                    Some(Message::Options)
-                ),
-                disclosure("train.dataset.options.fields", open, fields),
-                column![
-                    text(format!(
-                        "Compile size · {} × {}",
-                        train.request.resolution, train.request.resolution
-                    )),
-                    container(progress::view(dataset)).id(super::COMPILE_PROGRESS_ID),
-                    iced::widget::keyed_column([(
-                        active,
-                        action
-                            .width(Fill)
-                            .focusable()
-                            .id(super::COMPILE_DATASET_ID)
-                            .into()
-                    )]),
-                ]
-                .spacing(crate::view::workflow::FIELD_SPACING)
-            ]
-            .spacing(crate::view::workflow::FIELD_SPACING),
+    column![
+        crate::view::shared::controls::disclosure_button(
+            OPTIONS_ID, "Compilation settings", open, Message::Options,
+        )
+        .width(Fill),
+        disclosure(
+            "train.dataset.options.fields",
+            open,
+            container(fields)
+                .padding(crate::fluent_theme::CARD_PADDING)
+                .style(crate::fluent_theme::container_card),
         ),
-    )
+    ]
+    .spacing(crate::view::workflow::FIELD_SPACING)
+    .into()
 }
 
 fn benchmark_radio<'a, T: Copy + Eq + 'a>(
@@ -510,7 +527,7 @@ mod tests {
         let mut train = settings.draft.as_ref().unwrap().workflows.train.clone();
         train.compilebenchmarkdatasetoverride = true;
         train.benchmarkselection.dataset = BenchmarkDatasetVariant::Coconut;
-        let mut element = view(Some(&train), &model, true, true, true);
+        let mut element = options(Some(&train), &model, true, true);
         let mut tree = widget::Tree::new(&element);
         tree.diff(&mut element);
         let size = Size::new(1000.0, 4000.0);

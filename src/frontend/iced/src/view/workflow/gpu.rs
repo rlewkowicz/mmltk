@@ -183,13 +183,14 @@ pub fn view<'a>(
         if let Some(selected) = selected {
             content = content.push(text("Precision").size(14));
             let editable = enabled && native;
+            let mut choices = crate::view::shared::controls::grid(104.0, 3);
             for precision in generated::COMPUTE_PRECISION_VALUES.iter().copied() {
                 let (suffix, label) = match precision {
                     generated::ComputePrecision::Float32 => ("fp32", "FP32"),
                     generated::ComputePrecision::Float16 => ("fp16", "AMP FP16"),
                     generated::ComputePrecision::BFloat16 => ("bf16", "AMP BF16"),
                 };
-                content = content.push(crate::view::shared::controls::radio_choice(
+                choices = choices.push(crate::view::shared::controls::radio_choice(
                     format!("{name}.precision.{suffix}"),
                     label,
                     selected == precision,
@@ -197,6 +198,7 @@ pub fn view<'a>(
                     Message::Ignore,
                 ));
             }
+            content = content.push(choices);
             if !native {
                 content = content.push(text("ONNX and TensorRT use the precision stored in the model. These choices apply to native weights.").size(12));
             } else if feature == FeatureId::Train {

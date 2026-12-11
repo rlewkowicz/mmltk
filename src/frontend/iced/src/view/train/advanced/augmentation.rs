@@ -32,7 +32,7 @@ fn group<'a>(
     card_section(
         title,
         CardHeading::H3,
-        controls::grid(84.0, 3)
+        controls::grid(104.0, 3)
             .push(scalar(
                 "Probability",
                 config.probability,
@@ -56,8 +56,8 @@ fn group<'a>(
 
 pub fn view<'a>(config: &GpuAugmentationConfig, enabled: bool) -> Element<'a, super::Message> {
     column![
-        text("Probability: 0 disables an effect; 1 always applies it. Strengths range from 0 to 1. Turning GPU augmentation off retains these settings.").size(12),
-        crate::view::shared::separator::paired_groups(286.0, [group(
+        text("Probability 0 skips the effect and 1 always applies it. Strength runs from 0 to 1. Turning off GPU augmentation keeps these values.").size(12),
+        crate::view::shared::separator::paired_groups(330.0, [group(
             "Geometry",
             &config.geometry,
             [

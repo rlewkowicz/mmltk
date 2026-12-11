@@ -78,12 +78,11 @@ pub(super) fn view<'a>(
         )
     });
     let mut export = column![
-        text(if running {
-            "Next export"
-        } else {
-            "Export dataset"
-        })
-        .size(18)
+        crate::view::shared::card_header(
+            text(if running { "Next export" } else { "Export dataset" })
+                .size(16)
+                .font(crate::fluent_theme::HEADING_FONT)
+        )
     ];
     if let Some(value) = snapshot.filter(|value| value.ready) {
         let overlay = &value.overlay;
@@ -126,7 +125,9 @@ pub(super) fn view<'a>(
         }));
     }
     export = export
-        .push(text("Exports matching images in filtered order. Each exported object must belong to a visible class and have every selected annotation type. Masks and skeletons include their boxes."))
+        .push(text("Export keeps the filtered image order and visible classes. Masks and skeletons include their boxes.")
+            .size(12)
+            .style(crate::fluent_theme::text_secondary))
         .push(text(match destination {
             Some(selection) if selection.automatic => "Destination · automatic Explore output folder",
             Some(selection) if !selection.directory.is_empty() => "Destination · selected output folder",

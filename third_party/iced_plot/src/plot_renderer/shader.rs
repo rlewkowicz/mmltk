@@ -2104,7 +2104,6 @@ fn line_width_params(width: Size) -> (f32, u32) {
 mod reference_dependency_tests {
     use super::*;
     use crate::{Fill, HLine, MarkerStyle, PlotWidget, PlotWidgetBuilder, PointId, Series, VLine};
-    use crate::plot_widget::HighlightPoint;
 
     fn project(plot: &PlotWidget) -> PlotState {
         let mut state = PlotState::default();
@@ -2127,7 +2126,13 @@ mod reference_dependency_tests {
     }
 
     fn populated_plot() -> (PlotWidget, crate::ShapeId, VLine, HLine) {
-        let mut plot = PlotWidgetBuilder::new().build().unwrap();
+        let mut plot = PlotWidgetBuilder::new()
+            .with_pick_highlight_provider(|_, marker| {
+                marker.color = iced::Color::BLACK;
+                marker.mask_padding = Some(2.0);
+                None
+            })
+            .build().unwrap();
         let series = Series::new(
             vec![[0.0, 0.0], [1.0, 0.25], [2.0, 1.0]],
             MarkerStyle::default(),
@@ -2140,12 +2145,9 @@ mod reference_dependency_tests {
         plot.add_vline(vertical.clone());
         plot.add_hline(horizontal.clone());
         plot.add_fill(Fill::new(id, horizontal.id)).unwrap();
-        plot.picked_points.insert(PointId { series_id: id, point_index: 1 }, (
-            HighlightPoint {
-                x: 1.0, y: 0.25, transform: Default::default(), color: iced::Color::BLACK,
-                marker_style: Some(MarkerStyle::default()), mask_padding: Some(2.0),
-            }, None,
-        ));
+        let publication = update_projection(&plot, &mut PlotState::default()).unwrap();
+        plot.update(publication);
+        plot.add_pick_point(PointId { series_id: id, point_index: 1 });
         (plot, id, vertical, horizontal)
     }
 
@@ -2172,7 +2174,7 @@ mod reference_dependency_tests {
             horizontal.y = interior * 0.1;
             plot.add_vline(vertical.clone());
             plot.add_hline(horizontal.clone());
-            plot.picked_points.values_mut().next().unwrap().0.y = interior;
+            plot.add_pick_point(PointId { series_id: id, point_index: 1 });
             let replacement = project(&plot);
             assert_eq!(plot.instance_id, instance);
             assert_eq!(previous.data_min, replacement.data_min);
@@ -2223,7 +2225,6 @@ mod reference_dependency_tests {
         plot.set_series_positions(&id, &[]);
         plot.update(crate::PlotUiMessage::ToggleSeriesVisibility(vertical.id));
         plot.update(crate::PlotUiMessage::ToggleSeriesVisibility(horizontal.id));
-        plot.picked_points.clear();
         // Remount through the settled view retained by the actual render message.
         let empty = project(&plot);
         assert_eq!(empty.camera, populated.camera);
@@ -2252,7 +2253,8 @@ mod reference_dependency_tests {
         plot.add_vline(vertical);
         let _ = update_projection(&plot, &mut state);
         assert_eq!(dependencies.changes(&state, reference(&state), false), BufferChanges::default());
-        plot.set_series_positions(&id, &[[0.0, 0.0], [1.0, 0.5], [2.0, 1.0]]);
+        // Add an interior sample while leaving the selected sample at index 1.
+        plot.set_series_positions(&id, &[[0.0, 0.0], [1.0, 0.25], [1.5, 0.5], [2.0, 1.0]]);
         let _ = update_projection(&plot, &mut state);
         let changes = dependencies.changes(&state, reference(&state), false);
         assert!(changes.markers && changes.lines && changes.fills);

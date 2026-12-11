@@ -297,6 +297,8 @@ void test_ui_settings_round_trip() {
  ui.annotation_brush_radius = 27;
  ui.mask_cleanup_radius = 6;
  ui.show_workspace_performance = true;
+ ui.show_tooltips = false;
+ ui.tooltip_delay_ms = 375;
  train.dataset_source_dir = "/tmp/dataset";
  train.compiled_dataset_dir = "/tmp/compiled";
  train.request.train_compiled_path = "/tmp/train.bin";
@@ -409,6 +411,7 @@ void test_ui_settings_round_trip() {
  CHECK(saved_training.at("remote_container_image") == "test-training-image");
  CHECK(saved_training.at("remote_launch_template") == "/tmp/launch-template");
  const nlohmann::json expected_ui{
+  {"show_tooltips", false}, {"tooltip_delay_ms", 375},
   {"dark_mode", true}, {"show_workspace_performance", true}, {"ui_scale", 1.35f}, {"font_size", 18.0f}, {"secondary_font_size", 15.0f}, {"mono_font_size", 14.0f}, {"text_input_font_size", 17.0f},
   {"crop_edge_hit_half_width", 11.0f}, {"crop_corner_hit_size", 24.0f}, {"crop_handle_radius", 7.5f}, {"workspace_aspect_ratio", 3}, {"annotation_brush_radius", 27}, {"mask_cleanup_radius", 6}
  };
@@ -563,6 +566,8 @@ void test_ui_settings_round_trip() {
  REQUIRE((loaded_ui.annotation_brush_radius == 27));
  REQUIRE((loaded_ui.mask_cleanup_radius == 6));
  REQUIRE((loaded_ui.show_workspace_performance));
+ CHECK_FALSE(loaded_ui.show_tooltips);
+ CHECK(loaded_ui.tooltip_delay_ms == 375);
 }
 void test_fresh_defaults_use_capture_only_annotate() {
  SettingsViewStates states;
@@ -575,6 +580,8 @@ void test_fresh_defaults_use_capture_only_annotate() {
  REQUIRE((ui.mono_font_size == 12.0F));
  REQUIRE((ui.text_input_font_size == 13.0F));
  REQUIRE((!ui.show_workspace_performance));
+ CHECK(ui.show_tooltips);
+ CHECK(ui.tooltip_delay_ms == 1000);
  REQUIRE((train.model_input == ModelArtifactInputKind::Weights));
  REQUIRE((train.dataset_source_dir == "./dataset"));
  REQUIRE((train.compiled_dataset_dir == "./compiled"));
@@ -999,6 +1006,13 @@ void test_gui_json_persistence_enforces_reflected_field_policies() {
   bool repaired;
  };
  const std::array persistence_cases{
+  PersistenceCase{"legacy tooltip defaults", [](nlohmann::json& document) {
+   document["ui"].erase("show_tooltips");
+   document["ui"].erase("tooltip_delay_ms");
+  }, true, true},
+  PersistenceCase{"immediate tooltip", [](nlohmann::json& document) { document["ui"]["tooltip_delay_ms"] = 0; }, true, false},
+  PersistenceCase{"negative tooltip delay", [](nlohmann::json& document) { document["ui"]["tooltip_delay_ms"] = -1; }, true, true},
+  PersistenceCase{"fractional tooltip delay", [](nlohmann::json& document) { document["ui"]["tooltip_delay_ms"] = 0.5; }, false, false},
   PersistenceCase{"signed endpoint", [](nlohmann::json& document) { document["ui"]["annotation_brush_radius"] = kMaxAnnotationBrushRadius; }, true, false},
   PersistenceCase{"signed outside", [](nlohmann::json& document) { document["ui"]["annotation_brush_radius"] = kMaxAnnotationBrushRadius + 1; }, true, true},
   PersistenceCase{"unsigned endpoint", [](nlohmann::json& document) { document["workflows"]["explore"]["min_instances"] = 10'000U; }, true, false},

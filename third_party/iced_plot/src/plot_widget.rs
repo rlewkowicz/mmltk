@@ -45,6 +45,11 @@ use crate::{
 };
 
 const PLOT_CONTENT_PADDING: f32 = 2.0;
+type PointHint<'a> = fn(
+    Element<'a, PlotUiMessage>,
+    Element<'a, PlotUiMessage>,
+) -> widget::Tooltip<'a, PlotUiMessage, Theme>;
+
 pub(crate) type CursorProvider = Arc<dyn Fn(f64, f64) -> String + Send + Sync>;
 
 /// Provider for highlighting a point.
@@ -55,11 +60,20 @@ pub(crate) type CursorProvider = Arc<dyn Fn(f64, f64) -> String + Send + Sync>;
 pub(crate) type HighlightPointProvider =
     Arc<dyn Fn(TooltipContext<'_>, &mut HighlightPoint) -> Option<String> + Send + Sync>;
 
+/// A dataset replacement retires gestures. A change of point addresses within
+/// that dataset retires point input while its camera drag can continue.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PointSource {
+    dataset: u64,
+    addresses: u64,
+}
+
 /// The exact source incorporated by a published camera. Tree-local projection
 /// versions do not establish that a retained plot has consumed a data update.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ViewSource {
     instance: u64,
+    point_source: PointSource,
     data: u64,
     x_lim: Option<(f64, f64)>,
     y_lim: Option<(f64, f64)>,
@@ -74,6 +88,72 @@ pub(crate) struct SettledView {
     prev_data_max_x: Option<f64>,
     prev_last_point_y: Option<f64>,
     follow_reset_seen: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PointVisit {
+    source: PointSource,
+    data: u64,
+    start: PointId,
+}
+
+fn same_positions<'a>(
+    current: &[[f64; 2]],
+    replacement: impl Iterator<Item = &'a [f64; 2]>,
+) -> bool {
+    let bits = |point: &[f64; 2]| point.map(f64::to_bits);
+    current.iter().map(bits).eq(replacement.map(bits))
+}
+
+#[derive(Debug, PartialEq)]
+struct RetainedPoint {
+    sample: [f64; 2],
+    // The input generation and address at the start of this visit survive a remap.
+    visit: PointVisit,
+    marker: HighlightPoint,
+    tooltip: Option<TooltipUiPayload>,
+}
+
+impl RetainedPoint {
+    fn from_series(
+        series: &Series, index: usize, provider: &HighlightPointProvider,
+        camera_bounds: &(Camera, Rectangle), x_scale: AxisScale, y_scale: AxisScale,
+        visit: PointVisit,
+    ) -> Option<Self> {
+        let position = series.positions.get(index)?;
+        let mut highlight_point = HighlightPoint {
+            x: position[0],
+            y: position[1],
+            transform: series.transform.clone(),
+            color: series
+                .point_colors
+                .as_ref()
+                .and_then(|colors| colors.get(index))
+                .copied()
+                .unwrap_or(series.color),
+            marker_style: series.marker_style,
+            mask_padding: Some(3.0),
+        };
+        let tooltip_text = provider(
+            TooltipContext {
+                series_id: series.id,
+                series_label: series.label.as_deref().unwrap_or(""),
+                point_index: index,
+            },
+            &mut highlight_point,
+        );
+        let tooltip = tooltip_text.map(|text| TooltipUiPayload {
+            screen_xy: PlotWidget::world_to_screen_position(
+                PlotWidget::tooltip_anchor_world(&highlight_point),
+                camera_bounds,
+                x_scale,
+                y_scale,
+                &highlight_point.transform,
+            ),
+            text,
+        });
+        Some(Self { sample: *position, visit, marker: highlight_point, tooltip })
+    }
 }
 
 /// The complete view under which an immutable caption was derived.
@@ -93,6 +173,7 @@ pub struct PlotWidget {
     pub(crate) hlines: IndexMap<ShapeId, HLine>,
     pub(crate) hidden_shapes: HashSet<ShapeId>,
     pub(crate) data_version: u64,
+    point_source: PointSource,
     pub(crate) reference_version: u64,
     // Configuration
     pub(crate) autoscale_on_updates: bool,
@@ -138,9 +219,10 @@ pub struct PlotWidget {
     pub(crate) resolved_style: RwLock<PlotStyle>,
     // UI state
     /// Map of picked point id to highlight point data & tooltip text.
-    pub(crate) picked_points: IndexMap<PointId, (HighlightPoint, Option<TooltipUiPayload>)>,
+    picked_points: IndexMap<PointId, RetainedPoint>,
     /// Map of hovered point id to highlight point data & tooltip text.
-    pub(crate) hovered_points: IndexMap<PointId, (HighlightPoint, Option<TooltipUiPayload>)>,
+    hovered_points: IndexMap<PointId, RetainedPoint>,
+    remapped_points: Vec<(PointId, RetainedPoint)>,
     pub(crate) cursor_ui: Option<Arc<CursorPositionUiPayload>>,
     pub(crate) x_ticks: Arc<Vec<PositionedTick>>,
     pub(crate) y_ticks: Arc<Vec<PositionedTick>>,
@@ -171,6 +253,7 @@ impl PlotWidget {
             hlines: IndexMap::new(),
             hidden_shapes: HashSet::new(),
             data_version: 1,
+            point_source: PointSource::default(),
             reference_version: 1,
             autoscale_on_updates: false,
             ignore_y_outliers: false,
@@ -213,6 +296,7 @@ impl PlotWidget {
             y_ticks: Arc::new(Vec::new()),
             picked_points: IndexMap::new(),
             hovered_points: IndexMap::new(),
+            remapped_points: Vec::new(),
             cursor_ui: None,
             shape_overlays_enabled: AtomicBool::new(false),
             camera_bounds: None,
@@ -224,7 +308,7 @@ impl PlotWidget {
     }
 
     fn view_source(&self) -> ViewSource {
-        ViewSource { instance: self.instance_id, data: self.data_version,
+        ViewSource { instance: self.instance_id, point_source: self.point_source, data: self.data_version,
             x_lim: self.x_lim, y_lim: self.y_lim,
             x_scale: self.x_axis_scale, y_scale: self.y_axis_scale,
             ignore_y_outliers: self.ignore_y_outliers }
@@ -255,7 +339,10 @@ impl PlotWidget {
     /// If there exists a series with the same `item.id` ([ShapeId]), the old one will be replaced.
     pub fn add_series(&mut self, item: Series) -> Result<(), SeriesError> {
         item.validate()?;
-        self.series.insert(item.id, item);
+        let id = item.id;
+        if self.series.insert(id, item).is_some() {
+            self.reconcile_series_points(id, true, None);
+        }
         self.data_version += 1;
         Ok(())
     }
@@ -281,6 +368,7 @@ impl PlotWidget {
     /// Remove a data series from the plot by its ID.
     pub fn remove_series(&mut self, id: &ShapeId) -> Result<(), SeriesError> {
         if self.series.shift_remove(id).is_some() {
+            self.reconcile_series_points(*id, false, None);
             self.hidden_shapes.remove(id);
             self.data_version += 1;
             Ok(())
@@ -308,6 +396,7 @@ impl PlotWidget {
     ) -> Result<(), SeriesError> {
         if let Some(series) = self.series.get_mut(id) {
             f(series);
+            self.reconcile_series_points(*id, true, None);
             self.data_version += 1;
             Ok(())
         } else {
@@ -505,18 +594,18 @@ impl PlotWidget {
     /// This should be called when the plot canvas position changes
     fn update_tooltip_positions(&mut self) {
         if let Some(camera_bounds) = &self.camera_bounds {
-            for (highlight_point, tooltip) in self
+            for point in self
                 .hovered_points
                 .values_mut()
                 .chain(self.picked_points.values_mut())
             {
-                if let Some(tooltip) = tooltip {
+                if let Some(tooltip) = &mut point.tooltip {
                     tooltip.screen_xy = Self::world_to_screen_position(
-                        Self::tooltip_anchor_world(highlight_point),
+                        Self::tooltip_anchor_world(&point.marker),
                         camera_bounds,
                         self.x_axis_scale,
                         self.y_axis_scale,
-                        &highlight_point.transform,
+                        &point.marker.transform,
                     );
                 }
             }
@@ -600,6 +689,11 @@ impl PlotWidget {
         self.handle_hover_pick::<true>(point_id);
     }
 
+    /// Read the retained marker at a currently picked point's public address.
+    pub fn picked_marker(&self, id: PointId) -> Option<&HighlightPoint> {
+        self.picked_points.get(&id).map(|point| &point.marker)
+    }
+
     /// Clear all hover points from the plot.
     pub fn clear_hover(&mut self) {
         if !self.hovered_points.is_empty() {
@@ -623,7 +717,7 @@ impl PlotWidget {
 
     fn handle_hover_pick<const PICK: bool>(&mut self, point_id: PointId) -> bool {
         let mut changed = false;
-        let (highlight_provider, points) = if PICK {
+        let (provider, points) = if PICK {
             // Clicking an already-picked point deselects it.
             if self.picked_points.shift_remove(&point_id).is_some() {
                 return true;
@@ -636,57 +730,81 @@ impl PlotWidget {
             }
             (&self.hover_highlight_provider, &mut self.hovered_points)
         };
-        if let Some(highlight_provider) = highlight_provider
-            && let Some(series) = self.series.get(&point_id.series_id)
-            && let Some(position) = series.positions.get(point_id.point_index)
-            && let Some(camera_bounds) = &self.camera_bounds
+        let visit = points.get(&point_id).map_or(
+            PointVisit { source: self.point_source, data: self.data_version, start: point_id },
+            |point| point.visit,
+        );
+        if let (Some(provider), Some(series), Some(view)) =
+            (provider, self.series.get(&point_id.series_id), self.camera_bounds.as_ref())
+            && let Some(point) = RetainedPoint::from_series(
+                series, point_id.point_index, provider, view, self.x_axis_scale, self.y_axis_scale, visit,
+            )
+            && points.get(&point_id) != Some(&point)
         {
-            let mut highlight_point = HighlightPoint {
-                x: position[0],
-                y: position[1],
-                transform: series.transform.clone(),
-                color: series
-                    .point_colors
-                    .as_ref()
-                    .map(|colors| colors[point_id.point_index])
-                    .unwrap_or(series.color),
-                marker_style: series.marker_style,
-                mask_padding: Some(3.0),
-            };
-            let tooltip_text = highlight_provider(
-                TooltipContext {
-                    series_id: series.id,
-                    series_label: series.label.as_deref().unwrap_or(""),
-                    point_index: point_id.point_index,
-                },
-                &mut highlight_point,
-            );
-            let tooltip = tooltip_text.map(|text| TooltipUiPayload {
-                screen_xy: Self::world_to_screen_position(
-                    Self::tooltip_anchor_world(&highlight_point),
-                    camera_bounds,
-                    self.x_axis_scale,
-                    self.y_axis_scale,
-                    &highlight_point.transform,
-                ),
-                text,
-            });
-            let new_payload = (highlight_point, tooltip);
-            match points.entry(point_id) {
-                indexmap::map::Entry::Occupied(mut occupied) => {
-                    if PartialEq::ne(occupied.get(), &new_payload) {
-                        occupied.insert(new_payload);
-                        changed = true;
-                    }
-                }
-                indexmap::map::Entry::Vacant(vacant) => {
-                    vacant.insert(new_payload);
-                    changed = true;
-                }
-            }
+            points.insert(point_id, point);
+            changed = true;
         }
         changed
     }
+
+    /// Retire a logical dataset even when its replacement reuses every coordinate.
+    pub fn replace_point_source(&mut self) {
+        self.point_source.dataset = self.point_source.dataset.wrapping_add(1);
+        self.clear_hover();
+        self.clear_pick();
+    }
+
+    // Check just the highlighted slots. Providers can adjust marker coordinates,
+    // so admission compares the series sample captured before formatting.
+    fn reconcile_series_points(
+        &mut self, id: ShapeId, refresh_style_and_label: bool,
+        remap: Option<&dyn Fn(usize) -> Option<usize>>,
+    ) {
+        if remap.is_some() {
+            // Public offsets have changed, including when a replacement has
+            // identical coordinates. Old input cannot address the new samples.
+            self.point_source.addresses = self.point_source.addresses.wrapping_add(1);
+        }
+        let series = self.series.get(&id);
+        for (points, provider) in [
+            (&mut self.hovered_points, &self.hover_highlight_provider),
+            (&mut self.picked_points, &self.pick_highlight_provider),
+        ] {
+            let reconcile = |point: PointId, retained: &mut RetainedPoint| {
+                if point.series_id != id {
+                    return Some(point);
+                }
+                let series = series?;
+                let index = match remap {
+                    Some(resolve) => resolve(point.point_index)?,
+                    None => point.point_index,
+                };
+                if series.positions.get(index)?.map(f64::to_bits) != retained.sample.map(f64::to_bits) {
+                    return None;
+                }
+                if (refresh_style_and_label || index != point.point_index)
+                    && let (Some(provider), Some(view)) = (provider, &self.camera_bounds)
+                {
+                    *retained = RetainedPoint::from_series(
+                        series, index, provider, view, self.x_axis_scale, self.y_axis_scale, retained.visit,
+                    )?;
+                }
+                Some(PointId { point_index: index, ..point })
+            };
+            if remap.is_some() {
+                // Reinsert in the original display order. Several moves can
+                // reuse each other's old keys; perform them in a single pass.
+                self.remapped_points.extend(points.drain(..).filter_map(|(old, mut retained)| {
+                    let current = reconcile(old, &mut retained)?;
+                    Some((current, retained))
+                }));
+                points.extend(self.remapped_points.drain(..));
+            } else {
+                points.retain(|id, retained| reconcile(*id, retained).is_some());
+            }
+        }
+    }
+
     /// Handle a message sent to the plot widget.
     pub fn update(&mut self, msg: PlotUiMessage) {
         match msg {
@@ -717,7 +835,7 @@ impl PlotWidget {
 
                 match payload.hover_pick {
                     Some(HoverPickEvent::Hover(point_id)) if fresh_view => {
-                        self.hovered_points.clear();
+                        self.hovered_points.retain(|id, _| *id == point_id);
                         self.handle_hover_pick::<false>(point_id);
                     }
                     Some(HoverPickEvent::Pick(point_id)) => {
@@ -743,7 +861,7 @@ impl PlotWidget {
     /// View the plot widget.
     pub fn view<'a>(&'a self) -> crate::Element<'a, PlotUiMessage> {
         self.shape_overlays_enabled.store(false, Ordering::Relaxed);
-        self.view_with_shape_elements(std::iter::empty(), std::iter::empty(), |message| message, None)
+        self.view_with_shape_elements(std::iter::empty(), std::iter::empty(), |message| message, None, None)
     }
 
     /// Compose a caller-owned title with the existing legend and help above the plot.
@@ -752,11 +870,12 @@ impl PlotWidget {
         &'a self,
         title: Element<'a, Message>,
         max_panel_height: f32,
+        point_hint: PointHint<'a>,
         map_plot: impl Fn(PlotUiMessage) -> Message + Copy + 'a,
     ) -> Element<'a, Message> {
         self.shape_overlays_enabled.store(false, Ordering::Relaxed);
         self.view_with_shape_elements(std::iter::empty(), std::iter::empty(), map_plot,
-            Some((title, max_panel_height.max(0.0))))
+            Some((title, max_panel_height.max(0.0))), Some(point_hint))
     }
 
     /// View the plot widget with external Iced elements anchored to plot coordinates.
@@ -773,7 +892,7 @@ impl PlotWidget {
 
         let shapes_bottom = shapes_bottom.filter_map(|shape| self.view_shape_overlay(shape));
         let shapes_top = shapes_top.filter_map(|shape| self.view_shape_overlay(shape));
-        self.view_with_shape_elements(shapes_bottom, shapes_top, map_plot, None)
+        self.view_with_shape_elements(shapes_bottom, shapes_top, map_plot, None, None)
     }
 
     fn view_with_shape_elements<'a, Message, MapPlot>(
@@ -782,16 +901,14 @@ impl PlotWidget {
         shapes_top: impl Iterator<Item = Element<'a, Message>>,
         map_plot: MapPlot,
         header: Option<(Element<'a, Message>, f32)>,
+        point_hint: Option<PointHint<'a>>,
     ) -> crate::Element<'a, Message>
     where
         Message: 'a,
         MapPlot: Fn(PlotUiMessage) -> Message + Copy + 'a,
     {
-        let tooltip_overlays = self
-            .visible_highlighted_points()
-            .filter_map(|(_, tooltip)| self.view_tooltip_overlay(tooltip, &self.camera_bounds))
-            .map(|element| element.map(map_plot));
-        let shapes_top = shapes_top.chain(tooltip_overlays);
+        let labels = self.point_labels(point_hint).map(move |element| element.map(map_plot));
+        let shapes_top = shapes_top.chain(labels);
 
         let inner_container = self.view_plot_area(shapes_bottom, shapes_top, map_plot);
 
@@ -1037,16 +1154,20 @@ impl PlotWidget {
 
     /// Set the positions of an existing series.
     pub fn set_series_positions(&mut self, id: &ShapeId, positions: &[[f64; 2]]) {
-        if let Some(series) = self.series.get_mut(id) {
-            // A display sampler can receive data without changing its projection.
-            // Bit identity also recognizes retained NaN gap markers as unchanged.
-            if series.positions.len() == positions.len()
-                && series.positions.iter().zip(positions).all(|(old, new)| {
-                    old[0].to_bits() == new[0].to_bits() && old[1].to_bits() == new[1].to_bits()
-                })
-            {
-                return;
-            }
+        self.set_series_projection(id, positions, None);
+    }
+
+    /// Replace a series projection. When observation offsets change, the
+    /// resolver maps an old offset to the same observation's current offset.
+    pub fn set_series_projection(
+        &mut self, id: &ShapeId, positions: &[[f64; 2]], remap: Option<&dyn Fn(usize) -> Option<usize>>,
+    ) {
+        let Some(series) = self.series.get_mut(id) else { return; };
+        // Bit identity recognizes retained NaN gap markers. Changes of
+        // observation identity alone keep the buffers and camera in place.
+        let same_geometry = series.positions.len() == positions.len()
+            && same_positions(&series.positions, positions.iter());
+        if !same_geometry {
             series.positions.clear();
             series.positions.extend_from_slice(positions);
             if let Some(colors) = &mut series.point_colors
@@ -1055,6 +1176,9 @@ impl PlotWidget {
                 colors.resize(series.positions.len(), series.color);
             }
             self.data_version += 1;
+        }
+        if !same_geometry || remap.is_some() {
+            self.reconcile_series_points(*id, false, remap);
         }
     }
 
@@ -1069,23 +1193,30 @@ impl PlotWidget {
         if points.is_empty() {
             return;
         }
-        if let Some(series) = self.series.get_mut(id) {
+        let Some(series) = self.series.get_mut(id) else { return; };
+        let old_len = series.positions.len();
+        let excess = if cap == 0 { 0 } else { (old_len + points.len()).saturating_sub(cap) };
+        let same_geometry = cap > 0 && old_len == cap
+            && same_positions(&series.positions, series.positions.iter().chain(points).skip(excess))
+            && series.point_colors.as_ref().is_none_or(|colors| colors.iter().eq(
+                colors.iter().chain(std::iter::repeat_n(&series.color, points.len())).skip(excess),
+            ));
+        if !same_geometry {
             series.positions.extend_from_slice(points);
-            // Per-point colors must stay aligned with positions: extend with the
-            // series color for the new points, then drop from the FRONT together
-            // with the positions (a plain resize would truncate from the back).
+            // Extend colors and drain the same prefix as their coordinates.
             if let Some(colors) = &mut series.point_colors {
                 colors.resize(series.positions.len(), series.color);
             }
-            let len = series.positions.len();
-            if cap > 0 && len > cap {
-                let excess = len - cap;
+            if excess > 0 {
                 series.positions.drain(..excess);
                 if let Some(colors) = &mut series.point_colors {
                     colors.drain(..excess);
                 }
             }
             self.data_version += 1;
+        }
+        if excess > 0 {
+            self.reconcile_series_points(*id, false, Some(&|old| old.checked_sub(excess)));
         }
     }
 
@@ -1096,6 +1227,7 @@ impl PlotWidget {
                 colors.resize(series.positions.len(), series.color);
             }
             series.point_colors = Some(colors);
+            self.reconcile_series_points(*id, true, None);
             self.data_version += 1;
         }
     }
@@ -1176,49 +1308,44 @@ impl PlotWidget {
         out
     }
 
-    fn view_tooltip_overlay<'a>(
+    fn point_labels<'a>(
         &'a self,
-        payload: &'a Option<TooltipUiPayload>,
-        camera_bounds: &Option<(Camera, Rectangle)>,
+        factory: Option<PointHint<'a>>,
+    ) -> impl Iterator<Item = Element<'a, PlotUiMessage>> {
+        self.visible_point_entries().filter_map(move |(pinned, point)| {
+            self.view_point_hint(point, pinned, factory)
+        })
+    }
+
+    fn view_point_hint<'a>(
+        &'a self,
+        point: &'a RetainedPoint,
+        pinned: bool,
+        factory: Option<PointHint<'a>>,
     ) -> Option<Element<'a, PlotUiMessage>> {
-        // Offset a bit from point position
-        const OFFSET: f32 = 8.0;
-        let payload = payload.as_ref()?;
-        let [screen_x, screen_y] = payload.screen_xy?;
-
-        let mut anchor = [screen_x + OFFSET, screen_y + OFFSET];
-        let mut horizontal_position = Horizontal::Right;
-        let mut vertical_position = Vertical::Bottom;
-
-        // flip the tooltip if the point is outside this percentage of the bounds
-        const FLIP_PCT: f32 = 0.8;
-        if let Some((_, bounds)) = &camera_bounds {
-            if screen_y > bounds.height * FLIP_PCT {
-                // Place the tooltip above the point.
-                anchor[1] = screen_y - OFFSET;
-                vertical_position = Vertical::Top;
-            }
-            if screen_x > bounds.width * FLIP_PCT {
-                // Place the tooltip to the left of the point.
-                anchor[0] = screen_x - OFFSET;
-                horizontal_position = Horizontal::Left;
-            }
-        }
-
-        let tooltip_bubble = container(
-            widget::text(&payload.text)
-                .size(14.0)
-                .wrapping(widget::text::Wrapping::None),
-        )
-        .padding(6.0)
-        .style(|theme| self.update_style(theme).tooltip);
-
-        // Position tooltip at fixed location relative to point, not following cursor
+        let payload = point.tooltip.as_ref()?;
+        let anchor = payload.screen_xy?;
+        let (camera, bounds) = self.camera_bounds.as_ref()?;
+        let marker_size = point.marker.marker_style.map_or(0.0, |marker| marker.size.to_px(camera, bounds));
+        let diameter = (2.0 * self.hover_radius_px + marker_size).max(1.0);
+        let hit = widget::space().width(diameter).height(diameter).into();
+        let label = widget::text(payload.text.as_str())
+            .size(14)
+            .wrapping(widget::text::Wrapping::WordOrGlyph)
+            .into();
+        let hint = match factory {
+            Some(make) => make(hit, label),
+            None => widget::tooltip(hit, label, widget::tooltip::Position::Top)
+                .gap(4)
+                .padding(6)
+                .style(|theme| self.update_style(theme).tooltip),
+        };
+        // A fresh point starts a fresh visit. The shader and independently picked
+        // points keep their own trees when a hovered point changes.
+        let key = (point.visit, pinned);
+        let target = widget::keyed_column([(key, hint.pinned(pinned).into())]);
         Some(plot_overlay::positioned_overlay(
-            tooltip_bubble.into(),
-            anchor,
-            horizontal_position,
-            vertical_position,
+            target.into(), anchor, Horizontal::Center, Vertical::Center,
         ))
     }
 
@@ -1337,12 +1464,19 @@ impl PlotWidget {
 
     pub(crate) fn visible_highlighted_points(
         &self,
-    ) -> impl Iterator<Item = &(HighlightPoint, Option<TooltipUiPayload>)> {
-        self.hovered_points
-            .iter()
-            .chain(self.picked_points.iter())
-            .filter_map(|(point_id, point_ctx)| {
-                (!self.hidden_shapes.contains(&point_id.series_id)).then_some(point_ctx)
+    ) -> impl Iterator<Item = &HighlightPoint> {
+        self.visible_point_entries().map(|(_, entry)| &entry.marker)
+    }
+
+    fn visible_point_entries(
+        &self,
+    ) -> impl Iterator<Item = (bool, &RetainedPoint)> {
+        [(&self.hovered_points, false), (&self.picked_points, true)]
+            .into_iter()
+            .flat_map(move |(points, pinned)| {
+                points.iter().filter_map(move |(id, entry)| {
+                    (!self.hidden_shapes.contains(&id.series_id)).then_some((pinned, entry))
+                })
             })
     }
 
@@ -1462,7 +1596,7 @@ fn widget_has_any_tooltips(widget: &PlotWidget) -> bool {
         .hovered_points
         .values()
         .chain(widget.picked_points.values())
-        .any(|(_, tooltip)| tooltip.is_some())
+        .any(|point| point.tooltip.is_some())
 }
 
 fn widget_needs_camera_bounds(widget: &PlotWidget) -> bool {
@@ -1703,7 +1837,7 @@ fn update_plot_program<const IS_CANVAS: bool>(
     let previous_source = if instance_switched {
         widget.settled_view.map(|view| view.source)
     } else {
-        Some(ViewSource { instance: widget.instance_id, data: state.data_src_version,
+        Some(ViewSource { instance: widget.instance_id, point_source: state.point_source, data: state.data_src_version,
             x_lim: state.x_lim, y_lim: state.y_lim,
             x_scale: state.x_axis_scale, y_scale: state.y_axis_scale,
             ignore_y_outliers: state.ignore_y_outliers })
@@ -1718,10 +1852,17 @@ fn update_plot_program<const IS_CANVAS: bool>(
     let outlier_changed = previous_source.is_some_and(|previous|
         previous.ignore_y_outliers != source.ignore_y_outliers);
 
+    let point_source_changed = state.point_source != widget.point_source;
+    if instance_switched || state.point_source.dataset != widget.point_source.dataset {
+        state.reset_pointer_interaction();
+    } else if point_source_changed {
+        state.reset_click();
+    }
+    state.point_source = widget.point_source;
     if instance_switched {
         // Keep projection origin/counters and GPU settlement in their existing
         // owners. Only transient pointer state is discarded on chart replacement.
-        state.reset_interaction();
+        state.modifiers = keyboard::Modifiers::default();
         state.x_link_version = 0;
         state.y_link_version = 0;
         state.prev_data_max_x = None;
@@ -1736,16 +1877,25 @@ fn update_plot_program<const IS_CANVAS: bool>(
     }
 
     let projection_changed = widget.data_version != state.data_src_version || instance_switched;
-    if projection_changed || limits_changed || outlier_changed {
-        if projection_changed {
-            state.rebuild_from_widget(widget);
-            if let Some(position) = state.available_cursor_local_position_inside(cursor) {
-                state.cursor_position = position;
-                maybe_submit_hover_request(widget, state, &mut effects);
-            } else {
-                clear_hover_effect(widget, state, &mut effects);
-            }
+    if projection_changed {
+        state.rebuild_from_widget(widget);
+    } else if point_source_changed {
+        // Keep the unchanged geometry and ID map; reject their old requests.
+        state.picking.retire_hits(widget.instance_id);
+        effects.publish_camera_bounds = true;
+        effects.needs_redraw = true;
+        invalidation.overlay_layer();
+    }
+    if projection_changed || point_source_changed {
+        if let Some(position) = state.available_cursor_local_position_inside(cursor) {
+            state.cursor_position = position;
+            maybe_submit_hover_request(widget, state, &mut effects);
         } else {
+            clear_hover_effect(widget, state, &mut effects);
+        }
+    }
+    if projection_changed || limits_changed || outlier_changed {
+        if !projection_changed {
             // Limits affect the view, not ordinary series geometry or picking custody.
             state.x_lim = widget.x_lim;
             state.y_lim = widget.y_lim;
@@ -2332,6 +2482,249 @@ mod retained_data_tests {
             (mouse::Event::CursorMoved { position: iced::Point::new(380.0, 200.0) }, iced::Point::new(380.0, 200.0)),
             (mouse::Event::ButtonReleased(mouse::Button::Left), iced::Point::new(380.0, 200.0)),
         ] { update(plot, state, &iced::Event::Mouse(event), bounds(), mouse::Cursor::Available(position)); }
+    }
+
+    #[test]
+    fn point_labels_end_on_departure_and_restore_explicit_picks_with_appearance() {
+        use iced::advanced::{Layout, Shell, graphics::core::shell::Waker, layout, renderer::Headless, widget::Tree};
+        use iced::time::{Duration, Instant};
+
+        fn hint<'a, const ENABLED: bool>(
+            target: Element<'a, PlotUiMessage>, label: Element<'a, PlotUiMessage>,
+        ) -> widget::Tooltip<'a, PlotUiMessage, Theme> {
+            widget::tooltip(target, label, widget::tooltip::Position::Top)
+                .delay(ENABLED.then_some(Duration::from_millis(100)))
+        }
+
+        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            Default::default(), Some("wgpu"),
+        )).expect("plot labels require the container renderer");
+        let (mut plot, series_id) = fixture();
+        plot.set_series_positions(&series_id, &[[1.0, 2.0], [3.0, 8.0], [2.0, 5.0]]);
+        plot.set_pick_highlight_provider(Arc::new(crate::PlotWidgetBuilder::default_hover_highlight_provider));
+        mount(&mut plot, &mut PlotState::default(), bounds());
+        let mut point = PointId { series_id, point_index: 2 };
+        plot.add_hover_point(point);
+        let [x, y] = plot.hovered_points[&point].tooltip.as_ref().unwrap().screen_xy.unwrap();
+        let inside = mouse::Cursor::Available(iced::Point::new(x, y));
+        let outside = mouse::Cursor::Unavailable;
+        let start = Instant::now();
+        let mut tree = Tree::empty();
+        let viewport = bounds();
+
+        for (pinned, enabled, time, cursor, visible) in [
+            (false, true, 0, inside, false),
+            (false, true, 99, inside, false),
+            (false, true, 100, inside, true),
+            (false, true, 101, inside, false),
+            (false, true, 200, inside, false),
+            (false, true, 201, inside, true),
+            (false, true, 202, outside, false),
+            (false, true, 203, inside, false),
+            (false, false, 303, inside, false),
+            (false, true, 304, inside, false),
+            (false, true, 404, inside, true),
+            (true, true, 405, outside, true),
+            (true, false, 406, outside, false),
+            (true, true, 407, outside, true),
+        ] {
+            let reordered = [[1.0, 2.0], [2.0, 5.0], [3.0, 8.0]];
+            if time == 99 {
+                // The original deadline follows the same observation as it moves.
+                plot.set_series_projection(&series_id, &reordered, Some(&|old| match old {
+                    1 => Some(2), 2 => Some(1), other => Some(other),
+                }));
+                point.point_index = 1;
+            } else if time == 101 {
+                // The same position now belongs to another observation.
+                plot.set_series_projection(&series_id, &reordered, Some(&|old| (old != 1).then_some(old)));
+                plot.add_hover_point(point);
+            }
+            if pinned && !plot.picked_points.contains_key(&point) {
+                plot.add_pick_point(point);
+            }
+            assert_eq!(plot.visible_highlighted_points().count(), 1);
+            let factory: PointHint<'_> = if enabled { hint::<true> } else { hint::<false> };
+            let mut labels: Element<'_, PlotUiMessage> = widget::stack(plot.point_labels(Some(factory))).into();
+            tree.diff(&mut labels);
+            let node = labels.as_widget_mut().layout(
+                &mut tree, &renderer, &layout::Limits::new(viewport.size(), viewport.size()),
+            );
+            let mut messages = Vec::new();
+            labels.as_widget_mut().update(
+                &mut tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(start + Duration::from_millis(time))),
+                Layout::new(&node), cursor, &renderer,
+                &mut Shell::new(&iced::window::Headless, Waker::noop(), &mut messages), &viewport,
+            );
+            assert!(messages.is_empty());
+            assert_eq!(labels.as_widget().mouse_interaction(
+                &tree, Layout::new(&node), cursor, &viewport, &renderer,
+            ), mouse::Interaction::None);
+            assert_eq!(labels.as_widget_mut().overlay(
+                &mut tree, Layout::new(&node), &renderer, &viewport, iced::Vector::ZERO,
+            ).is_some(), visible);
+        }
+        assert!(plot.picked_points.contains_key(&point));
+    }
+
+    #[test]
+    fn highlights_follow_admitted_samples_and_the_current_series_label() {
+        let (mut plot, series_id) = fixture();
+        plot.set_pick_highlight_provider(Arc::new(|ctx, marker| {
+            // Providers own the displayed marker, independently of the sample.
+            marker.y += 0.5;
+            Some(format!("{} at {}", ctx.series_label, ctx.point_index))
+        }));
+        let mut state = PlotState::default();
+        mount(&mut plot, &mut state, bounds());
+        let picked = PointId { series_id, point_index: 0 };
+        let hovered = PointId { series_id, point_index: 1 };
+        plot.add_pick_point(picked);
+        plot.add_hover_point(hovered);
+        plot.set_series_positions(&series_id, &[[1.0, 2.0], [3.0, 8.0], [4.0, 9.0]]);
+        assert_eq!(plot.visible_highlighted_points().count(), 2);
+        plot.update_series(&series_id, |series| series.label = Some("Updated".into())).unwrap();
+        assert_eq!(plot.picked_points[&picked].tooltip.as_ref().unwrap().text, "Updated at 0");
+        assert_eq!(plot.picked_points[&picked].marker.y, 2.5);
+        plot.set_series_positions(&series_id, &[[1.0, 2.0], [3.0, 7.0]]);
+        assert_eq!(plot.visible_highlighted_points().count(), 1);
+        assert!(plot.hovered_points.is_empty());
+        mount(&mut plot, &mut state, bounds());
+        assert_eq!(state.highlighted_points.len(), 1);
+        assert_eq!(state.highlighted_points[0].y, 2.5);
+        plot.set_series_positions(&series_id, &[]);
+        plot.set_series_positions(&series_id, &[[1.0, 2.0]]);
+        mount(&mut plot, &mut state, bounds());
+        assert!(state.highlighted_points.is_empty());
+        assert_eq!(plot.point_labels(None).count(), 0);
+
+        // Drain point 0 and move points 1 and 2 down one slot. Their providers
+        // must see the new public addresses, while both visits keep their keys.
+        let points = [[0.0, 1.0], [1.0, 2.0], [3.0, 8.0]];
+        plot.set_series_positions(&series_id, &points);
+        mount(&mut plot, &mut state, bounds());
+        let index = |point_index| PointId { series_id, point_index };
+        plot.add_pick_point(index(0));
+        plot.add_pick_point(index(1));
+        plot.add_hover_point(index(2));
+        let picked_visit = plot.picked_points[&index(1)].visit;
+        let hover_visit = plot.hovered_points[&index(2)].visit;
+        plot.append_series_points(&series_id, &[[4.0, 9.0]], 3);
+        assert_eq!(plot.picked_points.len(), 1);
+        let current = &plot.picked_points[&index(0)];
+        assert_eq!(current.visit, picked_visit);
+        assert_eq!(current.marker.y, 2.5);
+        assert_eq!(current.tooltip.as_ref().unwrap().text, "Updated at 0");
+        assert_eq!(plot.hovered_points[&index(1)].visit, hover_visit);
+        assert_eq!(plot.hovered_points[&index(1)].marker.y, 8.0);
+
+        // Replacing just one observation at the same coordinate keeps its
+        // geometry and camera; the neighboring hover keeps its visit.
+        let geometry = plot.data_version;
+        let camera = plot.view_ranges();
+        let old_point_source = plot.point_source;
+        plot.set_series_projection(&series_id, &[[1.0, 2.0], [3.0, 8.0], [4.0, 9.0]],
+            Some(&|old| (old != 0).then_some(old)));
+        assert_eq!(plot.data_version, geometry);
+        assert_eq!(plot.view_ranges(), camera);
+        assert_ne!(plot.point_source, old_point_source);
+        assert!(plot.picked_points.is_empty());
+        assert_eq!(plot.hovered_points[&index(1)].visit, hover_visit);
+
+        let identical = [[1.0, 2.0]; 3];
+        plot.set_series_positions(&series_id, &identical);
+        plot.add_pick_point(index(0));
+        plot.add_pick_point(index(2));
+        let surviving_visit = plot.picked_points[&index(2)].visit;
+        let geometry = plot.data_version;
+        plot.append_series_points(&series_id, &identical[..1], 3);
+        assert_eq!(plot.data_version, geometry);
+        assert_eq!(plot.picked_points.len(), 1);
+        assert_eq!(plot.picked_points[&index(1)].visit, surviving_visit);
+        assert_eq!(plot.picked_points[&index(1)].tooltip.as_ref().unwrap().text, "Updated at 1");
+    }
+
+    #[test]
+    fn identical_geometry_retires_picks_and_queued_input_when_source_or_addresses_change() {
+        for replace_dataset in [false, true] {
+            let (mut plot, series_id) = fixture();
+            let points = [[1.0, 2.0], [3.0, 8.0], [2.0, 5.0]];
+            plot.set_series_positions(&series_id, &points);
+            plot.set_pick_highlight_provider(Arc::new(crate::PlotWidgetBuilder::default_hover_highlight_provider));
+            let mut state = PlotState::default();
+            mount(&mut plot, &mut state, bounds());
+            pan(&mut plot, &mut state);
+            plot.update(PlotUiMessage::ToggleLegend);
+            let camera = state.camera;
+            let legend = plot.legend_collapsed();
+            let geometry = Arc::clone(&state.points);
+            let marker_version = state.markers_version;
+            let id = PointId { series_id, point_index: 2 };
+            let [x, y] = PlotWidget::world_to_screen_position(
+                plot.point_position(id).unwrap(), &plot.camera_bounds.unwrap(),
+                plot.x_axis_scale, plot.y_axis_scale, &plot.series[&series_id].transform,
+            ).unwrap();
+            let position = iced::Point::new(x, y);
+            let cursor = mouse::Cursor::Available(position);
+            let moved = iced::Event::Mouse(mouse::Event::CursorMoved { position });
+            let button = mouse::Button::Middle;
+            plot.controls.bind_click(button, crate::ClickAction::Pick);
+            let down = iced::Event::Mouse(mouse::Event::ButtonPressed(button));
+            let up = iced::Event::Mouse(mouse::Event::ButtonReleased(button));
+            let old_hover = publish(&plot, &mut state, &moved, bounds(), cursor).unwrap();
+            let _ = publish(&plot, &mut state, &down, bounds(), cursor);
+            let old_pick = publish(&plot, &mut state, &up, bounds(), cursor).unwrap();
+            assert!(matches!(old_hover.get_hover_pick_event(), Some(HoverPickEvent::Hover(point)) if point == id));
+            assert!(matches!(old_pick.get_hover_pick_event(), Some(HoverPickEvent::Pick(point)) if point == id));
+            plot.add_pick_point(id);
+            let _ = publish(&plot, &mut state, &down, bounds(), cursor);
+            assert_eq!(state.highlighted_points.len(), 1);
+            if replace_dataset {
+                plot.replace_point_source();
+            } else {
+                plot.set_series_projection(&series_id, &points, Some(&|_| None));
+            }
+            for stale in [old_hover, old_pick] {
+                plot.update(stale);
+                assert_eq!(plot.point_labels(None).count(), 0);
+            }
+            let released = publish(&plot, &mut state, &up, bounds(), cursor);
+            assert!(!matches!(released.and_then(|msg| msg.get_hover_pick_event()), Some(HoverPickEvent::Pick(_))));
+            assert!(state.highlighted_points.is_empty());
+            assert_eq!(state.camera, camera);
+            assert_eq!(plot.legend_collapsed(), legend);
+            assert!(Arc::ptr_eq(&state.points, &geometry));
+            assert_eq!(state.markers_version, marker_version);
+        }
+    }
+
+    #[test]
+    fn changing_point_addresses_preserves_pan_and_box_zoom() {
+        for button in [mouse::Button::Left, mouse::Button::Right] {
+            let gesture = |remap| {
+                let (mut plot, series_id) = fixture();
+                let mut state = PlotState::default();
+                mount(&mut plot, &mut state, bounds());
+                let initial = state.camera;
+                let start = iced::Point::new(150.0, 110.0);
+                let middle = iced::Point::new(270.0, 180.0);
+                let end = iced::Point::new(410.0, 260.0);
+                let pointer = |plot: &mut PlotWidget, state: &mut PlotState, event, position| {
+                    update(plot, state, &iced::Event::Mouse(event), bounds(), mouse::Cursor::Available(position));
+                };
+                pointer(&mut plot, &mut state, mouse::Event::ButtonPressed(button), start);
+                pointer(&mut plot, &mut state, mouse::Event::CursorMoved { position: middle }, middle);
+                if remap {
+                    plot.set_series_projection(&series_id, &[[1.0, 2.0], [3.0, 8.0]], Some(&|_| None));
+                }
+                pointer(&mut plot, &mut state, mouse::Event::CursorMoved { position: end }, end);
+                pointer(&mut plot, &mut state, mouse::Event::ButtonReleased(button), end);
+                assert_ne!(state.camera, initial);
+                state.camera
+            };
+            assert_eq!(gesture(true), gesture(false));
+        }
     }
 
     #[test]

@@ -20,8 +20,10 @@ where
     gap: f32,
     padding: f32,
     snap_within_viewport: bool,
-    delay: Duration,
+    delay: Option<Duration>,
     show_on_focus: bool,
+    pinned: bool,
+    target_id: Option<widget::Id>,
     class: Theme::Class<'a>,
 }
 
@@ -44,8 +46,10 @@ where
             gap: 0.0,
             padding: Self::DEFAULT_PADDING,
             snap_within_viewport: true,
-            delay: Duration::ZERO,
+            delay: Some(Duration::ZERO),
             show_on_focus: false,
+            pinned: false,
+            target_id: None,
             class: Theme::default(),
         }
     }
@@ -60,13 +64,26 @@ where
         self
     }
 
-                pub fn delay(mut self, delay: Duration) -> Self {
-        self.delay = delay;
+    /// A disabled tooltip preserves the target widget and its focus and overlays.
+    pub fn delay(mut self, delay: impl Into<Option<Duration>>) -> Self {
+        self.delay = delay.into();
         self
     }
 
         pub fn snap_within_viewport(mut self, snap: bool) -> Self {
         self.snap_within_viewport = snap;
+        self
+    }
+
+    /// Start a new visit when this position presents a replacement target.
+    pub fn for_target(mut self, id: impl Into<widget::Id>) -> Self {
+        self.target_id = Some(id.into());
+        self
+    }
+
+    /// An explicitly picked target keeps its enabled label open until unpinned.
+    pub fn pinned(mut self, pinned: bool) -> Self {
+        self.pinned = pinned;
         self
     }
 
@@ -100,11 +117,19 @@ where
     Renderer: text::Renderer,
 {
     fn diff(&mut self, tree: &mut widget::Tree) {
+        let state = tree.state.downcast_mut::<State>();
+        if state.delay != self.delay || state.pinned != self.pinned || state.target_id != self.target_id {
+            state.target_id.clone_from(&self.target_id);
+            state.delay = self.delay;
+            state.pinned = self.pinned;
+            state.pointer = Visit::Idle;
+            state.keyboard = Visit::Idle;
+        }
         tree.diff_children(&mut [self.content.as_widget_mut(), self.tooltip.as_widget_mut()]);
     }
 
     fn state(&self) -> widget::tree::State {
-        widget::tree::State::new(State::default())
+        widget::tree::State::new(State::new(self.delay, self.pinned, self.target_id.clone()))
     }
 
     fn tag(&self) -> widget::tree::Tag {
@@ -146,70 +171,46 @@ where
             viewport,
         );
 
-        if let Event::Mouse(_) | Event::Window(window::Event::RedrawRequested(_)) = event {
-            let state = tree.state.downcast_mut::<State>();
-            let now = match event {
-                Event::Window(window::Event::RedrawRequested(now)) => *now,
-                _ => Instant::now(),
-            };
-            let visible = layout.bounds().intersection(viewport);
-            let cursor_position = visible.and_then(|bounds| cursor.position_over(bounds));
-            let focus_position = if self.show_on_focus && visible.is_some() {
-                let mut query = VisibleFocus(false);
-                self.content.as_widget_mut().operate(
-                    &mut tree.children[0], layout, renderer, &mut query,
-                );
-                query.0.then(|| layout.bounds().center())
-            } else {
-                None
-            };
-            state.focused = focus_position.is_some();
-            let cursor_position = cursor_position.or(focus_position);
-            let visit = &mut state.visit;
-
-            match (*visit, cursor_position) {
-                (Visit::Idle, Some(cursor_position)) => {
-                    if self.delay == Duration::ZERO {
-                        *visit = Visit::Open { cursor_position };
-                        shell.invalidate_layout_with(crate::core::shell::Diff::Overlay);
-                    } else {
-                        *visit = Visit::Hovered { at: now };
-                    }
-
-                    shell.request_redraw_at(now + self.delay);
-                }
-                (Visit::Hovered { .. }, None) => {
-                    *visit = Visit::Idle;
-                }
-                (Visit::Hovered { at }, _) if now < at + self.delay => {
-                    shell.request_redraw_at(at + self.delay);
-                }
-                (Visit::Hovered { .. }, Some(cursor_position)) => {
-                    *visit = Visit::Open { cursor_position };
-                    shell.invalidate_layout_with(crate::core::shell::Diff::Overlay);
-                }
-                (
-                    Visit::Open {
-                        cursor_position: last_position,
-                    },
-                    Some(cursor_position),
-                ) if self.position == Position::FollowCursor
-                    && last_position != cursor_position =>
-                {
-                    *visit = Visit::Open { cursor_position };
-                    shell.request_redraw();
-                }
-                (Visit::Open { .. }, None) => {
-                    *visit = Visit::Idle;
-                    shell.invalidate_layout_with(crate::core::shell::Diff::Overlay);
-                    if !matches!(event, Event::Window(window::Event::RedrawRequested(_)),) {
-                        shell.request_redraw();
-                    }
-                }
-                (Visit::Open { .. }, Some(_)) | (Visit::Idle, None) => (),
-            }
+        let state = tree.state.downcast_mut::<State>();
+        match event {
+            Event::Window(window::Event::Unfocused) => state.window_focused = false,
+            Event::Window(window::Event::Focused) => state.window_focused = true,
+            _ => {}
         }
-
+        let Some(delay) = self.delay.filter(|_| !self.pinned) else {
+            return;
+        };
+        let now = match event {
+            Event::Window(window::Event::RedrawRequested(now)) => *now,
+            Event::Keyboard(_) | Event::Mouse(_) | Event::Touch(_)
+            | Event::Window(window::Event::Unfocused | window::Event::Focused) => Instant::now(),
+            _ => return,
+        };
+        let visible = layout.bounds().intersection(viewport).filter(|_| state.window_focused);
+        let pointer = visible
+            .and_then(|bounds| cursor.position_over(bounds))
+            .filter(|_| !matches!(event, Event::Mouse(mouse::Event::CursorLeft)));
+        let focus = if self.show_on_focus && visible.is_some() {
+            let mut query = VisibleFocus(false);
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0], layout, renderer, &mut query,
+            );
+            query.0.then(|| layout.bounds().center())
+        } else {
+            None
+        };
+        let previous = state.position();
+        state.pointer.update(pointer, now, delay, shell);
+        state.keyboard.update(focus, now, delay, shell);
+        let position = state.position();
+        if previous.is_some() != position.is_some() {
+            shell.invalidate_layout_with(crate::core::shell::Diff::Overlay);
+            if !matches!(event, Event::Window(window::Event::RedrawRequested(_))) {
+                shell.request_redraw();
+            }
+        } else if self.position == Position::FollowCursor && previous != position {
+            shell.request_redraw();
+        }
     }
 
     fn mouse_interaction(
@@ -270,7 +271,12 @@ where
             translation,
         );
 
-        let tooltip = if let Visit::Open { cursor_position } = state.visit
+        let position = if self.pinned && self.delay.is_some() {
+            Some(layout.bounds().center())
+        } else {
+            state.position()
+        };
+        let tooltip = if let Some(cursor_position) = position
             && content.is_none()
             && (layout.bounds() + translation).intersects(viewport)
         {
@@ -343,22 +349,74 @@ pub enum Position {
         FollowCursor,
 }
 
-#[derive(Default)]
 struct State {
-    visit: Visit,
-    focused: bool,
+    delay: Option<Duration>,
+    pinned: bool,
+    target_id: Option<widget::Id>,
+    window_focused: bool,
+    pointer: Visit,
+    keyboard: Visit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+impl State {
+    fn new(delay: Option<Duration>, pinned: bool, target_id: Option<widget::Id>) -> Self {
+        Self {
+            delay,
+            pinned,
+            target_id,
+            window_focused: true,
+            pointer: Visit::Idle,
+            keyboard: Visit::Idle,
+        }
+    }
+
+    fn position(&self) -> Option<Point> {
+        self.pointer.position().or_else(|| self.keyboard.position())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
 enum Visit {
     #[default]
     Idle,
-    Hovered {
-        at: Instant,
-    },
-    Open {
-        cursor_position: Point,
-    },
+    Pending(Instant),
+    Open(Point),
+}
+
+impl Visit {
+    fn position(self) -> Option<Point> {
+        match self {
+            Self::Open(position) => Some(position),
+            _ => None,
+        }
+    }
+
+    fn update<Message>(
+        &mut self,
+        position: Option<Point>,
+        now: Instant,
+        delay: Duration,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let Some(position) = position else {
+            *self = Self::Idle;
+            return;
+        };
+        let deadline = match *self {
+            Self::Idle => now + delay,
+            Self::Pending(deadline) => deadline,
+            Self::Open(_) => {
+                *self = Self::Open(position);
+                return;
+            }
+        };
+        if deadline <= now {
+            *self = Self::Open(position);
+        } else {
+            *self = Self::Pending(deadline);
+            shell.request_redraw_at(deadline);
+        }
+    }
 }
 
 /// End passive visits when a parent stops admitting pointer input to this
@@ -370,12 +428,14 @@ pub fn pointer_left<Message>(
 ) {
     if tree.tag == widget::tree::Tag::of::<State>() {
         let state = tree.state.downcast_mut::<State>();
-        if !visible || !state.focused {
-            let previous = std::mem::take(&mut state.visit);
-            if matches!(previous, Visit::Open { .. }) {
-                shell.invalidate_layout_with(crate::core::shell::Diff::Overlay);
-                shell.request_redraw();
-            }
+        let was_open = state.position().is_some();
+        state.pointer = Visit::Idle;
+        if !visible {
+            state.keyboard = Visit::Idle;
+        }
+        if was_open && state.position().is_none() {
+            shell.invalidate_layout_with(crate::core::shell::Diff::Overlay);
+            shell.request_redraw();
         }
     }
     for child in &mut tree.children {

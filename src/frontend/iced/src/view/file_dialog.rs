@@ -380,7 +380,7 @@ impl Component {
             return Some(crate::view::shared::modal(
                 STABLE_ID,
                 460.0,
-                column![text(context.title).size(23), text("Opening…")].spacing(8),
+                column![text(context.title).size(22).font(fluent_theme::HEADING_FONT), text("Opening…")].spacing(8),
             ));
         };
         let editable = model.dialog_stop_available();
@@ -394,7 +394,7 @@ impl Component {
         let parent = current.parent().filter(|_| page.location != page.root);
         let mut body = column![
             row![
-                text(&page.title).size(23).width(Fill),
+                text(&page.title).size(22).font(fluent_theme::HEADING_FONT).width(Fill),
                 cancel("dialog.file.close", "Close")
             ]
             .align_y(Center),
@@ -454,11 +454,12 @@ impl Component {
                     name: entry.name.clone(),
                 })
             };
+            let id = iced::widget::Id::from(entry_id(snapshot.generation, &page.location, &entry.name));
             list = list.push(controls::selected_cell(
-                entry_id(snapshot.generation, &page.location, &entry.name),
+                id.clone(),
                 row![
-                    text(&entry.name).single_line().width(Fill),
-                    text(if entry.directory { "Folder" } else { "File" }).size(12)
+                    status_text(entry.name.as_str()).with_hint().for_target(id),
+                    text(if entry.directory { "Folder" } else { "File" }).size(12).style(fluent_theme::text_secondary)
                 ]
                 .spacing(8),
                 selected,
@@ -472,7 +473,7 @@ impl Component {
                 "No matching items"
             }));
         }
-        let mut rows = container(scrollable(list).id(LIST_ID).height(Fill)).height(Fill);
+        let mut rows = container(scrollable(list).id(LIST_ID).style(fluent_theme::scrollable_default).height(Fill)).height(Fill);
         if ready {
             rows = rows.id(page_scope(snapshot));
         }

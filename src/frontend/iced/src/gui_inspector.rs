@@ -123,6 +123,11 @@ impl Operation<Snapshot> for Inspect {
     }
     fn field(&mut self, id: Option<&Id>, bounds: Rectangle, field: operation::Field<'_>) {
         match field {
+            operation::Field::AccessibleName(name) => {
+                if let Some(i) = self.record("accessible_name", id, bounds) {
+                    self.snapshot.nodes[i].text = Some(name.chars().take(4096).collect());
+                }
+            }
             operation::Field::TextInput(_) => {
                 // Field values may be passwords; expose only their geometry.
                 self.record("text_input", id, bounds);

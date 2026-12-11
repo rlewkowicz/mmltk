@@ -130,12 +130,6 @@ impl Component {
                     model.model_stop_available(),
                 ))
                 .map(Message::Model),
-            crate::view::shared::deployment::view(
-                crate::generated::FeatureId::Validate,
-                settings,
-                settings_edit_available
-            )
-            .map(Message::Deployment),
             crate::view::shared::identified(
                 "validate.card.inputs",
                 crate::view::shared::card(
@@ -174,6 +168,12 @@ impl Component {
                     .compute_stop_available(crate::generated::FeatureId::Validate)
                     .then_some(Message::StopRequested),
             ),
+            crate::view::shared::deployment::view(
+                crate::generated::FeatureId::Validate,
+                settings,
+                settings_edit_available
+            )
+            .map(Message::Deployment),
         ]
         .spacing(crate::view::workflow::SECTION_SPACING)
         .into();
@@ -183,14 +183,25 @@ impl Component {
                 - 2.0 * crate::view::workflow::CARD_PADDING;
         let half = center / 2.0;
         let paired = surface.and_then(crate::presentation_surface::drawable_validation);
-        let headings = iced::widget::row![
-            container(text("Metrics")).center_x(iced::Fill).width(half),
-            container(text("Validation Preview"))
-                .center_x(iced::Fill)
-                .width(half),
-        ]
-        .height(crate::view::aspect_ratio::HEADER_HEIGHT)
-        .align_y(iced::Center);
+        let samples = paired.as_ref().map(|(_, content)| {
+            content.metadata.samples.iter()
+                .filter(|sample| sample.available)
+                .count()
+        });
+        let preview_heading = match samples {
+            Some(1) => "Validation preview · 1 sample".to_owned(),
+            Some(count) => format!("Validation preview · {count} samples"),
+            None => "Validation preview".to_owned(),
+        };
+        let heading = |title: String| {
+            container(crate::view::shared::card_header(
+                text(title).font(crate::fluent_theme::HEADING_FONT).size(14),
+            ))
+            .width(half)
+        };
+        let headings = iced::widget::row![heading("Metrics".into()), heading(preview_heading)]
+            .height(iced::Shrink.min(crate::view::aspect_ratio::HEADER_HEIGHT))
+            .align_y(iced::Center);
         let atlas = self
             .samples
             .atlas(paired.clone(), settings, self.input.clone())

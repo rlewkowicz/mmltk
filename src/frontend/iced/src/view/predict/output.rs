@@ -4,7 +4,7 @@ use crate::generated::{
 };
 use crate::view::shared::controls;
 use crate::view::workflow::fields;
-use iced::widget::column;
+use iced::widget::{column, text};
 #[derive(Debug, Clone)]
 pub enum Message {
     Single(bool),
@@ -64,6 +64,10 @@ pub fn view<'a>(
     };
     let saving = &draft.saving;
     let count = matching_count(model, draft);
+    let inspection = model.predict_snapshot.as_ref().map(|state| &state.inspection);
+    let matching = inspection.filter(|inspection| {
+        !inspection.path.is_empty() && inspection.path == draft.source.compiledpath
+    });
     let mut total_constraint = crate::generated::constraint_workflowspredictsavingcompiledtotal();
     total_constraint.maximum = count.map(|value| value as f64);
     let compiled = column![
@@ -84,7 +88,7 @@ pub fn view<'a>(
             "predict.save.percent.value",
             saving.compiledmode == Compiled::Percent,
             fields::number_u64(
-                "Percent %",
+                "Samples (%)",
                 saving.compiledpercent as u64,
                 crate::generated::constraint_workflowspredictsavingcompiledpercent(),
                 enabled,
@@ -95,7 +99,7 @@ pub fn view<'a>(
             "predict.save.total.value",
             saving.compiledmode == Compiled::Total,
             fields::number_u64(
-                "Total",
+                "Samples to save",
                 saving.compiledtotal,
                 total_constraint,
                 enabled && count.is_some(),
@@ -103,16 +107,20 @@ pub fn view<'a>(
             )
         ),
         controls::action_cell(
-            "Inspect dataset count",
+            if matching.is_some_and(|state| state.active) { "Counting samples…" } else { "Inspect dataset count" },
             (enabled
                 && !draft.source.compiledpath.is_empty()
-                && !model
-                    .predict_snapshot
-                    .as_ref()
-                    .is_some_and(|s| s.inspection.active))
+                && !inspection.is_some_and(|state| state.active))
             .then(|| Message::Inspect(draft.source.compiledpath.clone()))
         )
         .id("predict.save.inspect"),
+        matching.filter(|state| !state.active).map(|state| {
+            if state.error.is_empty() {
+                text(format!("{} samples in dataset", state.count)).size(12)
+            } else {
+                text(state.error.as_str()).size(12).style(crate::fluent_theme::text_warning)
+            }
+        }),
     ]
     .spacing(crate::view::workflow::FIELD_SPACING);
     let video = column![

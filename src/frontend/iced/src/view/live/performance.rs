@@ -78,7 +78,9 @@ fn line(label: &'static str, value: String, warning: bool, explanation: &'static
     let mut amount = text(value).size(secondary).align_x(Right);
     if warning { amount = amount.style(fluent_theme::text_warning); }
     passive(row![text(label).size(secondary).width(Fill), amount].spacing(5).align_y(Center),
-            text(explanation).size(secondary).width(Length::Shrink.max(290.0))).into()
+            text(explanation).size(secondary).width(Length::Shrink.max(290.0)))
+        .for_target(label)
+        .into()
 }
 
 const ARRIVAL: &str = "Time between consecutive usable source arrivals, including images skipped by capture or inference.";

@@ -1,7 +1,7 @@
 use crate::fluent_theme::Element;
-use crate::view::shared::controls::button;
+use crate::view::shared::controls::{self, button};
 use crate::view_model::ApplicationModel;
-use iced::widget::{checkbox, column, container, row, scrollable, slider, space, text};
+use iced::widget::{column, container, row, scrollable, slider, space, text};
 use iced::{Center, Fill, Length};
 
 pub(crate) const PREFERENCES_SCROLL_ID: &str = "settings.preferences.scroll";
@@ -156,6 +156,8 @@ impl Component {
 pub enum Message {
     DarkModeChanged(bool),
     PerformanceChanged(bool),
+    TooltipsChanged(bool),
+    TooltipDelayChanged(i32),
     UiScaleChanged(f32),
     UiScaleReleased,
     ValueSubmitted,
@@ -191,6 +193,23 @@ pub fn update(state: &mut SettingsModel, message: Message) -> Result<Option<Outc
             return state
                 .edit(EditCadence::Debounced, |draft| {
                     crate::generated::edit_uishowworkspaceperformance(draft, value)
+                })
+                .map(|schedule| Some(Outcome::SettingsEdited(schedule)));
+        }
+        Message::TooltipsChanged(value) => {
+            return state
+                .edit(EditCadence::Debounced, |draft| {
+                    crate::generated::edit_uishowtooltips(draft, value)
+                })
+                .map(|schedule| Some(Outcome::SettingsEdited(schedule)));
+        }
+        Message::TooltipDelayChanged(value) => {
+            if !state.draft.as_ref().is_some_and(|draft| draft.ui.showtooltips) {
+                return Ok(None);
+            }
+            return state
+                .edit(EditCadence::Debounced, |draft| {
+                    crate::generated::edit_uitooltipdelayms(draft, value)
                 })
                 .map(|schedule| Some(Outcome::SettingsEdited(schedule)));
         }
@@ -282,24 +301,30 @@ pub fn view<'a>(model: &'a ApplicationModel, state: &'a SettingsModel) -> Elemen
     );
     let edit_available = state.draft.is_some() && model.settings_edit_available();
     let reset_available = !state.has_local_edits() && model.settings_reset_available();
+    let delay_enabled = edit_available && ui.showtooltips;
+    let delay = crate::view::workflow::fields::number_i32(
+        "Tooltip delay (ms)",
+        ui.tooltipdelayms,
+        crate::generated::constraint_uitooltipdelayms(),
+        delay_enabled,
+        Message::TooltipDelayChanged,
+    );
     let appearance = settings_group(
         "settings.group.appearance",
         "Appearance",
         column![
-            row![
-                checkbox(ui.darkmode)
-                    .focusable()
-                    .id("settings.dark_mode")
-                    .label("Dark mode")
-                    .on_toggle_maybe(edit_available.then_some(Message::DarkModeChanged)),
-                checkbox(ui.showworkspaceperformance)
-                    .focusable()
-                    .id("settings.show_fps")
-                    .label("Show workspace FPS")
-                    .on_toggle_maybe(edit_available.then_some(Message::PerformanceChanged))
-            ]
-            .spacing(20)
-            .align_y(Center),
+            controls::grid(140.0, 2)
+                .push(controls::toggle_cell(
+                    "Dark mode", ui.darkmode, edit_available, Message::DarkModeChanged,
+                ).id("settings.dark_mode"))
+                .push(controls::toggle_cell(
+                    "Show workspace FPS", ui.showworkspaceperformance, edit_available,
+                    Message::PerformanceChanged,
+                ).id("settings.show_fps"))
+                .push(controls::toggle_cell(
+                    "Tooltips", ui.showtooltips, edit_available, Message::TooltipsChanged,
+                ).id("settings.show_tooltips"))
+                .push(crate::view::modal::layer(delay_enabled, delay)),
             container(setting_control(
                 "settings.ui_scale",
                 "UI scale",
@@ -402,7 +427,7 @@ pub fn view<'a>(model: &'a ApplicationModel, state: &'a SettingsModel) -> Elemen
     crate::view::shared::modal(
         "settings.modal",
         520.0,
-        column![text("Settings").size(25), preferences, footer]
+        column![text("Settings").size(22).font(crate::fluent_theme::HEADING_FONT), preferences, footer]
             .spacing(10)
             .height(Length::Fill.max(420.0)),
     )
@@ -517,7 +542,7 @@ fn modal<'a>(title: &'a str, body: Element<'a, Message>) -> Element<'a, Message>
     crate::view::shared::modal(
         "settings.modal",
         520.0,
-        column![text(title).size(25), body].spacing(16),
+        column![text(title).size(22).font(crate::fluent_theme::HEADING_FONT), body].spacing(16),
     )
 }
 
@@ -604,6 +629,32 @@ mod tests {
         );
         component.settle_reset(Some(snapshot));
         assert_eq!(save_status(&model, component.state()), "Settings saved");
+    }
+
+    #[test]
+    fn tooltip_preferences_keep_the_delay_during_disable_failure_and_reset() {
+        let defaults = settings_snapshot();
+        let mut component = Component::default();
+        component.install(&defaults);
+        assert!(component.draft().unwrap().ui.showtooltips);
+        assert_eq!(component.draft().unwrap().ui.tooltipdelayms, 1000);
+        component.update(Message::TooltipDelayChanged(0)).unwrap();
+        component.update(Message::TooltipsChanged(false)).unwrap();
+        assert!(component.update(Message::TooltipDelayChanged(95)).unwrap().is_none());
+        let mut saved = defaults.clone();
+        saved.settingsstate.ui = component.draft().unwrap().ui.clone();
+        let edits = component.state_mut().take_request([true; 3]).unwrap();
+        assert!(edits.updates.contains(&crate::generated::update_uitooltipdelayms(0)));
+        assert!(edits.updates.contains(&crate::generated::update_uishowtooltips(false)));
+        component.settle_success(&saved);
+        component.update(Message::TooltipsChanged(true)).unwrap();
+        assert_eq!(component.draft().unwrap().ui.tooltipdelayms, 0);
+        component.state_mut().take_request([true; 3]).unwrap();
+        component.settle_failure(Some(&saved));
+        assert!(!component.draft().unwrap().ui.showtooltips);
+        assert_eq!(component.draft().unwrap().ui.tooltipdelayms, 0);
+        component.settle_reset(Some(&defaults));
+        assert_eq!(component.draft().unwrap().ui, defaults.settingsstate.ui);
     }
 
     #[test]

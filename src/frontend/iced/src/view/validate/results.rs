@@ -1,6 +1,6 @@
 use crate::fluent_theme::Element;
 use crate::generated::{EvaluationMetricKind, MetricSummary, MetricSummaryField};
-use iced::widget::{column, container, row, text};
+use iced::widget::{column, container, row, scrollable, text};
 use iced::{Fill, FillPortion};
 
 // The table groups the generated slots differently from the plotted series.
@@ -89,14 +89,15 @@ pub fn view<'a, Message: 'a>(model: &crate::view_model::ApplicationModel) -> Ele
     let visible = columns
         .into_iter()
         .filter(|(kind, summary)| *kind == Box || summary.is_some());
-    let mut header = row![container(text("COCO").size(12)).width(FillPortion(2))];
+    let title = |label| text(label).size(12).font(crate::fluent_theme::HEADING_FONT);
+    let mut header = row![container(title("COCO")).width(FillPortion(2))];
     for (kind, _) in visible.clone() {
         let label = match kind {
             Box => "Boxes",
             Mask => "Masks",
             Keypoint => "OKS",
         };
-        header = header.push(container(text(label).size(12)).width(FillPortion(2)));
+        header = header.push(container(title(label)).align_right(FillPortion(2)));
     }
     let mut rows = column![header].spacing(3);
     if let Some(result) = model
@@ -116,16 +117,21 @@ pub fn view<'a, Message: 'a>(model: &crate::view_model::ApplicationModel) -> Ele
         let mut cells =
             row![container(text(heading(field, &columns)).size(12)).width(FillPortion(2))];
         for (kind, summary) in visible.clone() {
-            let cell = container(text(cell_text(summary, field)).size(12)).width(FillPortion(2));
+            let cell =
+                container(text(cell_text(summary, field)).size(12)).align_right(FillPortion(2));
             cells = cells.push(if kind == Keypoint && field == MetricSummaryField::Ap {
                 cell.id("validate.results.oks.ap")
             } else {
                 cell
             });
         }
-        rows = rows.push(container(cells).height(iced::Length::FillPortion(1)));
+        rows = rows.push(container(cells).padding([2, 0]));
     }
-    container(rows)
+    container(
+        scrollable(rows)
+            .id("validate.results.metrics.scroll")
+            .style(crate::fluent_theme::scrollable_default),
+    )
         .padding([4, 8])
         .width(Fill)
         .height(Fill)

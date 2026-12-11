@@ -34,6 +34,17 @@ impl Conditions {
     }
 }
 
+/// Only a different admitted dataset retires picks at otherwise identical coordinates.
+#[derive(Default)]
+pub(super) struct Changes {
+    pub(super) charts: u16,
+    pub(super) source_replaced: bool,
+}
+
+impl Changes {
+    pub(super) const REPLACED: Self = Self { charts: u16::MAX, source_replaced: true };
+}
+
 /// One bounded run's source collection. The native catalog supplies order and
 /// default policy; selection addresses a retained slot without moving its history.
 /// Native TrainingOutput still owns file reads and the requested byte cursor.
@@ -145,12 +156,12 @@ impl SourceHistories {
         self.selection = None;
         self.selected_output = false;
     }
-    pub(super) fn reconcile(&mut self, catalog: &TrainingSourceCatalog, metrics: &[Metric]) -> u16 {
+    pub(super) fn reconcile(&mut self, catalog: &TrainingSourceCatalog, metrics: &[Metric]) -> bool {
         if self.catalog == *catalog {
-            return 0;
+            return false;
         }
         let selected = self.selected_source().cloned();
-        let mut changed = 0;
+        let mut replaced = false;
         for source in &catalog.available {
             if self
                 .histories
@@ -183,7 +194,7 @@ impl SourceHistories {
                 });
             self.histories[index].bind(source, metrics);
             if self.selected == Some(index) {
-                changed = u16::MAX;
+                replaced = true;
             }
         }
         for history in &mut self.histories {
@@ -209,18 +220,18 @@ impl SourceHistories {
                 .position(|history| history.source.as_ref() == Some(source))
         });
         if selected.as_ref() != self.selected_source() {
-            changed = u16::MAX;
+            replaced = true;
         }
-        changed
+        replaced
     }
-    pub(super) fn rebase_live(&mut self, training: &TrainingSnapshot, metrics: &[Metric]) -> u16 {
+    pub(super) fn rebase_live(&mut self, training: &TrainingSnapshot, metrics: &[Metric]) -> Changes {
         if training.local.progress.sequence == 0
             && (training.local.active
                 || self.pending_live
                 || self.live_generation != training.local.generationfrontier)
         {
             if self.pending_live && self.live_generation == training.local.generationfrontier {
-                return 0;
+                return Changes::default();
             }
             if let Some(source) = self.selected_source().cloned() {
                 self.remembered_source = Some((self.run.clone(), source));
@@ -228,7 +239,7 @@ impl SourceHistories {
             self.clear(metrics);
             self.pending_live = true;
             self.live_generation = training.local.generationfrontier;
-            return u16::MAX;
+            return Changes::REPLACED;
         }
         let Some(record) = &training.metrics else {
             if self.sequence.is_some()
@@ -236,29 +247,31 @@ impl SourceHistories {
                 || self.selection.is_some()
             {
                 self.clear(metrics);
-                return u16::MAX;
+                return Changes::REPLACED;
             }
-            return 0;
+            return Changes::default();
         };
         self.pending_live = false;
         self.live_generation = training.local.generationfrontier;
-        let mut changed = 0;
+        let mut changed = Changes::default();
         if self.run != record.runid {
             self.clear(metrics);
             self.run.clone_from(&record.runid);
             self.conditions.set_run(&self.run);
-            changed = u16::MAX;
+            changed = Changes::REPLACED;
         }
-        changed |= self.reconcile(&training.sources.catalog, metrics);
+        if self.reconcile(&training.sources.catalog, metrics) {
+            changed = Changes::REPLACED;
+        }
         if let Some((run, source)) = self.remembered_source.take()
             && run == record.runid
             && self.select(&source)
         {
-            changed = u16::MAX;
+            changed = Changes::REPLACED;
         }
-        changed |= self.ingest(record, metrics);
+        changed.charts |= self.ingest(record, metrics);
         for observation in &training.sources.observations {
-            changed |= self.ingest_observation(observation, metrics);
+            changed.charts |= self.ingest_observation(observation, metrics);
         }
         self.replace_selection(&training.sources.selected);
         changed
@@ -269,14 +282,14 @@ impl SourceHistories {
         opened: Option<&TrainingOpenedRun>,
         page: Option<&TrainingHistoryPage>,
         metrics: &[Metric],
-    ) -> u16 {
-        let mut changed = 0;
+    ) -> Changes {
+        let mut changed = Changes::default();
         if self.directory != directory {
             self.clear(metrics);
             self.remembered_source = None;
             self.directory.clear();
             self.directory.push_str(directory);
-            changed = u16::MAX;
+            changed = Changes::REPLACED;
         }
         let Some(opened) = opened else {
             if self.generation != 0
@@ -289,7 +302,7 @@ impl SourceHistories {
                     .cloned()
                     .map(|source| (self.run.clone(), source));
                 self.clear(metrics);
-                changed = u16::MAX;
+                changed = Changes::REPLACED;
             }
             return changed;
         };
@@ -315,9 +328,11 @@ impl SourceHistories {
             if let Some(source) = selected {
                 self.select(&source);
             }
-            changed = u16::MAX;
-        } else if let Some(run) = &opened.run {
-            changed |= self.reconcile(&run.sources, metrics);
+            changed = Changes::REPLACED;
+        } else if let Some(run) = &opened.run
+            && self.reconcile(&run.sources, metrics)
+        {
+            changed = Changes::REPLACED;
         }
         if opened.run.is_none() {
             self.remembered_source = None;
@@ -329,7 +344,7 @@ impl SourceHistories {
             && self.page.is_none_or(|cursor| page.nextcursor > cursor)
         {
             for record in &page.records {
-                changed |= self.ingest(record, metrics);
+                changed.charts |= self.ingest(record, metrics);
             }
             self.page = Some(page.nextcursor);
         }

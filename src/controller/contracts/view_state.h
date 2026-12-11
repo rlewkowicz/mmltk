@@ -70,6 +70,8 @@ struct WorkflowModelSelectionState {
 struct UiSettingsState {
  bool dark_mode = false;
  bool show_workspace_performance = false;
+ bool show_tooltips = true;
+ MMLTK_MINIMUM(int, 0) int tooltip_delay_ms = 1000;
  MMLTK_MINIMUM(float, 0.85F) MMLTK_MAXIMUM(float, 1.75F) MMLTK_FINITE float ui_scale = 1.0f;
  MMLTK_MINIMUM(float, 10.0F) MMLTK_MAXIMUM(float, 32.0F) MMLTK_FINITE float font_size = 14.0f;
  MMLTK_MINIMUM(float, 9.0F) MMLTK_MAXIMUM(float, 28.0F) MMLTK_FINITE float secondary_font_size = 12.0f;

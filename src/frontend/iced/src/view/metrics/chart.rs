@@ -6,6 +6,13 @@ use iced_plot::{
     AxisScale, LineStyle, MarkerStyle, PlotWidget, PlotWidgetBuilder, ScrollAction, Series, ShapeId,
 };
 
+// Gaps have no selectable observation. Record order is local to a segment.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Observation {
+    segment: u64,
+    order: Option<u64>,
+}
+
 pub(super) struct RetainedChart {
     pub kind: Chart,
     pub visible: bool,
@@ -13,6 +20,8 @@ pub(super) struct RetainedChart {
     pub plot: PlotWidget,
     pub shapes: Vec<Option<ShapeId>>,
     positions: Vec<[f64; 2]>,
+    observations: Vec<Vec<Observation>>,
+    next_observations: Vec<Observation>,
     labels: Vec<String>,
     axes: Option<(bool, bool)>,
     expanded: bool,
@@ -23,6 +32,7 @@ impl RetainedChart {
             .with_autoscale_on_updates(true)
             .with_axis_label_size(11.0)
             .with_tick_label_size(10.0)
+            .with_pick_highlight_provider(PlotWidgetBuilder::default_hover_highlight_provider)
             .build()
             .expect("valid plot");
         plot.update(iced_plot::PlotUiMessage::ToggleLegend);
@@ -39,6 +49,8 @@ impl RetainedChart {
             plot,
             shapes: vec![None; count],
             positions: Vec::with_capacity(BUCKETS * 5),
+            observations: vec![Vec::new(); count],
+            next_observations: Vec::with_capacity(BUCKETS * 5),
         }
     }
     /// Scroll custody follows the dashboard placement, independent of data or remounts.
@@ -90,6 +102,7 @@ impl RetainedChart {
             .filter(|(_, (_, metric))| metric.chart == self.kind)
         {
             self.positions.clear();
+            self.next_observations.clear();
             let mut segment = None;
             let mut anchor: Option<i64> = None;
             let mut previous_order = None;
@@ -97,6 +110,7 @@ impl RetainedChart {
                 if segment != Some(bucket.segment) {
                     if !self.positions.is_empty() {
                         self.positions.push([f64::NAN; 2]);
+                        self.next_observations.push(Observation { segment: bucket.segment, order: None });
                     }
                     segment = Some(bucket.segment);
                     anchor = None;
@@ -118,13 +132,29 @@ impl RetainedChart {
                             },
                             point.value,
                         ]);
+                        self.next_observations.push(Observation { segment: bucket.segment, order: Some(point.order) });
                         anchor = Some(point.step);
                     }
                 }
             }
             crate::integration_control::report_metric_projection(&curve.name, &self.positions);
             if let Some(id) = self.shapes[index] {
-                self.plot.set_series_positions(&id, &self.positions);
+                let previous = &self.observations[index];
+                let next = &self.next_observations;
+                let reindexed = !next.starts_with(previous);
+                let ordered = reindexed && next.is_sorted();
+                let resolve = |old: usize| {
+                    let observation = previous.get(old).filter(|observation| observation.order.is_some())?;
+                    if next.get(old) == Some(observation) {
+                        Some(old)
+                    } else if ordered {
+                        next.binary_search(observation).ok()
+                    } else {
+                        // A late evaluation may arrive outside recorded order.
+                        next.iter().position(|candidate| candidate == observation)
+                    }
+                };
+                self.plot.set_series_projection(&id, &self.positions, reindexed.then_some(&resolve));
                 if self.labels[index] != curve.name {
                     let _ = self
                         .plot
@@ -150,6 +180,7 @@ impl RetainedChart {
                 self.labels[index].clone_from(&curve.name);
                 let _ = self.plot.add_series(series);
             }
+            std::mem::swap(&mut self.observations[index], &mut self.next_observations);
         }
         self.dirty = false;
     }

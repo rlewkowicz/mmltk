@@ -770,6 +770,190 @@ fn nested_disclosures_end_tooltip_visits_on_pointer_departure_and_full_clipping(
 }
 
 #[test]
+fn retained_clipped_and_folded_disclosures_recover_hover_and_focus_after_refocus() {
+    let renderer = renderer();
+    let delay = Duration::from_millis(100);
+    let target = |open| {
+        let button = iced::widget::button("Action").id("action").focusable().on_press(true);
+        let hint = iced::widget::tooltip(button, iced::widget::text("Action hint"), iced::widget::tooltip::Position::Top)
+            .delay(delay)
+            .show_on_focus();
+        scrolled(disclosure("retained.focus.fold", open, hint).into(), true, false)
+    };
+    let start = Instant::now();
+    let frame = |ms| Event::Window(window::Event::RedrawRequested(start + Duration::from_millis(ms)));
+    let cursor = mouse::Cursor::Available(Point::new(8.0, 108.0));
+    let away = mouse::Cursor::Unavailable;
+    for folded in [false, true] {
+        let mut input = InputHarness::new(target(true), &renderer);
+        input.scroll(Vector::new(0.0, 500.0));
+        assert!(input.send(Event::Window(window::Event::Unfocused), cursor).is_empty());
+        if folded {
+            input.replace(target(false));
+            settle(&mut input.tree);
+            input.layout();
+        }
+        assert!(input.send(Event::Window(window::Event::Focused), cursor).is_empty());
+        assert!(!input.has_overlay());
+        if folded {
+            input.replace(target(true));
+            settle(&mut input.tree);
+            input.layout();
+        }
+        input.scroll(Vector::new(0.0, 200.0));
+        input.send(frame(0), cursor);
+        input.send(frame(99), cursor);
+        assert!(!input.has_overlay());
+        input.send(frame(100), cursor);
+        assert!(input.has_overlay());
+        input.send(Event::Mouse(mouse::Event::CursorLeft), away);
+        assert!(!input.has_overlay());
+
+        input.element.as_widget_mut().operate(
+            &mut input.tree, Layout::new(&input.node), &renderer,
+            &mut widget::operation::focusable::focus(widget::Id::new("action")),
+        );
+        input.send(frame(101), away);
+        input.send(frame(200), away);
+        assert!(!input.has_overlay());
+        input.send(frame(201), away);
+        assert!(input.has_overlay());
+    }
+}
+
+#[test]
+fn appearance_controls_deferred_tooltip_deadlines_and_retains_target_focus() {
+    use crate::view::shared::tooltip;
+    let renderer = renderer();
+    let settings = crate::view::settings::installed_settings_model();
+    let mut ui = settings.draft.unwrap().ui;
+    let target = |ui: &crate::generated::UiSettingsState| -> crate::fluent_theme::Element<'static, bool> {
+        let _appearance = tooltip::appearance(Some(ui));
+        tooltip::responsive(|_| {
+            tooltip::passive(
+                iced::widget::button("Action").id("tool").focusable().on_press(true),
+                iced::widget::text("Hint"),
+            ).show_on_focus()
+        }).into()
+    };
+    let mut input = InputHarness::new(target(&ui), &renderer);
+    let now = Instant::now();
+    let redraw = |ms| Event::Window(window::Event::RedrawRequested(now + Duration::from_millis(ms)));
+    let position = Point::new(5.0, 5.0);
+    let inside = mouse::Cursor::Available(position);
+    let outside = mouse::Cursor::Unavailable;
+
+    input.send(redraw(0), inside);
+    input.send(redraw(999), inside);
+    assert!(!input.has_overlay());
+    ui.showtooltips = false;
+    input.replace(target(&ui));
+    input.send(redraw(1000), inside);
+    assert!(!input.has_overlay());
+    ui.showtooltips = true;
+    input.replace(target(&ui));
+    input.send(redraw(1000), inside);
+    input.send(redraw(1999), inside);
+    assert!(!input.has_overlay());
+    input.send(redraw(2000), inside);
+    assert!(input.has_overlay());
+
+    ui.showtooltips = false;
+    input.replace(target(&ui));
+    assert!(!input.has_overlay());
+    input.element.as_widget_mut().operate(
+        &mut input.tree, Layout::new(&input.node), &renderer,
+        &mut widget::operation::focusable::focus(widget::Id::from("tool")),
+    );
+    ui.showtooltips = true;
+    ui.tooltipdelayms = 0;
+    input.replace(target(&ui));
+    input.send(redraw(2001), outside);
+    assert!(input.has_overlay(), "disabling a hint preserved its keyboard target");
+
+    input.send(pointer_event(true, false, position), inside);
+    assert_eq!(input.send(pointer_event(false, false, position), inside), vec![true]);
+    input.send(Event::Mouse(mouse::Event::CursorLeft), outside);
+    assert!(!input.has_overlay(), "pointer activation cannot retain a focus hint");
+    input.send(Event::Mouse(mouse::Event::CursorMoved { position }), inside);
+    assert!(input.has_overlay(), "a zero-delay visit opens on entry");
+}
+
+#[test]
+fn icon_names_follow_the_target_while_replacement_restarts_hover() {
+    use crate::view::shared::{controls, icons::Icon, tooltip};
+    use widget::operation::Field;
+
+    #[derive(Default)]
+    struct Names {
+        controls: Vec<(widget::Id, String)>,
+        painted: Vec<String>,
+    }
+    impl widget::Operation for Names {
+        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
+            visit(self);
+        }
+        fn field(&mut self, id: Option<&widget::Id>, _: Rectangle, field: Field<'_>) {
+            if let (Some(id), Field::AccessibleName(name)) = (id, field) {
+                self.controls.push((id.clone(), name.into()));
+            }
+        }
+        fn text(&mut self, _: Option<&widget::Id>, _: Rectangle, text: &str) {
+            self.painted.push(text.into());
+        }
+    }
+    let renderer = renderer();
+    let mut ui = crate::view::settings::installed_settings_model().draft.unwrap().ui;
+    let tool = |ui: &crate::generated::UiSettingsState, id: &'static str,
+                label: &'static str, enabled: bool| {
+        let _scope = tooltip::appearance(Some(ui));
+        controls::icon_action(id, Icon::Undo, label, false, enabled.then_some(true))
+    };
+    let mut input = InputHarness::new(tool(&ui, "first", "Undo · Ctrl+Z", true), &renderer);
+    let pos = Point::new(6.0, 6.0);
+    let cursor = mouse::Cursor::Available(pos);
+    let start = Instant::now();
+    let frame = |ms| Event::Window(window::Event::RedrawRequested(start + Duration::from_millis(ms)));
+    let name = |input: &mut InputHarness<'_>, id: &'static str, expected: &str| {
+        let mut names = Names::default();
+        input.element.as_widget_mut().operate(
+            &mut input.tree, Layout::new(&input.node), &renderer, &mut names,
+        );
+        assert_eq!(names.controls, [(widget::Id::new(id), expected.to_owned())]);
+        assert!(names.painted.is_empty());
+    };
+
+    name(&mut input, "first", "Undo · Ctrl+Z");
+    input.send(frame(0), cursor);
+    input.replace(tool(&ui, "second", "Redo", true));
+    input.send(frame(500), cursor);
+    input.send(frame(1000), cursor);
+    assert!(!input.has_overlay());
+    input.replace(tool(&ui, "second", "Redo · Ctrl+Y", true));
+    input.send(frame(1500), cursor);
+    assert!(input.has_overlay());
+    name(&mut input, "second", "Redo · Ctrl+Y");
+
+    input.replace(tool(&ui, "third", "Apply and save", true));
+    assert!(!input.has_overlay());
+    input.send(frame(1510), cursor);
+    input.send(frame(2509), cursor);
+    assert!(!input.has_overlay());
+    input.send(frame(2510), cursor);
+    assert!(input.has_overlay());
+    for show in [false, true] {
+        ui.showtooltips = show;
+        input.replace(tool(&ui, "third", "Apply and save", true));
+        name(&mut input, "third", "Apply and save");
+        assert!(!input.has_overlay());
+        input.send(pointer_event(true, false, pos), cursor);
+        assert_eq!(input.send(pointer_event(false, false, pos), cursor), vec![true]);
+    }
+    input.replace(tool(&ui, "third", "Apply and save", false));
+    name(&mut input, "third", "Apply and save");
+}
+
+#[test]
 fn outgoing_real_controls_retire_mouse_and_touch_presses_before_reopening() {
     let renderer = renderer();
     let position = Point::new(8.0, 8.0);

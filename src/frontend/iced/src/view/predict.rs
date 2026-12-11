@@ -94,7 +94,7 @@ impl Component {
             .as_ref()
             .map(|snapshot| &snapshot.operation);
         let source = draft.map(|value| value.source.kind);
-        let mut source_choices = controls::grid(94.0, 3);
+        let mut source_choices = controls::grid(70.0, 3);
         for &kind in generated::PREDICTION_SOURCE_KINDS {
             let (label, _, id) = source_labels(kind);
             source_choices = source_choices.push(controls::selected_cell(
@@ -156,12 +156,6 @@ impl Component {
                     model.model_stop_available(),
                 ))
                 .map(Message::Model),
-            crate::view::shared::deployment::view(
-                crate::generated::FeatureId::Predict,
-                settings,
-                settings_edit_available
-            )
-            .map(Message::Deployment),
             model
                 .predict_snapshot
                 .as_ref()
@@ -181,20 +175,6 @@ impl Component {
                             "Select a supported prediction source"
                         )
                         .size(12)),
-                        crate::view::shared::disclosure(
-                            "predict.resampling",
-                            draft.is_some_and(|value| value.source.kind
-                                == crate::generated::SourceKind::SingleImage),
-                            crate::view::workflow::fields::rgb_resize_method(
-                                "predict.resampling",
-                                draft.map_or(crate::generated::RgbResizeMethod::Native, |value| {
-                                    value.request.resizemethod
-                                }),
-                                None,
-                                settings_edit_available,
-                                |method, _| Message::ResizeMethodChanged(method),
-                            ),
-                        ),
                         crate::view::workflow::progress::compute(operation),
                     ]
                     .spacing(crate::view::workflow::FIELD_SPACING),
@@ -214,6 +194,12 @@ impl Component {
                     .compute_stop_available(crate::generated::FeatureId::Predict)
                     .then_some(Message::StopRequested),
             ),
+            crate::view::shared::deployment::view(
+                crate::generated::FeatureId::Predict,
+                settings,
+                settings_edit_available
+            )
+            .map(Message::Deployment),
         ]
         .spacing(crate::view::workflow::SECTION_SPACING)
         .into();
@@ -341,6 +327,20 @@ impl Component {
                         settings_edit_available,
                         Message::ThresholdChanged,
                     )),
+                crate::view::shared::disclosure(
+                    "predict.resampling",
+                    draft.is_some_and(|value| value.source.kind
+                        == crate::generated::SourceKind::SingleImage),
+                    crate::view::workflow::fields::rgb_resize_method(
+                        "predict.resampling",
+                        draft.map_or(crate::generated::RgbResizeMethod::Native, |value| {
+                            value.request.resizemethod
+                        }),
+                        None,
+                        settings_edit_available,
+                        |method, _| Message::ResizeMethodChanged(method),
+                    ),
+                ),
             ]
             .spacing(crate::view::workflow::FIELD_SPACING),
         );
@@ -360,6 +360,7 @@ impl Component {
                             .map(|snapshot| &snapshot.operation.output),
                     ))
                     .map(Message::Output),
+                    crate::view::shared::card_section_divider(),
                     output::view(model, draft, settings_edit_available).map(Message::Saving),
                     crate::view::shared::disclosure(
                         "predict.save.json.options",

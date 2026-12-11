@@ -389,7 +389,7 @@ impl Component {
         } else {
             row![
                 text("Status:"),
-                text("Ok").color(iced::Color::from_rgb8(0, 160, 64))
+                text("Ok").style(crate::fluent_theme::text_success)
             ]
             .spacing(5)
             .align_y(Center)
@@ -450,7 +450,7 @@ impl Component {
                 button(Control::Copy(notice.id), notice.copy_state.label(), 106.0),
                 button(Control::Dismiss(notice.id), "Dismiss", 78.0)
             ]
-            .spacing(16)
+            .spacing(crate::fluent_theme::CONTROL_GAP)
             .wrap();
             let detail: Element<'a, Message> = if let Some(detail) = self.details.get(&notice.id) {
                 let id = notice.id;
@@ -493,7 +493,7 @@ impl Component {
                 container(
                     row![heading, actions]
                         .align_y(Center)
-                        .spacing(32)
+                        .spacing(12)
                         .wrap()
                         .vertical_spacing(8),
                 )
@@ -509,7 +509,7 @@ impl Component {
                 .spacing(8),
             )
             .id(format!("status.{}.notice", notice.id.0))
-            .padding(12)
+            .padding(crate::fluent_theme::CARD_PADDING)
             .width(Fill)
             .style(crate::fluent_theme::container_bordered_box);
             (notice.id.0, row.into())
@@ -518,7 +518,7 @@ impl Component {
         container(
             column![
                 row![
-                    text(format!("Status ({})", notices.len())).size(20),
+                    text(format!("Status ({})", notices.len())).size(20).font(crate::fluent_theme::HEADING_FONT),
                     space::horizontal(),
                     button(Control::Close, "Close", 64.0)
                 ]

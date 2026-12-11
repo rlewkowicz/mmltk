@@ -333,20 +333,51 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for StatusText<'_> {
     }
 }
 
-impl<'a, Message: 'a> From<StatusText<'a>> for Element<'a, Message> {
-    fn from(value: StatusText<'a>) -> Self {
-        let original = Text::new(value.content.clone()).wrapping(text::Wrapping::WordOrGlyph);
-        let original = match value.normal {
+impl<'a> StatusText<'a> {
+    pub(crate) fn with_hint<Message: 'a>(self) -> iced::widget::Tooltip<'a, Message, Theme> {
+        let original = Text::new(self.content.clone()).wrapping(text::Wrapping::WordOrGlyph);
+        let original = match self.normal {
             Some(size) => original.size(size),
             None => original,
         };
-        super::tooltip::passive(Element::new(value), original).into()
+        super::tooltip::passive(Element::new(self), original)
+    }
+}
+
+impl<'a, Message: 'a> From<StatusText<'a>> for Element<'a, Message> {
+    fn from(value: StatusText<'a>) -> Self {
+        value.with_hint().into()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::fit;
+    use super::{Element, Event, Layout, Rectangle, Shell, fit, layout, mouse, widget};
+
+    fn hover_after_default_delay(
+        element: &mut Element<'_, ()>,
+        tree: &mut widget::Tree,
+        node: &layout::Node,
+        renderer: &iced::Renderer,
+        shell: &mut Shell<'_, ()>,
+        viewport: Rectangle,
+        position: iced::Point,
+    ) {
+        let start = iced::time::Instant::now();
+        let delay = crate::generated::default_uitooltipdelayms().unwrap();
+        for timestamp in [start, start + iced::time::Duration::from_millis(delay as u64)] {
+            element.as_widget_mut().update(
+                tree,
+                &Event::Window(iced::window::Event::RedrawRequested(timestamp)),
+                Layout::new(node),
+                mouse::Cursor::Available(position),
+                renderer,
+                shell,
+                &viewport,
+            );
+        }
+    }
+
     fn paragraph_text(paragraph: &super::Paragraph) -> String {
         paragraph
             .buffer()
@@ -473,15 +504,7 @@ mod tests {
         );
         let position = iced::Point::new(2.0, 7.0);
         let viewport = Rectangle::with_size(Size::new(1000.0, 1000.0));
-        element.as_widget_mut().update(
-            &mut tree,
-            &Event::Mouse(mouse::Event::CursorMoved { position }),
-            Layout::new(&node),
-            mouse::Cursor::Available(position),
-            &renderer,
-            &mut shell,
-            &viewport,
-        );
+        hover_after_default_delay(&mut element, &mut tree, &node, &renderer, &mut shell, viewport, position);
         {
             let mut tooltip = element
                 .as_widget_mut()
@@ -732,15 +755,7 @@ mod tests {
             &mut messages,
         );
         let position = iced::Point::new(2.0, 7.0);
-        element.as_widget_mut().update(
-            &mut tree,
-            &Event::Mouse(mouse::Event::CursorMoved { position }),
-            Layout::new(&node),
-            mouse::Cursor::Available(position),
-            &renderer,
-            &mut shell,
-            &viewport,
-        );
+        hover_after_default_delay(&mut element, &mut tree, &node, &renderer, &mut shell, viewport, position);
         let hover_bounds = {
             let mut tooltip = element
                 .as_widget_mut()

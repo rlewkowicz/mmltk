@@ -78,12 +78,6 @@ impl Component {
                     model.model_stop_available(),
                 ))
                 .map(Message::Model),
-            crate::view::shared::deployment::view(
-                crate::generated::FeatureId::Export,
-                settings,
-                settings_edit_available
-            )
-            .map(Message::Deployment),
             crate::view::shared::identified(
                 "export.card.formats",
                 crate::view::shared::card(
@@ -130,6 +124,12 @@ impl Component {
                     .compute_stop_available(crate::generated::FeatureId::Export)
                     .then_some(Message::StopRequested),
             ),
+            crate::view::shared::deployment::view(
+                crate::generated::FeatureId::Export,
+                settings,
+                settings_edit_available
+            )
+            .map(Message::Deployment),
         ]
         .spacing(crate::view::workflow::SECTION_SPACING)
         .into();
@@ -143,8 +143,8 @@ impl Component {
             Message::Workspace,
             crate::workspace_input::Binding::default(),
         );
-        let branch_advanced = column![
-            crate::view::workflow::fields::number_i32(
+        let branch_advanced = controls::grid(116.0, 2)
+            .push(crate::view::workflow::fields::number_i32(
                 "ONNX opset",
                 draft.map_or_else(
                     || {
@@ -156,8 +156,8 @@ impl Component {
                 crate::generated::constraint_workflowsexportstateopsetversion(),
                 settings_edit_available,
                 Message::OpsetChanged,
-            ),
-            controls::toggle_cell(
+            ))
+            .push(controls::toggle_cell(
                 "Simplify ONNX",
                 draft.map_or_else(
                     || {
@@ -168,9 +168,7 @@ impl Component {
                 settings_edit_available,
                 Message::SimplifyChanged,
             )
-            .id("export.simplify"),
-        ]
-        .spacing(crate::view::workflow::FIELD_SPACING);
+            .id("export.simplify"));
         let advanced = crate::view::shared::identified(
             "export.packaging.options",
             crate::view::shared::card("ONNX packaging", "", branch_advanced),

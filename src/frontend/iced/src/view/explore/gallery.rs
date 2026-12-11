@@ -10,18 +10,19 @@ use crate::view::settings::{EditSchedule, SettingsModel};
 use crate::view::shared::controls::button;
 use crate::view::shared::status_text;
 use crate::view::shared::status_text::{IntrinsicText, IntrinsicWidth, StatusText};
+use crate::view::shared::tooltip::responsive;
 use crate::view_model::ApplicationModel;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{
-    checkbox, column, container, progress_bar, responsive, row, scrollable, space, stack, text,
+    checkbox, column, container, progress_bar, row, scrollable, space, stack, text,
 };
 use iced::{Center, Fill, Length, Padding, Size};
 
-const TOOLBAR_HEIGHT: f32 = 112.0;
 const STATUS_HEIGHT: f32 = 30.0;
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    ViewOptions(bool),
     Overlay(super::overlay::Message),
     ScrollRequested(f32),
     ColumnsChanged(i32),
@@ -61,6 +62,10 @@ pub(super) fn update(
     message: Message,
 ) -> Result<Option<Outcome>, String> {
     Ok(Some(match message {
+        Message::ViewOptions(open) => {
+            state.gallery_options = Some(open);
+            return Ok(None);
+        }
         Message::ScrollRequested(offset) => {
             crate::integration_control::report_gallery_scroll("requested", || {
                 [
@@ -204,98 +209,66 @@ pub(super) fn view<'a>(
     let augmentation_update_available = augmentation_toggle_available(model, settings);
     let shuffled = snapshot
         .is_some_and(|value| value.filter.order == crate::generated::ExploreOrder::Shuffled);
-    let reshuffle: Element<'a, Message> = if shuffled {
-        container(
-            button("Reshuffle")
-                .on_press_maybe(mutation_available.then_some(Message::RerollRequested))
-                .style(crate::fluent_theme::button_secondary),
-        )
-        .id(super::RESHUFFLE_ID)
-        .into()
-    } else {
-        space::horizontal().width(Length::Shrink).into()
+    let counts = snapshot.map_or_else(|| "No dataset open".to_owned(), |value| {
+        format!("{} of {} samples", value.order.matchingcount, value.dataset.imagecount)
+    });
+    let order = snapshot.map_or("Order unavailable", |value| match value.filter.order {
+        crate::generated::ExploreOrder::Sequential => "Sequential order",
+        crate::generated::ExploreOrder::Shuffled => "Shuffled order",
+    });
+    let page = |direction| {
+        snapshot.and_then(|value| {
+            mutation_available.then(|| page_message(state, value, columns, direction))
+        })
     };
-    let navigation = toolbar_row(
-        vec![
-            ToolbarEntry::caption(
-                status_text(snapshot.map_or_else(
-                    || "No dataset open".to_owned(),
-                    |value| {
-                        format!(
-                            "{} of {} samples",
-                            value.order.matchingcount, value.dataset.imagecount
-                        )
-                    },
-                ))
-                .compact(),
-            ),
-            ToolbarEntry::control(space::horizontal()),
-            ToolbarEntry::control(text("Columns")),
-            ToolbarEntry::control(column_control(columns, settings_available)),
-            ToolbarEntry::control(space::horizontal()),
-            ToolbarEntry::caption(
-                status_text(snapshot.map_or("Order unavailable", |value| {
-                    if value.filter.order == crate::generated::ExploreOrder::Sequential {
-                        "Sequential order"
-                    } else {
-                        "Shuffled order"
-                    }
-                }))
-                .compact(),
-            ),
-            ToolbarEntry::control(reshuffle),
-            ToolbarEntry::control(
-                container(button("Earlier").on_press_maybe(snapshot.and_then(|value| {
-                    mutation_available
-                        .then(|| page_message(state, value, columns, PageDirection::Earlier))
-                })))
-                .id("explore.gallery.earlier"),
-            ),
-            ToolbarEntry::control(
-                container(button("Later").on_press_maybe(snapshot.and_then(|value| {
-                    mutation_available
-                        .then(|| page_message(state, value, columns, PageDirection::Later))
-                })))
-                .id(super::GALLERY_LATER_ID),
-            ),
-        ],
-        7.0,
-    );
+    let options_open = state.gallery_options.unwrap_or(width >= 620.0);
+    let navigation = row![
+        button("Earlier")
+            .id("explore.gallery.earlier")
+            .focusable()
+            .on_press_maybe(page(PageDirection::Earlier)),
+        button("Later")
+            .id(super::GALLERY_LATER_ID)
+            .focusable()
+            .on_press_maybe(page(PageDirection::Later)),
+    ]
+    .push(shuffled.then(|| {
+        button("Reshuffle")
+            .id(super::RESHUFFLE_ID)
+            .focusable()
+            .on_press_maybe(mutation_available.then_some(Message::RerollRequested))
+    }))
+    .push(crate::view::shared::controls::disclosure_button(
+        super::GALLERY_OPTIONS_ID,
+        "View options",
+        options_open,
+        Message::ViewOptions(!options_open),
+    ))
+    .spacing(crate::fluent_theme::CONTROL_GAP)
+    .wrap();
     let augmentation_enabled = snapshot.is_some_and(|value| value.augmentation.enabled);
-    let augmentation = toolbar_row(
-        vec![
-            ToolbarEntry::control(
-                container(
-                    checkbox(augmentation_enabled)
-                        .label("Augmentation preview")
-                        .on_toggle_maybe(
-                            augmentation_update_available.then_some(Message::AugmentationToggled),
-                        ),
-                )
-                .id(super::AUGMENTATION_TOGGLE_ID),
-            ),
-            ToolbarEntry::caption(
-                status_text(snapshot.map_or_else(
-                    || "Seed unavailable".to_owned(),
-                    |value| format!("Seed {}", value.augmentation.seed),
-                ))
-                .compact(),
-            )
-            .id(super::AUGMENTATION_SEED_ID),
-            ToolbarEntry::control(
-                container(
-                    button("Reroll augmentation")
-                        .on_press_maybe(
-                            (mutation_available && augmentation_enabled)
-                                .then_some(Message::AugmentationRerollRequested),
-                        )
-                        .style(crate::fluent_theme::button_secondary),
-                )
-                .id(super::AUGMENTATION_REROLL_ID),
-            ),
-        ],
-        7.0,
+    let seed = snapshot.map_or_else(
+        || "Seed unavailable".to_owned(),
+        |value| format!("Seed {}", value.augmentation.seed),
     );
+    let augmentation = row![
+        checkbox(augmentation_enabled)
+            .focusable()
+            .id(super::AUGMENTATION_TOGGLE_ID)
+            .label("Augmentation preview")
+            .on_toggle_maybe(augmentation_update_available.then_some(Message::AugmentationToggled)),
+        button("Reroll augmentation")
+            .focusable()
+            .id(super::AUGMENTATION_REROLL_ID)
+            .on_press_maybe(
+                (mutation_available && augmentation_enabled)
+                    .then_some(Message::AugmentationRerollRequested)
+            ),
+        container(status_text(seed).size(12).compact()).id(super::AUGMENTATION_SEED_ID),
+    ]
+    .align_y(Center)
+    .spacing(crate::fluent_theme::CONTROL_GAP)
+    .wrap();
     let overlay_controls = state.presented_filter(snapshot).map_or_else(
         || status_text("Overlays unavailable").into(),
         |request| {
@@ -311,7 +284,7 @@ pub(super) fn view<'a>(
                         status_text(format!("{ready}/{total} ready"))
                             .size(12)
                             .compact(),
-                    ),
+                    ).id("explore.gallery.ready"),
                     ToolbarEntry::control(
                         container(progress_bar(0.0..=total.max(1) as f32, ready as f32))
                             .width(48)
@@ -322,19 +295,28 @@ pub(super) fn view<'a>(
             )
         },
     );
-    let toolbar = crate::view::shared::header_frame(
-        container(
-            column![
-                navigation,
-                augmentation,
-                row![overlay_controls, space::horizontal(), progress].align_y(Center)
-            ]
-            .spacing(4),
-        )
-        .padding(Padding::from([5, 9]))
-        .width(Fill)
-        .height(Length::Fixed(TOOLBAR_HEIGHT - 2.0)),
-        crate::fluent_theme::container_card,
+    let options = column![
+        row![text("Columns"), column_control(columns, settings_available)]
+            .align_y(Center).spacing(crate::fluent_theme::CONTROL_GAP),
+        overlay_controls,
+        augmentation,
+    ].spacing(crate::fluent_theme::CONTROL_GAP);
+    let summary = row![
+        crate::view::shared::tooltip::passive(
+            text(counts.clone()).size(13).font(crate::fluent_theme::HEADING_FONT),
+            text(counts),
+        ),
+        status_text(order).size(12).compact().style(crate::fluent_theme::text_secondary),
+    ]
+    .align_y(Center)
+    .spacing(10)
+    .wrap();
+    let toolbar = crate::view::shared::card_header(
+        column![
+            summary,
+            navigation,
+            crate::view::shared::disclosure("explore.gallery.options", options_open, options),
+        ].spacing(crate::fluent_theme::FIELD_SPACING),
     );
 
     let empty_source = model
@@ -362,7 +344,10 @@ pub(super) fn view<'a>(
     })
     .width(Fill)
     .height(Fill);
-    let status = container(status_text(presentation_title).size(12))
+    let status = container(row![
+        container(status_text(presentation_title).size(12)).width(Fill),
+        progress,
+    ].align_y(Center).spacing(crate::fluent_theme::CONTROL_GAP))
         .id(super::STATUS_CARD_ID)
         .padding(Padding::from([6, 10]))
         .width(Fill)

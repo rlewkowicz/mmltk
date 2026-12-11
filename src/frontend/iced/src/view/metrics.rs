@@ -163,6 +163,14 @@ impl Component {
             chart.dirty = true;
         }
     }
+    fn apply_history_changes(&mut self, changes: sources::Changes) {
+        for chart in &mut self.charts {
+            if changes.source_replaced {
+                chart.plot.replace_point_source();
+            }
+            chart.dirty |= changes.charts & (1 << chart.kind as usize) != 0;
+        }
+    }
     fn sources(&self) -> &sources::SourceHistories {
         if self.saved_selected {
             &self.saved
@@ -184,7 +192,7 @@ impl Component {
     fn clear(&mut self) {
         self.live.clear(&self.metrics);
         self.saved.clear(&self.metrics);
-        self.invalidate();
+        self.apply_history_changes(sources::Changes::REPLACED);
     }
     pub fn reset(&mut self, visible: bool) {
         // Transport reconnection retires no run. Bootstrap/rebase decides whether
@@ -198,9 +206,9 @@ impl Component {
             .workflow
             .training
             .as_ref()
-            .map_or(0, |training| self.live.rebase_live(training, &self.metrics));
+            .map_or_else(sources::Changes::default, |training| self.live.rebase_live(training, &self.metrics));
         let selected = model.workflow.output.saved().is_some();
-        let saved_changed = model.workflow.output.saved().map_or(0, |saved| {
+        let saved_changed = model.workflow.output.saved().map_or_else(sources::Changes::default, |saved| {
             self.saved.rebase_saved(
                 &saved.directory,
                 saved.run.as_ref(),
@@ -209,15 +217,13 @@ impl Component {
             )
         });
         let changed = if selected != self.saved_selected {
-            u16::MAX
+            sources::Changes::REPLACED
         } else if selected {
             saved_changed
         } else {
             live_changed
         };
-        for chart in &mut self.charts {
-            chart.dirty |= changed & (1 << chart.kind as usize) != 0;
-        }
+        self.apply_history_changes(changed);
         self.saved_selected = selected;
         if visible {
             self.prepare();
@@ -227,7 +233,7 @@ impl Component {
         match message {
             Message::Source(source) => {
                 if self.sources_mut().select(&source) {
-                    self.invalidate();
+                    self.apply_history_changes(sources::Changes::REPLACED);
                 }
             }
             Message::SelectedOutput(value) => self.sources_mut().show_selected_output(value),
@@ -335,7 +341,6 @@ impl Component {
             }
         }
     }
-    const TOOLBAR_HEIGHT: f32 = 36.0;
     const GAP: f32 = crate::fluent_theme::CONTROL_GAP;
     pub(crate) fn source_label(source: &crate::generated::TrainingMetricSource) -> String {
         use crate::generated::{EvaluatedWeights, TrainingRecordScope};
@@ -357,7 +362,7 @@ impl Component {
         let histories = self.sources();
         match panel {
             Selector::Sources => {
-                let mut choices = controls::grid(175.0, 4);
+                let mut choices = controls::grid(156.0, 4);
                 for source in histories.sources() {
                     choices = choices.push(controls::choice(
                         format!(
@@ -422,10 +427,8 @@ impl Component {
                 .id("train.metrics.step_frequency")
                 .ignore_scroll(true)
                 .ignore_buttons(true)
-                .width(iced::Fill);
-                let field = row![text("Step frequency").size(12), frequency]
-                    .align_y(iced::Center)
-                    .spacing(Self::GAP);
+                .width(crate::view::workflow::fields::NUMBER_WIDTH);
+                let field = crate::view::workflow::fields::labeled_field("Step frequency", frequency.into());
                 let help = container(text(
                     "Minimum recorded optimizer steps between plotted observations. Losses remain epoch-to-date means."
                 ).size(12)).width(280);
@@ -471,39 +474,25 @@ impl Component {
         };
         let page = self.chart_page(GridSize::measured(plot_width, height));
         let selector = |panel, id: &'static str, label: String| {
-            controls::selected_cell(
-                id,
-                text(label).size(13),
-                self.selector == Some(panel),
-                Some(Message::Selector(panel)),
-            )
-            .height(Self::TOOLBAR_HEIGHT)
+            controls::disclosure_button(id, label, self.selector == Some(panel), Message::Selector(panel))
         };
         let toolbar = row![
-            container(selector(
+            selector(
                 Selector::Sources,
                 "train.metrics.sources",
                 format!("{history_name} · {source}")
-            ))
-            .width(iced::FillPortion(3)),
-            container(selector(
+            ).width(iced::Fill),
+            selector(
                 Selector::Charts,
                 "train.metrics.charts",
                 format!("Charts ({})", page.selected_count)
-            ))
-            .width(iced::FillPortion(1)),
-            container(selector(
-                Selector::Display,
-                "train.metrics.display",
-                "Plot settings".into()
-            ))
-            .width(iced::FillPortion(1)),
+            ),
+            selector(Selector::Display, "train.metrics.display", "Plot settings".into()),
         ]
         .push(self.expanded.map(|_| {
             button("Back to charts")
                 .focusable()
                 .id("train.metrics.back")
-                .height(Self::TOOLBAR_HEIGHT)
                 .on_press(Message::Expand(None))
         }))
         .spacing(Self::GAP);
@@ -522,7 +511,7 @@ impl Component {
                     .width(iced::Shrink),
                 );
             }
-            navigation
+            navigation.wrap().vertical_spacing(Self::GAP)
         });
         let workspace: Element<'_, Message> = if histories.selected_output() && selection.is_some()
         {
@@ -588,11 +577,12 @@ impl Component {
                     .zip(&self.metrics)
                     .any(|(c, m)| m.chart == kind && !c.buckets.is_empty());
                 let body: Element<'_, Message> = if has_data {
-                    chart
-                        .plot
-                        .view_with_header(header, (tile_height * 0.3).min(128.0), move |m| {
-                            Message::Plot(kind, m)
-                        })
+                    chart.plot.view_with_header(
+                        header,
+                        (tile_height * 0.3).min(128.0),
+                        crate::view::shared::tooltip::passive,
+                        move |message| Message::Plot(kind, message),
+                    )
                 } else {
                     column![
                         header,
@@ -1402,6 +1392,238 @@ pub(crate) mod tests {
         }
         assert!(component.charts.iter().all(|chart| !chart.dirty));
         (component, model)
+    }
+
+    struct DashboardInput {
+        appearance: UiSettingsState,
+        renderer: iced::Renderer,
+        cache: iced_runtime::user_interface::Cache,
+    }
+
+    impl DashboardInput {
+        fn new() -> Self {
+            use iced::advanced::renderer::Headless;
+            let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+                Default::default(), Some("wgpu"),
+            )).expect("Train point picking requires the container renderer");
+            let mut appearance = crate::view::settings::installed_settings_model().draft.unwrap().ui;
+            appearance.tooltipdelayms = 0;
+            Self { appearance, renderer, cache: iced_runtime::user_interface::Cache::new() }
+        }
+
+        fn send(&mut self, component: &mut Component, enabled: bool, event: Event, cursor: mouse::Cursor) -> Vec<String> {
+            use iced::advanced::widget;
+            #[derive(Default)]
+            struct Labels(Vec<String>);
+            impl widget::Operation for Labels {
+                fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
+                    visit(self);
+                }
+                fn text(&mut self, _: Option<&widget::Id>, _: Rectangle, value: &str) {
+                    if value.contains("\nx: ") {
+                        self.0.push(value.to_owned());
+                    }
+                }
+            }
+            self.appearance.showtooltips = enabled;
+            let _scope = crate::view::shared::tooltip::appearance(Some(&self.appearance));
+            let mut ui = iced_runtime::UserInterface::build(
+                component.view(900.0, 840.0, 500.0), Size::new(900.0, 700.0),
+                std::mem::take(&mut self.cache), &mut self.renderer,
+            );
+            let mut messages = Vec::new();
+            ui.update(&iced::window::Headless, &iced_runtime::core::shell::Waker::noop(),
+                &[(event, cursor)], cursor, &mut self.renderer, &mut messages);
+            let mut labels = Labels::default();
+            ui.operate(&self.renderer, &mut labels);
+            self.cache = ui.into_cache();
+            for message in messages {
+                component.update(message);
+            }
+            labels.0
+        }
+
+        fn frame(&mut self, component: &mut Component, enabled: bool, cursor: mouse::Cursor) -> Vec<String> {
+            self.send(component, enabled, Event::Window(iced::window::Event::RedrawRequested(iced::time::Instant::now())), cursor)
+        }
+
+        fn click(&mut self, component: &mut Component, position: Point) {
+            let cursor = mouse::Cursor::Available(position);
+            for event in [
+                mouse::Event::CursorMoved { position },
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+            ] {
+                self.send(component, true, Event::Mouse(event), cursor);
+            }
+        }
+
+        fn location(component: &Component, kind: Chart, point: iced_plot::PointId) -> Point {
+            let chart = &component.charts[kind as usize];
+            let view = component.chart_view(kind).unwrap();
+            let bounds = view.plot_bounds;
+            let [xr, yr] = view.ranges;
+            let [x, y] = chart.plot.point_position(point).unwrap();
+            Point::new(
+                bounds.x + bounds.width * ((x - xr[0]) / (xr[1] - xr[0])) as f32,
+                bounds.y + bounds.height * ((yr[1] - y) / (yr[1] - yr[0])) as f32,
+            )
+        }
+    }
+
+    #[test]
+    fn train_point_picks_follow_the_selected_history_and_projected_sample() {
+        let (mut component, mut model) = dashboard(false);
+        let kind = Chart::LearningRate;
+        component.update(Message::Expand(Some(kind)));
+        // Leave room above the two real samples for the chart's cursor readout.
+        let plot = &mut component.charts[kind as usize].plot;
+        plot.set_x_lim(0.0, 60.0);
+        plot.set_y_lim(0.0, 0.003);
+        let mut input = DashboardInput::new();
+        let away = mouse::Cursor::Unavailable;
+        input.frame(&mut component, true, away);
+        let series_id = *component.charts[kind as usize].shapes.iter().flatten().next().unwrap();
+        let [first, second] = [0, 1].map(|point_index| DashboardInput::location(
+            &component, kind, iced_plot::PointId { series_id, point_index },
+        ));
+        let moved = |position| Event::Mouse(mouse::Event::CursorMoved { position });
+        let on_first = mouse::Cursor::Available(first);
+        input.send(&mut component, true, moved(first), on_first);
+        let picked = input.frame(&mut component, true, on_first);
+        assert_eq!(picked.len(), 1);
+        input.click(&mut component, first);
+        let on_second = mouse::Cursor::Available(second);
+        input.send(&mut component, true, moved(second), on_second);
+        let both = input.frame(&mut component, true, on_second);
+        assert_eq!(both.len(), 2);
+        assert!(both.contains(&picked[0]));
+        assert!(both.iter().any(|label| label != &picked[0]));
+        input.send(&mut component, true, Event::Mouse(mouse::Event::CursorLeft), away);
+        assert_eq!(input.frame(&mut component, true, away), picked);
+        assert!(input.frame(&mut component, false, away).is_empty());
+        assert_eq!(input.frame(&mut component, true, away), picked);
+
+        component.rebase(&model, true);
+        let mut extension = dashboard_records(false).pop().unwrap();
+        extension.sequence += 1;
+        extension.progress.epoch += 2;
+        extension.progress.globaloptimizerstep += 20;
+        model.workflow.training.as_mut().unwrap().metrics = Some(extension.clone());
+        component.rebase(&model, true);
+        assert_eq!(input.frame(&mut component, true, away), picked);
+        for visible in [false, true] {
+            component.update(Message::Plot(kind, PlotUiMessage::ToggleSeriesVisibility(series_id)));
+            let labels = input.frame(&mut component, true, away);
+            if visible { assert_eq!(labels, picked); } else { assert!(labels.is_empty()); }
+        }
+
+        // A catalog correction keeps model scalars and their exact projection,
+        // but a different weights choice is a new native metric source.
+        let ema = TrainingMetricSource { weights: EvaluatedWeights::Ema, ..source_catalog().defaultsource.unwrap() };
+        let catalog = TrainingSourceCatalog { available: vec![ema.clone()], defaultsource: Some(ema.clone()) };
+        model.workflow.training.as_mut().unwrap().sources.catalog = catalog;
+        component.rebase(&model, true);
+        assert_eq!(component.charts[kind as usize].plot.point_position(
+            iced_plot::PointId { series_id, point_index: 0 }
+        ), Some([1.0, 0.001]));
+        assert!(input.frame(&mut component, true, away).is_empty());
+        input.click(&mut component, first);
+        assert_eq!(input.frame(&mut component, true, away), picked);
+
+        // The selected saved run publishes exactly the live run's three points.
+        let mut replay = dashboard_records(false);
+        replay.push(extension);
+        for sample in &mut replay {
+            sample.runid = "saved".into();
+            sample.attemptid = "saved-attempt".into();
+        }
+        let mut saved_sources = source_catalog();
+        saved_sources.available.push(ema.clone());
+        select_saved_run(&mut model).sources = saved_sources;
+        model.workflow.output.saved_mut().unwrap().page = Some(TrainingHistoryPage {
+            generation: 3, nextcursor: 100, more: false, records: replay,
+        });
+        assert!(input.frame(&mut component, false, away).is_empty());
+        component.rebase(&model, false);
+        component.rebase(&model, true);
+        assert_eq!(component.charts[kind as usize].plot.point_position(
+            iced_plot::PointId { series_id, point_index: 0 }
+        ), Some([1.0, 0.001]));
+        assert!(input.frame(&mut component, true, away).is_empty());
+        input.click(&mut component, first);
+        assert_eq!(input.frame(&mut component, true, away), picked);
+        // Both saved model choices received the same scalar samples.
+        component.update(Message::Source(ema));
+        assert!(input.frame(&mut component, true, away).is_empty());
+        input.click(&mut component, first);
+        assert_eq!(input.frame(&mut component, true, away), picked);
+        component.update(Message::Epoch(false));
+        assert_eq!(component.charts[kind as usize].plot.point_position(
+            iced_plot::PointId { series_id, point_index: 0 }
+        ), Some([10.0, 0.001]));
+        assert!(input.frame(&mut component, true, away).is_empty());
+    }
+
+    #[test]
+    fn train_point_picks_follow_bounded_observations_through_compaction() {
+        let mut input = DashboardInput::new();
+        let kind = Chart::LearningRate;
+        let away = mouse::Cursor::Unavailable;
+        // Compaction of continuous monotone observations 1..192 keeps observation 4
+        // at offset 1 and discards observation 3. With one identical reading in each
+        // of 128 attempts, the next attempt replaces the oldest at the same offset.
+        for (disconnected, before, old_index, new_index) in [
+            (false, 192, 3, Some(1)), (false, 192, 2, None), (true, 128, 0, None),
+        ] {
+            let mut model = metric_model();
+            let mut component = Component::default();
+            component.update(Message::Expand(Some(kind)));
+            component.update(Message::Epoch(false));
+            component.update(Message::StepFrequency(1));
+            let plot = &mut component.charts[kind as usize].plot;
+            plot.set_x_lim(0.0, 10.0);
+            plot.set_y_lim(0.0, 10.0);
+            let mut append = |component: &mut Component, n: u64, visible| {
+                let mut sample = record();
+                let step = if disconnected { 4 } else { n as i64 };
+                sample.sequence = if disconnected { 1 } else { n };
+                if disconnected { sample.attemptid = format!("attempt-{n}"); }
+                sample.progress.globaloptimizerstep = step;
+                sample.progress.scalars.learningrate = Some(step as f64);
+                model.workflow.training.as_mut().unwrap().metrics = Some(sample);
+                component.rebase(&model, visible);
+            };
+            for n in 1..=before {
+                append(&mut component, n, n == before);
+            }
+            input.frame(&mut component, true, away);
+            let series_id = *component.charts[kind as usize].shapes.iter().flatten().next().unwrap();
+            let id = |point_index| iced_plot::PointId { series_id, point_index };
+            let location = DashboardInput::location(&component, kind, id(old_index));
+            input.click(&mut component, location);
+            let labels = input.frame(&mut component, true, away);
+            assert_eq!(labels.len(), 1);
+            let plot = &component.charts[kind as usize].plot;
+            let sample = plot.point_position(id(old_index)).unwrap();
+            let marker = plot.picked_marker(id(old_index)).unwrap();
+            assert_eq!([marker.x, marker.y], sample);
+            append(&mut component, before + 1, true);
+            let current = input.frame(&mut component, true, away);
+            let plot = &component.charts[kind as usize].plot;
+            assert!(plot.picked_marker(id(old_index)).is_none());
+            if let Some(index) = new_index {
+                assert_eq!(current, labels);
+                let marker = plot.picked_marker(id(index)).unwrap();
+                assert_eq!([marker.x, marker.y], sample);
+                let position = DashboardInput::location(&component, kind, id(index));
+                input.click(&mut component, position);
+                assert!(input.frame(&mut component, true, away).is_empty());
+            } else {
+                assert!(current.is_empty());
+                if disconnected { assert_eq!(plot.point_position(id(old_index)), Some(sample)); }
+            }
+        }
     }
 
     #[test]

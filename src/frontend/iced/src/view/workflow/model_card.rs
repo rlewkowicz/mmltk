@@ -807,8 +807,9 @@ fn shared_selector<'a>(state: &State<'_>, open: bool) -> Element<'a, Message> {
     };
     let summary = state.task_summary(selected);
     let chooser_label = if open { "Hide presets" } else { "Choose preset" };
-    let chooser = controls::action_cell(chooser_label, Some(Message::TogglePresets))
-        .id(chooser_id(workflow));
+    let chooser = controls::disclosure_button(
+        chooser_id(workflow), chooser_label, open, Message::TogglePresets,
+    ).width(Fill);
     let chooser = crate::view::shared::tooltip::passive(
         chooser,
         text(format!("{chooser_label} · {name}")).wrapping(iced::widget::text::Wrapping::WordOrGlyph),

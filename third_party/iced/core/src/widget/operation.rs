@@ -17,6 +17,7 @@ use std::sync::Arc;
 /// Read-only field observations remain available when an input subtree is
 /// suspended. They cannot move focus, change a selection, or edit a field.
 pub enum Field<'a> {
+    AccessibleName(&'a str),
     Focusable(&'a dyn Focusable),
     TextInput(&'a dyn TextInput),
 }

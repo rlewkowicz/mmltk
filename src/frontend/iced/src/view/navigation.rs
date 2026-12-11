@@ -39,14 +39,16 @@ pub fn view(selected: FeatureId, typography: Typography) -> Element<'static, Mes
         .into_iter()
         .fold(row![].spacing(2).align_y(Center), |tabs, feature| {
             let tab = button(text(label(feature)).size(typography.primary))
-                .padding([8, 10])
+                .id(stable_id(feature))
+                .focusable()
+                .padding([5, 10])
                 .on_press(Message::PageSelected(feature))
                 .style(if feature == selected {
                     crate::fluent_theme::button_selected
                 } else {
                     crate::fluent_theme::button_navigation
                 });
-            tabs.push(container(tab).id(stable_id(feature)))
+            tabs.push(tab)
         });
     container(
         row![
@@ -55,7 +57,7 @@ pub fn view(selected: FeatureId, typography: Typography) -> Element<'static, Mes
                 .size(typography.primary * 1.35),
             tabs,
         ]
-        .spacing(16)
+        .spacing(10)
         .align_y(Center),
     )
     .padding([6, 10])

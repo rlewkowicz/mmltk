@@ -13,7 +13,7 @@ use crate::{
     axis_scale::plot_point_to_data,
     camera::Camera,
     picking::PickingState,
-    plot_widget::{HighlightPoint, world_to_screen_position_x, world_to_screen_position_y},
+    plot_widget::{HighlightPoint, PointSource, world_to_screen_position_x, world_to_screen_position_y},
     style::GridStyle,
     ticks::{PositionedTick, TickFormatter, TickProducer},
     transform::{data_point_to_plot_with_transform, data_value_to_plot_with_axis_range},
@@ -90,6 +90,7 @@ pub struct PlotState {
     pub(crate) highlight_version: u64,
     pub(crate) data_src_version: u64, // version of source data last synced
     pub(crate) source_instance_id: Option<u64>,
+    pub(crate) point_source: PointSource,
     // Hover/picking internals
     pub(crate) hover_enabled: bool,
     pub(crate) pick_enabled: bool,
@@ -113,6 +114,7 @@ impl Default for PlotState {
             origin,
             data_src_version: 0,
             source_instance_id: None,
+            point_source: PointSource::default(),
             points: Arc::new([]),
             point_colors: Arc::new([]),
             highlighted_points: Arc::new([]),
@@ -171,12 +173,15 @@ impl Default for PlotState {
 }
 
 impl PlotState {
-    pub(crate) fn reset_interaction(&mut self) {
-        self.cursor_position = Vec2::ZERO;
+    pub(crate) fn reset_click(&mut self) {
         self.last_click_time = None;
         self.last_click_button = None;
-        self.modifiers = keyboard::Modifiers::default();
         self.press = ButtonPressState::default();
+    }
+
+    pub(crate) fn reset_pointer_interaction(&mut self) {
+        self.reset_click();
+        self.cursor_position = Vec2::ZERO;
         self.selection = SelectionState::default();
         self.pan = PanState::default();
         self.drag = DragState::default();
@@ -191,10 +196,10 @@ impl PlotState {
     ///
     /// Returns true if the overlay data changed.
     pub(crate) fn sync_highlighted_points_from_widget(&mut self, widget: &PlotWidget) -> bool {
-        if !widget.visible_highlighted_points().map(|(point, _)| point).eq(self.highlighted_points.iter()) {
+        if !widget.visible_highlighted_points().eq(self.highlighted_points.iter()) {
             self.highlight_version = self.highlight_version.wrapping_add(1);
             self.highlighted_points = widget.visible_highlighted_points()
-                .map(|(point, _)| point.clone()).collect::<Vec<_>>().into();
+                .cloned().collect::<Vec<_>>().into();
             true
         } else {
             false

@@ -252,7 +252,7 @@ pub fn view<'a>(
         column![
             card_section("Training batches and lanes", CardHeading::H2, column![
             super::lanes::execution(request, settings, enabled).map(Message::Lanes),
-            crate::view::shared::identified(super::TRAINING_FIELDS_ID, controls::grid(112.0, 7)
+            crate::view::shared::identified(super::TRAINING_FIELDS_ID, controls::grid(124.0, 7)
                 .push(fields::number_u64(
                     "Global batch (all GPUs)",
                     request.batchsize,
@@ -301,8 +301,8 @@ pub fn view<'a>(
             text("Validation runs on the primary training GPU. A batch of 0 uses the global training batch size.").size(12),
             ].spacing(crate::view::workflow::FIELD_SPACING)),
             divider(),
-            controls::selected_cell(RECIPE_OPTIONS_ID, "Model recipe and optimizer",
-                recipe_open, Some(Message::RecipeOptions)),
+            controls::disclosure_button(RECIPE_OPTIONS_ID, "Model recipe and optimizer",
+                recipe_open, Message::RecipeOptions).width(iced::Fill),
             disclosure("train.recipe.fields", recipe_open, column![card_section("Optimizer settings", CardHeading::H2, column![
             super::lanes::recipe_scope(request, settings, enabled).map(Message::Lanes),
             card_section(if settings.recipe_model.is_some() { "Model optimizer" } else { "Global optimizer defaults" }, CardHeading::H3, column![

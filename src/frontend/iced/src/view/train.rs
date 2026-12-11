@@ -382,9 +382,7 @@ impl Component {
             dataset::view(
                 installed_train,
                 model,
-                settings_edit_available,
                 settings_settled,
-                self.compile_options
             )
             .map(Message::Dataset),
             crate::view::workflow::primary_action(
@@ -401,6 +399,8 @@ impl Component {
                     .training_stop_available()
                     .then_some(Message::TrainingStopRequested),
             ),
+            dataset::options(installed_train, model, settings_edit_available, self.compile_options)
+                .map(Message::Dataset),
         ]
         .spacing(crate::view::workflow::SECTION_SPACING)
         .into();

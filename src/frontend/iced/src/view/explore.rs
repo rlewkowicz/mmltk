@@ -27,6 +27,7 @@ pub const GALLERY_EMPTY_ID: &str = "explore.gallery.empty";
 pub const GALLERY_LABELS_ID: &str = "explore.gallery.labels";
 pub const GALLERY_MASKS_ID: &str = "explore.gallery.masks";
 pub const GALLERY_BOXES_ID: &str = "explore.gallery.boxes";
+pub const GALLERY_OPTIONS_ID: &str = "explore.gallery.options.toggle";
 pub const GALLERY_LATER_ID: &str = "explore.gallery.later";
 pub const AUGMENTATION_TOGGLE_ID: &str = "explore.gallery.augmentation";
 pub const AUGMENTATION_SEED_ID: &str = "explore.gallery.augmentation.seed";

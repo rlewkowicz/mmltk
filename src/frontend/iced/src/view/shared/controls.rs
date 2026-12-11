@@ -1,5 +1,5 @@
 use crate::fluent_theme::{CONTROL_GAP, Element, Theme, button_secondary};
-use iced::widget::{Button, Checkbox, Grid, Radio, checkbox, container, radio, text};
+use iced::widget::{Button, Checkbox, Grid, Radio, checkbox, container, radio, row, text};
 use iced::{Fill, Length};
 
 /// Application button cadence. Component-specific width and styles remain local.
@@ -45,17 +45,41 @@ pub(crate) fn toggle_cell<'a, M: Clone + 'a>(
         .on_toggle_maybe(enabled.then_some(change))
 }
 
+fn selection_style(
+    selected: bool,
+) -> fn(&Theme, iced::widget::button::Status) -> iced::widget::button::Style {
+    if selected {
+        crate::fluent_theme::button_selected
+    } else {
+        button_secondary
+    }
+}
+
 pub(crate) fn selected_cell<'a, M: Clone + 'a>(
     id: impl Into<iced::widget::Id>,
     content: impl Into<Element<'a, M>>,
     selected: bool,
     action: Option<M>,
 ) -> Button<'a, M, Theme> {
-    action_cell(content, action).id(id).style(if selected {
-        crate::fluent_theme::button_selected
-    } else {
-        button_secondary
-    })
+    action_cell(content, action).id(id).style(selection_style(selected))
+}
+
+/// A labeled toggle for an editor or option sheet. The arrow follows its disclosure.
+pub(crate) fn disclosure_button<'a, M: Clone + 'a>(
+    id: impl Into<iced::widget::Id>,
+    label: impl iced::widget::text::IntoFragment<'a>,
+    open: bool,
+    change: M,
+) -> Button<'a, M, Theme> {
+    let content = row![text(label), super::icons::Icon::Disclosure(open).view(open, true)]
+        .align_y(iced::Center)
+        .spacing(CONTROL_GAP);
+    button(content)
+        .id(id)
+        .focusable()
+        .padding([4, 8])
+        .style(selection_style(open))
+        .on_press(change)
 }
 
 pub(crate) fn icon_action<'a, M: Clone + 'a>(
@@ -65,20 +89,20 @@ pub(crate) fn icon_action<'a, M: Clone + 'a>(
     selected: bool,
     action: Option<M>,
 ) -> Element<'a, M> {
+    let id = id.into();
+    let name = label.into_fragment();
     let glyph = icon.view(selected, action.is_some());
     let target = button(container(glyph).center(Fill))
-        .id(id)
+        .id(id.clone())
+        .accessible_name(name.clone())
         .focusable()
         .width(36)
         .height(36)
         .padding(0)
-        .style(if selected {
-            crate::fluent_theme::button_selected
-        } else {
-            button_secondary
-        })
+        .style(selection_style(selected))
         .on_press_maybe(action);
-    super::tooltip::passive(target, text(label).wrapping(iced::widget::text::Wrapping::WordOrGlyph))
+    super::tooltip::passive(target, text(name).wrapping(iced::widget::text::Wrapping::WordOrGlyph))
+        .for_target(id)
         .show_on_focus()
         .into()
 }

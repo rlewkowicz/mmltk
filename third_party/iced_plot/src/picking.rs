@@ -75,6 +75,23 @@ impl PickingState {
         &self.projection
     }
 
+    /// Offsets can acquire new meanings while the marker buffer and its ID map
+    /// stay identical. Discard unissued work and fence results already in flight.
+    pub(crate) fn retire_hits(&mut self, instance_id: u64) {
+        self.last_hover_cache = None;
+        self.pending_gpu_pick_seq = None;
+        if self.pick_seq != self.pick_result_seq {
+            self.pick_result_seq = self.pick_seq;
+            if let Some(registry) = REGISTRY.get()
+                && let Some(entry) = registry.lock().unwrap().get_mut(&instance_id)
+                && entry.projection.same_as(&self.projection)
+            {
+                let _ = entry.latest_req.take_if(|request| request.seq <= self.pick_result_seq);
+            }
+        }
+        // The pass still owns any mapped buffer and its settlement notification.
+    }
+
     /// A rebuilt marker projection invalidates both cached and asynchronous hits.
     /// Existing registry storage is reused; CPU-only plots create no entry.
     pub(crate) fn reproject(&mut self, instance_id: u64, generation: u64) {
@@ -1046,6 +1063,29 @@ mod tests {
             projection: newest.projection, seq: newest.seq, hit: None,
         });
         assert!(matches!(state.picking.consume_gpu_result(plot.instance_id, |_| true), Some(GpuResultEvent::HoverMiss)));
+
+        // Equal marker geometry can now represent different observations. A
+        // dispatched result must settle normally and cannot claim a newer click.
+        assert!(plot.pick_hit(&mut state).is_none());
+        let (in_flight, settlement) = take_latest_request(plot.instance_id, state.picking.projection()).unwrap();
+        state.picking.retire_hits(plot.instance_id);
+        assert!(Arc::ptr_eq(state.picking.settlement.as_ref().unwrap(), &settlement));
+        assert!(state.picking.projection().same_as(&in_flight.projection));
+        assert!(plot.pick_hit(&mut state).is_none());
+        let (new_click, _) = take_latest_request(plot.instance_id, state.picking.projection()).unwrap();
+        publish_result(plot.instance_id, GpuPickResult {
+            projection: in_flight.projection, seq: in_flight.seq, hit: Some(hit),
+        });
+        assert!(state.picking.consume_gpu_result(plot.instance_id, |_| true).is_none());
+        publish_result(plot.instance_id, GpuPickResult {
+            projection: new_click.projection, seq: new_click.seq, hit: Some(hit),
+        });
+        assert!(matches!(state.picking.consume_gpu_result(plot.instance_id, |_| true),
+            Some(GpuResultEvent::Pick(point)) if point == hit));
+
+        state.picking.submit_gpu_request(plot.instance_id, Vec2::ZERO, 8.0);
+        state.picking.retire_hits(plot.instance_id);
+        assert!(take_latest_request(plot.instance_id, state.picking.projection()).is_none());
     }
 
     #[test]
