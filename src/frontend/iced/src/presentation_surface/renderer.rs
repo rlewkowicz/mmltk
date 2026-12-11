@@ -1583,10 +1583,10 @@ impl DetailContent {
         let scene = upscale
             .as_ref()
             .map_or(&explore.scene, |value| &value.scene);
-        let membership = crate::view::explore::dataset::class_membership(
-            &explore.overlay.classselection,
-            scene.categories.len(),
-        );
+        let membership = explore
+            .overlay
+            .classselection
+            .membership(scene.categories.len());
         let labels = std::sync::Arc::new(super::labels::CategoryCaptions::new(
             &scene.categories,
             &scene.palette,

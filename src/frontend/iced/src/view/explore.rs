@@ -1,3 +1,4 @@
+pub(crate) mod classes;
 pub mod dataset;
 pub mod detail;
 pub mod details;

@@ -1,5 +1,4 @@
-use super::dataset::{class_checklist, class_scope, class_selection, toggle_selection};
-use super::filter_edit;
+use super::{classes, filter_edit};
 use crate::fluent_theme::Element;
 use crate::view::shared::{controls, disclosure, status_text};
 use crate::view_model::{ApplicationModel, ExploreModel};
@@ -11,9 +10,7 @@ pub enum Message {
     Export,
     CancelExport,
     Output(crate::view::workflow::output::Message),
-    ClassToggled(u32),
-    AllClasses,
-    NoClasses,
+    Classes(classes::Edit),
 }
 
 pub(super) fn update(
@@ -29,38 +26,21 @@ pub(super) fn update(
             if state.filter_pending() || settings.has_local_edits() {
                 return Err("Wait for Explore edits to finish before exporting.".into());
             }
-            return Ok(Outcome::ExportRequested);
+            Ok(Outcome::ExportRequested)
         }
-        Message::CancelExport => return Ok(Outcome::CancelExportRequested),
-        Message::Output(output::Message::Auto(value)) => {
-            return Ok(Outcome::SettingsEdited(output::automatic(
-                settings,
-                crate::generated::FeatureId::Explore,
-                value,
-            )?));
-        }
-        Message::Output(output::Message::Browse(id)) => return Ok(Outcome::DialogRequested(id)),
-        _ => {}
+        Message::CancelExport => Ok(Outcome::CancelExportRequested),
+        Message::Output(output::Message::Auto(value)) => Ok(Outcome::SettingsEdited(
+            output::automatic(settings, crate::generated::FeatureId::Explore, value)?,
+        )),
+        Message::Output(output::Message::Browse(id)) => Ok(Outcome::DialogRequested(id)),
+        Message::Classes(edit) => Ok(Outcome::FilterEdited(filter_edit(
+            state,
+            model,
+            |request| {
+                edit.apply(&mut request.overlay.classselection, model.class_count());
+            },
+        )?)),
     }
-    let class_count = model
-        .snapshot
-        .as_ref()
-        .map_or(0, |value| value.dataset.classnames.len());
-    let request = filter_edit(state, model, |request| match message {
-        Message::AllClasses => {
-            request.overlay.classselection =
-                class_selection(crate::generated::ExploreClassSelectionMode::All);
-        }
-        Message::NoClasses => {
-            request.overlay.classselection =
-                class_selection(crate::generated::ExploreClassSelectionMode::None);
-        }
-        Message::ClassToggled(index) => {
-            toggle_selection(&mut request.overlay.classselection, class_count, index);
-        }
-        _ => unreachable!(),
-    })?;
-    Ok(Outcome::FilterEdited(request))
 }
 
 pub(super) fn view<'a>(
@@ -71,13 +51,13 @@ pub(super) fn view<'a>(
     let snapshot = model.explore.snapshot.as_ref();
     let filter = state.presented_filter(snapshot);
     let available = !settings.has_local_edits() && model.explore_mutation_available();
-    let overlay_classes = class_checklist(
-        super::OVERLAY_CLASSES_ID,
-        snapshot,
-        filter.map(|filter| &filter.overlay.classselection),
-        available,
-        Message::ClassToggled,
-    );
+    let overlay_classes = classes::Checklist::Visible
+        .view(
+            snapshot,
+            filter.map(|filter| &filter.overlay.classselection),
+            available,
+        )
+        .map(Message::Classes);
     let can_export =
         !settings.has_local_edits() && !state.filter_pending() && model.explore_export_available();
     let output = crate::view::workflow::output::content(
@@ -117,7 +97,7 @@ pub(super) fn view<'a>(
         .collect::<Vec<_>>();
         export = export.push(text(format!(
             "{} visible · {} matching samples",
-            class_scope(&overlay.classselection, value.dataset.classnames.len()),
+            classes::summary(&overlay.classselection, value.dataset.classnames.len()),
             value.order.matchingcount
         )));
         if overlay.classselection.mode == crate::generated::ExploreClassSelectionMode::Subset {
@@ -131,8 +111,7 @@ pub(super) fn view<'a>(
                 .collect::<Vec<_>>();
             let extra = overlay
                 .classselection
-                .classes
-                .len()
+                .selected_count(value.dataset.classnames.len())
                 .saturating_sub(names.len());
             let mut summary = names.join(", ");
             if extra > 0 {
@@ -216,20 +195,6 @@ pub(super) fn view<'a>(
     let content = column![text("Selection").size(18), text(selected)]
         .push(metadata)
         .push(rule::horizontal(1))
-        .push(
-            row![
-                text("Visible classes").size(18),
-                space::horizontal(),
-                iced::widget::button("All")
-                    .focusable()
-                    .on_press_maybe(available.then_some(Message::AllClasses)),
-                iced::widget::button("None")
-                    .focusable()
-                    .id(super::OVERLAY_NONE_ID)
-                    .on_press_maybe(available.then_some(Message::NoClasses)),
-            ]
-            .align_y(Center),
-        )
         .push(overlay_classes)
         .push(rule::horizontal(1))
         .push(export)
@@ -299,7 +264,7 @@ mod tests {
             &state,
             &model,
             &mut Default::default(),
-            Message::ClassToggled(1),
+            Message::Classes(classes::Edit::Toggle(1)),
         )
         .unwrap() else {
             panic!("expected filter edit")
@@ -309,5 +274,16 @@ mod tests {
             crate::generated::ExploreClassSelectionMode::Subset
         );
         assert_eq!(request.overlay.classselection.classes, vec![0]);
+        assert_eq!(request.filter, model.snapshot.as_ref().unwrap().filter);
+        let super::super::Outcome::FilterEdited(request) = update(
+            &state,
+            &model,
+            &mut Default::default(),
+            Message::Classes(classes::Edit::Toggle(2)),
+        )
+        .unwrap() else {
+            panic!("expected a request for native overlay validation")
+        };
+        assert_eq!(request.overlay.classselection.classes, vec![0, 1, 2]);
     }
 }

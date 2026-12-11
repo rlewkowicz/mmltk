@@ -28,6 +28,7 @@ use crate::integration_control::{
     hover_after_surface_draw_js, restore_canvas_size_js, sweep_js,
 };
 use crate::message::Message as RootMessage;
+use crate::view::explore::classes::Edit as ClassEdit;
 use crate::view::{explore, train};
 use crate::view_model::ApplicationModel;
 use iced::widget::operation::{AbsoluteOffset, RelativeOffset};
@@ -1356,7 +1357,7 @@ impl State {
                 driver.phase = Phase::AwaitExploreOverlayAll(snapshot.revision);
                 Task::done(RootMessage::Workspace(
                     crate::view::router::Message::Explore(explore::Message::Details(
-                        explore::details::Message::AllClasses,
+                        explore::details::Message::Classes(ClassEdit::All),
                     )),
                 ))
             }
@@ -1374,7 +1375,7 @@ impl State {
                 driver.phase = Phase::AwaitExploreOverlaySubset(snapshot.revision);
                 return Task::done(RootMessage::Workspace(
                     crate::view::router::Message::Explore(explore::Message::Details(
-                        explore::details::Message::ClassToggled(0),
+                        explore::details::Message::Classes(ClassEdit::Toggle(0)),
                     )),
                 ));
             }
@@ -1392,7 +1393,7 @@ impl State {
                 driver.phase = Phase::AwaitExploreOverlayRestored(snapshot.revision);
                 return Task::done(RootMessage::Workspace(
                     crate::view::router::Message::Explore(explore::Message::Details(
-                        explore::details::Message::AllClasses,
+                        explore::details::Message::Classes(ClassEdit::All),
                     )),
                 ));
             }
@@ -2025,7 +2026,7 @@ impl State {
             {
                 driver.phase = Phase::AwaitAtlasEmpty;
                 explore_message(explore::Message::Dataset(
-                    explore::dataset::Message::NoClasses,
+                    explore::dataset::Message::Classes(ClassEdit::None),
                 ))
             }
             Phase::AwaitAtlasEmpty
@@ -2048,7 +2049,7 @@ impl State {
             Phase::AtlasRestoreFilter => {
                 driver.phase = Phase::AwaitAtlasRestored;
                 explore_message(explore::Message::Dataset(
-                    explore::dataset::Message::AllClasses,
+                    explore::dataset::Message::Classes(ClassEdit::All),
                 ))
             }
             Phase::AwaitAtlasRestored => {
@@ -3063,12 +3064,13 @@ impl State {
                     self.detail_selection_redraw = false;
                     probes.await_viewer_draw();
                     rearm_viewer_observation();
+                    let edit = match self.detail_selection_step {
+                        1 => ClassEdit::None,
+                        3 => ClassEdit::Toggle(0),
+                        _ => ClassEdit::All,
+                    };
                     explore_message(explore::Message::Details(
-                        match self.detail_selection_step {
-                            1 => explore::details::Message::NoClasses,
-                            3 => explore::details::Message::ClassToggled(0),
-                            _ => explore::details::Message::AllClasses,
-                        },
+                        explore::details::Message::Classes(edit),
                     ))
                 } else {
                     driver.phase = Phase::ViewerOverlay(index + 1);
@@ -4888,10 +4890,12 @@ pub(super) fn explore_scenario_preparation(
         ));
     }
     if snapshot.filter.classselection.mode != crate::generated::ExploreClassSelectionMode::All {
-        return Some(Message::Dataset(dataset::Message::AllClasses));
+        return Some(Message::Dataset(dataset::Message::Classes(ClassEdit::All)));
     }
     if snapshot.overlay.classselection.mode != crate::generated::ExploreClassSelectionMode::All {
-        return Some(Message::Details(explore::details::Message::AllClasses));
+        return Some(Message::Details(explore::details::Message::Classes(
+            ClassEdit::All,
+        )));
     }
     let visibility = if !snapshot.overlay.showlabels {
         overlay::Message::LabelsToggled(true)

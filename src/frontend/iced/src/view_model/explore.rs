@@ -1,4 +1,29 @@
 use super::notices::{Origin, failure, warning};
+use crate::generated::{ExploreClassSelection, ExploreClassSelectionMode};
+
+impl ExploreClassSelection {
+    /// Counts the normalized selection in a committed native catalog.
+    pub(crate) fn selected_count(&self, catalog_count: usize) -> usize {
+        match self.mode {
+            ExploreClassSelectionMode::All => catalog_count,
+            ExploreClassSelectionMode::None => 0,
+            ExploreClassSelectionMode::Subset => self.classes.len(),
+        }
+    }
+
+    pub(crate) fn membership(&self, catalog_count: usize) -> Vec<bool> {
+        let mut membership = vec![self.mode == ExploreClassSelectionMode::All; catalog_count];
+        if self.mode == ExploreClassSelectionMode::Subset {
+            for &category in &self.classes {
+                if let Some(selected) = membership.get_mut(category as usize) {
+                    *selected = true;
+                }
+            }
+        }
+        membership
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ExploreModel {
     pub snapshot: Option<crate::generated::ExploreSnapshot>,
@@ -24,6 +49,12 @@ pub enum ExplorePresentationState {
 }
 
 impl ExploreModel {
+    pub(crate) fn class_count(&self) -> usize {
+        self.snapshot
+            .as_ref()
+            .map_or(0, |snapshot| snapshot.dataset.classnames.len())
+    }
+
     pub fn gallery_progress(&self) -> Option<(usize, usize)> {
         let snapshot = self.snapshot.as_ref()?;
         if !snapshot.ready
@@ -350,6 +381,34 @@ impl crate::generated::UpscaleApplicationProjection<UiError> for ApplicationMode
 mod tests {
     use super::*;
     use crate::view_model::test_support::{bootstrapped, explore_snapshot, visual_frame};
+
+    #[test]
+    fn dense_membership_preserves_modes_duplicates_and_catalog_boundaries() {
+        for count in [0, 1, 4] {
+            for mode in [
+                ExploreClassSelectionMode::All,
+                ExploreClassSelectionMode::None,
+                ExploreClassSelectionMode::Subset,
+            ] {
+                let selection = ExploreClassSelection {
+                    mode,
+                    classes: vec![3, u32::MAX, 1, 3, 0],
+                };
+                let actual = selection.membership(count);
+                let expected: Vec<_> = (0..count)
+                    .map(|index| match mode {
+                        ExploreClassSelectionMode::All => true,
+                        ExploreClassSelectionMode::None => false,
+                        ExploreClassSelectionMode::Subset => {
+                            selection.classes.contains(&(index as u32))
+                        }
+                    })
+                    .collect();
+                assert_eq!(actual, expected);
+                assert_eq!(selection.membership(count), actual);
+            }
+        }
+    }
 
     #[test]
     fn export_events_preserve_visual_state_and_survive_delayed_snapshots_and_replies() {

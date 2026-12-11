@@ -1,10 +1,10 @@
-use super::{filter_edit, settings_edit};
+use super::{classes, filter_edit, settings_edit};
 use crate::fluent_theme::Element;
 use crate::view::settings::{EditSchedule, SettingsModel};
 use crate::view::shared::{controls, disclosure, status_text};
 use crate::view_model::{ApplicationModel, ExploreModel};
-use iced::widget::{button, checkbox, column, container, row, rule, space, text, text_input};
-use iced::{Center, Fill};
+use iced::Fill;
+use iced::widget::{button, column, container, row, rule, space, text, text_input};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -24,10 +24,8 @@ pub enum Message {
     UnlimitedCompiledIndex,
     RequireBoxesToggled(bool),
     RequireMasksToggled(bool),
-    ClassToggled(u32),
+    Classes(classes::Edit),
     ClearFilters,
-    AllClasses,
-    NoClasses,
 }
 
 #[derive(Debug, Clone)]
@@ -118,16 +116,15 @@ pub(super) fn update(
                 request.filter.requiremasks = value;
             })?)
         }
-        Message::ClassToggled(index) => {
-            let class_count = model
-                .snapshot
-                .as_ref()
-                .map_or(0, |snapshot| snapshot.dataset.classnames.len());
-            if index as usize >= class_count {
+        Message::Classes(edit) => {
+            let class_count = model.class_count();
+            if let classes::Edit::Toggle(index) = edit
+                && index as usize >= class_count
+            {
                 return Err("Explore class identity is outside the native catalog".to_owned());
             }
             Outcome::FilterEdited(filter_edit(state, model, |request| {
-                toggle_selection(&mut request.filter.classselection, class_count, index);
+                edit.apply(&mut request.filter.classselection, class_count);
             })?)
         }
         Message::ClearFilters => {
@@ -140,14 +137,6 @@ pub(super) fn update(
                 };
             })?)
         }
-        Message::AllClasses => Outcome::FilterEdited(filter_edit(state, model, |request| {
-            request.filter.classselection =
-                class_selection(crate::generated::ExploreClassSelectionMode::All);
-        })?),
-        Message::NoClasses => Outcome::FilterEdited(filter_edit(state, model, |request| {
-            request.filter.classselection =
-                class_selection(crate::generated::ExploreClassSelectionMode::None);
-        })?),
     })
 }
 
@@ -180,13 +169,13 @@ pub(super) fn view<'a>(
                 settings_available.then_some(Message::SourceSelected(source)),
             ))
         });
-    let classes = class_checklist(
-        super::FILTER_CLASSES_ID,
-        snapshot,
-        filter.map(|filter| &filter.filter.classselection),
-        mutation_available,
-        Message::ClassToggled,
-    );
+    let classes = classes::Checklist::Included
+        .view(
+            snapshot,
+            filter.map(|filter| &filter.filter.classselection),
+            mutation_available,
+        )
+        .map(Message::Classes);
     let custom_controls: Element<'a, Message> = if custom_controls_visible(settings) {
         column![
             text_input(
@@ -247,7 +236,7 @@ pub(super) fn view<'a>(
             "{} of {} samples match · {} included",
             committed.order.matchingcount,
             committed.dataset.imagecount,
-            class_scope(
+            classes::summary(
                 &committed.filter.classselection,
                 committed.dataset.classnames.len()
             )
@@ -262,17 +251,6 @@ pub(super) fn view<'a>(
             mutation_available.then_some(Message::ClearFilters)
         )
         .id("explore.dataset.filters.clear"),
-        row![
-            text("Included classes"),
-            space::horizontal(),
-            button("All")
-                .focusable()
-                .on_press_maybe(mutation_available.then_some(Message::AllClasses)),
-            button("None")
-                .focusable()
-                .on_press_maybe(mutation_available.then_some(Message::NoClasses)),
-        ]
-        .align_y(Center),
         classes,
         controls::grid(108.0, 2)
             .push(controls::toggle_cell(
@@ -419,110 +397,6 @@ pub(super) fn view<'a>(
     )
 }
 
-pub(super) fn class_scope(
-    selection: &crate::generated::ExploreClassSelection,
-    total: usize,
-) -> String {
-    use crate::generated::ExploreClassSelectionMode::*;
-    match selection.mode {
-        All if total == 0 => "No classes".into(),
-        All => format!("All {total} classes"),
-        None => "No classes".into(),
-        Subset => format!("{} of {total} classes", selection.classes.len()),
-    }
-}
-
-pub(super) fn class_selection(
-    mode: crate::generated::ExploreClassSelectionMode,
-) -> crate::generated::ExploreClassSelection {
-    crate::generated::ExploreClassSelection {
-        mode,
-        classes: Vec::new(),
-    }
-}
-
-pub(crate) fn class_membership(
-    selection: &crate::generated::ExploreClassSelection,
-    catalog_count: usize,
-) -> Vec<bool> {
-    use crate::generated::ExploreClassSelectionMode;
-    let mut membership = vec![selection.mode == ExploreClassSelectionMode::All; catalog_count];
-    if selection.mode == ExploreClassSelectionMode::Subset {
-        for &category in &selection.classes {
-            if let Some(selected) = membership.get_mut(category as usize) {
-                *selected = true;
-            }
-        }
-    }
-    membership
-}
-
-pub(super) fn class_checklist<'a, Message: Clone + 'a>(
-    id: &'static str,
-    snapshot: Option<&crate::generated::ExploreSnapshot>,
-    selection: Option<&crate::generated::ExploreClassSelection>,
-    enabled: bool,
-    on_toggle: impl Fn(u32) -> Message + Copy + 'a,
-) -> Element<'a, Message> {
-    let (Some(snapshot), Some(selection)) = (snapshot, selection) else {
-        return container(text("Class names appear after opening a dataset."))
-            .id(id)
-            .into();
-    };
-    let membership = class_membership(selection, snapshot.dataset.classnames.len());
-    let list = snapshot.dataset.classnames.iter().enumerate().fold(
-        column![].spacing(3),
-        |column, (index, name)| {
-            let index = index as u32;
-            column.push(
-                checkbox(membership[index as usize])
-                    .width(Fill)
-                    .focusable()
-                    .id(format!(
-                        "{id}.{}.{index}",
-                        snapshot.dataset.classcatalogidentity
-                    ))
-                    .label(name.value.as_str())
-                    .on_toggle_maybe(enabled.then_some(move |_| on_toggle(index))),
-            )
-        },
-    );
-    iced::widget::scrollable(list)
-        .id(id)
-        .height(iced::Length::Shrink.max(176.0))
-        .width(Fill)
-        .style(crate::fluent_theme::scrollable_default)
-        .into()
-}
-
-pub(super) fn toggle_selection(
-    selection: &mut crate::generated::ExploreClassSelection,
-    class_count: usize,
-    index: u32,
-) {
-    let mut classes: Vec<u32> = match selection.mode {
-        crate::generated::ExploreClassSelectionMode::All => (0..class_count as u32).collect(),
-        crate::generated::ExploreClassSelectionMode::None => Vec::new(),
-        crate::generated::ExploreClassSelectionMode::Subset => selection.classes.clone(),
-    };
-    if let Some(position) = classes.iter().position(|value| *value == index) {
-        classes.remove(position);
-    } else {
-        classes.push(index);
-        classes.sort_unstable();
-    }
-    *selection = if classes.is_empty() {
-        class_selection(crate::generated::ExploreClassSelectionMode::None)
-    } else if classes.len() == class_count {
-        class_selection(crate::generated::ExploreClassSelectionMode::All)
-    } else {
-        crate::generated::ExploreClassSelection {
-            mode: crate::generated::ExploreClassSelectionMode::Subset,
-            classes,
-        }
-    };
-}
-
 fn labeled_number(
     label: &'static str,
     id: u64,
@@ -630,9 +504,23 @@ mod tests {
         pending.filter.order = crate::generated::ExploreOrder::Shuffled;
         pending.filter.shuffleseed = 30;
         pending.overlay.showmasks = false;
-        pending.overlay.classselection =
-            class_selection(crate::generated::ExploreClassSelectionMode::None);
-        state.record_submission(pending.clone());
+        state.record_submission(pending);
+        let super::super::Outcome::FilterEdited(overlay) = super::super::details::update(
+            &state,
+            &model,
+            &mut settings,
+            super::super::details::Message::Classes(classes::Edit::None),
+        )
+        .unwrap() else {
+            panic!("expected an overlay request");
+        };
+        assert_eq!(overlay.filter.minimuminstances, 9);
+        assert!(!overlay.overlay.showmasks);
+        assert_eq!(
+            overlay.overlay.classselection.mode,
+            crate::generated::ExploreClassSelectionMode::None
+        );
+        state.record_submission(overlay.clone());
         let Outcome::FilterEdited(cleared) =
             update(&state, &model, &mut settings, Message::ClearFilters).unwrap()
         else {
@@ -641,12 +529,55 @@ mod tests {
         assert_eq!(
             cleared.filter,
             crate::generated::ExploreFilter {
-                order: pending.filter.order,
-                shuffleseed: pending.filter.shuffleseed,
+                order: crate::generated::ExploreOrder::Shuffled,
+                shuffleseed: 30,
                 ..crate::generated::default_request_exploreUpdateFilterfilter().unwrap()
             }
         );
-        assert_eq!(cleared.overlay, pending.overlay);
+        assert_eq!(cleared.overlay, overlay.overlay);
+    }
+
+    #[test]
+    fn included_class_edits_use_the_presented_filter_and_current_catalog() {
+        use crate::generated::{ClassName, ExploreClassSelectionMode as Mode};
+        use classes::Edit;
+        let mut settings = installed_settings_model();
+        let mut model = ready_explore_model();
+        let mut state = super::super::state::State::default();
+        assert_eq!(
+            update(
+                &state,
+                &model,
+                &mut settings,
+                Message::Classes(Edit::Toggle(0))
+            )
+            .unwrap_err(),
+            "Explore class identity is outside the native catalog"
+        );
+        let snapshot = model.snapshot.as_mut().unwrap();
+        snapshot.dataset.classnames = vec![
+            ClassName { value: "a".into() },
+            ClassName { value: "b".into() },
+        ];
+        let overlay = snapshot.overlay.clone();
+        for (edit, mode, indices) in [
+            (Edit::None, Mode::None, vec![]),
+            (Edit::Toggle(1), Mode::Subset, vec![1]),
+            (Edit::Toggle(0), Mode::All, vec![]),
+            (Edit::Toggle(0), Mode::Subset, vec![1]),
+            (Edit::Toggle(1), Mode::None, vec![]),
+            (Edit::All, Mode::All, vec![]),
+        ] {
+            let Outcome::FilterEdited(request) =
+                update(&state, &model, &mut settings, Message::Classes(edit)).unwrap()
+            else {
+                panic!("expected a class filter request");
+            };
+            assert_eq!(request.filter.classselection.mode, mode);
+            assert_eq!(request.filter.classselection.classes, indices);
+            assert_eq!(request.overlay, overlay);
+            state.record_submission(request);
+        }
     }
 
     #[test]
@@ -789,37 +720,5 @@ mod tests {
                 .workflows
                 .contains(&crate::generated::FeatureId::Explore)
         );
-    }
-}
-
-#[cfg(test)]
-mod membership_tests {
-    #[test]
-    fn dense_membership_preserves_modes_duplicates_and_catalog_boundaries() {
-        use crate::generated::{ExploreClassSelection, ExploreClassSelectionMode};
-        for count in [0, 1, 4] {
-            for mode in [
-                ExploreClassSelectionMode::All,
-                ExploreClassSelectionMode::None,
-                ExploreClassSelectionMode::Subset,
-            ] {
-                let selection = ExploreClassSelection {
-                    mode,
-                    classes: vec![3, u32::MAX, 1, 3, 0],
-                };
-                let actual = super::class_membership(&selection, count);
-                let expected: Vec<_> = (0..count)
-                    .map(|index| match mode {
-                        ExploreClassSelectionMode::All => true,
-                        ExploreClassSelectionMode::None => false,
-                        ExploreClassSelectionMode::Subset => {
-                            selection.classes.contains(&(index as u32))
-                        }
-                    })
-                    .collect();
-                assert_eq!(actual, expected);
-                assert_eq!(super::class_membership(&selection, count), actual);
-            }
-        }
     }
 }

@@ -570,7 +570,7 @@ impl ApplicationModel {
     }
 
     pub fn explore_export_available(&self) -> bool {
-        use crate::generated::{ExploreClassSelectionMode, ExploreExportStatus};
+        use crate::generated::ExploreExportStatus;
         self.explore_mutation_available()
             && self.settings_snapshot.as_ref().is_some_and(|settings| {
                 let output = &settings.settingsstate.workflows.explore.output;
@@ -590,13 +590,10 @@ impl ApplicationModel {
                         ExploreExportStatus::Running | ExploreExportStatus::Cancelling
                     )
                     && !snapshot.dataset.classnames.is_empty()
-                    && match overlay.classselection.mode {
-                        ExploreClassSelectionMode::All => true,
-                        ExploreClassSelectionMode::None => false,
-                        ExploreClassSelectionMode::Subset => {
-                            !overlay.classselection.classes.is_empty()
-                        }
-                    }
+                    && overlay
+                        .classselection
+                        .selected_count(snapshot.dataset.classnames.len())
+                        > 0
                     && (overlay.showboxes || overlay.showmasks || overlay.showkeypoints)
             })
     }
@@ -738,6 +735,9 @@ mod tests {
         let mut model = bootstrapped();
         let snapshot = model.explore.snapshot.as_mut().unwrap();
         snapshot.ready = true;
+        assert!(snapshot.dataset.classnames.is_empty());
+        assert!(!model.explore_export_available());
+        let snapshot = model.explore.snapshot.as_mut().unwrap();
         snapshot.dataset.classnames.push(ClassName {
             value: "pose".into(),
         });
@@ -758,14 +758,25 @@ mod tests {
             .classselection
             .mode = ExploreClassSelectionMode::None;
         assert!(!model.explore_export_available());
-        model
+        let selection = &mut model
             .explore
             .snapshot
             .as_mut()
             .unwrap()
             .overlay
-            .classselection
-            .mode = ExploreClassSelectionMode::All;
+            .classselection;
+        selection.mode = ExploreClassSelectionMode::Subset;
+        selection.classes.push(0);
+        assert!(model.explore_export_available());
+        let selection = &mut model
+            .explore
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .overlay
+            .classselection;
+        selection.mode = ExploreClassSelectionMode::All;
+        selection.classes.clear();
         model.explore.desired_overlay =
             Some(model.explore.snapshot.as_ref().unwrap().overlay.clone());
         assert!(!model.explore_export_available());
