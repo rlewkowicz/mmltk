@@ -39,6 +39,7 @@ container-visible. Runtime containers are repository-labeled and stream app outp
 | `./mmltk --test cuda-vulkan -- --help` | Build/select the standalone CUDA/Vulkan diagnostic and show its positional options |
 | `./mmltk --logs --help` | Show log-query grammar and options |
 | `./mmltk --gui-inspect --help` | Capture PNG/layout reports and operate an opt-in running GUI; see [GUI inspection](gui-inspection.md) |
+| `./mmltk --gui-inspect resize --width W --height H` | Request a native window resize and print the measured content viewport in CSS pixels |
 | `./mmltk --diagnose-processes [WRAPPER_MODE]` | Inspect processes in this repository's running wrapper containers |
 | `./mmltk --diagnose-benchmark-image --image-id ID [OPTIONS]` | Compare retained image headers with normalized annotation geometry |
 | `./mmltk --diagnose-io FILE` | Report eligible CPU/core/SMT/frequency-policy facts and a compiled file's storage/GPU capabilities |
@@ -399,6 +400,10 @@ runtime/session paths. `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY`, and, when needed,
 `__NV_PRIME_RENDER_OFFLOAD` can be supplied from the same working host session.
 It runs display clients as the resolved host UID/GID; missing Wayland state
 fails launch.
+
+The file picker displays host paths from the runtime's `/host` mount. Ordinary
+relative entries resolve from the displayed directory. The native service
+returns a validated runtime path to the workflow. [File and folder selection](gui-interaction.md#file-and-folder-selection)
 
 Live Screen also needs that desktop user's session bus, ScreenCast portal and
 PipeWire service. The wrapper discovers `DBUS_SESSION_BUS_ADDRESS`, including

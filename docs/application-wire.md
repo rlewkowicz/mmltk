@@ -23,7 +23,8 @@ emits:
 
 - Objects, enums, variants, named/transport codecs, bounds, defaults,
   settings/catalog relationships and presentation metadata.
-- Stable system/endpoint/event/field IDs, request builders, interaction opcodes
+- Stable system/endpoint/event/field IDs, request builders, interaction opcodes,
+  the lookup from each intent or interaction endpoint to its owning system,
   and the schema fingerprint.
 - Exhaustive [outer routing/projection traits](../src/controller/browser/application_outer_routing_emitter.h)
   and Bootstrap completeness.
@@ -63,6 +64,16 @@ draft. Its field identity also selects the matching file dialog before a draft
 is installed.
 Train, Validate, Predict, Export and Explore use the same Output component.
 [Generator](../src/controller/browser/application_binding_generator.cpp) · [Output component](../src/frontend/iced/src/view/workflow/output.rs)
+
+The source-kind annotations on Predict's compiled dataset, image and video
+paths supply both native path selection and the generated Rust field and
+dialog identities. Iced uses those bindings for editing and browsing the
+selected source. [Source declarations](../src/controller/contracts/source_selection.h)
+
+The generator derives color-range members and HSV channels from the native
+annotation types. Annotation and image-assist controls use those selectors
+to edit values. The annotation scene carries the class palette used by the
+viewer and its properties editor. [Annotation declarations](../src/controller/contracts/annotation.h) · [Binding generator](../src/controller/browser/application_binding_generator.cpp)
 
 The generated deployment settings expose optional build and calibration
 presence separately from their descendant fields. Reading an absent parent
@@ -170,6 +181,32 @@ an empty workspace, modifiers, buttons, click counts, wheel units/deltas, and
 source/peer/document identity. Replaceable interaction scheduling is local
 queue policy, not an extra wire bit. The [GUI input reference](gui-interaction.md#shared-immediate-workspace-input)
 owns ordering and retained component behavior.
+
+## File-dialog observations
+
+`FileDialogOpen` identifies a declared settings field or a workflow-specific
+model artifact target. The native catalog resolves its mode, title and filter.
+An active snapshot carries the target, generation, revision and page state.
+Once loaded, the page identifies its root and current directory, up to 48
+entries and the available paging actions. It also reports pending loads,
+overwrite confirmation and errors. Entry names are UTF-8 with a 255-byte limit.
+A browse request names the displayed generation and revision. Stop names the
+generation and remains available while a browse request is outstanding.
+[Dialog declarations](../src/controller/services/file_dialog/file_dialog_types.h) · [Catalog](../src/controller/services/file_dialog/file_dialog_catalog.cpp)
+
+The native worker resolves and validates paths within the launch root. It
+checks the selected object and access mode, or the writable parent for a
+new destination. Workflow output folder targets also accept an as-yet uncreated
+directory tree. The worker applies ordinary settings paths, checks calibration
+against its captured source, and returns custom model paths to the initiating
+workflow for its selection edit. Cancellation settles the generation without
+applying a new path. [Directory operations](../src/controller/services/file_dialog/file_dialog_directory.cpp) · [Selection settlement](../src/controller/services/file_dialog/file_dialog_system.cpp)
+
+`FileDialogChanged` publishes the latest page. Completion and failure are
+critical events with terminal snapshots. Bootstrap, replies and events share
+one frontend reduction path. It ignores stale observations, checks the target
+and restores an active picker on reconnect. Iced owns the location, filename
+and new-folder drafts, Back history, focus and selection. [Snapshot and event types](../src/controller/services/file_dialog/file_dialog_system.h) · [Rust reduction](../src/frontend/iced/src/view_model/file_dialog.rs) · [Picker controls](gui-interaction.md#file-and-folder-selection)
 
 ## Live capture and frame geometry
 

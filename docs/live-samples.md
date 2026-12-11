@@ -27,13 +27,16 @@ the desktop sharing dialog to select a monitor.
 
 ## Choose what to save
 
-In **Samples**, choose a destination outside any existing Directory dataset.
-The default is `./live-samples/`. The [crop editor](gui-interaction.md#live-capture-and-analysis)
-saves capture sizes and offsets. With several inference crops, kept samples retain
-their bounding union and stitched training annotations; automatic per-crop negatives
-save only each selected crop. **Saved image size**
-controls the dimensions written to disk; display smoothing leaves training
-geometry unchanged.
+Under the viewer, open **Samples** and choose a destination outside any
+existing Directory dataset. The default is `./live-samples/`.
+**Saved image size** and **Resize geometry** set the dimensions and mapping
+written to disk. **Hold drawn frame**, **Keep** and **Refine in Annotation**
+sit beside the viewer's other image actions and remain available across editor
+tabs when their input is ready. The crop editor saves capture sizes and
+offsets. With several inference crops, kept samples retain their bounding
+union and stitched training annotations. Automatic per-crop negatives save
+each selected crop. Display smoothing preserves the original training geometry.
+[Crop editor](gui-interaction.md#live-capture-and-analysis)
 
 | Saved image size | Geometry used by the writer |
 | --- | --- |
@@ -53,7 +56,10 @@ remain inspectable. [Sample controls](../src/frontend/iced/src/view/live/samples
 ## Classes and regions
 
 **Classes** lists the admitted model catalog, including classes with no
-detections. Each named class inherits **Minimum model confidence**, initially 0.25,
+detections. A class summary shows its inherited or overridden confidence and,
+when a matching analyzed image is available, how many objects pass display
+rules. Select the summary to open its editor beneath that row. Each named
+class inherits **Minimum model confidence**, initially 0.25,
 until you set an override. **Maximum detections** keeps the highest model-score
 eligible objects of that class after region filtering and stitching across all crops;
 **0** means unlimited. An out-of-region object cannot consume a valid object's slot.

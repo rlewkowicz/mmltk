@@ -155,13 +155,22 @@ Smoothing uses recent observations of stitched objects and aligns their displaye
 boxes and masks. Original model geometry and confidence remain available for
 training and review.
 
-Rust/Iced provides responsive themed workflows, retained interaction state, and
-operation-local progress. The Train dashboard shows the active training or
-evaluation pass independently of the history selected for its charts. File and folder selection uses an Iced dialog with bounded pages of native filesystem entries.
-A bounded
-history in frontend memory retains warnings and errors across reconnects while
-preserving active work. Settings and Status remain reachable, and browser
-recovery remains available if Iced cannot render.
+Rust/Iced scales themed workspaces and their surrounding controls together
+across desktop widths. Each workflow retains its drafts and contextual editors
+and presents progress alongside the operation. Native viewers retain their
+image geometry and input mapping as controls reflow. Train shows the active
+training or evaluation pass independently of the source and charts selected
+for its dashboard.
+
+File and folder selection uses an Iced dialog over bounded pages of native
+filesystem entries. The file-dialog system enforces the launch scope and
+settles each selection. The foreground surface owns input and restores focus
+when it closes. Settings and Status remain accessible from the header. Status
+stays reachable across dialogs and retains a bounded in-memory history of
+warnings and errors across reconnects. Each notice
+identifies its source and reports the outcome of copying its details through
+the packaged application's clipboard. Browser recovery remains available if
+Iced cannot render.
 [Workflow behavior and artifacts](docs/rfdetr-workflows.md) and
 [GUI interaction](docs/gui-interaction.md) have their detailed references.
 

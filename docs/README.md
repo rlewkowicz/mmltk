@@ -8,7 +8,7 @@
 | --- | --- |
 | [Build](build.md) | Bootstrap, toolchains, packaging, generated files, and build/model caches |
 | [Commands](commands.md) | Wrapper, application CLI, process inspection, and model tooling |
-| [GUI inspection](gui-inspection.md) | PNG snapshots, Iced layout trees, control input and visual review |
+| [GUI inspection](gui-inspection.md) | Native window resizing, PNG snapshots, measured Iced layout, focus and control input |
 | [RF-DETR workflows](rfdetr-workflows.md) | Model selection, scratch/Transfer/Resume, [live pass counts and saved history](rfdetr-workflows.md#live-training-progress), evaluation, prediction and [deployment precision and calibration](rfdetr-workflows.md#deployment-precision) |
 | [Collect and review Live samples](live-samples.md) | Class confidence, background regions, image assists, holding a frame, automatic collection, and corrections in Annotation |
 | [Merging and continuation](model-merging.md) | Session formats, provenance, Resume, Transfer, averaging, and final selection |
@@ -19,8 +19,8 @@
 | --- | --- |
 | [Source ownership](architecture.md) | Systems, components, dependencies, and source locations |
 | [Reflection](reflection.md) | Canonical declarations, schema authoring, and native projections |
-| [Application wire](application-wire.md) | Generated Rust, protocol records, validation, and transport |
-| [GUI interaction](gui-interaction.md) | Iced controls, [Train augmentation](gui-interaction.md#augmentation-controls), [Explore export](gui-interaction.md#export-visible-classes), [Live devices, models and crops](gui-interaction.md#live-capture-and-analysis), viewers, and rendering |
+| [Application wire](application-wire.md) | Generated Rust, protocol records, [file-dialog observations](application-wire.md#file-dialog-observations), validation and transport |
+| [GUI interaction](gui-interaction.md) | Desktop layout and keyboard navigation, [file selection](gui-interaction.md#file-and-folder-selection), [Status](gui-interaction.md#session-status), [training charts](gui-interaction.md#training-dashboard), [Train augmentation](gui-interaction.md#augmentation-controls), [Explore export](gui-interaction.md#export-visible-classes) and [Live controls](gui-interaction.md#live-capture-and-analysis) |
 
 ## Data and backend systems
 

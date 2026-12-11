@@ -828,7 +828,7 @@ standalone evidence-audit cases also live in this executable.
 | --- | --- |
 | `workspace_wayland_retained` | One H2D: Dataset disclosures/input, real Cancel/restart, capacity growth, integer typing/paste, cached/held-miss gallery/detail returns, Detail-open resize both orientations, augmentation retention, fractional/wrapped/partial rows, wide/tall layouts, native labels/semantics, light/dark copy, Annotate layout/long lists, FPS, rapid changes, SIGINT |
 | `workspace_wayland_sparse` | One H2D: physical compiled slot IDs across holes, exact range editing, gallery/detail selection |
-| `workspace_wayland_workflows` | Separate H2D lifetimes cover Train/Validate/Predict/Export, video Pause/Resume/EOF/Stop, export cancellation, resized-canvas recovery, keypoints with video-device Live, and the [unattended screen profiles](#live-screen-capture). Screen DMA-BUF depends on hardware and scratch/Resume requires explicit encoder evidence. Each lifetime ends with SIGINT. |
+| `workspace_wayland_workflows` | Separate H2D lifetimes cover Train/Validate/Predict/Export, video Pause/Resume/EOF/Stop, export cancellation, resized-canvas recovery, [packaged clipboard access](#packaged-clipboard-access), keypoints with video-device Live and the [unattended screen profiles](#live-screen-capture). Screen DMA-BUF depends on hardware and scratch/Resume requires explicit encoder evidence. Each lifetime ends with SIGINT. |
 | `workspace_wayland_dpi` | One H2D, scale 1.5: Dataset fixtures, theme/copy, rapid changes |
 | `workspace_wayland_terminal` | Two H2D: real window close and abrupt peer loss after Annotation edit, completed draw, independent redraw |
 | `workspace_wayland_probe_recovery` | Four H2D: startup-latched allocation/reset/begin/end probe failures, exact-content recovery, final pixels/semantics |
@@ -839,7 +839,9 @@ standalone evidence-audit cases also live in this executable.
 Compatible scenarios reuse browsers. Startup-latched settings and destructive
 exits require separate lifetimes.
 Window-close uses lifecycle diagnostics without probes. Quiet scenarios retain
-real input pressure, typed control, settlement, and drawn readiness.
+real input pressure, typed control, settlement, and drawn readiness. The
+acceptance driver owns presentation-completion callbacks across frames even
+when reporting is disabled. Closing the driver retires its pending callbacks.
 Reopening waits for its submitted Open to settle and publish a new gallery frame
 before pointer selection.
 The recovery lifetime keeps one native host alive across two browser processes,
@@ -888,13 +890,22 @@ ordinary actions/viewers, sibling CLI, and product systems:
 | Workflow fixture | Real six-query detector calibrated against selected proposals to overlap captions; Validation FP32 matches calibration, Train still updates actual model. Native completion/caption cache alone proves no drawing |
 | Predict / outputs | Saving-control state, compiled/image samples, completed video, playable cancelled partial; disabled media/report leaves only empty `.mmltk-run-claim` with unchanged processing. [Failure records](logging.md#prediction-media-acceptance) distinguish invalid from missing evidence; native media tests own timestamps/audio/write faults/shortfall/crash-prefix recovery |
 | Explore return / layout | Direct Validate→Explore with paired ready-tile pixels. Rendered bounds place workflow Output cards and the Live GPU card at the top of their right columns, setup cards before actions, and Train's augmentation fields in their Advanced groups. Predict retains its saving controls. |
-| Charts | Browser pan/legend settles through expansion/grid/hide/reveal/navigation; wheel over plot/axes/legend with modifiers leaves camera unchanged. Train aspect selector present, Train native workspace/Validate aspect selector absent; sparse gaps stay gaps, axes/legend cannot replace curve pixels |
+| Charts | Populated chart tiles reflow into measured rows or columns while the selector stays open. Expansion, paging, grid wheel routing, pan, legend state and sparse curve pixels exercise the dashboard at its selected aspect. |
 | Gallery | Measured N/N+1/N rows, forward/reverse demand, exact cached cells, held visible miss, known pending selection/hover, drawn compiled identity before/after release. Native controlled fixtures separately establish disk/GPU priority |
 | Detail resize | Repeated layout changes each orientation while retaining gallery measurements; ordinary close requires reconciled viewport, paired atlas draw, ready/new lower rows. Temporary inline canvas sizes invoke normal observer and are restored |
 | Retained semantics | Exact original/derived detail draws and overlay labels; holds initial automatic Basic during original stages, then releases and uses ordinary derived actions. Square/wide/tall retain automatic Basic |
 | Integers | Five Explore controls: min/max instances, seed, first/last compiled index. Spinner edges, wheel suppression, invalid unsigned text, native persistence/restoration; seed typing/paste uses exact value above `2^53`. Digits advance across render frames; rapid resize does not repeat audit |
-| Annotate | Wide/narrow shared layout, Timeline in Advanced, page/horizontal scroll reachability, 32 objects/classes and wrapped final entries. Remeasure after scroll with whole-pixel tolerance; gestures retain full-image/visible-region geometry |
+| Annotate | Wide/narrow shared layout, Timeline in Advanced and independent scroll inside the object and class lists. The final entries in 32-row fixtures must be reachable with their wrapped labels. Gestures retain full-image/visible-region geometry. |
 | Status | Real overlay, bounded fixture notices: add/update/dismiss/overflow, long wrapping/selection/exact Copy, hover/Escape/reentry, keyboard/touch, themes/narrow/modal, shortcut isolation, pulse/reduced motion, hidden quietness. [Records](logging.md#rendered-ui-acceptance-evidence) join identity; fixtures are not native failures. Rust covers rendered right-click Copy/Select All and menu dismissal, reconnect/dedup/ack/stale delivery/clipboard |
+
+The `live-screen-masks` profile also requests native window widths of 1019,
+1020, 1500, 1920 and 2560 CSS pixels and the monitor's available width at scale
+one. It checks column proportions against the measured viewport, including
+when the compositor limits a request. It exercises all seven pages at 1020
+and 1500, Explore's nested lists and persisted order, and the fixed footer
+in a short Settings window. The `workflows` profile checks chart rows and
+columns with populated history at increased UI scale. Inspector snapshots use
+the `build/validation/ui-redesign/` directory. [Packaged session checks](../src/acceptance/tests/wayland/session.cpp) · [Working with snapshots](gui-inspection.md)
 
 The [keypoint driver](../src/frontend/iced/src/integration_control/workflows/keypoints.rs)
 also exercises dataset compilation, named-joint Explore/Annotate edits and saved
@@ -1115,19 +1126,34 @@ scratch/evidence must remain untouched. [Record definitions](logging.md#dataset-
 separate draw/caption/pixel/custody. These cases acquire no benchmark release and
 claim no production download throughput or full-release capacity.
 
-### Synthetic clipboard input
+### Packaged clipboard access
 
-The packaged harness sets `MMLTK_RUN_WORKSPACE_WAYLAND_INTEGRATION=1`.
-Firefox's existing exact-value gate allows synthetic acceptance input to use
-the DOM clipboard without transient user activation and the parent clipboard
-without confirmation. Both
-[Clipboard.cpp](../third_party/firefox/dom/events/Clipboard.cpp) and
-[nsBaseClipboard.cpp](../third_party/firefox/widget/nsBaseClipboard.cpp)
-apply that gate. The integer paste scenario still uses the rendered widget's
-ordinary paste shortcut and verifies the resulting native value. Normal GUI
-sessions retain ordinary clipboard permissions.
+Packaged Firefox uses the same principal check for DOM reads/writes and parent
+clipboard reads. It grants access to the browser system principal and the
+content principal for the exact running application origin. The browser host
+supplies that origin for each launch, including a replacement browser.
+[Principal check](../third_party/firefox/dom/base/nsContentUtils.cpp) · [DOM clipboard](../third_party/firefox/dom/events/Clipboard.cpp) · [Parent clipboard](../third_party/firefox/widget/nsBaseClipboard.cpp)
+
+```bash
+./mmltk --test workspace-wayland --headless-compositor -- workspace_wayland_workflows -c status-clipboard
+```
+
+This profile launches with the integration flag unset and an unrelated
+inherited origin. It provokes a real Explore failure, checks the compact
+Status row and its source, then verifies the exact title, two newlines and
+detail after mouse and keyboard Copy. It checks visible and accessible
+pending, failed and successful feedback, retries, and pastes the final
+text into an independent field. The integer paste case separately verifies
+the value accepted by a rendered numeric field. [Clipboard scenario](../src/acceptance/tests/wayland/session.cpp)
 
 ## GUI behavior and evidence ownership
+
+The native picker cases cover launch-root containment, paging, filters, hidden
+entries, file/folder modes, overwrite, cancellation and selection settlement.
+The Iced input cases exercise row navigation, in-flight edits, stale actions,
+focus restoration and nested scroll. The optional scratch/Resume workflow
+selects its output and model through the packaged picker.
+[Native directory and service cases](../src/controller/services/tests/application_services.test.cpp) · [Iced input cases](../src/frontend/iced/src/app/surface_input_tests.rs) · [Scratch/Resume driver](../src/frontend/iced/src/integration_control/workflows/scratch.rs)
 
 | Existing target | Evidence it owns |
 | --- | --- |

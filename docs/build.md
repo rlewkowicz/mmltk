@@ -232,7 +232,9 @@ Image and staged-output fingerprints govern reuse of the final runtime.
 
 The Ubuntu runtime base supplies GTK 3 and its
 `libcanberra-gtk3-module` and `packagekit-gtk3-module` packages for the
-packaged desktop. [Runtime package list](../docker/Dockerfile.runtime-base)
+packaged desktop. The browser bundle contains the Iced file picker and the
+native host contains its filesystem service. Clipboard permissions for the
+application origin are part of packaged Firefox. [Runtime package list](../docker/Dockerfile.runtime-base) · [File-dialog boundary](application-wire.md#file-dialog-observations) · [Clipboard acceptance](validation.md#packaged-clipboard-access)
 
 ONNX Runtime 1.27.1 is built by
 [Dockerfile.onnxruntime](../docker/Dockerfile.onnxruntime). Its

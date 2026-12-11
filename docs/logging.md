@@ -912,6 +912,7 @@ record UI interaction and pixels separately from physical resource custody:
 | `integration.status.notice`, `integration.status.stage` | Stable notice add/remove identity, bounded population, and completed fixture stages |
 | `integration.status.hover`, `integration.status.interaction`, `integration.status.latch` | Rendered hover boundary, explicit activation, and Escape/reentry behavior |
 | `integration.status.modal`, `integration.status.focus`, `integration.status.clipboard` | Modal availability, focus/input ownership, and exact clipboard result |
+| `integration.focus_reveal` | Target ID, measured bounds and scroll ancestors used to bring a focused control into view |
 | `integration.status.selection`, `integration.status.selection_readback` | Selectable complete text and actual selection/readback evidence |
 | `integration.status.exercise`, `integration.status.pulse`, `integration.status.visibility` | Rendered input exercise, visible pulse/reduced motion, and hidden-window quietness |
 | `integration.atlas_resize_measured`, `integration.atlas_resize` | Gallery measurements retained beneath Detail, then required/actual rows after each completed resized return |
@@ -1033,10 +1034,8 @@ tolerance of three intensity levels per channel.
 The native acceptance audit bounds retained Explore diagnostic snapshots at
 256 to accommodate admission and completion observations during numeric
 entry. This is evidence storage, not application ordering or graphics state.
-Clipboard acceptance and its opt-in permission gate are documented in
-[validation](validation.md#synthetic-clipboard-input). Enabled harness captures
-include Mozilla `Clipboard` and `WidgetClipboard` module logs alongside the
-existing graphics modules.
+Enabled harness captures include Mozilla `Clipboard` and `WidgetClipboard`
+module logs alongside the graphics modules. [Packaged clipboard acceptance](validation.md#packaged-clipboard-access)
 
 ### Canvas allocation and recovery
 

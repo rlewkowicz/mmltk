@@ -38,6 +38,7 @@ stop and join; systems retain admission, state, failures and events.
 | --- | --- |
 | [Settings](../src/controller/services/settings/settings_system.h) | Application preferences and mutation admission, including each workflow's model and display choices |
 | [Settings store](../src/controller/services/settings/settings_store.h) | Parsing, repair, revision admission and durable writes; `SettingsLocation` owns path bytes across worker calls |
+| [File dialog](../src/controller/services/file_dialog/file_dialog_system.cpp) | Admission against the declared target, scoped directory pages, selection, cancellation and settlement into Settings or the initiating model workflow |
 | [Dataset](../src/controller/subsystems/system/dataset_system.cpp) | Captured compile/inspect requests, cancellation and retained `ArtifactStore` runtime |
 | [Model](../src/controller/subsystems/system/model_system.cpp) | Selection identity, cancellable acquisition and verified detector or training-only encoder artifacts |
 | [Training](../src/controller/subsystems/train/training_system.cpp) | Sibling CLI via `TrainProcessClient`; history/Resume via `TrainRunStore` |
@@ -316,14 +317,26 @@ generated scalar identities with checked nested/array access, optional values
 and nonnumeric metadata. [Build generation](build.md#generated-bindings-and-dependency-maintenance)
 owns separate application/Firefox artifacts and invalidation.
 
-Shared frontend owners are page/workflow layout (`view/mod.rs`, `view/workflow/`),
-visual order (`view/navigation.rs`), typed numeric fields (`workflow/fields.rs`),
-retained disclosures (`shared/transition.rs`), fitted text (`shared/status_text.rs`)
-and Dataset progress (`train/dataset/progress.rs`). `view/metrics/` separates
-catalog, bounded history and retained plots; `train/progress.rs` displays native
-live facts. `view_model/notices.rs` owns session notices; `view/status.rs` owns
-focus, clipboard and display. [GUI interaction](gui-interaction.md) defines their
-behavior. Mouse records come from [canonical workspace input](../src/controller/contracts/workspace_input.h),
+Within [the Iced view tree](../src/frontend/iced/src/view), `workflow/` owns
+ordinary page proportions, model cards and typed numeric fields. `navigation.rs`
+orders the workflows. `shared/controls.rs` supplies responsive cells and inline
+editors, `shared/transition.rs` owns disclosure and `shared/status_text.rs`
+fits single-line values. `live/` and `annotation/` own distinct editors that
+use `shared/image_assist.rs` for common selection controls. `metrics.rs` places
+the measured chart tiles, and `metrics/` owns the catalog, bounded histories
+and retained plots. `train/progress.rs` and `train/dataset/progress.rs` present
+their respective operations.
+
+`view/modal.rs` admits input to the foreground surface and `view/shared/scroll.rs`
+reveals focused controls through their scroll ancestors. `view/file_dialog.rs`
+owns picker interaction over native observations. `view_model/notices.rs`
+owns the notice history and copy attempts. `view/status.rs` and its overlay
+and environment modules own popup interaction and the accessible controls.
+The browser server supplies the launch URL and exact application origin to
+the Firefox process owner, which retains them for browser replacement.
+[File-dialog boundary](application-wire.md#file-dialog-observations) · [GUI behavior](gui-interaction.md) · [Packaged clipboard](validation.md#packaged-clipboard-access)
+
+Mouse records come from [canonical workspace input](../src/controller/contracts/workspace_input.h),
 with Rust capture in `workspace_input.rs`, ordered retention in
 `transport_connection.rs`, and native queues in `presentation/workspace_input.h`.
 

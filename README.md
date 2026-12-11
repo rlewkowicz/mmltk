@@ -72,8 +72,10 @@ the published folder as a Directory dataset. [Collect and review Live samples](d
 The RF-DETR catalog includes detection, segmentation, and keypoint models.
 Train, Validate, Predict, and Export share model preparation, output selection,
 and per-workflow GPU choices. Auto Output creates a new run at Start; a manual
-Train destination can also load saved charts. Status retains selectable warnings
-and errors with Copy and Dismiss.
+Train destination can also load saved charts. Use **Choose preset** to browse
+the model catalog or open the file picker for custom weights. Status shows
+which workflow or service reported a warning or error. Use **Copy details**
+to copy it or **Dismiss** to remove it. [Workspace controls](docs/gui-interaction.md#workflow-layout-and-navigation)
 
 Train requires training and validation data; final-test data is optional.
 **From scratch** uses a pretrained base encoder with new RF-DETR detector weights

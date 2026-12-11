@@ -86,6 +86,14 @@ real UI interactions: normal handlers, persistence and operation admission apply
 An empty Status control deliberately has no popup; Settings is a useful
 unconditional control for checking input delivery.
 
+For a desktop-width comparison, save the initial `viewport` and `scale` from
+`layout`, then use `./mmltk --gui-inspect resize --width 1020 --height 800`.
+Use its measured CSS dimensions for the next snapshot. Compare the viewer,
+column proportions and control visibility, then restore the original dimensions.
+Use Tab or Shift+Tab through nested lists and inspect both focus and visible
+bounds. A zero-height disclosure or a control under a modal can appear in a
+layout report while the foreground owns input. [Viewport and input reference](docs/gui-inspection.md#layout-and-input)
+
 For programmatic inspection, `script` takes a file containing a JavaScript
 **function body**, whose return value is printed as JSON. It can return a Promise:
 
@@ -188,8 +196,11 @@ focused selections, not a replacement for an active action plan's validation:
 
 The last command uses an unattended NVIDIA Wayland monitor fixture and checks
 Live masks plus actual inspector input/snapshots. It retains
-`build/validation/gui-inspector.{png,layout.json,html}`. Inspect that PNG as well
-as the test result. Query its associated evidence with:
+`build/validation/gui-inspector.{png,layout.json,html}` and desktop-width
+captures. Inspect the relevant PNG with its measured layout. For a Status
+Copy issue, the [packaged clipboard case](docs/validation.md#packaged-clipboard-access)
+checks the exact pasted text and the visible and accessible button feedback.
+Query the associated evidence with:
 
 ```bash
 ./mmltk --logs --family latest-wayland-test --triage

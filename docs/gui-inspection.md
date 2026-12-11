@@ -36,10 +36,13 @@ fonts and widgets without operation callbacks are not synthesized. Input values
 are omitted because the operation API does not distinguish password fields.
 Inspect the screenshot and the owning Rust component for styling details.
 
-`bounds` are Iced logical coordinates after scroll translation; `css` and
-`visible` are CSS viewport coordinates. All input commands target the visible
-intersection of the requested control. Offscreen controls must be scrolled into
-view first. Coordinate input also supports controls without IDs.
+`bounds` are Iced logical coordinates after ancestor scroll offsets. `css`
+maps those bounds into CSS pixels. `visible` additionally clips to the
+enclosing scrollers. Input by ID targets the center of the intersection with
+the actual viewport. A collapsed disclosure can expose a zero-height layout
+boundary. Covered page and modal controls can also report geometry, while
+only the foreground surface accepts input. Scroll the owning list or pane to
+reach an offscreen row. Coordinate input also supports controls without IDs.
 
 ```sh
 ./mmltk --gui-inspect click --id navigation.status
@@ -65,6 +68,19 @@ request can recover.
 
 ## Visual review
 
+```sh
+./mmltk --gui-inspect resize --width 1020 --height 800
+./mmltk --gui-inspect snapshot --out build/validation/gui/desktop-minimum
+```
+
+`resize` requests a content viewport in CSS pixels and prints the measured
+width and height after painting. Each dimension accepts 1–8192 pixels, up to
+16,777,216 pixels total. The compositor can limit the request. Record
+the original viewport and use the returned extent, UI `scale` and `canvas`
+bounds to compare logical widths. Check the full viewer as well as its
+surrounding controls at the desktop minimum and on a wide display. Restore
+the original viewport after the comparison.
+
 Capture the state of interest, inspect its PNG and layout report, edit the owning
 Rust/Iced component, then rebuild through `./mmltk --build`. Compare captures at
 the same viewport, scale and scroll position. Check clipping, alignment, spacing,
@@ -79,7 +95,7 @@ The [host](../src/frontend/iced/src/gui_inspector_host.sys.mjs) owns the bounded
 nonblocking loopback connection and compositor screenshots; its
 [content actor](../src/frontend/iced/src/gui_inspector_actor.sys.mjs) owns input
 and page-script execution. These modules load only when inspection is enabled.
-The existing `browser-app` suite covers traversal/bridge lifetime, and the
-`workspace-wayland` `live-screen-masks` case exercises the native client against
-the packaged application, retaining a PNG/layout/HTML report under
-`build/validation/gui-inspector.*`.
+The `browser-app` suite covers traversal and bridge lifetime. Packaged Wayland
+cases use the inspector for populated Live/Explore widths, chart tiles,
+Settings in a short viewport and the actual Status Copy result. The mask case
+keeps its `build/validation/gui-inspector.*` report. [Desktop geometry and capture locations](validation.md#packaged-wayland-acceptance) · [Clipboard case](validation.md#packaged-clipboard-access)

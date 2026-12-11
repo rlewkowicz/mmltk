@@ -20,34 +20,69 @@ Destination pages select foreground sources. Validate→Explore restores Explore
 even when Validation later updates. Upscale requests survive only for their
 owning destination viewer. Dataset readiness does not imply drawable readiness.
 
-The [page canvas](../src/frontend/iced/src/view/mod.rs) is at least 1020 logical
-pixels wide, centers content up to 1500, and scrolls horizontally below that
-minimum with reserved scrollbar space. Ordinary pages have one vertical scroller;
-Explore owns its gallery/sidebar scrollers. The [workflow compositor](../src/frontend/iced/src/view/workflow/mod.rs)
-uses 19% setup, 62% workspace/Advanced, 19% tools/status. Annotate shares it:
+The desktop canvas uses the available width with a minimum of 1020 logical
+pixels. Below that width the page scrolls horizontally and the header remains
+in the viewport. Ordinary pages use a shared vertical page scroller and
+allocate 19% to setup, 62% to the workspace and Advanced controls, and 19%
+to tools and status. Cards reflow their controls within those columns.
+Explore keeps two 12 px gaps. Up to 1500 logical pixels
+its sidebars are 280 and 300 px wide. Above 1500 all three panes grow in the
+same proportions as at 1500. The gallery and both sidebars scroll independently.
+[Page canvas](../src/frontend/iced/src/view/mod.rs) · [Workflow columns](../src/frontend/iced/src/view/workflow/mod.rs) · [Explore panes](../src/frontend/iced/src/view/explore.rs)
 
-| Setup | Center | Tools/status |
-| --- | --- | --- |
-| Source, output, Open, Save annotations | Viewer; Advanced Timeline below | Tools, objects/classes, edits, operation progress, Stop |
+On Annotate, the left column shows the source, output, document Open and Save
+actions, and object list. Drawing tools, Undo/Redo and Hold sit below the canvas.
+Timeline and the held-sample review editor follow in the center. **Object properties**
+on the right shows the class for new objects, applicable shape and mask edits,
+document status and Stop. The object and class lists each scroll within
+196 logical pixels. Selecting a row leaves the canvas at the chosen aspect.
+[Annotation composition](../src/frontend/iced/src/view/annotation.rs)
 
-Annotation lists/long labels remain in the right column and grow with page
-content, without nested object/class inspectors or a compact alternative.
-Viewer/editor identities survive ordinary layout and native updates.
+Tab and Shift+Tab move through eligible controls and reveal the focused
+control through its enclosing scroll panes. This works from numeric fields
+and in nested class lists. Buttons and choices support keyboard activation.
+Opening Settings, its reset confirmation, the file picker or Status gives
+that foreground surface input and leaves the covered controls mounted. Status
+stays in the modal Tab cycle. Closing restores eligible focus. In short
+windows the Settings preferences scroll while Reset, save status and Close
+stay in the footer.
+[Foreground input](../src/frontend/iced/src/view/modal.rs) · [Focus reveal](../src/frontend/iced/src/view/shared/scroll.rs) · [Settings](../src/frontend/iced/src/view/settings.rs)
+
+### File and folder selection
+
+**Browse** opens the Iced file picker at its native launch root. The packaged
+GUI shows the mounted host filesystem using familiar absolute paths. Use
+**Location** and **Go**, a folder row, **Back**, **Up**, or the breadcrumbs
+to navigate. Folders appear first, with names sorted within each group.
+**Previous** and **Next** page through long directories. **Show hidden** includes
+dotfiles. File pickers can show the target's filter or **All files**.
+
+Select a file row or type a filename, then choose **Open** or **Save**. An
+empty **Folder or path** selects the current directory with **Select folder**.
+**New folder** reveals a name field. **Create** makes and opens that child
+directory. Saving to an existing file asks for **Replace**. With a list row
+focused, Up/Down moves and reveals the selection within the page and Enter
+opens the folder or selects the file.
+Escape or **Cancel** withdraws the picker. A browsing error appears in the
+dialog so the location or name can be corrected. New edits made while a request
+is in flight survive its reply. [Picker component](../src/frontend/iced/src/view/file_dialog.rs) · [Native selection and settlement](application-wire.md#file-dialog-observations)
 
 ## Training, validation, and prediction
 
 Train/Validate/Predict/Export place **Output** then **GPU** at right, setup/primary
-action at left. [Workflow reference](rfdetr-workflows.md) owns weights, inputs,
-reservations, metrics, artifacts and continuation. Shared weights controls provide
-direct custom-file selection, preparation and cancellation, without manual
-backend-kind/Class layout.
+action at left. The model card identifies the selected preset or artifact,
+shows its task when known and reports preparation state. **Choose preset**
+opens the workflow's catalog in a responsive grid. **Hide presets** folds it
+away. **Custom Weights** opens the
+file picker directly, labeled **Custom artifact** on Live. The chooser state
+belongs to each workflow and survives ordinary settings updates. [Model card](../src/frontend/iced/src/view/workflow/model_card.rs) · [Workflow inputs, artifacts and continuation](rfdetr-workflows.md)
 
 | Page | Controls/workspace |
 | --- | --- |
 | Train | Aspect-selected dashboard and separate live progress; Dataset inference/manual split fields with independent optional test; From scratch and Transfer/Resume; saved Output history; Advanced EMA, augmentation/perceptual, lanes/recipes |
-| Validate | Open Dataset override or inherited validation split; fixed metrics/preview workspace |
+| Validate | Dataset override or inherited validation split, with metrics and retained previews in a fixed-aspect workspace |
 | Predict | Compiled/image/video sources; image-only RGB resize; threshold/aspect; video Pause/Resume/Stop; batch one, no batch field; source-specific saving disclosures retain choices |
-| Export | Independent ONNX/TensorRT output checkboxes, a required Deployment card and a choice of weights or floating ONNX input |
+| Export | Independent ONNX/TensorRT outputs, Deployment settings, weights or floating ONNX input, and an **Advanced ONNX settings** disclosure |
 
 Train/Validate/Predict hide H2D/NUMA controls while retaining native/generated
 settings; Explore keeps loading controls. An explicit primary action retains
@@ -123,10 +158,11 @@ preparation until admitted facts arrive; stale drafts/membership show **Updating
 Validation distinguishes configured/admitted capacity. Rust does not duplicate
 formulas. Independent/periodic modes display their experimental limitation.
 
-Recipe scope chooses globals/stable model ID. New models copy settled globals;
-existing models retain overrides through mode changes. Model scope adds seed and
-soup coefficient. Selecting a preset or custom weights populates Train
-controls from [catalog training defaults](rfdetr-training.md#recipes-and-schedules).
+Open **Model recipe and optimizer** to choose the global recipe or a stable
+model ID. New models copy settled globals. Existing models retain overrides
+through mode changes. Model scope adds seed and soup coefficient. Selecting
+a preset or custom weights populates Train controls from the catalog.
+[Training defaults](rfdetr-training.md#recipes-and-schedules)
 AdamW/Muon/SGD use generated defaults; switching optimizer
 preserves explicit overrides. **Use optimizer defaults** clears only that scope,
 preserving optimizer. Native policy determines Step/Cosine/Ultralytics linear
@@ -200,8 +236,10 @@ preparation and execution use the settled selection. [GPU card](../src/frontend/
 
 ### Dataset compilation controls
 
-Dataset exposes Stretch/Letterbox geometry and **Resize method**:
-AVIR, Perceptual downscaling, PyTorch bilinear, PyTorch bilinear + antialias.
+Open **Compilation settings** in the Dataset card to edit inputs, splits and
+resize settings. When folded, it summarizes the compiled directory or Train
+split. Dataset offers Stretch/Letterbox geometry. **Resize method** selects
+AVIR, Perceptual downscaling, PyTorch bilinear, or PyTorch bilinear + antialias.
 The group edits method/perceptual settings together; [data reference](datasets.md#rgb-resampling-methods)
 owns native semantics/defaults. Predict Image file offers AVIR/two PyTorch methods,
 retaining choice across source switches. Rust owns labels, native declarations
@@ -300,7 +338,7 @@ Rate labels use up to two decimal places; capture keeps the exact fraction.
 With no advertised source rate, **Source controlled** and the custom cap
 remain available.
 
-In **Pretrained model**, choose a preset or **Custom artifact**, then select
+In **Pretrained model**, open **Choose preset** or **Custom artifact**, then select
 **Native**, **ONNX** or **TensorRT** (the default) and turn on **Enable model**.
 ONNX and TensorRT show **Precision** below the engine selector; weights default
 to **FP16**. Changing precision prepares or reuses the corresponding cached
@@ -339,8 +377,12 @@ The current analysis interface admits up to 16 regions within receiver capacity.
 **Boxes** and **Skeletons** remain visible below the workspace and independently
 control overlays during capture. Keypoint models also expose **Joint
 uncertainty**. Overlay changes preserve the original candidates and clean
-pixels. Use **Classes**, **Regions**, **Assist** and **Samples** to inspect
-proposals, preview policy changes, hold a frame and publish training data.
+pixels. Hold and image actions sit with the viewer. Below it, **Classes**,
+**Regions**, **Assist** and **Samples** share the center column. Select a class,
+region or assist layer to open its properties beneath the selected row of
+summaries. **Samples** groups the destination, saved geometry, collection
+actions and receipts. The native viewer keeps its selected aspect as the
+controls reflow. [Sample editing and publication](live-samples.md)
 
 Wheel zoom in Live stays centered on the pointer and persists, together with
 right-drag pan, across incoming frames, overlay edits and Hold/Resume. Zoom ranges
@@ -452,19 +494,26 @@ changing focus target.
 
 Click/key/touch toggles. Hover opens across trigger/gap/panel; leaving closes a
 hover-opened panel. Explicit close/Escape inside latches closed until leave/
-reentry or activation. Root-overlay placement avoids page/sidebar clipping;
-width is bounded by 60% of page/viewport with 12 px margins, rows scroll. Complete
-selectable read-only title/detail text wraps; Copy emits title, two newlines,
-detail exactly. Right-clicking detail text opens **Copy** and **Select All**.
+reentry or activation. The panel uses the trigger's measured position and fits
+its rows. Width is at most 60% of the viewport and 720 logical pixels. Rows
+scroll within the available height, up to 600 px, with 12 px outer margins.
+Each row shows its source, severity, title and wrapping, selectable detail.
+Accessible row controls expose the same source, severity, title and detail.
+**Copy details** writes the title, two newlines and the complete detail. The
+button reports **Copying…**, then **Copied** or **Copy failed**. A failed copy
+can be retried on the same row. **Dismiss** removes that notice.
+Right-clicking detail text opens **Copy** and **Select All**.
 The menu copies the selection, or the complete detail when nothing is selected;
 the text remains read-only. Escape dismisses the menu first; clicking outside
-the menu also dismisses it. Rows support Dismiss, without clear-all.
+the menu also dismisses it.
 
 Status remains available over file dialogs while navigation is disabled.
 It captures pointer/scroll/keyboard so underlying pages/modals/viewers/shortcuts
 cannot act. Focus traverses eligible panel controls; restoration checks ownership,
-including delayed annotation replies. Clipboard completion is checked by notice,
-content version and copy attempt.
+including delayed annotation replies. A clipboard completion updates only its
+own notice, content version and copy attempt. Packaged Firefox gives the
+application page clipboard read/write access using the exact origin supplied
+by the browser host at launch. [Clipboard policy and acceptance](validation.md#packaged-clipboard-access)
 
 [NoticeStore](../src/frontend/iced/src/view_model/notices.rs) retains 128 ordinary
 notices plus overflow in memory. Typed sources include native/transport/dialog/
@@ -500,8 +549,10 @@ splits/size/progress, custom weights, Export Advanced, Predict saving and diagno
 
 Drawing/input share reveal and scroller clips. Closing disables input immediately,
 retires gestures without activation, releases hidden/partial focus and exposes
-only eligible controls to traversal/operations. Popups require full reveal;
-offscreen pressed controls still receive release cleanup. Only visible motion redraws.
+only eligible controls to traversal/operations. A collapsed disclosure can still
+report its zero-height layout boundary. Its fields become keyboard and pointer
+targets only within the revealed area. Popups require full reveal and offscreen
+pressed controls still receive release cleanup. Only visible motion redraws.
 
 [Section dividers](../src/frontend/iced/src/view/shared.rs) are centered 1 px lines
 at 75% width in theme outline color, with 4 px above/below (9 px total). Dataset
@@ -511,9 +562,10 @@ extra boundary spacing; Advanced uses the spacing specified above.
 ## Compact operational text
 
 [Status text](../src/frontend/iced/src/view/shared/status_text.rs) fits ordinary
-status/progress/paths on one line, reducing by 0.5 px to minimum 8, then ellipsizing.
-Short text never grows. Hover exposes original; display replaces line breaks
-with spacing while selection/copy retain them. Colors/widget identity survive.
+status, progress and paths on one line. It can tighten by at most 2 px, in
+0.5 px steps, down to 12 px or the user's smaller starting size. Further
+overflow uses an ellipsis. Hover exposes the original text. Display replaces
+line breaks with spacing while selection and copy retain them.
 Headings/help/fields/tables/Status notices retain ordinary wrapping.
 Bounded binary search caches content/width/normal size/font/scale; intrinsic and
 finite layouts retain separate sizes, toolbars separate paragraphs. Unchanged
@@ -541,10 +593,14 @@ no per-frame mesh, native field or polling. Settled/hidden buttons stop redraws.
 
 ## Validation workspace and shared viewer
 
-Validate's center is fixed 16:9 regardless of other pages' aspect. Equal 8:9
-halves contain twelve [COCO summaries](rfdetr-workflows.md#evaluation-metrics-and-retained-samples)
-and a non-scrolling 2×3 atlas with 4:3 cells/explicit empties. Metrics/Validation
-Preview share a heading strip matching aspect-selector height. Atlas uses shared
+Validate's center is fixed at 16:9 regardless of other pages' aspect. Equal 8:9
+halves contain the COCO metrics table and a non-scrolling 2×3 atlas with
+4:3 cells and explicit empty slots. Once results arrive, recall rows show the
+actual detection cap for each populated metric column. Before then, a single
+recall row reserves space. [COCO summaries](rfdetr-workflows.md#evaluation-metrics-and-retained-samples) · [Table rows](../src/frontend/iced/src/view/validate/results.rs)
+
+**Metrics** and **Validation Preview** share a heading strip matching the
+aspect-selector height. The atlas uses shared
 containment/padding/border/spacing/hits, preserving source aspect; sample ownership
 stays Validation-local. Capture continues during detail; closing returns to retained
 population. [Sample retention](rfdetr-workflows.md#evaluation-metrics-and-retained-samples)
@@ -620,31 +676,35 @@ validates before replacing the editable document.
 
 ## Training dashboard
 
-Charts fit center width/body height and selected aspect: default 16:9, also 9:16,
-4:3, 3:2, 1:1, 16:10, without internal scroll. Title click expands within that
-region; Back restores grid, preserving sidebars/progress. **Charts** selects:
+Charts fit the measured plot width, available height and selected aspect.
+The aspect defaults to 16:9 and also offers 9:16, 4:3, 3:2, 1:1 and 16:10.
+The source selector identifies the live or saved history and its selected
+model and weight trajectory. **Charts** shows the selected count. **Plot
+settings** holds the axis and sampling controls. Opening a selector leaves
+the plot's aspect intact.
 
-| Initial | Additional |
+| Charts group | Available tiles |
 | --- | --- |
-| Training loss | Loss components |
-| AP50 | AP75 |
-| AP50:95 | Class/cardinality errors |
-| Average recall | Mask metrics |
-| Precision/recall/F1 | Area breakdowns |
-| Learning rates | Images/second; GPU utilization/memory/temperature |
+| Training | Loss (epoch mean), learning rates, class/cardinality errors |
+| Evaluation | AP, average recall, precision/recall/F1, area breakdowns |
+| Performance | Epoch-average images/second, plus one GPU tile for utilization, memory and temperature |
 
-Reset restores six main selections and closes expansion; no selections/no data
-have explicit empty/waiting views. Joint losses and OKS metrics join generated
-task-aware series. AR labels use actual caps; unavailable mask/area/sensor values
-leave gaps. Tooltips use four significant figures/scientific notation without
-changing coordinates. Sources select model/weight or synchronized trajectories;
-live/saved state remains independent. Selected output shows method/path/ingredients/
-validation separately from curves; [history](rfdetr-workflows.md#saved-history-and-plots)
-owns identity/defaults/sparse observations.
+**Reset to main charts** restores loss, learning rates, AP, average recall and
+precision/recall/F1 and returns to the grid. Tiles use one or two columns and
+as many rows as the plot can accommodate. Numbered **Chart pages** expose
+the remaining selected tiles.
+Activating a tile title expands it within the same plot. **Back to charts**
+returns to the grid. Empty history, an empty selection, and a metric awaiting
+validation have distinct messages. Loss components and task-specific box, mask
+and keypoint scores share their corresponding charts. AR labels use actual
+caps. Unavailable measurements leave gaps. Tooltips use four significant figures
+or scientific notation. Selected output shows its method, path, ingredients and
+validation independently of the curves. [Chart catalog](../src/frontend/iced/src/view/metrics/catalog.rs) · [History and sources](rfdetr-workflows.md#saved-history-and-plots)
 
-Epoch axis defaults on with fractional live positions; off uses global optimizer
-steps. Log loss scale affects training loss/components only; no validation-loss
-curve. Throughput is epoch-average; GPU units are %, GiB and °C. A loss-scale
+The horizontal axis defaults to epoch with fractional live positions and can
+switch to optimizer steps. Short vertical labels leave room for ticks. The loss
+heading identifies epoch means, throughput uses images/second, and GPU legend
+entries give %, GiB or °C. Log scale applies to loss. A loss-scale
 change preserves non-loss cameras/legends/geometry, including hidden/saved views;
 reapplying the same value does not invalidate. Preparation keys retain effective
 per-chart scale.
@@ -682,10 +742,10 @@ Seeds/index inputs preserve exact u64/range policy. Compiled ranges address
 physical IDs through `slot_count−1`, not eligible `image_count−1`; filters/
 navigation skip holes.
 
-Unavailable mutation disables callbacks without remounting, preserving focus
-through admission. Explore borrows submitted drafts or ready snapshots; only
-editing allocates requests. Class checklists derive membership once per list,
-retaining All/None/Subset without per-row vector scans.
+Explore presents submitted drafts or ready snapshots. Its sample filter
+controls retain their drafts and keyboard focus as the pending and committed
+summaries change. Class checklists derive membership once per list, retaining
+All/None/Subset without per-row vector scans.
 
 Vendored NumberInput retains child text/modifier trees through diff/layout and
 row/column padding changes. Incomplete/equivalent spellings (empty text, `0.`, `0.40`) survive
@@ -875,6 +935,14 @@ Live rate controls capture/consumption; Firefox queue/swapchain/compositor/Wayla
 controls display. Reuse adds no intentional frame delay or hard one-frame promise.
 
 ## Explore gallery and displayed geometry
+
+**Dataset & filters** contains the source, included classes, sample filters,
+order and compiled index range. **Show loading options** reveals loader
+settings. **Dataset details** contains the visible classes, export summary,
+current export and optional **Show render details**. The two class checklists
+have independent scroll and All/None controls. Included classes select images.
+Visible classes select overlays and the objects eligible for export.
+[Dataset and filters](../src/frontend/iced/src/view/explore/dataset.rs) · [Dataset details](../src/frontend/iced/src/view/explore/details.rs)
 
 Stop is available during opening/open/Detail, cancels/closes and retires resources
 after reads, then returns **Waiting for a dataset** with saved settings. Detail

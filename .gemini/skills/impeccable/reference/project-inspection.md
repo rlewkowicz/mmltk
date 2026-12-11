@@ -34,6 +34,8 @@ When `./mmltk` and the repository-root `SKILL.md` describe `mmltk-gui-debug`, re
 
 The snapshot creates PNG, layout JSON and interactive HTML evidence. Open the PNG with the available image viewer. Use `script --script FILE` for bounded summaries of `window.mmltkInspector.layout()`, not to bypass product state ownership. Run diagnostics through the wrapper and query logs with `./mmltk --logs` before searching raw logs.
 
+For a desktop comparison, save the original viewport and UI scale. Use `./mmltk --gui-inspect resize --width 1020 --height 800` and a wider size appropriate to the display. Record the returned dimensions after the compositor responds and restore the original viewport afterward. Compare the populated viewer, surrounding columns and reachable controls. Inspect focus and ancestor clipping after keyboard traversal, especially in a scrolled list or when a modal closes. [Repository viewport and input reference](../../../../docs/gui-inspection.md#layout-and-input)
+
 The default endpoint is loopback port 2828; use the documented `--port` option for another endpoint. An authorized fresh launch uses `MMLTK_GUI_INSPECT_PORT=2828 ./mmltk --gui`; this replaces the checkout's GUI session.
 
 Store critique reports under `build/validation/` when AGENTS.md requires it; do not create the normal `.impeccable/critique/` archive in that case. For an application-wide review, retain a coverage matrix naming workflow, state, capture, finding and source owner. Keep common widgets, styling and layout primitives shared while retaining each workflow's interaction and native domain ownership.

@@ -169,8 +169,9 @@ float output; invalid uncertainty remains unavailable rather than fabricated.
 
 ## Shared weights selection
 
-The **RF-DETR Weights** card provides presets, **Custom Weights**, selected path,
-preparation and cancellation. Supported custom selections are:
+The model card shows the current selection. Use **Choose preset** for the
+catalog or choose a custom file through the application picker. Preparation
+and cancellation stay with the workflow. [Model controls](gui-interaction.md#training-validation-and-prediction)
 
 | Workflow | Inputs |
 | --- | --- |
@@ -185,9 +186,8 @@ selection clears an unrelated descriptor; CLI/native descriptor routes remain.
 Only Train exposes From scratch and Transfer/Resume. From scratch keeps canonical
 preset selection; selecting a custom artifact turns scratch off and uses
 [checkpoint continuation](#checkpoints-and-continuation).
-Choosing a custom file applies it immediately, without a confirmation dialog.
-Selection and preparation are shared behavior with independent workflow widget
-identities.
+Confirming the file in the picker applies it to the initiating workflow.
+Selection and preparation use independent workflow widget identities.
 Failures enter [session Status](gui-interaction.md#session-status).
 
 Live presents this selection in its **Pretrained model** card. Native runs
