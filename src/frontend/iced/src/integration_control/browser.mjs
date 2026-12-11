@@ -18,7 +18,7 @@ export function mmltkIntegrationDriver(enabled) {
     return;
   }
   integrationDriver ??= {integrationFullscreenSettled:false, integrationAnnotationPointerEnd:null,
-    pendingSurfaceClick:undefined, readySurface:undefined, completions:new Set()};
+    pendingSurfaceClick:undefined, readySurface:undefined, completions:undefined};
 }
 
 export function mmltkIntegrationInitialize(enabled) {
@@ -121,10 +121,10 @@ function integrationCompletion(callback, owner = integrationState) {
   const complete = (outcome, first = 0, second = 0) => {
     if (!pending) return;
     pending = false;
-    owner?.completions.delete(complete);
+    owner?.completions?.delete(complete);
     callback(outcome, first, second);
   };
-  if (owner) owner.completions.add(complete);
+  if (owner) (owner.completions ??= new Set()).add(complete);
   else complete('invalidated', 0, 0);
   return complete;
 }

@@ -2844,6 +2844,9 @@ export VK_DRIVER_FILES="${browser_test_icds}"
 export WGPU_BACKEND=vulkan
 )MMLTK" + tool_shell(Command::configure_cmake_graph) +
                               R"MMLTK( gui "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" )MMLTK" + configuration + R"MMLTK(
+# Keep the NVIDIA ICD and its initial-exec TLS loaded across headless device
+# lifetimes; repeated dlopen/dlclose after test threads start exhausts static TLS.
+LD_PRELOAD="libGLX_nvidia.so.0${LD_PRELOAD:+:${LD_PRELOAD}}" \
 cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS}" --target mmltk_frontend_iced_tests
 )MMLTK" + tool_shell(Command::check_toolchain_invariants) +
                               R"MMLTK( --repo-root /workspace --build-dir "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui"
