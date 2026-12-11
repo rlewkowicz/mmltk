@@ -148,6 +148,24 @@ where
         self
     }
 
+    fn selected_index(&self) -> Option<usize> {
+        let selected: &T = self.selected.as_ref()?.borrow();
+        self.options.borrow().iter().position(|option| option == selected)
+    }
+
+    fn option_key(&self, index: Option<usize>) -> Option<Id> {
+        let identify = self.option_id.as_ref()?;
+        Some(identify(self.options.borrow().get(index?)?))
+    }
+
+    fn highlight(&self, state: &mut State<Renderer::Paragraph>, index: Option<usize>) {
+        state.hovered_option = index;
+        state.menu.highlighted_id = self.option_key(index);
+        if self.id.is_some() {
+            state.menu.reveal(index);
+        }
+    }
+
         pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = Some(placeholder.into());
         self
@@ -266,9 +284,12 @@ where
 
     fn diff(&mut self, tree: &mut Tree) {
         let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
-        if state.focus.reconcile(&self.id, self.on_select.is_some()) || self.on_select.is_none() {
+        if state.focus.reconcile(&self.id, self.on_select.is_some())
+            || self.on_select.is_none()
+            || (state.is_open && state.menu.highlighted_id != self.option_key(state.hovered_option))
+        {
             state.is_open = false;
-            state.hovered_option = None;
+            self.highlight(state, None);
         }
     }
 
@@ -359,16 +380,20 @@ where
                                 state.is_open = false;
                             } else {
                                 state.is_open = true;
-                                state.hovered_option = options.iter().position(|option| Some(option) == self.selected.as_ref().map(Borrow::borrow)).or(Some(0));
-                                state.menu.reveal(state.hovered_option);
+                                let initial = self.selected_index().or_else(|| (!options.is_empty()).then_some(0));
+                                self.highlight(state, initial);
                                 if let Some(message) = &self.on_open { shell.publish(message.clone()); }
                             }
                         }
                         Named::ArrowDown | Named::ArrowUp if state.is_open && !options.is_empty() => {
                             let last = options.len() - 1;
                             let current = state.hovered_option.unwrap_or(0).min(last);
-                            state.hovered_option = Some(if *key == Named::ArrowDown { (current + 1).min(last) } else { current.saturating_sub(1) });
-                            state.menu.reveal(state.hovered_option);
+                            let next = if *key == Named::ArrowDown {
+                                (current + 1).min(last)
+                            } else {
+                                current.saturating_sub(1)
+                            };
+                            self.highlight(state, Some(next));
                         }
                         Named::Escape if state.is_open => {
                             state.is_open = false;
@@ -398,18 +423,8 @@ where
 
                     shell.capture_event();
                 } else if self.on_select.is_some() && cursor.is_over(layout.bounds()) && cursor.is_over(*viewport) {
-                    let selected = self.selected.as_ref().map(Borrow::borrow);
-
                     state.is_open = true;
-                    state.hovered_option = self
-                        .options
-                        .borrow()
-                        .iter()
-                        .position(|option| Some(option) == selected);
-
-                    if self.id.is_some() {
-                        state.menu.reveal(state.hovered_option);
-                    }
+                    self.highlight(state, self.selected_index());
                     if let Some(on_open) = &self.on_open {
                         shell.publish(on_open.clone());
                     }

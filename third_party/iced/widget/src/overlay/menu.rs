@@ -135,6 +135,7 @@ where
 #[derive(Debug)]
 pub struct State {
     reveal: Option<usize>,
+    pub(crate) highlighted_id: Option<Id>,
     tree: Tree,
 }
 
@@ -148,6 +149,7 @@ impl State {
         Self {
             tree: Tree::empty(),
             reveal: None,
+            highlighted_id: None,
         }
     }
 }
@@ -213,6 +215,7 @@ where
             options,
             option_id,
             hovered_option,
+            highlighted_id: &mut state.highlighted_id,
             to_string,
             on_selected,
             on_option_hovered,
@@ -392,6 +395,7 @@ where
     options: &'a [T],
     option_id: Option<&'a (dyn Fn(&T) -> Id + 'a)>,
     hovered_option: &'a mut Option<usize>,
+    highlighted_id: &'a mut Option<Id>,
     to_string: &'a dyn Fn(&T) -> String,
     on_selected: Box<dyn FnMut(T) -> Message + 'a>,
     on_option_hovered: Option<&'a dyn Fn(T) -> Message>,
@@ -489,6 +493,8 @@ where
             | Event::Touch(touch::Event::FingerPressed { .. }) => {
                 if let Some(index) = hit() {
                     shell.publish((self.on_selected)(self.options[index].clone()));
+                    shell.invalidate_layout_with(crate::core::shell::Diff::Overlay);
+                    shell.request_redraw();
                     shell.capture_event();
                 }
             }
@@ -500,6 +506,7 @@ where
                         shell.publish(on_hover(self.options[index].clone()));
                     }
                     *self.hovered_option = Some(index);
+                    *self.highlighted_id = self.option_id.map(|identify| identify(&self.options[index]));
                     shell.request_redraw();
                 }
             }

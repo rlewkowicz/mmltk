@@ -4216,19 +4216,18 @@ mod tests {
             };
             bounds
         }
-        fn send(
+        fn send<const N: usize>(
             ui: &mut Menu<'_>,
             renderer: &mut iced::Renderer,
-            event: iced::Event,
-            point: iced::Point,
+            events: [(iced::Event, iced::Point); N],
         ) -> Vec<Message> {
-            let cursor = iced::mouse::Cursor::Available(point);
+            let events = events.map(|(event, point)| (event, iced::mouse::Cursor::Available(point)));
             let mut messages = Vec::new();
             ui.update(
                 &iced::window::Headless,
                 &iced_runtime::core::shell::Waker::noop(),
-                &[(event, cursor)],
-                cursor,
+                &events,
+                events.last().unwrap().1,
                 renderer,
                 &mut messages,
             );
@@ -4246,25 +4245,26 @@ mod tests {
         );
         let size = iced::Size::new(620., 144.);
         let mut renderer = LiveTree::new().renderer;
-        let mut ui = UserInterface::build(
-            container(crop_editor::strip(&model, editor.as_ref(), true, 14.))
+        let strip = |ready| {
+            container(crop_editor::strip(&model, editor.as_ref(), ready, 14.))
                 .width(iced::Fill)
-                .height(iced::Fill),
-            size,
-            Default::default(),
-            &mut renderer,
-        );
+                .height(iced::Fill)
+        };
+        let mut ui = UserInterface::build(strip(true), size, Default::default(), &mut renderer);
         ui.operate(
             &renderer,
             &mut widget::operation::focusable::focus("live.crop.select".into()),
         );
         let enter = || key_press(Key::Named(Named::Enter), Code::Enter);
         let down = || key_press(Key::Named(Named::ArrowDown), Code::ArrowDown);
+        let press =
+            || iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left));
         let away = iced::Point::new(600., 130.);
-        assert!(send(&mut ui, &mut renderer, enter(), away).is_empty());
+        assert!(send(&mut ui, &mut renderer, [(enter(), away)]).is_empty());
         for _ in 0..16 {
-            assert!(send(&mut ui, &mut renderer, down(), away).is_empty());
+            assert!(send(&mut ui, &mut renderer, [(down(), away)]).is_empty());
         }
+        ui = UserInterface::build(strip(true), size, ui.into_cache(), &mut renderer);
         let discard = measure(&mut ui, &renderer, "live.crop.cancel");
         let visible = discard.visible().expect("revealed Discard row");
         assert!((visible.height - discard.target.height).abs() < 1.0);
@@ -4288,21 +4288,46 @@ mod tests {
             send(
                 &mut ui,
                 &mut renderer,
-                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: last }),
-                last
+                [(
+                    iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: last }),
+                    last,
+                )],
             )
             .is_empty()
         );
-        assert!(send(&mut ui, &mut renderer, down(), last).is_empty());
+        assert!(send(&mut ui, &mut renderer, [(down(), last)]).is_empty());
         let clicked = send(
             &mut ui,
             &mut renderer,
-            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
-            last,
+            [(press(), last), (press(), visible.center())],
         );
         assert!(matches!(
             clicked.as_slice(),
             [Message::Crop(_, CropEdit::Select(15))]
+        ));
+
+        ui.operate(
+            &renderer,
+            &mut widget::operation::focusable::focus("live.crop.select".into()),
+        );
+        assert!(send(&mut ui, &mut renderer, [(enter(), away)]).is_empty());
+        // Crop 1 and Discard can occupy the same row across a same-source preview loss.
+        assert!(
+            measure(&mut ui, &renderer, "live.crop.select.0")
+                .visible()
+                .is_some()
+        );
+        ui = UserInterface::build(strip(false), size, ui.into_cache(), &mut renderer);
+        let space = || key_press(Key::Named(Named::Space), Code::Space);
+        assert!(send(&mut ui, &mut renderer, [(space(), away)]).is_empty());
+        assert!(
+            measure(&mut ui, &renderer, "live.crop.cancel")
+                .visible()
+                .is_some()
+        );
+        assert!(matches!(
+            send(&mut ui, &mut renderer, [(enter(), away)]).as_slice(),
+            [Message::CancelCrop]
         ));
     }
 
@@ -4347,6 +4372,19 @@ mod tests {
         assert!(matches!(
             picker.click(view(), "live.crop.remove"),
             Message::Crop(_, CropEdit::Remove)
+        ));
+
+        let capture = &mut model.live_snapshot.as_mut().unwrap().capture;
+        capture.mode = LiveCaptureMode::Processing;
+        capture.previouscrop = Some(capture.committed.clone());
+        let processing = || crop_editor::strip(&model, None, false, 14.0);
+        assert!(matches!(
+            picker.click(processing(), "live.crop.begin"),
+            Message::BeginCrop
+        ));
+        assert!(matches!(
+            picker.click(processing(), "live.crop.undo"),
+            Message::UndoCrop
         ));
     }
 

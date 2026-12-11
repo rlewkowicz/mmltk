@@ -40,13 +40,27 @@ pub enum Edit {
 }
 
 pub(super) struct Editor {
-    crop: LiveCrop,
+    identity: LiveGeometryIdentity,
+    mode: LiveCaptureMode,
+    regions: Vec<VisualRegion>,
+    // Scalar snapshots and scalar resets retain their native Apply representation.
+    scalar: bool,
+    selected: usize,
     width: String,
     height: String,
     x: String,
     y: String,
-    selected: usize,
-    mode: LiveCaptureMode,
+}
+
+fn effective_regions<'a>(
+    scalar: &'a VisualRegion,
+    ordered: &'a [VisualRegion],
+) -> &'a [VisualRegion] {
+    if ordered.is_empty() {
+        std::slice::from_ref(scalar)
+    } else {
+        ordered
+    }
 }
 
 impl Editor {
@@ -57,54 +71,61 @@ impl Editor {
         };
         let retained = editor
             .as_ref()
-            .filter(|editor| editor.crop.identity == capture.identity);
-        let regions = if capture.regions.is_empty() {
-            std::slice::from_ref(&capture.committed)
-        } else {
-            capture.regions.as_slice()
-        };
+            .filter(|editor| editor.identity == capture.identity);
+        let regions = effective_regions(&capture.committed, &capture.regions);
+        let scalar = capture.regions.is_empty();
         if retained.is_some_and(|editor| {
             editor.mode == capture.mode
-                && (capture.mode == LiveCaptureMode::Editing || editor.crop.regions == regions)
+                && (capture.mode == LiveCaptureMode::Editing
+                    || (editor.scalar == scalar && editor.regions == regions))
         }) {
             return;
         }
         let selected = retained.map_or(0, |editor| editor.selected.min(regions.len() - 1));
-        let region = regions[selected].clone();
-        *editor = Some(Self {
-            width: region.width.to_string(),
-            height: region.height.to_string(),
-            x: offset(region.x, region.width, capture.sourceextent.width).to_string(),
-            y: offset(region.y, region.height, capture.sourceextent.height).to_string(),
-            selected,
+        let mut draft = Self {
+            identity: capture.identity.clone(),
             mode: capture.mode,
-            crop: LiveCrop {
-                identity: capture.identity.clone(),
-                region,
-                regions: regions.to_vec(),
-            },
-        });
+            regions: regions.to_vec(),
+            scalar,
+            selected,
+            width: String::new(),
+            height: String::new(),
+            x: String::new(),
+            y: String::new(),
+        };
+        draft.refresh_fields(capture);
+        *editor = Some(draft);
     }
 
-    fn replace(&mut self, region: VisualRegion) {
+    fn refresh_fields(&mut self, capture: &LiveCaptureFacts) {
+        let Some(region) = self.regions.get(self.selected) else {
+            self.width.clear();
+            self.height.clear();
+            self.x.clear();
+            self.y.clear();
+            return;
+        };
         if self.width.parse() != Ok(region.width) {
             self.width = region.width.to_string();
         }
         if self.height.parse() != Ok(region.height) {
             self.height = region.height.to_string();
         }
-        self.crop.region = region;
+        self.x = offset(region.x, region.width, capture.sourceextent.width).to_string();
+        self.y = offset(region.y, region.height, capture.sourceextent.height).to_string();
     }
 
     fn valid(&self, capture: &LiveCaptureFacts) -> bool {
-        let region = &self.crop.region;
-        if self.crop.regions.is_empty() || self.crop.regions.len() > capture.maximumregions as usize
+        let Some(region) = self.regions.get(self.selected) else {
+            return false;
+        };
+        if self.identity != capture.identity || self.regions.len() > capture.maximumregions as usize
         {
             return false;
         }
         let (mut left, mut top) = (capture.sourceextent.width, capture.sourceextent.height);
         let (mut right, mut bottom) = (0, 0);
-        for crop in &self.crop.regions {
+        for crop in &self.regions {
             if !admitted(crop, capture) {
                 return false;
             }
@@ -115,10 +136,8 @@ impl Editor {
         }
         right - left <= capture.maximumcrop.width
             && bottom - top <= capture.maximumcrop.height
-            && self.crop.identity == capture.identity
             && self.width.parse() == Ok(region.width)
             && self.height.parse() == Ok(region.height)
-            && admitted(region, capture)
             && self.x.parse() == Ok(offset(region.x, region.width, capture.sourceextent.width))
             && self.y.parse() == Ok(offset(region.y, region.height, capture.sourceextent.height))
     }
@@ -129,66 +148,54 @@ impl Editor {
         edit: Edit,
         capture: &LiveCaptureFacts,
     ) -> Option<LiveCrop> {
-        if &self.crop.identity != identity
+        if &self.identity != identity
             || identity != &capture.identity
             || capture.mode != LiveCaptureMode::Editing
         {
             return None;
         }
-        let region = &mut self.crop.region;
-        match edit {
-            Edit::Select(index) if index < self.crop.regions.len() => {
-                self.selected = index;
-                self.replace(self.crop.regions[index].clone());
-            }
-            Edit::Add if self.crop.regions.len() < capture.maximumregions as usize => {
-                let added = self
-                    .crop
-                    .regions
-                    .get(self.selected)
-                    .unwrap_or(&capture.defaultcrop)
-                    .clone();
-                self.selected = self.crop.regions.len();
-                self.crop.regions.push(added.clone());
-                self.replace(added);
-            }
-            Edit::Remove if self.selected < self.crop.regions.len() => {
-                self.crop.regions.remove(self.selected);
-                self.selected = self.selected.min(self.crop.regions.len().saturating_sub(1));
-                if let Some(next) = self.crop.regions.get(self.selected).cloned() {
-                    self.replace(next);
+        let count = self.regions.len();
+        match (edit, self.regions.get_mut(self.selected)) {
+            (Edit::Select(index), _) if index < count => self.selected = index,
+            (Edit::Add, current) if count < capture.maximumregions as usize => {
+                let new = current.as_deref().unwrap_or(&capture.defaultcrop);
+                if !admitted(new, capture) {
+                    return None;
                 }
+                let new = new.clone();
+                self.regions.push(new);
+                self.selected = count;
+                self.scalar = false;
             }
-            Edit::Reset => {
-                self.crop.regions = capture.defaultregions.clone();
-                if self.crop.regions.is_empty() {
-                    self.crop.regions.push(capture.defaultcrop.clone());
-                }
+            (Edit::Remove, Some(_)) => {
+                self.regions.remove(self.selected);
+                self.selected = self.selected.min(self.regions.len().saturating_sub(1));
+                self.scalar = false;
+            }
+            (Edit::Reset, _) => {
+                self.regions.clear();
+                self.regions.extend_from_slice(effective_regions(
+                    &capture.defaultcrop,
+                    &capture.defaultregions,
+                ));
                 self.selected = 0;
-                self.replace(self.crop.regions[0].clone());
+                self.scalar = capture.defaultregions.is_empty();
             }
-            _ if self.crop.regions.is_empty() => return None,
-            Edit::X(value) => {
+            (Edit::X(value), Some(region)) => {
                 self.x = value;
                 if let Some(x) = position(&self.x, region.width, capture.sourceextent.width) {
                     region.x = x;
                 }
-                if let Some(selected) = self.crop.regions.get_mut(self.selected) {
-                    *selected = self.crop.region.clone();
-                }
                 return None;
             }
-            Edit::Y(value) => {
+            (Edit::Y(value), Some(region)) => {
                 self.y = value;
                 if let Some(y) = position(&self.y, region.height, capture.sourceextent.height) {
                     region.y = y;
                 }
-                if let Some(selected) = self.crop.regions.get_mut(self.selected) {
-                    *selected = self.crop.region.clone();
-                }
                 return None;
             }
-            Edit::Width(value) => {
+            (Edit::Width(value), Some(region)) => {
                 self.width = value;
                 if let Some(width) = dimension(
                     &self.width,
@@ -197,9 +204,11 @@ impl Editor {
                 ) {
                     region.width = width;
                     region.x = region.x.min(capture.sourceextent.width - width);
+                    self.x = offset(region.x, width, capture.sourceextent.width).to_string();
                 }
+                return None;
             }
-            Edit::Height(value) => {
+            (Edit::Height(value), Some(region)) => {
                 self.height = value;
                 if let Some(height) = dimension(
                     &self.height,
@@ -208,24 +217,31 @@ impl Editor {
                 ) {
                     region.height = height;
                     region.y = region.y.min(capture.sourceextent.height - height);
+                    self.y = offset(region.y, height, capture.sourceextent.height).to_string();
                 }
+                return None;
             }
-            Edit::Drag(region) if admitted(&region, capture) => self.replace(region),
-            Edit::Center => {
+            (Edit::Drag(replacement), Some(region)) if admitted(&replacement, capture) => {
+                *region = replacement;
+            }
+            (Edit::Center, Some(region)) => {
                 region.x = (capture.sourceextent.width - region.width) / 2;
                 region.y = (capture.sourceextent.height - region.height) / 2;
-                let centered = region.clone();
-                self.replace(centered);
             }
-            Edit::Apply if self.valid(capture) => return Some(self.crop.clone()),
-            _ => {}
+            (Edit::Apply, _) => {
+                return self.valid(capture).then(|| LiveCrop {
+                    identity: self.identity.clone(),
+                    region: self.regions[self.selected].clone(),
+                    regions: if self.scalar {
+                        Vec::new()
+                    } else {
+                        self.regions.clone()
+                    },
+                });
+            }
+            _ => return None,
         }
-        if let Some(selected) = self.crop.regions.get_mut(self.selected) {
-            *selected = self.crop.region.clone();
-        }
-        let r = &self.crop.region;
-        self.x = offset(r.x, r.width, capture.sourceextent.width).to_string();
-        self.y = offset(r.y, r.height, capture.sourceextent.height).to_string();
+        self.refresh_fields(capture);
         None
     }
 
@@ -235,12 +251,12 @@ impl Editor {
         surface: Surface,
         enabled: bool,
     ) -> Element<'a, Message> {
-        if self.crop.regions.is_empty() {
+        let Some(region) = self.regions.get(self.selected) else {
             return iced::widget::space().width(Fill).height(Fill).into();
-        }
+        };
         Element::new(Overlay {
-            region: &self.crop.region,
-            regions: &self.crop.regions,
+            region,
+            regions: &self.regions,
             selected: self.selected,
             capture,
             surface,
@@ -248,6 +264,7 @@ impl Editor {
         })
     }
 }
+
 #[derive(Clone, Copy, PartialEq)]
 enum Choice {
     Crop(usize),
@@ -267,10 +284,10 @@ pub(super) fn strip<'a>(
         .map(|s| &s.capture);
     let editor = editor
         .zip(capture)
-        .filter(|(e, c)| e.crop.identity == c.identity);
+        .filter(|(e, c)| e.identity == c.identity);
     let editable = preview_ready && model.live_crop_available(LiveCaptureMode::Editing);
     let cancel = model.live_cancel_available();
-    let count = editor.map_or(0, |(e, _)| e.crop.regions.len());
+    let count = editor.map_or(0, |(e, _)| e.regions.len());
     let selected = editor
         .filter(|_| count > 0)
         .map(|(e, _)| Choice::Crop(e.selected));
@@ -349,7 +366,6 @@ pub(super) fn strip<'a>(
             )
             .show_on_focus()
         };
-        let processing = capture.mode == LiveCaptureMode::Processing;
         controls = controls
             .push(field(
                 "W",
@@ -385,44 +401,44 @@ pub(super) fn strip<'a>(
                 "Center selected crop",
                 false,
                 editable.then(|| Message::Crop(capture.identity.clone(), Edit::Center)),
-            ))
-            .push(if processing {
-                icon_action(
-                    "live.crop.undo",
-                    Icon::Undo,
-                    "Undo previous crop layout",
-                    false,
-                    model.live_undo_available().then_some(Message::UndoCrop),
-                )
-            } else {
-                icon_action(
+            ));
+        if capture.mode == LiveCaptureMode::Editing {
+            controls = controls
+                .push(icon_action(
                     "live.crop.reset",
                     Icon::Undo,
                     "Reset to saved layout",
                     false,
                     editable.then(|| Message::Crop(capture.identity.clone(), Edit::Reset)),
-                )
-            })
-            .push(if processing {
-                icon_action(
-                    "live.crop.begin",
-                    Icon::Close,
-                    "Edit crops",
-                    false,
-                    model
-                        .live_crop_available(LiveCaptureMode::Processing)
-                        .then_some(Message::BeginCrop),
-                )
-            } else {
-                icon_action(
+                ))
+                .push(icon_action(
                     "live.crop.apply",
                     Icon::Apply,
                     "Apply and save",
                     false,
                     (editable && editor.valid(capture))
                         .then(|| Message::Crop(capture.identity.clone(), Edit::Apply)),
-                )
-            });
+                ));
+        }
+    }
+    if capture.is_some_and(|facts| facts.mode == LiveCaptureMode::Processing) {
+        controls = controls
+            .push(icon_action(
+                "live.crop.undo",
+                Icon::Undo,
+                "Undo previous crop layout",
+                false,
+                model.live_undo_available().then_some(Message::UndoCrop),
+            ))
+            .push(icon_action(
+                "live.crop.begin",
+                Icon::Close,
+                "Edit crops",
+                false,
+                model
+                    .live_crop_available(LiveCaptureMode::Processing)
+                    .then_some(Message::BeginCrop),
+            ));
     }
     let strip: Element<'_, Message> =
         scrollable(container(controls).center_y(Length::Shrink.min(36.0)))
@@ -849,12 +865,46 @@ mod tests {
             .unwrap();
         assert_eq!(applied.regions[1].x, 334);
         assert_eq!(applied.regions[0], capture.regions[0]);
+        assert_eq!(applied.regions[2], capture.regions[2]);
+        assert_eq!(applied.region, applied.regions[1]);
+        // Each rectangle fits, but their horizontal span now covers 1242 pixels.
+        capture.maximumcrop.width = 1241;
+        assert!(editor.edit(&capture.identity, Edit::Apply, &capture).is_none());
+        capture.maximumcrop.width = 1242;
+        assert!(editor.edit(&capture.identity, Edit::Apply, &capture).is_some());
         editor.edit(&capture.identity, Edit::Add, &capture);
-        assert_eq!(editor.crop.regions.len(), 4);
+        assert_eq!(editor.regions.len(), 4);
+        assert_eq!(editor.selected, 3);
+        assert_eq!(editor.regions[3], applied.region);
         editor.edit(&capture.identity, Edit::Remove, &capture);
-        assert_eq!(editor.crop.regions.len(), 3);
+        assert_eq!(editor.regions, applied.regions);
         editor.edit(&capture.identity, Edit::Reset, &capture);
-        assert_eq!(editor.crop.regions, capture.defaultregions);
+        let reset = editor.edit(&capture.identity, Edit::Apply, &capture).unwrap();
+        assert_eq!(reset.regions, capture.defaultregions);
+        assert_eq!(reset.region, reset.regions[0]);
+
+        capture.identity.generation += 1;
+        capture.regions.truncate(1);
+        Editor::sync(&mut draft, Some(&capture));
+        let editor = draft.as_mut().unwrap();
+        let singleton = editor.edit(&capture.identity, Edit::Apply, &capture).unwrap();
+        assert_eq!(singleton.regions, capture.regions);
+        assert_eq!(singleton.region, singleton.regions[0]);
+        editor.edit(&capture.identity, Edit::Remove, &capture);
+        Editor::sync(&mut draft, Some(&capture));
+        let editor = draft.as_mut().unwrap();
+        assert!(editor.regions.is_empty());
+        assert!(
+            editor.width.is_empty()
+                && editor.height.is_empty()
+                && editor.x.is_empty()
+                && editor.y.is_empty()
+        );
+        assert!(editor.edit(&capture.identity, Edit::Apply, &capture).is_none());
+        editor.edit(&capture.identity, Edit::Add, &capture);
+        let added = editor.edit(&capture.identity, Edit::Apply, &capture).unwrap();
+        assert_eq!(added.regions.as_slice(), std::slice::from_ref(&capture.defaultcrop));
+        assert_eq!(added.region, capture.defaultcrop);
     }
 
     #[test]
@@ -863,11 +913,21 @@ mod tests {
         let mut draft = None;
         Editor::sync(&mut draft, Some(&capture));
         let editor = draft.as_mut().unwrap();
-        assert_eq!(editor.crop.region, capture.committed);
         let edit = |editor: &mut Editor, action| editor.edit(&capture.identity, action, &capture);
+        let initial = edit(editor, Edit::Apply).unwrap();
+        assert_eq!(initial.region, capture.committed);
+        assert!(initial.regions.is_empty());
+        let initial_x = editor.x.clone();
+        edit(editor, Edit::X("-".into()));
+        edit(editor, Edit::Height(capture.committed.height.to_string()));
+        assert!(edit(editor, Edit::Apply).is_none());
+        assert_eq!(editor.x, "-");
+        edit(editor, Edit::X(initial_x));
+        assert!(edit(editor, Edit::Apply).is_some());
         for invalid in ["", "0", "1.5", "-1", "4294967296", "1025"] {
             edit(editor, Edit::Width(invalid.into()));
             assert!(edit(editor, Edit::Apply).is_none());
+            assert_eq!(editor.width, invalid);
         }
         let mut corner = capture.committed.clone();
         corner.x = capture.sourceextent.width - corner.width;
@@ -876,6 +936,7 @@ mod tests {
         edit(editor, Edit::Width(capture.maximumcrop.width.to_string()));
         edit(editor, Edit::Height(capture.maximumcrop.height.to_string()));
         let crop = edit(editor, Edit::Apply).unwrap();
+        assert!(crop.regions.is_empty());
         assert_eq!(
             crop.region.x + crop.region.width,
             capture.sourceextent.width
@@ -885,9 +946,10 @@ mod tests {
             capture.sourceextent.height
         );
         edit(editor, Edit::Reset);
-        assert_eq!(editor.crop.region, capture.defaultcrop);
         Editor::sync(&mut draft, Some(&capture));
-        assert_eq!(draft.as_ref().unwrap().crop.region, capture.defaultcrop);
+        let reset = edit(draft.as_mut().unwrap(), Edit::Apply).unwrap();
+        assert_eq!(reset.region, capture.defaultcrop);
+        assert!(reset.regions.is_empty());
         let old = capture.identity.clone();
         for new in [
             LiveGeometryIdentity {
@@ -902,7 +964,7 @@ mod tests {
             capture.identity = new;
             Editor::sync(&mut draft, Some(&capture));
             let editor = draft.as_mut().unwrap();
-            assert_eq!(editor.crop.region, capture.committed);
+            assert_eq!(editor.regions.as_slice(), std::slice::from_ref(&capture.committed));
             assert!(editor.edit(&old, Edit::Apply, &capture).is_none());
             editor.edit(&capture.identity, Edit::Reset, &capture);
         }
