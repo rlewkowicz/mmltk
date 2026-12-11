@@ -500,7 +500,7 @@ impl Component {
             ))
             .width(iced::FillPortion(1)),
         ]
-        .push_maybe(self.expanded.map(|_| {
+        .push(self.expanded.map(|_| {
             button("Back to charts")
                 .focusable()
                 .id("train.metrics.back")
@@ -630,7 +630,7 @@ impl Component {
         // The toolbar and its optional choices share one fixed position in the
         // tree. Opening a selector leaves the plot tree and its aspect intact.
         column![
-            column![toolbar].push_maybe(panel).spacing(Self::GAP),
+            column![toolbar].push(panel).spacing(Self::GAP),
             iced::widget::sensor(
                 container(workspace)
                     .id("train.metrics.plot")
@@ -640,7 +640,7 @@ impl Component {
             .on_show(Message::PlotSize)
             .on_resize(Message::PlotSize),
         ]
-        .push_maybe(paging)
+        .push(paging)
         .spacing(Self::GAP)
         .align_x(iced::Center)
         .width(width)

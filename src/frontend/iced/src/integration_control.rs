@@ -1770,7 +1770,7 @@ impl Controller {
         }
         if bounds.width <= 0.0 || bounds.height <= 0.0 {
             if let Phase::CompileOptionsVisible { clicked } = self.driver.phase
-                && control == DATASET_BROWSE
+                && control == lifecycle::DATASET_BROWSE
             {
                 // A retained scenario may already have an open editor. After
                 // an actual click, wait for its animation to expose the field.

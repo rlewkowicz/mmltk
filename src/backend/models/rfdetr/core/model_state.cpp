@@ -413,8 +413,7 @@ void normalize_legacy_official_queries(DecodedNativeModelState& state, const Nat
  // matching encoder head inventories establish the missing group layout, as
  // in pinned upstream weights.load_pretrain_weights. A flat prefix would mix
  // groups when a published model uses fewer queries than its checkpoint.
- const std::array<std::pair<std::string, std::string_view>, 2> heads{{
-  {detail::kEncoderClassAxis.prefix(), "weight"}, {"transformer.enc_out_bbox_embed.", "layers.0.weight"}}};
+ const std::array<std::pair<std::string, std::string_view>, 2> heads{{{detail::kEncoderClassAxis.prefix(), "weight"}, {"transformer.enc_out_bbox_embed.", "layers.0.weight"}}};
  std::array<std::unordered_set<int64_t>, 2> groups;
  int64_t maximum_group = -1;
  for (const auto& entry : entries) {

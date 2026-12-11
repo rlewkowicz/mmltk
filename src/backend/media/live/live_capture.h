@@ -40,7 +40,7 @@ enum class LiveCaptureMode : std::uint8_t { Selecting, Editing, Processing, Wait
 struct LiveCrop final {
  LiveGeometryIdentity identity{};
  VisualRegion region{};
- MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> regions{};
+ MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> regions {};
 };
 struct BeginLiveCrop {};
 struct CancelLiveCrop {};
@@ -56,9 +56,9 @@ struct LiveCaptureFacts final {
  VisualRegion committed{}, default_crop{};
  std::optional<VisualRegion> previous_crop{};
  capture::SourceCadence cadence{};
- MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> regions{};
- MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> default_regions{};
- MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> previous_regions{};
+ MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> regions {};
+ MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> default_regions {};
+ MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> previous_regions {};
  std::uint32_t maximum_regions = ml::runtime::kMaximumAnalysisRegions;
  bool operator==(const LiveCaptureFacts&) const = default;
  static LiveCaptureFacts initial(LiveSource);

@@ -303,9 +303,9 @@ bool apply_ordered_edit(Sequence& entries, const Edit& edit, std::size_t capacit
 [[nodiscard]] bool valid_live_settings(const LiveViewState& live_settings) noexcept {
  try {
   const auto& samples = live_settings.samples;
-  return live_settings.capture_crop.valid() && !live_settings.capture_regions.empty() &&
-         std::ranges::all_of(live_settings.capture_regions, [](const auto& crop) { return crop.extent.valid(); }) && samples.custom.valid() && !samples.destination.empty() && samples.destination.find('\0') == std::string::npos &&
-         samples.bin_override.find('\0') == std::string::npos && valid_live_policy(live_settings.policy) && live_settings_fit_persistence(live_settings);
+  return live_settings.capture_crop.valid() && !live_settings.capture_regions.empty() && std::ranges::all_of(live_settings.capture_regions, [](const auto& crop) { return crop.extent.valid(); }) &&
+         samples.custom.valid() && !samples.destination.empty() && samples.destination.find('\0') == std::string::npos && samples.bin_override.find('\0') == std::string::npos &&
+         valid_live_policy(live_settings.policy) && live_settings_fit_persistence(live_settings);
  } catch (...) { return false; }
 }
 [[nodiscard]] bool valid_settings(const GuiSettingsState& state) noexcept {

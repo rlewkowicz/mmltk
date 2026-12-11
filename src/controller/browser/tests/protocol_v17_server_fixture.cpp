@@ -121,12 +121,14 @@ int main(const int argument_count, char* const* const arguments) {
  auto cancelled_reply = mmltk::frameworks::serialization::reflected_transport_value(FileDialogSnapshot{
   .generation = 1,
   .target = services::FileDialogTarget{services::SettingsFieldTarget{dialog_id}},
-  .selection = cancelled, .revision = 3,
+  .selection = cancelled,
+  .revision = 3,
  });
  auto selected_reply = mmltk::frameworks::serialization::reflected_transport_value(FileDialogSnapshot{
   .generation = 1,
   .target = services::FileDialogTarget{services::SettingsFieldTarget{dialog_id}},
-  .selection = selected, .revision = 4,
+  .selection = selected,
+  .revision = 4,
  });
  auto event = mmltk::frameworks::serialization::reflected_transport_value(SettingsChanged{.snapshot = contracts::SettingsUiState{}});
  if (!cancelled_reply || !selected_reply || !event) return EXIT_FAILURE;
@@ -332,11 +334,15 @@ int main(const int argument_count, char* const* const arguments) {
   rfdetr::TrainingHistoryQuery rejected;
   if (mmltk::frameworks::serialization::decode_into(rejected, invalid_query)) return EXIT_FAILURE;
  }
- const FileDialogChanged dialog_page{.snapshot = {
-  .generation = 1U, .active = true, .target = selected.target, .revision = 2U,
-  .page = services::FileDialogPage{.root = "/tmp", .location = "/tmp", .title = "Choose a fixture",
-   .entries = {{.name = "folder", .directory = true}, {.name = "sample.txt", .directory = false}}}
- }};
+ const FileDialogChanged dialog_page{
+  .snapshot = {
+   .generation = 1U,
+   .active = true,
+   .target = selected.target,
+   .revision = 2U,
+   .page = services::FileDialogPage{.root = "/tmp", .location = "/tmp", .title = "Choose a fixture", .entries = {{.name = "folder", .directory = true}, {.name = "sample.txt", .directory = false}}}
+  }
+ };
  records.emplace_back(encode_system_event<&ApplicationSystems::file_dialog>(dialog_page));
  bool complete_record_surface = true;
  application_schema_detail::Variant<ServerRecord>::Visit([&]<class Alternative>() {

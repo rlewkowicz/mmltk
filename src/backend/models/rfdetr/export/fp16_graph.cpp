@@ -404,9 +404,8 @@ void preserve_attention_accumulation(Model& model) {
   for (const auto& original : graph.node()) {
    const auto origin = native_origin(original);
    const auto* output = original.output_size() == 1 ? index.declaration(original.output(0)) : nullptr;
-   if (original.op_type() != "MatMul" || original.input_size() != 2 || !origin ||
-       !one_of(origin->operation, {"aten::_scaled_dot_product_attention_math", "aten::scaled_dot_product_attention"}) || !output ||
-       output->type().tensor_type().elem_type() != Tensor::FLOAT16) {
+   if (original.op_type() != "MatMul" || original.input_size() != 2 || !origin || !one_of(origin->operation, {"aten::_scaled_dot_product_attention_math", "aten::scaled_dot_product_attention"}) ||
+       !output || output->type().tensor_type().elem_type() != Tensor::FLOAT16) {
     *nodes.Add() = original;
     continue;
    }

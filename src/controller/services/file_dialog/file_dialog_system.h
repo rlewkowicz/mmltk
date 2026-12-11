@@ -38,7 +38,7 @@ struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Cri
 };
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] FileDialogFailed final {
  FileDialogSnapshot snapshot{};
- MMLTK_MAX_BYTES(services::kFileDialogTextCapacity) std::string detail{};
+ MMLTK_MAX_BYTES(services::kFileDialogTextCapacity) std::string detail {};
 };
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::LatestState}]] FileDialogChanged final {
  FileDialogSnapshot snapshot{};

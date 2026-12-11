@@ -114,15 +114,11 @@ std::pair<int, int> point(const Options& options, const json& layout) {
  require(options.contains("--x") && options.contains("--y"), "Input requires --id CONTROL or --x X --y Y (CSS pixels)");
  return {number(options, "--x"), number(options, "--y")};
 }
-json pointer_move(std::pair<int, int> p) {
- return {{"type", "pointerMove"}, {"duration", 0}, {"origin", "viewport"}, {"x", p.first}, {"y", p.second}};
-}
+json pointer_move(std::pair<int, int> p) { return {{"type", "pointerMove"}, {"duration", 0}, {"origin", "viewport"}, {"x", p.first}, {"y", p.second}}; }
 void click(Browser& browser, std::pair<int, int> p) {
  browser.actions(
   {{"type", "pointer"}, {"id", "inspector-pointer"}, {"parameters", {{"pointerType", "mouse"}}},
-   {"actions",
-    json::array(
-     {pointer_move(p), {{"type", "pointerDown"}, {"button", 0}}, {{"type", "pointerUp"}, {"button", 0}}})}});
+   {"actions", json::array({pointer_move(p), {{"type", "pointerDown"}, {"button", 0}}, {{"type", "pointerUp"}, {"button", 0}}})}});
 }
 std::string decode_png(const std::string& encoded) {
  require(!encoded.empty() && encoded.size() % 4 == 0 && encoded.size() <= maximum_packet, "Invalid screenshot encoding");

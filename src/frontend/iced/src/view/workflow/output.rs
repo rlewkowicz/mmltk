@@ -49,7 +49,7 @@ pub fn content<'a>(
             ))
             .push(controls::action_cell("Browse output", browse).id(browse_id))
     ]
-    .push_maybe((!directory.is_empty()).then(|| status_text(directory).size(12)))
+    .push((!directory.is_empty()).then(|| status_text(directory).size(12)))
     .spacing(super::FIELD_SPACING);
     if !manual_directory.is_empty() && manual_directory != directory {
         content = content.push(status_text(format!("Next output: {manual_directory}")).size(12));

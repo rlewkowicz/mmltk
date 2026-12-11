@@ -157,7 +157,8 @@ void LiveMediaDataPlane::Impl::PhysicalResources::collect_retired() {
   return true;
  });
 }
-capture::Status LiveMediaDataPlane::Impl::PhysicalResources::activate(LiveOutputGeometry output, std::span<const VisualRegion> regions, const capture::ScreenFrame* frame, bool permit_capacity_refusal, std::stop_token withdrawn) {
+capture::Status LiveMediaDataPlane::Impl::PhysicalResources::activate(
+ LiveOutputGeometry output, std::span<const VisualRegion> regions, const capture::ScreenFrame* frame, bool permit_capacity_refusal, std::stop_token withdrawn) {
  auto& cached = output.capture.preview ? preview : cropped;
  std::unique_ptr<Processing> candidate;
  DeviceFrameLease retained;

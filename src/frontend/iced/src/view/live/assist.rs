@@ -712,9 +712,9 @@ impl Editor {
                 "Workspace overlay",
                 crate::view::shared::CardHeading::H3,
                 column![
-                    toggle_cell("Black & white edge preview", active_preview.view == LiveAssistView::EdgesBlackWhite, (!pending && (active_preview.view == LiveAssistView::EdgesBlackWhite
+                    toggle_cell("Black & white edge preview", active_preview.view == LiveAssistView::EdgesBlackWhite, !pending && (active_preview.view == LiveAssistView::EdgesBlackWhite
                                 || (image.is_some() && self.selected(p).is_some_and(|(_, layer)|
-                                    layer.enabled && layer.recipe.edge.algorithm != AssistEdgeAlgorithm::Bypass)))), move |enabled| dispatch(Action::Preview(if enabled {
+                                    layer.enabled && layer.recipe.edge.algorithm != AssistEdgeAlgorithm::Bypass))), move |enabled| dispatch(Action::Preview(if enabled {
                                     LiveAssistView::EdgesBlackWhite
                                 } else {
                                     LiveAssistView::Off
@@ -929,7 +929,7 @@ impl Editor {
                     toggle_cell(
                         "Inside detected boxes",
                         l.detectiondomain,
-                        (!l.createmask),
+                        !l.createmask,
                         move |value| Message::AssistLayer(id, Action::DetectionDomain(value)),
                     )
                     .id(format!("{prefix}.detections")),
@@ -967,7 +967,7 @@ impl Editor {
                             "Only islands touching the current mask"
                         },
                         l.touchingmaskonly,
-                        (!l.recipe.hint.enabled),
+                        !l.recipe.hint.enabled,
                         move |value| Message::AssistLayer(id, Action::TouchingMaskOnly(value)),
                     )
                     .id(format!("{prefix}.touching-mask")),

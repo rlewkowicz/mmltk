@@ -62,6 +62,7 @@
 #include "src/backend/data/compiler/dataset_compiler.h"
 #include "src/common/io/scoped_fd.h"
 #include "src/controller/contracts/gui_settings.h"
+#include "src/controller/contracts/explore_filter.h"
 #include "src/controller/contracts/integration_control.h"
 #include "src/controller/contracts/annotation.h"
 #include "src/frameworks/process/subprocess_utils.h"
@@ -459,7 +460,6 @@ const nlohmann::json& inspected_control(const nlohmann::json& layout, std::strin
  REQUIRE(found != nodes.end());
  return *found;
 }
-
 nlohmann::json resize_inspected_window(const BrowserHostProcess& process, int width, int height) {
  const auto measured = process.Inspect({"resize", "--width", std::to_string(width), "--height", std::to_string(height)});
  auto layout = process.Inspect({"layout"});
@@ -469,7 +469,6 @@ nlohmann::json resize_inspected_window(const BrowserHostProcess& process, int wi
  REQUIRE_FALSE(layout.at("truncated").get<bool>());
  return layout;
 }
-
 void check_inspected_columns(const nlohmann::json& layout, bool explore) {
  const auto width = std::max(1020.0, layout.at("viewport").at(0).get<double>() / layout.at("scale").get<double>());
  const auto bounds = [&](const char* id) { return inspected_control(layout, id).at("bounds").get<std::array<double, 4>>(); };
@@ -486,11 +485,8 @@ void check_inspected_columns(const nlohmann::json& layout, bool explore) {
    CHECK(std::abs(bounds(id)[2] - width * portion) < 1.0);
   }
  }
- for (const auto id : {"navigation.explore", "navigation.settings", "navigation.status"}) {
-  CHECK_FALSE(inspected_control(layout, id).at("visible").is_null());
- }
+ for (const auto id : {"navigation.explore", "navigation.settings", "navigation.status"}) { CHECK_FALSE(inspected_control(layout, id).at("visible").is_null()); }
 }
-
 void check_inspected_settings(const BrowserHostProcess& process, int width, int height) {
  process.Inspect({"click", "--id", "navigation.settings"});
  auto layout = resize_inspected_window(process, width, height);
@@ -510,7 +506,6 @@ void check_inspected_settings(const BrowserHostProcess& process, int width, int 
  }
  process.Inspect({"click", "--id", "settings.close"});
 }
-
 void check_inspected_charts(const BrowserHostProcess& process) {
  auto layout = process.Inspect({"layout"});
  const auto initial = layout.at("viewport").get<std::array<int, 2>>();
@@ -592,7 +587,8 @@ private:
  ScopedFd descriptor_;
 };
 namespace {
-void check_inspected_explore_order(const BrowserHostProcess& process, const std::filesystem::path& settings_file, int deadline) {
+void check_inspected_explore_order(BrowserHostProcess& process, const std::filesystem::path& settings_file, int deadline) {
+ using mmltk::controller::ExploreOrder;
  using namespace mmltk::controller::contracts;
  const auto initial = process.Inspect({"layout"}).at("viewport").get<std::array<int, 2>>();
  constexpr auto shuffled = "explore.dataset.order.shuffled";
@@ -625,7 +621,9 @@ void check_inspected_explore_order(const BrowserHostProcess& process, const std:
    REQUIRE(load_gui_settings_file(settings_file.string(), settings));
    if (matches(settings.workflows.explore)) return;
    std::array<pollfd, 3> events{{
-    {.fd = changes.descriptor(), .events = POLLIN, .revents = 0}, {.fd = deadline, .events = POLLIN, .revents = 0}, {.fd = process.pidfd(), .events = POLLIN, .revents = 0},
+    {.fd = changes.descriptor(), .events = POLLIN, .revents = 0},
+    {.fd = deadline, .events = POLLIN, .revents = 0},
+    {.fd = process.pidfd(), .events = POLLIN, .revents = 0},
    }};
    REQUIRE(mmltk::common::io::poll_descriptors(events) > 0);
    REQUIRE(events[1].revents == 0);
@@ -1342,15 +1340,15 @@ void WaylandSession::RunWorkflows() {
   REQUIRE(mmltk::testsupport::canonical_fixture_path(persisted.workflows.train.output.directory, directory));
   REQUIRE_NOTHROW(inputs_->workflows(true).VerifyCatalogTraining(working.path(), directory, artifact.value("control", ""), artifact.value("detail", ""), preset));
  } else {
-  CHECK(
-   (workflow_steps_ == std::set<std::string>{
-                        "train", "validation", "validation_layer_settled", "validation_original", "compiled", "image", "video", "stop", "export_stop", "export_stop_narrow_dark", "theme", "narrow",
-                        "chart_legend", "chart_pan", "chart_retained_expanded", "chart_retained_back", "chart_retained_hidden", "chart_retained_revealed", "chart_retained_navigation", "chart_tile_0",
-                        "chart_tile_1", "chart_tile_2", "chart_tile_3", "chart_tile_4", "chart_expanded", "chart_aspect_0", "chart_aspect_1", "chart_aspect_2", "chart_aspect_3", "chart_aspect_4",
-                        "chart_aspect_5", "chart_wheel_grid_0", "chart_wheel_grid_1", "chart_wheel_grid_2", "chart_wheel_grid_3", "chart_wheel_grid_4", "chart_wheel_grid_5", "chart_wheel_expanded_0",
-                        "chart_wheel_expanded_1", "chart_wheel_expanded_2", "chart_wheel_expanded_3", "chart_wheel_expanded_4", "chart_wheel_expanded_5", "performance_chart_0", "performance_chart_1",
-                        "all_chart_tile_0", "all_chart_tile_1", "all_chart_tile_2", "all_chart_tile_3", "all_chart_tile_4", "all_chart_tile_5", "all_chart_tile_6", "all_chart_tile_7", "all_chart_tile_8"
-                       }));
+  CHECK((workflow_steps_ == std::set<std::string>{
+                             "train", "validation", "validation_layer_settled", "validation_original", "compiled", "image", "video", "stop", "export_stop", "export_stop_narrow_dark", "theme",
+                             "narrow", "chart_legend", "chart_pan", "chart_retained_expanded", "chart_retained_back", "chart_retained_hidden", "chart_retained_revealed", "chart_retained_navigation",
+                             "chart_tile_0", "chart_tile_1", "chart_tile_2", "chart_tile_3", "chart_tile_4", "chart_expanded", "chart_aspect_0", "chart_aspect_1", "chart_aspect_2", "chart_aspect_3",
+                             "chart_aspect_4", "chart_aspect_5", "chart_wheel_grid_0", "chart_wheel_grid_1", "chart_wheel_grid_2", "chart_wheel_grid_3", "chart_wheel_grid_4", "chart_wheel_grid_5",
+                             "chart_wheel_expanded_0", "chart_wheel_expanded_1", "chart_wheel_expanded_2", "chart_wheel_expanded_3", "chart_wheel_expanded_4", "chart_wheel_expanded_5",
+                             "performance_chart_0", "performance_chart_1", "all_chart_tile_0", "all_chart_tile_1", "all_chart_tile_2", "all_chart_tile_3", "all_chart_tile_4", "all_chart_tile_5",
+                             "all_chart_tile_6", "all_chart_tile_7", "all_chart_tile_8"
+                            }));
   CHECK((workflow_pixels_ == std::set<std::string>{"progress", "train", "performance", "validation", "validate-to-explore", "detail", "compiled", "image", "video", "stop", "theme", "narrow"}));
   INFO(browser.training_progress_bars);
   REQUIRE(browser.training_progress_complete());
@@ -2348,7 +2346,8 @@ void WaylandSession::RunScenario(const std::string& viewer_scenario, const bool 
     const auto found = browser.annotation_reachable.find(layout);
     REQUIRE(found != browser.annotation_reachable.end());
     const auto& controls = found->second;
-    for (const auto control : {"annotation.save", "annotation.timeline", "annotation.stop", "annotation.objects.list", "annotation.classes.list", "annotation.properties.apply"}) CHECK(controls.contains(control));
+    for (const auto control : {"annotation.save", "annotation.timeline", "annotation.stop", "annotation.objects.list", "annotation.classes.list", "annotation.properties.apply"})
+     CHECK(controls.contains(control));
     // The source imports one object and six classes. Setup creates
     // three shapes and 32 disabled duplicates/classes. Each full
     // product pass adds four further objects.

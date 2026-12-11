@@ -223,6 +223,7 @@ pub fn view<'a>(
                     recipe.optimizer,
                 ))),
             )
+            .into()
         }),
     );
     let scheduler_choices = controls::grid(130.0, 4).extend(
@@ -243,6 +244,7 @@ pub fn view<'a>(
                         TrainRecipeSettingsEdit::LrScheduler(choice),
                     )),
                 )
+                .into()
             }),
     );
     let divider = || crate::view::shared::card_section_divider().padding([DIVIDER_SPACING, 0.0]);

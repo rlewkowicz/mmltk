@@ -21,17 +21,14 @@ bool within(const fs::path& root, const fs::path& path) {
  return !relative.empty() && !relative.is_absolute() && *relative.begin() != "..";
 }
 void check_path(const std::string_view path) {
- if (path.empty() || path.size() >= kFileDialogPathStorageCapacity || path.contains('\0') || !common::types::valid_utf8(path)) throw std::runtime_error("Enter a valid path within the file picker limit.");
+ if (path.empty() || path.size() >= kFileDialogPathStorageCapacity || path.contains('\0') || !common::types::valid_utf8(path))
+  throw std::runtime_error("Enter a valid path within the file picker limit.");
 }
 void require_access(const int descriptor, const int mode) {
  if (::faccessat(descriptor, "", mode, AT_EMPTY_PATH | AT_EACCESS) != 0) throw std::system_error(errno, std::generic_category(), "Cannot access this location");
 }
-bool precedes(const FileDialogEntry& left, const FileDialogEntry& right) {
- return left.directory != right.directory ? left.directory : left.name < right.name;
-}
-fs::path descriptor_path(const common::io::ScopedFd& descriptor) {
- return fs::path{"/proc/self/fd"} / std::to_string(descriptor.get());
-}
+bool precedes(const FileDialogEntry& left, const FileDialogEntry& right) { return left.directory != right.directory ? left.directory : left.name < right.name; }
+fs::path descriptor_path(const common::io::ScopedFd& descriptor) { return fs::path{"/proc/self/fd"} / std::to_string(descriptor.get()); }
 }  // namespace
 common::io::ScopedFd FileDialogDirectory::OpenScoped(const fs::path& path, const int flags, const bool permit_absent) const {
  const open_how how{.flags = static_cast<decltype(open_how::flags)>(flags | O_CLOEXEC), .mode = 0, .resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS};
@@ -116,8 +113,10 @@ void FileDialogDirectory::List(FileDialogPage& page, const std::string_view loca
   std::ranges::push_heap(window, ordered);
  }
  if (window.empty() && (forward || backward)) {
-  if (forward) page.next = false;
-  else page.previous = false;
+  if (forward)
+   page.next = false;
+  else
+   page.previous = false;
   return;
  }
  if (window.empty() && refresh_page && earlier) {
@@ -155,8 +154,7 @@ fs::path FileDialogDirectory::Select(const FileDialogPage& page, std::string_vie
    if (object.get() >= 0) {
     require_access(object.get(), W_OK | X_OK);
     struct stat entry{};
-    if (::fstatat(object.get(), missing.filename().c_str(), &entry, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT)
-     throw std::runtime_error("The destination is unavailable.");
+    if (::fstatat(object.get(), missing.filename().c_str(), &entry, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT) throw std::runtime_error("The destination is unavailable.");
     return selected;
    }
    missing = std::move(parent);

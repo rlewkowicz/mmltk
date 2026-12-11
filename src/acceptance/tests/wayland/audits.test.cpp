@@ -3219,7 +3219,6 @@ TEST_CASE("Annotation uses the full desktop width and overflows only below the m
   CHECK(audit.annotation_layout_valid == (page == std::max(1020.0, viewport)));
  }
 }
-
 TEST_CASE("active compile resize evidence requires current native state and a new presented root", "[workspace][audit]") {
  for (const std::string defect :
   {"none", "quiet-progress", "stale-root", "stale-ui-root", "stale-configure", "input-wakeup", "stale-progress", "stale-root-revision", "stale-draw", "stale-ui-draw", "stale-presentation",
@@ -3527,13 +3526,11 @@ TEST_CASE("all seven training inputs fill their measured cells at desktop widths
   CHECK_FALSE(grid.contains_full_input_grid(changed));
  };
  // Different label heights keep input baselines independent within a row.
- check({20, 40, 612, 190}, {{{20, 66, 200, 28}, {226, 82, 200, 28}, {432, 66, 200, 28},
-                              {20, 131, 200, 28}, {226, 131, 200, 28}, {432, 147, 200, 28}, {20, 197, 200, 28}}});
- check({20, 40, 818, 125}, {{{20, 66, 200, 28}, {226, 66, 200, 28}, {432, 82, 200, 28}, {638, 66, 200, 28},
-                              {20, 131, 200, 28}, {226, 131, 200, 28}, {432, 131, 200, 28}}});
+ check({20, 40, 612, 190}, {{{20, 66, 200, 28}, {226, 82, 200, 28}, {432, 66, 200, 28}, {20, 131, 200, 28}, {226, 131, 200, 28}, {432, 147, 200, 28}, {20, 197, 200, 28}}});
+ check({20, 40, 818, 125}, {{{20, 66, 200, 28}, {226, 66, 200, 28}, {432, 82, 200, 28}, {638, 66, 200, 28}, {20, 131, 200, 28}, {226, 131, 200, 28}, {432, 131, 200, 28}}});
 }
 TEST_CASE("status paragraphs preserve a readable text size and one normal-height line", "[workspace][audit]") {
- for (const auto [size, normal] : {std::pair{12.0, 12.0}, {13.5, 14.0}, {18.0, 20.0}, {10.0, 10.0}}) {
+ for (const auto& [size, normal] : {std::pair{12.0, 12.0}, {13.5, 14.0}, {18.0, 20.0}, {10.0, 10.0}}) {
   BrowserAudit audit;
   audit.consume({{"event", "integration.dataset_status_font"}, {"a", size}, {"b", normal}, {"c", normal * 1.3}, {"d", normal * 1.3}});
   CHECK(audit.dataset_status_valid);
@@ -3551,7 +3548,7 @@ TEST_CASE("Dataset readable text requires the exact narrow compiling frame", "[w
   if (defect != "missing-fit")
    audit.consume(
     {{"event", "integration.dataset_status_font"}, {"control", "train.dataset.progress.pixels"},
-     {"a", defect == "too-small"  ? 9.5
+     {"a", defect == "too-small"    ? 9.5
            : defect == "wrong-step" ? 9.25
                                     : 12.0},
      {"b", 12.0}, {"c", defect == "short-line" ? 12.35 : 15.6}, {"d", defect == "wrapped" ? 31.2 : 15.6}});

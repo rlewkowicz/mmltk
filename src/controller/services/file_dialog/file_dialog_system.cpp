@@ -28,9 +28,9 @@ std::string bounded_detail(std::string_view error) {
  while (!common::types::valid_utf8(result)) result.remove_suffix(1);
  return std::string{result};
 }
-}
+}  // namespace
 FileDialogSystem::FileDialogSystem(SettingsSystem& settings, std::filesystem::path launch_directory, SystemEventSink<event_type> events)
- : settings_(settings), launch_(std::move(launch_directory)), events_(std::move(events)) {
+    : settings_(settings), launch_(std::move(launch_directory)), events_(std::move(events)) {
  if (!services::BoundedText<services::kFileDialogPathStorageCapacity>::From(launch_.native()).valid() || !common::types::valid_utf8(launch_.native()))
   throw std::invalid_argument("Invalid file picker launch directory.");
 }
@@ -40,23 +40,33 @@ FileDialogSnapshot FileDialogSystem::Open(const services::FileDialogOpen request
  if (!resolved) throw contracts::InvalidIntentError("file dialog selector is invalid");
  FileDialogSnapshot admission;
  run_.Start({
-  .prepare = [this, &resolved, &admission] {
-   std::scoped_lock lock(mutex_);
-   const auto next = contracts::next_compute_generation(state_.generation);
-   if (!next) throw contracts::FailedError("file dialog generation exhausted");
-   FileDialogSnapshot prepared{.generation = *next, .active = true, .target = resolved->target, .revision = next_admission_revision(state_.revision), .page = services::FileDialogPage{
-    .mode = resolved->descriptor.mode, .title = std::string(resolved->descriptor.title.view()), .filter = std::string(resolved->descriptor.filter.name.view()), .loading = true}};
-   admission = prepared;
-   state_ = std::move(prepared);
-   pending_.reset();
-   settling_ = false;
-  },
+  .prepare =
+   [this, &resolved, &admission] {
+  std::scoped_lock lock(mutex_);
+  const auto next = contracts::next_compute_generation(state_.generation);
+  if (!next) throw contracts::FailedError("file dialog generation exhausted");
+  FileDialogSnapshot prepared{
+   .generation = *next,
+   .active = true,
+   .target = resolved->target,
+   .revision = next_admission_revision(state_.revision),
+   .page = services::FileDialogPage{
+    .mode = resolved->descriptor.mode, .title = std::string(resolved->descriptor.title.view()), .filter = std::string(resolved->descriptor.filter.name.view()), .loading = true
+   }
+  };
+  admission = prepared;
+  state_ = std::move(prepared);
+  pending_.reset();
+  settling_ = false;
+ },
   .work = [this, resolved = *resolved](std::stop_token stop) { return Work(resolved, stop); },
   .failure = [this](std::exception_ptr failure) {
-   try { std::rethrow_exception(failure); }
-   catch (const std::exception& error) { return Finish(std::nullopt, bounded_detail(error.what())); }
-   catch (...) { return Finish(std::nullopt, "File picker worker failed."); }
-  },
+  try {
+   std::rethrow_exception(failure);
+  } catch (const std::exception& error) { return Finish(std::nullopt, bounded_detail(error.what())); } catch (...) {
+   return Finish(std::nullopt, "File picker worker failed.");
+  }
+ },
  });
  return admission;
 }
@@ -91,9 +101,19 @@ direct::LocalRun::Notification FileDialogSystem::Work(const services::ResolvedFi
   if (!source) throw contracts::InvalidIntentError("Calibration source is unavailable.");
   calibration.emplace(path, *source);
   switch (*source) {
-   case Source::ImageDirectory: page.mode = contracts::FileDialogMode::OpenFolder; page.filter = "Directories"; patterns = "*"; break;
-   case Source::NormalizedArray: page.filter = "Normalized arrays"; patterns = "*.npy"; break;
-   case Source::CompiledDataset: page.filter = "Compiled datasets"; patterns = "*.mmltk *.bin"; break;
+   case Source::ImageDirectory:
+    page.mode = contracts::FileDialogMode::OpenFolder;
+    page.filter = "Directories";
+    patterns = "*";
+    break;
+   case Source::NormalizedArray:
+    page.filter = "Normalized arrays";
+    patterns = "*.npy";
+    break;
+   case Source::CompiledDataset:
+    page.filter = "Compiled datasets";
+    patterns = "*.mmltk *.bin";
+    break;
    case Source::TrainingSplit: throw contracts::InvalidIntentError("The training split already supplies calibration.");
   }
  }
@@ -112,20 +132,24 @@ direct::LocalRun::Notification FileDialogSystem::Work(const services::ResolvedFi
      const auto confirm = command.action == FileDialogAction::ConfirmOverwrite;
      bool needs_confirmation = false;
      auto path = directory.Select(page, confirm ? page.overwrite : command.path, resolved.descriptor.allow_missing_folder, needs_confirmation).string();
-     if (needs_confirmation && (!confirm || path != page.overwrite)) candidate.overwrite = std::move(path);
-     else selected = std::move(path);
+     if (needs_confirmation && (!confirm || path != page.overwrite))
+      candidate.overwrite = std::move(path);
+     else
+      selected = std::move(path);
      break;
     }
     case FileDialogAction::Navigate: location = command.path; break;
-    case FileDialogAction::CreateFolder: directory.Create(page, command.path); location = command.path; break;
+    case FileDialogAction::CreateFolder:
+     directory.Create(page, command.path);
+     location = command.path;
+     break;
     case FileDialogAction::ToggleFilter: candidate.all_files = !page.all_files; break;
     case FileDialogAction::ToggleHidden: candidate.show_hidden = !page.show_hidden; break;
     case FileDialogAction::Next:
     case FileDialogAction::Previous:
     case FileDialogAction::Refresh: break;
    }
-   if (command.action != FileDialogAction::Select && command.action != FileDialogAction::ConfirmOverwrite)
-    directory.List(candidate, location, patterns, command.action, stop);
+   if (command.action != FileDialogAction::Select && command.action != FileDialogAction::ConfirmOverwrite) directory.List(candidate, location, patterns, command.action, stop);
   } catch (const std::exception& error) {
    candidate = page;
    candidate.error = bounded_detail(error.what());

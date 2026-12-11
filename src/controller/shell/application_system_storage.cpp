@@ -52,8 +52,8 @@ ApplicationSystemStorage::ApplicationSystemStorage(ApplicationSystemConfiguratio
  }, mmltk::frameworks::gpu::discover_cuda_devices());
  const auto initial_settings = settings_->Load(configuration.settings_location, configuration.h2d_dataloader);
  if (!initial_settings.applied()) throw std::runtime_error(initial_settings.detail.empty() ? "initial settings load was not applied" : initial_settings.detail);
- file_dialog_ = std::make_unique<FileDialogSystem>(*settings_, std::move(configuration.file_dialog_launch_directory),
-  browser::ApplicationEventPublisher<&ApplicationSystems::file_dialog>(events_, continuity_));
+ file_dialog_ =
+  std::make_unique<FileDialogSystem>(*settings_, std::move(configuration.file_dialog_launch_directory), browser::ApplicationEventPublisher<&ApplicationSystems::file_dialog>(events_, continuity_));
  dataset_ = std::make_unique<DatasetSystem>(*settings_, [diagnostics = configuration.runtime_diagnostics] { return std::make_unique<ArtifactDatasetRuntime>(services::ArtifactStore{}, diagnostics); },
   browser::ApplicationEventPublisher<&ApplicationSystems::dataset>(events_, continuity_));
  model_ = std::make_unique<ModelSystem>(*settings_, [] { return std::make_unique<ArtifactModelRuntime>(); }, browser::ApplicationEventPublisher<&ApplicationSystems::model>(events_, continuity_));

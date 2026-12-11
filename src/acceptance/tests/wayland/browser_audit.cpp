@@ -781,7 +781,6 @@ bool BrowserAudit::Bounds::contains_full_input_grid(const std::span<const Bounds
  }
  return true;
 }
-
 bool BrowserAudit::compile_resize_complete(std::uint64_t generation) const {
  const auto found = compile_resize_steps.find(generation);
  return compile_resize_valid && found != compile_resize_steps.end() && found->second == std::set<unsigned>{0, 1, 2, 3};
@@ -1332,8 +1331,8 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
   const double size = numeric(record, "a"), normal = numeric(record, "b"), line = numeric(record, "c"), height = numeric(record, "d");
   const double minimum = std::min(normal, std::max(12.0, normal - 2.0));
   const bool fitted = std::abs(size - minimum) < 0.01 || std::abs((normal - size) * 2.0 - std::round((normal - size) * 2.0)) < 0.01;
-  const bool valid = std::isfinite(size) && std::isfinite(normal) && std::isfinite(line) && std::isfinite(height) && size > 0.0 && size >= minimum && size <= normal &&
-                     fitted && std::abs(line - normal * 1.3) < 0.1 && height <= line + 0.1;
+  const bool valid = std::isfinite(size) && std::isfinite(normal) && std::isfinite(line) && std::isfinite(height) && size > 0.0 && size >= minimum && size <= normal && fitted &&
+                     std::abs(line - normal * 1.3) < 0.1 && height <= line + 0.1;
   dataset_status_valid = dataset_status_valid && valid;
   if (record.value("control", "") == "train.dataset.progress.pixels") {
    if (dataset_pixels_status_font) dataset_status_valid = false;
@@ -1705,7 +1704,8 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
  } else if (event == "integration.annotation_layout") {
   annotation_layouts.insert(record.value("detail", ""));
   annotation_layout_valid = annotation_layout_valid && numeric(record, "a") > 0.0 && numeric(record, "b") > 0.0 && std::abs(numeric(record, "a") / numeric(record, "c") - 0.62) < 0.002 &&
-                            std::abs(numeric(record, "b") / numeric(record, "c") - 0.19) < 0.002 && numeric(record, "d") > 0.0 && std::abs(numeric(record, "c") - std::max(1020.0, numeric(record, "d"))) < 1.0 &&
+                            std::abs(numeric(record, "b") / numeric(record, "c") - 0.19) < 0.002 && numeric(record, "d") > 0.0 &&
+                            std::abs(numeric(record, "c") - std::max(1020.0, numeric(record, "d"))) < 1.0 &&
                             (record.value("detail", "") == "narrow" ? numeric(record, "d") < 1020.0 : numeric(record, "d") >= 1020.0);
  } else if (event == "integration.annotation_product") {
   ++annotation_product_operations[record.value("detail", "")];
@@ -2137,8 +2137,8 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
                                  : std::abs(chooser.width - selector.width) < 1.0 && std::abs(custom.x - chooser.x) < 1.0 && custom.y >= chooser.y + chooser.height;
   return std::ranges::all_of(model_parts, [this](const Bounds& part) { return model_card.contains(part); }) && model_card.contains(model_progress) && selector.contains(chooser) &&
          selector.contains(divider) && selector.contains(custom) && std::abs(custom.width - chooser.width) < 1.0 && std::abs(chooser.x - selector.x) < 1.0 && full_width &&
-         chooser.y >= divider.y + divider.height - 1.0 && status.y >= selector.y + selector.height - 1.0 &&
-         model_progress.y >= status.y + status.height - 1.0 && action.y >= model_progress.y + model_progress.height - 1.0;
+         chooser.y >= divider.y + divider.height - 1.0 && status.y >= selector.y + selector.height - 1.0 && model_progress.y >= status.y + status.height - 1.0 &&
+         action.y >= model_progress.y + model_progress.height - 1.0;
  }();
  const double page_width = train_setup.width + train_center.width + train_diagnostics.width;
  const bool reference_columns = train_setup.valid() && train_center.valid() && train_diagnostics.valid() && train_setup.x < train_center.x && train_center.x < train_diagnostics.x &&
@@ -2159,8 +2159,8 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
   annotation_workspace != nullptr && annotation_diagnostics != nullptr && annotation_setup != nullptr && annotation_center != nullptr && annotation_advanced != nullptr && annotation_save != nullptr &&
   annotation_sidebar.valid() && annotation_timeline.valid() && annotation_operation.valid() && annotation_stop.valid() && annotation_brush.valid() && annotation_tool_control.valid() &&
   annotation_diagnostics->contains_horizontally(annotation_sidebar) && annotation_diagnostics->contains_horizontally(annotation_operation) &&
-  annotation_diagnostics->contains_horizontally(annotation_stop) && annotation_center->contains_horizontally(annotation_brush) &&
-  annotation_center->contains_horizontally(annotation_tool_control) && annotation_center->contains_horizontally(annotation_timeline) && annotation_setup->contains(*annotation_save) &&
+  annotation_diagnostics->contains_horizontally(annotation_stop) && annotation_center->contains_horizontally(annotation_brush) && annotation_center->contains_horizontally(annotation_tool_control) &&
+  annotation_center->contains_horizontally(annotation_timeline) && annotation_setup->contains(*annotation_save) &&
   annotation_advanced->y >= annotation_workspace->y + annotation_workspace->height - 1.0 && std::abs(annotation_setup->width / page_width - 0.19) < 0.002 &&
   std::abs(annotation_center->width / page_width - 0.62) < 0.002 && std::abs(annotation_diagnostics->width / page_width - 0.19) < 0.002 &&
   std::abs(annotation_center->x - annotation_setup->x - annotation_setup->width) < 1.0 && std::abs(annotation_diagnostics->x - annotation_center->x - annotation_center->width) < 1.0;
@@ -2194,16 +2194,14 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
   const auto fields = std::span{advanced_augmentation};
   for (std::size_t index = 0; index < fields.size(); index += 3U) {
    const auto group = fields.subspan(index, std::min<std::size_t>(3U, fields.size() - index));
-   if (!advanced_inner.contains_full_input_grid(group) || (index > 0U && group.front().y < fields[index - 1U].y + fields[index - 1U].height - 1.0))
-    return false;
+   if (!advanced_inner.contains_full_input_grid(group) || (index > 0U && group.front().y < fields[index - 1U].y + fields[index - 1U].height - 1.0)) return false;
   }
   return true;
  }();
  const bool advanced_composition =
-  advanced_container.contains(advanced_training_grid) && advanced_training_grid.contains_full_input_grid(advanced_training) &&
-  advanced_inner.contains_full_input_grid(advanced_validation) && advanced_inner.contains_full_input_grid(advanced_optimizer) && advanced_inner.contains_full_input_grid(advanced_match_free) &&
-  advanced_inner.contains_full_input_grid(advanced_denoising) && augmentation_composition &&
-  advanced_validation.front().y >= advanced_training_grid.y + advanced_training_grid.height - 1.0 &&
+  advanced_container.contains(advanced_training_grid) && advanced_training_grid.contains_full_input_grid(advanced_training) && advanced_inner.contains_full_input_grid(advanced_validation) &&
+  advanced_inner.contains_full_input_grid(advanced_optimizer) && advanced_inner.contains_full_input_grid(advanced_match_free) && advanced_inner.contains_full_input_grid(advanced_denoising) &&
+  augmentation_composition && advanced_validation.front().y >= advanced_training_grid.y + advanced_training_grid.height - 1.0 &&
   advanced_optimizer.front().y >= advanced_validation.front().y + advanced_validation.front().height - 1.0 && advanced_assignment.valid() && advanced_denoising_toggle.valid() &&
   advanced_assignment.x >= advanced_container.x - 1.0 && advanced_assignment.x + advanced_assignment.width <= advanced_container.x + advanced_container.width + 1.0 &&
   advanced_assignment.y >= advanced_container.y - 1.0 && advanced_assignment.y + advanced_assignment.height <= advanced_container.y + advanced_container.height + 1.0 &&
@@ -2246,8 +2244,8 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
  const bool uniform_primary = !shared_primary_colors.empty() && std::ranges::all_of(shared_primary_colors, [this](const auto& style) { return style.second == shared_primary_colors.begin()->second; });
  static const std::array expected_primary_labels{"Start Training", "Start Validation", "Run Predict", "Run Export", "Start Live", "Save Annotations"};
  return first_failed_check(std::ranges::all_of(expected_primary_labels, [this](const char* label) { return primary_idle_labels.contains(label); }), "primary action rendered labels",
-  bootstrap && fluent && uniform_primary && model_custom_color && *model_custom_color != shared_primary_colors.begin()->second && rendered_controls.contains(TRAIN_MODEL_CUSTOM) && benchmark_purple && rendered_controls.contains(BENCHMARK_OVERRIDE) &&
-   std::ranges::all_of(expected_primary, [this](const std::string_view id) { return shared_primary.contains(id) && rendered_controls.contains(id); }),
+  bootstrap && fluent && uniform_primary && model_custom_color && *model_custom_color != shared_primary_colors.begin()->second && rendered_controls.contains(TRAIN_MODEL_CUSTOM) && benchmark_purple &&
+   rendered_controls.contains(BENCHMARK_OVERRIDE) && std::ranges::all_of(expected_primary, [this](const std::string_view id) { return shared_primary.contains(id) && rendered_controls.contains(id); }),
   "shell and style", every_region, "ordinary workflow regions", primary_action_clearance, "primary action clearance", primary_action_geometry, "primary action geometry", primary_card_gaps,
   "primary card gaps match Export", sidebar_card_placement, "workflow output and Live GPU cards at top of right column", reference_columns, "workflow column geometry", vertical_composition,
   "workflow vertical composition", advanced_composition, "Advanced aligned full-width fields", explore_integer_controls.size() == 5U && explore_integer_precision,

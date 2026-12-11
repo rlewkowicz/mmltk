@@ -20,13 +20,16 @@ struct PredictionSourcePath final {
 };
 struct SourceSelectionState {
  SourceKind kind = SourceKind::CompiledDataset;
- [[= PredictionSourcePath{SourceKind::CompiledDataset}]]
- MMLTK_MAX_PATH_BYTES[[= reflection::FileDialog<"Select compiled dataset", "Compiled datasets", "*.mmltk *.bin">{.mode = FileDialogMode::OpenFile}]] std::string compiled_path;
- [[= PredictionSourcePath{SourceKind::SingleImage}]]
- MMLTK_MAX_PATH_BYTES[[= reflection::FileDialog<"Select image", "Images", "*.png *.jpg *.jpeg *.bmp *.webp">{.mode = FileDialogMode::OpenFile}]] std::string single_image_path;
+ [[= PredictionSourcePath{
+  SourceKind::CompiledDataset
+ }]] MMLTK_MAX_PATH_BYTES[[= reflection::FileDialog<"Select compiled dataset", "Compiled datasets", "*.mmltk *.bin">{.mode = FileDialogMode::OpenFile}]] std::string compiled_path;
+ [[= PredictionSourcePath{
+  SourceKind::SingleImage
+ }]] MMLTK_MAX_PATH_BYTES[[= reflection::FileDialog<"Select image", "Images", "*.png *.jpg *.jpeg *.bmp *.webp">{.mode = FileDialogMode::OpenFile}]] std::string single_image_path;
  MMLTK_MAX_PATH_BYTES[[= reflection::FileDialog<"Select image directory", "Directories", "*">{.mode = FileDialogMode::OpenFolder}]] std::string image_directory;
- [[= PredictionSourcePath{SourceKind::VideoFile}]]
- MMLTK_MAX_PATH_BYTES[[= reflection::FileDialog<"Select video file", "Video files", "*.mp4 *.mkv *.mov *.avi *.webm *.m4v">{.mode = FileDialogMode::OpenFile}]] std::string video_file_path;
+ [[= PredictionSourcePath{
+  SourceKind::VideoFile
+ }]] MMLTK_MAX_PATH_BYTES[[= reflection::FileDialog<"Select video file", "Video files", "*.mp4 *.mkv *.mov *.avi *.webm *.m4v">{.mode = FileDialogMode::OpenFile}]] std::string video_file_path;
  bool recursive = false;
  MMLTK_MINIMUM(int, 0) int device_index = 0;
  MMLTK_MINIMUM(int, 1) int capture_width = 1920;
@@ -75,7 +78,7 @@ static_assert([] {
  return count != 0U;
 }());
 [[nodiscard]] constexpr auto prediction_source_member(SourceKind selected) noexcept -> std::string SourceSelectionState::* {
- std::string SourceSelectionState::*member = nullptr;
+ std::string SourceSelectionState::* member = nullptr;
  visit_prediction_source_fields([&]<SourceKind Kind, auto Member>() {
   if (selected == Kind) member = Member;
  });

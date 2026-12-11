@@ -94,7 +94,6 @@ void prepare_caption_model(rfdetr::NativeRfDetrModel& model, const data::catalog
  model.to(torch::kCPU);
 }
 }  // namespace
-
 WorkflowWaylandInputs::WorkflowWaylandInputs(const std::filesystem::path& root, bool keypoints)
     // Keep real work outstanding across the trainer's one-second live-progress
     // publication interval, rather than observing only epoch-boundary records.

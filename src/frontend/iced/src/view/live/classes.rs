@@ -686,7 +686,7 @@ pub(super) fn view<'a>(
         let name = page.key.as_ref().map(|key| key.name.value.as_str());
         let heading = row![]
             .spacing(6)
-            .push_maybe(page.color.as_ref().map(|color| {
+            .push(page.color.as_ref().map(|color| {
                 text("●").color(crate::presentation_surface::labels::class_color(color))
             }))
             .push(text(name.map_or_else(

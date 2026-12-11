@@ -484,9 +484,8 @@ where
         if tree.children.is_empty() {
             tree.children.push(Tree::empty());
         }
-        tree.children[0].diff(
-            &mut self.content as &mut dyn Widget<InternalMessage<T>, Theme, Renderer>,
-        );
+        tree.children[0]
+            .diff(&mut self.content as &mut dyn Widget<InternalMessage<T>, Theme, Renderer>);
     }
 
     fn size(&self) -> Size<Length> {
@@ -840,7 +839,11 @@ where
             shell.invalidate_widgets();
         }
         let retained = &mut state.state.downcast_mut::<ModifierState>().edit;
-        if restore_value || retained.as_ref().is_none_or(|edit| edit.text != self.content.text()) {
+        if restore_value
+            || retained
+                .as_ref()
+                .is_none_or(|edit| edit.text != self.content.text())
+        {
             // A submitted decimal may pass through values below its lower bound
             // while typing. Its draft is separate from the last admitted value.
             let rejected_number = || {
@@ -1217,20 +1220,28 @@ mod tests {
         // Rebuild after every character, including equivalent spellings and
         // prefixes that have not reached the minimum yet.
         for (minimum, initial, edits) in [
-            (0.0, 0.4, [
-                ("0", "0", Some(0.0)),
-                (".", "0.", None),
-                ("4", "0.4", Some(0.4)),
-                ("3", "0.43", Some(0.43)),
-                ("7", "0.437", Some(0.437)),
-            ]),
-            (0.1, 0.3, [
-                ("0", "0", None),
-                (".", "0.", None),
-                ("4", "0.4", Some(0.4)),
-                ("5", "0.45", Some(0.45)),
-                ("0", "0.450", None),
-            ]),
+            (
+                0.0,
+                0.4,
+                [
+                    ("0", "0", Some(0.0)),
+                    (".", "0.", None),
+                    ("4", "0.4", Some(0.4)),
+                    ("3", "0.43", Some(0.43)),
+                    ("7", "0.437", Some(0.437)),
+                ],
+            ),
+            (
+                0.1,
+                0.3,
+                [
+                    ("0", "0", None),
+                    (".", "0.", None),
+                    ("4", "0.4", Some(0.4)),
+                    ("5", "0.45", Some(0.45)),
+                    ("0", "0.450", None),
+                ],
+            ),
         ] {
             let mut value = initial;
             let (mut input, mut node) = mount(value, minimum, "high", &mut tree);
@@ -1265,14 +1276,16 @@ mod tests {
 
         for rejected in ["é💡", "NaN", "inf", "0.01", "2"] {
             text_state(&mut tree).select_all();
-            let commit = Event::InputMethod(iced_core::input_method::Event::Commit(rejected.into()));
+            let commit =
+                Event::InputMethod(iced_core::input_method::Event::Commit(rejected.into()));
             assert!(deliver(&mut input, &mut tree, &node, commit, Cursor::Unavailable).is_empty());
             (input, node) = mount(value, 0.1, "high", &mut tree);
             assert_eq!(input.content.text(), rejected);
             if rejected == "é💡" {
                 let backspace = key(keyboard::key::Named::Backspace, None, false);
                 assert!(
-                    deliver(&mut input, &mut tree, &node, backspace, Cursor::Unavailable).is_empty()
+                    deliver(&mut input, &mut tree, &node, backspace, Cursor::Unavailable)
+                        .is_empty()
                 );
                 assert_eq!(input.content.text(), "é");
             }
@@ -1296,13 +1309,20 @@ mod tests {
         (input, _) = mount(0.62, 0.1, "high", &mut tree);
         assert_eq!(input.content.text(), "0.620");
         assert_eq!(
-            text_state(&mut tree).cursor().selection(&Value::new("0.620")),
+            text_state(&mut tree)
+                .cursor()
+                .selection(&Value::new("0.620")),
             Some((2, 4))
         );
         (input, node) = mount(0.62, 0.1, "low", &mut tree);
         assert_eq!(input.content.text(), "0.62");
         assert!(!text_state(&mut tree).is_focused());
-        assert!(text_state(&mut tree).cursor().selection(&Value::new("0.62")).is_none());
+        assert!(
+            text_state(&mut tree)
+                .cursor()
+                .selection(&Value::new("0.62"))
+                .is_none()
+        );
         assert!(!tree.state.downcast_ref::<ModifierState>().increase_pressed);
         for event in [key(keyboard::key::Named::Space, Some("9"), false), enter()] {
             assert!(deliver(&mut input, &mut tree, &node, event, Cursor::Unavailable).is_empty());
@@ -1310,7 +1330,16 @@ mod tests {
         assert_eq!(input.content.text(), "0.62");
         text_state(&mut tree).focus();
         let trailing_zero = key(keyboard::key::Named::Space, Some("0"), false);
-        assert!(deliver(&mut input, &mut tree, &node, trailing_zero, Cursor::Unavailable).is_empty());
+        assert!(
+            deliver(
+                &mut input,
+                &mut tree,
+                &node,
+                trailing_zero,
+                Cursor::Unavailable
+            )
+            .is_empty()
+        );
         assert_eq!(input.content.text(), "0.620");
         for (external, spelling) in [(0.62, "0.620"), (0.2, "0.2"), (0.62, "0.62")] {
             (input, _) = mount(external, 0.1, "low", &mut tree);
@@ -1704,9 +1733,8 @@ mod tests {
         assert!(input.valid(&100));
         assert!(!input.valid(&150));
 
-        let fractional = NumberInput::<f32, (), iced_widget::Theme, Renderer>::new(
-            &0.5, 0.0..=1.0, |_| (),
-        );
+        let fractional =
+            NumberInput::<f32, (), iced_widget::Theme, Renderer>::new(&0.5, 0.0..=1.0, |_| ());
         assert!(fractional.valid(&0.375));
         assert!(!fractional.valid(&f32::NAN));
         assert!(!fractional.valid(&f32::INFINITY));

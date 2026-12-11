@@ -4772,8 +4772,8 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
   const auto artifact = rfdetr::resolve_inference_artifact(model, {});
   CAPTURE(artifact.backend_name(), empty);
   const rfdetr::RfdetrRuntimeBackendOptions options{
-   .artifacts = model,
-   .lane = {.command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true}, .maximum_detections = 2, .native_precision = rfdetr::ComputePrecision::Float32}};
+   .artifacts = model, .lane = {.command_stream = {reinterpret_cast<std::uintptr_t>(stream.get()), true}, .maximum_detections = 2, .native_precision = rfdetr::ComputePrecision::Float32}
+  };
   const bool tensorrt = artifact.kind == rfdetr::InferenceArtifactKind::TensorRt;
   TensorRtGraphObservation graph;
   const auto run = [&](runtime::AnalysisProvider& provider, bool ordinary_after_refusal = false) {

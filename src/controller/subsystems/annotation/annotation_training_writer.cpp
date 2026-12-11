@@ -160,8 +160,9 @@ public:
    if (!shape->joints.empty()) instance.joints = shape->joints;
    labels.push_back(data::directory::object(instance));
    const auto& identity = revision.identities->at(i);
-   associations.push_back({{"line", labels.size()}, {"object", identity.object}, {"manual", !identity.candidate || identity.candidate->authored_layer.has_value()},
-    {"candidate", identity.candidate ? record(*identity.candidate) : json(nullptr)}});
+   associations.push_back(
+    {{"line", labels.size()}, {"object", identity.object}, {"manual", !identity.candidate || identity.candidate->authored_layer.has_value()},
+     {"candidate", identity.candidate ? record(*identity.candidate) : json(nullptr)}});
   }
   auto candidates = [&] {
    auto facts = json::array();

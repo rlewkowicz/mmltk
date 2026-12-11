@@ -713,7 +713,7 @@ fn shared_selector<'a>(state: &State<'_>, open: bool) -> Element<'a, Message> {
             )),
         );
     let mut selector = column![text(name.to_owned())]
-        .push_maybe((!summary.is_empty()).then(|| {
+        .push((!summary.is_empty()).then(|| {
             text(summary)
                 .size(crate::fluent_theme::SECONDARY_TEXT_SIZE)
                 .style(crate::fluent_theme::text_secondary)

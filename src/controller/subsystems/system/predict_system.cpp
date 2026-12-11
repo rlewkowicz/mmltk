@@ -250,8 +250,8 @@ public:
    try {
     run_.Start({
      .policy = configuration.worker_policy(),
-     .work = [this, settings = settings.settings, intent, selection, evidence = std::move(evidence), source_key = std::move(key), source_member, video = state_.video, generation = *generation, configuration,
-              receiver_execution](const std::stop_token stop) mutable -> direct::LocalRun::Notification {
+     .work = [this, settings = settings.settings, intent, selection, evidence = std::move(evidence), source_key = std::move(key), source_member, video = state_.video, generation = *generation,
+              configuration, receiver_execution](const std::stop_token stop) mutable -> direct::LocalRun::Notification {
      if (!preview_retirement_->admission_open()) throw contracts::UnavailableError("prediction receiver custody is unobservable");
      contracts::ArtifactInspection inspection;
      if (!stop.stop_requested() && source_member && settings.workflows.predict.source.kind == contracts::SourceKind::CompiledDataset)

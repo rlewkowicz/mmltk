@@ -18,7 +18,9 @@ public:
  LiveTrainingSample(std::shared_ptr<const LiveDetectionCompletion>, std::shared_ptr<const LiveFrameDecisions>);
  [[nodiscard]] const std::shared_ptr<const LiveDetectionCompletion>& source() const noexcept { return source_; }
  [[nodiscard]] const LiveFrameDecisions& selection() const noexcept { return *selection_; }
- [[nodiscard]] imaging::raster::AssistLease custody() const { return imaging::raster::AssistLease::Allocation(std::make_shared<std::pair<decltype(source_), decltype(selection_)>>(source_, selection_)); }
+ [[nodiscard]] imaging::raster::AssistLease custody() const {
+  return imaging::raster::AssistLease::Allocation(std::make_shared<std::pair<decltype(source_), decltype(selection_)>>(source_, selection_));
+ }
  struct Object final {
   LiveCandidateOrigin origin;
   data::SampleGeometry::Shape shape;

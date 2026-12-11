@@ -173,17 +173,17 @@ where
             if old_keys.len() == 1 && new_keys.len() == 1 {
                 children[prefix] = Tree::empty();
             } else if old_keys.is_empty() || new_keys.is_empty() {
-                children.splice(prefix..old_end, new_keys.iter().map(|_| Tree::empty()));
+                drop(children.splice(prefix..old_end, new_keys.iter().map(|_| Tree::empty())));
             } else {
                 // Match only the changed middle. A key can claim its old tree once.
                 let mut previous: Vec<_> = old_keys.iter()
                     .zip(children.drain(prefix..old_end))
                     .collect();
-                children.splice(prefix..prefix, new_keys.iter().map(|key| {
+                drop(children.splice(prefix..prefix, new_keys.iter().map(|key| {
                     previous.iter()
                         .position(|(old, _)| *old == key)
                         .map_or_else(Tree::empty, |index| previous.swap_remove(index).1)
-                }));
+                })));
             }
             state.keys.clone_from(&self.keys);
         }

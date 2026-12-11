@@ -107,9 +107,8 @@ public:
   std::stop_token) {
   throw std::invalid_argument("Selected Live source has no retained decision input");
  }
- [[nodiscard]] LiveAssistClickResult PickAssist(
-  const LiveAssistClick&, const backend::media::live::LiveAssistLayer&, const backend::media::live::LiveSpatialBinding&, frameworks::gpu::BorrowedImageProductReadView,
-  std::span<const backend::imaging::raster::AssistInstance>, std::stop_token);
+ [[nodiscard]] LiveAssistClickResult PickAssist(const LiveAssistClick&, const backend::media::live::LiveAssistLayer&, const backend::media::live::LiveSpatialBinding&,
+  frameworks::gpu::BorrowedImageProductReadView, std::span<const backend::imaging::raster::AssistInstance>, std::stop_token);
  virtual void RefreshFollowing() = 0;
  virtual void ConfigurePolicy(std::shared_ptr<const backend::media::live::LivePolicyRead>, backend::media::live::LiveViewRequest = {}) {}
  virtual void ConfigureModel(bool, backend::media::live::LiveDisplaySettings) = 0;

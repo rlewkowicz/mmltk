@@ -81,7 +81,8 @@ Options parse_options(int argc, char** argv) {
  if (options.compiled_path.empty() || int(!options.checkpoint_path.empty()) + int(!options.onnx_path.empty()) + int(!options.engine_path.empty()) != 1) {
   throw std::runtime_error("RF-DETR profile runner requires a compiled dataset and exactly one model artifact");
  }
- if (options.repetitions <= 0 || options.warmup_runs < 0 || options.batch_size <= 0 || options.limit_images < 0 || options.analysis_frames < 0 || options.model_frames < 0 || options.calibration_images <= 0 || options.source_size <= 0) {
+ if (options.repetitions <= 0 || options.warmup_runs < 0 || options.batch_size <= 0 || options.limit_images < 0 || options.analysis_frames < 0 || options.model_frames < 0 ||
+     options.calibration_images <= 0 || options.source_size <= 0) {
   throw std::runtime_error("repetitions, warmup-runs, and batch-size must be positive/non-negative");
  }
  if (options.analysis_frames && options.batch_size != 1) throw std::invalid_argument("Live analysis profiling requires batch size one");
@@ -140,8 +141,10 @@ void prepare_calibration_sample(Options& options) {
  file.close();
  nlohmann::json coverage = nlohmann::json::array();
  for (std::size_t i = 0; i < class_images.size(); ++i) coverage.push_back({{"class", source.class_names()[i]}, {"images", class_images[i]}, {"objects", class_objects[i]}});
- const nlohmann::json manifest{{"source", options.calibration_path}, {"selection", "midpoint of each equal-sized interval in eligible source order"},
-  {"eligible_images", source.eligible_count()}, {"slots", slots}, {"width", width}, {"height", height}, {"classes", coverage}};
+ const nlohmann::json manifest{
+  {"source", options.calibration_path}, {"selection", "midpoint of each equal-sized interval in eligible source order"}, {"eligible_images", source.eligible_count()}, {"slots", slots},
+  {"width", width}, {"height", height}, {"classes", coverage}
+ };
  std::ofstream metadata(output.string() + ".json");
  metadata.exceptions(std::ios::failbit | std::ios::badbit);
  metadata << manifest.dump(2) << '\n';
@@ -168,8 +171,10 @@ rf::ValidateRequest validation_request(const Options& options) {
   request.deployment.emplace();
   request.deployment->precision = mmltk::frameworks::reflection::enum_from_name<rf::DeploymentPrecision>(options.deployment_precision);
   request.deployment->batch_size = options.batch_size;
-  if (!options.calibration_path.empty()) request.deployment->calibration = rf::DeploymentCalibration{
-   fs::path(options.calibration_path).extension() == ".npy" ? rf::CalibrationSource::NormalizedArray : rf::CalibrationSource::CompiledDataset, options.calibration_path, options.calibration_images};
+  if (!options.calibration_path.empty())
+   request.deployment->calibration = rf::DeploymentCalibration{
+    fs::path(options.calibration_path).extension() == ".npy" ? rf::CalibrationSource::NormalizedArray : rf::CalibrationSource::CompiledDataset, options.calibration_path, options.calibration_images
+   };
   request.deployment->validate();
   request.eval_order = "tensorrt";
  }
@@ -197,7 +202,7 @@ public:
   wall_.reserve(frames);
   stream_.reserve(frames);
  }
- template<class Enqueue, class Settle>
+ template <class Enqueue, class Settle>
  void measure(const c10::cuda::CUDAStream& stream, bool retain, Enqueue&& enqueue, Settle&& settle) {
   const auto started = std::chrono::steady_clock::now();
   begin_.record(stream);
@@ -214,9 +219,12 @@ public:
   const auto mean = [](const auto& values) { return std::accumulate(values.begin(), values.end(), 0.0) / static_cast<double>(values.size()); };
   const auto average_wall = mean(wall_), average_stream = mean(stream_);
   std::ranges::sort(wall_);
-  return {{"measured_frames", wall_.size()}, {"wall_mean_ms", average_wall}, {"wall_median_ms", wall_[wall_.size() / 2]},
-   {"wall_p95_ms", wall_[std::min(wall_.size() - 1, (wall_.size() * 95) / 100)]}, {"stream_mean_ms", average_stream}, {"frames_per_second", 1000.0 / average_wall}};
+  return {
+   {"measured_frames", wall_.size()}, {"wall_mean_ms", average_wall}, {"wall_median_ms", wall_[wall_.size() / 2]}, {"wall_p95_ms", wall_[std::min(wall_.size() - 1, (wall_.size() * 95) / 100)]},
+   {"stream_mean_ms", average_stream}, {"frames_per_second", 1000.0 / average_wall}
+  };
  }
+
 private:
  at::cuda::CUDAEvent begin_{cudaEventDefault}, end_{cudaEventDefault};
  std::vector<double> wall_, stream_;
@@ -292,24 +300,31 @@ void run_model(const Options& options) {
  auto execute = [&] {
   for (std::size_t frame = 0; frame < measured_frames + static_cast<std::size_t>(options.warmup_runs); ++frame) {
    const bool retain = frame >= static_cast<std::size_t>(options.warmup_runs);
-   if (native) timing.measure(stream, retain, [&] { return native->forward({input, mask}, include_masks, rf::ModelOutputSelection::Final); }, [](auto&&) {});
-   else timing.measure(stream, retain, [&] { const auto& binding = serialized->model_info().input; return serialized->Prime({input.data_ptr(), input.nbytes(), binding.shape, binding.element_type}); },
-    [&](auto&& receipt) { serialized->ReleaseAfterCompletion(std::move(receipt)); });
+   if (native)
+    timing.measure(stream, retain, [&] { return native->forward({input, mask}, include_masks, rf::ModelOutputSelection::Final); }, [](auto&&) {});
+   else
+    timing.measure(stream, retain, [&] {
+     const auto& binding = serialized->model_info().input;
+     return serialized->Prime({input.data_ptr(), input.nbytes(), binding.shape, binding.element_type});
+    }, [&](auto&& receipt) { serialized->ReleaseAfterCompletion(std::move(receipt)); });
   }
  };
- cuda_scope::run_with_torch_cuda_scope({.device = options.device_id, .stream = reinterpret_cast<std::uintptr_t>(stream.stream()), .inference_mode = true,
-  .autocast = native && request.precision != rf::ComputePrecision::Float32, .precision = precision}, &execute,
-  [](void* context) { (*static_cast<const decltype(execute)*>(context))(); });
+ cuda_scope::run_with_torch_cuda_scope({.device = options.device_id,
+                                        .stream = reinterpret_cast<std::uintptr_t>(stream.stream()),
+                                        .inference_mode = true,
+                                        .autocast = native && request.precision != rf::ComputePrecision::Float32,
+                                        .precision = precision},
+  &execute, [](void* context) { (*static_cast<const decltype(execute)*>(context))(); });
  if (serialized && serialized->Close() != runtime::kRuntimeSuccess) throw std::runtime_error("model profile runtime retirement failed");
  cudaDeviceProp properties{};
  ensure_cuda_ok(cudaGetDeviceProperties(&properties, options.device_id), "profile GPU properties");
  auto report = timing.report();
- report.update({{"scope", "model forward with every task head; fixed normalized GPU input; excludes preprocessing, copies, postprocessing, capture and drawing"},
-  {"cuda_device", options.device_id}, {"gpu_name", properties.name}, {"gpu_uuid", mmltk::common::types::hex_encode({reinterpret_cast<const std::uint8_t*>(properties.uuid.bytes), sizeof(properties.uuid.bytes)})},
-  {"compiled_path", options.compiled_path}, {"source_slot", first}, {"input_size", side}, {"batch_size", options.batch_size},
-  {"artifact", admission->artifact_path().string()}, {"artifact_sha256", mmltk::common::types::hex_encode(admission->file()->sha256)},
-  {"images_per_second", report.at("frames_per_second").get<double>() * options.batch_size},
-  {"native_precision", options.native_precision}, {"deployment_precision", options.deployment_precision}, {"warmup_frames", options.warmup_runs}, {"preparation_seconds", preparation_seconds}});
+ report.update(
+  {{"scope", "model forward with every task head; fixed normalized GPU input; excludes preprocessing, copies, postprocessing, capture and drawing"}, {"cuda_device", options.device_id},
+   {"gpu_name", properties.name}, {"gpu_uuid", mmltk::common::types::hex_encode({reinterpret_cast<const std::uint8_t*>(properties.uuid.bytes), sizeof(properties.uuid.bytes)})},
+   {"compiled_path", options.compiled_path}, {"source_slot", first}, {"input_size", side}, {"batch_size", options.batch_size}, {"artifact", admission->artifact_path().string()},
+   {"artifact_sha256", mmltk::common::types::hex_encode(admission->file()->sha256)}, {"images_per_second", report.at("frames_per_second").get<double>() * options.batch_size},
+   {"native_precision", options.native_precision}, {"deployment_precision", options.deployment_precision}, {"warmup_frames", options.warmup_runs}, {"preparation_seconds", preparation_seconds}});
  write_latency_report(options, report);
 }
 // Exercise the actual Live provider with a bounded, preloaded set of source images.
@@ -345,10 +360,11 @@ void run_analysis(const Options& options) {
  for (auto slot : slots) {
   std::memcpy(staging.data_ptr(), source.image_pixels(slot), staging.nbytes());
   auto rgb = staging.to(torch::Device(torch::kCUDA, device), true);
-  rgb = torch::nn::functional::interpolate(rgb.unsqueeze(0), torch::nn::functional::InterpolateFuncOptions()
-   .size(std::vector<std::int64_t>{options.source_size, options.source_size}).mode(torch::kBilinear).align_corners(false)).squeeze(0);
+  rgb = torch::nn::functional::interpolate(
+   rgb.unsqueeze(0), torch::nn::functional::InterpolateFuncOptions().size(std::vector<std::int64_t>{options.source_size, options.source_size}).mode(torch::kBilinear).align_corners(false))
+         .squeeze(0);
   images.push_back(rgb.flip({0}).permute({1, 2, 0}).mul(255).round().clamp(0, 255).to(torch::kUInt8).contiguous());
-  stream.synchronize(); // The staging allocation can now be filled for the next source.
+  stream.synchronize();  // The staging allocation can now be filled for the next source.
  }
  const auto side = static_cast<std::uint32_t>(options.source_size);
  const runtime::AnalysisRegion region{0, 0, side, side};
@@ -370,25 +386,27 @@ void run_analysis(const Options& options) {
  for (std::size_t frame = 0; frame < measured_frames + static_cast<std::size_t>(options.warmup_runs); ++frame) {
   output.count.Reset();
   const auto& image = images[frame % images.size()];
-  timing.measure(stream, frame >= static_cast<std::size_t>(options.warmup_runs), [&] { return provider->Analyze({
-   .identity = {frame + 1, frame + 1},
-   .source = {runtime::AnalysisDeviceBuffer::describe({3, {side, side, 3}}, runtime::AnalysisElementType::Uint8, reinterpret_cast<std::uintptr_t>(image.data_ptr())), std::size_t(side) * 3, side, side, 3, options.device_id},
-   .source_ready = {options.device_id, reinterpret_cast<std::uintptr_t>(ready.event()), reinterpret_cast<std::uintptr_t>(stream.stream())},
-   .regions = {&region, 1}, .annotations = {&output, 1}}); }, [&](auto&& result) {
+  timing.measure(stream, frame >= static_cast<std::size_t>(options.warmup_runs), [&] {
+   return provider->Analyze(
+    {.identity = {frame + 1, frame + 1},
+     .source =
+      {runtime::AnalysisDeviceBuffer::describe({3, {side, side, 3}}, runtime::AnalysisElementType::Uint8, reinterpret_cast<std::uintptr_t>(image.data_ptr())), std::size_t(side) * 3, side, side, 3,
+       options.device_id},
+     .source_ready = {options.device_id, reinterpret_cast<std::uintptr_t>(ready.event()), reinterpret_cast<std::uintptr_t>(stream.stream())},
+     .regions = {&region, 1},
+     .annotations = {&output, 1}});
+  }, [&](auto&& result) {
    if (result.terminal() != runtime::AnalysisTerminal::Completed || !provider->ReleaseAfterCompletion(std::move(result))) throw std::runtime_error("analysis profile submission failed");
   });
  }
  if (!provider->Shutdown()) throw std::runtime_error("analysis profile shutdown failed");
  auto report = timing.report();
- report.update({
-  {"scope", "Live provider: GPU BGR source through preprocessing, model, postprocessing and settled annotations; excludes capture and drawing"},
-  {"cuda_device", options.device_id}, {"gpu_name", properties.name}, {"gpu_uuid", uuid},
-  {"artifact", meaning.artifact ? meaning.artifact->path.string() : ""},
-  {"artifact_sha256", meaning.artifact && meaning.artifact->file ? mmltk::common::types::hex_encode(meaning.artifact->file->sha256) : ""},
-  {"compiled_path", options.compiled_path}, {"compiled_width", width}, {"compiled_height", height},
-  {"native_precision", options.native_precision}, {"deployment_precision", options.deployment_precision},
-  {"source_size", options.source_size}, {"source_images", images.size()}, {"source_slots", slots}, {"batch_size", 1},
-  {"warmup_frames", options.warmup_runs}, {"preparation_seconds", preparation_seconds}});
+ report.update(
+  {{"scope", "Live provider: GPU BGR source through preprocessing, model, postprocessing and settled annotations; excludes capture and drawing"}, {"cuda_device", options.device_id},
+   {"gpu_name", properties.name}, {"gpu_uuid", uuid}, {"artifact", meaning.artifact ? meaning.artifact->path.string() : ""},
+   {"artifact_sha256", meaning.artifact && meaning.artifact->file ? mmltk::common::types::hex_encode(meaning.artifact->file->sha256) : ""}, {"compiled_path", options.compiled_path},
+   {"compiled_width", width}, {"compiled_height", height}, {"native_precision", options.native_precision}, {"deployment_precision", options.deployment_precision}, {"source_size", options.source_size},
+   {"source_images", images.size()}, {"source_slots", slots}, {"batch_size", 1}, {"warmup_frames", options.warmup_runs}, {"preparation_seconds", preparation_seconds}});
  write_latency_report(options, report);
 }
 void record_evaluate_metrics(const EvaluateRun& run) {
@@ -427,8 +445,7 @@ int main(int argc, char** argv) {
   mmltk::common::logging::profile_enable();
   mmltk::common::logging::profile_set_process_label("profile.rfdetr.evaluate");
   mmltk::common::logging::profile_set_run_label("rfdetr.evaluate");
-  run_profile_phases(
-   "rfdetr.evaluate", options.warmup_runs, options.repetitions, [&options](bool, int) { return run_selected_backend(options); }, record_evaluate_metrics, print_iteration_line);
+  run_profile_phases("rfdetr.evaluate", options.warmup_runs, options.repetitions, [&options](bool, int) { return run_selected_backend(options); }, record_evaluate_metrics, print_iteration_line);
   mmltk::common::logging::profile_flush();
   return 0;
  } catch (const std::exception& error) {

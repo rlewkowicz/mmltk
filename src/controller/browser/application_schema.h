@@ -613,8 +613,8 @@ inline constexpr bool kUniqueMutableSettingsLeaf = [] {
  auto visitor = [&]<class Owner, class Declaration, class Member>(const ApplicationSettingsLeafFact& leaf) {
   if (leaf.identity != identity) return;
   ++matches;
-  valid = valid && std::same_as<Member, accessor_value_t<Root, Destination>> && leaf.mutable_leaf && leaf.path == rendered.view() &&
-          leaf.stable_id == application_settings_field_stable_id(rendered.view());
+  valid =
+   valid && std::same_as<Member, accessor_value_t<Root, Destination>> && leaf.mutable_leaf && leaf.path == rendered.view() && leaf.stable_id == application_settings_field_stable_id(rendered.view());
  };
  visit_settings_leaves<Root, Root>(visitor, {}, all_feature_workflows());
  return valid && matches == 1U;

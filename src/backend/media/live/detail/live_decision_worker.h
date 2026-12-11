@@ -21,7 +21,11 @@ private:
  [[nodiscard]] std::shared_ptr<LiveAssistPlane> ReservePreview(std::size_t bytes);
  void Stitch(LiveFrameDecisions&, std::span<const LiveAnalysisRegion>, imaging::VisualExtent);
  void LimitDetections(LiveFrameDecisions&);
- struct StitchCandidate { std::uint32_t ordinal; std::array<float, 4> box; bool clipped{}; };
+ struct StitchCandidate {
+  std::uint32_t ordinal;
+  std::array<float, 4> box;
+  bool clipped{};
+ };
  struct StitchGroup {
   std::uint32_t representative{};
   std::array<float, 4> box{};

@@ -24,8 +24,9 @@ std::vector<LiveCropPlacement> live_crop_placements(std::span<const VisualRegion
  result.reserve(regions.size());
  for (const auto& region : regions) {
   if (!region.fits_within(source)) throw std::invalid_argument("Live crop placement exceeds source");
-  result.push_back({static_cast<std::int32_t>(std::int64_t{region.x} - (source.width - region.width) / 2),
-   static_cast<std::int32_t>(std::int64_t{region.y} - (source.height - region.height) / 2), {region.width, region.height}});
+  result.push_back(
+   {static_cast<std::int32_t>(std::int64_t{region.x} - (source.width - region.width) / 2), static_cast<std::int32_t>(std::int64_t{region.y} - (source.height - region.height) / 2),
+    {region.width, region.height}});
  }
  return result;
 }
@@ -54,8 +55,7 @@ capture::Status LiveCaptureFacts::check(const LiveCropCommand& command) const {
        std::ranges::any_of(selected, [&](const auto& area) { return !area.fits_within(source_extent); }))
     return {capture::StatusCode::kInvalidArgument, "Live crop is stale or outside the admitted bounds"};
    const auto bounds = live_crop_bounds(selected);
-   if (bounds.width > maximum_crop.width || bounds.height > maximum_crop.height)
-    return {capture::StatusCode::kInvalidArgument, "Combined Live crops exceed the admitted image capacity"};
+   if (bounds.width > maximum_crop.width || bounds.height > maximum_crop.height) return {capture::StatusCode::kInvalidArgument, "Combined Live crops exceed the admitted image capacity"};
   } else if constexpr (std::same_as<T, BeginLiveCrop>) {
    if (mode != LiveCaptureMode::Processing) return {capture::StatusCode::kNotReady, "Live crop editor cannot open in the current capture state"};
   } else if constexpr (std::same_as<T, UndoLiveCrop>) {
@@ -86,8 +86,9 @@ void LiveRegion::update(std::uint64_t session, VisualExtent bounds) {
  std::vector<VisualRegion> defaults;
  for (const auto& placement : placements_) {
   const auto w = std::min(placement.extent.width, maximum.width), h = std::min(placement.extent.height, maximum.height);
-  defaults.push_back({static_cast<std::uint32_t>(std::clamp(std::int64_t{(bounds.width - w) / 2} + placement.x, std::int64_t{0}, std::int64_t{bounds.width - w})),
-   static_cast<std::uint32_t>(std::clamp(std::int64_t{(bounds.height - h) / 2} + placement.y, std::int64_t{0}, std::int64_t{bounds.height - h})), w, h});
+  defaults.push_back(
+   {static_cast<std::uint32_t>(std::clamp(std::int64_t{(bounds.width - w) / 2} + placement.x, std::int64_t{0}, std::int64_t{bounds.width - w})),
+    static_cast<std::uint32_t>(std::clamp(std::int64_t{(bounds.height - h) / 2} + placement.y, std::int64_t{0}, std::int64_t{bounds.height - h})), w, h});
  }
  if (defaults.empty()) defaults.push_back(centered);
  // The common receiver admits the complete union, never independently scaled lanes.

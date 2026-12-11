@@ -758,8 +758,10 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
    if (full && (stage == "Initial" || stage == "Refreshed" || stage == "Restarted" || stage == "RestartedRefreshed")) REQUIRE(counts["marker"] == 1);
    if (preview) {
     REQUIRE(counts["handle"] == 2);
-    if (full) REQUIRE(counts["crop-tint-1"] > 0);
-    else REQUIRE(counts["shaded"] > 0);
+    if (full)
+     REQUIRE(counts["crop-tint-1"] > 0);
+    else
+     REQUIRE(counts["shaded"] > 0);
    } else {
     REQUIRE(counts["edge"] + counts["gap-edge"] == 2);
     if (full && (stage == "Native" || stage == "Onnx" || stage == "TensorRt")) REQUIRE(counts["gap"] > 0);

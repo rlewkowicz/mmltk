@@ -66,6 +66,7 @@ impl Editor {
     pub(super) fn cancel_stroke(&mut self) -> Option<Edit> {
         self.stroke.take()?.previewed_region.map(Edit::AbortRegion)
     }
+    #[cfg(target_arch = "wasm32")]
     pub(super) fn active(&self) -> bool {
         self.selected.is_some() || self.new.is_some()
     }

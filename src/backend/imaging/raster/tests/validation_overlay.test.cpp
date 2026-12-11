@@ -37,10 +37,17 @@ TEST_CASE("mask stacking follows projected pixels across model and authored over
  auto storage = mmltk::testsupport::allocate_cuda_test_object<Input>();
  auto* d = storage.get();
  REQUIRE(cudaMemcpyAsync(d, &input, sizeof(input), cudaMemcpyHostToDevice, stream.get()) == cudaSuccess);
- REQUIRE(raster::raster_instance_overlay_rgba({
-  .overlay = {reinterpret_cast<std::uint8_t*>(d), 12, 3, 1}, .instances = {d->boxes, d->colors, d->labels, 2}, .masks = d->masks,
-  .mask_alpha = 115, .box_thickness = 0, .stream = stream.get(), .labels = false, .blend = raster::OverlayBlend::MaximumAlpha,
-  .mask_projection = {d->transforms, 3, 1}, .mask_stack = {d->owners, 3, d->orders}}) == cudaSuccess);
+ REQUIRE(raster::raster_instance_overlay_rgba(
+          {.overlay = {reinterpret_cast<std::uint8_t*>(d), 12, 3, 1},
+           .instances = {d->boxes, d->colors, d->labels, 2},
+           .masks = d->masks,
+           .mask_alpha = 115,
+           .box_thickness = 0,
+           .stream = stream.get(),
+           .labels = false,
+           .blend = raster::OverlayBlend::MaximumAlpha,
+           .mask_projection = {d->transforms, 3, 1},
+           .mask_stack = {d->owners, 3, d->orders}}) == cudaSuccess);
  const auto read = [&] {
   std::array<std::uint8_t, 12> pixels;
   REQUIRE(cudaMemcpyAsync(pixels.data(), d, pixels.size(), cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess);
@@ -52,7 +59,10 @@ TEST_CASE("mask stacking follows projected pixels across model and authored over
  for (const auto order : {0U, 2U}) {
   REQUIRE(raster::raster_mask_rgba({{reinterpret_cast<std::uint8_t*>(d), 12, 3, 1}, d->authored, {0, 255, 0, 115}, stream.get(), {d->owners, 3, nullptr, order}}) == cudaSuccess);
   auto colored = expected;
-  if (order) { colored[4] = 0; colored[5] = 255; }
+  if (order) {
+   colored[4] = 0;
+   colored[5] = 255;
+  }
   CHECK(read() == colored);
  }
 }
@@ -279,20 +289,33 @@ TEST_CASE("Projected crop masks retain one opacity and follow fractional display
  for (const auto format : {0, 1, 2}) {
   REQUIRE(cudaMemcpyAsync(device, &source, sizeof(source), cudaMemcpyHostToDevice, stream.get()) == cudaSuccess);
   for (std::size_t crop = 0; crop < 2; ++crop) {
-   REQUIRE(raster::raster_instance_overlay_rgba({
-    .overlay = {device->pixels, 40, 10, 4}, .instances = {device->boxes, device->colors, device->labels, 2},
-    .masks = format == 0 ? device->masks : nullptr, .mask_alpha = 115, .box_thickness = 0, .stream = stream.get(),
-    .labels = false, .blend = raster::OverlayBlend::MaximumAlpha,
-    .mask_logits = {format == 0 ? nullptr : format == 1 ? static_cast<void*>(device->logits) : static_cast<void*>(device->half_logits), 4, 4, format == 2},
-    .indices = device->indices + crop, .index_count = 1, .mask_projection = {device->transforms, 4, 4}, .region = {1, 0, 9, 4}}) == cudaSuccess);
+   REQUIRE(raster::raster_instance_overlay_rgba(
+            {.overlay = {device->pixels, 40, 10, 4},
+             .instances = {device->boxes, device->colors, device->labels, 2},
+             .masks = format == 0 ? device->masks : nullptr,
+             .mask_alpha = 115,
+             .box_thickness = 0,
+             .stream = stream.get(),
+             .labels = false,
+             .blend = raster::OverlayBlend::MaximumAlpha,
+             .mask_logits =
+              {format == 0   ? nullptr
+               : format == 1 ? static_cast<void*>(device->logits)
+                             : static_cast<void*>(device->half_logits),
+               4, 4, format == 2},
+             .indices = device->indices + crop,
+             .index_count = 1,
+             .mask_projection = {device->transforms, 4, 4},
+             .region = {1, 0, 9, 4}}) == cudaSuccess);
   }
   std::array<std::uint8_t, sizeof(source.pixels)> pixels;
   REQUIRE(cudaMemcpyAsync(pixels.data(), device->pixels, pixels.size(), cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess);
   REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
-  for (std::size_t y = 0; y < 4; ++y) for (std::size_t x = 0; x < 10; ++x) {
-   const std::array<std::uint8_t, 4> expected = x >= 2 && x < 8 ? std::array<std::uint8_t, 4>{20, 70, 110, 115} : std::array<std::uint8_t, 4>{};
-   CHECK(std::equal(expected.begin(), expected.end(), pixels.begin() + static_cast<std::ptrdiff_t>((y * 10 + x) * 4)));
-  }
+  for (std::size_t y = 0; y < 4; ++y)
+   for (std::size_t x = 0; x < 10; ++x) {
+    const std::array<std::uint8_t, 4> expected = x >= 2 && x < 8 ? std::array<std::uint8_t, 4>{20, 70, 110, 115} : std::array<std::uint8_t, 4>{};
+    CHECK(std::equal(expected.begin(), expected.end(), pixels.begin() + static_cast<std::ptrdiff_t>((y * 10 + x) * 4)));
+   }
  }
  const raster::MaskLogits logits{source.logits, 4, 4, false};
  CHECK(logits.contains_at(0, -.25F, 1.25F, 4, 4));

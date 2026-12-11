@@ -16,7 +16,7 @@ pub fn card<'a, Message: 'a>(
     subtitle: &'a str,
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let header = column![text(title).size(18)].push_maybe((!subtitle.is_empty()).then(|| {
+    let header = column![text(title).size(18)].push((!subtitle.is_empty()).then(|| {
         text(subtitle)
             .size(crate::fluent_theme::SECONDARY_TEXT_SIZE)
             .style(crate::fluent_theme::text_secondary)

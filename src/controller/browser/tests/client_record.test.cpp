@@ -46,7 +46,9 @@ public:
   return {
    .generation = 1U,
    .active = true,
-   .target = request.target, .revision = 1, .page = mmltk::controller::services::FileDialogPage{},
+   .target = request.target,
+   .revision = 1,
+   .page = mmltk::controller::services::FileDialogPage{},
   };
  }
  [[= mmltk::controller::contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] mmltk::controller::FileDialogSnapshot Browse(mmltk::controller::services::FileDialogBrowse request) {

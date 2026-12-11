@@ -134,7 +134,7 @@ impl Component {
                     settings_edit_available,
                     move |value| Message::SourcePathChanged(field.edit, value)
                 )]
-                .push_maybe(browse)
+                .push(browse)
                 .spacing(crate::view::workflow::FIELD_SPACING)
                 .into(),
             )])

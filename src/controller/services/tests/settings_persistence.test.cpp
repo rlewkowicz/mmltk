@@ -215,7 +215,7 @@ TEST_CASE("ordinary settings and file dialog expose direct state, Busy, Stop, an
  FileDialogFixture fixture{settings, root};
  fixture.throw_after_first_event = true;
  const auto entries = services::file_dialog_catalog().entries();
- const auto input = std::ranges::find_if(entries, [](const auto& d) {return d.field_path.view() == "workflows.predict.source.compiled_path";});
+ const auto input = std::ranges::find_if(entries, [](const auto& d) { return d.field_path.view() == "workflows.predict.source.compiled_path"; });
  REQUIRE(input != entries.end());
  const services::FileDialogTarget target{services::SettingsFieldTarget{input->stable_id}};
  const auto missing_root = root / "not-yet-present";
@@ -273,7 +273,6 @@ TEST_CASE("ordinary settings and file dialog expose direct state, Busy, Stop, an
  const auto revision = settings.snapshot().revision;
  CHECK_THROWS_AS(fixture.dialog.Browse({second.generation, second.revision, services::FileDialogAction::Select, "input.bin"}), contracts::BusyError);
  CHECK(settings.snapshot().revision == revision);
-
 }
 TEST_CASE("settings serializes competing durable updates", "[controller][systems][settings]") {
  const auto root = mmltk::testsupport::make_temp_root("ordinary-settings-concurrent");

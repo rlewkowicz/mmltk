@@ -533,8 +533,7 @@ void check_preprocessing_inventory(const fs::path& root, const Json& cases) {
 pg::Names query_selection_dependents(const pg::Graph& graph) {
  pg::Names values;
  for (const auto& node : graph.node())
-  if (node.op_type() == "TopK" || std::ranges::any_of(node.input(), [&](const auto& input) { return values.contains(input); }))
-   values.insert(node.output().begin(), node.output().end());
+  if (node.op_type() == "TopK" || std::ranges::any_of(node.input(), [&](const auto& input) { return values.contains(input); })) values.insert(node.output().begin(), node.output().end());
  return values;
 }
 pg::CalibrationStatistics compare_measured(const pg::CalibrationStatistics& stats, const rf::testsupport::OracleArchive& oracle, const pg::Graph& graph, const fs::path& report_path) {
@@ -574,8 +573,9 @@ pg::CalibrationStatistics compare_measured(const pg::CalibrationStatistics& stat
   }
   const std::string_view range_prefix = "calibrate_ranges/";
   const bool after_selection = name.starts_with(range_prefix) && selected_queries.contains(name.substr(range_prefix.size()));
-  report.push_back({{"name", name}, {"elements", values.size()}, {"maximum_absolute", maximum_absolute}, {"maximum_tolerance_ratio", maximum_ratio}, {"depends_on_query_selection", after_selection},
-   {"worst_index", worst}, {"actual", values[worst]}, {"expected", expected.data_ptr<double>()[worst]}});
+  report.push_back(
+   {{"name", name}, {"elements", values.size()}, {"maximum_absolute", maximum_absolute}, {"maximum_tolerance_ratio", maximum_ratio}, {"depends_on_query_selection", after_selection},
+    {"worst_index", worst}, {"actual", values[worst]}, {"expected", expected.data_ptr<double>()[worst]}});
   std::copy_n(expected.data_ptr<double>(), values.size(), values.begin());
  };
  for (auto& [n, v] : reference.smoothing) compare("measure_smoothing_scales/" + n, v);
@@ -598,8 +598,8 @@ pg::CalibrationStatistics compare_measured(const pg::CalibrationStatistics& stat
  }
  return reference;
 }
-void compare_mixed(const pg::Model& model, const pg::Model& upstream, const Json& plan, const pg::MixedGraphPlan& original,
- const pg::CalibrationStatistics& measured, const rf::testsupport::OracleArchive& statistics) {
+void compare_mixed(
+ const pg::Model& model, const pg::Model& upstream, const Json& plan, const pg::MixedGraphPlan& original, const pg::CalibrationStatistics& measured, const rf::testsupport::OracleArchive& statistics) {
  const pg::Index actual(model.graph()), expected(upstream.graph());
  const pg::Index source(original.calibration.graph());
  const auto dq = [&](const pg::Index& index, const std::string& node, int slot) -> const pg::Node& {
@@ -647,10 +647,10 @@ void compare_mixed(const pg::Model& model, const pg::Model& upstream, const Json
       const float half = static_cast<float>(static_cast<std::float16_t>(weight_value));
       const float native_half = static_cast<float>(static_cast<std::float16_t>(double(half) * first));
       const float upstream_half = static_cast<float>(static_cast<std::float16_t>(double(half) * second));
-      boundaries.push_back({{"offset", offset}, {"original", weight_value}, {"native_smoothing", first}, {"upstream_smoothing", second},
-       {"native_half", native_half}, {"upstream_half", upstream_half}, {"native_quotient", native_half / actual_steps[offset % columns]},
-       {"upstream_quotient", upstream_half / expected_steps[offset % columns]}, {"native_int8", static_cast<int>(static_cast<std::int8_t>(actual_bytes[offset]))},
-       {"upstream_int8", static_cast<int>(static_cast<std::int8_t>(expected_bytes[offset]))}});
+      boundaries.push_back(
+       {{"offset", offset}, {"original", weight_value}, {"native_smoothing", first}, {"upstream_smoothing", second}, {"native_half", native_half}, {"upstream_half", upstream_half},
+        {"native_quotient", native_half / actual_steps[offset % columns]}, {"upstream_quotient", upstream_half / expected_steps[offset % columns]},
+        {"native_int8", static_cast<int>(static_cast<std::int8_t>(actual_bytes[offset]))}, {"upstream_int8", static_cast<int>(static_cast<std::int8_t>(expected_bytes[offset]))}});
      }
     }
    }
@@ -756,8 +756,10 @@ Json measure_values(const torch::Tensor& actual, const torch::Tensor& expected, 
  const double relative = half ? .015 : .0003, absolute = half ? .002 : 2e-5;
  const auto difference = (actual - expected).abs();
  const auto ratio = difference / (expected.abs() * relative + absolute);
- return {{"elements", actual.numel()}, {"maximum_absolute", difference.max().item<double>()}, {"mean_absolute", difference.mean().item<double>()},
-  {"maximum_tolerance_ratio", ratio.max().item<double>()}, {"outside_pointwise_bound", ratio.gt(1).sum().item<std::int64_t>()}, {"relative", relative}, {"absolute", absolute}};
+ return {
+  {"elements", actual.numel()}, {"maximum_absolute", difference.max().item<double>()}, {"mean_absolute", difference.mean().item<double>()}, {"maximum_tolerance_ratio", ratio.max().item<double>()},
+  {"outside_pointwise_bound", ratio.gt(1).sum().item<std::int64_t>()}, {"relative", relative}, {"absolute", absolute}
+ };
 }
 void check_values(const torch::Tensor& actual, const torch::Tensor& expected, bool half) {
  // Identical computations retain the existing upstream tensor policy.
@@ -775,8 +777,9 @@ void check_values(const torch::Tensor& actual, const torch::Tensor& expected, bo
    const auto host_indices = indices.cpu().contiguous();
    const auto* values = host_indices.const_data_ptr<std::int64_t>();
    const std::set<std::int64_t> identities(values, values + host_indices.numel());
-   row_diagnostic = {{"nearest_row_maximum", nearest.max().item<double>()}, {"nearest_row_mean", nearest.mean().item<double>()},
-    {"distinct_nearest_rows", identities.size()}, {"rows", actual.size(1)}};
+   row_diagnostic = {
+    {"nearest_row_maximum", nearest.max().item<double>()}, {"nearest_row_mean", nearest.mean().item<double>()}, {"distinct_nearest_rows", identities.size()}, {"rows", actual.size(1)}
+   };
   }
   INFO("query-order diagnostic: " << row_diagnostic.dump());
   FAIL_CHECK("raw output exceeds the RF-DETR pointwise tolerance");
@@ -807,12 +810,14 @@ Json compare_physical_outputs(const std::map<std::string, torch::Tensor>& actual
  // bijection to every role, including masks and joints. Assignment cannot
  // discard or duplicate a query, or remove differences in the selected set.
  const auto cost = (torch::cdist(boxes.to(torch::kFloat64), expected_boxes.to(torch::kFloat64), 1) +
-  torch::cdist(logits.to(torch::kFloat64), expected_logits.to(torch::kFloat64), 1) / static_cast<double>(logits.size(-1))).squeeze(0).contiguous();
+                    torch::cdist(logits.to(torch::kFloat64), expected_logits.to(torch::kFloat64), 1) / static_cast<double>(logits.size(-1)))
+                    .squeeze(0)
+                    .contiguous();
  const auto count = boxes.size(1);
  auto rows = torch::empty({count}, torch::kInt64), columns = torch::empty({count}, torch::kInt64);
  mmltk::common::math::RectangularLsApWorkspace workspace;
  REQUIRE(mmltk::common::math::solve_rectangular_linear_sum_assignment(count, count, cost.const_data_ptr<double>(), false, rows.data_ptr<std::int64_t>(), columns.data_ptr<std::int64_t>(), workspace) ==
-  mmltk::common::math::RectangularLsApStatus::kOk);
+         mmltk::common::math::RectangularLsApStatus::kOk);
  REQUIRE(torch::equal(rows, torch::arange(count, torch::kInt64)));
  Json differences{{"provider", provider}, {"precision", precision}, {"image_id", image_id}, {"outputs", Json::object()}};
  for (const auto& entry : record.at("output_roles")) {
@@ -936,8 +941,12 @@ Json engine_ap(const rf::EvaluationDatasetOwner& evaluator) {
 std::map<std::string, torch::Tensor> run_engine_probe(const std::shared_ptr<mmltk::backend::ml::runtime::TensorRtEngine>& engine, const torch::Tensor& host) {
  namespace runtime = mmltk::backend::ml::runtime;
  auto stream = mmltk::backend::ml::cuda::getStreamFromPool(false, 0);
- auto lane = runtime::make_runtime_backend({.kind = runtime::RuntimeBackendKind::TensorRt, .model_path = engine->model_path(), .device = 0,
-  .command_stream = {reinterpret_cast<std::uintptr_t>(stream.stream()), true}, .prepared_engine = engine});
+ auto lane = runtime::make_runtime_backend(
+  {.kind = runtime::RuntimeBackendKind::TensorRt,
+   .model_path = engine->model_path(),
+   .device = 0,
+   .command_stream = {reinterpret_cast<std::uintptr_t>(stream.stream()), true},
+   .prepared_engine = engine});
  const auto& metadata = lane->model_info();
  auto input = torch::empty(host.sizes(), host.options().device(torch::kCUDA, 0));
  REQUIRE(cudaMemcpyAsync(input.data_ptr(), host.data_ptr(), host.nbytes(), cudaMemcpyHostToDevice, stream.stream()) == cudaSuccess);
@@ -959,9 +968,12 @@ std::map<std::string, torch::Tensor> run_engine_probe(const std::shared_ptr<mmlt
 std::map<std::string, torch::Tensor> run_tensor_probe(const pg::Model& probe, const torch::Tensor& host, const fs::path& path) {
  namespace runtime = mmltk::backend::ml::runtime;
  write_graph(path, probe);
- auto engine = std::make_shared<runtime::TensorRtEngine>(path, runtime::TensorRtEngineOptions{
-  .device = 0, .allow_tf32 = false, .profiling_verbosity = runtime::TensorRtProfilingVerbosity::Detailed});
- { std::ofstream file(path.string() + ".layers.json"); file << engine->InspectLayers(); REQUIRE(file.good()); }
+ auto engine = std::make_shared<runtime::TensorRtEngine>(path, runtime::TensorRtEngineOptions{.device = 0, .allow_tf32 = false, .profiling_verbosity = runtime::TensorRtProfilingVerbosity::Detailed});
+ {
+  std::ofstream file(path.string() + ".layers.json");
+  file << engine->InspectLayers();
+  REQUIRE(file.good());
+ }
  return run_engine_probe(engine, host);
 }
 Json diagnose_nonfinite_engine(const pg::Model& source, const torch::Tensor& host, const fs::path& directory, std::optional<std::pair<int, int>> interval = {}) {
@@ -974,7 +986,8 @@ Json diagnose_nonfinite_engine(const pg::Model& source, const torch::Tensor& hos
   if (interval) {
    const auto position = index.unique_position(node.name());
    if (!position || *position <= interval->first || *position > interval->second || !pg::one_of(node.op_type(), {"MatMul", "Add", "Mul", "Div", "Softmax", "Where", "LayerNormalization"})) continue;
-  } else if (node.op_type() != "LayerNormalization") continue;
+  } else if (node.op_type() != "LayerNormalization")
+   continue;
   const auto* value = index.declaration(node.output(0));
   REQUIRE(value);
   checkpoints.emplace_back(node.name(), *value);
@@ -1009,26 +1022,33 @@ Json diagnose_nonfinite_engine(const pg::Model& source, const torch::Tensor& hos
    const auto& tensor = tensors.at(output);
    const auto finite = torch::isfinite(tensor);
    const auto count = finite.sum().item<std::int64_t>();
-   report.push_back({{"node", checkpoints[first + i].first}, {"elements", tensor.numel()}, {"finite", count},
-    {"finite_maximum", count ? tensor.masked_select(finite).abs().max().item<double>() : 0.},
-    {"cpu_maximum", cpu.at(output).abs().max().item<double>()}});
+   report.push_back(
+    {{"node", checkpoints[first + i].first}, {"elements", tensor.numel()}, {"finite", count}, {"finite_maximum", count ? tensor.masked_select(finite).abs().max().item<double>() : 0.},
+     {"cpu_maximum", cpu.at(output).abs().max().item<double>()}});
    if (!first_nonfinite) {
     const auto position = index.unique_position(checkpoints[first + i].first);
     REQUIRE(position);
-    if (count == tensor.numel()) last_finite = *position;
-    else first_nonfinite = *position;
+    if (count == tensor.numel())
+     last_finite = *position;
+    else
+     first_nonfinite = *position;
    }
    nonfinite |= count != tensor.numel();
   }
-  { std::ofstream file(directory / (interval ? "nonfinite-activation-detail.json" : "nonfinite-activations.json")); file << report.dump(2); REQUIRE(file.good()); }
+  {
+   std::ofstream file(directory / (interval ? "nonfinite-activation-detail.json" : "nonfinite-activations.json"));
+   file << report.dump(2);
+   REQUIRE(file.good());
+  }
   if (first_nonfinite && !interval) report.push_back({{"detail", diagnose_nonfinite_engine(source, host, directory, std::pair{last_finite, *first_nonfinite})}});
   if (nonfinite) break;
  }
  return report;
 }
 void check_engine_archive(const fs::path& graph_path, const fs::path& engine_path, const rf::ModelInfo& info, const Json& samples, const fs::path& held, int side,
- const rf::testsupport::OracleArchive& archive, const Json& record, std::string_view precision, const fs::path& reference_engine_path, const fs::path& reference_inspector, const fs::path& inspector_output,
- const mmltk::backend::data::CompiledDataset& truth, const rf::RfdetrOutputContract& contract, std::shared_ptr<const rf::ResolvedClassLayout> layout, Json& observed) {
+ const rf::testsupport::OracleArchive& archive, const Json& record, std::string_view precision, const fs::path& reference_engine_path, const fs::path& reference_inspector,
+ const fs::path& inspector_output, const mmltk::backend::data::CompiledDataset& truth, const rf::RfdetrOutputContract& contract, std::shared_ptr<const rf::ResolvedClassLayout> layout,
+ Json& observed) {
  namespace runtime = mmltk::backend::ml::runtime;
  // CLEANUP-IGNORE: Independent engine/archive and profile tests each retain their own CUDA stream and expose the same borrowed handle type.
  auto stream = mmltk::backend::ml::cuda::getStreamFromPool(false, 0);
@@ -1321,8 +1341,7 @@ ComparisonRun compare_prepared_graph(const pg::AdmittedGraph& admitted, const to
  pg::prepare_calibration_graph(calibration, admitted.input());
  auto plan = pg::plan_int8(calibration, admitted.input().task);
  if (expected_plan) check_plan(calibration, plan, *expected_plan);
- ComparisonRun run{semantic_inputs(calibration, plan), attention_roles(calibration, plan), {}, {},
-  verify_mixed_copy(admitted.source(), admitted.input(), calibration, plan, pixels).differences};
+ ComparisonRun run{semantic_inputs(calibration, plan), attention_roles(calibration, plan), {}, {}, verify_mixed_copy(admitted.source(), admitted.input(), calibration, plan, pixels).differences};
  const auto selected_queries = query_selection_dependents(calibration.graph());
  std::map<std::string, unsigned> digest_counts;
  for (const auto& [id, projection] : run.weights) ++digest_counts[projection.digest];
@@ -1699,295 +1718,301 @@ TEST_CASE("Pinned deployment references bind training state, graph plans and raw
  const auto& cases = manifest.at("cases");
  REQUIRE(cases.size() == 7);
  for (const auto* preset : {"rf-detr-nano", "rf-detr-atto", "rf-detr-seg-nano", "rf-detr-seg-small", "rf-detr-seg-medium", "rf-detr-seg-large", "rf-detr-keypoint-preview"}) DYNAMIC_SECTION(preset) {
-  CAPTURE(preset);
-  const auto directory = root / preset;
-  const auto record = read_record(verified_file(directory, cases.at(preset)));
-  Json numerical;
-  const auto& topology = record.at("native_configuration");
-  const mmltk::testsupport::ScopedTempDir native_output("native-deployment-reference");
-  const auto native_path = native_output.path() / "model.onnx";
-  const auto& entry = *rf::find_preset_catalog_entry(preset);
-  const auto task = entry.task;
-  REQUIRE(record.at("upstream_class") == std::string(entry.upstream_class));
-  REQUIRE(topology.at("resolution") == entry.resolution);
-  REQUIRE(record.at("preset") == preset);
-  const bool licensed = entry.license == rf::ModelLicense::PlatformModel10;
-  const auto& component = manifest.at("environment").at("imports").at(licensed ? "rfdetr_plus.models.detection" : "rfdetr.variants");
-  REQUIRE(record.at("component_path") == component.at("path"));
-  REQUIRE(record.at("component").at("sha256") == component.at("sha256"));
-  REQUIRE(record.at("component_source") == manifest.at("sources").at(licensed ? "plus" : "deployment"));
-  REQUIRE(record.at("checkpoint").at("file") == std::string(entry.canonical_weight_filename));
-  [[maybe_unused]] const auto weights = verified_file(directory, record.at("checkpoint"), entry.canonical_weight_md5);
-  const auto state = read_record(verified_file(directory, record.at("mapped_state")));
-  REQUIRE(state.at("class_embed.weight").at("shape").at(0) == topology.at("num_classes"));
+   CAPTURE(preset);
+   const auto directory = root / preset;
+   const auto record = read_record(verified_file(directory, cases.at(preset)));
+   Json numerical;
+   const auto& topology = record.at("native_configuration");
+   const mmltk::testsupport::ScopedTempDir native_output("native-deployment-reference");
+   const auto native_path = native_output.path() / "model.onnx";
+   const auto& entry = *rf::find_preset_catalog_entry(preset);
+   const auto task = entry.task;
+   REQUIRE(record.at("upstream_class") == std::string(entry.upstream_class));
+   REQUIRE(topology.at("resolution") == entry.resolution);
+   REQUIRE(record.at("preset") == preset);
+   const bool licensed = entry.license == rf::ModelLicense::PlatformModel10;
+   const auto& component = manifest.at("environment").at("imports").at(licensed ? "rfdetr_plus.models.detection" : "rfdetr.variants");
+   REQUIRE(record.at("component_path") == component.at("path"));
+   REQUIRE(record.at("component").at("sha256") == component.at("sha256"));
+   REQUIRE(record.at("component_source") == manifest.at("sources").at(licensed ? "plus" : "deployment"));
+   REQUIRE(record.at("checkpoint").at("file") == std::string(entry.canonical_weight_filename));
+   [[maybe_unused]] const auto weights = verified_file(directory, record.at("checkpoint"), entry.canonical_weight_md5);
+   const auto state = read_record(verified_file(directory, record.at("mapped_state")));
+   REQUIRE(state.at("class_embed.weight").at("shape").at(0) == topology.at("num_classes"));
 #if MMLTK_RFDETR_PYTHON_CHECKPOINT_LOADER
-  {
-   const auto resolved = rf::resolve_model_state(weights, preset, topology.at("resolution").get<int>());
-   const auto& config = resolved.artifacts.config;
-   REQUIRE(config.task == task);
-   REQUIRE(config.num_queries == topology.at("num_queries"));
-   REQUIRE(config.num_classes == topology.at("num_classes"));
-   REQUIRE(config.group_detr == topology.at("group_detr"));
-   REQUIRE(config.keypoints_per_class == topology.at("keypoints_per_class").get<std::vector<std::uint16_t>>());
-   rf::NativeRfDetrModel native(config, resolved.artifacts.class_layout);
-   native.commit_normalized_state(native.stage_normalized_state(resolved.model_state.entries(), rf::detail::NormalizedModelStateAdmission::RequiredCore));
-   const auto match_state = [&](const auto& tensors) {
-    for (const auto& member : tensors) {
-     CAPTURE(member.key());
-     const auto& expected = state.at(member.key());
-     const auto value = member.value().detach().contiguous();
-     REQUIRE(value.sizes().vec() == expected.at("shape").template get<std::vector<std::int64_t>>());
-     const std::span bytes(static_cast<const std::uint8_t*>(value.const_data_ptr()), value.nbytes());
-     REQUIRE(mmltk::common::io::sha256_hex(mmltk::common::io::sha256_bytes(bytes)) == expected.at("sha256").template get<std::string>());
-    }
-   };
-   match_state(native.named_parameters());
-   match_state(native.named_buffers());
-   native.eval();
-   rf::ExportOnnxRequest request;
-   request.deployment.precision = rf::DeploymentPrecision::Float32;
-   request.weights_path = weights;
-   request.output_path = native_path;
-   rf::export_onnx(native, request);
-  }
-#endif
-  REQUIRE(record.at("inputs").size() == 2);
-  for (const auto* split : {"calibration", "held-out"}) {
-   const auto& input = record.at("inputs").at(split);
-   admit_normalized_input(verified_file(directory, input), input, samples.at(split), entry.resolution);
-  }
-  const auto plan = read_record(verified_file(directory, record.at("plan")));
-  REQUIRE_FALSE(plan.at("weighted").empty());
-  REQUIRE(plan.at("selected_weights").size() == plan.at("weighted").size());
-  REQUIRE_FALSE(plan.at("excluded_weights").empty());
-  REQUIRE(plan.at("activations").size() >= plan.at("weighted").size());
-  const rf::RfdetrOutputContract contract{1U, task, topology.at("keypoints_per_class").get<std::vector<std::uint16_t>>()};
-  const auto fp32_path = verified_file(directory, record.at("graphs").at("fp32"));
-  const auto fp16_path = verified_file(directory, record.at("graphs").at("fp16"));
-  const auto held_path = verified_file(directory, record.at("inputs").at("held-out"));
-  const auto pixels = normalized_row(held_path, entry.resolution, 0);
-  const auto& ort_runner = record.at("mixed_onnx_runner");
-  REQUIRE(ort_runner.at("function") == "rfdetr.export._tensorrt.quantize._probe_session");
-  REQUIRE(ort_runner.at("providers") == Json::array({"CPUExecutionProvider"}));
-  REQUIRE(ort_runner.at("execution_order") == "PRIORITY_BASED");
-  REQUIRE(ort_runner.at("graph_optimization") == "ORT_ENABLE_ALL");
-  REQUIRE(ort_runner.at("intra_threads") == 0);
-  REQUIRE(ort_runner.at("inter_threads") == 0);
-  REQUIRE(ort_runner.at("graph_sha256") == record.at("graphs").at("mixed").at("sha256"));
-  REQUIRE(ort_runner.at("input_sha256") == record.at("inputs").at("held-out").at("sha256"));
-  REQUIRE(record.at("engine_output_runner") == "rfdetr.export._tensorrt.inference._run_tensorrt_session");
-  const rf::testsupport::OracleArchive ort_outputs(directory, record.at("mixed_onnx_outputs")), engine_outputs(directory, record.at("outputs"));
-  const auto check_mixed_output = [&](const auto& computed, const rf::ModelInfo& info, std::size_t ordinal, PhysicalComparison comparison) {
-   const auto id = samples.at("held-out").at(ordinal).at("image_id").get<std::int64_t>();
-   numerical["mixed_cpu"].push_back(compare_physical_outputs(computed, info, ort_outputs, record, "mixed", id, "upstream ORT CPU", comparison));
-   // TensorRT is compared independently by check_engine_archive. ORT 1.27.1's
-   // CPU FP16 QuantizeLinear truncates, unlike ONNX's round-to-nearest-even.
-  };
-  {
-   const auto calibration_path = verified_file(directory, record.at("inputs").at("calibration"));
-   auto build = mixed_build();
-   build.calibration->path = calibration_path;
-   auto graph = pg::open_graph(fp32_path, build, {}, contract);
-   auto images = graph.input();
-   images.calibration = rf::DeploymentCalibration{rf::CalibrationSource::ImageDirectory, root / "calibration", 100};
-   compare_preprocessed(images, calibration_path, calibration_ids.size());
-   pg::CalibrationReader reader(graph.input());
-   auto stream = mmltk::backend::ml::cuda::getStreamFromPool(false, 0);
-   std::vector<pg::CalibrationPass> passes;
-   const auto original = pg::plan_mixed_graph(graph);
-   auto prepared = pg::prepare_mixed_graph(graph, original, reader, 0, stream.stream(), {}, [&](auto pass, auto, auto) {
-    if (passes.empty() || passes.back() != pass) passes.push_back(pass);
-   });
-   const auto prepared_path = evidence / "native-engine-inspectors" / preset / "calibrated.onnx";
-   fs::create_directories(prepared_path.parent_path());
-   write_graph(prepared_path, prepared.model);
-   const auto reference_statistics = compare_measured(prepared.statistics, rf::testsupport::OracleArchive(directory, record.at("statistics")), original.calibration.graph(), evidence / "native-engine-inspectors" / preset / "calibration-comparison.json");
-   auto independent = pg::read_model(verified_file(directory, record.at("graphs").at("mixed")));
-   const auto emitted = pg::apply_mixed_calibration(graph, original.plan, reference_statistics);
-   compare_mixed(emitted, independent, plan, original, reference_statistics, rf::testsupport::OracleArchive(directory, record.at("statistics")));
-   CpuProbe actual_session(0, prepared.model), expected_session(0, independent), fixed_session(0, emitted);
-   for (std::size_t i = 0; i < held_ids.size(); ++i) {
-    auto normalized = normalized_row(held_path, entry.resolution, i);
-    auto actual = actual_session.run(normalized);
-    check_mixed_output(actual, graph.model_info(), i, PhysicalComparison::IndependentDeployment);
-    const auto control = expected_session.run(normalized);
-    { INFO("same upstream graph on installed CPU provider versus archived CPU reference"); check_mixed_output(control, graph.model_info(), i, PhysicalComparison::EquivalentExecution); }
-    const auto fixed = fixed_session.run(normalized);
-    for (const auto& [name, expected] : control) {
-     { INFO("native emission with identical upstream statistics"); check_values(fixed.at(name), expected, true); }
-    }
-   }
-   if (task != rf::ModelTask::Detection) {
-    REQUIRE(passes.size() == 1);
-    REQUIRE(passes.front() == pg::CalibrationPass::Ranges);
-    REQUIRE(prepared.statistics.smoothing.empty());
-    REQUIRE(prepared.statistics.bias_shifts.empty());
-   }
-  }
-  auto reference = [&] {
-   auto graph = pg::open_graph(fp32_path, mixed_build(), {}, contract);
-   const auto baseline = CpuProbe(graph.source()).run(pixels);
-   auto result = compare_prepared_graph(graph, pixels, &plan);
-   numerical["upstream_patch_rewrite"] = result.rewrite_differences;
-   for (const auto& [name, tensor] : baseline) {
-    const auto role = rf::RfdetrOutputSchema::canonical_role(name, true);
-    const std::string key(mmltk::frameworks::reflection::enum_name(role));
-    numerical["upstream_calibration_preparation"][key] = measure_values(result.values.at(key), tensor, false);
-    if (!result.selected_query_values.contains(key)) check_values(result.values.at(key), tensor, false);
-   }
-   return result;
-  }();
-  {
-   auto graph = pg::open_graph(fp32_path, rf::DeploymentBuild{}, {}, contract);
-   auto deployment = graph.source();
-   pg::prepare_deployment_graph(deployment, graph.input(), rf::DeploymentPrecision::Float16);
-   auto expected = pg::read_model(fp16_path);
-   compare_fp16_weights(deployment, expected);
-   const auto actual = run_reference(deployment, {}, pixels);
-   const auto independent = run_reference(expected, {}, pixels);
-   for (const auto& [name, tensor] : independent) check_values(actual.at(name), tensor, true);
-  }
-  const std::map<std::string_view, std::pair<int, int>> expected_counts{
-   {"rf-detr-seg-nano", {50, 50}}, {"rf-detr-seg-small", {86, 122}}, {"rf-detr-seg-medium", {92, 128}}, {"rf-detr-seg-large", {56, 56}}, {"rf-detr-keypoint-preview", {74, 74}}
-  };
-  if (auto count = expected_counts.find(preset); count != expected_counts.end()) {
-   REQUIRE(plan.at("weighted").size() == std::size_t(count->second.first));
-   REQUIRE(plan.at("activations").size() == std::size_t(count->second.second));
-  }
-  if (task == rf::ModelTask::Keypoints) {
-   CHECK(std::ranges::count_if(plan.at("weighted"), [](const auto& n) { return n.template get<std::string>().contains("/kp_cross_attn/"); }) == 16);
-  }
-#if MMLTK_RFDETR_PYTHON_CHECKPOINT_LOADER
-  {
-   auto build = mixed_build();
-   build.calibration->path = verified_file(directory, record.at("inputs").at("calibration"));
-   auto graph = pg::open_graph(native_path, build);
    {
+    const auto resolved = rf::resolve_model_state(weights, preset, topology.at("resolution").get<int>());
+    const auto& config = resolved.artifacts.config;
+    REQUIRE(config.task == task);
+    REQUIRE(config.num_queries == topology.at("num_queries"));
+    REQUIRE(config.num_classes == topology.at("num_classes"));
+    REQUIRE(config.group_detr == topology.at("group_detr"));
+    REQUIRE(config.keypoints_per_class == topology.at("keypoints_per_class").get<std::vector<std::uint16_t>>());
+    rf::NativeRfDetrModel native(config, resolved.artifacts.class_layout);
+    native.commit_normalized_state(native.stage_normalized_state(resolved.model_state.entries(), rf::detail::NormalizedModelStateAdmission::RequiredCore));
+    const auto match_state = [&](const auto& tensors) {
+     for (const auto& member : tensors) {
+      CAPTURE(member.key());
+      const auto& expected = state.at(member.key());
+      const auto value = member.value().detach().contiguous();
+      REQUIRE(value.sizes().vec() == expected.at("shape").template get<std::vector<std::int64_t>>());
+      const std::span bytes(static_cast<const std::uint8_t*>(value.const_data_ptr()), value.nbytes());
+      REQUIRE(mmltk::common::io::sha256_hex(mmltk::common::io::sha256_bytes(bytes)) == expected.at("sha256").template get<std::string>());
+     }
+    };
+    match_state(native.named_parameters());
+    match_state(native.named_buffers());
+    native.eval();
+    rf::ExportOnnxRequest request;
+    request.deployment.precision = rf::DeploymentPrecision::Float32;
+    request.weights_path = weights;
+    request.output_path = native_path;
+    rf::export_onnx(native, request);
+   }
+#endif
+   REQUIRE(record.at("inputs").size() == 2);
+   for (const auto* split : {"calibration", "held-out"}) {
+    const auto& input = record.at("inputs").at(split);
+    admit_normalized_input(verified_file(directory, input), input, samples.at(split), entry.resolution);
+   }
+   const auto plan = read_record(verified_file(directory, record.at("plan")));
+   REQUIRE_FALSE(plan.at("weighted").empty());
+   REQUIRE(plan.at("selected_weights").size() == plan.at("weighted").size());
+   REQUIRE_FALSE(plan.at("excluded_weights").empty());
+   REQUIRE(plan.at("activations").size() >= plan.at("weighted").size());
+   const rf::RfdetrOutputContract contract{1U, task, topology.at("keypoints_per_class").get<std::vector<std::uint16_t>>()};
+   const auto fp32_path = verified_file(directory, record.at("graphs").at("fp32"));
+   const auto fp16_path = verified_file(directory, record.at("graphs").at("fp16"));
+   const auto held_path = verified_file(directory, record.at("inputs").at("held-out"));
+   const auto pixels = normalized_row(held_path, entry.resolution, 0);
+   const auto& ort_runner = record.at("mixed_onnx_runner");
+   REQUIRE(ort_runner.at("function") == "rfdetr.export._tensorrt.quantize._probe_session");
+   REQUIRE(ort_runner.at("providers") == Json::array({"CPUExecutionProvider"}));
+   REQUIRE(ort_runner.at("execution_order") == "PRIORITY_BASED");
+   REQUIRE(ort_runner.at("graph_optimization") == "ORT_ENABLE_ALL");
+   REQUIRE(ort_runner.at("intra_threads") == 0);
+   REQUIRE(ort_runner.at("inter_threads") == 0);
+   REQUIRE(ort_runner.at("graph_sha256") == record.at("graphs").at("mixed").at("sha256"));
+   REQUIRE(ort_runner.at("input_sha256") == record.at("inputs").at("held-out").at("sha256"));
+   REQUIRE(record.at("engine_output_runner") == "rfdetr.export._tensorrt.inference._run_tensorrt_session");
+   const rf::testsupport::OracleArchive ort_outputs(directory, record.at("mixed_onnx_outputs")), engine_outputs(directory, record.at("outputs"));
+   const auto check_mixed_output = [&](const auto& computed, const rf::ModelInfo& info, std::size_t ordinal, PhysicalComparison comparison) {
+    const auto id = samples.at("held-out").at(ordinal).at("image_id").get<std::int64_t>();
+    numerical["mixed_cpu"].push_back(compare_physical_outputs(computed, info, ort_outputs, record, "mixed", id, "upstream ORT CPU", comparison));
+    // TensorRT is compared independently by check_engine_archive. ORT 1.27.1's
+    // CPU FP16 QuantizeLinear truncates, unlike ONNX's round-to-nearest-even.
+   };
+   {
+    const auto calibration_path = verified_file(directory, record.at("inputs").at("calibration"));
+    auto build = mixed_build();
+    build.calibration->path = calibration_path;
+    auto graph = pg::open_graph(fp32_path, build, {}, contract);
+    auto images = graph.input();
+    images.calibration = rf::DeploymentCalibration{rf::CalibrationSource::ImageDirectory, root / "calibration", 100};
+    compare_preprocessed(images, calibration_path, calibration_ids.size());
     pg::CalibrationReader reader(graph.input());
     auto stream = mmltk::backend::ml::cuda::getStreamFromPool(false, 0);
-    auto mixed = pg::prepare_mixed_graph(graph, pg::plan_mixed_graph(graph), reader, 0, stream.stream());
-    CpuProbe native_session(0, mixed.model);
+    std::vector<pg::CalibrationPass> passes;
+    const auto original = pg::plan_mixed_graph(graph);
+    auto prepared = pg::prepare_mixed_graph(graph, original, reader, 0, stream.stream(), {}, [&](auto pass, auto, auto) {
+     if (passes.empty() || passes.back() != pass) passes.push_back(pass);
+    });
+    const auto prepared_path = evidence / "native-engine-inspectors" / preset / "calibrated.onnx";
+    fs::create_directories(prepared_path.parent_path());
+    write_graph(prepared_path, prepared.model);
+    const auto reference_statistics = compare_measured(prepared.statistics, rf::testsupport::OracleArchive(directory, record.at("statistics")), original.calibration.graph(),
+     evidence / "native-engine-inspectors" / preset / "calibration-comparison.json");
+    auto independent = pg::read_model(verified_file(directory, record.at("graphs").at("mixed")));
+    const auto emitted = pg::apply_mixed_calibration(graph, original.plan, reference_statistics);
+    compare_mixed(emitted, independent, plan, original, reference_statistics, rf::testsupport::OracleArchive(directory, record.at("statistics")));
+    CpuProbe actual_session(0, prepared.model), expected_session(0, independent), fixed_session(0, emitted);
     for (std::size_t i = 0; i < held_ids.size(); ++i) {
-     const auto image = normalized_row(held_path, entry.resolution, i);
-     const auto actual = native_session.run(image);
+     auto normalized = normalized_row(held_path, entry.resolution, i);
+     auto actual = actual_session.run(normalized);
      check_mixed_output(actual, graph.model_info(), i, PhysicalComparison::IndependentDeployment);
+     const auto control = expected_session.run(normalized);
+     {
+      INFO("same upstream graph on installed CPU provider versus archived CPU reference");
+      check_mixed_output(control, graph.model_info(), i, PhysicalComparison::EquivalentExecution);
+     }
+     const auto fixed = fixed_session.run(normalized);
+     for (const auto& [name, expected] : control) {
+      {
+       INFO("native emission with identical upstream statistics");
+       check_values(fixed.at(name), expected, true);
+      }
+     }
+    }
+    if (task != rf::ModelTask::Detection) {
+     REQUIRE(passes.size() == 1);
+     REQUIRE(passes.front() == pg::CalibrationPass::Ranges);
+     REQUIRE(prepared.statistics.smoothing.empty());
+     REQUIRE(prepared.statistics.bias_shifts.empty());
     }
    }
-   const auto actual = compare_prepared_graph(graph, pixels);
-   numerical["native_patch_rewrite"] = actual.rewrite_differences;
-   REQUIRE(actual.weights.size() == reference.weights.size());
-   for (const auto& [id, projection] : reference.weights) {
-    CAPTURE(id.first, id.second);
-    REQUIRE(actual.weights.contains(id));
-    CHECK(actual.weights.at(id).digest == projection.digest);
+   auto reference = [&] {
+    auto graph = pg::open_graph(fp32_path, mixed_build(), {}, contract);
+    const auto baseline = CpuProbe(graph.source()).run(pixels);
+    auto result = compare_prepared_graph(graph, pixels, &plan);
+    numerical["upstream_patch_rewrite"] = result.rewrite_differences;
+    for (const auto& [name, tensor] : baseline) {
+     const auto role = rf::RfdetrOutputSchema::canonical_role(name, true);
+     const std::string key(mmltk::frameworks::reflection::enum_name(role));
+     numerical["upstream_calibration_preparation"][key] = measure_values(result.values.at(key), tensor, false);
+     if (!result.selected_query_values.contains(key)) check_values(result.values.at(key), tensor, false);
+    }
+    return result;
+   }();
+   {
+    auto graph = pg::open_graph(fp32_path, rf::DeploymentBuild{}, {}, contract);
+    auto deployment = graph.source();
+    pg::prepare_deployment_graph(deployment, graph.input(), rf::DeploymentPrecision::Float16);
+    auto expected = pg::read_model(fp16_path);
+    compare_fp16_weights(deployment, expected);
+    const auto actual = run_reference(deployment, {}, pixels);
+    const auto independent = run_reference(expected, {}, pixels);
+    for (const auto& [name, tensor] : independent) check_values(actual.at(name), tensor, true);
    }
-   REQUIRE(actual.attention == reference.attention);
-   for (const auto& [key, tensor] : reference.values) {
-    CAPTURE(key);
-    REQUIRE(actual.values.contains(key));
-    numerical["native_calibration_preparation"][key] = measure_values(actual.values.at(key), tensor, false);
-    REQUIRE(actual.selected_query_values.contains(key) == reference.selected_query_values.contains(key));
-    if (!actual.selected_query_values.contains(key)) check_values(actual.values.at(key), tensor, false);
+   const std::map<std::string_view, std::pair<int, int>> expected_counts{
+    {"rf-detr-seg-nano", {50, 50}}, {"rf-detr-seg-small", {86, 122}}, {"rf-detr-seg-medium", {92, 128}}, {"rf-detr-seg-large", {56, 56}}, {"rf-detr-keypoint-preview", {74, 74}}
+   };
+   if (auto count = expected_counts.find(preset); count != expected_counts.end()) {
+    REQUIRE(plan.at("weighted").size() == std::size_t(count->second.first));
+    REQUIRE(plan.at("activations").size() == std::size_t(count->second.second));
    }
-  }
+   if (task == rf::ModelTask::Keypoints) {
+    CHECK(std::ranges::count_if(plan.at("weighted"), [](const auto& n) { return n.template get<std::string>().contains("/kp_cross_attn/"); }) == 16);
+   }
+#if MMLTK_RFDETR_PYTHON_CHECKPOINT_LOADER
+   {
+    auto build = mixed_build();
+    build.calibration->path = verified_file(directory, record.at("inputs").at("calibration"));
+    auto graph = pg::open_graph(native_path, build);
+    {
+     pg::CalibrationReader reader(graph.input());
+     auto stream = mmltk::backend::ml::cuda::getStreamFromPool(false, 0);
+     auto mixed = pg::prepare_mixed_graph(graph, pg::plan_mixed_graph(graph), reader, 0, stream.stream());
+     CpuProbe native_session(0, mixed.model);
+     for (std::size_t i = 0; i < held_ids.size(); ++i) {
+      const auto image = normalized_row(held_path, entry.resolution, i);
+      const auto actual = native_session.run(image);
+      check_mixed_output(actual, graph.model_info(), i, PhysicalComparison::IndependentDeployment);
+     }
+    }
+    const auto actual = compare_prepared_graph(graph, pixels);
+    numerical["native_patch_rewrite"] = actual.rewrite_differences;
+    REQUIRE(actual.weights.size() == reference.weights.size());
+    for (const auto& [id, projection] : reference.weights) {
+     CAPTURE(id.first, id.second);
+     REQUIRE(actual.weights.contains(id));
+     CHECK(actual.weights.at(id).digest == projection.digest);
+    }
+    REQUIRE(actual.attention == reference.attention);
+    for (const auto& [key, tensor] : reference.values) {
+     CAPTURE(key);
+     REQUIRE(actual.values.contains(key));
+     numerical["native_calibration_preparation"][key] = measure_values(actual.values.at(key), tensor, false);
+     REQUIRE(actual.selected_query_values.contains(key) == reference.selected_query_values.contains(key));
+     if (!actual.selected_query_values.contains(key)) check_values(actual.values.at(key), tensor, false);
+    }
+   }
 #endif
-  std::set<std::string> expected_outputs, expected_mixed;
-  namespace data = mmltk::backend::data;
-  std::vector<data::testsupport::CocoFixtureImage> held_images;
-  for (const auto& sample : samples.at("held-out")) held_images.push_back({sample.at("image_id").get<std::uint64_t>(), verified_file(root / "held-out", sample.at("image"))});
-  const bool joints = task == rf::ModelTask::Keypoints;
-  const auto annotation_path = verified_file(root, samples.at("ground_truth").at(joints ? "person_keypoints" : "instances"));
-  const auto truth = data::testsupport::compile_coco_fixture(
-   {.root_dir = native_output.path().string(), .split = "held-out", .width = static_cast<int>(entry.resolution), .height = static_cast<int>(entry.resolution)}, annotation_path, held_images, joints);
-  Json observed{{"images", Json::array()}, {"annotations", samples.at("ground_truth").at(joints ? "person_keypoints" : "instances")}};
-  for (const auto& image : held_images) observed["images"].push_back(image.id);
-  for (const std::string_view precision : {"fp32", "fp16", "mixed"}) {
-   CAPTURE(precision);
-   const auto path = verified_file(directory, record.at("graphs").at(precision));
-   const auto info = rf::load_onnx_model_info(path, {}, contract);
-   const auto roles = admit_output_roles(info, task, record);
-   for (const auto id : held_ids)
-    for (const auto& role : roles) {
-     const auto key = std::format("{}/{}/{}", precision, id, role);
-     expected_outputs.insert(key);
-     if (precision == "mixed") expected_mixed.insert(key);
+   std::set<std::string> expected_outputs, expected_mixed;
+   namespace data = mmltk::backend::data;
+   std::vector<data::testsupport::CocoFixtureImage> held_images;
+   for (const auto& sample : samples.at("held-out")) held_images.push_back({sample.at("image_id").get<std::uint64_t>(), verified_file(root / "held-out", sample.at("image"))});
+   const bool joints = task == rf::ModelTask::Keypoints;
+   const auto annotation_path = verified_file(root, samples.at("ground_truth").at(joints ? "person_keypoints" : "instances"));
+   const auto truth = data::testsupport::compile_coco_fixture(
+    {.root_dir = native_output.path().string(), .split = "held-out", .width = static_cast<int>(entry.resolution), .height = static_cast<int>(entry.resolution)}, annotation_path, held_images, joints);
+   Json observed{{"images", Json::array()}, {"annotations", samples.at("ground_truth").at(joints ? "person_keypoints" : "instances")}};
+   for (const auto& image : held_images) observed["images"].push_back(image.id);
+   for (const std::string_view precision : {"fp32", "fp16", "mixed"}) {
+    CAPTURE(precision);
+    const auto path = verified_file(directory, record.at("graphs").at(precision));
+    const auto info = rf::load_onnx_model_info(path, {}, contract);
+    const auto roles = admit_output_roles(info, task, record);
+    for (const auto id : held_ids)
+     for (const auto& role : roles) {
+      const auto key = std::format("{}/{}/{}", precision, id, role);
+      expected_outputs.insert(key);
+      if (precision == "mixed") expected_mixed.insert(key);
+     }
+    const auto reference_engine_path = verified_file(directory, record.at("engines").at(precision));
+    const auto inspector = verified_file(directory, record.at("inspectors").at(precision));
+    rf::ExportOnnxRequest request;
+    request.onnx_path = fs::exists(native_path) ? native_path : fp32_path;
+    const auto engine_directory = evidence / "native-engine-inspectors" / preset;
+    fs::create_directories(engine_directory);
+    request.output_path = engine_directory / (std::string(precision) + "-prepared.onnx");
+    request.deployment.precision = precision == "fp32" ? rf::DeploymentPrecision::Float32 : precision == "fp16" ? rf::DeploymentPrecision::Float16 : rf::DeploymentPrecision::MixedInt8Float16;
+    if (precision == "mixed") {
+     request.deployment.calibration = mixed_build().calibration;
+     request.deployment.calibration->path = verified_file(directory, record.at("inputs").at("calibration"));
     }
-   const auto reference_engine_path = verified_file(directory, record.at("engines").at(precision));
-   const auto inspector = verified_file(directory, record.at("inspectors").at(precision));
-   rf::ExportOnnxRequest request;
-   request.onnx_path = fs::exists(native_path) ? native_path : fp32_path;
-   const auto engine_directory = evidence / "native-engine-inspectors" / preset;
-   fs::create_directories(engine_directory);
-   request.output_path = engine_directory / (std::string(precision) + "-prepared.onnx");
-   request.deployment.precision = precision == "fp32" ? rf::DeploymentPrecision::Float32 : precision == "fp16" ? rf::DeploymentPrecision::Float16 : rf::DeploymentPrecision::MixedInt8Float16;
-   if (precision == "mixed") {
-    request.deployment.calibration = mixed_build().calibration;
-    request.deployment.calibration->path = verified_file(directory, record.at("inputs").at("calibration"));
+    if (!fs::exists(native_path) && task == rf::ModelTask::Keypoints) {
+     // The upstream raw graph requires an explicit semantic descriptor. Bind
+     // the verified COCO person joint schema to its actual active physical slot.
+     auto layout = rf::unresolved_class_layout(info.num_classes);
+     layout.foreground.names = {{"person"}};
+     layout.foreground.keypoints = std::vector{mmltk::backend::data::catalog::coco_person_keypoint_schema()};
+     REQUIRE(std::ranges::count_if(contract.keypoints_per_class, [](auto count) { return count > 0; }) == 1);
+     const auto active = std::ranges::find_if(contract.keypoints_per_class, [](auto count) { return count > 0; }) - contract.keypoints_per_class.begin();
+     for (auto& slot : layout.slots) slot = {rf::ClassSlotRole::Unused, {}};
+     layout.slots.at(active) = {rf::ClassSlotRole::Foreground, 0};
+     REQUIRE(entry.official_class_layout == rf::OfficialClassLayout::PersonBackgroundFirst);
+     REQUIRE(active == 1);
+     layout.slots.at(0) = {rf::ClassSlotRole::Background, {}};
+     layout.no_object = rf::NoObjectEncoding::ExplicitBackground;
+     layout.provenance = {rf::ClassLayoutOrigin::VerifiedAsset, std::string(entry.canonical_weight_filename), record.at("checkpoint").at("sha256").get<std::string>()};
+     request.class_layout_path = native_output.path() / "source-classes.json";
+     std::ofstream descriptor(request.class_layout_path);
+     descriptor << rf::encode_class_descriptor({1, mmltk::common::io::sha256_hex(mmltk::common::io::sha256_file(fp32_path)), layout, rf::rfdetr_output_roles(info), contract});
+     descriptor.close();
+     REQUIRE(descriptor.good());
+    }
+    rf::export_onnx(request);
+    const rf::ClassArtifactAdmission graph_proof(request.output_path);
+    const auto actual_info = rf::load_onnx_model_info(request.output_path, graph_proof.output_roles(), graph_proof.output_contract());
+    REQUIRE(actual_info.deployment);
+    CHECK(actual_info.deployment->precision == request.deployment.precision);
+    const auto engine_path = engine_directory / (std::string(precision) + ".engine");
+    auto layout = graph_proof.Resolve(actual_info.num_classes, actual_info.class_layout);
+    if (!rf::ResolvedClassLayout(layout).semantic()) {
+     REQUIRE(entry.official_class_layout == rf::OfficialClassLayout::CocoSparse);
+     layout = rf::coco_class_layout({rf::ClassLayoutOrigin::VerifiedAsset, std::string(entry.canonical_weight_filename), record.at("checkpoint").at("sha256").get<std::string>()});
+    }
+    REQUIRE(layout.slots.size() == static_cast<std::size_t>(actual_info.num_classes));
+    check_engine_archive(request.output_path, engine_path, actual_info, samples.at("held-out"), held_path, entry.resolution, engine_outputs, record, precision, reference_engine_path, inspector,
+     root.parent_path() / "native-engine-inspectors" / preset / (std::string(precision) + ".json"), truth, contract, std::make_shared<const rf::ResolvedClassLayout>(std::move(layout)), observed);
+    if (precision == "mixed") continue;  // Already compared every role from the calibrated graph above.
+    CpuProbe session(pg::read_model(path));
+    for (std::size_t i = 0; i < held_ids.size(); ++i) {
+     const auto id = samples.at("held-out").at(i).at("image_id").get<std::int64_t>();
+     const auto actual = session.run(normalized_row(held_path, entry.resolution, i));
+     numerical["upstream_cpu_vs_tensorrt"].push_back(compare_physical_outputs(actual, info, engine_outputs, record, precision, id, "upstream TensorRT", PhysicalComparison::IndependentDeployment));
+    }
    }
-   if (!fs::exists(native_path) && task == rf::ModelTask::Keypoints) {
-    // The upstream raw graph requires an explicit semantic descriptor. Bind
-    // the verified COCO person joint schema to its actual active physical slot.
-    auto layout = rf::unresolved_class_layout(info.num_classes);
-    layout.foreground.names = {{"person"}};
-    layout.foreground.keypoints = std::vector{mmltk::backend::data::catalog::coco_person_keypoint_schema()};
-    REQUIRE(std::ranges::count_if(contract.keypoints_per_class, [](auto count) { return count > 0; }) == 1);
-    const auto active = std::ranges::find_if(contract.keypoints_per_class, [](auto count) { return count > 0; }) - contract.keypoints_per_class.begin();
-    for (auto& slot : layout.slots) slot = {rf::ClassSlotRole::Unused, {}};
-    layout.slots.at(active) = {rf::ClassSlotRole::Foreground, 0};
-    REQUIRE(entry.official_class_layout == rf::OfficialClassLayout::PersonBackgroundFirst);
-    REQUIRE(active == 1);
-    layout.slots.at(0) = {rf::ClassSlotRole::Background, {}};
-    layout.no_object = rf::NoObjectEncoding::ExplicitBackground;
-    layout.provenance = {rf::ClassLayoutOrigin::VerifiedAsset, std::string(entry.canonical_weight_filename), record.at("checkpoint").at("sha256").get<std::string>()};
-    request.class_layout_path = native_output.path() / "source-classes.json";
-    std::ofstream descriptor(request.class_layout_path);
-    descriptor << rf::encode_class_descriptor({1, mmltk::common::io::sha256_hex(mmltk::common::io::sha256_file(fp32_path)), layout, rf::rfdetr_output_roles(info), contract});
-    descriptor.close();
-    REQUIRE(descriptor.good());
+   rf::ModelInfo canonical_info;
+   std::map<std::string, torch::Tensor> canonical_outputs;
+   for (const auto& role : record.at("output_roles")) {
+    const auto name = role.get<std::string>();
+    auto& output = canonical_info.outputs.emplace_back();
+    output.name = name;
+    output.role = mmltk::frameworks::reflection::enum_from_name<rf::RfdetrOutputRole>(name);
+    canonical_outputs.emplace(name, reference.values.at(name));
    }
-   rf::export_onnx(request);
-   const rf::ClassArtifactAdmission graph_proof(request.output_path);
-   const auto actual_info = rf::load_onnx_model_info(request.output_path, graph_proof.output_roles(), graph_proof.output_contract());
-   REQUIRE(actual_info.deployment);
-   CHECK(actual_info.deployment->precision == request.deployment.precision);
-   const auto engine_path = engine_directory / (std::string(precision) + ".engine");
-   auto layout = graph_proof.Resolve(actual_info.num_classes, actual_info.class_layout);
-   if (!rf::ResolvedClassLayout(layout).semantic()) {
-    REQUIRE(entry.official_class_layout == rf::OfficialClassLayout::CocoSparse);
-    layout = rf::coco_class_layout({rf::ClassLayoutOrigin::VerifiedAsset, std::string(entry.canonical_weight_filename), record.at("checkpoint").at("sha256").get<std::string>()});
-   }
-   REQUIRE(layout.slots.size() == static_cast<std::size_t>(actual_info.num_classes));
-   check_engine_archive(request.output_path, engine_path, actual_info, samples.at("held-out"), held_path, entry.resolution, engine_outputs, record, precision, reference_engine_path, inspector,
-    root.parent_path() / "native-engine-inspectors" / preset / (std::string(precision) + ".json"), truth, contract, std::make_shared<const rf::ResolvedClassLayout>(std::move(layout)), observed);
-   if (precision == "mixed") continue;  // Already compared every role from the calibrated graph above.
-   CpuProbe session(pg::read_model(path));
-   for (std::size_t i = 0; i < held_ids.size(); ++i) {
-    const auto id = samples.at("held-out").at(i).at("image_id").get<std::int64_t>();
-    const auto actual = session.run(normalized_row(held_path, entry.resolution, i));
-    numerical["upstream_cpu_vs_tensorrt"].push_back(
-     compare_physical_outputs(actual, info, engine_outputs, record, precision, id, "upstream TensorRT", PhysicalComparison::IndependentDeployment));
-   }
+   numerical["prepared_cpu_vs_tensorrt"] = compare_physical_outputs(canonical_outputs, canonical_info, engine_outputs, record, "fp32", samples.at("held-out").at(0).at("image_id").get<std::int64_t>(),
+    "prepared CPU graph", PhysicalComparison::IndependentDeployment);
+   std::ofstream numerical_report(evidence / "native-engine-inspectors" / preset / "numerical-comparison.json");
+   numerical_report << numerical.dump(2) << '\n';
+   numerical_report.close();
+   REQUIRE(numerical_report.good());
+   REQUIRE(ort_outputs.names("") == expected_mixed);
+   REQUIRE(ort_outputs.ordered_defined_names("").size() == expected_mixed.size());
+   REQUIRE(engine_outputs.names("") == expected_outputs);
+   REQUIRE(engine_outputs.ordered_defined_names("").size() == expected_outputs.size());
   }
-  rf::ModelInfo canonical_info;
-  std::map<std::string, torch::Tensor> canonical_outputs;
-  for (const auto& role : record.at("output_roles")) {
-   const auto name = role.get<std::string>();
-   auto& output = canonical_info.outputs.emplace_back();
-   output.name = name;
-   output.role = mmltk::frameworks::reflection::enum_from_name<rf::RfdetrOutputRole>(name);
-   canonical_outputs.emplace(name, reference.values.at(name));
-  }
-  numerical["prepared_cpu_vs_tensorrt"] = compare_physical_outputs(canonical_outputs, canonical_info, engine_outputs, record, "fp32",
-   samples.at("held-out").at(0).at("image_id").get<std::int64_t>(), "prepared CPU graph", PhysicalComparison::IndependentDeployment);
-  std::ofstream numerical_report(evidence / "native-engine-inspectors" / preset / "numerical-comparison.json");
-  numerical_report << numerical.dump(2) << '\n';
-  numerical_report.close();
-  REQUIRE(numerical_report.good());
-  REQUIRE(ort_outputs.names("") == expected_mixed);
-  REQUIRE(ort_outputs.ordered_defined_names("").size() == expected_mixed.size());
-  REQUIRE(engine_outputs.names("") == expected_outputs);
-  REQUIRE(engine_outputs.ordered_defined_names("").size() == expected_outputs.size());
- }
 }
 TEST_CASE("FP32 graph preparation validates every binding and preserves ordered activation operands", "[rfdetr][onnx][deployment]") {
  auto graph = tiny_graph();

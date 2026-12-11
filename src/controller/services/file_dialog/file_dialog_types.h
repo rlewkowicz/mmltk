@@ -68,7 +68,7 @@ struct[[= mmltk::controller::contracts::reflection::all_feature_scope()]] FileDi
 inline constexpr std::size_t kFileDialogPageCapacity = 48U;
 inline constexpr std::size_t kFileDialogNameCapacity = 255U;
 struct FileDialogEntry final {
- MMLTK_MAX_BYTES(kFileDialogNameCapacity) std::string name{};
+ MMLTK_MAX_BYTES(kFileDialogNameCapacity) std::string name {};
  bool directory = false;
  bool operator==(const FileDialogEntry&) const = default;
 };
@@ -76,16 +76,16 @@ struct FileDialogPage final {
  MMLTK_MAX_PATH_BYTES std::string root{};
  MMLTK_MAX_PATH_BYTES std::string location{};
  contracts::FileDialogMode mode = contracts::FileDialogMode::OpenFile;
- MMLTK_MAX_BYTES(kFileDialogTextCapacity) std::string title{};
- MMLTK_MAX_BYTES(kFileDialogTextCapacity) std::string filter{};
+ MMLTK_MAX_BYTES(kFileDialogTextCapacity) std::string title {};
+ MMLTK_MAX_BYTES(kFileDialogTextCapacity) std::string filter {};
  bool all_files = false;
  bool show_hidden = false;
  bool previous = false;
  bool next = false;
  bool loading = false;
  MMLTK_MAX_PATH_BYTES std::string overwrite{};
- MMLTK_MAX_BYTES(kFileDialogTextCapacity) std::string error{};
- MMLTK_MAX_ITEMS(kFileDialogPageCapacity) std::vector<FileDialogEntry> entries{};
+ MMLTK_MAX_BYTES(kFileDialogTextCapacity) std::string error {};
+ MMLTK_MAX_ITEMS(kFileDialogPageCapacity) std::vector<FileDialogEntry> entries {};
 };
 enum class FileDialogAction : std::uint8_t { Navigate, Refresh, Previous, Next, ToggleFilter, ToggleHidden, CreateFolder, Select, ConfirmOverwrite };
 MMLTK_REFLECT_ENUM(FileDialogAction)

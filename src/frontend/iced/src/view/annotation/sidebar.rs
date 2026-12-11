@@ -647,7 +647,7 @@ pub(super) fn class_label<'a>(
         .map(crate::presentation_surface::labels::class_color);
     row![]
         .spacing(6)
-        .push_maybe(swatch.map(|color| text("●").color(color)))
+        .push(swatch.map(|color| text("●").color(color)))
         .push(text(label).width(Fill))
         .into()
 }

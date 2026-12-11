@@ -1147,8 +1147,10 @@ TEST_CASE("calibration selection applies only to its installed source", "[gui][s
  initial.updates.push_back({source_path, Value{static_cast<std::uint64_t>(original)}});
  initial.updates.push_back(std::move(*previous_path));
  static_cast<void>(settings.Update(std::move(initial)));
- if (original == Source::ImageDirectory) std::filesystem::create_directory(root / "chosen");
- else std::ofstream(root / "chosen") << "calibration";
+ if (original == Source::ImageDirectory)
+  std::filesystem::create_directory(root / "chosen");
+ else
+  std::ofstream(root / "chosen") << "calibration";
  test_support::FileDialogFixture dialog{settings, root};
  const auto opened = dialog.Open(resolved->target);
  REQUIRE(opened.page);

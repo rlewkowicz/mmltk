@@ -80,9 +80,7 @@ TEST_CASE("production direct adapters reject unavailable physical dependencies",
  SettingsSystem settings;
  REQUIRE(settings.Load(install_settings(root)).applied());
  std::promise<FileDialogSystem::event_type> dialog_terminal;
- FileDialogSystem dialog{settings, root / "missing-launch-directory", [&](FileDialogSystem::event_type event) {
-  dialog_terminal.set_value(std::move(event));
- }};
+ FileDialogSystem dialog{settings, root / "missing-launch-directory", [&](FileDialogSystem::event_type event) { dialog_terminal.set_value(std::move(event)); }};
  static_cast<void>(dialog.Open(services::FileDialogOpen{.target = services::FileDialogTarget{services::SettingsFieldTarget{services::file_dialog_catalog().entries().front().stable_id}}}));
  CHECK(std::holds_alternative<FileDialogFailed>(dialog_terminal.get_future().get()));
  ArtifactDatasetRuntime artifacts;
@@ -456,7 +454,9 @@ TEST_CASE("Predict materialized routing keeps one producer across input changes 
  }
  const auto retained = prediction.snapshot();
  for (const auto unsupported : {contracts::SourceKind::ImageFolder, contracts::SourceKind::VideoStream}) {
-  static_cast<void>(settings.Update({.updates = {{.path = "workflows.predict.source.kind", .value = static_cast<std::int64_t>(unsupported)}}}));
+  contracts::SettingsUpdateRequest update;
+  update.updates = {{.path = "workflows.predict.source.kind", .value = static_cast<std::int64_t>(unsupported)}};
+  static_cast<void>(settings.Update(std::move(update)));
   const auto failed = run(false);
   CHECK(failed.operation.terminal.outcome == contracts::ComputeOperationOutcome::Failed);
   CHECK(failed.operation.terminal.detail == "select a compiled dataset, image, or local video file");

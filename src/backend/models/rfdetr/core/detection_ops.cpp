@@ -222,8 +222,7 @@ void solve_linear_assignment(const torch::Tensor& cost_matrix_cpu, LsapScratch& 
  const int64_t assignment_size = std::min(rows, cols);
  scratch.row_indices.resize(static_cast<size_t>(assignment_size));
  scratch.col_indices.resize(static_cast<size_t>(assignment_size));
- const auto status =
-  common::math::solve_rectangular_linear_sum_assignment(rows, cols, matrix.data_ptr<double>(), false, scratch.row_indices.data(), scratch.col_indices.data(), scratch.solver);
+ const auto status = common::math::solve_rectangular_linear_sum_assignment(rows, cols, matrix.data_ptr<double>(), false, scratch.row_indices.data(), scratch.col_indices.data(), scratch.solver);
  if (status == common::math::RectangularLsApStatus::kInvalid) { throw std::runtime_error("native RF-DETR matcher received invalid numeric entries in the cost matrix"); }
  if (status == common::math::RectangularLsApStatus::kInfeasible) { throw std::runtime_error("native RF-DETR matcher received an infeasible cost matrix"); }
 }
