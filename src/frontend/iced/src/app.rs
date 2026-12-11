@@ -945,8 +945,7 @@ mod tests {
             .settingsstate
             .workflows
             .explore
-            .gridwidth
-            .clamp(1, 99) as u32
+            .gallery_columns()
     }
 
     fn gallery_capacity(width: u32, height: u32) -> crate::generated::VisualExtent {
@@ -2121,7 +2120,11 @@ mod tests {
         let (mut app, task) = boot();
         drop(task);
         install_default_bootstrap(&mut app);
-        let columns = app
+        let declared = crate::generated::constraint_workflowsexploregridwidth();
+        let range = crate::generated::ExploreViewState::gallery_column_range();
+        assert_eq!(Some(f64::from(*range.start())), declared.minimum);
+        assert_eq!(Some(f64::from(*range.end())), declared.maximum);
+        let mut settings = app
             .model
             .settings_snapshot
             .as_ref()
@@ -2129,8 +2132,16 @@ mod tests {
             .settingsstate
             .workflows
             .explore
-            .gridwidth
-            .clamp(1, 99) as u32;
+            .clone();
+        for (stored, expected) in [(i32::MIN, *range.start()), (i32::MAX, *range.end())] {
+            settings.gridwidth = stored;
+            assert_eq!(settings.gallery_columns(), u32::try_from(expected).unwrap());
+        }
+        let columns = authoritative_explore_columns(&app);
+        assert_eq!(
+            columns,
+            crate::generated::default_workflowsexploregridwidth().unwrap() as u32
+        );
         assert!(app.workspace.explore_measure_gallery(
             601.0,
             420.0,

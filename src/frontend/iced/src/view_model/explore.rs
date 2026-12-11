@@ -1,5 +1,19 @@
 use super::notices::{Origin, failure, warning};
-use crate::generated::{ExploreClassSelection, ExploreClassSelectionMode};
+use crate::generated::{ExploreClassSelection, ExploreClassSelectionMode, ExploreViewState};
+
+impl ExploreViewState {
+    pub(crate) const fn gallery_column_range() -> std::ops::RangeInclusive<i32> {
+        let bounds = crate::generated::constraint_workflowsexploregridwidth();
+        let minimum = bounds.minimum.expect("Explore column minimum") as i32;
+        let maximum = bounds.maximum.expect("Explore column maximum") as i32;
+        minimum..=maximum
+    }
+
+    pub(crate) fn gallery_columns(&self) -> u32 {
+        let range = Self::gallery_column_range();
+        self.gridwidth.clamp(*range.start(), *range.end()) as u32
+    }
+}
 
 impl ExploreClassSelection {
     /// Counts the normalized selection in a committed native catalog.

@@ -122,12 +122,7 @@ impl App {
                 }
                 if let Some(integration) = self.integration.as_mut() {
                     integration.observe_reporting(|reporting| {
-                        let columns = settings
-                            .settingsstate
-                            .workflows
-                            .explore
-                            .gridwidth
-                            .clamp(1, 99) as u32;
+                        let columns = settings.settingsstate.workflows.explore.gallery_columns();
                         reporting.observe_explore_open_layout(
                             self.workspace
                                 .explore_measured_viewport(columns, 0, 0)
@@ -330,12 +325,7 @@ impl App {
             return;
         }
         let Some(columns) = self.model.settings_snapshot.as_ref().map(|settings| {
-            settings
-                .settingsstate
-                .workflows
-                .explore
-                .gridwidth
-                .clamp(1, 99) as u32
+            settings.settingsstate.workflows.explore.gallery_columns()
         }) else {
             return;
         };
@@ -531,12 +521,7 @@ impl App {
         let Some(settings) = self.model.settings_snapshot.as_ref() else {
             return;
         };
-        let columns = settings
-            .settingsstate
-            .workflows
-            .explore
-            .gridwidth
-            .clamp(1, 99) as u32;
+        let columns = settings.settingsstate.workflows.explore.gallery_columns();
         let Some(viewport) = self.workspace.explore_measured_viewport(columns, 0, 0) else {
             if let Some(integration) = self.integration.as_mut() {
                 integration.observe_reporting(|reporting| {

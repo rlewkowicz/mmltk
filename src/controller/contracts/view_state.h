@@ -3,14 +3,17 @@
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "prediction_output.h"
 #include "src/controller/contracts/source_selection.h"
+#include "src/backend/media/live/live_capture_geometry.h"
 #include "src/backend/media/live/live_display_settings.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/media/live/live_detection_policy.h"
 #include "src/backend/media/live/live_sample_settings.h"
 #include "src/backend/media/capture/source_rate.h"
 #include "src/backend/data/benchmark/benchmark_dataset_options.h"
+#include "src/backend/data/loading/data_loading_options.h"
 #include <array>
 #include "src/backend/imaging/resample/image_resize.h"
+#include "src/backend/imaging/visual_geometry.h"
 #include <concepts>
 #include <cstdint>
 #include <filesystem>
@@ -18,6 +21,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 #include "mmltk/frameworks/reflection/materializer.h"
 #include "mmltk/frameworks/reflection/member_path.h"
 #include "mmltk/frameworks/reflection/member_relation.h"
@@ -29,7 +33,7 @@
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/controller/contracts/explore_filter.h"
 #include "src/controller/contracts/validation_display.h"
-#include "src/controller/contracts/annotation.h"
+#include "src/controller/contracts/annotation_limits.h"
 #include "src/controller/contracts/model_selection_types.h"
 #include "src/controller/contracts/workflows.h"
 #include "src/controller/contracts/workflow_output.h"

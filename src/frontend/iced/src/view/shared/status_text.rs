@@ -26,12 +26,6 @@ pub struct StatusText<'a> {
 }
 
 impl<'a> StatusText<'a> {
-    pub(crate) fn intrinsic(&self) -> IntrinsicText<'a> {
-        IntrinsicText {
-            content: self.content.clone(),
-            normal: self.normal,
-        }
-    }
     pub fn size(mut self, size: impl Into<Pixels>) -> Self {
         self.normal = Some(size.into());
         self
@@ -48,47 +42,6 @@ impl<'a> StatusText<'a> {
     pub fn style(mut self, style: impl Fn(&Theme) -> widget::text::Style + 'a) -> Self {
         self.text = self.text.style(style);
         self
-    }
-}
-
-/// Measurement input copied from the status declaration before element erasure.
-/// It never accesses the visible Text or its interaction state.
-pub(crate) struct IntrinsicText<'a> {
-    content: text::Fragment<'a>,
-    normal: Option<Pixels>,
-}
-
-#[derive(Default)]
-pub(crate) struct IntrinsicWidth {
-    content: String,
-    flat: String,
-    key: Option<(f32, Font, Option<f32>)>,
-    paragraph: text::paragraph::Plain<Paragraph>,
-}
-
-impl IntrinsicWidth {
-    pub(crate) fn measure(&mut self, input: &IntrinsicText<'_>, renderer: &iced::Renderer) -> f32 {
-        let key = (
-            normal_size(input.normal, renderer),
-            renderer.default_font(),
-            renderer.scale_factor(),
-        );
-        let changed = self.content != input.content.as_ref();
-        if changed {
-            input.content.as_ref().clone_into(&mut self.content);
-            widget::text::flatten_line_breaks(&input.content, &mut self.flat);
-        }
-        if changed || self.key != Some(key) {
-            self.paragraph
-                .update(measurement(&self.flat, key.0, key.1, key.2));
-            self.key = Some(key);
-        }
-        self.paragraph.min_width()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn paragraph(&self) -> &Paragraph {
-        self.paragraph.raw()
     }
 }
 
@@ -648,82 +601,72 @@ mod tests {
     }
 
     #[test]
-    fn intrinsic_measurement_reuses_storage_and_tracks_the_renderer_font() {
+    fn compact_caption_refits_and_retains_its_visible_paragraph_across_rebuilds() {
         use super::*;
         use iced::advanced::renderer::Headless;
-        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-            Default::default(),
-            Some("wgpu"),
-        ))
-        .expect("intrinsic measurement requires the container renderer");
-        let other = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-            iced::advanced::renderer::Settings {
-                default_font: Font::MONOSPACE,
-                ..Default::default()
-            },
-            Some("wgpu"),
-        ))
-        .expect("font invalidation requires the container renderer");
-        let mut retained = IntrinsicWidth::default();
-        for content in ["", "café\r\n東京\u{0085}ready\u{2028}done", "Done"] {
-            let status = status_text(content).size(12).compact();
-            let input = status.intrinsic();
-            let mut element: Element<'_, ()> = status.into();
-            let mut tree = widget::Tree::new(&element);
+        let renderer = |font| {
+            iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+                iced::advanced::renderer::Settings {
+                    default_font: font,
+                    ..Default::default()
+                },
+                Some("wgpu"),
+            ))
+            .expect("compact status text requires the container renderer")
+        };
+        let mut normal_renderer = renderer(Font::DEFAULT);
+        let mut mono_renderer = renderer(Font::MONOSPACE);
+        let original = "café\r\n東京\u{0085}ready\u{2028}done";
+        let mut element: Element<'_, ()> = status_text(original).compact().into();
+        let mut tree = widget::Tree::new(&element);
+        let visible = |tree: &widget::Tree| {
+            tree.children[0].children[0]
+                .state
+                .downcast_ref::<widget::text::State<Paragraph>>()
+                .raw()
+                .clone()
+        };
+        for (content, size, width, scale, mono) in [
+            (original, 14.0, 400.0, 1.0, false),
+            (original, 14.0, 45.0, 1.0, false),
+            (original, 16.0, 45.0, 1.0, false),
+            (original, 16.0, 45.0, 2.0, false),
+            (original, 16.0, 45.0, 2.0, true),
+            ("Done", 14.0, 400.0, 2.0, true),
+            ("", 12.0, 0.0, 1.0, false),
+        ] {
+            let renderer = if mono {
+                &mut mono_renderer
+            } else {
+                &mut normal_renderer
+            };
+            renderer.hint(scale);
+            let build = || -> Element<'_, ()> { status_text(content).size(size).compact().into() };
+            element = build();
             tree.diff(&mut element);
-            let limits = layout::Limits::new(Size::ZERO, Size::new(70.0, 100.0));
-            element
-                .as_widget_mut()
-                .layout(&mut tree, &renderer, &limits);
-            let live = tree.children[0].children[0]
-                .state
-                .downcast_ref::<widget::text::State<Paragraph>>()
-                .raw()
-                .clone();
-            element.as_widget_mut().layout(&mut tree, &other, &limits);
-            let current = tree.children[0].children[0]
-                .state
-                .downcast_ref::<widget::text::State<Paragraph>>()
-                .raw()
-                .clone();
-            assert_eq!(current.font(), Font::MONOSPACE);
-            assert!(!std::ptr::eq(live.buffer(), current.buffer()));
-            element.as_widget_mut().layout(&mut tree, &other, &limits);
-            assert!(std::ptr::eq(
-                current.buffer(),
-                tree.children[0].children[0]
-                    .state
-                    .downcast_ref::<widget::text::State<Paragraph>>()
-                    .raw()
-                    .buffer()
-            ));
-            let width = retained.measure(&input, &renderer);
-            let paragraph = retained.paragraph().clone();
-            for _ in 0..3 {
-                assert_eq!(
-                    retained.measure(
-                        &status_text(content).size(12).compact().intrinsic(),
-                        &renderer
-                    ),
-                    width
-                );
-                assert!(std::ptr::eq(
-                    paragraph.buffer(),
-                    retained.paragraph().buffer()
-                ));
+            let limits = layout::Limits::new(Size::ZERO, Size::new(width, 100.0));
+            let node = element.as_widget_mut().layout(&mut tree, renderer, &limits);
+            let state = tree.children[0].state.downcast_ref::<State>();
+            assert_eq!(
+                state.key,
+                Some((width, size, renderer.default_font(), Some(scale)))
+            );
+            assert_eq!(state.content, content);
+            let paragraph = visible(&tree);
+            assert_eq!(paragraph_text(&paragraph), state.flat);
+            assert_eq!(paragraph.font(), renderer.default_font());
+            assert_eq!(paragraph.size().0, state.resolved);
+            assert!((node.size().height - size * 1.3).abs() < 0.01);
+            assert!(node.size().width <= width);
+            for rebuild in [false, true] {
+                if rebuild {
+                    element = build();
+                    tree.diff(&mut element);
+                }
+                let same = element.as_widget_mut().layout(&mut tree, renderer, &limits);
+                assert_eq!(same.size(), node.size());
+                assert!(std::ptr::eq(paragraph.buffer(), visible(&tree).buffer()));
             }
-            retained.measure(&input, &other);
-            assert_eq!(retained.paragraph().font(), Font::MONOSPACE);
-            assert!(!std::ptr::eq(
-                paragraph.buffer(),
-                retained.paragraph().buffer()
-            ));
-            let paragraph = retained.paragraph().clone();
-            retained.measure(&input, &other);
-            assert!(std::ptr::eq(
-                paragraph.buffer(),
-                retained.paragraph().buffer()
-            ));
         }
     }
 

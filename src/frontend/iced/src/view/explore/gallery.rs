@@ -1,15 +1,10 @@
-use crate::fluent_theme::Theme;
-use iced::advanced::widget::{Operation, Tree};
-use iced::advanced::{Layout, Shell, layout, mouse, overlay, renderer};
-use iced::{Event, Rectangle, Vector};
-type Renderer = iced::Renderer;
 use super::settings_edit;
 use crate::fluent_theme::Element;
+use crate::generated::ExploreViewState;
 use crate::presentation_surface::Surface;
 use crate::view::settings::{EditSchedule, SettingsModel};
 use crate::view::shared::controls::button;
 use crate::view::shared::status_text;
-use crate::view::shared::status_text::{IntrinsicText, IntrinsicWidth, StatusText};
 use crate::view::shared::tooltip::responsive;
 use crate::view_model::ApplicationModel;
 use iced::widget::scrollable::{Direction, Scrollbar};
@@ -203,7 +198,10 @@ pub(super) fn view<'a>(
     let presentation_title = model
         .explore
         .gallery_title(paired.is_some(), model.gallery_presentation());
-    let columns = explore_columns(settings);
+    let columns = settings
+        .draft
+        .as_ref()
+        .map_or(4, |draft| draft.workflows.explore.gallery_columns());
     let settings_available = settings.draft.is_some() && model.settings_edit_available();
     let mutation_available = !settings.has_local_edits() && model.explore_mutation_available();
     let augmentation_update_available = augmentation_toggle_available(model, settings);
@@ -275,26 +273,6 @@ pub(super) fn view<'a>(
             super::overlay::view(request.overlay, mutation_available, false).map(Message::Overlay)
         },
     );
-    let progress: Element<'a, Message> = model.explore.gallery_progress().map_or_else(
-        || text("").size(12).into(),
-        |(ready, total)| {
-            toolbar_row(
-                vec![
-                    ToolbarEntry::caption(
-                        status_text(format!("{ready}/{total} ready"))
-                            .size(12)
-                            .compact(),
-                    ).id("explore.gallery.ready"),
-                    ToolbarEntry::control(
-                        container(progress_bar(0.0..=total.max(1) as f32, ready as f32))
-                            .width(48)
-                            .height(5),
-                    ),
-                ],
-                5.0,
-            )
-        },
-    );
     let options = column![
         row![text("Columns"), column_control(columns, settings_available)]
             .align_y(Center).spacing(crate::fluent_theme::CONTROL_GAP),
@@ -344,15 +322,17 @@ pub(super) fn view<'a>(
     })
     .width(Fill)
     .height(Fill);
-    let status = container(row![
-        container(status_text(presentation_title).size(12)).width(Fill),
-        progress,
-    ].align_y(Center).spacing(crate::fluent_theme::CONTROL_GAP))
-        .id(super::STATUS_CARD_ID)
-        .padding(Padding::from([6, 10]))
-        .width(Fill)
-        .height(Length::Fixed(STATUS_HEIGHT))
-        .style(crate::fluent_theme::container_header);
+    let status = container(
+        row![container(status_text(presentation_title).size(12)).width(Fill)]
+            .push(model.explore.gallery_progress().map(readiness))
+            .align_y(Center)
+            .spacing(crate::fluent_theme::CONTROL_GAP),
+    )
+    .id(super::STATUS_CARD_ID)
+    .padding(Padding::from([6, 10]))
+    .width(Fill)
+    .height(Length::Fixed(STATUS_HEIGHT))
+    .style(crate::fluent_theme::container_header);
     container(column![toolbar, gallery, status].spacing(0))
         .width(Length::Fixed(width))
         .height(Fill)
@@ -631,327 +611,37 @@ fn gallery_viewport<'a>(
         .into()
 }
 
-/// Reserve fixed controls before fitting compact captions; only the existing
-/// spacer cells receive slack. At ordinary widths this is the original row
-/// geometry, while narrow rows cannot give the progress bar's pixels to text.
-fn toolbar_row<'a>(children: Vec<ToolbarEntry<'a>>, spacing: f32) -> Element<'a, Message> {
-    iced::Element::new(ToolbarRow { children, spacing })
-}
-
-struct ToolbarEntry<'a> {
-    element: Element<'a, Message>,
-    intrinsic: Option<IntrinsicText<'a>>,
-}
-
-impl<'a> ToolbarEntry<'a> {
-    fn control(element: impl Into<Element<'a, Message>>) -> Self {
-        Self {
-            element: element.into(),
-            intrinsic: None,
-        }
-    }
-
-    fn caption(status: StatusText<'a>) -> Self {
-        let intrinsic = Some(status.intrinsic());
-        Self {
-            element: status.into(),
-            intrinsic,
-        }
-    }
-
-    fn id(mut self, id: &'static str) -> Self {
-        self.element = container(self.element).id(id).into();
-        self
-    }
-}
-
-struct ToolbarRow<'a> {
-    children: Vec<ToolbarEntry<'a>>,
-    spacing: f32,
-}
-
-impl iced::advanced::Widget<Message, crate::fluent_theme::Theme, iced::Renderer>
-    for ToolbarRow<'_>
-{
-    fn tag(&self) -> iced::advanced::widget::tree::Tag {
-        iced::advanced::widget::tree::Tag::of::<ToolbarRow<'static>>()
-    }
-    fn size(&self) -> Size<Length> {
-        Size::new(
-            if self
-                .children
-                .iter()
-                .any(|child| child.element.as_widget().size().width.is_fill())
-            {
-                Fill
-            } else {
-                Length::Shrink
-            },
-            Length::Shrink,
-        )
-    }
-    fn diff(&mut self, tree: &mut Tree) {
-        // Each entry keeps its measurement beside its element's retained tree.
-        tree.diff_children_custom(
-            &mut self.children,
-            |tree, entry| {
-                let intrinsic = tree.state.downcast_mut::<Option<IntrinsicWidth>>();
-                if entry.intrinsic.is_none() {
-                    *intrinsic = None;
-                } else if intrinsic.is_none() {
-                    *intrinsic = Some(IntrinsicWidth::default());
-                }
-                tree.diff_children(&mut [&mut entry.element]);
-            },
-            |entry| Tree {
-                tag: iced::advanced::widget::tree::Tag::of::<Option<IntrinsicWidth>>(),
-                state: iced::advanced::widget::tree::State::new(
-                    entry.intrinsic.as_ref().map(|_| IntrinsicWidth::default()),
-                ),
-                children: vec![Tree::new(&entry.element)],
-            },
-        );
-    }
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        let spacing = self.spacing * self.children.len().saturating_sub(1) as f32;
-        let mut fixed = spacing;
-        let mut natural = 0.0;
-        let mut spacers = 0;
-        let mut nodes = Vec::with_capacity(self.children.len());
-        let natural_limits =
-            layout::Limits::new(Size::ZERO, Size::new(f32::INFINITY, limits.max().height));
-        for (entry, tree) in self.children.iter_mut().zip(&mut tree.children) {
-            let node = if let Some(input) = &entry.intrinsic {
-                let width = tree
-                    .state
-                    .downcast_mut::<Option<IntrinsicWidth>>()
-                    .as_mut()
-                    .unwrap()
-                    .measure(input, renderer);
-                natural += width;
-                // A sizing placeholder only; the visible Text is laid out below.
-                layout::Node::new(Size::new(width, 0.0))
-            } else if entry.element.as_widget().size().width.is_fill() {
-                spacers += 1;
-                layout::Node::new(Size::ZERO)
-            } else {
-                let node = entry.element.as_widget_mut().layout(
-                    &mut tree.children[0],
-                    renderer,
-                    &natural_limits,
-                );
-                fixed += node.size().width;
-                node
-            };
-            nodes.push(node);
-        }
-        let available = (limits.max().width - fixed).max(0.0);
-        for ((entry, tree), node) in self
-            .children
-            .iter_mut()
-            .zip(&mut tree.children)
-            .zip(&mut nodes)
-        {
-            if entry.intrinsic.is_some() {
-                // Preserve the original proportional budgets and natural wide layout.
-                let width = if natural > available {
-                    available * (node.size().width / natural)
-                } else {
-                    f32::INFINITY
-                };
-                *node = entry.element.as_widget_mut().layout(
-                    &mut tree.children[0],
-                    renderer,
-                    &layout::Limits::new(Size::ZERO, Size::new(width, limits.max().height)),
-                );
-            }
-        }
-        let used = spacing + nodes.iter().map(|node| node.size().width).sum::<f32>();
-        let slack = if spacers > 0 && limits.max().width.is_finite() {
-            (limits.max().width - used).max(0.0) / spacers as f32
-        } else {
-            0.0
-        };
-        let height = nodes
-            .iter()
-            .map(|node| node.size().height)
-            .fold(0.0, f32::max);
-        let mut x = 0.0;
-        for (entry, node) in self.children.iter().zip(&mut nodes) {
-            if entry.element.as_widget().size().width.is_fill() {
-                *node = layout::Node::new(Size::new(slack, height));
-            }
-            let size = node.size();
-            node.move_to_mut(iced::Point::new(x, (height - size.height) * 0.5));
-            x += size.width + self.spacing;
-        }
-        let width = (x - self.spacing).max(0.0);
-        layout::Node::with_children(
-            limits.resolve(self.size().width, Length::Shrink, Size::new(width, height)),
-            nodes,
-        )
-    }
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        operation.container(None, layout.bounds());
-        operation.traverse(&mut |operation| {
-            self.children
-                .iter_mut()
-                .zip(&mut tree.children)
-                .zip(layout.children())
-                .for_each(|((child, state), layout)| {
-                    child.element.as_widget_mut().operate(
-                        &mut state.children[0],
-                        layout,
-                        renderer,
-                        operation,
-                    );
-                });
-        });
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut Tree,
-        event: &Event,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &Renderer,
-        shell: &mut Shell<'_, Message>,
-        viewport: &Rectangle,
-    ) {
-        for ((child, tree), layout) in self
-            .children
-            .iter_mut()
-            .zip(&mut tree.children)
-            .zip(layout.children())
-        {
-            child.element.as_widget_mut().update(
-                &mut tree.children[0],
-                event,
-                layout,
-                cursor,
-                renderer,
-                shell,
-                viewport,
-            );
-        }
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        renderer: &Renderer,
-    ) -> mouse::Interaction {
-        self.children
-            .iter()
-            .zip(&tree.children)
-            .zip(layout.children())
-            .map(|((child, tree), layout)| {
-                child.element.as_widget().mouse_interaction(
-                    &tree.children[0],
-                    layout,
-                    cursor,
-                    viewport,
-                    renderer,
-                )
-            })
-            .max()
-            .unwrap_or_default()
-    }
-
-    fn draw(
-        &self,
-        tree: &Tree,
-        renderer: &mut Renderer,
-        theme: &Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        if let Some(clipped_viewport) = layout.bounds().intersection(viewport) {
-            let _ = clipped_viewport;
-
-            for ((child, tree), layout) in self
-                .children
-                .iter()
-                .zip(&tree.children)
-                .zip(layout.children())
-                .filter(|(_, layout)| layout.bounds().intersects(viewport))
-            {
-                child.element.as_widget().draw(
-                    &tree.children[0],
-                    renderer,
-                    theme,
-                    style,
-                    layout,
-                    cursor,
-                    viewport,
-                );
-            }
-        }
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut Tree,
-        layout: Layout<'b>,
-        renderer: &Renderer,
-        viewport: &Rectangle,
-        translation: Vector,
-    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        let children = self
-            .children
-            .iter_mut()
-            .zip(&mut tree.children)
-            .zip(layout.children())
-            .filter_map(|((entry, tree), layout)| {
-                entry.element.as_widget_mut().overlay(
-                    &mut tree.children[0],
-                    layout,
-                    renderer,
-                    viewport,
-                    translation,
-                )
-            })
-            .collect::<Vec<_>>();
-        (!children.is_empty()).then(|| overlay::Group::with_children(children).overlay())
-    }
-}
-
-fn explore_columns(settings: &SettingsModel) -> u32 {
-    settings
-        .draft
-        .as_ref()
-        .map_or(4, |draft| draft.workflows.explore.gridwidth)
-        .clamp(1, 99) as u32
+fn readiness((ready, total): (usize, usize)) -> Element<'static, Message> {
+    const BAR_WIDTH: f32 = 48.0;
+    let caption = container(
+        status_text(format!("{ready}/{total} ready"))
+            .size(12)
+            .compact(),
+    )
+    .id("explore.gallery.ready");
+    let bar = progress_bar(0.0..=total.max(1) as f32, ready as f32)
+        .length(BAR_WIDTH)
+        .girth(5);
+    stack![
+        container(caption).padding(Padding::ZERO.right(BAR_WIDTH + 5.0)),
+        container(bar).align_right(Fill).center_y(Fill),
+    ]
+    .width(Length::Shrink)
+    .into()
 }
 
 fn column_control(columns: u32, available: bool) -> Element<'static, Message> {
-    let constraint = crate::generated::constraint_workflowsexploregridwidth();
-    let minimum = constraint.minimum.unwrap_or(1.0) as i32;
-    let maximum = constraint.maximum.unwrap_or(99.0) as i32;
     if available {
         let value = columns as i32;
-        iced_aw::number_input(&value, minimum..=maximum, Message::ColumnsChanged)
-            .ignore_scroll(true)
-            .ignore_buttons(true)
-            .width(Length::Fixed(42.0))
-            .into()
+        iced_aw::number_input(
+            &value,
+            ExploreViewState::gallery_column_range(),
+            Message::ColumnsChanged,
+        )
+        .ignore_scroll(true)
+        .ignore_buttons(true)
+        .width(Length::Fixed(42.0))
+        .into()
     } else {
         text(columns).into()
     }
@@ -964,248 +654,165 @@ mod tests {
     use crate::view_model::test_support::explore_snapshot;
 
     #[test]
-    fn compact_toolbar_preserves_wide_positions_and_reserves_narrow_controls() {
-        use iced::advanced::renderer::Headless;
-        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+    fn gallery_navigation_and_options_wrap_with_their_control_ids() {
+        use crate::view::explore;
+        use crate::view::shared::scroll::FindControl;
+        use iced::advanced::{renderer::Headless, widget};
+        use iced::advanced::widget::Operation;
+        use iced_runtime::{UserInterface, user_interface::Cache};
+
+        let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
             Default::default(),
             Some("wgpu"),
         ))
         .unwrap();
-        let children = |compact: bool| -> Vec<ToolbarEntry<'static>> {
-            let caption = |value| -> ToolbarEntry<'static> {
-                if compact {
-                    ToolbarEntry::caption(status_text(value).size(12).compact())
-                } else {
-                    ToolbarEntry::control(text(value).size(12))
-                }
-            };
-            vec![
-                caption("123456 of 234567 samples"),
-                ToolbarEntry::control(space::horizontal()),
-                ToolbarEntry::control(text("Columns")),
-                ToolbarEntry::control(space::horizontal().width(42)),
-                ToolbarEntry::control(space::horizontal()),
-                caption("Sequential order"),
-                ToolbarEntry::control(button("Earlier")),
-                ToolbarEntry::control(button("Later")),
-            ]
-        };
-        let measure = |mut element: Element<'_, Message>, width| {
-            let mut tree = Tree::new(&element);
-            tree.diff(&mut element);
-            element.as_widget_mut().layout(
-                &mut tree,
-                &renderer,
-                &layout::Limits::new(Size::ZERO, Size::new(width, 100.0)),
-            )
-        };
-        let ordinary = measure(
-            iced::widget::Row::from_vec(
-                children(false)
-                    .into_iter()
-                    .map(|entry| entry.element)
-                    .collect(),
-            )
-            .spacing(7)
-            .align_y(Center)
-            .into(),
-            900.0,
-        );
-        let wide = measure(toolbar_row(children(true), 7.0), 900.0);
-        for (before, after) in ordinary.children().iter().zip(wide.children()) {
-            assert!((before.bounds().x - after.bounds().x).abs() < 0.1);
-            assert!((before.size().width - after.size().width).abs() < 0.1);
-        }
-        assert_eq!(
-            wide.children()[1].size().width,
-            wide.children()[4].size().width
-        );
-        let narrow = measure(toolbar_row(children(true), 7.0), 330.0);
-        for index in [2, 3, 6, 7] {
-            assert_eq!(
-                narrow.children()[index].size().width,
-                wide.children()[index].size().width
-            );
-        }
-        assert!(narrow.children()[7].bounds().x + narrow.children()[7].size().width <= 330.1);
-        let augmentation = |compact| {
-            let caption = if compact {
-                ToolbarEntry::caption(status_text("Seed 18446744073709551615").compact())
-                    .id(super::super::AUGMENTATION_SEED_ID)
-            } else {
-                ToolbarEntry::control(
-                    container(text("Seed 18446744073709551615"))
-                        .id(super::super::AUGMENTATION_SEED_ID),
-                )
-            };
-            vec![
-                ToolbarEntry::control(checkbox(true).label("Augmentation preview")),
-                caption,
-                ToolbarEntry::control(button("Reroll augmentation")),
-            ]
-        };
-        let ordinary = measure(
-            iced::widget::Row::from_vec(
-                augmentation(false)
-                    .into_iter()
-                    .map(|entry| entry.element)
-                    .collect(),
-            )
-            .spacing(7)
-            .align_y(Center)
-            .into(),
-            900.0,
-        );
-        for width in [900.0, 400.0, 0.0] {
-            let fitted = measure(toolbar_row(augmentation(true), 7.0), width);
-            for index in [0, 2] {
-                assert_eq!(
-                    fitted.children()[index].size(),
-                    ordinary.children()[index].size()
+        let mut model = crate::view_model::test_support::bootstrapped();
+        let snapshot = model.explore.snapshot.as_mut().unwrap();
+        snapshot.ready = true;
+        snapshot.dataset.imagecount = 2;
+        snapshot.order.matchingcount = 2;
+        snapshot.filter.order = crate::generated::ExploreOrder::Shuffled;
+        snapshot.augmentation.enabled = true;
+        snapshot.augmentation.seed = u64::MAX;
+        snapshot.mode = crate::generated::ExploreMode::Gallery;
+        snapshot.gallery.slots = vec![true, false];
+        snapshot.order.visibleindices = vec![0, 1];
+        let mut settings = crate::view::settings::installed_settings_model();
+        let mut state = state::State::default();
+        let mut cache = Cache::new();
+
+        for (width, choice, options_open, generation) in [
+            (619.0, None, false, 1),
+            (620.0, None, true, 1),
+            (210.0, Some(true), true, 1),
+            (900.0, None, true, 1),
+            (210.0, Some(false), false, 1),
+            (900.0, None, false, 0),
+        ] {
+            if let Some(open) = choice {
+                assert!(
+                    update(
+                        &mut state,
+                        model.explore.snapshot.as_ref(),
+                        &mut settings,
+                        Message::ViewOptions(open),
+                    )
+                    .unwrap()
+                    .is_none()
                 );
             }
-            if width == 900.0 {
-                for (before, after) in ordinary.children().iter().zip(fitted.children()) {
-                    assert!((before.bounds().x - after.bounds().x).abs() < 0.1);
-                    assert!((before.size().width - after.size().width).abs() < 0.1);
-                }
-            } else {
-                let available = (width
-                    - ordinary.children()[0].size().width
-                    - ordinary.children()[2].size().width
-                    - 14.0)
-                    .max(0.0);
-                assert!(fitted.children()[1].size().width <= available + 0.1);
-            }
-        }
-        for width in [400.0, 90.0] {
-            let progress = measure(
-                toolbar_row(
-                    vec![
-                        ToolbarEntry::caption(
-                            status_text("123456/234567 ready").size(12).compact(),
-                        ),
-                        ToolbarEntry::control(
-                            container(progress_bar(0.0..=1.0, 0.5)).width(48).height(5),
-                        ),
-                    ],
-                    5.0,
-                ),
-                width,
+            model.explore.snapshot.as_mut().unwrap().gallery.generation = generation;
+            let size = Size::new(width, 900.0);
+            let gallery = view(&state, &model, &settings, None, width, Default::default());
+            let mut ui = UserInterface::build(gallery, size, cache, &mut renderer);
+            let mut bounds = |id: &'static str| {
+                let mut find = FindControl::new(id.into());
+                ui.operate(&renderer, &mut widget::operation::black_box(&mut find));
+                let widget::operation::Outcome::Some(found) = find.finish() else {
+                    panic!("incomplete measurement for {id}")
+                };
+                found.map(|control| {
+                    assert!(control.target.width > 0.0 && control.target.height > 0.0, "{id}");
+                    assert!(control.target.is_within(&iced::Rectangle::with_size(size)), "{id}");
+                    control.target
+                })
+            };
+            let [earlier, later, shuffle, options] = [
+                "explore.gallery.earlier",
+                explore::GALLERY_LATER_ID,
+                explore::RESHUFFLE_ID,
+                explore::GALLERY_OPTIONS_ID,
+            ]
+            .map(|id| bounds(id).unwrap());
+            assert!(later.y >= earlier.y && shuffle.y >= later.y);
+            assert_eq!(options.y > earlier.y, width == 210.0);
+            let [toggle, reroll, seed] = [
+                explore::AUGMENTATION_TOGGLE_ID,
+                explore::AUGMENTATION_REROLL_ID,
+                explore::AUGMENTATION_SEED_ID,
+            ]
+            .map(&mut bounds);
+            assert_eq!(
+                [toggle.is_some(), reroll.is_some(), seed.is_some()],
+                [options_open; 3]
             );
-            let caption = &progress.children()[0];
-            let bar = &progress.children()[1];
-            assert_eq!(bar.size().width, 48.0);
-            assert!((bar.bounds().x - caption.size().width - 5.0).abs() < 0.1);
-            assert!(progress.size().width <= width + 0.1);
+            if options_open {
+                let (toggle, reroll, seed) = (toggle.unwrap(), reroll.unwrap(), seed.unwrap());
+                assert!(reroll.center_y() >= toggle.center_y());
+                assert_eq!(seed.center_y() > toggle.center_y() + 1.0, width == 210.0);
+            }
+            let status = bounds(explore::STATUS_CARD_ID).unwrap();
+            assert_eq!(status.height, STATUS_HEIGHT);
+            assert_eq!(status.width, width);
+            let caption = bounds("explore.gallery.ready");
+            assert_eq!(caption.is_some(), generation > 0);
+            if let Some(caption) = caption {
+                assert!(caption.is_within(&status));
+            }
+            cache = ui.into_cache();
         }
     }
 
     #[test]
-    fn toolbar_caption_measurements_and_visible_paragraphs_settle_independently() {
+    fn readiness_reserves_the_bar_and_reuses_the_settled_caption() {
         use iced::advanced::renderer::{Headless, Renderer as _};
-        use iced::advanced::text::Paragraph as _;
-        type Paragraph = <Renderer as iced::advanced::text::Renderer>::Paragraph;
-        fn visible(tree: &Tree) -> &Paragraph {
-            // Entry -> tooltip -> StatusText -> its one live Text.
+        use iced::advanced::{layout, text, widget};
+        type Paragraph = <iced::Renderer as text::Renderer>::Paragraph;
+        fn caption(tree: &widget::Tree) -> &Paragraph {
+            // The stack's base holds the tooltip, its StatusText and the live Text.
             tree.children[0].children[0].children[0]
                 .state
-                .downcast_ref::<iced::advanced::widget::text::State<Paragraph>>()
+                .downcast_ref::<widget::text::State<Paragraph>>()
                 .raw()
         }
-        fn intrinsic(tree: &Tree) -> &Paragraph {
-            tree.state
-                .downcast_ref::<Option<IntrinsicWidth>>()
-                .as_ref()
-                .unwrap()
-                .paragraph()
-        }
-        let mut renderer = iced::futures::executor::block_on(<Renderer as Headless>::new(
+        let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
             Default::default(),
             Some("wgpu"),
         ))
         .unwrap();
-        let build = |content: &'static str, normal| {
-            toolbar_row(
-                vec![
-                    ToolbarEntry::caption(status_text(content).size(normal).compact()),
-                    ToolbarEntry::control(space::horizontal()),
-                    ToolbarEntry::caption(status_text("東京 ready").size(12).compact()),
-                    ToolbarEntry::control(space::horizontal()),
-                    ToolbarEntry::control(button("Later")),
-                ],
-                7.0,
-            )
-        };
-        let original = "123456 of 234567 samples · café\nready";
-        let mut element = build(original, 12.0);
-        let mut tree = Tree::new(&element);
-        tree.diff(&mut element);
-        let mut previous: Option<(&str, f32, Paragraph, Paragraph)> = None;
-        for (content, normal, scale, width) in [
-            (original, 12.0, 1.0, 150.0),
-            (original, 12.0, 1.0, 100.0),
-            (original, 12.0, 1.0, 900.0),
-            (original, 12.0, 1.0, 0.0),
-            ("Changed 東京 status", 12.0, 1.0, 150.0),
-            ("Changed 東京 status", 14.0, 1.0, 150.0),
-            ("Changed 東京 status", 14.0, 2.0, 150.0),
-            ("", 12.0, 2.0, 150.0),
-            ("Done", 12.0, 2.0, 900.0),
+        let mut element = readiness((0, 0));
+        let mut tree = widget::Tree::new(&element);
+        for (counts, width, scale) in [
+            ((123456, 234567), 400.0_f32, 1.0),
+            ((123456, 234567), 90.0, 1.0),
+            ((123456, 234567), 53.0, 1.0),
+            ((123456, 234567), 30.0, 1.0),
+            ((123456, 234567), 0.0, 1.0),
+            ((1, 2), 90.0, 1.0),
+            ((1, 2), 90.0, 2.0),
+            ((0, 0), 400.0, 2.0),
         ] {
             renderer.hint(scale);
-            element = build(content, normal);
+            element = readiness(counts);
             tree.diff(&mut element);
             let limits = layout::Limits::new(Size::ZERO, Size::new(width, 100.0));
-            let node = element
-                .as_widget_mut()
-                .layout(&mut tree, &renderer, &limits);
-            assert!((node.children()[0].size().height - normal * 1.3).abs() < 0.01);
-            assert_eq!(
-                node.children()[1].size().width,
-                node.children()[3].size().width
-            );
-            let settled = [0, 2].map(|index| {
-                (
-                    intrinsic(&tree.children[index]).clone(),
-                    visible(&tree.children[index]).clone(),
-                )
-            });
-            if let Some((old_content, old_normal, old_intrinsic, old_visible)) = &previous {
-                // The unhinted renderer retains logical shaping across DPI changes.
-                assert_eq!(
-                    std::ptr::eq(old_intrinsic.buffer(), settled[0].0.buffer()),
-                    content == *old_content && normal == *old_normal,
-                    "intrinsic content={content:?}, size={normal}, scale={scale}"
-                );
-                // Width alone changes only the visible paragraph.
-                if content == original {
-                    assert!(!std::ptr::eq(old_visible.buffer(), settled[0].1.buffer()));
-                }
+            let node = element.as_widget_mut().layout(&mut tree, &renderer, &limits);
+            let label = node.children()[0].children()[0].bounds();
+            let bar = node.children()[1].children()[0].bounds();
+            assert_eq!(bar.size(), Size::new(width.min(48.0), 5.0));
+            assert!((bar.center_y() - label.center_y()).abs() < 0.01);
+            assert!((bar.x + bar.width - node.size().width).abs() < 0.01);
+            let gap = width.min(53.0) - width.min(48.0);
+            assert!((bar.x - label.width - gap).abs() < 0.01);
+            assert!(node.size().width <= width);
+            if width == 400.0 {
+                assert!(node.size().width < width);
             }
-            for rebuild in [false, false, true, false] {
+            let settled = caption(&tree).clone();
+            assert_eq!(
+                settled.buffer().lines[0].text(),
+                format!("{}/{} ready", counts.0, counts.1)
+            );
+            for rebuild in [false, true] {
                 if rebuild {
-                    element = build(content, normal);
+                    element = readiness(counts);
                     tree.diff(&mut element);
                 }
-                let repeated = element
-                    .as_widget_mut()
-                    .layout(&mut tree, &renderer, &limits);
-                assert_eq!(node.size(), repeated.size());
-                for (index, (natural, live)) in [0, 2].into_iter().zip(&settled) {
-                    assert!(std::ptr::eq(
-                        natural.buffer(),
-                        intrinsic(&tree.children[index]).buffer()
-                    ));
-                    assert!(std::ptr::eq(
-                        live.buffer(),
-                        visible(&tree.children[index]).buffer()
-                    ));
-                }
+                let same = element.as_widget_mut().layout(&mut tree, &renderer, &limits);
+                assert_eq!(same.size(), node.size());
+                assert!(std::ptr::eq(settled.buffer(), caption(&tree).buffer()));
             }
-            previous = Some((content, normal, settled[0].0.clone(), settled[0].1.clone()));
         }
-        assert_eq!(visible(&tree.children[0]).size(), iced::Pixels(12.0));
     }
 
     #[test]
