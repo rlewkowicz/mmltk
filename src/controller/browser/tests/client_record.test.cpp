@@ -46,10 +46,15 @@ public:
   return {
    .generation = 1U,
    .active = true,
-   .target = request.target,
+   .target = request.target, .revision = 1, .page = mmltk::controller::services::FileDialogPage{},
   };
  }
- [[= mmltk::controller::contracts::reflection::Snapshot{8192U}]] [[nodiscard]] mmltk::controller::FileDialogSnapshot snapshot() const { return {}; }
+ [[= mmltk::controller::contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] mmltk::controller::FileDialogSnapshot Browse(mmltk::controller::services::FileDialogBrowse request) {
+  browsed = std::move(request);
+  return {.generation = browsed.generation, .active = true, .target = opened.target, .revision = browsed.revision + 1, .page = mmltk::controller::services::FileDialogPage{}};
+ }
+ mmltk::controller::services::FileDialogBrowse browsed{};
+ [[= mmltk::controller::contracts::reflection::Snapshot{65536U}]] [[nodiscard]] mmltk::controller::FileDialogSnapshot snapshot() const { return {}; }
  mmltk::controller::services::FileDialogOpen opened{};
 };
 class FixtureSettingsSystem final {
@@ -251,6 +256,12 @@ TEST_CASE("Rust Protocol-17 client fixtures are accepted by native codec", "[con
  REQUIRE(mmltk::controller::services::file_dialog_stable_id(file_dialog.opened.target) != 0U);
  CHECK(std::holds_alternative<mmltk::controller::services::SettingsFieldTarget>(file_dialog.opened.target.value));
  REQUIRE(mmltk::controller::services::file_dialog_catalog().resolve(file_dialog.opened));
+ const Intent browse = decode_intent_fixture(fixture_named(fixtures, "Intent:file_dialog.Browse"));
+ REQUIRE(dispatch_intent(systems, browse).result);
+ CHECK(file_dialog.browsed.generation == 1);
+ CHECK(file_dialog.browsed.revision == 2);
+ CHECK(file_dialog.browsed.action == mmltk::controller::services::FileDialogAction::Navigate);
+ CHECK(file_dialog.browsed.path == "folder/資料");
  const Intent model_intent = decode_intent_fixture(model_dialog_fixture);
  CHECK(model_intent.correlation == 23U);
  CHECK(model_intent.endpoint_id == application_stable_id("file_dialog", "Open"));

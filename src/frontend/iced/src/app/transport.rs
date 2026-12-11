@@ -452,11 +452,7 @@ impl App {
             Ok(intent) => intent,
             Err(error) => {
                 self.abandon_explore_edit(context);
-                if matches!(
-                    context,
-                    ApplicationIntentEndpoint::FileDialogOpen
-                        | ApplicationIntentEndpoint::FileDialogStop
-                ) {
+                if matches!(context, ApplicationIntentEndpoint::FileDialogOpen) {
                     self.model.clear_dialog_context();
                 }
                 self.model.report_admission_error(context, error);
@@ -476,11 +472,7 @@ impl App {
         if let Err(error) = connection.send_intent(intent) {
             self.model.abandon_intent(correlation);
             self.abandon_explore_edit(context);
-            if matches!(
-                context,
-                ApplicationIntentEndpoint::FileDialogOpen
-                    | ApplicationIntentEndpoint::FileDialogStop
-            ) {
+            if matches!(context, ApplicationIntentEndpoint::FileDialogOpen) {
                 self.model.clear_dialog_context();
             }
             match error {

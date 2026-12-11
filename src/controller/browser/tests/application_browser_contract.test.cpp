@@ -1178,6 +1178,10 @@ TEST_CASE("canonical schema publishes unique request and recursive settings iden
   CHECK(match->field_path.view() == field.path);
   CHECK(match->workflows == field.workflows);
   CHECK(match->mode == field.file_dialog->mode);
+  CHECK(match->allow_missing_folder == field.path.ends_with(".output.directory"));
+  const auto admitted = services::file_dialog_catalog().resolve({.target = services::FileDialogTarget{services::SettingsFieldTarget{field.stable_id}}});
+  REQUIRE(admitted);
+  CHECK(admitted->descriptor == *match);
  });
  CHECK(mutable_count == contracts::settings_vocabulary::mutable_leaf_count<contracts::GuiSettingsState>());
  CHECK(workspace_aspect_is_typed);

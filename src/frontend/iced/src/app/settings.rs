@@ -95,24 +95,55 @@ impl App {
     pub(super) fn settings_unsettled(&self) -> bool {
         self.settings.has_local_edits() || self.model.native_settings_unsettled()
     }
-    pub(super) fn on_file_dialog(&mut self, message: crate::view::file_dialog::Message) {
-        match crate::view::file_dialog::update(message) {
-            crate::view::file_dialog::Outcome::StopRequested => {
-                self.model
-                    .begin_admission(ApplicationIntentEndpoint::FileDialogStop);
-                match self.model.prepare_dialog_stop() {
-                    Ok(_) => {
-                        self.submit_intent(
-                            ApplicationIntentEndpoint::FileDialogStop,
-                            crate::generated::encode_filedialog_Stop,
-                        );
-                    }
-                    Err(error) => self
-                        .model
-                        .report_admission_error(ApplicationIntentEndpoint::FileDialogStop, error),
+    pub(super) fn on_file_dialog(
+        &mut self,
+        message: crate::view::file_dialog::Message,
+    ) -> Task<Message> {
+        use crate::view::{file_dialog, modal::Surface};
+        if self.status.foreground(&self.model, &self.settings) != Surface::FileDialog {
+            return Task::none();
+        }
+        let Some(snapshot) = self
+            .model
+            .file_dialog
+            .as_ref()
+            .filter(|dialog| dialog.active)
+        else {
+            return Task::none();
+        };
+        let generation = snapshot.generation;
+        match message {
+            file_dialog::Message::StopRequested if self.model.dialog_stop_available() => {
+                self.submit_intent(ApplicationIntentEndpoint::FileDialogStop, |correlation| {
+                    crate::generated::encode_filedialog_Stop(
+                        correlation,
+                        crate::generated::FileDialogStop { generation },
+                    )
+                });
+            }
+            file_dialog::Message::Step { focused, down }
+                if self.model.dialog_browse_available() =>
+            {
+                if let Some(next) = self.picker.step(snapshot, &focused, down) {
+                    return iced::widget::operation::focus(next).chain(
+                        crate::view::shared::scroll::reveal_focused_in(&[file_dialog::LIST_ID]),
+                    );
+                }
+            }
+            message => {
+                if let Some(request) = self.picker.update(message, snapshot)
+                    && self.model.dialog_browse_available()
+                {
+                    self.submit_intent(
+                        ApplicationIntentEndpoint::FileDialogBrowse,
+                        |correlation| {
+                            crate::generated::encode_filedialog_Browse(correlation, request)
+                        },
+                    );
                 }
             }
         }
+        Task::none()
     }
 
     pub(super) fn on_settings(&mut self, message: crate::view::settings::Message) -> Task<Message> {

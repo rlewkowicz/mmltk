@@ -60,7 +60,7 @@ struct State {
     return_focus: Option<widget::Id>,
 }
 
-fn focused<M>(
+pub(super) fn focused<M>(
     content: &mut Element<'_, M>,
     tree: &mut widget::Tree,
     layout: Layout<'_>,

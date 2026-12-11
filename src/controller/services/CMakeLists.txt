@@ -15,7 +15,7 @@ mmltk_register_public_headers(
         file_dialog/file_dialog_catalog.h
         file_dialog/file_dialog_system.h
         settings/settings_system.h
-        file_dialog/file_dialog_client.h
+        file_dialog/file_dialog_directory.h
         file_dialog/file_dialog_types.h
         firefox/firefox_process_observation.h
         firefox/firefox_process_owner.h
@@ -37,7 +37,7 @@ mmltk_register_ordinary_sources(
     file_dialog/file_dialog_catalog.cpp
     file_dialog/file_dialog_system.cpp
     settings/settings_system.cpp
-    file_dialog/file_dialog_client.cpp
+    file_dialog/file_dialog_directory.cpp
     diagnostics/runtime_diagnostics.cpp
     settings/settings_store.cpp
     training/train_command.cpp
@@ -88,19 +88,6 @@ mmltk_register_header_isolation(mmltk_controller_settings_test_support)
 mmltk_target_precompiled_headers(mmltk_controller_direct_services std linux json)
 
 function(mmltk_add_controller_services_tests)
-    add_executable(mmltk_controller_services_file_dialog_fixture
-        EXCLUDE_FROM_ALL)
-    mmltk_register_ordinary_sources(
-        mmltk_controller_services_file_dialog_fixture
-        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/file_dialog_process_fixture.cpp
-    )
-    mmltk_configure_component(
-        mmltk_controller_services_file_dialog_fixture PRIVATE_DECLARATIONS)
-    target_link_libraries(
-        mmltk_controller_services_file_dialog_fixture
-        PRIVATE mmltk::controller::direct_services
-    )
-
     set(mmltk_controller_services_ordinary_test_sources
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/application_services.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/run_output.test.cpp
@@ -119,14 +106,12 @@ function(mmltk_add_controller_services_tests)
         ${mmltk_controller_services_ordinary_test_sources})
     mmltk_register_private_headers(mmltk_controller_services_tests
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/support/diagnostics_client_test_access.h
-        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/support/diagnostics_test_fixture.h)
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/support/diagnostics_test_fixture.h
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/support/file_dialog_fixture.h)
     mmltk_configure_component(
         mmltk_controller_services_tests PRIVATE_DECLARATIONS)
     target_include_directories(mmltk_controller_services_tests PRIVATE
         ${CMAKE_SOURCE_DIR}/src
-    )
-    target_compile_definitions(mmltk_controller_services_tests PRIVATE
-        "MMLTK_FILE_DIALOG_PROCESS_FIXTURE=$<TARGET_FILE:mmltk_controller_services_file_dialog_fixture>"
     )
     target_link_libraries(mmltk_controller_services_tests PRIVATE
         mmltk_controller_settings_test_support
@@ -142,8 +127,6 @@ function(mmltk_add_controller_services_tests)
         mmltk_backend_data_test_support
         nlohmann_json
     )
-    add_dependencies(mmltk_controller_services_tests
-        mmltk_controller_services_file_dialog_fixture)
     if(TARGET mmltk_backend_models_rfdetr_training)
         target_link_libraries(mmltk_controller_services_tests PRIVATE
             mmltk::backend::models::rfdetr::training)

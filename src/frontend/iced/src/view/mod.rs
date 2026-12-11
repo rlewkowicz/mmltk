@@ -56,6 +56,7 @@ pub fn view<'a>(
     router: &'a router::Router,
     settings_component: &'a settings::Component,
     status_component: &'a status::Component,
+    picker: &'a file_dialog::Component,
 ) -> Element<'a, Message> {
     let foreground = status_component.foreground(model, settings_component);
     let page_active = foreground == modal::Surface::Page;
@@ -186,8 +187,9 @@ pub fn view<'a>(
             .map(Message::Settings),
         )
     });
-    let file_dialog_overlay =
-        file_dialog::view(model).map(|dialog| opaque_fill(dialog.map(Message::FileDialog)));
+    let file_dialog_overlay = picker
+        .view(model)
+        .map(|dialog| opaque_fill(dialog.map(Message::FileDialog)));
 
     let overlays = [
         (modal::Surface::FileDialog, file_dialog_overlay),

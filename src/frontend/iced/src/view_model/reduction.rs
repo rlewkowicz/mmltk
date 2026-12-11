@@ -129,11 +129,7 @@ impl ApplicationModel {
                     }
                     self.sent_upscale = None;
                 }
-                if matches!(
-                    context,
-                    ApplicationIntentEndpoint::FileDialogOpen
-                        | ApplicationIntentEndpoint::FileDialogStop
-                ) {
+                if matches!(context, ApplicationIntentEndpoint::FileDialogOpen) {
                     let target = self
                         .pending_detail(correlation)
                         .and_then(|detail| match detail {
@@ -420,6 +416,16 @@ impl ApplicationModel {
         &mut self,
         snapshot: FileDialogSnapshot,
     ) -> Result<Observation, UiError> {
+        if self
+            .file_dialog
+            .as_ref()
+            .is_some_and(|s| s.generation > snapshot.generation)
+        {
+            return Ok(Observation::Stale);
+        }
+        if self.file_dialog.as_ref() == Some(&snapshot) && !snapshot.active {
+            return Ok(Observation::Current);
+        }
         self.validate_dialog_terminal(&snapshot)?;
         let observation = self.install_dialog_snapshot(snapshot)?;
         if observation == Observation::Installed {
@@ -760,6 +766,14 @@ pub(super) fn merge_dialog_snapshot(
         }
         return Ok(Observation::Current);
     }
+    if incoming.revision < installed.revision {
+        return Ok(Observation::Stale);
+    }
+    if incoming.target != installed.target {
+        return Err(UiError::protocol(
+            "File picker target changed during selection",
+        ));
+    }
     if incoming == *installed {
         return Ok(Observation::Current);
     }
@@ -1034,6 +1048,79 @@ mod tests {
     }
 
     #[test]
+    fn reconnect_restores_the_native_dialog_and_rejects_older_page_and_duplicate_terminal_observations()
+     {
+        let fact = &crate::generated::FILE_DIALOGS[0];
+        let target = FileDialogTarget::SettingsFieldTarget(crate::generated::SettingsFieldTarget {
+            stableid: fact.stable_field_id,
+        });
+        let active = FileDialogSnapshot {
+            generation: 4,
+            revision: 6,
+            active: true,
+            cancellationrequested: false,
+            target: target.clone(),
+            selection: None,
+            page: Some(crate::generated::FileDialogPage {
+                root: "/fixture".into(),
+                location: "/fixture/folder".into(),
+                mode: fact.mode,
+                title: fact.title.into(),
+                filter: fact.filter.into(),
+                allfiles: false,
+                showhidden: false,
+                previous: false,
+                next: false,
+                loading: false,
+                overwrite: String::new(),
+                error: String::new(),
+                entries: vec![],
+            }),
+        };
+        let snapshots = bootstrap_snapshots()
+            .into_iter()
+            .map(|snapshot| match snapshot {
+                ApplicationSnapshot::FileDialog(_) => {
+                    ApplicationSnapshot::FileDialog(active.clone())
+                }
+                other => other,
+            })
+            .collect();
+        let mut model = ApplicationModel::default();
+        model
+            .install_bootstrap(crate::generated::SCHEMA_FINGERPRINT, snapshots)
+            .unwrap();
+        assert_eq!(model.dialog_context().unwrap().target, target);
+        assert!(model.dialog_stop_available());
+        let mut older = active.clone();
+        older.revision -= 1;
+        older.page.as_mut().unwrap().location = "/fixture".into();
+        model.reduce_event(ApplicationEvent::FileDialogFileDialogChanged(
+            crate::generated::FileDialogChanged { snapshot: older },
+        ));
+        assert_eq!(model.file_dialog, Some(active.clone()));
+        let terminal = FileDialogSnapshot {
+            revision: 7,
+            active: false,
+            page: None,
+            ..active.clone()
+        };
+        assert_eq!(
+            model.install_dialog_terminal(terminal.clone()).unwrap(),
+            Observation::Installed
+        );
+        assert_eq!(
+            model.install_dialog_terminal(terminal.clone()).unwrap(),
+            Observation::Current
+        );
+        model.reduce_event(ApplicationEvent::FileDialogFileDialogChanged(
+            crate::generated::FileDialogChanged { snapshot: active },
+        ));
+        assert_eq!(model.file_dialog, Some(terminal));
+        assert!(model.dialog_context().is_none());
+    }
+
+    #[test]
     fn dialog_terminal_wins_over_late_active_observation() {
         let fact = crate::generated::FILE_DIALOGS
             .iter()
@@ -1042,6 +1129,8 @@ mod tests {
         let mut model = bootstrapped();
         model.register_dialog(fact, FeatureId::Train).unwrap();
         let active = FileDialogSnapshot {
+            page: None,
+            revision: 0,
             generation: 7,
             active: true,
             cancellationrequested: false,
@@ -1073,6 +1162,8 @@ mod tests {
             .find(|fact| fact.workflows.contains(&FeatureId::Train))
             .unwrap();
         let snapshot = FileDialogSnapshot {
+            page: None,
+            revision: 0,
             generation: 11,
             active: true,
             cancellationrequested: false,
@@ -1142,6 +1233,8 @@ mod tests {
 
         let fact = crate::generated::MODEL_ARTIFACT_DIALOGS.first().unwrap();
         let terminal = |generation, target: ModelArtifactTarget, selected| FileDialogSnapshot {
+            page: None,
+            revision: 0,
             generation,
             active: false,
             cancellationrequested: false,
@@ -1183,6 +1276,8 @@ mod tests {
         assert_eq!(
             failed
                 .install_dialog_terminal(FileDialogSnapshot {
+                    page: None,
+                    revision: 0,
                     generation: 8,
                     active: false,
                     cancellationrequested: false,

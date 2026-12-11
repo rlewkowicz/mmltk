@@ -8,7 +8,6 @@ namespace mmltk::controller::contracts {
 struct GuiSettingsState;
 }
 namespace mmltk::testsupport {
-void install_file_chooser(const std::filesystem::path& root);
 // Complete real model and media inputs owned by the packaged workflow scenario.
 // The surrounding temporary directory outlives its browser and training child.
 class WorkflowWaylandInputs final {

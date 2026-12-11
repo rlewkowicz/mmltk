@@ -1,6 +1,6 @@
 #include "src/controller/services/tests/support/settings_test_fixture.h"
 #include "src/test_support/async_test_utils.hpp"
-#include "src/controller/services/file_dialog/file_dialog_system.h"
+#include "src/controller/services/tests/support/file_dialog_fixture.h"
 #include "src/controller/services/settings/settings_system.h"
 #include "src/controller/contracts/model_selection.h"
 #include "src/controller/contracts/gui_settings.h"
@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <future>
+#include <fstream>
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -39,19 +41,6 @@ void queue_failed_dark_mode_update(SettingsSystem& settings, const std::filesyst
  CHECK_THROWS_AS(settings.Update(std::move(request)), contracts::FailedError);
  CHECK_FALSE(settings.snapshot().settings_state.ui.dark_mode);
 }
-class FakeDialogRuntime final : public FileDialogRuntime {
-public:
- FakeDialogRuntime(std::shared_ptr<mmltk::testsupport::StopGate> gate, const bool fail) : gate_(std::move(gate)), fail_(fail) {}
- services::FileDialogSelection Open(const services::ResolvedFileDialog& dialog, const std::stop_token stop) override {
-  if (!gate_->Wait(stop)) return {.target = dialog.target};
-  if (fail_) throw contracts::FailedError("file dialog failed");
-  return {.target = dialog.target, .result = services::FileDialogSelected{"/tmp/input"}};
- }
-
-private:
- std::shared_ptr<mmltk::testsupport::StopGate> gate_;
- bool fail_ = false;
-};
 TEST_CASE("loading Train models applies catalog hyperparameters while later edits and Resume retain their settings", "[controller][settings][model_defaults]") {
  namespace r = mmltk::backend::models::rfdetr;
  using Value = mmltk::frameworks::serialization::wire::FlatValue;
@@ -222,65 +211,68 @@ TEST_CASE("ordinary settings and file dialog expose direct state, Busy, Stop, an
  CHECK(explore_preferences.filter.minimum_compiled_index == 0U);
  CHECK(explore_preferences.filter.maximum_compiled_index == std::numeric_limits<std::uint64_t>::max());
  CHECK(explore_preferences.overlay.class_selection.mode == ExploreClassSelectionMode::All);
- auto gate = std::make_shared<mmltk::testsupport::StopGate>();
- std::atomic_size_t constructions = 0U;
- std::promise<FileDialogSystem::event_type> first_completion;
- std::promise<FileDialogSystem::event_type> second_completion;
- std::promise<FileDialogSystem::event_type> third_completion;
- std::atomic_size_t completions = 0U;
- FileDialogSystem dialog{[&] {
-  ++constructions;
-  return std::make_unique<FakeDialogRuntime>(gate, constructions.load() == 1U);
- }, [&](FileDialogSystem::event_type event) {
-  switch (completions++) {
-   case 0U: first_completion.set_value(std::move(event)); throw std::runtime_error("observer failure");
-   case 1U: second_completion.set_value(std::move(event)); break;
-   default: third_completion.set_value(std::move(event)); break;
-  }
- }};
- const services::FileDialogOpen selector{.target = services::FileDialogTarget{services::SettingsFieldTarget{services::file_dialog_catalog().entries().front().stable_id}}};
- const auto admission = dialog.Open(selector);
- CHECK(admission.generation == 1U);
- CHECK(admission.active);
- CHECK(admission.valid());
- CHECK(admission.target == selector.target);
- CHECK_FALSE(admission.selection);
- CHECK_THROWS_AS(dialog.Open(selector), contracts::BusyError);
- gate->Release();
- const auto failed_dialog = first_completion.get_future().get();
- REQUIRE(std::holds_alternative<FileDialogFailed>(failed_dialog));
- CHECK(std::get<FileDialogFailed>(failed_dialog).snapshot.generation == 1U);
- CHECK(std::get<FileDialogFailed>(failed_dialog).snapshot.target == selector.target);
- CHECK_FALSE(dialog.snapshot().active);
- CHECK(dialog.snapshot().valid());
- CHECK_FALSE(dialog.snapshot().selection);
- gate = std::make_shared<mmltk::testsupport::StopGate>();
- static_cast<void>(dialog.Open(selector));
- const auto stopping = dialog.Stop();
- CHECK(stopping.generation == 2U);
- CHECK(stopping.active);
+ FileDialogFixture fixture{settings, root};
+ fixture.throw_after_first_event = true;
+ const auto entries = services::file_dialog_catalog().entries();
+ const auto input = std::ranges::find_if(entries, [](const auto& d) {return d.field_path.view() == "workflows.predict.source.compiled_path";});
+ REQUIRE(input != entries.end());
+ const services::FileDialogTarget target{services::SettingsFieldTarget{input->stable_id}};
+ const auto missing_root = root / "not-yet-present";
+ FileDialogFixture recovered{settings, missing_root};
+ const auto unavailable = recovered.Open(target);
+ CHECK_FALSE(unavailable.active);
+ CHECK_FALSE(unavailable.selection);
+ REQUIRE(std::filesystem::create_directory(missing_root));
+ const auto retry = recovered.Open(target);
+ REQUIRE(retry.page);
+ CHECK(retry.page->entries.empty());
+ REQUIRE_FALSE(recovered.Cancel(retry).selection->selected());
+ const auto first = fixture.Open(target);
+ REQUIRE(first.page);
+ CHECK(first.valid());
+ CHECK(first.generation == 1);
+ CHECK_THROWS_AS(fixture.dialog.Open({target}), contracts::BusyError);
+ const auto failed = fixture.Act(first, services::FileDialogAction::Navigate, "missing");
+ REQUIRE(failed.page);
+ CHECK(failed.revision > first.revision);
+ CHECK_FALSE(failed.page->error.empty());
+ CHECK(failed.page->location == first.page->location);
+ CHECK_THROWS_AS(fixture.dialog.Browse({first.generation, first.revision, services::FileDialogAction::Refresh}), contracts::BusyError);
+ const auto refreshed = fixture.Act(failed, services::FileDialogAction::Refresh);
+ REQUIRE(refreshed.page);
+ CHECK_FALSE(refreshed.page->loading);
+ CHECK(refreshed.revision > failed.revision);
+ const auto listing = fixture.dialog.Browse({refreshed.generation, refreshed.revision, services::FileDialogAction::Refresh});
+ CHECK(listing.page->loading);
+ CHECK(listing.revision > refreshed.revision);
+ // A caller that has only observed the earlier ready page can still stop this generation.
+ const auto stopping = fixture.dialog.Stop({failed.generation});
  CHECK(stopping.cancellation_requested);
- CHECK(stopping.valid());
- CHECK(stopping.target == selector.target);
- CHECK_FALSE(stopping.selection);
- CHECK(dialog.Stop().generation == stopping.generation);
- CHECK(dialog.Stop().cancellation_requested);
- CHECK(std::holds_alternative<FileDialogCompleted>(second_completion.get_future().get()));
- REQUIRE(dialog.snapshot().selection);
- CHECK(dialog.snapshot().valid());
- CHECK(dialog.snapshot().selection->valid_for(selector.target));
- CHECK_FALSE(dialog.snapshot().selection->selected());
- gate->Release();
- // CLEANUP-IGNORE: The fake dialog service independently injects selected and cancelled outcomes; no native modal is
- // automated.
- static_cast<void>(dialog.Open(selector));
- CHECK(std::holds_alternative<FileDialogCompleted>(third_completion.get_future().get()));
- REQUIRE(dialog.snapshot().selection);
- CHECK(dialog.snapshot().valid());
- CHECK(dialog.snapshot().selection->valid_for(selector.target));
- REQUIRE(dialog.snapshot().selection->selected());
- CHECK(std::get<services::FileDialogSelected>(dialog.snapshot().selection->result).path == "/tmp/input");
- CHECK(constructions == 2U);
+ CHECK(stopping.revision > listing.revision);
+ const auto cancelled = fixture.Wait(stopping.generation, stopping.revision, true);
+ REQUIRE(cancelled.selection);
+ CHECK_FALSE(cancelled.selection->selected());
+ CHECK(cancelled.valid());
+ CHECK(cancelled.revision > stopping.revision);
+ const auto admission = fixture.dialog.Open({target});
+ CHECK(admission.revision > cancelled.revision);
+ const auto second = fixture.Wait(admission.generation, admission.revision);
+ REQUIRE(second.page);
+ CHECK_FALSE(second.page->loading);
+ CHECK(second.revision > admission.revision);
+ CHECK(second.revision > refreshed.revision);
+ CHECK(second.generation > first.generation);
+ CHECK_THROWS_AS(fixture.dialog.Stop({first.generation}), contracts::InvalidIntentError);
+ std::ofstream(root / "input.bin") << "data";
+ const auto accepted = fixture.Act(second, services::FileDialogAction::Select, "input.bin");
+ REQUIRE(accepted.selection);
+ CHECK(accepted.selection->valid_for(target));
+ CHECK(std::get<services::FileDialogSelected>(accepted.selection->result).path == (root / "input.bin").string());
+ CHECK(settings.snapshot().settings_state.workflows.predict.source.compiled_path == (root / "input.bin").string());
+ const auto revision = settings.snapshot().revision;
+ CHECK_THROWS_AS(fixture.dialog.Browse({second.generation, second.revision, services::FileDialogAction::Select, "input.bin"}), contracts::BusyError);
+ CHECK(settings.snapshot().revision == revision);
+
 }
 TEST_CASE("settings serializes competing durable updates", "[controller][systems][settings]") {
  const auto root = mmltk::testsupport::make_temp_root("ordinary-settings-concurrent");

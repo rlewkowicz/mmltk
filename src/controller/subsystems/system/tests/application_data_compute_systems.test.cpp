@@ -20,7 +20,6 @@
 #include "src/controller/contracts/default_state.h"
 #include "src/controller/contracts/model_selection.h"
 #include "src/controller/services/file_dialog/file_dialog_system.h"
-#include "src/controller/services/file_dialog/file_dialog_client.h"
 #include "src/controller/services/settings/settings_system.h"
 #include "src/controller/services/artifact_store.h"
 #include "src/controller/subsystems/validate/validation_system.h"
@@ -80,7 +79,7 @@ TEST_CASE("production direct adapters reject unavailable physical dependencies",
  SettingsSystem settings;
  REQUIRE(settings.Load(install_settings(root)).applied());
  std::promise<FileDialogSystem::event_type> dialog_terminal;
- FileDialogSystem dialog{[&] { return std::make_unique<NativeFileDialogRuntime>(services::FileDialogClient{}, settings); }, [&](FileDialogSystem::event_type event) {
+ FileDialogSystem dialog{settings, root / "missing-launch-directory", [&](FileDialogSystem::event_type event) {
   dialog_terminal.set_value(std::move(event));
  }};
  static_cast<void>(dialog.Open(services::FileDialogOpen{.target = services::FileDialogTarget{services::SettingsFieldTarget{services::file_dialog_catalog().entries().front().stable_id}}}));

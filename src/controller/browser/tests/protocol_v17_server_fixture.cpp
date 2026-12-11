@@ -117,12 +117,14 @@ int main(const int argument_count, char* const* const arguments) {
   },
  };
  auto cancelled_reply = mmltk::frameworks::serialization::reflected_transport_value(FileDialogSnapshot{
+  .generation = 1,
   .target = services::FileDialogTarget{services::SettingsFieldTarget{dialog_id}},
-  .selection = cancelled,
+  .selection = cancelled, .revision = 3,
  });
  auto selected_reply = mmltk::frameworks::serialization::reflected_transport_value(FileDialogSnapshot{
+  .generation = 1,
   .target = services::FileDialogTarget{services::SettingsFieldTarget{dialog_id}},
-  .selection = selected,
+  .selection = selected, .revision = 4,
  });
  auto event = mmltk::frameworks::serialization::reflected_transport_value(SettingsChanged{.snapshot = contracts::SettingsUiState{}});
  if (!cancelled_reply || !selected_reply || !event) return EXIT_FAILURE;

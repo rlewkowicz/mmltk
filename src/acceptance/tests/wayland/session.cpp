@@ -219,12 +219,7 @@ public:
    configure("MMLTK_GUI_INSPECT_PORT", nullptr);
   }
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS", private_bus.empty() ? "0" : "1");
-  if (viewer_scenario == "scratch" || viewer_scenario == "live-screen" || viewer_scenario == "live-screen-masks" || viewer_scenario == "live-screen-dma") {
-   const char* inherited_path = std::getenv("PATH");
-   const std::string chooser_path = (working_directory / "fixture-bin").string() + ":" + (inherited_path ? inherited_path : "/usr/bin:/bin");
-   if (viewer_scenario == "scratch") configure("MMLTK_REPO_ROOT", working_directory.c_str());
-   configure("PATH", chooser_path.c_str());
-  }
+  if (viewer_scenario == "scratch") configure("MMLTK_REPO_ROOT", working_directory.c_str());
   configure("MMLTK_LOG_LEVEL", logging ? "trace" : nullptr);
   configure("MMLTK_LOG_FILE", logging ? artifact_sibling(diagnostics, "-application.log").c_str() : nullptr);
   if (!logging) configure("MMLTK_LOG_DIR", nullptr);
@@ -844,7 +839,6 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   screen_inputs.Configure(initial_settings, working.path());
   auto& live = initial_settings.workflows.live;
   if (profile_ != "live-screen") live.capture_regions = {{0, 0, {640, 640}}};
-  testsupport::install_file_chooser(working.path());
   const bool masks = profile_ == "live-screen-masks";
   if (masks) {
    live.display.boxes = false;
@@ -853,7 +847,6 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   }
   const auto artifact = masks ? screen_inputs.mask_weights(working.path()) : working.path() / "screen-weights.pt";
   if (!masks) std::filesystem::create_hard_link(screen_inputs.weights(), artifact);
-  std::ofstream(working.path() / "dialog-file") << artifact.string() << '\n';
   live.model_source = controller::contracts::ModelSelectionSource::Canonical;
   live.request.weights_path.clear();
   live.request.onnx_path.clear();

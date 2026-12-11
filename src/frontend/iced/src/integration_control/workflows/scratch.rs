@@ -25,6 +25,10 @@ pub(crate) enum Stage {
     SourceRemoved,
     BrowseOutput,
     InspectOutput,
+    PickOutput(bool),
+    ConfirmOutput(bool),
+    PickModel,
+    ConfirmModel,
     Browse,
     Inspect,
     Transfer,
@@ -194,6 +198,21 @@ impl State {
                 driver,
                 crate::view::workflow::model_card::TRAIN_CUSTOM_ID,
             ),
+            Stage::PickOutput(_) => super::picker_entry(widgets, driver, model, "saved-output"),
+            Stage::PickModel => super::picker_entry(widgets, driver, model, "saved-model.pt"),
+            Stage::ConfirmOutput(_)
+                if model.dialog_browse_available()
+                    && model
+                        .file_dialog
+                        .as_ref()
+                        .and_then(|s| s.page.as_ref())
+                        .is_some_and(|p| p.location != p.root) =>
+            {
+                control(widgets, driver, "dialog.file.select")
+            }
+            Stage::ConfirmModel if model.dialog_browse_available() => {
+                control(widgets, driver, "dialog.file.select")
+            }
             Stage::Inspect | Stage::InspectOutput
                 if settled
                     && (stage != Stage::Inspect
@@ -366,9 +385,19 @@ impl State {
             Stage::Prepare => Stage::Prepared,
             Stage::Start => Stage::Training,
             Stage::Stop => Stage::Stopped,
-            Stage::BrowseOutput => Stage::InspectOutput,
-            Stage::BrowseResults => Stage::SavedDeployment,
-            Stage::Browse => Stage::Inspect,
+            Stage::BrowseOutput => Stage::PickOutput(false),
+            Stage::BrowseResults => Stage::PickOutput(true),
+            Stage::PickOutput(results) => Stage::ConfirmOutput(results),
+            Stage::ConfirmOutput(results) => {
+                if results {
+                    Stage::SavedDeployment
+                } else {
+                    Stage::InspectOutput
+                }
+            }
+            Stage::Browse => Stage::PickModel,
+            Stage::PickModel => Stage::ConfirmModel,
+            Stage::ConfirmModel => Stage::Inspect,
             Stage::Transfer => {
                 input.width = input.height;
                 Stage::Transferred

@@ -454,12 +454,7 @@ impl Evidence {
             }
             fixture.file_dialog = model.file_dialog.clone();
         }
-        if stage == 45
-            && !model
-                .file_dialog
-                .as_ref()
-                .is_some_and(|dialog| dialog.active)
-        {
+        if stage == 45 && !model.dialog_browse_available() {
             return false;
         }
         if stage == 49 && model.dialog_context().is_some() {
@@ -503,6 +498,9 @@ impl Evidence {
         let mut tasks = Vec::new();
         if !self.cleanup_started {
             self.cleanup_started = true;
+            tasks.push(Task::done(crate::message::Message::Status(
+                crate::view::status::Message::Close,
+            )));
             #[cfg(target_arch = "wasm32")]
             status_restore_js();
             tasks.push(Task::done(crate::message::Message::Settings(

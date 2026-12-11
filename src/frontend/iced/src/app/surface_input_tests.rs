@@ -34,6 +34,7 @@ impl Shell {
                 &app.workspace,
                 &app.settings,
                 &app.status,
+                &app.picker,
             ),
             Size::new(self.width, self.height),
             std::mem::take(&mut self.cache),
@@ -102,6 +103,8 @@ impl Shell {
             Named::Tab => keyboard::key::Code::Tab,
             Named::Escape => keyboard::key::Code::Escape,
             Named::ArrowLeft => keyboard::key::Code::ArrowLeft,
+            Named::ArrowDown => keyboard::key::Code::ArrowDown,
+            Named::ArrowUp => keyboard::key::Code::ArrowUp,
             _ => unreachable!(),
         };
         let key = keyboard::Key::Named(named);
@@ -634,13 +637,15 @@ fn shell_routes_activation_to_the_foreground_and_restores_focus() {
     shell.tab(&mut app, true, status::TRIGGER_ID);
     dialog.active = true;
     dialog.selection = None;
+    dialog.page = Some(picker_page(crate::generated::FileDialogMode::OpenFile, 0));
     app.model.file_dialog = Some(dialog);
     assert_eq!(
         shell.focused(&app),
         [Some(widget::Id::new(file_dialog::STOP_STABLE_ID))]
     );
     shell.tab(&mut app, false, status::TRIGGER_ID);
-    shell.tab(&mut app, false, file_dialog::STOP_STABLE_ID);
+    shell.tab(&mut app, false, "dialog.file.close");
+    shell.focus(&app, file_dialog::STOP_STABLE_ID);
     let messages = shell.key(&mut app, Named::Enter, false);
     assert_eq!(
         messages
@@ -654,6 +659,193 @@ fn shell_routes_activation_to_the_foreground_and_restores_focus() {
     shell.tab(&mut app, true, status::TRIGGER_ID);
     app.model.clear_dialog_context();
     assert_eq!(shell.focused(&app), [Some(widget::Id::new(chooser))]);
+}
+
+fn picker_page(
+    mode: crate::generated::FileDialogMode,
+    count: usize,
+) -> crate::generated::FileDialogPage {
+    crate::generated::FileDialogPage {
+        root: "/fixture".into(),
+        location: "/fixture".into(),
+        mode,
+        title: "Select weights".into(),
+        filter: "Weights".into(),
+        allfiles: false,
+        showhidden: false,
+        previous: false,
+        next: true,
+        loading: false,
+        overwrite: String::new(),
+        error: String::new(),
+        entries: (0..count)
+            .map(|i| crate::generated::FileDialogEntry {
+                name: format!("model-{i:02}.pt"),
+                directory: false,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn file_picker_rows_keep_identity_and_reveal_through_the_modal_without_scrolling_the_page() {
+    use crate::generated::FileDialogMode;
+    use iced::widget::operation::{AbsoluteOffset, scroll_by};
+    let (mut app, mut shell, _records) = fixture(FeatureId::Train);
+    shell.width = 900.0;
+    shell.height = 410.0;
+    shell.effects(
+        &mut app,
+        scroll_by(
+            crate::view::HORIZONTAL_SCROLL_ID,
+            AbsoluteOffset { x: 80.0, y: 0.0 },
+        ),
+    );
+    shell.effects(
+        &mut app,
+        scroll_by(
+            crate::view::PAGE_SCROLL_ID,
+            AbsoluteOffset { x: 0.0, y: 140.0 },
+        ),
+    );
+    let covered = shell.bounds(&app, "workflow.setup").position();
+    assert!(covered.x < 0.0 && covered.y < 0.0);
+
+    let mut dialog = crate::view_model::test_support::selected_model_dialog(
+        app.settings.draft().unwrap(),
+        FeatureId::Train,
+        "/tmp/weights",
+        8,
+    );
+    app.model.register_model_dialog(&dialog.target).unwrap();
+    dialog.active = true;
+    dialog.selection = None;
+    dialog.revision = 2;
+    dialog.page = Some(picker_page(FileDialogMode::OpenFile, 36));
+    app.model.file_dialog = Some(dialog);
+    app.picker.observe(app.model.file_dialog.as_ref());
+    let location_bounds = shell
+        .inspect(&app)
+        .private_field_bounds("dialog.file.location")
+        .unwrap();
+    shell.move_to(&mut app, status::TRIGGER_ID);
+    assert!(app.status.open);
+    assert_eq!(
+        shell
+            .inspect(&app)
+            .private_field_bounds("dialog.file.location"),
+        Some(location_bounds)
+    );
+    shell.key(&mut app, Named::Escape, false);
+    assert!(!app.status.open);
+    shell.cursor = mouse::Cursor::Unavailable;
+    let entry = |index| {
+        widget::Id::from(file_dialog::entry_id(
+            8,
+            "/fixture",
+            &format!("model-{index:02}.pt"),
+        ))
+    };
+    shell.focus(&app, entry(0));
+    for index in 1..36 {
+        shell.key(&mut app, Named::Tab, false);
+        shell.visible_focus(&app, entry(index), &[file_dialog::LIST_ID]);
+    }
+    for index in (0..35).rev() {
+        shell.key(&mut app, Named::Tab, true);
+        shell.visible_focus(&app, entry(index), &[file_dialog::LIST_ID]);
+    }
+    shell.key(&mut app, Named::ArrowDown, false);
+    shell.visible_focus(&app, entry(1), &[file_dialog::LIST_ID]);
+    assert_eq!(shell.bounds(&app, "workflow.setup").position(), covered);
+    let point = shell.measured(&app, entry(1)).target.center();
+    shell.motion(&mut app, point);
+    shell.event(
+        &mut app,
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+    );
+    let snapshot = app.model.file_dialog.as_mut().unwrap();
+    snapshot.page.as_mut().unwrap().entries[1].name = "replacement.pt".into();
+    snapshot.revision += 1;
+    let released = shell.event(
+        &mut app,
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    );
+    assert!(!released.iter().any(|msg| matches!(
+        msg,
+        Message::FileDialog(file_dialog::Message::Pick { .. } | file_dialog::Message::Request(_))
+    )));
+    assert!(!shell.focused(&app).contains(&Some(
+        file_dialog::entry_id(8, "/fixture", "replacement.pt").into()
+    )));
+    // A listing reply can be outstanding while its worker is still enumerating.
+    // Cancel uses this dialog's generation, independently of the page revision.
+    let browse = app
+        .model
+        .begin_intent(ApplicationIntentEndpoint::FileDialogBrowse)
+        .unwrap();
+    assert!(app.model.dialog_stop_available());
+    assert!(!app.model.dialog_browse_available());
+    let cancelled = shell.key(&mut app, Named::Escape, false);
+    assert!(cancelled.iter().any(|msg| matches!(
+        msg,
+        Message::FileDialog(file_dialog::Message::StopRequested)
+    )));
+    assert!(
+        app.model
+            .has_pending(ApplicationIntentEndpoint::FileDialogStop)
+    );
+    assert_eq!(
+        app.model.pending_intent(browse),
+        Some(ApplicationIntentEndpoint::FileDialogBrowse)
+    );
+}
+
+#[test]
+fn save_picker_submits_the_typed_name_and_requires_the_native_overwrite_prompt() {
+    use crate::generated::{
+        ApplicationEvent, ApplicationReply, FileDialogAction, FileDialogChanged, FileDialogMode,
+    };
+    let (mut app, mut shell, mut outbound) = fixture(FeatureId::Train);
+    let mut snapshot = crate::view_model::test_support::selected_model_dialog(
+        app.settings.draft().unwrap(),
+        FeatureId::Train,
+        "/fixture/old.pt",
+        12,
+    );
+    app.model.register_model_dialog(&snapshot.target).unwrap();
+    snapshot.active = true;
+    snapshot.selection = None;
+    snapshot.revision = 2;
+    snapshot.page = Some(picker_page(FileDialogMode::SaveFile, 0));
+    app.model.file_dialog = Some(snapshot.clone());
+    app.picker.observe(Some(&snapshot));
+    shell.focus(&app, "dialog.file.filename");
+    for c in "old.pt".chars() {
+        shell.type_char(&mut app, c);
+    }
+    let messages = shell.key(&mut app, Named::Enter, false);
+    assert!(messages.iter().any(|message| matches!(message, Message::FileDialog(file_dialog::Message::Request(request)) if request.action == FileDialogAction::Select && request.path == "old.pt" && request.revision == 2)));
+    let Ok(crate::transport_connection::CapturedRecord::Intent(intent)) = outbound.try_recv()
+    else {
+        panic!("missing Save selection");
+    };
+    snapshot.revision = 3;
+    snapshot.page.as_mut().unwrap().loading = true;
+    app.model.reduce_reply(
+        intent.correlation,
+        Ok(ApplicationReply::FileDialogBrowse(snapshot.clone())),
+    );
+    let loaded = snapshot.page.as_mut().unwrap();
+    loaded.loading = false;
+    loaded.overwrite = "/fixture/old.pt".into();
+    snapshot.revision = 4;
+    app.model
+        .reduce_event(ApplicationEvent::FileDialogFileDialogChanged(
+            FileDialogChanged { snapshot },
+        ));
+    let messages = shell.click(&mut app, "dialog.file.select");
+    assert!(messages.iter().any(|message| matches!(message, Message::FileDialog(file_dialog::Message::Request(request)) if request.action == FileDialogAction::ConfirmOverwrite && request.path.is_empty() && request.revision == 4)));
 }
 
 #[test]

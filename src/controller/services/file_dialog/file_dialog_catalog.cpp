@@ -2,6 +2,7 @@
 #include "src/pch_std.h"
 #include "src/controller/browser/application_schema.h"
 #include "src/controller/contracts/model_selection.h"
+#include "src/controller/contracts/workflow_output.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
 #include "src/frameworks/serialization/serialization.h"
 namespace mmltk::controller::services {
@@ -53,6 +54,7 @@ FileDialogCatalog FileDialogCatalog::Build() {
   descriptor.filter.name = decltype(descriptor.filter.name)::From(field.file_dialog->filter);
   descriptor.filter.pattern = decltype(descriptor.filter.pattern)::From(field.file_dialog->pattern);
   descriptor.mode = field.file_dialog->mode;
+  descriptor.allow_missing_folder = std::same_as<Owner, contracts::WorkflowOutputSelection>;
   using Calibration = backend::models::rfdetr::DeploymentCalibration;
   if constexpr (std::same_as<Owner, Calibration> && std::same_as<Member, std::filesystem::path>) {
    constexpr auto source = frameworks::reflection::reflected_member_path<Calibration, frameworks::reflection::member_path<&Calibration::source>>();

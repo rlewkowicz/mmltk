@@ -19,7 +19,7 @@ mutation remains with the owner.
 | Application construction, connections, and shutdown request | Application shell |
 | Local HTTP/WebSocket listener, active peer, transport queues, and backpressure | Browser server |
 | Application settings and their persistence | Settings system |
-| Native file-dialog requests | File-dialog system |
+| Scoped directory browsing, path validation and file selection settlement | File-dialog system |
 | Dataset compilation and artifact inspection | Dataset system |
 | Model selection, weight acquisition, and admission | Model system |
 | Local and remote training runs, saved history, and continuation inspection | Training system |
@@ -157,7 +157,8 @@ training and review.
 
 Rust/Iced provides responsive themed workflows, retained interaction state, and
 operation-local progress. The Train dashboard shows the active training or
-evaluation pass independently of the history selected for its charts. A bounded
+evaluation pass independently of the history selected for its charts. File and folder selection uses an Iced dialog with bounded pages of native filesystem entries.
+A bounded
 history in frontend memory retains warnings and errors across reconnects while
 preserving active work. Settings and Status remain reachable, and browser
 recovery remains available if Iced cannot render.

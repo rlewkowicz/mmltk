@@ -664,6 +664,7 @@ mod tests {
                 "Intent:settings.Update",
                 "Intent:file_dialog.Open",
                 "Intent:file_dialog.Open.model_artifact",
+                "Intent:file_dialog.Browse",
                 "Interaction:explore.UpdateViewport",
             ]
             .into_iter()

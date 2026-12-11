@@ -549,7 +549,17 @@ impl ApplicationModel {
         };
         self.file_dialog.as_ref().is_some_and(|snapshot| {
             snapshot.active && !snapshot.cancellationrequested && snapshot.target == context.target
-        }) && !self.has_system_pending(crate::generated::ApplicationSystem::FileDialog)
+        }) && !self.has_pending(ApplicationIntentEndpoint::FileDialogStop)
+    }
+
+    pub fn dialog_browse_available(&self) -> bool {
+        self.dialog_stop_available()
+            && !self.has_system_pending(crate::generated::ApplicationSystem::FileDialog)
+            && self
+                .file_dialog
+                .as_ref()
+                .and_then(|s| s.page.as_ref())
+                .is_some_and(|page| !page.loading)
     }
 
     pub fn explore_open_available(&self) -> bool {

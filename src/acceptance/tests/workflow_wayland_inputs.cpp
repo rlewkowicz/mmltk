@@ -94,15 +94,7 @@ void prepare_caption_model(rfdetr::NativeRfDetrModel& model, const data::catalog
  model.to(torch::kCPU);
 }
 }  // namespace
-void install_file_chooser(const std::filesystem::path& root) {
- // The real file-dialog transport selects the admitted run directory and a
- // checkpoint within it through the same helper executable seam.
- std::filesystem::create_directories(root / "fixture-bin");
- std::ofstream chooser(root / "fixture-bin/zenity");
- chooser << "#!/bin/sh\nfor arg do\n if [ \"$arg\" = --directory ]; then exec cat ./dialog-directory; fi\ndone\nexec cat ./dialog-file\n";
- chooser.close();
- std::filesystem::permissions(root / "fixture-bin/zenity", std::filesystem::perms::owner_all);
-}
+
 WorkflowWaylandInputs::WorkflowWaylandInputs(const std::filesystem::path& root, bool keypoints)
     // Keep real work outstanding across the trainer's one-second live-progress
     // publication interval, rather than observing only epoch-boundary records.
@@ -342,7 +334,6 @@ WorkflowScratchInputs::WorkflowScratchInputs(const std::filesystem::path& root)
  source_ = root_ / ".cache/mmltk/weights/encoders" / identity / asset.filename;
  std::filesystem::create_directories(source_.parent_path());
  std::filesystem::create_symlink(*evidence / "assets" / (std::string(mmltk::frameworks::reflection::enum_name(asset.backbone)) + ".safetensors"), source_);
- install_file_chooser(root_);
 }
 void WorkflowScratchInputs::Configure(contracts::GuiSettingsState& settings) {
  auto& train = settings.workflows.train;
@@ -419,8 +410,8 @@ void WorkflowScratchInputs::PrepareResume(const std::filesystem::path& encoder, 
  REQUIRE(persisted.workflows.train.request.resume_path.empty());
  REQUIRE(std::filesystem::remove(source_));
  REQUIRE_FALSE(std::filesystem::exists(source_));
- std::ofstream(root_ / "dialog-file") << (*checked_output / manifest.models.front().path).string() << '\n';
- std::ofstream(root_ / "dialog-directory") << checked_output->string() << '\n';
+ std::filesystem::create_symlink(*checked_output / manifest.models.front().path, root_ / "saved-model.pt");
+ std::filesystem::create_directory_symlink(*checked_output, root_ / "saved-output");
 }
 void WorkflowScratchInputs::VerifyResume(const std::filesystem::path& checkpoint, const std::filesystem::path& output) const {
  REQUIRE_FALSE(std::filesystem::exists(source_));

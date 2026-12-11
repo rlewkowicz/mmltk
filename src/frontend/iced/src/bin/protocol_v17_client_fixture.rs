@@ -1611,6 +1611,20 @@ fn application_record_fixtures() -> Result<Vec<(&'static str, Vec<u8>)>, Box<dyn
             .encode()?,
         ),
         (
+            "Intent:file_dialog.Browse",
+            generated::encode_filedialog_Browse(
+                24,
+                generated::FileDialogBrowse {
+                    generation: 1,
+                    revision: 2,
+                    action: generated::FileDialogAction::Navigate,
+                    path: "folder/資料".into(),
+                },
+            )
+            .record
+            .encode()?,
+        ),
+        (
             "Intent:file_dialog.Open.model_artifact",
             generated::encode_filedialog_Open(
                 23,

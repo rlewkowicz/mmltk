@@ -1042,6 +1042,33 @@ const PREDICTION_SOURCES: [(SourceKind, &str, u64); 3] = [
     ),
 ];
 
+fn picker_entry(
+    widgets: &mut widget_ops::RevealState,
+    driver: &mut Driver,
+    model: &ApplicationModel,
+    name: &str,
+) -> Task<RootMessage> {
+    let Some((snapshot, page)) = model
+        .file_dialog
+        .as_ref()
+        .and_then(|snapshot| Some((snapshot, snapshot.page.as_ref()?)))
+    else {
+        return Task::none();
+    };
+    if !model.dialog_browse_available() {
+        return Task::none();
+    }
+    if !page.entries.iter().any(|entry| entry.name == name) {
+        driver.fail("Expected fixture entry is absent from the native picker page");
+        return Task::none();
+    }
+    control(
+        widgets,
+        driver,
+        crate::view::file_dialog::entry_id(snapshot.generation, &page.location, name),
+    )
+}
+
 fn control(
     widgets: &mut widget_ops::RevealState,
     driver: &mut Driver,

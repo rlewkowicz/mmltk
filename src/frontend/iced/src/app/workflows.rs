@@ -2911,7 +2911,7 @@ mod tests {
         );
         app.model.reduce_reply(intent.correlation, Ok(crate::generated::ApplicationReply::FileDialogOpen(
             crate::generated::FileDialogSnapshot {
-                generation: 1, active: false, cancellationrequested: false, target: target.clone(),
+                page: None, revision: 0, generation: 1, active: false, cancellationrequested: false, target: target.clone(),
                 selection: Some(crate::generated::FileDialogSelection {
                     target,
                     result: crate::generated::FileDialogCancelledOrFileDialogSelectedVariant::FileDialogCancelled(
@@ -2963,7 +2963,7 @@ mod tests {
         );
         app.model.reduce_reply(dialog.correlation, Ok(crate::generated::ApplicationReply::FileDialogOpen(
             crate::generated::FileDialogSnapshot {
-                generation: 1, active: false, cancellationrequested: false, target: target.clone(),
+                page: None, revision: 0, generation: 1, active: false, cancellationrequested: false, target: target.clone(),
                 selection: Some(crate::generated::FileDialogSelection {
                     target,
                     result: crate::generated::FileDialogCancelledOrFileDialogSelectedVariant::FileDialogSelected(

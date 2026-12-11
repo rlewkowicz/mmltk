@@ -8,6 +8,7 @@
 #include <string_view>
 #include <type_traits>
 #include <variant>
+#include <vector>
 #include "src/frameworks/reflection/include/mmltk/frameworks/reflection/materializer.h"
 #include "src/controller/contracts/application_boundary.h"
 #include "src/backend/models/catalog/artifacts.h"
@@ -85,6 +86,43 @@ struct[[= mmltk::controller::contracts::reflection::all_feature_scope()]] FileDi
  FileDialogTarget target{};
  constexpr bool operator==(const FileDialogOpen&) const noexcept = default;
 };
+inline constexpr std::size_t kFileDialogPageCapacity = 48U;
+inline constexpr std::size_t kFileDialogNameCapacity = 255U;
+struct FileDialogEntry final {
+ MMLTK_MAX_BYTES(kFileDialogNameCapacity) std::string name{};
+ bool directory = false;
+ bool operator==(const FileDialogEntry&) const = default;
+};
+struct FileDialogPage final {
+ MMLTK_MAX_PATH_BYTES std::string root{};
+ MMLTK_MAX_PATH_BYTES std::string location{};
+ contracts::FileDialogMode mode = contracts::FileDialogMode::OpenFile;
+ MMLTK_MAX_BYTES(kFileDialogTextCapacity) std::string title{};
+ MMLTK_MAX_BYTES(kFileDialogTextCapacity) std::string filter{};
+ bool all_files = false;
+ bool show_hidden = false;
+ bool previous = false;
+ bool next = false;
+ bool loading = false;
+ MMLTK_MAX_PATH_BYTES std::string overwrite{};
+ MMLTK_MAX_BYTES(kFileDialogTextCapacity) std::string error{};
+ MMLTK_MAX_ITEMS(kFileDialogPageCapacity) std::vector<FileDialogEntry> entries{};
+};
+enum class FileDialogAction : std::uint8_t { Navigate, Refresh, Previous, Next, ToggleFilter, ToggleHidden, CreateFolder, Select, ConfirmOverwrite };
+MMLTK_REFLECT_ENUM(FileDialogAction)
+struct[[= contracts::reflection::all_feature_scope()]] FileDialogBrowse final {
+ std::uint64_t generation = 0;
+ std::uint64_t revision = 0;
+ FileDialogAction action = FileDialogAction::Refresh;
+ MMLTK_MAX_PATH_BYTES std::string path{};
+};
+struct[[= contracts::reflection::all_feature_scope()]] FileDialogStop final {
+ std::uint64_t generation = 0;
+};
+MMLTK_REFLECT_FIELDS(FileDialogEntry)
+MMLTK_REFLECT_FIELDS(FileDialogPage)
+MMLTK_REFLECT_FIELDS(FileDialogBrowse)
+MMLTK_REFLECT_FIELDS(FileDialogStop)
 struct FileDialogFilter final {
  BoundedText<kFileDialogTextCapacity> name{};
  BoundedText<kFileDialogTextCapacity> pattern{};

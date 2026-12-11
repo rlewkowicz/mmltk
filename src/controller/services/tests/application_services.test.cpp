@@ -42,8 +42,9 @@
 #include "src/controller/contracts/gui_settings_mutation.h"
 #include "src/controller/contracts/workspace.h"
 #include "src/controller/services/diagnostics/diagnostics_client.h"
-#include "src/controller/services/file_dialog/file_dialog_client.h"
+#include "src/controller/services/file_dialog/file_dialog_directory.h"
 #include "src/controller/services/file_dialog/file_dialog_catalog.h"
+#include "src/controller/services/tests/support/file_dialog_fixture.h"
 #include "src/controller/services/file_dialog/file_dialog_system.h"
 #include "src/controller/contracts/settings_vocabulary.h"
 #include "src/controller/services/firefox/firefox_process_owner.h"
@@ -160,32 +161,6 @@ void require_one_terminal_wake(DiagnosticsClient& diagnostics) {
  CHECK(wake == 1U);
  CHECK(::read(terminal_fd, &wake, sizeof(wake)) < 0);
  CHECK(errno == EAGAIN);
-}
-[[nodiscard]] std::filesystem::path make_dialog_helper(const std::filesystem::path& directory, const std::string_view name, const std::string_view body) {
- const std::filesystem::path helper = directory / std::string{name};
- {
-  std::ofstream stream(helper);
-  stream << "#!/bin/sh\n" << body << "\n";
- }
- std::filesystem::permissions(helper, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write | std::filesystem::perms::owner_exec, std::filesystem::perm_options::replace);
- return helper;
-}
-[[nodiscard]] FileDialogRequest dialog_request(const std::string_view title = "Select",
- const mmltk::controller::contracts::FileDialogMode mode = mmltk::controller::contracts::FileDialogMode::OpenFile, const std::string_view filter = "Files", const std::string_view pattern = "*") {
- return {
-  .title = mmltk::controller::services::BoundedText<mmltk::controller::services::kFileDialogTextCapacity>::From(title),
-  .mode = mode,
-  .filter = {
-   .name = mmltk::controller::services::BoundedText<mmltk::controller::services::kFileDialogTextCapacity>::From(filter),
-   .pattern = mmltk::controller::services::BoundedText<mmltk::controller::services::kFileDialogTextCapacity>::From(pattern)
-  }
- };
-}
-[[nodiscard]] FileDialogResult run_dialog(const std::filesystem::path& helper, const std::filesystem::path& launch_directory, const FileDialogRequest& request, const bool cancel_before_run = false) {
- FileDialogClientOwner owner{helper.string(), launch_directory.string()};
- auto [cancellation, token] = FileDialogCancellationSource::Mint();
- if (cancel_before_run) REQUIRE(cancellation.RequestCancel());
- return owner.client().run(request, std::move(token));
 }
 }  // namespace
 TEST_CASE("counter descriptor reads retain size value and failure policy", "[gui][services][counter]") {
@@ -1044,33 +1019,10 @@ TEST_CASE("diagnostics close races safely with weak producer submissions", "[gui
  require_one_terminal_wake(diagnostics);
  CHECK(diagnostics.terminal() == DiagnosticsTerminal::Drained);
 }
-TEST_CASE("file dialog client has typed pre-cancel and terminal outcomes", "[gui][services]") {
- mmltk::testsupport::ScopedTempDir temporary{"mmltk-file-dialog-terminals"};
- const auto selected = make_dialog_helper(temporary.path(), "selected", "printf '%s\\n' chosen.txt");
- const auto pre_cancel_marker = temporary.path() / "pre-cancelled";
- const auto pre_cancel_helper = make_dialog_helper(temporary.path(), "pre-cancel-helper", "printf launched > '" + pre_cancel_marker.string() + "'");
- const auto cancelled = make_dialog_helper(temporary.path(), "cancelled", "exit 1");
- const auto failing = make_dialog_helper(temporary.path(), "failing", "exit 42");
- const FileDialogRequest request = dialog_request();
- CHECK(run_dialog(pre_cancel_helper, temporary.path(), request, true).disposition == FileDialogDisposition::Reaped);
- CHECK_FALSE(std::filesystem::exists(pre_cancel_marker));
- const auto selected_result = run_dialog(selected, temporary.path(), request);
- CHECK(selected_result.disposition == FileDialogDisposition::Selected);
- CHECK(selected_result.path.view() == (temporary.path() / "chosen.txt").string());
- CHECK(run_dialog(cancelled, temporary.path(), request).disposition == FileDialogDisposition::Cancelled);
- const auto process_exit = run_dialog(failing, temporary.path(), request);
- CHECK(process_exit.disposition == FileDialogDisposition::Failed);
- CHECK(process_exit.failure == FileDialogFailure::ProcessExit);
- const auto missing = run_dialog(temporary.path() / "missing", temporary.path(), request);
- CHECK(missing.disposition == FileDialogDisposition::Failed);
- CHECK(missing.failure == FileDialogFailure::CapabilityUnavailable);
-}
 TEST_CASE("native output dialogs select remembered directories after Auto and preserve cancellation", "[gui][services][output]") {
  using namespace mmltk::controller::contracts;
  using Value = mmltk::frameworks::serialization::wire::FlatValue;
  mmltk::testsupport::ScopedTempDir temporary{"mmltk-output-dialog"};
- const auto selected = make_dialog_helper(temporary.path(), "selected", "printf '%s\\n' remembered");
- const auto cancelled = make_dialog_helper(temporary.path(), "cancelled", "exit 1");
  std::size_t outputs = 0;
  for (const auto& descriptor : file_dialog_catalog().entries()) {
   const auto path = descriptor.field_path.view();
@@ -1085,7 +1037,8 @@ TEST_CASE("native output dialogs select remembered directories after Auto and pr
   REQUIRE_FALSE(descriptor.defer_apply());
   const auto before = settings.snapshot().settings_state;
   auto expected = before;
-  const auto directory = (temporary.path() / "remembered").string();
+  constexpr std::string_view destination{"remembered/sessions/results"};
+  const auto directory = (temporary.path() / destination).string();
   const std::string automatic = std::string{path.substr(0, path.size() - std::string_view{"directory"}.size())} + "automatic";
   const auto verify = [&](const mmltk::controller::SettingsSystem& owner, const bool policy) {
    REQUIRE(settings_vocabulary::visit_mutable_path(expected, path, [&](const auto, auto& leaf) {
@@ -1095,14 +1048,13 @@ TEST_CASE("native output dialogs select remembered directories after Auto and pr
     if constexpr (std::same_as<std::remove_cvref_t<decltype(leaf)>, bool>) leaf = policy;
    }));
    CHECK(owner.snapshot().settings_state == expected);
-   CHECK_FALSE(std::filesystem::exists(directory));
+   CHECK_FALSE(std::filesystem::exists(temporary.path() / "remembered"));
   };
-  FileDialogClientOwner accepted_owner{selected.string(), temporary.path().string()};
-  mmltk::controller::NativeFileDialogRuntime accepted{accepted_owner.client(), settings};
-  FileDialogClientOwner cancelled_owner{cancelled.string(), temporary.path().string()};
-  mmltk::controller::NativeFileDialogRuntime cancellation{cancelled_owner.client(), settings};
+  test_support::FileDialogFixture dialog{settings, temporary.path()};
   for (int repeat = 0; repeat < 2; ++repeat) {
-   const auto result = accepted.Open(*resolved, {});
+   const auto terminal = dialog.Act(dialog.Open(resolved->target), FileDialogAction::Select, std::string{destination});
+   REQUIRE(terminal.selection);
+   const auto& result = *terminal.selection;
    REQUIRE(std::holds_alternative<FileDialogSelected>(result.result));
    CHECK(std::get<FileDialogSelected>(result.result).path == directory);
    verify(settings, false);
@@ -1111,94 +1063,19 @@ TEST_CASE("native output dialogs select remembered directories after Auto and pr
    static_cast<void>(settings.Update(std::move(enable)));
    verify(settings, true);
    const auto revision = settings.snapshot().revision;
-   CHECK(std::holds_alternative<FileDialogCancelled>(cancellation.Open(*resolved, {}).result));
+   REQUIRE_FALSE(dialog.Cancel(dialog.Open(resolved->target)).selection->selected());
    verify(settings, true);
    CHECK(settings.snapshot().revision == revision);
   }
   mmltk::controller::SettingsSystem restored;
   REQUIRE(restored.Load(location).applied());
   CHECK(restored.snapshot().settings_state == expected);
-  mmltk::controller::NativeFileDialogRuntime reopened{accepted_owner.client(), restored};
-  REQUIRE(std::holds_alternative<FileDialogSelected>(reopened.Open(*resolved, {}).result));
+  test_support::FileDialogFixture reopened{restored, temporary.path()};
+  REQUIRE(reopened.Act(reopened.Open(resolved->target), FileDialogAction::Select, std::string{destination}).selection->selected());
   verify(restored, false);
   CHECK(restored.snapshot().settings_state == expected);
  }
  CHECK(outputs == 5U);
-}
-TEST_CASE("file dialog capability is validated once and later exec failure is typed", "[gui][services]") {
- mmltk::testsupport::ScopedTempDir temporary{"mmltk-file-dialog-capability"};
- const auto non_executable = temporary.path() / "non-executable";
- {
-  std::ofstream output(non_executable);
-  output << "#!/bin/sh\nexit 0\n";
- }
- REQUIRE(::chmod(non_executable.c_str(), 0600) == 0);
- FileDialogClientOwner unavailable{non_executable.string(), temporary.path().string()};
- CHECK_FALSE(unavailable.client().valid());
- const auto removed_after_admission = make_dialog_helper(temporary.path(), "removed-after-admission", "exit 0");
- FileDialogClientOwner admitted{removed_after_admission.string(), temporary.path().string()};
- REQUIRE(admitted.client().valid());
- REQUIRE(::unlink(removed_after_admission.c_str()) == 0);
- auto [cancellation, token] = FileDialogCancellationSource::Mint();
- const auto exec_failure = admitted.client().run(dialog_request(), std::move(token));
- CHECK(exec_failure.disposition == FileDialogDisposition::Failed);
- CHECK(exec_failure.failure == FileDialogFailure::Exec);
-}
-TEST_CASE("file dialog PATH resolution skips invalid shadow candidates", "[gui][services]") {
- mmltk::testsupport::ScopedTempDir temporary{"mmltk-file-dialog-path"};
- const auto shadow = temporary.path() / "shadow";
- const auto valid = temporary.path() / "valid";
- REQUIRE(std::filesystem::create_directories(shadow / "dialog-helper"));
- REQUIRE(std::filesystem::create_directory(valid));
- const auto executable = make_dialog_helper(valid, "dialog-helper", "printf '%s\\n' selected.bin");
- const std::string path = shadow.string() + ":" + valid.string();
- ScopedEnvironmentVariable environment{"PATH", path};
- FileDialogClientOwner owner{"dialog-helper", temporary.path().string()};
- REQUIRE(owner.client().valid());
- auto [cancellation, token] = FileDialogCancellationSource::Mint();
- const auto result = owner.client().run(dialog_request(), std::move(token));
- CHECK(result.disposition == FileDialogDisposition::Selected);
- CHECK(result.path.view() == (temporary.path() / "selected.bin").string());
- CHECK(executable.filename() == "dialog-helper");
-}
-TEST_CASE("file dialog cancellation source publishes exactly once across moves", "[gui][services]") {
- static_assert(!std::is_copy_constructible_v<FileDialogCancellationSource>);
- static_assert(!std::is_copy_constructible_v<FileDialogCancellationToken>);
- static_assert(std::is_nothrow_move_constructible_v<FileDialogCancellationSource>);
- static_assert(std::is_nothrow_move_constructible_v<FileDialogCancellationToken>);
- auto [source, token] = FileDialogCancellationSource::Mint();
- CHECK(source.valid());
- CHECK(token.valid());
- FileDialogCancellationSource moved_source{std::move(source)};
- CHECK_FALSE(source.valid());
- CHECK_FALSE(source.RequestCancel());
- CHECK(moved_source.RequestCancel());
- CHECK_FALSE(moved_source.RequestCancel());
- FileDialogCancellationToken moved_token{std::move(token)};
- CHECK_FALSE(token.valid());
- CHECK(moved_token.valid());
- FileDialogClient stale;
- {
-  FileDialogClientOwner owner{"/bin/true", "/tmp"};
-  stale = owner.client();
-  CHECK(stale.valid());
- }
- CHECK(stale.valid());
- auto [stale_source, stale_token] = FileDialogCancellationSource::Mint();
- CHECK(stale_source.valid());
- CHECK(stale_source.RequestCancel());
- CHECK(stale.run(dialog_request(), std::move(stale_token)).disposition == FileDialogDisposition::Reaped);
-}
-TEST_CASE("file dialog owner and value capacities reject before publication", "[gui][services]") {
- const std::string oversized_path(mmltk::controller::services::kFileDialogPathStorageCapacity, 'x');
- const std::string oversized_policy(mmltk::controller::services::kFileDialogTextCapacity, 'x');
- CHECK_FALSE(mmltk::controller::services::BoundedText<mmltk::controller::services::kFileDialogPathStorageCapacity>::From(oversized_path).valid());
- CHECK_FALSE(mmltk::controller::services::BoundedText<mmltk::controller::services::kFileDialogTextCapacity>::From(oversized_policy).valid());
- CHECK_THROWS_AS(FileDialogClientOwner(oversized_path, "/tmp"), std::invalid_argument);
- std::array<std::optional<FileDialogClientOwner>, 8U> owners;
- for (auto& owner : owners) owner.emplace("/bin/true", "/tmp");
- owners[0].reset();
- CHECK_NOTHROW(FileDialogClientOwner("/bin/true", "/tmp"));
 }
 TEST_CASE("file dialog selected results require an owned bounded nonempty path", "[gui][services]") {
  using mmltk::controller::services::FileDialogSelected;
@@ -1233,16 +1110,6 @@ TEST_CASE("calibration selection applies only to its installed source", "[gui][s
  using Value = mmltk::frameworks::serialization::wire::FlatValue;
  mmltk::testsupport::ScopedTempDir temporary{"mmltk-calibration-dialog"};
  const auto root = temporary.path();
- const auto ready = root / "opened";
- const auto release = root / "release";
- REQUIRE(::mkfifo(ready.c_str(), 0600) == 0);
- REQUIRE(::mkfifo(release.c_str(), 0600) == 0);
- ScopedFd opened{::open(ready.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK)};
- ScopedFd gate{::open(release.c_str(), O_RDWR | O_CLOEXEC)};
- REQUIRE(opened.get() >= 0);
- REQUIRE(gate.get() >= 0);
- const auto helper = make_dialog_helper(root, "choose", "cd '" + root.string() + "' || exit 42\nprintf '%s\\n' \"$@\" > arguments\nprintf x > opened\nread -r answer < release\nprintf '%s\\n' chosen");
- const FileDialogClientOwner client{helper.string(), root.string()};
  SettingsSystem settings;
  const auto file = root / "settings.json";
  const SettingsLocation location{file.string()};
@@ -1279,27 +1146,25 @@ TEST_CASE("calibration selection applies only to its installed source", "[gui][s
  initial.updates.push_back({source_path, Value{static_cast<std::uint64_t>(original)}});
  initial.updates.push_back(std::move(*previous_path));
  static_cast<void>(settings.Update(std::move(initial)));
- NativeFileDialogRuntime dialog{client.client(), settings};
- std::packaged_task<FileDialogSelection(std::stop_token)> open([&](std::stop_token stop) { return dialog.Open(*resolved, stop); });
- auto selection = open.get_future();
- std::jthread worker{std::move(open)};
- require_readable(opened.get(), 5000);
- const auto args = read_file(root / "arguments");
- if (original == Source::ImageDirectory)
-  CHECK(args.contains("--directory"));
- else
-  CHECK(args.contains(original == Source::NormalizedArray ? "*.npy" : "*.mmltk *.bin"));
+ if (original == Source::ImageDirectory) std::filesystem::create_directory(root / "chosen");
+ else std::ofstream(root / "chosen") << "calibration";
+ test_support::FileDialogFixture dialog{settings, root};
+ const auto opened = dialog.Open(resolved->target);
+ REQUIRE(opened.page);
+ CHECK(opened.page->mode == (original == Source::ImageDirectory ? FileDialogMode::OpenFolder : FileDialogMode::OpenFile));
+ CHECK(opened.page->filter == (original == Source::ImageDirectory ? "Directories" : original == Source::NormalizedArray ? "Normalized arrays" : "Compiled datasets"));
  const auto changed = settings.Update(std::move(intervening));
  const auto saved = read_file(file);
- REQUIRE(::write(gate.get(), "y\n", 2) == 2);
- REQUIRE(selection.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+ const auto terminal = dialog.Act(opened, FileDialogAction::Select, "chosen");
  if (stale) {
-  REQUIRE_THROWS_AS(selection.get(), InvalidIntentError);
+  CHECK_FALSE(terminal.active);
+  CHECK_FALSE(terminal.selection);
   CHECK(settings.snapshot().revision == changed.revision);
   CHECK(settings.snapshot().settings_state == changed.settings_state);
   CHECK(read_file(file) == saved);
  } else {
-  const auto selected = selection.get();
+  REQUIRE(terminal.selection);
+  const auto& selected = *terminal.selection;
   REQUIRE(std::holds_alternative<FileDialogSelected>(selected.result));
   auto expected = changed.settings_state;
   expected.workflows.predict.request.deployment->calibration->path = root / "chosen";
@@ -1334,6 +1199,19 @@ TEST_CASE("model file dialog targets remain typed through native resolution", "[
  CHECK(resolved->descriptor.filter.pattern.view().contains("*.json"));
  CHECK_FALSE(
   mmltk::controller::services::file_dialog_catalog().resolve(FileDialogOpen{.target = mmltk::controller::services::FileDialogTarget{mmltk::controller::services::SettingsFieldTarget{stable_id}}}));
+ mmltk::testsupport::ScopedTempDir root{"deferred-model-dialog"};
+ SettingsSystem settings;
+ REQUIRE(settings.Load(SettingsLocation{(root.path() / "settings.json").string()}).applied());
+ CHECK_THROWS_AS(FileDialogSystem(settings, std::string(kFileDialogPathStorageCapacity, 'x')), std::invalid_argument);
+ const auto before = settings.snapshot();
+ std::ofstream(root.path() / "model.pt") << "selected";
+ test_support::FileDialogFixture picker{settings, root.path()};
+ const auto selected = picker.Act(picker.Open(request.target), FileDialogAction::Select, "model.pt");
+ REQUIRE(selected.selection);
+ CHECK(selected.selection->valid_for(request.target));
+ CHECK(selected.selection->selected());
+ CHECK(settings.snapshot().revision == before.revision);
+ CHECK(settings.snapshot().settings_state == before.settings_state);
  auto mismatched = request;
  std::get<ModelArtifactTarget>(mismatched.target.value).input = ModelArtifactInputKind::Onnx;
  CHECK_FALSE(mmltk::controller::services::file_dialog_catalog().resolve(mismatched));
@@ -1361,80 +1239,136 @@ TEST_CASE("workspace path values reject malformed boundaries and preserve exact 
  noncanonical_path.storage.back() = 'x';
  CHECK_FALSE(noncanonical_path.valid());
 }
-TEST_CASE("file dialog client validates relative absolute and escaped selections", "[gui][services]") {
- mmltk::testsupport::ScopedTempDir temporary{"mmltk-file-dialog-scope"};
+TEST_CASE("scoped native directory pages preserve ordered real paths and validate each mode", "[gui][services][dialogs]") {
+ namespace fs = std::filesystem;
+ using Mode = contracts::FileDialogMode;
+ mmltk::testsupport::ScopedTempDir temporary{"native-picker"};
  const auto root = temporary.path() / "root";
- std::filesystem::create_directory(root);
- const auto relative = make_dialog_helper(temporary.path(), "relative", "printf '%s\\n' child/item.txt");
- const auto absolute = make_dialog_helper(temporary.path(), "absolute", "printf '%s\\n' '" + (root / "absolute.txt").string() + "'");
- const auto escape = make_dialog_helper(temporary.path(), "escape", "printf '%s\\n' ../escape.txt");
- const FileDialogRequest request = dialog_request();
- const auto relative_result = run_dialog(relative, root, request);
- CHECK(relative_result.disposition == FileDialogDisposition::Selected);
- CHECK(relative_result.path.view() == (root / "child" / "item.txt").string());
- CHECK(run_dialog(absolute, root, request).disposition == FileDialogDisposition::Selected);
- CHECK(run_dialog(escape, root, request).disposition == FileDialogDisposition::Failed);
-}
-TEST_CASE("file dialog client drains complete immediate-exit selection output", "[gui][services]") {
- mmltk::testsupport::ScopedTempDir temporary{"mmltk-file-dialog-immediate-output"};
- const auto helper = make_dialog_helper(temporary.path(), "immediate-output", "printf '%2048s%s\\n' '' selected.txt");
- const FileDialogResult result = run_dialog(helper, temporary.path(), dialog_request());
- CHECK(result.disposition == FileDialogDisposition::Selected);
- CHECK(result.path.view() == (temporary.path() / "selected.txt").string());
-}
-TEST_CASE("file dialog client preserves canonical mode and filter arguments", "[gui][services]") {
- mmltk::testsupport::ScopedTempDir temporary{"mmltk-file-dialog-arguments"};
- const auto arguments = temporary.path() / "arguments";
- const auto helper = make_dialog_helper(temporary.path(), "arguments-helper", "printf '%s\\n' \"$@\" > '" + arguments.string() + "'; exit 1");
- const FileDialogRequest request = dialog_request("Save result", mmltk::controller::contracts::FileDialogMode::SaveFile, "Models", "*.onnx *.engine");
- CHECK(run_dialog(helper, temporary.path(), request).disposition == FileDialogDisposition::Cancelled);
- const std::string captured = read_file(arguments);
- CHECK(captured.find("--file-selection") != std::string::npos);
- CHECK(captured.find("--save") != std::string::npos);
- CHECK(captured.find("--confirm-overwrite") != std::string::npos);
- CHECK(captured.find("--file-filter=Models | *.onnx *.engine") != std::string::npos);
-}
-TEST_CASE("file dialog client bounds output and reaps cancellation-resistant helpers", "[gui][services]") {
- using namespace std::chrono_literals;
- mmltk::testsupport::ScopedTempDir temporary{"mmltk-file-dialog-reap"};
- const auto oversized = make_dialog_helper(temporary.path(), "oversized", "head -c 70000 /dev/zero");
- const FileDialogRequest request = dialog_request();
- const auto oversized_result = run_dialog(oversized, temporary.path(), request);
- CHECK(oversized_result.disposition == FileDialogDisposition::Failed);
- CHECK(oversized_result.error.view().find("capacity") != std::string_view::npos);
- const auto pid_fifo = temporary.path() / "helper.pid.fifo";
- REQUIRE(::mkfifo(pid_fifo.c_str(), 0600) == 0);
- ScopedFd readiness{::open(pid_fifo.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK)};
- REQUIRE(readiness.get() >= 0);
- const auto resistant = make_dialog_helper(temporary.path(), "resistant", "printf '%s\\n' \"$$\" > '" + pid_fifo.string() + "'; trap '' TERM; while :; do sleep 1; done");
- FileDialogClientOwner owner{resistant.string(), temporary.path().string()};
- auto [cancellation, cancellation_token] = FileDialogCancellationSource::Mint();
- FileDialogResult result;
- std::thread runner([&] { result = owner.client().run(request, std::move(cancellation_token)); });
- pollfd ready{.fd = readiness.get(), .events = POLLIN, .revents = 0};
- const int readiness_result = ::poll(&ready, 1U, 5000);
- if (readiness_result != 1 || (ready.revents & POLLIN) == 0) {
-  CHECK(cancellation.RequestCancel());
-  runner.join();
-  FAIL("file-dialog helper did not publish its readiness event");
+ fs::create_directories(root / "empty");
+ fs::create_directory(root / "second");
+ fs::create_directory_symlink(root / "empty", root / "link");
+ fs::create_directory_symlink(temporary.path(), root / "outside");
+ const std::string unicode = "資料-image.png";
+ std::ofstream(root / unicode) << "image";
+ std::ofstream(root / "second" / unicode) << "another";
+ std::ofstream(root / ".hidden.png") << "hidden";
+ std::ofstream(root / "model.bin") << "model";
+ for (size_t i = 0; i < kFileDialogPageCapacity * 2; ++i) std::ofstream(root / ("long-" + std::string(150, 'x') + std::to_string(i) + ".png"));
+ FileDialogDirectory scope(root);
+ FileDialogPage page{.root = scope.root(), .location = scope.root()};
+ const auto list = [&](std::string_view location, FileDialogAction action = FileDialogAction::Refresh) { scope.List(page, location, "*.png", action, {}); };
+ list(".");
+ REQUIRE(page.entries.size() == kFileDialogPageCapacity);
+ CHECK(page.entries.front().directory);
+ CHECK(page.next);
+ CHECK(std::ranges::none_of(page.entries, [](const auto& e) { return e.name == "model.bin" || e.name == ".hidden.png"; }));
+ const auto first = page.entries;
+ list(".", FileDialogAction::Next);
+ CHECK(page.previous);
+ CHECK(first.back() != page.entries.front());
+ list(".", FileDialogAction::Previous);
+ CHECK(page.entries == first);
+ list("link");
+ CHECK(page.location == (root / "empty").string());
+ CHECK(page.entries.empty());
+ CHECK_THROWS(list("../../"));
+ CHECK_THROWS(list((root / "outside").string()));
+ CHECK_THROWS(list("missing"));
+ if (::geteuid() != 0) {
+  fs::permissions(root / "second", fs::perms::none);
+  CHECK_THROWS(list((root / "second").string()));
+  fs::permissions(root / "second", fs::perms::owner_all);
  }
- std::array<char, 32U> pid_bytes{};
- const ssize_t pid_size = ::read(readiness.get(), pid_bytes.data(), pid_bytes.size());
- if (pid_size <= 0) {
-  CHECK(cancellation.RequestCancel());
-  runner.join();
-  FAIL("file-dialog helper readiness event did not contain its pid");
+ CHECK(page.location == (root / "empty").string());
+ list("..");
+ page.show_hidden = true;
+ page.all_files = true;
+ list(".");
+ CHECK(std::ranges::any_of(page.entries, [](const auto& entry) { return entry.name == ".hidden.png"; }));
+ bool replace = false;
+ CHECK(scope.Select(page, unicode, false, replace) == root / unicode);
+ CHECK(scope.Select(page, "second/" + unicode, false, replace) == root / "second" / unicode);
+ fs::create_symlink(unicode, root / "linked.png");
+ CHECK(scope.Select(page, "linked.png", false, replace) == root / unicode);
+ CHECK_THROWS(scope.Select(page, std::string(kFileDialogPathStorageCapacity, 'x'), false, replace));
+ CHECK_THROWS(scope.Select(page, "../escape", false, replace));
+ CHECK_THROWS(scope.Select(page, "missing.png", false, replace));
+ fs::remove(root / "second" / unicode);
+ CHECK_THROWS(scope.Select(page, "second/" + unicode, false, replace));
+ CHECK_THROWS(scope.Select(page, ".", false, replace));
+ page.mode = Mode::OpenFolder;
+ CHECK(scope.Select(page, "link", false, replace) == root / "empty");
+ CHECK(scope.Select(page, "link/run/results", true, replace) == root / "empty/run/results");
+ CHECK_FALSE(fs::exists(root / "empty/run"));
+ CHECK_THROWS(scope.Select(page, "link/run/results", false, replace));
+ CHECK_THROWS(scope.Select(page, "outside/run/results", true, replace));
+ CHECK_THROWS(scope.Select(page, "absent/../outside", false, replace));
+ CHECK_THROWS(scope.Select(page, "model.bin/results", true, replace));
+ if (::geteuid() != 0) {
+  fs::permissions(root / "empty", fs::perms::owner_read | fs::perms::owner_exec);
+  CHECK_THROWS(scope.Select(page, "link/run/results", true, replace));
+  fs::permissions(root / "empty", fs::perms::owner_all);
  }
- const pid_t helper_pid = static_cast<pid_t>(std::stol(std::string{pid_bytes.data(), static_cast<std::size_t>(pid_size)}));
- CHECK(cancellation.RequestCancel());
- runner.join();
- CHECK(result.disposition == FileDialogDisposition::Reaped);
- errno = 0;
- CHECK(::waitpid(helper_pid, nullptr, WNOHANG) == -1);
- CHECK(errno == ECHILD);
- errno = 0;
- CHECK(::kill(helper_pid, 0) == -1);
- CHECK(errno == ESRCH);
+ CHECK_THROWS(scope.Select(page, "model.bin", false, replace));
+ scope.Create(page, "new");
+ CHECK(fs::is_directory(root / "new"));
+ CHECK_THROWS(scope.Create(page, "new"));
+ CHECK_THROWS(scope.Create(page, "../escape"));
+ list("new");
+ std::ofstream(root / "new" / "model.bin") << "model";
+ page.all_files = false;
+ list(".");
+ CHECK(page.entries.empty());
+ page.mode = Mode::OpenFile;
+ list(".");
+ CHECK(page.entries.empty());
+ page.all_files = true;
+ list(".");
+ REQUIRE(page.entries.size() == 1);
+ CHECK(page.entries.front().name == "model.bin");
+ list("..");
+ page.mode = Mode::SaveFile;
+ CHECK(scope.Select(page, "new/saved.png", false, replace) == root / "new/saved.png");
+ CHECK_FALSE(replace);
+ CHECK_FALSE(fs::exists(root / "new/saved.png"));
+ CHECK_THROWS(scope.Select(page, "new/run/saved.png", false, replace));
+ CHECK_THROWS(scope.Select(page, "absent/../outside/saved.png", false, replace));
+ CHECK(scope.Select(page, "model.bin", false, replace) == root / "model.bin");
+ CHECK(replace);
+ CHECK_THROWS(scope.Select(page, "outside/new.png", false, replace));
+ fs::create_symlink(temporary.path() / "missing", root / "dangling");
+ CHECK_THROWS(scope.Select(page, "dangling", false, replace));
+ fs::rename(root, temporary.path() / "relocated");
+ fs::create_directories(root / "new");
+ std::ofstream(root / "model.bin") << "replacement";
+ // The open dialog still owns the relocated root. Its old product paths no longer identify those files.
+ CHECK_THROWS(scope.Select(page, "model.bin", false, replace));
+ CHECK_THROWS(scope.Select(page, "new/saved.png", false, replace));
+ FileDialogDirectory reopened{root};
+ CHECK(reopened.Select(page, "model.bin", false, replace) == root / "model.bin");
+ CHECK(replace);
+ CHECK(reopened.Select(page, "new/saved.png", false, replace) == root / "new/saved.png");
+ CHECK_FALSE(replace);
+}
+TEST_CASE("published picker locations preserve mounted navigation and runtime input", "[gui][services][dialogs]") {
+ namespace fs = std::filesystem;
+ const fs::path launch{"/host"};
+ const auto location = [&](const fs::path& native) { return FileDialogDirectory::DisplayLocation(launch, native); };
+ const auto resolve = [&](const fs::path& current, const fs::path& input) { return FileDialogDirectory::RuntimePath(launch, current, input).lexically_normal(); };
+ CHECK(location(launch) == "/");
+ CHECK(location("/host/data") == "/data");
+ CHECK(resolve("/data", "/host/data") == "/host/data");
+ for (const fs::path native : {"/host/data", "/host/host", "/host/host/fixtures"}) {
+  const auto published = location(native);
+  CAPTURE(native, published);
+  CHECK(resolve(published, published) == native);
+  CHECK(resolve(published, "child") == native / "child");
+  CHECK(resolve(published, published.parent_path()) == native.parent_path());
+  CHECK(resolve(location(native / "child"), published) == native);
+ }
+ CHECK(FileDialogDirectory::DisplayLocation("/host/data", "/host/data/host") == "/data/host");
+ CHECK(FileDialogDirectory::RuntimePath("/host/data", "/data/host", "child") == "/host/data/host/child");
+ CHECK(FileDialogDirectory::RuntimePath("/tmp/work", "/tmp/work", "child") == "/tmp/work/child");
 }
 TEST_CASE("artifact diagnostic selection survives the public compiler adapter", "[gui][services]") {
  using namespace mmltk::backend::data;

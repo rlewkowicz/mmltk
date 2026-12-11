@@ -71,6 +71,7 @@ impl ApplicationModel {
         let detail = match (expected, detail) {
             (
                 ApplicationIntentEndpoint::FileDialogOpen
+                | ApplicationIntentEndpoint::FileDialogBrowse
                 | ApplicationIntentEndpoint::FileDialogStop,
                 PendingDetail::None,
             ) => PendingDetail::FileDialog(
@@ -83,6 +84,7 @@ impl ApplicationModel {
             ),
             (
                 ApplicationIntentEndpoint::FileDialogOpen
+                | ApplicationIntentEndpoint::FileDialogBrowse
                 | ApplicationIntentEndpoint::FileDialogStop,
                 _,
             ) => {
@@ -120,7 +122,9 @@ impl ApplicationModel {
                 };
                 // All correlations settle independently. Cancel can withdraw an
                 // admitted screen edit, and Stop can withdraw the entire run.
-                let supersedes = (expected == LiveStop && pending.endpoint != LiveStop)
+                let supersedes = (expected == ApplicationIntentEndpoint::FileDialogStop
+                    && pending.endpoint != expected)
+                    || (expected == LiveStop && pending.endpoint != LiveStop)
                     || matches!(
                         (expected, pending.endpoint),
                         (
@@ -197,8 +201,7 @@ impl ApplicationModel {
             return;
         };
         match pending.endpoint {
-            ApplicationIntentEndpoint::FileDialogOpen
-            | ApplicationIntentEndpoint::FileDialogStop => {
+            ApplicationIntentEndpoint::FileDialogOpen => {
                 if let PendingDetail::FileDialog(target) = pending.detail {
                     self.clear_dialog_target_if_matches(&target);
                 }
@@ -291,21 +294,6 @@ impl ApplicationModel {
             title: dialog.dialog.title.as_ref(),
         });
         Ok(())
-    }
-
-    pub fn prepare_dialog_stop(&mut self) -> Result<u64, UiError> {
-        let Some(context) = self.dialog_context.as_ref() else {
-            return Err(UiError::invalid("No file selection is active."));
-        };
-        if !self.dialog_stop_available() {
-            return Err(UiError::busy(
-                "The file selection is already stopping or has completed.",
-            ));
-        }
-        Ok(match &context.target {
-            crate::generated::FileDialogTarget::SettingsFieldTarget(target) => target.stableid,
-            crate::generated::FileDialogTarget::ModelArtifactTarget(target) => target.stableid,
-        })
     }
 
     pub fn dialog_context(&self) -> Option<DialogContext> {
@@ -567,6 +555,8 @@ mod tests {
             .begin_intent(ApplicationIntentEndpoint::FileDialogOpen)
             .unwrap();
         let terminal = FileDialogSnapshot {
+            page: None,
+            revision: 0,
             generation: 3,
             active: false,
             cancellationrequested: false,
@@ -594,6 +584,8 @@ mod tests {
 
         model.register_dialog(fact, FeatureId::Train).unwrap();
         model.file_dialog = Some(FileDialogSnapshot {
+            page: None,
+            revision: 0,
             generation: 8,
             active: true,
             cancellationrequested: false,
@@ -607,6 +599,8 @@ mod tests {
         model.reduce_event(ApplicationEvent::FileDialogFileDialogCompleted(
             crate::generated::FileDialogCompleted {
                 snapshot: FileDialogSnapshot {
+                    page: None,
+                    revision: 0,
                     generation: 7,
                     active: false,
                     cancellationrequested: false,

@@ -43,7 +43,6 @@ RUN apt-get update \
         libva2 \
         libvulkan1 \
         vulkan-validationlayers \
-        zenity \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --link --from=onnxruntime /runtime/ /

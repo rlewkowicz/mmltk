@@ -37,6 +37,7 @@ pub struct App {
     presentation: presentation::Controller,
     workspace: crate::view::router::Router,
     settings: crate::view::settings::Component,
+    picker: crate::view::file_dialog::Component,
     settings_debounce: Option<u64>,
     diagnostics: crate::view::diagnostics::Component,
     status: crate::view::status::Component,
@@ -93,6 +94,7 @@ pub fn boot() -> (App, Task<Message>) {
             presentation: presentation::Controller::default(),
             workspace: crate::view::router::Router::default(),
             settings: crate::view::settings::Component::default(),
+            picker: Default::default(),
             settings_debounce: None,
             diagnostics: crate::view::diagnostics::Component::default(),
             status: crate::view::status::Component::default(),
@@ -166,7 +168,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             task = app.on_workspace(message);
         }
-        Message::FileDialog(message) => app.on_file_dialog(message),
+        Message::FileDialog(message) => task = app.on_file_dialog(message),
         Message::Settings(message) => task = app.on_settings(message),
         Message::Status(message) => task = app.on_status(message),
         Message::Diagnostics(message) => app.diagnostics.update(message),
@@ -200,6 +202,11 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
     if previous_interaction.1 == crate::view::modal::Surface::Page && app.modal_active() {
         app.status.close();
         app.status.focus = None;
+    }
+    if matches!(app.modal_surface(), crate::view::modal::Surface::FileDialog) {
+        app.picker.observe(app.model.file_dialog.as_ref());
+    } else {
+        app.picker.observe(None);
     }
     let prediction_settings_task = app.settle_prediction_total();
     app.advance_start();
@@ -816,6 +823,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         &app.workspace,
         &app.settings,
         &app.status,
+        &app.picker,
     );
     match &app.integration {
         Some(integration) => integration.view(content, &app.model),

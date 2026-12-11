@@ -11,7 +11,6 @@
 #include "src/controller/browser/application_browser_host.h"
 #include "src/controller/shell/application_lifecycle_event.h"
 #include "src/controller/services/diagnostics/diagnostics_client.h"
-#include "src/controller/services/file_dialog/file_dialog_client.h"
 #include "src/controller/services/firefox/firefox_process_owner.h"
 #include "src/controller/services/diagnostics/runtime_diagnostics.h"
 #include "src/controller/services/settings/settings_location.h"
@@ -39,7 +38,6 @@ struct ApplicationShellConfig final {
  services::RuntimeDiagnosticDelivery diagnostic_delivery = services::RuntimeDiagnosticDelivery::BestEffort;
  bool pixel_probes = false;
  std::optional<services::VastBridgeConfig> vast_provider{};
- std::string_view file_dialog_helper{"zenity"};
  std::string_view file_dialog_launch_directory{"/host"};
  services::SettingsLocation settings_location{std::string_view{}};
  bool h2d_dataloader = true;
@@ -80,7 +78,6 @@ private:
  transport::BrowserServer browser_server_;
  browser::ApplicationBrowserHost browser_host_;
  services::VastProviderOwner provider_owner_;
- services::FileDialogClientOwner file_dialog_owner_;
  ApplicationShellConfig::PresentationConfig presentation_config_{};
  LiveNativeConfiguration live_configuration_{};
  std::unique_ptr<ApplicationSystemStorage> systems_;

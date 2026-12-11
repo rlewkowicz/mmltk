@@ -267,6 +267,8 @@ pub(crate) fn selected_model_dialog(
         .expect("generated model dialog");
     let target = crate::generated::FileDialogTarget::ModelArtifactTarget(fact.target.clone());
     crate::generated::FileDialogSnapshot {
+        page: None,
+        revision: 0,
         generation,
         active: false,
         cancellationrequested: false,

@@ -97,6 +97,8 @@ pub(crate) enum Stage {
     OpenPresets,
     Preset,
     CustomArtifact,
+    PickArtifact,
+    ConfirmArtifact,
     ArtifactSelected,
     ToggleMasks(bool),
     Enable,
@@ -208,6 +210,19 @@ impl State {
             }
             Stage::CustomArtifact if active == FeatureId::Live && settled => {
                 control(widgets, driver, "live.model.custom_weights")
+            }
+            Stage::PickArtifact => super::picker_entry(
+                widgets,
+                driver,
+                model,
+                if masks {
+                    "uniform-mask.pt"
+                } else {
+                    "screen-weights.pt"
+                },
+            ),
+            Stage::ConfirmArtifact if model.dialog_browse_available() => {
+                control(widgets, driver, "dialog.file.select")
             }
             Stage::ArtifactSelected
                 if settled
@@ -961,7 +976,9 @@ impl State {
             {
                 Stage::CustomArtifact
             }
-            Stage::CustomArtifact => Stage::ArtifactSelected,
+            Stage::CustomArtifact => Stage::PickArtifact,
+            Stage::PickArtifact => Stage::ConfirmArtifact,
+            Stage::ConfirmArtifact => Stage::ArtifactSelected,
             Stage::Tracking | Stage::Smoothing => {
                 input.width = input.width.min(input.height);
                 if stage == Stage::Tracking {

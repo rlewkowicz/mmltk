@@ -31,7 +31,6 @@ ApplicationShell::ApplicationShell(ApplicationShellConfig config)
       visual_diagnostic_target_(runtime_diagnostics_.target()),
       browser_host_(browser_server_, runtime_diagnostics_.target()),
       provider_owner_(std::move(config.vast_provider)),
-      file_dialog_owner_(config.file_dialog_helper, config.file_dialog_launch_directory),
       presentation_config_(std::move(config.presentation)),
       live_configuration_(std::move(config.live)) {
  normalize(presentation_config_);
@@ -66,7 +65,7 @@ ApplicationShell::ApplicationShell(ApplicationShellConfig config)
      .completion_acceptance = config.completion_acceptance},
    .settings_location = std::move(config.settings_location),
    .h2d_dataloader = config.h2d_dataloader,
-   .file_dialog = file_dialog_owner_.client(),
+   .file_dialog_launch_directory = config.file_dialog_launch_directory,
    .provider = provider_owner_.client(),
    .training_executable = std::move(config.training_executable),
    .runtime_diagnostics = runtime_diagnostics_.target()
@@ -182,7 +181,7 @@ void ApplicationShell::request_system_stops() noexcept {
  static_cast<void>(systems_->training().Stop({}));
  static_cast<void>(systems_->model().Stop());
  static_cast<void>(systems_->dataset().Stop());
- static_cast<void>(systems_->file_dialog().Stop());
+ systems_->file_dialog().RequestStop();
  emit_shutdown_event("shutdown.system_stops.completed");
 }
 bool ApplicationShell::join_systems() noexcept {

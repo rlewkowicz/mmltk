@@ -30,11 +30,35 @@ impl crate::generated::SettingsApplicationProjection<UiError> for ApplicationMod
 
 impl crate::generated::FileDialogApplicationProjection<UiError> for ApplicationModel {
     fn project_filedialog_snapshot(&mut self, value: FileDialogSnapshot) -> Result<(), UiError> {
+        if value.active && self.dialog_context.is_none() {
+            let title = match &value.target {
+                FileDialogTarget::SettingsFieldTarget(target) => crate::generated::FILE_DIALOGS
+                    .iter()
+                    .find(|fact| fact.stable_field_id == target.stableid)
+                    .map(|fact| fact.title),
+                FileDialogTarget::ModelArtifactTarget(target) => {
+                    crate::generated::MODEL_ARTIFACT_DIALOGS
+                        .iter()
+                        .find(|fact| fact.target == *target)
+                        .map(|fact| fact.dialog.title.as_ref())
+                }
+            }
+            .ok_or_else(|| UiError::protocol("Unknown active file picker target"))?;
+            self.dialog_context = Some(DialogContext {
+                target: value.target.clone(),
+                title,
+            });
+        }
         self.install_dialog_snapshot(value).map(|_| ())
     }
 
     fn project_filedialog_event(&mut self, event: ApplicationEvent) {
         match event {
+            ApplicationEvent::FileDialogFileDialogChanged(value) => {
+                if let Err(error) = self.install_dialog_snapshot(value.snapshot) {
+                    self.report_error(Origin::Protocol, error);
+                }
+            }
             ApplicationEvent::FileDialogFileDialogCompleted(value) => {
                 let target = value.snapshot.target.clone();
                 if let Err(error) = self.install_dialog_terminal(value.snapshot) {
@@ -70,6 +94,11 @@ impl crate::generated::FileDialogApplicationProjection<UiError> for ApplicationM
             ApplicationReply::FileDialogOpen(snapshot) => self.install_dialog_reply(
                 correlation,
                 ApplicationIntentEndpoint::FileDialogOpen,
+                snapshot,
+            ),
+            ApplicationReply::FileDialogBrowse(snapshot) => self.install_dialog_reply(
+                correlation,
+                ApplicationIntentEndpoint::FileDialogBrowse,
                 snapshot,
             ),
             ApplicationReply::FileDialogStop(snapshot) => self.install_dialog_reply(

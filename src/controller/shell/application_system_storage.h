@@ -23,7 +23,7 @@ struct ApplicationSystemConfiguration final {
  PresentationNativeConfiguration presentation{};
  services::SettingsLocation settings_location{std::string_view{}};
  bool h2d_dataloader = true;
- services::FileDialogClient file_dialog{};
+ std::filesystem::path file_dialog_launch_directory{"/host"};
  services::VastProviderClient provider{};
  std::filesystem::path training_executable{};
  services::RuntimeDiagnosticTarget runtime_diagnostics{};

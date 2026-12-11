@@ -136,6 +136,9 @@ impl App {
                         iced::widget::operation::focus_next()
                     };
                     return match (foreground, self.workspace.active()) {
+                        (modal::Surface::FileDialog, _) => {
+                            traverse.chain(reveal_focused_in(&[crate::view::file_dialog::LIST_ID]))
+                        }
                         (modal::Surface::Settings, _) => {
                             traverse.chain(reveal_focused_in(&[settings::PREFERENCES_SCROLL_ID]))
                         }

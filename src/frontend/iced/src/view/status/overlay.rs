@@ -587,6 +587,42 @@ impl Widget<AppMessage, Theme, iced::Renderer> for Host<'_> {
                 }
             }
         }
+        if self.surface == Surface::FileDialog
+            && !self.component.open
+            && !tree.state.downcast_ref::<PointerRegion>().pending_open
+            && let Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(key),
+                ..
+            }) = event
+        {
+            use iced::keyboard::key::Named;
+            let message = match key {
+                Named::Escape => Some(crate::view::file_dialog::Message::StopRequested),
+                Named::ArrowUp | Named::ArrowDown | Named::Enter => crate::view::modal::focused(
+                    &mut self.content,
+                    &mut tree.children[0],
+                    layout,
+                    renderer,
+                )
+                .filter(|id| id.to_string().starts_with("dialog.file.entry."))
+                .map(|focused| {
+                    if *key == Named::Enter {
+                        crate::view::file_dialog::Message::Activate(focused)
+                    } else {
+                        crate::view::file_dialog::Message::Step {
+                            focused,
+                            down: *key == Named::ArrowDown,
+                        }
+                    }
+                }),
+                _ => None,
+            };
+            if let Some(message) = message {
+                shell.publish(AppMessage::FileDialog(message));
+                shell.capture_event();
+                return;
+            }
+        }
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
