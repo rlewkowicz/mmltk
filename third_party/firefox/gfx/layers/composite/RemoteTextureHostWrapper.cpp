@@ -9,6 +9,7 @@
 #include "mozilla/layers/CompositorThread.h"
 #include "mozilla/layers/RemoteTextureMap.h"
 #include "mozilla/layers/WebRenderTextureHost.h"
+#include "mozilla/layers/WorkspacePresentationTexture.h"
 #include "mozilla/StaticPrefs_webgl.h"
 #include "mozilla/webrender/RenderTextureHostWrapper.h"
 #include "mozilla/webrender/RenderThread.h"
@@ -107,8 +108,12 @@ void RemoteTextureHostWrapper::MaybeCreateRenderTexture() {
   MOZ_ASSERT(mRemoteTexture->mExternalImageId.isSome());
 
   auto wrappedId = mRemoteTexture->mExternalImageId.ref();
-  RefPtr texture = MakeRefPtr<wr::RenderTextureHostWrapper>(wrappedId);
-  if (GetFlags() & TextureFlags::WORKSPACE_PRESENTATION) texture->SetWorkspaceTexture(mForPid, mTextureId.mId);
+  WorkspacePresentationTexture workspace;
+  if (GetFlags() & TextureFlags::WORKSPACE_PRESENTATION) {
+    workspace = {mForPid, mTextureId.mId};
+  }
+  RefPtr texture =
+      MakeRefPtr<wr::RenderTextureHostWrapper>(wrappedId, workspace);
   wr::RenderThread::Get()->RegisterExternalImage(mExternalImageId.ref(),
                                                  texture.forget());
   mRenderTextureCreated = true;

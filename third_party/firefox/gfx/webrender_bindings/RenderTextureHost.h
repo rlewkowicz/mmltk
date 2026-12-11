@@ -12,6 +12,7 @@
 #include "mozilla/gfx/2D.h"
 #include "mozilla/layers/LayersSurfaces.h"
 #include "mozilla/layers/OverlayInfo.h"
+#include "mozilla/layers/WorkspacePresentationTexture.h"
 #include "mozilla/RefPtr.h"
 #include "mozilla/webrender/webrender_ffi.h"
 #include "mozilla/webrender/WebRenderTypes.h"
@@ -102,7 +103,9 @@ class RenderTextureHost {
 
   virtual size_t Bytes() = 0;
 
-  virtual RenderTextureHostWrapper* AsWorkspaceTextureWrapper() { return nullptr; }
+  virtual layers::WorkspacePresentationTexture WorkspaceTexture() const {
+    return {};
+  }
   virtual RenderDXGITextureHost* AsRenderDXGITextureHost() { return nullptr; }
   virtual RenderDXGIYCbCrTextureHost* AsRenderDXGIYCbCrTextureHost() {
     return nullptr;

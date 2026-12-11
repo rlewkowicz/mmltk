@@ -303,10 +303,14 @@ class ProcessIdComparator {
   }
 };
 
-void ImageBridgeParent::WorkspacePresented(ProcessId aPid, uint64_t aTexture, uint64_t aNs, WorkspacePresentationOutcome aOutcome) {
-  if (!sImageBridgesLock) return;
+void ImageBridgeParent::WorkspacePresented(
+    WorkspacePresentationTexture aTexture, uint64_t aNs,
+    WorkspacePresentationOutcome aOutcome) {
+  if (!aTexture || !sImageBridgesLock) {
+    return;
+  }
   MonitorAutoLock lock(*sImageBridgesLock);
-  const auto actor = sImageBridges.find(aPid);
+  const auto actor = sImageBridges.find(aTexture.mProcessId);
   if (actor == sImageBridges.end()) return;
   RefPtr<ImageBridgeParent> bridge = actor->second;
   auto& pending = bridge->mWorkspacePending;
@@ -322,7 +326,8 @@ void ImageBridgeParent::WorkspacePresented(ProcessId aPid, uint64_t aTexture, ui
     pending.Clear();
     pending.AppendElement(lost);
   }
-  pending.AppendElement(WorkspacePresentationReceipt(aTexture, aNs, now, now, uint8_t(aOutcome)));
+  pending.AppendElement(WorkspacePresentationReceipt(
+      aTexture.mTextureId, aNs, now, now, uint8_t(aOutcome)));
   if (bridge->mWorkspaceDelivery) return;
   bridge->mWorkspaceDelivery = true;
   if (NS_FAILED(bridge->GetThread()->Dispatch(NS_NewRunnableFunction("SendWorkspaceReceipts", [bridge] { bridge->SendWorkspaceReceipts(); })))) {

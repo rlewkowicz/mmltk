@@ -10,6 +10,7 @@
 #include "mozilla/Atomics.h"
 #include "WaylandSurfaceLock.h"
 #include "mozilla/GRefPtr.h"
+#include "mozilla/layers/WorkspacePresentationTexture.h"
 
 struct wl_surface;
 struct wl_subsurface;
@@ -29,12 +30,9 @@ class WaylandSurface final {
 
   WaylandSurface();
 
-  uint64_t ObserveWorkspaceSwapLocked(const WaylandSurfaceLock&, int32_t aPid, uint64_t aTexture);
+  uint64_t ObserveWorkspaceSwapLocked(
+      const WaylandSurfaceLock&, layers::WorkspacePresentationTexture aTexture);
   void CancelWorkspaceSwapLocked(const WaylandSurfaceLock&, uint64_t aReceipt);
-  void SetWorkspaceBufferLocked(const WaylandSurfaceLock&, int32_t aPid, uint64_t aTexture) {
-    mWorkspacePid = aPid;
-    mWorkspaceTexture = aTexture;
-  }
   void Init(RefPtr<WaylandSurface> aRootLayer = nullptr);
 
 #ifdef MOZ_LOGGING
@@ -107,7 +105,8 @@ class WaylandSurface final {
   void RunUnmapCallback();
 
   bool AttachLocked(const WaylandSurfaceLock& aSurfaceLock,
-                    RefPtr<WaylandBuffer> aBuffer);
+                    RefPtr<WaylandBuffer> aBuffer,
+                    layers::WorkspacePresentationTexture aTexture = {});
   bool IsBufferAttached(WaylandBuffer* aBuffer);
 
   void RemoveAttachedBufferLocked(const WaylandSurfaceLock& aProofOfLock);
@@ -291,8 +290,6 @@ class WaylandSurface final {
 
   RefPtr<WaylandSurface> mParent;
 
-  int32_t mWorkspacePid{};
-  uint64_t mWorkspaceTexture{};
   wl_surface* mSurface = nullptr;
   mozilla::Atomic<bool, mozilla::Relaxed> mSurfaceNeedsCommit{false};
   bool mCommitAllowed = true;
@@ -304,6 +301,7 @@ class WaylandSurface final {
 
   AutoTArray<RefPtr<BufferTransaction>, 3> mBufferTransactions;
   uintptr_t mLatestAttachedBuffer = 0;
+  layers::WorkspacePresentationTexture mPendingWorkspaceTexture;
 
   mozilla::Atomic<bool, mozilla::Relaxed> mBufferAttached{false};
 

@@ -84,12 +84,13 @@ bool RenderCompositorNative::BeginFrame() {
   return true;
 }
 
-void RenderCompositorNative::WorkspaceTextureDrawn(int32_t aPid, uint64_t aTexture) {
+void RenderCompositorNative::WorkspaceTextureDrawn(
+    layers::WorkspacePresentationTexture aTexture) {
 #ifdef MOZ_WAYLAND
   auto* layer = mCurrentlyBoundNativeLayer ? mCurrentlyBoundNativeLayer.get() : mNativeLayerForEntireWindow.get();
   if (layer && layer->AsNativeLayerWayland()) {
     if (auto* render = layer->AsNativeLayerWayland()->AsNativeLayerWaylandRender()) {
-      render->WorkspaceTextureDrawn(aPid, aTexture);
+      render->WorkspaceTextureDrawn(aTexture);
     }
   }
 #endif

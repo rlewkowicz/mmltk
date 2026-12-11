@@ -6,6 +6,7 @@
 #define MOZILLA_GFX_RENDERCOMPOSITOR_EGL_H
 
 #include "GLTypes.h"
+#include "mozilla/layers/WorkspacePresentationTexture.h"
 #include "mozilla/webrender/RenderCompositor.h"
 
 namespace mozilla {
@@ -22,8 +23,8 @@ class RenderCompositorEGL : public RenderCompositor {
   virtual ~RenderCompositorEGL();
 
   bool BeginFrame() override;
-  void WorkspaceTextureDrawn(int32_t aPid, uint64_t aTexture) override {
-    mWorkspacePid = aPid;
+  void WorkspaceTextureDrawn(
+      layers::WorkspacePresentationTexture aTexture) override {
     mWorkspaceTexture = aTexture;
   }
   RenderedFrameId EndFrame(const nsTArray<DeviceIntRect>& aDirtyRects) final;
@@ -60,8 +61,7 @@ class RenderCompositorEGL : public RenderCompositor {
 
   bool mHandlingNewSurfaceError = false;
 
-  int32_t mWorkspacePid{};
-  uint64_t mWorkspaceTexture{};
+  layers::WorkspacePresentationTexture mWorkspaceTexture;
   RefPtr<layers::Fence> mReleaseFence;
 };
 

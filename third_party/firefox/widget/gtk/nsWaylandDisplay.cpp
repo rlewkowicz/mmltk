@@ -459,22 +459,24 @@ void nsWaylandDisplay::CancelWorkspaceReceipt(uint64_t aReceipt) {
   MutexAutoLock lock(mPresentationMutex);
   for (auto& entry : mWorkspaceFeedback) {
     if (entry.receipt == aReceipt) {
-      layers::ImageBridgeParent::WorkspacePresented(entry.pid, entry.texture, 0, layers::WorkspacePresentationOutcome::Unmatched);
-      entry.texture = 0;
+      layers::ImageBridgeParent::WorkspacePresented(
+          entry.texture, 0, layers::WorkspacePresentationOutcome::Unmatched);
+      entry.texture = {};
       break;
     }
   }
 }
 
-uint64_t nsWaylandDisplay::ObserveWorkspaceCommit(wl_surface* aSurface, int32_t aPid, uint64_t aTexture) {
-  if (!aTexture || !aPid) return 0;
+uint64_t nsWaylandDisplay::ObserveWorkspaceCommit(
+    wl_surface* aSurface, layers::WorkspacePresentationTexture aTexture) {
+  if (!aTexture) return 0;
   MutexAutoLock lock(mPresentationMutex);
   if (mPresentation) {
     for (auto& entry : mWorkspaceFeedback) {
       if (entry.feedback) continue;
       auto* feedback = wp_presentation_feedback(mPresentation, aSurface);
       if (!feedback) break;
-      entry = {this, feedback, aPid, aTexture, ++mNextReceipt};
+      entry = {this, feedback, aTexture, ++mNextReceipt};
       static const struct wp_presentation_feedback_listener listener{
         [](void*, struct wp_presentation_feedback*, wl_output*) {},
         [](void* data, struct wp_presentation_feedback*, uint32_t hi, uint32_t lo, uint32_t nsec,
@@ -490,7 +492,8 @@ uint64_t nsWaylandDisplay::ObserveWorkspaceCommit(wl_surface* aSurface, int32_t 
       return entry.receipt;
     }
   }
-  layers::ImageBridgeParent::WorkspacePresented(aPid, aTexture, 0, layers::WorkspacePresentationOutcome::Unmatched);
+  layers::ImageBridgeParent::WorkspacePresented(
+      aTexture, 0, layers::WorkspacePresentationOutcome::Unmatched);
   return 0;
 }
 
@@ -507,7 +510,9 @@ void nsWaylandDisplay::CompleteWorkspaceFeedback(WorkspaceFeedback& aEntry, uint
       quality = (aFlags & hardware) == hardware ? layers::WorkspacePresentationOutcome::Presented : layers::WorkspacePresentationOutcome::Estimated;
     }
   }
-  if (aEntry.texture) layers::ImageBridgeParent::WorkspacePresented(aEntry.pid, aEntry.texture, ns, quality);
+  if (aEntry.texture) {
+    layers::ImageBridgeParent::WorkspacePresented(aEntry.texture, ns, quality);
+  }
   wp_presentation_feedback_destroy(aEntry.feedback);
   aEntry = {};
 }

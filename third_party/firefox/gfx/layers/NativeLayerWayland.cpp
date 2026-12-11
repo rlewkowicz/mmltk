@@ -20,7 +20,7 @@
 #include "mozilla/StaticPrefs_widget.h"
 #include "mozilla/webrender/RenderThread.h"
 #include "mozilla/webrender/RenderDMABUFTextureHost.h"
-#include "mozilla/webrender/RenderTextureHostWrapper.h"
+#include "mozilla/webrender/RenderTextureHost.h"
 #include "mozilla/layers/ImageBridgeParent.h"
 #include "mozilla/widget/WaylandSurface.h"
 #include "mozilla/StaticPrefs_widget.h"
@@ -1133,8 +1133,7 @@ RefPtr<DrawTarget> NativeLayerWaylandRender::NextSurfaceAsDrawTarget(
   mDirtyRegion = aUpdateRegion;
 
   MOZ_DIAGNOSTIC_ASSERT(!mInProgressBuffer);
-  mDrawnWorkspacePid = 0;
-  mDrawnWorkspaceTexture = 0;
+  mDrawnWorkspaceTexture = {};
   if (mFrontBuffer && !mFrontBuffer->IsAttached(lock)) {
     LOGVERBOSE(
         "NativeLayerWaylandRender::NextSurfaceAsDrawTarget(): use front buffer "
@@ -1184,8 +1183,7 @@ Maybe<GLuint> NativeLayerWaylandRender::NextSurfaceAsFramebuffer(
   mDirtyRegion = IntRegion(aUpdateRegion);
 
   MOZ_DIAGNOSTIC_ASSERT(!mInProgressBuffer);
-  mDrawnWorkspacePid = 0;
-  mDrawnWorkspaceTexture = 0;
+  mDrawnWorkspaceTexture = {};
   if (mFrontBuffer && !mFrontBuffer->IsAttached(lock)) {
     LOGVERBOSE(
         "NativeLayerWaylandRender::NextSurfaceAsFramebuffer(): use front "
@@ -1275,10 +1273,10 @@ void NativeLayerWaylandRender::ReadBackFrontBuffer(
   }
 }
 
-void NativeLayerWaylandRender::WorkspaceTextureDrawn(int32_t aPid, uint64_t aTexture) {
+void NativeLayerWaylandRender::WorkspaceTextureDrawn(
+    WorkspacePresentationTexture aTexture) {
   WaylandSurfaceLock lock(mSurface, true);
   if (mInProgressBuffer) {
-    mDrawnWorkspacePid = aPid;
     mDrawnWorkspaceTexture = aTexture;
   }
 }
@@ -1299,9 +1297,7 @@ bool NativeLayerWaylandRender::CommitFrontBufferToScreenLocked(
     buffer->GetSurface()->FenceWait();
   }
 
-  if (mSurface->AttachLocked(aProofOfLock, mFrontBuffer)) {
-    mSurface->SetWorkspaceBufferLocked(aProofOfLock, mFrontWorkspacePid, mFrontWorkspaceTexture);
-  }
+  mSurface->AttachLocked(aProofOfLock, mFrontBuffer, mFrontWorkspaceTexture);
   return true;
 }
 
@@ -1316,7 +1312,6 @@ void NativeLayerWaylandRender::NotifySurfaceReady() {
 
   MOZ_DIAGNOSTIC_ASSERT(!mFrontBuffer);
   mFrontBuffer = std::move(mInProgressBuffer);
-  mFrontWorkspacePid = mDrawnWorkspacePid;
   mFrontWorkspaceTexture = mDrawnWorkspaceTexture;
   if (mSurfacePoolHandle->gl()) {
     auto* buffer = mFrontBuffer->AsWaylandBufferDMABUF();
@@ -1404,17 +1399,14 @@ void NativeLayerWaylandExternal::AttachExternalImage(
 
   mState.mMutatedFrontBuffer =
       (!mTextureHost || mTextureHost->GetSurface() != texture->GetSurface());
-  auto* wrapper = aExternalImage->AsWorkspaceTextureWrapper();
+  if (auto unmatched = mFrontWorkspaceTexture.AssociateExternalBuffer(
+          mState.mMutatedFrontBuffer, aExternalImage->WorkspaceTexture())) {
+    ImageBridgeParent::WorkspacePresented(
+        unmatched, 0, WorkspacePresentationOutcome::Unmatched);
+  }
   if (!mState.mMutatedFrontBuffer) {
-    if (wrapper && wrapper->WorkspaceTexture() != mWorkspaceTexture) {
-      ImageBridgeParent::WorkspacePresented(wrapper->WorkspacePid(), wrapper->WorkspaceTexture(), 0, WorkspacePresentationOutcome::Unmatched);
-      mWorkspacePid = 0;
-      mWorkspaceTexture = 0;
-    }
     return;
   }
-  mWorkspacePid = wrapper ? wrapper->WorkspacePid() : 0;
-  mWorkspaceTexture = wrapper ? wrapper->WorkspaceTexture() : 0;
   mTextureHost = texture;
 
   auto surface = mTextureHost->GetSurface();
@@ -1438,6 +1430,7 @@ void NativeLayerWaylandExternal::DiscardBackbuffersLocked(
 
   mTextureHost = nullptr;
   mFrontBuffer = nullptr;
+  mFrontWorkspaceTexture = {};
 }
 
 RefPtr<DrawTarget> NativeLayerWaylandExternal::NextSurfaceAsDrawTarget(
@@ -1465,9 +1458,7 @@ bool NativeLayerWaylandExternal::CommitFrontBufferToScreenLocked(
     const WaylandSurfaceLock& aProofOfLock) {
   LOG("NativeLayerWaylandExternal::CommitFrontBufferToScreenLocked()");
   mSurface->InvalidateLocked(aProofOfLock);
-  if (mSurface->AttachLocked(aProofOfLock, mFrontBuffer)) {
-    mSurface->SetWorkspaceBufferLocked(aProofOfLock, mWorkspacePid, mWorkspaceTexture);
-  }
+  mSurface->AttachLocked(aProofOfLock, mFrontBuffer, mFrontWorkspaceTexture);
   return true;
 }
 

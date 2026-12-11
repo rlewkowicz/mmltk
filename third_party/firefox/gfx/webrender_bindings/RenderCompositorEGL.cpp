@@ -87,7 +87,7 @@ RenderCompositorEGL::~RenderCompositorEGL() {
 
 bool RenderCompositorEGL::BeginFrame() {
   LOG("RenderCompositorEGL::BeginFrame()");
-  mWorkspaceTexture = 0;
+  mWorkspaceTexture = {};
   if (kIsLinux && mEGLSurface == EGL_NO_SURFACE) {
     gfxCriticalNote
         << "We don't have EGLSurface to draw into. Called too early?";
@@ -143,8 +143,11 @@ RenderedFrameId RenderCompositorEGL::EndFrame(
   }
   if (lock && mWorkspaceTexture) {
     if (auto* surface = lock->GetWaylandSurface()) {
-      const auto receipt = surface->ObserveWorkspaceSwapLocked(*lock, mWorkspacePid, mWorkspaceTexture);
-      if (!gl()->SwapBuffers()) surface->CancelWorkspaceSwapLocked(*lock, receipt);
+      const auto receipt =
+          surface->ObserveWorkspaceSwapLocked(*lock, mWorkspaceTexture);
+      if (!gl()->SwapBuffers()) {
+        surface->CancelWorkspaceSwapLocked(*lock, receipt);
+      }
       return frameId;
     }
   }

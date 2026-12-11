@@ -537,7 +537,6 @@ void WaylandSurface::UnmapLocked(WaylandSurfaceLock& aSurfaceLock) {
   if (!mIsMapped) {
     return;
   }
-  mWorkspaceTexture = 0;
   mIsMapped = false;
   mIsVisible = false;
 
@@ -574,9 +573,13 @@ void WaylandSurface::UnmapLocked(WaylandSurfaceLock& aSurfaceLock) {
                            &listener, this);
 }
 
-uint64_t WaylandSurface::ObserveWorkspaceSwapLocked(const WaylandSurfaceLock& aLock, int32_t aPid, uint64_t aTexture) {
+uint64_t WaylandSurface::ObserveWorkspaceSwapLocked(
+    const WaylandSurfaceLock& aLock,
+    layers::WorkspacePresentationTexture aTexture) {
   MOZ_DIAGNOSTIC_ASSERT(&aLock == mSurfaceLock);
-  return mSurface ? WaylandDisplayGet()->ObserveWorkspaceCommit(mSurface, aPid, aTexture) : 0;
+  return mSurface
+             ? WaylandDisplayGet()->ObserveWorkspaceCommit(mSurface, aTexture)
+             : 0;
 }
 void WaylandSurface::CancelWorkspaceSwapLocked(const WaylandSurfaceLock& aLock, uint64_t aReceipt) {
   MOZ_DIAGNOSTIC_ASSERT(&aLock == mSurfaceLock);
@@ -600,9 +603,10 @@ void WaylandSurface::Commit(WaylandSurfaceLock* aProofOfLock, bool aForceCommit,
       mParent->ForceCommit();
     }
     mSurfaceNeedsCommit = false;
-    if (mWorkspaceTexture) {
-      WaylandDisplayGet()->ObserveWorkspaceCommit(mSurface, mWorkspacePid, mWorkspaceTexture);
-      mWorkspaceTexture = 0;
+    if (mPendingWorkspaceTexture) {
+      WaylandDisplayGet()->ObserveWorkspaceCommit(mSurface,
+                                                 mPendingWorkspaceTexture);
+      mPendingWorkspaceTexture = {};
     }
     wl_surface_commit(mSurface);
     if (aForceDisplayFlush) {
@@ -1280,8 +1284,9 @@ bool WaylandSurface::IsBufferAttached(WaylandBuffer* aBuffer) {
          mBufferAttached;
 }
 
-bool WaylandSurface::AttachLocked(const WaylandSurfaceLock& aSurfaceLock,
-                                  RefPtr<WaylandBuffer> aBuffer) {
+bool WaylandSurface::AttachLocked(
+    const WaylandSurfaceLock& aSurfaceLock, RefPtr<WaylandBuffer> aBuffer,
+    layers::WorkspacePresentationTexture aTexture) {
   MOZ_DIAGNOSTIC_ASSERT(&aSurfaceLock == mSurfaceLock);
 
   auto scale = GetScale();
@@ -1313,9 +1318,9 @@ bool WaylandSurface::AttachLocked(const WaylandSurfaceLock& aSurfaceLock,
     return false;
   }
 
-  mWorkspaceTexture = 0;
   wl_surface_attach(mSurface, transaction->BufferBorrowLocked(aSurfaceLock), 0,
                     0);
+  mPendingWorkspaceTexture = aTexture;
   mLatestAttachedBuffer = reinterpret_cast<uintptr_t>(aBuffer.get());
   mSurfaceNeedsCommit = true;
   mBufferAttached = true;
@@ -1328,8 +1333,8 @@ void WaylandSurface::RemoveAttachedBufferLocked(
 
   LOGWAYLAND("WaylandSurface::RemoveAttachedBufferLocked()");
 
-  mWorkspaceTexture = 0;
   wl_surface_attach(mSurface, nullptr, 0, 0);
+  mPendingWorkspaceTexture = {};
   mLatestAttachedBuffer = 0;
   mSurfaceNeedsCommit = true;
   mBufferAttached = false;

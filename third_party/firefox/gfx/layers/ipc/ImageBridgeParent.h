@@ -13,6 +13,7 @@
 #include "mozilla/layers/CompositorThread.h"
 #include "mozilla/layers/CompositorTypes.h"
 #include "mozilla/layers/PImageBridgeParent.h"
+#include "mozilla/layers/WorkspacePresentationTexture.h"
 #include "nsISupportsImpl.h"
 #include "nsTArray.h"  // for nsTArray
 
@@ -93,7 +94,9 @@ class ImageBridgeParent final : public PImageBridgeParent,
 
   static already_AddRefed<ImageBridgeParent> GetInstance(ProcessId aId);
 
-  static void WorkspacePresented(ProcessId aPid, uint64_t aTexture, uint64_t aNs, WorkspacePresentationOutcome aOutcome);
+  static void WorkspacePresented(WorkspacePresentationTexture aTexture,
+                                 uint64_t aNs,
+                                 WorkspacePresentationOutcome aOutcome);
   mozilla::ipc::IPCResult RecvWorkspaceReceiptsConsumed();
   static bool NotifyImageComposites(
       nsTArray<ImageCompositeNotificationInfo>& aNotifications);

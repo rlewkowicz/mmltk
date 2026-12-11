@@ -8,6 +8,7 @@
 #include "mozilla/RefPtr.h"
 #include "mozilla/UniquePtr.h"
 #include "mozilla/layers/Fence.h"
+#include "mozilla/layers/WorkspacePresentationTexture.h"
 #include "mozilla/webrender/WebRenderTypes.h"
 #include "Units.h"
 
@@ -75,7 +76,7 @@ class RenderCompositor {
     return layers::WebRenderCompositor::DRAW;
   }
 
-  virtual void WorkspaceTextureDrawn(int32_t, uint64_t) {}
+  virtual void WorkspaceTextureDrawn(layers::WorkspacePresentationTexture) {}
 
   virtual bool SupportsExternalBufferTextures() const { return false; }
 

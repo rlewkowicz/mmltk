@@ -72,6 +72,7 @@
 #include <utility>
 #include "src/test_support/async_test_utils.hpp"
 #include "third_party/firefox/dom/webgpu/WorkspacePresentationFrames.h"
+#include "third_party/firefox/gfx/layers/WorkspacePresentationTexture.h"
 #include "src/backend/media/live/detail/live_output_callback_lifetime.h"
 #include "src/backend/media/live/detail/live_physical_retirement.h"
 #include "src/backend/media/live/detail/live_slot_state.h"
@@ -1348,6 +1349,39 @@ TEST_CASE("Coalesced canvas candidates preserve measured presentation until an a
  physical(140, 4*ms);
  CHECK(timing.screen.samples == 1);
  CHECK_FALSE(timing.screen_window_incomplete);
+ SECTION("Reattaching a retained DMA-BUF preserves its exact workspace texture") {
+  using Texture = mozilla::layers::WorkspacePresentationTexture;
+  constexpr Texture selected{42, 140};
+  Texture retained;
+  REQUIRE_FALSE(retained.AssociateExternalBuffer(true, selected));
+  REQUIRE_FALSE(retained.AssociateExternalBuffer(false, selected));
+  REQUIRE(retained == selected);
+
+  // Reattaching the retained surface reports a new physical time for the
+  // same canvas frame, without adding another source sample.
+  physical(retained.mTextureId, 5*ms);
+  CHECK_FALSE(frames.Observe(selected.mTextureId, 5*ms));
+  CHECK(timing.screen.samples == 1);
+  CHECK(timing.display_frames_behind == 0);
+
+  constexpr Texture other_process{73, selected.mTextureId};
+  SECTION("The same texture number in a different process is unmatched") {
+   REQUIRE(retained.AssociateExternalBuffer(false, other_process) == other_process);
+  }
+  SECTION("A different texture number in the same process is unmatched") {
+   constexpr Texture other_texture{selected.mProcessId, 141};
+   REQUIRE(retained.AssociateExternalBuffer(false, other_texture) == other_texture);
+  }
+  SECTION("An unmarked wrapper clears the retained association") {
+   REQUIRE_FALSE(retained.AssociateExternalBuffer(false, {}));
+  }
+  CHECK(retained == Texture{});
+  CHECK_FALSE(frames.Observe(retained.mTextureId, 6*ms));
+  REQUIRE(retained.AssociateExternalBuffer(false, selected) == selected);
+  CHECK(retained == Texture{});
+  REQUIRE_FALSE(retained.AssociateExternalBuffer(true, other_process));
+  CHECK(retained == other_process);
+ }
  SECTION("Candidate-only teardown retires current proof while keeping history") {
   frames.Remember({141, 4, 8, 2, 1});
   const auto retired = frames.Retire();

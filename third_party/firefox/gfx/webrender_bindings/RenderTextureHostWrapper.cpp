@@ -12,8 +12,9 @@ namespace mozilla {
 namespace wr {
 
 RenderTextureHostWrapper::RenderTextureHostWrapper(
-    ExternalImageId aExternalImageId)
-    : mExternalImageId(aExternalImageId) {
+    ExternalImageId aExternalImageId,
+    layers::WorkspacePresentationTexture aWorkspaceTexture)
+    : mWorkspaceTexture(aWorkspaceTexture), mExternalImageId(aExternalImageId) {
   MOZ_COUNT_CTOR_INHERITED(RenderTextureHostWrapper, RenderTextureHost);
   EnsureTextureHost();
 }

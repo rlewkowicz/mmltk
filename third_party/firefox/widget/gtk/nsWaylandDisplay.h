@@ -30,6 +30,7 @@
 #include <gbm.h>
 #include <array>
 #include "mozilla/Mutex.h"
+#include "mozilla/layers/WorkspacePresentationTexture.h"
 #include "mozilla/widget/presentation-time-client-protocol.h"
 
 using GdkMonitor = struct _GdkMonitor;
@@ -116,7 +117,8 @@ class nsWaylandDisplay {
   void SetPointerGestures(zwp_pointer_gestures_v1* aPointerGestures);
   void BindPresentation(wp_presentation* aPresentation);
   void CancelWorkspaceReceipt(uint64_t aReceipt);
-  uint64_t ObserveWorkspaceCommit(wl_surface* aSurface, int32_t aPid, uint64_t aTexture);
+  uint64_t ObserveWorkspaceCommit(
+      wl_surface* aSurface, layers::WorkspacePresentationTexture aTexture);
   void SetDmabuf(zwp_linux_dmabuf_v1* aDmabufFeedback, int aVersion);
   void SetXdgActivation(xdg_activation_v1* aXdgActivation);
   void SetAppMenuManager(org_kde_kwin_appmenu_manager* appMenuManager);
@@ -217,8 +219,8 @@ class nsWaylandDisplay {
   struct WorkspaceFeedback {
     nsWaylandDisplay* display{};
     struct wp_presentation_feedback* feedback{};
-    int32_t pid{};
-    uint64_t texture{}, receipt{};
+    layers::WorkspacePresentationTexture texture;
+    uint64_t receipt{};
   };
   Mutex mPresentationMutex{"Wayland presentation feedback"};
   wp_presentation* mPresentation{};

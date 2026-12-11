@@ -6,6 +6,7 @@
 #define MOZILLA_GFX_RENDERTEXTUREHOSTWRAPPER_H
 
 #include "RenderTextureHost.h"
+#include "mozilla/layers/WorkspacePresentationTexture.h"
 
 namespace mozilla {
 
@@ -13,7 +14,9 @@ namespace wr {
 
 class RenderTextureHostWrapper final : public RenderTextureHost {
  public:
-  explicit RenderTextureHostWrapper(ExternalImageId aExternalImageId);
+  explicit RenderTextureHostWrapper(
+      ExternalImageId aExternalImageId,
+      layers::WorkspacePresentationTexture aWorkspaceTexture = {});
 
   wr::WrExternalImage Lock(uint8_t aChannelIndex, gl::GLContext* aGL) override;
   void Unlock() override;
@@ -45,13 +48,12 @@ class RenderTextureHostWrapper final : public RenderTextureHost {
 
   size_t Bytes() override { return 0; }
 
-  RenderTextureHostWrapper* AsWorkspaceTextureWrapper() override { return mWorkspaceTexture ? this : nullptr; }
-  void SetWorkspaceTexture(int32_t aPid, uint64_t aTexture) { mWorkspacePid = aPid; mWorkspaceTexture = aTexture; }
-  int32_t WorkspacePid() const { return mWorkspacePid; }
-  uint64_t WorkspaceTexture() const { return mWorkspaceTexture; }
+  layers::WorkspacePresentationTexture WorkspaceTexture() const override {
+    return mWorkspaceTexture;
+  }
+
  private:
-  int32_t mWorkspacePid{};
-  uint64_t mWorkspaceTexture{};
+  const layers::WorkspacePresentationTexture mWorkspaceTexture;
   ~RenderTextureHostWrapper() override;
 
   void EnsureTextureHost() const;
