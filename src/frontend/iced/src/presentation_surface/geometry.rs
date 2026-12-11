@@ -883,19 +883,22 @@ mod tests {
         let before = viewport
             .sample(bounds, cursor, surface, Placement::Contain, false)
             .unwrap();
-        assert!(
-            viewport
-                .update::<()>(
-                    &wheel(8.0),
-                    bounds,
-                    cursor,
-                    surface,
-                    Placement::Contain,
-                    None
-                )
-                .is_none()
-        );
-        assert_eq!(viewport.zoom, 1.0);
+        let assert_plain_wheel_ignored = |viewport: &mut ViewportOwner, surface| {
+            assert!(
+                viewport
+                    .update::<()>(
+                        &wheel(8.0),
+                        bounds,
+                        cursor,
+                        surface,
+                        Placement::Contain,
+                        None,
+                    )
+                    .is_none()
+            );
+            assert_eq!(viewport.zoom, 1.0);
+        };
+        assert_plain_wheel_ignored(&mut viewport, surface);
         let control = Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
             iced::keyboard::Modifiers::CTRL,
         ));
@@ -965,19 +968,7 @@ mod tests {
             Placement::Contain,
             None,
         );
-        assert!(
-            viewport
-                .update::<()>(
-                    &wheel(8.0),
-                    bounds,
-                    cursor,
-                    surface,
-                    Placement::Contain,
-                    None
-                )
-                .is_none()
-        );
-        assert_eq!(viewport.zoom, 1.0);
+        assert_plain_wheel_ignored(&mut viewport, surface);
         for mutation in 0..4 {
             viewport.zoom = 2.0;
             let mut changed = capture.clone();

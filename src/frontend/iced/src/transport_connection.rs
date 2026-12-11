@@ -465,6 +465,16 @@ pub(crate) struct Capture {
 }
 #[cfg(test)]
 impl Connection {
+    pub(crate) fn capture_output(&self, output: &mut Vec<Vec<u8>>) -> Result<bool, String> {
+        self.flush(
+            || 4,
+            |bytes| {
+                output.push(bytes.to_vec());
+                Ok(())
+            },
+        )
+    }
+
     pub(crate) fn test_channel() -> (Self, Capture) {
         Self::test_channel_with_epoch(1)
     }
@@ -696,15 +706,7 @@ mod tests {
             }
         }
         let mut actual = Vec::new();
-        connection
-            .flush(
-                || 4,
-                |bytes| {
-                    actual.push(bytes.to_vec());
-                    Ok(())
-                },
-            )
-            .unwrap();
+        connection.capture_output(&mut actual).unwrap();
         assert!(actual.is_empty());
         connection
             .observe(&crate::protocol::ServerRecord::Bootstrap(
@@ -715,15 +717,7 @@ mod tests {
                 },
             ))
             .unwrap();
-        connection
-            .flush(
-                || 4,
-                |bytes| {
-                    actual.push(bytes.to_vec());
-                    Ok(())
-                },
-            )
-            .unwrap();
+        connection.capture_output(&mut actual).unwrap();
         assert_eq!(actual, expected);
         // Established connections keep the same reusable FIFO and encoder.
         let mut mouse =
@@ -737,15 +731,7 @@ mod tests {
                 .encode()
                 .unwrap(),
         );
-        connection
-            .flush(
-                || 4,
-                |bytes| {
-                    actual.push(bytes.to_vec());
-                    Ok(())
-                },
-            )
-            .unwrap();
+        connection.capture_output(&mut actual).unwrap();
         assert_eq!(actual, expected);
     }
 
@@ -763,16 +749,7 @@ mod tests {
             Err(OutboundSendError::Closed)
         );
         let mut old_records = Vec::new();
-        assert!(
-            old.flush(
-                || 4,
-                |bytes| {
-                    old_records.push(bytes.to_vec());
-                    Ok(())
-                }
-            )
-            .is_err()
-        );
+        assert!(old.capture_output(&mut old_records).is_err());
         assert!(old_records.is_empty());
 
         let (sender, _new_receiver) = mpsc::channel(1);
@@ -793,15 +770,7 @@ mod tests {
         replacement.observe(&bootstrap(8)).unwrap();
         assert!(replacement.observe(&bootstrap(9)).is_err());
         let mut actual = Vec::new();
-        replacement
-            .flush(
-                || 4,
-                |bytes| {
-                    actual.push(bytes.to_vec());
-                    Ok(())
-                },
-            )
-            .unwrap();
+        replacement.capture_output(&mut actual).unwrap();
         mouse.peerepoch = 8;
         assert_eq!(
             actual,

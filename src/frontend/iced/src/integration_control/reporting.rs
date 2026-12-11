@@ -1910,15 +1910,7 @@ mod tests {
         };
         let mut wire = Vec::new();
         driver.publish_control(&mut connection);
-        connection
-            .flush(
-                || 4,
-                |bytes| {
-                    wire.push(bytes.to_vec());
-                    Ok(())
-                },
-            )
-            .unwrap();
+        connection.capture_output(&mut wire).unwrap();
         assert_eq!(
             wire,
             vec![expected(IntegrationControlKind::Progress, 5, 0, "")]
@@ -1937,15 +1929,7 @@ mod tests {
             mouse.documentepoch = 1;
             connection.send_workspace_mouse(mouse).unwrap();
         }
-        connection
-            .flush(
-                || 4,
-                |bytes| {
-                    wire.push(bytes.to_vec());
-                    Ok(())
-                },
-            )
-            .unwrap();
+        connection.capture_output(&mut wire).unwrap();
         assert_eq!(wire.len(), sample_count + 1);
         assert_eq!(
             wire.last().unwrap(),
@@ -1955,15 +1939,7 @@ mod tests {
         assert!(connection.integration_pressure_settled());
         wire.clear();
         driver.publish_control(&mut connection);
-        connection
-            .flush(
-                || 4,
-                |bytes| {
-                    wire.push(bytes.to_vec());
-                    Ok(())
-                },
-            )
-            .unwrap();
+        connection.capture_output(&mut wire).unwrap();
         assert_eq!(
             wire,
             vec![expected(IntegrationControlKind::Settled, 10, 0, "")]
@@ -1974,15 +1950,7 @@ mod tests {
         assert_eq!(driver.driver.failure_line, failure_line);
         driver.publish_control(&mut connection);
         wire.clear();
-        connection
-            .flush(
-                || 4,
-                |bytes| {
-                    wire.push(bytes.to_vec());
-                    Ok(())
-                },
-            )
-            .unwrap();
+        connection.capture_output(&mut wire).unwrap();
         assert_eq!(
             wire,
             vec![expected(

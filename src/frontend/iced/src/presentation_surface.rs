@@ -393,15 +393,7 @@ mod redraw_tests {
             .encode()
             .unwrap();
         let mut output = Vec::new();
-        connection
-            .flush(
-                || 4,
-                |bytes| {
-                    output.push(bytes.to_vec());
-                    Ok(())
-                },
-            )
-            .unwrap();
+        connection.capture_output(&mut output).unwrap();
         assert_eq!(output, vec![expected]);
         program.update(&mut state, &redraw, bounds, cursor);
         connection

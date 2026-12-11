@@ -965,8 +965,8 @@ impl Widget<Message, Theme, iced::Renderer> for DetailText<'_> {
         operation: &mut dyn widget::Operation,
     ) {
         self.content
-            // CLEANUP-IGNORE: Required operate forwarding borders an update signature; text selection and button animation are different behaviors.
             .as_widget_mut()
+            // CLEANUP-IGNORE: Required operate forwarding borders an update signature; text selection and button animation are different behaviors.
             .operate(&mut tree.children[0], layout, renderer, operation);
     }
     // CLEANUP-IGNORE: Iced fixes this update signature; DetailText's selection and focus behavior differs from StatusText.

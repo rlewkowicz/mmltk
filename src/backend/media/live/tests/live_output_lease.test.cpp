@@ -1202,6 +1202,11 @@ TEST_CASE("TTD preserves delayed distinct sources, physical display order and su
   CHECK(facts.timing.screen_window_incomplete);
  }
  SECTION("Raw and analyzed receipts span intervals and preserve the displayed source across a processing reset") {
+  const auto check_post_only_sample = [&](double elapsed_ms) {
+   CHECK(facts.timing.source_to_product.samples == 0);
+   CHECK(facts.timing.post.samples == 1);
+   CHECK(facts.timing.post.latest_ms == elapsed_ms);
+  };
   const capture::SourceArrival source{3, 8, ms};
   display.committed({source, 1, 3 * ms});
   REQUIRE(receive(1, 41, 6, LivePresentationStatus::Estimated));
@@ -1213,9 +1218,7 @@ TEST_CASE("TTD preserves delayed distinct sources, physical display order and su
   facts.timing.window_end_ns = interval + period;
   display.committed({source, 2, interval + 7 * ms, 4}, interval + 5 * ms);
   REQUIRE(receive(2, 42, 8, LivePresentationStatus::Presented));
-  CHECK(facts.timing.source_to_product.samples == 0);
-  CHECK(facts.timing.post.samples == 1);
-  CHECK(facts.timing.post.latest_ms == 2);
+  check_post_only_sample(2);
   CHECK(facts.timing.screen.samples == 0);
   CHECK(facts.timing.source_to_display.samples == 0);
   CHECK(facts.timing.displayed_model_generation == 4);
@@ -1250,9 +1253,7 @@ TEST_CASE("TTD preserves delayed distinct sources, physical display order and su
   // A new processing result for the same capture source can supply D1 and S again.
   display.committed({source, 4, interval + 9 * ms, 5}, interval + 5 * ms);
   REQUIRE(receive(4, 46, 13, LivePresentationStatus::Presented));
-  CHECK(facts.timing.source_to_product.samples == 0);
-  CHECK(facts.timing.post.samples == 1);
-  CHECK(facts.timing.post.latest_ms == 4);
+  check_post_only_sample(4);
   CHECK(facts.timing.screen.samples == 1);
   CHECK(facts.timing.screen.latest_ms == 4);
   CHECK_FALSE(facts.timing.screen.latest_estimated);

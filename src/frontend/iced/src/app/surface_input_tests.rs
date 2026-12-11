@@ -1545,13 +1545,7 @@ fn cover_settles_the_scale_slider_and_cancels_the_live_pointer_and_pan_once() {
         app.connection
             .as_ref()
             .unwrap()
-            .flush(
-                || 4,
-                |bytes| {
-                    output.push(bytes.to_vec());
-                    Ok(())
-                },
-            )
+            .capture_output(&mut output)
             .unwrap();
         output
     };

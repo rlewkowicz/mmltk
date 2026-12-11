@@ -2767,15 +2767,7 @@ mod tests {
                 .has_pending(ApplicationIntentEndpoint::LiveApplyCrop)
         );
         let mut sent = Vec::new();
-        replacement
-            .flush(
-                || 4,
-                |bytes| {
-                    sent.push(bytes.to_vec());
-                    Ok(())
-                },
-            )
-            .unwrap();
+        replacement.capture_output(&mut sent).unwrap();
         assert_eq!(sent.len(), 1);
         let envelope = crate::protocol::decode_envelope(&sent[0]).unwrap();
         let correlation = envelope

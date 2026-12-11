@@ -1590,18 +1590,22 @@ pub(crate) mod tests {
         };
         model.workflow.training.as_mut().unwrap().sources.catalog = catalog;
         component.rebase(&model, true);
-        assert_eq!(
-            component.charts[kind as usize]
-                .plot
-                .point_position(iced_plot::PointId {
-                    series_id,
-                    point_index: 0
-                }),
-            Some([1.0, 0.001])
-        );
-        assert!(input.frame(&mut component, true, away).is_empty());
-        input.click(&mut component, first);
-        assert_eq!(input.frame(&mut component, true, away), picked);
+        let assert_source_change_retires_pick =
+            |component: &mut Component, input: &mut DashboardInput| {
+                assert_eq!(
+                    component.charts[kind as usize]
+                        .plot
+                        .point_position(iced_plot::PointId {
+                            series_id,
+                            point_index: 0,
+                        }),
+                    Some([1.0, 0.001]),
+                );
+                assert!(input.frame(component, true, away).is_empty());
+                input.click(component, first);
+                assert_eq!(input.frame(component, true, away), picked);
+            };
+        assert_source_change_retires_pick(&mut component, &mut input);
 
         // The selected saved run publishes exactly the live run's three points.
         let mut replay = dashboard_records(false);
@@ -1622,18 +1626,7 @@ pub(crate) mod tests {
         assert!(input.frame(&mut component, false, away).is_empty());
         component.rebase(&model, false);
         component.rebase(&model, true);
-        assert_eq!(
-            component.charts[kind as usize]
-                .plot
-                .point_position(iced_plot::PointId {
-                    series_id,
-                    point_index: 0
-                }),
-            Some([1.0, 0.001])
-        );
-        assert!(input.frame(&mut component, true, away).is_empty());
-        input.click(&mut component, first);
-        assert_eq!(input.frame(&mut component, true, away), picked);
+        assert_source_change_retires_pick(&mut component, &mut input);
         // Both saved model choices received the same scalar samples.
         component.update(Message::Source(ema));
         assert!(input.frame(&mut component, true, away).is_empty());

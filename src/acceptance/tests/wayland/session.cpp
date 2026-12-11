@@ -511,6 +511,10 @@ std::filesystem::path capture_inspected_window(const BrowserHostProcess& process
  return snapshot.at("png").get<std::string>();
 }
 using InspectorRect = std::array<double, 4>;
+void check_horizontal_containment(const InspectorRect& child, const InspectorRect& parent) {
+ CHECK(child[0] >= parent[0] - 1);
+ CHECK(child[0] + child[2] <= parent[0] + parent[2] + 1);
+}
 const nlohmann::json* inspected_text(const nlohmann::json& layout, std::string_view text) {
  const auto& nodes = layout.at("nodes");
  const auto found = std::ranges::find_if(nodes, [&](const auto& node) { return node.at("text") == text && !node.at("visible").is_null(); });
@@ -1014,8 +1018,7 @@ void check_studio_navigation(const BrowserHostProcess& process, const std::files
  const auto inspector = inspected_control(prediction, "workflow.diagnostics").at("css").get<InspectorRect>();
  for (const auto id : {"predict.resampling.torch", "predict.resampling.torch_antialias", "predict.resampling.native"}) {
   const auto control = inspected_control(prediction, id).at("css").get<InspectorRect>();
-  CHECK(control[0] >= inspector[0] - 1);
-  CHECK(control[0] + control[2] <= inspector[0] + inspector[2] + 1);
+  check_horizontal_containment(control, inspector);
  }
 }
 void await_studio_settings(const BrowserHostProcess& process, const std::filesystem::path& settings_file, ArtifactNotifications& changes, int deadline, auto matches) {
@@ -2025,8 +2028,7 @@ void WaylandSession::RunWorkflows() {
       REQUIRE(below != nodes.end());
       const auto box = below->at("css").get<InspectorRect>();
       CHECK(box[1] >= primary[1] + primary[3] - 1);
-      CHECK(box[0] >= primary[0] - 1);
-      CHECK(box[0] + box[2] <= primary[0] + primary[2] + 1);
+      check_horizontal_containment(box, primary);
      }
      capture_inspected_window(process, std::string{"ui-redesign/"} + id + "-" + std::to_string(width));
      if (width == 1020 && std::string_view(id) == "navigation.annotate") check_icon_tooltip(process, working.path(), layout);
