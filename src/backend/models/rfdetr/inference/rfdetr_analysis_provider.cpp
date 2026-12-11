@@ -62,6 +62,7 @@ namespace {
 }
 }  // namespace
 struct RfdetrAnalysisProvider::Impl final {
+ runtime::DetectorExecution detector{};
  explicit Impl(const RfdetrRuntimeLaneOptions& options, float threshold)
      : confidence_threshold(threshold), device(options.device), stream(reinterpret_cast<cudaStream_t>(options.command_stream.native_handle)) {
   if (!(threshold >= 0.0F && threshold <= 1.0F) || !options.command_stream || device < 0) throw std::invalid_argument("RF-DETR analysis lane options are invalid");
@@ -244,11 +245,13 @@ RfdetrAnalysisProvider::ProviderWorkResult RfdetrAnalysisProvider::DoAnalyze(con
     "RF-DETR analysis preprocessing");
   }
   auto event = reinterpret_cast<std::uintptr_t>(impl_->ready);
+  impl_->detector = {};
+  auto* timing = request.measure_detector ? &impl_->detector : nullptr;
   if (impl_->native) {
-   impl_->native->Run(input, request.annotations, {}, impl_->native->artifacts().config.has_masks(), impl_->confidence_threshold);
+   impl_->native->Run(input, request.annotations, {}, impl_->native->artifacts().config.has_masks(), impl_->confidence_threshold, timing);
    mmltk::frameworks::gpu::ensure_cuda_ok(cudaEventRecord(impl_->ready, impl_->stream), "record native RF-DETR completion");
   } else {
-   impl_->active_submission.emplace(impl_->backend->Run(input_buffer(input), request.annotations, {}, impl_->backend->has_masks(), impl_->confidence_threshold));
+   impl_->active_submission.emplace(impl_->backend->Run(input_buffer(input), request.annotations, {}, impl_->backend->has_masks(), impl_->confidence_threshold, timing));
    event = impl_->active_submission->completion_event();
   }
   impl_->preprocessor->record_consumer(impl_->stream);
@@ -257,7 +260,7 @@ RfdetrAnalysisProvider::ProviderWorkResult RfdetrAnalysisProvider::DoAnalyze(con
    .terminal = runtime::AnalysisTerminal::Completed,
    .completed_ns = steady_now_ns(),
    .output_count = request.annotations.size(),
-   .completion = {.device = impl_->device, .event = event, .producer_stream = reinterpret_cast<std::uintptr_t>(impl_->stream)}
+   .completion = {.device = impl_->device, .event = event, .producer_stream = reinterpret_cast<std::uintptr_t>(impl_->stream), .detector = timing}
   };
  } catch (...) { return {.identity = request.identity, .terminal = runtime::AnalysisTerminal::ExecutionFailure, .physical_status = rfdetr_physical_failure(std::current_exception())}; }
 }

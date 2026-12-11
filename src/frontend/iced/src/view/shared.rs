@@ -26,8 +26,15 @@ pub fn card<'a, Message: 'a>(
                 .style(crate::fluent_theme::text_secondary)
         }),
     );
+    card_with_header(header.spacing(4), content)
+}
+
+pub fn card_with_header<'a, Message: 'a>(
+    header: impl Into<Element<'a, Message>>,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
     container(column![
-        card_header(header.spacing(4)),
+        card_header(header),
         container(content.into())
             .padding(crate::fluent_theme::CARD_PADDING)
             .width(Fill)

@@ -156,7 +156,7 @@ private:
  void run(std::stop_token stop) noexcept;
  void finish_admitted_run(std::stop_token stop, bool admission_closing) noexcept;
  void publish_start(mmltk::backend::media::capture::CaptureSessionStartResult result) noexcept;
- void publish_revision() noexcept;
+ void publish_revision(bool resource_work = true) noexcept;
  void publish_terminal(std::shared_ptr<const mmltk::backend::media::capture::CaptureStopTerminal> capture_terminal) noexcept;
  const LiveDataPlaneConfig config_;
  LivePerformanceTracker performance_;

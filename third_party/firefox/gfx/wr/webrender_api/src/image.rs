@@ -121,6 +121,8 @@ pub struct ExternalImage<'a> {
 /// at the client side to make sure that the external image is not used by WR.
 /// Then, do the clean up for that external image.
 pub trait ExternalImageHandler {
+    /// Texture selected for a visible compositor draw into the bound output.
+    fn composited(&mut self, _key: ExternalImageId) {}
     /// Lock the external image. Then, WR could start to read the image content.
     /// The WR client should not change the image content until the unlock()
     /// call.

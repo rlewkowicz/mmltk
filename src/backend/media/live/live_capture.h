@@ -4,6 +4,7 @@
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include "live_capture_geometry.h"
 #include "src/backend/media/capture/source_rate.h"
+#include "src/backend/media/capture/capture_types.h"
 #include "src/backend/imaging/visual_geometry.h"
 #include "src/backend/media/capture/status.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
@@ -17,6 +18,33 @@ namespace mmltk::backend::media::live {
 using imaging::VisualExtent;
 using imaging::VisualRegion;
 enum class LiveModelPhase : std::uint8_t { Disabled, Preparing, Ready, Failed };
+// Count is explicit: a completed zero-duration interval is a valid measurement.
+struct LiveTimingValue final {
+ std::optional<double> latest_ms{};
+ double average_ms{};
+ std::uint64_t samples{};
+ bool latest_estimated{}, average_estimated{};
+ bool operator==(const LiveTimingValue&) const = default;
+};
+enum class LivePresentationStatus : std::uint8_t { Waiting, Presented, Estimated, Discarded, Unmatched, UnsupportedClock, Hidden, Lost };
+struct LivePresentationFeedback final {
+ std::uint64_t capture_session{}, product_revision{}, monotonic_ns{};
+ LivePresentationStatus status{};
+ std::uint64_t peer_epoch{}, texture{}, first_observed_ns{}, last_observed_ns{};
+ std::uint32_t surface{};
+};
+MMLTK_REFLECT_FIELDS(LivePresentationFeedback)
+struct LiveTiming final {
+ LiveTimingValue between{}, before{}, detector{}, post{}, screen{};
+ LiveTimingValue source_to_detector{}, source_to_product{}, source_to_display{};
+ std::uint64_t window_end_ns{}, source_session{}, newest_ordinal{};
+ std::optional<double> mean_interval_ms{};
+ std::uint64_t displayed_model_generation{};
+ bool screen_window_incomplete{};
+ std::optional<std::uint64_t> display_frames_behind{};
+ LivePresentationStatus presentation = LivePresentationStatus::Waiting;
+ bool operator==(const LiveTiming&) const = default;
+};
 struct LivePerformance final {
  std::uint32_t window_size = 15;
  std::uint32_t capture_samples{}, source_samples{}, upload_samples{}, inference_samples{}, total_samples{};
@@ -25,6 +53,7 @@ struct LivePerformance final {
  std::uint64_t capture_dropped{}, ingress_dropped{}, model_dropped{};
  double producer_fps{}, producer_ms{};
  std::uint32_t producer_samples{};
+ LiveTiming timing{};
  bool operator==(const LivePerformance&) const = default;
 };
 struct LiveModelState {
@@ -71,8 +100,12 @@ struct LiveOutputGeometry final {
  LiveFrameGeometry capture{};
  std::uint64_t model_generation{};
  LiveDisplaySettings display{};
+ mmltk::backend::media::capture::SourceArrival arrival{};
 };
 MMLTK_REFLECT_ENUM(LiveModelPhase)
+MMLTK_REFLECT_ENUM(LivePresentationStatus)
+MMLTK_REFLECT_FIELDS(LiveTimingValue)
+MMLTK_REFLECT_FIELDS(LiveTiming)
 MMLTK_REFLECT_FIELDS(LivePerformance)
 MMLTK_REFLECT_ENUM(LiveCaptureMode)
 MMLTK_REFLECT_FIELDS(LiveCrop)

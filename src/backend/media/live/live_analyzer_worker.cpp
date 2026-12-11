@@ -815,7 +815,8 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      .source_ready = {device, reinterpret_cast<std::uintptr_t>(input.ready), reinterpret_cast<std::uintptr_t>(input.stream)},
      .regions = {},
      .annotations = {},
-     .cancellation = cancelled
+     .cancellation = cancelled,
+     .measure_detector = true
     };
     // Reserve the notification before inference so a compact readback refusal
     // can still deliver the exact completed source.
@@ -837,13 +838,16 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     }
     auto terminal = runtime::AnalysisTerminal::Completed;
     auto physical = runtime::kRuntimeSuccess;
-    bool issued = false, released = true;
+    bool issued = false, released = true, measured = true;
+    runtime::DetectorExecution detector{};
     for (std::size_t i = 0; i < submissions.size(); ++i) {
      auto& result = submissions[i];
      auto& provider = lane->providers[i];
      const bool completed = result.terminal() == runtime::AnalysisTerminal::Completed;
      issued |= completed;
-     if (completed && !provider->ReleaseAfterCompletion(std::move(result))) released = false;
+     runtime::DetectorExecution crop{};
+     if (completed && !provider->ReleaseAfterCompletion(std::move(result), &crop)) released = false;
+     measured &= detector.include(crop);
      if (result.terminal() != runtime::AnalysisTerminal::Completed) terminal = result.terminal();
      auto status = provider->physical_status();
      if (status == runtime::kRuntimeSuccess && !completed) status = cudaStreamSynchronize(lane->streams[i]);
@@ -855,7 +859,11 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     if (terminal == runtime::AnalysisTerminal::Completed) {
      for (auto& annotation : output) annotation.count.SetKnown(annotation.count.value(), annotation.value_capacity);
      std::unique_lock lock(mutex_);
-     if (performance_ && generation_ == generation && !replace_ && !cancelled.stop_requested() && !stop.stop_requested()) performance_->inferred(started, ended);
+     if (measured) completion->detector_ = detector;
+     if (performance_ && generation_ == generation && !replace_ && !cancelled.stop_requested() && !stop.stop_requested()) {
+      performance_->inferred(started, ended);
+      performance_->detector(input.arrival, completion->detector_);
+     }
      // If the preceding decision is still running, this completed forward
      // occupies the provider stage. Nothing may replace it or issue a third.
      work_.wait(lock, [&] { return !decisions.initial || decisions.failure; });

@@ -2,7 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+#include <algorithm>
 #include "ImageBridgeParent.h"
+#include "mozilla/TimeStamp.h"
 #include <stdint.h>            // for uint64_t, uint32_t
 #include "CompositableHost.h"  // for CompositableParent, Create
 #include "base/process.h"      // for ProcessId
@@ -140,6 +142,8 @@ void ImageBridgeParent::ActorDestroy(ActorDestroyReason aWhy) {
   {
     MonitorAutoLock lock(*sImageBridgesLock);
     sImageBridges.erase(OtherPid());
+    mWorkspacePending.Clear();
+    mWorkspaceDelivery = false;
   }
   GetThread()->Dispatch(
       NewRunnableMethod("layers::ImageBridgeParent::DeferredDestroy", this,
@@ -299,6 +303,54 @@ class ProcessIdComparator {
   }
 };
 
+void ImageBridgeParent::WorkspacePresented(ProcessId aPid, uint64_t aTexture, uint64_t aNs, WorkspacePresentationOutcome aOutcome) {
+  if (!sImageBridgesLock) return;
+  MonitorAutoLock lock(*sImageBridgesLock);
+  const auto actor = sImageBridges.find(aPid);
+  if (actor == sImageBridges.end()) return;
+  RefPtr<ImageBridgeParent> bridge = actor->second;
+  auto& pending = bridge->mWorkspacePending;
+  const auto now = TimeStamp::Now().RawClockMonotonicNanosecondsSinceBoot();
+  if (pending.Length() == 32) {
+    auto lost = pending.LastElement();
+    for (const auto& item : pending) {
+      lost.texture() = std::max(lost.texture(), item.texture());
+    }
+    lost.firstObserved() = pending[0].firstObserved();
+    lost.outcome() = uint8_t(WorkspacePresentationOutcome::Lost);
+    lost.stamp() = 0;
+    pending.Clear();
+    pending.AppendElement(lost);
+  }
+  pending.AppendElement(WorkspacePresentationReceipt(aTexture, aNs, now, now, uint8_t(aOutcome)));
+  if (bridge->mWorkspaceDelivery) return;
+  bridge->mWorkspaceDelivery = true;
+  if (NS_FAILED(bridge->GetThread()->Dispatch(NS_NewRunnableFunction("SendWorkspaceReceipts", [bridge] { bridge->SendWorkspaceReceipts(); })))) {
+    bridge->mWorkspaceDelivery = false;
+  }
+}
+
+void ImageBridgeParent::SendWorkspaceReceipts() {
+  AutoTArray<WorkspacePresentationReceipt, 32> batch;
+  {
+    MonitorAutoLock lock(*sImageBridgesLock);
+    if (!CanSend() || mWorkspacePending.IsEmpty()) {
+      mWorkspaceDelivery = false;
+      return;
+    }
+    batch.AppendElements(mWorkspacePending);
+    mWorkspacePending.Clear();
+  }
+  if (!SendWorkspacePresented(batch)) {
+    MonitorAutoLock lock(*sImageBridgesLock);
+    mWorkspaceDelivery = false;
+  }
+}
+
+mozilla::ipc::IPCResult ImageBridgeParent::RecvWorkspaceReceiptsConsumed() {
+  SendWorkspaceReceipts();
+  return IPC_OK();
+}
 bool ImageBridgeParent::NotifyImageComposites(
     nsTArray<ImageCompositeNotificationInfo>& aNotifications) {
   aNotifications.Sort(ProcessIdComparator());

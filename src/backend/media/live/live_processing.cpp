@@ -113,6 +113,10 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
   std::lock_guard lock(owner.lifecycle_);
   if (owner.stop_requested_) return {capture::CaptureSessionStartPhase::NoCustody, {capture::StatusCode::kPermissionCancelled, "Live start cancelled"}, {}};
  }
+ auto arrived = [this](capture::SourceArrival arrival) {
+  owner.performance_.available(arrival);
+  owner.publish_revision(false);
+ };
  if (config.source == LiveSource::Screen) {
   auto scope = cuda.scope();
   if (!scope) throw std::runtime_error("enter Live screen transfer scope");
@@ -123,12 +127,14 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
     std::ranges::find(formats, capture::ScreenDmaFormat{DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR}) != formats.end(), formats.size());
   });
   screen = std::make_unique<capture::ScreenCaptureSession>(
-   capture::ScreenCaptureOptions{.rate_cap = config.capture.rate_cap, .dma_formats = transfer->dma_formats(), .changed = [this] { owner.wake(); }, .bus_address = config.screen_bus_address},
+   capture::ScreenCaptureOptions{.rate_cap = config.capture.rate_cap, .dma_formats = transfer->dma_formats(), .changed = [this] { owner.wake(); }, .bus_address = config.screen_bus_address, .arrival = arrived},
    owner.source_stop_.get_token());
   identity = screen->identity();
   return {capture::CaptureSessionStartPhase::Running, {}, identity};
  }
- camera = std::make_unique<capture::CaptureSession>(config.capture);
+ auto camera_config = config.capture;
+ camera_config.arrival = std::move(arrived);
+ camera = std::make_unique<capture::CaptureSession>(std::move(camera_config));
  camera->set_state_listener([this] { owner.wake(); });
  camera->set_filled_frame_listener([this] { owner.wake(); });
  auto result = camera->start();

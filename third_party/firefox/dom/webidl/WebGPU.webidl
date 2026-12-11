@@ -1277,9 +1277,17 @@ enum GPUQueryType {
     "timestamp",
 };
 
+callback GPUWorkspacePresentationCallback = undefined (
+    unsigned long peerHigh, unsigned long peerLow, unsigned long sessionHigh, unsigned long sessionLow,
+    unsigned long revisionHigh, unsigned long revisionLow, unsigned long stampHigh, unsigned long stampLow,
+    unsigned long textureHigh, unsigned long textureLow, unsigned long firstHigh, unsigned long firstLow,
+    unsigned long lastHigh, unsigned long lastLow, unsigned long surface, octet outcome);
+
 [Func="mozilla::webgpu::Instance::PrefEnabled",
  Exposed=(Window, Worker), SecureContext]
 interface GPUCanvasContext {
+    undefined setWorkspacePresentationCallback(GPUWorkspacePresentationCallback? callback);
+    undefined markWorkspaceFrame(unsigned long peerHigh, unsigned long peerLow, unsigned long sessionHigh, unsigned long sessionLow, unsigned long revisionHigh, unsigned long revisionLow, unsigned long surface);
     readonly attribute (HTMLCanvasElement or OffscreenCanvas) canvas;
 
     [Throws]

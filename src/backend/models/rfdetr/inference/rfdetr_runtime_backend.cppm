@@ -99,7 +99,7 @@ public:
  [[nodiscard]] mmltk::backend::ml::runtime::RuntimeSubmission Prime(const mmltk::backend::ml::runtime::RuntimeTensorBuffer& input);
  // Mask capacity does not imply demand; availability belongs to each produced result.
  [[nodiscard]] mmltk::backend::ml::runtime::RuntimeSubmission Run(const mmltk::backend::ml::runtime::RuntimeTensorBuffer& input,
-  std::span<mmltk::backend::ml::runtime::AnalysisAnnotationStorage> annotations, std::span<RfdetrOutputSelection> selections = {}, bool include_masks = false, float confidence_threshold = 0.0F);
+  std::span<mmltk::backend::ml::runtime::AnalysisAnnotationStorage> annotations, std::span<RfdetrOutputSelection> selections = {}, bool include_masks = false, float confidence_threshold = 0.0F, mmltk::backend::ml::runtime::DetectorExecution* timing = nullptr);
  void ReleaseAfterCompletion(mmltk::backend::ml::runtime::RuntimeSubmission&& submission);
  [[nodiscard]] mmltk::backend::ml::runtime::RuntimeStatus Close() noexcept;
  [[nodiscard]] std::span<const RfdetrNamedOutputRole> output_roles() const noexcept;
@@ -111,7 +111,7 @@ private:
  struct State;
  [[nodiscard]] mmltk::backend::ml::runtime::RuntimeSubmission Submit(const mmltk::backend::ml::runtime::RuntimeTensorBuffer& input,
   std::span<mmltk::backend::ml::runtime::AnalysisAnnotationStorage> annotations, std::span<RfdetrOutputSelection> selections, bool include_masks, float confidence_threshold,
-  mmltk::backend::ml::runtime::RuntimeExecutionPurpose purpose);
+  mmltk::backend::ml::runtime::RuntimeExecutionPurpose purpose, mmltk::backend::ml::runtime::DetectorExecution* timing = nullptr);
  explicit RfdetrRuntimeBackend(std::shared_ptr<mmltk::backend::ml::runtime::RuntimeBackend> lane, std::shared_ptr<const Installation> installation, std::uint32_t static_resolution,
   std::size_t maximum_detections, std::shared_ptr<const ResolvedClassLayout> layout, RfdetrOutputContract output_contract, std::vector<RfdetrNamedOutputRole> output_roles,
   std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement, mmltk::frameworks::gpu::PinnedHostBuffer::Operations operations);

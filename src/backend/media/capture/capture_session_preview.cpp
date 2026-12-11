@@ -162,26 +162,28 @@ Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer, con
   frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
   return QueueV4l2Buffer(*index, true);
  }
+ const bool short_frame = valid < size_image_;
+ const auto usable = [&] {
+  if ((buffer.flags & V4L2_BUF_FLAG_ERROR) != 0 || buffer.bytesused > size_image_) return false;
+  if (!short_frame || published_pixel_format_.load(std::memory_order_acquire) != V4L2_PIX_FMT_NV12) return true;
+  const auto width = published_width_.load(std::memory_order_acquire);
+  const auto height = published_height_.load(std::memory_order_acquire);
+  return valid >= bytes_per_line_ * (height + height / 2 - 1) + width;
+ }();
+ if (usable) {
+  slot.arrival = {active_identity().session, ++arrival_ordinal_, received_ns};
+  if (config.arrival) config.arrival(slot.arrival);
+ }
  if (!rate_limit_.admit()) {
   frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
   return QueueV4l2Buffer(*index, true);
  }
- if ((buffer.flags & V4L2_BUF_FLAG_ERROR) != 0 || buffer.bytesused > size_image_) {
+ if (short_frame && (buffer.flags & V4L2_BUF_FLAG_ERROR) == 0) short_frames_.fetch_add(1U, std::memory_order_relaxed);
+ if (!usable) {
   frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
   return QueueV4l2Buffer(*index, true);
  }
- const bool short_frame = valid < size_image_;
  if (short_frame) {
-  short_frames_.fetch_add(1U, std::memory_order_relaxed);
-  if (published_pixel_format_.load(std::memory_order_acquire) == V4L2_PIX_FMT_NV12) {
-   const auto width = published_width_.load(std::memory_order_acquire);
-   const auto height = published_height_.load(std::memory_order_acquire);
-   const auto required = bytes_per_line_ * (height + height / 2 - 1) + width;
-   if (valid < required) {
-    frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
-    return QueueV4l2Buffer(*index, true);
-   }
-  }
   ZeroFillShortFrame(slot, valid);
  }
  std::unique_lock lock(filled_mutex_);
@@ -290,7 +292,7 @@ Status CaptureSession::Impl::try_take_filled(FilledCaptureSlotLease* const outpu
  replaceable_filled_index_ = -1;
  ++checked_out_host_slots_;
  *output = CaptureSession::MakeFilledSlotLease(active_identity(), slot.slot_index, slot.sequence, static_cast<const std::uint8_t*>(slot.capture_buffer.data), size_image_, bytes_per_line_,
-  published_pixel_format_.load(std::memory_order_acquire), slot.region, slot.capture_ns, slot.short_frame, slot.produced_ns);
+  published_pixel_format_.load(std::memory_order_acquire), slot.region, slot.capture_ns, slot.short_frame, slot.produced_ns, slot.arrival);
  h2d_frames_admitted_.fetch_add(1U, std::memory_order_relaxed);
  return Status::Ok();
 }

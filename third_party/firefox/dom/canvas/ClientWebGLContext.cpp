@@ -559,7 +559,7 @@ Maybe<layers::SurfaceDescriptor> ClientWebGLContext::GetFrontBuffer(
 
     if (child->CanSend()) {
       remoteDesc = Some(layers::SurfaceDescriptorRemoteTexture(
-          *mLastRemoteTextureId, *mRemoteTextureOwnerId));
+          *mLastRemoteTextureId, *mRemoteTextureOwnerId, false));
     }
   }
 

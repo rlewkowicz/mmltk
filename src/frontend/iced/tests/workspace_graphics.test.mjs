@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bindWorkspace } from "../src/presentation_surface/graphics.mjs";
+import { bindWorkspace, bindWorkspaceReceipts, markWorkspaceFrame, setWorkspacePeer } from "../src/presentation_surface/graphics.mjs";
 
 function environment() {
     let configured = [];
@@ -33,6 +33,66 @@ function environment() {
         cleanup() { delete globalThis.document; delete globalThis.MutationObserver; },
     };
 }
+
+test("complete window departure, hidden document and replacement canvas require fresh Live proof", async () => {
+    const env = environment();
+    const d = device();
+    let active, changed;
+    const contexts = [];
+    const nextCanvas = () => {
+        const context = { getConfiguration: () => ({device: d}), setWorkspacePresentationCallback(cb) { this.feedback = cb; },
+            markWorkspaceFrame(...args) { this.mark = args; } };
+        contexts.push(context);
+        return {getContext: () => context};
+    };
+    let canvas = nextCanvas();
+    document.querySelectorAll = () => [canvas];
+    const priorListener = document.addEventListener.bind(document);
+    document.addEventListener = (name, cb, ...rest) => {
+        if (name === "visibilitychange") changed = cb;
+        return priorListener(name, cb, ...rest);
+    };
+    const leaves = [];
+    const stop = bindWorkspace();
+    const seen = [];
+    const retire = bindWorkspaceReceipts((...args) => seen.push(args), (...args) => leaves.push(args));
+    try {
+        await flush();
+        setWorkspacePeer(0n, 0x20000000000001n);
+        markWorkspaceFrame(9n, 30n);
+        active = contexts[0].mark.at(-1);
+        contexts[0].feedback(0x200000, 1, 0, 9, 0, 30, 0, 91, 0, 2, 0, 92, 0, 93, active, 0);
+        assert.deepEqual(seen, [[0x20000000000001n, 9n, 30n, 91n, 2n, 92n, 93n, BigInt(active) << 8n]]);
+        markWorkspaceFrame(0n, 0n);
+        assert.equal(leaves.length, 1);
+        assert.deepEqual(leaves[0].slice(0, 3), [0x20000000000001n, 9n, 30n]);
+        markWorkspaceFrame(9n, 30n);
+        assert.ok(contexts[0].mark.at(-1) > active);
+        document.hidden = true;
+        changed();
+        assert.equal(leaves.length, 2);
+        document.hidden = false;
+        markWorkspaceFrame(9n, 30n);
+        canvas = nextCanvas();
+        env.configure(d);
+        await flush();
+        assert.equal(leaves.length, 3);
+        markWorkspaceFrame(9n, 30n);
+        assert.ok(contexts[1].mark.at(-1) > leaves[2][3]);
+        setWorkspacePeer(0x20000000000001n, 0n);
+        assert.equal(leaves.length, 4);
+        const newer = [];
+        const disconnect = bindWorkspaceReceipts((...args) => newer.push(args), () => {});
+        retire();
+        setWorkspacePeer(0n, 13n);
+        markWorkspaceFrame(9n, 30n);
+        contexts[1].feedback(0, 13, 0, 9, 0, 30, 0, 96, 0, 4, 0, 97, 0, 97, contexts[1].mark.at(-1), 1);
+        assert.equal(newer.length, 1);
+        assert.equal(seen.length, 1);
+        disconnect();
+
+    } finally { retire(); stop(); env.cleanup(); }
+});
 
 function device() {
     let lose;

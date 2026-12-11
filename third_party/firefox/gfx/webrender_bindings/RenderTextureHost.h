@@ -102,6 +102,7 @@ class RenderTextureHost {
 
   virtual size_t Bytes() = 0;
 
+  virtual RenderTextureHostWrapper* AsWorkspaceTextureWrapper() { return nullptr; }
   virtual RenderDXGITextureHost* AsRenderDXGITextureHost() { return nullptr; }
   virtual RenderDXGIYCbCrTextureHost* AsRenderDXGIYCbCrTextureHost() {
     return nullptr;

@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 pub struct Resources {
     holds: Vec<Arc<dyn Any + Send + Sync>>,
     pool: ResourcePool,
+    canvas: Option<(fn(u64, u64), u64, u64)>,
     observers: Vec<Box<dyn FnOnce(Settlement) + Send>>,
     submissions: Vec<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -21,11 +22,23 @@ pub struct Resources {
 /// Optional observers of actual queue submission, independent of work completion.
 #[derive(Default)]
 pub struct Submissions {
+    canvas: Option<(fn(u64, u64), u64, u64)>,
     observers: Vec<Arc<dyn Fn() + Send + Sync>>,
     pool: Option<ResourcePool>,
 }
 
 impl Submissions {
+    /// Only a submitted swapchain encoder can describe a canvas frame.
+    pub(crate) fn canvas_submitted(mut self, previous: &mut Option<fn(u64, u64)>) {
+        if let Some((observe, first, second)) = self.canvas.take() {
+            observe(first, second);
+            *previous = Some(observe);
+        } else if let Some(departed) = previous.take() {
+            departed(0, 0);
+        }
+        self.submitted();
+    }
+
     /// Called immediately after the queue accepts this encoder's commands.
     pub fn submitted(mut self) {
         for observer in self.observers.drain(..) {
@@ -60,6 +73,7 @@ impl ResourcePool {
         Resources {
             holds: std::mem::take(&mut staging.holds),
             pool: self.clone(),
+            canvas: None,
             observers: Vec::new(),
             submissions: std::mem::take(&mut staging.submissions),
         }
@@ -74,6 +88,11 @@ pub enum Settlement {
 }
 
 impl Resources {
+    /// Keep a pair of scalar application facts on this encoder until its window submission.
+    pub fn observe_canvas(&mut self, observe: fn(u64, u64), first: u64, second: u64) {
+        self.canvas = Some((observe, first, second));
+    }
+
     /// Register an observer once for this encoder, after encoding its drawing.
     pub fn observe_submission(&mut self, observer: Arc<dyn Fn() + Send + Sync>) {
         if !self.submissions.iter().any(|prior| Arc::ptr_eq(prior, &observer)) {
@@ -99,9 +118,10 @@ impl Resources {
 
     pub(crate) fn attach(mut self, encoder: &wgpu::CommandEncoder) -> Submissions {
         let submissions = if self.submissions.is_empty() {
-            Submissions::default()
+            Submissions { canvas: self.canvas.take(), observers: Vec::new(), pool: None }
         } else {
             Submissions {
+                canvas: self.canvas.take(),
                 observers: std::mem::take(&mut self.submissions),
                 pool: Some(self.pool.clone()),
             }

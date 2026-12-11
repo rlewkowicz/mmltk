@@ -266,7 +266,7 @@ fn quiet_failure_receipts_preserve_ui_error_kind_and_bounded_utf8() {
         driver.publish_control(&mut connection);
         let mut wire = Vec::new();
         connection
-            .flush(|bytes| {
+            .flush(|| 4, |bytes| {
                 wire.push(bytes.to_vec());
                 Ok(())
             })

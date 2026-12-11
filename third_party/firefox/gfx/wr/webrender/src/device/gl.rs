@@ -459,6 +459,7 @@ impl<T> Drop for VBO<T> {
 #[cfg_attr(feature = "replay", derive(Clone))]
 #[derive(Debug)]
 pub struct ExternalTexture {
+    pub(crate) resolved_image: Option<api::ExternalImageId>,
     id: gl::GLuint,
     target: gl::GLuint,
     uv_rect: TexelRect,
@@ -473,6 +474,7 @@ impl ExternalTexture {
         image_rendering: ImageRendering,
     ) -> Self {
         ExternalTexture {
+            resolved_image: None,
             id,
             target: get_gl_target(target),
             uv_rect,
@@ -599,6 +601,7 @@ impl Texture {
     #[cfg(feature = "replay")]
     pub fn into_external(mut self) -> ExternalTexture {
         let ext = ExternalTexture {
+            resolved_image: None,
             id: self.id,
             target: self.target,
             uv_rect: TexelRect::new(

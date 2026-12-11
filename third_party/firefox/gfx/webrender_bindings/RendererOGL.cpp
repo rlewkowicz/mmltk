@@ -17,6 +17,7 @@
 #include "mozilla/layers/LayersTypes.h"
 #include "mozilla/webrender/RenderCompositor.h"
 #include "mozilla/webrender/RenderTextureHost.h"
+#include "mozilla/webrender/RenderTextureHostWrapper.h"
 #include "mozilla/widget/CompositorWidget.h"
 
 
@@ -57,6 +58,15 @@ class RendererRecordedFrame final : public layers::RecordedFrame {
   gfx::IntSize mSize;
   wr::RecordedFrameHandle mHandle;
 };
+
+void wr_renderer_composited_external_image(void* aObj, wr::ExternalImageId aId) {
+  auto* renderer = static_cast<RendererOGL*>(aObj);
+  if (auto* texture = renderer->GetRenderTexture(aId)) {
+    if (auto* workspace = texture->AsWorkspaceTextureWrapper()) {
+      renderer->GetCompositor()->WorkspaceTextureDrawn(workspace->WorkspacePid(), workspace->WorkspaceTexture());
+    }
+  }
+}
 
 wr::WrExternalImage wr_renderer_lock_external_image(void* aObj,
                                                     wr::ExternalImageId aId,

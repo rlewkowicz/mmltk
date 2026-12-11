@@ -41,7 +41,7 @@ pub(crate) use renderer::{
     test_releases, test_sample_read,
 };
 #[cfg(target_arch = "wasm32")]
-pub(crate) use renderer::{emit_surface_trace, gallery_trace_fields, surface_trace_enabled};
+pub(crate) use renderer::{emit_surface_trace, gallery_trace_fields, set_workspace_peer, surface_trace_enabled};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Surface {
@@ -375,7 +375,7 @@ mod redraw_tests {
             bounds,
             cursor,
         );
-        connection.flush(|_| Ok(())).unwrap();
+        connection.flush(|| 4, |_| Ok(())).unwrap();
         program.input = Some(binding.for_source(PresentationSourceKind::Predict, 2, None));
         let redraw = Event::Window(iced::window::Event::RedrawRequested(
             iced::time::Instant::now(),
@@ -392,7 +392,7 @@ mod redraw_tests {
             .unwrap();
         let mut output = Vec::new();
         connection
-            .flush(|bytes| {
+            .flush(|| 4, |bytes| {
                 output.push(bytes.to_vec());
                 Ok(())
             })
@@ -400,7 +400,7 @@ mod redraw_tests {
         assert_eq!(output, vec![expected]);
         program.update(&mut state, &redraw, bounds, cursor);
         connection
-            .flush(|_| panic!("unchanged redraw emits no input"))
+            .flush(|| 4, |_| panic!("unchanged redraw emits no input"))
             .unwrap();
     }
 }

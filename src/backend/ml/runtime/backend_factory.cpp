@@ -5,6 +5,7 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <chrono>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -15,6 +16,12 @@
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "src/frameworks/gpu/image/image_failure.h"
 namespace mmltk::backend::ml::runtime {
+void DetectorExecution::Stamp(std::uintptr_t stream, std::uint64_t& destination) noexcept {
+ destination = 0;
+ static_cast<void>(cudaLaunchHostFunc(reinterpret_cast<cudaStream_t>(stream), [](void* storage) {
+  *static_cast<std::uint64_t*>(storage) = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+ }, &destination));
+}
 void CudaOperationError::Check(const RuntimeStatus status, const char* operation) {
  if (status != kRuntimeSuccess) throw CudaOperationError{status, operation};
 }
@@ -218,6 +225,7 @@ void RuntimeBackend::CudaLane::Synchronize() const {
 }
 void RuntimeBackend::CudaLane::Record(const RuntimeContinuation continuation) const {
  Activate();
+ if (continuation.timing) DetectorExecution::Stamp(stream_, continuation.timing->end_ns);
  continuation.Invoke(device_, stream_);
  CudaOperationError::Check(cudaEventRecord(reinterpret_cast<cudaEvent_t>(completion_), reinterpret_cast<cudaStream_t>(stream_)), "cudaEventRecord");
 }

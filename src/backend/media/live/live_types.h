@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/media/capture/capture_types.h"
 #include "src/backend/media/live/live_capture.h"
 #include <cstddef>
 #include <cstdint>
@@ -36,6 +37,7 @@ struct LiveOutputFrame final {
  std::uint32_t height = 0U;
  std::uintptr_t ready_event = 0U;
  LiveFrameGeometry capture{};
+ mmltk::backend::media::capture::SourceArrival arrival{};
  std::uint64_t model_generation{};
  LiveDisplaySettings display{};
  // Borrowed until the output lease completes; its frame equals the lease revision.

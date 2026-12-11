@@ -19,6 +19,7 @@ struct CaptureConfig final : LiveVideoSourceOptions {
  std::optional<mmltk::frameworks::gpu::DeviceExecution> execution;
  // The capture owner and Live upload worker share this admitted physical core.
  std::vector<int> pipeline_cpus;
+ SourceArrivalListener arrival;
 };
 enum class CaptureStopKind : std::uint8_t {
  kRequested = 0,
@@ -107,7 +108,7 @@ public:
 
 private:
  [[nodiscard]] static FilledCaptureSlotLease MakeFilledSlotLease(CaptureSessionIdentity identity, std::uint32_t slot, std::uint64_t sequence, const std::uint8_t* data, std::size_t bytes,
-  std::size_t stride_bytes, std::uint32_t pixel_format, CaptureRegion region, std::uint64_t capture_ns, bool short_frame, std::uint64_t produced_ns = 0) noexcept;
+  std::size_t stride_bytes, std::uint32_t pixel_format, CaptureRegion region, std::uint64_t capture_ns, bool short_frame, std::uint64_t produced_ns = 0, SourceArrival arrival = {}) noexcept;
  static void ConsumeFilledSlotLease(FilledCaptureSlotLease& lease) noexcept;
  struct Impl;
  struct OwnerHandle;

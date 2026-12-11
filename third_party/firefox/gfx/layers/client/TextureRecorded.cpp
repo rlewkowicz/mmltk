@@ -163,7 +163,7 @@ bool RecordedTextureData::Serialize(SurfaceDescriptor& aDescriptor) {
   }
 
   aDescriptor = SurfaceDescriptorRemoteTexture(mLastRemoteTextureId,
-                                               mRemoteTextureOwnerId);
+                                               mRemoteTextureOwnerId, false);
   return true;
 }
 

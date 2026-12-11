@@ -35,10 +35,12 @@ struct NativeInferenceLane::State {
   postprocess = std::make_unique<PostprocessLane>(model->class_layout());
   postprocess->Prepare(torch::Device(torch::kCUDA, static_cast<c10::DeviceIndex>(device)));
  }
- void Execute(const torch::Tensor& input, std::span<runtime::AnalysisAnnotationStorage> planes, std::span<PostprocessedSelection> selections, bool masks, float threshold) {
+ void Execute(const torch::Tensor& input, std::span<runtime::AnalysisAnnotationStorage> planes, std::span<PostprocessedSelection> selections, bool masks, float threshold, runtime::DetectorExecution* timing) {
   if (!nested_mask.defined() || nested_mask.size(0) != input.size(0)) nested_mask = torch::zeros({input.size(0), input.size(2), input.size(3)}, input.options().dtype(torch::kBool));
   const bool request_masks = capacity.candidates && masks && (!selections.empty() || std::ranges::any_of(planes, [](const auto& output) { return output.masks.address != 0; }));
+  if (timing) runtime::DetectorExecution::Stamp(stream.native_handle, timing->begin_ns);
   const auto outputs = model->forward(NestedTensor{input, nested_mask}, request_masks, ModelOutputSelection::Final);
+  if (timing) runtime::DetectorExecution::Stamp(stream.native_handle, timing->end_ns);
   assert_inference_output_dtype(outputs.main, input_type, "native RF-DETR inference");
   if (capacity.candidates) PredictionCountStorage::Prepare(counts, planes.size(), device, retirement, operations);
   const auto& layout = *model->class_layout();
@@ -112,7 +114,7 @@ const std::shared_ptr<const ResolvedClassLayout>& NativeInferenceLane::class_lay
 runtime::AnalysisOutputCapacity NativeInferenceLane::analysis_capacity() const noexcept { return state_->capacity; }
 std::size_t NativeInferenceLane::candidate_count() const noexcept { return state_->options.maximum_detections; }
 c10::ScalarType NativeInferenceLane::input_type() const noexcept { return state_->input_type; }
-void NativeInferenceLane::Run(const at::Tensor& input, std::span<runtime::AnalysisAnnotationStorage> planes, std::span<PostprocessedSelection> selections, bool masks, float threshold) {
+void NativeInferenceLane::Run(const at::Tensor& input, std::span<runtime::AnalysisAnnotationStorage> planes, std::span<PostprocessedSelection> selections, bool masks, float threshold, runtime::DetectorExecution* timing) {
  struct Call {
   State& state;
   const at::Tensor& input;
@@ -120,11 +122,12 @@ void NativeInferenceLane::Run(const at::Tensor& input, std::span<runtime::Analys
   std::span<PostprocessedSelection> selections;
   bool masks;
   float threshold;
- } call{*state_, input, planes, selections, masks, threshold};
+  runtime::DetectorExecution* timing;
+ } call{*state_, input, planes, selections, masks, threshold, timing};
  torch_cuda::run_with_torch_cuda_scope(
   {.device = state_->device, .stream = state_->stream.native_handle, .inference_mode = true, .autocast = state_->input_type != at::kFloat, .precision = state_->precision}, &call, [](void* opaque) {
   auto& c = *static_cast<Call*>(opaque);
-  c.state.Execute(c.input, c.planes, c.selections, c.masks, c.threshold);
+  c.state.Execute(c.input, c.planes, c.selections, c.masks, c.threshold, c.timing);
  });
 }
 runtime::RuntimeStatus NativeInferenceLane::Close() noexcept {

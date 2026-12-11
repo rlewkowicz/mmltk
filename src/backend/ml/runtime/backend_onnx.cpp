@@ -119,6 +119,7 @@ private:
   for (std::size_t i = 0; i < outputs.size(); ++i) {
    if (output_bindings_[i].Update(outputs[i], cuda_memory_)) binding_->BindOutput(info_.outputs[i].name.c_str(), output_bindings_[i].value);
   }
+  if (continuation.timing) DetectorExecution::Stamp(command_stream().native_handle, continuation.timing->begin_ns);
   session_->get().Run(run_options_, *binding_);
   // CLEANUP-IGNORE: Provider-local binding validity commits between shared lane recording and receipt; it cannot move into the CUDA lane owner.
   cuda_lane().Record(continuation);

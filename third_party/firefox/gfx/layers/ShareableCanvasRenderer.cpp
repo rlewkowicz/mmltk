@@ -182,6 +182,7 @@ void ShareableCanvasRenderer::UpdateCompositableClient() {
         desc->type() == SurfaceDescriptor::TSurfaceDescriptorRemoteTexture) {
       const auto& forwarder = GetForwarder();
       const auto& textureDesc = desc->get_SurfaceDescriptorRemoteTexture();
+      if (textureDesc.workspaceFeedback()) flags |= TextureFlags::WORKSPACE_PRESENTATION;
       if (!mData.mIsAlphaPremult) {
         flags |= TextureFlags::NON_PREMULTIPLIED;
       }

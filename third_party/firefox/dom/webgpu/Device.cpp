@@ -170,7 +170,7 @@ already_AddRefed<Texture> Device::CreateTexture(
   constexpr auto kWorkspaceLabelPrefix = u"mmltk-surface-v4/"_ns;
   nsAutoString disarmedLabel;
   if (StringBeginsWith(aDesc.mLabel, kWorkspaceLabelPrefix) &&
-      !IsLoopbackDocument(GetParentObject())) {
+      !WorkspaceAllowed()) {
     disarmedLabel.AssignLiteral(u"unprivileged/");
     disarmedLabel.Append(aDesc.mLabel);
   }
@@ -256,14 +256,16 @@ void Device::ExpireExternalTextures() {
   mExternalTexturesToExpire.Clear();
 }
 
+bool Device::WorkspaceAllowed() const { return IsLoopbackDocument(GetParentObject()); }
+
 void Device::BindWorkspace() {
-  if (!IsLoopbackDocument(GetParentObject())) return;
+  if (!WorkspaceAllowed()) return;
   GetChild()->FlushQueuedMessages();
   static_cast<void>(GetChild()->SendWorkspaceBind(GetId()));
 }
 
 void Device::UnbindWorkspace() {
-  if (!IsLoopbackDocument(GetParentObject())) return;
+  if (!WorkspaceAllowed()) return;
   GetChild()->FlushQueuedMessages();
   static_cast<void>(GetChild()->SendWorkspaceUnbind(GetId()));
 }

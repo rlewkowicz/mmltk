@@ -29,6 +29,7 @@ class RenderCompositorNative : public RenderCompositor {
  public:
   virtual ~RenderCompositorNative();
 
+  void WorkspaceTextureDrawn(int32_t aPid, uint64_t aTexture) override;
   bool BeginFrame() override;
   RenderedFrameId EndFrame(const nsTArray<DeviceIntRect>& aDirtyRects) final;
   void Pause() override;

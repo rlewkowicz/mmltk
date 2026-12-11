@@ -2,6 +2,9 @@
 #include "src/backend/media/live/live_performance_window.h"
 #include <cstdint>
 #include <mutex>
+#include "src/common/system/time_utils.h"
+#include "src/backend/media/capture/capture_types.h"
+#include "src/backend/ml/runtime/backend_factory.h"
 namespace mmltk::backend::media::live {
 // Product telemetry: fixed storage, constant work per completed frame. Diagnostics
 // consume these facts but never determine scheduling or buffer ownership.
@@ -10,6 +13,10 @@ public:
  void reset() {
   std::lock_guard lock(mutex_);
   capture_ = source_ = upload_ = inference_ = {};
+  interval_sum_ = interval_count_ = 0;
+  arrival_ = {};
+  between_ = {};
+  reset_detector();
   decision_ = {};
   capture_rate_ = {};
   capture_dropped_ = ingress_dropped_ = model_dropped_ = 0;
@@ -17,7 +24,37 @@ public:
  void reset_model() {
   std::lock_guard lock(mutex_);
   inference_ = {};
+  between_ = {};
+  interval_sum_ = interval_count_ = 0;
+  arrival_.monotonic_ns = 0;
   decision_ = {};
+  reset_detector();
+ }
+ void available(capture::SourceArrival arrival) {
+  std::lock_guard lock(mutex_);
+  if (arrival.session != arrival_.session) {
+   interval_sum_ = interval_count_ = 0;
+   arrival_ = {};
+   between_ = {};
+   reset_detector();
+  }
+  if (arrival.ordinal <= arrival_.ordinal || !arrival.monotonic_ns) return;
+  if (arrival_.monotonic_ns && arrival_.ordinal + 1 == arrival.ordinal && arrival.monotonic_ns >= arrival_.monotonic_ns) {
+   between_.observe(arrival_.monotonic_ns, arrival.monotonic_ns, common::system::steady_clock_now_ns());
+   interval_sum_ += arrival.monotonic_ns - arrival_.monotonic_ns;
+   ++interval_count_;
+  }
+  arrival_ = arrival;
+ }
+ void detector(capture::SourceArrival arrival, ml::runtime::DetectorExecution span) {
+  if (!span.valid() || !arrival.monotonic_ns || span.begin_ns < arrival.monotonic_ns) return;
+  std::lock_guard lock(mutex_);
+  if (arrival.session != arrival_.session || arrival.ordinal <= detector_ordinal_) return;
+  detector_ordinal_ = arrival.ordinal;
+  const auto available = common::system::steady_clock_now_ns();
+  before_.observe(arrival.monotonic_ns, span.begin_ns, available);
+  detector_.observe(span.begin_ns, span.end_ns, available);
+  source_to_detector_.observe(arrival.monotonic_ns, span.end_ns, available);
  }
  void captured(std::uint64_t produced, std::uint64_t received, std::uint64_t ready) {
   std::lock_guard lock(mutex_);
@@ -48,6 +85,7 @@ public:
  }
  [[nodiscard]] LivePerformance snapshot() const {
   std::lock_guard lock(mutex_);
+  const auto end = arrival_.session ? performance::window_end(common::system::steady_clock_now_ns()) : 0;
   return {
    .capture_samples = capture_.count,
    .source_samples = source_.count,
@@ -63,12 +101,22 @@ public:
    .detection_fps = decision_.cadence.fps(),
    .capture_dropped = capture_dropped_,
    .ingress_dropped = ingress_dropped_,
-   .model_dropped = model_dropped_
+   .model_dropped = model_dropped_,
+   .timing = {.between = between_.snapshot(end), .before = before_.snapshot(end), .detector = detector_.snapshot(end),
+    .source_to_detector = source_to_detector_.snapshot(end), .window_end_ns = end, .source_session = arrival_.session, .newest_ordinal = arrival_.ordinal,
+    .mean_interval_ms = interval_count_ ? std::optional{static_cast<double>(interval_sum_) / interval_count_ / 1'000'000.0} : std::nullopt}
   };
  }
 
 private:
+ void reset_detector() noexcept {
+  before_ = detector_ = source_to_detector_ = {};
+  detector_ordinal_ = 0;
+ }
  mutable std::mutex mutex_;
+ capture::SourceArrival arrival_{};
+ performance::TimedMeasurement between_, before_, detector_, source_to_detector_;
+ std::uint64_t detector_ordinal_{}, interval_sum_{}, interval_count_{};
  performance::Average capture_, source_, upload_, inference_;
  performance::CompletionWindow decision_;
  performance::Rate capture_rate_;

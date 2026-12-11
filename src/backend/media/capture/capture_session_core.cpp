@@ -298,6 +298,7 @@ void CaptureSession::Impl::ResetRuntimeState() {
  }
  last_sequence_.reset();
  next_frame_id_ = 1;
+ arrival_ordinal_ = 0;
  ClearLastError();
 }
 CaptureRegion CaptureSession::Impl::NormalizeRegion(CaptureRegion region) const {
@@ -463,8 +464,8 @@ void CaptureSession::set_rate_cap(SourceRate rate) { owner_->state->set_rate_cap
 CaptureFormatInfo CaptureSession::snapshot_format() const { return owner_->state->snapshot_format(); }
 FilledCaptureSlotLease CaptureSession::MakeFilledSlotLease(const CaptureSessionIdentity identity, const std::uint32_t slot, const std::uint64_t sequence, const std::uint8_t* const data,
  const std::size_t bytes, const std::size_t stride_bytes, const std::uint32_t pixel_format, const CaptureRegion region, const std::uint64_t capture_ns, const bool short_frame,
- const std::uint64_t produced_ns) noexcept {
- return FilledCaptureSlotLeaseAuthority::Create(identity, slot, sequence, data, bytes, stride_bytes, pixel_format, region, capture_ns, short_frame, produced_ns);
+ const std::uint64_t produced_ns, SourceArrival arrival) noexcept {
+ return FilledCaptureSlotLeaseAuthority::Create(identity, slot, sequence, data, bytes, stride_bytes, pixel_format, region, capture_ns, short_frame, produced_ns, arrival);
 }
 void CaptureSession::ConsumeFilledSlotLease(FilledCaptureSlotLease& lease) noexcept { FilledCaptureSlotLeaseAuthority::Consume(lease); }
 Status CaptureSession::try_take_filled(FilledCaptureSlotLease* out_lease) { return owner_->state->try_take_filled(out_lease); }

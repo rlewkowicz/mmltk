@@ -22,6 +22,10 @@ class RenderCompositorEGL : public RenderCompositor {
   virtual ~RenderCompositorEGL();
 
   bool BeginFrame() override;
+  void WorkspaceTextureDrawn(int32_t aPid, uint64_t aTexture) override {
+    mWorkspacePid = aPid;
+    mWorkspaceTexture = aTexture;
+  }
   RenderedFrameId EndFrame(const nsTArray<DeviceIntRect>& aDirtyRects) final;
   void Pause() override;
   bool Resume() override;
@@ -56,6 +60,8 @@ class RenderCompositorEGL : public RenderCompositor {
 
   bool mHandlingNewSurfaceError = false;
 
+  int32_t mWorkspacePid{};
+  uint64_t mWorkspaceTexture{};
   RefPtr<layers::Fence> mReleaseFence;
 };
 

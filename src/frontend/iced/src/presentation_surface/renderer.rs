@@ -892,12 +892,12 @@ pub enum Notification {
     Drawn,
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 thread_local! {
     static COMPLETION_WAKE: std::cell::RefCell<Option<(std::rc::Weak<std::cell::RefCell<FrameMailbox>>, std::rc::Rc<iced::futures::task::AtomicWaker>)>> = const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 fn notify_surface(notification: Notification) {
     COMPLETION_WAKE.with(|notify| {
         if let Some((mailbox, wake)) = notify.borrow().as_ref()
@@ -919,7 +919,7 @@ fn notify_surface(notification: Notification) {
     });
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", test)))]
 fn notify_surface(_notification: Notification) {}
 
 #[derive(Default)]
@@ -1161,10 +1161,11 @@ fn frame_stream() -> impl iced::futures::Stream<Item = Notification> {
                 return None;
             }
         }
+        let stop_binding = bind_workspace();
         Some(FrameListener {
             window,
             callback,
-            stop_binding: bind_workspace(),
+            stop_binding,
         })
     });
     unfold(
@@ -1195,6 +1196,10 @@ struct FrameListener {
 extern "C" {
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = bindWorkspace)]
     fn bind_workspace() -> js_sys::Function;
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = setWorkspacePeer)]
+    pub(crate) fn set_workspace_peer(previous: u64, next: u64);
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = markWorkspaceFrame)]
+    fn mark_workspace_frame(session: u64, revision: u64);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2316,6 +2321,14 @@ impl SurfaceRenderer {
         pass.draw(0..3, 0..1);
         drop(pass);
         resources.retain(read.clone());
+        #[cfg(target_arch = "wasm32")]
+        if let Some(content) = metadata::prediction(frame)
+            && let Some(image) = content.live_metadata()
+            && frame.matches_content(&image.frame)
+            && image.capture.identity.session != 0
+        {
+            resources.observe_canvas(mark_workspace_frame, image.capture.identity.session, image.frame.revision);
+        }
         if let Some(observer) = &primitive.submission {
             resources.observe_submission(observer.clone());
         }
@@ -3930,7 +3943,7 @@ mod tests {
                       position,
                       x,
                       y| {
-            connection.flush(|_| Ok(())).unwrap();
+            connection.flush(|| 4, |_| Ok(())).unwrap();
             let gesture = program
                 .update(
                     tree.state.downcast_mut(),
@@ -3952,7 +3965,7 @@ mod tests {
             native.peerepoch = 1;
             let mut last = Vec::new();
             connection
-                .flush(|bytes| {
+                .flush(|| 4, |bytes| {
                     last = bytes.to_vec();
                     Ok(())
                 })
@@ -4694,8 +4707,40 @@ mod tests {
         assert!(
             matches!(mailbox.next_notification(), Some(Notification::SampleRejected(frame)) if frame == malformed)
         );
-        assert!(mailbox.next_notification().is_none());
-        drop(mailbox);
+        struct CountWake(AtomicU64);
+        impl std::task::Wake for CountWake {
+            fn wake(self: std::sync::Arc<Self>) { self.0.fetch_add(1, Ordering::Relaxed); }
+        }
+        let stream = std::rc::Rc::new(std::cell::RefCell::new(mailbox));
+        let wake = std::rc::Rc::new(iced::futures::task::AtomicWaker::new());
+        let calls = std::sync::Arc::new(CountWake(AtomicU64::new(0)));
+        wake.register(&std::task::Waker::from(calls.clone()));
+        COMPLETION_WAKE.with(|slot| *slot.borrow_mut() = Some((std::rc::Rc::downgrade(&stream), wake)));
+        let (mut connection, _capture) = crate::transport_connection::Connection::test_channel();
+        let physical = |socket: &mut crate::transport_connection::Connection, peer| {
+            socket.canvas_presented(peer, 3, 7, 91, 8, 92, 92, 1 << 8)
+        };
+        assert!(physical(&mut connection, 1));
+        assert!(stream.borrow_mut().next_notification().is_none());
+        let mut sent = 0;
+        connection.flush(|| 4, |_| { sent += 1; Ok(()) }).unwrap();
+        assert_eq!(sent, 1);
+        connection.close();
+        let (mut replacement, _capture2) = crate::transport_connection::Connection::test_channel_with_epoch(2);
+        assert!(!physical(&mut connection, 1));
+        assert!(!physical(&mut replacement, 1));
+        replacement.flush(|| 4, |_| panic!("obsolete physical feedback")).unwrap();
+        assert!(physical(&mut replacement, 2));
+        replacement.flush(|| 4, |_| { sent += 1; Ok(()) }).unwrap();
+        assert_eq!(sent, 2);
+        assert!(stream.borrow_mut().next_notification().is_none());
+        assert_eq!(calls.0.load(Ordering::Relaxed), 0);
+        notify_surface(Notification::Drawn);
+        assert_eq!(calls.0.load(Ordering::Relaxed), 1);
+        assert!(matches!(stream.borrow_mut().next_notification(), Some(Notification::Drawn)));
+        assert!(stream.borrow_mut().next_notification().is_none());
+        COMPLETION_WAKE.with(|slot| *slot.borrow_mut() = None);
+        drop(stream);
         assert!(test_releases().is_empty());
     }
 

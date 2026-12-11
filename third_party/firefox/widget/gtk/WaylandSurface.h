@@ -29,6 +29,12 @@ class WaylandSurface final {
 
   WaylandSurface();
 
+  uint64_t ObserveWorkspaceSwapLocked(const WaylandSurfaceLock&, int32_t aPid, uint64_t aTexture);
+  void CancelWorkspaceSwapLocked(const WaylandSurfaceLock&, uint64_t aReceipt);
+  void SetWorkspaceBufferLocked(const WaylandSurfaceLock&, int32_t aPid, uint64_t aTexture) {
+    mWorkspacePid = aPid;
+    mWorkspaceTexture = aTexture;
+  }
   void Init(RefPtr<WaylandSurface> aRootLayer = nullptr);
 
 #ifdef MOZ_LOGGING
@@ -285,6 +291,8 @@ class WaylandSurface final {
 
   RefPtr<WaylandSurface> mParent;
 
+  int32_t mWorkspacePid{};
+  uint64_t mWorkspaceTexture{};
   wl_surface* mSurface = nullptr;
   mozilla::Atomic<bool, mozilla::Relaxed> mSurfaceNeedsCommit{false};
   bool mCommitAllowed = true;

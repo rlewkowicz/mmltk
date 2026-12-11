@@ -537,6 +537,7 @@ void WaylandSurface::UnmapLocked(WaylandSurfaceLock& aSurfaceLock) {
   if (!mIsMapped) {
     return;
   }
+  mWorkspaceTexture = 0;
   mIsMapped = false;
   mIsVisible = false;
 
@@ -573,6 +574,14 @@ void WaylandSurface::UnmapLocked(WaylandSurfaceLock& aSurfaceLock) {
                            &listener, this);
 }
 
+uint64_t WaylandSurface::ObserveWorkspaceSwapLocked(const WaylandSurfaceLock& aLock, int32_t aPid, uint64_t aTexture) {
+  MOZ_DIAGNOSTIC_ASSERT(&aLock == mSurfaceLock);
+  return mSurface ? WaylandDisplayGet()->ObserveWorkspaceCommit(mSurface, aPid, aTexture) : 0;
+}
+void WaylandSurface::CancelWorkspaceSwapLocked(const WaylandSurfaceLock& aLock, uint64_t aReceipt) {
+  MOZ_DIAGNOSTIC_ASSERT(&aLock == mSurfaceLock);
+  WaylandDisplayGet()->CancelWorkspaceReceipt(aReceipt);
+}
 void WaylandSurface::Commit(WaylandSurfaceLock* aProofOfLock, bool aForceCommit,
                             bool aForceDisplayFlush) {
   MOZ_DIAGNOSTIC_ASSERT(aProofOfLock == mSurfaceLock);
@@ -591,6 +600,10 @@ void WaylandSurface::Commit(WaylandSurfaceLock* aProofOfLock, bool aForceCommit,
       mParent->ForceCommit();
     }
     mSurfaceNeedsCommit = false;
+    if (mWorkspaceTexture) {
+      WaylandDisplayGet()->ObserveWorkspaceCommit(mSurface, mWorkspacePid, mWorkspaceTexture);
+      mWorkspaceTexture = 0;
+    }
     wl_surface_commit(mSurface);
     if (aForceDisplayFlush) {
       wl_display_flush(WaylandDisplayGet()->GetDisplay());
@@ -1300,6 +1313,7 @@ bool WaylandSurface::AttachLocked(const WaylandSurfaceLock& aSurfaceLock,
     return false;
   }
 
+  mWorkspaceTexture = 0;
   wl_surface_attach(mSurface, transaction->BufferBorrowLocked(aSurfaceLock), 0,
                     0);
   mLatestAttachedBuffer = reinterpret_cast<uintptr_t>(aBuffer.get());
@@ -1314,6 +1328,7 @@ void WaylandSurface::RemoveAttachedBufferLocked(
 
   LOGWAYLAND("WaylandSurface::RemoveAttachedBufferLocked()");
 
+  mWorkspaceTexture = 0;
   wl_surface_attach(mSurface, nullptr, 0, 0);
   mLatestAttachedBuffer = 0;
   mSurfaceNeedsCommit = true;

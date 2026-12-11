@@ -1,9 +1,11 @@
 #include "detail/live_session_owner.h"
 #include "live_sample_collector.h"
+#include "live_performance_window.h"
 #include "src/common/system/execution_policy.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
 #include <cuda_runtime_api.h>
 #include <spdlog/spdlog.h>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -328,14 +330,14 @@ void LiveMediaDataPlane::Impl::wake() noexcept {
  }
  wake_condition_.notify_all();
 }
-void LiveMediaDataPlane::Impl::publish_revision() noexcept {
+void LiveMediaDataPlane::Impl::publish_revision(bool resource_work) noexcept {
  LiveRevisionListener listener;
  {
   std::lock_guard lock(lifecycle_);
-  wake_pending_ = true;
+  if (resource_work) wake_pending_ = true;
   listener = revision_listener_;
  }
- wake_condition_.notify_all();
+ if (resource_work) wake_condition_.notify_all();
  listener();
 }
 LiveMediaDataPlane::Impl::RawReadbackDelivery LiveMediaDataPlane::Impl::cancel_pending_raw_readback() noexcept {
@@ -456,7 +458,22 @@ void LiveMediaDataPlane::Impl::finish_admitted_run(const std::stop_token stop, c
    record_failure({capture::StatusCode::kInternalError, "Live admitted operation failed"});
   }
   std::unique_lock lock(lifecycle_);
-  wake_condition_.wait(lock, [this] { return wake_pending_; });
+  // Window expiry is a publication deadline, including when a source stops
+  // producing. Only input and lifecycle notifications drive the resource drain.
+  while (!wake_pending_) {
+   if (phase_ != PhysicalPhase::Running) {
+    wake_condition_.wait(lock, [this] { return wake_pending_; });
+    break;
+   }
+   using Clock = std::chrono::steady_clock;
+   const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+   const auto deadline = Clock::time_point(std::chrono::nanoseconds(performance::window_end(now) + performance::kTimingPeriodNs));
+   if (wake_condition_.wait_until(lock, deadline, [this] { return wake_pending_; })) break;
+   auto listener = revision_listener_;
+   lock.unlock();
+   listener();
+   lock.lock();
+  }
   wake_pending_ = false;
  }
  publish_terminal(std::move(terminal));

@@ -98,6 +98,8 @@ pub(crate) enum Stage {
     CameraCropApplied(u8),
     LiveFrame(u8),
     InspectTiming(u8),
+    ReadTiming(u8),
+    RestoreTiming(u8),
     RevealLive(u8),
     RetainedLive(u8),
     StopLive(u8),
@@ -1332,7 +1334,8 @@ impl State {
                 }
                 phase(driver, Stage::StopLive(index))
             }
-            Stage::InspectTiming(_) => control(widgets, driver, "live.card.ttd"),
+            Stage::InspectTiming(_) | Stage::RestoreTiming(_) => control(widgets, driver, "live.ttd.compact"),
+            Stage::ReadTiming(_) => control(widgets, driver, "live.ttd.details"),
             Stage::RevealLive(_) => control(widgets, driver, crate::view::workspace::STABLE_ID),
             Stage::StopLive(_) => control(widgets, driver, primary(FeatureId::Live)),
             Stage::StoppedLive(index)
@@ -2567,7 +2570,9 @@ impl State {
             Stage::ApplyCameraCrop | Stage::UndoCameraCrop | Stage::CancelCameraCrop => {
                 Stage::CameraCropApplied(0)
             }
-            Stage::InspectTiming(index) => Stage::RevealLive(index),
+            Stage::InspectTiming(index) => Stage::ReadTiming(index),
+            Stage::ReadTiming(index) => Stage::RestoreTiming(index),
+            Stage::RestoreTiming(index) => Stage::RevealLive(index),
             Stage::RevealLive(index) => Stage::RetainedLive(index),
             Stage::StopLive(index) => Stage::StoppedLive(index),
             Stage::EnableAnalysis => {

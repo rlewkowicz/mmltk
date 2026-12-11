@@ -11,9 +11,10 @@
 #include "mozilla/dom/ipc/IdType.h"
 #include "mozilla/ipc/ProtocolUtils.h"
 #include "mozilla/layers/CompositorThread.h"
+#include "mozilla/layers/CompositorTypes.h"
 #include "mozilla/layers/PImageBridgeParent.h"
 #include "nsISupportsImpl.h"
-#include "nsTArrayForwardDeclare.h"  // for nsTArray
+#include "nsTArray.h"  // for nsTArray
 
 namespace mozilla {
 namespace ipc {
@@ -92,6 +93,8 @@ class ImageBridgeParent final : public PImageBridgeParent,
 
   static already_AddRefed<ImageBridgeParent> GetInstance(ProcessId aId);
 
+  static void WorkspacePresented(ProcessId aPid, uint64_t aTexture, uint64_t aNs, WorkspacePresentationOutcome aOutcome);
+  mozilla::ipc::IPCResult RecvWorkspaceReceiptsConsumed();
   static bool NotifyImageComposites(
       nsTArray<ImageCompositeNotificationInfo>& aNotifications);
 
@@ -116,6 +119,11 @@ class ImageBridgeParent final : public PImageBridgeParent,
   dom::ContentParentId mContentId;
   uint32_t mNamespace;
 
+  void SendWorkspaceReceipts();
+  // Both the scheduled compositor drain and its unacknowledged IPC batch
+  // occupy this one place. The map monitor protects it and the bounded tail.
+  bool mWorkspaceDelivery = false;
+  AutoTArray<WorkspacePresentationReceipt, 32> mWorkspacePending;
   bool mClosed;
 
   typedef std::map<base::ProcessId, ImageBridgeParent*> ImageBridgeMap;

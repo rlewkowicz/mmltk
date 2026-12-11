@@ -32,12 +32,15 @@ sync protocol PImageBridge
 child:
   async ParentAsyncMessages(AsyncParentMessageData[] aMessages);
 
+  async WorkspacePresented(WorkspacePresentationReceipt[] receipts);
+
   async DidComposite(ImageCompositeNotification[] aNotifications);
 
   // Report the number of frames dropped for the given CompositableHost.
   async ReportFramesDropped(CompositableHandle aHandle, uint32_t aFrames);
 
 parent:
+  async WorkspaceReceiptsConsumed();
   async Update(CompositableOperation[] ops, OpDestroy[] toDestroy, uint64_t fwdTransactionId);
 
   // First step of the destruction sequence. This puts ImageBridge

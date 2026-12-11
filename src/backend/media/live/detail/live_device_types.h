@@ -159,6 +159,7 @@ struct DeviceFrameMetadata {
  LiveFrameGeometry capture{};
  std::uint64_t captured_ns = 0U;
  std::uint64_t produced_ns = 0U;
+ capture::SourceArrival arrival{};
  bool short_frame = false;
  [[nodiscard]] static DeviceFrameMetadata Captured(const capture::FilledCaptureSlotLease& lease) noexcept;
  [[nodiscard]] static DeviceFrameMetadata From(const DeviceFrameView& view) noexcept;
@@ -227,6 +228,7 @@ inline DeviceFrameMetadata DeviceFrameMetadata::Captured(const capture::FilledCa
   .region = lease.region(),
   .captured_ns = lease.capture_ns(),
   .produced_ns = lease.produced_ns(),
+  .arrival = lease.arrival(),
   .short_frame = lease.short_frame()
  };
 }

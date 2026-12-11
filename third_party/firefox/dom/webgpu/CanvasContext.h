@@ -8,6 +8,7 @@
 #include "ObjectModel.h"
 #include "mozilla/layers/LayersTypes.h"
 #include "mozilla/webgpu/WebGPUTypes.h"
+#include "mozilla/webgpu/WorkspacePresentationFrames.h"
 #include "mozilla/webrender/WebRenderAPI.h"
 #include "nsICanvasRenderingContextInternal.h"
 #include "nsWrapperCache.h"
@@ -16,6 +17,7 @@ namespace mozilla {
 namespace dom {
 class OwningHTMLCanvasElementOrOffscreenCanvas;
 class Promise;
+class GPUWorkspacePresentationCallback;
 struct GPUCanvasConfiguration;
 enum class GPUTextureFormat : uint8_t;
 }  
@@ -94,6 +96,9 @@ class CanvasContext final : public nsICanvasRenderingContextInternal,
 
   void GetConfiguration(dom::Nullable<dom::GPUCanvasConfiguration>& aRv);
   RefPtr<Texture> GetCurrentTexture(ErrorResult& aRv);
+  void SetWorkspacePresentationCallback(dom::GPUWorkspacePresentationCallback* aCallback);
+  void MarkWorkspaceFrame(uint32_t aPeerHigh, uint32_t aPeerLow, uint32_t aSessionHigh, uint32_t aSessionLow, uint32_t aRevisionHigh, uint32_t aRevisionLow, uint32_t aSurface);
+  static void NotifyWorkspacePresentation(uint64_t aTexture, uint64_t aNs, uint8_t aQuality, uint64_t aFirst, uint64_t aLast);
   void MaybeQueueSwapChainPresent();
   Maybe<layers::SurfaceDescriptor> SwapChainPresent();
   void ForceNewFrame();
@@ -102,6 +107,11 @@ class CanvasContext final : public nsICanvasRenderingContextInternal,
  private:
   gfx::IntSize mCanvasSize;
   std::unique_ptr<dom::GPUCanvasConfiguration> mConfiguration;
+  using WorkspaceFrame = WorkspacePresentationFrames::Frame;
+  void ReportWorkspaceFrame(const WorkspaceFrame&, uint64_t aNs, uint8_t aQuality, uint64_t aFirst, uint64_t aLast);
+  WorkspaceFrame mPendingWorkspaceFrame{};
+  WorkspacePresentationFrames mWorkspaceFrames;
+  RefPtr<dom::GPUWorkspacePresentationCallback> mWorkspaceCallback;
   bool mPendingSwapChainPresent = false;
   bool mWaitingCanvasRendererInitialized = false;
 

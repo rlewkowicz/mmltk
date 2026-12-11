@@ -1910,7 +1910,7 @@ mod tests {
         let mut wire = Vec::new();
         driver.publish_control(&mut connection);
         connection
-            .flush(|bytes| {
+            .flush(|| 4, |bytes| {
                 wire.push(bytes.to_vec());
                 Ok(())
             })
@@ -1934,7 +1934,7 @@ mod tests {
             connection.send_workspace_mouse(mouse).unwrap();
         }
         connection
-            .flush(|bytes| {
+            .flush(|| 4, |bytes| {
                 wire.push(bytes.to_vec());
                 Ok(())
             })
@@ -1949,7 +1949,7 @@ mod tests {
         wire.clear();
         driver.publish_control(&mut connection);
         connection
-            .flush(|bytes| {
+            .flush(|| 4, |bytes| {
                 wire.push(bytes.to_vec());
                 Ok(())
             })
@@ -1965,7 +1965,7 @@ mod tests {
         driver.publish_control(&mut connection);
         wire.clear();
         connection
-            .flush(|bytes| {
+            .flush(|| 4, |bytes| {
                 wire.push(bytes.to_vec());
                 Ok(())
             })

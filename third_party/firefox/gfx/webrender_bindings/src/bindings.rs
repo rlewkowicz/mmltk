@@ -358,6 +358,7 @@ struct WrExternalImage {
 }
 
 extern "C" {
+    fn wr_renderer_composited_external_image(renderer: *mut c_void, external_image_id: ExternalImageId);
     fn wr_renderer_lock_external_image(
         renderer: *mut c_void,
         external_image_id: ExternalImageId,
@@ -374,6 +375,10 @@ pub struct WrExternalImageHandler {
 }
 
 impl ExternalImageHandler for WrExternalImageHandler {
+    fn composited(&mut self, id: ExternalImageId) {
+        unsafe { wr_renderer_composited_external_image(self.external_image_obj, id); }
+    }
+
     fn lock(&mut self, id: ExternalImageId, channel_index: u8, is_composited: bool) -> ExternalImage {
         let image =
             unsafe { wr_renderer_lock_external_image(self.external_image_obj, id, channel_index, is_composited) };

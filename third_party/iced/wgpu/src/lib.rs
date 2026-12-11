@@ -66,6 +66,7 @@ pub struct Renderer {
 
     staging_belt: wgpu::util::StagingBelt,
     primitive_resources: primitive::ResourcePool,
+    previous_canvas: Option<fn(u64, u64)>,
 }
 
 impl Renderer {
@@ -92,6 +93,7 @@ impl Renderer {
             ),
 
             primitive_resources: primitive::ResourcePool::default(),
+            previous_canvas: None,
             engine,
         }
     }
@@ -140,7 +142,7 @@ impl Renderer {
 
         self.staging_belt.finish();
         let submission = self.engine.queue.submit([encoder.finish()]);
-        observers.submitted();
+        observers.canvas_submitted(&mut self.previous_canvas);
         self.staging_belt.recall();
         submission
     }

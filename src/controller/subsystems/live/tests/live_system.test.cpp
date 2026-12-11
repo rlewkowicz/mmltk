@@ -45,6 +45,7 @@
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <mutex>
+#include "src/common/system/time_utils.h"
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -844,6 +845,8 @@ void exercise_live_selection(SelectionCase selection_case) {
   const auto preceding_frame = fresh.frame;
   const auto preceding_observation = LiveSystem::visual_source::Observe(live.snapshot());
   CHECK(preceding_observation.snapshot_revision == fresh.frame.revision);
+  live.ObservePresentation({live.snapshot().capture.identity.session + 1, fresh.frame.revision, 0, media::LivePresentationStatus::Unmatched});
+  CHECK(live.snapshot().performance == fresh.performance);
   auto stage_only = fresh.performance;
   stage_only.capture_samples = 2;
   {
@@ -1629,6 +1632,91 @@ TEST_CASE("Live joins a started replacement before reporting incumbent GPU retir
   CHECK_THROWS_AS(live.Start({.source = LiveSource::VideoDevice, .extent = {7, 3}}), contracts::BusyError);
  }
 }
+TEST_CASE("Live display proof belongs to the current browser peer throughout a running capture") {
+ class TimedCamera final : public ControlledLiveAlgorithm {
+ public:
+  using ControlledLiveAlgorithm::ControlledLiveAlgorithm;
+  LiveModelState ModelState() const override {
+   auto state = ControlledLiveAlgorithm::ModelState();
+   state.performance.timing.source_session = 1;
+   state.performance.timing.newest_ordinal = 1;
+   return state;
+  }
+  std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* observed) override {
+   auto output = ControlledLiveAlgorithm::AcquireOutput(observed);
+   if (output) output->arrival = {1, 1, common::system::steady_clock_now_ns()};
+   return output;
+  }
+ };
+ auto state = std::make_shared<ControlledLiveCapture>();
+ EventGate events;
+ const auto receipt_thread = std::this_thread::get_id();
+ std::size_t receipt_events = 0;
+ LiveSystem live{kDevice, fixture_live_factory(std::make_shared<FakeImageBackend>(), [state] { return std::make_unique<TimedCamera>(state); }, 2),
+  [&](LiveSystem::event_type) {
+   if (std::this_thread::get_id() == receipt_thread) ++receipt_events;
+   events.Advance();
+  }, {}, nullptr, nullptr, {.capture_width = 7, .capture_height = 3}};
+ live.SetInputPeer(3);
+ start_camera_frame(live, *state, {7, 3});
+ const auto frame = await_frame(live, events, 1).frame;
+ using Status = media::LivePresentationStatus;
+ const auto receipt = [&](std::uint64_t peer, std::uint64_t texture, Status status) {
+  const auto now = common::system::steady_clock_now_ns();
+  const auto stamp = status == Status::Presented ? now : 0;
+  live.ObservePresentation({1, frame.revision, stamp, status, peer, texture, now, now, 1});
+  return live.snapshot();
+ };
+ const auto initial = receipt(3, 8, Status::Presented);
+ REQUIRE(initial.performance.timing.display_frames_behind == 0);
+ const auto initial_events = receipt_events;
+ CHECK(receipt(3, 9, Status::Presented).revision == initial.revision);
+ CHECK(receipt_events == initial_events);
+
+ const auto unmatched = receipt(3, 10, Status::Unmatched);
+ REQUIRE(unmatched.revision > initial.revision);
+ CHECK(unmatched.performance.timing.presentation == Status::Unmatched);
+ CHECK_FALSE(unmatched.performance.timing.display_frames_behind);
+ CHECK(receipt_events == initial_events + 1);
+ CHECK(receipt(3, 11, Status::Unmatched).revision == unmatched.revision);
+ CHECK(receipt(3, 12, Status::Unmatched).revision == unmatched.revision);
+ CHECK(receipt_events == initial_events + 1);
+
+ const auto lost = receipt(3, 13, Status::Lost);
+ CHECK(lost.revision > unmatched.revision);
+ CHECK(lost.performance.timing.presentation == Status::Lost);
+ CHECK(receipt_events == initial_events + 2);
+ CHECK(receipt(3, 14, Status::Lost).revision == lost.revision);
+ CHECK(receipt(3, 15, Status::Lost).revision == lost.revision);
+ CHECK(receipt_events == initial_events + 2);
+ // The quiet losses still advanced texture ordering in the receiver.
+ CHECK(receipt(3, 14, Status::Presented).revision == lost.revision);
+ CHECK(receipt_events == initial_events + 2);
+ const auto recovered = receipt(3, 16, Status::Presented);
+ CHECK(recovered.revision > lost.revision);
+ CHECK(recovered.performance.timing.display_frames_behind == 0);
+ CHECK(receipt_events == initial_events + 3);
+
+ live.SetInputPeer(0);
+ REQUIRE_FALSE(live.snapshot().performance.timing.display_frames_behind);
+ live.SetInputPeer(7);
+ const auto replacement_events = receipt_events;
+ CHECK_FALSE(receipt(3, 17, Status::Presented).performance.timing.display_frames_behind);
+ CHECK(receipt_events == replacement_events);
+ CHECK(receipt(7, 18, Status::Presented).performance.timing.display_frames_behind == 0);
+ CHECK(receipt_events == replacement_events + 1);
+ CHECK(live.snapshot().frame == frame);
+ CHECK(live.snapshot().running);
+
+ stop_and_wait(live, events);
+ const auto stopped = live.snapshot();
+ const auto stopped_events = receipt_events;
+ const auto late = receipt(7, 19, Status::Unmatched);
+ CHECK(late.performance.timing == stopped.performance.timing);
+ CHECK(late.revision == stopped.revision);
+ CHECK(receipt_events == stopped_events);
+}
+
 TEST_CASE("Live complete frames alternate native output slots without preparation copies") {
  auto backend = std::make_shared<FakeImageBackend>();
  backend->pitch_padding_bytes = 17U;

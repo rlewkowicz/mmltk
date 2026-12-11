@@ -7,9 +7,45 @@ use std::sync::{Arc, Mutex};
 
 const OUTBOUND_CAPACITY: usize = 64;
 
+pub(crate) const MAX_PRESENTATION_BURST: usize = 4;
+pub(crate) const PRESENTATION_RECORD_BYTES: u32 = 256;
+
+/// Independent scalar receipts, including the observed extent of a dropped batch.
+#[derive(Debug)]
+struct PresentationReceipts(VecDeque<crate::generated::LivePresentationFeedback>);
+impl Default for PresentationReceipts {
+    fn default() -> Self { Self(VecDeque::with_capacity(Self::CAPACITY)) }
+}
+impl PresentationReceipts {
+    const CAPACITY: usize = 128;
+
+    fn push(&mut self, receipt: crate::generated::LivePresentationFeedback) {
+        if self.0.len() == Self::CAPACITY {
+            // Physical feedback can arrive out of order. Preserve loss for the most
+            // recent canvas lifetime, including every missing receipt for its capture.
+            let mut loss = self.0.iter().max_by_key(|item| (item.surface, item.texture))
+                .expect("full receipt queue").clone();
+            for pending in self.0.drain(..) {
+                if pending.peerepoch == loss.peerepoch && pending.capturesession == loss.capturesession {
+                    if pending.firstobservedns != 0 && (loss.firstobservedns == 0 || pending.firstobservedns < loss.firstobservedns) {
+                        loss.firstobservedns = pending.firstobservedns;
+                    }
+                    loss.lastobservedns = loss.lastobservedns.max(pending.lastobservedns);
+                }
+            }
+            loss.status = crate::generated::LivePresentationStatus::Lost;
+            loss.monotonicns = 0;
+            self.0.push_back(loss);
+        }
+        self.0.push_back(receipt);
+    }
+    fn pop(&mut self) -> Option<crate::generated::LivePresentationFeedback> { self.0.pop_front() }
+}
+
 #[derive(Debug)]
 struct Outbound {
     records: VecDeque<OutboundRecord>,
+    presentations: PresentationReceipts,
     closed: bool,
     epoch: u64,
     writable: Option<std::task::Waker>,
@@ -23,6 +59,7 @@ impl Default for Outbound {
     fn default() -> Self {
         Self {
             records: VecDeque::with_capacity(OUTBOUND_CAPACITY),
+            presentations: PresentationReceipts::default(),
             closed: false,
             epoch: 0,
             writable: None,
@@ -165,6 +202,15 @@ impl Connection {
         self.send(OutboundRecord::Interaction(interaction), true)
     }
 
+    pub(crate) fn observe_presentation(&mut self, feedback: crate::generated::LivePresentationFeedback) -> bool {
+        {
+            let mut retained = self.retained.lock().expect("connection output");
+            if retained.closed || feedback.peerepoch == 0 || retained.epoch != feedback.peerepoch { return false; }
+            retained.presentations.push(feedback);
+        }
+        self.wake().is_ok()
+    }
+
     pub fn send_workspace_mouse(
         &mut self,
         mouse: crate::generated::WorkspaceMouse,
@@ -224,12 +270,16 @@ impl Connection {
             if retained.epoch != 0 && retained.epoch != bootstrap.input_epoch {
                 return Err("workspace input peer changed on an established connection".into());
             }
-            retained.epoch = bootstrap.input_epoch;
+            let _previous = std::mem::replace(&mut retained.epoch, bootstrap.input_epoch);
+            drop(retained);
+            #[cfg(target_arch = "wasm32")]
+            crate::presentation_surface::set_workspace_peer(_previous, bootstrap.input_epoch);
         }
         Ok(())
     }
     pub(crate) fn flush(
         &self,
+        presentation_capacity: impl FnOnce() -> usize,
         mut send: impl FnMut(&[u8]) -> Result<(), String>,
     ) -> Result<(), String> {
         let mut retained = self.retained.lock().expect("connection output");
@@ -287,6 +337,13 @@ impl Connection {
                 send(&record.encode().map_err(|error| error.to_string())?)?;
                 retained.pressure_observation = Some((sequence, admitted, true));
             }
+            for _ in 0..presentation_capacity().min(MAX_PRESENTATION_BURST) {
+                let Some(feedback) = retained.presentations.pop() else { break };
+                let Outbound { scratch, encoded, .. } = &mut *retained;
+                crate::generated::encode_live_ObservePresentation_into(&feedback, scratch, encoded)
+                    .map_err(|error| error.to_string())?;
+                send(encoded)?;
+            }
             Ok(())
         })();
         if retained.record_count() < before {
@@ -297,14 +354,18 @@ impl Connection {
         result
     }
     pub(crate) fn close(&self) {
-        {
+        let _previous = {
             let mut retained = self.retained.lock().expect("connection output");
             retained.closed = true;
             retained.records.clear();
+            retained.presentations.0.clear();
             if let Some(waker) = retained.writable.take() {
                 waker.wake();
             }
-        }
+            std::mem::take(&mut retained.epoch)
+        };
+        #[cfg(target_arch = "wasm32")]
+        if _previous != 0 { crate::presentation_surface::set_workspace_peer(_previous, 0); }
         let _ = self.outbound.clone().try_send(OutboundRecord::Wake);
     }
     fn wake(&mut self) -> Result<(), OutboundSendError> {
@@ -397,7 +458,7 @@ impl Connection {
 #[cfg(test)]
 impl Capture {
     pub(crate) fn try_recv(&mut self) -> Result<CapturedRecord, String> {
-        self.connection.flush(|bytes| {
+        self.connection.flush(|| 4, |bytes| {
             self.records.push_back(
                 crate::protocol::decode_envelope(bytes).map_err(|error| error.to_string())?,
             );
@@ -432,6 +493,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn paused_presentation_consumer_bounds_receipts_and_preserves_ordinary_input_priority() {
+        use crate::generated::{LivePresentationFeedback, LivePresentationStatus};
+        let (mut connection, _capture) = Connection::test_channel_with_epoch(3);
+        let receipt = |index: u64| LivePresentationFeedback {
+            capturesession: 8, productrevision: index, monotonicns: index * 10,
+            status: LivePresentationStatus::Presented, peerepoch: 3, texture: index,
+            firstobservedns: index * 10, lastobservedns: index * 10 + 1, surface: 1,
+        };
+        for index in 1..=301 {
+            connection.observe_presentation(receipt(index));
+        }
+        let command = crate::generated::encode_annotation_Stop(1).record;
+        let expected_command = command.clone().encode().unwrap();
+        connection.send_intent(command).unwrap();
+        let mut sent = Vec::new();
+        connection.flush(|| 0, |bytes| { sent.push(bytes.to_vec()); Ok(()) }).unwrap();
+        assert_eq!(sent, vec![expected_command]);
+        let (count, first) = {
+            let retained = connection.retained.lock().unwrap();
+            let pending = &retained.presentations.0;
+            (pending.len(), pending.front().unwrap().clone())
+        };
+        assert!(count <= 128);
+        assert_eq!(first.status, LivePresentationStatus::Lost);
+        assert_eq!((first.firstobservedns, first.lastobservedns), (10, 2551));
+        sent.clear();
+        connection.flush(|| usize::MAX, |bytes| { sent.push(bytes.to_vec()); Ok(()) }).unwrap();
+        assert_eq!(sent.len(), 4);
+        assert_eq!(sent[0], crate::generated::encode_live_ObservePresentation(first).unwrap().encode().unwrap());
+        assert_eq!(connection.retained.lock().unwrap().presentations.0.len(), count - 4);
+        let largest = LivePresentationFeedback {
+            capturesession: u64::MAX, productrevision: u64::MAX, monotonicns: u64::MAX,
+            peerepoch: u64::MAX, texture: u64::MAX, firstobservedns: u64::MAX,
+            lastobservedns: u64::MAX, surface: u32::MAX, ..receipt(1)
+        };
+        assert!(crate::generated::encode_live_ObservePresentation(largest).unwrap().encode().unwrap().len() <= PRESENTATION_RECORD_BYTES as usize);
+        // A delayed callback for a retired surface can be last in a full queue.
+        let mut mixed = PresentationReceipts::default();
+        for index in 1..=128 {
+            let mut sample = receipt(index);
+            if index == 127 {
+                sample.surface = 2;
+                sample.capturesession = 9;
+            }
+            mixed.push(sample);
+        }
+        mixed.push(receipt(129));
+        let loss = mixed.pop().unwrap();
+        assert_eq!((loss.surface, loss.capturesession, loss.texture), (2, 9, 127));
+        assert_eq!((loss.firstobservedns, loss.lastobservedns), (1270, 1271));
+        connection.close();
+        assert!(connection.retained.lock().unwrap().presentations.0.is_empty());
+    }
+
+    #[test]
     fn interaction_episode_rearms_only_after_successful_wire_submission() {
         let source = crate::generated::PresentationSourceKind::Annotation;
         let endpoint = crate::generated::workspace_mouse_endpoint(source).unwrap();
@@ -443,12 +559,12 @@ mod tests {
         assert!(!connection.take_interaction_submission(endpoint));
         assert!(
             connection
-                .flush(|_| Err("failed socket write".into()))
+                .flush(|| 4, |_| Err("failed socket write".into()))
                 .is_err()
         );
         assert!(!connection.take_interaction_submission(endpoint));
         connection.send_workspace_mouse(mouse).unwrap();
-        connection.flush(|_| Ok(())).unwrap();
+        connection.flush(|| 4, |_| Ok(())).unwrap();
         assert!(connection.take_interaction_submission(endpoint));
         assert!(!connection.take_interaction_submission(endpoint));
         assert!(!connection.take_interaction_submission(u64::MAX));
@@ -485,7 +601,7 @@ mod tests {
         }
         let mut actual = Vec::new();
         connection
-            .flush(|bytes| {
+            .flush(|| 4, |bytes| {
                 actual.push(bytes.to_vec());
                 Ok(())
             })
@@ -501,7 +617,7 @@ mod tests {
             ))
             .unwrap();
         connection
-            .flush(|bytes| {
+            .flush(|| 4, |bytes| {
                 actual.push(bytes.to_vec());
                 Ok(())
             })
@@ -520,7 +636,7 @@ mod tests {
                 .unwrap(),
         );
         connection
-            .flush(|bytes| {
+            .flush(|| 4, |bytes| {
                 actual.push(bytes.to_vec());
                 Ok(())
             })
@@ -543,7 +659,7 @@ mod tests {
         );
         let mut old_records = Vec::new();
         assert!(
-            old.flush(|bytes| {
+            old.flush(|| 4, |bytes| {
                 old_records.push(bytes.to_vec());
                 Ok(())
             })
@@ -570,7 +686,7 @@ mod tests {
         assert!(replacement.observe(&bootstrap(9)).is_err());
         let mut actual = Vec::new();
         replacement
-            .flush(|bytes| {
+            .flush(|| 4, |bytes| {
                 actual.push(bytes.to_vec());
                 Ok(())
             })

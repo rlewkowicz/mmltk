@@ -238,6 +238,7 @@ struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Tra
  VisualDocumentFacts document{};
 };
 MMLTK_REFLECT_FIELDS(LiveFrameCompleted)
+using backend::media::live::LivePresentationFeedback;
 struct LiveSnapshot final : LiveFrameCompleted {
  bool running = false;
  bool cancellation_requested = false;
@@ -298,6 +299,7 @@ using LiveRuntimeFactory = std::function<std::unique_ptr<mmltk::frameworks::gpu:
 class LiveSystem final {
 public:
  [[= contracts::reflection::direct::InteractionEndpoint{}]] void Input(WorkspaceMouse);
+ [[= contracts::reflection::direct::InteractionEndpoint{}]] void ObservePresentation(LivePresentationFeedback);
  void SetInputPeer(std::uint64_t);
  void SettingsChanged() noexcept;
  using visual_source = VisualSourceProjection<LiveSnapshot, PresentationSourceKind::Live, mmltk::frameworks::reflection::member_path<&LiveSnapshot::frame>,

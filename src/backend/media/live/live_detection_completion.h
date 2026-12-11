@@ -1,6 +1,8 @@
 #pragma once
 #include "live_analysis_product.h"
 #include "live_capture.h"
+#include "src/backend/ml/runtime/backend_factory.h"
+#include "src/backend/media/capture/capture_types.h"
 #include "live_decision.h"
 #include "src/backend/imaging/raster/image_assist.h"
 #include "src/backend/ml/runtime/analysis_catalog.h"
@@ -18,6 +20,8 @@ class LiveDetectionCompletion final {
 public:
  [[nodiscard]] LiveFrameId frame() const noexcept;
  [[nodiscard]] LiveFrameId capture_frame() const noexcept;
+ [[nodiscard]] capture::SourceArrival arrival() const noexcept;
+ [[nodiscard]] const ml::runtime::DetectorExecution& detector() const noexcept { return detector_; }
  [[nodiscard]] std::uint64_t produced_ns() const noexcept;
  [[nodiscard]] const LiveFrameGeometry& capture() const noexcept;
  [[nodiscard]] imaging::raster::AssistImage image() const;
@@ -36,6 +40,7 @@ private:
  std::shared_ptr<const LiveAnalysisOrigin> origin_;
  std::uint64_t generation_;
  ml::runtime::AnalysisCatalog catalog_;
+ ml::runtime::DetectorExecution detector_{};
  std::shared_ptr<const LiveCandidateProduct> candidates_;
  std::shared_ptr<const LiveFrameDecisions> initial_;
  std::string refusal_;

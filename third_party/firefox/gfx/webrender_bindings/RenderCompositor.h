@@ -75,6 +75,8 @@ class RenderCompositor {
     return layers::WebRenderCompositor::DRAW;
   }
 
+  virtual void WorkspaceTextureDrawn(int32_t, uint64_t) {}
+
   virtual bool SupportsExternalBufferTextures() const { return false; }
 
   virtual LayoutDeviceIntSize GetBufferSize() = 0;

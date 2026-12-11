@@ -68,6 +68,16 @@ pub(super) struct LayerCompositorFrameState {
 }
 
 impl Renderer {
+    fn observe_composited_texture(&mut self, texture: TextureSource) {
+        if let TextureSource::External(external) = texture {
+            if let Some(id) = self.texture_resolver.external_images.get(&external.index).and_then(|texture| texture.resolved_image) {
+                if let Some(handler) = self.external_image_handler.as_mut() {
+                    handler.composited(id);
+                }
+            }
+        }
+    }
+
     /// Rasterize any external compositor surfaces that require updating
     fn update_external_native_surfaces(
         &mut self,
@@ -166,6 +176,7 @@ impl Renderer {
                     ( textures, instance )
                 },
                 ResolvedExternalSurfaceColorData::Rgb{ ref plane, .. } => {
+                    self.observe_composited_texture(plane.texture);
                     let textures = BatchTextures::composite_rgb(plane.texture);
                     let uv_rect = self.texture_resolver.get_uv_rect(&textures.input.colors[0], plane.uv_rect);
                     let instance = CompositeInstance::new_rgb(
@@ -327,6 +338,7 @@ impl Renderer {
                             )
                         },
                         ResolvedExternalSurfaceColorData::Rgb { ref plane, .. } => {
+                            if !clip_rect.is_empty() { self.observe_composited_texture(plane.texture); }
                             let uv_rect = self.texture_resolver.get_uv_rect(&plane.texture, plane.uv_rect);
                             let instance = CompositeInstance::new_rgb(
                                 tile_rect,

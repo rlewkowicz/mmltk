@@ -2,7 +2,14 @@
 #include "source_rate.h"
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 namespace mmltk::backend::media::capture {
+// Application availability of one usable source image, before optional rate or slot admission.
+struct SourceArrival final {
+ std::uint64_t session{}, ordinal{}, monotonic_ns{};
+ constexpr bool operator==(const SourceArrival&) const noexcept = default;
+};
+using SourceArrivalListener = std::function<void(SourceArrival)>;
 struct CaptureRegion final {
  std::uint32_t x = 0U;
  std::uint32_t y = 0U;
@@ -49,11 +56,12 @@ public:
  [[nodiscard]] CaptureRegion region() const noexcept { return region_; }
  [[nodiscard]] std::uint64_t capture_ns() const noexcept { return capture_ns_; }
  [[nodiscard]] std::uint64_t produced_ns() const noexcept { return produced_ns_; }
+ [[nodiscard]] SourceArrival arrival() const noexcept { return arrival_; }
  [[nodiscard]] bool short_frame() const noexcept { return short_frame_; }
 
 private:
  FilledCaptureSlotLease(CaptureSessionIdentity identity, std::uint32_t slot, std::uint64_t sequence, const std::uint8_t* data, std::size_t bytes, std::size_t stride_bytes, std::uint32_t pixel_format,
-  CaptureRegion region, std::uint64_t capture_ns, bool short_frame, std::uint64_t produced_ns = 0) noexcept;
+  CaptureRegion region, std::uint64_t capture_ns, bool short_frame, std::uint64_t produced_ns = 0, SourceArrival arrival = {}) noexcept;
  void reset() noexcept;
  CaptureSessionIdentity identity_{};
  std::uint32_t slot_ = 0;
@@ -65,13 +73,14 @@ private:
  CaptureRegion region_{};
  std::uint64_t capture_ns_ = 0U;
  std::uint64_t produced_ns_ = 0U;
+ SourceArrival arrival_{};
  bool short_frame_ = false;
  friend class FilledCaptureSlotLeaseAuthority;
 };
 class FilledCaptureSlotLeaseAuthority final {
 public:
  [[nodiscard]] static FilledCaptureSlotLease Create(CaptureSessionIdentity identity, std::uint32_t slot, std::uint64_t sequence, const std::uint8_t* data, std::size_t bytes, std::size_t stride_bytes,
-  std::uint32_t pixel_format, CaptureRegion region, std::uint64_t capture_ns, bool short_frame, std::uint64_t produced_ns = 0) noexcept;
+  std::uint32_t pixel_format, CaptureRegion region, std::uint64_t capture_ns, bool short_frame, std::uint64_t produced_ns = 0, SourceArrival arrival = {}) noexcept;
  static void Consume(FilledCaptureSlotLease& lease) noexcept;
 };
 struct CaptureStats {

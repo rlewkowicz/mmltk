@@ -2756,7 +2756,7 @@ mod tests {
             returned,
             crate::presentation_surface::Placement::Fitted,
         );
-        replacement.flush(|_| Ok(())).unwrap();
+        replacement.flush(|| 4, |_| Ok(())).unwrap();
         drop(app.on_workspace(crop_message(CropEdit::Apply)));
         assert!(
             app.model
@@ -2764,7 +2764,7 @@ mod tests {
         );
         let mut sent = Vec::new();
         replacement
-            .flush(|bytes| {
+            .flush(|| 4, |bytes| {
                 sent.push(bytes.to_vec());
                 Ok(())
             })

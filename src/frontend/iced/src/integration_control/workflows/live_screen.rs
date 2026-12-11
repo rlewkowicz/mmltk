@@ -9,6 +9,13 @@ use crate::view::settings::SettingsModel;
 use crate::view_model::ApplicationModel;
 use iced::{Rectangle, Task};
 
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(module = "/src/presentation_surface/graphics.mjs")]
+extern "C" {
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = settleRetainedWorkspace)]
+    fn settle_retained_workspace(session: u64, completed: &wasm_bindgen::JsValue);
+}
+
 const IMAGE: &str = "live.crop.image";
 const RECT: &str = "live.crop.rectangle";
 const PREVIEW: &str = "live.crop.preview";
@@ -94,6 +101,7 @@ impl Check {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
     Page,
+    TimingPreferences(u8),
     OpenPresets,
     Preset,
     CustomArtifact,
@@ -129,6 +137,9 @@ pub(crate) enum Stage {
     Return,
     Stop,
     Stopped,
+    RetainedRedraw,
+    RetainedQuiet,
+    RestoreCompact,
     LoadProfile,
     ProfileLoaded,
     ProfileLayer,
@@ -202,6 +213,26 @@ impl State {
         let settled = !settings.has_local_edits();
         match stage {
             Stage::Page => control(widgets, driver, nav(FeatureId::Live)),
+            Stage::TimingPreferences(step) if active == FeatureId::Live => {
+                #[cfg(target_arch = "wasm32")]
+                if step > 0 {
+                    let Ok(Some(storage)) = web_sys::window().expect("browser window").local_storage() else {
+                        driver.fail("Packaged acceptance profile does not expose local storage");
+                        return Task::none();
+                    };
+                    let (key, expected) = match step {
+                        1 => ("mmltk.live.ttd.average", "false"),
+                        2 => ("mmltk.live.ttd.compact", "false"),
+                        3 => ("mmltk.live.ttd.average", "true"),
+                        _ => ("mmltk.live.ttd.compact", "true"),
+                    };
+                    if storage.get_item(key).ok().flatten().as_deref() != Some(expected) {
+                        return Task::none();
+                    }
+                }
+                if step == 4 { return next(driver, Stage::CustomArtifact); }
+                control(widgets, driver, if step % 2 == 0 { "live.ttd.average" } else { "live.ttd.compact" })
+            }
             Stage::Return if active == FeatureId::Predict => {
                 control(widgets, driver, nav(FeatureId::Live))
             }
@@ -454,6 +485,19 @@ impl State {
                     let Some(image) = content.live_metadata() else {
                         return Task::none();
                     };
+                    // This is the ordinary packaged three-crop scene and its actual monitor
+                    // capture, renderer, EGL/native layer, and Wayland compositor.
+                    if full && check == Check::Native {
+                        let timing = &state.performance.timing;
+                        if state.admittedmodel.as_ref().is_none_or(|model| model.generation == 0 || model.generation != timing.displayedmodelgeneration)
+                            || timing.sourcesession != state.capture.identity.session || timing.between.samples == 0
+                            || timing.before.samples == 0 || timing.detector.samples == 0 || timing.post.samples == 0
+                            || timing.screen.samples == 0 || timing.sourcetodisplay.samples == 0
+                            || timing.displayframesbehind.is_none()
+                            || !matches!(timing.presentation, LivePresentationStatus::Presented | LivePresentationStatus::Estimated) {
+                            return Task::none();
+                        }
+                    }
                     let capture = &image.capture;
                     if drawn.frame != Some(draw)
                         || content.frame().revision != draw.content_sequence
@@ -867,6 +911,7 @@ impl State {
             Stage::Leave if model.live_preview_matches() => {
                 control(widgets, driver, nav(FeatureId::Predict))
             }
+            Stage::RetainedRedraw | Stage::RestoreCompact => control(widgets, driver, "live.ttd.compact"),
             Stage::Stop if model.live_stop_available() => {
                 control(widgets, driver, primary(FeatureId::Live))
             }
@@ -892,7 +937,7 @@ impl State {
                     self.session = 0;
                     next(driver, Stage::Start)
                 } else if full {
-                    next(driver, Stage::Reveal(Check::Retained))
+                    next(driver, Stage::RetainedRedraw)
                 } else {
                     driver.advance_to(Phase::Complete)
                 }
@@ -987,6 +1032,8 @@ impl State {
         let mut input = surface::physical_bounds(bounds, driver.input_scale);
         let mut click = true;
         let next = match stage {
+            Stage::Page if driver.viewer_scenario == "live-screen" => Stage::TimingPreferences(0),
+            Stage::TimingPreferences(step) => Stage::TimingPreferences(step + 1),
             Stage::Page if driver.viewer_scenario == "live-screen-host" => Stage::OpenPresets,
             Stage::OpenPresets => Stage::Preset,
             Stage::Page
@@ -1133,6 +1180,22 @@ impl State {
             Stage::Leave => Stage::Return,
             Stage::Return => Stage::Reveal(Check::Navigated),
             Stage::AfterRaw => Stage::Receiver(Check::Upscale),
+            Stage::RetainedRedraw => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let Some(mut output) = probe::scenario_output() else {
+                        driver.fail("Stopped Live observer unavailable");
+                        return;
+                    };
+                    output.receipt = None;
+                    let callback = wasm_bindgen::closure::Closure::once_into_js(move |outcome: String| {
+                        output.send(crate::integration_control::Message::ScreenSettled(Check::Retained, outcome == "observed"));
+                    });
+                    settle_retained_workspace(self.session, &callback);
+                }
+                Stage::RetainedQuiet
+            }
+            Stage::RestoreCompact => Stage::Reveal(Check::Retained),
             Stage::Stop => Stage::Stopped,
             Stage::LoadProfile => Stage::ProfileLoaded,
             Stage::ProfileLoaded => Stage::ProfileLayer,
@@ -1190,6 +1253,14 @@ impl State {
         check: Check,
         settled: bool,
     ) {
+        if check == Check::Retained && driver.phase == phase(Stage::RetainedQuiet) {
+            if settled {
+                driver.phase = phase(Stage::RestoreCompact);
+            } else {
+                driver.fail("Stopped Live must receive a matching physical presentation, then stop submitting frames after a user redraw");
+            }
+            return;
+        }
         if driver.phase != phase(Stage::Settling(check)) {
             return;
         }

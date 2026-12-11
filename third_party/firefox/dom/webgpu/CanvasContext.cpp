@@ -3,6 +3,8 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "CanvasContext.h"
+#include "mozilla/TimeStamp.h"
+#include "mozilla/layers/CompositorTypes.h"
 
 #include "LayerUserData.h"
 #include "Utility.h"
@@ -46,7 +48,7 @@ NS_IMPL_CYCLE_COLLECTING_ADDREF(CanvasContext)
 NS_IMPL_CYCLE_COLLECTING_RELEASE(CanvasContext)
 
 NS_IMPL_CYCLE_COLLECTION_WRAPPERCACHE_WEAK_PTR(CanvasContext, mConfiguration,
-                                               mCurrentTexture, mCanvasElement,
+                                               mCurrentTexture, mWorkspaceCallback, mCanvasElement,
                                                mOffscreenCanvas)
 
 NS_INTERFACE_MAP_BEGIN_CYCLE_COLLECTION(CanvasContext)
@@ -56,6 +58,8 @@ NS_INTERFACE_MAP_BEGIN_CYCLE_COLLECTION(CanvasContext)
 NS_INTERFACE_MAP_END
 
 
+// Workspace registration and script delivery belong to the content main thread.
+static thread_local CanvasContext* sWorkspaceCanvas;
 CanvasContext::CanvasContext() = default;
 
 CanvasContext::~CanvasContext() {
@@ -157,6 +161,8 @@ void CanvasContext::Configure(const dom::GPUCanvasConfiguration& aConfig,
 }
 
 void CanvasContext::Unconfigure() {
+  SetWorkspacePresentationCallback(nullptr);
+  mPendingWorkspaceFrame = {};
   const bool configured = bool(mConfiguration);
   if (mChild && mChild->CanSend() && mRemoteTextureOwnerId) {
     auto txn_type = layers::ToRemoteTextureTxnType(mFwdTransactionTracker);
@@ -218,7 +224,45 @@ RefPtr<Texture> CanvasContext::GetCurrentTexture(ErrorResult& aRv) {
   return mCurrentTexture;
 }
 
+void CanvasContext::SetWorkspacePresentationCallback(dom::GPUWorkspacePresentationCallback* aCallback) {
+  if (!NS_IsMainThread()) return;
+  if (aCallback && (!mCanvasElement || !mConfiguration || !mConfiguration->mDevice->WorkspaceAllowed())) return;
+  if (!aCallback && mWorkspaceCallback) {
+    const auto now = TimeStamp::Now().RawClockMonotonicNanosecondsSinceBoot();
+    const auto departing = mWorkspaceFrames.Retire();
+    mPendingWorkspaceFrame = {};
+    ReportWorkspaceFrame(departing, 0, uint8_t(layers::WorkspacePresentationOutcome::Retired), now, now);
+  }
+  mWorkspaceCallback = aCallback;
+  if (aCallback) sWorkspaceCanvas = this;
+  else if (sWorkspaceCanvas == this) sWorkspaceCanvas = nullptr;
+}
+void CanvasContext::MarkWorkspaceFrame(uint32_t aPeerHigh, uint32_t aPeerLow, uint32_t aSessionHigh, uint32_t aSessionLow, uint32_t aRevisionHigh, uint32_t aRevisionLow, uint32_t aSurface) {
+  if (sWorkspaceCanvas != this || !mWorkspaceCallback || !mPendingSwapChainPresent || !mCurrentTexture || !mCanvasElement || mCanvasElement->OwnerDoc()->Hidden()) return;
+  mPendingWorkspaceFrame = {0, (uint64_t(aSessionHigh) << 32) | aSessionLow, (uint64_t(aRevisionHigh) << 32) | aRevisionLow,
+                            (uint64_t(aPeerHigh) << 32) | aPeerLow, aSurface};
+}
+void CanvasContext::ReportWorkspaceFrame(const WorkspaceFrame& aFrame, uint64_t aNs, uint8_t aQuality, uint64_t aFirst, uint64_t aLast) {
+  RefPtr callback = mWorkspaceCallback;
+  if (!callback || !aFrame.session) return;
+  callback->Call(uint32_t(aFrame.peer >> 32), uint32_t(aFrame.peer), uint32_t(aFrame.session >> 32), uint32_t(aFrame.session),
+                 uint32_t(aFrame.revision >> 32), uint32_t(aFrame.revision), uint32_t(aNs >> 32), uint32_t(aNs),
+                 uint32_t(aFrame.texture >> 32), uint32_t(aFrame.texture), uint32_t(aFirst >> 32), uint32_t(aFirst),
+                 uint32_t(aLast >> 32), uint32_t(aLast), aFrame.surface, aQuality);
+}
+void CanvasContext::NotifyWorkspacePresentation(uint64_t aTexture, uint64_t aNs, uint8_t aQuality, uint64_t aFirst, uint64_t aLast) {
+  auto* canvas = sWorkspaceCanvas;
+  if (!canvas || !canvas->mWorkspaceCallback) return;
+  const auto observation = canvas->mWorkspaceFrames.Observe(aTexture, aNs);
+  if (!observation) return;
+  if (observation->expired) {
+    canvas->ReportWorkspaceFrame(observation->frame, aNs, uint8_t(layers::WorkspacePresentationOutcome::Lost), aFirst, aLast);
+  } else {
+    canvas->ReportWorkspaceFrame(observation->frame, aNs, aQuality, aFirst, aLast);
+  }
+}
 void CanvasContext::MaybeQueueSwapChainPresent() {
+  mPendingWorkspaceFrame = {};
   if (!mConfiguration) {
     return;
   }
@@ -250,6 +294,12 @@ Maybe<layers::SurfaceDescriptor> CanvasContext::SwapChainPresent() {
   }
 
   mLastRemoteTextureId = Some(layers::RemoteTextureId::GetNext());
+  const bool measured = mPendingWorkspaceFrame.session && mPendingWorkspaceFrame.revision;
+  if (measured) {
+    mPendingWorkspaceFrame.texture = mLastRemoteTextureId->mId;
+    mWorkspaceFrames.Remember(mPendingWorkspaceFrame);
+  }
+  mPendingWorkspaceFrame = {};
   mChild->SwapChainPresent(mCurrentTexture->GetId(), *mLastRemoteTextureId,
                            *mRemoteTextureOwnerId);
   if (mUseSharedTextureInSwapChain) {
@@ -260,7 +310,7 @@ Maybe<layers::SurfaceDescriptor> CanvasContext::SwapChainPresent() {
   mChild->FlushQueuedMessages();
 
   return Some(layers::SurfaceDescriptorRemoteTexture(*mLastRemoteTextureId,
-                                                     *mRemoteTextureOwnerId));
+                                                     *mRemoteTextureOwnerId, measured));
 }
 
 bool CanvasContext::UpdateWebRenderCanvasData(

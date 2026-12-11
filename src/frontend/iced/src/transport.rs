@@ -140,7 +140,7 @@ fn worker(
         loop {
             let (sender, mut outbound) = futures_channel::mpsc::channel(1);
             let connection = Connection::new(sender);
-            let (socket, mut incoming) = match Socket::open(&config.websocket_url) {
+            let (socket, mut incoming) = match Socket::open(&config.websocket_url, &connection) {
                 Ok(value) => value,
                 Err(error) => {
                     if output
@@ -232,7 +232,7 @@ fn worker(
                     None => break "WebSocket callback stream closed".into(),
                 }
                 if socket.socket.ready_state() == web_sys::WebSocket::OPEN {
-                    if let Err(error) = connection.flush(|bytes| socket.send(bytes)) {
+                    if let Err(error) = connection.flush(|| presentation_capacity(socket.socket.buffered_amount()), |bytes| socket.send(bytes)) {
                         break error;
                     }
                 }
@@ -427,9 +427,37 @@ impl iced::futures::Stream for SocketEvents {
     }
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+impl Connection {
+    pub(crate) fn canvas_presented(&mut self, peer: u64, session: u64, revision: u64, stamp: u64,
+                                   texture: u64, first: u64, last: u64, scope_and_quality: u64) -> bool {
+        use crate::generated::LivePresentationStatus::*;
+        // Native CompositorTypes.h owns the platform callback values.
+        let status = match scope_and_quality as u8 {
+            0 => Presented, 1 => Estimated, 2 => Discarded, 3 => Unmatched,
+            4 => UnsupportedClock, 5 => Lost, 6 => Hidden, _ => return false,
+        };
+        let matched = matches!(status, Presented | Estimated) && stamp != 0;
+        self.observe_presentation(crate::generated::LivePresentationFeedback {
+            capturesession: session, productrevision: revision, monotonicns: stamp, status, peerepoch: peer,
+            texture, firstobservedns: first, lastobservedns: last, surface: (scope_and_quality >> 8) as u32,
+        }) && matched
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(module = "/src/presentation_surface/graphics.mjs")]
+extern "C" {
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = bindWorkspaceReceipts)]
+    fn bind_workspace_receipts(presentation: &js_sys::Function, departure: &js_sys::Function) -> js_sys::Function;
+}
+
 #[cfg(target_arch = "wasm32")]
 struct Socket {
     socket: web_sys::WebSocket,
+    stop_receipts: js_sys::Function,
+    _presentation: wasm_bindgen::closure::Closure<dyn FnMut(u64, u64, u64, u64, u64, u64, u64, u64) -> bool>,
+    _departure: wasm_bindgen::closure::Closure<dyn FnMut(u64, u64, u64, u32)>,
     _open: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
     _message: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::MessageEvent)>,
     _error: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
@@ -438,7 +466,7 @@ struct Socket {
 
 #[cfg(target_arch = "wasm32")]
 impl Socket {
-    fn open(url: &str) -> Result<(Self, SocketEvents), String> {
+    fn open(url: &str, connection: &Connection) -> Result<(Self, SocketEvents), String> {
         use wasm_bindgen::{JsCast, closure::Closure};
         let socket = web_sys::WebSocket::new(url)
             .map_err(|error| format!("WebSocket open failed: {error:?}"))?;
@@ -480,9 +508,24 @@ impl Socket {
         socket.set_onmessage(Some(message.as_ref().unchecked_ref()));
         socket.set_onerror(Some(error.as_ref().unchecked_ref()));
         socket.set_onclose(Some(close.as_ref().unchecked_ref()));
+        let mut physical = connection.clone();
+        let presentation = Closure::wrap(Box::new(move |peer, session, revision, stamp, texture, first, last, scope| {
+            physical.canvas_presented(peer, session, revision, stamp, texture, first, last, scope)
+        }) as Box<dyn FnMut(u64, u64, u64, u64, u64, u64, u64, u64) -> bool>);
+        let mut retired = connection.clone();
+        let departure = Closure::wrap(Box::new(move |peer, session, revision, surface| {
+            retired.observe_presentation(crate::generated::LivePresentationFeedback {
+                capturesession: session, productrevision: revision, monotonicns: 0, status: crate::generated::LivePresentationStatus::Hidden,
+                peerepoch: peer, texture: 0, firstobservedns: 0, lastobservedns: 0, surface,
+            });
+        }) as Box<dyn FnMut(u64, u64, u64, u32)>);
+        let stop_receipts = bind_workspace_receipts(presentation.as_ref().unchecked_ref(), departure.as_ref().unchecked_ref());
         Ok((
             Self {
                 socket,
+                stop_receipts,
+                _presentation: presentation,
+                _departure: departure,
                 _open: open,
                 _message: message,
                 _error: error,
@@ -500,6 +543,7 @@ impl Socket {
 #[cfg(target_arch = "wasm32")]
 impl Drop for Socket {
     fn drop(&mut self) {
+        let _ = self.stop_receipts.call0(&wasm_bindgen::JsValue::UNDEFINED);
         self.socket.set_onopen(None);
         self.socket.set_onmessage(None);
         self.socket.set_onerror(None);
@@ -508,11 +552,26 @@ impl Drop for Socket {
     }
 }
 
+// Compact scalar observations fit within this allowance even with maximal u64s.
+#[cfg(any(target_arch = "wasm32", test))]
+fn presentation_capacity(buffered: u32) -> usize {
+    use crate::transport_connection::{MAX_PRESENTATION_BURST, PRESENTATION_RECORD_BYTES};
+    ((8192_u32.saturating_sub(buffered) / PRESENTATION_RECORD_BYTES) as usize).min(MAX_PRESENTATION_BURST)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::application_codec::Value;
     use crate::protocol::{encode_envelope, object};
+
+    #[test]
+    fn presentation_waits_for_socket_headroom_and_limits_each_burst() {
+        assert_eq!(presentation_capacity(0), 4);
+        assert_eq!(presentation_capacity(8192-512), 2);
+        assert_eq!(presentation_capacity(8192-255), 0);
+        assert_eq!(presentation_capacity(u32::MAX), 0);
+    }
 
     #[test]
     fn dataset_coalescing_keeps_discrete_settlement_and_new_generation_order() {

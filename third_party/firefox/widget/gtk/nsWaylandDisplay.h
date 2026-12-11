@@ -28,6 +28,9 @@
 #include "mozilla/widget/xdg-session-management-v1-client-protocol.h"
 
 #include <gbm.h>
+#include <array>
+#include "mozilla/Mutex.h"
+#include "mozilla/widget/presentation-time-client-protocol.h"
 
 using GdkMonitor = struct _GdkMonitor;
 
@@ -111,6 +114,9 @@ class nsWaylandDisplay {
       zwp_relative_pointer_manager_v1* aRelativePointerManager);
   void SetPointerConstraints(zwp_pointer_constraints_v1* aPointerConstraints);
   void SetPointerGestures(zwp_pointer_gestures_v1* aPointerGestures);
+  void BindPresentation(wp_presentation* aPresentation);
+  void CancelWorkspaceReceipt(uint64_t aReceipt);
+  uint64_t ObserveWorkspaceCommit(wl_surface* aSurface, int32_t aPid, uint64_t aTexture);
   void SetDmabuf(zwp_linux_dmabuf_v1* aDmabufFeedback, int aVersion);
   void SetXdgActivation(xdg_activation_v1* aXdgActivation);
   void SetAppMenuManager(org_kde_kwin_appmenu_manager* appMenuManager);
@@ -208,6 +214,18 @@ class nsWaylandDisplay {
   zwp_pointer_constraints_v1* mPointerConstraints = nullptr;
   zwp_pointer_gestures_v1* mPointerGestures = nullptr;
   zwp_pointer_gesture_hold_v1* mPointerGestureHold = nullptr;
+  struct WorkspaceFeedback {
+    nsWaylandDisplay* display{};
+    struct wp_presentation_feedback* feedback{};
+    int32_t pid{};
+    uint64_t texture{}, receipt{};
+  };
+  Mutex mPresentationMutex{"Wayland presentation feedback"};
+  wp_presentation* mPresentation{};
+  uint64_t mNextReceipt{};
+  int64_t mPresentationClock = -1;
+  std::array<WorkspaceFeedback, 16> mWorkspaceFeedback{};
+  void CompleteWorkspaceFeedback(WorkspaceFeedback&, uint64_t aSeconds, uint32_t aNsec, uint32_t aFlags, bool aPresented);
   wp_viewporter* mViewporter = nullptr;
   bool mDmabufIsFeedback = false;
   zwp_linux_dmabuf_v1* mDmabuf = nullptr;

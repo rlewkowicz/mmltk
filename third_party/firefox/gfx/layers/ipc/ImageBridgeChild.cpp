@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "ImageBridgeChild.h"
+#include "mozilla/webgpu/CanvasContext.h"
 
 #include <vector>  // for vector
 
@@ -787,6 +788,21 @@ RefPtr<ImageContainerListener> ImageBridgeChild::FindListener(
   return listener;
 }
 
+mozilla::ipc::IPCResult ImageBridgeChild::RecvWorkspacePresented(nsTArray<WorkspacePresentationReceipt>&& aReceipts) {
+  if (aReceipts.Length() > 32) return IPC_FAIL_NO_REASON(this);
+  RefPtr<ImageBridgeChild> self = this;
+  nsCOMPtr<nsISerialEventTarget> bridgeThread = GetThread();
+  NS_DispatchToMainThread(NS_NewRunnableFunction("WorkspacePresented", [self, bridgeThread, receipts = std::move(aReceipts)] {
+    if (self != GetSingleton() || !self->IPCOpen()) return;
+    for (const auto& item : receipts) {
+      webgpu::CanvasContext::NotifyWorkspacePresentation(item.texture(), item.stamp(), item.outcome(), item.firstObserved(), item.lastObserved());
+    }
+    bridgeThread->Dispatch(NS_NewRunnableFunction("WorkspaceReceiptsConsumed", [self] {
+      if (self->CanSend()) (void)self->SendWorkspaceReceiptsConsumed();
+    }));
+  }));
+  return IPC_OK();
+}
 mozilla::ipc::IPCResult ImageBridgeChild::RecvDidComposite(
     nsTArray<ImageCompositeNotification>&& aNotifications) {
   for (auto& n : aNotifications) {

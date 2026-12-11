@@ -108,6 +108,7 @@ void RemoteTextureHostWrapper::MaybeCreateRenderTexture() {
 
   auto wrappedId = mRemoteTexture->mExternalImageId.ref();
   RefPtr texture = MakeRefPtr<wr::RenderTextureHostWrapper>(wrappedId);
+  if (GetFlags() & TextureFlags::WORKSPACE_PRESENTATION) texture->SetWorkspaceTexture(mForPid, mTextureId.mId);
   wr::RenderThread::Get()->RegisterExternalImage(mExternalImageId.ref(),
                                                  texture.forget());
   mRenderTextureCreated = true;

@@ -1743,7 +1743,7 @@ mod tests {
             crate::workspace_input::record(crate::generated::WorkspaceMouseKind::Cancel, None);
         mouse.source = PresentationSourceKind::Explore;
         connection.send_workspace_mouse(mouse).unwrap();
-        connection.flush(|_| Ok(())).unwrap();
+        connection.flush(|| 4, |_| Ok(())).unwrap();
         reject(&mut app, VIEWPORT);
         assert!(app.model.notices.is_empty());
         reject(&mut app, INPUT);

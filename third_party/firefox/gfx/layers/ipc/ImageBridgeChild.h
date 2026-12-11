@@ -93,6 +93,7 @@ class ImageBridgeChild final : public PImageBridgeChild,
   mozilla::ipc::IPCResult RecvParentAsyncMessages(
       nsTArray<AsyncParentMessageData>&& aMessages);
 
+  mozilla::ipc::IPCResult RecvWorkspacePresented(nsTArray<WorkspacePresentationReceipt>&& aReceipts);
   mozilla::ipc::IPCResult RecvDidComposite(
       nsTArray<ImageCompositeNotification>&& aNotifications);
 

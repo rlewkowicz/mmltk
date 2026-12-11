@@ -227,7 +227,7 @@ mod tests {
     fn assert_output(connection: &crate::transport_connection::Connection, expected: Vec<Vec<u8>>) {
         let mut actual = Vec::new();
         connection
-            .flush(|bytes| {
+            .flush(|| 4, |bytes| {
                 actual.push(bytes.to_vec());
                 Ok(())
             })

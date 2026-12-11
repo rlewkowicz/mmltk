@@ -321,7 +321,8 @@ bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFram
   .region = {0, 0, extent.width, extent.height},
   .capture = output.capture,
   .captured_ns = source.capture_ns,
-  .produced_ns = source.produced_ns
+  .produced_ns = source.produced_ns,
+  .arrival = source.arrival
  };
  auto scope = cuda_.scope();
  if (!scope) {

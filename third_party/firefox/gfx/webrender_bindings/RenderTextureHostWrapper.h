@@ -45,7 +45,13 @@ class RenderTextureHostWrapper final : public RenderTextureHost {
 
   size_t Bytes() override { return 0; }
 
+  RenderTextureHostWrapper* AsWorkspaceTextureWrapper() override { return mWorkspaceTexture ? this : nullptr; }
+  void SetWorkspaceTexture(int32_t aPid, uint64_t aTexture) { mWorkspacePid = aPid; mWorkspaceTexture = aTexture; }
+  int32_t WorkspacePid() const { return mWorkspacePid; }
+  uint64_t WorkspaceTexture() const { return mWorkspaceTexture; }
  private:
+  int32_t mWorkspacePid{};
+  uint64_t mWorkspaceTexture{};
   ~RenderTextureHostWrapper() override;
 
   void EnsureTextureHost() const;

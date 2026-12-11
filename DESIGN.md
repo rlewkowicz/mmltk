@@ -70,6 +70,10 @@ to one at either end. Stacked groups use their normal vertical spacing.
 - The model card groups presets by the native task of each model. The catalog
   scrolls within the card. Choosing a preset or dismissing the catalog by
   keyboard returns focus to the chooser.
+- TTD keeps its two local checkboxes on the right of the card heading. Timing
+  labels align left and quantities align right. Compact mode keeps the nine
+  stage, budget and backlog rows visible during capture. Over-budget values
+  use the warning text color and retain their signed millisecond value.
 - Ordinary wheel input scrolls. Ctrl-wheel controls image and expanded-chart
   zoom. Fit and pointer pan belong to the current image workspace.
 

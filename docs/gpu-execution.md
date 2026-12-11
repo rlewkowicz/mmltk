@@ -250,7 +250,49 @@ and restored on exit. [NUMA topology](../src/common/system/numa_topology.cpp) ·
 
 ## Live timing
 
-The **TTD** card takes its source timestamp from the V4L2 monotonic timestamp
+The compact **TTD** rows use one capture session and the Linux monotonic clock.
+A source arrival is a usable dequeued image before rate caps, occupied slots or
+supersession. Each distinct arrival advances the source ordinal. CUDA stream
+callbacks record the host clock immediately before and after each detector
+operation. These boundaries include host callback scheduling jitter. The first
+start and last completion cover all admitted crop lanes. A missing lane
+measurement leaves that frame's detector interval unavailable.
+
+The receiver timestamps the commit of the paired native pixels, assistance and
+drawing. The browser carries that visual revision through the submitted canvas
+texture to the corresponding Wayland surface commit. A compositor receipt in
+`CLOCK_MONOTONIC` supplies the screen timestamp. A compositor timestamp without
+both hardware-clock and hardware-completion flags is labelled estimated.
+Discarded or unmatchable commits and unsupported clock domains have no screen
+duration. [Presentation-time protocol](https://wayland.app/protocols/presentation-time)
+
+Frame budgets subtract the measured source-to-stage elapsed time from the mean
+observed source interval. Each two-second average weights completed source
+samples equally. An observation enters the half-open monotonic interval in
+which its native collector accepts it. A late detector or screen receipt
+therefore appears in the next readout with its original physical duration.
+The browser reads the resulting native averages and counts on every delivered
+snapshot. Independent feedback for older physical presentations contributes its
+distinct source sample. The backlog subtracts the source ordinal shown at the
+latest physical presentation from the newest observed ordinal, including when
+a newly shown analyzed image came from an older source. Held frames can
+accumulate backlog. Hidden or replaced surfaces require a fresh receipt.
+
+Firefox may coalesce several ready canvas textures into one selected image.
+Unselected texture keys expire silently. A returned compositor receipt whose
+key expired makes its observation interval incomplete. Retiring the surface
+clears current proof and preserves completed samples. Physical callbacks use
+the active socket and do not request a redraw.
+
+Compositor and browser receipts use bounded storage. Each browser connection
+sends ordinary input first, then up to four scalar receipts when the socket
+has byte capacity. Overflow carries the first and last observed timestamps. The collector marks
+its receipt interval incomplete, together with the still-visible preceding
+interval when the missing observations overlap it. A good receipt can restore
+current display proof immediately. The affected screen averages stay
+unavailable while native capture and detector measurements continue.
+
+The detailed capture measurements take their source timestamp from the V4L2 monotonic timestamp
 or PipeWire producer PTS. Camera **Source → host** ends immediately after
 successful dequeue. **Host → GPU** includes scheduling, upload, conversion
 and callback dispatch. Delay before the driver or producer timestamp lies

@@ -2,7 +2,15 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
+for output, mode in [
+    ("presentation-time-client-protocol.h", "client-header"),
+    ("presentation-time-protocol.c", "private-code"),
+]:
+    GeneratedFile(output, script="presentation_time.py", entry_point="generate",
+                  inputs=["presentation-time.xml"], flags=[mode])
+
 SOURCES += [
+    "!presentation-time-protocol.c",
     "color-management-v1-protocol.c",
     "color-representation-v1-protocol.c",
     "fractional-scale-v1-protocol.c",
@@ -23,6 +31,7 @@ SOURCES += [
 ]
 
 EXPORTS.mozilla.widget += [
+    "!presentation-time-client-protocol.h",
     "color-management-v1-client-protocol.h",
     "color-representation-v1-client-protocol.h",
     "fractional-scale-v1-client-protocol.h",

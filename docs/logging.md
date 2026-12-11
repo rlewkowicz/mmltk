@@ -760,7 +760,11 @@ the separately activated async canvas probe.
 
 ## Live pipeline timing evidence
 
-The TTD card works with routine diagnostics disabled. Detailed
+The TTD card collects source arrivals, stage measurements and matched compositor
+receipts with routine diagnostics disabled. Its detailed provider and source-age
+records retain their existing measurement boundaries. [Timing definitions](gpu-execution.md#live-timing)
+
+Detailed
 `live.performance.capture`, `live.performance.detection`, and
 `live.performance.summary` records use the native logger at trace level;
 `MMLTK_GUI_TRACE_FILE` alone does not enable them.

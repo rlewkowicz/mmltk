@@ -213,6 +213,7 @@ private:
    if (!Capture(input, outputs)) Enqueue();
   } else {
    if (capture_available_ && same) Capture(input, outputs);
+   if (continuation.timing) DetectorExecution::Stamp(command_stream().native_handle, continuation.timing->begin_ns);
    if (executable_)
     CudaOperationError::Check(cudaGraphLaunch(executable_, Stream()), "launch TensorRT inference graph");
    else

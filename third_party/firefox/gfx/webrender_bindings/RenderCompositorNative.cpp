@@ -11,6 +11,9 @@
 #include "mozilla/layers/CompositionRecorder.h"
 #include "mozilla/layers/GpuFence.h"
 #include "mozilla/layers/NativeLayer.h"
+#ifdef MOZ_WAYLAND
+#include "mozilla/layers/NativeLayerWayland.h"
+#endif
 #include "mozilla/layers/SurfacePool.h"
 #include "mozilla/StaticPrefs_gfx.h"
 #include "mozilla/webrender/RenderTextureHost.h"
@@ -79,6 +82,17 @@ bool RenderCompositorNative::BeginFrame() {
   }
 
   return true;
+}
+
+void RenderCompositorNative::WorkspaceTextureDrawn(int32_t aPid, uint64_t aTexture) {
+#ifdef MOZ_WAYLAND
+  auto* layer = mCurrentlyBoundNativeLayer ? mCurrentlyBoundNativeLayer.get() : mNativeLayerForEntireWindow.get();
+  if (layer && layer->AsNativeLayerWayland()) {
+    if (auto* render = layer->AsNativeLayerWayland()->AsNativeLayerWaylandRender()) {
+      render->WorkspaceTextureDrawn(aPid, aTexture);
+    }
+  }
+#endif
 }
 
 RenderedFrameId RenderCompositorNative::EndFrame(

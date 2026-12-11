@@ -105,6 +105,7 @@ pub enum Command {
 #[derive(Debug, Clone)]
 pub enum Message {
     FitRequested,
+    Timing(performance::Preference, bool),
     Profile(profiles::Action),
     Deployment(crate::view::shared::deployment::Message),
     Panel(Panel),
@@ -224,6 +225,7 @@ impl DeferredAssist {
 
 pub struct Component {
     scroll: crate::view::workflow::EditorScroll,
+    timing: performance::Component,
     profiles: profiles::Editor,
     saved_source: Option<LiveSource>,
     panel: Panel,
@@ -246,6 +248,7 @@ impl Default for Component {
     fn default() -> Self {
         Self {
             scroll: Default::default(),
+            timing: Default::default(),
             profiles: Default::default(),
             saved_source: None,
             panel: Default::default(),
@@ -518,6 +521,7 @@ impl Component {
         self.assist.settle_preview(ok);
     }
     pub(crate) fn sync(&mut self, model: &ApplicationModel) {
+        self.timing.sync(model.live_snapshot.as_ref());
         self.sync_policy(model);
         self.assist.sync(model);
         if let Some(saved) = model
@@ -1200,7 +1204,7 @@ impl Component {
                 "live.card.tools",
                 crate::view::shared::card("Inspector", "", advanced),
             ),
-            performance::view(model.live_snapshot.as_ref()),
+            self.timing.view(model.live_snapshot.as_ref()),
         )
         .with_editor_footer(
             crate::view::workflow::primary_action(
@@ -1228,6 +1232,10 @@ impl Component {
         message: Message,
     ) -> Result<Option<Outcome>, String> {
         let outcome = match message {
+            Message::Timing(preference, value) => {
+                self.timing.set(preference, value);
+                return Ok(None);
+            }
             Message::FitRequested => {
                 self.fit_revision = self.fit_revision.wrapping_add(1);
                 return Ok(None);
@@ -3998,7 +4006,8 @@ mod tests {
         let mut snapshot = crate::view_model::test_support::bootstrapped()
             .live_snapshot
             .unwrap();
-        let idle = tree.visit(performance::view(Some(&snapshot)), false);
+        let mut timing = performance::Component::default();
+        let idle = tree.visit(timing.view(Some(&snapshot)), false);
         assert!(
             idle.labels
                 .iter()
@@ -4006,19 +4015,49 @@ mod tests {
         );
 
         snapshot.running = true;
-        let running = tree.visit(performance::view(Some(&snapshot)), false);
-        assert!(running.labels.iter().any(|s| s.starts_with("Last ")));
-
+        snapshot.performance.timing.displayframesbehind = Some(0);
+        let running = tree.visit_width(timing.view(Some(&snapshot)), false, 190.0);
+        let labels = ["Time between frames", "Time before detect", "Time to detect", "Time to post process",
+            "Time to screen", "Frame budget post detect", "Frame budget post processing", "Frame budget post display", "Display frames behind"];
+        let visible: Vec<_> = running.labels.iter().map(String::as_str).filter(|label| labels.contains(label)).collect();
+        assert_eq!(visible, labels);
+        assert!(!running.labels.iter().any(|label| label == "Consumer drops"));
+        assert!(running.labels.iter().any(|label| label == "0"));
+        let average = running.bounds[&widget::Id::from("live.ttd.average")];
+        let compact = running.bounds[&widget::Id::from("live.ttd.compact")];
+        assert!(average.width > 18.0 && compact.width > 18.0);
+        assert!(average.x + average.width <= compact.x && compact.x + compact.width <= 190.0);
+        assert_eq!(average.y, compact.y);
+        assert!(running.labels.iter().any(|label| label == "2s update"));
+        assert!(running.labels.iter().any(|label| label == "Compact"));
+        let mut coalesced = performance::Component::default();
+        snapshot.performance.timing.windowendns = 2_000_000_000;
+        timing.sync(Some(&snapshot));
+        snapshot.performance.timing.between.samples = 3;
+        snapshot.performance.timing.between.averagems = 4.5;
+        snapshot.performance.timing.windowendns += 2_000_000_000;
+        snapshot.performance.timing.displayframesbehind = Some(2);
+        timing.sync(Some(&snapshot));
+        coalesced.sync(Some(&snapshot));
+        let consecutive = tree.visit(timing.view(Some(&snapshot)), false);
+        let skipped = tree.visit(coalesced.view(Some(&snapshot)), false);
+        assert_eq!(consecutive.labels, skipped.labels);
+        assert!(skipped.labels.iter().any(|label| label == "4.50 ms"));
+        assert!(skipped.labels.iter().any(|label| label == "2"));
+        snapshot.performance.timing.windowendns += 2_000_000_000;
+        snapshot.performance.timing.between.samples = 0;
+        assert!(!tree.visit(coalesced.view(Some(&snapshot)), false).labels.iter().any(|s| s == "4.50 ms"));
         snapshot.running = false;
         snapshot.capture.identity.session = 1;
         snapshot.performance.capturesamples = 1;
         snapshot.performance.capturems = 1.25;
-        let stopped = tree.visit(performance::view(Some(&snapshot)), false);
+        timing.set(performance::Preference::Compact, false);
+        let stopped = tree.visit(timing.view(Some(&snapshot)), false);
         assert!(
             stopped
                 .labels
                 .iter()
-                .any(|s| s == "Capture → GPU · 1.25 ms")
+                .any(|s| s == "1.25 ms")
         );
     }
 

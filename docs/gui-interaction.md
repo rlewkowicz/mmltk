@@ -486,11 +486,21 @@ handoffs do not disable them. Dispatch still validates the exact readable image.
 [Product selection](../src/frontend/iced/src/view_model/presentation.rs)
 · [Native capture ownership](architecture.md#live-capture)
 
-The **TTD** card shows capture, initial-decision and producer-ready FPS beside
-their rolling latency measurements. **Negotiated frame period** gives the
-source's reported budget. A dash marks an unavailable measurement. **Consumer
-drops** separates capture, GPU ingress and model pressure since Start. Hover
-over the card for the boundaries. [Timing definitions](gpu-execution.md#live-timing)
+The **TTD** card opens with **2s update** and **Compact** selected. The first
+control switches between two-second sample averages and the latest completed
+timings. Compact shows the measured source interval, four stage durations,
+three remaining frame budgets and the current **Display frames behind** count.
+Negative budgets show the amount over budget. Held and stopped states are
+labelled, and an em dash marks an unavailable measurement. Hover over a row
+for its measurement boundary or presentation status. The backlog follows the
+most recently presented source while it remains visible, including a held
+image. Leaving Live, hiding the page or replacing the browser clears its
+current display proof. A fresh presentation can restore the gauge immediately.
+A missing observation leaves the affected two-second screen average unavailable.
+
+Clear Compact to see capture, initial-decision and producer-ready rates, source
+and upload timing, negotiated period and consumer drops. The browser remembers
+both display choices locally. [Timing definitions](gpu-execution.md#live-timing)
 
 ## Session Status
 

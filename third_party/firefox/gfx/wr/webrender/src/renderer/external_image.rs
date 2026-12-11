@@ -43,12 +43,14 @@ pub(super) fn update_deferred_resolves(
 
         let texture = match image.source {
             ExternalImageSource::NativeTexture(texture_id) => {
-                ExternalTexture::new(
+                let mut texture = ExternalTexture::new(
                     texture_id,
                     texture_target,
                     image.uv,
                     deferred_resolve.rendering,
-                )
+                );
+                texture.resolved_image = (texture_id != 0).then_some(ext_image.id);
+                texture
             }
             ExternalImageSource::Invalid => {
                 warn!("Invalid ext-image");

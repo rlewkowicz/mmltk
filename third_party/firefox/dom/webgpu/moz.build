@@ -67,6 +67,7 @@ UNIFIED_SOURCES += [
 
 EXPORTS.mozilla.webgpu += [
     "SharedTextureDMABuf.h",
+    "WorkspacePresentationFrames.h",
 ]
 UNIFIED_SOURCES += [
     "SharedTextureDMABuf.cpp",

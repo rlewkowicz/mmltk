@@ -223,9 +223,18 @@ struct SurfaceDescriptorShared
   ExternalImageId id;
 };
 
+struct WorkspacePresentationReceipt {
+  uint64_t texture;
+  uint64_t stamp;
+  uint64_t firstObserved;
+  uint64_t lastObserved;
+  uint8_t outcome;
+};
+
 [Comparable] struct SurfaceDescriptorRemoteTexture {
   RemoteTextureId textureId;
   RemoteTextureOwnerId ownerId;
+  bool workspaceFeedback;
 };
 
 [Comparable] struct SurfaceDescriptorCanvasSurface {

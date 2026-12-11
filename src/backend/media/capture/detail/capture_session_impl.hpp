@@ -82,6 +82,7 @@ struct CaptureSession::Impl {
   std::uint64_t sequence = 0;
   std::uint64_t capture_ns = 0;
   std::uint64_t produced_ns = 0;
+  SourceArrival arrival{};
   bool short_frame = false;
   CaptureRegion region{};
  };
@@ -223,6 +224,6 @@ private:
  std::atomic<std::uint64_t> sequence_gaps_{0};
  std::atomic<std::uint64_t> requeue_failures_{0};
  std::optional<std::uint32_t> last_sequence_;
- std::uint64_t next_frame_id_ = 1;
+ std::uint64_t next_frame_id_ = 1, arrival_ordinal_{};
 };
 }  // namespace mmltk::backend::media::capture

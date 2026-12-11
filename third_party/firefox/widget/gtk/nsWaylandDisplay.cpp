@@ -3,6 +3,9 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "nsWaylandDisplay.h"
+#include "mozilla/layers/ImageBridgeParent.h"
+#include <time.h>
+#include <limits>
 #include "DMABufFormats.h"
 
 #include "base/message_loop.h"    // for MessageLoop
@@ -439,6 +442,76 @@ void nsWaylandDisplay::SetIdleInhibitManager(
   mIdleInhibitManager = aIdleInhibitManager;
 }
 
+void nsWaylandDisplay::BindPresentation(wp_presentation* aPresentation) {
+  MutexAutoLock lock(mPresentationMutex);
+  mPresentation = aPresentation;
+  static const wp_presentation_listener listener{
+      [](void* data, wp_presentation*, uint32_t clock) {
+        auto& display = *static_cast<nsWaylandDisplay*>(data);
+        MutexAutoLock lock(display.mPresentationMutex);
+        display.mPresentationClock = clock;
+      }};
+  wp_presentation_add_listener(aPresentation, &listener, this);
+}
+
+void nsWaylandDisplay::CancelWorkspaceReceipt(uint64_t aReceipt) {
+  if (!aReceipt) return;
+  MutexAutoLock lock(mPresentationMutex);
+  for (auto& entry : mWorkspaceFeedback) {
+    if (entry.receipt == aReceipt) {
+      layers::ImageBridgeParent::WorkspacePresented(entry.pid, entry.texture, 0, layers::WorkspacePresentationOutcome::Unmatched);
+      entry.texture = 0;
+      break;
+    }
+  }
+}
+
+uint64_t nsWaylandDisplay::ObserveWorkspaceCommit(wl_surface* aSurface, int32_t aPid, uint64_t aTexture) {
+  if (!aTexture || !aPid) return 0;
+  MutexAutoLock lock(mPresentationMutex);
+  if (mPresentation) {
+    for (auto& entry : mWorkspaceFeedback) {
+      if (entry.feedback) continue;
+      auto* feedback = wp_presentation_feedback(mPresentation, aSurface);
+      if (!feedback) break;
+      entry = {this, feedback, aPid, aTexture, ++mNextReceipt};
+      static const struct wp_presentation_feedback_listener listener{
+        [](void*, struct wp_presentation_feedback*, wl_output*) {},
+        [](void* data, struct wp_presentation_feedback*, uint32_t hi, uint32_t lo, uint32_t nsec,
+           uint32_t, uint32_t, uint32_t, uint32_t flags) {
+          auto& sample = *static_cast<WorkspaceFeedback*>(data);
+          sample.display->CompleteWorkspaceFeedback(sample, (uint64_t(hi) << 32) | lo, nsec, flags, true);
+        },
+        [](void* data, struct wp_presentation_feedback*) {
+          auto& sample = *static_cast<WorkspaceFeedback*>(data);
+          sample.display->CompleteWorkspaceFeedback(sample, 0, 0, 0, false);
+        }};
+      wp_presentation_feedback_add_listener(feedback, &listener, &entry);
+      return entry.receipt;
+    }
+  }
+  layers::ImageBridgeParent::WorkspacePresented(aPid, aTexture, 0, layers::WorkspacePresentationOutcome::Unmatched);
+  return 0;
+}
+
+void nsWaylandDisplay::CompleteWorkspaceFeedback(WorkspaceFeedback& aEntry, uint64_t aSeconds, uint32_t aNsec, uint32_t aFlags, bool aPresented) {
+  MutexAutoLock lock(mPresentationMutex);
+  uint64_t ns = 0;
+  auto quality = layers::WorkspacePresentationOutcome::Discarded;
+  if (aPresented) {
+    quality = layers::WorkspacePresentationOutcome::UnsupportedClock;
+    if (mPresentationClock == CLOCK_MONOTONIC && aNsec < 1000000000 &&
+        aSeconds <= (std::numeric_limits<uint64_t>::max() - aNsec) / 1000000000) {
+      ns = aSeconds * 1000000000 + aNsec;
+      constexpr uint32_t hardware = WP_PRESENTATION_FEEDBACK_KIND_HW_COMPLETION | WP_PRESENTATION_FEEDBACK_KIND_HW_CLOCK;
+      quality = (aFlags & hardware) == hardware ? layers::WorkspacePresentationOutcome::Presented : layers::WorkspacePresentationOutcome::Estimated;
+    }
+  }
+  if (aEntry.texture) layers::ImageBridgeParent::WorkspacePresented(aEntry.pid, aEntry.texture, ns, quality);
+  wp_presentation_feedback_destroy(aEntry.feedback);
+  aEntry = {};
+}
+
 void nsWaylandDisplay::SetViewporter(wp_viewporter* aViewporter) {
   mViewporter = aViewporter;
 }
@@ -790,6 +863,9 @@ static void global_registry_handler(void* data, wl_registry* registry,
     auto* subcompositor = WaylandRegistryBind<wl_subcompositor>(
         registry, id, &wl_subcompositor_interface, 1);
     display->SetSubcompositor(subcompositor);
+  } else if (iface.EqualsLiteral("wp_presentation")) {
+    auto* presentation = WaylandRegistryBind<wp_presentation>(registry, id, &wp_presentation_interface, 1);
+    if (presentation) display->BindPresentation(presentation);
   } else if (iface.EqualsLiteral("wp_viewporter")) {
     auto* viewporter = WaylandRegistryBind<wp_viewporter>(
         registry, id, &wp_viewporter_interface, 1);
@@ -891,6 +967,10 @@ static const struct wl_registry_listener registry_listener = {
     global_registry_handler, global_registry_remover};
 
 nsWaylandDisplay::~nsWaylandDisplay() {
+  for (auto& entry : mWorkspaceFeedback) {
+    if (entry.feedback) wp_presentation_feedback_destroy(entry.feedback);
+  }
+  MozClearPointer(mPresentation, wp_presentation_destroy);
   g_list_free_full(mAsyncRoundtrips, (GDestroyNotify)wl_callback_destroy);
   MozClearPointer(mColorManager, wp_color_manager_v1_destroy);
   MozClearPointer(mColorRepresentationManager,

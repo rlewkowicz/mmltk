@@ -18,6 +18,9 @@
 namespace mozilla {
 namespace layers {
 
+// Wire values of the Firefox canvas observation callback.
+enum class WorkspacePresentationOutcome : uint8_t { Presented, Estimated, Discarded, Unmatched, UnsupportedClock, Lost, Retired };
+
 enum class TextureFlags : uint32_t {
   NO_FLAGS = 0,
   USE_NEAREST_FILTER = 1 << 0,
@@ -46,7 +49,8 @@ enum class TextureFlags : uint32_t {
   WAIT_FOR_REMOTE_TEXTURE_OWNER = 1 << 24,
   ALLOC_BY_BUFFER_PROVIDER = 1 << 25,
 
-  ALL_BITS = (1 << 26) - 1,
+  WORKSPACE_PRESENTATION = 1 << 26,
+  ALL_BITS = (1 << 27) - 1,
   DEFAULT = NO_FLAGS
 };
 MOZ_MAKE_ENUM_CLASS_BITWISE_OPERATORS(TextureFlags)

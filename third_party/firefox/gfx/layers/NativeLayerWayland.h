@@ -287,6 +287,7 @@ class NativeLayerWaylandRender final : public NativeLayerWayland {
                            const gfx::IntSize& aSize, bool aIsOpaque,
                            SurfacePoolHandleWayland* aSurfacePoolHandle);
 
+  void WorkspaceTextureDrawn(int32_t aPid, uint64_t aTexture);
   void CopyFrontBufferToFrameBuffer(GLuint aFB);
   gl::GLContext* gl();
 
@@ -301,6 +302,8 @@ class NativeLayerWaylandRender final : public NativeLayerWayland {
 
   const RefPtr<SurfacePoolHandleWayland> mSurfacePoolHandle;
   RefPtr<widget::WaylandBuffer> mInProgressBuffer;
+  int32_t mDrawnWorkspacePid{}, mFrontWorkspacePid{};
+  uint64_t mDrawnWorkspaceTexture{}, mFrontWorkspaceTexture{};
   gfx::IntRegion mDirtyRegion;
 };
 
@@ -332,6 +335,8 @@ class NativeLayerWaylandExternal final : public NativeLayerWayland {
   bool CommitFrontBufferToScreenLocked(
       const widget::WaylandSurfaceLock& aProofOfLock) override;
 
+  int32_t mWorkspacePid{};
+  uint64_t mWorkspaceTexture{};
   RefPtr<wr::RenderDMABUFTextureHost> mTextureHost;
 };
 

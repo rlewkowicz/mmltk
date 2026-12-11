@@ -69,6 +69,7 @@
 #include <thread>
 #include <utility>
 #include "src/test_support/async_test_utils.hpp"
+#include "third_party/firefox/dom/webgpu/WorkspacePresentationFrames.h"
 #include "src/backend/media/live/detail/live_output_callback_lifetime.h"
 #include "src/backend/media/live/detail/live_physical_retirement.h"
 #include "src/backend/media/live/detail/live_slot_state.h"
@@ -1018,6 +1019,10 @@ TEST_CASE("Camera source and cap changes preserve the driver's admitted fraction
   const auto next = plane.newest_revision();
   return driver.dequeues >= observed + 2 && next && next->frame.sequence > held.frame_revision().frame.sequence;
  }, std::chrono::seconds(10)));
+ const auto observed_timing = plane.model_state().performance.timing;
+ CHECK(observed_timing.source_session == held.frame_revision().frame.session);
+ CHECK(observed_timing.newest_ordinal > held.view().arrival.ordinal);
+ CHECK(observed_timing.between.latest_ms.has_value());
  CHECK(driver.sets == 1);
  plane.set_rate_cap({30, 1});
  wait(cap, 2);
@@ -1028,6 +1033,244 @@ TEST_CASE("Camera source and cap changes preserve the driver's admitted fraction
  REQUIRE(held.view().analysis);
  CHECK(held.view().analysis->frame() == held.frame_revision().frame);
  std::move(held).Complete();
+}
+TEST_CASE("TTD samples consecutive source arrivals and whole concurrent detector spans", "[live][telemetry]") {
+ using mmltk::backend::ml::runtime::DetectorExecution;
+ constexpr auto ms = 1'000'000ULL;
+ constexpr auto boundary = performance::kTimingPeriodNs;
+ performance::TimedMeasurement window;
+ window.observe(100 * ms, 101 * ms, boundary - 1);
+ window.observe(100 * ms, 103 * ms, boundary - 2);
+ window.observe(100 * ms, 100 * ms, boundary);
+ CHECK(window.snapshot(boundary).samples == 2);
+ CHECK(window.snapshot(boundary).average_ms == 2);
+ CHECK(window.snapshot(2 * boundary).samples == 1);
+ CHECK(window.snapshot(2 * boundary).average_ms == 0);
+ CHECK(window.snapshot(3 * boundary).samples == 0);
+ CHECK(window.snapshot(3 * boundary).latest_ms == 0);
+ // A detector or compositor timestamp before the boundary can settle after it.
+ performance::TimedMeasurement late;
+ CHECK(late.snapshot(boundary).samples == 0);
+ late.observe(boundary - 3 * ms, boundary - ms, boundary + ms);
+ CHECK(late.snapshot(boundary).samples == 0);
+ CHECK(late.snapshot(2 * boundary).samples == 1);
+ CHECK(late.snapshot(2 * boundary).average_ms == 2);
+ CHECK(late.snapshot(3 * boundary).samples == 0);
+ window.observe(0, 1, 3 * boundary);
+ CHECK(window.snapshot(4 * boundary).samples == 0);
+ LivePerformanceTracker tracker;
+ for (unsigned i = 1; i <= 3; ++i) tracker.available({4, i, i * ms});
+ tracker.available({4, 3, 9 * ms});
+ DetectorExecution all{};
+ REQUIRE(all.include({8 * ms, 12 * ms}));
+ REQUIRE(all.include({7 * ms, 10 * ms}));
+ CHECK_FALSE(all.include({}));
+ tracker.detector({4, 3, 3 * ms}, all);
+ auto current = tracker.snapshot().timing;
+ CHECK(current.between.latest_ms == 1);
+ CHECK(current.mean_interval_ms == 1);
+ CHECK(current.before.latest_ms == 4);
+ CHECK(current.detector.latest_ms == 5);
+ CHECK(current.source_to_detector.latest_ms == 9);
+ tracker.available({5, 1, 14 * ms});
+ CHECK_FALSE(tracker.snapshot().timing.between.latest_ms.has_value());
+ CHECK_FALSE(tracker.snapshot().timing.detector.latest_ms.has_value());
+}
+TEST_CASE("TTD backlog follows confirmed source identity through holds, drops, catch-up and replacement", "[live][telemetry]") {
+ constexpr auto ms = 1'000'000ULL;
+ LivePerformance facts;
+ auto& timing = facts.timing;
+ timing.source_session = 8;
+ timing.newest_ordinal = 1;
+ timing.window_end_ns = performance::kTimingPeriodNs;
+ performance::DisplayTiming display;
+ const auto commit = [&](std::uint64_t ordinal, std::uint64_t revision, std::uint64_t at) {
+  display.committed({{8, ordinal, at * ms}, revision, (at + 4) * ms, true}, (at + 2) * ms);
+ };
+ const auto receipt = [&](std::uint64_t revision, std::uint64_t at, LivePresentationStatus status) {
+  const auto changed = display.presented(timing, {8, revision, at * ms, status, 1, revision, 99 * ms, 100 * ms, 1}, 100 * ms);
+  display.merge(facts);
+  return changed;
+ };
+ { // Raw outputs do not consume an earlier initial detector result.
+  performance::DisplayTiming raw;
+  raw.committed({{8, 3, 3 * ms}, 15, 5 * ms, false}, 0);
+  raw.committed({{8, 4, 4 * ms}, 16, 6 * ms, false}, 0);
+  raw.committed({{8, 3, 3 * ms}, 17, 9 * ms, true}, 7 * ms);
+  raw.committed({{8, 3, 3 * ms}, 18, 12 * ms, false}, 7 * ms);
+  raw.merge(facts);
+  CHECK(timing.post.samples == 1);
+  CHECK(timing.post.average_ms == 2);
+  CHECK(timing.source_to_product.samples == 2);
+ }
+ commit(1, 21, 1);
+ display.merge(facts);
+ CHECK_FALSE(timing.display_frames_behind);
+ REQUIRE(receipt(21, 6, LivePresentationStatus::Presented));
+ CHECK(timing.display_frames_behind == 0);
+ CHECK(timing.screen.latest_ms == 1);
+ CHECK(timing.source_to_display.latest_ms == 5);
+ timing.newest_ordinal = 2;
+ display.merge(facts);
+ CHECK(timing.display_frames_behind == 1);
+ timing.newest_ordinal = 5;
+ display.merge(facts);
+ CHECK(timing.display_frames_behind == 4);
+ commit(1, 22, 1);
+ CHECK_FALSE(receipt(22, 30, LivePresentationStatus::Presented));
+ CHECK(timing.screen.samples == 1);
+ CHECK(timing.source_to_product.samples == 1);
+ commit(5, 23, 35);
+ REQUIRE(receipt(23, 41, LivePresentationStatus::Estimated));
+ CHECK(timing.display_frames_behind == 0);
+ CHECK(timing.screen.average_estimated);
+ CHECK(timing.screen.latest_estimated);
+ CHECK(timing.screen.samples == 2);
+ CHECK_FALSE(display.presented(timing, {9, 23, 44 * ms, LivePresentationStatus::Presented, 1, 23, 44 * ms, 45 * ms, 1}, 100 * ms));
+ CHECK_FALSE(receipt(21, 0, LivePresentationStatus::Discarded));
+ REQUIRE(receipt(23, 0, LivePresentationStatus::Hidden));
+ CHECK_FALSE(timing.display_frames_behind);
+ display = {};
+ timing.source_session = 9;
+ display.merge(facts);
+ CHECK_FALSE(timing.display_frames_behind);
+ CHECK_FALSE(timing.screen.latest_ms);
+}
+TEST_CASE("TTD preserves delayed distinct sources, physical display order and surface lifetime", "[live][telemetry]") {
+ constexpr auto ms = 1'000'000ULL;
+ constexpr auto period = performance::kTimingPeriodNs;
+ LivePerformance facts;
+ facts.timing.source_session = 3;
+ facts.timing.newest_ordinal = 9;
+ facts.timing.window_end_ns = period;
+ performance::DisplayTiming display;
+ display.committed({{3, 8, ms}, 1, 3 * ms, false}, 0);
+ display.committed({{3, 9, 2 * ms}, 2, 4 * ms, false}, 0);
+ display.committed({{3, 7, ms}, 3, 6 * ms, true, 4}, 5 * ms);
+ const auto receive = [&](unsigned rev, unsigned texture, unsigned stamp, LivePresentationStatus status, unsigned surface = 1) {
+  const auto changed = display.presented(facts.timing, {3, rev, stamp * ms, status, 2, texture, 90 * ms, 91 * ms, surface}, 100 * ms);
+  display.merge(facts);
+  return changed;
+ };
+ REQUIRE(receive(3, 43, 0, LivePresentationStatus::Discarded));
+ REQUIRE(receive(2, 42, 8, LivePresentationStatus::Presented));
+ CHECK(facts.timing.display_frames_behind == 0);
+ REQUIRE(receive(1, 41, 7, LivePresentationStatus::Estimated));
+ CHECK(facts.timing.screen.samples == 2);
+ CHECK(facts.timing.display_frames_behind == 0);
+ REQUIRE(receive(3, 44, 11, LivePresentationStatus::Presented));
+ CHECK(facts.timing.display_frames_behind == 2);
+ CHECK(facts.timing.displayed_model_generation == 4);
+ REQUIRE(receive(3, 0, 0, LivePresentationStatus::Hidden, 2));
+ CHECK_FALSE(facts.timing.display_frames_behind);
+ CHECK_FALSE(receive(3, 45, 18, LivePresentationStatus::Presented));
+ REQUIRE(receive(3, 46, 19, LivePresentationStatus::Presented, 3));
+ CHECK(facts.timing.screen.samples == 3);
+ CHECK(facts.timing.display_frames_behind == 2);
+ REQUIRE(display.retire_peer(20 * ms));
+ display.merge(facts);
+ CHECK_FALSE(facts.timing.display_frames_behind);
+ CHECK(facts.timing.screen.samples == 3);
+ CHECK_FALSE(receive(3, 47, 19, LivePresentationStatus::Presented, 1));
+ REQUIRE(receive(3, 48, 21, LivePresentationStatus::Presented, 1));
+ display.committed({{3, 9, 2 * ms}, 129, 22 * ms, false}, 0);
+ REQUIRE(receive(1, 49, 23, LivePresentationStatus::Presented));
+ CHECK_FALSE(facts.timing.display_frames_behind);
+ CHECK(facts.timing.screen_window_incomplete);
+}
+TEST_CASE("Coalesced canvas candidates preserve measured presentation until an actual receipt loses its key", "[live][telemetry]") {
+ using Frames = mozilla::webgpu::WorkspacePresentationFrames;
+ constexpr std::uint64_t ms = 1'000'000;
+ Frames frames;
+ LivePerformance facts;
+ auto& timing = facts.timing;
+ timing.source_session = 4;
+ timing.newest_ordinal = 1;
+ timing.window_end_ns = performance::kTimingPeriodNs;
+ performance::DisplayTiming display;
+ display.committed({{4, 1, ms}, 8, 2*ms, true, 3}, ms);
+ const auto physical = [&](std::uint64_t texture, std::uint64_t stamp) {
+  const auto observation = frames.Observe(texture, stamp);
+  REQUIRE(observation);
+  const auto& frame = observation->frame;
+  const auto status = observation->expired ? LivePresentationStatus::Lost : LivePresentationStatus::Presented;
+  display.presented(timing, {frame.session, frame.revision, stamp, status, frame.peer, frame.texture, 5*ms, 6*ms, frame.surface}, 7*ms);
+  display.merge(facts);
+ };
+ frames.Remember({1, 4, 8, 2, 1});
+ physical(1, 3*ms);
+ CHECK(timing.display_frames_behind == 0);
+ CHECK_FALSE(frames.Observe(1, 3*ms));
+ // Only the selected wrapper reaches Wayland. More than one table of ready
+ // candidates can coalesce without producing a physical observation.
+ for (std::uint64_t id = 2; id <= 140; ++id) frames.Remember({id, 4, 8, 2, 1});
+ physical(140, 4*ms);
+ CHECK(timing.screen.samples == 1);
+ CHECK_FALSE(timing.screen_window_incomplete);
+ SECTION("Candidate-only teardown retires current proof while keeping history") {
+  frames.Remember({141, 4, 8, 2, 1});
+  const auto retired = frames.Retire();
+  REQUIRE(retired.texture == 141);
+  REQUIRE(display.presented(timing, {retired.session, retired.revision, 0, LivePresentationStatus::Hidden, retired.peer, retired.texture, 7*ms, 7*ms, retired.surface}, 7*ms));
+  display.merge(facts);
+  CHECK_FALSE(timing.display_frames_behind);
+  CHECK_FALSE(timing.screen_window_incomplete);
+  CHECK(timing.screen.samples == 1);
+  CHECK_FALSE(frames.Observe(140, 4*ms));
+ }
+ SECTION("A later physical result for an expired active key is measured loss") {
+  physical(2, 3*ms);
+  CHECK(timing.screen_window_incomplete);
+  CHECK(timing.screen.samples == 0);
+  CHECK(timing.display_frames_behind == 0);
+  physical(3, 5*ms);
+  CHECK_FALSE(timing.display_frames_behind); // A newer physical time now has unknown content.
+  physical(140, 6*ms);
+  CHECK(timing.display_frames_behind == 0);
+  CHECK(timing.screen_window_incomplete);
+ }
+}
+TEST_CASE("Presentation loss covers each overlapping two-second interval while native and current measurements recover independently", "[live][telemetry]") {
+ constexpr auto period = performance::kTimingPeriodNs;
+ LivePerformance facts;
+ auto& timing = facts.timing;
+ timing.source_session = 6;
+ timing.newest_ordinal = 4;
+ performance::DisplayTiming display;
+ const auto seen = [&](std::uint64_t id, std::uint64_t now) {
+  display.committed({{6, id, now - 7}, id, now - 2, true, 5}, now - 3);
+  REQUIRE(display.presented(timing, {6, id, now-1, LivePresentationStatus::Presented, 3, id, now-1, now, 1}, now));
+ };
+ const auto loss = [&](std::uint64_t first, std::uint64_t last, std::uint64_t now, std::uint64_t texture) {
+  REQUIRE(display.presented(timing, {6, texture, 0, LivePresentationStatus::Lost, 3, texture, first, last, 1}, now));
+ };
+ seen(1, period-20);
+ seen(2, period+20);
+ loss(period-5, period+3, period+25, 2);
+ timing.window_end_ns = period;
+ display.merge(facts);
+ CHECK(timing.screen_window_incomplete);
+ CHECK(timing.screen.samples == 0);
+ CHECK(timing.post.samples == 1);
+ loss(period+8, 2*period+2, 2*period+8, 2);
+ seen(3, 2*period+20);
+ timing.window_end_ns = 2*period;
+ display.merge(facts);
+ CHECK(timing.screen_window_incomplete);
+ CHECK(timing.display_frames_behind == 1);
+ REQUIRE(timing.screen.latest_ms);
+ CHECK(timing.source_to_product.samples == 1);
+ timing.window_end_ns = 3*period;
+ display.merge(facts);
+ CHECK(timing.screen_window_incomplete);
+ CHECK(timing.screen.samples == 0);
+ seen(4, 3*period+20);
+ timing.window_end_ns = 4*period;
+ display.merge(facts);
+ CHECK_FALSE(timing.screen_window_incomplete);
+ CHECK(timing.display_frames_behind == 0);
+ CHECK(timing.screen.samples == 1);
+ CHECK(timing.displayed_model_generation == 5);
 }
 TEST_CASE("Live telemetry averages the last fifteen frames and separates consumer drops", "[live][telemetry]") {
  performance::CompletionWindow producer;

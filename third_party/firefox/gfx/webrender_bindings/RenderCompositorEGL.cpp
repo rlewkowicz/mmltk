@@ -18,6 +18,7 @@
 #if defined(MOZ_WIDGET_GTK)
 #  include "mozilla/WidgetUtilsGtk.h"
 #  include "mozilla/widget/GtkCompositorWidget.h"
+#  include "mozilla/widget/WaylandSurface.h"
 #endif
 
 
@@ -86,6 +87,7 @@ RenderCompositorEGL::~RenderCompositorEGL() {
 
 bool RenderCompositorEGL::BeginFrame() {
   LOG("RenderCompositorEGL::BeginFrame()");
+  mWorkspaceTexture = 0;
   if (kIsLinux && mEGLSurface == EGL_NO_SURFACE) {
     gfxCriticalNote
         << "We don't have EGLSurface to draw into. Called too early?";
@@ -138,6 +140,13 @@ RenderedFrameId RenderCompositorEGL::EndFrame(
   UniquePtr<widget::WaylandSurfaceLock> lock;
   if (auto* gtkWidget = mWidget->AsGTK()) {
     lock = gtkWidget->LockSurface();
+  }
+  if (lock && mWorkspaceTexture) {
+    if (auto* surface = lock->GetWaylandSurface()) {
+      const auto receipt = surface->ObserveWorkspaceSwapLocked(*lock, mWorkspacePid, mWorkspaceTexture);
+      if (!gl()->SwapBuffers()) surface->CancelWorkspaceSwapLocked(*lock, receipt);
+      return frameId;
+    }
   }
 #endif
   gl()->SwapBuffers();

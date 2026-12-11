@@ -52,7 +52,7 @@ void trace_live_performance(const LiveCaptureFacts& facts, const live::LivePerfo
  common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
   auto summary = std::format(R"({{"event":"live.performance.summary","session":{})", facts.identity.session);
   frameworks::reflection::visit_materialized_members<live::LivePerformance>([&]<class Field>(const auto& field) {
-   if constexpr (std::meta::reflect_constant(Field::pointer) != std::meta::reflect_constant(&live::LivePerformance::window_size))
+   if constexpr (std::is_arithmetic_v<std::remove_cvref_t<decltype(performance.*Field::pointer)>> && std::meta::reflect_constant(Field::pointer) != std::meta::reflect_constant(&live::LivePerformance::window_size))
     std::format_to(std::back_inserter(summary), R"(,"{}":{})", field.member_name, performance.*Field::pointer);
   });
   summary.push_back('}');
@@ -399,6 +399,7 @@ struct LivePublishedSample final {
  std::shared_ptr<const live::LiveFrameDecisions> selection;
  std::optional<LiveReadyModel> model;
  live::LiveDisplaySettings display;
+ backend::media::capture::SourceArrival arrival{};
 };
 LiveAnalysisRead::LiveAnalysisRead(std::shared_ptr<const LivePublishedSample> sample, frameworks::gpu::BorrowedImageProductReadView image) noexcept
     : sample_(std::move(sample)), image_(std::move(image)) {}
@@ -606,6 +607,7 @@ public:
   }
   producer_ = {};
   producer_watermark_ = {};
+  receiver_timing_ = {};
   state_.performance = {};
   ClearModel();
   state_.crop_pending = false;
@@ -1136,7 +1138,10 @@ private:
    const bool capture_changed = state_.capture != facts || command;
    if (state_.capture.identity != facts.identity || state_.capture.committed != facts.committed || state_.capture.source_extent != facts.source_extent) {
     producer_ = {};
-    if (state_.capture.identity.session != facts.identity.session) producer_watermark_ = {};
+    if (state_.capture.identity.session != facts.identity.session) {
+     producer_watermark_ = {};
+     receiver_timing_ = {};
+    } else receiver_timing_.reset_processing();
    }
    if (capture_changed) {
     if (held_ && facts.mode != state_.capture.mode && (facts.mode == LiveCaptureMode::Editing || state_.capture.mode == LiveCaptureMode::Editing)) RequestView();
@@ -1148,13 +1153,14 @@ private:
    auto catalog_revision = catalog_revision_;
    auto observed_model = ObserveModel(model, catalog_revision);
    if (observed_model) {
-    if (GenerationChanged(*observed_model)) producer_ = {};
+    if (GenerationChanged(*observed_model)) { producer_ = {}; receiver_timing_.reset_processing(); }
     auto error = model.error;
     state_ = std::move(*observed_model);
     catalog_revision_ = catalog_revision;
     InstallModelMeaning(model, std::move(error));
    }
    producer_.merge_producer(performance);
+   receiver_timing_.merge(performance);
    state_.performance = performance;
    performance_changed = performance != previous_performance;
    // Every published capture observation carries the current analyzer admission.
@@ -1231,7 +1237,7 @@ private:
     rendered_policy = applied_policy_ ? applied_policy_ : (held_->selection ? held_->selection->request : nullptr);
     request = state_.view;
     held_attempt_ = request.revision;
-    output = LiveOutputGeometry{held_->metadata.frame.extent, held_->metadata.capture, held_->metadata.model_generation, desired_display_};
+    output = LiveOutputGeometry{held_->metadata.frame.extent, held_->metadata.capture, held_->metadata.model_generation, desired_display_, held_->arrival};
    }
   }
   if (!selected)
@@ -1388,7 +1394,7 @@ private:
      const bool reset_producer = next && GenerationChanged(*next);
      if (model_changed) {
       next->performance = latest_model.performance;
-      if (!reset_producer) producer_.merge_producer(next->performance);
+      if (!reset_producer) { producer_.merge_producer(next->performance); receiver_timing_.merge(next->performance); }
      }
      std::optional<event_type> ready;
      if (model_changed) {
@@ -1417,6 +1423,7 @@ private:
        publication->model = next ? next->admitted_model : state_.admitted_model;
       if (publication->model && publication->model->generation != output->model_generation) publication->model.reset();
       publication->display = output->display;
+      publication->arrival = selected ? selected->arrival : output->arrival;
       publication->analysis = analysis;
       publication->document = std::move(document);
       publication->metadata = std::move(*metadata);
@@ -1438,7 +1445,8 @@ private:
      // Publication is now fully prepared. Move its pixels, logical state and selection together.
      static_assert(std::is_nothrow_move_assignable_v<LiveSnapshot> && std::is_nothrow_move_constructible_v<CropPreview>);
      auto pixels = runtime.CommitFinalizedOutput(std::move(candidate));
-     if (reset_producer) producer_ = {};
+     const auto product_ns = common::system::steady_clock_now_ns();
+     if (reset_producer) { producer_ = {}; receiver_timing_.reset_processing(); }
      if (next)
       state_ = std::move(*next);
      else
@@ -1450,10 +1458,17 @@ private:
       preview_.reset();
       publication->pixels = std::move(pixels);
       committed_ = std::move(publication);
-      if (!selected && RecordProducerCompletion(*committed_, facts, event_performance)) committed_performance = &event_performance;
+      const bool first = !selected && RecordProducerCompletion(*committed_, facts, event_performance);
+      const auto* completion = committed_->analysis->completion().get();
+      receiver_timing_.committed({committed_->arrival, frame.revision, product_ns, first && completion && completion->detector().valid(), output->model_generation}, completion ? completion->detector().end_ns : 0);
+      if (first) committed_performance = &event_performance;
       if (pin) InstallHeld(!held);
-     } else
+     } else {
+      receiver_timing_.committed({output->arrival, frame.revision, product_ns, false}, 0);
       preview_.emplace(std::move(pixels), std::move(*metadata));
+     }
+     receiver_timing_.merge(state_.performance);
+     event_performance = state_.performance;
     };
     if (application_settings_) {
      const auto& decisions = analysis->decisions();
@@ -1561,6 +1576,7 @@ private:
   settings_changed_ = true;
   static_cast<void>(worker_.NotifyContinuation());
  }
+ live::performance::DisplayTiming receiver_timing_;
  live::performance::CompletionWindow producer_;
  std::uint64_t producer_watermark_{};
  // The serial worker delivers this prepared notification before its next capture.
@@ -1647,6 +1663,21 @@ private:
  backend::ml::runtime::AnalysisCatalog catalog_;
  std::jthread geometry_worker_;
 };
+void LiveSystem::ObservePresentation(LivePresentationFeedback feedback) {
+ LiveFrameCompleted event;
+ {
+  std::scoped_lock lock(impl_->mutex_);
+  if (!impl_->state_.running || !feedback.peer_epoch || feedback.peer_epoch != impl_->peer_) return;
+  auto& performance = impl_->state_.performance;
+  const auto previous = performance.timing;
+  impl_->receiver_timing_.presented(previous, feedback, common::system::steady_clock_now_ns());
+  impl_->receiver_timing_.merge(performance);
+  if (performance.timing == previous) return;
+  impl_->AdvanceRevision(false);
+  event = static_cast<const LiveFrameCompleted&>(impl_->state_);
+ }
+ impl_->Publish(std::move(event));
+}
 LiveSystem::LiveSystem(const VisualDeviceSettings settings, LiveRuntimeFactory factory, SystemEventSink<event_type> events, VisualDiagnosticSink diagnostics, SettingsSystem* application_settings,
  ModelSystem* model, LiveNativeConfiguration configuration, DatasetSystem* dataset)
     : impl_(std::make_unique<Impl>(settings, std::move(factory), std::move(events), diagnostics, application_settings, model, std::move(configuration), dataset)) {}
@@ -2092,7 +2123,9 @@ void LiveSystem::SetInputPeer(std::uint64_t epoch) {
    impl_->state_.view.preview = {};
    impl_->RequestView(true);
   }
-  const bool invalidated = view_changed || impl_->preview_policy_ || impl_->state_.assist_pending || impl_->state_.assist_result;
+  const bool display_changed = impl_->receiver_timing_.retire_peer(common::system::steady_clock_now_ns());
+  if (display_changed) impl_->receiver_timing_.merge(impl_->state_.performance);
+  const bool invalidated = display_changed || view_changed || impl_->preview_policy_ || impl_->state_.assist_pending || impl_->state_.assist_result;
   impl_->state_.assist_pending = false;
   impl_->state_.assist_result.reset();
   if (impl_->preview_policy_) {

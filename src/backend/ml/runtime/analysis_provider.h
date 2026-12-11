@@ -31,6 +31,8 @@ struct AnalysisCompletion final {
  std::int32_t device = -1;
  std::uintptr_t event = 0U;
  std::uintptr_t producer_stream = 0U;
+ // Optional lane-owned observations, readable only after successful physical settlement.
+ const DetectorExecution* detector{};
  // A recorded event on the selected device may come from its default stream (handle zero).
  [[nodiscard]] constexpr bool valid() const noexcept { return device >= 0 && event != 0U; }
 };
@@ -44,6 +46,7 @@ struct AnalysisRequest final {
  // releases the completed AnalysisResult through the provider.
  std::span<AnalysisAnnotationStorage> annotations{};
  std::stop_token cancellation{};
+ bool measure_detector{};
 };
 class AnalysisProvider;
 class AnalysisResult final {
@@ -134,10 +137,10 @@ public:
   }
   return AnalysisResult{std::move(owner), generation, work.identity, work.terminal, work.completed_ns, work.output_count, work.completion};
  }
- [[nodiscard]] bool ReleaseAfterCompletion(AnalysisResult&& result) noexcept {
+ [[nodiscard]] bool ReleaseAfterCompletion(AnalysisResult&& result, DetectorExecution* detector = nullptr) noexcept {
   if (result.owner_.get() != this) { return false; }
   const std::shared_ptr<AnalysisProvider> keep_alive = result.owner_;
-  const auto terminal = SettleAnalysis(result.generation_, true);
+  const auto terminal = SettleAnalysis(result.generation_, true, detector);
   result.Disarm();
   static_cast<void>(keep_alive);
   if (terminal != AnalysisTerminal::Completed) {
@@ -273,7 +276,7 @@ private:
   }
   return false;
  }
- [[nodiscard]] AnalysisTerminal SettleAnalysis(const std::uint64_t generation, const bool observe) noexcept {
+ [[nodiscard]] AnalysisTerminal SettleAnalysis(const std::uint64_t generation, const bool observe, DetectorExecution* detector = nullptr) noexcept {
   ProviderWorkResult work;
   std::span<AnalysisAnnotationStorage> annotations;
   {
@@ -298,6 +301,7 @@ private:
    failure_ = status;
    return AnalysisTerminal::ExecutionFailure;
   }
+  if (detector) *detector = terminal == AnalysisTerminal::Completed && work.completion.detector ? *work.completion.detector : DetectorExecution{};
   active_work_ = {};
   active_annotations_ = {};
   state_ = ProviderState::Idle;

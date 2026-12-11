@@ -164,6 +164,8 @@ struct PipeWireStream::Impl {
  std::shared_ptr<ReaderState> readers;
  std::function<void(Status)> failed;
  std::function<void()> changed;
+ SourceArrivalListener arrival;
+ std::uint64_t arrival_ordinal{};
  SourceRate rate_cap;
  ArrivalRateLimit rate_limit;
  SourceRate requested_rate;
@@ -209,6 +211,7 @@ struct PipeWireStream::Impl {
        readers(std::make_shared<ReaderState>(main, options.dma_formats)),
        failed(std::move(failure)),
        changed(options.changed),
+       arrival(options.arrival),
        rate_cap(options.rate_cap.normalized_cap()),
        requested_rate(rate_cap) {}
  void fail(Status status) {
@@ -505,6 +508,9 @@ struct PipeWireStream::Impl {
     check(pw_stream_queue_buffer(stream, handle), "return skipped buffer");
     continue;
    }
+   const auto observed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+   description.arrival = {session, ++arrival_ordinal, static_cast<std::uint64_t>(observed)};
+   if (arrival) arrival(description.arrival);
    if (buffer) {
     check(pw_stream_queue_buffer(stream, buffer->handle), "return superseded buffer");
     if (tracing) ++superseded;
