@@ -28,6 +28,10 @@ interface WebSocket : EventTarget {
 
   readonly attribute unsigned long long bufferedAmount;
 
+  // One socket task once the packaged workspace can send its next receipt.
+  [Exposed=Window, Func="WebSocket::WorkspaceWritableEnabled", Throws]
+  undefined notifyWorkspaceWritable(unsigned long lowWaterBytes, VoidFunction? callback);
+
   // networking
 
   attribute EventHandler onopen;

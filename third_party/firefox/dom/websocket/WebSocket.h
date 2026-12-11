@@ -30,6 +30,7 @@ namespace dom {
 
 class Blob;
 class StringOrStringSequence;
+class VoidFunction;
 class WebSocketImpl;
 
 class WebSocket final : public DOMEventTargetHelper {
@@ -84,6 +85,10 @@ class WebSocket final : public DOMEventTargetHelper {
 
   uint64_t BufferedAmount() const;
 
+  static bool WorkspaceWritableEnabled(JSContext*, JSObject* aGlobal);
+  void NotifyWorkspaceWritable(uint32_t aLowWaterBytes, VoidFunction* aCallback,
+                              ErrorResult& aRv);
+
   IMPL_EVENT_HANDLER(open)
 
   IMPL_EVENT_HANDLER(error)
@@ -112,6 +117,8 @@ class WebSocket final : public DOMEventTargetHelper {
   virtual ~WebSocket();
 
   void SetReadyState(uint16_t aReadyState);
+  nsresult MaybeQueueWorkspaceWritable();
+  MOZ_CAN_RUN_SCRIPT_BOUNDARY void DeliverWorkspaceWritable();
 
   nsresult CreateAndDispatchSimpleEvent(const nsAString& aName);
   nsresult CreateAndDispatchMessageEvent(const nsACString& aData,
@@ -138,6 +145,9 @@ class WebSocket final : public DOMEventTargetHelper {
   bool mCheckMustKeepAlive;
 
   CheckedUint64 mOutgoingBufferedAmount;
+  RefPtr<VoidFunction> mWorkspaceWritableCallback;
+  uint32_t mWorkspaceLowWaterBytes = 0;
+  bool mWorkspaceWritableQueued = false;
 
   nsString mURI;
   nsString mEffectiveURL;  

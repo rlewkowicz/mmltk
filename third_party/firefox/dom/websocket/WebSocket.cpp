@@ -17,6 +17,7 @@
 #include "mozilla/dom/CloseEvent.h"
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/File.h"
+#include "mozilla/dom/FunctionBinding.h"
 #include "mozilla/dom/MessageEvent.h"
 #include "mozilla/dom/MessageEventBinding.h"
 #include "mozilla/dom/ScriptSettings.h"
@@ -616,6 +617,7 @@ void WebSocketImpl::Disconnect(const RefPtr<WebSocketImpl>& aProofOfRef) {
   NS_ReleaseOnMainThread("WebSocketImpl::mChannel", mChannel.forget());
   NS_ReleaseOnMainThread("WebSocketImpl::mService", mService.forget());
 
+  mWebSocket->mWorkspaceWritableCallback = nullptr;
   mWebSocket->DontKeepAliveAnyMore();
   mWebSocket->mImpl = nullptr;
 
@@ -807,6 +809,7 @@ nsresult WebSocketImpl::ScheduleConnectionCloseEvents(nsISupports* aContext,
     }
 
     mOnCloseScheduled = true;
+    mWebSocket->mWorkspaceWritableCallback = nullptr;
 
     NS_DispatchToCurrentThread(new CallDispatchConnectionCloseEvents(this));
   }
@@ -836,7 +839,7 @@ WebSocketImpl::OnAcknowledge(nsISupports* aContext, uint32_t aSize) {
   mWebSocket->mOutgoingBufferedAmount = outgoingBufferedAmount;
   MOZ_RELEASE_ASSERT(mWebSocket->mOutgoingBufferedAmount.isValid());
 
-  return NS_OK;
+  return mWebSocket->MaybeQueueWorkspaceWritable();
 }
 
 NS_IMETHODIMP
@@ -1437,12 +1440,14 @@ NS_IMPL_CYCLE_COLLECTION_CLASS(WebSocket)
 
 NS_IMPL_CYCLE_COLLECTION_TRAVERSE_BEGIN_INHERITED(WebSocket,
                                                   DOMEventTargetHelper)
+  NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mWorkspaceWritableCallback)
   if (tmp->mImpl) {
     NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mImpl->mChannel)
   }
 NS_IMPL_CYCLE_COLLECTION_TRAVERSE_END
 
 NS_IMPL_CYCLE_COLLECTION_UNLINK_BEGIN_INHERITED(WebSocket, DOMEventTargetHelper)
+  NS_IMPL_CYCLE_COLLECTION_UNLINK(mWorkspaceWritableCallback)
   if (tmp->mImpl) {
     NS_IMPL_CYCLE_COLLECTION_UNLINK(mImpl->mChannel)
     RefPtr<WebSocketImpl> pin(tmp->mImpl);
@@ -2163,6 +2168,10 @@ uint16_t WebSocket::ReadyState() {
 }
 
 void WebSocket::SetReadyState(uint16_t aReadyState) {
+  AssertIsOnTargetThread();
+  if (aReadyState >= CLOSING) {
+    mWorkspaceWritableCallback = nullptr;
+  }
   MutexAutoLock lock(mMutex);
   mReadyState = aReadyState;
 }
@@ -2171,6 +2180,49 @@ uint64_t WebSocket::BufferedAmount() const {
   AssertIsOnTargetThread();
   MOZ_RELEASE_ASSERT(mOutgoingBufferedAmount.isValid());
   return mOutgoingBufferedAmount.value();
+}
+
+bool WebSocket::WorkspaceWritableEnabled(JSContext*, JSObject* aGlobal) {
+  nsIPrincipal* principal = nsContentUtils::ObjectPrincipal(aGlobal);
+  return principal && nsContentUtils::IsMmltkApplicationPrincipal(*principal);
+}
+
+void WebSocket::NotifyWorkspaceWritable(uint32_t aLowWaterBytes,
+                                      VoidFunction* aCallback,
+                                      ErrorResult& aRv) {
+  AssertIsOnTargetThread();
+  const bool open = mImpl && !mImpl->mOnCloseScheduled && ReadyState() == OPEN;
+  mWorkspaceWritableCallback = open ? aCallback : nullptr;
+  mWorkspaceLowWaterBytes = aLowWaterBytes;
+  aRv = MaybeQueueWorkspaceWritable();
+}
+
+nsresult WebSocket::MaybeQueueWorkspaceWritable() {
+  if (!mWorkspaceWritableCallback || mWorkspaceWritableQueued ||
+      BufferedAmount() > mWorkspaceLowWaterBytes) {
+    return NS_OK;
+  }
+
+  // Even an already-writable socket yields to browser input, messages and close.
+  nsresult rv = NS_DispatchToCurrentThread(NewRunnableMethod(
+      "WebSocket::DeliverWorkspaceWritable", this,
+      &WebSocket::DeliverWorkspaceWritable));
+  mWorkspaceWritableQueued = NS_SUCCEEDED(rv);
+  return rv;
+}
+
+void WebSocket::DeliverWorkspaceWritable() {
+  AssertIsOnTargetThread();
+  mWorkspaceWritableQueued = false;
+  // Ordinary sends can consume the headroom while this task is queued.
+  if (!mWorkspaceWritableCallback || BufferedAmount() > mWorkspaceLowWaterBytes) {
+    return;
+  }
+  RefPtr callback = mWorkspaceWritableCallback.forget();
+  if (NS_SUCCEEDED(CheckCurrentGlobalCorrectness())) {
+    IgnoredErrorResult rv;
+    callback->Call(static_cast<ErrorResult&>(rv));
+  }
 }
 
 dom::BinaryType WebSocket::BinaryType() const {

@@ -1274,6 +1274,8 @@ class nsContentUtils {
   static mozilla::WindowRenderer* WindowRendererForContent(
       const nsIContent* aContent);
 
+  static bool IsMmltkApplicationPrincipal(nsIPrincipal& aPrincipal);
+
   static bool HasUnrestrictedClipboardAccess(nsIPrincipal& aPrincipal);
 
   static bool IsCutCopyAllowed(Document* aDocument,

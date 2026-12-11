@@ -7651,14 +7651,15 @@ bool nsContentUtils::ChannelShouldInheritPrincipal(
   return inherit;
 }
 
-bool nsContentUtils::HasUnrestrictedClipboardAccess(nsIPrincipal& aPrincipal) {
-  if (aPrincipal.IsSystemPrincipal()) {
-    return true;
-  }
+bool nsContentUtils::IsMmltkApplicationPrincipal(nsIPrincipal& aPrincipal) {
   const char* appOrigin = std::getenv("MMLTK_APPLICATION_ORIGIN");
   nsAutoCString origin;
   return appOrigin && *appOrigin && aPrincipal.GetIsContentPrincipal() &&
          NS_SUCCEEDED(aPrincipal.GetOrigin(origin)) && origin.Equals(appOrigin);
+}
+
+bool nsContentUtils::HasUnrestrictedClipboardAccess(nsIPrincipal& aPrincipal) {
+  return aPrincipal.IsSystemPrincipal() || IsMmltkApplicationPrincipal(aPrincipal);
 }
 
 bool nsContentUtils::IsCutCopyAllowed(Document* aDocument,

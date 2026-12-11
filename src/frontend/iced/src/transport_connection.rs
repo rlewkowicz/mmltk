@@ -203,12 +203,20 @@ impl Connection {
     }
 
     pub(crate) fn observe_presentation(&mut self, feedback: crate::generated::LivePresentationFeedback) -> bool {
-        {
-            let mut retained = self.retained.lock().expect("connection output");
-            if retained.closed || feedback.peerepoch == 0 || retained.epoch != feedback.peerepoch { return false; }
-            retained.presentations.push(feedback);
+        if self.outbound.is_closed() {
+            return false;
         }
-        self.wake().is_ok()
+        let first = {
+            let mut retained = self.retained.lock().expect("connection output");
+            if retained.closed || feedback.peerepoch == 0 || retained.epoch != feedback.peerepoch {
+                return false;
+            }
+            let first = retained.presentations.0.is_empty();
+            retained.presentations.push(feedback);
+            first
+        };
+        // Once awake, the socket owns continuation until the batch drains.
+        !first || self.wake().is_ok()
     }
 
     pub fn send_workspace_mouse(
@@ -277,11 +285,12 @@ impl Connection {
         }
         Ok(())
     }
+    /// Returns whether the socket must arrange a further receipt turn.
     pub(crate) fn flush(
         &self,
         presentation_capacity: impl FnOnce() -> usize,
         mut send: impl FnMut(&[u8]) -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let mut retained = self.retained.lock().expect("connection output");
         let before = retained.record_count();
         let result = (|| {
@@ -291,7 +300,7 @@ impl Connection {
             // Before Bootstrap, retain the entire FIFO: later document commands
             // cannot pass mouse records awaiting this connection's peer identity.
             if retained.epoch == 0 {
-                return Ok(());
+                return Ok(false);
             }
             while let Some(record) = retained.records.pop_front() {
                 if let OutboundRecord::Mouse(mut mouse) = record {
@@ -337,6 +346,9 @@ impl Connection {
                 send(&record.encode().map_err(|error| error.to_string())?)?;
                 retained.pressure_observation = Some((sequence, admitted, true));
             }
+            if retained.presentations.0.is_empty() {
+                return Ok(false);
+            }
             for _ in 0..presentation_capacity().min(MAX_PRESENTATION_BURST) {
                 let Some(feedback) = retained.presentations.pop() else { break };
                 let Outbound { scratch, encoded, .. } = &mut *retained;
@@ -344,7 +356,7 @@ impl Connection {
                     .map_err(|error| error.to_string())?;
                 send(encoded)?;
             }
-            Ok(())
+            Ok(!retained.presentations.0.is_empty())
         })();
         if retained.record_count() < before {
             if let Some(waker) = retained.writable.take() {
@@ -489,6 +501,21 @@ impl Capture {
 }
 
 #[cfg(test)]
+pub(crate) fn presentation_fixture(index: u64) -> crate::generated::LivePresentationFeedback {
+    crate::generated::LivePresentationFeedback {
+        capturesession: 8,
+        productrevision: index,
+        monotonicns: index * 10,
+        status: crate::generated::LivePresentationStatus::Presented,
+        peerepoch: 3,
+        texture: index,
+        firstobservedns: index * 10,
+        lastobservedns: index * 10 + 1,
+        surface: 1,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -496,13 +523,8 @@ mod tests {
     fn paused_presentation_consumer_bounds_receipts_and_preserves_ordinary_input_priority() {
         use crate::generated::{LivePresentationFeedback, LivePresentationStatus};
         let (mut connection, _capture) = Connection::test_channel_with_epoch(3);
-        let receipt = |index: u64| LivePresentationFeedback {
-            capturesession: 8, productrevision: index, monotonicns: index * 10,
-            status: LivePresentationStatus::Presented, peerepoch: 3, texture: index,
-            firstobservedns: index * 10, lastobservedns: index * 10 + 1, surface: 1,
-        };
         for index in 1..=301 {
-            connection.observe_presentation(receipt(index));
+            connection.observe_presentation(presentation_fixture(index));
         }
         let command = crate::generated::encode_annotation_Stop(1).record;
         let expected_command = command.clone().encode().unwrap();
@@ -515,7 +537,7 @@ mod tests {
             let pending = &retained.presentations.0;
             (pending.len(), pending.front().unwrap().clone())
         };
-        assert!(count <= 128);
+        assert_eq!(count, 47);
         assert_eq!(first.status, LivePresentationStatus::Lost);
         assert_eq!((first.firstobservedns, first.lastobservedns), (10, 2551));
         sent.clear();
@@ -526,20 +548,20 @@ mod tests {
         let largest = LivePresentationFeedback {
             capturesession: u64::MAX, productrevision: u64::MAX, monotonicns: u64::MAX,
             peerepoch: u64::MAX, texture: u64::MAX, firstobservedns: u64::MAX,
-            lastobservedns: u64::MAX, surface: u32::MAX, ..receipt(1)
+            lastobservedns: u64::MAX, surface: u32::MAX, ..presentation_fixture(1)
         };
         assert!(crate::generated::encode_live_ObservePresentation(largest).unwrap().encode().unwrap().len() <= PRESENTATION_RECORD_BYTES as usize);
         // A delayed callback for a retired surface can be last in a full queue.
         let mut mixed = PresentationReceipts::default();
         for index in 1..=128 {
-            let mut sample = receipt(index);
+            let mut sample = presentation_fixture(index);
             if index == 127 {
                 sample.surface = 2;
                 sample.capturesession = 9;
             }
             mixed.push(sample);
         }
-        mixed.push(receipt(129));
+        mixed.push(presentation_fixture(129));
         let loss = mixed.pop().unwrap();
         assert_eq!((loss.surface, loss.capturesession, loss.texture), (2, 9, 127));
         assert_eq!((loss.firstobservedns, loss.lastobservedns), (1270, 1271));

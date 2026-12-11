@@ -4,7 +4,9 @@ use crate::transport_connection::Connection;
 #[cfg(target_arch = "wasm32")]
 use iced::Subscription;
 #[cfg(target_arch = "wasm32")]
-use iced::futures::{FutureExt, Sink, SinkExt, StreamExt};
+use iced::futures::SinkExt;
+#[cfg(any(target_arch = "wasm32", test))]
+use iced::futures::{FutureExt, Sink, StreamExt};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TransportConfig {
@@ -165,33 +167,17 @@ fn worker(
             let mut quiet_settlement_pending =
                 config.integration && config.integration_viewer_scenario == "quiet";
             let reason = loop {
-                let has_pending = !pending_events.is_empty();
-                let event = {
-                    let writable = async {
-                        if !has_pending {
-                            iced::futures::future::pending::<()>().await;
-                        }
-                        iced::futures::future::poll_fn(|context| {
-                            std::pin::Pin::new(&mut output).poll_ready(context)
-                        })
-                        .await
-                    }
-                    .fuse();
-                    iced::futures::pin_mut!(writable);
-                    iced::futures::select! {
-                        ready = writable => Some(if ready.is_ok() { SocketEvent::Deliver } else { SocketEvent::Closed("application consumer closed".into()) }),
-                        incoming = incoming.next().fuse() => incoming,
-                        outbound = outbound.next().fuse() => {
-                            if outbound.is_none() { break "browser connection sender closed".to_owned(); }
-                            Some(SocketEvent::Writable)
-                        }
-                    }
-                };
-                if connection.is_closed() {
-                    break "browser connection closed".into();
-                }
+                let event = next_socket_event(
+                    &mut incoming,
+                    &mut outbound,
+                    &mut output,
+                    !pending_events.is_empty(),
+                )
+                .await;
                 match event {
-                    Some(SocketEvent::Bytes(bytes)) => {
+                    SocketEvent::Closed(reason) => break reason,
+                    _ if connection.is_closed() => break "browser connection closed".into(),
+                    SocketEvent::Bytes(bytes) => {
                         let record = match protocol::decode_server(&bytes) {
                             Ok(record) => record,
                             Err(error) => {
@@ -220,21 +206,24 @@ fn worker(
                             }
                         }
                     }
-                    Some(SocketEvent::Deliver) => {
+                    SocketEvent::Deliver => {
                         if let Some(event) = pending_events.pop_front() {
                             if output.try_send(event).is_err() {
                                 break "application consumer closed".into();
                             }
                         }
                     }
-                    Some(SocketEvent::Writable) => {}
-                    Some(SocketEvent::Closed(reason)) => break reason,
-                    None => break "WebSocket callback stream closed".into(),
+                    SocketEvent::Writable => {}
                 }
-                if socket.socket.ready_state() == web_sys::WebSocket::OPEN {
-                    if let Err(error) = connection.flush(|| presentation_capacity(socket.socket.buffered_amount()), |bytes| socket.send(bytes)) {
-                        break error;
-                    }
+                if socket.socket.ready_state() == web_sys::WebSocket::OPEN
+                    && let Err(error) = incoming.flush(
+                        &connection,
+                        || socket.socket.buffered_bytes() as u32,
+                        |bytes| socket.send(bytes),
+                        |threshold| socket.arm_writable(threshold),
+                    )
+                {
+                    break error;
                 }
             };
             if config.surface_trace {
@@ -349,10 +338,40 @@ fn retain_event(
 #[derive(Debug)]
 enum SocketEvent {
     Writable,
-    #[cfg(target_arch = "wasm32")]
     Deliver,
     Bytes(Vec<u8>),
     Closed(String),
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+async fn next_socket_event(
+    incoming: &mut SocketEvents,
+    outbound: &mut futures_channel::mpsc::Receiver<crate::transport_connection::OutboundRecord>,
+    output: &mut futures_channel::mpsc::Sender<TransportEvent>,
+    has_pending: bool,
+) -> SocketEvent {
+    let deliver = iced::futures::future::poll_fn(|context| {
+        if has_pending {
+            std::pin::Pin::new(&mut *output).poll_ready(context)
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .fuse();
+    iced::futures::pin_mut!(deliver);
+    iced::futures::select! {
+        ready = deliver => if ready.is_ok() { SocketEvent::Deliver } else { SocketEvent::Closed("application consumer closed".into()) },
+        event = incoming.next().fuse() => event.unwrap_or_else(|| SocketEvent::Closed("WebSocket callback stream closed".into())),
+        wake = outbound.next().fuse() => if wake.is_some() { SocketEvent::Writable } else { SocketEvent::Closed("browser connection sender closed".into()) },
+    }
+}
+
+#[derive(Default, PartialEq)]
+enum SocketWritable {
+    #[default]
+    Idle,
+    Armed,
+    Ready,
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -361,7 +380,7 @@ struct SocketIngress {
     bytes: std::collections::VecDeque<Vec<u8>>,
     byte_count: usize,
     terminal: Option<String>,
-    writable: bool,
+    writable: SocketWritable,
     waker: Option<std::task::Waker>,
 }
 #[cfg(any(target_arch = "wasm32", test))]
@@ -381,8 +400,42 @@ impl SocketEvents {
     }
     fn writable(&self) {
         let mut state = self.0.lock().expect("socket ingress");
-        state.writable = true;
-        Self::notify(&mut state);
+        if state.terminal.is_none() {
+            state.writable = SocketWritable::Ready;
+            Self::notify(&mut state);
+        }
+    }
+    fn flush(
+        &self,
+        connection: &Connection,
+        buffered: impl FnOnce() -> u32,
+        send: impl FnMut(&[u8]) -> Result<(), String>,
+        arm: impl FnOnce(u32) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let can_drain = {
+            let mut state = self.0.lock().expect("socket ingress");
+            // A byte or producer event may have won the select after capacity
+            // returned. This flush also services that coalesced writable edge.
+            if state.writable == SocketWritable::Ready {
+                state.writable = SocketWritable::Idle;
+            }
+            state.writable == SocketWritable::Idle && state.terminal.is_none()
+        };
+        let pending = connection.flush(
+            || {
+                if can_drain {
+                    presentation_capacity(buffered())
+                } else {
+                    0
+                }
+            },
+            send,
+        )?;
+        if can_drain && pending {
+            self.0.lock().expect("socket ingress").writable = SocketWritable::Armed;
+            arm(PRESENTATION_BUFFER_LIMIT - crate::transport_connection::PRESENTATION_RECORD_BYTES)?;
+        }
+        Ok(())
     }
     fn bytes(&self, length: usize, copy: impl FnOnce() -> Vec<u8>) -> bool {
         let mut state = self.0.lock().expect("socket ingress");
@@ -411,16 +464,16 @@ impl iced::futures::Stream for SocketEvents {
         context: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
         let mut state = self.0.lock().expect("socket ingress");
-        if state.terminal.is_none() && state.writable {
-            state.writable = false;
-            return std::task::Poll::Ready(Some(SocketEvent::Writable));
-        }
         if let Some(bytes) = state.bytes.pop_front() {
             state.byte_count -= bytes.len();
             return std::task::Poll::Ready(Some(SocketEvent::Bytes(bytes)));
         }
         if let Some(reason) = &state.terminal {
             return std::task::Poll::Ready(Some(SocketEvent::Closed(reason.clone())));
+        }
+        if state.writable == SocketWritable::Ready {
+            state.writable = SocketWritable::Idle;
+            return std::task::Poll::Ready(Some(SocketEvent::Writable));
         }
         state.waker = Some(context.waker().clone());
         std::task::Poll::Pending
@@ -453,8 +506,28 @@ extern "C" {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen::prelude::wasm_bindgen(extends = web_sys::WebSocket, js_name = WebSocket)]
+    type WorkspaceSocket;
+
+    // Firefox exposes bufferedAmount as a WebIDL unsigned long long. Read the
+    // JS number before saturating to our small byte budget.
+    #[wasm_bindgen::prelude::wasm_bindgen(method, structural, getter, js_name = bufferedAmount)]
+    fn buffered_bytes(this: &WorkspaceSocket) -> f64;
+
+    #[wasm_bindgen::prelude::wasm_bindgen(method, structural, catch, js_name = notifyWorkspaceWritable)]
+    fn notify_workspace_writable(
+        this: &WorkspaceSocket,
+        threshold: u32,
+        callback: Option<&js_sys::Function>,
+    ) -> Result<(), wasm_bindgen::JsValue>;
+}
+
+#[cfg(target_arch = "wasm32")]
 struct Socket {
-    socket: web_sys::WebSocket,
+    socket: WorkspaceSocket,
+    writable: wasm_bindgen::closure::Closure<dyn FnMut()>,
     stop_receipts: js_sys::Function,
     _presentation: wasm_bindgen::closure::Closure<dyn FnMut(u64, u64, u64, u64, u64, u64, u64, u64) -> bool>,
     _departure: wasm_bindgen::closure::Closure<dyn FnMut(u64, u64, u64, u32)>,
@@ -472,6 +545,8 @@ impl Socket {
             .map_err(|error| format!("WebSocket open failed: {error:?}"))?;
         socket.set_binary_type(web_sys::BinaryType::Arraybuffer);
         let receiver = SocketEvents::default();
+        let capacity = receiver.clone();
+        let writable = Closure::wrap(Box::new(move || capacity.writable()) as Box<dyn FnMut()>);
         let opened = receiver.clone();
         let open = Closure::wrap(Box::new(move |_: web_sys::Event| {
             opened.writable();
@@ -522,7 +597,8 @@ impl Socket {
         let stop_receipts = bind_workspace_receipts(presentation.as_ref().unchecked_ref(), departure.as_ref().unchecked_ref());
         Ok((
             Self {
-                socket,
+                socket: socket.unchecked_into(),
+                writable,
                 stop_receipts,
                 _presentation: presentation,
                 _departure: departure,
@@ -534,6 +610,12 @@ impl Socket {
             receiver,
         ))
     }
+    fn arm_writable(&self, threshold: u32) -> Result<(), String> {
+        use wasm_bindgen::JsCast;
+        self.socket
+            .notify_workspace_writable(threshold, Some(self.writable.as_ref().unchecked_ref()))
+            .map_err(|error| format!("WebSocket writable notification failed: {error:?}"))
+    }
     fn send(&self, bytes: &[u8]) -> Result<(), String> {
         self.socket
             .send_with_u8_array(bytes)
@@ -543,6 +625,7 @@ impl Socket {
 #[cfg(target_arch = "wasm32")]
 impl Drop for Socket {
     fn drop(&mut self) {
+        let _ = self.socket.notify_workspace_writable(0, None);
         let _ = self.stop_receipts.call0(&wasm_bindgen::JsValue::UNDEFINED);
         self.socket.set_onopen(None);
         self.socket.set_onmessage(None);
@@ -552,11 +635,15 @@ impl Drop for Socket {
     }
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+const PRESENTATION_BUFFER_LIMIT: u32 = 8192;
+
 // Compact scalar observations fit within this allowance even with maximal u64s.
 #[cfg(any(target_arch = "wasm32", test))]
 fn presentation_capacity(buffered: u32) -> usize {
     use crate::transport_connection::{MAX_PRESENTATION_BURST, PRESENTATION_RECORD_BYTES};
-    ((8192_u32.saturating_sub(buffered) / PRESENTATION_RECORD_BYTES) as usize).min(MAX_PRESENTATION_BURST)
+    ((PRESENTATION_BUFFER_LIMIT.saturating_sub(buffered) / PRESENTATION_RECORD_BYTES) as usize)
+        .min(MAX_PRESENTATION_BURST)
 }
 
 #[cfg(test)]
@@ -568,9 +655,172 @@ mod tests {
     #[test]
     fn presentation_waits_for_socket_headroom_and_limits_each_burst() {
         assert_eq!(presentation_capacity(0), 4);
-        assert_eq!(presentation_capacity(8192-512), 2);
-        assert_eq!(presentation_capacity(8192-255), 0);
+        assert_eq!(presentation_capacity(8192 - 512), 2);
+        assert_eq!(presentation_capacity(8192 - 256), 1);
+        assert_eq!(presentation_capacity(8192 - 255), 0);
         assert_eq!(presentation_capacity(u32::MAX), 0);
+    }
+
+    #[test]
+    fn socket_worker_drains_quiet_receipt_batches_and_waits_for_one_low_water_edge() {
+        use crate::transport_connection::{MAX_PRESENTATION_BURST, presentation_fixture};
+        use futures_channel::mpsc;
+        use std::cell::Cell;
+        use std::future::Future;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::task::{Context, Poll, Wake, Waker};
+
+        #[derive(Default)]
+        struct WorkerWake(AtomicBool);
+        impl Wake for WorkerWake {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let (sender, mut outbound) = mpsc::channel(1);
+        let mut producer = Connection::new(sender);
+        producer
+            .observe(&ServerRecord::Bootstrap(protocol::Bootstrap {
+                input_epoch: 3,
+                schema_fingerprint: crate::generated::SCHEMA_FINGERPRINT,
+                snapshots: Vec::new(),
+            }))
+            .unwrap();
+        let worker = producer.clone();
+        let events = SocketEvents::default();
+        let mut incoming = events.clone();
+        let (mut output, _consumer) = mpsc::channel(0);
+        let worker_wake = Arc::new(WorkerWake::default());
+        let waker = Waker::from(worker_wake.clone());
+        let mut next = || {
+            worker_wake.0.store(false, Ordering::Relaxed);
+            let turn = next_socket_event(&mut incoming, &mut outbound, &mut output, false);
+            match std::pin::pin!(turn).poll(&mut Context::from_waker(&waker)) {
+                Poll::Ready(event) => Some(event),
+                Poll::Pending => None,
+            }
+        };
+        let buffered = Cell::new(0_u32);
+        let armed = Cell::new(None);
+        let flush = |sent: &mut Vec<Vec<u8>>| {
+            events.flush(
+                &worker,
+                || buffered.get(),
+                |bytes| {
+                    buffered.set(buffered.get() + bytes.len() as u32);
+                    sent.push(bytes.to_vec());
+                    Ok(())
+                },
+                |threshold| {
+                    assert!(armed.replace(Some(threshold)).is_none());
+                    Ok(())
+                },
+            ).unwrap();
+        };
+        // Drive the browser boundary separately from polling the worker. Posting
+        // a task on arm and acknowledging bytes both use this same one-shot.
+        let deliver_writable = || {
+            if armed.get().is_some_and(|threshold| buffered.get() <= threshold) {
+                armed.set(None);
+                events.writable();
+                true
+            } else {
+                false
+            }
+        };
+        let enqueue = |producer: &mut Connection, indices: std::ops::RangeInclusive<u64>| {
+            indices.map(|index| {
+                let receipt = presentation_fixture(index);
+                assert!(producer.observe_presentation(receipt.clone()));
+                crate::generated::encode_live_ObservePresentation(receipt)
+                    .unwrap()
+                    .encode()
+                    .unwrap()
+            }).collect::<Vec<_>>()
+        };
+
+        // One ImageBridge batch exceeds the wake channel. Nothing else is sent.
+        assert!(next().is_none());
+        let expected = enqueue(&mut producer, 1..=32);
+        for chunk in expected.chunks(MAX_PRESENTATION_BURST) {
+            assert!(worker_wake.0.load(Ordering::Relaxed));
+            assert!(matches!(next(), Some(SocketEvent::Writable)));
+            let mut sent = Vec::new();
+            flush(&mut sent);
+            assert_eq!(sent.as_slice(), chunk);
+            assert!(next().is_none());
+            deliver_writable();
+        }
+        assert!(armed.get().is_none());
+        assert!(!worker_wake.0.load(Ordering::Relaxed));
+        assert!(next().is_none());
+
+        // Ordinary output consumes the last headroom before the worker sizes
+        // this burst. While blocked, ordinary traffic still goes straight out.
+        let expected = enqueue(&mut producer, 33..=43);
+        let mut sent = Vec::new();
+        let mut ordinary = Vec::new();
+        buffered.set(PRESENTATION_BUFFER_LIMIT - crate::transport_connection::PRESENTATION_RECORD_BYTES);
+        for correlation in 1..=2 {
+            let command = crate::generated::encode_annotation_Stop(correlation).record;
+            ordinary.push(command.clone().encode().unwrap());
+            producer.send_intent(command).unwrap();
+            assert!(matches!(next(), Some(SocketEvent::Writable)));
+            flush(&mut sent);
+            assert_eq!(sent, ordinary);
+            assert!(armed.get().is_some());
+            assert!(!deliver_writable());
+        }
+        // Any second producer wake coalesced with the control work does not
+        // rearm the notification or send a receipt.
+        if matches!(next(), Some(SocketEvent::Writable)) {
+            flush(&mut sent);
+        }
+        assert_eq!(sent, ordinary);
+        assert!(next().is_none());
+
+        buffered.set(0);
+        for chunk in expected.chunks(MAX_PRESENTATION_BURST) {
+            assert!(!worker_wake.0.load(Ordering::Relaxed));
+            assert!(deliver_writable());
+            assert!(worker_wake.0.load(Ordering::Relaxed));
+            assert!(!deliver_writable());
+            assert!(matches!(next(), Some(SocketEvent::Writable)));
+            sent.clear();
+            flush(&mut sent);
+            assert_eq!(sent.as_slice(), chunk);
+            assert!(next().is_none());
+        }
+        assert!(!deliver_writable());
+
+        // Close wins over a posted availability wake and retires the old peer.
+        let expected = enqueue(&mut producer, 44..=51);
+        assert!(matches!(next(), Some(SocketEvent::Writable)));
+        sent.clear();
+        flush(&mut sent);
+        assert_eq!(sent.as_slice(), &expected[..MAX_PRESENTATION_BURST]);
+        assert!(deliver_writable());
+        events.close("peer closed while draining".into());
+        assert!(matches!(next(), Some(SocketEvent::Closed(reason)) if reason == "peer closed while draining"));
+        worker.close();
+        assert!(!producer.observe_presentation(presentation_fixture(52)));
+
+        let (mut replacement, _capture) = Connection::test_channel_with_epoch(4);
+        let mut receipt = presentation_fixture(53);
+        assert!(!replacement.observe_presentation(receipt.clone()));
+        receipt.peerepoch = 4;
+        assert!(replacement.observe_presentation(receipt));
+        assert_eq!(
+            SocketEvents::default().flush(
+                &replacement,
+                || 0,
+                |_| Err("failed receipt send".into()),
+                |_| panic!("a failed socket must not rearm"),
+            ),
+            Err("failed receipt send".into()),
+        );
     }
 
     #[test]
@@ -653,15 +903,15 @@ mod tests {
         );
         assert!(ingress.bytes(1, || vec![0xa2]));
         ingress.writable();
-        assert!(matches!(
-            std::pin::Pin::new(&mut ingress).poll_next(&mut context),
-            std::task::Poll::Ready(Some(SocketEvent::Writable))
-        ));
         let std::task::Poll::Ready(Some(SocketEvent::Bytes(partial))) =
             std::pin::Pin::new(&mut ingress).poll_next(&mut context)
         else {
             panic!("queued bytes");
         };
+        assert!(matches!(
+            std::pin::Pin::new(&mut ingress).poll_next(&mut context),
+            std::task::Poll::Ready(Some(SocketEvent::Writable))
+        ));
         assert!(matches!(
             parse_inbound(&partial),
             TransportEvent::ProtocolError(_)
