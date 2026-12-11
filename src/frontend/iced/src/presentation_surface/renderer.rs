@@ -3,7 +3,7 @@ use super::geometry::*;
 use super::surface_for_content_session;
 #[cfg(test)]
 use super::{Program, WorkspaceViewport};
-use super::{Surface, gallery, labels, metadata, pixel_trace};
+use super::{Role, Surface, gallery, labels, metadata, pixel_trace};
 use iced::widget::shader::{self, Viewport};
 #[cfg(test)]
 use iced::{Event, Point, mouse};
@@ -266,6 +266,8 @@ pub(super) const SAMPLE_CAPACITY: usize = ARENA_CAPACITY * MAILBOX_SLOTS as usiz
 #[derive(Default)]
 struct LastDraw {
     detail: Option<(Surface, [u32; 4])>,
+    // Ordinary input needs the encoded canvas geometry even after its slot is reused.
+    annotation_geometry: Option<Surface>,
     // Rectangle editing needs the last drawn native mapping, independently of
     // physical slot reuse. This reference owns metadata only, never GPU pixels.
     live_geometry: Option<std::sync::Arc<crate::generated::LiveImageMetadata>>,
@@ -277,7 +279,7 @@ struct LastDraw {
     )>,
 }
 thread_local! {
-    static LAST_DRAW: std::cell::RefCell<LastDraw> = const { std::cell::RefCell::new(LastDraw { detail: None, live_geometry: None, preview: None }) };
+    static LAST_DRAW: std::cell::RefCell<LastDraw> = const { std::cell::RefCell::new(LastDraw { detail: None, annotation_geometry: None, live_geometry: None, preview: None }) };
     static RELEASED_FRAMES: std::cell::Cell<[Option<FrameReady>; SAMPLE_CAPACITY]> = const { std::cell::Cell::new([None; SAMPLE_CAPACITY]) };
     static BORROWS: std::cell::Cell<[Option<FrameReady>; SAMPLE_CAPACITY]> = const { std::cell::Cell::new([None; SAMPLE_CAPACITY]) };
 }
@@ -617,12 +619,7 @@ pub(crate) fn matches_drawn_preview(
         && has_live_read(frame)
 }
 
-fn record_drawn_image(
-    surface: Surface,
-    crop: [u32; 4],
-    placement: Placement,
-    viewer_workspace: bool,
-) {
+fn record_drawn_image(surface: Surface, crop: [u32; 4], placement: Placement, role: Role) {
     let Some(frame) = surface.frame else { return };
     let prediction = metadata::prediction(frame);
     let preview = prediction
@@ -647,8 +644,14 @@ fn record_drawn_image(
     let changed = LAST_DRAW.with_borrow_mut(|drawn| {
         let mut changed = drawn.preview != preview;
         drawn.preview = preview;
-        if viewer_workspace || prediction.is_some() {
+        if matches!(role, Role::Annotation | Role::Viewer) || prediction.is_some() {
             changed |= drawn.detail.replace((surface, crop)) != Some((surface, crop));
+            drawn.annotation_geometry = (role == Role::Annotation
+                && frame.content_session
+                    == crate::generated::presentation_source_session(
+                        crate::generated::PresentationSourceKind::Annotation,
+                    ))
+            .then_some(surface);
             drawn.live_geometry = live_geometry;
         }
         changed
@@ -660,12 +663,12 @@ fn record_drawn_image(
 
 #[cfg(test)]
 pub(crate) fn record_drawn_detail(surface: Surface, crop: [u32; 4]) {
-    record_drawn_image(surface, crop, Placement::Contain, true);
+    record_drawn_image(surface, crop, Placement::Contain, Role::Viewer);
 }
 
 #[cfg(test)]
 pub(crate) fn record_workspace_draw(surface: Surface, placement: Placement) {
-    record_drawn_image(surface, surface.content_region(), placement, true);
+    record_drawn_image(surface, surface.content_region(), placement, Role::Viewer);
 }
 
 /// Resolve the encoded surface while its exact publication metadata is still paired.
@@ -1217,6 +1220,7 @@ pub(crate) struct Primitive {
     pub(super) surface: Surface,
     pub(super) transform: ViewTransform,
     pub(super) placement: Placement,
+    pub(super) role: Role,
     pub(super) control_id: &'static str,
 }
 
@@ -1260,7 +1264,7 @@ impl shader::Primitive for Primitive {
                 viewport.scale_factor(),
                 self.placement,
             );
-            renderer.prepare_draw(device, queue, self.control_id, self.placement, transform);
+            renderer.prepare_draw(device, queue, self, transform);
         });
     }
 
@@ -1278,15 +1282,7 @@ impl shader::Primitive for Primitive {
             let Some(renderer) = renderer.as_ref() else {
                 return;
             };
-            renderer.render(
-                encoder,
-                target,
-                *clip_bounds,
-                self.control_id,
-                self.surface,
-                resources,
-                self.submission.as_ref(),
-            );
+            renderer.render(encoder, target, *clip_bounds, self, resources);
         });
     }
 }
@@ -1436,16 +1432,43 @@ pub(crate) fn explore_display(requested: Option<Surface>) -> Option<ExploreDispl
     })
 }
 
+pub(super) fn annotation_viewport(requested: Surface) -> Surface {
+    let drawn = LAST_DRAW.with_borrow(|drawn| drawn.annotation_geometry);
+    let surface = drawn
+        .filter(|shown| {
+            requested.valid()
+                && requested.frame.is_none_or(|frame| {
+                    shown
+                        .frame
+                        .is_some_and(|prior| prior.content_session == frame.content_session)
+                })
+                && retained_draw_admitted(*shown, requested, Placement::Contain)
+        })
+        .or_else(|| drawable_annotation(requested).map(|(surface, _)| surface))
+        .unwrap_or(requested);
+    Surface {
+        fit_revision: requested.fit_revision,
+        ..surface
+    }
+}
+
 pub(crate) fn drawable_annotation(requested: Surface) -> Option<(Surface, AnnotationContent)> {
     RENDERER.with(|renderer| {
         let renderer = renderer.borrow();
         let renderer = renderer.as_ref()?;
-        SurfaceRenderer::submitted_draws(&renderer.pending, &renderer.imported, requested)
-            .find_map(|(_, pending)| Some((requested, pending.content.annotation()?)))
-            .or_else(|| {
-                let image = &renderer.imported.as_ref()?.image;
-                Some((image.retained()?, image.content.annotation()?))
-            })
+        let (_, surface, content) = SurfaceRenderer::drawable(
+            &renderer.pending,
+            &renderer.imported,
+            requested,
+            Placement::Contain,
+        )?;
+        Some((
+            Surface {
+                fit_revision: requested.fit_revision,
+                ..surface
+            },
+            content.annotation()?,
+        ))
     })
 }
 
@@ -1533,7 +1556,6 @@ struct SurfaceRenderer {
     pending: Option<Imported>,
     bounds: Rectangle,
     scale_factor: f32,
-    requested: Option<Surface>,
     reconstruction_admissions: Option<std::collections::VecDeque<(u64, u64)>>,
     draws: std::collections::HashMap<&'static str, PreparedDraw>,
 }
@@ -1773,7 +1795,6 @@ impl SurfaceRenderer {
             pending: None,
             bounds: Rectangle::default(),
             scale_factor: 1.0,
-            requested: None,
             reconstruction_admissions: None,
             draws: std::collections::HashMap::new(),
         }
@@ -1963,36 +1984,46 @@ impl SurfaceRenderer {
         );
     }
 
+    fn drawable<'a>(
+        pending: &'a Option<Imported>,
+        imported: &'a Option<Imported>,
+        requested: Surface,
+        placement: Placement,
+    ) -> Option<(&'a Imported, Surface, &'a metadata::Content)> {
+        if !requested.valid() {
+            return None;
+        }
+        let (imported, surface, content) = if let Some((imported, pending)) =
+            Self::submitted_draws(pending, imported, requested).next()
+        {
+            (imported, pending.surface, &pending.content)
+        } else {
+            let imported = imported.as_ref()?;
+            (imported, imported.image.retained()?, &imported.image.content)
+        };
+        retained_draw_admitted(surface, requested, placement).then_some((imported, surface, content))
+    }
+
     fn prepare_draw(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        control: &'static str,
-        placement: Placement,
+        primitive: &Primitive,
         transform: ViewTransform,
     ) {
-        let requested = self.requested.expect("prepared surface request");
-        if !requested.valid() {
-            self.draws.remove(control);
-            return;
-        }
-        let submitted = Self::submitted_draws(&self.pending, &self.imported, requested).next();
-        let Some(imported) = submitted.map(|(imported, _)| imported).or_else(|| {
-            self.imported
-                .as_ref()
-                .filter(|value| value.image.retained().is_some())
-        }) else {
+        let control = primitive.control_id;
+        let placement = primitive.placement;
+        let requested = primitive.surface;
+        let Some((imported, mut surface, content)) =
+            Self::drawable(&self.pending, &self.imported, requested, placement)
+        else {
             self.draws.remove(control);
             return;
         };
-        let (surface, gallery) = submitted.map_or(
-            (imported.image.surface, imported.image.content.gallery()),
-            |(_, pending)| (pending.surface, pending.content.gallery()),
-        );
-        if !retained_draw_admitted(surface, requested, placement) {
-            self.draws.remove(control);
-            return;
+        if primitive.role == Role::Annotation {
+            surface.fit_revision = requested.fit_revision;
         }
+        let gallery = content.gallery();
         let mut bounds = self.bounds;
         let mut placement = placement;
         if matches!(placement, Placement::GalleryGrid { .. }) {
@@ -2077,7 +2108,6 @@ impl SurfaceRenderer {
     ) {
         self.bounds = bounds;
         self.scale_factor = scale_factor;
-        self.requested = Some(surface);
         if !surface.valid() {
             return;
         }
@@ -2198,12 +2228,12 @@ impl SurfaceRenderer {
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         clip: Rectangle<u32>,
-        control_id: &'static str,
-        requested: Surface,
+        primitive: &Primitive,
         resources: &mut shader::Resources,
-        submission: Option<&std::sync::Arc<dyn Fn() + Send + Sync>>,
     ) {
+        let control_id = primitive.control_id;
         let Some(draw) = self.draws.get(control_id) else {
+            let requested = primitive.surface;
             if requested.valid() {
                 trace_surface_request("sample_draw_missing", requested, requested, control_id);
             }
@@ -2286,7 +2316,7 @@ impl SurfaceRenderer {
         pass.draw(0..3, 0..1);
         drop(pass);
         resources.retain(read.clone());
-        if let Some(observer) = submission {
+        if let Some(observer) = &primitive.submission {
             resources.observe_submission(observer.clone());
         }
         let draw_identity = if surface_trace_enabled() {
@@ -2340,9 +2370,7 @@ impl SurfaceRenderer {
             draw.surface,
             draw.surface.content_region(),
             draw.placement,
-            control_id == crate::view::workspace::STABLE_ID
-                || control_id == crate::view::explore::DETAIL_WORKSPACE_ID
-                || control_id == "validate.detail.image",
+            primitive.role,
         );
         if crate::integration_control::reporting_enabled() {
             crate::integration_control::record_probe_draw(
@@ -3140,6 +3168,36 @@ mod tests {
         }
     }
 
+    fn draw_shader<Message: 'static>(
+        renderer: &mut iced::Renderer,
+        program: &Program<Message>,
+        tree: &iced::advanced::widget::Tree,
+        bounds: Rectangle,
+    ) {
+        use iced::advanced::{
+            Layout, layout,
+            renderer::{Headless, Renderer as _},
+        };
+
+        let element: crate::fluent_theme::Element<'_, Message> =
+            iced::widget::shader(program).into();
+        renderer.reset(bounds);
+        element.as_widget().draw(
+            tree,
+            renderer,
+            &crate::fluent_theme::app_theme(false),
+            &iced::advanced::renderer::Style::default(),
+            Layout::new(&layout::Node::new(bounds.size())),
+            mouse::Cursor::Unavailable,
+            &bounds,
+        );
+        let viewport = Viewport::with_physical_size(
+            iced::Size::new(bounds.width as u32, bounds.height as u32),
+            1.0,
+        );
+        let _ = renderer.screenshot(&viewport, iced::Color::WHITE);
+    }
+
     #[test]
     fn workspace_fps_observes_real_iced_gpu_submissions_and_retained_pixels() {
         use iced::advanced::{
@@ -3154,7 +3212,7 @@ mod tests {
         assert!(accept_publication(frame));
         authorize_draw(Some(frame));
         complete_sample(frame);
-        let surface = crate::view_model::test_support::physical_surface(frame);
+        let surface = metadata::surface(frame).unwrap();
         let _renderer_cleanup = TestRendererCleanup;
         let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
             Default::default(),
@@ -3171,12 +3229,21 @@ mod tests {
             publish: None,
             surface,
             placement: Placement::Contain,
+            role: Role::Viewer,
             control_id: crate::view::workspace::STABLE_ID,
+        };
+        let atlas = Program {
+            role: Role::Auxiliary,
+            placement: Placement::FixedGrid { columns: 2, rows: 3 },
+            ..program.clone()
         };
         let mut element: crate::fluent_theme::Element<'_, ()> =
             iced::widget::shader(program).width(128).height(96).into();
         let mut tree = widget::Tree::new(&element);
         tree.diff(element.as_widget_mut());
+        draw_shader(&mut renderer, &atlas, &tree, bounds);
+        assert!(drawn_detail().is_none());
+        assert!(viewer_annotation_request().is_none());
         let node = layout::Node::new(bounds.size());
         let theme = crate::fluent_theme::app_theme(false);
         let style = iced::advanced::renderer::Style::default();
@@ -3215,6 +3282,10 @@ mod tests {
             &[0, 0, 0]
         );
         assert_eq!(sample(&mut tree, 500), 1);
+        assert_eq!(
+            viewer_annotation_request().unwrap().source,
+            model.explore.snapshot.as_ref().unwrap().frame,
+        );
         reconcile_completed(surface, &model);
         let (device, format) = RENDERER.with(|owner| {
             let owner = owner.borrow();
@@ -3761,67 +3832,261 @@ mod tests {
         }
     }
 
-    #[test]
-    fn assist_admission_follows_the_encoded_annotation_draw() {
+    fn annotation_publication(
+        revision: u64,
+        slot: u32,
+        recipe: u64,
+        extent: (u32, u32),
+        implicit_canvas: bool,
+    ) -> (crate::generated::VisualFrame, Surface) {
         use crate::generated::{
-            AnnotationImageMetadata, ApplicationSystem, PresentationSourceKind,
-            presentation_source_session,
+            AnnotationImageMetadata, ApplicationSystem, PresentationSourceKind, VisualExtent,
+            VisualRegion, presentation_source_session,
         };
-        use crate::view_model::test_support::{physical_frame, visual_frame};
-        for implicit_canvas in [false, true] {
-            reset_test_releases();
-            let install = |revision, slot, recipe| {
-                let mut frame = visual_frame(PresentationSourceKind::Annotation, revision);
-                if implicit_canvas {
-                    frame.content = crate::generated::VisualRegion {
-                        x: 0,
-                        y: 0,
-                        width: 0,
-                        height: 0,
-                    };
-                    frame.sourceextent = crate::generated::VisualExtent {
-                        width: 0,
-                        height: 0,
-                    };
-                }
-                let physical = FrameReady {
-                    slot,
-                    ..physical_frame(
-                        presentation_source_session(frame.source.kind),
-                        revision,
-                        revision,
-                        frame.extent.width,
-                        frame.extent.height,
-                    )
-                };
-                let image = AnnotationImageMetadata {
+        let mut frame = crate::view_model::test_support::visual_frame(
+            PresentationSourceKind::Annotation,
+            revision,
+        );
+        frame.extent = VisualExtent {
+            width: extent.0,
+            height: extent.1,
+        };
+        let (width, height) = if implicit_canvas { (0, 0) } else { extent };
+        frame.content = VisualRegion {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        frame.sourceextent = VisualExtent { width, height };
+        let physical = FrameReady {
+            slot,
+            ..frame_ready(
+                presentation_source_session(frame.source.kind),
+                revision,
+                revision,
+                extent.0,
+                extent.1,
+            )
+        };
+        let bytes = metadata::encode(
+            frame.clone(),
+            metadata::encode_product(
+                ApplicationSystem::Annotation,
+                AnnotationImageMetadata {
                     frame: frame.clone(),
                     diagnostics: None,
                     assistrevision: recipe,
-                };
-                let bytes = metadata::encode(
-                    frame.clone(),
-                    metadata::encode_product(ApplicationSystem::Annotation, image),
-                    None,
-                );
-                metadata::install(
-                    physical,
-                    physical.content_width,
-                    physical.content_height,
-                    2,
-                    &bytes,
+                },
+            ),
+            None,
+        );
+        metadata::install(physical, 640, 480, 2, &bytes).unwrap();
+        assert!(accept_publication(physical));
+        (frame, metadata::surface(physical).unwrap())
+    }
+
+    #[test]
+    fn annotation_shader_maps_native_input_to_the_visible_canvas_through_replacement() {
+        use crate::generated::{PresentationSourceKind, WorkspaceMouseKind, WorkspacePoint};
+        use iced::advanced::{renderer::Headless, widget};
+        use iced::widget::shader::Program as _;
+
+        reset_test_releases();
+        initialize_diagnostics(false, false);
+        crate::integration_control::initialize_reporting(false, false);
+        let _cleanup = TestRendererCleanup;
+        let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            Default::default(),
+            Some("wgpu"),
+        ))
+        .expect("Annotation canvas requires the container GPU backend");
+        let model = crate::view_model::test_support::bootstrapped();
+        let (a, incumbent) = annotation_publication(1, 0, 7, (160, 80), true);
+        let (connection, _capture) = crate::transport_connection::Connection::test_channel();
+        let input = crate::workspace_input::Binding::default().for_source(
+            PresentationSourceKind::Annotation,
+            23,
+            None,
+        );
+        input.set_connection(Some(connection.clone()));
+        let mut program = Program {
+            live_capture: None,
+            show_fps: false,
+            input: Some(input),
+            surface: incumbent,
+            publish: Some(|gesture, _| gesture),
+            local: None,
+            placement: Placement::Contain,
+            role: Role::Annotation,
+            control_id: crate::view::workspace::STABLE_ID,
+        };
+        let element: crate::fluent_theme::Element<'_, SurfaceGesture> =
+            iced::widget::shader(program.clone()).into();
+        let mut tree = widget::Tree::new(&element);
+        let motion = |program: &Program<SurfaceGesture>,
+                      tree: &mut widget::Tree,
+                      bounds,
+                      position,
+                      x,
+                      y| {
+            connection.flush(|_| Ok(())).unwrap();
+            let gesture = program
+                .update(
+                    tree.state.downcast_mut(),
+                    &Event::Mouse(mouse::Event::CursorMoved { position }),
+                    bounds,
+                    mouse::Cursor::Available(position),
                 )
+                .unwrap()
+                .into_inner()
+                .0
                 .unwrap();
-                assert!(accept_publication(physical));
-                (
-                    frame,
-                    metadata::surface(physical).unwrap(),
-                    test_sample_read(physical),
-                )
+            assert_eq!((gesture.sample.content_x, gesture.sample.content_y), (x, y));
+            let mut native = crate::workspace_input::record(
+                WorkspaceMouseKind::Motion,
+                Some(WorkspacePoint { x, y }),
+            );
+            native.source = PresentationSourceKind::Annotation;
+            native.documentepoch = 23;
+            native.peerepoch = 1;
+            let mut last = Vec::new();
+            connection
+                .flush(|bytes| {
+                    last = bytes.to_vec();
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(
+                last,
+                crate::generated::encode_workspace_mouse(native)
+                    .unwrap()
+                    .encode()
+                    .unwrap()
+            );
+        };
+        let initial = Rectangle::with_size(iced::Size::new(100.0, 100.0));
+        motion(
+            &program,
+            &mut tree,
+            initial,
+            Point::new(75.0, 50.0),
+            120.0,
+            40.0,
+        );
+        assert!(!annotation_draw_matches(&a, None));
+        authorize_draw(incumbent.frame);
+        complete_sample(incumbent.frame.unwrap());
+        draw_shader(&mut renderer, &program, &tree, initial);
+        reconcile_completed(incumbent, &model);
+        assert!(annotation_draw_matches(&a, Some(7)));
+
+        let (b, replacement) = annotation_publication(2, 1, 8, (80, 160), true);
+        program.surface = replacement;
+        let resized = Rectangle::with_size(iced::Size::new(200.0, 120.0));
+        let position = Point::new(115.0, 60.0);
+        draw_shader(&mut renderer, &program, &tree, resized);
+        assert!(has_live_read(replacement.frame.unwrap()));
+        motion(&program, &mut tree, resized, position, 92.0, 40.0);
+        for event in [
+            Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+                iced::keyboard::Modifiers::CTRL,
+            )),
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: 500.0 },
+            }),
+            Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+                iced::keyboard::Modifiers::empty(),
+            )),
+        ] {
+            let _ = program.update(
+                tree.state.downcast_mut(),
+                &event,
+                resized,
+                mouse::Cursor::Available(position),
+            );
+        }
+        draw_shader(&mut renderer, &program, &tree, resized);
+        motion(&program, &mut tree, resized, position, 86.0, 40.0);
+        program.surface.fit_revision += 1;
+        draw_shader(&mut renderer, &program, &tree, resized);
+        assert_eq!(
+            drawn_detail().unwrap().0.fit_revision,
+            program.surface.fit_revision
+        );
+        motion(&program, &mut tree, resized, position, 92.0, 40.0);
+
+        authorize_draw(replacement.frame);
+        motion(&program, &mut tree, resized, position, 92.0, 40.0);
+        assert!(annotation_draw_matches(&a, Some(7)));
+        assert!(!annotation_draw_matches(&b, None));
+        draw_shader(&mut renderer, &program, &tree, resized);
+        assert!(annotation_draw_matches(&b, Some(8)));
+        complete_sample(replacement.frame.unwrap());
+        reconcile_completed(program.surface, &model);
+        assert_eq!(retained_surface().unwrap().frame, replacement.frame);
+        motion(&program, &mut tree, resized, position, 60.0, 80.0);
+
+        // A completed replacement may promote at receipt handling, before the
+        // next encoder runs. Only a pixel-dependent operation needs the old read.
+        let mut shown = b;
+        for (hold_read, revision, slot, extent, before, after) in [
+            (false, 3, 0, (160, 80), (60.0, 80.0), (92.0, 40.0)),
+            (true, 4, 1, (80, 160), (92.0, 40.0), (60.0, 80.0)),
+        ] {
+            let previous = program.surface.frame.unwrap();
+            let independent = hold_read.then(|| {
+                RENDERER.with_borrow(|renderer| {
+                    let image = &renderer.as_ref().unwrap().imported.as_ref().unwrap().image;
+                    image.retained_read.clone().unwrap()
+                })
+            });
+            let (next, offered) = annotation_publication(revision, slot, 9, extent, true);
+            program.surface = Surface {
+                fit_revision: program.surface.fit_revision,
+                ..offered
             };
-            let (a, shown_a, _read_a) = install(1, 0, 7);
+            complete_sample(offered.frame.unwrap());
+            reconcile_completed(program.surface, &model);
+            assert_eq!(retained_surface().unwrap().frame, offered.frame);
+            assert_eq!(has_live_read(previous), hold_read);
+            assert_eq!(metadata::pending(previous).is_some(), hold_read);
+            assert_eq!(annotation_draw_matches(&shown, None), hold_read);
+            assert!(!annotation_draw_matches(&next, None));
+            if !hold_read {
+                // The producer can already reuse this slot while its old geometry
+                // still describes the canvas. Pixel-dependent lookups must retire.
+                invalidate_drawn_slot(FrameReady {
+                    content_sequence: revision + 1,
+                    presentation_revision: revision + 1,
+                    ..previous
+                });
+                assert!(drawn_detail().is_none());
+            }
+            motion(&program, &mut tree, resized, position, before.0, before.1);
+            draw_shader(&mut renderer, &program, &tree, resized);
+            motion(&program, &mut tree, resized, position, after.0, after.1);
+            assert!(annotation_draw_matches(&next, Some(9)));
+            assert!(!annotation_draw_matches(&shown, None));
+            drop(independent);
+            assert!(!has_live_read(previous));
+            shown = next;
+        }
+        retire_samples();
+        program.surface = incumbent;
+        motion(&program, &mut tree, resized, position, 92.0, 40.0);
+        assert!(!annotation_draw_matches(&shown, None));
+    }
+
+    #[test]
+    fn assist_admission_follows_the_encoded_annotation_draw() {
+        for implicit_canvas in [false, true] {
+            reset_test_releases();
+            let (a, shown_a) = annotation_publication(1, 0, 7, (640, 480), implicit_canvas);
+            let _read_a = test_sample_read(shown_a.frame.unwrap());
             record_drawn_detail(shown_a, shown_a.content_region());
-            let (b, shown_b, read_b) = install(2, 1, 8);
+            let (b, shown_b) = annotation_publication(2, 1, 8, (640, 480), implicit_canvas);
+            let read_b = test_sample_read(shown_b.frame.unwrap());
             assert!(annotation_draw_matches(&a, Some(7)));
             assert!(!annotation_draw_matches(&b, None));
             assert!(!annotation_draw_matches(&b, Some(8)));
@@ -3920,6 +4185,12 @@ mod tests {
                 record_drawn_detail(surface, crop);
                 let expected = surface.annotation_request(&product);
                 assert_eq!(viewer_annotation_request(), Some(expected.clone()));
+                let tile = Surface {
+                    crop: Some([0, 0, 1, 1]),
+                    ..surface
+                };
+                record_drawn_image(tile, tile.content_region(), Placement::Contain, Role::Auxiliary);
+                assert_eq!(drawn_detail(), Some((surface, crop)));
                 if !original {
                     record_drawn_detail(
                         Surface {

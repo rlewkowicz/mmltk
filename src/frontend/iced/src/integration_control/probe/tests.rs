@@ -293,6 +293,7 @@ fn first_native_gallery_draw_reports_placeholders_and_retains_pixels_in_enabled_
                 } else {
                     surface::Placement::Contain
                 },
+                role: surface::Role::Auxiliary,
                 control_id: EXPLORE_GALLERY,
             };
             let mut element: crate::fluent_theme::Element<'_, ()> =
@@ -328,6 +329,7 @@ fn first_native_gallery_draw_reports_placeholders_and_retains_pixels_in_enabled_
             let (displayed, metadata) = surface::gallery::displayed().unwrap();
             assert_eq!(displayed.frame, Some(frame));
             assert_eq!(metadata.metadata.gallery.slots, vec![false; 12]);
+            assert!(surface::drawn_detail().is_none());
             assert!(surface::test_releases().is_empty());
         }
         let mut atlas_drawn = false;

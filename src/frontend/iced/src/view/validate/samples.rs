@@ -345,6 +345,7 @@ impl Component {
                     columns: 2,
                     rows: 3,
                 },
+                role: presentation_surface::Role::Auxiliary,
                 control_id: ATLAS_ID,
             },
             labels,

@@ -174,6 +174,14 @@ impl Surface {
     }
 }
 
+/// The composing widget owns the use of its image independently of its observer ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Role {
+    Annotation,
+    Viewer,
+    Auxiliary,
+}
+
 #[derive(Clone)]
 pub(crate) struct Program<Message> {
     pub live_capture: Option<crate::generated::LiveFrameGeometry>,
@@ -183,7 +191,17 @@ pub(crate) struct Program<Message> {
     pub publish: Option<fn(SurfaceGesture, &Event) -> Message>,
     pub local: Option<std::sync::Arc<dyn Fn(SurfaceGesture) -> Option<Message> + Send + Sync>>,
     pub placement: Placement,
+    pub role: Role,
     pub control_id: &'static str,
+}
+
+impl<Message> Program<Message> {
+    fn viewport_surface(&self) -> Surface {
+        if self.role == Role::Annotation {
+            return renderer::annotation_viewport(self.surface);
+        }
+        self.surface
+    }
 }
 
 impl<Message> shader::Program<Message> for Program<Message> {
@@ -205,8 +223,9 @@ impl<Message> shader::Program<Message> for Program<Message> {
             surface: self.surface,
             transform: state
                 .viewport
-                .live_transform(self.surface, self.live_capture.as_ref()),
+                .live_transform(self.viewport_surface(), self.live_capture.as_ref()),
             placement: self.placement,
+            role: self.role,
             control_id: self.control_id,
         }
     }
@@ -219,9 +238,10 @@ impl<Message> shader::Program<Message> for Program<Message> {
         cursor: mouse::Cursor,
     ) -> Option<shader::Action<Message>> {
         crate::workspace_fps::Meter::update(&mut state.fps, self.show_fps, event);
+        let surface = self.viewport_surface();
         state
             .viewport
-            .bind_live(self.surface, self.live_capture.as_ref());
+            .bind_live(surface, self.live_capture.as_ref());
         if self.placement == Placement::Fitted {
             // A widget tree can survive the change from viewer to picker.
             // Dropping an outstanding native press sends its terminal Cancel.
@@ -244,11 +264,6 @@ impl<Message> shader::Program<Message> for Program<Message> {
                 },
                 shader::Action::publish,
             )
-        };
-        let surface = if self.control_id == crate::view::annotation::WORKSPACE_ID {
-            drawable_annotation(self.surface).map_or(self.surface, |(surface, _)| surface)
-        } else {
-            self.surface
         };
         if let Some(input) = &self.input {
             let point = if matches!(
@@ -348,6 +363,7 @@ mod redraw_tests {
             publish: None,
             local: None,
             placement: Placement::Contain,
+            role: Role::Viewer,
             control_id: "redraw.binding",
         };
         let mut state = WorkspaceViewport::default();

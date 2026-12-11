@@ -68,6 +68,7 @@ pub(super) fn view(
                     None
                 })),
                 placement: crate::presentation_surface::Placement::Contain,
+                role: crate::presentation_surface::Role::Annotation,
                 control_id: workspace::STABLE_ID,
             },
             crate::presentation_surface::labels::Source::Hidden,

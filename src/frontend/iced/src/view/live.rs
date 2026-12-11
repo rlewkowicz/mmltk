@@ -882,6 +882,7 @@ impl Component {
                     local: None,
                     publish: None,
                     placement: presentation_surface::Placement::Fitted,
+                    role: presentation_surface::Role::Auxiliary,
                     control_id: crop_editor::PREVIEW_ID,
                 },
                 presentation_surface::labels::Source::Hidden,

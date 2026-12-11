@@ -20,6 +20,7 @@ pub fn image<'a, Message: 'a>(
             local: None,
             publish: None,
             placement: presentation_surface::Placement::Contain,
+            role: presentation_surface::Role::Viewer,
             control_id: id,
         },
         labels,

@@ -1376,6 +1376,7 @@ mod tests {
                     publish: None,
                     surface,
                     placement: super::super::Placement::Contain,
+                    role: crate::presentation_surface::Role::Viewer,
                     control_id: crate::view::workspace::STABLE_ID,
                 },
                 source,
@@ -2203,6 +2204,7 @@ mod tests {
             publish: None,
             surface,
             placement: super::super::Placement::Contain,
+            role: crate::presentation_surface::Role::Viewer,
             control_id: crate::view::workspace::STABLE_ID,
         };
         let _renderer_cleanup = super::super::TestRendererCleanup;

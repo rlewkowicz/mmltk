@@ -451,6 +451,7 @@ fn gallery_viewport<'a>(
                     publish: None,
                     surface: Surface::empty(),
                     placement: crate::presentation_surface::Placement::Contain,
+                    role: crate::presentation_surface::Role::Auxiliary,
                     control_id: super::GALLERY_WORKSPACE_ID,
                 },
                 crate::presentation_surface::labels::Source::Hidden,
@@ -496,6 +497,7 @@ fn gallery_viewport<'a>(
                         row_origin: presented
                             .map_or(0, |snapshot| snapshot.gallery.layout.roworigin),
                     },
+                    role: crate::presentation_surface::Role::Auxiliary,
                     control_id: super::GALLERY_WORKSPACE_ID,
                 },
                 crate::presentation_surface::labels::Source::Gallery(

@@ -106,6 +106,7 @@ pub fn image(
             surface: surface.unwrap_or_else(Surface::empty),
             publish: Some(Message::from_surface),
             placement: crate::presentation_surface::Placement::Contain,
+            role: crate::presentation_surface::Role::Viewer,
             control_id: STABLE_ID,
         },
         labels,
