@@ -41,16 +41,39 @@ impl Surface {
     }
 }
 
-pub(super) fn layer<'a, M: 'a>(active: bool, content: impl Into<Element<'a, M>>) -> Element<'a, M> {
-    Element::new(Layer {
+type KeyPress<'a, M> = Box<
+    dyn Fn(iced::keyboard::key::Named, &mut dyn FnMut() -> Option<widget::Id>) -> Option<M> + 'a,
+>;
+
+pub(super) fn layer<'a, M: 'a>(active: bool, content: impl Into<Element<'a, M>>) -> Layer<'a, M> {
+    Layer {
         active,
         content: content.into(),
-    })
+        on_key_press: None,
+    }
 }
 
-struct Layer<'a, M> {
+pub(super) struct Layer<'a, M> {
     active: bool,
     content: Element<'a, M>,
+    on_key_press: Option<KeyPress<'a, M>>,
+}
+
+impl<'a, M> Layer<'a, M> {
+    pub(super) fn on_key_press(
+        mut self,
+        handle: impl Fn(iced::keyboard::key::Named, &mut dyn FnMut() -> Option<widget::Id>) -> Option<M>
+        + 'a,
+    ) -> Self {
+        self.on_key_press = Some(Box::new(handle));
+        self
+    }
+}
+
+impl<'a, M: 'a> From<Layer<'a, M>> for Element<'a, M> {
+    fn from(layer: Layer<'a, M>) -> Self {
+        Element::new(layer)
+    }
 }
 
 #[derive(Default)]
@@ -60,7 +83,7 @@ struct State {
     return_focus: Option<widget::Id>,
 }
 
-pub(super) fn focused<M>(
+fn focused<M>(
     content: &mut Element<'_, M>,
     tree: &mut widget::Tree,
     layout: Layout<'_>,
@@ -244,6 +267,19 @@ impl<M> Widget<M, Theme, iced::Renderer> for Layer<'_, M> {
                 *local.input_method_mut() = iced_runtime::core::InputMethod::Disabled;
                 shell.merge(local, |message| message);
             }
+            return;
+        }
+        if let Some(handle) = &self.on_key_press
+            && let Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(key),
+                ..
+            }) = event
+            && let Some(message) = handle(*key, &mut || {
+                focused(&mut self.content, child, layout, renderer)
+            })
+        {
+            shell.publish(message);
+            shell.capture_event();
             return;
         }
         let captured = shell.is_event_captured();

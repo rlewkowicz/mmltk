@@ -517,10 +517,10 @@ impl Evidence {
         }
         // An Open reply may arrive after cancellation. Keep the cleanup owner
         // until the real dialog becomes stoppable or its context is retired.
-        if self.dialog_started && model.dialog_stop_available() {
-            tasks.push(Task::done(crate::message::Message::FileDialog(
-                crate::view::file_dialog::Message::StopRequested,
-            )));
+        if self.dialog_started
+            && let Some(stop) = crate::view::file_dialog::Message::cancel(model)
+        {
+            tasks.push(Task::done(crate::message::Message::FileDialog(stop)));
         }
         if model.dialog_context().is_none() {
             self.dialog_started = false;

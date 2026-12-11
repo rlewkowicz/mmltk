@@ -202,7 +202,7 @@ pub fn view<'a>(
         overlay.map_or_else(
             || space::horizontal().width(0).height(0).into(),
             |overlay| {
-                modal::layer(
+                let layer = modal::layer(
                     foreground == surface,
                     iced::widget::column![
                         space::vertical().height(NAVIGATION_HEIGHT),
@@ -212,7 +212,16 @@ pub fn view<'a>(
                             .style(modal_backdrop)
                     ]
                     .height(Fill),
-                )
+                );
+                if surface == modal::Surface::FileDialog {
+                    layer
+                        .on_key_press(move |key, focused| {
+                            file_dialog::key_pressed(model, key, focused).map(Message::FileDialog)
+                        })
+                        .into()
+                } else {
+                    layer.into()
+                }
             },
         )
     }));
@@ -264,8 +273,17 @@ mod tests {
         let settings = super::settings::Component::default();
         let status = super::status::Component::default();
         let diagnostics = super::diagnostics::Component::default();
+        let picker = super::file_dialog::Component::default();
         for width in [320.0, 360.0, 700.0, 1020.0, 1479.0, 2200.0] {
-            let mut view = super::view(&model, None, &diagnostics, &router, &settings, &status);
+            let mut view = super::view(
+                &model,
+                None,
+                &diagnostics,
+                &router,
+                &settings,
+                &status,
+                &picker,
+            );
             let mut tree = widget::Tree::new(&view);
             tree.diff(&mut view);
             let node = view.as_widget_mut().layout(

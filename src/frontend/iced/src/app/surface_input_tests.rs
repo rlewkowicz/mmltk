@@ -1,4 +1,8 @@
 use super::*;
+use crate::generated::{
+    ApplicationEvent, FileDialogAction, FileDialogBrowse, FileDialogMode, FileDialogSnapshot,
+};
+use crate::transport_connection::{Capture, CapturedRecord};
 use crate::view::{file_dialog, settings, status, workflow::model_card};
 use iced::advanced::{mouse, renderer::Headless, widget};
 use iced::futures::{StreamExt, executor::block_on};
@@ -6,9 +10,8 @@ use iced::keyboard::{self, key::Named};
 use iced::{Event, Rectangle, Size};
 use iced_runtime::{Action, UserInterface, user_interface::Cache};
 
-/// Rebuild the real shell against its Iced cache between messages, just as the
-/// window runtime does. Apply widget tasks to that tree, including chained Tab
-/// operations and asynchronous focus observations.
+/// Retain the real shell's Iced cache across rebuilds. Widget tasks run against
+/// that tree, including operations deferred until a window batch is reduced.
 struct Shell {
     width: f32,
     height: f32,
@@ -57,10 +60,7 @@ impl Shell {
                             }
                         }
                     }),
-                    Action::Output(message) => {
-                        let next = update(app, message);
-                        self.effects(app, next);
-                    }
+                    Action::Output(message) => self.reduce(app, message),
                     _ => {}
                 }
             }
@@ -72,10 +72,13 @@ impl Shell {
     fn events(&mut self, app: &mut App, events: &[(Event, mouse::Cursor)]) -> Vec<Message> {
         let messages = self.widget_input(app, events);
         for message in messages.iter().cloned() {
-            let task = update(app, message);
-            self.effects(app, task);
+            self.reduce(app, message);
         }
         messages
+    }
+    fn reduce(&mut self, app: &mut App, message: Message) {
+        let task = update(app, message);
+        self.effects(app, task);
     }
     fn widget_input(&mut self, app: &App, events: &[(Event, mouse::Cursor)]) -> Vec<Message> {
         self.cursor = events.last().map_or(self.cursor, |(_, cursor)| *cursor);
@@ -200,6 +203,55 @@ impl Shell {
         );
         bounds
     }
+    fn label(&mut self, app: &App, id: &'static str) -> String {
+        use widget::Operation;
+
+        #[derive(Default)]
+        struct Text(String);
+        impl widget::Operation<String> for Text {
+            fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation<String>)) {
+                visit(self);
+            }
+            fn text(&mut self, _: Option<&widget::Id>, _: Rectangle, content: &str) {
+                self.0.push_str(content);
+            }
+            fn finish(&self) -> widget::operation::Outcome<String> {
+                widget::operation::Outcome::Some(self.0.clone())
+            }
+        }
+
+        let mut read = widget::operation::scope(id.into(), Text::default());
+        self.ui(app, |ui, renderer| {
+            ui.operate(renderer, &mut widget::operation::black_box(&mut read))
+        });
+        let widget::operation::Outcome::Some(text) = read.finish() else {
+            panic!("missing label at {id}")
+        };
+        text
+    }
+    fn field(&mut self, app: &App, id: &'static str) -> String {
+        struct FieldText(widget::Id, Option<String>);
+        impl widget::Operation for FieldText {
+            fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
+                visit(self);
+            }
+            fn field(
+                &mut self,
+                id: Option<&widget::Id>,
+                _: Rectangle,
+                field: widget::operation::Field<'_>,
+            ) {
+                if id == Some(&self.0)
+                    && let widget::operation::Field::TextInput(state) = field
+                {
+                    self.1 = Some(state.text().to_owned());
+                }
+            }
+        }
+        let mut text = FieldText(id.into(), None);
+        self.ui(app, |ui, r| ui.operate(r, &mut text));
+        text.1.expect("missing text field")
+    }
     fn bounds(&mut self, app: &App, id: &'static str) -> Rectangle {
         self.measured(app, id.into()).target
     }
@@ -249,15 +301,15 @@ impl Shell {
                 .and_then(move |bounds| reveal_measured(id.into(), &bounds, |b| Some(b.target))),
         );
     }
-    fn move_to(&mut self, app: &mut App, id: &'static str) {
-        let position = self.bounds(app, id).center();
+    fn move_to(&mut self, app: &mut App, id: impl Into<widget::Id>) {
+        let position = self.measured(app, id.into()).target.center();
         self.motion(app, position);
     }
     fn motion(&mut self, app: &mut App, position: iced::Point) -> Vec<Message> {
         self.cursor = mouse::Cursor::Available(position);
         self.event(app, Event::Mouse(mouse::Event::CursorMoved { position }))
     }
-    fn click(&mut self, app: &mut App, id: &'static str) -> Vec<Message> {
+    fn click(&mut self, app: &mut App, id: impl Into<widget::Id>) -> Vec<Message> {
         self.move_to(app, id);
         self.event(
             app,
@@ -421,32 +473,6 @@ fn confirmed_reset_surfaces_local_refusals_and_settles_a_successful_retry() {
     use crate::application_codec::IntoApplicationValue;
     use crate::transport_connection::{CapturedRecord, OutboundSendError};
     use crate::view_model::notices::Origin;
-    use widget::Operation;
-
-    // Read the fixed footer through the real foreground widget tree.
-    #[derive(Default)]
-    struct Text(String);
-    impl widget::Operation<String> for Text {
-        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation<String>)) {
-            visit(self);
-        }
-        fn text(&mut self, _: Option<&widget::Id>, _: Rectangle, content: &str) {
-            self.0.push_str(content);
-        }
-        fn finish(&self) -> widget::operation::Outcome<String> {
-            widget::operation::Outcome::Some(self.0.clone())
-        }
-    }
-    let footer = |shell: &mut Shell, app: &App| {
-        let mut read = widget::operation::scope("settings.save_state".into(), Text::default());
-        shell.ui(app, |ui, renderer| {
-            ui.operate(renderer, &mut widget::operation::black_box(&mut read))
-        });
-        let widget::operation::Outcome::Some(text) = read.finish() else {
-            panic!("Settings footer is missing")
-        };
-        text
-    };
     let (mut app, mut shell, mut capture) = fixture(FeatureId::Train);
     let endpoint = ApplicationIntentEndpoint::SettingsReset;
     shell.click(&mut app, status::SETTINGS_ID);
@@ -465,7 +491,10 @@ fn confirmed_reset_surfaces_local_refusals_and_settles_a_successful_retry() {
     }
     shell.click(&mut app, settings::CONFIRM_RESET_ID);
     assert!(!app.settings.reset_confirmation() && !app.model.has_pending(endpoint));
-    assert_eq!(footer(&mut shell, &app), "Save failed · see Status");
+    assert_eq!(
+        shell.label(&app, "settings.save_state"),
+        "Save failed · see Status"
+    );
     let notice = app.model.notices.latest().unwrap();
     assert_eq!(notice.origin, Origin::Admission(endpoint));
     assert_eq!(notice.detail, OutboundSendError::Capacity.to_string());
@@ -492,7 +521,10 @@ fn confirmed_reset_surfaces_local_refusals_and_settles_a_successful_retry() {
         app.settings.draft().unwrap().ui.showworkspaceperformance,
         changed
     );
-    assert_eq!(footer(&mut shell, &app), "Save failed · see Status");
+    assert_eq!(
+        shell.label(&app, "settings.save_state"),
+        "Save failed · see Status"
+    );
     assert!(capture.try_recv().is_err());
     app.flush_settings_edits();
     let Ok(CapturedRecord::Intent(edit)) = capture.try_recv() else {
@@ -509,12 +541,15 @@ fn confirmed_reset_surfaces_local_refusals_and_settles_a_successful_retry() {
         correlation: edit.correlation,
         result: Ok(applied.into_application_transport_value()),
     });
-    assert_eq!(footer(&mut shell, &app), "Settings saved");
+    assert_eq!(shell.label(&app, "settings.save_state"), "Settings saved");
 
     shell.click(&mut app, settings::RESET_ID);
     shell.click(&mut app, settings::CONFIRM_RESET_ID);
     assert!(app.model.has_pending(endpoint));
-    assert_eq!(footer(&mut shell, &app), "Restoring defaults…");
+    assert_eq!(
+        shell.label(&app, "settings.save_state"),
+        "Restoring defaults…"
+    );
     let Ok(CapturedRecord::Intent(reset)) = capture.try_recv() else {
         panic!("reset retry missing")
     };
@@ -533,7 +568,7 @@ fn confirmed_reset_surfaces_local_refusals_and_settles_a_successful_retry() {
         app.settings.draft().unwrap().ui.showworkspaceperformance,
         !changed
     );
-    assert_eq!(footer(&mut shell, &app), "Settings saved");
+    assert_eq!(shell.label(&app, "settings.save_state"), "Settings saved");
 }
 
 #[test]
@@ -650,7 +685,7 @@ fn shell_routes_activation_to_the_foreground_and_restores_focus() {
     assert_eq!(
         messages
             .iter()
-            .filter(|m| matches!(m, Message::FileDialog(file_dialog::Message::StopRequested)))
+            .filter(|m| matches!(m, Message::FileDialog(_)))
             .count(),
         1
     );
@@ -687,11 +722,121 @@ fn picker_page(
     }
 }
 
+fn active_picker(
+    app: &App,
+    generation: u64,
+    mode: FileDialogMode,
+    rows: usize,
+) -> FileDialogSnapshot {
+    let mut dialog = crate::view_model::test_support::selected_model_dialog(
+        app.settings.draft().unwrap(),
+        FeatureId::Train,
+        "/fixture/old.pt",
+        generation,
+    );
+    dialog.active = true;
+    dialog.selection = None;
+    dialog.revision = 2;
+    dialog.page = Some(picker_page(mode, rows));
+    dialog
+}
+
+fn picker_changed(shell: &mut Shell, app: &mut App, snapshot: &FileDialogSnapshot) {
+    shell.reduce(
+        app,
+        Message::Transport(TransportEvent::SystemEvent(SystemEvent {
+            state_revision: snapshot.revision,
+            delivery: crate::generated::EventDelivery::LatestState,
+            event: ApplicationEvent::FileDialogFileDialogChanged(
+                crate::generated::FileDialogChanged {
+                    snapshot: snapshot.clone(),
+                },
+            ),
+        })),
+    );
+}
+
+fn picker_listing(
+    shell: &mut Shell,
+    app: &mut App,
+    snapshot: &mut FileDialogSnapshot,
+    correlation: u64,
+) {
+    use crate::application_codec::IntoApplicationValue;
+    snapshot.revision += 1;
+    snapshot.page.as_mut().unwrap().loading = true;
+    shell.reduce(
+        app,
+        Message::Transport(TransportEvent::IntentReply(IntentReply {
+            correlation,
+            result: Ok(snapshot.clone().into_application_transport_value()),
+        })),
+    );
+    assert!(!app.model.dialog_browse_available() && app.model.dialog_stop_available());
+}
+
+fn picker_intents(outbound: &mut Capture) -> Vec<Intent> {
+    let mut intents = Vec::new();
+    while let Ok(record) = outbound.try_recv() {
+        if let CapturedRecord::Intent(intent) = record
+            && crate::generated::decode_application_intent_endpoint(intent.endpoint_id).is_some_and(
+                |ep| {
+                    crate::generated::application_intent_system(ep)
+                        == crate::generated::ApplicationSystem::FileDialog
+                },
+            )
+        {
+            intents.push(intent);
+        }
+    }
+    intents
+}
+
+fn expect_browse(
+    outbound: &mut Capture,
+    snapshot: &FileDialogSnapshot,
+    action: FileDialogAction,
+    path: &str,
+) -> u64 {
+    let actual = picker_intents(outbound);
+    let [record] = actual.as_slice() else {
+        panic!("expected one {action:?} request, got {actual:?}")
+    };
+    assert_eq!(
+        record,
+        &crate::generated::encode_filedialog_Browse(
+            record.correlation,
+            FileDialogBrowse {
+                generation: snapshot.generation,
+                revision: snapshot.revision,
+                action,
+                path: path.into(),
+            }
+        )
+        .record
+    );
+    record.correlation
+}
+
+fn expect_stop(outbound: &mut Capture, generation: u64) {
+    let intents = picker_intents(outbound);
+    let [stop] = intents.as_slice() else {
+        panic!("expected one Stop, got {intents:?}")
+    };
+    assert_eq!(
+        stop,
+        &crate::generated::encode_filedialog_Stop(
+            stop.correlation,
+            crate::generated::FileDialogStop { generation }
+        )
+        .record
+    );
+}
+
 #[test]
 fn file_picker_rows_keep_identity_and_reveal_through_the_modal_without_scrolling_the_page() {
-    use crate::generated::FileDialogMode;
     use iced::widget::operation::{AbsoluteOffset, scroll_by};
-    let (mut app, mut shell, _records) = fixture(FeatureId::Train);
+    let (mut app, mut shell, mut outbound) = fixture(FeatureId::Train);
     shell.width = 900.0;
     shell.height = 410.0;
     shell.effects(
@@ -708,22 +853,13 @@ fn file_picker_rows_keep_identity_and_reveal_through_the_modal_without_scrolling
             AbsoluteOffset { x: 0.0, y: 140.0 },
         ),
     );
-    let covered = shell.bounds(&app, "workflow.setup").position();
-    assert!(covered.x < 0.0 && covered.y < 0.0);
+    let covered = shell.measured(&app, "workflow.setup".into());
+    let column = covered.named_clip(crate::view::PAGE_SCROLL_ID).unwrap();
+    assert!(column.x < 0.0 && covered.target.y < column.y);
 
-    let mut dialog = crate::view_model::test_support::selected_model_dialog(
-        app.settings.draft().unwrap(),
-        FeatureId::Train,
-        "/tmp/weights",
-        8,
-    );
+    let mut dialog = active_picker(&app, 8, FileDialogMode::OpenFile, 36);
     app.model.register_model_dialog(&dialog.target).unwrap();
-    dialog.active = true;
-    dialog.selection = None;
-    dialog.revision = 2;
-    dialog.page = Some(picker_page(FileDialogMode::OpenFile, 36));
-    app.model.file_dialog = Some(dialog);
-    app.picker.observe(app.model.file_dialog.as_ref());
+    picker_changed(&mut shell, &mut app, &dialog);
     let location_bounds = shell
         .inspect(&app)
         .private_field_bounds("dialog.file.location")
@@ -755,26 +891,40 @@ fn file_picker_rows_keep_identity_and_reveal_through_the_modal_without_scrolling
         shell.key(&mut app, Named::Tab, true);
         shell.visible_focus(&app, entry(index), &[file_dialog::LIST_ID]);
     }
+    // Focus an offscreen row without revealing it. The arrow operation must
+    // expose the destination in the picker's scroller alone.
+    let end_before = shell.measured(&app, entry(35));
+    assert!(end_before.visible().is_none());
+    shell.focus(&app, entry(34));
     shell.key(&mut app, Named::ArrowDown, false);
+    shell.visible_focus(&app, entry(35), &[file_dialog::LIST_ID]);
+    shell.focus(&app, entry(2));
+    shell.key(&mut app, Named::ArrowUp, false);
     shell.visible_focus(&app, entry(1), &[file_dialog::LIST_ID]);
-    assert_eq!(shell.bounds(&app, "workflow.setup").position(), covered);
+    let after = shell.measured(&app, "workflow.setup".into());
+    assert_eq!(
+        after.named_clip(crate::view::PAGE_SCROLL_ID).unwrap().x,
+        column.x
+    );
+    assert_eq!(after.target.y, covered.target.y);
     let point = shell.measured(&app, entry(1)).target.center();
     shell.motion(&mut app, point);
     shell.event(
         &mut app,
         Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
     );
-    let snapshot = app.model.file_dialog.as_mut().unwrap();
-    snapshot.page.as_mut().unwrap().entries[1].name = "replacement.pt".into();
-    snapshot.revision += 1;
+    dialog.page.as_mut().unwrap().entries[1].name = "replacement.pt".into();
+    dialog.revision += 1;
+    picker_changed(&mut shell, &mut app, &dialog);
     let released = shell.event(
         &mut app,
         Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
     );
-    assert!(!released.iter().any(|msg| matches!(
-        msg,
-        Message::FileDialog(file_dialog::Message::Pick { .. } | file_dialog::Message::Request(_))
-    )));
+    assert!(
+        !released
+            .iter()
+            .any(|msg| matches!(msg, Message::FileDialog(_)))
+    );
     assert!(!shell.focused(&app).contains(&Some(
         file_dialog::entry_id(8, "/fixture", "replacement.pt").into()
     )));
@@ -787,14 +937,16 @@ fn file_picker_rows_keep_identity_and_reveal_through_the_modal_without_scrolling
     assert!(app.model.dialog_stop_available());
     assert!(!app.model.dialog_browse_available());
     let cancelled = shell.key(&mut app, Named::Escape, false);
-    assert!(cancelled.iter().any(|msg| matches!(
-        msg,
-        Message::FileDialog(file_dialog::Message::StopRequested)
-    )));
+    assert!(
+        cancelled
+            .iter()
+            .any(|msg| matches!(msg, Message::FileDialog(_)))
+    );
     assert!(
         app.model
             .has_pending(ApplicationIntentEndpoint::FileDialogStop)
     );
+    expect_stop(&mut outbound, dialog.generation);
     assert_eq!(
         app.model.pending_intent(browse),
         Some(ApplicationIntentEndpoint::FileDialogBrowse)
@@ -802,50 +954,324 @@ fn file_picker_rows_keep_identity_and_reveal_through_the_modal_without_scrolling
 }
 
 #[test]
-fn save_picker_submits_the_typed_name_and_requires_the_native_overwrite_prompt() {
-    use crate::generated::{
-        ApplicationEvent, ApplicationReply, FileDialogAction, FileDialogChanged, FileDialogMode,
-    };
+fn file_picker_deferred_arrows_preserve_the_incoming_focus_and_list_offset() {
     let (mut app, mut shell, mut outbound) = fixture(FeatureId::Train);
-    let mut snapshot = crate::view_model::test_support::selected_model_dialog(
-        app.settings.draft().unwrap(),
-        FeatureId::Train,
-        "/fixture/old.pt",
-        12,
-    );
+    shell.height = 410.0;
+    let mut snapshot = active_picker(&app, 8, FileDialogMode::OpenFile, 36);
     app.model.register_model_dialog(&snapshot.target).unwrap();
-    snapshot.active = true;
-    snapshot.selection = None;
-    snapshot.revision = 2;
-    snapshot.page = Some(picker_page(FileDialogMode::SaveFile, 0));
-    app.model.file_dialog = Some(snapshot.clone());
-    app.picker.observe(Some(&snapshot));
-    shell.focus(&app, "dialog.file.filename");
-    for c in "old.pt".chars() {
-        shell.type_char(&mut app, c);
-    }
-    let messages = shell.key(&mut app, Named::Enter, false);
-    assert!(messages.iter().any(|message| matches!(message, Message::FileDialog(file_dialog::Message::Request(request)) if request.action == FileDialogAction::Select && request.path == "old.pt" && request.revision == 2)));
-    let Ok(crate::transport_connection::CapturedRecord::Intent(intent)) = outbound.try_recv()
-    else {
-        panic!("missing Save selection");
+    picker_changed(&mut shell, &mut app, &snapshot);
+    let from = widget::Id::from(file_dialog::entry_id(
+        snapshot.generation,
+        "/fixture",
+        "model-34.pt",
+    ));
+    let to = widget::Id::from(file_dialog::entry_id(
+        snapshot.generation,
+        "/fixture",
+        "model-35.pt",
+    ));
+    let keyboard = |key| (Shell::named_key(key, false), mouse::Cursor::Unavailable);
+    // Collect the real messages from one input batch, then reduce every one
+    // before executing the accumulated widget effects against the rebuilt UI.
+    let deferred = |shell: &mut Shell, app: &mut App, keys: &[Named]| {
+        let events = keys.iter().copied().map(keyboard).collect::<Vec<_>>();
+        let batch = shell.widget_input(app, &events);
+        assert_eq!(batch.len(), keys.len());
+        batch
+            .into_iter()
+            .map(|message| {
+                assert!(matches!(message, Message::FileDialog(_)));
+                update(app, message)
+            })
+            .collect::<Vec<_>>()
     };
-    snapshot.revision = 3;
-    snapshot.page.as_mut().unwrap().loading = true;
-    app.model.reduce_reply(
-        intent.correlation,
-        Ok(ApplicationReply::FileDialogBrowse(snapshot.clone())),
+
+    shell.focus(&app, from.clone());
+    let before = shell.measured(&app, to.clone());
+    assert!(before.visible().is_none());
+    let arrow = deferred(&mut shell, &mut app, &[Named::ArrowDown]);
+    snapshot.revision += 1;
+    picker_changed(&mut shell, &mut app, &snapshot);
+    for task in arrow {
+        shell.effects(&mut app, task);
+    }
+    assert_eq!(shell.focused(&app), [Some(from.clone())]);
+    assert_eq!(shell.measured(&app, to.clone()).target, before.target);
+
+    let arrow = deferred(&mut shell, &mut app, &[Named::ArrowDown]);
+    shell.move_to(&mut app, status::TRIGGER_ID);
+    assert!(app.status.open);
+    shell.tab(&mut app, false, status::CLOSE_ID);
+    for task in arrow {
+        shell.effects(&mut app, task);
+    }
+    assert_eq!(shell.focused(&app), [Some(status::CLOSE_ID.into())]);
+    assert_eq!(shell.measured(&app, to.clone()).target, before.target);
+    shell.key(&mut app, Named::Escape, false);
+    assert!(!app.status.open);
+    shell.focus(&app, from);
+    let actions = deferred(&mut shell, &mut app, &[Named::ArrowDown, Named::Escape]);
+    expect_stop(&mut outbound, snapshot.generation);
+    assert_eq!(shell.focused(&app), [Some(status::TRIGGER_ID.into())]);
+    for task in actions {
+        shell.effects(&mut app, task);
+    }
+    assert_eq!(shell.focused(&app), [Some(status::TRIGGER_ID.into())]);
+    assert_eq!(shell.measured(&app, to).target, before.target);
+}
+
+#[test]
+fn file_picker_directory_click_and_enter_settle_navigation_and_later_edits() {
+    for keyboard in [false, true] {
+        let (mut app, mut shell, mut outbound) = fixture(FeatureId::Train);
+        let mut snapshot = active_picker(&app, 8, FileDialogMode::OpenFile, 1);
+        let entry = &mut snapshot.page.as_mut().unwrap().entries[0];
+        entry.name = "sub".into();
+        entry.directory = true;
+        app.model.register_model_dialog(&snapshot.target).unwrap();
+        picker_changed(&mut shell, &mut app, &snapshot);
+        shell.click(&mut app, "dialog.file.new");
+        shell.focus(&app, "dialog.file.location");
+        shell.type_char(&mut app, 'x');
+        assert_eq!(shell.field(&app, "dialog.file.location"), "/fixturex");
+
+        let row = file_dialog::entry_id(snapshot.generation, "/fixture", "sub");
+        if keyboard {
+            shell.focus(&app, row);
+            shell.key(&mut app, Named::Enter, false);
+        } else {
+            shell.click(&mut app, row);
+        }
+        let correlation =
+            expect_browse(&mut outbound, &snapshot, FileDialogAction::Navigate, "sub");
+        picker_listing(&mut shell, &mut app, &mut snapshot, correlation);
+        for field in ["dialog.file.filename", "dialog.file.new_name"] {
+            shell.focus(&app, field);
+            shell.type_char(&mut app, 'n');
+        }
+        snapshot.revision += 1;
+        let page = snapshot.page.as_mut().unwrap();
+        page.loading = false;
+        page.location = "/fixture/sub".into();
+        picker_changed(&mut shell, &mut app, &snapshot);
+        assert_eq!(shell.field(&app, "dialog.file.location"), "/fixture/sub");
+        assert_eq!(shell.field(&app, "dialog.file.filename"), "n");
+        assert_eq!(shell.field(&app, "dialog.file.new_name"), "n");
+
+        shell.click(&mut app, "dialog.file.back");
+        let back = expect_browse(
+            &mut outbound,
+            &snapshot,
+            FileDialogAction::Navigate,
+            "/fixture",
+        );
+        picker_listing(&mut shell, &mut app, &mut snapshot, back);
+        shell.focus(&app, "dialog.file.location");
+        shell.type_char(&mut app, 'y');
+        snapshot.revision += 1;
+        let page = snapshot.page.as_mut().unwrap();
+        page.loading = false;
+        page.location = page.root.clone();
+        picker_changed(&mut shell, &mut app, &snapshot);
+        assert_eq!(shell.field(&app, "dialog.file.location"), "/fixture/suby");
+        shell.key(&mut app, Named::Enter, false);
+        expect_browse(
+            &mut outbound,
+            &snapshot,
+            FileDialogAction::Navigate,
+            "/fixture/suby",
+        );
+    }
+}
+
+#[test]
+fn file_picker_queued_row_actions_and_cancel_keep_their_rendered_identity() {
+    let (mut app, mut shell, mut outbound) = fixture(FeatureId::Train);
+    let mut snapshot = active_picker(&app, 8, FileDialogMode::OpenFile, 2);
+    app.model.register_model_dialog(&snapshot.target).unwrap();
+    picker_changed(&mut shell, &mut app, &snapshot);
+    let row = file_dialog::entry_id(snapshot.generation, "/fixture", "model-00.pt");
+    let queued = |shell: &mut Shell, app: &App, key| {
+        let event = Shell::named_key(key, false);
+        let messages = shell.widget_input(app, &[(event, mouse::Cursor::Unavailable)]);
+        assert!(
+            matches!(messages.as_slice(), [Message::FileDialog(_)]),
+            "{messages:?}"
+        );
+        messages.into_iter().next().unwrap()
+    };
+    shell.focus(&app, row.clone());
+    let step = queued(&mut shell, &app, Named::ArrowDown);
+    let open = queued(&mut shell, &app, Named::Enter);
+    let pick = queued(&mut shell, &app, Named::Space);
+    let row_cancel = queued(&mut shell, &app, Named::Escape);
+    shell.click(&mut app, "dialog.file.refresh");
+    let refresh = expect_browse(&mut outbound, &snapshot, FileDialogAction::Refresh, "");
+    shell.focus(&app, "dialog.file.location");
+    for unavailable in [&step, &open, &pick] {
+        shell.reduce(&mut app, unavailable.clone());
+        assert_eq!(shell.focused(&app), [Some("dialog.file.location".into())]);
+        assert_eq!(
+            shell.field(&app, "dialog.file.filename"),
+            "Filename or path"
+        );
+    }
+    assert!(picker_intents(&mut outbound).is_empty());
+    picker_listing(&mut shell, &mut app, &mut snapshot, refresh);
+    snapshot.page.as_mut().unwrap().loading = false;
+    snapshot.revision += 1;
+    picker_changed(&mut shell, &mut app, &snapshot);
+    shell.focus(&app, row.clone());
+    for stale in [step, open, pick] {
+        shell.reduce(&mut app, stale);
+        shell.visible_focus(&app, row.clone().into(), &[file_dialog::LIST_ID]);
+        assert_eq!(
+            shell.field(&app, "dialog.file.filename"),
+            "Filename or path"
+        );
+    }
+    assert!(picker_intents(&mut outbound).is_empty());
+    // Space selects the displayed name. Enter on the same file issues Select.
+    shell.key(&mut app, Named::Space, false);
+    assert_eq!(shell.field(&app, "dialog.file.filename"), "model-00.pt");
+    assert!(picker_intents(&mut outbound).is_empty());
+    shell.focus(&app, "dialog.file.location");
+    let field_cancel = queued(&mut shell, &app, Named::Escape);
+    shell.focus(&app, status::TRIGGER_ID);
+    for key in [Named::Enter, Named::Space] {
+        shell.key(&mut app, key, false);
+        assert!(app.status.open);
+        shell.key(&mut app, Named::Escape, false);
+        assert!(!app.status.open && app.model.dialog_stop_available());
+        shell.focus(&app, status::TRIGGER_ID);
+    }
+    let header_cancel = queued(&mut shell, &app, Named::Escape);
+    let cancel = mouse::Cursor::Available(shell.bounds(&app, file_dialog::STOP_STABLE_ID).center());
+    let clicks = shell.widget_input(
+        &app,
+        &[
+            (
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                cancel,
+            ),
+            (
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                cancel,
+            ),
+        ],
     );
-    let loaded = snapshot.page.as_mut().unwrap();
-    loaded.loading = false;
-    loaded.overwrite = "/fixture/old.pt".into();
-    snapshot.revision = 4;
-    app.model
-        .reduce_event(ApplicationEvent::FileDialogFileDialogChanged(
-            FileDialogChanged { snapshot },
-        ));
-    let messages = shell.click(&mut app, "dialog.file.select");
-    assert!(messages.iter().any(|message| matches!(message, Message::FileDialog(file_dialog::Message::Request(request)) if request.action == FileDialogAction::ConfirmOverwrite && request.path.is_empty() && request.revision == 4)));
+    assert!(matches!(clicks.as_slice(), [Message::FileDialog(_)]));
+    let pointer_cancel = clicks.into_iter().next().unwrap();
+    shell.focus(&app, row);
+    shell.key(&mut app, Named::Enter, false);
+    let open = expect_browse(
+        &mut outbound,
+        &snapshot,
+        FileDialogAction::Select,
+        "model-00.pt",
+    );
+    let terminal = crate::view_model::test_support::dialog_completion(
+        snapshot.target.clone(),
+        snapshot.generation,
+        snapshot.revision + 1,
+        None,
+    );
+    use crate::application_codec::IntoApplicationValue;
+    shell.reduce(
+        &mut app,
+        Message::Transport(TransportEvent::IntentReply(IntentReply {
+            correlation: open,
+            result: Ok(terminal.into_application_transport_value()),
+        })),
+    );
+    assert!(app.model.dialog_context().is_none());
+    snapshot.generation += 1;
+    snapshot.revision += 2;
+    app.model.register_model_dialog(&snapshot.target).unwrap();
+    picker_changed(&mut shell, &mut app, &snapshot);
+    shell.focus(&app, "dialog.file.location");
+    for stale in [row_cancel, field_cancel, header_cancel, pointer_cancel] {
+        shell.reduce(&mut app, stale);
+        assert!(app.model.dialog_stop_available());
+        assert_eq!(shell.focused(&app), [Some("dialog.file.location".into())]);
+    }
+    assert!(picker_intents(&mut outbound).is_empty());
+}
+
+#[test]
+fn save_picker_submits_the_typed_name_and_requires_the_native_overwrite_prompt() {
+    for edit_during_listing in [false, true] {
+        let (mut app, mut shell, mut outbound) = fixture(FeatureId::Train);
+        let mut snapshot = active_picker(&app, 12, FileDialogMode::SaveFile, 0);
+        app.model.register_model_dialog(&snapshot.target).unwrap();
+        picker_changed(&mut shell, &mut app, &snapshot);
+        shell.focus(&app, "dialog.file.filename");
+        for c in "old.pt".chars() {
+            shell.type_char(&mut app, c);
+        }
+        assert_eq!(shell.label(&app, "dialog.file.select"), "Save");
+        shell.key(&mut app, Named::Enter, false);
+        let selection = expect_browse(&mut outbound, &snapshot, FileDialogAction::Select, "old.pt");
+        picker_listing(&mut shell, &mut app, &mut snapshot, selection);
+        if edit_during_listing {
+            shell.type_char(&mut app, 'x');
+        }
+        snapshot.revision += 1;
+        let loaded = snapshot.page.as_mut().unwrap();
+        loaded.loading = false;
+        loaded.overwrite = "/fixture/old.pt".into();
+        picker_changed(&mut shell, &mut app, &snapshot);
+        let (name, label, action, path) = if edit_during_listing {
+            ("old.ptx", "Save", FileDialogAction::Select, "old.ptx")
+        } else {
+            ("old.pt", "Replace", FileDialogAction::ConfirmOverwrite, "")
+        };
+        assert_eq!(shell.field(&app, "dialog.file.filename"), name);
+        assert_eq!(shell.label(&app, "dialog.file.select"), label);
+        shell.click(&mut app, "dialog.file.select");
+        expect_browse(&mut outbound, &snapshot, action, path);
+    }
+}
+
+#[test]
+fn save_picker_recovered_overwrite_accepts_one_explicit_replace() {
+    let (mut app, mut shell, mut outbound) = fixture(FeatureId::Train);
+    let mut active = active_picker(&app, 21, FileDialogMode::SaveFile, 0);
+    active.revision = 11;
+    active.page.as_mut().unwrap().overwrite = "/fixture/existing.pt".into();
+    let snapshots = crate::generated::application_snapshot_defaults()
+        .unwrap()
+        .into_iter()
+        .map(|fact| match fact.value {
+            crate::generated::ApplicationSnapshot::FileDialog(_) => {
+                crate::generated::ApplicationSnapshot::FileDialog(active.clone())
+            }
+            other => other,
+        })
+        .collect();
+    shell.reduce(
+        &mut app,
+        Message::Transport(TransportEvent::Bootstrap(Bootstrap {
+            input_epoch: 1,
+            schema_fingerprint: crate::generated::SCHEMA_FINGERPRINT,
+            snapshots,
+        })),
+    );
+    assert_eq!(app.model.dialog_context().unwrap().target, active.target);
+    assert_eq!(shell.label(&app, "dialog.file.select"), "Replace");
+    assert_eq!(
+        shell.field(&app, "dialog.file.filename"),
+        "/fixture/existing.pt"
+    );
+    assert!(picker_intents(&mut outbound).is_empty());
+    shell.click(&mut app, "dialog.file.select");
+    shell.click(&mut app, "dialog.file.select");
+    expect_browse(
+        &mut outbound,
+        &active,
+        FileDialogAction::ConfirmOverwrite,
+        "",
+    );
 }
 
 #[test]
@@ -1183,27 +1609,7 @@ fn passive_status_retains_anonymous_text_focus_and_named_field_selection() {
     shell.key(&mut app, Named::Escape, false);
     assert_eq!(shell.focused(&app), [Some(widget::Id::new(PROFILE))]);
     shell.type_char(&mut app, 'x');
-    struct ProfileText(String);
-    impl widget::Operation for ProfileText {
-        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
-            visit(self);
-        }
-        fn field(
-            &mut self,
-            id: Option<&widget::Id>,
-            _: Rectangle,
-            field: widget::operation::Field<'_>,
-        ) {
-            if id == Some(&widget::Id::new(PROFILE))
-                && let widget::operation::Field::TextInput(state) = field
-            {
-                self.0 = state.text().to_owned();
-            }
-        }
-    }
-    let mut text = ProfileText(String::new());
-    shell.ui(&app, |ui, r| ui.operate(r, &mut text));
-    assert_eq!(text.0, "abcdx");
+    assert_eq!(shell.field(&app, PROFILE), "abcdx");
 }
 
 #[test]

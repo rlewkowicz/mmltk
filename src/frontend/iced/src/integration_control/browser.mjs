@@ -2317,7 +2317,7 @@ export function mmltkIntegrationStatusExercise(stage, measured, focused, callbac
           'file dialog browse is outside the visible page');
         report({event:'integration.status.file_browse',control:'train.dataset.browse',bounds:browse,run,scale});
         assert(click(browse),'file dialog open dispatch'); break;
-      case 45: semanticControls(); assert(dialog[2]>0 && dialogStop[2]>0,'active file selector or its Cancel button is absent'); move(outside); frame(()=> { move(trigger); after(); }); return;
+      case 45: assert(dialog[2]>0 && dialogStop[2]>0,'active file selector or its Cancel button is absent'); move(outside); frame(()=> { move(trigger); after(); }); return;
       case 46: modalPixels(dialog); header(); touchCovered(dialogStop); break;
       case 47:
         assert(!opened() && dialog[2]>0,'outside press cancelled file dialog');

@@ -103,45 +103,21 @@ impl App {
         if self.status.foreground(&self.model, &self.settings) != Surface::FileDialog {
             return Task::none();
         }
-        let Some(snapshot) = self
-            .model
-            .file_dialog
-            .as_ref()
-            .filter(|dialog| dialog.active)
-        else {
-            return Task::none();
-        };
-        let generation = snapshot.generation;
-        match message {
-            file_dialog::Message::StopRequested if self.model.dialog_stop_available() => {
+        match self.picker.update(message, &self.model) {
+            Some(file_dialog::Outcome::Stop(request)) => {
                 self.submit_intent(ApplicationIntentEndpoint::FileDialogStop, |correlation| {
-                    crate::generated::encode_filedialog_Stop(
-                        correlation,
-                        crate::generated::FileDialogStop { generation },
-                    )
+                    crate::generated::encode_filedialog_Stop(correlation, request)
                 });
             }
-            file_dialog::Message::Step { focused, down }
-                if self.model.dialog_browse_available() =>
-            {
-                if let Some(next) = self.picker.step(snapshot, &focused, down) {
-                    return iced::widget::operation::focus(next).chain(
-                        crate::view::shared::scroll::reveal_focused_in(&[file_dialog::LIST_ID]),
-                    );
+            Some(file_dialog::Outcome::Focus(row)) => return row.apply(),
+            Some(file_dialog::Outcome::Browse { request, back }) => {
+                if self.submit_intent(ApplicationIntentEndpoint::FileDialogBrowse, |correlation| {
+                    crate::generated::encode_filedialog_Browse(correlation, request)
+                }) {
+                    self.picker.submitted(back);
                 }
             }
-            message => {
-                if let Some(request) = self.picker.update(message, snapshot)
-                    && self.model.dialog_browse_available()
-                {
-                    self.submit_intent(
-                        ApplicationIntentEndpoint::FileDialogBrowse,
-                        |correlation| {
-                            crate::generated::encode_filedialog_Browse(correlation, request)
-                        },
-                    );
-                }
-            }
+            None => {}
         }
         Task::none()
     }
