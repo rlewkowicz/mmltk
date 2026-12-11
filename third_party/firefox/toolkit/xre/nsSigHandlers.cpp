@@ -22,11 +22,13 @@
 #    include <unistd.h>
 #    include <stdlib.h>  // atoi
 #    include <sys/prctl.h>
-#      include <ucontext.h>
+#    include <ucontext.h>
 #    if defined(MOZ_MINIMAL_BROWSER)
+#      include "MinimalFaultRecord.h"
 #      include <atomic>
 #      include <fcntl.h>
 #      include <limits.h>
+#      include <stdint.h>
 #      include <sys/syscall.h>
 #    endif
 #endif
@@ -250,58 +252,7 @@ namespace {
 char sFaultReportPath[PATH_MAX] = {};
 std::atomic_flag sReportingFault = ATOMIC_FLAG_INIT;
 
-class FaultText final {
- public:
-  void Text(const char* aText) {
-    while (*aText && mSize < sizeof(mBytes)) mBytes[mSize++] = *aText++;
-  }
-  void Number(uint64_t aValue, unsigned aBase = 10) {
-    char digits[32];
-    size_t count = 0;
-    do {
-      digits[count++] = "0123456789abcdef"[aValue % aBase];
-      aValue /= aBase;
-    } while (aValue && count < sizeof(digits));
-    while (count && mSize < sizeof(mBytes)) mBytes[mSize++] = digits[--count];
-  }
-  void Signed(int aValue) {
-    if (aValue < 0) Text("-");
-    Number(aValue < 0 ? -int64_t(aValue) : aValue);
-  }
-  void Address(const char* aName, uintptr_t aValue) {
-    Text(aName);
-    Text("\"0x");
-    Number(aValue, 16);
-    Text("\"");
-  }
-  bool Write(int aFd) const {
-    size_t written = 0;
-    // Raw Linux I/O avoids Firefox's ordinary file-observation machinery.
-    for (unsigned attempt = 0; written < mSize && attempt < 4; ++attempt) {
-      long result = syscall(SYS_write, aFd, mBytes + written, mSize - written);
-      if (result <= 0) return false;
-      written += result;
-    }
-    return written == mSize;
-  }
-  void JsonByte(unsigned char aByte) {
-    if (aByte == '"' || aByte == '\\') {
-      Text("\\");
-    } else if (aByte < 32 || aByte >= 127) {
-      Text("\\u00");
-      char hex[] = {"0123456789abcdef"[aByte >> 4],
-                    "0123456789abcdef"[aByte & 15], 0};
-      Text(hex);
-      return;
-    }
-    char value[] = {char(aByte), 0};
-    Text(value);
-  }
-
- private:
-  char mBytes[1536];
-  size_t mSize = 0;
-};
+using mozilla::minimal_fault::FaultText;
 
 void ReportMinimalFault(int aSignal, siginfo_t* aInfo, void* aContext) {
   struct sigaction terminal = {};
@@ -325,9 +276,11 @@ void ReportMinimalFault(int aSignal, siginfo_t* aInfo, void* aContext) {
     } else {
       header.Address(",\"fault_address\":", uintptr_t(aInfo->si_addr));
     }
+    uintptr_t instruction = 0;
 #  if defined(__x86_64__)
     const auto* context = static_cast<const ucontext_t*>(aContext);
-    header.Address(",\"instruction_pointer\":", context->uc_mcontext.gregs[REG_RIP]);
+    instruction = context->uc_mcontext.gregs[REG_RIP];
+    header.Address(",\"instruction_pointer\":", instruction);
     header.Address(",\"stack_pointer\":", context->uc_mcontext.gregs[REG_RSP]);
     header.Address(",\"frame_pointer\":", context->uc_mcontext.gregs[REG_RBP]);
 #  endif
@@ -339,26 +292,9 @@ void ReportMinimalFault(int aSignal, siginfo_t* aInfo, void* aContext) {
       bool complete = header.Write(output);
       const int maps = syscall(SYS_openat, AT_FDCWD, "/proc/self/maps",
                                O_RDONLY | O_CLOEXEC, 0);
-      bool ended = false;
-      // At most 64 KiB of mapping metadata, escaped in bounded stack chunks.
-      // No stack unwinder, allocator, symbol loader, locks or routine probes.
-      for (unsigned chunk = 0; maps >= 0 && complete && chunk < 256; ++chunk) {
-        unsigned char bytes[256];
-        const long count = syscall(SYS_read, maps, bytes, sizeof(bytes));
-        if (count <= 0) {
-          ended = count == 0;
-          break;
-        }
-        FaultText encoded;
-        for (long i = 0; i < count; ++i) encoded.JsonByte(bytes[i]);
-        complete = encoded.Write(output);
-      }
+      complete = complete && mozilla::minimal_fault::WriteMapFooter(output, maps, instruction);
       if (maps >= 0) syscall(SYS_close, maps);
-      FaultText footer;
-      footer.Text(ended ? "\",\"memory_map_complete\":true}\n"
-                        : "\",\"memory_map_complete\":false}\n");
-      complete = footer.Write(output) && complete;
-      syscall(SYS_close, output);
+      complete = syscall(SYS_close, output) == 0 && complete;
       if (!complete) syscall(SYS_unlinkat, AT_FDCWD, sFaultReportPath, 0);
     } else {
       // The normal parent report still explains recovery. Retain the fault
@@ -376,6 +312,11 @@ void InstallMinimalFaultReporter() {
   const char* path = PR_GetEnv("MMLTK_FIREFOX_FATAL_FILE");
   if (!XRE_IsParentProcess() || !path || !*path ||
       strlen(path) >= sizeof(sFaultReportPath)) return;
+  // The later Wasm trap handler saves and chains this default-fatal path.
+  // Leave an already installed signal consumer in control of its own policy.
+  struct sigaction previous = {};
+  if (sigaction(SIGSEGV, nullptr, &previous) != 0 ||
+      previous.sa_handler != SIG_DFL) return;
   memcpy(sFaultReportPath, path, strlen(path) + 1);
   struct sigaction action = {};
   action.sa_flags = SA_SIGINFO | SA_ONSTACK;

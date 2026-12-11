@@ -15,6 +15,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -25,6 +26,7 @@
 #include "src/test_support/linux_process_test_utils.hpp"
 #include "src/common/io/file_memory.h"
 #include "src/common/io/scoped_fd.h"
+#include "third_party/firefox/toolkit/xre/MinimalFaultRecord.h"
 namespace {
 using mmltk::common::io::FileHandle;
 using mmltk::common::io::ScopedFd;
@@ -190,6 +192,31 @@ TEST_CASE("browser runtime entry redirects Firefox logs and returns startup fail
   }
  }
 }
+TEST_CASE("Firefox retains the instruction mapping beyond the general map prefix", "[gui][browser-runtime][entry]") {
+ TemporaryFirefoxLog fixture;
+ const std::string target = "80000000-80001000 r-xp 00020000 08:01 42 /opt/firefox/libxul.so";
+ std::string maps;
+ for (unsigned page = 1; page < 2048; ++page) {
+  maps += std::format("{:x}-{:x} rw-s 00000000 00:01 1 /dev/dri/renderD128\n", page * 4096, (page + 1) * 4096);
+ }
+ REQUIRE(maps.size() > 65536U);
+ maps += target + '\n';
+ mmltk::testsupport::write_text_file(fixture.path(), maps);
+ const auto output = fixture.directory() / "record.json";
+ for (const std::uintptr_t address : {0x80000000U, 0x80000fffU, 0x80001000U}) {
+  const auto input = FileHandle::open_readonly(fixture.path().string());
+  const ScopedFd record{::open(output.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600)};
+  REQUIRE(record.get() >= 0);
+  REQUIRE(mozilla::minimal_fault::WriteMapFooter(record.get(), input.get(), address));
+  const auto footer = mmltk::testsupport::read_text_file(output);
+  REQUIRE(footer.size() < 400U * 1024U);
+  const auto fields = nlohmann::json::parse("{\"memory_map\":\"" + footer);
+  CHECK(fields.at("memory_map") == maps.substr(0, 65536));
+  CHECK(fields.at("memory_map_complete") == false);
+  if (address < 0x80001000U) CHECK(fields.at("instruction_mapping") == target);
+  else CHECK(fields.at("instruction_mapping").is_null());
+ }
+}
 TEST_CASE("desktop pixel probes require explicit opt-in beyond lifecycle tracing", "[gui][browser-runtime][entry][pixel]") {
  for (int tracing = 0; tracing != 3; ++tracing) {
   TemporaryFirefoxLog output;
@@ -249,8 +276,9 @@ TEST_CASE("desktop terminal reports preserve process status and quiet requested 
  REQUIRE(result.exited());
  CHECK(result.exit_code() == 1);
  check_fatal_output(output.directory(), "invalid MMLTK log level");
- for (const char* mode : {"segfault-once", "segfault-always"}) {
+ for (const char* mode : {"segfault-once", "segfault-always", "segfault-fifo", "segfault-link", "segfault-malformed", "segfault-oversized"}) {
   for (const bool refuse_record : {false, true}) {
+   if (refuse_record && std::string_view{mode} != "segfault-once" && std::string_view{mode} != "segfault-always") continue;
    CAPTURE(mode, refuse_record);
    TemporaryFirefoxLog crash;
    const auto record_path = crash.directory() / ".mmltk-data" / "firefox-crash.jsonl";
@@ -271,6 +299,8 @@ TEST_CASE("desktop terminal reports preserve process status and quiet requested 
     const auto encoded = mmltk::testsupport::read_text_file(record_path);
     CHECK(std::ranges::count(encoded, '\n') == 1);
     const auto record = nlohmann::json::parse(encoded);
+    CHECK(record.contains("fault_report_error"));
+    CHECK_FALSE(record.contains("fault"));
     CHECK(record.at("event") == "firefox.crash");
     CHECK(record.at("signal") == SIGSEGV);
     CHECK(record.at("status") == 128 + SIGSEGV);

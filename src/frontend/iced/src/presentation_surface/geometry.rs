@@ -881,6 +881,10 @@ mod tests {
         let before = viewport
             .sample(bounds, cursor, surface, Placement::Contain, false)
             .unwrap();
+        assert!(viewport.update::<()>(&wheel(8.0), bounds, cursor, surface, Placement::Contain, None).is_none());
+        assert_eq!(viewport.zoom, 1.0);
+        let control = Event::Keyboard(iced::keyboard::Event::ModifiersChanged(iced::keyboard::Modifiers::CTRL));
+        viewport.update::<()>(&control, bounds, mouse::Cursor::Unavailable, surface, Placement::Contain, None);
         viewport.update::<()>(
             &wheel(8.0),
             bounds,
@@ -931,6 +935,9 @@ mod tests {
                 (1.0, 0.0, 0.0)
             );
         }
+        viewport.update::<()>(&Event::Window(iced::window::Event::Unfocused), bounds, cursor, surface, Placement::Contain, None);
+        assert!(viewport.update::<()>(&wheel(8.0), bounds, cursor, surface, Placement::Contain, None).is_none());
+        assert_eq!(viewport.zoom, 1.0);
         for mutation in 0..4 {
             viewport.zoom = 2.0;
             let mut changed = capture.clone();

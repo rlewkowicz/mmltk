@@ -1750,7 +1750,7 @@ impl State {
                     point.x.into(),
                     point.y.into(),
                     -500.0,
-                    false,
+                    true,
                     true,
                 ) != 1
                 {
@@ -1889,7 +1889,7 @@ impl State {
                     receipt.bounds.center_x().into(),
                     receipt.bounds.center_y().into(),
                     10000.0,
-                    false,
+                    true,
                     true,
                 ) != 1
                 {

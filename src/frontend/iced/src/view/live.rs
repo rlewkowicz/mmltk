@@ -1896,7 +1896,7 @@ mod tests {
 
         fn assert_workspace(&mut self, page: Element<'_, Message>, picker: bool) {
             let controls = self.visit(page, false);
-            assert_eq!((controls.workspace, controls.aspect), (!picker, !picker));
+            assert_eq!((controls.workspace, controls.aspect), (!picker, false));
             assert_eq!(controls.preview, picker);
             assert!(!controls.rectangle);
         }
@@ -2602,6 +2602,9 @@ mod tests {
                 .update(&model, &mut page.settings, Message::Panel(Panel::Regions))
                 .unwrap();
             if zoom {
+                page.tree.input(&mut page.component.view(&model, &page.settings, Some(displayed), width),
+                    iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(iced::keyboard::Modifiers::CTRL)),
+                    |_| iced::Point::ORIGIN);
                 input(
                     &mut page,
                     Mouse::WheelScrolled {
@@ -4216,11 +4219,23 @@ mod tests {
         };
         live.capture.previouscrop = Some(live.capture.committed.clone());
         model.live_snapshot = Some(live);
-        let view = || component.view(&model, &settings, None, 1280.0);
-        for input in tree.click_and_enter(view, "live.crop.cancel") {
-            assert!(matches!(input, Message::CancelCrop));
+        component.sync(&model);
+        // The menu owns its overlay. Drive the mounted strip's keyboard focus
+        // through the selector and its final Discard row.
+        let mut ui = iced_runtime::UserInterface::build(
+            component.view(&model, &settings, None, 1280.0),
+            iced::Size::new(1280.0, 1500.0), Default::default(), &mut tree.renderer);
+        ui.operate(&tree.renderer, &mut widget::operation::focusable::focus("live.crop.select".into()));
+        let cursor = iced::mouse::Cursor::Unavailable;
+        let mut messages = Vec::new();
+        for (key, code) in [(Named::Enter, Code::Enter), (Named::ArrowDown, Code::ArrowDown), (Named::Enter, Code::Enter)] {
+            ui.update(&iced::window::Headless, &iced_runtime::core::shell::Waker::noop(),
+                &[(key_press(Key::Named(key), code), cursor)], cursor, &mut tree.renderer, &mut messages);
         }
+        assert!(matches!(messages.as_slice(), [Message::CancelCrop]));
+        drop(ui);
         model.live_snapshot.as_mut().unwrap().capture.mode = LiveCaptureMode::Processing;
+        component.sync(&model);
         let view = || component.view(&model, &settings, None, 1280.0);
         for input in tree.click_and_enter(view, "live.crop.begin") {
             assert!(matches!(input, Message::BeginCrop));
@@ -4409,15 +4424,39 @@ mod tests {
             matches!(press(&mut picker, Named::Enter, Code::Enter).as_slice(),
                 [Message::Crop(owner, CropEdit::Select(0))] if owner == &identity)
         );
-        assert!(matches!(
-            picker.click(view(), "live.crop.remove"),
-            Message::Crop(_, CropEdit::Remove)
-        ));
-
+        for _ in 0..2 {
+            let message = picker.click(crop_editor::strip(&model, Some(&editor), true, 14.0), "live.crop.remove");
+            let Message::Crop(owner, edit @ CropEdit::Remove) = message else { panic!("remove crop") };
+            assert_eq!(owner, identity);
+            editor.edit(&owner, edit, capture);
+        }
+        let strip = || crop_editor::strip(&model, Some(&editor), true, 14.0);
+        let empty = picker.visit(strip(), false);
+        for id in ["live.crop.width", "live.crop.height", "live.crop.center", "live.crop.apply"] {
+            assert!(!empty.bounds.contains_key(&widget::Id::new(id)));
+        }
+        let Message::Crop(owner, edit @ CropEdit::Add) = picker.click(strip(), "live.crop.add") else { panic!("add to empty draft") };
+        editor.edit(&owner, edit, capture);
+        let strip = || crop_editor::strip(&model, Some(&editor), true, 14.0);
+        let apply = picker.visit(strip(), false).bounds[&widget::Id::new("live.crop.apply")].center();
+        let mouse = |pressed| iced::Event::Mouse(if pressed { iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left) }
+            else { iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left) });
+        assert!(picker.input(&mut strip(), mouse(true), |_| apply).is_empty());
+        let mut blocked_strip = crop_editor::strip(&model, Some(&editor), false, 14.0);
+        assert!(picker.input(&mut blocked_strip, mouse(false), |_| apply).is_empty());
+        drop(blocked_strip);
+        let Message::Crop(owner, edit @ CropEdit::Apply) = picker.click(strip(), "live.crop.apply") else { panic!("apply restored draft") };
+        let saved = editor.edit(&owner, edit, capture).unwrap();
+        assert_eq!(saved.regions.as_slice(), std::slice::from_ref(&capture.defaultcrop));
+        let mut strip = crop_editor::strip(&model, Some(&editor), true, 14.0);
+        assert!(picker.input(&mut strip, mouse(true), |_| apply).is_empty());
+        drop(strip);
         let capture = &mut model.live_snapshot.as_mut().unwrap().capture;
         capture.mode = LiveCaptureMode::Processing;
         capture.previouscrop = Some(capture.committed.clone());
         let processing = || crop_editor::strip(&model, None, false, 14.0);
+        let begin = picker.visit(processing(), false).bounds[&widget::Id::new("live.crop.begin")].center();
+        assert!(picker.input(&mut processing(), mouse(false), |_| begin).is_empty());
         assert!(matches!(
             picker.click(processing(), "live.crop.begin"),
             Message::BeginCrop
@@ -4471,7 +4510,7 @@ mod tests {
     }
 
     #[test]
-    fn camera_start_and_processing_slot_reuse_keep_the_workspace_and_aspect_controls() {
+    fn camera_start_and_processing_slot_reuse_keep_the_full_height_workspace() {
         use crate::presentation_surface::Placement;
         use crate::view_model::test_support::{
             bootstrapped, live_image, live_surface, screen_editing,

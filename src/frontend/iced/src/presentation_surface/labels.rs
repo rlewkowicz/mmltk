@@ -2255,6 +2255,8 @@ mod tests {
             mouse::Cursor::Unavailable,
         );
         let cursor = mouse::Cursor::Available(Point::new(200.0, 150.0));
+        deliver(&mut element, &mut tree, &renderer,
+            Event::Keyboard(iced::keyboard::Event::ModifiersChanged(iced::keyboard::Modifiers::CTRL)), cursor);
         deliver(
             &mut element,
             &mut tree,

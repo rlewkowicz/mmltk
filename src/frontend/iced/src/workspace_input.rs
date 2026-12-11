@@ -458,10 +458,12 @@ mod tests {
                 );
             }
         }
-        for delta in [
-            mouse::ScrollDelta::Lines { x: -0.5, y: 1.25 },
-            mouse::ScrollDelta::Pixels { x: 0.125, y: -0.25 },
+        for (delta, modifiers, mask) in [
+            (mouse::ScrollDelta::Lines { x: -0.5, y: 1.25 }, keyboard::Modifiers::empty(), 0),
+            (mouse::ScrollDelta::Pixels { x: 0.125, y: -0.25 }, keyboard::Modifiers::CTRL, 2),
+            (mouse::ScrollDelta::Pixels { x: 0.125, y: -0.25 }, keyboard::Modifiers::empty(), 0),
         ] {
+            capture.event(&binding, &Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)), bounds, cursor, point.clone());
             capture.event(
                 &binding,
                 &Event::Mouse(mouse::Event::WheelScrolled { delta }),
@@ -476,6 +478,7 @@ mod tests {
             };
             mouse.wheelunit = unit;
             mouse.wheel = WorkspacePoint { x, y };
+            mouse.modifiers = mask;
             mouse.source = PresentationSourceKind::Predict;
             mouse.peerepoch = 1;
             expected.push(

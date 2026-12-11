@@ -646,7 +646,7 @@ owns generation/refusal behavior. Boxes and available Masks/OKS columns retain
 their actual native detection caps and unavailable values.
 
 Explore/Validate share the [image-viewer panel](../src/frontend/iced/src/view/image_viewer.rs):
-Sample, Previous/Next, Fit, wheel zoom, right-drag pan, overlays, Close,
+Sample, Previous/Next, Fit, Ctrl-wheel zoom, right-drag pan, overlays, Close,
 Basic/Fast/Neural Upscale, Open in Annotation. Validation navigates retained samples
 only. Its opaque modal covers headings/center while leaving sidebars visible.
 Selection uses displayed atlas metadata; a held target is admitted once until
@@ -749,9 +749,7 @@ per-chart scale.
 
 Plots retain series/camera/legend through expansion, hiding and navigation.
 Unchanged remounts preserve view; data/limit/scale changes follow autoscale.
-Grid wheel/trackpad (including modifiers) scrolls the page. Expanded plots bind
-unmodified/Ctrl-wheel to camera zoom and capture handled gestures; outside or
-unbound input reaches the page. Returning clears bindings; other gestures remain.
+Grid wheel/trackpad (including modifiers) scrolls the page. Expanded plots zoom on Ctrl-wheel. Plain wheel over the plot reaches the page. Returning clears bindings; other gestures remain.
 
 [Metrics history](../src/frontend/iced/src/view/metrics/history.rs) retains ≤128
 endpoint/extrema buckets per curve, independently live/saved. Sequence gaps,

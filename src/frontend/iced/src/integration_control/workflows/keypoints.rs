@@ -94,6 +94,7 @@ pub(crate) enum Stage {
     CenterCameraCrop,
     ApplyCameraCrop,
     UndoCameraCrop,
+    OpenCameraCropMenu,
     CancelCameraCrop,
     CameraCropApplied(u8),
     LiveFrame(u8),
@@ -275,6 +276,7 @@ impl State {
             Stage::CameraCrop(_)
                 | Stage::ApplyCameraCrop
                 | Stage::UndoCameraCrop
+                | Stage::OpenCameraCropMenu
                 | Stage::CancelCameraCrop
         ) {
             self.crop_lifecycle_revision = live.map_or(0, |value| value.lifecyclerevision);
@@ -1186,6 +1188,7 @@ impl State {
             Stage::UndoCameraCrop if model.live_undo_available() => {
                 control(widgets, driver, "live.crop.undo")
             }
+            Stage::OpenCameraCropMenu if model.live_preview_matches() => control(widgets, driver, "live.crop.select"),
             Stage::CancelCameraCrop if model.live_preview_matches() => {
                 control(widgets, driver, "live.crop.cancel")
             }
@@ -2193,7 +2196,7 @@ impl State {
                     receipt.bounds.center_x() as f64,
                     receipt.bounds.center_y() as f64,
                     -((0.72 / f64::from(display_scale)) - 1.0) / 0.002,
-                    false,
+                    true,
                     true,
                 ) != 1
                 {
@@ -2550,7 +2553,7 @@ impl State {
                 if self.camera_crop_checks == 1 {
                     Stage::CameraCropWidth
                 } else {
-                    Stage::CancelCameraCrop
+                    Stage::OpenCameraCropMenu
                 }
             }
             Stage::CameraCropWidth => {
@@ -2567,6 +2570,7 @@ impl State {
                 return;
             }
             Stage::CenterCameraCrop => Stage::ApplyCameraCrop,
+            Stage::OpenCameraCropMenu => Stage::CancelCameraCrop,
             Stage::ApplyCameraCrop | Stage::UndoCameraCrop | Stage::CancelCameraCrop => {
                 Stage::CameraCropApplied(0)
             }

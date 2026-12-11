@@ -1004,6 +1004,17 @@ mod tests {
             (Size::new(200., 100.), Point::new(60., 10.)),
         ] {
             let bounds = Rectangle::with_size(size);
+            let mut messages = Vec::new();
+            let mut shell = Shell::new(&iced::window::Headless, iced_runtime::core::shell::Waker::noop(), &mut messages);
+            for event in [
+                Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -60.0 } }),
+                Event::Keyboard(iced::keyboard::Event::ModifiersChanged(iced::keyboard::Modifiers::CTRL)),
+                Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 } }),
+            ] {
+                overlay.input(&mut None, &event, bounds, mouse::Cursor::Available(inside), bounds, &mut shell);
+                assert!(!shell.is_event_captured());
+            }
+            assert!(messages.is_empty());
             let press = |point| {
                 let mut messages = Vec::new();
                 overlay.input(

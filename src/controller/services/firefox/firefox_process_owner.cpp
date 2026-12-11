@@ -496,15 +496,28 @@ private:
     // Read only after the root has exited. The private profile is retained until
     // this handoff completes; a replacement gets a different profile and file.
     try {
-     const auto fault_file = mmltk::common::io::FileHandle::open_readonly((profile_ / "fatal.json").string());
-     const auto bytes = fault_file.size();
-     if (bytes == 0U || bytes > 400U * 1024U) throw std::runtime_error("fault report exceeds its bound");
-     std::string encoded(bytes, '\0');
+     const mmltk::common::io::FileHandle fault_file{::open((profile_ / "fatal.json").c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)};
+     if (fault_file.get() < 0) throw mmltk::common::io::errno_error("open fatal report");
+     struct stat metadata{};
+     if (::fstat(fault_file.get(), &metadata) != 0) throw mmltk::common::io::errno_error("stat fatal report");
+     if (!S_ISREG(metadata.st_mode) || metadata.st_size <= 0 || metadata.st_size > 400 * 1024) throw std::runtime_error("expected bounded regular fault report");
+     std::string encoded(static_cast<std::size_t>(metadata.st_size), '\0');
      fault_file.pread_all(encoded.data(), encoded.size(), 0U);
-     auto fault = nlohmann::json::parse(encoded);
+     auto fault = nlohmann::json::parse(encoded, [](int depth, auto event, auto&) {
+      if (event == nlohmann::json::parse_event_t::array_start || (depth > 0 && event == nlohmann::json::parse_event_t::object_start))
+       throw std::runtime_error("unexpected nested fault report");
+      return true;
+     });
      if (fault.at("event") != "firefox.fault" || fault.at("process") != child.si_pid || fault.at("signal") != child.si_status) throw std::runtime_error("fault report identity mismatch");
-     if (const auto instruction = fault.find("instruction_pointer"); instruction != fault.end() && instruction->is_string()) detail += "; instruction=" + instruction->get<std::string>();
+     if (const auto instruction = fault.find("instruction_pointer"); instruction != fault.end()) {
+      const auto& address = instruction->get_ref<const std::string&>();
+      if (!address.starts_with("0x") || address.size() < 3 || address.size() > 18 || address.find_first_not_of("0123456789abcdef", 2) != std::string::npos)
+       throw std::runtime_error("invalid fault instruction address");
+      detail += "; instruction=" + address;
+     }
      record["fault"] = std::move(fault);
+    } catch (const nlohmann::json::exception&) {
+     record["fault_report_error"] = "invalid fault report JSON or fields";
     } catch (const std::exception& error) { record["fault_report_error"] = error.what(); }
     // Retain only the latest crash. Normal output, image/tensor payloads and
     // memory contents are excluded; mappings are collected only on a fault.

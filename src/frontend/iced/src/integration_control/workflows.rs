@@ -152,6 +152,7 @@ pub(super) enum Step {
     ChartReturn,
     ExpandChart,
     ChartWheel(u8, bool),
+    TrustedChartWheel(u8),
     ChartWheelPending(u8, bool),
     ChartWheelSettle(u8, bool),
     ChartWheelSettling(u8, bool),
@@ -264,6 +265,7 @@ pub(super) struct State {
     chart_view: Option<crate::view::metrics::ChartView>,
     chart_sequence: Option<u64>,
     wheel_y: f32,
+    trusted_chart_complete: bool,
     hidden_sequence: u64,
     generation: u64,
     inspection_revision: u64,
@@ -2756,6 +2758,10 @@ impl State {
             }
             Step::ChartWheel(index, expanded) => {
                 self.wheel_y = bounds.y;
+                if expanded && index < 2 && driver.viewer_scenario == "workflows" && !self.trusted_chart_complete {
+                    driver.phase = Phase::Workflows(Step::TrustedChartWheel(index));
+                    return;
+                }
                 driver.phase = Phase::Workflows(Step::ChartWheelPending(index, expanded));
                 if !widget_ops::chart_wheel(
                     crate::presentation_surface::physical_bounds(bounds, driver.input_scale),
@@ -2768,27 +2774,31 @@ impl State {
                 return;
             }
             Step::ChartScrolled(index, expanded) => {
-                if if expanded {
+                if if expanded && index % 2 == 1 {
                     (bounds.y - self.wheel_y).abs() > 0.1
                 } else {
                     bounds.y >= self.wheel_y - 0.1
                 } {
-                    driver.fail(if expanded {
-                        "Expanded chart wheel scrolled the enclosing page"
+                    driver.fail(if expanded && index % 2 == 1 {
+                        "Expanded Ctrl-wheel scrolled the enclosing page"
                     } else {
-                        "Grid chart wheel did not scroll the enclosing page"
+                        "Unconsumed chart wheel did not scroll the enclosing page"
                     });
                     return;
                 }
+                let trusted = expanded && driver.viewer_scenario == "workflows" && !self.trusted_chart_complete;
                 completed(
                     &format!(
                         "chart_wheel_{}_{}",
-                        if expanded { "expanded" } else { "grid" },
+                        if trusted { "trusted" } else if expanded { "expanded" } else { "grid" },
                         index
                     ),
                     [self.wheel_y as f64, bounds.y as f64, index as f64, 0.0],
                 );
-                driver.phase = Phase::Workflows(if index < 5 {
+                driver.phase = Phase::Workflows(if trusted && index == 1 {
+                    self.trusted_chart_complete = true;
+                    Step::ChartWheel(0, true)
+                } else if index < 5 {
                     Step::ChartWheel(index + 1, expanded)
                 } else if expanded {
                     Step::BackToCharts
@@ -3622,8 +3632,8 @@ impl State {
                         };
                         self.workflow_step(driver, next)
                     }
-                    Step::ChartScrolled(_, expanded) => {
-                        if expanded {
+                    Step::ChartScrolled(index, expanded) => {
+                        if expanded && index % 2 == 1 {
                             let previous = self.chart_view.as_ref().unwrap();
                             if previous.ranges == view.ranges
                                 || previous.legend_collapsed != view.legend_collapsed

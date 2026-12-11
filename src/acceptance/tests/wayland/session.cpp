@@ -207,7 +207,7 @@ public:
     *existing = std::move(entry);
   };
   if (!private_bus.empty()) configure("DBUS_SESSION_BUS_ADDRESS", private_bus.c_str());
-  if (viewer_scenario == "live-screen-masks" || viewer_scenario == "workflows" || viewer_scenario == "status-clipboard") {
+  if (viewer_scenario == "live-screen" || viewer_scenario == "live-screen-masks" || viewer_scenario == "workflows" || viewer_scenario == "status-clipboard") {
    ScopedFd reservation{::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)};
    sockaddr_in address{.sin_family = AF_INET, .sin_port = 0, .sin_addr = {.s_addr = htonl(INADDR_LOOPBACK)}, .sin_zero = {}};
    socklen_t size = sizeof(address);
@@ -215,6 +215,7 @@ public:
        ::getsockname(reservation.get(), reinterpret_cast<sockaddr*>(&address), &size) != 0)
     throw std::runtime_error("cannot reserve GUI inspector acceptance port");
    inspector_port_ = ntohs(address.sin_port);
+   if (logging) inspector_log_ = artifact_sibling(diagnostics, "-acceptance.jsonl");
    configure("MMLTK_GUI_INSPECT_PORT", std::to_string(inspector_port_).c_str());
   } else {
    configure("MMLTK_GUI_INSPECT_PORT", nullptr);
@@ -289,19 +290,51 @@ public:
  [[nodiscard]] unsigned inspector_port() const noexcept { return inspector_port_; }
  nlohmann::json Inspect(std::vector<std::string> arguments) const {
   namespace child = mmltk::frameworks::process;
+  nlohmann::json evidence;
+  if (!inspector_log_.empty()) {
+   evidence = {{"event", "acceptance.inspector.command"}, {"arguments", arguments}, {"host_pid", child_}, {"port", inspector_port_}};
+   if (peer_group_ > 0) evidence["firefox_pid"] = peer_group_;
+   if (arguments.size() == 3 && arguments[0] == "actions" && arguments[1] == "--actions") {
+    std::ifstream actions{arguments[2]};
+    evidence["input"] = nlohmann::json::parse(actions);
+   }
+  }
   const auto tool = latest_wayland_artifact("unused").parent_path().parent_path() / "tools" / "mmltk";
   arguments.insert(arguments.begin(), {tool.string(), "--tool", "gui-inspect", "--"});
   arguments.insert(arguments.end(), {"--port", std::to_string(inspector_port_)});
   const child::ArgvBuffer command{std::move(arguments)};
-  const auto result = child::run_captured_child_process("GUI inspector", "GUI inspector output: ", [&](int output, int setup) {
-   child::prepare_captured_output_child(output, setup);
-   ::execv(command.program(), command.data());
-   child::fail_child_setup(setup, child::ChildSetupStage::Exec);
-  }, {}, std::chrono::seconds{30}, -1, false, 4U << 20);
+  INFO("GUI inspector command " << command.program() << " on browser host pid " << child_ << " port " << inspector_port_);
+  child::CapturedChildProcessResult result;
+  try {
+   result = child::run_captured_child_process("GUI inspector", "GUI inspector output: ", [&](int output, int setup) {
+    child::prepare_captured_output_child(output, setup);
+    ::execv(command.program(), command.data());
+    child::fail_child_setup(setup, child::ChildSetupStage::Exec);
+   }, {}, std::chrono::seconds{30}, -1, false, 4U << 20);
+  } catch (const child::CapturedChildAborted& aborted) {
+   if (!inspector_log_.empty()) {
+    evidence["outcome"] = aborted.reason() == child::CapturedChildAbortReason::TimedOut ? "inspector_timeout" : "inspector_cancelled";
+    append_acceptance_record(inspector_log_, std::move(evidence));
+   }
+   throw;
+  }
+  const auto output = result.status == 0 && !result.setup_failure ? nlohmann::json::parse(result.output, nullptr, false) : nlohmann::json{};
+  if (!inspector_log_.empty()) {
+   if (output.contains("products")) evidence["products"] = output.at("products");
+   evidence["command_status"] = result.status;
+   evidence["outcome"] = result.setup_failure ? "command_setup_failed" : result.status == 0 ? "command_succeeded" : "command_failed";
+   if (result.setup_failure) {
+    evidence["setup_stage"] = child::child_setup_stage_label(result.setup_failure->stage);
+    evidence["setup_errno"] = result.setup_failure->error_number;
+   }
+   if (result.status != 0) evidence["detail"] = result.output.substr(0, 1024);
+   append_acceptance_record(inspector_log_, std::move(evidence));
+  }
   INFO(result.output);
   REQUIRE_FALSE(result.setup_failure);
   REQUIRE(result.status == 0);
-  return nlohmann::json::parse(result.output);
+  REQUIRE_FALSE(output.is_discarded());
+  return output;
  }
  [[nodiscard]] int status() const noexcept { return status_; }
  void interrupt() noexcept {
@@ -406,6 +439,7 @@ public:
 
 private:
  unsigned inspector_port_{};
+ std::filesystem::path inspector_log_;
  [[nodiscard]] pid_t browser_peer(const std::string_view stage) const {
   std::string observed;
   pid_t selected = -1;
@@ -543,6 +577,156 @@ void check_inspected_columns(const nlohmann::json& layout, bool explore) {
   }
  }
  for (const auto id : {"navigation.explore", "navigation.settings", "navigation.status"}) { CHECK_FALSE(inspected_control(layout, id).at("visible").is_null()); }
+}
+nlohmann::json reveal_inspected_control(const BrowserHostProcess& process, nlohmann::json layout, const char* id) {
+ for (unsigned turn = 0; turn < 8; ++turn) {
+  const auto& node = inspected_control(layout, id);
+  const auto target = node.at("css").get<InspectorRect>();
+  if (!node.at("visible").is_null() && node.at("visible")[3].get<double>() >= target[3] - 1) return layout;
+  auto parent = node.at("parent");
+  bool scrolled = false;
+  while (!parent.is_null()) {
+   const auto& ancestor = layout.at("nodes").at(parent.get<std::size_t>());
+   if (ancestor.at("kind") == "scrollable" && !ancestor.at("visible").is_null()) {
+    const auto clip = ancestor.at("visible").get<InspectorRect>();
+    const double dy = target[1] + target[3] / 2 - clip[1] - clip[3] / 2;
+    layout = process.Inspect({"scroll", "--x", std::to_string(int(clip[0] + 2)), "--y", std::to_string(int(clip[1] + clip[3] / 2)), "--dy", std::to_string(std::lround(dy))});
+    scrolled = true;
+    break;
+   }
+   parent = ancestor.at("parent");
+  }
+  REQUIRE(scrolled);
+ }
+ FAIL("Could not reveal " << id);
+ return {};
+}
+void check_model_title(const BrowserHostProcess& process, const std::filesystem::path& directory, nlohmann::json layout) {
+ constexpr auto filename = "model-0-epoch-0-ema-a826dda1bd854567e7e85c6ee858c182.pt";
+ const auto* label = inspected_text(layout, filename);
+ REQUIRE(label);
+ const auto text = label->at("visible").get<InspectorRect>();
+ const auto card = inspected_control(layout, "train.card.model").at("css").get<InspectorRect>();
+ CHECK(text[0] >= card[0]);
+ CHECK(label->at("css")[0].get<double>() + label->at("css")[2].get<double>() <= card[0] + card[2] + 1);
+ const auto chooser = inspected_control(layout, "train.model.choose").at("visible").get<InspectorRect>();
+ const auto actions = directory / "model-actions.json";
+ inspect_pointer(process, actions, chooser[0] + chooser[2] / 2, chooser[1] + chooser[3] / 2);
+ inspect_tooltip(process, directory, std::string{"Choose preset · "} + filename);
+ capture_inspected_window(process, "studio-redesign/model-filename-tooltip");
+ inspect_pointer(process, actions, text[0] + 4, text[1] + text[3] / 2, 0);
+ const auto key = [](const char* type, const char* value) { return nlohmann::json{{"type", type}, {"value", value}}; };
+ inspect_actions(process, actions, "key", {key("keyDown", "\uE009"), key("keyDown", "a"), key("keyUp", "a"), key("keyDown", "c"), key("keyUp", "c"), key("keyUp", "\uE009")});
+ CHECK(inspect_script(process, directory / "clipboard.js", "return navigator.clipboard.readText();") == filename);
+ const auto start = inspected_control(layout, "train.primary").at("css");
+ layout = process.Inspect({"click", "--id", "train.model.choose"});
+ const auto presets = inspected_control(layout, "train.model.presets").at("css").get<InspectorRect>();
+ CHECK(presets[2] <= card[2]);
+ CHECK(presets[3] > 0);
+ CHECK(presets[3] < card[3]);
+ CHECK(inspected_control(layout, "train.primary").at("css") == start);
+ process.Inspect({"click", "--id", "train.model.choose"});
+}
+void check_compact_timing(const nlohmann::json& layout) {
+ const auto& nodes = layout.at("nodes");
+ std::optional<double> right;
+ double bottom = 0;
+ for (const char* label : {"Time between frames", "Time before detect", "Time to detect", "Time to post process", "Time to screen", "Frame budget post detect",
+                           "Frame budget post processing", "Frame budget post display", "Display frames behind"}) {
+  INFO(label);
+  const auto title = std::ranges::find_if(nodes, [&](const auto& n) { return n.at("kind") == "text" && n.at("text") == label; });
+  REQUIRE(title != nodes.end());
+  const auto value = std::ranges::find_if(nodes, [&](const auto& n) { return n.at("kind") == "text" && n.at("parent") == title->at("parent") && n.at("text") != label; });
+  REQUIRE(value != nodes.end());
+  const auto caption = title->at("bounds").get<InspectorRect>(), amount = value->at("bounds").get<InspectorRect>();
+  CHECK(caption[1] >= bottom - 1);
+  CHECK(amount[0] >= caption[0] + caption[2] - 1);
+  CHECK(std::abs((amount[1] + amount[3] / 2) - (caption[1] + caption[3] / 2)) <= 1);
+  if (right) CHECK(std::abs(*right - amount[0] - amount[2]) <= 1);
+  right = amount[0] + amount[2];
+  bottom = caption[1] + caption[3];
+ }
+ CHECK_FALSE(std::ranges::any_of(nodes, [](const auto& n) {return n.at("id") == "live.ttd.details";}));
+}
+nlohmann::json inspect_wheel(const BrowserHostProcess& process, const std::filesystem::path& actions, int x, int y, int dy, bool ctrl) {
+ const nlohmann::json wheel{{"type", "scroll"}, {"x", x}, {"y", y}, {"deltaX", 0}, {"deltaY", dy}};
+ const nlohmann::json pause{{"type", "pause"}};
+ const auto move = [](int x, int y) { return nlohmann::json{{"type", "pointerMove"}, {"x", x}, {"y", y}}; };
+ nlohmann::json sources = nlohmann::json::array();
+ sources.push_back({{"type", "pointer"}, {"id", "pointer"}, {"actions", {move(x, ctrl ? 1 : y), pause, move(x, y)}}});
+ if (ctrl) sources.push_back({{"type", "key"}, {"id", "control"}, {"actions", {pause, {{"type", "keyDown"}, {"value", "\uE009"}}, pause, pause, {{"type", "keyUp"}, {"value", "\uE009"}}}}});
+ sources.push_back({{"type", "wheel"}, {"id", "wheel"}, {"actions", {pause, pause, pause, wheel}}});
+ mmltk::testsupport::write_text_file(actions, nlohmann::json{{"actions", sources}, {"verifyWheel", ctrl}}.dump());
+ return process.Inspect({"actions", "--actions", actions.string()});
+}
+void apply_single_screen_crop(const BrowserHostProcess& process) {
+ auto layout = process.Inspect({"layout"});
+ const auto present = [&](std::string_view id) {
+  return std::ranges::any_of(layout.at("nodes"), [&](const auto& node) { return node.at("id") == id; });
+ };
+ const auto click = [&](const char* id) { layout = process.Inspect({"click", "--id", id}); };
+ const auto rectangle = [&] { return inspected_control(layout, "live.crop.rectangle").at("css").get<InspectorRect>(); };
+ const auto first = rectangle();
+ click("live.crop.select");
+ REQUIRE(present("live.crop.select.2"));
+ click("live.crop.select.1");
+ REQUIRE_FALSE(present("live.crop.select.1"));
+ REQUIRE(rectangle() != first);
+ for (int count = 3; count > 0; --count) click("live.crop.remove");
+ for (const char* id : {"live.crop.width", "live.crop.height", "live.crop.x", "live.crop.y", "live.crop.center", "live.crop.apply",
+                        "live.crop.rectangle", "live.crop.handle.nw", "live.crop.handle.n", "live.crop.handle.ne", "live.crop.handle.e",
+                        "live.crop.handle.se", "live.crop.handle.s", "live.crop.handle.sw", "live.crop.handle.w"}) {
+  INFO(id);
+  REQUIRE_FALSE(present(id));
+ }
+ REQUIRE_FALSE(present("live.crop.begin"));
+ REQUIRE_FALSE(present("live.crop.undo"));
+ click("live.crop.select");
+ REQUIRE(present("live.crop.cancel"));
+ REQUIRE_FALSE(present("live.crop.select.0"));
+ click("live.crop.select");
+ click("live.crop.add");
+ REQUIRE(rectangle()[2] > 0);
+ REQUIRE(present("live.crop.width"));
+ REQUIRE(present("live.crop.apply"));
+ click("live.crop.select");
+ REQUIRE(present("live.crop.select.0"));
+ REQUIRE_FALSE(present("live.crop.select.1"));
+ click("live.crop.select.0");
+ click("live.crop.apply");
+}
+void check_retained_live_wheel(const BrowserHostProcess& process, const std::filesystem::path& directory, const nlohmann::json& layout) {
+ const auto area = inspected_control(layout, "workflow.visual.workspace").at("visible").get<InspectorRect>();
+ const int x = int(area[0] + area[2] / 2), y = int(area[1] + area[3] / 2);
+ const auto actions = directory / "wheel-actions.json";
+ inspect_pointer(process, actions, x, y);
+ const auto product = [&] {
+  const auto evidence = inspect_script(process, directory / "retained-product.js",
+   "return window.mmltkInspector.layout({products:true}).then(({products}) => ({products}));");
+  REQUIRE(evidence.at("products").contains("live"));
+  return evidence.at("products").at("live");
+ };
+ const auto retained = product();
+ const auto pixels = [&](const char* name) {
+  REQUIRE(product() == retained);
+  const auto image = mmltk::testsupport::read_rgba_image(capture_inspected_window(process, name));
+  const double sx = image.width / layout.at("viewport")[0].get<double>(), sy = image.height / layout.at("viewport")[1].get<double>();
+  std::uint64_t digest = 14695981039346656037ULL;
+  for (int row = int((area[1] + 4) * sy); row < int((area[1] + area[3] - 4) * sy); row += 2) {
+   for (int col = int((area[0] + 4) * sx); col < int((area[0] + area[2] - 4) * sx); col += 2) {
+    const auto* rgba = image.pixels.get() + (row * image.width + col) * 4;
+    for (int channel = 0; channel < 3; ++channel) digest = (digest ^ rgba[channel]) * 1099511628211ULL;
+   }
+  }
+  return digest;
+ };
+ const auto baseline = pixels("studio-redesign/retained-fit");
+ inspect_wheel(process, actions, x, y, -120, false);
+ CHECK(pixels("studio-redesign/retained-plain-wheel") == baseline);
+ inspect_wheel(process, actions, x, y, -120, true);
+ CHECK(pixels("studio-redesign/retained-ctrl-wheel") != baseline);
+ process.Inspect({"click", "--id", "live.fit"});
+ CHECK(pixels("studio-redesign/retained-restored-fit") == baseline);
 }
 void check_inspected_settings(const BrowserHostProcess& process, int width, int height) {
  process.Inspect({"click", "--id", "navigation.settings"});
@@ -779,6 +963,84 @@ private:
  ScopedFd descriptor_;
 };
 namespace {
+void check_studio_navigation(const BrowserHostProcess& process, const std::filesystem::path& directory, int height) {
+ const auto await_control = [&](const char* id, std::string condition = "true") {
+  return inspect_script(process, directory / "studio-view.js", "const id=" + nlohmann::json(id).dump() + R"JS(;
+   return (async () => {
+    const deadline = performance.now() + 8000;
+    do {
+     const layout = await window.mmltkInspector.layout({products:true});
+     if (layout.truncated) throw Error("Incomplete studio tree");
+     if (layout.nodes.some(n => n.id === id && n.css[2] > 0 && n.css[3] > 0) && (
+    )JS" + condition + R"JS(
+    )) return layout;
+     await new Promise(requestAnimationFrame);
+    } while (performance.now() < deadline);
+    throw Error("Studio control did not appear: " + id);
+   })();
+  )JS");
+ };
+ for (const int width : {1020, 1500}) {
+  resize_inspected_window(process, width, height);
+  auto layout = process.Inspect({"click", "--id", "navigation.explore"});
+  if (std::ranges::any_of(layout.at("nodes"), [](const auto& n) { return n.at("id") == "explore.detail.close"; }))
+   layout = process.Inspect({"click", "--id", "explore.detail.close"});
+  layout = await_control("explore.gallery.ready", "layout.products.slot && layout.products.slot.columns === layout.products.columns");
+  const auto tile = layout.at("products").at("slot");
+  const auto epoch = layout.at("products").at("epoch");
+  const auto selected = tile.at("index").dump();
+  inspect_pointer(process, directory / "studio-input.json", tile.at("x").get<double>(), tile.at("y").get<double>(), 0);
+  layout = await_control("explore.detail.open_annotation", "layout.products.selected === " + selected);
+  reveal_inspected_control(process, std::move(layout), "explore.detail.open_annotation");
+  process.Inspect({"click", "--id", "explore.detail.open_annotation"});
+  layout = await_control("annotation.workspace.surface", "layout.products.annotation && BigInt(layout.products.epoch) > BigInt(" + epoch.dump() + ")");
+  const auto document = layout.at("products").at("epoch");
+
+  const auto canvas = inspected_control(layout, "annotation.workspace.surface").at("css");
+  for (const auto& [tool, selected_tool] : {std::pair{"annotation.tool.box", "Box"}, std::pair{"annotation.tool.select", "Select"}}) {
+   reveal_inspected_control(process, std::move(layout), tool);
+   layout = process.Inspect({"click", "--id", tool});
+   layout = await_control("annotation.workspace.surface",
+    "layout.products.annotation?.tool === " + nlohmann::json(selected_tool).dump() + " && layout.products.epoch === " + document.dump());
+   CHECK(inspected_control(layout, "annotation.workspace.surface").at("css") == canvas);
+  }
+  capture_inspected_window(process, "studio-redesign/transferred-annotation-" + std::to_string(width));
+  layout = process.Inspect({"click", "--id", "navigation.train"});
+  reveal_inspected_control(process, std::move(layout), "train.model.choose");
+  layout = process.Inspect({"click", "--id", "train.model.choose"});
+  REQUIRE_FALSE(inspected_control(layout, "train.model.presets").at("visible").is_null());
+  process.Inspect({"click", "--id", "train.model.choose"});
+ }
+ auto prediction = process.Inspect({"click", "--id", "navigation.predict"});
+ reveal_inspected_control(process, std::move(prediction), "predict.source.image");
+ process.Inspect({"click", "--id", "predict.source.image"});
+ prediction = await_control("predict.resampling.native");
+ const auto inspector = inspected_control(prediction, "workflow.diagnostics").at("css").get<InspectorRect>();
+ for (const auto id : {"predict.resampling.torch", "predict.resampling.torch_antialias", "predict.resampling.native"}) {
+  const auto control = inspected_control(prediction, id).at("css").get<InspectorRect>();
+  CHECK(control[0] >= inspector[0] - 1);
+  CHECK(control[0] + control[2] <= inspector[0] + inspector[2] + 1);
+ }
+}
+void await_studio_settings(const BrowserHostProcess& process, const std::filesystem::path& settings_file,
+ ArtifactNotifications& changes, int deadline, auto matches) {
+  using namespace mmltk::controller::contracts;
+  arm_timerfd(deadline, kWaylandStartupDeadline, "persisted studio control");
+  for (;;) {
+   GuiSettingsState settings;
+   REQUIRE(load_gui_settings_file(settings_file.string(), settings));
+   if (matches(settings.workflows)) return;
+   std::array<pollfd, 3> events{{
+    {.fd = changes.descriptor(), .events = POLLIN, .revents = 0},
+    {.fd = deadline, .events = POLLIN, .revents = 0},
+    {.fd = process.pidfd(), .events = POLLIN, .revents = 0},
+   }};
+   REQUIRE(mmltk::common::io::poll_descriptors(events) > 0);
+   REQUIRE(events[1].revents == 0);
+   REQUIRE(events[2].revents == 0);
+   changes.consume();
+  }
+ }
 void check_inspected_explore_order(BrowserHostProcess& process, const std::filesystem::path& settings_file, int deadline) {
  using mmltk::controller::ExploreOrder;
  using namespace mmltk::controller::contracts;
@@ -806,28 +1068,11 @@ void check_inspected_explore_order(BrowserHostProcess& process, const std::files
   )JS");
   return process.Inspect({"script", "--script", script.string()});
  };
- const auto await_settings = [&](auto matches) {
-  arm_timerfd(deadline, kWaylandStartupDeadline, "Explore sidebar order");
-  for (;;) {
-   GuiSettingsState settings;
-   REQUIRE(load_gui_settings_file(settings_file.string(), settings));
-   if (matches(settings.workflows.explore)) return;
-   std::array<pollfd, 3> events{{
-    {.fd = changes.descriptor(), .events = POLLIN, .revents = 0},
-    {.fd = deadline, .events = POLLIN, .revents = 0},
-    {.fd = process.pidfd(), .events = POLLIN, .revents = 0},
-   }};
-   REQUIRE(mmltk::common::io::poll_descriptors(events) > 0);
-   REQUIRE(events[1].revents == 0);
-   REQUIRE(events[2].revents == 0);
-   changes.consume();
-  }
- };
  // This dataset is opened by ordinary pointer input after the screen fixture
  // finishes. Its gallery reads may proceed immediately on the acceptance socket.
  REQUIRE(process.command_explore(static_cast<std::uint8_t>(ExploreAcceptanceGate::ControlCommand::ReleaseAll)));
  process.Inspect({"click", "--id", "explore.open"});
- await_settings([](const auto& settings) { return settings.class_catalog_identity != 0U && settings.order == ExploreOrder::Sequential; });
+ await_studio_settings(process, settings_file, changes, deadline, [](const auto& workflows) { return workflows.explore.class_catalog_identity != 0U && workflows.explore.order == ExploreOrder::Sequential; });
  auto layout = resize_inspected_window(process, initial[0], 380);
  const auto short_size = layout.at("viewport").get<std::array<int, 2>>();
  REQUIRE(short_size[1] > 0);
@@ -860,9 +1105,93 @@ void check_inspected_explore_order(BrowserHostProcess& process, const std::files
  for (std::size_t i = 0; i < whole.size(); ++i) REQUIRE(std::abs(exposed[i] - whole[i]) < 0.1);
  REQUIRE(std::ranges::any_of(layout.at("nodes"), [shuffled](const auto& node) { return node.at("kind") == "focusable" && node.at("id") == shuffled; }));
  process.Inspect({"click", "--id", shuffled});
- await_settings([](const auto& settings) { return settings.order == ExploreOrder::Shuffled; });
+ await_studio_settings(process, settings_file, changes, deadline, [](const auto& workflows) { return workflows.explore.order == ExploreOrder::Shuffled; });
  layout = await_frontend({{"kind", "text"}, {"text", "Shuffled order"}});
  REQUIRE(layout.at("viewport") == short_size);
+ layout = resize_inspected_window(process, 1020, initial[1]);
+ constexpr auto options = "explore.gallery.options.toggle";
+ const auto check_readiness = [](const nlohmann::json& current) {
+  const auto ready = inspected_control(current, "explore.gallery.ready").at("css").get<InspectorRect>();
+  const auto status = inspected_control(current, "explore.card.status").at("css").get<InspectorRect>();
+  REQUIRE(ready[0] >= status[0]);
+  REQUIRE(ready[1] >= status[1]);
+  REQUIRE(ready[0] + ready[2] <= status[0] + status[2] + 1);
+  REQUIRE(ready[1] + ready[3] <= status[1] + status[3] + 1);
+ };
+ layout = await_frontend({{"id", "explore.gallery.ready"}});
+ if (inspected_text(layout, "Columns")) layout = process.Inspect({"click", "--id", options});
+ REQUIRE_FALSE(inspected_text(layout, "Columns"));
+ check_readiness(layout);
+ process.Inspect({"click", "--id", options});
+ layout = await_frontend({{"kind", "text"}, {"text", "Columns"}});
+ check_readiness(layout);
+ GuiSettingsState original;
+ REQUIRE(load_gui_settings_file(settings_file.string(), original));
+ const int previous = original.workflows.explore.grid_width;
+ const auto set_columns = [&](int columns) {
+  const auto* label = inspected_text(layout, "Columns");
+  REQUIRE(label);
+  const auto& nodes = layout.at("nodes");
+  const auto field = std::ranges::find_if(nodes, [&](const auto& node) {
+   if (node.at("kind") != "text_input" || node.at("visible").is_null()) return false;
+   auto parent = node.at("parent");
+   while (!parent.is_null() && parent != label->at("parent")) parent = nodes.at(parent.template get<std::size_t>()).at("parent");
+   return !parent.is_null();
+  });
+  REQUIRE(field != nodes.end());
+  const auto box = field->at("visible").get<InspectorRect>();
+  const auto file = settings_file.parent_path().parent_path() / "explore-columns.json";
+  inspect_pointer(process, file, box[0] + box[2] / 2, box[1] + box[3] / 2, 0);
+  const auto key = [](const char* type, std::string value) { return nlohmann::json{{"type", type}, {"value", std::move(value)}}; };
+  nlohmann::json keys = {key("keyDown", "\uE009"), key("keyDown", "a"), key("keyUp", "a"), key("keyUp", "\uE009")};
+  for (char digit : std::to_string(columns)) {
+   keys.push_back(key("keyDown", std::string(1, digit)));
+   keys.push_back(key("keyUp", std::string(1, digit)));
+  }
+  keys.push_back(key("keyDown", "\uE006"));
+  keys.push_back(key("keyUp", "\uE006"));
+  layout = inspect_actions(process, file, "key", keys);
+  await_studio_settings(process, settings_file, changes, deadline, [&](const auto& workflows) { return workflows.explore.grid_width == columns; });
+ };
+ set_columns(1);
+ layout = process.Inspect({"click", "--id", options});
+ layout = resize_inspected_window(process, 1020, short_size[1]);
+ layout = inspect_script(process, settings_file.parent_path().parent_path() / "gallery-populated.js", R"JS(
+  return (async () => {
+   const deadline = performance.now() + 8000;
+   do {
+    const layout = await window.mmltkInspector.layout({products:true});
+    if (layout.products.slot?.columns === 1 && layout.products.columns === 1) return layout;
+    await new Promise(requestAnimationFrame);
+   } while (performance.now() < deadline);
+   throw Error("One-column gallery did not draw a visible tile");
+  })();
+ )JS");
+ const auto gallery = inspected_control(layout, "explore.gallery.workspace").at("visible").get<InspectorRect>();
+ const int x = int(gallery[0] + gallery[2] / 2), y = int(gallery[1] + gallery[3] / 2);
+ const auto actions = settings_file.parent_path().parent_path() / "gallery-wheel.json";
+ inspect_pointer(process, actions, x, y);
+ layout = process.Inspect({"scroll", "--id", "explore.gallery.workspace", "--dy", "-50000"});
+ layout = process.Inspect({"scroll", "--id", "explore.gallery.workspace", "--dy", "50000"});
+ REQUIRE(inspected_control(layout, "explore.gallery.workspace").at("scroll")[1].get<double>() >= 192);
+ layout = process.Inspect({"scroll", "--id", "explore.gallery.workspace", "--dy", "-50000"});
+ double offset = inspected_control(layout, "explore.gallery.workspace").at("scroll")[1].get<double>();
+ REQUIRE(offset == 0);
+ const auto scale_script = settings_file.parent_path().parent_path() / "gallery-scale.js";
+ const auto scale = [&] { return inspect_script(process, scale_script, "return [innerWidth, innerHeight, devicePixelRatio, visualViewport.scale];"); };
+ const auto original_scale = scale();
+ for (const bool ctrl : {false, true}) {
+  layout = inspect_wheel(process, actions, x, y, 96, ctrl);
+  const auto moved = inspected_control(layout, "explore.gallery.workspace").at("scroll")[1].get<double>();
+  CHECK(moved > offset);
+  CHECK(scale() == original_scale);
+  offset = moved;
+ }
+ process.Inspect({"scroll", "--id", "explore.gallery.workspace", "--dy", "-50000"});
+ layout = resize_inspected_window(process, 1020, initial[1]);
+ layout = process.Inspect({"click", "--id", options});
+ set_columns(previous);
+ process.Inspect({"click", "--id", options});
  layout = resize_inspected_window(process, initial[0], initial[1]);
  REQUIRE(layout.at("viewport") == initial);
 }
@@ -1299,6 +1628,8 @@ void WaylandSession::RunWorkflows() {
  std::size_t progress = 0U;
  std::size_t work_progress = 0U;
  std::uint32_t measured_screen_windows = 0U;
+ unsigned timing_remounts = 0;
+ bool preparing_remount = false;
  const auto diagnostics_on_exit = [&] { std::cerr << "\nworkflow native log:\n" << read_tail(runtime_log) << "\nworkflow browser log:\n" << read_tail(firefox_log) << std::flush; };
  for (;;) {
   ConsumeRecords();
@@ -1332,6 +1663,15 @@ void WaylandSession::RunWorkflows() {
    REQUIRE(event.has_value());
    using Event = ExploreAcceptanceGate::ControlEvent;
    using Command = ExploreAcceptanceGate::ControlCommand;
+   if (event->event == Event::FrontendRestartPrepared) {
+    REQUIRE(preparing_remount);
+    REQUIRE(event->generation == scenario_sequence_);
+    preparing_remount = false;
+    ++timing_remounts;
+    arm_timerfd(deadline.get(), kWaylandStartupDeadline, "packaged timing remount");
+    REQUIRE(inspect_script(process, working.path() / "timing-reload.js", "location.reload(); return true;") == true);
+    continue;
+   }
    // Workflows exercise ordinary gallery opening, so release the fixture's
    // read gates as they arrive. Retained scenarios own delayed-read evidence.
    if (event->event == Event::InitialWait) {
@@ -1371,8 +1711,34 @@ void WaylandSession::RunWorkflows() {
     REQUIRE(screen_->observations().dma);
     screen_->begin_measurement();
     arm_timerfd(deadline.get(), kWaylandWorkDeadline, "fixed-cadence screen production interval");
+   } else if (kind == Kind::ArtifactMutationRequested && profile_ == "workflows") {
+    REQUIRE(event->compiled_index < 2);
+    auto layout = process.Inspect({"layout"});
+    const auto& nodes = layout.at("nodes");
+    const auto plot = std::ranges::find_if(nodes, [](const auto& n) {
+     return n.at("id").is_string() && n.at("id").template get<std::string>().starts_with("plot.area.") && !n.at("visible").is_null();
+    });
+    REQUIRE(plot != nodes.end());
+    const auto box = plot->at("visible").get<InspectorRect>();
+    inspect_wheel(process, working.path() / "chart-wheel.json", int(box[0] + box[2] * .6), int(box[1] + box[3] * .6), 8, event->compiled_index == 1);
+    REQUIRE(process.command_explore(static_cast<std::uint8_t>(Command::ArtifactMutationReady)));
+   } else if (kind == Kind::ArtifactMutationRequested && profile_ == "live-screen" && event->compiled_index == 0) {
+    auto layout = process.Inspect({"layout"});
+    const auto box = inspected_control(layout, "live.crop.rectangle").at("visible").get<InspectorRect>();
+    const auto image = inspected_control(layout, "live.crop.image").at("css");
+    for (const bool ctrl : {false, true}) {
+     layout = inspect_wheel(process, working.path() / "crop-wheel.json", int(box[0] + box[2] / 2), int(box[1] + box[3] / 2), -96, ctrl);
+     REQUIRE(inspected_control(layout, "live.crop.rectangle").at("visible") == box);
+     REQUIRE(inspected_control(layout, "live.crop.image").at("css") == image);
+    }
+    REQUIRE(process.command_explore(static_cast<std::uint8_t>(Command::ArtifactMutationReady)));
+   } else if (kind == Kind::ArtifactMutationRequested && profile_ == "live-screen" && event->compiled_index == 1) {
+    arm_timerfd(deadline.get(), kWaylandWorkDeadline, "packaged crop strip interactions");
+    apply_single_screen_crop(process);
+    arm_timerfd(deadline.get(), kWaylandInteractionDeadline, "native crop draft confirmation");
+    REQUIRE(process.command_explore(static_cast<std::uint8_t>(Command::ArtifactMutationReady)));
    } else if (kind == Kind::ArtifactMutationRequested && screen_) {
-    REQUIRE(event->compiled_index == 0);
+    REQUIRE(event->compiled_index == (profile_ == "live-screen" ? 2 : 0));
     if (profile_ == "live-screen-permission") {
      REQUIRE(screen_->wait_for(backend::media::capture::test_support::PortalStep::Start));
     } else {
@@ -1413,6 +1779,14 @@ void WaylandSession::RunWorkflows() {
     REQUIRE(process.command_explore(static_cast<std::uint8_t>(Command::ArtifactMutationReady)));
    } else if (kind == Kind::Settled) {
     REQUIRE_FALSE(frontend_settled_);
+    if (profile_ == "live-screen" && timing_remounts < 2) {
+     REQUIRE_FALSE(preparing_remount);
+     const auto mark = inspect_script(process, working.path() / "timing-mark.js", "return sessionStorage.getItem('mmltk.acceptance.ttd.reload');");
+     REQUIRE(mark == (timing_remounts == 0 ? "average-off" : "compact-off"));
+     preparing_remount = true;
+     REQUIRE(process.command_explore(static_cast<std::uint8_t>(Command::RestartFrontend)));
+     continue;
+    }
     frontend_settled_ = true;
    } else if (kind == Kind::Failed) {
     INFO(process.frontend_failure());
@@ -1539,7 +1913,7 @@ void WaylandSession::RunWorkflows() {
                              "narrow", "chart_legend", "chart_pan", "chart_retained_expanded", "chart_retained_back", "chart_retained_hidden", "chart_retained_revealed", "chart_retained_navigation",
                              "chart_tile_0", "chart_tile_1", "chart_tile_2", "chart_tile_3", "chart_tile_4", "chart_expanded", "chart_aspect_0", "chart_aspect_1", "chart_aspect_2", "chart_aspect_3",
                              "chart_aspect_4", "chart_aspect_5", "chart_wheel_grid_0", "chart_wheel_grid_1", "chart_wheel_grid_2", "chart_wheel_grid_3", "chart_wheel_grid_4", "chart_wheel_grid_5",
-                             "chart_wheel_expanded_0", "chart_wheel_expanded_1", "chart_wheel_expanded_2", "chart_wheel_expanded_3", "chart_wheel_expanded_4", "chart_wheel_expanded_5",
+                             "chart_wheel_trusted_0", "chart_wheel_trusted_1", "chart_wheel_expanded_0", "chart_wheel_expanded_1", "chart_wheel_expanded_2", "chart_wheel_expanded_3", "chart_wheel_expanded_4", "chart_wheel_expanded_5",
                              "performance_chart_0", "performance_chart_1", "all_chart_tile_0", "all_chart_tile_1", "all_chart_tile_2", "all_chart_tile_3", "all_chart_tile_4", "all_chart_tile_5",
                              "all_chart_tile_6", "all_chart_tile_7", "all_chart_tile_8"
                             }));
@@ -1632,12 +2006,35 @@ void WaylandSession::RunWorkflows() {
    check_inspected_columns(layout, false);
    const auto image_width = inspected_control(layout, "workflow.visual.workspace").at("bounds").at(2).get<double>();
    CHECK(std::abs(image_width - inspected_control(layout, "workflow.workspace_and_advanced").at("bounds").at(2).get<double>() + 20.0) < 1.0);
+   const auto canvas = inspected_control(layout, "workflow.visual.workspace").at("css");
+   const auto primary = inspected_control(layout, "live.primary").at("visible");
+   REQUIRE_FALSE(primary.is_null());
+   for (const auto target : {"live.crop.strip", "live.masks", "live.secondary.scroll"}) {
+    const auto lower = inspected_control(layout, target).at("css");
+    CHECK(lower[1].get<double>() >= canvas[1].get<double>() + canvas[3].get<double>() - 1);
+   }
+   check_compact_timing(layout);
+   if (width == 1500) check_retained_live_wheel(process, working.path(), layout);
    capture_inspected_window(process, "ui-redesign/live-width-" + std::to_string(width));
    if (width == 1020 || width == 1500) {
     for (const auto id : {"navigation.train", "navigation.validate", "navigation.predict", "navigation.export", "navigation.annotate", "navigation.explore", "navigation.live"}) {
      layout = process.Inspect({"click", "--id", id});
      if (std::string_view(id) != "navigation.explore") layout = process.Inspect({"scroll", "--x", "12", "--y", "180", "--dy", "-50000"});
      check_inspected_columns(layout, std::string_view(id) == "navigation.explore");
+     const std::string_view page = std::string_view(id).substr(std::string_view{"navigation."}.size());
+     if (page == "train" || page == "validate" || page == "predict" || page == "export") {
+      const auto primary = inspected_control(layout, std::string{page} + ".primary").at("css").get<InspectorRect>();
+      const auto& nodes = layout.at("nodes");
+      const auto below = std::ranges::find_if(nodes, [&](const auto& node) {
+       return page == "train" ? node.at("id") == "train.dataset.options"
+                              : node.at("kind") == "text" && node.at("text") == "Deployment";
+      });
+      REQUIRE(below != nodes.end());
+      const auto box = below->at("css").get<InspectorRect>();
+      CHECK(box[1] >= primary[1] + primary[3] - 1);
+      CHECK(box[0] >= primary[0] - 1);
+      CHECK(box[0] + box[2] <= primary[0] + primary[2] + 1);
+     }
      capture_inspected_window(process, std::string{"ui-redesign/"} + id + "-" + std::to_string(width));
      if (width == 1020 && std::string_view(id) == "navigation.annotate") check_icon_tooltip(process, working.path(), layout);
     }
@@ -1645,6 +2042,7 @@ void WaylandSession::RunWorkflows() {
    if (width == 1500) {
     process.Inspect({"click", "--id", "navigation.train"});
     process.Inspect({"scroll", "--x", "12", "--y", "180", "--dy", "-50000"});
+    check_model_title(process, working.path(), process.Inspect({"layout"}));
     capture_inspected_window(process, "ui-redesign/model-controls-light");
     process.Inspect({"click", "--id", "navigation.settings"});
     process.Inspect({"click", "--id", "settings.dark_mode"});
@@ -1657,8 +2055,20 @@ void WaylandSession::RunWorkflows() {
     process.Inspect({"click", "--id", "navigation.live"});
    }
   }
+  const auto settings_file = working.path() / ".mmltk-data" / "gui.json";
+  ArtifactNotifications changes{settings_file, settings_file};
+  layout = reveal_inspected_control(process, process.Inspect({"layout"}), "live.rate.custom");
+  process.Inspect({"type", "--id", "live.rate.custom", "--text", "60000/1001"});
+  process.Inspect({"click", "--id", "live.rate.apply"});
+  await_studio_settings(process, settings_file, changes, deadline.get(), [](const auto& workflows) {
+   return workflows.live.rate_cap.numerator == 60000 && workflows.live.rate_cap.denominator == 1001;
+  });
+  process.Inspect({"click", "--id", "live.rate.source"});
+  await_studio_settings(process, settings_file, changes, deadline.get(), [](const auto& workflows) {
+   return workflows.live.rate_cap.numerator == 0 && workflows.live.rate_cap.denominator == 1;
+  });
   layout = process.Inspect({"click", "--id", "navigation.explore"});
-  check_inspected_explore_order(process, working.path() / ".mmltk-data" / "gui.json", deadline.get());
+  check_inspected_explore_order(process, settings_file, deadline.get());
   process.Inspect({"scroll", "--id", "explore.pane.dataset_details.scroll", "--dy", "3000"});
   layout = process.Inspect({"click", "--id", "explore.details.render.toggle"});
   for (const int width : desktop_widths) {
@@ -1667,20 +2077,24 @@ void WaylandSession::RunWorkflows() {
    CHECK(std::ranges::any_of(layout.at("nodes"), [](const auto& node) { return node.at("text") == "Revision"; }));
    capture_inspected_window(process, "ui-redesign/explore-width-" + std::to_string(width));
   }
+  check_studio_navigation(process, working.path(), initial[1]);
   process.Inspect({"click", "--id", "navigation.live"});
   check_inspected_settings(process, 1020, 340);
   layout = resize_inspected_window(process, initial[0], initial[1]);
   REQUIRE(layout.at("viewport") == initial);
   process.Inspect({"scroll", "--x", "12", "--y", "250", "--dy", "-50000"});
   layout = process.Inspect({"click", "--id", "workflow.visual.workspace"});
-  const auto offset = [](const auto& current) { return inspected_control(current, "application.page.scroll").at("scroll").at(1).template get<double>(); };
-  const auto baseline = offset(layout);
+  const auto offset = [](const auto& current, const char* pane) { return inspected_control(current, pane).at("scroll").at(1).template get<double>(); };
+  const auto baseline = offset(layout, "workflow.setup.scroll");
+  const auto inspector = offset(layout, "workflow.inspector.scroll");
+  const auto center = inspected_control(layout, "workflow.visual.workspace").at("css");
+  const auto pinned = inspected_control(layout, "live.primary").at("visible");
   layout = process.Inspect({"scroll", "--x", "12", "--y", "250", "--dy", "400"});
-  CHECK(offset(layout) > baseline);
-  const auto name = inspected_control(layout, "live.profile.name");
-  const auto dy = static_cast<int>(name.at("css")[1].get<double>() - layout.at("viewport")[1].get<double>() / 2);
-  layout = process.Inspect({"scroll", "--x", "12", "--y", "250", "--dy", std::to_string(dy)});
-  CHECK_FALSE(inspected_control(layout, "live.profile.name").at("visible").is_null());
+  CHECK(offset(layout, "workflow.setup.scroll") > baseline);
+  CHECK(offset(layout, "workflow.inspector.scroll") == inspector);
+  CHECK(inspected_control(layout, "workflow.visual.workspace").at("css") == center);
+  CHECK(inspected_control(layout, "live.primary").at("visible") == pinned);
+  layout = reveal_inspected_control(process, std::move(layout), "live.profile.name");
   layout = process.Inspect({"type", "--id", "live.profile.name", "--text", "Inspector fixture"});
   CHECK(std::ranges::any_of(layout.at("nodes"), [](const auto& node) { return node.at("kind") == "focusable" && node.at("focused") == true; }));
   process.Inspect({"highlight", "--id", "live.profile.name"});
@@ -1932,6 +2346,12 @@ void WaylandSession::RunScenario(const std::string& viewer_scenario, const bool 
    CHECK(fault.at("thread").get<pid_t>() > 0);
    CHECK(fault.at("instruction_pointer").get<std::string>().starts_with("0x"));
    CHECK(fault.at("instruction_pointer") != "0x0");
+   const auto ip = std::stoull(fault.at("instruction_pointer").get<std::string>(), nullptr, 16);
+   const auto mapping = fault.at("instruction_mapping").get<std::string>();
+   const auto split = mapping.find('-');
+   REQUIRE(split != std::string::npos);
+   CHECK(std::stoull(mapping.substr(0, split), nullptr, 16) <= ip);
+   CHECK(ip < std::stoull(mapping.substr(split + 1), nullptr, 16));
    CHECK_FALSE(fault.contains("fault_address"));
    CHECK_FALSE(fault.at("memory_map").get<std::string>().empty());
    CHECK(fault.at("memory_map").get<std::string>().size() <= 64U * 1024U);

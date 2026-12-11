@@ -14,8 +14,11 @@ export function install(callback) {
   uninstall();
   request = callback;
   window.mmltkInspector = Object.freeze({
-    layout() {
-      if (pending) return pending.promise;
+    layout({products = false} = {}) {
+      if (pending) {
+        pending.products ||= products;
+        return pending.promise;
+      }
       const id = ++sequence;
       let resolve, reject;
       const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -26,7 +29,7 @@ export function install(callback) {
           reject(new Error(`Iced layout request timed out (${stage})`));
         }
       }, 5000);
-      pending = { id, promise, resolve, reject, timer, stage: 'queued' };
+      pending = { id, products, promise, resolve, reject, timer, stage: 'queued' };
       trace({stage: 'request', id});
       request(id);
       return promise;
@@ -49,7 +52,8 @@ export function observe(id, stage) {
   trace({stage, id, active: pending?.id ?? null});
   if (pending?.id === id) pending.stage = stage;
 }
-export function complete(id, nodes, truncated, scale, revision) {
+export function wantsProducts(id) { return pending?.id === id && pending.products; }
+export function complete(id, nodes, truncated, scale, revision, products) {
   if (pending?.id !== id) return;
   const current = pending;
   pending = undefined;
@@ -58,7 +62,12 @@ export function complete(id, nodes, truncated, scale, revision) {
   if (!canvas) { current.reject(new Error('Iced canvas is unavailable')); return; }
   const rect = canvas.getBoundingClientRect();
   const transform = bounds => bounds && [rect.x + bounds[0] * scale, rect.y + bounds[1] * scale, bounds[2] * scale, bounds[3] * scale];
-  current.resolve({ version: 1, kind: 'iced-operation-tree', revision, scale, truncated,
+  if (products?.slot) {
+    const slot = products.slot;
+    slot.x = rect.x + slot.x * rect.width / canvas.width;
+    slot.y = rect.y + slot.y * rect.height / canvas.height;
+  }
+  current.resolve({ ...(products && {products}), version: 1, kind: 'iced-operation-tree', revision, scale, truncated,
     viewport: [innerWidth, innerHeight], devicePixelRatio, canvas: [rect.x, rect.y, rect.width, rect.height],
     nodes: nodes.map(node => ({ ...node, css: transform(node.bounds), visible: transform(node.visible) })),
   });

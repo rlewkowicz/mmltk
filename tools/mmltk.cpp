@@ -3574,6 +3574,7 @@ public:
  }
  int cancel(int signal_number) {
   cancelling = 1;
+  if (signal_number == SIGTERM) log("wrapper pid=" + std::to_string(getpid()) + " received SIGTERM; cancelling " + mode + " with status 143");
   try {
    if (headless_active) run(timeout({"docker", "stop", "--time", "22", test_run_container}, 25), {.quiet = true});
    if (gui && cleanup_armed)

@@ -136,7 +136,7 @@ struct BrowserAudit final {
   double width = 0.0;
   double height = 0.0;
   [[nodiscard]] bool valid() const noexcept { return width > 0.0 && height > 0.0; }
-  [[nodiscard]] bool contains_compact_inputs(std::span<const Bounds> fields) const;
+  [[nodiscard]] bool contains_compact_inputs(std::span<const Bounds> fields, std::size_t group_size = 0) const;
   [[nodiscard]] bool contains_horizontally(const Bounds& inner, const double tolerance = 1.0) const noexcept { return inner.x >= x - tolerance && inner.x + inner.width <= x + width + tolerance; }
   [[nodiscard]] bool contains(const Bounds& inner, const double tolerance = 1.0) const noexcept {
    return contains_horizontally(inner, tolerance) && inner.y >= y - tolerance && inner.y + inner.height <= y + height + tolerance;

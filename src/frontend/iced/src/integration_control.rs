@@ -19,6 +19,8 @@ pub(crate) use pixel_checks::{report_atlas_draw, sample_boundary_pixels};
 #[cfg(test)]
 pub(crate) use probe::tests::ProbeFixture;
 pub use probe::{ProbeReceipt, ViewerDraw};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use probe::inspected_products;
 pub(crate) use probe::{record_probe_draw, report_surface_draw, report_workspace_fps};
 mod annotation_checks;
 mod annotation_product;
@@ -1515,6 +1517,12 @@ impl Controller {
                 return Err("invalid capacity control identity");
             }
             if receipt.kind == Kind::ArtifactMutationReady {
+                if let Phase::Workflows(workflows::Step::TrustedChartWheel(index)) = self.driver.phase
+                    && receipt.compiledindex == u32::from(index)
+                {
+                    self.driver.phase = Phase::Workflows(workflows::Step::ChartWheelSettle(index, true));
+                    return Ok(());
+                }
                 if let Phase::Workflows(workflows::Step::Review(
                     workflows::live_review::Stage::AwaitWriter(gate),
                 )) = self.driver.phase
@@ -1673,6 +1681,7 @@ impl Controller {
         use crate::generated::IntegrationControlKind as Kind;
         let kind = match self.driver.phase {
             Phase::Disabled => return,
+            Phase::Workflows(workflows::Step::TrustedChartWheel(_)) => Kind::ArtifactMutationRequested,
             Phase::Workflows(workflows::Step::Review(
                 workflows::live_review::Stage::AwaitWriter(_),
             )) => Kind::ArtifactMutationRequested,
@@ -1685,7 +1694,7 @@ impl Controller {
             Phase::Workflows(workflows::Step::Keypoints(
                 workflows::keypoints::Stage::AwaitMutation(_),
             )) => Kind::ArtifactMutationRequested,
-            Phase::Complete => Kind::Settled,
+            Phase::Complete | Phase::Workflows(workflows::Step::Screen(workflows::live_screen::Stage::TimingReload)) => Kind::Settled,
             Phase::Failed => Kind::Failed,
             Phase::AwaitCapacityArm => Kind::CapacityArmRequested,
             Phase::AwaitVisibleReadArm(_) => Kind::VisibleReadArmRequested,
@@ -1715,6 +1724,7 @@ impl Controller {
                 _ => 0,
             },
             compiledindex: match self.driver.phase {
+                Phase::Workflows(workflows::Step::TrustedChartWheel(index)) => u32::from(index),
                 Phase::Workflows(workflows::Step::Review(
                     workflows::live_review::Stage::AwaitWriter(gate),
                 )) => gate.index(&self.driver.viewer_scenario),

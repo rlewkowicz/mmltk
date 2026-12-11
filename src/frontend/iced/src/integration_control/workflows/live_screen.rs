@@ -102,6 +102,8 @@ impl Check {
 pub(crate) enum Stage {
     Page,
     TimingPreferences(u8),
+    TimingCard(bool),
+    TimingReload,
     OpenPresets,
     Preset,
     CustomArtifact,
@@ -120,6 +122,11 @@ pub(crate) enum Stage {
     FixtureReady,
     Reveal(Check),
     Measure(Check),
+    CropWheel(u8),
+    DraftStart,
+    DraftApplied,
+    DraftRestored,
+    DraftReopened,
     Settle(Check),
     Settling(Check),
     Sample(Check),
@@ -132,6 +139,7 @@ pub(crate) enum Stage {
     Center,
     Undo,
     Apply,
+    CropMenu(Check),
     Cancel(Check),
     Leave,
     Return,
@@ -170,6 +178,7 @@ pub(in crate::integration_control) struct State {
     restarted: bool,
     refresh_after: u64,
     after_measurement: Option<Stage>,
+    original_crop: Option<LiveCaptureFacts>,
     retries: u8,
     expected_open: Option<AnnotationOpen>,
     profile_layer: u32,
@@ -215,23 +224,55 @@ impl State {
             Stage::Page => control(widgets, driver, nav(FeatureId::Live)),
             Stage::TimingPreferences(step) if active == FeatureId::Live => {
                 #[cfg(target_arch = "wasm32")]
-                if step > 0 {
-                    let Ok(Some(storage)) = web_sys::window().expect("browser window").local_storage() else {
-                        driver.fail("Packaged acceptance profile does not expose local storage");
+                {
+                    let window = web_sys::window().expect("browser window");
+                    let (Ok(Some(saved)), Ok(Some(session))) = (window.local_storage(), window.session_storage()) else {
+                        driver.fail("Packaged timing preferences require browser storage");
                         return Task::none();
                     };
-                    let (key, expected) = match step {
-                        1 => ("mmltk.live.ttd.average", "false"),
-                        2 => ("mmltk.live.ttd.compact", "false"),
-                        3 => ("mmltk.live.ttd.average", "true"),
-                        _ => ("mmltk.live.ttd.compact", "true"),
+                    const RESUME: &str = "mmltk.acceptance.ttd.reload";
+                    if step == 0 {
+                        match session.get_item(RESUME).ok().flatten().as_deref() {
+                            Some("average-off") => return next(driver, Stage::TimingCard(false)),
+                            Some("compact-off") => return next(driver, Stage::TimingCard(true)),
+                            None => {},
+                            _ => { driver.fail("Unexpected timing preference reload checkpoint"); return Task::none(); }
+                        }
+                    }
+                    let expected = match step {
+                        1 | 6 => Some(("mmltk.live.ttd.average", "false")),
+                        3 | 8 => Some(("mmltk.live.ttd.average", "true")),
+                        4 => Some(("mmltk.live.ttd.compact", "false")),
+                        7 => Some(("mmltk.live.ttd.compact", "true")),
+                        _ => None,
                     };
-                    if storage.get_item(key).ok().flatten().as_deref() != Some(expected) {
+                    if let Some((key, value)) = expected
+                        && saved.get_item(key).ok().flatten().as_deref() != Some(value) {
                         return Task::none();
                     }
+                    if step == 1 || step == 4 {
+                        driver.phase = phase(Stage::TimingReload);
+                        if session.set_item(RESUME, if step == 1 { "average-off" } else { "compact-off" }).is_err() {
+                            driver.fail("Could not save the timing remount checkpoint");
+                        }
+                        return Task::none();
+                    }
+                    if step == 8 {
+                        if saved.get_item("mmltk.live.ttd.compact").ok().flatten().as_deref() != Some("true") {
+                            driver.fail("Final timing preferences did not restore Compact");
+                            return Task::none();
+                        }
+                        if session.remove_item(RESUME).is_err() {
+                            driver.fail("Could not clear the timing preference checkpoint");
+                            return Task::none();
+                        }
+                        return next(driver, Stage::CustomArtifact);
+                    }
                 }
-                if step == 4 { return next(driver, Stage::CustomArtifact); }
-                control(widgets, driver, if step % 2 == 0 { "live.ttd.average" } else { "live.ttd.compact" })
+                control(widgets, driver, if matches!(step, 3 | 6) { "live.ttd.compact" } else { "live.ttd.average" })
+            }
+            Stage::TimingCard(_) if active == FeatureId::Live && live.is_some() && widgets.begin_location() => {
+                widget_ops::locate("live.ttd.details".into(), driver.generation)
             }
             Stage::Return if active == FeatureId::Predict => {
                 control(widgets, driver, nav(FeatureId::Live))
@@ -367,7 +408,7 @@ impl State {
                     Check::Initial
                 }),
             ),
-            Stage::FixtureReady if dma => {
+            Stage::FixtureReady if dma || self.after_measurement.is_some() => {
                 if let Some(after) = self.after_measurement.take() {
                     next(driver, after)
                 } else {
@@ -868,6 +909,58 @@ impl State {
                 let _ = (input, facts, rect);
                 Task::none()
             }
+            Stage::CropWheel(_) if widgets.begin_location() => {
+                let generation = driver.generation;
+                widget_ops::after_presentation(()).then(move |()| widget_ops::locate(RECT.into(), generation))
+            }
+            Stage::DraftStart if model.live_preview_matches() => {
+                let capture = &live.unwrap().capture;
+                if capture.regions.len() != 3 || capture.identity.session != self.session {
+                    driver.fail("Packaged crop strip requires the current three-crop capture");
+                    return Task::none();
+                }
+                self.original_crop = Some(capture.clone());
+                self.after_measurement = Some(Stage::DraftApplied);
+                next(driver, Stage::AwaitFixture(1))
+            }
+            Stage::DraftApplied if model.live_undo_available() => {
+                let original = self.original_crop.as_ref().unwrap();
+                let capture = &live.unwrap().capture;
+                if capture.mode != LiveCaptureMode::Processing
+                    || capture.identity != original.identity
+                    || capture.regions.as_slice() != std::slice::from_ref(&original.defaultcrop)
+                    || capture.committed != original.defaultcrop
+                    || capture.previouscrop.as_ref() != Some(&original.committed)
+                    || capture.previousregions != original.regions
+                {
+                    driver.fail("Native Apply did not confirm the single selected crop and its undo layout");
+                    return Task::none();
+                }
+                control(widgets, driver, "live.crop.undo")
+            }
+            Stage::DraftRestored if model.live_crop_available(LiveCaptureMode::Processing) => {
+                let original = self.original_crop.as_ref().unwrap();
+                let capture = &live.unwrap().capture;
+                if capture.previouscrop.is_some() { return Task::none(); }
+                if capture.identity != original.identity || capture.regions != original.regions
+                    || capture.committed != original.committed
+                {
+                    driver.fail("Native Undo did not restore the original ordered screen regions");
+                    return Task::none();
+                }
+                control(widgets, driver, "live.crop.begin")
+            }
+            Stage::DraftReopened if model.live_preview_matches() => {
+                let original = self.original_crop.take().unwrap();
+                let capture = &live.unwrap().capture;
+                if capture.mode != LiveCaptureMode::Editing || capture.identity != original.identity
+                    || capture.regions != original.regions || capture.committed != original.committed
+                {
+                    driver.fail("Reopened screen draft lost its native restored layout");
+                    return Task::none();
+                }
+                next(driver, Stage::CropMenu(Check::Center))
+            }
             Stage::Begin(_) if model.live_crop_available(LiveCaptureMode::Processing) => {
                 control(widgets, driver, "live.crop.begin")
             }
@@ -905,6 +998,7 @@ impl State {
             Stage::Apply if model.live_crop_available(LiveCaptureMode::Editing) => {
                 control(widgets, driver, "live.crop.apply")
             }
+            Stage::CropMenu(_) if model.live_cancel_available() => control(widgets, driver, "live.crop.select"),
             Stage::Cancel(_) if model.live_cancel_available() => {
                 control(widgets, driver, "live.crop.cancel")
             }
@@ -1026,6 +1120,14 @@ impl State {
         _id: &str,
         bounds: Rectangle,
     ) {
+        if let Stage::TimingCard(detailed) = stage {
+            if _id != "live.ttd.details" || (bounds.width > 0.0 && bounds.height > 0.0) != detailed {
+                driver.fail("Freshly mounted Live timing card did not restore its saved mode");
+            } else {
+                driver.phase = phase(Stage::TimingPreferences(if detailed { 5 } else { 2 }));
+            }
+            return;
+        }
         if bounds.width <= 0.0 || bounds.height <= 0.0 {
             return;
         }
@@ -1033,7 +1135,10 @@ impl State {
         let mut click = true;
         let next = match stage {
             Stage::Page if driver.viewer_scenario == "live-screen" => Stage::TimingPreferences(0),
-            Stage::TimingPreferences(step) => Stage::TimingPreferences(step + 1),
+            Stage::TimingPreferences(step) => {
+                input.width = input.width.min(input.height);
+                Stage::TimingPreferences(step + 1)
+            }
             Stage::Page if driver.viewer_scenario == "live-screen-host" => Stage::OpenPresets,
             Stage::OpenPresets => Stage::Preset,
             Stage::Page
@@ -1096,7 +1201,23 @@ impl State {
             Stage::Measure(check) => {
                 click = false;
                 self.rect = bounds;
-                Stage::Settle(check)
+                if check == Check::Initial && driver.viewer_scenario == "live-screen" {
+                    self.after_measurement = Some(Stage::CropWheel(0));
+                    Stage::AwaitFixture(0)
+                } else { Stage::Settle(check) }
+            }
+            Stage::CropWheel(step) => {
+                click = false;
+                if bounds != self.rect { driver.fail("Wheel moved the fitted screen crop"); return; }
+                if step == 2 {
+                    Stage::Settle(Check::Initial)
+                } else {
+                    #[cfg(target_arch = "wasm32")]
+                    if crate::integration_control::wheel_js(input.center_x().into(), input.center_y().into(), -96.0, step == 1, true) != 1 {
+                        driver.fail("Cannot deliver wheel over fitted screen crop"); return;
+                    }
+                    Stage::CropWheel(step + 1)
+                }
             }
             Stage::Drag(check) => {
                 click = false;
@@ -1162,6 +1283,9 @@ impl State {
                 self.expected[axis] = value as f32;
                 Stage::FieldPending(check)
             }
+            Stage::DraftApplied => Stage::DraftRestored,
+            Stage::DraftRestored => Stage::DraftReopened,
+            Stage::CropMenu(check) => Stage::Cancel(check),
             Stage::Reset(check)
             | Stage::Begin(check)
             | Stage::Cancel(check)
@@ -1295,7 +1419,7 @@ impl State {
         let full = driver.viewer_scenario == "live-screen";
         if driver.viewer_scenario == "live-screen-dma" {
             let measurement = match check {
-                Check::Initial => Some((0, Stage::Cancel(Check::Center))),
+                Check::Initial => Some((0, Stage::CropMenu(Check::Center))),
                 Check::Center => Some((1, Stage::Begin(Check::Reopened))),
                 Check::Native => Some((2, Stage::Engine(Check::Onnx))),
                 Check::Onnx => Some((3, Stage::Engine(Check::TensorRt))),
@@ -1316,7 +1440,8 @@ impl State {
         }
         driver.phase = phase(match check {
             Check::Initial if full => Stage::Reveal(Check::Refreshed),
-            Check::Initial | Check::Refreshed => Stage::Cancel(Check::Center),
+            Check::Refreshed if full => Stage::DraftStart,
+            Check::Initial | Check::Refreshed => Stage::CropMenu(Check::Center),
             Check::Center => Stage::Begin(Check::Reopened),
             Check::Reopened if !full => Stage::Apply,
             Check::Reopened => Stage::Drag(Check::Moved),
@@ -1350,9 +1475,9 @@ impl State {
             Check::Applied if driver.viewer_scenario == "live-screen-dma" => Stage::Enable,
             Check::Applied if !full => Stage::Stop,
             Check::Applied => Stage::Begin(Check::EditingApplied),
-            Check::EditingApplied => Stage::AwaitFixture(0),
+            Check::EditingApplied => Stage::AwaitFixture(2),
             Check::Resized => Stage::Reset(Check::ChangedDraft),
-            Check::ChangedDraft => Stage::Cancel(Check::Cancelled),
+            Check::ChangedDraft => Stage::CropMenu(Check::Cancelled),
             Check::Cancelled => Stage::Begin(Check::Leaving),
             Check::Leaving => Stage::Leave,
             Check::Navigated => Stage::Stop,

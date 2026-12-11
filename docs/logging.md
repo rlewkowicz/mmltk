@@ -160,7 +160,12 @@ adds the crashing thread, signal code, instruction/stack/frame addresses on
 x86-64, and up to 64 KiB of memory mappings. Kernel faults include the fault
 address; externally delivered signals identify the sender instead. The
 `memory_map_complete` flag distinguishes a complete mapping read from a bounded
-or unavailable one. A missing or invalid handoff produces `fault_report_error`.
+or unavailable one. On x86-64, `instruction_mapping` independently retains
+the first 224 bytes of the mapping line containing the instruction pointer.
+The recorder reads at most 8 MiB in 8192 bounded reads to locate that line.
+An unavailable match is null. The owner opens the handoff with nonblocking,
+no-follow flags and validates the acquired regular file against a 400 KiB limit.
+A missing or invalid handoff produces `fault_report_error`.
 
 The minimal Firefox root installs a SIGSEGV handler before the JavaScript
 engine's chained trap handling. On a fatal signal it writes a bounded private
@@ -172,6 +177,16 @@ file cannot be opened, the fault context falls back to stderr. Healthy runs do
 no crash collection or writes. No image/tensor payloads, memory contents or
 routine browser output are retained. A failed record write is included in
 stderr and does not prevent recovery.
+
+A wrapper that receives SIGTERM identifies its own PID and cancellation status
+143 on stderr. The application records its observed shutdown reason in the
+opt-in `shutdown.requested` event. Inspector command failures settle at the
+inspector client and leave the running application under its normal owner.
+Logged Wayland inspector cases append `acceptance.inspector.command` to the
+parent acceptance JSONL. It includes the command arguments, inspector port,
+host PID, retained Firefox PID when available and the command outcome.
+Completed commands include their status. Action sequences include the input
+ticks. An inspector deadline or cancellation has its own outcome.
 
 The surviving process owner stops the crashed browser's remaining process group,
 then asks Presentation to retire its graphics connection before launching one

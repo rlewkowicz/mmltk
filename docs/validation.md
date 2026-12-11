@@ -849,11 +849,27 @@ settles each outstanding callback once. Reopening waits for its submitted Open
 to settle and publish a new gallery frame before pointer selection.
 [Input and callback cases](../src/frontend/iced/tests/integration_control.test.mjs)
 
+The `live-screen` workflow settles two preference checkpoints before starting
+capture. At each checkpoint the parent waits for the native restart acknowledgement
+and reloads the same packaged page. Complementary TTD preference values survive each new component mount.
+The driver observes card mode, operates both checkboxes and restores the defaults.
+In `live-screen-masks`, trusted wheel input over the retained image checks native
+zoom, explicit Fit, browser page scale and the delivered Ctrl flag. The inspector
+also checks the nine compact TTD rows, the model title's hover and clipboard
+content, and repeated Explore-to-Annotation transfers at two desktop widths.
+The same case types a fractional Live rate and checks both saved integers. It
+edits and restores the Explore column count, measures readiness with View options
+open and closed, and scrolls the gallery with plain and Ctrl-wheel input.
+Rendered evidence for these cases is retained under `build/validation/studio-redesign/`.
+
 The recovery lifetime keeps one native host alive across two browser processes,
 verifies their distinct identities and the bounded crash record, then requires
 a healthy requested shutdown. The record must include the root's fault context,
-sender identity for the injected signal, nonzero instruction address, and bounded
-memory mappings even with ordinary diagnostics disabled.
+sender identity for the injected signal, nonzero instruction address, a mapping
+containing that address, and bounded memory mappings even with ordinary diagnostics disabled.
+The desktop entrypoint tests exercise the same recorder with an instruction
+address beyond 64 KiB of preceding mapping lines, including both ends of its
+half-open address range.
 After a quiet-workflow deadline expires, the harness requests one bounded
 frontend failure context through typed acceptance control; the scenario still
 fails. This collects no continuous trace and cannot extend a passing deadline.
@@ -1038,6 +1054,18 @@ per invocation.
 | `live-screen-masks` | A patterned source and known masks produce independently predictable overlay pixels. The profile also holds an analyzed frame, exercises policy and sample review, publishes training segments and verifies clean pixels when Masks is turned off. |
 | `live-screen-permission` | Stop while the desktop holds its Start response closes the pending request and session before a frame is published. |
 | `live-screen-dma` | A GPU producer on the CUDA device's DRM render node renders a 2560 × 1440 XRGB8888 monitor into reusable GBM allocations. It selects a renderable modifier supported by both EGL displays and exports the actual planes. Missing producer capabilities are recorded as skips. A running measurement requires actual DMA-BUF ingress. |
+
+The inspector verifies trusted plain and Ctrl wheel delivery and unchanged
+browser scale within each action batch. The gallery scroll case measures
+available distance with one column in a short window. At each navigation
+width, the driver selects the visible interior of a drawn, ready compiled
+slot and waits for its detail and a newly rendered Annotation document before
+measuring the canvas.
+
+The full screen fixture selects the second crop, removes all three through
+the mounted strip, inspects the empty editor, adds one crop and applies it.
+The driver checks the native single region, committed bounds and previous
+ordered layout, then uses Undo and reopens the restored three-crop draft.
 
 The full workflow samples a changing producer-sequence marker from the rendered
 canvas, waits through buffer reuse, and checks it again before and after restart.

@@ -27,11 +27,11 @@ pub struct Snapshot {
 
 #[cfg(test)]
 impl Snapshot {
-    pub(crate) fn private_field_bounds(&self, id: &str) -> Option<Rectangle> {
+    pub(crate) fn private_field_bounds(&self, id: Option<&str>) -> Option<Rectangle> {
         let node = self
             .nodes
             .iter()
-            .find(|node| node.kind == "text_input" && node.id.as_deref() == Some(id))?;
+            .find(|node| node.kind == "text_input" && node.id.as_deref() == id)?;
         assert!(
             node.text.is_none(),
             "inspection must not expose the field value"
@@ -147,7 +147,7 @@ impl Operation<Snapshot> for Inspect {
     }
 }
 
-pub fn update(message: Message, scale: f32, revision: u64) -> Task<Message> {
+pub fn update(message: Message, scale: f32, revision: u64, model: &crate::view_model::ApplicationModel) -> Task<Message> {
     match message {
         Message::Inspect(id) => {
             #[cfg(target_arch = "wasm32")]
@@ -158,7 +158,7 @@ pub fn update(message: Message, scale: f32, revision: u64) -> Task<Message> {
         Message::Layout(id, snapshot) => {
             #[cfg(target_arch = "wasm32")]
             observe(id, "layout serialization");
-            deliver(id, snapshot, scale, revision);
+            deliver(id, snapshot, scale, revision, model);
             Task::none()
         }
     }
@@ -170,10 +170,12 @@ unsafe extern "C" {
     fn install(callback: &js_sys::Function);
     fn uninstall();
     fn observe(id: u32, stage: &str);
-    fn complete(id: u32, nodes: &js_sys::Array, truncated: bool, scale: f32, revision: &str);
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = wantsProducts)]
+    fn wants_products(id: u32) -> bool;
+    fn complete(id: u32, nodes: &js_sys::Array, truncated: bool, scale: f32, revision: &str, products: wasm_bindgen::JsValue);
 }
 #[cfg(target_arch = "wasm32")]
-fn deliver(id: u32, snapshot: Snapshot, scale: f32, revision: u64) {
+fn deliver(id: u32, snapshot: Snapshot, scale: f32, revision: u64, model: &crate::view_model::ApplicationModel) {
     use wasm_bindgen::JsValue;
     let nodes = js_sys::Array::new();
     for node in snapshot.nodes {
@@ -206,10 +208,13 @@ fn deliver(id: u32, snapshot: Snapshot, scale: f32, revision: u64) {
         );
         nodes.push(&item);
     }
-    complete(id, &nodes, snapshot.truncated, scale, &revision.to_string());
+    let products = if wants_products(id) {
+        crate::integration_control::inspected_products(model).into()
+    } else { JsValue::UNDEFINED };
+    complete(id, &nodes, snapshot.truncated, scale, &revision.to_string(), products);
 }
 #[cfg(not(target_arch = "wasm32"))]
-fn deliver(_id: u32, snapshot: Snapshot, _scale: f32, _revision: u64) {
+fn deliver(_id: u32, snapshot: Snapshot, _scale: f32, _revision: u64, _model: &crate::view_model::ApplicationModel) {
     // The native test build exercises traversal without a browser bridge.
     for node in snapshot.nodes {
         let _ = (
@@ -301,6 +306,7 @@ mod tests {
         assert_eq!(node.visible.unwrap().y, 20.);
         assert_eq!(node.visible.unwrap().height, 70.);
         assert_eq!(operation.translation, Vector::ZERO);
-        drop(update(Message::Inspect(1), 1., 0));
+        let model = crate::view_model::ApplicationModel::default();
+        drop(update(Message::Inspect(1), 1., 0, &model));
     }
 }

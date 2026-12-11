@@ -2,6 +2,7 @@
 #include <signal.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 #include <array>
@@ -91,10 +92,25 @@ int main(const int argc, char* argv[]) {
  const std::string_view mode = mode_text != nullptr ? mode_text : "healthy";
  if (mode == "exit-failure") return 23;
  if (mode == "signal-failure") static_cast<void>(::kill(::getpid(), SIGKILL));
- if (mode == "segfault-once" || mode == "segfault-always") {
+ if (mode.starts_with("segfault-")) {
   const int marker = ::open("segfault-attempt", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
   if (marker >= 0) static_cast<void>(::close(marker));
-  if (marker >= 0 || mode == "segfault-always") { return crash_browser_runtime_fixture(); }
+  if (marker >= 0 || mode == "segfault-always") {
+   const char* path = std::getenv("MMLTK_FIREFOX_FATAL_FILE");
+   if (!path) return 77;
+   if (mode == "segfault-fifo" && ::mkfifo(path, 0600) != 0) return 77;
+   if (mode == "segfault-link") {
+    const auto target = std::string{path} + ".link-target";
+    std::FILE* report = std::fopen(target.c_str(), "wx");
+    if (!report || std::fprintf(report, "{\"event\":\"firefox.fault\",\"process\":%d,\"signal\":%d}", ::getpid(), SIGSEGV) < 0 || std::fclose(report) != 0 ||
+        ::symlink(target.c_str(), path) != 0) return 77;
+   }
+   if (mode == "segfault-malformed" || mode == "segfault-oversized") {
+    const int file = ::open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (file < 0 || ::write(file, "{", 1) != 1 || (mode == "segfault-oversized" && ::ftruncate(file, 401 * 1024) != 0) || ::close(file) != 0) return 77;
+   }
+   return crash_browser_runtime_fixture();
+  }
  }
  if (mode == "request-int" || mode == "request-term") {
   if (::kill(::getppid(), mode == "request-int" ? SIGINT : SIGTERM) != 0) return 76;

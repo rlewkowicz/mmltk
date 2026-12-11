@@ -3556,12 +3556,15 @@ TEST_CASE("training inputs remain compact separated and contained at desktop wid
   changed.back().y = fields.front().y;
   CHECK_FALSE(grid.contains_compact_inputs(changed));
   changed = fields;
+  changed[1].y += 16.0;
+  CHECK_FALSE(grid.contains_compact_inputs(changed));
+  changed = fields;
   changed.front().width = 200.0;
   CHECK_FALSE(grid.contains_compact_inputs(changed));
  };
- // Different label heights keep input baselines independent within a row.
- check({20, 40, 612, 190}, {{{20, 66, 112, 28}, {226, 82, 112, 28}, {432, 66, 112, 28}, {20, 131, 112, 28}, {226, 131, 112, 28}, {432, 147, 112, 28}, {20, 197, 112, 28}}});
- check({20, 40, 818, 125}, {{{20, 66, 112, 28}, {226, 66, 112, 28}, {432, 82, 112, 28}, {638, 66, 112, 28}, {20, 131, 112, 28}, {226, 131, 112, 28}, {432, 131, 112, 28}}});
+ // Each grid keeps wrapped and single-line labels above a common input baseline.
+ check({20, 40, 612, 190}, {{{20, 66, 112, 28}, {226, 66, 112, 28}, {432, 66, 112, 28}, {20, 131, 112, 28}, {226, 131, 112, 28}, {432, 131, 112, 28}, {20, 197, 112, 28}}});
+ check({20, 40, 818, 125}, {{{20, 66, 112, 28}, {226, 66, 112, 28}, {432, 66, 112, 28}, {638, 66, 112, 28}, {20, 131, 112, 28}, {226, 131, 112, 28}, {432, 131, 112, 28}}});
 }
 TEST_CASE("status paragraphs preserve a readable text size and one normal-height line", "[workspace][audit]") {
  for (const auto& [size, normal] : {std::pair{12.0, 12.0}, {13.5, 14.0}, {18.0, 20.0}, {10.0, 10.0}}) {

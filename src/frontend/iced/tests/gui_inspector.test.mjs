@@ -8,11 +8,11 @@ function fixture() {
   let next = 0;
   const source = readFileSync(new URL('../src/gui_inspector.mjs', import.meta.url), 'utf8')
     .replaceAll('export function ', 'function ');
-  const api = runInNewContext(`${source}\n({install, uninstall, complete});`, {
+  const api = runInNewContext(`${source}\n({install, uninstall, complete, wantsProducts});`, {
     window, innerWidth: 1000, innerHeight: 800, devicePixelRatio: 2,
     document: {
       getElementById: () => null,
-      querySelector: () => ({getBoundingClientRect: () => ({x: 10, y: 20, width: 900, height: 700})}),
+      querySelector: () => ({width:1800, height:1400, getBoundingClientRect: () => ({x: 10, y: 20, width: 900, height: 700})}),
     },
     setTimeout: callback => { timers.set(++next, callback); return next; },
     clearTimeout: id => timers.delete(id),
@@ -33,6 +33,19 @@ test('GUI inspector coalesces pending traversals and converts clipping to CSS pi
   assert.equal(f.timers.size, 0);
   f.api.uninstall();
   assert.equal(f.window.mmltkInspector, undefined);
+});
+test('requested draw facts keep exact identities and transform a backed tile to CSS coordinates', async () => {
+  const f = fixture(), requests = [];
+  f.api.install(id => requests.push(id));
+  const layout = f.window.mmltkInspector.layout();
+  assert.equal(f.api.wantsProducts(requests[0]), false);
+  assert.equal(f.window.mmltkInspector.layout({products:true}), layout);
+  assert.equal(f.api.wantsProducts(requests[0]), true);
+  const source = '18446744073709551615';
+  f.api.complete(requests[0], [], false, 1, '5', {slot:{x:40, y:80, source}, epoch:source});
+  const {products} = await layout;
+  assert.deepEqual([products.slot.x, products.slot.y, products.slot.source, products.epoch], [30,60,source,source]);
+  f.api.uninstall();
 });
 test('GUI inspector recovers after timeouts and discards stale completions', async () => {
   const f = fixture(), requests = [];

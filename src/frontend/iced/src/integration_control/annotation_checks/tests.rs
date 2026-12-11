@@ -134,13 +134,13 @@ fn populated_editor_keeps_properties_and_canvas_independent_of_object_count() {
     ))
     .unwrap();
     let mut tree = widget::Tree::empty();
-    for width in [1500.0, 1020.0, 1920.0, 2560.0, 1500.0] {
+    for (width, height) in [(1500.0, 900.0), (1020.0, 740.0), (1920.0, 1080.0), (2560.0, 1440.0), (1500.0, 900.0)] {
         let mut page = component.view(&model, &settings, None, width);
         tree.diff(&mut page);
         let node = page.as_widget_mut().layout(
             &mut tree,
             &renderer,
-            &layout::Limits::new(iced::Size::ZERO, iced::Size::new(width, f32::INFINITY)),
+            &layout::Limits::new(iced::Size::ZERO, iced::Size::new(width, height)),
         );
         let mut bounds = |id: &str| {
             let mut find = FindControl::new(widget::Id::from(id.to_owned()));
@@ -163,7 +163,9 @@ fn populated_editor_keeps_properties_and_canvas_independent_of_object_count() {
         let expected_width = width * crate::view::workflow::WORKSPACE_PORTION
             - 2.0 * crate::view::workflow::CARD_PADDING;
         assert!((canvas.width - expected_width).abs() < 0.01);
-        assert!((canvas.height - expected_width * 9.0 / 16.0).abs() < 0.01);
+        assert!(canvas.height > height * 0.75);
+        assert!(canvas.y + canvas.height <= height);
+        assert!(bounds("annotation.save").is_within(&iced::Rectangle::with_size(iced::Size::new(width, height))));
         let objects = bounds(annotation::OBJECT_LIST_ID);
         assert!(objects.height <= annotation::LIST_MAX_HEIGHT);
         assert!(bounds("annotation.object.49").y >= objects.y + objects.height);

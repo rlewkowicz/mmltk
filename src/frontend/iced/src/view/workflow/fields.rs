@@ -352,6 +352,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wrapped_numeric_labels_share_their_row_input_baseline() {
+        use iced::advanced::{layout, renderer::Headless, widget};
+        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(Default::default(), Some("wgpu"))).unwrap();
+        let mut form: Element<'_, ()> = controls::grid(120.0, 2)
+            .push(labeled_field("Global batch across all selected training devices", text_input("", "32").into()))
+            .push(labeled_field("Epochs", text_input("", "80").into()))
+            .push(labeled_field("Training lanes", text_input("", "2").into()))
+            .into();
+        let mut tree = widget::Tree::new(&form);
+        let bounds = layout::Limits::new(iced::Size::ZERO, iced::Size::new(270.0, 800.0));
+        let node = form.as_widget_mut().layout(&mut tree, &renderer, &bounds);
+        let cells = node.children();
+        assert_eq!(cells.len(), 3);
+        let wrapped = cells[0].children()[0].bounds();
+        let short = cells[1].children()[0].bounds();
+        assert!(wrapped.height > short.height + 8.0);
+        let inputs = cells.iter().map(|cell| {
+            let field = cell.children()[1].bounds();
+            cell.bounds().y + field.y + field.height
+        }).collect::<Vec<_>>();
+        assert!((inputs[0] - inputs[1]).abs() <= 1.0);
+        assert!(inputs[2] > inputs[1] + short.height);
+    }
+
+    #[test]
     fn effective_facts_require_matching_drafts_revisions_and_admitted_generation() {
         use crate::generated::*;
         let mut model = crate::view_model::test_support::bootstrapped();

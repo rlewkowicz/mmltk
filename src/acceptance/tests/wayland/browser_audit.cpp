@@ -759,11 +759,19 @@ bool BrowserAudit::dataset_transitions_complete() const {
  return expanded > 0.0 && dataset_transition_frames.at(52U).back()[2] == 0.0 &&
         std::ranges::any_of(dataset_transition_frames.at(51U), [expanded](const auto& frame) { return frame[2] > 0.0 && frame[2] < expanded; });
 }
-bool BrowserAudit::Bounds::contains_compact_inputs(const std::span<const Bounds> fields) const {
+bool BrowserAudit::Bounds::contains_compact_inputs(const std::span<const Bounds> fields, const std::size_t group_size) const {
  if (!valid() || !std::isfinite(width) || fields.empty()) return false;
  for (std::size_t index = 0; index < fields.size(); ++index) {
   const auto& field = fields[index];
   if (!field.valid() || !contains(field) || field.width < 80.0 || field.width > 112.5) return false;
+  // Controls are measured in declaration order. A return to the first
+  // column starts a row; augmentation sections each have an independent grid.
+  if (index > 0 && (group_size == 0 || index % group_size != 0)) {
+   const auto& previous = fields[index - 1];
+   if (field.x > previous.x + 1.0) {
+    if (std::abs((field.y + field.height) - (previous.y + previous.height)) > 1.0) return false;
+   } else if (field.y < previous.y + previous.height + 3.0) return false;
+  }
   for (const auto& previous : fields.first(index)) {
    const bool separate_rows = field.y >= previous.y + previous.height + 3.0 || previous.y >= field.y + field.height + 3.0;
    const bool separate_columns = field.x >= previous.x + previous.width + 5.0 || previous.x >= field.x + field.width + 5.0;
@@ -2118,10 +2126,10 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
   return true;
  }();
  const bool sidebar_card_placement = std::ranges::all_of(std::array{"Train", "Validate", "Predict", "Export", "Live"}, [&page_bound, &page_prefix](const std::string_view page) {
-  const Bounds* const card = page_bound(page, std::string{page_prefix(page)} + (page == "Live" ? ".card.gpu" : ".card.output"));
+  const Bounds* const card = page_bound(page, std::string{page_prefix(page)} + (page == "Live" ? ".card.tools" : ".card.output"));
   const Bounds* const diagnostics = page_bound(page, "workflow.diagnostics");
   const Bounds* const center = page_bound(page, "workflow.workspace_and_advanced");
-  return card && diagnostics && center && card->valid() && diagnostics->valid() && center->valid() && diagnostics->contains(*card) && std::abs(card->y - diagnostics->y) < 1.0 &&
+  return card && diagnostics && center && card->valid() && diagnostics->valid() && center->valid() && (page == "Live" ? diagnostics->contains_horizontally(*card) : diagnostics->contains(*card)) && std::abs(card->y - diagnostics->y) < 1.0 &&
          std::abs(card->x - diagnostics->x - 10.0) < 1.0 && std::abs(card->width - diagnostics->width + 20.0) < 1.0 && diagnostics->x >= center->x + center->width - 1.0;
  });
  const bool compile_progress_placement = compile_progress.valid() && compile_action.valid() && compile_progress.y + compile_progress.height <= compile_action.y + 1.0 &&
@@ -2157,7 +2165,7 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
   annotation_workspace != nullptr && annotation_diagnostics != nullptr && annotation_setup != nullptr && annotation_center != nullptr && annotation_advanced != nullptr && annotation_save != nullptr &&
   annotation_sidebar.valid() && annotation_timeline.valid() && annotation_operation.valid() && annotation_stop.valid() && annotation_brush.valid() && annotation_tool_control.valid() &&
   annotation_diagnostics->contains_horizontally(annotation_sidebar) && annotation_diagnostics->contains_horizontally(annotation_operation) &&
-  annotation_diagnostics->contains_horizontally(annotation_stop) && annotation_center->contains_horizontally(annotation_brush) && annotation_center->contains_horizontally(annotation_tool_control) &&
+  annotation_diagnostics->contains_horizontally(annotation_stop) && annotation_center->contains_horizontally(annotation_brush) && annotation_setup->contains_horizontally(annotation_tool_control) &&
   annotation_center->contains_horizontally(annotation_timeline) && annotation_setup->contains(*annotation_save) &&
   annotation_advanced->y >= annotation_workspace->y + annotation_workspace->height - 1.0 && std::abs(annotation_setup->width / page_width - 0.19) < 0.002 &&
   std::abs(annotation_center->width / page_width - 0.62) < 0.002 && std::abs(annotation_diagnostics->width / page_width - 0.19) < 0.002 &&
@@ -2188,7 +2196,7 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
  const std::array advanced_training{advanced_fixed[0], advanced_rank_batch, advanced_fixed[3], advanced_effective[0], advanced_train_lanes, advanced_fixed[2], advanced_aggregate_batch};
  const std::array advanced_validation{advanced_fixed[1], advanced_validation_lanes, advanced_effective[1]};
  const std::array advanced_optimizer{advanced_fixed[4], advanced_fixed[5], advanced_fixed[6], advanced_fixed[7]};
- const bool augmentation_composition = advanced_inner.contains_compact_inputs(advanced_augmentation);
+ const bool augmentation_composition = advanced_inner.contains_compact_inputs(advanced_augmentation, 3);
  const bool advanced_composition =
   advanced_container.contains(advanced_training_grid) && advanced_training_grid.contains_compact_inputs(advanced_training) && advanced_inner.contains_compact_inputs(advanced_validation) &&
   advanced_inner.contains_compact_inputs(advanced_optimizer) && advanced_inner.contains_compact_inputs(advanced_match_free) && advanced_inner.contains_compact_inputs(advanced_denoising) &&

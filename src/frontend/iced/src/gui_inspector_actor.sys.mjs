@@ -18,9 +18,27 @@ export class MmltkInspectorChild extends JSWindowActorChild {
     if (this.owner !== data.owner) { this.release(); this.owner = data.owner; }
     const sources = data.actions;
     if (!Array.isArray(sources) || sources.length > 8 || sources.some(s => !Array.isArray(s.actions) || s.actions.length > 10000)) throw new Error("Invalid input action sequences");
+    if (data.verifyWheel === undefined) return this.runActions(sources, data.owner);
+    if (typeof data.verifyWheel !== "boolean") throw new Error("Expected a wheel modifier state");
+    const win = this.contentWindow;
+    const scale = () => [win.innerWidth, win.innerHeight, win.devicePixelRatio, win.visualViewport.scale];
+    const before = scale();
+    let observed = 0, matches = true;
+    const wheel = event => { ++observed; matches &&= event.isTrusted && event.ctrlKey === data.verifyWheel; };
+    win.addEventListener("wheel", wheel, {capture:true, passive:true});
+    try {
+      await this.runActions(sources, data.owner);
+      if (observed !== 1 || !matches) throw new Error("Trusted wheel or held Ctrl state did not match");
+      if (!scale().every((value, index) => value === before[index])) throw new Error("Wheel changed browser scale");
+      return null;
+    } finally {
+      win.removeEventListener("wheel", wheel, true);
+    }
+  }
+  async runActions(sources, owner) {
     const length = Math.max(0, ...sources.map(s => s.actions.length));
     for (let tick = 0; tick < length; ++tick) {
-      if (this.owner !== data.owner) throw new Error("Inspector input was released");
+      if (this.owner !== owner) throw new Error("Inspector input was released");
       let duration = 0;
       for (const source of sources) {
         const action = source.actions[tick];
@@ -33,7 +51,7 @@ export class MmltkInspectorChild extends JSWindowActorChild {
         else if (source.type === "wheel" && action.type === "scroll") {
           const {x, y} = this.position(action);
           if (![action.deltaX, action.deltaY].every(Number.isFinite)) throw new Error("Wheel deltas must be finite");
-          this.contentWindow.windowUtils.sendWheelEvent(x, y, action.deltaX, action.deltaY, 0, 0, 0, 0, 0, 0);
+          this.contentWindow.windowUtils.sendWheelEvent(x, y, action.deltaX, action.deltaY, 0, 0, this.modifiers(), 0, 0, 0);
         } else throw new Error(`Unsupported input source: ${source.type}`);
       }
       // Explicit action durations and render handoffs only; no polling loop.
@@ -95,16 +113,19 @@ export class MmltkInspectorChild extends JSWindowActorChild {
       else throw new Error(`Unsupported pointer action: ${action.type}`);
     }
     const utils = win.windowUtils;
-    const modifiers = (this.keys.has("\uE009") ? utils.MODIFIER_CONTROL : 0)
-      | (this.keys.has("\uE008") ? utils.MODIFIER_SHIFT : 0)
-      | (this.keys.has("\uE00A") ? utils.MODIFIER_ALT : 0)
-      | (this.keys.has("\uE03D") ? utils.MODIFIER_META : 0);
     // Use Gecko's EventUtils path: it supplies real pointer coalescing, focus,
     // hit testing and capture. A constructed PointerEvent has no coalesced
     // movement samples, which makes Winit discard its cursor movement.
     win.synthesizeMouseEvent(type, this.pointer.x, this.pointer.y, {
-      identifier: utils.DEFAULT_MOUSE_POINTER_ID, button, buttons: this.pointer.buttons, modifiers,
+      identifier: utils.DEFAULT_MOUSE_POINTER_ID, button, buttons: this.pointer.buttons, modifiers: this.modifiers(),
     }, {toWindow: true});
+  }
+  modifiers() {
+    const utils = this.contentWindow.windowUtils;
+    return (this.keys.has("\uE009") ? utils.MODIFIER_CONTROL : 0)
+      | (this.keys.has("\uE008") ? utils.MODIFIER_SHIFT : 0)
+      | (this.keys.has("\uE00A") ? utils.MODIFIER_ALT : 0)
+      | (this.keys.has("\uE03D") ? utils.MODIFIER_META : 0);
   }
   keyAction(action) {
     const win = this.contentWindow;

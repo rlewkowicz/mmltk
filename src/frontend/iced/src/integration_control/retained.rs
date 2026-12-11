@@ -1399,10 +1399,10 @@ impl State {
                     revision: snapshot.revision,
                     frame_revision: snapshot.frame.revision,
                 };
-                widgets.arm(driver, EXPLORE_AUGMENTATION_TOGGLE)
+                widgets.arm_gallery_option(driver, EXPLORE_AUGMENTATION_TOGGLE)
             }
             Phase::ExploreAugmentationToggle { .. } => {
-                widgets.arm(driver, EXPLORE_AUGMENTATION_TOGGLE)
+                widgets.arm_gallery_option(driver, EXPLORE_AUGMENTATION_TOGGLE)
             }
             Phase::AwaitExploreAugmentationToggle {
                 revision,
@@ -2921,7 +2921,7 @@ impl State {
                     }
                 }
             }
-            Phase::AtlasOverlay(index) => widgets.arm(driver, overlay_control(index, false)),
+            Phase::AtlasOverlay(index) => widgets.arm_gallery_option(driver, overlay_control(index, false)),
             Phase::AwaitAtlasOverlay(index) => {
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();

@@ -1429,9 +1429,12 @@ export function mmltkIntegrationWheel(x, y, delta = -96, control = false, pixels
   const rect = canvas.getBoundingClientRect();
   integrationMicrotask(() => {
     // Iced receives wheel deltas separately from its retained cursor/modifier state.
-    canvas.dispatchEvent(integrationPointer(rect, x, y, 'pointermove', 0));
     try {
-      if (control) integrationKey(canvas, 'keydown', 'Control', 'ControlLeft', true, false);
+      if (control) {
+        canvas.dispatchEvent(integrationPointer(rect, x, 1, 'pointermove', 0));
+        integrationKey(canvas, 'keydown', 'Control', 'ControlLeft', true, false);
+      }
+      canvas.dispatchEvent(integrationPointer(rect, x, y, 'pointermove', 0));
       canvas.dispatchEvent(new WheelEvent('wheel', {
         bubbles: true,
         cancelable: true,

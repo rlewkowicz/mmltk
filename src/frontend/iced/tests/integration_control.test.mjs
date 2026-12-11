@@ -50,7 +50,7 @@ function canvasFixture(t, diagnostics = false, driver = true) {
   install('performance', {now: () => { allocations.clock++; return 0; }});
   install('dump', line => { lines.push(line); reports.push(JSON.parse(line)); });
   install('PointerEvent', class { constructor(type, fields) { this.type = type; Object.assign(this, fields); } });
-  install('WheelEvent', class { static DOM_DELTA_PIXEL = 0; constructor(type, fields) { this.type = type; Object.assign(this, fields); } });
+  install('WheelEvent', class { static DOM_DELTA_PIXEL = 0; static DOM_DELTA_LINE = 1; constructor(type, fields) { this.type = type; Object.assign(this, fields); } });
   install('KeyboardEvent', class { constructor(type, fields) { this.type = type; Object.assign(this, fields); } });
   install('queueMicrotask', callback => microtasks.push(callback));
   install('requestAnimationFrame', callback => frames.push(callback));
@@ -122,6 +122,53 @@ test('wheel input establishes the target cursor before its pixel delta', t => {
   }
   assert.equal(delivered[1].deltaY, 713);
   assert.equal(delivered[1].deltaMode, WheelEvent.DOM_DELTA_PIXEL);
+  delivered.length = 0;
+  assert.equal(browser.mmltkIntegrationWheel(130, 220, -8, true, false), 1);
+  f.flushMicrotasks();
+  assert.deepEqual(delivered.map(event => event.type), ['pointermove', 'keydown', 'pointermove', 'wheel', 'keyup']);
+  assert.equal(delivered[0].clientY, 1);
+  assert.equal(delivered[1].key, 'Control');
+  assert.deepEqual([delivered[2].clientX, delivered[2].clientY], [130, 220]);
+  assert.equal(delivered[3].ctrlKey, true);
+  assert.equal(delivered[3].deltaMode, WheelEvent.DOM_DELTA_LINE);
+  assert.equal(delivered[4].ctrlKey, false);
+});
+
+test('trusted inspector wheels use the held Gecko modifiers through release', async t => {
+  const f = canvasFixture(t);
+  f.install('JSWindowActorChild', class {});
+  f.install('Ci', {nsITextInputProcessor: {KEY_NON_PRINTABLE_KEY: 1}});
+  const {MmltkInspectorChild} = await import('../src/gui_inspector_actor.sys.mjs');
+  const masks = [], listeners = new Set();
+  let trusted = true;
+  const utils = {MODIFIER_CONTROL: 2, MODIFIER_SHIFT: 1, MODIFIER_ALT: 4, MODIFIER_META: 8,
+    sendWheelEvent(...args) {
+      masks.push(args[6]);
+      for (const wheel of listeners) wheel({isTrusted: trusted, ctrlKey: !!(args[6] & 2)});
+    }};
+  const actor = new MmltkInspectorChild();
+  actor.contentWindow = {windowUtils: utils, KeyboardEvent, requestAnimationFrame: callback => callback(),
+    innerWidth: 1020, innerHeight: 768, devicePixelRatio: 1, visualViewport: {scale: 1},
+    addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn)};
+  actor.owner = 'studio';
+  actor.tip = {keydown() {}, keyup() {}};
+  const wheel = {type: 'scroll', x: 40, y: 20, deltaX: 0, deltaY: -80};
+  const keys = ['\uE009', '\uE008', '\uE00A', '\uE03D'];
+  await actor.receiveMessage({name: 'actions', data: {owner: 'studio', actions: [
+    {type: 'key', actions: [{type: 'pause'}, ...keys.map(value => ({type: 'keyDown', value})),
+      {type: 'keyUp', value: keys[0]}]},
+    {type: 'wheel', actions: Array(6).fill(wheel)},
+  ]}});
+  await actor.receiveMessage({name: 'release', data: {owner: 'studio'}});
+  await actor.receiveMessage({name: 'actions', data: {owner: 'studio', actions: [{type: 'wheel', actions: [wheel]}]}});
+  assert.deepEqual(masks, [0, 2, 3, 7, 15, 13, 0]);
+  const verify = () => actor.receiveMessage({name:'actions', data:{owner:'studio', verifyWheel:false,
+    actions:[{type:'wheel', actions:[wheel]}]}});
+  await verify();
+  assert.equal(listeners.size, 0);
+  trusted = false;
+  await assert.rejects(verify(), /Trusted wheel/);
+  assert.equal(listeners.size, 0);
 });
 
 test('ordinary execution constructs neither owner and schedules no input or probe work', t => {

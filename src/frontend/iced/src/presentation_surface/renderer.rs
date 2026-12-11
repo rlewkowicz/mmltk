@@ -4001,13 +4001,17 @@ mod tests {
         draw_shader(&mut renderer, &program, &tree, resized);
         assert!(has_live_read(replacement.frame.unwrap()));
         motion(&program, &mut tree, resized, position, 92.0, 40.0);
+        let scroll = Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: 500.0 },
+        });
+        let _ = program.update(tree.state.downcast_mut(), &scroll, resized, mouse::Cursor::Available(position));
+        draw_shader(&mut renderer, &program, &tree, resized);
+        motion(&program, &mut tree, resized, position, 92.0, 40.0);
         for event in [
             Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
                 iced::keyboard::Modifiers::CTRL,
             )),
-            Event::Mouse(mouse::Event::WheelScrolled {
-                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: 500.0 },
-            }),
+            scroll,
             Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
                 iced::keyboard::Modifiers::empty(),
             )),

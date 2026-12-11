@@ -192,6 +192,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                     message,
                     app.settings.applied_scale(),
                     app.interaction_revision,
+                    &app.model,
                 )
                 .map(Message::Inspector)
             } else {

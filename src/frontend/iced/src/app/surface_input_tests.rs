@@ -748,6 +748,33 @@ fn shell_routes_activation_to_the_foreground_and_restores_focus() {
     assert_eq!(shell.focused(&app), [Some(widget::Id::new(chooser))]);
 }
 
+#[test]
+fn dismissing_presets_preserves_the_next_click_in_the_same_window_batch() {
+    use crate::view::{router, train};
+    let chooser = model_card::chooser_id(FeatureId::Train);
+    let field = crate::generated::constraint_workflowstraindatasetsourcedir().stable_field_id.to_string();
+    for settings in [false, true] {
+        let (mut app, mut shell, _) = fixture(FeatureId::Train);
+        shell.height = 6000.0;
+        shell.click(&mut app, train::dataset::OPTIONS_ID);
+        shell.click(&mut app, chooser);
+        let target = if settings { status::SETTINGS_ID } else { field.as_str() };
+        let point = shell.measured(&app, widget::Id::from(target.to_owned())).target.center();
+        let cursor = mouse::Cursor::Available(point);
+        let messages = shell.events(&mut app, &[
+            (Shell::named_key(Named::Escape, false), mouse::Cursor::Unavailable),
+            (Event::Mouse(mouse::Event::CursorMoved { position: point }), cursor),
+            (Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)), cursor),
+            (Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)), cursor),
+        ]);
+        assert!(messages.iter().any(|m| matches!(m, Message::Workspace(router::Message::Train(train::Message::Model(model_card::Message::DismissPresets))))));
+        assert_eq!(app.settings.is_open(), settings);
+        if !settings { assert_eq!(shell.focused(&app), [Some(widget::Id::from(field.clone()))]); }
+        assert!(!shell.key(&mut app, Named::Space, false).iter().any(|m| matches!(m,
+            Message::Workspace(router::Message::Train(train::Message::Model(model_card::Message::TogglePresets))))));
+    }
+}
+
 fn picker_page(
     mode: crate::generated::FileDialogMode,
     count: usize,
@@ -914,14 +941,14 @@ fn file_picker_rows_keep_identity_and_reveal_through_the_modal_without_scrolling
     picker_changed(&mut shell, &mut app, &dialog);
     let location_bounds = shell
         .inspect(&app)
-        .private_field_bounds("dialog.file.location")
+        .private_field_bounds(Some("dialog.file.location"))
         .unwrap();
     shell.move_to(&mut app, status::TRIGGER_ID);
     assert!(app.status.open);
     assert_eq!(
         shell
             .inspect(&app)
-            .private_field_bounds("dialog.file.location"),
+            .private_field_bounds(Some("dialog.file.location")),
         Some(location_bounds)
     );
     shell.key(&mut app, Named::Escape, false);
@@ -1640,10 +1667,11 @@ fn hover_owns_activation_in_the_same_window_batch_until_latched_closed() {
 
 #[test]
 fn passive_status_retains_anonymous_text_focus_and_named_field_selection() {
-    use crate::view::{live, router};
-    let (mut app, mut shell, _records) = fixture(FeatureId::Live);
-    let apply = shell.bounds(&app, "live.rate.apply");
-    shell.motion(&mut app, iced::Point::new(apply.x - 14.0, apply.center_y()));
+    use crate::view::{annotation, router};
+    let (mut app, mut shell, _records) = fixture(FeatureId::Annotate);
+    shell.height = 4000.0;
+    let field = shell.inspect(&app).private_field_bounds(None).expect("anonymous category field");
+    shell.motion(&mut app, field.center());
     for event in [
         mouse::Event::ButtonPressed(mouse::Button::Left),
         mouse::Event::ButtonReleased(mouse::Button::Left),
@@ -1655,7 +1683,7 @@ fn passive_status_retains_anonymous_text_focus_and_named_field_selection() {
         .type_char(&mut app, '3')
         .into_iter()
         .find_map(|m| match m {
-            Message::Workspace(router::Message::Live(live::Message::CustomRate(value))) => {
+            Message::Workspace(router::Message::Annotation(annotation::Message::Sidebar(annotation::sidebar::Message::CategoryDraftChanged(value)))) => {
                 Some(value)
             }
             _ => None,
@@ -1665,10 +1693,12 @@ fn passive_status_retains_anonymous_text_focus_and_named_field_selection() {
     assert!(app.status.open);
     shell.key(&mut app, Named::Escape, false);
     assert_eq!(shell.focused(&app), [None]);
-    assert!(shell.type_char(&mut app, '2').iter().any(|m| matches!(m, Message::Workspace(router::Message::Live(live::Message::CustomRate(value))) if *value == format!("{before}2"))));
+    assert!(shell.type_char(&mut app, '2').iter().any(|m| matches!(m, Message::Workspace(router::Message::Annotation(annotation::Message::Sidebar(annotation::sidebar::Message::CategoryDraftChanged(value)))) if *value == format!("{before}2"))));
 
+    let (mut app, mut shell, _records) = fixture(FeatureId::Live);
+    shell.reveal(&mut app, "live.profile.name");
     const PROFILE: &str = "live.profile.name";
-    let bounds = shell.inspect(&app).private_field_bounds(PROFILE).unwrap();
+    let bounds = shell.inspect(&app).private_field_bounds(Some(PROFILE)).unwrap();
     shell.click(&mut app, PROFILE);
     for c in "abcdef".chars() {
         shell.type_char(&mut app, c);
@@ -1691,7 +1721,7 @@ fn passive_status_retains_anonymous_text_focus_and_named_field_selection() {
     shell.move_to(&mut app, status::TRIGGER_ID);
     assert!(app.status.open);
     assert_eq!(
-        shell.inspect(&app).private_field_bounds(PROFILE),
+        shell.inspect(&app).private_field_bounds(Some(PROFILE)),
         Some(bounds)
     );
     // A delayed edit operation aimed at the background must see no eligible field.
