@@ -23,6 +23,12 @@
 #    include <stdlib.h>  // atoi
 #    include <sys/prctl.h>
 #      include <ucontext.h>
+#    if defined(MOZ_MINIMAL_BROWSER)
+#      include <atomic>
+#      include <fcntl.h>
+#      include <limits.h>
+#      include <sys/syscall.h>
+#    endif
 #endif
 
 
@@ -237,6 +243,149 @@ static void fpehandler(int signum, siginfo_t* si, void* context) {
 }
 #endif
 
+#if defined(LINUX) && defined(MOZ_MINIMAL_BROWSER)
+namespace {
+// Only the root process writes this private profile file. The surviving owner
+// incorporates it into its atomic crash record before removing the profile.
+char sFaultReportPath[PATH_MAX] = {};
+std::atomic_flag sReportingFault = ATOMIC_FLAG_INIT;
+
+class FaultText final {
+ public:
+  void Text(const char* aText) {
+    while (*aText && mSize < sizeof(mBytes)) mBytes[mSize++] = *aText++;
+  }
+  void Number(uint64_t aValue, unsigned aBase = 10) {
+    char digits[32];
+    size_t count = 0;
+    do {
+      digits[count++] = "0123456789abcdef"[aValue % aBase];
+      aValue /= aBase;
+    } while (aValue && count < sizeof(digits));
+    while (count && mSize < sizeof(mBytes)) mBytes[mSize++] = digits[--count];
+  }
+  void Signed(int aValue) {
+    if (aValue < 0) Text("-");
+    Number(aValue < 0 ? -int64_t(aValue) : aValue);
+  }
+  void Address(const char* aName, uintptr_t aValue) {
+    Text(aName);
+    Text("\"0x");
+    Number(aValue, 16);
+    Text("\"");
+  }
+  bool Write(int aFd) const {
+    size_t written = 0;
+    // Raw Linux I/O avoids Firefox's ordinary file-observation machinery.
+    for (unsigned attempt = 0; written < mSize && attempt < 4; ++attempt) {
+      long result = syscall(SYS_write, aFd, mBytes + written, mSize - written);
+      if (result <= 0) return false;
+      written += result;
+    }
+    return written == mSize;
+  }
+  void JsonByte(unsigned char aByte) {
+    if (aByte == '"' || aByte == '\\') {
+      Text("\\");
+    } else if (aByte < 32 || aByte >= 127) {
+      Text("\\u00");
+      char hex[] = {"0123456789abcdef"[aByte >> 4],
+                    "0123456789abcdef"[aByte & 15], 0};
+      Text(hex);
+      return;
+    }
+    char value[] = {char(aByte), 0};
+    Text(value);
+  }
+
+ private:
+  char mBytes[1536];
+  size_t mSize = 0;
+};
+
+void ReportMinimalFault(int aSignal, siginfo_t* aInfo, void* aContext) {
+  struct sigaction terminal = {};
+  terminal.sa_handler = SIG_DFL;
+  sigemptyset(&terminal.sa_mask);
+  sigaction(aSignal, &terminal, nullptr);
+  if (!sReportingFault.test_and_set(std::memory_order_relaxed)) {
+    FaultText header;
+    header.Text("{\"event\":\"firefox.fault\",\"process\":");
+    header.Number(getpid());
+    header.Text(",\"thread\":");
+    header.Number(syscall(SYS_gettid));
+    header.Text(",\"signal\":");
+    header.Number(aSignal);
+    header.Text(",\"signal_code\":");
+    header.Signed(aInfo->si_code);
+    // User-delivered signals carry a sender, not a fault address.
+    if (aInfo->si_code <= 0) {
+      header.Text(",\"sender_process\":");
+      header.Number(aInfo->si_pid);
+    } else {
+      header.Address(",\"fault_address\":", uintptr_t(aInfo->si_addr));
+    }
+#  if defined(__x86_64__)
+    const auto* context = static_cast<const ucontext_t*>(aContext);
+    header.Address(",\"instruction_pointer\":", context->uc_mcontext.gregs[REG_RIP]);
+    header.Address(",\"stack_pointer\":", context->uc_mcontext.gregs[REG_RSP]);
+    header.Address(",\"frame_pointer\":", context->uc_mcontext.gregs[REG_RBP]);
+#  endif
+    header.Text(",\"memory_map\":\"");
+    const int output = syscall(SYS_openat, AT_FDCWD, sFaultReportPath,
+                              O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+                              0600);
+    if (output >= 0) {
+      bool complete = header.Write(output);
+      const int maps = syscall(SYS_openat, AT_FDCWD, "/proc/self/maps",
+                               O_RDONLY | O_CLOEXEC, 0);
+      bool ended = false;
+      // At most 64 KiB of mapping metadata, escaped in bounded stack chunks.
+      // No stack unwinder, allocator, symbol loader, locks or routine probes.
+      for (unsigned chunk = 0; maps >= 0 && complete && chunk < 256; ++chunk) {
+        unsigned char bytes[256];
+        const long count = syscall(SYS_read, maps, bytes, sizeof(bytes));
+        if (count <= 0) {
+          ended = count == 0;
+          break;
+        }
+        FaultText encoded;
+        for (long i = 0; i < count; ++i) encoded.JsonByte(bytes[i]);
+        complete = encoded.Write(output);
+      }
+      if (maps >= 0) syscall(SYS_close, maps);
+      FaultText footer;
+      footer.Text(ended ? "\",\"memory_map_complete\":true}\n"
+                        : "\",\"memory_map_complete\":false}\n");
+      complete = footer.Write(output) && complete;
+      syscall(SYS_close, output);
+      if (!complete) syscall(SYS_unlinkat, AT_FDCWD, sFaultReportPath, 0);
+    } else {
+      // The normal parent report still explains recovery. Retain the fault
+      // context on stderr if the private handoff itself is unavailable.
+      header.Text("\",\"report_unavailable\":true}\n");
+      header.Write(STDERR_FILENO);
+    }
+  }
+  // Preserve signal termination and the owner's existing one-restart policy,
+  // including a user-injected SIGSEGV and calls chained by the Wasm handler.
+  raise(aSignal);
+}
+
+void InstallMinimalFaultReporter() {
+  const char* path = PR_GetEnv("MMLTK_FIREFOX_FATAL_FILE");
+  if (!XRE_IsParentProcess() || !path || !*path ||
+      strlen(path) >= sizeof(sFaultReportPath)) return;
+  memcpy(sFaultReportPath, path, strlen(path) + 1);
+  struct sigaction action = {};
+  action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  action.sa_sigaction = ReportMinimalFault;
+  sigemptyset(&action.sa_mask);
+  sigaction(SIGSEGV, &action, nullptr);
+}
+}  // namespace
+#endif
+
 void InstallSignalHandlers(const char* aProgname) {
 #if defined(CRAWL_STACK_ON_SIGSEGV)
   if (aProgname) {
@@ -264,6 +413,10 @@ void InstallSignalHandlers(const char* aProgname) {
     signal(SIGILL, crap_handler);
     signal(SIGABRT, crap_handler);
   }
+#endif
+
+#if defined(LINUX) && defined(MOZ_MINIMAL_BROWSER)
+  InstallMinimalFaultReporter();
 #endif
 
 #if defined(SA_SIGINFO)

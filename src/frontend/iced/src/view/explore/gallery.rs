@@ -7,13 +7,13 @@ use super::settings_edit;
 use crate::fluent_theme::Element;
 use crate::presentation_surface::Surface;
 use crate::view::settings::{EditSchedule, SettingsModel};
+use crate::view::shared::controls::button;
 use crate::view::shared::status_text;
 use crate::view::shared::status_text::{IntrinsicText, IntrinsicWidth, StatusText};
 use crate::view_model::ApplicationModel;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{
-    button, checkbox, column, container, progress_bar, responsive, row, scrollable, space, stack,
-    text,
+    checkbox, column, container, progress_bar, responsive, row, scrollable, space, stack, text,
 };
 use iced::{Center, Fill, Length, Padding, Size};
 

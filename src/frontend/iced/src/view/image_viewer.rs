@@ -1,7 +1,8 @@
 //! Shared image geometry and controls; source selection and product policy stay local.
 use crate::fluent_theme::Element;
 use crate::presentation_surface::{self, Surface};
-use iced::widget::{button, column, container, opaque, row, space, text};
+use crate::view::shared::controls::button;
+use iced::widget::{column, container, opaque, row, space, text};
 use iced::{Center, Fill, Length, Padding};
 pub fn image<'a, Message: 'a>(
     surface: Surface,
@@ -86,7 +87,7 @@ pub fn panel<'a, Message: Clone + 'a>(
                     .on_press_maybe(annotate)
                     .style(crate::fluent_theme::button_primary),
                 space::horizontal(),
-                text("Wheel to zoom · right-drag to pan")
+                text("Ctrl-wheel to zoom · right-drag to pan")
                     .size(12)
                     .style(crate::fluent_theme::text_secondary),
             ]

@@ -5,8 +5,9 @@ use crate::presentation_surface::{
     self, Surface,
     geometry::{HANDLES, Handle, MOVE},
 };
+use crate::view::shared::controls::button;
 use iced::advanced::{Layout, Renderer as _, Shell, Widget, layout, mouse, renderer, widget};
-use iced::widget::{button, column, text, text_input};
+use iced::widget::{column, text, text_input};
 use iced::{Border, Color, Event, Fill, Length, Rectangle, Size};
 
 const HANDLE_IDS: [&str; 8] = [
@@ -484,8 +485,7 @@ impl Overlay<'_> {
                 shell.capture_event();
             }
             Event::Mouse(
-                mouse::Event::WheelScrolled { .. }
-                | mouse::Event::ButtonPressed(_)
+                mouse::Event::ButtonPressed(_)
                 | mouse::Event::ButtonReleased(_),
             ) if over => shell.capture_event(),
             _ => {}

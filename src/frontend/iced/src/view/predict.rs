@@ -312,7 +312,7 @@ impl Component {
                         )
                         .id("predict.uncertainty")
                     ),
-                crate::view::workflow::fields::numeric_grid()
+                controls::grid(112.0, 2)
                     .push(crate::view::workflow::fields::read_only(
                         "Batch size",
                         "predict.batch_size",

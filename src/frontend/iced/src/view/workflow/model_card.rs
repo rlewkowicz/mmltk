@@ -6,6 +6,7 @@ use iced::widget::{column, container, row, space, text};
 #[derive(Debug, Clone)]
 pub enum Message {
     TogglePresets,
+    DismissPresets,
     PresetSelected(usize),
     BrowseRequested,
     ArtifactSelected { path: String, generation: u64 },
@@ -15,6 +16,7 @@ pub enum Message {
 
 #[derive(Debug, Clone)]
 pub enum Outcome {
+    ChooserDismissed(Option<crate::view::settings::EditSchedule>),
     SettingsEdited(crate::view::settings::EditSchedule),
     ArtifactSelected(crate::view::settings::EditSchedule),
     BrowseRequested(crate::generated::FileDialogTarget),
@@ -59,6 +61,12 @@ impl Component {
                 self.presets_open = !self.presets_open;
                 return Ok(None);
             }
+            Message::DismissPresets => {
+                if !std::mem::take(&mut self.presets_open) {
+                    return Ok(None);
+                }
+                Outcome::ChooserDismissed(None)
+            }
             Message::PresetSelected(index) => {
                 let preset = crate::generated::RFDETR_PRESET_CATALOG
                     .get(index)
@@ -102,7 +110,11 @@ impl Component {
                         ),
                     ],
                 )?;
-                Outcome::SettingsEdited(schedule)
+                if std::mem::take(&mut self.presets_open) {
+                    Outcome::ChooserDismissed(Some(schedule))
+                } else {
+                    Outcome::SettingsEdited(schedule)
+                }
             }
             Message::BrowseRequested => {
                 let draft = settings
@@ -181,7 +193,7 @@ impl<'a> State<'a> {
         &self,
         preset: Option<&crate::generated::PresetCatalogEntry>,
     ) -> String {
-        use crate::generated::{ModelLicense, ModelSelectionOutcome, ModelTask};
+        use crate::generated::{ModelLicense, ModelSelectionOutcome};
         let canonical = self.source == ModelSelectionSource::Canonical;
         let task = if let Some(task) = self.admitted_task {
             Some(task)
@@ -204,11 +216,7 @@ impl<'a> State<'a> {
                 "Custom artifact".into()
             };
         };
-        let task = match task {
-            ModelTask::Detection => "Detection",
-            ModelTask::Segmentation => "Segmentation",
-            ModelTask::Keypoints => "Keypoints",
-        };
+        let task = task_label(task);
         let detail = if canonical {
             let Some(preset) = preset else {
                 return task.into();
@@ -471,6 +479,17 @@ pub const TRAIN_CUSTOM_ID: &str = "train.model.custom_weights";
 pub const TRAIN_STATUS_ID: &str = "train.model.status";
 pub const TRAIN_ACTION_ID: &str = "train.model.action";
 
+fn selector_container_id(workflow: FeatureId) -> &'static str {
+    selector_id(
+        workflow,
+        TRAIN_SELECTOR_ID,
+        "validate.model.selector",
+        "predict.model.selector",
+        "export.model.selector",
+        "live.model.selector",
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StatusTone {
     Neutral,
@@ -655,11 +674,116 @@ pub(crate) const fn chooser_id(workflow: FeatureId) -> &'static str {
     }
 }
 
+pub(crate) fn focus_chooser<M>(workflow: FeatureId) -> iced::Task<M> {
+    use iced::advanced::widget::{Id, Operation, operation};
+
+    struct RestoreChooser {
+        selector: Id,
+        chooser: Id,
+        skip_selector: bool,
+        outside_focused: bool,
+    }
+    impl Operation for RestoreChooser {
+        fn container(&mut self, id: Option<&Id>, _: iced::Rectangle) {
+            self.skip_selector = id == Some(&self.selector);
+        }
+
+        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+            if !std::mem::take(&mut self.skip_selector) && !self.outside_focused {
+                visit(self);
+            }
+        }
+
+        fn focusable(
+            &mut self,
+            _: Option<&Id>,
+            _: iced::Rectangle,
+            state: &mut dyn operation::Focusable,
+        ) {
+            self.outside_focused |= state.is_focused();
+        }
+
+        fn finish(&self) -> operation::Outcome<()> {
+            // A retained control can take focus later in the same input batch.
+            if self.outside_focused {
+                return operation::Outcome::None;
+            }
+            operation::Outcome::Chain(Box::new(operation::scope(
+                self.selector.clone(),
+                operation::focusable::focus(self.chooser.clone()),
+            )))
+        }
+    }
+
+    iced_runtime::task::effect(iced_runtime::Action::widget(RestoreChooser {
+        selector: selector_container_id(workflow).into(),
+        chooser: chooser_id(workflow).into(),
+        skip_selector: false,
+        outside_focused: false,
+    }))
+}
+
 pub(crate) fn preset_id(
     workflow: FeatureId,
     preset: &crate::generated::PresetCatalogEntry,
 ) -> String {
     format!("{}.preset.{}", chooser_id(workflow), preset.presetname)
+}
+
+fn task_label(task: crate::generated::ModelTask) -> &'static str {
+    use crate::generated::ModelTask;
+    match task {
+        ModelTask::Detection => "Detection",
+        ModelTask::Segmentation => "Segmentation",
+        ModelTask::Keypoints => "Keypoints",
+    }
+}
+
+fn preset_catalog<'a>(state: &State<'_>) -> Element<'a, Message> {
+    let workflow = state.workflow;
+    let mut groups = column![].spacing(crate::fluent_theme::CONTROL_GAP);
+    for &task in crate::generated::MODEL_TASK_VALUES {
+        let mut entries = crate::generated::RFDETR_PRESET_CATALOG
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.task == task)
+            .peekable();
+        if entries.peek().is_none() {
+            continue;
+        }
+        let choices = entries.map(|(index, entry)| {
+            let selected = state.source == ModelSelectionSource::Canonical
+                && state.preset.as_deref() == Some(entry.presetname.as_ref());
+            controls::selected_cell(
+                preset_id(workflow, entry),
+                text(entry.displayname.as_ref()),
+                selected,
+                state.settings_enabled.then_some(Message::PresetSelected(index)),
+            )
+            .into()
+        });
+        groups = groups.push(crate::view::shared::card_section(
+            task_label(task),
+            crate::view::shared::CardHeading::H3,
+            controls::grid(154.0, 2).extend(choices),
+        ));
+    }
+    let id = selector_id(
+        workflow,
+        TRAIN_PRESETS_ID,
+        "validate.model.presets",
+        "predict.model.presets",
+        "export.model.presets",
+        "live.model.presets",
+    );
+    iced::widget::scrollable(groups.padding(iced::Padding {
+        right: 12.0,
+        ..iced::Padding::ZERO
+    }))
+    .id(id)
+    .height(Fill)
+    .width(Fill)
+    .into()
 }
 
 fn shared_selector<'a>(state: &State<'_>, open: bool) -> Element<'a, Message> {
@@ -682,24 +806,22 @@ fn shared_selector<'a>(state: &State<'_>, open: bool) -> Element<'a, Message> {
             .unwrap_or(&state.artifact)
     };
     let summary = state.task_summary(selected);
-    let actions = controls::grid(112.0, 2)
-        .push(
-            controls::action_cell(
-                if open {
-                    "Hide presets"
-                } else {
-                    "Choose preset"
-                },
-                Some(Message::TogglePresets),
-            )
-            .id(chooser_id(workflow)),
-        )
+    let chooser_label = if open { "Hide presets" } else { "Choose preset" };
+    let chooser = controls::action_cell(chooser_label, Some(Message::TogglePresets))
+        .id(chooser_id(workflow));
+    let chooser = crate::view::shared::tooltip::passive(
+        chooser,
+        text(format!("{chooser_label} · {name}")).wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+    )
+    .show_on_focus();
+    let actions = controls::grid(110.0, 2)
+        .push(chooser)
         .push(
             controls::action_cell(
                 if workflow == FeatureId::Live {
-                    "Custom artifact"
+                    "Artifact…"
                 } else {
-                    "Custom Weights"
+                    "Weights…"
                 },
                 state.settings_enabled.then_some(Message::BrowseRequested),
             )
@@ -712,74 +834,6 @@ fn shared_selector<'a>(state: &State<'_>, open: bool) -> Element<'a, Message> {
                 "live.model.custom_weights",
             )),
         );
-    let mut selector = column![status_text(name.to_owned())]
-        .push((!summary.is_empty()).then(|| {
-            text(summary)
-                .size(crate::fluent_theme::SECONDARY_TEXT_SIZE)
-                .style(crate::fluent_theme::text_secondary)
-        }))
-        .push(crate::view::shared::card_section_divider().id(selector_id(
-            workflow,
-            TRAIN_DIVIDER_ID,
-            "validate.model.divider",
-            "predict.model.divider",
-            "export.model.divider",
-            "live.model.divider",
-        )))
-        .push(actions)
-        .spacing(super::FIELD_SPACING);
-    if open {
-        let choices = crate::generated::RFDETR_PRESET_CATALOG
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| {
-                let selected =
-                    canonical && state.preset.as_deref() == Some(entry.presetname.as_ref());
-                controls::action_cell(
-                    text(entry.displayname.as_ref()),
-                    state
-                        .settings_enabled
-                        .then_some(Message::PresetSelected(index)),
-                )
-                .id(preset_id(workflow, entry))
-                .style(if selected {
-                    crate::fluent_theme::button_selected
-                } else {
-                    crate::fluent_theme::button_secondary
-                })
-                .into()
-            });
-        selector = selector.push(container(controls::grid(154.0, 2).extend(choices)).id(
-            selector_id(
-                workflow,
-                TRAIN_PRESETS_ID,
-                "validate.model.presets",
-                "predict.model.presets",
-                "export.model.presets",
-                "live.model.presets",
-            ),
-        ));
-    }
-    crate::view::shared::identified(
-        selector_id(
-            workflow,
-            TRAIN_SELECTOR_ID,
-            "validate.model.selector",
-            "predict.model.selector",
-            "export.model.selector",
-            "live.model.selector",
-        ),
-        selector,
-    )
-}
-
-fn view_with<'a, M: Clone + 'a>(
-    state: State<'a>,
-    presets_open: bool,
-    content: Option<Element<'a, M>>,
-    map: fn(Message) -> M,
-) -> Element<'a, M> {
-    let card_id = stable_id(state.workflow);
     let artifact: Element<'_, Message> = if state.source == ModelSelectionSource::Custom {
         status_text(if state.artifact.is_empty() {
             "No custom model selected".to_owned()
@@ -797,6 +851,56 @@ fn view_with<'a, M: Clone + 'a>(
         artifact,
     )
     .animate_resize();
+    let summary = column![status_text(name.to_owned())]
+        .push((!summary.is_empty()).then(|| {
+            text(summary)
+                .size(crate::fluent_theme::SECONDARY_TEXT_SIZE)
+                .style(crate::fluent_theme::text_secondary)
+        }))
+        .push(artifact)
+        .spacing(super::FIELD_SPACING);
+    // Measure the current card once. Its chooser uses precisely the same area,
+    // so a long catalog cannot move the workflow's execution controls.
+    let base = crate::view::modal::layer(
+        !open,
+        container(summary).width(Fill).center_y(iced::Length::Shrink.min(80.0)),
+    );
+    let mut region = iced::widget::stack![base];
+    if open {
+        region = region.push(
+            container(preset_catalog(state)).width(Fill).height(Fill)
+                .style(|theme: &crate::fluent_theme::Theme| {
+                    iced::widget::container::background(theme.tokens().neutral_background1)
+                }),
+        );
+    }
+    let selector = column![
+        region,
+        crate::view::shared::card_section_divider().id(selector_id(
+            workflow,
+            TRAIN_DIVIDER_ID,
+            "validate.model.divider",
+            "predict.model.divider",
+            "export.model.divider",
+            "live.model.divider",
+        )),
+        actions,
+    ]
+    .spacing(super::FIELD_SPACING);
+    let selector = crate::view::modal::layer(true, selector).on_key_press(move |key, focused| {
+        (open && key == iced::keyboard::key::Named::Escape && focused().is_some())
+            .then_some(Message::DismissPresets)
+    });
+    crate::view::shared::identified(selector_container_id(workflow), selector)
+}
+
+fn view_with<'a, M: Clone + 'a>(
+    state: State<'a>,
+    presets_open: bool,
+    content: Option<Element<'a, M>>,
+    map: fn(Message) -> M,
+) -> Element<'a, M> {
+    let card_id = stable_id(state.workflow);
     let progress: Element<'_, Message> = state.model.map_or_else(
         || status_text("Model state unavailable").size(12).into(),
         |model| {
@@ -820,12 +924,13 @@ fn view_with<'a, M: Clone + 'a>(
         .style(crate::fluent_theme::button_primary)
     };
     let title = card_title(state.workflow);
-    let body = if supported_workflow(state.workflow) {
-        let selector = column![shared_selector(&state, presets_open), artifact];
-        if state.workflow == FeatureId::Live {
-            selector
+    let body: Element<'a, Message> = if supported_workflow(state.workflow) {
+        let selector = shared_selector(&state, presets_open);
+        let details = column![selector];
+        let details = if state.workflow == FeatureId::Live {
+            details
         } else {
-            selector
+            details
                 .push(status(state.model, state.workflow))
                 .push(
                     container(progress)
@@ -845,11 +950,11 @@ fn view_with<'a, M: Clone + 'a>(
                     "live.model.action",
                 )))
         }
-        .spacing(super::FIELD_SPACING)
+        .spacing(super::FIELD_SPACING);
+        details.into()
     } else {
-        column![status_text("Model workflow unavailable")]
+        status_text("Model workflow unavailable").into()
     };
-    let body: Element<'a, Message> = body.into();
     let mut body = column![body.map(map)].spacing(super::FIELD_SPACING);
     if let Some(content) = content {
         body = body.push(content);
@@ -926,24 +1031,7 @@ mod tests {
                 assert_ne!(stable_id(*workflow), stable_id(*other));
                 assert_ne!(artifact_id(*workflow), artifact_id(*other));
                 assert_ne!(progress_id(*workflow), progress_id(*other));
-                assert_ne!(
-                    selector_id(
-                        *workflow,
-                        TRAIN_SELECTOR_ID,
-                        "validate.model.selector",
-                        "predict.model.selector",
-                        "export.model.selector",
-                        "live.model.selector",
-                    ),
-                    selector_id(
-                        *other,
-                        TRAIN_SELECTOR_ID,
-                        "validate.model.selector",
-                        "predict.model.selector",
-                        "export.model.selector",
-                        "live.model.selector",
-                    )
-                );
+                assert_ne!(selector_container_id(*workflow), selector_container_id(*other));
             }
         }
     }

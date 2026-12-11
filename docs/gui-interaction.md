@@ -31,7 +31,7 @@ same proportions as at 1500. The gallery and both sidebars scroll independently.
 [Page canvas](../src/frontend/iced/src/view/mod.rs) · [Workflow columns](../src/frontend/iced/src/view/workflow/mod.rs) · [Explore panes](../src/frontend/iced/src/view/explore.rs)
 
 On Annotate, the left column shows the source, output, document Open and Save
-actions, and object list. Drawing tools, Undo/Redo and Hold sit below the canvas.
+actions, and object list. Drawing tools, Undo/Redo and Hold sit above the canvas.
 Timeline and the held-sample review editor follow in the center. **Object properties**
 on the right shows the class for new objects, applicable shape and mask edits,
 document status and Stop. The object and class lists each scroll within
@@ -77,8 +77,8 @@ ellipsis. Hover to read the full name. To copy it, click the title and press
 Ctrl+A followed by Ctrl+C.
 
 **Choose preset** opens the workflow's catalog in a responsive grid.
-**Hide presets** folds it away. **Custom Weights** opens the file picker
-directly, labeled **Custom artifact** on Live. The chooser state
+**Hide presets** folds it away. **Weights…** opens the file picker
+directly, labeled **Artifact…** on Live. The chooser state
 belongs to each workflow and survives ordinary settings updates. [Model card](../src/frontend/iced/src/view/workflow/model_card.rs) · [Workflow inputs, artifacts and continuation](rfdetr-workflows.md)
 
 | Page | Controls/workspace |
@@ -86,7 +86,13 @@ belongs to each workflow and survives ordinary settings updates. [Model card](..
 | Train | Aspect-selected dashboard and separate live progress; Dataset inference/manual split fields with independent optional test; From scratch and Transfer/Resume; saved Output history; Advanced EMA, augmentation/perceptual, lanes/recipes |
 | Validate | Dataset override or inherited validation split, with metrics and retained previews in a fixed-aspect workspace |
 | Predict | Compiled/image/video sources; image-only RGB resize; threshold/aspect; video Pause/Resume/Stop; batch one, no batch field; source-specific saving disclosures retain choices |
-| Export | Independent ONNX/TensorRT outputs, Deployment settings, weights or floating ONNX input, and an **Advanced ONNX settings** disclosure |
+| Export | Independent ONNX/TensorRT outputs, Deployment settings, weights or floating ONNX input, and an ONNX packaging inspector |
+
+Validate, Predict and Export place their small settings groups beneath GPU in the
+right inspector. Export's opset and simplification controls are directly visible.
+Train retains its larger settings surface below the dashboard: bounded numeric
+fields use responsive grids, encoder/augmentation switches share rows, and
+augmentation groups share two columns where their labels fit.
 
 Train/Validate/Predict hide H2D/NUMA controls while retaining native/generated
 settings; Explore keeps loading controls. An explicit primary action retains
@@ -123,7 +129,7 @@ Older validation records without an identified pass show the phase alone.
 
 Train's **From scratch** checkbox defaults off. When checked, its description is
 **Pretrained base encoder; new RF-DETR detector weights.** Canonical presets stay
-available; Custom Weights remains available to select saved artifacts.
+available; Weights… remains available to select saved artifacts.
 Transfer/Resume remain visible but disabled until a saved artifact is selected.
 The checkbox itself disables while settings or the primary action are busy.
 
@@ -136,7 +142,7 @@ inspection and queued starts. Other workflows retain their existing selection.
 
 Prepared encoder and admitted checkpoint details can show optional source
 provenance. Selecting an existing Output directory chooses its saved session for
-Resume. Custom Weights turns scratch off on selection and offers continuation
+Resume. Weights… turns scratch off on selection and offers continuation
 from the containing run when available; the ordinary inspection/Resume flow
 restores scratch-origin sessions without their original encoder file.
 Native [initialization](rfdetr-workflows.md#training-initialization) and
@@ -342,7 +348,7 @@ Rate labels use up to two decimal places; capture keeps the exact fraction.
 With no advertised source rate, **Source controlled** and the custom cap
 remain available.
 
-In **Pretrained model**, open **Choose preset** or **Custom artifact**, then select
+In **Pretrained model**, open **Choose preset** or **Artifact…**, then select
 **Native**, **ONNX** or **TensorRT** (the default) and turn on **Enable model**.
 ONNX and TensorRT show **Precision** below the engine selector; weights default
 to **FP16**. Changing precision prepares or reuses the corresponding cached
@@ -553,7 +559,7 @@ bodies mounted with stable widget identities, revealing natural-scale layout
 through a top-fixed 200 ms ease-in/out clip. Reversal starts at current height;
 first layout/width changes measure directly; unchanged updates do not restart.
 Nested bodies follow reflow without double animation. Consumers: Dataset choices/
-splits/size/progress, custom weights, Export Advanced, Predict saving and diagnostics
+splits/size/progress, custom weights, Predict saving and diagnostics
 (the latter retains its bottom Show/Hide trigger).
 
 Drawing/input share reveal and scroller clips. Closing disables input immediately,
@@ -563,8 +569,8 @@ report its zero-height layout boundary. Its fields become keyboard and pointer
 targets only within the revealed area. Popups require full reveal and offscreen
 pressed controls still receive release cleanup. Only visible motion redraws.
 
-[Section dividers](../src/frontend/iced/src/view/shared.rs) are centered 1 px lines
-at 75% width in theme outline color, with 4 px above/below (9 px total). Dataset
+[Section dividers](../src/frontend/iced/src/view/shared.rs) are full-width 1 px lines
+in theme outline color, with 4 px above/below (9 px total). Dataset
 places them after the entire benchmark override and after Overwrite, without
 extra boundary spacing; Advanced uses the spacing specified above.
 
@@ -588,23 +594,30 @@ reserved for progress and disclosures. [Status text](../src/frontend/iced/src/vi
 
 ## Shared primary actions
 
-| Workflow | Green idle | Red active |
+| Workflow | Blue enabled idle | Red enabled active |
 | --- | --- | --- |
 | Train | Start Training | Stop Training |
 | Validate | Start Validation | Stop Validation |
 | Predict | Run Predict | Stop Predict |
 | Export | Run Export | Stop Export |
 | Live | Start Live | Stop Live |
-| Annotate | Save Annotations | Green save-only; duplicate save disabled |
+| Annotate | Save Annotations | Save-only; duplicate save disabled |
 
 [Primary action](../src/frontend/iced/src/view/workflow/primary_action.rs) uses
 native activity and accepted preparation/save state; Stop preserves owner policy.
 Train/Validate/Predict/Export retain an empty 10 px card gap in every state;
 progress stays in cards, failures in Status. Active visible buttons animate ten
-blue segments clockwise around the existing white 3 px rounded border, using
-Browse-source blue. Bounds/radius/core remain unchanged. The retained renderer
+light blue segments clockwise in a 2 px band around the 4 px corners.
+Disabled actions use the neutral disabled treatment. The retained renderer
 uses small per-widget uniforms/shared device pipeline, narrow strips/corners,
 no per-frame mesh, native field or polling. Settled/hidden buttons stop redraws.
+
+The shared application button constructor supplies consistent padding; responsive
+action cells center their labels. Selected choices use a pale blue surface and
+blue text, distinct from filled execution actions. Flat panels use compact
+semibold headings and a tinted header. The [design reference](../DESIGN.md)
+records the visual tokens; [theme](../src/frontend/iced/src/fluent_theme.rs)
+and [shared controls](../src/frontend/iced/src/view/shared/controls.rs) own them.
 
 ## Validation workspace and shared viewer
 
@@ -752,7 +765,10 @@ performance claims.
 Integer fields have no increment buttons/wheel mutation; keyboard edit/select/
 paste and bounded arrows remain. [Typed fields](../src/frontend/iced/src/view/workflow/fields.rs)
 retain native signed/unsigned identity/constraints without floating conversion.
-Explore min/max instances are full-width 0–10,000 fields, clamping to each other.
+Numeric inputs use a 112 px width, clamped by their available cell; paths retain
+the full field width. Numeric grids reflow without stretching the input itself.
+Explore min/max instances are paired 0–10,000 fields, clamping to each other;
+first/last compiled indices also share a row where space permits.
 Seeds/index inputs preserve exact u64/range policy. Compiled ranges address
 physical IDs through `slot_count−1`, not eligible `image_count−1`; filters/
 navigation skip holes.

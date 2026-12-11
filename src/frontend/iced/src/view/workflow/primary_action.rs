@@ -4,9 +4,10 @@ mod border;
 use super::{Composition, PRIMARY_ACTION_HEIGHT, Region};
 use crate::fluent_theme::{Element, Theme};
 use crate::generated::FeatureId;
+use crate::view::shared::controls::button;
 use iced::advanced::{Layout, Shell, Widget, layout, mouse, renderer, widget};
-use iced::widget::{button, container, text};
-use iced::{Event, Fill, Font, Length, Rectangle, Size};
+use iced::widget::{container, text};
+use iced::{Event, Fill, Length, Rectangle, Size};
 
 const FRAME_INSET: f32 = 1.0;
 
@@ -78,11 +79,11 @@ pub fn view<'a, Message: Clone + 'a>(
     let active = activity != Activity::Idle;
     let composition = Composition::new(page, 0.0);
     let presentation = Action::new(page, active, start, stop);
+    let enabled = presentation.on_press.is_some();
     let label = text(presentation.label)
-        .font(Font::new("Bitstream Vera Sans").weight(iced::font::Weight::Bold))
-        .size(16)
+        .font(crate::fluent_theme::HEADING_FONT)
         .width(Fill)
-        .height(Fill)
+        .height(Length::Shrink.min(PRIMARY_ACTION_HEIGHT - 2.0 * FRAME_INSET))
         .align_x(iced::Center)
         .align_y(iced::Center);
     let frame_id = composition.stable_id(Region::PrimaryAction);
@@ -106,17 +107,19 @@ pub fn view<'a, Message: Clone + 'a>(
         })
         .padding(0)
         .width(Fill)
-        .height(Fill);
+        .height(Length::Shrink);
     let decorated = Element::new(Decorated {
         child: action.into(),
         active,
+        activity,
+        enabled,
         page,
     });
     let framed = container(decorated)
         .id(frame_id)
         .padding(FRAME_INSET)
         .width(Fill)
-        .height(Length::Fixed(PRIMARY_ACTION_HEIGHT))
+        .height(Length::Shrink)
         .style(crate::fluent_theme::container_primary_frame);
     framed.into()
 }
@@ -147,6 +150,8 @@ impl Animation {
 struct Decorated<'a, Message> {
     child: Element<'a, Message>,
     active: bool,
+    activity: Activity,
+    enabled: bool,
     page: FeatureId,
 }
 impl<Message> Widget<Message, Theme, iced::Renderer> for Decorated<'_, Message> {
@@ -268,12 +273,10 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Decorated<'_, Message> 
             return;
         }
         let state = tree.state.downcast_ref::<Animation>();
-        let Some(iced::Background::Color(blue)) =
-            crate::fluent_theme::button_primary(theme, iced::widget::button::Status::Active)
-                .background
-        else {
-            return;
-        };
+        let blue = theme
+            .tokens()
+            .brand_foreground1
+            .mix(iced::Color::WHITE, 0.6);
         let Some(_clip) = layout
             .bounds()
             .intersection(viewport)
@@ -283,6 +286,25 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Decorated<'_, Message> 
         };
         if reporting {
             use iced::advanced::Renderer as _;
+            let status = if !self.enabled {
+                iced::widget::button::Status::Disabled
+            } else if cursor.is_over(layout.bounds()) {
+                iced::widget::button::Status::Hovered
+            } else {
+                iced::widget::button::Status::Active
+            };
+            let button_style = match self.activity {
+                Activity::Preparing => {
+                    crate::fluent_theme::button_workflow_preparing(theme, status)
+                }
+                Activity::Running if self.page != FeatureId::Annotate => {
+                    crate::fluent_theme::button_workflow_stop(theme, status)
+                }
+                _ => crate::fluent_theme::button_workflow_primary(theme, status),
+            };
+            let Some(iced::Background::Color(core)) = button_style.background else {
+                return;
+            };
             crate::integration_control::primary_action_draw(
                 Composition::new(self.page, 0.0).stable_id(Region::PrimaryAction),
                 label(self.page, self.active),
@@ -294,6 +316,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Decorated<'_, Message> 
                 FRAME_INSET,
                 renderer.scale_factor().unwrap_or(1.0),
                 blue,
+                core,
             );
         }
         if !self.active {

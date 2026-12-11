@@ -21,6 +21,7 @@ where
     padding: f32,
     snap_within_viewport: bool,
     delay: Duration,
+    show_on_focus: bool,
     class: Theme::Class<'a>,
 }
 
@@ -44,6 +45,7 @@ where
             padding: Self::DEFAULT_PADDING,
             snap_within_viewport: true,
             delay: Duration::ZERO,
+            show_on_focus: false,
             class: Theme::default(),
         }
     }
@@ -65,6 +67,12 @@ where
 
         pub fn snap_within_viewport(mut self, snap: bool) -> Self {
         self.snap_within_viewport = snap;
+        self
+    }
+
+    /// Show the same passive overlay while the content has visible keyboard focus.
+    pub fn show_on_focus(mut self) -> Self {
+        self.show_on_focus = true;
         self
     }
 
@@ -131,13 +139,24 @@ where
         if let Event::Mouse(_) | Event::Window(window::Event::RedrawRequested(_)) = event {
             let state = tree.state.downcast_mut::<State>();
             let now = Instant::now();
-            let cursor_position = cursor.position_over(layout.bounds());
+            let visible = layout.bounds().intersection(viewport);
+            let cursor_position = visible.and_then(|bounds| cursor.position_over(bounds));
+            let focus_position = if self.show_on_focus && visible.is_some() {
+                let mut query = VisibleFocus(false);
+                self.content.as_widget_mut().operate(
+                    &mut tree.children[0], layout, renderer, &mut query,
+                );
+                query.0.then(|| layout.bounds().center())
+            } else {
+                None
+            };
+            let cursor_position = cursor_position.or(focus_position);
 
             match (*state, cursor_position) {
                 (State::Idle, Some(cursor_position)) => {
                     if self.delay == Duration::ZERO {
                         *state = State::Open { cursor_position };
-                        shell.invalidate_layout();
+                        shell.invalidate_layout_with(crate::core::shell::Diff::Overlay);
                     } else {
                         *state = State::Hovered { at: now };
                     }
@@ -152,7 +171,7 @@ where
                 }
                 (State::Hovered { .. }, Some(cursor_position)) => {
                     *state = State::Open { cursor_position };
-                    shell.invalidate_layout();
+                    shell.invalidate_layout_with(crate::core::shell::Diff::Overlay);
                 }
                 (
                     State::Open {
@@ -167,8 +186,7 @@ where
                 }
                 (State::Open { .. }, None) => {
                     *state = State::Idle;
-                    shell.invalidate_layout();
-
+                    shell.invalidate_layout_with(crate::core::shell::Diff::Overlay);
                     if !matches!(event, Event::Window(window::Event::RedrawRequested(_)),) {
                         shell.request_redraw();
                     }
@@ -246,7 +264,9 @@ where
             translation,
         );
 
-        let tooltip = if let State::Open { cursor_position } = *state {
+        let tooltip = if let State::Open { cursor_position } = *state
+            && content.is_none()
+        {
             Some(overlay::Element::new(Box::new(Overlay {
                 position: layout.position() + translation,
                 tooltip: &mut self.tooltip,
@@ -326,6 +346,20 @@ enum State {
     Open {
         cursor_position: Point,
     },
+}
+
+struct VisibleFocus(bool);
+
+impl widget::Operation for VisibleFocus {
+    fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) {
+        if !self.0 {
+            visit(self);
+        }
+    }
+
+    fn focusable(&mut self, _: Option<&widget::Id>, _: Rectangle, state: &mut dyn widget::operation::Focusable) {
+        self.0 |= state.is_focus_visible();
+    }
 }
 
 struct Overlay<'a, 'b, Message, Theme, Renderer>
@@ -409,6 +443,12 @@ where
         };
 
         if self.snap_within_viewport {
+            let below = self.position.y + self.content_bounds.height + self.gap;
+            if self.positioning == Position::Top && tooltip_bounds.y < viewport.y
+                && below + tooltip_bounds.height <= viewport.y + viewport.height
+            {
+                tooltip_bounds.y = below;
+            }
             if tooltip_bounds.x < viewport.x {
                 tooltip_bounds.x = viewport.x;
             } else if viewport.x + viewport.width < tooltip_bounds.x + tooltip_bounds.width {

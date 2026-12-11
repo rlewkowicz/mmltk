@@ -106,18 +106,16 @@ where
                 if let Some(diff) = shell.is_layout_invalid() {
                     drop(maybe_overlay);
 
-                    match diff {
-                        shell::Diff::Perform => {
-                            self.root.as_widget_mut().diff(&mut self.state);
-                        }
-                        shell::Diff::Skip => {}
+                    if diff == shell::Diff::Perform {
+                        self.root.as_widget_mut().diff(&mut self.state);
                     }
-
-                    self.base = self.root.as_widget_mut().layout(
-                        &mut self.state,
-                        renderer,
-                        &layout::Limits::new(Size::ZERO, self.bounds),
-                    );
+                    if diff != shell::Diff::Overlay {
+                        self.base = self.root.as_widget_mut().layout(
+                            &mut self.state,
+                            renderer,
+                            &layout::Limits::new(Size::ZERO, self.bounds),
+                        );
+                    }
 
                     maybe_overlay = self
                         .root
@@ -218,18 +216,16 @@ where
                 shell.revalidate_layout(|diff| {
                     has_layout_changed = true;
 
-                    match diff {
-                        shell::Diff::Perform => {
-                            self.root.as_widget_mut().diff(&mut self.state);
-                        }
-                        shell::Diff::Skip => {}
+                    if diff == shell::Diff::Perform {
+                        self.root.as_widget_mut().diff(&mut self.state);
                     }
-
-                    self.base = self.root.as_widget_mut().layout(
-                        &mut self.state,
-                        renderer,
-                        &layout::Limits::new(Size::ZERO, self.bounds),
-                    );
+                    if diff != shell::Diff::Overlay {
+                        self.base = self.root.as_widget_mut().layout(
+                            &mut self.state,
+                            renderer,
+                            &layout::Limits::new(Size::ZERO, self.bounds),
+                        );
+                    }
 
                     if let Some(mut overlay) = self
                         .root
@@ -251,6 +247,8 @@ where
                             layout,
                             interaction,
                         });
+                    } else {
+                        self.overlay = None;
                     }
                 });
 

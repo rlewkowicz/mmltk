@@ -1,9 +1,10 @@
 use crate::fluent_theme::Element;
 use crate::generated::TrainAssignmentKind;
 use crate::view::settings::{EditCadence, EditSchedule, SettingsModel};
+use crate::view::shared::controls::button;
 use crate::view::shared::{CardHeading, card_section};
 use crate::view::workflow::fields;
-use iced::widget::{button, checkbox, column, container, row};
+use iced::widget::{checkbox, column, container, row};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Message {

@@ -8,10 +8,11 @@ use crate::generated::{
     BenchmarkDatasetVariant, CoconutValidation, ImageResizeMode, RgbResizeMethod,
 };
 use crate::view::settings::{EditCadence, EditSchedule, SettingsModel};
+use crate::view::shared::controls::button;
 use crate::view::shared::controls::radio_choice;
 use crate::view::shared::{card_section_divider, disclosure};
 use iced::Fill;
-use iced::widget::{button, checkbox, column, container, row, text};
+use iced::widget::{checkbox, column, container, row, text};
 
 #[derive(Debug, Clone)]
 pub enum Message {

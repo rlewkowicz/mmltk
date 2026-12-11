@@ -50,9 +50,7 @@ impl RetainedChart {
         let controls = self.plot.get_controls_mut();
         controls.clear_scroll_bindings();
         if expanded {
-            controls
-                .bind_scroll(iced::keyboard::Modifiers::NONE, ScrollAction::Zoom)
-                .bind_scroll(iced::keyboard::Modifiers::CTRL, ScrollAction::Zoom);
+            controls.bind_scroll(iced::keyboard::Modifiers::CTRL, ScrollAction::Zoom);
         }
     }
     pub fn prepare(

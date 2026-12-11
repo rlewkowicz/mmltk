@@ -15,13 +15,14 @@ use crate::generated::{
 };
 use crate::generated::{LiveCaptureMode, LiveSource};
 use crate::presentation_surface::{self, Surface};
+use crate::view::shared::controls::button;
 use crate::view::shared::{
     controls::{self, grid},
     status_text,
 };
 use crate::view::workflow::overlay_controls;
 use crate::view_model::{ApplicationModel, LiveDraw};
-use iced::widget::{button, column, container, row};
+use iced::widget::{column, container, row};
 
 pub(crate) const VIDEO_DEVICE_ID: &str = "live.source.video_device";
 
@@ -571,7 +572,7 @@ impl Component {
                         (settings_edit_available && !active && model.live_snapshot.is_some())
                             .then_some(Message::Source(source)),
                     )
-                    .padding(button::DEFAULT_PADDING),
+                    .padding(iced::Padding::from([7, 10])),
                 )
             },
         );
@@ -598,7 +599,7 @@ impl Component {
                 selected,
                 settings_edit_available.then_some(Message::Rate(rate)),
             )
-            .padding(button::DEFAULT_PADDING)
+            .padding(iced::Padding::from([7, 10]))
         };
         let mut rates = grid(95.0, 2).push(rate_button(
             "live.rate.source",
@@ -669,7 +670,7 @@ impl Component {
                         draft.is_some_and(|s| s.engine == engine),
                         settings_edit_available.then_some(Message::Engine(engine)),
                     )
-                    .padding(button::DEFAULT_PADDING),
+                    .padding(iced::Padding::from([7, 10])),
                 )
             });
         let mut options = column![

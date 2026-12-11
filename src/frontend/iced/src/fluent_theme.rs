@@ -5,67 +5,108 @@ pub use iced_fluent_theme::Theme;
 pub type Element<'a, Message> = iced::Element<'a, Message, Theme>;
 
 pub fn app_theme(dark_mode: bool) -> Theme {
-    if dark_mode {
+    let mut theme = if dark_mode {
         Theme::dark(None)
     } else {
         Theme::light(None)
-    }
+    };
+    let color = |light: u32, dark: u32| {
+        let rgb = if dark_mode { dark } else { light };
+        iced::Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+    };
+    let tokens = match &mut theme {
+        Theme::Light(tokens) | Theme::Dark(tokens) => tokens,
+    };
+    let foreground = color(0x24313d, 0xe4e9ed);
+    let secondary = color(0x56616b, 0xadbac6);
+    let surface = color(0xf8f8f5, 0x202a34);
+    let hover = color(0xecefeb, 0x2c3946);
+    let pressed = color(0xdce2e3, 0x354657);
+    let selection = color(0xdde8ee, 0x293f53);
+    let outline = color(0xb7bfc2, 0x4a5865);
+    let accent = color(0x2b5c83, 0xa4cbed);
+    tokens.neutral_foreground1 = foreground;
+    tokens.neutral_foreground1_hover = foreground;
+    tokens.neutral_foreground1_pressed = foreground;
+    tokens.neutral_foreground1_selected = foreground;
+    tokens.neutral_foreground2 = secondary;
+    tokens.neutral_foreground2_hover = foreground;
+    tokens.neutral_foreground2_pressed = foreground;
+    tokens.neutral_foreground2_selected = accent;
+    tokens.neutral_foreground3 = secondary;
+    tokens.neutral_foreground4 = secondary;
+    tokens.neutral_foreground_disabled = color(0x707b83, 0x8d9ba8);
+    tokens.neutral_background1 = surface;
+    tokens.neutral_background1_hover = hover;
+    tokens.neutral_background1_pressed = pressed;
+    tokens.neutral_background1_selected = selection;
+    tokens.neutral_background2 = color(0xe9eae6, 0x171e26);
+    tokens.neutral_background3 = color(0xdde2e2, 0x19232e);
+    tokens.neutral_background4 = tokens.neutral_background2;
+    tokens.neutral_background5 = hover;
+    tokens.neutral_background_disabled = color(0xe8ebe8, 0x26313c);
+    tokens.neutral_stroke1 = outline;
+    tokens.neutral_stroke1_hover = color(0x7e909b, 0x8195a6);
+    tokens.neutral_stroke1_pressed = accent;
+    tokens.neutral_stroke1_selected = accent;
+    tokens.neutral_stroke2 = outline;
+    tokens.neutral_stroke_disabled = outline.scale_alpha(0.5);
+    tokens.neutral_stroke_accessible = color(0x73828d, 0x8295a6);
+    tokens.neutral_stroke_accessible_hover = accent;
+    tokens.neutral_stroke_accessible_pressed = accent;
+    tokens.neutral_stroke_accessible_selected = color(0x7696ab, 0x587e9a);
+    tokens.brand_background = color(0x35668c, 0x386a91);
+    tokens.brand_background_hover = color(0x2b587c, 0x427ba5);
+    tokens.brand_background_pressed = color(0x234a69, 0x305c7f);
+    tokens.brand_background_selected = tokens.brand_background;
+    tokens.brand_background2 = selection;
+    tokens.brand_background2_hover = hover;
+    tokens.brand_background2_pressed = pressed;
+    tokens.brand_foreground1 = accent;
+    tokens.brand_foreground2 = accent;
+    tokens.brand_stroke1 = accent;
+    tokens.brand_stroke2 = accent;
+    tokens.compound_brand_background = tokens.brand_background;
+    tokens.compound_brand_background_hover = tokens.brand_background_hover;
+    tokens.compound_brand_background_pressed = tokens.brand_background_pressed;
+    tokens.compound_brand_foreground1 = accent;
+    tokens.compound_brand_stroke = accent;
+    tokens.neutral_foreground_on_brand = Color::WHITE;
+    tokens.subtle_background_hover = hover;
+    tokens.subtle_background_pressed = pressed;
+    tokens.subtle_background_selected = selection;
+    tokens.stroke_focus2 = accent;
+    theme
 }
+
+pub const HEADING_FONT: iced::Font = iced_fluent_theme::font::SEMIBOLD;
+pub const CONTROL_RADIUS: f32 = 4.0;
+pub const ACTIVE_BORDER_WIDTH: f32 = 2.0;
 
 pub fn button_primary(
     theme: &Theme,
     status: iced::widget::button::Status,
 ) -> iced::widget::button::Style {
     let mut style = iced_fluent_theme::button::rounded::primary(theme, status);
-    if status != iced::widget::button::Status::Disabled {
-        style.border.color = Color::WHITE;
-        style.border.width = 1.0;
-        style.shadow = Shadow {
-            color: Color::from_rgba8(0xd3, 0xd3, 0xd3, 0.72),
-            offset: Vector::new(0.0, 1.0),
-            blur_radius: 2.0,
-        };
+    style.border.radius = CONTROL_RADIUS.into();
+    if status == iced::widget::button::Status::Disabled {
+        style.border.color = theme.tokens().neutral_stroke_accessible;
     }
     style
 }
 
 pub fn button_workflow_primary(
-    _theme: &Theme,
+    theme: &Theme,
     status: iced::widget::button::Status,
 ) -> iced::widget::button::Style {
-    let green = Color::from_rgb8(0x00, 0xc8, 0x53);
-    let background = match status {
-        iced::widget::button::Status::Hovered => green.mix(Color::WHITE, 0.14),
-        iced::widget::button::Status::Pressed => green.mix(Color::BLACK, 0.16),
-        iced::widget::button::Status::Active | iced::widget::button::Status::Disabled => green,
-    };
-    iced::widget::button::Style {
-        background: Some(background.into()),
-        text_color: Color::WHITE,
-        border: Border {
-            color: Color::WHITE,
-            width: 3.0,
-            radius: 10.0.into(),
-        },
-        ..Default::default()
-    }
+    button_primary(theme, status)
 }
 
 pub fn button_workflow_stop(
     theme: &Theme,
     status: iced::widget::button::Status,
 ) -> iced::widget::button::Style {
-    let mut style = button_workflow_primary(theme, status);
-    style.background = button_danger(
-        theme,
-        if status == iced::widget::button::Status::Disabled {
-            iced::widget::button::Status::Active
-        } else {
-            status
-        },
-    )
-    .background;
-    style
+    button_danger(theme, status)
 }
 
 pub fn button_workflow_preparing(
@@ -96,6 +137,19 @@ pub fn button_secondary(
     iced_fluent_theme::button::rounded::secondary(theme, status)
 }
 
+pub fn button_navigation(
+    theme: &Theme,
+    status: iced::widget::button::Status,
+) -> iced::widget::button::Style {
+    let mut style = button_secondary(theme, status);
+    style.border.color = Color::TRANSPARENT;
+    if status == iced::widget::button::Status::Active {
+        style.background = Some(Color::TRANSPARENT.into());
+        style.text_color = theme.tokens().neutral_foreground2;
+    }
+    style
+}
+
 pub fn button_selected(
     theme: &Theme,
     status: iced::widget::button::Status,
@@ -111,8 +165,6 @@ pub fn button_selected(
         background: Some(background.into()),
         text_color: if status == iced::widget::button::Status::Disabled {
             tokens.neutral_foreground_disabled
-        } else if theme.is_dark() {
-            tokens.brand_foreground1.mix(Color::WHITE, 0.30)
         } else {
             tokens.brand_foreground1
         },
@@ -143,9 +195,17 @@ pub fn button_danger(
     };
     iced::widget::button::Style {
         background: Some(background.into()),
-        text_color: Color::WHITE,
+        text_color: if status == iced::widget::button::Status::Disabled {
+            tokens.neutral_foreground_disabled
+        } else {
+            Color::WHITE
+        },
         border: Border {
-            color: background,
+            color: if status == iced::widget::button::Status::Disabled {
+                tokens.neutral_stroke_accessible
+            } else {
+                background
+            },
             width: 1.0,
             radius: iced_fluent_theme::border_radius::MEDIUM,
         },
@@ -162,13 +222,7 @@ pub fn container_shell(theme: &Theme) -> iced::widget::container::Style {
 }
 
 pub fn container_card(theme: &Theme) -> iced::widget::container::Style {
-    let mut style = container_bordered_box(theme);
-    style.shadow = Shadow {
-        color: Color::BLACK.scale_alpha(if theme.is_dark() { 0.24 } else { 0.10 }),
-        offset: Vector::new(0.0, 1.0),
-        blur_radius: 3.0,
-    };
-    style
+    container_bordered_box(theme)
 }
 
 pub fn container_bordered_box(theme: &Theme) -> iced::widget::container::Style {
@@ -192,26 +246,15 @@ pub fn container_sidebar(theme: &Theme) -> iced::widget::container::Style {
 }
 
 pub fn container_header_shadow(theme: &Theme) -> iced::widget::container::Style {
-    let mut style = container_header(theme);
-    style.shadow = Shadow {
-        color: Color::BLACK.scale_alpha(0.16),
-        offset: Vector::new(0.0, 2.0),
-        blur_radius: 2.0,
-    };
-    style
+    container_header(theme)
 }
 
 pub fn container_primary_frame(_theme: &Theme) -> iced::widget::container::Style {
     iced::widget::container::Style {
         border: Border {
-            color: Color::from_rgba8(0xd3, 0xd3, 0xd3, 0.5),
-            width: 1.0,
-            radius: 11.0.into(),
-        },
-        shadow: Shadow {
-            color: Color::BLACK.scale_alpha(0.18),
-            offset: Vector::new(0.0, 2.0),
-            blur_radius: 2.0,
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: (CONTROL_RADIUS + 1.0).into(),
         },
         ..Default::default()
     }
@@ -233,6 +276,7 @@ pub fn container_header(theme: &Theme) -> iced::widget::container::Style {
 
 pub fn container_modal(theme: &Theme) -> iced::widget::container::Style {
     let mut style = container_card(theme);
+    style.border.width = 0.0;
     style.shadow = Shadow {
         color: Color::from_rgba(0.0, 0.0, 0.0, 0.30),
         offset: Vector::new(0.0, 8.0),
@@ -267,7 +311,11 @@ pub fn checkbox_benchmark(
     theme: &Theme,
     status: iced::widget::checkbox::Status,
 ) -> iced::widget::checkbox::Style {
-    const PURPLE: Color = Color::from_rgb8(0x8a, 0x2b, 0xe2);
+    let accent = if theme.is_dark() {
+        Color::from_rgb8(0xc5, 0xa0, 0xed)
+    } else {
+        Color::from_rgb8(0x8a, 0x2b, 0xe2)
+    };
     let (is_checked, disabled, hovered) = match status {
         iced::widget::checkbox::Status::Active { is_checked } => (is_checked, false, false),
         iced::widget::checkbox::Status::Hovered { is_checked } => (is_checked, false, true),
@@ -275,17 +323,28 @@ pub fn checkbox_benchmark(
     };
     let mut style = iced_fluent_theme::checkbox::default(theme, status);
     let purple = if disabled {
-        PURPLE.mix(theme.tokens().neutral_foreground_disabled, 0.55)
+        accent.mix(theme.tokens().neutral_foreground_disabled, 0.55)
     } else if hovered {
-        PURPLE.mix(Color::WHITE, if theme.is_dark() { 0.20 } else { 0.08 })
+        accent.mix(
+            if theme.is_dark() {
+                Color::WHITE
+            } else {
+                Color::BLACK
+            },
+            0.08,
+        )
     } else {
-        PURPLE
+        accent
     };
     style.text_color = Some(purple);
     style.border.color = purple;
     if is_checked {
         style.background = purple.into();
-        style.icon_color = Color::WHITE;
+        style.icon_color = if theme.is_dark() {
+            theme.tokens().neutral_background1
+        } else {
+            Color::WHITE
+        };
     }
     style
 }
@@ -338,10 +397,20 @@ fn fill(background: Color, foreground: Color) -> iced::widget::container::Style 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced::widget::button::Status;
+
+    fn contrast(a: Color, b: Color) -> f32 {
+        let luminance = |color: Color| {
+            let linear = color.into_linear();
+            0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+        };
+        let a = luminance(a);
+        let b = luminance(b);
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
 
     #[test]
-    fn workflow_stop_preserves_geometry_and_danger_interaction_in_both_themes() {
-        use iced::widget::button::Status;
+    fn workflow_states_preserve_geometry_and_distinct_admission_in_both_themes() {
         for dark in [false, true] {
             let theme = app_theme(dark);
             for status in [
@@ -353,33 +422,25 @@ mod tests {
                 let idle = button_workflow_primary(&theme, status);
                 let stop = button_workflow_stop(&theme, status);
                 let preparing = button_workflow_preparing(&theme, status);
-                assert_eq!(preparing.border.width, stop.border.width);
-                assert_eq!(preparing.border.radius, stop.border.radius);
-                assert_eq!(preparing.shadow, stop.shadow);
-                assert_eq!(
-                    preparing.text_color,
-                    theme.tokens().status_warning_foreground2
-                );
-                assert_ne!(preparing.background, stop.background);
-                assert_eq!(stop.border, idle.border);
-                assert_eq!(stop.shadow, idle.shadow);
-                assert_eq!(stop.text_color, Color::WHITE);
-                assert_eq!(
-                    stop.background,
-                    button_danger(
-                        &theme,
-                        if status == Status::Disabled {
-                            Status::Active
-                        } else {
-                            status
-                        }
-                    )
-                    .background
-                );
+                for style in [idle, stop, preparing] {
+                    assert_eq!(style.border.width, 1.0);
+                    assert_eq!(style.border.radius.top_left, CONTROL_RADIUS);
+                    assert_eq!(style.shadow, Shadow::default());
+                }
+                assert_eq!(stop, button_danger(&theme, status));
+                if status != Status::Disabled {
+                    assert_ne!(idle.background, stop.background);
+                    assert_ne!(preparing.background, stop.background);
+                }
             }
+            assert_ne!(
+                button_workflow_primary(&theme, Status::Active).background,
+                button_workflow_primary(&theme, Status::Disabled).background
+            );
             let frame = container_primary_frame(&theme);
-            assert_eq!(frame.border.width, 1.0);
-            assert_eq!(frame.border.radius.top_left, 11.0);
+            assert_eq!(frame.border.width, 0.0);
+            assert_eq!(frame.border.radius.top_left, CONTROL_RADIUS + 1.0);
+            assert_eq!(frame.shadow, Shadow::default());
         }
     }
 
@@ -390,114 +451,72 @@ mod tests {
     }
 
     #[test]
-    fn light_and_dark_styles_match_the_exact_fluent_product_treatment() {
+    fn studio_panels_and_controls_preserve_hierarchy_and_readable_text() {
         for dark in [false, true] {
             let theme = app_theme(dark);
+            let tokens = theme.tokens();
             let facts = conformance(&theme);
             assert_eq!(facts.dark, dark);
             assert_eq!(facts.navigation_border, 1.0);
             assert_eq!(facts.card_border, 1.0);
             assert_eq!(facts.primary_border, 1.0);
             assert!(facts.resolved);
-
-            let selected = button_selected(&theme, iced::widget::button::Status::Active);
+            let selected = button_selected(&theme, Status::Active);
             assert_eq!(
                 selected.background,
-                Some(theme.tokens().neutral_background1_selected.into())
+                Some(tokens.neutral_background1_selected.into())
             );
-            assert_eq!(
-                selected.text_color,
-                if dark {
-                    theme.tokens().brand_foreground1.mix(Color::WHITE, 0.30)
-                } else {
-                    theme.tokens().brand_foreground1
+            assert_eq!(selected.text_color, tokens.brand_foreground1);
+            assert_ne!(
+                selected.background,
+                button_primary(&theme, Status::Active).background
+            );
+            for status in [Status::Active, Status::Hovered, Status::Pressed] {
+                for style in [
+                    button_primary(&theme, status),
+                    button_secondary(&theme, status),
+                    button_selected(&theme, status),
+                ] {
+                    let Some(iced::Background::Color(background)) = style.background else {
+                        panic!("opaque control");
+                    };
+                    assert!(
+                        contrast(style.text_color, background) >= 4.5,
+                        "dark={dark} status={status:?}"
+                    );
                 }
-            );
-            assert_eq!(
-                selected.border.color,
-                theme.tokens().neutral_stroke_accessible_selected
-            );
-            let workflow_primary =
-                button_workflow_primary(&theme, iced::widget::button::Status::Active);
-            assert_eq!(workflow_primary.border.width, 3.0);
-            assert_eq!(workflow_primary.border.radius.top_left, 10.0);
-            assert_eq!(
-                workflow_primary.background,
-                Some(Color::from_rgb8(0x00, 0xc8, 0x53).into())
-            );
-            assert_eq!(container_primary_frame(&theme).shadow.blur_radius, 2.0);
+            }
+            for background in [
+                tokens.neutral_background1,
+                tokens.neutral_background2,
+                tokens.neutral_background3,
+            ] {
+                assert!(contrast(tokens.neutral_foreground1, background) >= 4.5);
+                assert!(contrast(tokens.neutral_foreground2, background) >= 4.5);
+            }
+            let card = container_card(&theme);
+            assert_eq!(card.background, Some(tokens.neutral_background1.into()));
+            assert_eq!(card.border.color, tokens.neutral_stroke1);
+            assert_eq!(card.shadow, Shadow::default());
+            assert_eq!(container_header_shadow(&theme).shadow, Shadow::default());
+            assert_eq!(container_modal(&theme).border.width, 0.0);
             let benchmark = checkbox_benchmark(
                 &theme,
                 iced::widget::checkbox::Status::Active { is_checked: true },
             );
-            assert_eq!(
-                benchmark.text_color,
-                Some(Color::from_rgb8(0x8a, 0x2b, 0xe2))
-            );
-            assert_eq!(benchmark.border.color, Color::from_rgb8(0x8a, 0x2b, 0xe2));
-            assert_eq!(
-                benchmark.background,
-                Color::from_rgb8(0x8a, 0x2b, 0xe2).into()
-            );
-            assert_eq!(benchmark.icon_color, Color::WHITE);
+            assert!(contrast(benchmark.text_color.unwrap(), tokens.neutral_background1) >= 4.5);
+            let iced::Background::Color(background) = benchmark.background else {
+                panic!("solid checkbox background")
+            };
+            assert!(contrast(benchmark.icon_color, background) >= 4.5);
             assert_eq!(
                 text_success(&theme).color,
-                Some(theme.tokens().status_success_foreground1)
+                Some(tokens.status_success_foreground1)
             );
             assert_eq!(
                 text_warning(&theme).color,
-                Some(theme.tokens().status_warning_foreground1)
+                Some(tokens.status_warning_foreground1)
             );
-            assert_eq!(
-                selected.border.radius,
-                iced_fluent_theme::border_radius::MEDIUM
-            );
-            let primary = button_primary(&theme, iced::widget::button::Status::Active);
-            assert_eq!(primary.border.color, Color::WHITE);
-            assert_eq!(primary.border.width, 1.0);
-            assert_eq!(
-                primary.shadow.color,
-                Color::from_rgba8(0xd3, 0xd3, 0xd3, 0.72)
-            );
-            assert_eq!(primary.shadow.offset, Vector::new(0.0, 1.0));
-            assert_eq!(primary.shadow.blur_radius, 2.0);
-            let card = container_card(&theme);
-            assert_eq!(
-                card.background,
-                Some(theme.tokens().neutral_background1.into())
-            );
-            assert_eq!(card.border.color, theme.tokens().neutral_stroke1);
-            assert_eq!(card.border.radius, iced_fluent_theme::border_radius::MEDIUM);
-            assert_eq!(card.shadow.offset, Vector::new(0.0, 1.0));
-            assert_eq!(card.shadow.blur_radius, 3.0);
-            assert_eq!(
-                card.shadow.color,
-                Color::BLACK.scale_alpha(if dark { 0.24 } else { 0.10 })
-            );
-            let header = container_header_shadow(&theme);
-            assert_eq!(
-                header.background,
-                Some(theme.tokens().neutral_background3.into())
-            );
-            assert_eq!(header.shadow.offset, Vector::new(0.0, 2.0));
-            assert_eq!(header.shadow.blur_radius, 2.0);
-            assert_eq!(header.shadow.color, Color::BLACK.scale_alpha(0.16));
-            let primary = button_workflow_primary(&theme, iced::widget::button::Status::Active);
-            assert_eq!(
-                primary.background,
-                Some(Color::from_rgb8(0x00, 0xc8, 0x53).into())
-            );
-            assert_eq!(primary.text_color, Color::WHITE);
-            assert_eq!(primary.border.color, Color::WHITE);
-            assert_eq!(primary.border.width, 3.0);
-            assert_eq!(primary.border.radius, iced::border::Radius::new(10.0));
-            let outer = container_primary_frame(&theme);
-            assert_eq!(outer.border.color, Color::from_rgba8(0xd3, 0xd3, 0xd3, 0.5));
-            assert_eq!(outer.border.width, 1.0);
-            assert_eq!(outer.border.radius.top_left, 11.0);
-            assert_eq!(outer.shadow.offset, Vector::new(0.0, 2.0));
-            assert_eq!(outer.shadow.blur_radius, 2.0);
-            assert_eq!(outer.shadow.color, Color::BLACK.scale_alpha(0.18));
         }
     }
 }
@@ -513,7 +532,7 @@ pub fn card_section_divider(theme: &Theme) -> iced::widget::rule::Style {
     iced::widget::rule::Style {
         color: container_card(theme).border.color,
         radius: 0.0.into(),
-        fill_mode: iced::widget::rule::FillMode::Percent(75.0),
+        fill_mode: iced::widget::rule::FillMode::Full,
         snap: false,
     }
 }

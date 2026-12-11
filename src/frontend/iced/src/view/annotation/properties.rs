@@ -4,13 +4,14 @@ use crate::generated::{
     AnnotationColorChannel, AnnotationColorRangeMember, AnnotationHandleRole, AnnotationShape,
     AnnotationSplineHandleMode,
 };
+use crate::view::shared::controls::button;
 use crate::view::shared::{
     card,
     controls::{action_cell, grid, selected_cell, toggle_cell},
     status_text,
 };
 use iced::Fill;
-use iced::widget::{button, column, container, row, text, text_input};
+use iced::widget::{column, container, row, text, text_input};
 
 pub(super) fn view<'a>(
     inspector: &'a Component,

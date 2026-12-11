@@ -236,7 +236,7 @@ impl Component {
             "Validation settings",
             "",
             column![
-                crate::view::workflow::fields::numeric_grid()
+                controls::grid(112.0, 2)
                     .push(crate::view::workflow::fields::number_u64(
                         "Batch size",
                         draft.map_or(1, |value| value.request.batchsize),

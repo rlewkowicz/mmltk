@@ -1,7 +1,8 @@
 use super::sidebar::Message;
 use crate::fluent_theme::Element;
 use crate::generated::{self, AnnotationTool};
-use crate::view::shared::controls::{action_cell, grid, selected_cell};
+use crate::view::shared::controls::{grid, icon_action, selected_cell};
+use crate::view::shared::icons::Icon;
 use iced::widget::{column, container, text};
 
 pub(crate) fn tool_id(tool: crate::generated::AnnotationTool) -> String {
@@ -19,10 +20,11 @@ pub(super) fn view<'a>(
         generated::ANNOTATION_TOOL_VALUES
             .iter()
             .copied()
-            .fold(grid(138.0, 5), |tools, tool| {
-                tools.push(selected_cell(
+            .fold(grid(36.0, 9), |tools, tool| {
+                tools.push(icon_action(
                     tool_id(tool),
-                    text(tool_label(tool)),
+                    Icon::Tool(tool),
+                    tool_label(tool),
                     ui.is_some_and(|state| state.editor.tool == tool),
                     (available && ui.is_some_and(|state| tool_available(state, tool)))
                         .then_some(Message::ToolSelected(tool)),
@@ -30,20 +32,18 @@ pub(super) fn view<'a>(
             });
     let history = grid(96.0, 3)
         .push(
-            action_cell(
-                "Undo",
+            icon_action(
+                "annotation.undo", Icon::Undo, "Undo · Ctrl+Z", false,
                 (available && ui.is_some_and(|state| state.canundo))
                     .then_some(Message::UndoRequested),
-            )
-            .id("annotation.undo"),
+            ),
         )
         .push(
-            action_cell(
-                "Redo",
+            icon_action(
+                "annotation.redo", Icon::Redo, "Redo · Ctrl+Shift+Z", false,
                 (available && ui.is_some_and(|state| state.canredo))
                     .then_some(Message::RedoRequested),
-            )
-            .id("annotation.redo"),
+            ),
         )
         .push(selected_cell(
             "annotation.hold",
@@ -77,9 +77,7 @@ pub(super) fn view<'a>(
             ))
             .id("annotation.brush_radius")
         });
-    crate::view::shared::card(
-        "Drawing tools",
-        "",
+    container(
         column![
             tools,
             grid(205.0, 2).push(history).push_maybe(brush),
@@ -87,22 +85,27 @@ pub(super) fn view<'a>(
                 state.editor.tool
             )))
             .size(12)
+            .style(crate::fluent_theme::text_secondary)
         ]
         .spacing(6),
     )
+    .padding(8)
+    .width(iced::Fill)
+    .style(crate::fluent_theme::container_card)
+    .into()
 }
 fn tool_label(tool: crate::generated::AnnotationTool) -> &'static str {
     use crate::generated::AnnotationTool;
     match tool {
-        AnnotationTool::Select => "Select / move",
-        AnnotationTool::Box => "Draw rectangle",
-        AnnotationTool::MaskPaint => "Paint mask",
-        AnnotationTool::MaskErase => "Erase mask",
-        AnnotationTool::MaskFill => "Fill mask region",
-        AnnotationTool::Spline => "Draw spline",
-        AnnotationTool::Point => "Place point",
-        AnnotationTool::Skeleton => "Add skeleton joint",
-        AnnotationTool::ColorSample => "Sample image color",
+        AnnotationTool::Select => "Select · V",
+        AnnotationTool::Box => "Box · B",
+        AnnotationTool::MaskPaint => "Paint · P",
+        AnnotationTool::MaskErase => "Erase · E",
+        AnnotationTool::MaskFill => "Fill mask",
+        AnnotationTool::Spline => "Spline · S",
+        AnnotationTool::Point => "Point · G",
+        AnnotationTool::Skeleton => "Joints · K",
+        AnnotationTool::ColorSample => "Pick color",
     }
 }
 fn tool_available(

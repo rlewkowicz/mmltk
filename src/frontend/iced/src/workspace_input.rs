@@ -105,10 +105,17 @@ impl Capture {
             self.pressed.clear();
             self.inside = false;
             self.last_click = None;
+            self.modifiers = keyboard::Modifiers::default();
         }
         self.binding = Some(binding.clone());
-        if let Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) = event {
-            self.modifiers = *modifiers;
+        match event {
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                self.modifiers = *modifiers;
+            }
+            Event::Window(iced::window::Event::Unfocused) => {
+                self.modifiers = keyboard::Modifiers::default();
+            }
+            _ => {}
         }
         let over = cursor.is_over(bounds);
         let modifiers = self.modifiers;

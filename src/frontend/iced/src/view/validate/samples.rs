@@ -1,9 +1,10 @@
 use crate::fluent_theme::Element;
 use crate::generated::{ValidationOverlays, ValidationSampleIdentity};
 use crate::presentation_surface::{self, Surface};
+use crate::view::shared::controls::button;
 use crate::view::shared::status_text;
 use crate::view::workflow::overlay_controls;
-use iced::widget::{button, checkbox, column, container, row};
+use iced::widget::{checkbox, column, container, row};
 use iced::{Center, Fill};
 
 pub const ATLAS_ID: &str = "validate.samples.atlas";

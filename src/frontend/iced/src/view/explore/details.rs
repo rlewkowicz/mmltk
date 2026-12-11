@@ -137,9 +137,11 @@ pub(super) fn view<'a>(
             .id(super::EXPORT_ID).style(crate::fluent_theme::button_primary))
         .spacing(6);
     if running {
-        export = export
-            .push(rule::horizontal(1))
-            .push(text("Current export").size(18));
+        export = export.push(rule::horizontal(1)).push(
+            text("Current export")
+                .size(14)
+                .font(crate::fluent_theme::HEADING_FONT),
+        );
     }
     if let Some(result) = snapshot.map(|value| &value.datasetexport) {
         use crate::generated::ExploreExportStatus::*;
@@ -192,13 +194,18 @@ pub(super) fn view<'a>(
             value.dataset.classnames.len()
         ))
     });
-    let content = column![text("Selection").size(18), text(selected)]
-        .push(metadata)
-        .push(rule::horizontal(1))
-        .push(overlay_classes)
-        .push(rule::horizontal(1))
-        .push(export)
-        .spacing(6);
+    let content = column![
+        text("Selection")
+            .size(14)
+            .font(crate::fluent_theme::HEADING_FONT),
+        text(selected)
+    ]
+    .push(metadata)
+    .push(rule::horizontal(1))
+    .push(overlay_classes)
+    .push(rule::horizontal(1))
+    .push(export)
+    .spacing(6);
     let mut diagnostics = column![].spacing(4);
     if let Some(value) = snapshot {
         diagnostics = diagnostics

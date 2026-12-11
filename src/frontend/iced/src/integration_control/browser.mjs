@@ -449,14 +449,14 @@ function canvasPixelBounds(canvas, cssBounds, control) {
 export function mmltkIntegrationPrimaryAction(control, label, active, dark, facts) {
   const owner = integrationState;
   if (!owner || !integrationDriver) return 0;
-  if (facts.length !== 14 || !facts.every(Number.isFinite) || facts[2] <= 20 || facts[3] <= 20 || facts[8] <= 0 || facts[13] < 0) return 0;
+  if (facts.length !== 19 || !facts.every(Number.isFinite) || facts[2] <= 20 || facts[3] <= 20 || facts[8] <= 0 || facts[13] < 0 || facts[17] <= facts[18]/2 || facts[18] <= 0) return 0;
   let state = owner.primaryActions.get(control);
   if (!state || state.label !== label || state.active !== active || state.dark !== dark ||
       state.latest[2] !== facts[2] || state.latest[3] !== facts[3] || state.latest[8] !== facts[8] ||
-      state.latest[10] !== facts[10] || state.latest[11] !== facts[11] || state.latest[12] !== facts[12]) {
+      facts.slice(10).some((value,index) => state.latest[10+index] !== value)) {
     if (!state && owner.primaryActions.size === 6) return 0;
     state = {label, active, dark, captures: 0, attempts: 0, phase: undefined,
-      latest: new Float64Array(14), input: owner.primaryInput, request: undefined};
+      latest: new Float64Array(19), input: owner.primaryInput, request: undefined};
     owner.primaryActions.set(control, state);
   }
   // Layout/viewport facts are only an invalidation key, never canvas positions.
@@ -552,23 +552,23 @@ export function mmltkIntegrationPrimaryActionMeasured(control, token, measured, 
         return pixels.data.subarray((iy*pixels.width+ix)*4,(iy*pixels.width+ix)*4+3);
       };
       const core = at(6, h/2);
-      const stop = draw.active && control !== 'annotation.save';
-      const coreCorrect = stop ? core[0] > core[1]+20 && core[0] > core[2]+15 : core[1] > core[0]+60 && core[1] > core[2]+40;
-      const straight = [w-20, h-20], radius = 8.5, arc = Math.PI*radius/2;
+      const coreCorrect = facts.slice(14,17).every((value,index) => Math.abs(core[index]-value*255) <= 12);
+      const corner = facts[17], band = facts[18], halfBand = band/2;
+      const straight = [w-2*corner, h-2*corner], radius = corner-halfBand, arc = Math.PI*radius/2;
       const perimeter = 2*(straight[0]+straight[1])+4*arc;
       const point = distance => {
         for (let side=0; side<4; ++side) {
           const length = straight[side%2];
-          if (distance <= length) return [[10+distance,1.5,0,-1],[w-1.5,10+distance,1,0],[w-10-distance,h-1.5,0,1],[1.5,h-10-distance,-1,0]][side];
+          if (distance <= length) return [[corner+distance,halfBand,0,-1],[w-halfBand,corner+distance,1,0],[w-corner-distance,h-halfBand,0,1],[halfBand,h-corner-distance,-1,0]][side];
           distance -= length;
           if (distance <= arc) {
-            const center = [[w-10,10],[w-10,h-10],[10,h-10],[10,10]][side];
+            const center = [[w-corner,corner],[w-corner,h-corner],[corner,h-corner],[corner,corner]][side];
             const angle = -Math.PI/2+side*Math.PI/2+distance/radius;
             return [center[0]+radius*Math.cos(angle),center[1]+radius*Math.sin(angle),Math.cos(angle),Math.sin(angle)];
           }
           distance -= arc;
         }
-        return [10,1.5,0,-1];
+        return [corner,halfBand,0,-1];
       };
       const samples = 400, ring = [], expected = [red*255,green*255,blue*255];
       let mismatch = 0, compared = 0, bandLeaks = 0;
@@ -1903,7 +1903,7 @@ export function mmltkIntegrationDatasetPixels(key, bounds, dividers, colors, sca
         let first = width, last = -1;
         for (let x = 0; x < width; ++x) if (coverage(x, strongest) > 0.25) { first = Math.min(first, x); last = x; }
         const span = last - first + 1;
-        const matched = Math.abs(span - width * .75) <= 2 && Math.abs(first - (width - span) / 2) <= 1.5 &&
+        const matched = Math.abs(span - width) <= 2 && Math.abs(first - (width - span) / 2) <= 1.5 &&
           Math.abs(stroke - sy * scale) <= .65 && gap <= .12;
         valid &&= matched;
         emit({event: 'integration.dataset_divider_pixels', control: index === 0 ? 'train.dataset.benchmark_divider' : 'train.dataset.dimensions_divider',

@@ -842,7 +842,15 @@ impl App {
         workflow: FeatureId,
         outcome: crate::view::workflow::model_card::Outcome,
     ) -> Task<Message> {
+        let focus = matches!(outcome, crate::view::workflow::model_card::Outcome::ChooserDismissed(_))
+            && self.workspace.active() == workflow && !self.modal_active() && !self.status.open;
+        let focus = if focus {
+            crate::view::workflow::model_card::focus_chooser(workflow)
+        } else {
+            Task::none()
+        };
         match outcome {
+            crate::view::workflow::model_card::Outcome::ChooserDismissed(None) => focus,
             crate::view::workflow::model_card::Outcome::ArtifactSelected(schedule) => {
                 self.model
                     .notices
@@ -866,11 +874,12 @@ impl App {
                 self.advance_start();
                 task
             }
-            crate::view::workflow::model_card::Outcome::SettingsEdited(schedule) => {
+            crate::view::workflow::model_card::Outcome::SettingsEdited(schedule)
+            | crate::view::workflow::model_card::Outcome::ChooserDismissed(Some(schedule)) => {
                 self.model
                     .notices
                     .clear_condition(crate::view_model::notices::Origin::Editor(workflow));
-                self.handle_settings_schedule(schedule)
+                Task::batch([self.handle_settings_schedule(schedule), focus])
             }
             crate::view::workflow::model_card::Outcome::BrowseRequested(target) => {
                 self.open_model_dialog(target);

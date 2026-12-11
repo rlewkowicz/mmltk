@@ -5,6 +5,11 @@ use crate::widget::operation::{self, Operation, Outcome};
 pub trait Focusable {
         fn is_focused(&self) -> bool;
 
+    /// Whether a keyboard focus affordance should be visible.
+    fn is_focus_visible(&self) -> bool {
+        self.is_focused()
+    }
+
         fn focus(&mut self);
 
         fn unfocus(&mut self);

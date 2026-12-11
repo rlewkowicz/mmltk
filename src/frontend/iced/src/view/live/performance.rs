@@ -1,7 +1,7 @@
 use crate::fluent_theme::Element;
 use crate::generated::{LiveSnapshot, LiveSource};
 use crate::view::shared::{card, identified, status_text};
-use iced::widget::{column, text, tooltip};
+use iced::widget::{column, text};
 
 fn duration(ms: f64, samples: u32) -> String {
     if samples == 0 {
@@ -37,7 +37,7 @@ pub(super) fn view<'a, Message: 'a>(snapshot: Option<&LiveSnapshot>) -> Element<
         |ms| format!("Negotiated frame period · {ms:.2} ms"),
     );
     let dropped = metrics.capturedropped + metrics.ingressdropped + metrics.modeldropped;
-    identified("live.card.ttd", tooltip(card(
+    identified("live.card.ttd", crate::view::shared::tooltip::passive(card(
         "TTD",
         "Live pipeline",
         column![
@@ -57,7 +57,7 @@ pub(super) fn view<'a, Message: 'a>(snapshot: Option<&LiveSnapshot>) -> Element<
             status_text("Drops since Start"),
             (metrics.capturesamples == 0).then(|| status_text("Capture timing needs a source timestamp.")),
         ].spacing(6),
-    ), text("FPS measures completed frames over the last 15 completions. Capture and inference overlap, so FPS is independent of total latency. Source → host includes driver delivery. Host → GPU includes scheduling, upload, conversion and completion callback dispatch. Producer ready ends when native pixels and matching analysis are committed. FPS-cap skips are excluded from drops.").width(320), tooltip::Position::Left).style(crate::fluent_theme::container_bordered_box))
+    ), text("FPS measures completed frames over the last 15 completions. Capture and inference overlap, so FPS is independent of total latency. Source → host includes driver delivery. Host → GPU includes scheduling, upload, conversion and completion callback dispatch. Producer ready ends when native pixels and matching analysis are committed. FPS-cap skips are excluded from drops.").width(320)))
 }
 
 #[cfg(test)]

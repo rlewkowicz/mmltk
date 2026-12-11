@@ -1,8 +1,9 @@
 use crate::fluent_theme::Element;
 use crate::presentation_surface::Surface;
+use crate::view::shared::controls::button;
 use crate::view_model::ApplicationModel;
 use iced::Center;
-use iced::widget::{button, checkbox, row, space, text};
+use iced::widget::{checkbox, row, space, text};
 
 #[derive(Debug, Clone)]
 pub enum Message {

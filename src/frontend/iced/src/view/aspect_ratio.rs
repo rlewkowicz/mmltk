@@ -1,5 +1,6 @@
 use crate::fluent_theme::Element;
-use iced::widget::{button, container, row, text};
+use crate::view::shared::controls::button;
+use iced::widget::{container, row, text};
 use iced::{Center, Length};
 
 pub const HEADER_HEIGHT: f32 = 38.0;

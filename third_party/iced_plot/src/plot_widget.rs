@@ -1852,6 +1852,9 @@ fn update_plot_program<const IS_CANVAS: bool>(
             }
             effects.needs_redraw |= state.handle_keyboard_event(keyboard_event, widget, cursor);
         }
+        iced::Event::Window(iced::window::Event::Unfocused) => {
+            state.modifiers = keyboard::Modifiers::default();
+        }
         _ => {}
     }
 

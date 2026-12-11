@@ -1,9 +1,10 @@
 use super::Message;
 use crate::fluent_theme::Element;
 use crate::generated::{ApplicationIntentEndpoint, VideoDeviceAvailability};
+use crate::view::shared::controls::button;
 use crate::view::shared::status_text;
 use crate::view_model::ApplicationModel;
-use iced::widget::{button, checkbox, column, container};
+use iced::widget::{checkbox, column, container};
 
 pub(crate) fn device_id(path: &str) -> String {
     format!("live.video.device.{path}")

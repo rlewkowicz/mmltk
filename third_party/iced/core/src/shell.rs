@@ -146,7 +146,7 @@ impl<'a, Message> Shell<'a, Message> {
     }
 
         pub fn invalidate_layout_with(&mut self, diff: Diff) {
-        self.is_layout_invalid = Some(diff);
+        self.is_layout_invalid = self.is_layout_invalid.max(Some(diff));
     }
 
             pub fn revalidate_layout(&mut self, f: impl FnOnce(Diff)) {
@@ -214,6 +214,8 @@ impl std::fmt::Debug for Waker {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Diff {
+    /// Only overlay placement or visibility changed. Keep the base layout.
+    Overlay,
         Skip,
         Perform,
 }

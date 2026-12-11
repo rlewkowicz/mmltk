@@ -155,10 +155,23 @@ An observed Firefox root `SIGSEGV` always reports on stderr, including with
 `MMLTK_LOG_LEVEL=off`. The desktop also atomically replaces
 `.mmltk-data/firefox-crash.jsonl` under its working directory with the latest
 crash: timestamp, executable, PID/PPID/PGID, signal/status, core-dump flag,
-process-group stop error, and recovery selection/attempt. Healthy runs do no
-crash collection or writes. The record contains no tensor payloads, routine
-browser output, or stack dump. A failed record write is included in stderr and
-does not prevent recovery.
+process-group stop error, and recovery selection/attempt. Its `fault` object
+adds the crashing thread, signal code, instruction/stack/frame addresses on
+x86-64, and up to 64 KiB of memory mappings. Kernel faults include the fault
+address; externally delivered signals identify the sender instead. The
+`memory_map_complete` flag distinguishes a complete mapping read from a bounded
+or unavailable one. A missing or invalid handoff produces `fault_report_error`.
+
+The minimal Firefox root installs a SIGSEGV handler before the JavaScript
+engine's chained trap handling. On a fatal signal it writes a bounded private
+profile file using stack buffers and raw Linux I/O, then restores ordinary
+signal termination. It performs no unwinding, symbol loading, allocation or
+routine sampling. The surviving owner validates the report's process/signal
+identity and incorporates it before removing the old profile. If the private
+file cannot be opened, the fault context falls back to stderr. Healthy runs do
+no crash collection or writes. No image/tensor payloads, memory contents or
+routine browser output are retained. A failed record write is included in
+stderr and does not prevent recovery.
 
 The surviving process owner stops the crashed browser's remaining process group,
 then asks Presentation to retire its graphics connection before launching one
@@ -166,8 +179,8 @@ replacement browser. Native jobs and committed domain state continue; browser-lo
 view state and unsubmitted drafts reset. Unproven GPU reads retain their
 resources in bounded terminal custody. Unsafe retirement refuses recovery; a
 second crash ends the invocation with status 139. Requested shutdown and other
-signals retain their existing exit policy. Reporting runs after child exit on
-an ordinary parent thread, with no new signal handler in the failing process.
+signals retain their existing exit policy. Final publication and recovery
+reporting run after child exit on an ordinary parent thread.
 
 ```bash
 ./mmltk --logs .mmltk-data/firefox-crash.jsonl \

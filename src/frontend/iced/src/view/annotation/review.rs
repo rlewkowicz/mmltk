@@ -404,7 +404,9 @@ impl Editor {
         let drawn = annotation_draw_matches(&s.frame, None);
         let can_click = drawn && !s.busy && self.queue.is_empty();
         let mut content = column![
-            text("Review held sample").size(18),
+            text("Review held sample")
+                .size(14)
+                .font(crate::fluent_theme::HEADING_FONT),
             status_text(format!(
                 "Capture {}/{} · model {} · {:?} · {} × {}",
                 src.frame.session,

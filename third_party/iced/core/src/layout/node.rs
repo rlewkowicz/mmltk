@@ -42,6 +42,10 @@ impl Node {
         &self.children
     }
 
+    pub fn children_mut(&mut self) -> &mut [Node] {
+        &mut self.children
+    }
+
         pub fn align(mut self, align_x: Alignment, align_y: Alignment, space: Size) -> Self {
         self.align_mut(align_x, align_y, space);
         self

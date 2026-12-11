@@ -3,7 +3,7 @@ use crate::generated::{
     self as native, AugmentationGroupConfig, GpuAugmentationConfig, GuiSettingsState,
     SettingsLeafConstraint, SettingsValueUpdate,
 };
-use crate::view::shared::{CardHeading, card_section};
+use crate::view::shared::{CardHeading, card_section, controls};
 use crate::view::workflow::fields;
 use iced::widget::{column, text};
 
@@ -32,7 +32,7 @@ fn group<'a>(
     card_section(
         title,
         CardHeading::H3,
-        fields::numeric_grid()
+        controls::grid(84.0, 3)
             .push(scalar(
                 "Probability",
                 config.probability,
@@ -57,7 +57,7 @@ fn group<'a>(
 pub fn view<'a>(config: &GpuAugmentationConfig, enabled: bool) -> Element<'a, super::Message> {
     column![
         text("Probability: 0 disables an effect; 1 always applies it. Strengths range from 0 to 1. Turning GPU augmentation off retains these settings.").size(12),
-        group(
+        crate::view::shared::separator::paired_groups(286.0, [group(
             "Geometry",
             &config.geometry,
             [
@@ -75,8 +75,7 @@ pub fn view<'a>(config: &GpuAugmentationConfig, enabled: bool) -> Element<'a, su
                 ),
             ],
             enabled,
-        ),
-        group(
+        ), group(
             "Resize",
             &config.resize,
             [
@@ -94,8 +93,7 @@ pub fn view<'a>(config: &GpuAugmentationConfig, enabled: bool) -> Element<'a, su
                 ),
             ],
             enabled,
-        ),
-        group(
+        ), group(
             "Color",
             &config.color,
             [
@@ -113,8 +111,7 @@ pub fn view<'a>(config: &GpuAugmentationConfig, enabled: bool) -> Element<'a, su
                 ),
             ],
             enabled,
-        ),
-        group(
+        ), group(
             "Noise",
             &config.noise,
             [
@@ -132,8 +129,7 @@ pub fn view<'a>(config: &GpuAugmentationConfig, enabled: bool) -> Element<'a, su
                 ),
             ],
             enabled,
-        ),
-        group(
+        ), group(
             "Blur",
             &config.blur,
             [
@@ -151,8 +147,7 @@ pub fn view<'a>(config: &GpuAugmentationConfig, enabled: bool) -> Element<'a, su
                 ),
             ],
             enabled,
-        ),
-        group(
+        ), group(
             "Occlusion",
             &config.occlusion,
             [
@@ -170,8 +165,7 @@ pub fn view<'a>(config: &GpuAugmentationConfig, enabled: bool) -> Element<'a, su
                 ),
             ],
             enabled,
-        ),
-        card_section(
+        ), card_section(
             "Copy-paste",
             CardHeading::H3,
             fields::numeric_grid().push(scalar(
@@ -183,7 +177,7 @@ pub fn view<'a>(config: &GpuAugmentationConfig, enabled: bool) -> Element<'a, su
                 ),
                 enabled,
             )),
-        ),
+        )]),
     ]
     .spacing(2.0 * crate::view::workflow::FIELD_SPACING)
     .into()

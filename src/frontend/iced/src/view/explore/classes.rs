@@ -1,6 +1,7 @@
 use crate::fluent_theme::Element;
 use crate::generated::{ExploreClassSelection, ExploreClassSelectionMode, ExploreSnapshot};
-use iced::widget::{button, checkbox, column, container, row, scrollable, space, text};
+use crate::view::shared::controls::button;
+use iced::widget::{checkbox, column, container, row, scrollable, space, text};
 use iced::{Center, Fill, Length};
 
 #[derive(Debug, Clone, Copy)]
@@ -75,7 +76,12 @@ impl Checklist {
             Self::Included => (super::FILTER_CLASSES_ID, text("Included classes")),
             Self::Visible => {
                 none = none.id(super::OVERLAY_NONE_ID);
-                (super::OVERLAY_CLASSES_ID, text("Visible classes").size(18))
+                (
+                    super::OVERLAY_CLASSES_ID,
+                    text("Visible classes")
+                        .size(14)
+                        .font(crate::fluent_theme::HEADING_FONT),
+                )
             }
         };
         let header = row![

@@ -917,12 +917,8 @@ impl PlotState {
         widget: &PlotWidget,
         cursor: mouse::Cursor,
     ) -> bool {
-        let cursor_over = self.available_cursor_is_inside(cursor);
-
         if let keyboard::Event::ModifiersChanged(modifiers) = event {
-            if cursor_over {
-                self.modifiers = *modifiers;
-            }
+            self.modifiers = *modifiers;
             return false;
         }
 
@@ -930,7 +926,7 @@ impl PlotState {
             return false;
         };
 
-        if !cursor_over {
+        if !self.available_cursor_is_inside(cursor) {
             return false;
         }
 
@@ -1911,7 +1907,7 @@ mod tests {
     }
 
     #[test]
-    fn levitating_cursor_does_not_update_keyboard_modifiers() {
+    fn held_control_zooms_only_when_the_wheel_reaches_the_plot() {
         let widget = PlotWidget::new();
         let mut state = PlotState {
             bounds: Rectangle {
@@ -1920,17 +1916,35 @@ mod tests {
                 width: 100.0,
                 height: 300.0,
             },
-            modifiers: keyboard::Modifiers::NONE,
             ..PlotState::default()
         };
-
-        state.handle_keyboard_event(
+        let camera = state.camera;
+        let position = Point::new(50.0, 350.0);
+        let wheel = Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 },
+        };
+        assert!(!state.handle_keyboard_event(
             &keyboard::Event::ModifiersChanged(keyboard::Modifiers::CTRL),
             &widget,
-            mouse::Cursor::Levitating(Point::new(50.0, 350.0)),
-        );
-
-        assert_eq!(state.modifiers, keyboard::Modifiers::NONE);
+            mouse::Cursor::Levitating(Point::new(50.0, 50.0)),
+        ));
+        assert!(!state.handle_mouse_event(
+            wheel,
+            mouse::Cursor::Levitating(position),
+            &widget,
+            &mut None,
+            &mut None,
+        ));
+        assert_eq!(state.camera, camera);
+        assert!(state.handle_mouse_event(
+            wheel,
+            mouse::Cursor::Available(position),
+            &widget,
+            &mut None,
+            &mut None,
+        ));
+        assert!(state.camera.half_extents.x < camera.half_extents.x);
+        assert!(state.camera.half_extents.y < camera.half_extents.y);
     }
 
     #[test]

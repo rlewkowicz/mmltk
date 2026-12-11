@@ -851,7 +851,9 @@ to settle and publish a new gallery frame before pointer selection.
 
 The recovery lifetime keeps one native host alive across two browser processes,
 verifies their distinct identities and the bounded crash record, then requires
-a healthy requested shutdown.
+a healthy requested shutdown. The record must include the root's fault context,
+sender identity for the injected signal, nonzero instruction address, and bounded
+memory mappings even with ordinary diagnostics disabled.
 After a quiet-workflow deadline expires, the harness requests one bounded
 frontend failure context through typed acceptance control; the scenario still
 fails. This collects no continuous trace and cannot extend a passing deadline.

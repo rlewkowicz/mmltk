@@ -42,9 +42,6 @@ pub fn run() -> iced::Result {
         include_bytes!("../assets/SourceCodePro-Semibold.otf")
             .as_slice()
             .into(),
-        include_bytes!("../assets/fonts/VeraBd.ttf")
-            .as_slice()
-            .into(),
     ]);
     let settings = iced::Settings {
         fonts,

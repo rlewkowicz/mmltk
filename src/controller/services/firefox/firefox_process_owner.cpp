@@ -20,10 +20,10 @@ constexpr std::uint32_t kInitialFirefoxWindowHeight = 1'125U;
  return entry.size() > key.size() && entry.starts_with(key) && entry[key.size()] == '=';
 }
 [[nodiscard]] std::vector<std::string> firefox_environment(const std::filesystem::path& runtime_root, const std::filesystem::path& workspace_import_socket, const std::string& application_origin,
- const bool integration, const bool integration_high_dpi, const std::uint16_t inspector_port, const std::filesystem::path& inspector_module) {
- static constexpr std::array<std::string_view, 15U> kOverridden{
+ const bool integration, const bool integration_high_dpi, const std::uint16_t inspector_port, const std::filesystem::path& inspector_module, const std::filesystem::path& fatal_file) {
+ static constexpr std::array<std::string_view, 16U> kOverridden{
   "DISPLAY", "GDK_BACKEND", "LD_LIBRARY_PATH", "MOZILLA_FIVE_HOME", "MOZ_CRASHREPORTER_DISABLE", "MOZ_DBUS_REMOTE", "MOZ_DEFAULT_PREFS", "MOZ_ENABLE_WAYLAND", "MOZ_NOREMOTE", "NO_AT_BRIDGE",
-  "XDG_SESSION_TYPE", "MMLTK_WORKSPACE_IMPORT_SOCKET", "MMLTK_APPLICATION_ORIGIN", "MMLTK_GUI_INSPECT_MODULE", "MMLTK_GUI_INSPECT_PORT"
+  "XDG_SESSION_TYPE", "MMLTK_WORKSPACE_IMPORT_SOCKET", "MMLTK_APPLICATION_ORIGIN", "MMLTK_GUI_INSPECT_MODULE", "MMLTK_GUI_INSPECT_PORT", "MMLTK_FIREFOX_FATAL_FILE"
  };
  std::vector<std::string> result;
  std::string inherited_library_path;
@@ -40,8 +40,10 @@ constexpr std::uint32_t kInitialFirefoxWindowHeight = 1'125U;
  result.emplace_back("NO_AT_BRIDGE=1");
  result.emplace_back("XDG_SESSION_TYPE=wayland");
  result.emplace_back("MMLTK_WORKSPACE_IMPORT_SOCKET=" + workspace_import_socket.string());
+ result.emplace_back("MMLTK_FIREFOX_FATAL_FILE=" + fatal_file.string());
  if (!application_origin.empty()) result.emplace_back("MMLTK_APPLICATION_ORIGIN=" + application_origin);
  std::string default_preferences =
+  "pref(\"mousewheel.with_control.action\", 0);\n"
   "pref(\"toolkit.shutdown.fastShutdownStage\", 0);\n"
   "pref(\"dom.allow_scripts_to_close_windows\", true);\n"
   "pref(\"dom.ipc.processPrelaunch.enabled\", false);\n";
@@ -260,7 +262,8 @@ public:
     executable_.string(), "--no-remote", "--new-instance", "--profile", profile_.string(), "--width", std::to_string(kInitialFirefoxWindowWidth), "--height",
     std::to_string(kInitialFirefoxWindowHeight), page_url_
    };
-   environment.emplace(firefox_environment(executable_.parent_path(), workspace_import_socket_, application_origin_, integration_, integration_high_dpi_, inspector_port_, inspector_module_));
+   environment.emplace(
+    firefox_environment(executable_.parent_path(), workspace_import_socket_, application_origin_, integration_, integration_high_dpi_, inspector_port_, inspector_module_, profile_ / "fatal.json"));
   } catch (...) { return startup_failed("start.arguments_refused"); }
   std::array<char*, 11U> arguments{
    argument_storage[0].data(), argument_storage[1].data(), argument_storage[2].data(), argument_storage[3].data(), argument_storage[4].data(), argument_storage[5].data(), argument_storage[6].data(),
@@ -485,13 +488,26 @@ private:
    detail += restart ? "restarting UI once" : "UI restart unavailable or already used";
    if (!crash_file_.empty()) {
     if (!crash_file_.parent_path().empty()) std::filesystem::create_directories(crash_file_.parent_path());
-    const nlohmann::json record{
+    nlohmann::json record{
      {"event", "firefox.crash"}, {"signal", SIGSEGV}, {"signal_name", "SIGSEGV"}, {"status", 128 + SIGSEGV}, {"process", child.si_pid}, {"parent_process", ::getpid()}, {"process_group", child.si_pid},
      {"core_dumped", child.si_code == CLD_DUMPED}, {"restart_selected", restart}, {"restart_attempt", restart_used_ ? 1 : 0}, {"executable", executable_.string()},
      {"process_group_stop_errno", process_group_error}, {"unix_time_ms", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()}
     };
-    // Retain only the latest compact crash, with atomic publication. No normal
-    // output, tensor payloads, tracing or crash dumps are collected.
+    // Read only after the root has exited. The private profile is retained until
+    // this handoff completes; a replacement gets a different profile and file.
+    try {
+     const auto fault_file = mmltk::common::io::FileHandle::open_readonly((profile_ / "fatal.json").string());
+     const auto bytes = fault_file.size();
+     if (bytes == 0U || bytes > 400U * 1024U) throw std::runtime_error("fault report exceeds its bound");
+     std::string encoded(bytes, '\0');
+     fault_file.pread_all(encoded.data(), encoded.size(), 0U);
+     auto fault = nlohmann::json::parse(encoded);
+     if (fault.at("event") != "firefox.fault" || fault.at("process") != child.si_pid || fault.at("signal") != child.si_status) throw std::runtime_error("fault report identity mismatch");
+     if (const auto instruction = fault.find("instruction_pointer"); instruction != fault.end() && instruction->is_string()) detail += "; instruction=" + instruction->get<std::string>();
+     record["fault"] = std::move(fault);
+    } catch (const std::exception& error) { record["fault_report_error"] = error.what(); }
+    // Retain only the latest crash. Normal output, image/tensor payloads and
+    // memory contents are excluded; mappings are collected only on a fault.
     if (const auto failure = mmltk::common::io::write_json_file_atomic(crash_file_, record, -1)) {
      std::error_code ignored;
      std::filesystem::remove(crash_file_.string() + ".tmp", ignored);

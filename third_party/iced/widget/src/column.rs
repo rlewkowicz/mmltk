@@ -10,6 +10,7 @@ use crate::core::{
 
 pub struct Column<'a, Message, Theme = crate::Theme, Renderer = crate::Renderer> {
     spacing: f32,
+    space_between: bool,
     padding: Padding,
     width: Length,
     height: Length,
@@ -41,6 +42,7 @@ where
         pub fn from_vec(children: Vec<Element<'a, Message, Theme, Renderer>>) -> Self {
         Self {
             spacing: 0.0,
+            space_between: false,
             padding: Padding::ZERO,
             width: Length::Fit,
             height: Length::Fit,
@@ -52,6 +54,13 @@ where
 
                         pub fn spacing(mut self, amount: impl Into<Pixels>) -> Self {
         self.spacing = amount.into().0;
+        self
+    }
+
+    /// Share any surplus height between adjacent children after measuring
+    /// their intrinsic sizes. The configured spacing remains the minimum.
+    pub fn space_between(mut self) -> Self {
+        self.space_between = true;
         self
     }
 
@@ -154,7 +163,7 @@ where
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        layout::flex::resolve(
+        let mut node = layout::flex::resolve(
             layout::flex::Axis::Vertical,
             renderer,
             limits,
@@ -165,7 +174,18 @@ where
             self.align,
             &mut self.children,
             &mut tree.children,
-        )
+        );
+        if self.space_between && node.children().len() > 1 {
+            let last = node.children().last().unwrap().bounds();
+            let extra = node.size().height - self.padding.bottom - last.y - last.height;
+            if extra > 0.0 {
+                let gap = extra / (node.children().len() - 1) as f32;
+                for (index, child) in node.children_mut().iter_mut().enumerate().skip(1) {
+                    child.translate_mut(Vector::new(0.0, index as f32 * gap));
+                }
+            }
+        }
+        node
     }
 
     fn operate(

@@ -1,8 +1,9 @@
 use crate::fluent_theme::Element;
 use crate::generated::FeatureId;
+use crate::view::shared::controls::button;
 use crate::view_model::Typography;
 use iced::Center;
-use iced::widget::{button, container, row, text};
+use iced::widget::{container, row, text};
 
 pub const ORDER: [FeatureId; 7] = [
     FeatureId::Train,
@@ -36,20 +37,26 @@ pub fn update(message: Message) -> Outcome {
 pub fn view(selected: FeatureId, typography: Typography) -> Element<'static, Message> {
     let tabs = ORDER
         .into_iter()
-        .fold(row![].spacing(6).align_y(Center), |tabs, feature| {
+        .fold(row![].spacing(2).align_y(Center), |tabs, feature| {
             let tab = button(text(label(feature)).size(typography.primary))
+                .padding([8, 10])
                 .on_press(Message::PageSelected(feature))
                 .style(if feature == selected {
                     crate::fluent_theme::button_selected
                 } else {
-                    crate::fluent_theme::button_secondary
+                    crate::fluent_theme::button_navigation
                 });
             tabs.push(container(tab).id(stable_id(feature)))
         });
     container(
-        row![text("mmltk").size(typography.primary * 1.8), tabs,]
-            .spacing(16)
-            .align_y(Center),
+        row![
+            text("mmltk")
+                .font(crate::fluent_theme::HEADING_FONT)
+                .size(typography.primary * 1.35),
+            tabs,
+        ]
+        .spacing(16)
+        .align_y(Center),
     )
     .padding([6, 10])
     .into()

@@ -3,10 +3,11 @@ use crate::generated::{
     FileDialogAction as Action, FileDialogBrowse, FileDialogMode, FileDialogPage,
     FileDialogSnapshot, FileDialogStop,
 };
+use crate::view::shared::controls::button;
 use crate::view::shared::{controls, status_text};
 use crate::view_model::ApplicationModel;
 use iced::advanced::widget::operation::{self, Operation};
-use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
+use iced::widget::{column, container, row, scrollable, space, text, text_input};
 use iced::{Center, Fill, Length, Rectangle, Task, Vector, keyboard::key::Named, widget::Id};
 use std::collections::VecDeque;
 use std::path::Path;

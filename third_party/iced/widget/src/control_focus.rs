@@ -11,6 +11,7 @@ pub(crate) struct ControlFocus {
 
 impl Focusable for ControlFocus {
     fn is_focused(&self) -> bool { self.focused }
+    fn is_focus_visible(&self) -> bool { self.visible }
     fn focus(&mut self) {
         self.focused = true;
         self.visible = true;

@@ -1,9 +1,10 @@
 use crate::fluent_theme::Element;
 use crate::generated::ProviderOfferIdentity;
 use crate::view::settings::{EditSchedule, SettingsModel};
+use crate::view::shared::controls::button;
 use crate::view::shared::{controls, status_text};
 use crate::view_model::ApplicationModel;
-use iced::widget::{button, column, container, text};
+use iced::widget::{column, container, text};
 
 mod advanced;
 pub(crate) use advanced::RECIPE_OPTIONS_ID;

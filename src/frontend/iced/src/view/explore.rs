@@ -338,8 +338,8 @@ pub(super) fn sidebar<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     container(column![
-        container(text(title).size(18))
-            .padding(Padding::from([12, 12]))
+        container(text(title).size(14).font(crate::fluent_theme::HEADING_FONT))
+            .padding(Padding::from([8, 12]))
             .width(Fill)
             .style(crate::fluent_theme::container_header),
         scrollable(container(content).padding(12).width(Fill))

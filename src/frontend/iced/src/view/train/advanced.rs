@@ -103,17 +103,7 @@ pub fn update(model: &mut SettingsModel, message: Message) -> Result<Option<Edit
 }
 
 fn card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    // Anchor the first section to the same inset as subsequent section breaks.
-    let divider = crate::view::shared::card_section_divider().padding(
-        iced::Padding::ZERO
-            .top(DIVIDER_SPACING - crate::view::workflow::FIELD_SPACING)
-            .bottom(DIVIDER_SPACING),
-    );
-    crate::view::shared::card(
-        "Training settings",
-        "",
-        column![divider, content.into()].spacing(0),
-    )
+    crate::view::shared::card("Training settings", "", content)
 }
 
 pub(crate) const RECIPE_OPTIONS_ID: &str = "train.recipe.options";
@@ -262,7 +252,7 @@ pub fn view<'a>(
         column![
             card_section("Training batches and lanes", CardHeading::H2, column![
             super::lanes::execution(request, settings, enabled).map(Message::Lanes),
-            crate::view::shared::identified(super::TRAINING_FIELDS_ID, fields::numeric_grid()
+            crate::view::shared::identified(super::TRAINING_FIELDS_ID, controls::grid(112.0, 7)
                 .push(fields::number_u64(
                     "Global batch (all GPUs)",
                     request.batchsize,
@@ -363,30 +353,30 @@ pub fn view<'a>(
                 .push(fields::number_f64("Bias warmup LR", crate::generated::effective_trainrecipesettings_warmupbiaslr(scoped_recipe), crate::generated::constraint_workflowstrainrequestrecipewarmupbiaslr(), enabled, |value| Message::Recipe(TrainRecipeSettingsEdit::WarmupBiasLr(value)))),
             ].spacing(crate::view::workflow::FIELD_SPACING))]),
             divider(),
-            card_section("Precision and encoder", CardHeading::H2, column![
-            controls::toggle_cell(
+            card_section("Precision and encoder", CardHeading::H2, controls::grid(210.0, 3)
+            .push(controls::toggle_cell(
                 "Exponential moving average",
                 request.useema,
                 enabled,
                 Message::Ema
-            ).id("train.ema"),
-            controls::toggle_cell(
+            ).id("train.ema"))
+            .push(controls::toggle_cell(
                 "Freeze encoder",
                 request.freezeencoder,
                 enabled,
                 Message::FreezeEncoder,
-            ).id(crate::generated::constraint_workflowstrainrequestfreezeencoder().stable_field_id.to_string()),
-            fields::number_i32("Unfreeze encoder: final epochs", request.unfreezeencoderlastepochs, crate::generated::constraint_workflowstrainrequestunfreezeencoderlastepochs(), enabled, Message::UnfreezeLast),
-            ].spacing(crate::view::workflow::FIELD_SPACING)),
+            ).id(crate::generated::constraint_workflowstrainrequestfreezeencoder().stable_field_id.to_string()))
+            .push(fields::number_i32("Unfreeze encoder: final epochs", request.unfreezeencoderlastepochs, crate::generated::constraint_workflowstrainrequestunfreezeencoderlastepochs(), enabled, Message::UnfreezeLast))),
             divider(),
             card_section("Data sampling and augmentation", CardHeading::H2, column![
             super::lanes::balancing(request, enabled).map(Message::Lanes),
             distribution,
-            controls::toggle_cell("GPU augmentation", request.gpuaugmentation.enabled, enabled, Message::Augmentation)
-                .id(crate::generated::constraint_workflowstrainrequestgpuaugmentationenabled().stable_field_id.to_string()),
-            fields::number_i32("Disable augmentation: final epochs", request.disableaugmentationlastepochs, crate::generated::constraint_workflowstrainrequestdisableaugmentationlastepochs(), enabled, Message::DisableAugmentationLast),
-            controls::toggle_cell("Perceptual augmentation downscaling", request.gpuaugmentation.perceptualdownscale, enabled, Message::PerceptualDownscale)
-                .id(crate::generated::constraint_workflowstrainrequestgpuaugmentationperceptualdownscale().stable_field_id.to_string()),
+            controls::grid(210.0, 3)
+                .push(controls::toggle_cell("GPU augmentation", request.gpuaugmentation.enabled, enabled, Message::Augmentation)
+                    .id(crate::generated::constraint_workflowstrainrequestgpuaugmentationenabled().stable_field_id.to_string()))
+                .push(fields::number_i32("Disable augmentation: final epochs", request.disableaugmentationlastepochs, crate::generated::constraint_workflowstrainrequestdisableaugmentationlastepochs(), enabled, Message::DisableAugmentationLast))
+                .push(controls::toggle_cell("Perceptual augmentation downscaling", request.gpuaugmentation.perceptualdownscale, enabled, Message::PerceptualDownscale)
+                    .id(crate::generated::constraint_workflowstrainrequestgpuaugmentationperceptualdownscale().stable_field_id.to_string())),
             augmentation::view(&request.gpuaugmentation, enabled),
             ].spacing(crate::view::workflow::FIELD_SPACING)),
             divider(),

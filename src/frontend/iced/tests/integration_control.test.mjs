@@ -925,7 +925,7 @@ test('superseded numeric delivery settles the old request and dispatch failure s
 // Local draw coordinates deliberately remain below the canvas. Only the
 // measured outer frame is permitted to place this action's pixel probe.
 function primaryFacts(phase = 0, scale = 1) {
-  return [451, 801, 200, 46, 300, 600, 640, 480, scale, phase, 0, 0.4, 1, 1];
+  return [451, 801, 200, 46, 300, 600, 640, 480, scale, phase, 0, 0.4, 1, 1, 53/255, 102/255, 140/255, 4, 2];
 }
 function primaryBounds(x = 10, y = 100) {
   return [x, y, 202, 48, 0, 52, 640, 428, 0, 0, 640, 480];
@@ -945,8 +945,8 @@ function primaryCapture(f, control, label, active, facts, bounds = primaryBounds
 // Paint a synthetic stroked rounded path at screen coordinates. This fixture
 // supplies pixels, independently of the adapter's 400 perimeter sample sites.
 function primaryRaster(f, phase, active = true, scale = 1, save = false) {
-  const points = [], pixels = new Map(), radius = 8.5;
-  for (const [cx, cy, start] of [[190,10,-Math.PI/2], [190,36,0], [10,36,Math.PI/2], [10,10,Math.PI]]) {
+  const points = [], pixels = new Map(), radius = 3;
+  for (const [cx, cy, start] of [[196,4,-Math.PI/2], [196,42,0], [4,42,Math.PI/2], [4,4,Math.PI]]) {
     for (let index = 0; index <= 64; ++index) {
       const angle = start + index * Math.PI / 128;
       points.push([cx + radius * Math.cos(angle), cy + radius * Math.sin(angle)]);
@@ -954,9 +954,9 @@ function primaryRaster(f, phase, active = true, scale = 1, save = false) {
   }
   const lengths = points.map((point, index) => Math.hypot(point[0]-points[(index+1)%points.length][0], point[1]-points[(index+1)%points.length][1]));
   const perimeter = lengths.reduce((total, length) => total+length, 0);
-  // The closed path starts at the top-right corner, 180px after the action's
+  // The closed path starts at the top-right corner, 192px after the action's
   // top-left tangent; this offset aligns the supplied component phase.
-  let travelled = 180;
+  let travelled = 192;
   for (let index = 0; index < points.length; ++index) {
     const [x,y] = points[index], [nextX,nextY] = points[(index+1)%points.length];
     const length = lengths[index], steps = Math.ceil(length * scale * 4);
@@ -973,13 +973,13 @@ function primaryRaster(f, phase, active = true, scale = 1, save = false) {
     }
     travelled += length;
   }
-  const core = active && !save ? [210,30,30,255] : [20,180,40,255];
+  const core = [53,102,140,255];
   f.sampling.raster = (x,y) => pixels.get(`${x},${y}`) ?? core;
 }
 
 test('primary action evidence measures the revealed inner frame and bounds all six idle receipts', t => {
   const f = canvasFixture(t, true);
-  f.sampling.pixel = () => [20,180,40,255];
+  f.sampling.pixel = () => [53,102,140,255];
   for (const [control,label] of [
     ['train.primary','Start Training'], ['validate.primary','Start Validation'],
     ['predict.primary','Run Predict'], ['export.primary','Run Export'],
@@ -1017,7 +1017,7 @@ test('primary active evidence retains actual theme, ten segments, moving phases 
 
 test('primary measurements reject clipping and changed final geometry then retry after reveal', t => {
   const f = canvasFixture(t,true);
-  f.sampling.pixel = () => [20,180,40,255];
+  f.sampling.pixel = () => [53,102,140,255];
   let facts = primaryFacts();
   for (const bounds of [primaryBounds(10,470),primaryBounds(10,700),primaryBounds(-100,100)]) {
     const token = browser.mmltkIntegrationPrimaryAction('train.primary','Start Training',false,false,facts);
@@ -1038,7 +1038,7 @@ test('primary measurements reject clipping and changed final geometry then retry
 
 test('primary capture rejects stale callbacks after scroll, navigation, layout, resize and scale changes', t => {
   const f = canvasFixture(t,true);
-  f.sampling.pixel = () => [20,180,40,255];
+  f.sampling.pixel = () => [53,102,140,255];
   for (const invalidate of [
     () => f.input('wheel'),
     () => browser.mmltkIntegrationPrimaryPage('navigation.explore',1),
@@ -1066,7 +1066,7 @@ test('primary capture rejects stale callbacks after scroll, navigation, layout, 
 test('primary observations scale measured logical coordinates exactly once and reject stale receipts', t => {
   const f=canvasFixture(t,true);
   f.canvas.width=1280; f.canvas.height=960;
-  f.sampling.pixel=()=>[20,180,40,255];
+  f.sampling.pixel=()=>[53,102,140,255];
   const {token,outcomes}=primaryCapture(f,'train.primary','Start Training',false,primaryFacts(0,2));
   assert.equal(outcomes.at(-1)[0],'observed');
   assert.deepEqual(f.sampling.lastRead,[22,202,400,92]);
@@ -1081,7 +1081,7 @@ for (const [dpi, uiScale] of [[1,1.5], [1.25,1.5], [2,1.5]]) {
   test(`primary capture uses applied UI scale ${uiScale} and backing scale ${dpi} despite a stale renderer hint`, t => {
     const f=canvasFixture(t,true);
     f.canvas.width=640*dpi; f.canvas.height=480*dpi;
-    f.sampling.pixel=()=>[20,180,40,255];
+    f.sampling.pixel=()=>[53,102,140,255];
     browser.mmltkIntegrationPrimaryPage('navigation.train',uiScale);
     const {outcomes}=primaryCapture(f,'train.primary','Start Training',false,primaryFacts(0,1));
     assert.equal(outcomes.at(-1)[0],'observed');
@@ -1109,7 +1109,7 @@ test('primary mismatches have bounded retries and quiet reporting has no observa
   assert.deepEqual(f.frames,[]);
 });
 
-test('Save Annotations active perimeter evidence keeps its green save-only core', t => {
+test('Save Annotations active perimeter evidence keeps its themed save-only core', t => {
   const f=canvasFixture(t,true);
   for (const phase of [0,0.05]) {
     primaryRaster(f,phase,true,1,true);
@@ -1118,7 +1118,10 @@ test('Save Annotations active perimeter evidence keeps its green save-only core'
   }
   const reports=f.reports.filter(report=>report.event === 'integration.primary_action.pixels');
   assert.equal(reports.length,2);
-  assert.ok(reports.every(report=>report.label === 'Save Annotations' && report.core[1]>report.core[0]+60));
+  for (const report of reports) {
+    assert.equal(report.label,'Save Annotations');
+    assert.deepEqual(report.core,[53,102,140]);
+  }
 });
 
 test('workflow chart proof includes flat boundary curves and excludes neutral axes and side legends', t => {
@@ -1368,7 +1371,7 @@ for (const empty of [false, true]) {
 test(`Dataset component probes validate rendered content and collapsed failure layout: empty=${empty}`, t => {
   const f = canvasFixture(t, true);
   f.sampling.raster = (x, y) => y >= 220 ?
-    ((y === 224 || y === 244) && x >= 35 && x < 185 ? [128, 128, 128, 255] : [255, 255, 255, 255]) :
+    ((y === 224 || y === 244) && x >= 10 && x < 210 ? [128, 128, 128, 255] : [255, 255, 255, 255]) :
     (x % 8 < 4 ? [32, 32, 32, 255] : [240, 240, 240, 255]);
   const result = [];
   browser.mmltkIntegrationDatasetPixels(empty ? 206 : 200, [10, 10, 224, empty ? 0 : 200], [10, 220, 200, 9, 10, 240, 200, 9], [0.5, 0.5, 0.5, 1, 1, 1, 1], 1, "", [], value => result.push(value));

@@ -125,12 +125,12 @@ impl shader::Primitive for Border {
             });
         }
         let blue = self.blue.into_linear();
-        // Retain the aligned 48-byte binding; unused vector lanes are padding.
+        // Geometry and sampling share the presentation owner's dimensions.
         let values = [
             bounds.width,
             bounds.height,
-            0.0,
-            0.0,
+            crate::fluent_theme::CONTROL_RADIUS,
+            crate::fluent_theme::ACTIVE_BORDER_WIDTH,
             viewport.scale_factor(),
             self.phase,
             0.0,
@@ -170,8 +170,8 @@ impl shader::Primitive for Border {
     }
 }
 
-// Distances are measured along the centre of the existing 3px band (radius
-// 8.5). The straight lengths and quarter-circle lengths form one continuous
+// Distances are measured along the centre of the active band. The straight
+// lengths and quarter-circle lengths form one continuous
 // clockwise parameter, including the wrap from the top-left corner to the top.
 const SHADER: &str = r#"
 struct Uniforms { size: vec4<f32>, motion: vec4<f32>, blue: vec4<f32> }
@@ -179,7 +179,7 @@ struct Uniforms { size: vec4<f32>, motion: vec4<f32>, blue: vec4<f32> }
 struct Vertex { @builtin(position) position: vec4<f32>, @location(0) point: vec2<f32> }
 @vertex fn vertex(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> Vertex {
     let corners = array<vec2<f32>,6>(vec2(0.,0.), vec2(1.,0.), vec2(0.,1.), vec2(0.,1.), vec2(1.,0.), vec2(1.,1.));
-    let r = min(10., min(u.size.x, u.size.y) * 0.5);
+    let r = min(u.size.z, min(u.size.x, u.size.y) * 0.5);
     let w = u.size.x;
     let h = u.size.y;
     // Four tightly sized straight strips plus four corner squares: no core
@@ -197,12 +197,13 @@ struct Vertex { @builtin(position) position: vec4<f32>, @location(0) point: vec2
     return Vertex(vec4(ndc.x, -ndc.y, 0., 1.), point);
 }
 @fragment fn fragment(v: Vertex) -> @location(0) vec4<f32> {
-    let radius = min(10., min(u.size.x, u.size.y) * 0.5);
-    let r = max(radius - 1.5, 0.001);
+    let radius = min(u.size.z, min(u.size.x, u.size.y) * 0.5);
+    let half_band = u.size.w * 0.5;
+    let r = max(radius - half_band, 0.001);
     let half = u.size.xy * 0.5;
     let q = abs(v.point - half) - (half - vec2(radius));
     let distance = length(max(q, vec2(0.))) + min(max(q.x,q.y),0.) - r;
-    let coverage = clamp((1.5 - abs(distance)) * u.motion.x + 0.5, 0., 1.);
+    let coverage = clamp((half_band - abs(distance)) * u.motion.x + 0.5, 0., 1.);
     if coverage <= 0. { discard; }
     let w = u.size.x - 2. * radius;
     let h = u.size.y - 2. * radius;

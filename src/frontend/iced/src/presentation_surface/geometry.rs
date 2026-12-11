@@ -213,6 +213,7 @@ pub enum SurfaceGestureKind {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ViewportOwner {
+    control_down: bool,
     pub(super) zoom: f32,
     pub(super) pan_x: f32,
     pub(super) pan_y: f32,
@@ -226,6 +227,7 @@ pub(crate) struct ViewportOwner {
 impl Default for ViewportOwner {
     fn default() -> Self {
         Self {
+            control_down: false,
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
@@ -333,12 +335,16 @@ impl ViewportOwner {
 
     pub(super) fn synchronize_source(&mut self, surface: Surface) -> Option<SurfaceGesture> {
         let Some(session) = surface.transform_identity() else {
+            if !surface.valid() {
+                self.control_down = false;
+            }
             return None;
         };
         if self.content_session == Some(session) {
             return None;
         }
         let cancellation = self.cancel_pointer();
+        self.control_down = false;
         self.zoom = 1.0;
         self.pan_x = 0.0;
         self.pan_y = 0.0;
@@ -355,6 +361,11 @@ impl ViewportOwner {
             kind: SurfaceGestureKind::Cancel,
             sample,
         })
+    }
+
+    pub(super) fn release_input(&mut self) {
+        self.control_down = false;
+        let _ = self.cancel_pointer();
     }
 
     fn finish_pointer(&mut self, sample: Option<SurfaceSample>) -> Option<SurfaceGesture> {
@@ -379,7 +390,20 @@ impl ViewportOwner {
         placement: Placement,
         publish: Option<&dyn Fn(SurfaceGesture) -> shader::Action<Message>>,
     ) -> Option<shader::Action<Message>> {
-        if let Some(gesture) = self.synchronize_source(surface) {
+        let cancellation = self.synchronize_source(surface);
+        match event {
+            Event::Keyboard(iced::keyboard::Event::ModifiersChanged(modifiers)) => {
+                self.control_down = modifiers.control();
+            }
+            Event::Window(iced::window::Event::Unfocused) => self.control_down = false,
+            _ => {}
+        }
+        if let Some(gesture) = cancellation {
+            // Retiring the old pointer may publish an edit cancellation. That
+            // synthetic transition does not own a wheel event on the new source.
+            if matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. })) {
+                return publish.map(|send| send(gesture));
+            }
             return Some(publish.map_or_else(shader::Action::capture, |publish| {
                 publish(gesture).and_capture()
             }));
@@ -396,7 +420,8 @@ impl ViewportOwner {
         self.constrain_live_pan(surface, bounds);
         match event {
             Event::Mouse(mouse::Event::WheelScrolled { delta })
-                if placement == Placement::Contain && cursor.is_over(bounds) =>
+                if self.control_down && surface.valid()
+                    && placement == Placement::Contain && cursor.is_over(bounds) =>
             {
                 let amount = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => *y * 0.12,

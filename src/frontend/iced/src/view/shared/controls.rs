@@ -1,6 +1,14 @@
 use crate::fluent_theme::{CONTROL_GAP, Element, Theme, button_secondary};
-use iced::widget::{Button, Checkbox, Grid, Radio, button, checkbox, radio, text};
+use iced::widget::{Button, Checkbox, Grid, Radio, checkbox, container, radio, text};
 use iced::{Fill, Length};
+
+/// Application button cadence. Component-specific width and styles remain local.
+pub(crate) fn button<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Button<'a, M, Theme> {
+    iced::widget::button(content)
+        .height(Length::Shrink.min(32.0))
+        .padding([7, 10])
+        .style(button_secondary)
+}
 
 /// Reflow only the measured child positions. Drafts, focus and pointer custody
 /// remain in the same child tree at every column count.
@@ -15,10 +23,10 @@ pub(crate) fn action_cell<'a, M: Clone + 'a>(
     content: impl Into<Element<'a, M>>,
     action: Option<M>,
 ) -> Button<'a, M, Theme> {
-    button(content)
+    button(container(content).center_x(Fill))
         .focusable()
         .width(Fill)
-        .padding([5, 8])
+        .padding([7, 8])
         .style(button_secondary)
         .on_press_maybe(action)
 }
@@ -44,10 +52,35 @@ pub(crate) fn selected_cell<'a, M: Clone + 'a>(
     action: Option<M>,
 ) -> Button<'a, M, Theme> {
     action_cell(content, action).id(id).style(if selected {
-        crate::fluent_theme::button_primary
+        crate::fluent_theme::button_selected
     } else {
         button_secondary
     })
+}
+
+pub(crate) fn icon_action<'a, M: Clone + 'a>(
+    id: impl Into<iced::widget::Id>,
+    icon: super::icons::Icon,
+    label: &'a str,
+    selected: bool,
+    action: Option<M>,
+) -> Element<'a, M> {
+    let glyph = icon.view(selected, action.is_some());
+    let target = button(container(glyph).center(Fill))
+        .id(id)
+        .focusable()
+        .width(36)
+        .height(36)
+        .padding(0)
+        .style(if selected {
+            crate::fluent_theme::button_selected
+        } else {
+            button_secondary
+        })
+        .on_press_maybe(action);
+    super::tooltip::passive(target, text(label).wrapping(iced::widget::text::Wrapping::WordOrGlyph))
+        .show_on_focus()
+        .into()
 }
 
 /// Workflow radios retain their press-time acknowledgement for unavailable edits.
@@ -77,7 +110,13 @@ pub(crate) fn choice<'a, M: Clone + 'a>(
     selected: bool,
     action: Option<M>,
 ) -> Element<'a, M> {
-    selected_cell(id, text(label.into()), selected, action).into()
+    selected_cell(
+        id,
+        text(label.into()).align_x(iced::Center),
+        selected,
+        action,
+    )
+    .into()
 }
 
 /// Keep summary controls in place. Only the editor for a replacement identity

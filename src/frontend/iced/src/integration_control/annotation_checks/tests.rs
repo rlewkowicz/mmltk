@@ -168,7 +168,8 @@ fn populated_editor_keeps_properties_and_canvas_independent_of_object_count() {
         assert!(objects.height <= annotation::LIST_MAX_HEIGHT);
         assert!(bounds("annotation.object.49").y >= objects.y + objects.height);
         assert!(bounds("annotation.properties.apply").x > canvas.x + canvas.width);
-        assert!(bounds("annotation.brush_radius").y >= canvas.y + canvas.height);
+        let brush = bounds("annotation.brush_radius");
+        assert!(brush.y + brush.height <= canvas.y);
         for &tool in crate::generated::ANNOTATION_TOOL_VALUES {
             bounds(&annotation::tool_id(tool));
         }

@@ -226,9 +226,7 @@ impl<Message> shader::Program<Message> for Program<Message> {
             // A widget tree can survive the change from viewer to picker.
             // Dropping an outstanding native press sends its terminal Cancel.
             state.input = Default::default();
-            state.viewport.pan_origin = None;
-            state.viewport.pointer_active = false;
-            state.viewport.last_pointer_sample = None;
+            state.viewport.release_input();
             return None;
         }
         let dispatch = |gesture| {
@@ -236,7 +234,16 @@ impl<Message> shader::Program<Message> for Program<Message> {
                 || self.publish.map(|publish| publish(gesture, event)),
                 |local| local(gesture),
             );
-            message.map_or_else(shader::Action::capture, shader::Action::publish)
+            message.map_or_else(
+                || {
+                    if gesture.kind == SurfaceGestureKind::Cancel {
+                        shader::Action::request_redraw()
+                    } else {
+                        shader::Action::capture()
+                    }
+                },
+                shader::Action::publish,
+            )
         };
         let surface = if self.control_id == crate::view::annotation::WORKSPACE_ID {
             drawable_annotation(self.surface).map_or(self.surface, |(surface, _)| surface)

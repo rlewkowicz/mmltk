@@ -1,7 +1,10 @@
 pub(crate) mod controls;
 pub(crate) mod deployment;
 pub(crate) mod image_assist;
+pub(crate) mod icons;
 pub(crate) mod scroll;
+pub(crate) mod separator;
+pub(crate) mod tooltip;
 pub mod status_text;
 pub use status_text::status_text;
 pub mod transition;
@@ -16,17 +19,22 @@ pub fn card<'a, Message: 'a>(
     subtitle: &'a str,
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let header = column![text(title).size(18)].push((!subtitle.is_empty()).then(|| {
-        text(subtitle)
-            .size(crate::fluent_theme::SECONDARY_TEXT_SIZE)
-            .style(crate::fluent_theme::text_secondary)
-    }));
-    container(
-        header
-            .push(content.into())
-            .spacing(crate::fluent_theme::FIELD_SPACING),
-    )
-    .padding(crate::fluent_theme::CARD_PADDING)
+    let header = column![text(title).size(14).font(crate::fluent_theme::HEADING_FONT)].push(
+        (!subtitle.is_empty()).then(|| {
+            text(subtitle)
+                .size(crate::fluent_theme::SECONDARY_TEXT_SIZE)
+                .style(crate::fluent_theme::text_secondary)
+        }),
+    );
+    container(column![
+        container(header.spacing(4))
+            .padding([6, 10])
+            .width(Fill)
+            .style(crate::fluent_theme::container_header),
+        container(content.into())
+            .padding(crate::fluent_theme::CARD_PADDING)
+            .width(Fill)
+    ])
     .width(Fill)
     .style(crate::fluent_theme::container_card)
     .into()
@@ -68,12 +76,17 @@ pub fn card_section<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let (size, spacing) = match heading {
-        CardHeading::H2 => (16, 2.0 * crate::fluent_theme::FIELD_SPACING),
-        CardHeading::H3 => (14, 1.5 * crate::fluent_theme::FIELD_SPACING),
+        CardHeading::H2 => (14, 2.0 * crate::fluent_theme::FIELD_SPACING),
+        CardHeading::H3 => (13, 1.5 * crate::fluent_theme::FIELD_SPACING),
     };
-    column![text(title).size(size), content.into()]
-        .spacing(spacing)
-        .into()
+    column![
+        text(title)
+            .size(size)
+            .font(crate::fluent_theme::HEADING_FONT),
+        content.into()
+    ]
+    .spacing(spacing)
+    .into()
 }
 
 /// A section break defaults to four pixels of vertical padding on each side.
@@ -87,7 +100,7 @@ pub fn card_section_divider<'a, Message: 'a>()
 #[cfg(test)]
 mod tests {
     #[test]
-    fn divider_uses_the_current_card_outline_and_centered_proportion() {
+    fn divider_uses_the_current_panel_outline_and_full_width() {
         for dark in [false, true] {
             let theme = crate::fluent_theme::app_theme(dark);
             let style = crate::fluent_theme::card_section_divider(&theme);
@@ -96,7 +109,7 @@ mod tests {
                 crate::fluent_theme::container_card(&theme).border.color
             );
             for width in [160.0, 240.0] {
-                assert_eq!(style.fill_mode.fill(width), (width * 0.125, width * 0.75));
+                assert_eq!(style.fill_mode.fill(width), (0.0, width));
             }
         }
     }

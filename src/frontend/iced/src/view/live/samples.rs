@@ -50,6 +50,7 @@ fn dimension(
             .id(fact.stable_field_id.to_string())
             .ignore_scroll(true)
             .ignore_buttons(true)
+            .width(crate::view::workflow::fields::NUMBER_WIDTH)
             .on_input_maybe(available.then_some(input))
     ]
     .into()

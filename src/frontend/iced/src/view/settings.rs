@@ -1,6 +1,7 @@
 use crate::fluent_theme::Element;
+use crate::view::shared::controls::button;
 use crate::view_model::ApplicationModel;
-use iced::widget::{button, checkbox, column, container, row, scrollable, slider, space, text};
+use iced::widget::{checkbox, column, container, row, scrollable, slider, space, text};
 use iced::{Center, Fill, Length};
 
 pub(crate) const PREFERENCES_SCROLL_ID: &str = "settings.preferences.scroll";

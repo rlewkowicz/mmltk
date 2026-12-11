@@ -1,8 +1,9 @@
 use crate::fluent_theme::Element;
 use crate::presentation_surface::Surface;
+use crate::view::shared::controls::button;
 use crate::view::{shared, workspace};
 use crate::view_model::ApplicationModel;
-use iced::widget::{button, column, container, text};
+use iced::widget::{column, container, text};
 
 mod canvas;
 mod properties;
@@ -301,7 +302,7 @@ impl Component {
             })
             .fold(column![].spacing(7), |column, fact| {
                 column.push(
-                    button(fact.title)
+                    crate::view::shared::controls::action_cell(fact.title, None)
                         .id(format!("dialog.{}", fact.stable_field_id))
                         .focusable()
                         .on_press_maybe(
@@ -355,7 +356,7 @@ impl Component {
             ],
             dialogs,
             model.annotation.snapshot.as_ref().filter(|snapshot| snapshot.legacysourceattached).map(|_| text("Legacy document attached to current image; historical source identity is unavailable.").size(12)),
-            button("Open")
+            crate::view::shared::controls::action_cell("Open", None)
                 .id("annotation.open")
                 .focusable()
                 .on_press_maybe(
@@ -363,7 +364,7 @@ impl Component {
                         .then_some(Message::OpenRequested)
                 )
                 .style(crate::fluent_theme::button_secondary),
-            button("Reload saved annotations").id("annotation.load").focusable()
+            crate::view::shared::controls::action_cell("Reload annotations", None).id("annotation.load").focusable()
                 .on_press_maybe((settings_settled && model.annotation_save_available()).then_some(Message::LoadRequested)),
             crate::view::workflow::primary_action(
                 crate::generated::FeatureId::Annotate,
@@ -426,16 +427,21 @@ impl Component {
         )
         .map(Message::Sidebar);
         let image = column![
-            iced::widget::row![button("Fit image (F)").on_press(Message::FitRequested),
-                button("Cancel gesture (Esc)").on_press(Message::CancelRequested)]
-                .spacing(8)
-                .width(iced::Fill)
-                .wrap()
-                .vertical_spacing(8),
-            text("V select · B rectangle · P paint · E erase · G point · S spline · K skeleton · Ctrl+Z undo · Ctrl+Shift+Z redo · Ctrl+S save · Wheel zoom / middle-drag pan").size(12),
+            tools,
             workspace,
-            tools
-        ].spacing(8);
+            iced::widget::row![
+                button("Fit image (F)").on_press(Message::FitRequested),
+                button("Cancel gesture (Esc)").on_press(Message::CancelRequested)
+            ]
+            .spacing(8)
+            .width(iced::Fill)
+            .wrap()
+            .vertical_spacing(8),
+            text("Ctrl-wheel to zoom · right-drag to pan · Ctrl+Z undo · Ctrl+Shift+Z redo · Ctrl+S save")
+                .size(12)
+                .style(crate::fluent_theme::text_secondary)
+        ]
+        .spacing(8);
         crate::view::workflow::Regions::new(
             crate::generated::FeatureId::Annotate,
             setup,

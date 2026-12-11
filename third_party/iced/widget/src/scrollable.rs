@@ -479,12 +479,21 @@ where
                 Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                     last_scrolled.elapsed() > Duration::from_millis(100)
                 }
+                Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers))
+                    if modifiers.control() != state.keyboard_modifiers.control() =>
+                {
+                    true
+                }
                 _ => last_scrolled.elapsed() > Duration::from_millis(1500),
             };
 
             if clear_transaction {
                 state.last_scrolled = None;
             }
+        }
+
+        if let Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) = event {
+            state.keyboard_modifiers = *modifiers;
         }
 
         let mut update = || {
@@ -800,9 +809,6 @@ where
                             shell.request_redraw();
                         }
                     }
-                }
-                Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-                    state.keyboard_modifiers = *modifiers;
                 }
                 Event::Window(window::Event::RedrawRequested(now)) => {
                     if let Interaction::AutoScrolling {

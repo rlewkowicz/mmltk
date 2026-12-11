@@ -1,10 +1,10 @@
 use super::{classes, filter_edit, settings_edit};
 use crate::fluent_theme::Element;
 use crate::view::settings::{EditSchedule, SettingsModel};
+use crate::view::shared::controls::button;
 use crate::view::shared::{controls, disclosure, status_text};
 use crate::view_model::{ApplicationModel, ExploreModel};
-use iced::Fill;
-use iced::widget::{button, column, container, row, rule, space, text, text_input};
+use iced::widget::{column, container, row, rule, space, text, text_input};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -229,7 +229,11 @@ pub(super) fn view<'a>(
         .push(controls::grid(98.0, 2).push(open).push(stop))
         .push(status_text(model.explore.presentation_title()))
         .push(rule::horizontal(1))
-        .push(text("Sample filters").size(18))
+        .push(
+            text("Sample filters")
+                .size(14)
+                .font(crate::fluent_theme::HEADING_FONT),
+        )
         .spacing(6);
     if let Some(committed) = snapshot.filter(|value| value.ready) {
         browse = browse.push(text(format!(
@@ -280,7 +284,9 @@ pub(super) fn view<'a>(
                 mutation_available,
                 Message::MaximumInstancesChanged
             )),
-        text("Order & range").size(18),
+        text("Order & range")
+            .size(14)
+            .font(crate::fluent_theme::HEADING_FONT),
         container(
             row![
                 order_button(
@@ -313,39 +319,45 @@ pub(super) fn view<'a>(
         ),
         container(
             column![
-                labeled_number(
-                    "First compiled index",
-                    crate::generated::constraint_workflowsexploremincompiledindex().stable_field_id,
-                    filter
-                        .as_ref()
-                        .map_or(0, |request| request.filter.minimumcompiledindex)
-                        .min(last_compiled_index),
-                    last_compiled_index,
-                    mutation_available,
-                    Message::MinimumCompiledIndexChanged,
-                ),
-                labeled_number(
-                    "Last compiled index",
-                    crate::generated::constraint_workflowsexploremaxcompiledindex().stable_field_id,
-                    filter
-                        .as_ref()
-                        .map_or(last_compiled_index, |request| request
-                            .filter
-                            .maximumcompiledindex
-                            .min(last_compiled_index)),
-                    last_compiled_index,
-                    mutation_available,
-                    Message::MaximumCompiledIndexChanged,
-                ),
-                button("Clear upper limit")
-                    .focusable()
-                    .on_press_maybe(mutation_available.then_some(Message::UnlimitedCompiledIndex)),
-                button("Start at 1")
-                    .focusable()
-                    .id(super::RANGE_START_ONE_ID)
-                    .on_press_maybe(
-                        (mutation_available && last_compiled_index >= 1)
-                            .then_some(Message::MinimumCompiledIndexChanged(1)),
+                controls::grid(112.0, 2)
+                    .push(labeled_number(
+                        "First index",
+                        crate::generated::constraint_workflowsexploremincompiledindex()
+                            .stable_field_id,
+                        filter
+                            .as_ref()
+                            .map_or(0, |request| request.filter.minimumcompiledindex)
+                            .min(last_compiled_index),
+                        last_compiled_index,
+                        mutation_available,
+                        Message::MinimumCompiledIndexChanged,
+                    ))
+                    .push(labeled_number(
+                        "Last index",
+                        crate::generated::constraint_workflowsexploremaxcompiledindex()
+                            .stable_field_id,
+                        filter
+                            .as_ref()
+                            .map_or(last_compiled_index, |request| request
+                                .filter
+                                .maximumcompiledindex
+                                .min(last_compiled_index)),
+                        last_compiled_index,
+                        mutation_available,
+                        Message::MaximumCompiledIndexChanged,
+                    )),
+                controls::grid(112.0, 2)
+                    .push(button("Clear upper limit").focusable().on_press_maybe(
+                        mutation_available.then_some(Message::UnlimitedCompiledIndex)
+                    ))
+                    .push(
+                        button("Start at 1")
+                            .focusable()
+                            .id(super::RANGE_START_ONE_ID)
+                            .on_press_maybe(
+                                (mutation_available && last_compiled_index >= 1)
+                                    .then_some(Message::MinimumCompiledIndexChanged(1)),
+                            )
                     ),
             ]
             .spacing(5)
@@ -412,7 +424,7 @@ fn labeled_number(
         .on_input_maybe(available.then_some(message))
         .ignore_buttons(true)
         .ignore_scroll(true)
-        .width(Fill);
+        .width(crate::view::workflow::fields::NUMBER_WIDTH);
     column![text(label), input,].spacing(3).into()
 }
 
@@ -452,7 +464,7 @@ fn instance_number<'a>(
         .on_input_maybe(available.then_some(on_change))
         .ignore_buttons(true)
         .ignore_scroll(true)
-        .width(Fill);
+        .width(crate::view::workflow::fields::NUMBER_WIDTH);
     column![text(label), input,].spacing(3).into()
 }
 

@@ -5,10 +5,11 @@ mod history;
 mod sources;
 use crate::fluent_theme::Element;
 use crate::view::shared::controls;
+use crate::view::shared::controls::button;
 pub use catalog::Chart;
 use catalog::Metric;
 use chart::RetainedChart;
-use iced::widget::{button, column, container, row, text};
+use iced::widget::{column, container, row, text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Selector {
@@ -447,8 +448,7 @@ impl Component {
                         .id("train.metrics.ignore_outliers"),
                     )
                     .push(
-                        iced::widget::tooltip(field, help, iced::widget::tooltip::Position::Bottom)
-                            .style(crate::fluent_theme::container_bordered_box),
+                        crate::view::shared::tooltip::passive(field, help).show_on_focus(),
                     )
                     .into()
             }

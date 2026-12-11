@@ -1733,14 +1733,28 @@ void WaylandSession::RunScenario(const std::string& viewer_scenario, const bool 
   if (profile_ == "recover") {
    CHECK(process.retain_replacement_peer() != crashed_peer);
    const auto record_path = working.path() / ".mmltk-data" / "firefox-crash.jsonl";
-   const auto record = nlohmann::json::parse(read_tail(record_path));
+   REQUIRE(std::filesystem::file_size(record_path) < 410U * 1024U);
+   const auto record = nlohmann::json::parse(mmltk::testsupport::read_text_file(record_path));
    CHECK(record.at("signal") == SIGSEGV);
    CHECK(record.at("process") == crashed_peer);
    CHECK(std::filesystem::path{record.at("executable").get<std::string>()}.filename() == "firefox");
    CHECK(record.at("restart_selected") == true);
    CHECK(record.at("restart_attempt") == 0);
    CHECK(record.at("process_group_stop_errno") == 0);
-   CHECK(std::filesystem::file_size(record_path) < 2048U);
+   REQUIRE(record.contains("fault"));
+   const auto& fault = record.at("fault");
+   CHECK(fault.at("event") == "firefox.fault");
+   CHECK(fault.at("process") == crashed_peer);
+   CHECK(fault.at("signal") == SIGSEGV);
+   CHECK(fault.at("signal_code") == SI_USER);
+   CHECK(fault.at("sender_process") == ::getpid());
+   CHECK(fault.at("thread").get<pid_t>() > 0);
+   CHECK(fault.at("instruction_pointer").get<std::string>().starts_with("0x"));
+   CHECK(fault.at("instruction_pointer") != "0x0");
+   CHECK_FALSE(fault.contains("fault_address"));
+   CHECK_FALSE(fault.at("memory_map").get<std::string>().empty());
+   CHECK(fault.at("memory_map").get<std::string>().size() <= 64U * 1024U);
+   CHECK(fault.at("memory_map_complete").is_boolean());
   }
   process.interrupt();
   arm_acceptance_deadline(kWaylandShutdownDeadline, "shutdown");

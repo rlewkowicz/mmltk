@@ -54,15 +54,21 @@ pub fn rgb_resize_method<'a, Message: Clone + 'a>(
 }
 
 pub fn numeric_grid<'a, Message>() -> iced::widget::Grid<'a, Message, crate::fluent_theme::Theme> {
-    controls::grid(160.0, 4)
+    controls::grid(144.0, 6)
 }
+
+pub const NUMBER_WIDTH: f32 = 112.0;
 
 fn labeled_field<'a, Message: 'a>(
     label: &'static str,
     control: Element<'a, Message>,
 ) -> Element<'a, Message> {
+    // The responsive grid remeasures shorter cells at the tallest sibling's
+    // height. Anchor the field to that baseline while its label wraps freely.
     column![text(label).size(12), control]
         .spacing(super::FIELD_SPACING)
+        .space_between()
+        .width(Fill)
         .into()
 }
 
@@ -101,7 +107,7 @@ pub fn number_i32<'a, Message: Clone + 'a>(
             .ignore_scroll(true)
             .ignore_buttons(true)
             .on_input_maybe(enabled.then_some(on_input))
-            .width(Fill)
+            .width(NUMBER_WIDTH)
             .into(),
     )
 }
@@ -123,7 +129,7 @@ pub fn number_u64<'a, Message: Clone + 'a>(
             .ignore_scroll(true)
             .ignore_buttons(true)
             .on_input_maybe(enabled.then_some(on_input))
-            .width(Fill)
+            .width(NUMBER_WIDTH)
             .into(),
     )
 }
@@ -168,7 +174,7 @@ fn number_f32_input<'a, Message: Clone + 'a>(
             .ignore_scroll(true)
             .ignore_buttons(true)
             .on_input_maybe(enabled.then_some(on_input))
-            .width(Fill)
+            .width(NUMBER_WIDTH)
             .into(),
     )
 }
@@ -191,7 +197,7 @@ pub fn number_f64<'a, Message: Clone + 'a>(
             .ignore_scroll(true)
             .ignore_buttons(true)
             .on_input_maybe(enabled.then_some(on_input))
-            .width(Fill)
+            .width(NUMBER_WIDTH)
             .into(),
     )
 }
@@ -214,7 +220,7 @@ pub fn read_only<'a, Message: Clone + 'a>(
                 style.border.color = iced::Color::TRANSPARENT;
                 style
             })
-            .width(Fill)
+            .width(NUMBER_WIDTH)
             .into(),
     )
 }

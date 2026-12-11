@@ -84,8 +84,21 @@ impl Composition {
         &SHELL_REGIONS
     }
 
-    pub const fn center_regions(self) -> &'static [Region] {
-        &CENTER_REGIONS
+    pub fn center_regions(self) -> &'static [Region] {
+        if self.inspector_settings() {
+            &CENTER_REGIONS[..1]
+        } else {
+            &CENTER_REGIONS
+        }
+    }
+
+    fn inspector_settings(self) -> bool {
+        matches!(
+            self.page,
+            crate::generated::FeatureId::Validate
+                | crate::generated::FeatureId::Predict
+                | crate::generated::FeatureId::Export
+        )
     }
 
     pub fn audit_regions(self) -> &'static [Region] {
@@ -233,10 +246,13 @@ pub fn view<'a, Message: 'a>(
     let layout = composition.layout();
     let setup = iced::widget::keyed_column([(regions.page, regions.setup)]);
     let mut workspace = Some(regions.workspace);
-    let mut advanced = Some(iced::widget::keyed_column([(
-        regions.page,
-        regions.advanced,
-    )]));
+    let mut advanced = Some(
+        container(iced::widget::keyed_column([(
+            regions.page,
+            regions.advanced,
+        )]))
+        .id(composition.stable_id(Region::Advanced)),
+    );
     let center_content = composition.center_regions().iter().fold(
         iced::widget::Column::new()
             .spacing(SECTION_SPACING)
@@ -246,10 +262,7 @@ pub fn view<'a, Message: 'a>(
                 container(workspace.take().expect("one workflow workspace"))
                     .id(composition.stable_id(*region)),
             ),
-            Region::Advanced => column.push(
-                container(advanced.take().expect("one workflow Advanced region"))
-                    .id(composition.stable_id(*region)),
-            ),
+            Region::Advanced => column.push(advanced.take().expect("one workflow settings region")),
             _ => unreachable!("center composition contains only center regions"),
         },
     );
@@ -281,9 +294,13 @@ pub fn view<'a, Message: 'a>(
     let mut setup = Some(sidebar(Region::Setup, setup, layout.setup_width));
     let mut center = Some(center);
     let mut diagnostics = regions.diagnostics.map(|content| {
+        let mut content = iced::widget::column![content].spacing(SECTION_SPACING);
+        if composition.inspector_settings() {
+            content = content.push(advanced.take().expect("one inspector settings region"));
+        }
         sidebar(
             Region::Diagnostics,
-            iced::widget::keyed_column([(regions.page, content)]),
+            iced::widget::keyed_column([(regions.page, content.into())]),
             layout.diagnostics_width,
         )
     });

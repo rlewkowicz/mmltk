@@ -3,7 +3,7 @@ use crate::fluent_theme::{Element, Theme};
 use iced::advanced::Renderer as _;
 use iced::advanced::text::{Paragraph as _, Renderer as _};
 use iced::advanced::{Layout, Shell, Widget, layout, mouse, overlay, renderer, text, widget};
-use iced::widget::{Text, tooltip};
+use iced::widget::Text;
 use iced::{Event, Fill, Font, Length, Pixels, Rectangle, Size, Vector};
 
 pub fn status_text<'a>(content: impl text::IntoFragment<'a>) -> StatusText<'a> {
@@ -340,9 +340,7 @@ impl<'a, Message: 'a> From<StatusText<'a>> for Element<'a, Message> {
             Some(size) => original.size(size),
             None => original,
         };
-        tooltip(Element::new(value), original, tooltip::Position::Top)
-            .style(crate::fluent_theme::container_bordered_box)
-            .into()
+        super::tooltip::passive(Element::new(value), original).into()
     }
 }
 

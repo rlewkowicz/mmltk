@@ -14,7 +14,6 @@ pub enum Message {
     Model(crate::view::workflow::model_card::Message),
     OnnxChanged(bool),
     TensorRtChanged(bool),
-    Packaging,
     OpsetChanged(i32),
     SimplifyChanged(bool),
     Workspace(crate::view::workspace::Message),
@@ -30,14 +29,12 @@ pub enum Outcome {
 }
 
 pub struct Component {
-    packaging_open: bool,
     model_card: crate::view::workflow::model_card::Component,
 }
 
 impl Default for Component {
     fn default() -> Self {
         Self {
-            packaging_open: false,
             model_card: crate::view::workflow::model_card::Component::new(
                 crate::generated::FeatureId::Export,
             ),
@@ -174,21 +171,10 @@ impl Component {
             .id("export.simplify"),
         ]
         .spacing(crate::view::workflow::FIELD_SPACING);
-        let advanced = column![
-            controls::selected_cell(
-                "export.packaging",
-                "Advanced ONNX settings",
-                self.packaging_open,
-                Some(Message::Packaging)
-            ),
-            crate::view::shared::disclosure(
-                "export.packaging.options",
-                self.packaging_open,
-                crate::view::shared::card("ONNX packaging", "", branch_advanced)
-            ),
-        ]
-        .spacing(crate::view::workflow::FIELD_SPACING)
-        .into();
+        let advanced = crate::view::shared::identified(
+            "export.packaging.options",
+            crate::view::shared::card("ONNX packaging", "", branch_advanced),
+        );
         let output_card = crate::view::workflow::output::view(
             crate::generated::FeatureId::Export,
             model,
@@ -219,10 +205,6 @@ impl Component {
         message: Message,
     ) -> Result<Option<Outcome>, String> {
         let outcome = match message {
-            Message::Packaging => {
-                self.packaging_open = !self.packaging_open;
-                return Ok(None);
-            }
             Message::Gpu(message) => Outcome::SettingsEdited(crate::view::workflow::gpu::update(
                 // CLEANUP-IGNORE: Page-specific GPU/output Message arms delegate editing to shared components using Export's native identity.
                 crate::generated::FeatureId::Export,

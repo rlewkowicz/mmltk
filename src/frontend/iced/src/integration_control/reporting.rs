@@ -29,6 +29,7 @@ pub(crate) fn primary_action_draw(
     inset: f32,
     scale: f32,
     blue: iced::Color,
+    core: iced::Color,
 ) {
     if !reporting_enabled() {
         return;
@@ -55,6 +56,11 @@ pub(crate) fn primary_action_draw(
                 f64::from(blue.g),
                 f64::from(blue.b),
                 f64::from(inset),
+                f64::from(core.r),
+                f64::from(core.g),
+                f64::from(core.b),
+                f64::from(crate::fluent_theme::CONTROL_RADIUS),
+                f64::from(crate::fluent_theme::ACTIVE_BORDER_WIDTH),
             ],
         );
         if token != 0
@@ -69,7 +75,7 @@ pub(crate) fn primary_action_draw(
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = (
-        control, label, active, dark, phase, bounds, viewport, inset, scale, blue,
+        control, label, active, dark, phase, bounds, viewport, inset, scale, blue, core,
     );
 }
 

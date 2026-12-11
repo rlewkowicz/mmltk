@@ -3398,10 +3398,10 @@ TEST_CASE("Dataset terminal presentation requires complete captions and collapse
  }
 }
 TEST_CASE("Dataset divider pixel audit requires both geometry and matching color evidence", "[workspace][audit]") {
- for (const std::string defect : {"none", "missing-stroke", "full-span", "extra-gap", "wrong-color"}) {
+ for (const std::string defect : {"none", "missing-stroke", "short-span", "extra-gap", "wrong-color"}) {
   BrowserAudit audit;
   audit.consume(
-   {{"event", "integration.dataset_divider_pixels"}, {"control", "train.dataset.benchmark_divider"}, {"a", 200U}, {"b", 200}, {"c", defect == "full-span" ? 200 : 150},
+   {{"event", "integration.dataset_divider_pixels"}, {"control", "train.dataset.benchmark_divider"}, {"a", 200U}, {"b", 200}, {"c", defect == "short-span" ? 150 : 200},
     {"d", defect == "missing-stroke" ? 0 : 1}, {"scale", 1}, {"gap", defect == "extra-gap" ? 1 : 0}, {"matched", defect != "wrong-color"}});
   CHECK(audit.dataset_divider_pixels.size() == (defect == "none" ? 1U : 0U));
  }
@@ -3508,26 +3508,29 @@ TEST_CASE("Dataset presentation requires complete scoped custody evidence", "[wo
   CHECK(audit.dataset_presentation_complete() == (defect == "none"));
  }
 }
-TEST_CASE("all seven training inputs fill their measured cells at desktop widths", "[workspace][audit]") {
+TEST_CASE("training inputs remain compact separated and contained at desktop widths", "[workspace][audit]") {
  using Bounds = BrowserAudit::Bounds;
  const auto check = [](const Bounds grid, std::array<Bounds, 7> fields) {
-  CHECK(grid.contains_full_input_grid(fields));
+  CHECK(grid.contains_compact_inputs(fields));
   auto changed = fields;
   for (auto& field : changed) field.width *= 0.4;
-  CHECK_FALSE(grid.contains_full_input_grid(changed));
+  CHECK_FALSE(grid.contains_compact_inputs(changed));
   changed = fields;
   changed[1].x = changed[0].x + changed[0].width - 3.0;
-  CHECK_FALSE(grid.contains_full_input_grid(changed));
+  CHECK_FALSE(grid.contains_compact_inputs(changed));
   changed = fields;
-  changed.back().x += 6.0;
-  CHECK_FALSE(grid.contains_full_input_grid(changed));
+  changed.back().x = grid.x + grid.width;
+  CHECK_FALSE(grid.contains_compact_inputs(changed));
   changed = fields;
   changed.back().y = fields.front().y;
-  CHECK_FALSE(grid.contains_full_input_grid(changed));
+  CHECK_FALSE(grid.contains_compact_inputs(changed));
+  changed = fields;
+  changed.front().width = 200.0;
+  CHECK_FALSE(grid.contains_compact_inputs(changed));
  };
  // Different label heights keep input baselines independent within a row.
- check({20, 40, 612, 190}, {{{20, 66, 200, 28}, {226, 82, 200, 28}, {432, 66, 200, 28}, {20, 131, 200, 28}, {226, 131, 200, 28}, {432, 147, 200, 28}, {20, 197, 200, 28}}});
- check({20, 40, 818, 125}, {{{20, 66, 200, 28}, {226, 66, 200, 28}, {432, 82, 200, 28}, {638, 66, 200, 28}, {20, 131, 200, 28}, {226, 131, 200, 28}, {432, 131, 200, 28}}});
+ check({20, 40, 612, 190}, {{{20, 66, 112, 28}, {226, 82, 112, 28}, {432, 66, 112, 28}, {20, 131, 112, 28}, {226, 131, 112, 28}, {432, 147, 112, 28}, {20, 197, 112, 28}}});
+ check({20, 40, 818, 125}, {{{20, 66, 112, 28}, {226, 66, 112, 28}, {432, 82, 112, 28}, {638, 66, 112, 28}, {20, 131, 112, 28}, {226, 131, 112, 28}, {432, 131, 112, 28}}});
 }
 TEST_CASE("status paragraphs preserve a readable text size and one normal-height line", "[workspace][audit]") {
  for (const auto& [size, normal] : {std::pair{12.0, 12.0}, {13.5, 14.0}, {18.0, 20.0}, {10.0, 10.0}}) {
