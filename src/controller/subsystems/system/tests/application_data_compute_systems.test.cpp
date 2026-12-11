@@ -19,6 +19,7 @@
 #include "src/frameworks/serialization/cbor_wire.h"
 #include "src/controller/contracts/default_state.h"
 #include "src/controller/contracts/model_selection.h"
+#include "src/controller/services/file_dialog/file_dialog_catalog.h"
 #include "src/controller/services/file_dialog/file_dialog_system.h"
 #include "src/controller/services/settings/settings_system.h"
 #include "src/controller/services/artifact_store.h"

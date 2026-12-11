@@ -240,6 +240,65 @@ pub(crate) fn annotation_object(category: u16) -> crate::generated::AnnotationOb
     }
 }
 
+pub(crate) fn settings_dialog_admission(
+    fact: &FileDialogFact,
+    generation: u64,
+    revision: u64,
+) -> FileDialogSnapshot {
+    FileDialogSnapshot {
+        generation,
+        revision,
+        active: true,
+        cancellationrequested: false,
+        target: FileDialogTarget::SettingsFieldTarget(crate::generated::SettingsFieldTarget {
+            stableid: fact.stable_field_id,
+        }),
+        selection: None,
+        page: Some(crate::generated::FileDialogPage {
+            mode: fact.mode,
+            title: fact.title.into(),
+            filter: fact.filter.into(),
+            root: String::new(),
+            location: String::new(),
+            allfiles: false,
+            showhidden: false,
+            previous: false,
+            next: false,
+            loading: true,
+            overwrite: String::new(),
+            error: String::new(),
+            entries: vec![],
+        }),
+    }
+}
+
+pub(crate) fn dialog_completion(
+    target: FileDialogTarget,
+    generation: u64,
+    revision: u64,
+    path: Option<&str>,
+) -> FileDialogSnapshot {
+    use crate::generated::{
+        FileDialogCancelled, FileDialogCancelledOrFileDialogSelectedVariant as Outcome,
+        FileDialogSelected, FileDialogSelection,
+    };
+    FileDialogSnapshot {
+        generation,
+        revision,
+        active: false,
+        cancellationrequested: false,
+        target: target.clone(),
+        selection: Some(FileDialogSelection {
+            target,
+            result: match path {
+                Some(path) => Outcome::FileDialogSelected(FileDialogSelected { path: path.into() }),
+                None => Outcome::FileDialogCancelled(FileDialogCancelled {}),
+            },
+        }),
+        page: None,
+    }
+}
+
 pub(crate) fn selected_model_dialog(
     settings: &GuiSettingsState,
     workflow: FeatureId,
@@ -266,21 +325,7 @@ pub(crate) fn selected_model_dialog(
         })
         .expect("generated model dialog");
     let target = crate::generated::FileDialogTarget::ModelArtifactTarget(fact.target.clone());
-    crate::generated::FileDialogSnapshot {
-        page: None,
-        revision: 0,
-        generation,
-        active: false,
-        cancellationrequested: false,
-        target: target.clone(),
-        selection: Some(crate::generated::FileDialogSelection {
-            target,
-            result:
-                crate::generated::FileDialogCancelledOrFileDialogSelectedVariant::FileDialogSelected(
-                    crate::generated::FileDialogSelected { path: path.into() },
-                ),
-        }),
-    }
+    dialog_completion(target, generation, 4, Some(path))
 }
 
 pub(crate) fn inadmissible_model_dialogs(

@@ -1,5 +1,6 @@
 #include "src/controller/services/tests/support/settings_test_fixture.h"
 #include "src/test_support/async_test_utils.hpp"
+#include "src/controller/services/file_dialog/file_dialog_catalog.h"
 #include "src/controller/services/tests/support/file_dialog_fixture.h"
 #include "src/controller/services/settings/settings_system.h"
 #include "src/controller/contracts/model_selection.h"

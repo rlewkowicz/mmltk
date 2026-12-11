@@ -1601,6 +1601,35 @@ mod tests {
         intent
     }
 
+    fn settle_output_dialog(app: &mut App, correlation: u64, path: Option<&str>) {
+        use crate::generated::{ApplicationEvent, ApplicationReply, FileDialogCompleted};
+        use crate::view_model::test_support::{dialog_completion, settings_dialog_admission};
+
+        let id = crate::generated::constraint_workflowstrainoutputdirectory().stable_field_id;
+        let fact = crate::generated::FILE_DIALOGS
+            .iter()
+            .find(|fact| fact.stable_field_id == id)
+            .unwrap();
+        let active = settings_dialog_admission(fact, 1, 1);
+        let terminal = dialog_completion(active.target.clone(), active.generation, 4, path);
+        app.model
+            .reduce_reply(correlation, Ok(ApplicationReply::FileDialogOpen(active)));
+        assert!(
+            app.model
+                .file_dialog
+                .as_ref()
+                .unwrap()
+                .page
+                .as_ref()
+                .unwrap()
+                .loading
+        );
+        app.model
+            .reduce_event(ApplicationEvent::FileDialogFileDialogCompleted(
+                FileDialogCompleted { snapshot: terminal },
+            ));
+    }
+
     fn advance_inspection(
         app: &mut App,
         capture: &mut Capture,
@@ -2906,18 +2935,7 @@ mod tests {
         let id = crate::generated::constraint_workflowstrainoutputdirectory().stable_field_id;
         drop(app.on_train(Outcome::Output(Output::Browse(id))));
         let intent = next_intent(&mut capture, ApplicationIntentEndpoint::FileDialogOpen);
-        let target = crate::generated::FileDialogTarget::SettingsFieldTarget(
-            crate::generated::SettingsFieldTarget { stableid: id },
-        );
-        app.model.reduce_reply(intent.correlation, Ok(crate::generated::ApplicationReply::FileDialogOpen(
-            crate::generated::FileDialogSnapshot {
-                page: None, revision: 0, generation: 1, active: false, cancellationrequested: false, target: target.clone(),
-                selection: Some(crate::generated::FileDialogSelection {
-                    target,
-                    result: crate::generated::FileDialogCancelledOrFileDialogSelectedVariant::FileDialogCancelled(
-                        crate::generated::FileDialogCancelled {}),
-                }),
-            })));
+        settle_output_dialog(&mut app, intent.correlation, None);
         assert_eq!(
             app.settings
                 .draft()
@@ -2958,18 +2976,7 @@ mod tests {
         let id = crate::generated::constraint_workflowstrainoutputdirectory().stable_field_id;
         drop(app.on_train(Outcome::Output(Output::Browse(id))));
         let dialog = next_intent(&mut capture, ApplicationIntentEndpoint::FileDialogOpen);
-        let target = crate::generated::FileDialogTarget::SettingsFieldTarget(
-            crate::generated::SettingsFieldTarget { stableid: id },
-        );
-        app.model.reduce_reply(dialog.correlation, Ok(crate::generated::ApplicationReply::FileDialogOpen(
-            crate::generated::FileDialogSnapshot {
-                page: None, revision: 0, generation: 1, active: false, cancellationrequested: false, target: target.clone(),
-                selection: Some(crate::generated::FileDialogSelection {
-                    target,
-                    result: crate::generated::FileDialogCancelledOrFileDialogSelectedVariant::FileDialogSelected(
-                        crate::generated::FileDialogSelected { path: "/saved/one".into() }),
-                }),
-            })));
+        settle_output_dialog(&mut app, dialog.correlation, Some("/saved/one"));
         app.advance_start();
         assert!(capture.try_recv().is_err());
         // The native settings owner settles the unchanged directory as a manual selection.

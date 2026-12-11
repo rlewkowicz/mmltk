@@ -52,6 +52,7 @@
 #include "src/backend/data/benchmark/detail/benchmark_compiler.h"
 #include "src/controller/services/artifact_store.h"
 #include "src/controller/services/diagnostics/runtime_diagnostic_span.h"
+#include "src/controller/services/settings/settings_system.h"
 #include "src/controller/services/settings/settings_store.h"
 #include "src/common/io/noexcept_io.h"
 namespace mmltk::controller::services {

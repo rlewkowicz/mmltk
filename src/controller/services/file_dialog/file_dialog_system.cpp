@@ -1,7 +1,15 @@
 #include "src/controller/services/file_dialog/file_dialog_system.h"
+#include <exception>
 #include <limits>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
 #include "src/common/types/utf8.h"
+#include "src/controller/services/file_dialog/file_dialog_catalog.h"
 #include "src/controller/services/file_dialog/file_dialog_directory.h"
+#include "src/controller/services/settings/settings_system.h"
+#include "src/controller/contracts/settings_commands.h"
+#include "src/backend/models/rfdetr/contract/deployment.h"
 #include "src/pch_std.h"
 #include "src/controller/contracts/compute.h"
 #include "src/controller/contracts/settings_vocabulary.h"

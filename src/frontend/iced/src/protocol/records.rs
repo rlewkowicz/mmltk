@@ -772,6 +772,34 @@ mod tests {
                 .1 = Value::Unsigned(0);
         }
         assert!(decode_server(&encode_envelope("Bootstrap", &zero_epoch).unwrap()).is_err());
+        let ServerRecord::SystemEvent(changed) = decode_server(native.last().unwrap()).unwrap()
+        else {
+            panic!("native file-dialog event");
+        };
+        let crate::generated::ApplicationEvent::FileDialogFileDialogChanged(changed_page) =
+            changed.event
+        else {
+            panic!("typed file-dialog page");
+        };
+        let listing = changed_page.snapshot;
+        assert_eq!(changed.delivery, EventDelivery::LatestState);
+        assert_eq!(changed.state_revision, listing.revision);
+        assert_eq!((listing.generation, listing.revision), (1, 2));
+        assert!(listing.active);
+        let page = listing.page.expect("active dialog page");
+        assert_eq!(
+            (page.root.as_str(), page.location.as_str()),
+            ("/tmp", "/tmp")
+        );
+        assert_eq!(page.entries.len(), 2);
+        assert_eq!(
+            (page.entries[0].name.as_str(), page.entries[0].directory),
+            ("folder", true)
+        );
+        assert_eq!(
+            (page.entries[1].name.as_str(), page.entries[1].directory),
+            ("sample.txt", false)
+        );
         for (index, selected) in [(1, false), (2, true)] {
             let ServerRecord::IntentReply(reply) =
                 decode_server(native[index]).expect("decode native IntentReply")
@@ -786,7 +814,9 @@ mod tests {
             let crate::generated::ApplicationReply::FileDialogOpen(snapshot) = typed_reply else {
                 panic!("typed file-dialog reply");
             };
+            assert_eq!(listing.target, snapshot.target);
             let selection = snapshot.selection.expect("dialog result");
+            assert_eq!(listing.target, selection.target);
             assert!(crate::generated::FILE_DIALOGS.iter().any(|dialog| {
                 matches!(
                     &selection.target,

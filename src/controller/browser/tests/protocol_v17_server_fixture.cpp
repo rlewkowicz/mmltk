@@ -5,6 +5,8 @@
 #include "src/controller/browser/tests/annotation_wire_fixture.h"
 #include "src/controller/contracts/default_state.h"
 #include "src/controller/contracts/model_selection.h"
+#include "src/controller/services/file_dialog/file_dialog_system.h"
+#include "src/controller/services/file_dialog/file_dialog_types.h"
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -330,6 +332,12 @@ int main(const int argument_count, char* const* const arguments) {
   rfdetr::TrainingHistoryQuery rejected;
   if (mmltk::frameworks::serialization::decode_into(rejected, invalid_query)) return EXIT_FAILURE;
  }
+ const FileDialogChanged dialog_page{.snapshot = {
+  .generation = 1U, .active = true, .target = selected.target, .revision = 2U,
+  .page = services::FileDialogPage{.root = "/tmp", .location = "/tmp", .title = "Choose a fixture",
+   .entries = {{.name = "folder", .directory = true}, {.name = "sample.txt", .directory = false}}}
+ }};
+ records.emplace_back(encode_system_event<&ApplicationSystems::file_dialog>(dialog_page));
  bool complete_record_surface = true;
  application_schema_detail::Variant<ServerRecord>::Visit([&]<class Alternative>() {
   complete_record_surface = complete_record_surface && std::ranges::any_of(records, [](const ServerRecord& record) { return std::holds_alternative<Alternative>(record); });

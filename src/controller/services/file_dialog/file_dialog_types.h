@@ -1,40 +1,19 @@
 #pragma once
 #include "src/frameworks/reflection/reflected_declarations.h"
-#include <algorithm>
-#include <array>
+#include <concepts>
+#include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
-#include <string_view>
 #include <type_traits>
 #include <variant>
 #include <vector>
 #include "src/frameworks/reflection/include/mmltk/frameworks/reflection/materializer.h"
 #include "src/controller/contracts/application_boundary.h"
 #include "src/backend/models/catalog/artifacts.h"
-#include "src/controller/contracts/settings_commands.h"
 #include "src/controller/contracts/workflows.h"
 namespace mmltk::controller::services {
 inline constexpr std::size_t kFileDialogTextCapacity = 512U;
 inline constexpr std::size_t kFileDialogPathStorageCapacity = mmltk::frameworks::reflection::kMaximumPathBytes + 1U;
-template <std::size_t Capacity>
-struct BoundedText final {
- std::array<char, Capacity> bytes{};
- std::uint16_t size = 0U;
- [[nodiscard]] static constexpr BoundedText From(const std::string_view value) noexcept {
-  BoundedText result{};
-  if (value.empty() || value.size() >= result.bytes.size()) return result;
-  std::copy_n(value.data(), value.size(), result.bytes.data());
-  result.size = static_cast<std::uint16_t>(value.size());
-  return result;
- }
- [[nodiscard]] constexpr bool valid() const noexcept {
-  return size != 0U && size < bytes.size() && bytes[size] == '\0' && std::all_of(bytes.begin(), bytes.begin() + size, [](const char value) { return value != '\0'; }) &&
-         std::all_of(bytes.begin() + size, bytes.end(), [](const char value) { return value == '\0'; });
- }
- [[nodiscard]] constexpr std::string_view view() const noexcept { return valid() ? std::string_view{bytes.data(), size} : std::string_view{}; }
- constexpr bool operator==(const BoundedText&) const noexcept = default;
-};
 struct FileDialogSelected final {
  MMLTK_MIN_BYTES(1U) MMLTK_MAX_PATH_BYTES std::string path {};
  constexpr bool operator==(const FileDialogSelected&) const noexcept = default;
@@ -123,11 +102,6 @@ MMLTK_REFLECT_FIELDS(FileDialogEntry)
 MMLTK_REFLECT_FIELDS(FileDialogPage)
 MMLTK_REFLECT_FIELDS(FileDialogBrowse)
 MMLTK_REFLECT_FIELDS(FileDialogStop)
-struct FileDialogFilter final {
- BoundedText<kFileDialogTextCapacity> name{};
- BoundedText<kFileDialogTextCapacity> pattern{};
- constexpr bool operator==(const FileDialogFilter&) const noexcept = default;
-};
 MMLTK_REFLECT_FIELDS(SettingsFieldTarget)
 MMLTK_REFLECT_FIELDS(ModelArtifactTarget)
 MMLTK_REFLECT_FIELDS(FileDialogTarget)

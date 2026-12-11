@@ -28,89 +28,6 @@ impl crate::generated::SettingsApplicationProjection<UiError> for ApplicationMod
     }
 }
 
-impl crate::generated::FileDialogApplicationProjection<UiError> for ApplicationModel {
-    fn project_filedialog_snapshot(&mut self, value: FileDialogSnapshot) -> Result<(), UiError> {
-        if value.active && self.dialog_context.is_none() {
-            let title = match &value.target {
-                FileDialogTarget::SettingsFieldTarget(target) => crate::generated::FILE_DIALOGS
-                    .iter()
-                    .find(|fact| fact.stable_field_id == target.stableid)
-                    .map(|fact| fact.title),
-                FileDialogTarget::ModelArtifactTarget(target) => {
-                    crate::generated::MODEL_ARTIFACT_DIALOGS
-                        .iter()
-                        .find(|fact| fact.target == *target)
-                        .map(|fact| fact.dialog.title.as_ref())
-                }
-            }
-            .ok_or_else(|| UiError::protocol("Unknown active file picker target"))?;
-            self.dialog_context = Some(DialogContext {
-                target: value.target.clone(),
-                title,
-            });
-        }
-        self.install_dialog_snapshot(value).map(|_| ())
-    }
-
-    fn project_filedialog_event(&mut self, event: ApplicationEvent) {
-        match event {
-            ApplicationEvent::FileDialogFileDialogChanged(value) => {
-                if let Err(error) = self.install_dialog_snapshot(value.snapshot) {
-                    self.report_error(Origin::Protocol, error);
-                }
-            }
-            ApplicationEvent::FileDialogFileDialogCompleted(value) => {
-                let target = value.snapshot.target.clone();
-                if let Err(error) = self.install_dialog_terminal(value.snapshot) {
-                    self.clear_dialog_target_if_matches(&target);
-                    self.report_error(crate::view_model::notices::Origin::Protocol, error);
-                }
-            }
-            ApplicationEvent::FileDialogFileDialogFailed(value) => {
-                let target = value.snapshot.target.clone();
-                let generation = value.snapshot.generation;
-                match self.install_dialog_terminal(value.snapshot) {
-                    Err(error) => {
-                        self.clear_dialog_target_if_matches(&target);
-                        self.report_error(crate::view_model::notices::Origin::Protocol, error);
-                    }
-                    Ok(Observation::Installed | Observation::Current) => {
-                        self.notices.terminal(
-                            super::notices::Origin::Dialog,
-                            0,
-                            generation,
-                            || Some(super::notices::failure(value.detail)),
-                        );
-                    }
-                    Ok(Observation::Stale) => {}
-                }
-            }
-            _ => unreachable!("generated FileDialog dispatch supplied another system event"),
-        }
-    }
-
-    fn project_filedialog_reply(&mut self, correlation: u64, reply: ApplicationReply) {
-        match reply {
-            ApplicationReply::FileDialogOpen(snapshot) => self.install_dialog_reply(
-                correlation,
-                ApplicationIntentEndpoint::FileDialogOpen,
-                snapshot,
-            ),
-            ApplicationReply::FileDialogBrowse(snapshot) => self.install_dialog_reply(
-                correlation,
-                ApplicationIntentEndpoint::FileDialogBrowse,
-                snapshot,
-            ),
-            ApplicationReply::FileDialogStop(snapshot) => self.install_dialog_reply(
-                correlation,
-                ApplicationIntentEndpoint::FileDialogStop,
-                snapshot,
-            ),
-            _ => unreachable!("generated FileDialog dispatch supplied another system reply"),
-        }
-    }
-}
-
 pub(crate) fn selected_gpu_ordinals(
     feature: FeatureId,
     state: &crate::generated::GuiSettingsState,
@@ -173,23 +90,5 @@ impl ApplicationModel {
                 "Native range constraints are missing; affected controls are unavailable.",
             )
         });
-    }
-    pub(super) fn install_dialog_snapshot(
-        &mut self,
-        value: FileDialogSnapshot,
-    ) -> Result<Observation, UiError> {
-        let observation = merge_dialog_snapshot(&mut self.file_dialog, value)?;
-        if observation != Observation::Stale {
-            self.notices.terminal(
-                Origin::Dialog,
-                0,
-                self.file_dialog
-                    .as_ref()
-                    .expect("installed dialog snapshot")
-                    .generation,
-                || None,
-            );
-        }
-        Ok(observation)
     }
 }

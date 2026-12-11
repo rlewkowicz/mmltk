@@ -1,12 +1,16 @@
 #pragma once
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <filesystem>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <utility>
+#include <variant>
 #include "src/controller/services/file_dialog/file_dialog_system.h"
+#include "src/controller/services/file_dialog/file_dialog_types.h"
 namespace mmltk::controller::test_support {
 // Wait on actual worker publications, including terminal failures, without
 // polling the filesystem or assuming event/reply delivery order.

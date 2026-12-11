@@ -3,18 +3,19 @@
 #include <cstdint>
 #include <condition_variable>
 #include <filesystem>
-#include <memory>
 #include <mutex>
 #include <optional>
 #include <stop_token>
 #include <string>
 #include <variant>
 #include "src/controller/contracts/application_boundary.h"
-#include "src/controller/services/file_dialog/file_dialog_catalog.h"
 #include "src/controller/services/file_dialog/file_dialog_types.h"
-#include "src/controller/services/settings/settings_system.h"
 #include "src/controller/runtime/local_run.h"
 namespace mmltk::controller {
+class SettingsSystem;
+namespace services {
+struct ResolvedFileDialog;
+}
 struct FileDialogSnapshot final {
  std::uint64_t generation = 0U;
  bool active = false;

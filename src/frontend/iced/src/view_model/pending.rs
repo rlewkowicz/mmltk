@@ -2,6 +2,15 @@ use super::*;
 use crate::generated::EncodedApplicationIntent;
 use crate::protocol::client_records::Intent;
 
+impl PendingDetail {
+    fn dialog_target(&self) -> Option<&FileDialogTarget> {
+        match self {
+            Self::FileDialog(target) => Some(target),
+            _ => None,
+        }
+    }
+}
+
 impl ApplicationModel {
     pub fn register_intent(
         &mut self,
@@ -237,73 +246,6 @@ impl ApplicationModel {
         self.has_system_pending(crate::generated::ApplicationSystem::Upscale)
     }
 
-    pub fn register_dialog(
-        &mut self,
-        fact: &'static FileDialogFact,
-        feature: FeatureId,
-    ) -> Result<(), UiError> {
-        if fact.stable_field_id == 0 || !fact.workflows.contains(&feature) {
-            return Err(UiError::invalid(
-                "The selected file dialog is unavailable for this workflow.",
-            ));
-        }
-        if self.dialog_context.is_some()
-            || self.has_system_pending(crate::generated::ApplicationSystem::FileDialog)
-        {
-            return Err(UiError::busy(
-                "Finish the current file selection before opening another.",
-            ));
-        }
-        self.dialog_context = Some(DialogContext {
-            target: crate::generated::FileDialogTarget::SettingsFieldTarget(
-                crate::generated::SettingsFieldTarget {
-                    stableid: fact.stable_field_id,
-                },
-            ),
-            title: fact.title,
-        });
-        Ok(())
-    }
-
-    pub fn register_model_dialog(
-        &mut self,
-        target: &crate::generated::FileDialogTarget,
-    ) -> Result<(), UiError> {
-        let crate::generated::FileDialogTarget::ModelArtifactTarget(model_target) = target else {
-            return Err(UiError::invalid(
-                "The selected file target is not a model artifact.",
-            ));
-        };
-        let compatible = crate::generated::MODEL_ARTIFACT_DIALOGS
-            .iter()
-            .find(|dialog| dialog.target == *model_target);
-        let Some(dialog) = compatible else {
-            return Err(UiError::invalid(
-                "The selected model artifact is unavailable for this workflow.",
-            ));
-        };
-        if self.dialog_context.is_some()
-            || self.has_system_pending(crate::generated::ApplicationSystem::FileDialog)
-        {
-            return Err(UiError::busy(
-                "Finish the current file selection before opening another.",
-            ));
-        }
-        self.dialog_context = Some(DialogContext {
-            target: target.clone(),
-            title: dialog.dialog.title.as_ref(),
-        });
-        Ok(())
-    }
-
-    pub fn dialog_context(&self) -> Option<DialogContext> {
-        self.dialog_context.clone()
-    }
-
-    pub fn clear_dialog_context(&mut self) {
-        self.dialog_context = None;
-    }
-
     pub fn pending_endpoint(&self, correlation: u64) -> Option<u64> {
         self.pending.get(&correlation).map(|pending| {
             crate::generated::application_intent_endpoint_stable_id(pending.endpoint)
@@ -314,6 +256,25 @@ impl ApplicationModel {
         self.pending
             .get(&correlation)
             .map(|pending| pending.endpoint)
+    }
+
+    pub(super) fn pending_dialog_target(&self, correlation: u64) -> Option<&FileDialogTarget> {
+        self.pending_detail(correlation)
+            .and_then(PendingDetail::dialog_target)
+    }
+
+    pub(super) fn pending_file_dialog_target(&self) -> Option<&FileDialogTarget> {
+        self.pending
+            .values()
+            .find_map(|pending| pending.detail.dialog_target())
+    }
+
+    pub(super) fn clear_pending_dialog_context(&mut self, correlation: u64) {
+        if let Some(context) = &self.dialog_context
+            && self.pending_dialog_target(correlation) == Some(&context.target)
+        {
+            self.clear_dialog_context();
+        }
     }
 
     pub(super) fn pending_detail(&self, correlation: u64) -> Option<&PendingDetail> {
@@ -554,65 +515,31 @@ mod tests {
         let correlation = model
             .begin_intent(ApplicationIntentEndpoint::FileDialogOpen)
             .unwrap();
-        let terminal = FileDialogSnapshot {
-            page: None,
-            revision: 0,
-            generation: 3,
-            active: false,
-            cancellationrequested: false,
-            target: crate::generated::FileDialogTarget::SettingsFieldTarget(
-                crate::generated::SettingsFieldTarget {
-                    stableid: fact.stable_field_id,
-                },
-            ),
-            selection: None,
-        };
-        model.reduce_event(ApplicationEvent::FileDialogFileDialogCompleted(
+        let loading = settings_dialog_admission(fact, 3, 10);
+        let terminal = dialog_completion(loading.target.clone(), loading.generation, 13, None);
+        let completed = ApplicationEvent::FileDialogFileDialogCompleted(
             crate::generated::FileDialogCompleted {
                 snapshot: terminal.clone(),
             },
-        ));
-        model.reduce_reply(
-            correlation,
-            Ok(ApplicationReply::FileDialogOpen(FileDialogSnapshot {
-                active: true,
-                ..terminal.clone()
-            })),
         );
+        model.reduce_event(completed.clone());
+        assert!(model.has_pending(ApplicationIntentEndpoint::FileDialogOpen));
+        model.reduce_reply(correlation, Ok(ApplicationReply::FileDialogOpen(loading)));
+        assert_eq!(model.pending_count(), 0);
         assert_eq!(model.file_dialog, Some(terminal));
         assert!(model.dialog_context().is_none());
 
         model.register_dialog(fact, FeatureId::Train).unwrap();
-        model.file_dialog = Some(FileDialogSnapshot {
-            page: None,
-            revision: 0,
-            generation: 8,
-            active: true,
-            cancellationrequested: false,
-            target: crate::generated::FileDialogTarget::SettingsFieldTarget(
-                crate::generated::SettingsFieldTarget {
-                    stableid: fact.stable_field_id,
-                },
-            ),
-            selection: None,
-        });
-        model.reduce_event(ApplicationEvent::FileDialogFileDialogCompleted(
-            crate::generated::FileDialogCompleted {
-                snapshot: FileDialogSnapshot {
-                    page: None,
-                    revision: 0,
-                    generation: 7,
-                    active: false,
-                    cancellationrequested: false,
-                    target: crate::generated::FileDialogTarget::SettingsFieldTarget(
-                        crate::generated::SettingsFieldTarget {
-                            stableid: fact.stable_field_id,
-                        },
-                    ),
-                    selection: None,
-                },
-            },
-        ));
+        let next = model
+            .begin_intent(ApplicationIntentEndpoint::FileDialogOpen)
+            .unwrap();
+        model.reduce_event(completed.clone());
+        assert!(model.dialog_context().is_some());
+        let reopened = settings_dialog_admission(fact, 4, 14);
+        model.reduce_reply(next, Ok(ApplicationReply::FileDialogOpen(reopened.clone())));
+        model.reduce_event(completed);
+        assert_eq!(model.file_dialog, Some(reopened));
+        assert!(model.notices.is_empty());
         assert!(model.dialog_context().is_some());
     }
 

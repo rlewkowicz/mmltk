@@ -1,6 +1,7 @@
 mod annotation;
 mod availability;
 mod explore;
+mod file_dialog;
 mod model_selection;
 pub mod notices;
 mod pending;
@@ -19,11 +20,12 @@ pub(crate) use reduction::invalid_visual_frame;
 pub use crate::generated::ApplicationIntentEndpoint;
 pub use annotation::AnnotationModel;
 pub use explore::{ExploreModel, ExplorePresentationState};
+pub use file_dialog::DialogContext;
 pub(crate) use model_selection::{ModelSettingsProjection, model_settings_projection};
 pub(crate) use presentation::{GalleryPresentation, LiveDraw};
 use reduction::{
-    Observation, merge_compute_snapshot, merge_dialog_snapshot, merge_live_snapshot,
-    merge_model_snapshot, merge_observation, merge_presentation_snapshot,
+    Observation, merge_compute_snapshot, merge_live_snapshot, merge_model_snapshot,
+    merge_observation, merge_presentation_snapshot,
 };
 pub(crate) use settings::{selected_gpu_ordinals, settings_constraint_bounds};
 pub use workflow::{
@@ -197,19 +199,6 @@ pub struct ApplicationModel {
     next_correlation: u64,
     settled_replies: std::collections::VecDeque<(u64, u64)>,
     presentation_model: presentation::PresentationModel,
-}
-
-#[derive(Debug, Clone)]
-pub struct DialogContext {
-    pub target: FileDialogTarget,
-    pub title: &'static str,
-}
-
-fn dialog_target_stable_id(target: &FileDialogTarget) -> u64 {
-    match target {
-        FileDialogTarget::SettingsFieldTarget(value) => value.stableid,
-        FileDialogTarget::ModelArtifactTarget(value) => value.stableid,
-    }
 }
 
 impl Default for ApplicationModel {
