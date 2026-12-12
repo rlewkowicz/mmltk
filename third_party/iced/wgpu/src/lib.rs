@@ -378,38 +378,16 @@ impl Renderer {
         viewport: &Viewport,
         resources: &mut primitive::Resources,
     ) {
-        use std::mem::ManuallyDrop;
-
-        let mut render_pass =
-            ManuallyDrop::new(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("iced_wgpu render pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: frame,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: match clear_color {
-                            Some(background_color) => wgpu::LoadOp::Clear({
-                                let [r, g, b, a] =
-                                    graphics::color::pack(background_color).components();
-
-                                wgpu::Color {
-                                    r: f64::from(r * a),
-                                    g: f64::from(g * a),
-                                    b: f64::from(b * a),
-                                    a: f64::from(a),
-                                }
-                            }),
-                            None => wgpu::LoadOp::Load,
-                        },
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            }));
+        let load = clear_color.map_or(wgpu::LoadOp::Load, |background| {
+            let [r, g, b, a] = graphics::color::pack(background).components();
+            wgpu::LoadOp::Clear(wgpu::Color {
+                r: f64::from(r * a),
+                g: f64::from(g * a),
+                b: f64::from(b * a),
+                a: f64::from(a),
+            })
+        });
+        let mut render_pass = surface_pass(encoder, frame, load);
 
         let mut quad_layer = 0;
         let mut mesh_layer = 0;
@@ -450,7 +428,7 @@ impl Renderer {
             }
 
             if !layer.triangles.is_empty() {
-                let _ = ManuallyDrop::into_inner(render_pass);
+                drop(render_pass);
 
                 let render_span = debug::render(debug::Primitive::Triangle);
                 mesh_layer += self.triangle.render(
@@ -464,23 +442,7 @@ impl Renderer {
                 );
                 render_span.finish();
 
-                render_pass =
-                    ManuallyDrop::new(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("iced_wgpu render pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: frame,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    }));
+                render_pass = surface_pass(encoder, frame, wgpu::LoadOp::Load);
             }
 
             if !layer.primitives.is_empty() {
@@ -492,38 +454,32 @@ impl Renderer {
                     .read()
                     .expect("Read primitive storage");
 
-                let mut need_render = Vec::new();
+                // Preserve painter order across inline and dedicated passes. Adjacent
+                // dedicated primitives share a single break in the surface pass.
+                for group in layer.primitives.chunk_by(|a, b| a.separate_pass == b.separate_pass) {
+                    let mut visible = group.iter().filter_map(|instance| {
+                        let bounds = instance.bounds * scale;
+                        let clip = bounds.intersection(&physical_bounds)?.snap()?;
+                        Some((instance, bounds, clip))
+                    }).peekable();
 
-                for instance in &layer.primitives {
-                    let bounds = instance.bounds * scale;
-
-                    if let Some(clip_bounds) = (instance.bounds * scale)
-                        .intersection(&physical_bounds)
-                        .and_then(Rectangle::snap)
-                    {
-                        render_pass.set_viewport(
-                            bounds.x,
-                            bounds.y,
-                            bounds.width,
-                            bounds.height,
-                            0.0,
-                            1.0,
-                        );
-
-                        render_pass.set_scissor_rect(
-                            clip_bounds.x,
-                            clip_bounds.y,
-                            clip_bounds.width,
-                            clip_bounds.height,
-                        );
-
-                        let drawn = instance
-                            .primitive
-                            .draw(&primitive_storage, &mut render_pass, resources);
-
-                        if !drawn {
-                            need_render.push((instance, clip_bounds));
+                    if !group[0].separate_pass {
+                        for (instance, bounds, clip) in visible {
+                            render_pass.set_scissor_rect(clip.x, clip.y, clip.width, clip.height);
+                            if !instance.primitive.draw(
+                                &primitive_storage, &mut render_pass, &bounds, &clip, resources,
+                            ) {
+                                drop(render_pass);
+                                instance.primitive.render(&primitive_storage, encoder, frame, &clip, resources);
+                                render_pass = surface_pass(encoder, frame, wgpu::LoadOp::Load);
+                            }
                         }
+                    } else if visible.peek().is_some() {
+                        drop(render_pass);
+                        for (instance, _, clip) in visible {
+                            instance.primitive.render(&primitive_storage, encoder, frame, &clip, resources);
+                        }
+                        render_pass = surface_pass(encoder, frame, wgpu::LoadOp::Load);
                     }
                 }
 
@@ -542,34 +498,6 @@ impl Renderer {
                     viewport.physical_width(),
                     viewport.physical_height(),
                 );
-
-                if !need_render.is_empty() {
-                    let _ = ManuallyDrop::into_inner(render_pass);
-
-                    for (instance, clip_bounds) in need_render {
-                        instance
-                            .primitive
-                            .render(&primitive_storage, encoder, frame, &clip_bounds, resources);
-                    }
-
-                    render_pass =
-                        ManuallyDrop::new(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("iced_wgpu render pass"),
-                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: frame,
-                                depth_slice: None,
-                                resolve_target: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Load,
-                                    store: wgpu::StoreOp::Store,
-                                },
-                            })],
-                            depth_stencil_attachment: None,
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                            multiview_mask: None,
-                        }));
-                }
 
                 render_span.finish();
             }
@@ -602,7 +530,7 @@ impl Renderer {
             }
         }
 
-        let _ = ManuallyDrop::into_inner(render_pass);
+        drop(render_pass);
 
         debug::layers_rendered(|| {
             self.layers
@@ -624,6 +552,26 @@ impl Renderer {
     pub fn recall(&mut self) {
         self.staging_belt.recall();
     }
+}
+
+fn surface_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    frame: &wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("iced_wgpu render pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: frame,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
 }
 
 impl core::Renderer for Renderer {
@@ -854,12 +802,9 @@ impl graphics::compositor::Default for crate::Renderer {
     type Compositor = window::Compositor;
 }
 
-impl renderer::Headless for Renderer {
-    async fn new(settings: renderer::Settings, backend: Option<&str>) -> Option<Self> {
-        if backend.is_some_and(|backend| backend != "wgpu") {
-            return None;
-        }
-
+impl Renderer {
+    /// Create a headless renderer with the supported subset of optional device features.
+    pub async fn new_headless(settings: renderer::Settings, optional_features: wgpu::Features) -> Option<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY),
             flags: wgpu::InstanceFlags::empty(),
@@ -881,7 +826,7 @@ impl renderer::Headless for Renderer {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("iced_wgpu [headless]"),
-                required_features: wgpu::Features::empty(),
+                required_features: adapter.features() & optional_features,
                 required_limits: wgpu::Limits {
                     max_bind_groups: 2,
                     ..wgpu::Limits::default()
@@ -910,6 +855,16 @@ impl renderer::Headless for Renderer {
         );
 
         Some(Self::new(engine, settings))
+    }
+
+}
+
+impl renderer::Headless for Renderer {
+    async fn new(settings: renderer::Settings, backend: Option<&str>) -> Option<Self> {
+        if backend.is_some_and(|backend| backend != "wgpu") {
+            return None;
+        }
+        Self::new_headless(settings, wgpu::Features::empty()).await
     }
 
     fn name(&self) -> String {

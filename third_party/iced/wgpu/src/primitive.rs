@@ -158,6 +158,10 @@ pub type Batch = Vec<Instance>;
 pub trait Primitive: Debug + MaybeSend + MaybeSync + 'static {
     type Pipeline: Pipeline + MaybeSend + MaybeSync;
 
+    /// Group primitives that always need separate passes without opening a
+    /// surface pass between them. Others can decide in `draw` after preparation.
+    const SEPARATE_PASS: bool = false;
+
     fn prepare(
         &self,
         pipeline: &mut Self::Pipeline,
@@ -167,10 +171,15 @@ pub trait Primitive: Debug + MaybeSend + MaybeSync + 'static {
         viewport: &Viewport,
     );
 
+    /// The pass already has the physical scissor. Set the viewport used by
+    /// this pipeline before drawing; widget bounds retain fractional edges.
+    /// Return true when handled, including a clipped or unprepared no-op.
     fn draw(
         &self,
         _pipeline: &Self::Pipeline,
         _render_pass: &mut wgpu::RenderPass<'_>,
+        _bounds: &Rectangle,
+        _clip_bounds: &Rectangle<u32>,
         _resources: &mut Resources,
     ) -> bool {
         false
@@ -210,6 +219,8 @@ pub(crate) trait Stored: Debug + MaybeSend + MaybeSync + 'static {
         &self,
         storage: &Storage,
         render_pass: &mut wgpu::RenderPass<'_>,
+        bounds: &Rectangle,
+        clip_bounds: &Rectangle<u32>,
         resources: &mut Resources,
     ) -> bool;
 
@@ -252,14 +263,21 @@ impl<P: Primitive> Stored for BlackBox<P> {
             .prepare(renderer, device, queue, bounds, viewport);
     }
 
-    fn draw(&self, storage: &Storage, render_pass: &mut wgpu::RenderPass<'_>, resources: &mut Resources) -> bool {
+    fn draw(
+        &self,
+        storage: &Storage,
+        render_pass: &mut wgpu::RenderPass<'_>,
+        bounds: &Rectangle,
+        clip_bounds: &Rectangle<u32>,
+        resources: &mut Resources,
+    ) -> bool {
         let renderer = storage
             .get::<P>()
             .expect("renderer should be initialized")
             .downcast_ref::<P::Pipeline>()
             .expect("renderer should have the proper type");
 
-        self.primitive.draw(renderer, render_pass, resources)
+        self.primitive.draw(renderer, render_pass, bounds, clip_bounds, resources)
     }
 
     fn render(
@@ -284,14 +302,15 @@ impl<P: Primitive> Stored for BlackBox<P> {
 #[derive(Debug)]
 pub struct Instance {
     pub(crate) bounds: Rectangle,
-
+    pub(crate) separate_pass: bool,
     pub(crate) primitive: Box<dyn Stored>,
 }
 
 impl Instance {
-    pub fn new(bounds: Rectangle, primitive: impl Primitive) -> Self {
+    pub fn new<P: Primitive>(bounds: Rectangle, primitive: P) -> Self {
         Instance {
             bounds,
+            separate_pass: P::SEPARATE_PASS,
             primitive: Box::new(BlackBox { primitive }),
         }
     }

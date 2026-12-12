@@ -2201,6 +2201,7 @@ pub struct PlotRendererState {
 
 impl shader::Primitive for Primitive {
     type Pipeline = PlotRendererState;
+    const SEPARATE_PASS: bool = crate::plot_renderer::MSAA_SAMPLE_COUNT > 1;
 
     fn prepare(
         &self,
@@ -2221,27 +2222,29 @@ impl shader::Primitive for Primitive {
 
     /// Draws the plot inside iced's main surface render pass.
     ///
-    /// iced sets the pass viewport/scissor to this primitive's bounds/clip
-    /// before calling — the same state `PlotRenderer::encode` established on
-    /// its own passes. Drawing in-pass avoids per-plot render-pass
+    /// The widget viewport and iced's physical scissor match the state
+    /// `PlotRenderer::encode` establishes on its own passes. Drawing in-pass avoids per-plot render-pass
     /// fragmentation of the surface, which corrupted frames (vanishing text)
     /// on tile-based mobile GPUs. GPU picking is unaffected: it runs from
     /// `prepare` with its own encoder/submission.
     ///
     /// Only valid when the pipelines are single-sampled: iced's surface pass
-    /// has sample count 1, so with MSAA pipelines (desktop, 4x) this returns
-    /// `false` and iced falls back to `render`, which draws into a dedicated
+    /// has sample count 1, so with MSAA pipelines (desktop, 4x) iced calls
+    /// `render`, which draws into a dedicated
     /// MSAA offscreen target and composites the resolved texture.
     fn draw(
         &self,
         renderer_state: &Self::Pipeline,
         render_pass: &mut iced::wgpu::RenderPass<'_>,
+        bounds: &Rectangle,
+        _clip_bounds: &Rectangle<u32>,
         _resources: &mut shader::Resources,
     ) -> bool {
-        if crate::plot_renderer::MSAA_SAMPLE_COUNT > 1 {
+        if Self::SEPARATE_PASS {
             return false;
         }
         if let Some(renderer) = renderer_state.renderers.get(&self.instance_id) {
+            render_pass.set_viewport(bounds.x, bounds.y, bounds.width, bounds.height, 0.0, 1.0);
             renderer.draw_in_pass(render_pass);
         }
         true

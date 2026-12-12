@@ -535,6 +535,75 @@ nlohmann::json inspect_script(const BrowserHostProcess& process, const std::file
  mmltk::testsupport::write_text_file(file, body);
  return process.Inspect({"script", "--script", file.string()});
 }
+nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, const std::filesystem::path& directory) {
+ return inspect_script(process, directory / "workspace-encoder.js", R"JS(
+  return (async () => {
+   const encoders = new WeakMap(), passes = new WeakMap(), buffers = new WeakMap(), restore = [];
+   const frames = [];
+   function hook(proto, name, observe) {
+    const old = Object.getOwnPropertyDescriptor(proto, name);
+    Object.defineProperty(proto, name, {...old, value: function(...args) {
+     const result = Reflect.apply(old.value, this, args);
+     observe(this, args, result);
+     return result;
+    }});
+    restore.push(() => Object.defineProperty(proto, name, old));
+   }
+   try {
+    hook(window.GPUDevice.prototype, "createCommandEncoder", (device, [desc], encoder) => {
+     if (desc?.label === "iced_wgpu encoder") encoders.set(encoder, {start:performance.now(), passes:0, image_passes:0, image_draws:0, inline_draws:0});
+    });
+    hook(window.GPUCommandEncoder.prototype, "beginRenderPass", (encoder, [desc], pass) => {
+     const frame = encoders.get(encoder);
+     if (!frame) return;
+     ++frame.passes;
+     if (desc.label === "mmltk presentation pass") ++frame.image_passes;
+     passes.set(pass, {frame, inline:desc.label === "iced_wgpu render pass", workspace:false});
+    });
+    hook(window.GPURenderPassEncoder.prototype, "setPipeline", (pass, [pipeline]) => {
+     const state = passes.get(pass);
+     if (state) state.workspace = pipeline.label === "mmltk presentation pipeline";
+    });
+    hook(window.GPURenderPassEncoder.prototype, "draw", pass => {
+     const state = passes.get(pass);
+     if (!state?.workspace) return;
+     ++state.frame.image_draws;
+     if (state.inline) ++state.frame.inline_draws;
+    });
+    hook(window.GPUCommandEncoder.prototype, "finish", (encoder, _, buffer) => {
+     const frame = encoders.get(encoder);
+     if (frame) buffers.set(buffer, {...frame, encode_ms:performance.now() - frame.start});
+    });
+    hook(window.GPUQueue.prototype, "submit", (_, [commands]) => {
+     for (const command of commands) {
+      const frame = buffers.get(command);
+      if (frame?.image_draws) frames.push(frame);
+     }
+    });
+    await window.mmltkInspector.layout();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return {frames, device_pixel_ratio:devicePixelRatio, gpu_frame_time_ms:null,
+     gpu_time_availability:"Packaged Iced device does not request timestamp queries."};
+   } finally {
+    for (const fn of restore.reverse()) fn();
+   }
+  })();
+ )JS");
+}
+void require_workspace_encoder(const nlohmann::json& observation, double expected_scale, bool require_inline) {
+ REQUIRE(observation.at("device_pixel_ratio") == expected_scale);
+ const auto& frames = observation.at("frames");
+ REQUIRE_FALSE(frames.empty());
+ for (const auto& frame : frames) {
+  REQUIRE(frame.at("passes").get<unsigned>() > 0);
+  REQUIRE(frame.at("image_draws").get<unsigned>() > 0);
+  REQUIRE(frame.at("encode_ms").get<double>() >= 0);
+  if (require_inline) {
+   REQUIRE(frame.at("image_passes") == 0);
+   REQUIRE(frame.at("inline_draws") == frame.at("image_draws"));
+  }
+ }
+}
 nlohmann::json inspect_actions(const BrowserHostProcess& process, const std::filesystem::path& file, std::string_view source, const nlohmann::json& actions) {
  mmltk::testsupport::write_text_file(file, nlohmann::json{{"actions", {{{"type", source}, {"id", source}, {"actions", actions}}}}}.dump());
  return process.Inspect({"actions", "--actions", file.string()});
@@ -1797,6 +1866,9 @@ void WaylandSession::RunWorkflows() {
      REQUIRE(inspected_control(layout, "live.crop.rectangle").at("visible") == box);
      REQUIRE(inspected_control(layout, "live.crop.image").at("css") == image);
     }
+    const auto encoder = inspect_workspace_encoder(process, working.path());
+    append_acceptance_record(acceptance_log, {{"event", "acceptance.workspace.encoder"}, {"profile", profile_}, {"control", "live.crop.image"}, {"encoding", encoder}});
+    require_workspace_encoder(encoder, 1.5, true);
     REQUIRE(process.command_explore(static_cast<std::uint8_t>(Command::ArtifactMutationReady)));
    } else if (kind == Kind::ArtifactMutationRequested && profile_ == "live-screen" && event->compiled_index == 1) {
     arm_timerfd(deadline.get(), kWaylandWorkDeadline, "packaged crop strip interactions");
@@ -2604,6 +2676,9 @@ void WaylandSession::RunPerformance() {
  workload["held"] = last;
  capture = CanvasSubmission::from_words(last.at("submissions").at("last"));
  run("held", true);
+ // Inspect a submitted retained-image redraw outside all timed workload windows.
+ workload["held_encoder"] = inspect_workspace_encoder(process, directory);
+ require_workspace_encoder(workload.at("held_encoder"), 1.0, !full);
  nlohmann::json edit_roundtrip = nlohmann::json::array();
  const auto event_file = directory / "performance-input.js";
  const auto arm_input = [&](const char* type) {

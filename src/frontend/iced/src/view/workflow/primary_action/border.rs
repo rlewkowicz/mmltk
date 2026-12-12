@@ -154,6 +154,8 @@ impl shader::Primitive for Border {
         &self,
         pipeline: &Pipeline,
         pass: &mut wgpu::RenderPass<'_>,
+        bounds: &Rectangle,
+        _clip_bounds: &Rectangle<u32>,
         _resources: &mut shader::Resources,
     ) -> bool {
         let retained = self.resources.0.lock().expect("primary border binding");
@@ -163,6 +165,7 @@ impl shader::Primitive for Border {
         else {
             return true;
         };
+        pass.set_viewport(bounds.x, bounds.y, bounds.width, bounds.height, 0.0, 1.0);
         pass.set_pipeline(&pipeline.render);
         pass.set_bind_group(0, &binding.group, &[]);
         pass.draw(0..6, 0..8);

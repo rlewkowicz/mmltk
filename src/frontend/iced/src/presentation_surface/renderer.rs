@@ -1275,22 +1275,20 @@ impl shader::Primitive for Primitive {
         });
     }
 
-    fn render(
+    fn draw(
         &self,
-        pipeline: &Pipeline,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
+        _pipeline: &Pipeline,
+        pass: &mut wgpu::RenderPass<'_>,
+        _bounds: &Rectangle,
         clip_bounds: &Rectangle<u32>,
         resources: &mut shader::Resources,
-    ) {
-        let _ = pipeline;
-        RENDERER.with(|renderer| {
-            let renderer = renderer.borrow();
-            let Some(renderer) = renderer.as_ref() else {
-                return;
-            };
-            renderer.render(encoder, target, *clip_bounds, self, resources);
+    ) -> bool {
+        RENDERER.with_borrow(|owner| {
+            if let Some(renderer) = owner {
+                renderer.draw(pass, *clip_bounds, self, resources);
+            }
         });
+        true
     }
 }
 
@@ -2255,10 +2253,9 @@ impl SurfaceRenderer {
         }
     }
 
-    fn render(
+    fn draw(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
+        pass: &mut wgpu::RenderPass<'_>,
         clip: Rectangle<u32>,
         primitive: &Primitive,
         resources: &mut shader::Resources,
@@ -2272,28 +2269,13 @@ impl SurfaceRenderer {
             return;
         };
         let bounds = draw.bounds;
-        let geometry = draw.geometry;
+        let image = draw.geometry;
         let frame = draw.surface.frame.expect("prepared completed image");
-        let image = Rectangle {
-            x: geometry.x,
-            y: geometry.y,
-            width: geometry.width,
-            height: geometry.height,
-        };
-        let clip = Rectangle {
-            x: clip.x as f32,
-            y: clip.y as f32,
-            width: clip.width as f32,
-            height: clip.height as f32,
-        };
+        let clip = Rectangle::from(clip);
         let Some(visible) = image.intersection(&clip) else {
             trace_draw("sample_draw_clipped", control_id, draw, image, clip, 0);
             return;
         };
-        if visible.width <= 0.0 || visible.height <= 0.0 {
-            trace_draw("sample_draw_clipped", control_id, draw, image, clip, 0);
-            return;
-        }
         let Some(imported) =
             [&self.imported, &self.pending]
                 .into_iter()
@@ -2321,14 +2303,6 @@ impl SurfaceRenderer {
         let Some(read) = read.filter(|read| read.0 == frame) else {
             return;
         };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("mmltk presentation pass"),
-            color_attachments: &[Some(preserving_color_attachment(target))],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
         pass.set_viewport(
             visible.x,
             visible.y,
@@ -2337,16 +2311,9 @@ impl SurfaceRenderer {
             0.0,
             1.0,
         );
-        pass.set_scissor_rect(
-            clip.x as u32,
-            clip.y as u32,
-            clip.width as u32,
-            clip.height as u32,
-        );
         pass.set_pipeline(&self.render);
         pass.set_bind_group(0, Some(&draw.bindings[frame.slot as usize]), &[]);
         pass.draw(0..3, 0..1);
-        drop(pass);
         resources.retain(read.clone());
         #[cfg(target_arch = "wasm32")]
         if let Some(content) = metadata::prediction(frame)
@@ -2469,12 +2436,7 @@ impl SurfaceRenderer {
                 crate::integration_control::ViewerDraw {
                     crop: draw.surface.content_region(),
                     container: bounds,
-                    image: Rectangle {
-                        x: geometry.x,
-                        y: geometry.y,
-                        width: geometry.width,
-                        height: geometry.height,
-                    },
+                    image,
                     fit_revision: draw.surface.fit_revision,
                 },
             );
@@ -2482,12 +2444,7 @@ impl SurfaceRenderer {
                 control_id,
                 frame.presentation_revision,
                 frame.content_sequence,
-                Rectangle {
-                    x: geometry.x,
-                    y: geometry.y,
-                    width: geometry.width,
-                    height: geometry.height,
-                },
+                image,
             );
             if matches!(draw.placement, Placement::Contain | Placement::Fitted) {
                 crate::integration_control::report_surface_container(
@@ -2506,18 +2463,6 @@ impl SurfaceRenderer {
                 self.scale_factor,
             );
         }
-    }
-}
-
-fn preserving_color_attachment(view: &wgpu::TextureView) -> wgpu::RenderPassColorAttachment<'_> {
-    wgpu::RenderPassColorAttachment {
-        view,
-        depth_slice: None,
-        resolve_target: None,
-        ops: wgpu::Operations {
-            load: wgpu::LoadOp::Load,
-            store: wgpu::StoreOp::Store,
-        },
     }
 }
 
@@ -3212,38 +3157,126 @@ mod tests {
         }
     }
 
+    fn paint_widget<Message>(
+        renderer: &mut iced::Renderer,
+        element: &crate::fluent_theme::Element<'_, Message>,
+        tree: &iced::advanced::widget::Tree,
+        node: &iced::advanced::layout::Node,
+        bounds: &Rectangle,
+    ) {
+        element.as_widget().draw(
+            tree,
+            renderer,
+            &crate::fluent_theme::app_theme(false),
+            &iced::advanced::renderer::Style::default(),
+            iced::advanced::Layout::new(node),
+            mouse::Cursor::Unavailable,
+            bounds,
+        );
+    }
+
+    fn fixture_viewport(bounds: Rectangle, scale: f32) -> Viewport {
+        let physical = bounds * scale;
+        Viewport::with_physical_size(
+            iced::Size::new(physical.width as u32, physical.height as u32),
+            scale,
+        )
+    }
+
     fn draw_shader<Message: 'static>(
         renderer: &mut iced::Renderer,
         program: &Program<Message>,
         tree: &iced::advanced::widget::Tree,
         bounds: Rectangle,
     ) {
-        use iced::advanced::{Layout, layout, renderer::Renderer as _};
+        use iced::advanced::{layout, renderer::Renderer as _};
 
         let element: crate::fluent_theme::Element<'_, Message> =
             iced::widget::shader(program).into();
         renderer.reset(bounds);
-        element.as_widget().draw(
-            tree,
-            renderer,
-            &crate::fluent_theme::app_theme(false),
-            &iced::advanced::renderer::Style::default(),
-            Layout::new(&layout::Node::new(bounds.size())),
-            mouse::Cursor::Unavailable,
-            &bounds,
-        );
-        let viewport = Viewport::with_physical_size(
-            iced::Size::new(bounds.width as u32, bounds.height as u32),
-            1.0,
-        );
-        let _ = renderer.screenshot(&viewport, iced::Color::WHITE);
+        paint_widget(renderer, &element, tree, &layout::Node::new(bounds.size()), &bounds);
+        let _ = renderer.screenshot(&fixture_viewport(bounds, 1.0), iced::Color::WHITE);
+    }
+
+    // Include the real Iced prepare/render encoder, its mixed UI layers and the
+    // retained sample read. The two device timestamps exclude CPU readback.
+    fn measure_iced_encoder(
+        renderer: &mut iced::Renderer,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        viewport: &Viewport,
+    ) {
+        const FRAMES: u32 = 8;
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("workspace measurement target"),
+            size: wgpu::Extent3d {
+                width: viewport.physical_width(),
+                height: viewport.physical_height(),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        }).create_view(&Default::default());
+        let timestamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+            .then(|| device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("workspace encoder timestamps"),
+                ty: wgpu::QueryType::Timestamp,
+                count: FRAMES * 2,
+            }));
+        let mut cpu_ns = Vec::new();
+        for frame in 0..FRAMES {
+            let start = timestamps.as_ref().map(|timestamps| {
+                let mut prefix = device.create_command_encoder(&Default::default());
+                prefix.write_timestamp(timestamps, frame * 2);
+                prefix.finish()
+            });
+            let clock = std::time::Instant::now();
+            let (mut encoder, submissions) = renderer.draw(Some(iced::Color::WHITE), &target, viewport);
+            cpu_ns.push(clock.elapsed().as_nanos());
+            if let Some(timestamps) = &timestamps {
+                encoder.write_timestamp(timestamps, frame * 2 + 1);
+            }
+            renderer.finish();
+            queue.submit(start.into_iter().chain([encoder.finish()]));
+            submissions.submitted();
+            renderer.recall();
+        }
+        let gpu_ns = timestamps.map(|timestamps| {
+            let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("workspace encoder timestamp results"),
+                size: u64::from(FRAMES * 2) * 8,
+                usage,
+                mapped_at_creation: false,
+            });
+            let resolved = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
+            let staging = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.resolve_query_set(&timestamps, 0..FRAMES * 2, &resolved, 0);
+            encoder.copy_buffer_to_buffer(&resolved, 0, &staging, 0, staging.size());
+            let submission = queue.submit([encoder.finish()]);
+            let slice = staging.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |result| result.expect("map device timestamps"));
+            device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None })
+                .expect("read device timestamps");
+            slice.get_mapped_range().chunks_exact(16).map(|pair| {
+                let start = u64::from_ne_bytes(pair[..8].try_into().unwrap());
+                let end = u64::from_ne_bytes(pair[8..].try_into().unwrap());
+                end.checked_sub(start).expect("ordered device timestamps") as f64 * f64::from(queue.get_timestamp_period())
+            }).collect::<Vec<_>>()
+        });
+        eprintln!("headless retained workspace scale={} iced_draw_cpu_ns={cpu_ns:?} gpu_encoder_span_ns={gpu_ns:?}", viewport.scale_factor());
     }
 
     #[test]
     fn workspace_fps_observes_real_iced_gpu_submissions_and_retained_pixels() {
         use iced::advanced::{
-            Layout, layout,
-            renderer::{Headless, Renderer as _},
+            layout,
+            renderer::Renderer as _,
             widget,
         };
         reset_test_releases();
@@ -3255,9 +3288,9 @@ mod tests {
         complete_sample(frame);
         let surface = metadata::surface(frame).unwrap();
         let _renderer_cleanup = TestRendererCleanup;
-        let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+        let mut renderer = iced::futures::executor::block_on(iced::Renderer::new_headless(
             Default::default(),
-            Some("wgpu"),
+            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
         ))
         .expect("workspace FPS functional acceptance requires the container GPU backend");
         let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(128.0, 96.0));
@@ -3289,8 +3322,6 @@ mod tests {
         assert!(drawn_detail().is_none());
         assert!(viewer_annotation_request().is_none());
         let node = layout::Node::new(bounds.size());
-        let theme = crate::fluent_theme::app_theme(false);
-        let style = iced::advanced::renderer::Style::default();
         let start = iced::time::Instant::now();
         let sample = |tree: &mut widget::Tree, milliseconds| {
             let state = tree.state.downcast_mut::<WorkspaceViewport>();
@@ -3304,20 +3335,9 @@ mod tests {
             state.fps.as_ref().unwrap().frames
         };
         assert_eq!(sample(&mut tree, 0), 0);
-        let draw = |renderer: &mut iced::Renderer, node: &layout::Node| {
-            element.as_widget().draw(
-                &tree,
-                renderer,
-                &theme,
-                &style,
-                Layout::new(node),
-                mouse::Cursor::Unavailable,
-                &bounds,
-            );
-        };
         renderer.reset(bounds);
-        draw(&mut renderer, &node);
-        draw(&mut renderer, &node);
+        paint_widget(&mut renderer, &element, &tree, &node, &bounds);
+        paint_widget(&mut renderer, &element, &tree, &node, &bounds);
         let pixels = renderer.screenshot(&viewport, iced::Color::WHITE);
         // Both primitives encoded the same retained workspace; one actual
         // screenshot queue submission counted, and its native test texture drew.
@@ -3331,10 +3351,10 @@ mod tests {
             model.explore.snapshot.as_ref().unwrap().frame,
         );
         reconcile_completed(surface, &model);
-        let (device, format) = RENDERER.with(|owner| {
+        let (device, queue, format) = RENDERER.with(|owner| {
             let owner = owner.borrow();
             let owner = owner.as_ref().unwrap();
-            (owner.device.clone(), owner.format)
+            (owner.device.clone(), owner.queue.clone(), owner.format)
         });
         retained_view_bindings(&device, surface);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -3356,7 +3376,14 @@ mod tests {
         assert_eq!(sample(&mut tree, 1000), 1);
         // Encoding the retained image and then abandoning the exact encoder
         // exercises physical custody without counting a queue submission.
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("settle submitted encoders");
+        let read = RENDERER.with_borrow(|owner| {
+            let image = &owner.as_ref().unwrap().imported.as_ref().unwrap().image;
+            std::sync::Arc::downgrade(image.retained_read.as_ref().unwrap())
+        });
+        let installed_reads = read.strong_count();
         let unsubmitted = renderer.draw(Some(iced::Color::WHITE), &target, &viewport);
+        assert_eq!(read.strong_count(), installed_reads + 2);
         for enabled in [false, true] {
             crate::integration_control::initialize_reporting(enabled, false);
             // Keep the exact encoded draw alive during pipeline reconstruction
@@ -3396,31 +3423,181 @@ mod tests {
             )
         });
         drop(unsubmitted);
+        assert_eq!(read.strong_count(), installed_reads);
         renderer.reset(bounds);
         let clipped = layout::Node::new(bounds.size()).move_to(Point::new(300.0, 300.0));
-        element.as_widget().draw(
-            &tree,
-            &mut renderer,
-            &theme,
-            &style,
-            Layout::new(&clipped),
-            mouse::Cursor::Unavailable,
-            &bounds,
-        );
+        paint_widget(&mut renderer, &element, &tree, &clipped, &bounds);
         let _ = renderer.screenshot(&viewport, iced::Color::WHITE);
         assert_eq!(sample(&mut tree, 1500), 0);
         renderer.reset(bounds);
-        element.as_widget().draw(
-            &tree,
-            &mut renderer,
-            &theme,
-            &style,
-            Layout::new(&node),
-            mouse::Cursor::Unavailable,
-            &bounds,
-        );
+        paint_widget(&mut renderer, &element, &tree, &node, &bounds);
         let _ = renderer.screenshot(&viewport, iced::Color::WHITE);
         assert_eq!(sample(&mut tree, 2000), 1);
+
+        // Exercise both painter orders in one primitive batch with the real MSAA plot.
+        let lower = iced_plot::HLine::new(-0.75);
+        let upper = iced_plot::HLine::new(0.75);
+        let fill = iced_plot::Fill::new(lower.id, upper.id).with_color(iced::Color::from_rgb(1.0, 0.0, 0.0));
+        let chart = iced_plot::PlotWidgetBuilder::new()
+            .with_x_lim(-1.0, 1.0)
+            .with_y_lim(-1.0, 1.0)
+            .without_grid()
+            .add_hline(lower)
+            .add_hline(upper)
+            .add_fill(fill)
+            .build()
+            .unwrap();
+        let plot: crate::fluent_theme::Element<'_, iced_plot::PlotUiMessage> =
+            iced::widget::shader(&chart).into();
+        let mut plot_tree = widget::Tree::new(&plot);
+        let plot_node = layout::Node::new(iced::Size::new(84.0, 64.0)).move_to(Point::new(20.0, 15.0));
+        let _ = shader::Program::update(
+            &chart,
+            plot_tree.state.downcast_mut(),
+            &Event::Window(iced::window::Event::RedrawRequested(iced::time::Instant::now())),
+            plot_node.bounds(),
+            mouse::Cursor::Unavailable,
+        );
+        let draw_plot = |renderer: &mut iced::Renderer| {
+            paint_widget(renderer, &plot, &plot_tree, &plot_node, &bounds);
+        };
+        let draw_workspace = |renderer: &mut iced::Renderer| {
+            paint_widget(renderer, &element, &tree, &node, &bounds);
+        };
+        renderer.reset(bounds);
+        draw_workspace(&mut renderer);
+        let workspace_pixels = renderer.screenshot(&viewport, iced::Color::WHITE);
+        renderer.reset(bounds);
+        draw_plot(&mut renderer);
+        draw_workspace(&mut renderer);
+        let workspace_on_top = renderer.screenshot(&viewport, iced::Color::WHITE);
+        let interior = (47 * 128 + 62) * 4;
+        assert_eq!(&workspace_on_top[interior..interior + 3], &[0, 0, 0]);
+        assert_eq!(workspace_on_top, workspace_pixels);
+        renderer.reset(bounds);
+        draw_workspace(&mut renderer);
+        draw_plot(&mut renderer);
+        let plot_pixels = renderer.screenshot(&viewport, iced::Color::WHITE);
+        assert_eq!(&plot_pixels[interior..interior + 4], &[255, 0, 0, 255]);
+        for (i, (before, after)) in workspace_pixels.chunks_exact(4).zip(plot_pixels.chunks_exact(4)).enumerate() {
+            let point = Point::new((i % 128) as f32 + 0.5, (i / 128) as f32 + 0.5);
+            if !plot_node.bounds().contains(point) {
+                assert_eq!(before, after);
+            }
+        }
+
+        // The 4:3 image is letterboxed into a translated square. Its fractional
+        // top edge lies inside the layer clip. A later quad crosses that clip.
+        let square = layout::Node::new(iced::Size::new(80.0, 80.0)).move_to(Point::new(5.25, 6.25));
+        let clip = Rectangle::new(Point::new(11.25, 9.0), iced::Size::new(52.5, 58.75));
+        let overlay = Rectangle::new(Point::new(58.0, 44.0), iced::Size::new(18.0, 8.0));
+        renderer.reset(bounds);
+        renderer.with_layer(clip, |renderer| {
+            paint_widget(renderer, &element, &tree, &square, &bounds);
+        });
+        renderer.with_layer(bounds, |renderer| {
+            renderer.fill_quad(iced::advanced::renderer::Quad { bounds: overlay, ..Default::default() },
+                iced::Color::from_rgb(1.0, 0.0, 0.0));
+        });
+        for scale in [1.0, 1.5] {
+            let viewport = fixture_viewport(bounds, scale);
+            let pixels = renderer.screenshot(&viewport, iced::Color::WHITE);
+            let scissor = Rectangle::from((clip * scale).snap().unwrap());
+            for (index, rgba) in pixels.chunks_exact(4).enumerate() {
+                let width = viewport.physical_width() as usize;
+                let physical = Point::new((index % width) as f32 + 0.5, (index / width) as f32 + 0.5);
+                let logical = Point::new(physical.x / scale, physical.y / scale);
+                let expected = if overlay.contains(logical) {
+                    [255, 0, 0]
+                } else if scissor.contains(physical) && logical.y >= 16.25 && logical.y < 76.25 {
+                    [0, 0, 0]
+                } else {
+                    [255, 255, 255]
+                };
+                assert_eq!(rgba[..3], expected, "scale {scale} pixel {physical:?}");
+            }
+            let input = &tree.state.downcast_ref::<WorkspaceViewport>().viewport;
+            let sample_at = |x, y| input.sample(square.bounds(), mouse::Cursor::Available(Point::new(x, y)), surface, Placement::Contain, false);
+            let hit = sample_at(35.25, 36.25).unwrap();
+            assert_eq!((hit.content_x, hit.content_y), (240.0, 160.0));
+            assert!(sample_at(35.25, 15.25).is_none());
+            measure_iced_encoder(&mut renderer, &device, &queue, format, &viewport);
+        }
+        assert!(sample(&mut tree, 2500) > 0);
+        renderer.reset(bounds);
+        let letterbox = Rectangle::new(Point::new(10.0, 8.0), iced::Size::new(32.0, 6.0));
+        renderer.with_layer(letterbox, |renderer| paint_widget(renderer, &element, &tree, &square, &bounds));
+        let empty = renderer.screenshot(&viewport, iced::Color::WHITE);
+        assert!(empty.chunks_exact(4).all(|rgba| rgba[..3] == [255; 3]));
+        assert_eq!(sample(&mut tree, 3000), 0);
+        renderer.reset(bounds);
+        paint_widget(&mut renderer, &element, &tree, &node, &bounds);
+        // Retiring the installed sample leaves zero prepared image draws. The
+        // next real encoder still clears the visible workspace normally.
+        retire_samples();
+        let pixels = renderer.screenshot(&viewport, iced::Color::WHITE);
+        assert_eq!(&pixels[(40 * 128 + 34) * 4..(40 * 128 + 34) * 4 + 3], &[255; 3]);
+        assert_eq!(sample(&mut tree, 3500), 0);
+        assert_eq!(read.strong_count(), 0);
+        assert_eq!(test_releases(), [frame]);
+
+        let mut model = model;
+        let snapshot = model.explore.snapshot.as_mut().unwrap();
+        snapshot.mode = crate::generated::ExploreMode::Gallery;
+        snapshot.frame.revision += 1;
+        snapshot.viewport = crate::generated::ExploreViewport {
+            columns: 4, rowcount: 2, firstrow: 2, extent: snapshot.frame.extent.clone(),
+        };
+        crate::view_model::test_support::gallery_layout(snapshot);
+        snapshot.gallery.layout.roworigin = 2;
+        let next = FrameReady {
+            slot: 1,
+            content_sequence: snapshot.frame.revision,
+            presentation_revision: frame.presentation_revision + 1,
+            ..frame
+        };
+        metadata::install_explore(next, snapshot);
+        assert!(accept_publication(next));
+        let surface = metadata::surface(next).unwrap();
+        complete_sample(next);
+        reconcile_completed(surface, &model);
+        // Supply physical source rows just as Firefox would populate this slot.
+        // Keep the ordinary prepared binding, shader, geometry and input path.
+        use wgpu::util::DeviceExt as _;
+        let source = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]
+            .into_iter().flat_map(|color| std::iter::repeat_n(color, 640 * 160)).flatten().collect::<Vec<u8>>();
+        let texture = device.create_texture_with_data(&queue, &wgpu::TextureDescriptor {
+            label: Some("physical circular gallery rows"),
+            size: wgpu::Extent3d { width: 640, height: 480, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        }, Default::default(), &source);
+        RENDERER.with_borrow_mut(|owner| {
+            let owner = owner.as_mut().unwrap();
+            owner.imported.as_mut().unwrap().views[next.slot as usize] = texture.create_view(&Default::default());
+        });
+        let placement = gallery::placement(&gallery::matching(Some(next)).unwrap().metadata);
+        let gallery: crate::fluent_theme::Element<'_, ()> = iced::widget::shader(Program {
+            surface, placement, ..atlas
+        }).into();
+        renderer.reset(bounds);
+        renderer.with_layer(clip, |renderer| {
+            paint_widget(renderer, &gallery, &tree, &square, &bounds);
+        });
+        for scale in [1.0, 1.5] {
+            let viewport = fixture_viewport(bounds, scale);
+            let pixels = renderer.screenshot(&viewport, iced::Color::WHITE);
+            for (y, source_y, color) in [(16.25, 80.0, [0, 0, 255]), (36.25, 240.0, [255, 0, 0])] {
+                let point = Point::new(35.25, y);
+                let index = ((point.y * scale) as usize * viewport.physical_width() as usize + (point.x * scale) as usize) * 4;
+                assert_eq!(&pixels[index..index+3], &color);
+                let hit = tree.state.downcast_ref::<WorkspaceViewport>().viewport.sample(
+                    square.bounds(), mouse::Cursor::Available(point), surface, placement, false,
+                ).unwrap();
+                assert_eq!((hit.content_x, hit.content_y), (240.0, source_y));
+            }
+        }
     }
 
     fn retained_view_bindings(device: &wgpu::Device, surface: Surface) {
