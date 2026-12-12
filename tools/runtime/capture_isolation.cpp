@@ -196,32 +196,40 @@ public:
   if(!std::getenv("MMLTK_CAPTURE_RT_OBSERVE")) return;
   char directory[]="/tmp/mmltk-capture-XXXXXX";
   if (!::mkdtemp(directory)) return;
-  directory_=directory;
-  if(::chmod(directory_.c_str(),0755)<0) {::rmdir(directory);directory_.clear();}
+  try {
+   directory_=directory;
+   staging_=directory_/"observed.next";
+   published_=directory_/"observed.json";
+   checked(::chmod(directory,0755),"prepare capture evidence permissions");
+  } catch(const std::exception&) {
+   ::rmdir(directory);
+   directory_.clear();
+  }
  }
  ~Supervisor() {
   terminate();
   if(directory_.empty()) return;
   std::error_code ignored;
-  fs::remove(directory_/"observed.json",ignored);
-  fs::remove(directory_/"observed.next",ignored);
+  fs::remove(published_,ignored);
+  fs::remove(staging_,ignored);
   fs::remove(directory_,ignored);
  }
  void restore() {
   terminate();
   std::string failures;
   try { policy_.restore(); } catch(const std::exception& error) {failures=error.what();}
+  publish();
   try { partition_.restore(); } catch(const std::exception& error) {failures+=std::string("\n")+error.what();}
   if(!failures.empty()) throw sys::CaptureRestorationError(failures);
  }
  int run(char** program,const sigset_t& signals,const sigset_t& original,support::capture_rt::CaptureRun& custody) {
-  try {policy_.apply();} catch(const sys::CaptureRestorationError&) {throw;} catch(const std::exception& error) {throw ToolError(std::string("capture host policy unavailable: ")+error.what(),sys::capture_admission_unavailable_exit);}
+  try {policy_.apply(!directory_.empty());} catch(const sys::CaptureRestorationError&) {throw;} catch(const std::exception& error) {throw ToolError(std::string("capture host policy unavailable: ")+error.what(),sys::capture_admission_unavailable_exit);}
   if (custody.cancelled()) return 143;
   FileDescriptor signal_fd(checked(::signalfd(-1,&signals,SFD_CLOEXEC|SFD_NONBLOCK),"monitor capture signals"));
   FileDescriptor shutdown_deadline(checked(::timerfd_create(CLOCK_MONOTONIC,TFD_CLOEXEC|TFD_NONBLOCK),"capture shutdown deadline"));
   bool shutting_down=false;
   checked(::prctl(PR_SET_CHILD_SUBREAPER,1),"supervise capture process tree");
-  publish();
+  const bool evidence_available=publish();
   std::vector<gid_t> inherited(static_cast<std::size_t>(checked(::getgroups(0,nullptr),"inspect capture supplementary groups")));
   checked(::getgroups(static_cast<int>(inherited.size()),inherited.data()),"read capture supplementary groups");
   std::ranges::sort(inherited);std::ranges::sort(groups_);
@@ -230,9 +238,11 @@ public:
   child_=checked(::fork(),"start capture workload");
   if (!child_) {
    if (::setpgid(0,0) || (apply_groups && ::setgroups(groups_.size(),groups_.data())) || ::setresgid(gid_,gid_,gid_) || ::setresuid(uid_,uid_,uid_) || ::prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0) ||
-       ::sigprocmask(SIG_SETMASK,&original,nullptr) || ::setenv(sys::capture_endpoint_variable,endpoint_.c_str(),1) || (!directory_.empty() && ::setenv(sys::capture_evidence_variable,directory_.c_str(),1))) {
+       ::sigprocmask(SIG_SETMASK,&original,nullptr) || ::setenv(sys::capture_endpoint_variable,endpoint_.c_str(),1)) {
     ::perror("capture workload setup"); ::_exit(126);
    }
+   ::unsetenv(sys::capture_evidence_variable);
+   if(evidence_available) ::setenv(sys::capture_evidence_variable,directory_.c_str(),1);
    ::execvp(program[0],program);
    ::perror("capture workload exec"); ::_exit(127);
   }
@@ -329,7 +339,6 @@ private:
   }
   clients_.clear();
   process_watch_.reset();
-  publish();
  }
  void accept() {
   FileDescriptor socket(checked(::accept4(listener_.get(),nullptr,nullptr,SOCK_CLOEXEC|SOCK_NONBLOCK),"accept capture worker"));
@@ -528,25 +537,32 @@ private:
   forget(*lost);
   clients_.erase(lost);
  }
- void publish() noexcept {
-  if(directory_.empty()) return;
-  try {write_observation();} catch(const std::exception& error) {
-   std::error_code ignored;
-   fs::remove(directory_/"observed.json",ignored);
-   std::cerr<<"capture observation unavailable: "<<error.what()<<'\n';
+ bool publish() noexcept {
+  if(directory_.empty()) return false;
+  if(policy_.publish([&](json host){write_observation(std::move(host));})) {
+   publication_visible_=true;
+   return true;
   }
+  if(publication_visible_) {
+   std::error_code error;
+   fs::remove(published_,error);
+   if(!error) publication_visible_=false;
+  }
+  return false;
  }
- void write_observation() {
-  json workers=json::array();
+ void write_observation(json host) {
+  json evidence={{"mode","isolated-active"},{"partition",partition_.path().string()},{"reserved",placement_.reserved},{"worker_cpus",placement_.workers},{"node",placement_.node}};
+  evidence["host"]=std::move(host);
+  auto& workers=evidence["active_workers"]=json::array();
   for (const auto& worker:clients_) if (worker.admission==Admission::Ready) workers.push_back({{"role",static_cast<int>(worker.role)},{"pid",worker.pid},{"tid",worker.tid},{"cpu",placement_.workers[static_cast<std::size_t>(worker.role)]},
    {"scheduler",scheduling.policy},{"priority",scheduling.priority},{"numa_node",placement_.node},{"locked_bytes",worker.locked}});
-  const json evidence={{"mode","isolated-active"},{"partition",partition_.path().string()},{"reserved",placement_.reserved},{"worker_cpus",placement_.workers},{"node",placement_.node},
-   {"active_workers",workers},{"all_four_active",workers.size()==placement_.workers.size()},{"host",policy_.facts}};
-  std::ofstream file(directory_/"observed.next");
-  file<<evidence.dump()<<'\n'; file.close();
-  require(bool(file),"write verified capture placement");
-  checked(::chmod((directory_/"observed.next").c_str(),0644),"publish capture evidence permissions");
-  fs::rename(directory_/"observed.next",directory_/"observed.json");
+  evidence["all_four_active"]=workers.size()==placement_.workers.size();
+  FileDescriptor file(checked(::open(staging_.c_str(),O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600),"open capture placement staging file"));
+  if(const int error=write_capture_observation(file.get(),{evidence.dump(),"\n"}))
+   throw std::system_error(error,std::generic_category(),"write verified capture placement");
+  checked(::fchmod(file.get(),0644),"publish capture evidence permissions");
+  checked(::close(file.release()),"close capture placement staging file");
+  fs::rename(staging_,published_);
  }
  sys::CaptureCorePlacement placement_;
  uid_t uid_; gid_t gid_; std::vector<gid_t> groups_;
@@ -555,7 +571,8 @@ private:
  FileDescriptor listener_,notify_,hotplug_;
  common::io::ScopedFd process_watch_;
  std::uint64_t last_challenge_=0;
- fs::path directory_;
+ fs::path directory_,staging_,published_;
+ bool publication_visible_=false;
  std::string endpoint_;
  StreamState stream_=StreamState::Open;
  pid_t child_=-1;

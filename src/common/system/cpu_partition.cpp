@@ -117,13 +117,13 @@ fs::path unified_cgroup(const fs::path& task) {
  }
  throw std::runtime_error("thread has no visible unified cgroup: " + task.string());
 }
-std::optional<std::string> CaptureHostSettings::set(const fs::path& path, std::string desired,const std::function<void()>& verify_identity) {
+const std::string* CaptureHostSettings::set(const fs::path& path, std::string desired,const std::function<void()>& verify_identity) {
  io::ScopedFd identity(::open(path.c_str(),O_PATH|O_CLOEXEC));
  syscall_check(identity.get()>=0,"snapshot " + path.string());
  const auto pinned=fs::path("/proc/self/fd")/std::to_string(identity.get());
  auto previous = read_kernel_value(pinned);
  if(verify_identity) verify_identity();
- if (previous == desired) return std::nullopt;
+ if (previous == desired) return nullptr;
  entries_.push_back({path,std::move(identity), std::move(previous), std::move(desired)});
  const auto& entry = entries_.back();
  bool applied=false;
@@ -131,7 +131,7 @@ std::optional<std::string> CaptureHostSettings::set(const fs::path& path, std::s
  catch (...) {if(!applied) entries_.pop_back();throw;}
  if(verify_identity) verify_identity();
  check(fs::equivalent(path,pinned) && read_kernel_value(pinned) == entry.desired, "host control readback differs: " + path.string());
- return entry.previous;
+ return &entry.previous;
 }
 void CaptureHostSettings::restore() {
  std::string errors;

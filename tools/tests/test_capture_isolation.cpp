@@ -23,6 +23,7 @@ module;
 export module mmltk.tools.tests.test_capture_isolation;
 import std;
 import mmltk.tools.cpp_support;
+import mmltk.tools.capture_host_policy;
 import mmltk.tools.capture_isolation;
 import mmltk.tools.capture_run;
 import mmltk.tools.capture_comparison;
@@ -35,19 +36,30 @@ using tools::testing::require;
 void partial_and_conflict() {
  tools::TemporaryDirectory directory("mmltk-capture-settings-");
  const auto first=directory.path()/"first", second=directory.path()/"second";
- tools::write_text(first,"powersave\n"); tools::write_text(second,"auto\n");
+ tools::write_text(first,"powersave\n");
  {
   sys::CaptureHostSettings owned;
   owned.set(first,"performance");
   tools::testing::throws([&]{owned.set(directory.path()/"absent","on");});
  }
  require(sys::read_kernel_value(first)=="powersave","partial admission restored",__LINE__);
- sys::CaptureHostSettings owned;
- owned.set(first,"performance");
- owned.set(second,"on");
- tools::write_text(second,"external\n");
- tools::testing::throws([&]{owned.restore();},"ownership conflict");
- require(sys::read_kernel_value(first)=="powersave" && sys::read_kernel_value(second)=="external","uncontested rollback and external owner preserved",__LINE__);
+ using Controls=tools::capture_rt::CaptureHostControls;
+ for(const std::string_view observation:{"enabled","disabled","failed"}) {
+  tools::write_text(second,"auto\n");
+  Controls owned;
+  owned.observe(observation!="disabled");
+  owned.set(Controls::Scope::Device,first,"performance");
+  unsigned reads=0;
+  owned.collect(Controls::Scope::Device,[&](tools::json& facts){
+   ++reads;
+   facts["usb_power"]=sys::read_kernel_value(observation=="failed"?directory.path()/"absent":second);
+  });
+  owned.set(Controls::Scope::Device,second,"on");
+  tools::write_text(second,"external\n");
+  tools::testing::throws([&]{owned.restore(Controls::Scope::Device);},"ownership conflict");
+  require(reads==(observation=="disabled"?0U:1U) && sys::read_kernel_value(first)=="powersave" &&
+          sys::read_kernel_value(second)=="external","observation availability preserves uncontested rollback and the external owner",__LINE__);
+ }
 }
 void refused_and_applied_writes() {
  tools::TemporaryDirectory directory("mmltk-control-refusal-");
@@ -156,23 +168,36 @@ struct FixturePolicy {
  // The unprivileged suite observes real scheduling, affinity, locked pages,
  // pidfds and /proc. The packaged admission fixture requires actual SCHED_RR.
  static constexpr sys::CaptureWorkerScheduling scheduling{SCHED_OTHER,0};
+ using enum rt::CaptureHostControls::Scope;
  fs::path dir;
- sys::CaptureHostSettings host,device;
- tools::json facts=tools::json::object();
- void apply(){host.set(dir/"governor","performance");}
+ rt::CaptureHostControls controls;
+ unsigned diagnostic_reads=0;
+ bool publish(auto write) noexcept {return controls.publish(write);}
+ void apply(bool observe){
+  controls.observe(observe);
+  controls.set(Run,dir/"governor","performance");
+ }
  ScopedFd streaming;
  void admit_device(const sys::CapturePlacementRequest& request,int) {
   const auto opened=fs::path("/proc")/std::to_string(request.tid)/"fd"/std::to_string(request.camera_fd);
   if(!fs::equivalent(dir/"camera",opened)) throw std::runtime_error("opened camera was replaced");
-  if(streaming.get()<0) {
-   streaming.reset(::open(opened.c_str(),O_RDONLY|O_CLOEXEC));
-   require(streaming.get()>=0 && ::flock(streaming.get(),LOCK_EX|LOCK_NB)==0,"retain fixture stream lease",__LINE__);
-  }
-  device.set(dir/"power","on");
+  if(streaming.get()>=0) {controls.set(Device,dir/"power","on");return;}
+  streaming.reset(::open(opened.c_str(),O_RDONLY|O_CLOEXEC));
+  require(streaming.get()>=0 && ::flock(streaming.get(),LOCK_EX|LOCK_NB)==0,"retain fixture stream lease",__LINE__);
+  controls.set(Device,dir/"power","on");
+  controls.collect(Device,[&](tools::json& facts){
+   ++diagnostic_reads;
+   facts["usb_device"]=sys::read_kernel_value(dir/"usb-device");
+   if(fs::exists(dir/"gpu-unavailable")) facts["gpu_controls_unavailable"]=sys::read_kernel_value(dir/"gpu-unavailable");
+  });
+  controls.set(Device,dir/"clock","configured",[&]{
+   if(fs::exists(dir/"reject-clock") && sys::read_kernel_value(dir/"clock")=="configured")
+    throw std::runtime_error("fixture clock verification failed");
+  });
  }
  void retire_stream(){streaming.reset();}
- void release_device(){retire_stream();device.restore();}
- void restore(){release_device();host.restore();}
+ void release_device(){retire_stream();controls.restore(Device);}
+ void restore(){release_device();controls.restore(Run);}
 };
 struct FixtureWorker {
  ScopedFd socket;
@@ -487,12 +512,86 @@ void group_exit(const fs::path& dir,int camera,std::string_view stage) {
  else require(WIFSIGNALED(status) && WTERMSIG(status)==SIGKILL,"enrolled descendant died at requested admission stage",__LINE__);
  if(final_leader || final_worker) witness_released_device(dir,camera);
 }
+void retire_sealed_owner(FixtureWorker& owner,int camera) {
+ owner.retire_stream();
+ require(::flock(camera,LOCK_EX|LOCK_NB)==0,"acknowledged stream release precedes membership Leave",__LINE__);
+ auto sealed=std::async(std::launch::async,[&]{tools::testing::throws([&]{FixtureWorker late(sys::CaptureWorkerRole::Writer0,camera);},"no longer accepts");});
+ sealed.get();
+ owner.leave();
+}
+void observation_lifecycle(const fs::path& dir,int camera,std::string_view scenario) {
+ using tools::json;
+ const bool enabled=scenario=="observe-enabled",disabled=scenario=="observe-disabled";
+ const fs::path evidence=tools::env(sys::capture_evidence_variable);
+ require(evidence.empty()==disabled,"only available observations reach the workload",__LINE__);
+ const auto report=evidence/"observed.json";
+ const json run={{"host_controls",{{fs::canonical(dir/"governor").string(),{{"before","ordinary"},{"applied","performance"}}}}}};
+ if(!disabled) require(tools::read_json(report).at("host")==run,"initial publication contains the applied run policy",__LINE__);
+ if(scenario=="observe") fs::create_directory(evidence/"observed.next");
+ if(scenario=="observe-read-failure") fs::remove(dir/"usb-device");
+ auto verify_host=[&](const json& expected){
+  if(enabled) require(tools::read_json(report).at("host")==expected,"published exactly the run and current device facts",__LINE__);
+  else if(!disabled) require(!fs::exists(report),"failed observation withdrew the last publication",__LINE__);
+ };
+ fs::rename(dir/"power",dir/"first-power");
+ fs::create_symlink("first-power",dir/"power");
+ tools::write_text(dir/"gpu-unavailable","selected GPU UUID unavailable");
+ tools::write_text(dir/"reject-clock","yes");
+ tools::testing::throws([&]{FixtureWorker rejected(sys::CaptureWorkerRole::Readiness,camera);},"fixture clock verification failed");
+ require(sys::read_kernel_value(dir/"clock")=="default","partial device admission restored its clock",__LINE__);
+ witness_released_device(dir,camera);
+ verify_host(run);
+ fs::remove(dir/"reject-clock");
+ tools::write_text(dir/"usb-device","first");
+ auto admit_and_release=[&](int fd,bool first){
+  FixtureWorker owner(sys::CaptureWorkerRole::Readiness,fd);
+  owner.ready(dir);
+  require(sys::read_kernel_value(dir/"governor")=="performance" && sys::read_kernel_value(dir/"power")=="on" &&
+          sys::read_kernel_value(dir/"clock")=="configured","admitted run and device controls across observation modes",__LINE__);
+  json expected=run;
+  expected["device_controls"]={{fs::canonical(dir/(first?"first-power":"second-power")).string(),{{"before","auto"},{"applied","on"}}},
+                               {fs::canonical(dir/"clock").string(),{{"before","default"},{"applied","configured"}}}};
+  expected["usb_device"]=first?"first":"second";
+  if(first) expected["gpu_controls_unavailable"]="selected GPU UUID unavailable";
+  verify_host(expected);
+  retire_sealed_owner(owner,fd);
+  require(::flock(fd,LOCK_UN)==0,"release external retirement witness",__LINE__);
+  witness_released_device(dir,fd);
+  require(sys::read_kernel_value(dir/"clock")=="default","release restored the admitted device clock",__LINE__);
+  verify_host(run);
+ };
+ admit_and_release(camera,true);
+ fs::remove(dir/"gpu-unavailable");
+ fs::remove(dir/"power");
+ tools::write_text(dir/"second-power","auto");
+ fs::create_symlink("second-power",dir/"power");
+ tools::write_text(dir/"usb-device","second");
+ fs::remove(dir/"camera");tools::write_text(dir/"camera","successor");
+ ScopedFd successor(::open((dir/"camera").c_str(),O_RDONLY|O_CLOEXEC));
+ admit_and_release(successor.get(),false);
+ require(sys::read_kernel_value(dir/"first-power")=="auto","successor left the released device untouched",__LINE__);
+}
+void verify_observation_signals(bool blocked,bool already_pending) {
+ sigset_t mask{},pending{};
+ require(::pthread_sigmask(SIG_BLOCK,nullptr,&mask)==0 && ::sigpending(&pending)==0,"read fixture signal policy",__LINE__);
+ for(const int signal:{SIGXFSZ,SIGPIPE}) {
+  struct sigaction action{};
+  require(::sigaction(signal,nullptr,&action)==0 && action.sa_handler==SIG_DFL && ::sigismember(&mask,signal)==blocked &&
+          ::sigismember(&pending,signal)==already_pending,"optional output restored the original signal policy",__LINE__);
+ }
+}
 int admission_client(const fs::path& dir,std::string_view scenario) {
  tools::write_text(dir/"workload-started","yes");
+ if(scenario.starts_with("limit-")) {
+  verify_observation_signals(scenario=="limit-pending",false);
+  require(!std::getenv(sys::capture_evidence_variable) && sys::read_kernel_value(dir/"governor")=="performance",
+          "workload ran under admitted host policy after initial observation failed",__LINE__);
+  return 0;
+ }
  ScopedFd camera(::open((dir/"camera").c_str(),O_RDONLY|O_CLOEXEC));
- if(scenario=="observe") {
-  const auto evidence=fs::path(tools::env(sys::capture_evidence_variable));
-  fs::create_directory(evidence/"observed.next");
+ if(scenario.starts_with("observe")) {
+  observation_lifecycle(dir,camera.get(),scenario);
+  return 0;
  }
  if(scenario.starts_with("group-")) group_exit(dir,camera.get(),scenario);
  if(scenario=="pending-owner-death" || scenario=="retire-pending" || scenario=="close-pending")
@@ -592,11 +691,7 @@ int admission_client(const fs::path& dir,std::string_view scenario) {
   require(::flock(camera.get(),LOCK_EX)==0,"physical stream custody retired after lost reply",__LINE__);
   return 0;
  }
- readiness.retire_stream();
- require(::flock(camera.get(),LOCK_EX|LOCK_NB)==0,"acknowledged stream release precedes membership Leave",__LINE__);
- auto sealed=std::async(std::launch::async,[&]{tools::testing::throws([&]{FixtureWorker late(sys::CaptureWorkerRole::Writer0,camera.get());},"no longer accepts");});
- sealed.get();
- readiness.leave();
+ retire_sealed_owner(readiness,camera.get());
  if(scenario=="ready-leave") {
   require(::flock(camera.get(),LOCK_UN)==0,"release external retirement witness",__LINE__);
   FixtureWorker next(sys::CaptureWorkerRole::Readiness,camera.get());
@@ -636,6 +731,58 @@ void comparison_evidence() {
  measurements.begin().value().erase("p99_ns");
  require(rt::capture_notification_distribution(measurements,10).is_null(),"insufficient quantile coverage unavailable",__LINE__);
 }
+void limited_observation(const fs::path& dir,std::string_view scenario,auto supervise) {
+ const auto child=::fork();
+ require(child>=0,"fork supervisor with limited optional output",__LINE__);
+ if(child==0) {
+  const ScopedFd diagnostics(::fcntl(STDERR_FILENO,F_DUPFD_CLOEXEC,3));
+  try {
+   const bool pending=scenario=="limit-pending";
+   sigset_t signals{};
+   ::sigemptyset(&signals);
+   for(const int signal:{SIGXFSZ,SIGPIPE}) {
+    struct sigaction action{};
+    action.sa_handler=SIG_DFL;
+    ::sigemptyset(&action.sa_mask);
+    require(::sigaction(signal,&action,nullptr)==0,"install default fixture signal disposition",__LINE__);
+    ::sigaddset(&signals,signal);
+   }
+   require(::pthread_sigmask(pending?SIG_BLOCK:SIG_UNBLOCK,&signals,nullptr)==0,"install original supervisor signal mask",__LINE__);
+   if(pending) require(::raise(SIGXFSZ)==0 && ::raise(SIGPIPE)==0,"retain caller-owned pending signals",__LINE__);
+   constexpr rlim_t limit=128;
+   rlimit bounds{};
+   require(::getrlimit(RLIMIT_FSIZE,&bounds)==0,"read fixture file-size limit",__LINE__);
+   bounds.rlim_cur=limit;
+   require(::setrlimit(RLIMIT_FSIZE,&bounds)==0,"limit report size above control and custody writes",__LINE__);
+   ScopedFd sink;
+   if(scenario=="limit-pipe" || pending) {
+    int pipe[2];
+    require(::pipe2(pipe,O_CLOEXEC)==0,"create withdrawal notice pipe",__LINE__);
+    ::close(pipe[0]);sink.reset(pipe[1]);
+   } else {
+    sink.reset(::open((dir/"notice").c_str(),O_CREAT|O_WRONLY|O_APPEND|O_CLOEXEC,0600));
+    require(sink.get()>=0,"open fixture notice file",__LINE__);
+    if(scenario=="limit-full-file") require(::ftruncate(sink.get(),limit)==0,"fill withdrawal notice file to its limit",__LINE__);
+   }
+   require(::dup2(sink.get(),STDERR_FILENO)==STDERR_FILENO,"redirect optional withdrawal notice",__LINE__);
+   supervise();
+   verify_observation_signals(pending,pending);
+   ::_exit(0);
+  } catch(const std::exception& error) {
+   tools::try_write_all(diagnostics.get(),error.what());
+   ::_exit(1);
+  }
+ }
+ const int status=wait_for_fixture_child(child);
+ require(WIFEXITED(status) && WEXITSTATUS(status)==0,"supervisor survived failed optional output and restored host policy",__LINE__);
+ require(sys::read_kernel_value(dir/"workload-started")=="yes","supervisor launched the workload after withdrawal",__LINE__);
+ if(scenario=="limit-notice") {
+  const auto notice=tools::read_text(dir/"notice");
+  require(notice.starts_with("capture observation unavailable: write verified capture placement") && notice.ends_with('\n') &&
+          std::ranges::count(notice,'\n')==1,
+          "writable stderr received one notice for the failed staged write",__LINE__);
+ }
+}
 void admission_lifecycle() {
  bool supported=true;
  try {rt::require_capture_thread_events();}
@@ -644,9 +791,11 @@ void admission_lifecycle() {
   std::cerr<<"capture task lifetime fixtures unavailable: "<<error.what()<<'\n';
   supported=false;
  }
- for(const auto scenario:{"normal","partial","replace","lost-release","queued-release","observe","preflight","conflict","death","ready-process-death","group-entered","group-ready","group-retired","group-exit-stop",
+ for(const auto scenario:{"normal","partial","replace","lost-release","queued-release","observe","observe-enabled","observe-disabled","observe-read-failure","limit-pipe","limit-full-file","limit-notice","limit-pending","preflight","conflict","death","ready-process-death","group-entered","group-ready","group-retired","group-exit-stop",
                           "group-last-leader","group-last-worker","group-responder-epilogue","watch-only","pending-only","pending-writer","pending-owner-death","retire-pending","close-pending","worker-exit","ready-leave","invalidation","disconnect"}) {
-  if(!supported && std::string_view(scenario)!="preflight" && std::string_view(scenario)!="conflict") continue;
+  const std::string_view test=scenario;
+  const bool limited=test.starts_with("limit-");
+  if(!supported && test!="preflight" && test!="conflict" && !limited) continue;
   tools::TemporaryDirectory directory("mmltk-worker-lifecycle-");
   const auto dir=directory.path();
   FixturePartition partition{dir/"workers"};fs::create_directory(partition.leaf);
@@ -654,13 +803,15 @@ void admission_lifecycle() {
    tools::write_text(partition.leaf/name,std::string_view(name)=="cpuset.cpus.partition"?"isolated":"");
   FixturePolicy policy{dir};
   tools::write_text(dir/"camera","opened");tools::write_text(dir/"governor","ordinary");tools::write_text(dir/"power","auto");
+  tools::write_text(dir/"usb-device","first");tools::write_text(dir/"clock","default");
   const auto lease=dir/"custody";
   rt::CaptureRun::create(lease);
-  const std::string_view test=scenario;
   const bool conflict=test=="conflict";
-  {
+  auto supervise=[&] {
   rt::CaptureRun custody(lease);
   tools::ScopedEnvironment observation("MMLTK_CAPTURE_RT_OBSERVE","1");
+  if(test=="observe-disabled") ::unsetenv("MMLTK_CAPTURE_RT_OBSERVE");
+  tools::ScopedEnvironment inherited(sys::capture_evidence_variable,(dir/"previous-run").string());
   const int cpu=::sched_getcpu();
   require(cpu>=0 && cpu<CPU_SETSIZE,"fixture eligible CPU",__LINE__);
   const sys::CaptureCorePlacement placement{.node=0,.workers={cpu,cpu,cpu,cpu},.reserved={cpu}};
@@ -690,11 +841,18 @@ void admission_lifecycle() {
   else if(test=="death" || test=="ready-process-death") {
    require(run()==128+SIGKILL,"preserved actual workload death",__LINE__);
   } else require(run()==0,"supervised workload exit",__LINE__);
+  if(test.starts_with("observe")) {
+   const auto expected=test=="observe-enabled"?3U:test=="observe-disabled"?0U:1U;
+   require(policy.diagnostic_reads==expected,"deferred device read evaluated only while an observation was available",__LINE__);
   }
+  require(partition.restored!=conflict,"supervisor settled the fixture partition",__LINE__);
+  };
+  if(limited) limited_observation(dir,test,supervise);
+  else supervise();
   if(conflict) tools::testing::throws([&]{rt::CaptureRun::settle(lease);},"without successful host restoration");
   else require(rt::CaptureRun::settle(lease),"wrapper received actual restoration acknowledgement",__LINE__);
   if(test=="preflight" || conflict) require(!fs::exists(dir/"workload-started"),"failed final preflight prevented workload launch",__LINE__);
-  require(partition.restored!=conflict && sys::read_kernel_value(dir/"governor")== (conflict?"external":"ordinary") && sys::read_kernel_value(dir/"power")=="auto","supervisor retired workload before restoring owned controls",__LINE__);
+  require(sys::read_kernel_value(dir/"governor")==(conflict?"external":"ordinary") && sys::read_kernel_value(dir/"power")=="auto","supervisor retired workload before restoring owned controls",__LINE__);
  }
 }
 }

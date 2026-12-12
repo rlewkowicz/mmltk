@@ -2,7 +2,6 @@
 #include <array>
 #include <filesystem>
 #include <functional>
-#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -38,7 +37,8 @@ public:
  ~CaptureHostSettings();
  CaptureHostSettings(const CaptureHostSettings&) = delete;
  CaptureHostSettings& operator=(const CaptureHostSettings&) = delete;
- std::optional<std::string> set(const std::filesystem::path&, std::string desired,const std::function<void()>& verify_identity={});
+ // A change returns its journaled prior value, borrowed until the next set or restore.
+ const std::string* set(const std::filesystem::path&, std::string desired,const std::function<void()>& verify_identity={});
  void restore();
 private:
  friend class CpuPartition;
