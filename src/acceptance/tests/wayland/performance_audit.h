@@ -30,6 +30,7 @@ public:
  static nlohmann::json observed_crop(const nlohmann::json& editor);
  static bool advancing_analysis(const nlohmann::json& previous, const nlohmann::json& current);
  static bool held_selection(const nlohmann::json& state, CanvasSubmission capture);
+ static void finish_workspace_encoder(nlohmann::json& observation, double expected_scale, std::optional<CanvasSubmission> held);
  static std::optional<WorkloadIssue> window_issue(std::string_view stage, const nlohmann::json& browser, CanvasSubmission capture);
  static nlohmann::json display_evidence(const nlohmann::json& native, const nlohmann::json& clock);
  static nlohmann::json duration_summary_ns(std::span<std::uint64_t> samples, std::uint64_t period_ns = 0);

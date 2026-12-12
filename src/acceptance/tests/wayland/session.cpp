@@ -535,30 +535,59 @@ nlohmann::json inspect_script(const BrowserHostProcess& process, const std::file
  mmltk::testsupport::write_text_file(file, body);
  return process.Inspect({"script", "--script", file.string()});
 }
-nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, const std::filesystem::path& directory) {
- return inspect_script(process, directory / "workspace-encoder.js", R"JS(
+nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, const std::filesystem::path& directory, double scale, std::optional<CanvasSubmission> held = {}) {
+ auto observation = inspect_script(process, directory / "workspace-encoder.js", R"JS(
   return (async () => {
-   const encoders = new WeakMap(), passes = new WeakMap(), buffers = new WeakMap(), restore = [];
-   const frames = [];
+   const encoders = new WeakMap(), passes = new WeakMap(), buffers = new WeakMap(), views = new WeakMap();
+   const frames = [], restore = [];
+   const deadline = performance.now() + 9000;
+   let currentTexture, textureId = 0, viewId = 0, submission = 0, awaitingMark, timeout, animation;
+   const result = {device_pixel_ratio:devicePixelRatio, gpu_frame_time_ms:null,
+    gpu_time_availability:"Packaged Iced device does not request timestamp queries."};
    function hook(proto, name, observe) {
     const old = Object.getOwnPropertyDescriptor(proto, name);
+    if (typeof old?.value !== "function") throw Error("Missing WebGPU observation: " + name);
     Object.defineProperty(proto, name, {...old, value: function(...args) {
-     const result = Reflect.apply(old.value, this, args);
-     observe(this, args, result);
-     return result;
+     const value = Reflect.apply(old.value, this, args);
+     try { observe(this, args, value); }
+     catch (error) { result.instrumentation_error = String(error); }
+     return value;
     }});
     restore.push(() => Object.defineProperty(proto, name, old));
    }
    try {
+    const canvas = document.querySelector("canvas")?.getContext("webgpu");
+    if (!canvas) throw Error("Iced WebGPU canvas unavailable");
+    const contextProto = window.GPUCanvasContext.prototype;
+    hook(contextProto, "getCurrentTexture", (context, _, texture) => {
+     if (context !== canvas) return;
+     awaitingMark = undefined;
+     if (texture !== currentTexture) {
+      currentTexture = texture;
+      ++textureId;
+     }
+    });
+    hook(window.GPUTexture.prototype, "createView", (texture, _, view) => {
+     if (texture === currentTexture) views.set(view, {texture:textureId, view:++viewId});
+    });
     hook(window.GPUDevice.prototype, "createCommandEncoder", (device, [desc], encoder) => {
-     if (desc?.label === "iced_wgpu encoder") encoders.set(encoder, {start:performance.now(), passes:0, image_passes:0, image_draws:0, inline_draws:0});
+     if (desc?.label !== "iced_wgpu encoder") return;
+     const frame = {start:performance.now(), encoder:frames.length + 1, pass_records:[], encode_ms:null,
+      submission:null, canvas_texture_at_submit:null, canvas_mark:null};
+     frames.push(frame);
+     encoders.set(encoder, frame);
     });
     hook(window.GPUCommandEncoder.prototype, "beginRenderPass", (encoder, [desc], pass) => {
      const frame = encoders.get(encoder);
      if (!frame) return;
-     ++frame.passes;
-     if (desc.label === "mmltk presentation pass") ++frame.image_passes;
-     passes.set(pass, {frame, inline:desc.label === "iced_wgpu render pass", workspace:false});
+     // The workspace fragment shader writes color location zero.
+     const attachment = desc.colorAttachments[0];
+     const resolve = views.get(attachment?.resolveTarget);
+     const color = attachment?.storeOp === "store" && views.get(attachment.view);
+     const canvas_target = resolve ? {...resolve, attachment:"resolve"} : color ? {...color, attachment:"color"} : null;
+     const record = {label:desc.label ?? "", canvas_target, image_draws:0};
+     frame.pass_records.push(record);
+     passes.set(pass, {record, workspace:false});
     });
     hook(window.GPURenderPassEncoder.prototype, "setPipeline", (pass, [pipeline]) => {
      const state = passes.get(pass);
@@ -566,43 +595,51 @@ nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, cons
     });
     hook(window.GPURenderPassEncoder.prototype, "draw", pass => {
      const state = passes.get(pass);
-     if (!state?.workspace) return;
-     ++state.frame.image_draws;
-     if (state.inline) ++state.frame.inline_draws;
+     if (state?.workspace) ++state.record.image_draws;
     });
     hook(window.GPUCommandEncoder.prototype, "finish", (encoder, _, buffer) => {
      const frame = encoders.get(encoder);
-     if (frame) buffers.set(buffer, {...frame, encode_ms:performance.now() - frame.start});
-    });
-    hook(window.GPUQueue.prototype, "submit", (_, [commands]) => {
-     for (const command of commands) {
-      const frame = buffers.get(command);
-      if (frame?.image_draws) frames.push(frame);
+     if (frame) {
+      frame.encode_ms = performance.now() - frame.start;
+      buffers.set(buffer, frame);
      }
     });
+    hook(window.GPUQueue.prototype, "submit", (_, [commands]) => {
+     ++submission;
+     for (const command of commands) {
+      const frame = buffers.get(command);
+      if (!frame) continue;
+      frame.submission = submission;
+      frame.canvas_texture_at_submit = textureId || null;
+     }
+     // Renderer::present submits one command buffer, then marks synchronously.
+     // An intervening submit or a later task cannot donate its mark.
+     awaitingMark = commands.length === 1 ? buffers.get(commands[0]) : undefined;
+     if (awaitingMark) queueMicrotask(() => { awaitingMark = undefined; });
+    });
+    if (typeof contextProto.markWorkspaceFrame === "function") hook(contextProto, "markWorkspaceFrame", (context, words) => {
+     if (context === canvas && awaitingMark) awaitingMark.canvas_mark = Array.from(words);
+     awaitingMark = undefined;
+    });
     await window.mmltkInspector.layout();
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    return {frames, device_pixel_ratio:devicePixelRatio, gpu_frame_time_ms:null,
-     gpu_time_availability:"Packaged Iced device does not request timestamp queries."};
+    await new Promise((resolve, reject) => {
+     // Finish cleanup before the inspector's sandbox deadline if drawing stalls.
+     timeout = setTimeout(() => reject(Error("Canvas redraw timed out")), Math.max(0, deadline - performance.now()));
+     animation = requestAnimationFrame(() => { animation = requestAnimationFrame(resolve); });
+    });
+   } catch (error) {
+    result.instrumentation_error = String(error);
    } finally {
+    clearTimeout(timeout);
+    if (animation !== undefined) cancelAnimationFrame(animation);
     for (const fn of restore.reverse()) fn();
    }
+   result.frames = frames.filter(frame => frame.pass_records.some(pass => pass.image_draws));
+   return result;
   })();
  )JS");
-}
-void require_workspace_encoder(const nlohmann::json& observation, double expected_scale, bool require_inline) {
- REQUIRE(observation.at("device_pixel_ratio") == expected_scale);
- const auto& frames = observation.at("frames");
- REQUIRE_FALSE(frames.empty());
- for (const auto& frame : frames) {
-  REQUIRE(frame.at("passes").get<unsigned>() > 0);
-  REQUIRE(frame.at("image_draws").get<unsigned>() > 0);
-  REQUIRE(frame.at("encode_ms").get<double>() >= 0);
-  if (require_inline) {
-   REQUIRE(frame.at("image_passes") == 0);
-   REQUIRE(frame.at("inline_draws") == frame.at("image_draws"));
-  }
- }
+ PerformanceAudit::finish_workspace_encoder(observation, scale, held);
+ return observation;
 }
 nlohmann::json inspect_actions(const BrowserHostProcess& process, const std::filesystem::path& file, std::string_view source, const nlohmann::json& actions) {
  mmltk::testsupport::write_text_file(file, nlohmann::json{{"actions", {{{"type", source}, {"id", source}, {"actions", actions}}}}}.dump());
@@ -1866,9 +1903,9 @@ void WaylandSession::RunWorkflows() {
      REQUIRE(inspected_control(layout, "live.crop.rectangle").at("visible") == box);
      REQUIRE(inspected_control(layout, "live.crop.image").at("css") == image);
     }
-    const auto encoder = inspect_workspace_encoder(process, working.path());
+    const auto encoder = inspect_workspace_encoder(process, working.path(), 1.5);
     append_acceptance_record(acceptance_log, {{"event", "acceptance.workspace.encoder"}, {"profile", profile_}, {"control", "live.crop.image"}, {"encoding", encoder}});
-    require_workspace_encoder(encoder, 1.5, true);
+    REQUIRE(encoder.at("all_canvas_draws_inline") == true);
     REQUIRE(process.command_explore(static_cast<std::uint8_t>(Command::ArtifactMutationReady)));
    } else if (kind == Kind::ArtifactMutationRequested && profile_ == "live-screen" && event->compiled_index == 1) {
     arm_timerfd(deadline.get(), kWaylandWorkDeadline, "packaged crop strip interactions");
@@ -2677,8 +2714,12 @@ void WaylandSession::RunPerformance() {
  capture = CanvasSubmission::from_words(last.at("submissions").at("last"));
  run("held", true);
  // Inspect a submitted retained-image redraw outside all timed workload windows.
- workload["held_encoder"] = inspect_workspace_encoder(process, directory);
- require_workspace_encoder(workload.at("held_encoder"), 1.0, !full);
+ auto& held_encoder = workload["held_encoder"] = inspect_workspace_encoder(process, directory, 1.0, capture);
+ held_encoder["admitted_held_mark"] = workload.at("held").at("submissions").at("last");
+ if (!full) {
+  mmltk::testsupport::write_text_file(latest_wayland_artifact("performance-held-encoder.json"), held_encoder.dump(2));
+  REQUIRE(held_encoder.at("all_canvas_draws_inline") == true);
+ }
  nlohmann::json edit_roundtrip = nlohmann::json::array();
  const auto event_file = directory / "performance-input.js";
  const auto arm_input = [&](const char* type) {

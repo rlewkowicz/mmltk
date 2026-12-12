@@ -190,6 +190,68 @@ TEST_CASE("Hold requires a selected analyzed result and the same submission arou
  SECTION("missing redraw") { state["submissions"]["after_layout"] = 0; }
  CHECK_FALSE(PerformanceAudit::held_selection(state,capture));
 }
+TEST_CASE("Packaged workspace drawing follows the submitted pass attachment and held canvas mark", "[workspace][audit][performance]") {
+ using Json = nlohmann::json;
+ const Json mark = {0x80000001U,1U,0x80000002U,2U,0x80000003U,3U,1U};
+ std::optional<CanvasSubmission> held = CanvasSubmission::from_words(mark);
+ const Json target{{"texture",7},{"view",9},{"attachment","color"}};
+ const Json pass{{"label","iced_wgpu render pass"},{"canvas_target",target},{"image_draws",1}};
+ Json frame{{"encoder",1},{"pass_records",Json::array({pass})},{"submission",4},{"canvas_texture_at_submit",7},
+            {"canvas_mark",mark},{"start",100.0},{"encode_ms",0.5}};
+ auto& drawn = frame.at("pass_records").front();
+ Json expected = true;
+ Json extra_frames = Json::array();
+ double scale = 1.0;
+ SECTION("matching inline held submission") {}
+ SECTION("resolve into the selected canvas") { drawn["canvas_target"]["attachment"] = "resolve"; }
+ SECTION("older dedicated workspace pass") { drawn["label"] = "mmltk presentation pass"; expected = false; }
+ SECTION("separate canvas pass remains even with inline drawing") {
+  frame["pass_records"].push_back({{"label","mmltk presentation pass"},{"canvas_target",target},{"image_draws",0}});
+  expected = false;
+ }
+ SECTION("screenshot draws under the same label; another pass touches the canvas") {
+  drawn["canvas_target"] = nullptr;
+  frame["pass_records"].push_back({{"label","iced_wgpu render pass"},{"canvas_target",target},{"image_draws",0}});
+  expected = nullptr;
+ }
+ SECTION("a separately submitted screenshot leaves the observed inline canvas route intact") {
+  auto screenshot = frame;
+  screenshot["encoder"] = 2;
+  screenshot["submission"] = 5;
+  screenshot["canvas_mark"] = nullptr;
+  screenshot["pass_records"][0] = {{"label","mmltk presentation pass"},{"canvas_target",nullptr},{"image_draws",1}};
+  extra_frames.push_back(screenshot);
+ }
+ SECTION("encoded canvas draw never submitted") { frame["submission"] = nullptr; expected = nullptr; }
+ SECTION("target replaced before submission") { frame["canvas_texture_at_submit"] = 8; expected = nullptr; }
+ SECTION("missing mark on the held submission") { frame["canvas_mark"] = nullptr; expected = nullptr; }
+ SECTION("another peer, session or held revision with identical low words") {
+  const auto high_word = GENERATE(0,2,4);
+  frame["canvas_mark"][high_word] = 1U;
+  expected = nullptr;
+ }
+ SECTION("fractional crop preview has no fixed held revision") {
+  held.reset();
+  scale = 1.5;
+  auto advancing = frame;
+  advancing["encoder"] = 2;
+  advancing["submission"] = 5;
+  advancing["canvas_mark"][4] = 0x80000004U;
+  extra_frames.push_back(advancing);
+ }
+ Json observation{{"frames",Json::array({frame})},{"device_pixel_ratio",scale},{"gpu_frame_time_ms",nullptr}};
+ for (const auto& extra : extra_frames) observation["frames"].push_back(extra);
+ PerformanceAudit::finish_workspace_encoder(observation, scale, held);
+ CHECK(observation.at("all_canvas_draws_inline") == expected);
+ const auto& raw = observation.at("frames").front();
+ CHECK(raw.at("pass_records") == frame.at("pass_records"));
+ CHECK(raw.at("passes") == frame.at("pass_records").size());
+ CHECK(raw.at("image_draws") == 1);
+ CHECK(raw.at("encode_ms") == 0.5);
+ CHECK(raw.at("submission") == frame.at("submission"));
+ CHECK(raw.at("canvas_mark") == frame.at("canvas_mark"));
+ CHECK(observation.at("gpu_frame_time_ms").is_null());
+}
 TEST_CASE("Measured workload observations distinguish missing progress from capture loss and inspection failure", "[workspace][audit][performance]") {
  const nlohmann::json mark = {0,12,0,23,0,45,1};
  const auto capture = CanvasSubmission::from_words(mark);

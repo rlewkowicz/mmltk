@@ -2918,10 +2918,12 @@ class Wrapper {
     return stop("ineligible","observed camera mode, inputs, model, output or clock policy differs",3);
    }
    if (!reports[1].at("native_probe_attached").get<bool>()) return stop("failed","candidate native sampler did not attach",1);
-   const auto& retained_frames = reports[1].at("workload").at("held_encoder").at("frames");
-   if (retained_frames.empty() || !std::ranges::all_of(retained_frames, [](const auto& frame) {
-    return frame.at("image_draws") != 0 && frame.at("image_passes") == 0 && frame.at("inline_draws") == frame.at("image_draws");
-   })) return stop("failed","candidate retained workspace did not draw entirely in the active Iced pass",1);
+   for (unsigned variant = 0; variant < reports.size(); ++variant) {
+    const auto& inline_draws = reports[variant].at("workload").at("held_encoder").at("all_canvas_draws_inline");
+    if (!inline_draws.is_boolean())
+     return stop("unavailable", std::string(variant ? "candidate" : "baseline") + " has no verified held workspace draw on the application canvas", 2);
+    if (variant && inline_draws == false) return stop("failed","candidate retained workspace used a separate pass on the application canvas",1);
+   }
    for (const auto& report : reports) {
     const auto& policy=report.at("fixture").at("clock_policy");
     if(policy.at("wayland_current_outputs").empty() || !policy.at("gpu").contains("rows")) return stop("unavailable","compositor output or GPU power/driver conditions unavailable",2);

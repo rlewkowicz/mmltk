@@ -99,6 +99,41 @@ bool PerformanceAudit::held_selection(const nlohmann::json& state, CanvasSubmiss
         marks.at("before_layout") != 0 && marks.at("after_layout") != 0 && marks.at("capture_changed") == false &&
         marks.at("revision_changed") == false && first.revision == last.revision;
 }
+void PerformanceAudit::finish_workspace_encoder(nlohmann::json& observation, double expected_scale, std::optional<CanvasSubmission> held) {
+ bool observed = false, separate = false;
+ bool complete = observation.at("device_pixel_ratio") == expected_scale && !observation.contains("instrumentation_error");
+ for (auto& frame : observation.at("frames")) {
+  const auto& passes = frame.at("pass_records");
+  const auto& submission = frame.at("submission");
+  const auto& texture = frame.at("canvas_texture_at_submit");
+  const bool observed_submit = submission.is_number_integer() && submission > 0 && texture.is_number_integer() && texture > 0;
+  unsigned image_passes = 0, image_draws = 0, inline_draws = 0, canvas_draws = 0;
+  bool separate_on_canvas = false;
+  for (const auto& pass : passes) {
+   const bool dedicated = pass.at("label") == "mmltk presentation pass", inline_pass = pass.at("label") == "iced_wgpu render pass";
+   const auto draws = pass.at("image_draws").get<unsigned>();
+   image_passes += dedicated;
+   image_draws += draws;
+   if (inline_pass) inline_draws += draws;
+   const auto& target = pass.at("canvas_target");
+   if (!observed_submit || target.is_null() || target.at("texture") != texture || !target.at("view").is_number_integer() || target.at("view") <= 0) continue;
+   canvas_draws += draws;
+   separate_on_canvas |= dedicated || (draws && !inline_pass);
+  }
+  frame.update({{"passes", passes.size()}, {"image_passes", image_passes}, {"image_draws", image_draws}, {"inline_draws", inline_draws},
+                {"canvas_image_draws", canvas_draws}});
+  if (!canvas_draws) continue;
+  observed = true;
+  separate |= separate_on_canvas;
+  complete &= frame.at("encode_ms").is_number() && frame.at("encode_ms").get<double>() >= 0;
+  if (held) {
+   const auto mark = CanvasSubmission::from_words(frame.at("canvas_mark"));
+   complete &= mark.same_capture(*held) && mark.revision == held->revision;
+  }
+ }
+ // Null means the required canvas submission or held identity was unobserved.
+ observation["all_canvas_draws_inline"] = observed && complete ? nlohmann::json(!separate) : nlohmann::json(nullptr);
+}
 std::optional<WorkloadIssue> PerformanceAudit::window_issue(std::string_view stage, const nlohmann::json& browser, CanvasSubmission capture) {
  if (!browser.is_object() || browser.contains("instrumentation_error")) return WorkloadIssue{"inspection_failure","Could not observe the scheduled browser interval"};
  if (stage == "static" || stage == "analysis-control") return {};
