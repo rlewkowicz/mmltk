@@ -41,10 +41,14 @@ grids and small groups alongside the workspace.
 Annotate and Live use the available center height for the actual source.
 Fit shows the full image at its native proportions. Their setup and inspector
 panes scroll independently, with Save or Start/Stop reachable in setup.
-Annotation's drawing palette belongs in setup. Live places its video first,
-followed by the crop strip and display controls. Train keeps its dashboard in
-its established region and Explore keeps its independently scrolling gallery.
-Ctrl-wheel explicitly zooms images and expanded charts.
+Annotators can switch tools in setup and edit the selected object in the
+inspector while keeping the same canvas. Live keeps its crop and display
+controls below the video. Its timing card shows where the measured frame
+budget went, whether screen timing was estimated and how far the displayed
+image trails capture. Train keeps its dashboard in the center. Explore keeps
+navigation and readiness visible as the gallery scrolls. Plain wheel scrolls
+and Ctrl-wheel zooms a supported image or expanded chart. Users can adjust
+the delay for hints or turn them off. [Workspace interaction](docs/gui-interaction.md)
 
 ## Evidence
 

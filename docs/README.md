@@ -1,6 +1,6 @@
 # Technical wiki
 
-[Introduction](../README.md) · [Architecture contract](../CONTRACT.md) · [Engineering policy](../AGENTS.md)
+[Introduction](../README.md) · [Product context](../PRODUCT.md) · [Design system](../DESIGN.md) · [Architecture contract](../CONTRACT.md) · [Engineering policy](../AGENTS.md)
 
 ## Getting started and reference
 
@@ -20,7 +20,7 @@
 | [Source ownership](architecture.md) | Systems, components, dependencies, and source locations |
 | [Reflection](reflection.md) | Canonical declarations, schema authoring, and native projections |
 | [Application wire](application-wire.md) | Generated Rust, protocol records, [file-dialog observations](application-wire.md#file-dialog-observations), validation and transport |
-| [GUI interaction](gui-interaction.md) | Desktop layout and keyboard navigation, [file selection](gui-interaction.md#file-and-folder-selection), [Status](gui-interaction.md#session-status), [training charts](gui-interaction.md#training-dashboard), [Train augmentation](gui-interaction.md#augmentation-controls), [Explore export](gui-interaction.md#export-visible-classes) and [Live controls](gui-interaction.md#live-capture-and-analysis) |
+| [GUI interaction](gui-interaction.md) | Editor panes and navigation, [file selection](gui-interaction.md#file-and-folder-selection), [Status](gui-interaction.md#session-status), [training charts](gui-interaction.md#training-dashboard), [Train augmentation](gui-interaction.md#augmentation-controls), [Explore export](gui-interaction.md#export-visible-classes), [Live crop controls](gui-interaction.md#live-capture-and-analysis) and [TTD readouts](gui-interaction.md#reading-live-ttd) |
 
 ## Data and backend systems
 
@@ -39,7 +39,7 @@
 | --- | --- |
 | [Validation](validation.md) | Focused tests, tidy, deduplication, upstream and encoder checks, [deployment conformance](validation.md#deployment-conformance), [inference profiles](validation.md#rf-detr-inference-profiles) and [continuous capture latency](validation.md#continuous-dma-buf-capture) |
 | [Headless Wayland](headless-wayland.md) | Private NVIDIA Weston setup, unattended screen capture, optional desktop consent, readiness, and shutdown |
-| [Logging](logging.md) | Transcripts, opt-in diagnostics, fatal reports, log queries, and artifact custody |
+| [Logging](logging.md) | Transcripts, opt-in diagnostics, [Firefox fault records and recovery](logging.md#firefox-sigsegv-recovery), log queries and artifact custody |
 
 `CONTRACT.md` owns architectural outcomes. These guides own current commands,
 formats, behavior, and procedures. `AGENTS.md` owns engineering policy.

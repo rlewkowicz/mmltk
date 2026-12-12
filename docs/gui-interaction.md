@@ -22,21 +22,24 @@ owning destination viewer. Dataset readiness does not imply drawable readiness.
 
 The desktop canvas uses the available width with a minimum of 1020 logical
 pixels. Below that width the page scrolls horizontally and the header remains
-in the viewport. Ordinary pages use a shared vertical page scroller and
-allocate 19% to setup, 62% to the workspace and Advanced controls, and 19%
-to tools and status. Cards reflow their controls within those columns.
+in the viewport. The standard columns allocate 19% to setup, 62% to the
+workspace and 19% to the inspector. Train, Validate, Predict and Export share
+a vertical page scroller. Live and Annotate fill the available editor height.
+Their setup and inspector panes scroll independently, with Start/Stop or Save
+pinned below setup. Fit shows the complete source at its own proportions.
 Explore keeps two 12 px gaps. Up to 1500 logical pixels
 its sidebars are 280 and 300 px wide. Above 1500 all three panes grow in the
 same proportions as at 1500. The gallery and both sidebars scroll independently.
 [Page canvas](../src/frontend/iced/src/view/mod.rs) · [Workflow columns](../src/frontend/iced/src/view/workflow/mod.rs) · [Explore panes](../src/frontend/iced/src/view/explore.rs)
 
-On Annotate, the left column shows the source, output, document Open and Save
-actions, and object list. Drawing tools, Undo/Redo and Hold sit above the canvas.
-Timeline and the held-sample review editor follow in the center. **Object properties**
-on the right shows the class for new objects, applicable shape and mask edits,
-document status and Stop. The object and class lists each scroll within
-196 logical pixels. Selecting a row leaves the canvas at the chosen aspect.
-[Annotation composition](../src/frontend/iced/src/view/annotation.rs)
+On Annotate, choose the source, output, **Drawing tools** and object in setup.
+**Save Annotations** stays at the foot of that pane. Undo, Redo, Hold, Fit and
+Cancel gesture sit above the canvas. The toolbar reserves its brush-radius slot
+when switching tools. Below the canvas, a still image shows its frame and size.
+A navigable source also exposes its timeline controls. The right-hand **Object**
+card shows class, document status and the edits applicable to the selection.
+Held-sample review and assistance use that inspector. The object and class
+lists each scroll within 196 logical pixels. [Annotation composition](../src/frontend/iced/src/view/annotation.rs)
 
 Tab and Shift+Tab move through eligible controls and reveal the focused
 control through its enclosing scroll panes. This works from numeric fields
@@ -73,11 +76,12 @@ Train, Validate, Predict and Export place **Output** above **GPU** on the right,
 with setup and the primary action on the left. The model card they share with
 Live shows the preset name or custom filename, its task when known and its
 preparation state. A filename that exceeds the available width ends in an
-ellipsis. Hover to read the full name. To copy it, click the title and press
-Ctrl+A followed by Ctrl+C.
+ellipsis. With tooltips enabled, hover to read the full name. To copy it, click
+the title and press Ctrl+A followed by Ctrl+C.
 
-**Choose preset** opens the workflow's catalog in a responsive grid.
-**Hide presets** folds it away. **Weights…** opens the file picker
+**Choose preset** opens a bounded, scrollable catalog grouped by Detection,
+Segmentation and Keypoints. Choose a preset, press Escape inside the chooser,
+or click **Hide presets** to close it. **Weights…** opens the file picker
 directly, labeled **Artifact…** on Live. The chooser state
 belongs to each workflow and survives ordinary settings updates. [Model card](../src/frontend/iced/src/view/workflow/model_card.rs) · [Workflow inputs, artifacts and continuation](rfdetr-workflows.md)
 
@@ -88,8 +92,10 @@ belongs to each workflow and survives ordinary settings updates. [Model card](..
 | Predict | Compiled/image/video sources; image-only RGB resize; threshold/aspect; video Pause/Resume/Stop; batch one, no batch field; source-specific saving disclosures retain choices |
 | Export | Independent ONNX/TensorRT outputs, Deployment settings, weights or floating ONNX input, and an ONNX packaging inspector |
 
-Validate, Predict and Export place their small settings groups beneath GPU in the
-right inspector. Export's opset and simplification controls are directly visible.
+Validate, Predict and Export place deployment controls after their primary action
+in setup. Their right inspectors include validation display settings, image
+resampling for Predict's image-file source, and Export's opset and simplification
+controls respectively.
 Train retains its larger settings surface below the dashboard: bounded numeric
 fields use responsive grids, encoder/augmentation switches share rows, and
 augmentation groups share two columns where their labels fit.
@@ -246,9 +252,10 @@ preparation and execution use the settled selection. [GPU card](../src/frontend/
 
 ### Dataset compilation controls
 
-Open **Compilation settings** in the Dataset card to edit inputs, splits and
-resize settings. When folded, it summarizes the compiled directory or Train
-split. Dataset offers Stretch/Letterbox geometry. **Resize method** selects
+The Dataset card shows the compiled directory or Train split, target size,
+compilation progress and Compile/Cancel. Open **Compilation settings** below
+the primary training action to edit inputs, splits and resize settings.
+Dataset offers Stretch/Letterbox geometry. **Resize method** selects
 AVIR, Perceptual downscaling, PyTorch bilinear, or PyTorch bilinear + antialias.
 The group edits method/perceptual settings together; [data reference](datasets.md#rgb-resampling-methods)
 owns native semantics/defaults. Predict Image file offers AVIR/two PyTorch methods,
@@ -284,12 +291,12 @@ through the shared transition. Late progress cannot revive work or undo cancella
 
 ## Live capture and analysis
 
-Live defaults to **Screen**, **Source controlled** frame rate and **Enable model**
-off. Choose the GPU at the top of the right column before starting either source.
+Live defaults to **Screen**, **Source** frame rate and **Enable model**
+off. Choose the GPU in the left setup pane before starting either source.
 It defaults to CUDA 0 and handles capture even with the model disabled. Stop Live
 to change the GPU, camera or input source. [GPU selection](#gpu-selection)
 
-For a camera, choose **Video device**. Live scans in the background and lists
+For a camera, choose **Video**. Live scans in the background and lists
 V4L2 cameras by device path and, when available, driver-reported name. Choose
 a camera that supports single-plane NV12 or BGR3 streaming. Live saves its path, which
 defaults to `/dev/video0`. A missing path stays visible. An incompatible or
@@ -298,7 +305,7 @@ a camera or changing permissions. **Start Live** becomes available when the scan
 finishes and the saved GPU and camera are available. Camera capture negotiates
 the native capture configuration independently of the application window size
 and opens the crop editor before processing.
-The default camera size is 1920 × 1080. NV12 is preferred and **Source controlled**
+The default camera size is 1920 × 1080. NV12 is preferred and **Source**
 requests the fastest advertised rate for the negotiated size and format. An
 explicit FPS requests that rate; the displayed negotiated rate is what the
 driver accepted. Available modes depend on the USB connection and camera.
@@ -307,29 +314,24 @@ driver accepted. Available modes depend on the USB connection and camera.
 For **Screen**, click **Start Live** and choose one monitor in the desktop
 prompt. The preview shows the whole monitor with its cursor hidden.
 
-Both screen and video-device capture use the same crop editor:
+Both sources open the same crop editor. The crop strip sits directly below the
+full-source preview and scrolls horizontally when its controls exceed the width.
 
 1. Capture starts with the saved layout, initially three 432 × 432 regions.
-   Each dimension clamps to the source and capture capacity. Select a crop,
-   drag its interior to move it, or drag an edge or corner to resize it.
-2. Select a crop, then enter whole pixels in **Width (px)** and **Height (px)** for an exact size.
-   The rectangle stays inside the image. **Apply and save** requires valid
-   dimensions. **Center** moves the rectangle to the source's center without
-   changing its size. **Reset to saved layout** restores the layout admitted
-   when this capture session started.
-3. **Apply and save** processes the selected regions and saves their sizes and
-   offsets from the source center. **Add crop** and **Remove crop** change the
-   number of independent inference lanes. **Offset X (px)** and **Offset Y (px)**
-   position the selected rectangle precisely. The default layout has three
-   432×432 rectangles: the center moves up 50 px; the left and right remain
-   vertically centered, each overlapping the center by 32 px horizontally.
-   Bounds clamp to smaller sources. **Cancel** processes the previously
-   committed regions. **Edit crops** shows the
-   full live source again and pauses analysis until Apply or Cancel.
-   **Undo crop** restores and saves the previous layout once after a changed
-   layout is applied. A source geometry change clears that undo history. These controls
-   sit above the workspace and keep the same capture session. **Stop Live**
-   ends sharing and can also withdraw a pending chooser.
+   The center sits 50 px above the source center. The left and right crops each
+   overlap it by 32 px horizontally. Bounds clamp to the source and capture capacity.
+2. Choose a numbered crop in the dropdown. Drag its interior, edge or corner,
+   or enter whole pixels in **W**, **H**, **X** and **Y**. X and Y are offsets
+   from the source center. **Center selected crop** preserves its size.
+   **Reset to saved layout** restores the layout admitted for this session.
+3. Use **Add crop** or **Remove selected crop** to change the number of regions.
+   Removing the last one leaves an empty local draft. Its geometry fields,
+   handles and Apply action disappear. Add a crop to continue, or choose
+   **Discard draft** in the dropdown to resume the committed layout.
+4. **Apply and save** commits the complete valid layout and resumes processing.
+   **Edit crops** pauses analysis and shows the full source again.
+   **Undo previous crop layout** restores the last changed layout once. A source
+   geometry change clears that history. **Stop Live** also withdraws a pending chooser.
 
 The picker measures source pixels (after orientation for screen capture). Window size, display scale and
 letterboxing affect where the rectangle is drawn. The handles become active
@@ -341,11 +343,11 @@ the preview, keeping captured pixels and model input clean.
 [Live page](../src/frontend/iced/src/view/live.rs) · [Crop editor](../src/frontend/iced/src/view/live/crop_editor.rs)
 
 **Frame rate** follows the source by default. A source that advertises a rate
-adds buttons for the full rate and half rate. **Set cap** accepts a positive
-integer, decimal or fraction such as `30000/1001`. You can change the cap during
+adds **Full** and **Half** buttons. Enter a positive integer, decimal or fraction
+such as `30000/1001` and choose **Apply custom frame rate**. You can change the cap during
 capture. The card shows the negotiated rate when the source reports one.
 Rate labels use up to two decimal places; capture keeps the exact fraction.
-With no advertised source rate, **Source controlled** and the custom cap
+With no advertised source rate, **Source** and the custom cap
 remain available.
 
 In **Pretrained model**, open **Choose preset** or **Artifact…**, then select
@@ -387,19 +389,19 @@ The current analysis interface admits up to 16 regions within receiver capacity.
 **Boxes** and **Skeletons** remain visible below the workspace and independently
 control overlays during capture. Keypoint models also expose **Joint
 uncertainty**. Overlay changes preserve the original candidates and clean
-pixels. Hold and image actions sit with the viewer. Below it, **Classes**,
-**Regions**, **Assist** and **Samples** share the center column. Select a class,
+pixels. Hold and image actions sit below the display controls. The right
+inspector opens with **Classes**, **Regions**, **Assist** and **Samples**. Select a class,
 region or assist layer to open its properties beneath the selected row of
 summaries. **Samples** groups the destination, saved geometry, collection
-actions and receipts. The native viewer keeps its selected aspect as the
-controls reflow. [Sample editing and publication](live-samples.md)
+actions and receipts. Changing inspector tabs preserves the canvas bounds.
+[Sample editing and publication](live-samples.md)
 
-Wheel zoom in Live stays centered on the pointer and persists, together with
+Ctrl-wheel zoom in Live stays centered on the pointer and persists, together with
 right-drag pan, across incoming frames, overlay edits and Hold/Resume. Zoom ranges
 from the centered full-frame fit to 16×; pan stays within the enlarged image.
 A different capture session or sampled region resets the view. The crop editor
-always fits the full source. These are display transforms only: capture, model
-input and saved sample geometry remain unchanged.
+always fits the full source. Ordinary wheel input remains available to its
+enclosing scroller. Fit, zoom and pan operate on the displayed image.
 [Collect and review Live samples](live-samples.md)
 
 The **Tracking** card independently enables **Multi-object tracking** and
@@ -486,21 +488,33 @@ handoffs do not disable them. Dispatch still validates the exact readable image.
 [Product selection](../src/frontend/iced/src/view_model/presentation.rs)
 · [Native capture ownership](architecture.md#live-capture)
 
-The **TTD** card opens with **2s update** and **Compact** selected. The first
-control switches between two-second sample averages and the latest completed
-timings. Compact shows the measured source interval, four stage durations,
-three remaining frame budgets and the current **Display frames behind** count.
-Negative budgets show the amount over budget. Held and stopped states are
-labelled, and an em dash marks an unavailable measurement. Hover over a row
-for its measurement boundary or presentation status. The backlog follows the
-most recently presented source while it remains visible, including a held
-image. Leaving Live, hiding the page or replacing the browser clears its
-current display proof. A fresh presentation can restore the gauge immediately.
-A missing observation leaves the affected two-second screen average unavailable.
+### Reading Live TTD
 
-Clear Compact to see capture, initial-decision and producer-ready rates, source
-and upload timing, negotiated period and consumer drops. The browser remembers
-both display choices locally. [Timing definitions](gpu-execution.md#live-timing)
+The **TTD** card follows the tools in the right inspector. **2s update** and
+**Compact** both default on. Clear **2s update** to see the latest completed
+measurements. Both choices survive a page reload in the same browser profile.
+If local storage is unavailable, the current component keeps them in memory.
+
+| Compact row | What it measures |
+| --- | --- |
+| Time between frames | Interval between usable source arrivals, including skipped images |
+| Time before detect | Source arrival to the first crop's detector start, after preprocessing |
+| Time to detect | First crop's detector start to last crop's detector completion |
+| Time to post process | Last detector completion to the matching native product commit |
+| Time to screen | Native product commit to its confirmed Wayland presentation |
+| Frame budget post detect | Mean source interval minus arrival-to-detector-completion time |
+| Frame budget post processing | Mean source interval minus arrival-to-product-commit time |
+| Frame budget post display | Mean source interval minus arrival-to-presentation time |
+| Display frames behind | Number of newer usable arrivals since the source currently on screen |
+
+A negative budget shows the overrun. **≈** marks a confirmed presentation whose
+time on the capture clock is estimated. **—** marks an unavailable value.
+The backlog is always current, including while a frame is held. Hiding Live or
+replacing the browser clears it until another matched presentation. Lost feedback
+can leave a two-second screen average unavailable even after the backlog recovers.
+The card identifies held and stopped captures. Clear **Compact** for source and
+upload ages, capture and completion rates, negotiated frame period and drop
+counts. [Timing and clock definitions](gpu-execution.md#live-timing)
 
 ## Session Status
 
@@ -556,7 +570,7 @@ GPU OOM immediately offers manual reload while native work continues. Other devi
 failures allow one automatic reload/episode, then manual recovery; a healthy
 interval clears the session-storage counter, independently of notices.
 
-A Firefox process segfault permits one automatic browser replacement while
+A Firefox root process segfault permits one automatic browser replacement while
 native work and committed documents remain. The replacement reconnects to current
 native snapshots; browser-local view state and unsubmitted drafts reset.
 [Crash reporting](logging.md#firefox-sigsegv-recovery) remains active with logging
@@ -588,19 +602,21 @@ extra boundary spacing; Advanced uses the spacing specified above.
 
 Status, progress and path text can tighten by up to 2 px in 0.5 px steps to
 fit one line, down to 12 px or the user's smaller starting size. Further
-overflow uses an ellipsis. Hover reveals the original text. Line breaks appear
+overflow uses an ellipsis. With hints enabled, hover reveals the original text. Line breaks appear
 as spaces on the fitted line and survive selection and copy. Card headings,
 help, fields, tables and Status notices keep their ordinary wrapping.
 
-The full-text tooltip, **Step frequency** help in Train's **Plot settings**,
-and Live's **TTD** help use an opaque Fluent background and a 1 px border in
-both themes. [Tooltip style](../src/frontend/iced/src/fluent_theme.rs)
+Under **Settings → Appearance**, **Tooltips** defaults on and **Tooltip delay
+(ms)** defaults to 1000. A nonnegative whole number sets the delay, with zero
+for immediate hints. Turning hints off preserves the saved delay. Hover a
+visible target or focus a supported control to read its hint. Scrolling it fully
+out of view hides the hint. Returning to it starts a fresh hover delay. Icon
+actions keep a readable name with hints off. [Appearance settings](../src/frontend/iced/src/view/settings.rs) · [Tooltip construction](../src/frontend/iced/src/view/shared/tooltip.rs)
 
 Text fitting uses a bounded binary search and caches measurements by content,
 width, starting size, font and scale. Intrinsic and finite widths have separate
-cache entries. Toolbars use separate paragraphs for intrinsic measurement.
-Redrawing with the same inputs reuses the measurement and preserves the space
-reserved for progress and disclosures. [Status text](../src/frontend/iced/src/view/shared/status_text.rs)
+cache entries. The fitted text retains its paragraph and selection across
+redraws. [Status text](../src/frontend/iced/src/view/shared/status_text.rs)
 
 ## Shared primary actions
 
@@ -633,12 +649,13 @@ and [shared controls](../src/frontend/iced/src/view/shared/controls.rs) own them
 
 Validate's center is fixed at 16:9 regardless of other pages' aspect. Equal 8:9
 halves contain the COCO metrics table and a non-scrolling 2×3 atlas with
-4:3 cells and explicit empty slots. Once results arrive, recall rows show the
+4:3 cells and explicit empty slots. The metrics table scrolls independently
+and right-aligns values under each metric type. Once results arrive, recall rows show the
 actual detection cap for each populated metric column. Before then, a single
 recall row reserves space. [COCO summaries](rfdetr-workflows.md#evaluation-metrics-and-retained-samples) · [Table rows](../src/frontend/iced/src/view/validate/results.rs)
 
-**Metrics** and **Validation Preview** share a heading strip matching the
-aspect-selector height. The atlas uses shared
+**Metrics** and **Validation preview** share a heading strip. The preview heading
+includes the number of available samples in the paired atlas. The atlas uses shared
 containment/padding/border/spacing/hits, preserving source aspect; sample ownership
 stays Validation-local. Capture continues during detail; closing returns to retained
 population. [Sample retention](rfdetr-workflows.md#evaluation-metrics-and-retained-samples)
@@ -735,8 +752,9 @@ Activating a tile title expands it within the same plot. **Back to charts**
 returns to the grid. Empty history, an empty selection, and a metric awaiting
 validation have distinct messages. Loss components and task-specific box, mask
 and keypoint scores share their corresponding charts. AR labels use actual
-caps. Unavailable measurements leave gaps. Tooltips use four significant figures
-or scientific notation. Selected output shows its method, path, ingredients and
+caps. Unavailable measurements leave gaps. Picked-point labels use the
+Appearance tooltip setting and show four significant figures or scientific
+notation. Disabling hints keeps the point marker. Selected output shows its method, path, ingredients and
 validation independently of the curves. [Chart catalog](../src/frontend/iced/src/view/metrics/catalog.rs) · [History and sources](rfdetr-workflows.md#saved-history-and-plots)
 
 The horizontal axis defaults to epoch with fractional live positions and can
@@ -749,7 +767,9 @@ per-chart scale.
 
 Plots retain series/camera/legend through expansion, hiding and navigation.
 Unchanged remounts preserve view; data/limit/scale changes follow autoscale.
-Grid wheel/trackpad (including modifiers) scrolls the page. Expanded plots zoom on Ctrl-wheel. Plain wheel over the plot reaches the page. Returning clears bindings; other gestures remain.
+Wheel or trackpad input over the grid scrolls the page. In an expanded plot,
+Ctrl-wheel zooms and plain wheel scrolls. The packaged browser reserves
+Ctrl-wheel for the application, keeping the browser page scale stable.
 
 [Metrics history](../src/frontend/iced/src/view/metrics/history.rs) retains ≤128
 endpoint/extrema buckets per curve, independently live/saved. Sequence gaps,
@@ -810,6 +830,11 @@ all button edges, enter/leave, wheel and cancellation across workspaces; click
 count belongs to press, giving one native effect per gesture. Iced transforms
 coordinates and retains pan/zoom/hover; native Annotation resolves editing targets.
 Passive products use the same vocabulary without tools.
+
+Annotation maps drawing input through the geometry of the last encoded
+Annotation image. A replacement or a reused buffer supplies the new coordinates
+when its image is drawn. Fit applies the current view transform. Pixel sampling
+and transfers also require the matching readable image. [Canvas geometry](../src/frontend/iced/src/presentation_surface/renderer.rs)
 
 ```text
 Iced capture → ordered connection → generated compact interaction
@@ -983,6 +1008,12 @@ have independent scroll and All/None controls. Included classes select images.
 Visible classes select overlays and the objects eligible for export.
 [Dataset and filters](../src/frontend/iced/src/view/explore/dataset.rs) · [Dataset details](../src/frontend/iced/src/view/explore/details.rs)
 
+Gallery navigation and the readiness caption remain visible at narrow widths.
+**View options** contains Columns, overlays and augmentation. It starts closed
+below 620 logical pixels of gallery width and open at 620 or wider.
+An explicit choice survives resizing. Ordinary wheel input
+over the gallery scrolls its own pane. [Gallery toolbar](../src/frontend/iced/src/view/explore/gallery.rs)
+
 Stop is available during opening/open/Detail, cancels/closes and retires resources
 after reads, then returns **Waiting for a dataset** with saved settings. Detail
 Close returns retained gallery. [Dataset residency](datasets.md#explore-thumbnails-and-atlas-residency)
@@ -1110,7 +1141,9 @@ or layout recomputes the affected placement. In an upscaled view, it maps
 anchors and Live background exclusions from the same source coordinates. A
 caption is hidden if its visible background or glyph footprint intersects an
 excluded rectangle. Reusing a layout still draws the current frame on each
-visible redraw.
+visible redraw. While Live capture runs, the label overlay requests the next
+frame. After Stop it draws the retained labels on demand, so a TTD click or
+view change can repaint and then settle. Other viewers keep their own redraw cadence.
 [Caption layout](../src/frontend/iced/src/presentation_surface/labels.rs)
 
 Visible browser redraw may continuously reuse fallback; native dirty rendering

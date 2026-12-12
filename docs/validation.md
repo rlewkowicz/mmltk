@@ -716,6 +716,7 @@ only another group matches.
 ./mmltk --diagnose-native-symbols --help
 ./mmltk --diagnose-native-symbols --match RgbImageResizer --limit 30 \
   .cache/cmake/release/src/backend/data/libmmltk_backend_data.a
+./mmltk --diagnose-native-symbols --elf-layout .cache/firefox/obj-minimal-opt/dist/firefox/libxul.so
 ./mmltk --diagnose-native-link --help
 ./mmltk --diagnose-native-link mmltk
 ```
@@ -737,6 +738,14 @@ per result, with `artifact`, `address`, and the demangled location in `message`.
 It does not emit the symbol-list summary. Use addresses in that artifact's
 address space and retain the matching binary/debug information; unresolved
 locations or symbols alone do not establish an implementation defect.
+
+For a Firefox instruction in `libxul.so`, use `--elf-layout` on the stripped
+library that ran. Its `elf-layout` JSONL record includes the load segments and
+ELF notes. Starting with the recorded `instruction_mapping`, add the instruction's
+offset from the mapping start to the mapping's file offset. Find the executable
+load segment containing that file offset. Its ELF virtual address plus the
+offset within the segment gives the address to pass to `--address` on the
+matching `libxul.so.debug`. Compare build IDs when available. [Debug sidecar](build.md#release-builds) · [Firefox fault fields](logging.md#firefox-sigsegv-recovery)
 
 The link diagnostic reads the existing `.cache/cmake/release` Ninja executable
 rule, then repeats that direct GCC link into a unique
@@ -867,9 +876,10 @@ verifies their distinct identities and the bounded crash record, then requires
 a healthy requested shutdown. The record must include the root's fault context,
 sender identity for the injected signal, nonzero instruction address, a mapping
 containing that address, and bounded memory mappings even with ordinary diagnostics disabled.
-The desktop entrypoint tests exercise the same recorder with an instruction
-address beyond 64 KiB of preceding mapping lines, including both ends of its
-half-open address range.
+The desktop entrypoint fixtures exercise both the root map prefix and the
+child's mapping-only form with an instruction beyond the first 64 KiB. They
+check both ends of the mapping's half-open address range and the owner's
+handling of missing, malformed, oversized, FIFO and symlink handoffs.
 After a quiet-workflow deadline expires, the harness requests one bounded
 frontend failure context through typed acceptance control; the scenario still
 fails. This collects no continuous trace and cannot extend a passing deadline.
@@ -912,13 +922,13 @@ ordinary actions/viewers, sibling CLI, and product systems:
 | Confidence / captions | Exact `0.437`, invalid/blank retention, inert arrows/wheel, settled `0→1→0`; [pixel oracle](logging.md#rendered-ui-acceptance-evidence) retains raw detections/clean identity/evaluation generation. Groundtruth/Detections below preview, 20 px spacing, narrow wrap, Advanced text. Seven atlas/detail caption cases cycle GT/Det; actual glyphs and Det-over-GT pixels required |
 | Workflow fixture | Real six-query detector calibrated against selected proposals to overlap captions; Validation FP32 matches calibration, Train still updates actual model. Native completion/caption cache alone proves no drawing |
 | Predict / outputs | Saving-control state, compiled/image samples, completed video, playable cancelled partial; disabled media/report leaves only empty `.mmltk-run-claim` with unchanged processing. [Failure records](logging.md#prediction-media-acceptance) distinguish invalid from missing evidence; native media tests own timestamps/audio/write faults/shortfall/crash-prefix recovery |
-| Explore return / layout | Direct Validate→Explore with paired ready-tile pixels. Rendered bounds place workflow Output cards and the Live GPU card at the top of their right columns, setup cards before actions, and Train's augmentation fields in their Advanced groups. Predict retains its saving controls. |
+| Explore return / layout | Direct Validate→Explore with paired ready-tile pixels. The run pages place Output above GPU on the right. Live places Inspector tools first on the right and GPU in setup. Rendered bounds check primary-action placement, Train augmentation groups and Predict saving controls. |
 | Charts | Populated chart tiles reflow into measured rows or columns while the selector stays open. Expansion, paging, grid wheel routing, pan, legend state and sparse curve pixels exercise the dashboard at its selected aspect. |
 | Gallery | Measured N/N+1/N rows, forward/reverse demand, exact cached cells, held visible miss, known pending selection/hover, drawn compiled identity before/after release. Native controlled fixtures separately establish disk/GPU priority |
 | Detail resize | Repeated layout changes each orientation while retaining gallery measurements; ordinary close requires reconciled viewport, paired atlas draw, ready/new lower rows. Temporary inline canvas sizes invoke normal observer and are restored |
 | Retained semantics | Exact original/derived detail draws and overlay labels; holds initial automatic Basic during original stages, then releases and uses ordinary derived actions. Square/wide/tall retain automatic Basic |
 | Integers | Five Explore controls: min/max instances, seed, first/last compiled index. Spinner edges, wheel suppression, invalid unsigned text, native persistence/restoration; seed typing/paste uses exact value above `2^53`. Digits advance across render frames; rapid resize does not repeat audit |
-| Annotate | Wide/narrow shared layout, Timeline in Advanced and independent scroll inside the object and class lists. The final entries in 32-row fixtures must be reachable with their wrapped labels. Gestures retain full-image/visible-region geometry. |
+| Annotate | Wide and narrow editor layout, timeline below the canvas, and independently reachable final entries in the 32-row object and class lists. Changing drawing tools preserves the canvas bounds. Gestures retain full-image and visible-region geometry. |
 | Status | Real overlay, bounded fixture notices: add/update/dismiss/overflow, long wrapping/selection/exact Copy, hover/Escape/reentry, keyboard/touch, themes/narrow/modal, shortcut isolation, pulse/reduced motion, hidden quietness. [Records](logging.md#rendered-ui-acceptance-evidence) join identity; fixtures are not native failures. Rust covers rendered right-click Copy/Select All and menu dismissal, reconnect/dedup/ack/stale delivery/clipboard |
 
 The `live-screen-masks` profile also requests native window widths of 1019,
@@ -950,7 +960,7 @@ reported for installed artifacts. The opt-in scratch/Resume case checks both
 FP16 deployment files on the resumed selection and recovers the same outcome
 when opening saved results. [Scratch/Resume driver](../src/frontend/iced/src/integration_control/workflows/scratch.rs)
 
-For Live, the driver selects **Video device**, clicks **Refresh devices**, waits
+For Live, the driver selects **Video**, clicks **Refresh devices**, waits
 for a newer completed inventory, selects the named fixture camera and checks
 the saved path before Start. It uses the same selection on restart. A
 confidence-filtered image retains its objects in Annotation. A model with no
@@ -1013,7 +1023,9 @@ USERPTR addresses, real-time capture policy, padded plane strides and GPU BGR
 conversion. Delayed GPU readers exercise host upload retirement independently
 of conversion and display. Telemetry checks cover 15-completion windows,
 missing source timestamps, distinct physical inputs, producer commit and
-separate consumer drops. Cadence cases cover exact fractional rates and live caps.
+separate consumer drops. The same `[live][telemetry]` selection checks direct
+Wayland timestamps, estimated raw-clock translation and unavailable timestamps
+after invalid or ambiguous clock reads. Cadence cases cover exact fractional rates and live caps.
 Camera crop cases compare BGR and padded NV12 crops against their full-frame
 GPU pixels, including odd origins and extents, while checking pinned USERPTR
 reuse, one stream start, model reuse, Cancel and Undo. The rendered keypoints
@@ -1055,12 +1067,15 @@ per invocation.
 | `live-screen-permission` | Stop while the desktop holds its Start response closes the pending request and session before a frame is published. |
 | `live-screen-dma` | A GPU producer on the CUDA device's DRM render node renders a 2560 × 1440 XRGB8888 monitor into reusable GBM allocations. It selects a renderable modifier supported by both EGL displays and exports the actual planes. Missing producer capabilities are recorded as skips. A running measurement requires actual DMA-BUF ingress. |
 
-The inspector verifies trusted plain and Ctrl wheel delivery and unchanged
-browser scale within each action batch. The gallery scroll case measures
-available distance with one column in a short window. At each navigation
-width, the driver selects the visible interior of a drawn, ready compiled
-slot and waits for its detail and a newly rendered Annotation document before
-measuring the canvas.
+The inspector verifies trusted plain and Ctrl-wheel delivery and unchanged
+browser scale within each action batch. The retained Live image keeps its
+source identity while plain wheel preserves its pixels, Ctrl-wheel zooms it
+and Fit restores the baseline. The gallery scroll case measures actual travel
+with one column in a short window. At 1020 and 1500 pixels, the driver selects
+the visible interior of a drawn slot and matches its dataset and compiled
+index to the detail viewer. At 1500 it also waits for the completed Basic
+upscale. It then checks the new Annotation document, changes between Box
+and Select, and compares the canvas bounds.
 
 The full screen fixture selects the second crop, removes all three through
 the mounted strip, inspects the empty editor, adds one crop and applies it.

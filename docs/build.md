@@ -191,6 +191,12 @@ passes `--runtime-manifest` to Firefox's [mmltk-stage-runtime](../third_party/fi
 which checks current/candidate completeness and includes manifest bytes in the
 atomic-staging fingerprint. The wrapper's outer fingerprint includes it too.
 
+When the minimal Firefox build strips `libxul.so`, its link rule first saves
+matching debug symbols in `.cache/firefox/obj-minimal-opt/dist/bin/libxul.so.debug`.
+The runtime manifest stages the stripped library in
+`.cache/firefox/obj-minimal-opt/dist/firefox/libxul.so`. The sidecar stays in
+the build cache for resolving addresses from that build. [Firefox link rule](../third_party/firefox/config/rules.mk) · [ELF and symbol inspection](validation.md#native-symbol-and-link-diagnostics)
+
 ## Toolchain and image inputs
 
 First-party ordinary C++ uses GCC 16.2 and C++26 reflection. CUDA uses NVCC

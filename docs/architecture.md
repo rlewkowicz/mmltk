@@ -182,6 +182,11 @@ stationary monitor. The compositor pairs a completed analysis with its exact
 input. Live publishes that immutable product for Presentation, Annotation and
 Upscale. [Media processing](../src/backend/media/live/live_processing.cpp) · [Execution and retained storage](gpu-execution.md#live-inference-and-retained-results) · [Frame and crop facts](application-wire.md#live-capture-and-frame-geometry)
 
+Capture identifies each usable source arrival. Detector lanes supply their
+physical execution interval. Live joins those observations to its completed
+product and Firefox's matched Wayland presentation feedback. The Iced timing
+card selects which native measurements to display. [Receiver timing](../src/backend/media/live/live_display_timing.cpp) · [Measurement boundaries](gpu-execution.md#live-timing)
+
 The screen transfer and the private test producer share the media helpers for
 EGL plane attributes, texture modifiers and thread binding. Each owns its
 graphics resources.
@@ -318,8 +323,8 @@ and nonnumeric metadata. [Build generation](build.md#generated-bindings-and-depe
 owns separate application/Firefox artifacts and invalidation.
 
 Within [the Iced view tree](../src/frontend/iced/src/view), `workflow/` owns
-ordinary page proportions, model cards and typed numeric fields. `navigation.rs`
-orders the workflows. `shared/controls.rs` supplies responsive cells and inline
+ordinary page proportions, independent editor panes, model cards and typed
+numeric fields. `navigation.rs` orders the workflows. `shared/controls.rs` supplies responsive cells and inline
 editors, `shared/transition.rs` owns disclosure and `shared/status_text.rs`
 fits single-line values. `live/` and `annotation/` own distinct editors that
 use `shared/image_assist.rs` for common selection controls. `metrics.rs` places

@@ -260,11 +260,14 @@ measurement leaves that frame's detector interval unavailable.
 
 The receiver timestamps the commit of the paired native pixels, assistance and
 drawing. The browser carries that visual revision through the submitted canvas
-texture to the corresponding Wayland surface commit. A compositor receipt in
-`CLOCK_MONOTONIC` supplies the screen timestamp. A compositor timestamp without
-both hardware-clock and hardware-completion flags is labelled estimated.
-Discarded or unmatchable commits and unsupported clock domains have no screen
-duration. [Presentation-time protocol](https://wayland.app/protocols/presentation-time)
+texture to the matching Wayland surface commit. Direct `CLOCK_MONOTONIC`
+feedback with both hardware-clock and hardware-completion flags supplies a
+measured screen timestamp. If either flag is absent, the time is estimated.
+Firefox also accepts `CLOCK_MONOTONIC_RAW` by bracketing a fresh raw-clock read
+with two monotonic reads at most 1 ms apart. It translates the timestamp using
+their midpoint and marks the result estimated. An invalid timestamp, unsupported
+clock, failed or ambiguous clock reading, discarded commit or unmatched texture
+leaves the screen duration unavailable. [Clock conversion](../third_party/firefox/widget/gtk/WorkspacePresentationClock.h) · [Wayland feedback](../third_party/firefox/widget/gtk/nsWaylandDisplay.cpp) · [Presentation-time protocol](https://wayland.app/protocols/presentation-time)
 
 Frame budgets subtract the measured source-to-stage elapsed time from the mean
 observed source interval. Each two-second average weights completed source
@@ -282,11 +285,12 @@ Firefox may coalesce several ready canvas textures into one selected image.
 Unselected texture keys expire silently. A returned compositor receipt whose
 key expired makes its observation interval incomplete. Retiring the surface
 clears current proof and preserves completed samples. Physical callbacks use
-the active socket and do not request a redraw.
+the active socket independently of Iced updates and repaint requests.
 
 Compositor and browser receipts use bounded storage. Each browser connection
 sends ordinary input first, then up to four scalar receipts when the socket
-has byte capacity. Overflow carries the first and last observed timestamps. The collector marks
+has byte capacity. A one-shot low-water callback resumes a blocked queue.
+Overflow carries the first and last observed timestamps. The collector marks
 its receipt interval incomplete, together with the still-visible preceding
 interval when the missing observations overlap it. A good receipt can restore
 current display proof immediately. The affected screen averages stay

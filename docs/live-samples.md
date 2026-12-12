@@ -27,7 +27,7 @@ the desktop sharing dialog to select a monitor.
 
 ## Choose what to save
 
-Under the viewer, open **Samples** and choose a destination outside any
+In the right-hand Live inspector, open **Samples** and choose a destination outside any
 existing Directory dataset. The default is `./live-samples/`.
 **Saved image size** and **Resize geometry** set the dimensions and mapping
 written to disk. **Hold drawn frame**, **Keep** and **Refine in Annotation**

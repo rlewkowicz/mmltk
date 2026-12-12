@@ -41,14 +41,19 @@ name or status line keeps its complete source text for the tooltip and copy menu
 
 Setup, work and inspection form the three desktop columns. The standard split
 is 19%, 62%, 19% from the supported minimum width of 1020 logical pixels.
-Explore retains its gallery proportions. Use 10 pixels of card padding, 6
+Explore retains its gallery proportions. In Annotate and Live, give the center
+the available height and fit the full source at its own proportions. Keep the
+setup footer pinned and let each side pane scroll. Reserve the Annotation
+toolbar footprint as tools change. In Live, keep the crop strip directly below
+the video and the display controls below the strip. Use 10 pixels of card padding, 6
 between related controls and 4 between field labels and their controls.
 Numeric inputs use up to 112 pixels. The tallest wrapped label in a grid row
 sets a common input baseline.
 
 ## Elevation & Depth
 
-The shell, panel fill and outline establish ordinary depth. The workspace
+The shell, panel fill and outline establish ordinary depth. Card titles use two
+one-pixel strokes around the heading surface. The workspace
 surround is dark in both themes. Modal surfaces use a soft shadow. Tooltips
 have a nearly opaque panel fill and fully opaque text so a small label remains
 legible over either theme and over images.
@@ -66,14 +71,17 @@ to one at either end. Stacked groups use their normal vertical spacing.
   wrapped text. Enabled buttons distinguish hover, press and keyboard focus.
 - Tool buttons place a 20-pixel line drawing in a target of at least 36
   pixels. Their tooltip names the action and its assigned shortcut. Keyboard
-  focus and hover expose the same label, and pointer input reaches the control.
+  focus and hover expose the same label after the configured delay. The
+  overlay passes through pointer input. Keep a readable name for each icon
+  action independently of tooltip visibility.
 - The model card groups presets by the native task of each model. The catalog
   scrolls within the card. Choosing a preset or dismissing the catalog by
   keyboard returns focus to the chooser.
 - TTD keeps its two local checkboxes on the right of the card heading. Timing
   labels align left and quantities align right. Compact mode keeps the nine
-  stage, budget and backlog rows visible during capture. Over-budget values
-  use the warning text color and retain their signed millisecond value.
+  stage, budget and backlog rows visible during capture. Use **≈** for
+  estimated screen timing and **—** for unavailable values. Over-budget
+  values use the warning text color and retain their signed millisecond value.
 - Ordinary wheel input scrolls. Ctrl-wheel controls image and expanded-chart
   zoom. Fit and pointer pan belong to the current image workspace.
 

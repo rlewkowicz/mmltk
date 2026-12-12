@@ -37,7 +37,10 @@ are omitted because the operation API does not distinguish password fields.
 Inspect the screenshot and the owning Rust component for styling details.
 
 Each text observation retains up to 4096 characters of the widget's source
-text, including characters hidden by an ellipsis. `bounds` are Iced logical
+text, including characters hidden by an ellipsis. An icon button can expose
+an `accessible_name` node with its action name even when tooltips are off.
+Use the screenshot to see what was actually painted. At 20,000 nodes the
+traversal sets `truncated` if more nodes remain. `bounds` are Iced logical
 coordinates after ancestor scroll offsets. `css` maps those bounds into CSS
 pixels. `visible` additionally clips to the enclosing scrollers.
 Input by ID targets the center of the intersection with
@@ -50,7 +53,7 @@ reach an offscreen row. Coordinate input also supports controls without IDs.
 ./mmltk --gui-inspect click --id navigation.settings
 ./mmltk --gui-inspect click --id settings.close
 ./mmltk --gui-inspect click --id navigation.live
-./mmltk --gui-inspect scroll --x 12 --y 250 --dy -50000
+./mmltk --gui-inspect scroll --id workflow.setup.scroll --dy -50000
 ./mmltk --gui-inspect type --id live.profile.name --text 'Scope capture'
 ./mmltk --gui-inspect highlight --id live.profile.name
 ./mmltk --gui-inspect highlight --id ''
@@ -61,13 +64,25 @@ Iced input handling. Typing selects all and replaces the field.
 `actions --actions FILE` accepts the WebDriver-shaped `actions` array for mouse,
 key and wheel sources: move/down/up, key down/up, scroll and pause. Coordinates
 use viewport or pointer origins; element origins and touch are unsupported.
-Durations are bounded to 1000 ms per action. Actions settle through rendering
-callbacks; the tool is for interaction inspection, not input latency measurement.
+Durations are bounded to 1000 ms per action. For a single wheel gesture, the
+file can also set `"verifyWheel": true` for Ctrl or `false` for plain wheel.
+Include the actual key press and release in the action sequence. The actor
+checks that one trusted wheel event carried the requested modifier and that
+the browser viewport, device-pixel ratio and page scale stayed stable. Actions
+settle through rendering callbacks. Use the resulting pixels or scroll offset
+to identify what the application did with the gesture.
 `script --script FILE` executes a JavaScript function body in the
 application page and prints its return value as JSON. The page also exposes
 `window.mmltkInspector.layout()` and `highlight(id)` as asynchronous functions.
-Pending layout requests coalesce; disconnects/timeouts reject them and a later
-request can recover.
+Pending layout requests coalesce. Disconnects or timeouts reject them and a
+later request can recover. A script can request `layout({products: true})`
+for product evidence alongside the tree. When matching draw observations are
+available, `products.slot` identifies a visible Explore tile and its CSS click
+coordinates, `selectedDataset` and `selected` identify the paired detail, and
+`completedBasic` identifies a completed Basic upscale. Live and Annotation
+can supply drawn identities under `products.live` and `products.annotation`.
+Dataset identities and the Annotation document epoch are decimal strings.
+[Product observation](../src/frontend/iced/src/integration_control/probe.rs)
 
 ## Visual review
 
@@ -89,7 +104,8 @@ Rust/Iced component, then rebuild through `./mmltk --build`. Compare captures at
 the same viewport, scale and scroll position. Check clipping, alignment, spacing,
 text overflow, focus visibility and whether busy/error states move controls.
 For a long checkpoint filename, inspect the fitted title and its hover tooltip
-in the PNG. Compare the pasted text with the selected filename to verify the
+in the PNG with Appearance tooltips enabled and after the configured delay.
+Compare the pasted text with the selected filename to verify the
 clipboard result. Use the rendered image to assess contrast and typography,
 and a screen reader to check spoken announcements.
 

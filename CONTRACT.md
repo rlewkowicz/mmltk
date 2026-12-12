@@ -157,10 +157,11 @@ training and review.
 
 Rust/Iced scales themed workspaces and their surrounding controls together
 across desktop widths. Each workflow retains its drafts and contextual editors
-and presents progress alongside the operation. Native viewers retain their
-image geometry and input mapping as controls reflow. Train shows the active
-training or evaluation pass independently of the source and charts selected
-for its dashboard.
+and presents progress alongside the operation. Live and Annotation give the
+source image a stable canvas with independently scrolling controls. Native
+viewers retain their image geometry and input mapping as controls reflow.
+Train shows the active training or evaluation pass independently of the source
+and charts selected for its dashboard.
 
 File and folder selection uses an Iced dialog over bounded pages of native
 filesystem entries. The file-dialog system enforces the launch scope and
@@ -345,6 +346,13 @@ input, computation, publication, and redraw paths reuse completed products and
 retained capacity. Incremental rendering updates affected content; idle, hidden,
 and unchanged display work remains quiet. Resource growth and outstanding work
 stay bounded.
+
+Live reports the time from source arrival through detection, product publication
+and confirmed display. Capture and processing supply their own measurements.
+Firefox and Wayland identify the image that reached the screen. The interface
+distinguishes measured, estimated and unavailable timing and reports how many
+newer source frames have arrived. Capture scheduling and graphics ownership
+progress independently of these observations.
 
 Opt-in diagnostics provide system and failure context. Disabled routine diagnostics
 do no diagnostic work. Diagnostic identities observe behavior; product ordering,

@@ -67,12 +67,12 @@ not a DOM containing every painted object:
   layout/interaction state matched around the screenshot; it does **not** mean
   a Live capture stopped or both observations refer to the same video frame.
 
-On Live, scroll to the top to reach the profile controls, then replace the
+On Live, scroll the setup pane to the top to reach the profile controls, then replace the
 local name draft and highlight its field. Check its visible bounds in the
 returned layout before typing.
 
 ```bash
-./mmltk --gui-inspect scroll --x 12 --y 250 --dy -50000
+./mmltk --gui-inspect scroll --id workflow.setup.scroll --dy -50000
 ./mmltk --gui-inspect type --id live.profile.name --text 'Scope capture'
 ./mmltk --gui-inspect highlight --id live.profile.name
 ./mmltk --gui-inspect highlight --id ''
@@ -112,7 +112,8 @@ JS
 
 For drags or combined input, `actions --actions FILE` accepts a JSON object with
 an `actions` array of pointer, key or wheel sources. Supported actions and limits
-are in [GUI inspection](docs/gui-inspection.md#layout-and-input).
+are in [GUI inspection](docs/gui-inspection.md#layout-and-input), including
+how to check a trusted Ctrl-wheel gesture or match a drawn product to a control.
 Use normal controls to reproduce product behavior, not scripts that bypass the
 application's state ownership. The inspector is for diagnosis, not measuring
 capture/inference latency; its input commands wait for rendering callbacks.

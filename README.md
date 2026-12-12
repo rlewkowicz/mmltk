@@ -50,9 +50,9 @@ See [build and cache details](docs/build.md) for prerequisites, tool ownership,
 generated bindings, and reusable state.
 
 Open **Live** and choose the GPU for capture and inference. For your screen,
-click **Start Live**, choose a monitor in the desktop prompt, then drag or
-resize the centered crop and click **Apply**. For a camera, choose
-**Video device**, select the camera by name and device path, then click **Start Live**.
+click **Start Live** and choose a monitor in the desktop prompt. Select a
+numbered crop below the preview, drag or resize it, then click **Apply and save**.
+For a camera, choose **Video**, select the camera by name and device path, then click **Start Live**.
 Stop Live to change devices.
 
 To run detection, choose a pretrained model and engine and turn on

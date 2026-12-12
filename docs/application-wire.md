@@ -214,7 +214,7 @@ and new-folder drafts, Back history, focus and selection. [Snapshot and event ty
 numerator leaves cadence with the source. `Screen` takes its dimensions from the
 authorized stream. An empty `VideoDevice` extent selects the native capture
 configuration. Explicit dimensions must be positive and fit its capacity. Start
-reads the GPU ordinal, video device path and preferred crop size from the same
+reads the GPU ordinal, video device path and preferred crop layout from the same
 settings snapshot. An omitted preference loads with its declared native default.
 [Live settings](../src/controller/contracts/view_state.h) · [Workflow GPU settings](gpu-execution.md#workflow-device-selection)
 
@@ -228,15 +228,18 @@ installs only a newer inventory revision, independently of frame events.
 `LiveSnapshot` reports source and negotiated cadence separately.
 Its capture facts include Selecting, WaitingForSource, Editing, Processing and
 Failed modes, the session and coordinate generation, oriented source extent,
-maximum crop size, default and committed rectangles, and an optional previous
-crop for the current geometry. The snapshot also
+maximum crop size and count, the centered default rectangle, the committed
+bounding rectangle, ordered default and committed regions, and the previous
+layout available for Undo. The snapshot also
 reports pending edits, model phase and preparation progress. A ready model
 identifies the admitted selection, engine, task, generation and mask/keypoint
 capabilities. Persisted model, rate and overlay edits use Live's own settings
 fields. `BeginCropEdit`, `ApplyCrop`, `CancelCropEdit` and `UndoCrop` are
-ordinary intents. Apply carries the rectangle and its session/generation.
-Undo carries that geometry identity and consumes the saved previous rectangle.
-A stale identity or out-of-bounds rectangle preserves the committed crop.
+ordinary intents. Apply carries the geometry identity and a scalar rectangle
+or an ordered region list. An empty list selects the scalar rectangle on the
+wire. The editor therefore keeps an empty draft local until it has a valid
+region to apply. Undo carries the geometry identity and consumes the previous
+layout. A stale identity or out-of-bounds rectangle preserves the committed crop.
 [Capture declarations](../src/backend/media/live/live_capture.h)
 
 `ReadCatalog` uses a revision, row and offset to page named class/joint meaning
@@ -270,6 +273,14 @@ view. Compact `LiveFrameCompleted` events update performance and notify the
 presentation source reader. Its observed image revision is `frame.revision`.
 Capture, settings and timing updates can therefore advance while the same
 published image remains drawable.
+
+The active peer sends typed `ObservePresentation` interactions for Live.
+They identify the capture session, product revision, browser peer, canvas
+surface and texture, with a timestamp and a presentation outcome. Receipt
+delivery yields to ordinary input and resumes on socket capacity. Live accepts
+the current peer's observations during capture and publishes a frame event
+when the exported timing changes. The local averaging and compact-view
+checkboxes belong to the browser. [Live endpoint](../src/controller/subsystems/live/live_system.h) · [Socket delivery](../src/frontend/iced/src/transport.rs) · [Timing semantics](gpu-execution.md#live-timing)
 
 `LiveCollectionChanged` is a critical event with its own revision, pending
 receipts, published/failed counts and segment path. The Live snapshot carries

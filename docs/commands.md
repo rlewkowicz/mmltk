@@ -49,7 +49,7 @@ container-visible. Runtime containers are repository-labeled and stream app outp
 | `./mmltk --diagnose-rfdetr-upstream --encoder-pretraining-only [--output PATH]` | Prepare three original encoder assets, bounded references for all 16 presets and independent controls; native comparisons run separately |
 | `./mmltk --diagnose-rfdetr-upstream --quantization-only [--output PATH]` | Prepare deployment references with the pinned upstream exporter for later native comparison. |
 | `./mmltk --diagnose-nvidia-payload donor\|development HEADER...` | Inspect public NVIDIA headers and payload selection |
-| `./mmltk --diagnose-native-symbols [OPTIONS] ARTIFACT...` | Inspect cached native `.a`/`.o` symbols or resolve `--address HEX` values in one ELF artifact with the existing development image |
+| `./mmltk --diagnose-native-symbols [OPTIONS] ARTIFACT...` | Inspect cached native symbols, show ELF load segments and build identity with `--elf-layout`, or resolve `--address HEX` in one ELF artifact |
 | `./mmltk --diagnose-native-link [OPTIONS] TARGET` | Repeat one generated Release link into separate diagnostic storage |
 | `./mmltk --tool build-time-trace -- [OPTIONS]` | Run an [isolated build measurement](build.md#isolated-build-timing) through the native driver |
 
@@ -122,11 +122,12 @@ silently. A snapshot alone proves neither stall, completion, nor performance.
 
 Read-only snapshots require a running daemon, with 15 seconds per query: no
 daemon start, container creation/mutation/attachment, or image build/pull.
-Explicit actions require exactly one container and a running `mmltk` or
-`mmltk[_-][A-Za-z0-9_-]+` executable, verified through `/proc/PID/exe`:
+Explicit actions require exactly one container and match the executable basename
+`firefox`, `mmltk` or `mmltk[_-][A-Za-z0-9_-]+` through `/proc/PID/exe`.
 
 ```bash
 ./mmltk --diagnose-processes test --backtrace mmltk_backend_models_rfdetr_training_tests
+./mmltk --diagnose-processes gui --backtrace firefox --comm firefox --gdb-command 'info sharedlibrary'
 ./mmltk --diagnose-processes test --read-file mmltk_backend_models_rfdetr_training_tests --file /workspace/build/example.json
 ./mmltk --diagnose-processes test --terminate mmltk_backend_models_rfdetr_training_tests --pid 123
 ```
@@ -137,8 +138,11 @@ Explicit actions require exactly one container and a running `mmltk` or
 | `--read-file NAME --file PATH` | Absolute regular file through selected process root; escaped bytes, ≤4 MiB |
 | `--terminate NAME` | pidfd SIGTERM; can fail the interrupted operation |
 
-Optional `--pid` is a **container PID** selector. Actions take ≤45 seconds,
-build/create no container, and are distinct from read-only snapshots.
+Use `--pid` for an exact container PID, or `--comm NAME` to narrow the match
+by Linux process name (1–15 bytes). They can be combined when several Firefox
+processes share an executable. With `--backtrace`, repeat `--gdb-command` to run
+commands in order before collecting the thread stacks. They share the 35-second
+attach deadline. Actions take at most 45 seconds in an existing container.
 
 ### Benchmark image geometry
 
@@ -410,7 +414,7 @@ PipeWire service. The wrapper discovers `DBUS_SESSION_BUS_ADDRESS`, including
 the usual socket at `$XDG_RUNTIME_DIR/bus`. For a visible run it mounts a
 filesystem bus socket and rewrites its `unix:path=` address, or forwards a
 `unix:abstract=` address on the host network. Desktop consent supplies the
-authorized PipeWire FD. Choose Screen or Video device on the
+authorized PipeWire FD. Choose **Screen** or **Video** on the
 [Live page](gui-interaction.md#live-capture-and-analysis).
 
 An ordinary launch leaves diagnostics and probes inactive. Use the explicit

@@ -167,26 +167,36 @@ An unavailable match is null. The owner opens the handoff with nonblocking,
 no-follow flags and validates the acquired regular file against a 400 KiB limit.
 A missing or invalid handoff produces `fault_report_error`.
 
-The minimal Firefox root installs a SIGSEGV handler before the JavaScript
-engine's chained trap handling. On a fatal signal it writes a bounded private
-profile file using stack buffers and raw Linux I/O, then restores ordinary
-signal termination. It performs no unwinding, symbol loading, allocation or
-routine sampling. The surviving owner validates the report's process/signal
-identity and incorporates it before removing the old profile. If the private
-file cannot be opened, the fault context falls back to stderr. Healthy runs do
-no crash collection or writes. No image/tensor payloads, memory contents or
-routine browser output are retained. A failed record write is included in
-stderr and does not prevent recovery.
+The minimal browser installs its SIGSEGV handler while the signal disposition
+is still default, before the JavaScript engine's chained trap handling. The
+handler uses fixed stack buffers and raw Linux I/O and re-raises the signal
+with its default disposition. Only the root creates the private profile handoff.
+The surviving process owner validates its process and signal identity before
+retiring that profile. If the handoff cannot be opened, the root writes the
+fault header with `report_unavailable` to stderr. A failure publishing the crash
+record appears on stderr and recovery follows the process owner's decision.
+The record contains addresses and mappings. The handler performs no unwinding,
+symbol loading or memory-content capture.
 
-A wrapper that receives SIGTERM identifies its own PID and cancellation status
-143 on stderr. The application records its observed shutdown reason in the
-opt-in `shutdown.requested` event. Inspector command failures settle at the
+A faulting Firefox child writes its own bounded `firefox.fault` JSON record
+to stderr. It includes process and thread identity, signal context and the
+instruction mapping when available. Its general `memory_map` string is empty.
+The root's private file and latest crash record remain reserved for root exits.
+Routine runs perform no fault collection. Use the matching Firefox binary
+and debug sidecar to identify a recorded instruction. [Signal recorder](../third_party/firefox/toolkit/xre/nsSigHandlers.cpp) · [Address resolution](validation.md#native-symbol-and-link-diagnostics)
+
+A wrapper receiving SIGTERM reports its PID, wrapper mode, `sender_pid`,
+Linux `signal_code` and cancellation status 143 on stderr. Sender PID is zero
+when the signal information supplies no userspace sender. The application
+records its observed shutdown reason in the opt-in `shutdown.requested`
+event. Inspector command failures settle at the
 inspector client and leave the running application under its normal owner.
 Logged Wayland inspector cases append `acceptance.inspector.command` to the
 parent acceptance JSONL. It includes the command arguments, inspector port,
 host PID, retained Firefox PID when available and the command outcome.
 Completed commands include their status. Action sequences include the input
-ticks. An inspector deadline or cancellation has its own outcome.
+ticks. An explicit product observation can include the returned drawn identities.
+An inspector deadline or cancellation has its own outcome.
 
 The surviving process owner stops the crashed browser's remaining process group,
 then asks Presentation to retire its graphics connection before launching one
@@ -775,9 +785,10 @@ the separately activated async canvas probe.
 
 ## Live pipeline timing evidence
 
-The TTD card collects source arrivals, stage measurements and matched compositor
-receipts with routine diagnostics disabled. Its detailed provider and source-age
-records retain their existing measurement boundaries. [Timing definitions](gpu-execution.md#live-timing)
+Capture, detector lanes and the native Live receiver collect the source arrivals,
+stage timings and matched compositor receipts shown in the TTD card with
+routine diagnostics disabled. The card marks estimated presentation timing.
+[Timing definitions](gpu-execution.md#live-timing)
 
 Detailed
 `live.performance.capture`, `live.performance.detection`, and
