@@ -963,6 +963,7 @@ impl Component {
                             });
                             return presentation_surface::labels::Source::LiveRegions {
                                 content: objects,
+                                continuous: capture.is_some(),
                                 rectangles,
                                 resize_handles: self.panel == Panel::Regions
                                     && gesture_source.is_some(),
@@ -970,7 +971,10 @@ impl Component {
                             };
                         }
                     }
-                    presentation_surface::labels::Source::Prediction(objects)
+                    presentation_surface::labels::Source::Prediction {
+                        content: objects,
+                        continuous: capture.is_some(),
+                    }
                 },
             );
             let image: Element<'static, crate::view::workspace::Message> =
@@ -1768,7 +1772,16 @@ mod tests {
             width: f32,
             operation: &mut dyn widget::Operation,
         ) {
-            self.tree.diff(&mut page);
+            self.operate_page(&mut page, width, operation);
+        }
+
+        fn operate_page(
+            &mut self,
+            page: &mut Element<'_, Message>,
+            width: f32,
+            operation: &mut dyn widget::Operation,
+        ) {
+            self.tree.diff(&mut *page);
             let node = page.as_widget_mut().layout(
                 &mut self.tree,
                 &self.renderer,
@@ -1843,16 +1856,43 @@ mod tests {
         }
 
         fn click(&mut self, mut page: Element<'_, Message>, id: &str) -> Message {
-            let position = |controls: &LiveControls| {
-                controls.bounds[&widget::Id::from(id.to_owned())].center()
+            use crate::view::shared::scroll::{FindControl, measure_control, reveal_measured};
+            use iced::advanced::widget::Operation;
+            use iced::futures::{StreamExt, executor::block_on};
+            let target = widget::Id::from(id.to_owned());
+            let reveal = measure_control(target.clone()).and_then(move |bounds| {
+                reveal_measured::<Message>(target.clone(), &bounds, |b| Some(b.target))
+            });
+            if let Some(mut stream) = iced_runtime::task::into_stream(reveal) {
+                while let Some(action) = block_on(stream.next()) {
+                    if let iced_runtime::Action::Widget(mut operation) = action {
+                        loop {
+                            self.operate_page(&mut page, self.width, &mut *operation);
+                            match operation.finish() {
+                                widget::operation::Outcome::Chain(next) => operation = next,
+                                _ => break,
+                            }
+                        }
+                    }
+                }
+            }
+            let mut find = FindControl::new(widget::Id::from(id.to_owned()));
+            self.operate_page(
+                &mut page,
+                self.width,
+                &mut widget::operation::black_box(&mut find),
+            );
+            let widget::operation::Outcome::Some(Some(bounds)) = find.finish() else {
+                panic!("missing Live control {id}")
             };
+            let point = bounds.visible().expect("revealed Live control").center();
             // Keep the same element and tree through press/release, just like a mounted row.
             let mut messages = Vec::new();
             for event in [
                 iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left),
                 iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left),
             ] {
-                messages.extend(self.input(&mut page, iced::Event::Mouse(event), position));
+                messages.extend(self.input(&mut page, iced::Event::Mouse(event), |_| point));
             }
             assert_eq!(messages.len(), 1, "one activation for {id}: {messages:?}");
             messages.pop().unwrap()
@@ -3556,31 +3596,23 @@ mod tests {
             1500.0,
         );
         let canvas = initial.workspace_bounds.unwrap();
-        assert_eq!((canvas.width, canvas.height), (910.0, 511.875));
+        assert_eq!(canvas.width, 910.0);
+        assert!(
+            canvas.height > 1000.0,
+            "Live uses the available editor height"
+        );
         let first = bounds(&initial, "live.class.5.0");
         for index in 0..6 {
             let cell = bounds(&initial, &format!("live.class.5.{index}"));
-            assert_eq!(cell.y == first.y, index < 3);
+            assert_eq!(cell.y == first.y, index == 0);
+            assert!(cell.x >= canvas.x + canvas.width);
             assert!((cell.width - first.width).abs() < 0.01);
         }
-        assert_eq!(
-            bounds(&initial, "live.class.5.3").y,
-            bounds(&initial, "live.class.5.5").y
-        );
         for ids in [
-            &[
-                "live.labels",
-                "live.boxes",
-                "live.masks",
-                "live.keypoints",
-                "live.neon-masks",
-            ][..],
-            &[
-                "live.panel.Classes",
-                "live.panel.Regions",
-                "live.panel.Assist",
-                "live.panel.Samples",
-            ][..],
+            &["live.labels", "live.boxes", "live.masks"][..],
+            &["live.keypoints", "live.neon-masks"][..],
+            &["live.panel.Classes", "live.panel.Regions"][..],
+            &["live.panel.Assist", "live.panel.Samples"][..],
         ] {
             let first = bounds(&initial, ids[0]);
             let mut previous = first;
@@ -3589,9 +3621,13 @@ mod tests {
                 assert!(cell.x >= previous.x + previous.width);
                 previous = cell;
                 assert_eq!(cell.y, first.y);
-                assert!((cell.width - first.width).abs() < 0.01);
+                if id.starts_with("live.panel.") {
+                    assert!((cell.width - first.width).abs() < 0.01);
+                }
             }
         }
+        assert!(bounds(&initial, "live.keypoints").y > bounds(&initial, "live.labels").y);
+        assert!(bounds(&initial, "live.panel.Assist").y > bounds(&initial, "live.panel.Classes").y);
         assert!(
             !initial
                 .ids
@@ -3616,18 +3652,16 @@ mod tests {
         );
         let editor = bounds(&classes, "live.class.5.0.editor");
         assert_eq!(classes.workspace_bounds.unwrap(), canvas);
-        assert_eq!(editor.width, canvas.width);
-        assert!(editor.y >= first.y + first.height);
+        assert_eq!(editor.width, bounds(&classes, "live.class.5.0").width);
+        let selected = bounds(&classes, "live.class.5.0");
+        assert!(editor.y >= selected.y + selected.height);
         assert!(bounds(&classes, "live.class.5.3").y >= editor.y + editor.height);
         let narrow = tree.visit_width(
             component.view(&model, &settings, None, 1020.0),
             false,
             1020.0,
         );
-        assert_eq!(
-            bounds(&narrow, "live.class.5.0").y,
-            bounds(&narrow, "live.class.5.1").y
-        );
+        assert!(bounds(&narrow, "live.class.5.1").y > bounds(&narrow, "live.class.5.0.editor").y);
         assert!(bounds(&narrow, "live.class.5.2").y > bounds(&narrow, "live.class.5.0.editor").y);
         assert!(
             classes
@@ -3637,7 +3671,7 @@ mod tests {
         for caption in ["flower", "Inherits global confidence"] {
             assert!(classes.labels.iter().any(|label| label == caption));
         }
-        // The focused summary retains its identity through a two-column reflow.
+        // The focused summary retains its identity as the inspector narrows.
         let close = tree.input(
             &mut component.view(&model, &settings, None, 1280.0),
             key_press(Key::Named(Named::Enter), Code::Enter),
@@ -4053,6 +4087,21 @@ mod tests {
         assert_eq!(average.y, compact.y);
         assert!(running.labels.iter().any(|label| label == "2s update"));
         assert!(running.labels.iter().any(|label| label == "Compact"));
+        snapshot.performance.timing.screen.samples = 1;
+        snapshot.performance.timing.screen.averagems = 73.25;
+        snapshot.performance.timing.screen.averageestimated = true;
+        for width in [174.0, 265.0] {
+            let layout = tree.visit_width(timing.view(Some(&snapshot)), false, width);
+            let title = layout.bounds[&widget::Id::from("live.ttd.title")];
+            let average = layout.bounds[&widget::Id::from("live.ttd.average")];
+            let compact = layout.bounds[&widget::Id::from("live.ttd.compact")];
+            assert!(title.width >= 24.0 && title.x + title.width <= width);
+            assert!(average.x + average.width <= compact.x);
+            assert!(compact.x + compact.width <= width);
+            assert_eq!(average.y, compact.y);
+            assert!(layout.labels.iter().any(|label| label == "TTD"));
+            assert!(layout.labels.iter().any(|label| label == "≈ 73.25 ms"));
+        }
         let mut coalesced = performance::Component::default();
         snapshot.performance.timing.windowendns = 2_000_000_000;
         timing.sync(Some(&snapshot));

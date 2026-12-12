@@ -428,12 +428,16 @@ impl ValidationContent {
 pub(crate) enum Source {
     Gallery(std::sync::Arc<GalleryContent>, bool),
     Detail(super::DetailContent, bool),
-    Prediction(std::sync::Arc<PredictionContent>),
+    Prediction {
+        content: std::sync::Arc<PredictionContent>,
+        continuous: bool,
+    },
     LiveRegions {
         content: std::sync::Arc<PredictionContent>,
         rectangles: Vec<(crate::generated::VisualRegion, bool, bool)>,
         resize_handles: bool,
         continue_drag: Option<bool>,
+        continuous: bool,
     },
     Validation(std::sync::Arc<ValidationContent>, bool, bool),
     Hidden,
@@ -442,7 +446,7 @@ pub(crate) enum Source {
 impl Source {
     fn prediction(&self) -> Option<&Arc<PredictionContent>> {
         match self {
-            Self::Prediction(content) | Self::LiveRegions { content, .. } => Some(content),
+            Self::Prediction { content, .. } | Self::LiveRegions { content, .. } => Some(content),
             _ => None,
         }
     }
@@ -810,15 +814,23 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Labelled<'_, Message> {
             shell,
             viewport,
         );
-        // The visible browser window drives retained draws independently of
-        // native content, optional FPS, and troubleshooting activation.
-        if matches!(
-            event,
-            Event::Window(iced::window::Event::RedrawRequested(_))
-        ) && layout
-            .bounds()
-            .intersection(viewport)
-            .is_some_and(|clip| clip.width > 0.0 && clip.height > 0.0)
+        // Capture and ordinary viewers retain browser-driven cadence. A stopped
+        // Live image repaints on input/content updates without scheduling itself.
+        let continuous = match &self.source {
+            Source::Prediction { continuous, .. } | Source::LiveRegions { continuous, .. } => {
+                *continuous
+            }
+            _ => true,
+        };
+        if continuous
+            && matches!(
+                event,
+                Event::Window(iced::window::Event::RedrawRequested(_))
+            )
+            && layout
+                .bounds()
+                .intersection(viewport)
+                .is_some_and(|clip| clip.width > 0.0 && clip.height > 0.0)
         {
             shell.request_redraw();
         }
@@ -1356,7 +1368,10 @@ mod tests {
         surface::authorize_draw(Some(frame));
         surface::complete_sample(frame);
         let (_, content) = surface::drawable_prediction(offered).unwrap();
-        let prediction = Source::Prediction(content.clone());
+        let prediction = Source::Prediction {
+            content: content.clone(),
+            continuous: true,
+        };
         let _renderer_cleanup = surface::TestRendererCleanup;
         let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
             Default::default(),
@@ -1365,9 +1380,8 @@ mod tests {
         .expect("retained Live captions require the container GPU backend");
         let canvas = Rectangle::with_size(Size::new(128.0, 96.0));
         let limits = layout::Limits::new(canvas.size(), canvas.size());
-        let mut tree = widget::Tree::empty();
-        let mut draw = |source, surface, viewport, scale, preparations| {
-            let mut element = view(
+        let element_for = |source, surface| {
+            view(
                 Program::<()> {
                     live_capture: None,
                     show_fps: false,
@@ -1380,7 +1394,61 @@ mod tests {
                     control_id: crate::view::workspace::STABLE_ID,
                 },
                 source,
-            );
+            )
+        };
+        for continuous in [true, false] {
+            for regions in [false, true] {
+                let source = if regions {
+                    Source::LiveRegions {
+                        content: content.clone(),
+                        rectangles: Vec::new(),
+                        resize_handles: false,
+                        continue_drag: None,
+                        continuous,
+                    }
+                } else {
+                    Source::Prediction {
+                        content: content.clone(),
+                        continuous,
+                    }
+                };
+                let mut element = element_for(source, offered);
+                let mut tree = widget::Tree::empty();
+                tree.diff(element.as_widget_mut());
+                let node = element
+                    .as_widget_mut()
+                    .layout(&mut tree, &renderer, &limits);
+                let mut messages = Vec::new();
+                let mut shell = Shell::new(
+                    &iced::window::Headless,
+                    iced_runtime::core::shell::Waker::noop(),
+                    &mut messages,
+                );
+                element.as_widget_mut().update(
+                    &mut tree,
+                    &Event::Window(iced::window::Event::RedrawRequested(
+                        iced::time::Instant::now(),
+                    )),
+                    Layout::new(&node),
+                    mouse::Cursor::Unavailable,
+                    &renderer,
+                    &mut shell,
+                    &canvas,
+                );
+                assert_eq!(
+                    shell.redraw_request(),
+                    if continuous {
+                        iced::window::RedrawRequest::NextFrame
+                    } else {
+                        iced::window::RedrawRequest::Wait
+                    }
+                );
+                assert!(shell.is_empty());
+            }
+        }
+        let mut tree = widget::Tree::empty();
+        let mut draw = |source, surface, viewport, scale, preparations| {
+            let mut element = element_for(source, surface);
             tree.diff(element.as_widget_mut());
             renderer.reset(canvas);
             renderer.hint(scale);
@@ -1419,6 +1487,11 @@ mod tests {
         let first = draw(prediction.clone(), offered, canvas, 1.0, 1);
         assert_eq!(rgb(&first, 17, 13), [255, 0, 0]);
         assert_eq!(draw(prediction.clone(), offered, canvas, 1.0, 1), first);
+        let stopped = Source::Prediction {
+            content: content.clone(),
+            continuous: false,
+        };
+        assert_eq!(draw(stopped, offered, canvas, 1.0, 1), first);
         let draft = Source::LiveRegions {
             content: content.clone(),
             rectangles: vec![(
@@ -1433,6 +1506,7 @@ mod tests {
             )],
             resize_handles: false,
             continue_drag: None,
+            continuous: true,
         };
         let mut selected = draft.clone();
         if let Source::LiveRegions { rectangles, .. } = &mut selected {
@@ -1473,8 +1547,10 @@ mod tests {
             width: 8,
             height: 4,
         });
-        let paired =
-            |image| Source::Prediction(Arc::new(PredictionContent::from_live(Arc::new(image))));
+        let paired = |image| Source::Prediction {
+            content: Arc::new(PredictionContent::from_live(Arc::new(image))),
+            continuous: true,
+        };
         let narrow_text = draw(paired(image.clone()), offered, canvas, 1.0, 2);
         assert_eq!(rgb(&narrow_text, 9, 13), [255, 0, 0]);
         let mut wide = image.clone();

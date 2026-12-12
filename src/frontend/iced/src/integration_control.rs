@@ -2569,7 +2569,12 @@ impl Driver {
     pub(super) fn running(&self) -> bool {
         !matches!(
             self.phase,
-            Phase::Disabled | Phase::Complete | Phase::Failed
+            Phase::Disabled
+                | Phase::Complete
+                | Phase::Failed
+                | Phase::Workflows(workflows::Step::Screen(
+                    workflows::live_screen::Stage::TimingReload,
+                ))
         )
     }
     #[track_caller]

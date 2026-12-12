@@ -5,7 +5,7 @@ use crate::generated::{
     LiveTimingValue,
 };
 use crate::view::shared::{card_with_header, controls, identified, tooltip::passive};
-use iced::widget::{column, row, text};
+use iced::widget::{column, container, responsive, row, text};
 use iced::{Center, Fill, Length, Right};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +124,7 @@ fn presentation_reason(status: LivePresentationStatus) -> &'static str {
             "Wayland confirmed the surface commit containing this image. The screen timestamp uses the capture clock."
         }
         LivePresentationStatus::Estimated => {
-            "The compositor confirmed the image and supplied an estimated presentation time."
+            "The compositor confirmed the image; its presentation time in the capture clock is estimated."
         }
         LivePresentationStatus::Discarded => "The compositor discarded the pending surface commit.",
         LivePresentationStatus::Unmatched => {
@@ -191,26 +191,31 @@ impl Component {
             .padding([5, 1])
             .text_size(fluent_theme::SECONDARY_TEXT_SIZE)
         };
-        let header = row![
-            text("TTD")
-                .font(fluent_theme::HEADING_FONT)
-                .size(14)
-                .width(Fill),
-            toggle(
-                "live.ttd.average",
-                "2s update",
-                self.average,
-                Preference::Average
-            ),
-            toggle(
-                "live.ttd.compact",
-                "Compact",
-                self.compact,
-                Preference::Compact
-            )
-        ]
-        .spacing(4)
-        .align_y(Center);
+        let (average, compact) = (self.average, self.compact);
+        let header = responsive(move |size| -> Element<'static, Message> {
+            let title = container(text("TTD").font(fluent_theme::HEADING_FONT).size(14))
+                .id("live.ttd.title")
+                .width(Fill);
+            let preferences = row![
+                toggle(
+                    "live.ttd.average",
+                    "2s update",
+                    average,
+                    Preference::Average
+                ),
+                toggle("live.ttd.compact", "Compact", compact, Preference::Compact)
+            ]
+            .spacing(4)
+            .align_y(Center);
+            if size.width < 200.0 {
+                column![title, container(preferences).width(Fill).align_x(Right)]
+                    .spacing(2)
+                    .into()
+            } else {
+                row![title, preferences].spacing(4).align_y(Center).into()
+            }
+        })
+        .height(Length::Shrink);
         let mut body = column![].spacing(5);
         let Some(snapshot) = snapshot else {
             return identified(
@@ -307,7 +312,7 @@ impl Component {
         ] {
             let mut displayed = duration(measure);
             if measure.is_some() && hint == screen_reason && estimated {
-                displayed.push_str(" (estimated)");
+                displayed.insert_str(0, "≈ ");
             }
             let hint = if measure.is_none() && self.average && hint != screen_reason {
                 "No completed matching measurements in the last two-second interval."

@@ -189,7 +189,10 @@ pub(super) fn reveal_control(
             let verified = bounds.is_some_and(|bounds| {
                 bounds.visible().is_some()
                     && viewport.zip(bounds.requested(reveal)).is_some_and(
-                        |(viewport, requested)| contains_rectangle(viewport, requested),
+                        // Scroll offsets round to logical pixels even at the
+                        // end of a fractional-height list. Account for that
+                        // half-pixel quantization when checking layout bounds.
+                        |(viewport, requested)| contains_rectangle(viewport.expand(0.5), requested),
                     )
             });
             let tail_verified = if let AnnotationReveal::Tail { count, narrow } = reveal {
@@ -599,7 +602,12 @@ impl RevealState {
         if !self.begin_location() {
             return Task::none();
         }
-        reveal_control(control.into(), driver.generation, AnnotationReveal::Control)
+        // The preceding input can still be queued when the driver advances.
+        // Measure the resulting tree, then present any scrolling before input.
+        let control = control.into();
+        let generation = driver.generation;
+        after_presentation(())
+            .then(move |()| reveal_control(control.clone(), generation, AnnotationReveal::Control))
             .then(after_presentation)
     }
 

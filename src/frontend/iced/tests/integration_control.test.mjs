@@ -1588,7 +1588,7 @@ for (const labels of [false, true]) {
   test(`Dataset owns borrowed Wasm facts across reuse and growth: labels=${labels}`, t => {
     const f = canvasFixture(t, true), results = [];
     f.sampling.raster = (x, y) => y >= 220 ?
-      ((y === 224 || y === 244) && x >= 35 && x < 185 ? [128, 128, 128, 255] : [255, 255, 255, 255]) :
+      ((y === 224 || y === 244) && x >= 10 && x < 210 ? [128, 128, 128, 255] : [255, 255, 255, 255]) :
       (x % 8 < 4 ? [32, 32, 32, 255] : [240, 240, 240, 255]);
     const memory = new WebAssembly.Memory({initial: 1});
     const borrowed = new Float64Array(memory.buffer, 0, 23);
@@ -1641,7 +1641,7 @@ for (const retire of ['disable', 'replace', 'reset', 'resize', 'css']) {
 test('Dataset same-key supersession and reporting retirement have scoped zero-work receipts', t => {
   const f = canvasFixture(t, true), results = [];
   f.sampling.raster = (x, y) => y >= 220 ?
-    ((y === 224 || y === 244) && x >= 35 && x < 185 ? [128, 128, 128, 255] : [255, 255, 255, 255]) :
+    ((y === 224 || y === 244) && x >= 10 && x < 210 ? [128, 128, 128, 255] : [255, 255, 255, 255]) :
     (x % 8 < 4 ? [32, 32, 32, 255] : [240, 240, 240, 255]);
   const admit = step => browser.mmltkIntegrationDatasetPixels(200,
     [10, 10, 224, 200], [10, 220, 200, 9, 10, 240, 200, 9],

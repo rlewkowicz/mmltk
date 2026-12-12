@@ -259,6 +259,7 @@ fn visible_reads_and_screen_timing_remount_keep_their_control_kinds() {
         ),
     ] {
         controller.driver.phase = phase;
+        assert_eq!(controller.driver.running(), kind != Kind::Settled);
         let request = published_control(&mut controller, &mut connection).receipt;
         assert_eq!(
             (request.kind, request.compiledindex, request.readgeneration),

@@ -2501,10 +2501,11 @@ pub(super) const TRAIN_MODEL_PARTS: [&str; 6] = [
 
 pub(super) const BENCHMARK_OVERRIDE: &str = train::BENCHMARK_OVERRIDE_ID;
 
-pub(super) const SETTINGS_GROUPS: [&str; 3] = [
+pub(super) const SETTINGS_GROUPS: [&str; 4] = [
     "settings.group.appearance",
     "settings.group.typography",
     "settings.group.environment",
+    crate::view::settings::PREFERENCES_SCROLL_ID,
 ];
 
 pub(super) const SETTINGS_SHOW_FPS: &str = "settings.show_fps";

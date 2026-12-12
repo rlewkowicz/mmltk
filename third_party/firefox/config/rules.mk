@@ -403,6 +403,10 @@ ifeq (clang-cl_WINNT,$(CC_TYPE)_$(OS_ARCH))
 endif	
 	chmod +x $@
 ifdef ENABLE_STRIP
+ifeq ($(MOZ_MINIMAL_BROWSER):$(notdir $(SHARED_LIBRARY)),1:libxul.so)
+	# Retain matching symbols locally before stripping the packaged runtime.
+	$(OBJCOPY) --only-keep-debug $@ $@.debug
+endif
 	$(STRIP) $(STRIP_FLAGS) $@
 endif
 	$(call BUILDSTATUS,END_SharedLib $@)

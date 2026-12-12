@@ -1098,14 +1098,15 @@ fn control(
     driver: &mut Driver,
     id: impl Into<String>,
 ) -> Task<RootMessage> {
-    if !widgets.begin_location() {
-        return Task::none();
-    }
     let id = id.into();
     if id.starts_with("navigation.") || id.starts_with("explore.") {
-        widget_ops::locate(id, driver.generation)
+        if widgets.begin_location() {
+            widget_ops::locate(id, driver.generation)
+        } else {
+            Task::none()
+        }
     } else {
-        widget_ops::reveal_control(id, driver.generation, widget_ops::AnnotationReveal::Control)
+        widgets.arm_revealed(driver, id)
     }
 }
 fn primary(feature: FeatureId) -> &'static str {
@@ -3103,6 +3104,13 @@ impl State {
                 .advance(widgets, driver, stage, model, settings, active);
         }
         if let Step::Keypoints(stage) = step {
+            if stage == keypoints::Stage::CompileOptions && router.train().compile_options_visible()
+            {
+                return self.workflow_step(driver, Step::Keypoints(keypoints::Stage::Overwrite));
+            }
+            if stage == keypoints::Stage::Overwrite && !router.train().compile_options_visible() {
+                return Task::none();
+            }
             return self
                 .keypoints
                 .advance(widgets, driver, stage, model, settings, active, surface);

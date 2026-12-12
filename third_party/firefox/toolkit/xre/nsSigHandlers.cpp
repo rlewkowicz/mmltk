@@ -247,9 +247,10 @@ static void fpehandler(int signum, siginfo_t* si, void* context) {
 
 #if defined(LINUX) && defined(MOZ_MINIMAL_BROWSER)
 namespace {
-// Only the root process writes this private profile file. The surviving owner
-// incorporates it into its atomic crash record before removing the profile.
+// Only the root process writes this private profile file. Children report their
+// fault and instruction mapping to stderr without competing for that handoff.
 char sFaultReportPath[PATH_MAX] = {};
+bool sRootFaultReporter = false;
 std::atomic_flag sReportingFault = ATOMIC_FLAG_INIT;
 
 using mozilla::minimal_fault::FaultText;
@@ -285,6 +286,16 @@ void ReportMinimalFault(int aSignal, siginfo_t* aInfo, void* aContext) {
     header.Address(",\"frame_pointer\":", context->uc_mcontext.gregs[REG_RBP]);
 #  endif
     header.Text(",\"memory_map\":\"");
+    if (!sRootFaultReporter) {
+      const int maps = syscall(SYS_openat, AT_FDCWD, "/proc/self/maps",
+                               O_RDONLY | O_CLOEXEC, 0);
+      if (header.Write(STDERR_FILENO)) {
+        mozilla::minimal_fault::WriteMapFooter(STDERR_FILENO, maps, instruction, 0);
+      }
+      if (maps >= 0) syscall(SYS_close, maps);
+      raise(aSignal);
+      return;
+    }
     const int output = syscall(SYS_openat, AT_FDCWD, sFaultReportPath,
                               O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
                               0600);
@@ -310,7 +321,7 @@ void ReportMinimalFault(int aSignal, siginfo_t* aInfo, void* aContext) {
 
 void InstallMinimalFaultReporter() {
   const char* path = PR_GetEnv("MMLTK_FIREFOX_FATAL_FILE");
-  if (!XRE_IsParentProcess() || !path || !*path ||
+  if (!path || !*path ||
       strlen(path) >= sizeof(sFaultReportPath)) return;
   // The later Wasm trap handler saves and chains this default-fatal path.
   // Leave an already installed signal consumer in control of its own policy.
@@ -318,6 +329,7 @@ void InstallMinimalFaultReporter() {
   if (sigaction(SIGSEGV, nullptr, &previous) != 0 ||
       previous.sa_handler != SIG_DFL) return;
   memcpy(sFaultReportPath, path, strlen(path) + 1);
+  sRootFaultReporter = XRE_IsParentProcess();
   struct sigaction action = {};
   action.sa_flags = SA_SIGINFO | SA_ONSTACK;
   action.sa_sigaction = ReportMinimalFault;

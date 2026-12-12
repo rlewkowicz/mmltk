@@ -517,7 +517,7 @@ void check_horizontal_containment(const InspectorRect& child, const InspectorRec
 }
 const nlohmann::json* inspected_text(const nlohmann::json& layout, std::string_view text) {
  const auto& nodes = layout.at("nodes");
- const auto found = std::ranges::find_if(nodes, [&](const auto& node) { return node.at("text") == text && !node.at("visible").is_null(); });
+ const auto found = std::ranges::find_if(nodes, [&](const auto& node) { return node.at("kind") == "text" && node.at("text") == text && !node.at("visible").is_null(); });
  return found == nodes.end() ? nullptr : &*found;
 }
 nlohmann::json inspect_script(const BrowserHostProcess& process, const std::filesystem::path& file, const std::string& body) {
@@ -546,7 +546,7 @@ nlohmann::json inspect_tooltip(const BrowserHostProcess& process, const std::fil
     const until = performance.now() + 6000;
     for (;;) {
       const layout = await window.mmltkInspector.layout();
-      if (layout.nodes.some(n => n.text === text && n.visible)) return layout;
+      if (layout.nodes.some(n => n.kind === "text" && n.text === text && n.visible)) return layout;
       if (performance.now() >= until) throw new Error("Tooltip did not appear: " + text);
       await new Promise(resolve => window.requestAnimationFrame(resolve));
     }
@@ -631,6 +631,9 @@ void check_model_title(const BrowserHostProcess& process, const std::filesystem:
  process.Inspect({"click", "--id", "train.model.choose"});
 }
 void check_compact_timing(const nlohmann::json& layout) {
+ const auto title_bounds = inspected_control(layout, "live.ttd.title").at("css").get<InspectorRect>();
+ CHECK(title_bounds[2] >= 24);
+ CHECK(title_bounds[3] >= 14);
  const auto& nodes = layout.at("nodes");
  std::optional<double> right;
  double bottom = 0;
@@ -741,6 +744,9 @@ void check_inspected_settings(const BrowserHostProcess& process, int width, int 
  const auto y = static_cast<int>(bounds.at(1).get<double>() + bounds.at(3).get<double>() * 0.5);
  layout = process.Inspect({"scroll", "--x", std::to_string(x), "--y", std::to_string(y), "--dy", "400"});
  CHECK(inspected_control(layout, "settings.preferences.scroll").at("scroll").at(1).get<double>() > scroll_before);
+ const auto& environment = inspected_control(layout, "settings.group.environment").at("visible");
+ REQUIRE_FALSE(environment.is_null());
+ CHECK(environment.at(3).get<double>() > 0.0);
  for (const auto id : {"settings.close", "settings.reset", "settings.save_state"}) {
   const auto& rect = inspected_control(layout, id).at("css");
   REQUIRE(rect.at(1).get<double>() >= 0.0);
@@ -836,6 +842,10 @@ void check_chart_tooltip(const BrowserHostProcess& process, const std::filesyste
 }
 void check_icon_tooltip(const BrowserHostProcess& process, const std::filesystem::path& directory, nlohmann::json layout) {
  const auto actions = directory / "tooltip-input.json";
+ const auto viewport = layout.at("viewport").get<std::array<int, 2>>();
+ // The full-height setup can fit without scrolling. A shorter real window
+ // gives its pane enough travel to place the palette at the navigation edge.
+ layout = resize_inspected_window(process, viewport[0], static_cast<int>(400 * layout.at("scale").get<double>()));
  // Position a focused tool just inside its pane's top edge so its tooltip
  // actually paints over a navigation button. Click that measured overlap.
  const auto& nodes = layout.at("nodes");
@@ -875,6 +885,7 @@ void check_icon_tooltip(const BrowserHostProcess& process, const std::filesystem
    layout = inspect_pointer(process, actions, (left + right) / 2, (top + bottom) / 2, 0);
    REQUIRE(inspected_control(layout, outcome).at("id") == outcome);
    REQUIRE_FALSE(inspected_text(layout, hint));
+   resize_inspected_window(process, viewport[0], viewport[1]);
    return;
   }
   FAIL("The measured icon tooltip did not overlap a navigation button");
@@ -964,9 +975,8 @@ private:
  ScopedFd descriptor_;
 };
 namespace {
-void check_studio_navigation(const BrowserHostProcess& process, const std::filesystem::path& directory, int height) {
- const auto await_control = [&](const char* id, std::string condition = "true") {
-  return inspect_script(process, directory / "studio-view.js", "const id=" + nlohmann::json(id).dump() + R"JS(;
+nlohmann::json await_inspected_control(const BrowserHostProcess& process, const std::filesystem::path& directory, const char* id, std::string condition = "true") {
+ return inspect_script(process, directory / "studio-view.js", "const id=" + nlohmann::json(id).dump() + R"JS(;
    return (async () => {
     const deadline = performance.now() + 8000;
     do {
@@ -980,28 +990,29 @@ void check_studio_navigation(const BrowserHostProcess& process, const std::files
     throw Error("Studio control did not appear: " + id);
    })();
   )JS");
- };
+}
+void check_studio_navigation(const BrowserHostProcess& process, const std::filesystem::path& directory, int height) {
  for (const int width : {1020, 1500}) {
   resize_inspected_window(process, width, height);
   auto layout = process.Inspect({"click", "--id", "navigation.explore"});
   if (std::ranges::any_of(layout.at("nodes"), [](const auto& n) { return n.at("id") == "explore.detail.close"; })) layout = process.Inspect({"click", "--id", "explore.detail.close"});
-  layout = await_control("explore.gallery.ready", "layout.products.slot && layout.products.slot.columns === layout.products.columns");
+  layout = await_inspected_control(process, directory, "explore.gallery.ready", "layout.products.slot && layout.products.slot.columns === layout.products.columns");
   const auto tile = layout.at("products").at("slot");
   const auto epoch = layout.at("products").at("epoch");
   REQUIRE(tile.at("dataset").is_string());
   auto selected = "layout.products.selectedDataset === " + tile.at("dataset").dump() + " && layout.products.selected === " + tile.at("index").dump();
   if (width == 1500) selected += " && layout.products.completedBasic === true";
   inspect_pointer(process, directory / "studio-input.json", tile.at("x").get<double>(), tile.at("y").get<double>(), 0);
-  layout = await_control("explore.detail.open_annotation", selected);
+  layout = await_inspected_control(process, directory, "explore.detail.open_annotation", selected);
   reveal_inspected_control(process, std::move(layout), "explore.detail.open_annotation");
   process.Inspect({"click", "--id", "explore.detail.open_annotation"});
-  layout = await_control("annotation.workspace.surface", "layout.products.annotation && BigInt(layout.products.epoch) > BigInt(" + epoch.dump() + ")");
+  layout = await_inspected_control(process, directory, "annotation.workspace.surface", "layout.products.annotation && BigInt(layout.products.epoch) > BigInt(" + epoch.dump() + ")");
   const auto document = layout.at("products").at("epoch");
   const auto canvas = inspected_control(layout, "annotation.workspace.surface").at("css");
   for (const auto& [tool, selected_tool] : {std::pair{"annotation.tool.box", "Box"}, std::pair{"annotation.tool.select", "Select"}}) {
    reveal_inspected_control(process, std::move(layout), tool);
    layout = process.Inspect({"click", "--id", tool});
-   layout = await_control("annotation.workspace.surface", "layout.products.annotation?.tool === " + nlohmann::json(selected_tool).dump() + " && layout.products.epoch === " + document.dump());
+   layout = await_inspected_control(process, directory, "annotation.workspace.surface", "layout.products.annotation?.tool === " + nlohmann::json(selected_tool).dump() + " && layout.products.epoch === " + document.dump());
    CHECK(inspected_control(layout, "annotation.workspace.surface").at("css") == canvas);
   }
   capture_inspected_window(process, "studio-redesign/transferred-annotation-" + std::to_string(width));
@@ -1014,7 +1025,7 @@ void check_studio_navigation(const BrowserHostProcess& process, const std::files
  auto prediction = process.Inspect({"click", "--id", "navigation.predict"});
  reveal_inspected_control(process, std::move(prediction), "predict.source.image");
  process.Inspect({"click", "--id", "predict.source.image"});
- prediction = await_control("predict.resampling.native");
+ prediction = await_inspected_control(process, directory, "predict.resampling.native");
  const auto inspector = inspected_control(prediction, "workflow.diagnostics").at("css").get<InspectorRect>();
  for (const auto id : {"predict.resampling.torch", "predict.resampling.torch_antialias", "predict.resampling.native"}) {
   const auto control = inspected_control(prediction, id).at("css").get<InspectorRect>();
@@ -1128,17 +1139,29 @@ void check_inspected_explore_order(BrowserHostProcess& process, const std::files
  REQUIRE(load_gui_settings_file(settings_file.string(), original));
  const int previous = original.workflows.explore.grid_width;
  const auto set_columns = [&](int columns) {
-  const auto* label = inspected_text(layout, "Columns");
-  REQUIRE(label);
-  const auto& nodes = layout.at("nodes");
-  const auto field = std::ranges::find_if(nodes, [&](const auto& node) {
-   if (node.at("kind") != "text_input" || node.at("visible").is_null()) return false;
-   auto parent = node.at("parent");
-   while (!parent.is_null() && parent != label->at("parent")) parent = nodes.at(parent.template get<std::size_t>()).at("parent");
-   return !parent.is_null();
-  });
-  REQUIRE(field != nodes.end());
-  const auto box = field->at("visible").get<InspectorRect>();
+  const auto observed = inspect_script(process, settings_file.parent_path().parent_path() / "explore-columns.js", R"JS(
+   return (async () => {
+     const until = performance.now() + 6000;
+     for (;;) {
+       const layout = await window.mmltkInspector.layout();
+       if (layout.truncated) throw new Error("Incomplete Explore widget tree");
+       const nodes = layout.nodes;
+       const label = nodes.find(n => n.kind === "text" && n.text === "Columns" && n.visible);
+       const field = label && nodes.find(n => {
+         if (n.kind !== "text_input" || !n.visible ||
+             n.visible[2] < n.css[2] - 1 || n.visible[3] < n.css[3] - 1) return false;
+         let parent = n.parent;
+         while (parent !== null && parent !== label.parent) parent = nodes[parent].parent;
+         return parent !== null;
+       });
+       if (field) return {layout, bounds: field.visible};
+       if (performance.now() >= until) throw new Error("Columns input did not become visible");
+       await new Promise(resolve => window.requestAnimationFrame(resolve));
+     }
+   })();
+  )JS");
+  layout = observed.at("layout");
+  const auto box = observed.at("bounds").get<InspectorRect>();
   const auto file = settings_file.parent_path().parent_path() / "explore-columns.json";
   inspect_pointer(process, file, box[0] + box[2] / 2, box[1] + box[3] / 2, 0);
   const auto key = [](const char* type, std::string value) { return nlohmann::json{{"type", type}, {"value", std::move(value)}}; };
@@ -2015,6 +2038,9 @@ void WaylandSession::RunWorkflows() {
    if (width == 1500) check_retained_live_wheel(process, working.path(), layout);
    capture_inspected_window(process, "ui-redesign/live-width-" + std::to_string(width));
    if (width == 1020 || width == 1500) {
+    layout = reveal_inspected_control(process, std::move(layout), "live.card.ttd");
+    capture_inspected_window(process, "studio-redesign/ttd-light-" + std::to_string(width));
+    process.Inspect({"scroll", "--id", "workflow.inspector.scroll", "--dy", "-50000"});
     for (const auto id : {"navigation.train", "navigation.validate", "navigation.predict", "navigation.export", "navigation.annotate", "navigation.explore", "navigation.live"}) {
      layout = process.Inspect({"click", "--id", id});
      if (std::string_view(id) != "navigation.explore") layout = process.Inspect({"scroll", "--x", "12", "--y", "180", "--dy", "-50000"});
@@ -2044,6 +2070,20 @@ void WaylandSession::RunWorkflows() {
     capture_inspected_window(process, "ui-redesign/settings-dark");
     process.Inspect({"click", "--id", "settings.close"});
     capture_inspected_window(process, "ui-redesign/model-controls-dark");
+    for (const int dark_width : {1020, 1500}) {
+     resize_inspected_window(process, dark_width, 1100);
+     for (const auto id : {"navigation.train", "navigation.validate", "navigation.predict", "navigation.export", "navigation.annotate", "navigation.explore", "navigation.live"}) {
+      layout = process.Inspect({"click", "--id", id});
+      if (std::string_view(id) != "navigation.explore") layout = process.Inspect({"scroll", "--x", "12", "--y", "180", "--dy", "-50000"});
+      check_inspected_columns(layout, std::string_view(id) == "navigation.explore");
+      capture_inspected_window(process, std::string{"studio-redesign/dark-"} + id + "-" + std::to_string(dark_width));
+      if (std::string_view(id) == "navigation.live") {
+       layout = reveal_inspected_control(process, std::move(layout), "live.card.ttd");
+       capture_inspected_window(process, "studio-redesign/ttd-dark-" + std::to_string(dark_width));
+       process.Inspect({"scroll", "--id", "workflow.inspector.scroll", "--dy", "-50000"});
+      }
+     }
+    }
     process.Inspect({"click", "--id", "navigation.settings"});
     process.Inspect({"click", "--id", "settings.dark_mode"});
     process.Inspect({"click", "--id", "settings.close"});
@@ -2208,6 +2248,28 @@ void WaylandSession::RunStatusClipboard() {
  script("const input = document.createElement('textarea'); input.id = 'status-paste-probe'; document.body.append(input); input.focus();");
  press({"\uE009", "v"});
  REQUIRE(script("const input = document.getElementById('status-paste-probe'); const value = input.value; input.remove(); return value;") == expected);
+ // Capture the populated global surfaces with the same real notice and native
+ // directory response used by this fixture, at shipped widths in both themes.
+ click("status.close");
+ for (const bool dark : {false, true}) {
+  for (const int width : {1020, 1500, 1920}) {
+   resize_inspected_window(process, width, 1100);
+   const auto theme = dark ? "dark" : "light";
+   const auto suffix = std::string{theme} + "-" + std::to_string(width);
+   const auto status = click("navigation.status");
+   REQUIRE(visible_notice_text(status.at("nodes"), "Explore"));
+   capture_inspected_window(process, "studio-redesign/status-" + suffix);
+   click("status.close");
+   reveal_inspected_control(process, process.Inspect({"layout"}), "explore.dataset.custom_browse");
+   click("explore.dataset.custom_browse");
+   await_inspected_control(process, working.path(), "dialog.file.entries");
+   capture_inspected_window(process, "studio-redesign/picker-" + suffix);
+   click("dialog.file.stop");
+  }
+  click("navigation.settings");
+  click("settings.dark_mode");
+  click("settings.close");
+ }
  process.interrupt();
  arm_timerfd(deadline.get(), kWaylandShutdownDeadline, "packaged Status shutdown");
  REQUIRE(await_shutdown(process, deadline.get()) == 0);

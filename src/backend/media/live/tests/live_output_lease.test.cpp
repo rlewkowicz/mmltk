@@ -73,6 +73,7 @@
 #include "src/test_support/async_test_utils.hpp"
 #include "third_party/firefox/dom/webgpu/WorkspacePresentationFrames.h"
 #include "third_party/firefox/gfx/layers/WorkspacePresentationTexture.h"
+#include "third_party/firefox/widget/gtk/WorkspacePresentationClock.h"
 #include "src/backend/media/live/detail/live_output_callback_lifetime.h"
 #include "src/backend/media/live/detail/live_physical_retirement.h"
 #include "src/backend/media/live/detail/live_slot_state.h"
@@ -1313,6 +1314,56 @@ TEST_CASE("TTD preserves delayed distinct sources, physical display order and su
   REQUIRE(receive(1, 46, 15, LivePresentationStatus::Presented));
   CHECK(facts.timing.presentation == LivePresentationStatus::Lost);
   CHECK_FALSE(facts.timing.source_to_display.latest_ms);
+ }
+}
+TEST_CASE("Wayland presentation timestamps retain their clock quality and reject ambiguous conversion", "[live][telemetry]") {
+ using mozilla::widget::WorkspacePresentationTimestamp;
+ constexpr std::uint64_t ms = 1'000'000;
+ std::array<timespec, 3> reads{{{102, 20'000'000}, {100, 30'000'000}, {102, 20'002'000}}};
+ std::size_t calls = 0;
+ int failed = -1;
+ const auto read = [&](clockid_t clock, timespec* result) {
+  REQUIRE(calls < reads.size());
+  CHECK(clock == (calls == 1 ? CLOCK_MONOTONIC_RAW : CLOCK_MONOTONIC));
+  *result = reads[calls];
+  return static_cast<int>(calls++) == failed ? -1 : 0;
+ };
+ SECTION("The capture clock preserves the exact compositor timestamp without extra reads") {
+  const auto time = WorkspacePresentationTimestamp(CLOCK_MONOTONIC, 100, 10'000'000, read);
+  REQUIRE(time);
+  CHECK(time->ns == 100'010 * ms);
+  CHECK_FALSE(time->estimated);
+  CHECK(calls == 0);
+ }
+ SECTION("RAW presentation age is translated by a bounded paired observation") {
+  const auto time = WorkspacePresentationTimestamp(CLOCK_MONOTONIC_RAW, 100, 10'000'000, read);
+  REQUIRE(time);
+  CHECK(time->ns == 102'000 * ms + 1000);
+  CHECK(time->estimated);
+  CHECK(calls == 3);
+ }
+ SECTION("Failed, reversed, delayed and invalid clock observations remain unavailable") {
+  const auto defect = GENERATE(0, 1, 2, 3, 4, 5, 6, 7);
+  if (defect < 3) failed = defect;
+  if (defect == 3) reads[2].tv_sec = 101;
+  if (defect == 4) reads[2].tv_nsec = 22'000'000;
+  if (defect == 5) reads[1].tv_nsec = 1'000'000'000;
+  if (defect == 6) reads[1].tv_sec = -1;
+  if (defect == 7) reads[0].tv_sec = std::numeric_limits<time_t>::max();
+  CHECK_FALSE(WorkspacePresentationTimestamp(CLOCK_MONOTONIC_RAW, 100, 10'000'000, read));
+ }
+ SECTION("An unobserved future timestamp cannot establish display proof") {
+  CHECK_FALSE(WorkspacePresentationTimestamp(CLOCK_MONOTONIC_RAW, 101, 0, read));
+ }
+ SECTION("An age larger than the capture epoch cannot wrap around") {
+  reads[1].tv_sec = 1000;
+  CHECK_FALSE(WorkspacePresentationTimestamp(CLOCK_MONOTONIC_RAW, 100, 0, read));
+ }
+ SECTION("Unknown clocks and malformed protocol timestamps stay unavailable") {
+  CHECK_FALSE(WorkspacePresentationTimestamp(CLOCK_REALTIME, 100, 0, read));
+  CHECK_FALSE(WorkspacePresentationTimestamp(CLOCK_MONOTONIC, 100, 1'000'000'000, read));
+  CHECK_FALSE(WorkspacePresentationTimestamp(CLOCK_MONOTONIC, std::numeric_limits<std::uint64_t>::max(), 0, read));
+  CHECK(calls == 0);
  }
 }
 TEST_CASE("Coalesced canvas candidates preserve measured presentation until an actual receipt loses its key", "[live][telemetry]") {

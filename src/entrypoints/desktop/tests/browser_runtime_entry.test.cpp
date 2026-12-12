@@ -201,20 +201,23 @@ TEST_CASE("Firefox retains the instruction mapping beyond the general map prefix
  maps += target + '\n';
  mmltk::testsupport::write_text_file(fixture.path(), maps);
  const auto output = fixture.directory() / "record.json";
- for (const std::uintptr_t address : {0x80000000U, 0x80000fffU, 0x80001000U}) {
-  const auto input = FileHandle::open_readonly(fixture.path().string());
-  const ScopedFd record{::open(output.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600)};
-  REQUIRE(record.get() >= 0);
-  REQUIRE(mozilla::minimal_fault::WriteMapFooter(record.get(), input.get(), address));
-  const auto footer = mmltk::testsupport::read_text_file(output);
-  REQUIRE(footer.size() < 400U * 1024U);
-  const auto fields = nlohmann::json::parse("{\"memory_map\":\"" + footer);
-  CHECK(fields.at("memory_map") == maps.substr(0, 65536));
-  CHECK(fields.at("memory_map_complete") == false);
-  if (address < 0x80001000U)
-   CHECK(fields.at("instruction_mapping") == target);
-  else
-   CHECK(fields.at("instruction_mapping").is_null());
+ for (const std::size_t prefix : {0U, 65536U}) {
+  for (const std::uintptr_t address : {0x80000000U, 0x80000fffU, 0x80001000U}) {
+   const auto input = FileHandle::open_readonly(fixture.path().string());
+   const ScopedFd record{::open(output.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600)};
+   REQUIRE(record.get() >= 0);
+   REQUIRE(mozilla::minimal_fault::WriteMapFooter(record.get(), input.get(), address, prefix));
+   const auto footer = mmltk::testsupport::read_text_file(output);
+   REQUIRE(footer.size() < 400U * 1024U);
+   const auto fields = nlohmann::json::parse("{\"memory_map\":\"" + footer);
+   CHECK(fields.at("memory_map") == maps.substr(0, prefix));
+   if (prefix == 0) CHECK(footer.size() < 1024U);
+   CHECK(fields.at("memory_map_complete") == false);
+   if (address < 0x80001000U)
+    CHECK(fields.at("instruction_mapping") == target);
+   else
+    CHECK(fields.at("instruction_mapping").is_null());
+  }
  }
 }
 TEST_CASE("desktop pixel probes require explicit opt-in beyond lifecycle tracing", "[gui][browser-runtime][entry][pixel]") {

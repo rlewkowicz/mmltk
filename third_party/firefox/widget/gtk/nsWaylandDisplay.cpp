@@ -3,9 +3,8 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "nsWaylandDisplay.h"
+#include "WorkspacePresentationClock.h"
 #include "mozilla/layers/ImageBridgeParent.h"
-#include <time.h>
-#include <limits>
 #include "DMABufFormats.h"
 
 #include "base/message_loop.h"    // for MessageLoop
@@ -503,11 +502,10 @@ void nsWaylandDisplay::CompleteWorkspaceFeedback(WorkspaceFeedback& aEntry, uint
   auto quality = layers::WorkspacePresentationOutcome::Discarded;
   if (aPresented) {
     quality = layers::WorkspacePresentationOutcome::UnsupportedClock;
-    if (mPresentationClock == CLOCK_MONOTONIC && aNsec < 1000000000 &&
-        aSeconds <= (std::numeric_limits<uint64_t>::max() - aNsec) / 1000000000) {
-      ns = aSeconds * 1000000000 + aNsec;
+    if (const auto stamp = WorkspacePresentationTimestamp(mPresentationClock, aSeconds, aNsec)) {
+      ns = stamp->ns;
       constexpr uint32_t hardware = WP_PRESENTATION_FEEDBACK_KIND_HW_COMPLETION | WP_PRESENTATION_FEEDBACK_KIND_HW_CLOCK;
-      quality = (aFlags & hardware) == hardware ? layers::WorkspacePresentationOutcome::Presented : layers::WorkspacePresentationOutcome::Estimated;
+      quality = !stamp->estimated && (aFlags & hardware) == hardware ? layers::WorkspacePresentationOutcome::Presented : layers::WorkspacePresentationOutcome::Estimated;
     }
   }
   if (aEntry.texture) {

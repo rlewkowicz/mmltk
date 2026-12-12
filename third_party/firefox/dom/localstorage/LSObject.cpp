@@ -767,9 +767,10 @@ nsresult LSObject::EnsureDatabase() {
 
   mDatabase = LSDatabase::Get(mOrigin);
 
-
-
-
+  if (mDatabase) {
+    MOZ_ASSERT(!mDatabase->IsAllowedToClose());
+    return NS_OK;
+  }
 
   mozilla::ipc::PBackgroundChild* backgroundActor =
       mozilla::ipc::BackgroundChild::GetOrCreateForCurrentThread();

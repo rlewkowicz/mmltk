@@ -769,6 +769,10 @@ fn dismissing_presets_preserves_the_next_click_in_the_same_window_batch() {
         let (mut app, mut shell, _) = fixture(FeatureId::Train);
         shell.height = 6000.0;
         shell.click(&mut app, train::dataset::OPTIONS_ID);
+        assert!(app.workspace.train().compile_options_visible());
+        // Mount the same open disclosure at a new width so layout reaches its
+        // endpoint; this case exercises the following input batch, not animation.
+        shell.width -= 1.0;
         shell.click(&mut app, chooser);
         let target = if settings {
             status::SETTINGS_ID
@@ -2314,7 +2318,7 @@ fn annotation_traversal_reveals_each_focused_list_choice() {
                 format!("annotation.class.{i}").into(),
                 &[
                     crate::view::HORIZONTAL_SCROLL_ID,
-                    crate::view::PAGE_SCROLL_ID,
+                    "workflow.inspector.scroll",
                     annotation::CLASS_LIST_ID,
                 ],
             );
@@ -2326,7 +2330,7 @@ fn annotation_traversal_reveals_each_focused_list_choice() {
                 format!("annotation.class.{i}").into(),
                 &[
                     crate::view::HORIZONTAL_SCROLL_ID,
-                    crate::view::PAGE_SCROLL_ID,
+                    "workflow.inspector.scroll",
                     annotation::CLASS_LIST_ID,
                 ],
             );
@@ -2339,7 +2343,7 @@ fn annotation_traversal_reveals_each_focused_list_choice() {
                 format!("annotation.object.{i}").into(),
                 &[
                     crate::view::HORIZONTAL_SCROLL_ID,
-                    crate::view::PAGE_SCROLL_ID,
+                    "workflow.setup.scroll",
                     annotation::OBJECT_LIST_ID,
                 ],
             );
@@ -2376,7 +2380,17 @@ fn annotation_surface() -> Surface {
 
 pub(super) fn annotation_pointer(app: &mut App, pressed: bool) {
     let mut shell = shell();
-    shell.surface = Some(annotation_surface());
+    shell.surface = Some(crate::view_model::test_support::physical_surface(
+        crate::view_model::test_support::physical_frame(
+            crate::generated::presentation_source_session(
+                crate::generated::PresentationSourceKind::Annotation,
+            ),
+            1,
+            1,
+            640,
+            480,
+        ),
+    ));
     shell.move_to(app, crate::view::workspace::STABLE_ID);
     let event = if pressed {
         mouse::Event::ButtonPressed(mouse::Button::Left)

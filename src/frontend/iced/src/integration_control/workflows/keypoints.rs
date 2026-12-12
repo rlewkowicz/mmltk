@@ -1716,7 +1716,7 @@ impl State {
                         .nth(self.catalog_prediction_index)
                         .is_some()
                     {
-                        Stage::SelectPe
+                        Stage::OpenPresets(FeatureId::Predict)
                     } else {
                         Stage::PosePage
                     },
@@ -2335,7 +2335,15 @@ impl State {
         bounds: Rectangle,
     ) {
         if bounds.width <= 0.0 || bounds.height <= 0.0 {
-            driver.fail("Required Keypoint control is absent");
+            if stage == Stage::Overwrite {
+                // Compilation settings can be open while their animated clip
+                // still hides this row. Retry after the next presentation;
+                // the phase deadline remains armed.
+                return;
+            }
+            driver.fail(&format!(
+                "Required Keypoint control {control} is absent at {stage:?}"
+            ));
             return;
         }
         let mut input = surface::physical_bounds(bounds, driver.input_scale);

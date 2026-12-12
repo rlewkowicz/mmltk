@@ -597,11 +597,11 @@ pub(super) fn wrap<'a>(
         frame: RefCell::new(Frame::default()),
         sent: Cell::new(false),
     });
-    iced::widget::themer(
-        fixture.map(|_| crate::fluent_theme::app_theme(key >= 218)),
-        observed,
-    )
-    .into()
+    if fixture.is_some() {
+        iced::widget::themer(Some(crate::fluent_theme::app_theme(key >= 218)), observed).into()
+    } else {
+        observed
+    }
 }
 // Transparent observation boundaries preserve each child's tree and layout.
 // The checkbox's private paragraph is observed through its actual label node;

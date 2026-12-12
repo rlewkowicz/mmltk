@@ -124,7 +124,7 @@ impl shader::Primitive for Border {
                 group,
             });
         }
-        let blue = self.blue.into_linear();
+        let blue = iced::advanced::graphics::color::pack(self.blue).components();
         // Geometry and sampling share the presentation owner's dimensions.
         let values = [
             bounds.width,

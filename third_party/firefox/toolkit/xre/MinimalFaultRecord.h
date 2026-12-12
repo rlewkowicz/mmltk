@@ -110,9 +110,9 @@ class InstructionMapping final {
   bool mFound = false;
 };
 
-inline bool WriteMapFooter(int output, int maps, uintptr_t instruction) {
+inline bool WriteMapFooter(int output, int maps, uintptr_t instruction,
+                           size_t prefix = 64 * 1024) {
   InstructionMapping mapping(instruction);
-  constexpr size_t prefix = 64 * 1024;
   size_t scanned = 0;
   bool ended = false;
   for (unsigned read = 0; maps >= 0 && read < 8192; ++read) {

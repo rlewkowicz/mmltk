@@ -3168,8 +3168,16 @@ void test_native_process_selection_artifact_bounds_and_actions() {
   options.env["TEST_DEBUGGER_STATUS"] = std::to_string(status);
   EQ(inspect(plus({"--backtrace", name}, selected)).exit_code, status);
  }
- EQ(support::split(support::read_text(f.root / "debugger-args"), '\0', false),
-  Strings({"--batch", "--nx", "--quiet", "-p", std::to_string(first.pid()), "-ex", "set pagination off", "-ex", "set print thread-events off", "-ex", "thread apply all bt", "-ex", "detach"}));
+ auto expected_debugger = Strings({"--batch", "--nx", "--quiet", "-p", std::to_string(first.pid()), "-ex", "set pagination off", "-ex", "set print thread-events off", "-ex", "thread apply all bt", "-ex", "detach"});
+ EQ(support::split(support::read_text(f.root / "debugger-args"), '\0', false), expected_debugger);
+ options.env["TEST_DEBUGGER_STATUS"] = "0";
+ EQ(inspect(plus({"--backtrace", name, "--gdb-command", "catch signal SIGSEGV", "--gdb-command", "continue"}, selected)).exit_code, 0);
+ expected_debugger.insert(expected_debugger.end() - 4, {"-ex", "catch signal SIGSEGV", "-ex", "continue"});
+ EQ(support::split(support::read_text(f.root / "debugger-args"), '\0', false), expected_debugger);
+ const auto comm = support::trim(support::read_text(fs::path("/proc") / std::to_string(first.pid()) / "comm"));
+ EQ(read(name, plus(selected, {"--comm", comm})).exit_code, 0);
+ EQ(read(name, plus(selected, {"--comm", "different"})).exit_code, 2);
+ EQ(inspect({"--read-file", name, "--file", artifact.string(), "--gdb-command", "continue"}).exit_code, 2);
  EQ(inspect(plus({"--terminate", name}, selected)).exit_code, 0);
  EQ(first.wait(), -SIGTERM);
  EQ(read(name).exit_code, 0);
@@ -3701,6 +3709,8 @@ void test_tools_lock_wait_cancellation_and_failure_release() {
   admission.wait();
   EQ(::kill(tidy.pid(), SIGTERM), 0);
   EQ(tidy.wait(10), 143);
+  const auto cancellation = support::read_text(f.root / "tidy-wait.log");
+  CHECK(cancellation.find("received SIGTERM from sender_pid=" + std::to_string(::getpid()) + " signal_code=0") != std::string::npos);
  }
  EQ(f.invocations().size(), 2U);
  f.release(writer);

@@ -14,13 +14,14 @@ using support::json;
 struct Arguments {
  std::string match = ".";
  bool mangled = false;
+ bool elf_layout = false;
  int limit = 200;
  std::vector<std::string> addresses;
  std::vector<std::string> artifacts;
 };
 void usage(std::ostream& stream, const std::string& program) {
  stream << "usage: " << program << " [-h] [--match MATCH] [--mangled] [--limit LIMIT]\n"
-        << "       [--address ADDRESS] artifacts [artifacts ...]\n";
+        << "       [--address ADDRESS] [--elf-layout] artifacts [artifacts ...]\n";
 }
 [[noreturn]] void argument_error(const std::string& program, const std::string& message) {
  usage(std::cerr, program);
@@ -43,7 +44,7 @@ Arguments parse(int argc, char** argv, const std::string& program) {
   std::string name = option.substr(0, equals);
   if (name.starts_with("--")) {
    std::vector<std::string> matches;
-   for (const std::string candidate : {"--help", "--match", "--mangled", "--limit", "--address"})
+   for (const std::string candidate : {"--help", "--match", "--mangled", "--limit", "--address", "--elf-layout"})
     if (candidate.starts_with(name)) matches.push_back(candidate);
    if (matches.size() == 1)
     name = matches.front();
@@ -59,12 +60,16 @@ Arguments parse(int argc, char** argv, const std::string& program) {
              << "  --match MATCH      Regular expression over demangled symbol records\n"
              << "  --mangled          Keep mangled names for linker tracing\n"
              << "  --limit LIMIT      Maximum emitted symbol records\n"
-             << "  --address ADDRESS  Resolve a hexadecimal address in one ELF artifact; repeatable\n";
+             << "  --address ADDRESS  Resolve a hexadecimal address in one ELF artifact; repeatable\n"
+             << "  --elf-layout       Report ELF load segments and build identity\n";
    throw support::ToolError("", 0);
   }
-  if (name == "--mangled") {
-   if (equals != std::string::npos) argument_error(program, "argument --mangled: ignored explicit argument");
-   args.mangled = true;
+  if (name == "--mangled" || name == "--elf-layout") {
+   if (equals != std::string::npos) argument_error(program, "argument " + name + ": ignored explicit argument");
+   if (name == "--mangled")
+    args.mangled = true;
+   else
+    args.elf_layout = true;
    continue;
   }
   if (name != "--match" && name != "--limit" && name != "--address") argument_error(program, "unrecognized arguments: " + option);
@@ -104,8 +109,8 @@ Arguments parse(int argc, char** argv, const std::string& program) {
  }
  if (args.artifacts.empty()) argument_error(program, "the following arguments are required: artifacts");
  if (args.limit < 1 || args.limit > 10000) argument_error(program, "--limit must be between 1 and 10000");
- if (!args.addresses.empty() && (args.artifacts.size() != 1 || args.addresses.size() > static_cast<std::size_t>(args.limit)))
-  argument_error(program, "--address requires one artifact and at most --limit addresses");
+ if ((!args.addresses.empty() || args.elf_layout) && (args.artifacts.size() != 1 || args.addresses.size() > static_cast<std::size_t>(args.limit)))
+  argument_error(program, "ELF inspection requires one artifact and at most --limit addresses");
  for (std::string_view address : args.addresses) {
   if (address.starts_with("0x")) address.remove_prefix(2);
   if (address.empty() || address.find_first_not_of("0123456789abcdefABCDEF") != std::string_view::npos) argument_error(program, "--address requires hexadecimal addresses");
@@ -185,7 +190,7 @@ int diagnose(const Arguments& args, Pattern& pattern, const std::string& program
  for (const auto& artifact : args.artifacts) {
   const auto path = fs::canonical(fs::path("/workspace") / artifact);
   if ((!within(path, "/workspace") && !within(path, "/opt")) || !fs::is_regular_file(path)) argument_error(program, "expected a repository or installed /opt file: " + artifact);
-  if (!args.addresses.empty()) {
+  if (!args.addresses.empty() || args.elf_layout) {
    std::ifstream input(path, std::ios::binary);
    if (!input) throw support::ToolError("cannot read " + path.string());
    char magic[4]{};
@@ -193,11 +198,21 @@ int diagnose(const Arguments& args, Pattern& pattern, const std::string& program
    if (input.gcount() != 4 || std::string_view(magic, 4) !=
                                "\x7f"
                                "ELF")
-    argument_error(program, "expected an ELF artifact for --address: " + artifact);
+    argument_error(program, "expected an ELF artifact: " + artifact);
   } else if (path.extension() != ".a" && path.extension() != ".o") {
    argument_error(program, "expected an .a or .o file: " + artifact);
   }
   paths.push_back(path.string());
+ }
+ if (args.elf_layout) {
+  support::RunOptions options;
+  options.timeout = std::chrono::seconds(110);
+  const auto result = support::capture({"readelf", "--program-headers", "--notes", "--wide", paths.front()}, options);
+  if (result.exec_errno) throw support::ToolError(support::trim(result.err));
+  if (result.timed_out) throw support::ToolError("readelf timed out after 110 seconds");
+  emit({{"owner", "native-symbols"}, {"event", "elf-layout"}, {"artifact", paths.front()}, {"message", result.out}});
+  std::cerr << result.err;
+  if (python_status(result) || args.addresses.empty()) return python_status(result);
  }
  if (!args.addresses.empty()) {
   std::vector<std::string> command{"addr2line", "-C", "-f", "-p", "-e", paths.front()};

@@ -207,7 +207,10 @@ impl Component {
         let surface = prediction.as_ref().map(|(surface, _)| *surface).or(surface);
         let labels = prediction.map_or(
             crate::presentation_surface::labels::Source::Hidden,
-            |(_, prediction)| crate::presentation_surface::labels::Source::Prediction(prediction),
+            |(_, prediction)| crate::presentation_surface::labels::Source::Prediction {
+                content: prediction,
+                continuous: true,
+            },
         );
         let workspace = crate::view::workflow::workspace(
             surface,

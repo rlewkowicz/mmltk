@@ -81,7 +81,9 @@ pub fn log_formatter(mark: Tick, base: f64) -> String {
 /// A default tick producer that generates tick positions with appropriate spacing.
 pub fn default_tick_producer(min: f64, max: f64, size_pixels: f64) -> Vec<Tick> {
     const GRID_TARGET_LINES: f64 = 20.0;
-    const GRID_TARGET_SPACING_PX: f64 = 15.0;
+    // Axis ticks also carry numeric labels; leave room for the text and a gap
+    // when several plots share a narrow workspace.
+    const GRID_TARGET_SPACING_PX: f64 = 40.0;
     const GRID_MAJOR_INTERVAL: i64 = 10;
     const GRID_MINOR_INTERVAL: i64 = 5;
 

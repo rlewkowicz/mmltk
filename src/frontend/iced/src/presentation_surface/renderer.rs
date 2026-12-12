@@ -374,6 +374,7 @@ fn retain_capacity_sample(read: &std::sync::Arc<SampleRead>) {
             return;
         }
         if let Some(slot) = slots.iter_mut().find(|slot| slot.is_none()) {
+            trace_frame("capacity_retained", read.0);
             *slot = Some(read.clone());
         }
     });
@@ -393,6 +394,7 @@ pub(crate) fn begin_capacity_acceptance() -> bool {
     let Some(read) = read else {
         return false;
     };
+    trace_frame("capacity_initial", read.0);
     CAPACITY_ACCEPTANCE.with(|owner| *owner.borrow_mut() = Some([Some(read), None]));
     true
 }

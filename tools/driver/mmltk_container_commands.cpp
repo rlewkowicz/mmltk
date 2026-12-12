@@ -304,13 +304,16 @@ Read-only process snapshots for running wrapper containers owned by this reposit
 Shows process names, elapsed/CPU time, CPU/memory use, state and wait channel; omits arguments and environment.
 Default snapshots do not alter containers; each daemon query has a 15-second deadline.
 --backtrace briefly attaches GDB to one exact native executable, prints thread stacks, and detaches.
+--gdb-command COMMAND adds an ordered GDB command before the stacks; repeatable, with the same 35-second attach limit.
 --read-file prints an escaped, bounded retained artifact from that process container; maximum 4 MiB.
 --pid selects one container PID when the exact executable has several workers.
+--comm NAME additionally matches the Linux process name (at most 15 bytes); Firefox is also an accepted executable.
 --terminate sends SIGTERM to that exact executable so a stuck test can fail and the suite can continue.
 )MMLTK";
  inline const std::string symbols_help = R"MMLTK(Usage: ./mmltk --diagnose-native-symbols [--match REGEX] [--limit N] [--address HEX ...] ARTIFACT...
 Inspect repository-relative or installed /opt dependency .a/.o files with the existing development image GCC nm.
 Repeat --address HEX with one ELF artifact to resolve crash addresses using addr2line.
+--elf-layout reports ELF load segments and build identity for runtime-address translation.
 Read-only JSONL, no builds, pulls, network, or GPU execution; 120-second deadline.
 )MMLTK";
  inline const std::string link_help = R"MMLTK(Usage: ./mmltk --diagnose-native-link [--graph release|analysis] [--no-save-temps] [--linker-directory DIR] [--trace-symbol SYMBOL] TARGET

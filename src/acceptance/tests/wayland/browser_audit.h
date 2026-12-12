@@ -172,6 +172,7 @@ struct BrowserAudit final {
  std::array<Bounds, 6> model_parts;
  Bounds settings_modal;
  Bounds settings_footer;
+ Bounds settings_preferences;
  Bounds settings_reset;
  Bounds settings_close;
  Bounds settings_appearance;

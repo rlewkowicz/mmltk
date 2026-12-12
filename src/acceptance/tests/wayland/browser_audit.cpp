@@ -1071,6 +1071,8 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
    settings_modal = bounds;
   else if (control == SETTINGS_FOOTER)
    settings_footer = bounds;
+  else if (control == "settings.preferences.scroll")
+   settings_preferences = bounds;
   else if (control == SETTINGS_RESET)
    settings_reset = bounds;
   else if (control == SETTINGS_CLOSE)
@@ -1700,7 +1702,8 @@ auto BrowserAudit::consume(const nlohmann::json& record) -> void {
   else
    annotation_capabilities.insert(record.value("detail", ""));
  } else if (event == "integration.annotation_tail") {
-  if (scalar(record, "a") >= 32U && numeric(record, "b") > 0.0 && numeric(record, "c") >= -0.01 && numeric(record, "d") >= -0.01)
+  // Iced rounds scroll offsets to the nearest logical pixel.
+  if (scalar(record, "a") >= 32U && numeric(record, "b") > 0.0 && numeric(record, "c") >= -0.5 && numeric(record, "d") >= -0.5)
    annotation_tails[record.value("detail", "")].emplace(record.value("control", ""), scalar(record, "a"));
  } else if (event == "integration.annotation_reachable") {
   if (numeric(record, "a") >= -1.0 && numeric(record, "b") >= -1.0 && numeric(record, "c") > 0.0 && numeric(record, "d") > 0.0)
@@ -2172,7 +2175,10 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
  const bool settings_composition = settings_modal.valid() && std::abs(settings_modal.width - 520.0) < 0.01 && settings_footer.valid() && settings_appearance.valid() && settings_typography.valid() &&
                                    settings_show_fps.valid() && settings_environment.valid() && settings_appearance.y < settings_typography.y && settings_show_fps.y >= settings_appearance.y - 1.0 &&
                                    settings_show_fps.y + settings_show_fps.height <= settings_appearance.y + settings_appearance.height + 1.0 && settings_typography.y < settings_environment.y &&
-                                   settings_environment.y < settings_footer.y && settings_reset.valid() && settings_close.valid() && settings_reset.x < settings_close.x &&
+                                   settings_modal.contains(settings_preferences) && settings_modal.contains(settings_footer) &&
+                                   settings_preferences.y + settings_preferences.height <= settings_footer.y && settings_preferences.contains_horizontally(settings_appearance) &&
+                                   settings_preferences.contains_horizontally(settings_typography) && settings_preferences.contains_horizontally(settings_environment) &&
+                                   settings_reset.valid() && settings_close.valid() && settings_reset.x < settings_close.x &&
                                    settings_reset.y >= settings_footer.y - 1.0 && settings_close.y >= settings_footer.y - 1.0 && settings_footer.contains_horizontally(settings_reset) &&
                                    settings_footer.contains_horizontally(settings_close);
  const bool settings_numeric_alignment = [&] {
@@ -2519,7 +2525,8 @@ bool BrowserAudit::workflow_gpus_complete() const {
     if (selected_precision == workflow_precision_selected.end() ||
         (selected_precision->second != std::set<std::string>{"fp32", "fp16", "bf16"} && selected_precision->second != std::set<std::string>{"artifact"}))
      return false;
-    double previous_bottom = b.y;
+    const std::size_t columns = stage == "narrow" ? 1U : 2U;
+    std::vector<Bounds> radios;
     for (const auto* precision : {"fp32", "fp16", "bf16"}) {
      const auto control = workflow_gpu_layout.find({stage, name + ".precision." + precision});
      if (control == workflow_gpu_layout.end()) return false;
@@ -2528,8 +2535,16 @@ bool BrowserAudit::workflow_gpus_complete() const {
      const auto focus = workflow_precision_focus.find(id);
      if (focus == workflow_precision_focus.end() || focus->second != editable || (editable && !workflow_keyboard.contains(id))) return false;
      const auto radio = bounds(control->second);
-     if (!radio.valid() || !b.contains_horizontally(radio) || radio.y < previous_bottom || radio.y + radio.height > b.y + b.height) return false;
-     previous_bottom = radio.y + radio.height;
+     if (!b.contains(radio)) return false;
+     if (!radios.empty()) {
+      const auto& previous = radios.back();
+      if (radios.size() % columns != 0U) {
+       if (std::abs(radio.y - previous.y) > 1.0 || std::abs(radio.width - previous.width) > 1.0 || radio.x < previous.x + previous.width + 5.0) return false;
+      } else if (std::abs(radio.x - radios.front().x) > 1.0 || radio.y < previous.y + previous.height + 5.0) {
+       return false;
+      }
+     }
+     radios.push_back(radio);
     }
    }
   }

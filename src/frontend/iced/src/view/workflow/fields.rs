@@ -367,7 +367,8 @@ mod tests {
             .push(labeled_field("Epochs", text_input("", "80").into()))
             .push(labeled_field("Training lanes", text_input("", "2").into()))
             .into();
-        let mut tree = widget::Tree::new(&form);
+        let mut tree = widget::Tree::empty();
+        tree.diff(&mut form);
         let bounds = layout::Limits::new(iced::Size::ZERO, iced::Size::new(270.0, 800.0));
         let node = form.as_widget_mut().layout(&mut tree, &renderer, &bounds);
         let cells = node.children();

@@ -616,7 +616,7 @@ impl State {
                 );
                 let tool_style = if ui.editor.tool == crate::generated::AnnotationTool::ColorSample
                 {
-                    crate::fluent_theme::button_primary
+                    crate::fluent_theme::button_selected
                 } else {
                     crate::fluent_theme::button_secondary
                 };

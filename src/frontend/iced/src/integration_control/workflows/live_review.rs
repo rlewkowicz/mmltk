@@ -2202,10 +2202,17 @@ impl State {
                 points[2 * n + 1] = point.y;
             }
             points
+        } else if let Some(fraction) = self.fraction {
+            // Press inside the track and drag to its exact endpoint. A click
+            // inset by one pixel rounds to 0.99 on a narrow confidence slider.
+            [
+                input.center_x(),
+                input.center_y(),
+                input.x + fraction * input.width,
+                input.center_y(),
+            ]
         } else {
-            let x = if let Some(fraction) = self.fraction {
-                input.x + fraction * (input.width - 1.0)
-            } else if matches!(
+            let x = if matches!(
                 id,
                 "live.boxes"
                     | "live.labels"

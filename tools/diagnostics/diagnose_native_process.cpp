@@ -25,13 +25,15 @@ std::string repr(std::string_view data, bool bytes = false) { return (bytes ? "b
 }
 void usage(std::ostream& output, const std::string& program) {
  const std::string prefix = "usage: " + program + " ";
- output << prefix << "[-h] (--backtrace | --terminate | --read-file)\n" << std::string(prefix.size(), ' ') << "[--pid PID] [--file FILE] executable\n";
+ output << prefix << "[-h] (--backtrace | --terminate | --read-file)\n" << std::string(prefix.size(), ' ') << "[--pid PID] [--comm NAME] [--file FILE] [--gdb-command COMMAND] executable\n";
 }
 enum class Action { none, backtrace, terminate, read_file };
 struct Arguments {
  Action action = Action::none;
  std::string executable;
  std::optional<std::string> pid;
+ std::optional<std::string> comm;
+ std::vector<std::string> debugger_commands;
  std::optional<fs::path> file;
 };
 // Keep arbitrary-size integer selectors as normalized decimal text: selectors
@@ -47,7 +49,7 @@ std::optional<Arguments> parse(int argc, char** argv, const std::string& program
  bool have_executable = false;
  std::vector<std::string> extras;
  std::string action_name;
- const std::array<std::string_view, 6> options{"--help", "--backtrace", "--terminate", "--read-file", "--pid", "--file"};
+ const std::array<std::string_view, 8> options{"--help", "--backtrace", "--terminate", "--read-file", "--pid", "--file", "--comm", "--gdb-command"};
  for (int index = 1; index < argc; ++index) {
   const std::string item(argv[index]);
   if (!positional_only && item == "--") {
@@ -75,7 +77,7 @@ std::optional<Arguments> parse(int argc, char** argv, const std::string& program
     continue;
    }
    option = matches[0];
-   if (option == "--pid" || option == "--file") {
+   if (option == "--pid" || option == "--file" || option == "--comm" || option == "--gdb-command") {
     std::string value;
     if (equals != item.npos)
      value = item.substr(equals + 1);
@@ -88,6 +90,10 @@ std::optional<Arguments> parse(int argc, char** argv, const std::string& program
     }
     if (option == "--pid")
      args.pid = integer(value);
+    else if (option == "--comm")
+     args.comm = value;
+    else if (option == "--gdb-command")
+     args.debugger_commands.push_back(value);
     else
      args.file = support::lexical_path(value);
     continue;
@@ -100,6 +106,8 @@ std::optional<Arguments> parse(int argc, char** argv, const std::string& program
               << "  -h, --help   show this help message and exit\n"
               << "  --backtrace\n  --terminate\n  --read-file\n"
               << "  --pid PID    select a container PID when an executable has several workers\n"
+              << "  --comm NAME  match the exact Linux process name (at most 15 bytes)\n"
+              << "  --gdb-command COMMAND  repeatable command before stack collection; backtrace only\n"
               << "  --file FILE  absolute container path of a retained diagnostic artifact\n";
     return std::nullopt;
    }
@@ -123,12 +131,16 @@ std::optional<Arguments> parse(int argc, char** argv, const std::string& program
  }
  if ((args.action == Action::read_file) != args.file.has_value()) throw support::ToolError("--read-file requires --file; other actions do not accept --file", 2);
  if (args.file && !args.file->is_absolute()) throw support::ToolError("--file must be an absolute container path", 2);
+ if (!args.debugger_commands.empty() && args.action != Action::backtrace) throw support::ToolError("--gdb-command requires --backtrace", 2);
+ if (args.comm && (args.comm->empty() || args.comm->size() > 15)) throw support::ToolError("--comm requires 1 to 15 bytes", 2);
  return args;
 }
-int backtrace(pid_t pid) {
- const std::vector<std::string> command{
-  "gdb", "--batch", "--nx", "--quiet", "-p", std::to_string(pid), "-ex", "set pagination off", "-ex", "set print thread-events off", "-ex", "thread apply all bt", "-ex", "detach"
+int backtrace(pid_t pid, const std::vector<std::string>& commands) {
+ std::vector<std::string> command{
+  "gdb", "--batch", "--nx", "--quiet", "-p", std::to_string(pid), "-ex", "set pagination off", "-ex", "set print thread-events off"
  };
+ for (const auto& instruction : commands) { command.insert(command.end(), {"-ex", instruction}); }
+ command.insert(command.end(), {"-ex", "thread apply all bt", "-ex", "detach"});
  auto pointers = support::detail::argument_pointers(command);
  pid_t child = -1;
  const int error = ::posix_spawnp(&child, pointers[0], nullptr, nullptr, pointers.data(), ::environ);
@@ -180,7 +192,13 @@ int diagnose(const Arguments& args) {
    if (error.value() == ENOENT || error.value() == EACCES || error.value() == EPERM || error.value() == ESRCH) continue;
    os_error(error.value(), (entry.path() / "exe").string());
   }
-  if (executable.filename() == args.executable && (!args.pid || name == *args.pid)) matches.push_back(static_cast<pid_t>(std::stol(name)));
+  if (executable.filename() != args.executable || (args.pid && name != *args.pid)) continue;
+  if (args.comm) {
+   std::ifstream stream(entry.path() / "comm");
+   std::string comm;
+   if (!std::getline(stream, comm) || comm != *args.comm) continue;
+  }
+  matches.push_back(static_cast<pid_t>(std::stol(name)));
  }
  if (matches.size() != 1) {
   std::string list = "[";
@@ -216,7 +234,7 @@ int diagnose(const Arguments& args) {
   if (::syscall(SYS_pidfd_send_signal, process.get(), SIGTERM, nullptr, 0) < 0) os_error(errno);
   return 0;
  }
- return backtrace(pid);
+ return backtrace(pid, args.debugger_commands);
 }
 }  // namespace
 export int mmltk_tool_diagnose_native_process(int argc, char** argv) {

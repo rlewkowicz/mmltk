@@ -43,17 +43,23 @@ struct Signal {
  int number;
 };
 volatile sig_atomic_t pending_signal = 0;
+volatile sig_atomic_t pending_signal_sender = 0;
+volatile sig_atomic_t pending_signal_code = 0;
 volatile sig_atomic_t force_signal = 0;
 volatile sig_atomic_t cancelling = 0;
-void on_signal(int number) {
+void on_signal(int number, siginfo_t* info, void*) {
  if (cancelling || pending_signal) {
   force_signal = number;
- } else
+ } else {
+  pending_signal_sender = info && info->si_code <= 0 ? info->si_pid : 0;
+  pending_signal_code = info ? info->si_code : 0;
   pending_signal = number;
+ }
 }
 void install_signals() {
  struct sigaction action{};
- action.sa_handler = on_signal;
+ action.sa_sigaction = on_signal;
+ action.sa_flags = SA_SIGINFO;
  sigemptyset(&action.sa_mask);
  for (int number : {SIGHUP, SIGINT, SIGQUIT, SIGABRT, SIGPIPE, SIGTERM, SIGUSR1, SIGUSR2}) sigaction(number, &action, nullptr);
 }
@@ -2115,7 +2121,7 @@ class Wrapper {
    action = arguments[0];
    executable = arguments[1];
    require(action == "--backtrace" || action == "--terminate" || action == "--read-file", "unknown process diagnostic action '" + action + "'");
-   require(executable == "mmltk" || matches(executable, "mmltk[_-][A-Za-z0-9_-]+"), "expected an exact mmltk native executable name");
+   require(executable == "mmltk" || executable == "firefox" || matches(executable, "mmltk[_-][A-Za-z0-9_-]+"), "expected an exact mmltk or Firefox executable name");
    for (std::size_t i = 2; i < arguments.size(); i += 2) {
     require(i + 1 < arguments.size(), "process diagnostic option requires a value");
     const auto& option = arguments[i];
@@ -2124,6 +2130,10 @@ class Wrapper {
      require(matches(value, "[1-9][0-9]*"), "expected a positive container PID");
     else if (option == "--file")
      require(action == "--read-file" && starts(value, "/"), "--file requires --read-file and an absolute container path");
+    else if (option == "--comm")
+     require(!value.empty() && value.size() <= 15, "--comm requires an exact Linux process name of at most 15 bytes");
+    else if (option == "--gdb-command")
+     require(action == "--backtrace", "--gdb-command requires --backtrace");
     else
      die("unknown process diagnostic option '" + option + "'");
     append(selector, {option, value});
@@ -3574,7 +3584,9 @@ public:
  }
  int cancel(int signal_number) {
   cancelling = 1;
-  if (signal_number == SIGTERM) log("wrapper pid=" + std::to_string(getpid()) + " received SIGTERM; cancelling " + mode + " with status 143");
+  if (signal_number == SIGTERM)
+   log("wrapper pid=" + std::to_string(getpid()) + " received SIGTERM from sender_pid=" + std::to_string(pending_signal_sender) + " signal_code=" + std::to_string(pending_signal_code) +
+       "; cancelling " + mode + " with status 143");
   try {
    if (headless_active) run(timeout({"docker", "stop", "--time", "22", test_run_container}, 25), {.quiet = true});
    if (gui && cleanup_armed)
