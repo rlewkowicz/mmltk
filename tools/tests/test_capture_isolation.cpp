@@ -1,10 +1,17 @@
 module;
+#include "src/common/system/capture_placement_protocol.h"
 #include "src/common/system/cpu_partition.h"
 #include <nlohmann/json.hpp>
 #include <sys/socket.h>
 #include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/ptrace.h>
+#include <sys/syscall.h>
+#include <sys/inotify.h>
 #include <sched.h>
+#include <poll.h>
+#include <pthread.h>
+#include <cerrno>
 #include <sys/resource.h>
 #include <sys/un.h>
 #include <sys/stat.h>
@@ -101,12 +108,32 @@ void disconnected_device() {
 namespace fs=std::filesystem;
 namespace rt=tools::capture_rt;
 using mmltk::common::io::ScopedFd;
+void await_fixture_event(int fd,const char* description) {
+ pollfd event{fd,POLLIN,0};
+ int result;
+ do {result=::poll(&event,1,10000);} while(result<0 && errno==EINTR);
+ require(result==1,description,__LINE__);
+}
+void ready_gate(const fs::path& path,bool signal) {
+ ScopedFd fd(::open(path.c_str(),O_RDWR|O_CLOEXEC|O_NONBLOCK));
+ require(fd.get()>=0,"open fixture verification gate",__LINE__);
+ if(signal) require(::write(fd.get(),"1",1)==1,"signal fixture verification gate",__LINE__);
+ else {
+  await_fixture_event(fd.get(),"wait for synchronized verification");
+  char byte{};
+  require(::read(fd.get(),&byte,1)==1 && byte=='1',"observe synchronized fixture verification",__LINE__);
+ }
+}
 struct FixturePartition {
  fs::path leaf;
  bool restored=false;
  sys::CaptureHostSettings controls;
  fs::path path() const{return leaf;}
  void inspect() const {
+  if(fs::remove(leaf/"gate-ready")) {
+   ready_gate(leaf/"checking-ready",true);
+   ready_gate(leaf/"continue-ready",false);
+  }
   if(sys::read_kernel_value(leaf/"cpuset.cpus.partition")!="isolated") throw std::runtime_error("fixture partition invalidated");
  }
  fs::path membership(const fs::path& task) const {
@@ -128,7 +155,7 @@ struct FixturePartition {
 struct FixturePolicy {
  // The unprivileged suite observes real scheduling, affinity, locked pages,
  // pidfds and /proc. The packaged admission fixture requires actual SCHED_RR.
- static constexpr int worker_scheduler=SCHED_OTHER,worker_priority=0;
+ static constexpr sys::CaptureWorkerScheduling scheduling{SCHED_OTHER,0};
  fs::path dir;
  sys::CaptureHostSettings host,device;
  tools::json facts=tools::json::object();
@@ -149,17 +176,26 @@ struct FixturePolicy {
 };
 struct FixtureWorker {
  ScopedFd socket;
+ sys::CaptureLeaderExitWatch leader_exit;
  sys::CapturePlacementRequest request{};
  sys::CapturePacketDescriptors migration;
  int cpu=-1;
- explicit FixtureWorker(sys::CaptureWorkerRole role,int camera) {
+ static ScopedFd connect_registration() {
   sockaddr_un address{.sun_family=AF_UNIX};
   auto name=tools::env(sys::capture_endpoint_variable);
   require(!name.empty() && name.size()<sizeof(address.sun_path)-1,"fixture supervisor endpoint",__LINE__);
   std::memcpy(address.sun_path+1,name.data(),name.size());
-  socket.reset(::socket(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0));
-  require(::connect(socket.get(),reinterpret_cast<sockaddr*>(&address),offsetof(sockaddr_un,sun_path)+1+name.size())==0,"connect production supervisor",__LINE__);
+  ScopedFd connection(::socket(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0));
+  require(::connect(connection.get(),reinterpret_cast<sockaddr*>(&address),offsetof(sockaddr_un,sun_path)+1+name.size())==0,"connect production supervisor",__LINE__);
+  return connection;
+ }
+ explicit FixtureWorker(sys::CaptureWorkerRole role,int camera,std::function<void()> granted={}) : socket(connect_registration()),leader_exit(socket.get()) {
   request.role=role;request.node=0;request.tid=::gettid();request.camera_fd=camera;
+  if(role==sys::CaptureWorkerRole::Readiness) {
+   auto watch=sys::request_capture_process_watch(socket.get());
+   if(granted) granted();
+   sys::start_capture_process_watch(std::move(watch));
+  }
   const auto reply=exchange({},migration);
   if(reply.cpu<0) throw std::runtime_error(reply.error.data());
   cpu=reply.cpu;
@@ -172,7 +208,7 @@ struct FixtureWorker {
   require(sys::receive_capture_packet(socket.get(),std::as_writable_bytes(std::span(&reply,1)),received)==sizeof(reply),"receive admission result",__LINE__);
   return reply;
  }
- void ready(const fs::path& dir) {
+ void ready(const fs::path& dir,std::string_view expected_refusal={}) {
   cpu_set_t mask;CPU_ZERO(&mask);CPU_SET(cpu,&mask);
   require(::sched_setaffinity(0,sizeof(mask),&mask)==0,"pin real fixture worker",__LINE__);
   require(::mlock(&request,sizeof(request))==0,"lock fixture worker storage",__LINE__);
@@ -180,20 +216,277 @@ struct FixtureWorker {
   request.operation=sys::CapturePlacementOperation::Ready;request.locked_bytes=sizeof(request);
   sys::CapturePacketDescriptors received;
   const auto reply=exchange({},received);
-  require(reply.cpu==cpu,reply.error.data(),__LINE__);
+  if(expected_refusal.empty()) require(reply.cpu==cpu,reply.error.data(),__LINE__);
+  else require(reply.cpu<0 && std::string_view(reply.error.data()).contains(expected_refusal),"late Ready refused by stream owner",__LINE__);
  }
  void refused_ready() {
   request.operation=sys::CapturePlacementOperation::Ready;request.locked_bytes=1;
   sys::CapturePacketDescriptors received;
   require(exchange({},received).cpu<0,"failed actual membership verification",__LINE__);
  }
+ void retire_stream() {
+  request.operation=sys::CapturePlacementOperation::RetireStream;
+  sys::CapturePacketDescriptors received;
+  require(exchange({},received).cpu==cpu,"readiness retired the streaming reference",__LINE__);
+ }
  void leave() {
   sys::migrate_current_capture_thread(migration.files[1].get());
   request.operation=sys::CapturePlacementOperation::Leave;
   sys::CapturePacketDescriptors received;
   require(exchange({},received).cpu>=0,"original membership acknowledged",__LINE__);
+  leader_exit.disarm();
+ }
+ void disconnect() {
+  leader_exit.disarm();
+  socket.reset();
  }
 };
+// Keep the registered worker's socket open in another thread. EOF then
+// witnesses the supervisor acting on the thread pidfd alone.
+void await_registration_release(const ScopedFd& held) {
+ await_fixture_event(held.get(),"wait for supervisor registration release");
+ char byte{};
+ require(::recv(held.get(),&byte,1,MSG_DONTWAIT)==0,"supervisor closed dead thread registration",__LINE__);
+}
+void retain_stream_custody(const fs::path& dir,int camera) {
+ const int result=::flock(camera,LOCK_EX|LOCK_NB);
+ require(result<0 && errno==EWOULDBLOCK && sys::read_kernel_value(dir/"power")=="on","remaining registration retains stream and device policy",__LINE__);
+}
+void witness_released_device(const fs::path& dir,int camera) {
+ ScopedFd changed(::inotify_init1(IN_CLOEXEC));
+ require(changed.get()>=0 && ::inotify_add_watch(changed.get(),(dir/"power").c_str(),IN_CLOSE_WRITE)>=0,"watch device policy release",__LINE__);
+ while(sys::read_kernel_value(dir/"power")!="auto") {
+  await_fixture_event(changed.get(),"device policy released after remaining participants");
+  alignas(inotify_event) std::array<char,512> changes{};
+  require(::read(changed.get(),changes.data(),changes.size())>0,"receive device release notification",__LINE__);
+ }
+ require(::flock(camera,LOCK_EX|LOCK_NB)==0,"last registration released stream and restored device policy",__LINE__);
+ require(::flock(camera,LOCK_UN)==0,"release independent stream witness",__LINE__);
+}
+void pending_owner(const fs::path& dir,int camera,std::string_view scenario) {
+ const bool retire=scenario=="retire-pending", close=scenario=="close-pending";
+ const auto leaf=dir/"workers";
+ std::array<ScopedFd,2> gates;
+ if(close) {
+  unsigned i=0;
+  for(const auto name:{"checking-ready","continue-ready"}) {
+   require(::mkfifo((leaf/name).c_str(),0600)==0,"create synchronized admission fixture gate",__LINE__);
+   gates[i].reset(::open((leaf/name).c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC));
+   require(gates[i++].get()>=0,"retain fixture gate across event handoff",__LINE__);
+  }
+ }
+ std::promise<void> entered,retired;
+ auto owner_entered=entered.get_future(),owner_retired=retired.get_future();
+ std::future<ScopedFd> owner;
+ // On exceptional exit these producers go out of scope before the joining
+ // future, releasing a participant waiting for the next protocol step.
+ std::promise<void> writer_entered,writer_left;
+ owner=std::async(std::launch::async,[&,notify_enter=std::move(entered),notify_retire=std::move(retired),
+     installed=writer_entered.get_future(),finished=writer_left.get_future()]() mutable {
+  auto enter=std::move(notify_enter),release=std::move(notify_retire);
+  FixtureWorker readiness(sys::CaptureWorkerRole::Readiness,camera);
+  if(retire) readiness.ready(dir);
+  enter.set_value();
+  installed.get();
+  if(retire) {
+   readiness.retire_stream();
+   release.set_value();
+   finished.get();
+   readiness.leave();
+  } else if(close) {
+   ready_gate(leaf/"checking-ready",false);
+   sys::migrate_current_capture_thread(readiness.migration.files[1].get());
+   readiness.disconnect();
+   ready_gate(leaf/"continue-ready",true);
+   finished.get();
+  }
+  return std::move(readiness.socket);
+ });
+ owner_entered.get();
+ FixtureWorker pending(sys::CaptureWorkerRole::Writer0,camera);
+ if(close) tools::write_text(leaf/"gate-ready","arm");
+ writer_entered.set_value();
+ ScopedFd held;
+ if(retire) {
+  owner_retired.get();
+  require(::flock(camera,LOCK_EX|LOCK_NB)==0 && sys::read_kernel_value(dir/"power")=="on","RetireStream released file before pending writer and owner leave",__LINE__);
+  require(::flock(camera,LOCK_UN)==0,"release retirement witness",__LINE__);
+ } else if(!close) {
+  held=owner.get();
+  await_registration_release(held);
+  retain_stream_custody(dir,camera);
+ }
+ pending.ready(dir,"no longer accepts ready");
+ if(close) retain_stream_custody(dir,camera);
+ tools::testing::throws([&]{FixtureWorker next(sys::CaptureWorkerRole::Readiness,camera);},"no longer accepts");
+ pending.leave();
+ writer_left.set_value();
+ if(retire || close) held=owner.get();
+ witness_released_device(dir,camera);
+}
+int wait_for_fixture_child(pid_t child,int options=0) {
+ int status{},result;
+ do {result=::waitpid(child,&status,options);} while(result<0 && errno==EINTR);
+ require(result==child,"observe enrolled descendant",__LINE__);
+ return status;
+}
+void restart_with_held_responder(const fs::path& dir,int camera,int channel) {
+ FixtureWorker first(sys::CaptureWorkerRole::Readiness,camera);
+ first.ready(dir);
+ int responder=-1;
+ for(const auto& entry:fs::directory_iterator("/proc/self/task")) {
+  const int tid=std::stoi(entry.path().filename().string());
+  if(tid!=::gettid()) {
+   require(responder<0,"one enrolled housekeeping responder",__LINE__);
+   responder=tid;
+  }
+ }
+ require(responder>0 && ::send(channel,&responder,sizeof(responder),MSG_NOSIGNAL)==sizeof(responder),"identify outgoing responder",__LINE__);
+ char armed{};
+ require(::recv(channel,&armed,1,0)==1,"parent armed responder exit-stop",__LINE__);
+ first.retire_stream();first.leave();
+ FixtureWorker next(sys::CaptureWorkerRole::Readiness,camera,[] {
+  require(::ptrace(PTRACE_TRACEME,0,nullptr,nullptr)==0,"trace restart after the next watch grant",__LINE__);
+  ::raise(SIGSTOP);
+ });
+ next.ready(dir);next.retire_stream();next.leave();
+}
+void release_held_responder(pid_t child,int channel) {
+ int responder=-1;
+ require(::recv(channel,&responder,sizeof(responder),0)==sizeof(responder) && responder>0,"receive exact responder TID",__LINE__);
+ require(::ptrace(PTRACE_SEIZE,responder,nullptr,PTRACE_O_TRACEEXIT|PTRACE_O_EXITKILL)==0,"hold outgoing responder in kernel exit",__LINE__);
+ require(::send(channel,"1",1,MSG_NOSIGNAL)==1,"permit immediate stream restart",__LINE__);
+ const auto held=wait_for_fixture_child(responder,__WALL);
+ require(WIFSTOPPED(held) && (held>>16)==PTRACE_EVENT_EXIT,"outgoing responder held before physical thread retirement",__LINE__);
+ const auto armed=wait_for_fixture_child(child);
+ require(WIFSTOPPED(armed) && WSTOPSIG(armed)==SIGSTOP,"replacement received its own supervisor grant",__LINE__);
+ require(::ptrace(PTRACE_SETOPTIONS,child,nullptr,PTRACE_O_TRACESYSGOOD|PTRACE_O_EXITKILL)==0,"observe replacement startup wait",__LINE__);
+ const auto process=fs::path("/proc")/std::to_string(child);
+ for(;;) {
+  require(::ptrace(PTRACE_SYSCALL,child,nullptr,nullptr)==0,"step replacement startup to predecessor wait",__LINE__);
+  const auto step=wait_for_fixture_child(child);
+  require(WIFSTOPPED(step) && WSTOPSIG(step)==(SIGTRAP|0x80),"replacement stayed in startup",__LINE__);
+  long number{};std::uintptr_t address{};
+  require(bool(std::ifstream(process/"syscall")>>number>>std::hex>>address),"read replacement startup syscall",__LINE__);
+  require(number!=SYS_clone && number!=SYS_clone3,"replacement cannot create a second housekeeping responder during exit",__LINE__);
+  if(number!=SYS_ppoll
+#ifdef SYS_poll
+     && number!=SYS_poll
+#endif
+  ) continue;
+  errno=0;
+  const auto word=::ptrace(PTRACE_PEEKDATA,child,reinterpret_cast<void*>(address),nullptr);
+  require(errno==0,"inspect physical predecessor wait",__LINE__);
+  int fd=-1;
+  std::memcpy(&fd,&word,sizeof(fd));
+  std::ifstream info(process/"fdinfo"/std::to_string(fd));
+  bool exact=false;
+  for(std::string line;std::getline(info,line);)
+   if(line.starts_with("Pid:")) exact=std::stoi(line.substr(4))==responder;
+  require(exact,"replacement waits on the retiring responder's own thread pidfd",__LINE__);
+  break;
+ }
+ require(::ptrace(PTRACE_DETACH,child,nullptr,nullptr)==0 && ::ptrace(PTRACE_DETACH,responder,nullptr,nullptr)==0,
+         "resume admission and release exact predecessor exit",__LINE__);
+}
+void group_exit(const fs::path& dir,int camera,std::string_view stage) {
+ // The supervised root survives its enrolled descendant. Its own pidfd
+ // cannot stand in for actual group exit of the process holding the roles.
+ const bool trace=stage=="group-exit-stop";
+ const bool restart=stage=="group-responder-epilogue";
+ const bool final_leader=stage=="group-last-leader", final_worker=stage=="group-last-worker";
+ int pair[]{-1,-1};
+ if(trace || restart) require(::socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,pair)==0,"open descendant fixture channel",__LINE__);
+ ScopedFd parent(pair[0]),descendant(pair[1]);
+ const auto child=::fork();
+ require(child>=0,"fork enrolled descendant",__LINE__);
+ if(child==0) {
+  parent.reset();
+  if(restart) {
+   restart_with_held_responder(dir,camera,descendant.get());
+   ::_exit(0);
+  }
+  if(final_leader || final_worker) {
+   // Keep all protocol descriptors and the opened device outside the final
+   // application thread's stack. No orderly Leave runs during pthread_exit.
+   static ScopedFd device(::fcntl(camera,F_DUPFD_CLOEXEC,0));
+   require(device.get()>=0,"retain descendant device through thread exit",__LINE__);
+   if(final_leader) {
+    static FixtureWorker owner(sys::CaptureWorkerRole::Readiness,device.get());
+    owner.ready(dir);
+   } else {
+    std::promise<void> ready;
+    auto admitted=ready.get_future();
+    std::thread([root=dir,leader=::pthread_self(),installed=std::move(ready)]() mutable {
+     static FixtureWorker owner(sys::CaptureWorkerRole::Readiness,device.get());
+     owner.ready(root);
+     installed.set_value();
+     require(::pthread_join(leader,nullptr)==0,"last application worker outlived its original leader",__LINE__);
+     ::pthread_exit(nullptr);
+    }).detach();
+    admitted.get();
+   }
+   ::pthread_exit(nullptr);
+  }
+  if(trace) {
+   require(::ptrace(PTRACE_TRACEME,0,nullptr,nullptr)==0,"allow fixture parent to observe group leader exit",__LINE__);
+   ::raise(SIGSTOP);
+  }
+  FixtureWorker readiness(sys::CaptureWorkerRole::Readiness,camera);
+  if(stage!="group-entered") readiness.ready(dir);
+  // Retain a second registered task (and the process's shared sockets) at
+  // group exit. Admission errors propagate to the outer workload witness.
+  std::promise<void> entered;
+  auto writer_entered=entered.get_future();
+  std::future<void> writer;
+  std::promise<void> stop;
+  writer=std::async(std::launch::async,[&,signal=std::move(entered),stopped=stop.get_future()]() mutable {
+   auto installed=std::move(signal);
+   FixtureWorker member(sys::CaptureWorkerRole::Writer0,camera);
+   if(stage!="group-entered") member.ready(dir);
+   if(trace) {
+    const int fd=member.socket.get();
+    sys::send_capture_packet(descendant.get(),std::as_bytes(std::span(&member.request.tid,1)),std::span(&fd,1));
+   }
+   installed.set_value();
+   stopped.get();
+  });
+  writer_entered.get();
+  if(stage=="group-retired") readiness.retire_stream();
+  if(trace) ::syscall(SYS_exit_group,29);
+  ::raise(SIGKILL);
+  ::_exit(1);
+ }
+ descendant.reset();
+ if(restart) release_held_responder(child,parent.get());
+ if(trace) {
+  const auto initial=wait_for_fixture_child(child);
+  require(WIFSTOPPED(initial) && WSTOPSIG(initial)==SIGSTOP,"enrolled leader stopped for tracer setup",__LINE__);
+  require(::ptrace(PTRACE_SETOPTIONS,child,nullptr,PTRACE_O_TRACEEXIT|PTRACE_O_EXITKILL)==0 &&
+          ::ptrace(PTRACE_CONT,child,nullptr,nullptr)==0,"arm exit stop only on enrolled group leader",__LINE__);
+  int writer_tid{};
+  sys::CapturePacketDescriptors held;
+  require(sys::receive_capture_packet(parent.get(),std::as_writable_bytes(std::span(&writer_tid,1)),held)==sizeof(writer_tid) &&
+          held.count==1 && writer_tid!=child,"retain ready sibling socket across group exit",__LINE__);
+  const auto stopped=wait_for_fixture_child(child);
+  require(WIFSTOPPED(stopped) && WSTOPSIG(stopped)==SIGTRAP && (stopped>>16)==PTRACE_EVENT_EXIT,"group-exit caller held in its kernel exit hook",__LINE__);
+  const auto task=fs::path("/proc")/std::to_string(child);
+  const auto record=sys::read_kernel_value(task/"stat");
+  std::istringstream columns(record.substr(record.rfind(')')+1));
+  std::string field;
+  for(int column=3;column<9;++column) columns>>field;
+  unsigned long flags{};
+  require((columns>>flags) && !(flags & 0x4UL),"exit hook preceded PF_EXITING",__LINE__);
+  await_registration_release(held.files[0]);
+  retain_stream_custody(dir,camera);
+  require(::ptrace(PTRACE_CONT,child,nullptr,nullptr)==0,"resume exact group exit after supervisor withdrew ready sibling",__LINE__);
+ }
+ const auto status=wait_for_fixture_child(child);
+ if(trace) require(WIFEXITED(status) && WEXITSTATUS(status)==29,"retained original orderly group exit",__LINE__);
+ else if(final_leader || final_worker || restart) require(WIFEXITED(status) && WEXITSTATUS(status)==0,"descendant retained ordinary process exit",__LINE__);
+ else require(WIFSIGNALED(status) && WTERMSIG(status)==SIGKILL,"enrolled descendant died at requested admission stage",__LINE__);
+ if(final_leader || final_worker) witness_released_device(dir,camera);
+}
 int admission_client(const fs::path& dir,std::string_view scenario) {
  tools::write_text(dir/"workload-started","yes");
  ScopedFd camera(::open((dir/"camera").c_str(),O_RDONLY|O_CLOEXEC));
@@ -201,7 +494,36 @@ int admission_client(const fs::path& dir,std::string_view scenario) {
   const auto evidence=fs::path(tools::env(sys::capture_evidence_variable));
   fs::create_directory(evidence/"observed.next");
  }
+ if(scenario.starts_with("group-")) group_exit(dir,camera.get(),scenario);
+ if(scenario=="pending-owner-death" || scenario=="retire-pending" || scenario=="close-pending")
+  pending_owner(dir,camera.get(),scenario);
+ if(scenario=="pending-only" || scenario=="watch-only") {
+  auto dead=std::async(std::launch::async,[&] {
+   if(scenario=="watch-only") {
+    auto socket=FixtureWorker::connect_registration();
+    sys::start_capture_process_watch(sys::request_capture_process_watch(socket.get()));
+    return socket;
+   }
+   FixtureWorker owner(sys::CaptureWorkerRole::Readiness,camera.get());
+   return std::move(owner.socket);
+  });
+  const auto held=dead.get();
+  await_registration_release(held);
+  witness_released_device(dir,camera.get());
+ }
  FixtureWorker readiness(sys::CaptureWorkerRole::Readiness,camera.get());
+ if(scenario.starts_with("group-")) readiness.ready(dir);
+ if(scenario=="pending-writer") {
+  auto worker=[&](bool leave) {
+   FixtureWorker writer(sys::CaptureWorkerRole::Writer0,camera.get());
+   if(leave) writer.leave();
+   return std::move(writer.socket);
+  };
+  const auto held=std::async(std::launch::async,worker,false).get();
+  await_registration_release(held);
+  retain_stream_custody(dir,camera.get());
+  std::async(std::launch::async,worker,true).get();
+ }
  if(scenario=="ready-process-death") {readiness.ready(dir);::raise(SIGKILL);}
  if(scenario=="worker-exit" || scenario=="ready-leave") {
   auto writer=std::async(std::launch::async,[&] {
@@ -210,7 +532,10 @@ int admission_client(const fs::path& dir,std::string_view scenario) {
    auto file=fs::path(tools::env(sys::capture_evidence_variable))/"observed.json";
    tools::write_text(dir/"observation",file.string());
    const auto workers=tools::read_json(file).at("active_workers");
-   require(workers.size()==1 && workers[0].at("tid")==::gettid(),"supervisor admitted the real live task",__LINE__);
+   require(workers.size()==1 && workers[0].at("pid")==::getpid() && workers[0].at("tid")==::gettid() &&
+           workers[0].at("role")==static_cast<int>(sys::CaptureWorkerRole::Writer0) &&
+           workers[0].at("scheduler")==FixturePolicy::scheduling.policy && workers[0].at("priority")==FixturePolicy::scheduling.priority,
+           "supervisor observed the enrolled live task with the fixture scheduler",__LINE__);
    if(scenario=="ready-leave") worker.leave();
    // The thread exits with its control socket still open in the process.
    return std::move(worker.socket);
@@ -224,7 +549,7 @@ int admission_client(const fs::path& dir,std::string_view scenario) {
   for(;;) ::pause();
  }
  if(scenario=="disconnect") {
-  readiness.socket.reset();
+  readiness.disconnect();
   for(;;) ::pause();
  }
  if(scenario=="partial" || scenario=="replace") {
@@ -240,8 +565,25 @@ int admission_client(const fs::path& dir,std::string_view scenario) {
   });
   writer.get();
  }
- readiness.request.operation=sys::CapturePlacementOperation::RetireStream;
+ if(scenario=="queued-release") {
+  readiness.ready(dir);
+  for(auto op:{sys::CapturePlacementOperation::RetireStream,sys::CapturePlacementOperation::Leave}) {
+   if(op==sys::CapturePlacementOperation::Leave) sys::migrate_current_capture_thread(readiness.migration.files[1].get());
+   readiness.request.operation=op;
+   sys::send_capture_packet(readiness.socket.get(),std::as_bytes(std::span(&readiness.request,1)));
+  }
+  require(::shutdown(readiness.socket.get(),SHUT_WR)==0,"close request stream after ordered releases",__LINE__);
+  for(unsigned i=0;i<2;++i) {
+   sys::CapturePlacementReply reply;
+   sys::CapturePacketDescriptors received;
+   require(sys::receive_capture_packet(readiness.socket.get(),std::as_writable_bytes(std::span(&reply,1)),received)==sizeof(reply) &&
+           reply.cpu==readiness.cpu && !received.count,"acknowledge each queued release before EOF",__LINE__);
+  }
+  witness_released_device(dir,camera.get());
+  return 0;
+ }
  if(scenario=="lost-release") {
+  readiness.request.operation=sys::CapturePlacementOperation::RetireStream;
   sys::migrate_current_capture_thread(readiness.migration.files[1].get());
   require(::shutdown(readiness.socket.get(),SHUT_RD)==0,"discard stream release acknowledgement",__LINE__);
   sys::send_capture_packet(readiness.socket.get(),std::as_bytes(std::span(&readiness.request,1)));
@@ -250,8 +592,8 @@ int admission_client(const fs::path& dir,std::string_view scenario) {
   require(::flock(camera.get(),LOCK_EX)==0,"physical stream custody retired after lost reply",__LINE__);
   return 0;
  }
- sys::CapturePacketDescriptors received;
- require(readiness.exchange({},received).cpu>=0 && ::flock(camera.get(),LOCK_EX|LOCK_NB)==0,"acknowledged stream release precedes membership Leave",__LINE__);
+ readiness.retire_stream();
+ require(::flock(camera.get(),LOCK_EX|LOCK_NB)==0,"acknowledged stream release precedes membership Leave",__LINE__);
  auto sealed=std::async(std::launch::async,[&]{tools::testing::throws([&]{FixtureWorker late(sys::CaptureWorkerRole::Writer0,camera.get());},"no longer accepts");});
  sealed.get();
  readiness.leave();
@@ -259,8 +601,7 @@ int admission_client(const fs::path& dir,std::string_view scenario) {
   require(::flock(camera.get(),LOCK_UN)==0,"release external retirement witness",__LINE__);
   FixtureWorker next(sys::CaptureWorkerRole::Readiness,camera.get());
   next.ready(dir);
-  next.request.operation=sys::CapturePlacementOperation::RetireStream;
-  require(next.exchange({},received).cpu>=0,"independent restarted stream retired",__LINE__);
+  next.retire_stream();
   next.leave();
  }
  return 0;
@@ -303,7 +644,8 @@ void admission_lifecycle() {
   std::cerr<<"capture task lifetime fixtures unavailable: "<<error.what()<<'\n';
   supported=false;
  }
- for(const auto scenario:{"normal","partial","replace","lost-release","observe","preflight","conflict","death","ready-process-death","worker-exit","ready-leave","invalidation","disconnect"}) {
+ for(const auto scenario:{"normal","partial","replace","lost-release","queued-release","observe","preflight","conflict","death","ready-process-death","group-entered","group-ready","group-retired","group-exit-stop",
+                          "group-last-leader","group-last-worker","group-responder-epilogue","watch-only","pending-only","pending-writer","pending-owner-death","retire-pending","close-pending","worker-exit","ready-leave","invalidation","disconnect"}) {
   if(!supported && std::string_view(scenario)!="preflight" && std::string_view(scenario)!="conflict") continue;
   tools::TemporaryDirectory directory("mmltk-worker-lifecycle-");
   const auto dir=directory.path();
@@ -326,7 +668,7 @@ void admission_lifecycle() {
   require(count>=0,"fixture supplementary group count",__LINE__);
   std::vector<gid_t> groups(count);
   require(::getgroups(count,groups.data())==count,"fixture supplementary group identity",__LINE__);
-  rt::Supervisor server(placement,::getuid(),::getgid(),groups,partition,policy);
+  rt::Supervisor<FixturePartition,FixturePolicy,FixturePolicy::scheduling> server(placement,::getuid(),::getgid(),groups,partition,policy);
   auto args=tools::command::self_invocation(tools::command::Command::test_capture_isolation,{"--admission-client",dir.string(),scenario});
   auto argv=tools::detail::argument_pointers(args);
   sigset_t signals,prior;::sigemptyset(&signals);::sigprocmask(SIG_BLOCK,nullptr,&prior);

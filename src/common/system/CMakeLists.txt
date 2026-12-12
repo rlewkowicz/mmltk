@@ -8,6 +8,9 @@ mmltk_register_public_headers(mmltk_common_system
     BASE_DIRS ${CMAKE_SOURCE_DIR}
     FILES
         cpu_affinity.h
+        capture_worker_role.h
+        capture_worker_placement.h
+        capture_placement_protocol.h
         cpu_partition.h
         execution_policy.h
         numa_topology.h
@@ -19,6 +22,7 @@ mmltk_register_ordinary_sources(
     mmltk_common_system
     cpu_affinity.cpp
     cpu_partition.cpp
+    capture_placement_protocol.cpp
     capture_worker_placement.cpp
     execution_policy.cpp
     numa_topology.cpp
@@ -30,9 +34,12 @@ target_link_libraries(mmltk_common_system
     PUBLIC
         mmltk::common::fd
         mmltk::common::types
+        mmltk::frameworks::reflection
         Threads::Threads
         numa
 )
+
+mmltk_register_header_isolation(mmltk_common_system)
 
 add_library(mmltk_common_system_test_support INTERFACE)
 mmltk_register_public_headers(mmltk_common_system_test_support

@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <memory>
+#include <sched.h>
 #include <string>
 #include <vector>
 #include "src/common/system/numa_memory.h"
@@ -15,6 +16,7 @@ struct ExecutionPolicyRequest {
  bool storage_worker = true;
  // Zero uses the ordinary scheduler. Positive priorities request SCHED_RR.
  int realtime_priority = 0;
+ [[nodiscard]] static constexpr int scheduler_for_priority(int priority) noexcept { return priority ? SCHED_RR : SCHED_OTHER; }
 };
 struct ExecutionPolicySnapshot {
  std::vector<int> affinity;

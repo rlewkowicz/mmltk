@@ -6,8 +6,10 @@
 #include "src/backend/media/live/live_sample_collector.h"
 #include "src/backend/data/compiled/compiled_format.h"
 #include "src/backend/media/live/live_training_sample.h"
+#include "src/common/system/capture_placement_protocol.h"
 #include "src/common/system/cpu_affinity.h"
-#include "src/common/system/cpu_partition.h"
+#include "src/common/system/capture_worker_placement.h"
+#include "src/common/system/numa_topology.h"
 #include "src/common/system/numa_memory.h"
 #include <latch>
 #include "src/common/system/execution_policy.h"
@@ -2413,10 +2415,10 @@ void check_capture_worker_admission(int fd, const gpu::DeviceExecution& executio
  namespace sys=mmltk::common::system;
  std::array<std::uint8_t,4*32> pixels{};
  REQUIRE(cudaMemcpy(pixels.data(),reinterpret_cast<const void*>(frame.view().clean),pixels.size(),cudaMemcpyDeviceToHost)==cudaSuccess);
- std::latch installed(3);
+ constexpr auto roles = sys::capture_writer_roles;
+ std::latch installed(roles.size());
  std::atomic_bool release{};
- constexpr std::array roles{sys::CaptureWorkerRole::Writer0,sys::CaptureWorkerRole::Writer1,sys::CaptureWorkerRole::Writer2};
- std::array<std::future<std::uint64_t>,3> workers;
+ std::array<std::future<std::uint64_t>, roles.size()> workers;
  testsupport::ScopedTestCleanup wake([&]{release.store(true);release.notify_all();});
  for (std::size_t channel=0;channel<roles.size();++channel) {
   workers[channel]=std::async(std::launch::async,[&,channel] {
@@ -2441,7 +2443,7 @@ void check_capture_worker_admission(int fd, const gpu::DeviceExecution& executio
  REQUIRE(directory!=nullptr);
  const auto facts=nlohmann::json::parse(std::ifstream(std::filesystem::path(directory)/"observed.json"));
  CHECK(facts.at("all_four_active")==true);
- CHECK(facts.at("active_workers").size()==4);
+ CHECK(facts.at("active_workers").size()==sys::capture_worker_roles.size());
  release.store(true); release.notify_all();
  for (std::size_t channel=0;channel<roles.size();++channel) {
   std::uint64_t expected{};

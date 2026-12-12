@@ -1,4 +1,5 @@
 module;
+#include "src/common/system/capture_placement_protocol.h"
 #include "src/common/system/cpu_partition.h"
 #include "src/common/system/cpu_affinity.h"
 #include <nlohmann/json.hpp>
@@ -44,54 +45,109 @@ bool descendant(int process,int root) {
  while (process>0 && process!=root) process=std::stoi(status_field(fs::path("/proc")/std::to_string(process),"PPid"));
  return process==root;
 }
-FileDescriptor thread_exit_event(pid_t tid) {
- // Linux 6.9 PIDFD_THREAD is O_EXCL, including on older build sysroots.
- return FileDescriptor(checked(static_cast<int>(::syscall(SYS_pidfd_open,tid,O_EXCL)),"capture requires PIDFD_THREAD lifetime observation"));
-}
 export void require_capture_thread_events() {
- try {static_cast<void>(thread_exit_event(::gettid()));}
+ try {static_cast<void>(sys::capture_thread_exit_event(::gettid()));}
  catch(const std::system_error& error) {throw ToolError(error.what(),sys::capture_admission_unavailable_exit);}
 }
-bool exited(int fd) {
- pollfd event{fd,POLLIN,0};
+bool signalled(int fd,short events) {
+ pollfd event{fd,events,0};
  int result;
  do {result=::poll(&event,1,0);} while(result<0 && errno==EINTR);
  checked(result,"inspect capture task lifetime");
  return result!=0;
 }
+bool exited(int fd) {return signalled(fd,POLLIN);}
+enum class StreamState { Open, Sealed, Retired };
+enum class Admission { Connected, Entered, Ready, ResolvingEntered, ResolvingReady, ProcessExiting };
 struct Client {
  FileDescriptor socket, process,task,thread,group;
+ common::io::ScopedFd offered_watch;
  fs::path task_path() const {return fs::path("/proc/self/fd")/std::to_string(task.get());}
- int pid=-1, tid=-1, role=-1;
- bool ready=false;
- std::uint64_t locked=0;
+ int pid=-1, tid=-1;
+ sys::CaptureWorkerRole role{};
+ Admission admission=Admission::Connected;
+ bool registered() const noexcept { return admission != Admission::Connected; }
+ bool resolving() const noexcept {return admission==Admission::ResolvingEntered || admission==Admission::ResolvingReady;}
+ bool watch_worker() const noexcept {return !resolving() && admission!=Admission::ProcessExiting;}
+ std::uint64_t locked=0,challenge=0;
+ void pin_task(int requested_tid) {
+  require(requested_tid>0 && !exited(process.get()),"capture process identity expired");
+  if(thread.get()<0) {
+   task.reset(checked(::openat(group.get(),std::to_string(requested_tid).c_str(),O_PATH|O_DIRECTORY|O_CLOEXEC),"retain capture task identity"));
+   thread.reset(sys::capture_thread_exit_event(requested_tid).release());
+   tid=requested_tid;
+  }
+  require(tid==requested_tid && !exited(thread.get()) && fs::exists(task_path()/"status"),"capture task identity expired before admission");
+ }
 };
-// exit_files can close the last socket before the task pidfd becomes
-// readable. Inspect PF_EXITING only at disconnect/death, on this peer's
-// pinned /proc task directory. Its process pidfd owns final settlement.
-bool workload_exiting(const Client& client) {
- if(exited(client.process.get())) return true;
+// A fresh userspace reply can qualify a surviving application task only when
+// it is distinct from the responder in this pinned group. A leader can remain
+// visible as a zombie throughout the remaining threads' lives.
+enum class TaskState { Unknown, Present, Exiting, GroupExit };
+TaskState task_state(const fs::path& task) {
+ long syscall_number{};
+ if(std::ifstream(task/"syscall")>>syscall_number) {
+  if(syscall_number==SYS_exit_group) return TaskState::GroupExit;
+  if(syscall_number==SYS_exit) return TaskState::Exiting;
+ }
+ std::ifstream input(task/"stat");
+ std::string record{std::istreambuf_iterator<char>(input),{}};
+ const auto end=record.rfind(')');
+ if(end==std::string::npos) return TaskState::Unknown;
+ // proc_pid_stat(5) fields 3 through 9, following the final ')' in comm.
+ std::istringstream values(record.substr(end+1));
+ char state{};int ppid{},pgrp{},sid{},tty{},foreground{};unsigned long flags{};
+ if(!(values>>state>>ppid>>pgrp>>sid>>tty>>foreground>>flags)) return TaskState::Unknown;
+ constexpr unsigned long pf_exiting=0x4UL;
+ if((flags & pf_exiting) || state=='Z' || state=='X' || state=='x') return TaskState::Exiting;
+ // Group exit sends SIGKILL to siblings before each reaches PF_EXITING.
+ std::ifstream status(task/"status");
+ for(std::string field;std::getline(status,field);) {
+  if(field.starts_with("SigPnd:"))
+   return (std::stoull(field.substr(7),nullptr,16) & (1ULL << (SIGKILL-1)))?TaskState::Exiting:TaskState::Present;
+ }
+ return TaskState::Unknown;
+}
+enum class WorkloadState { Unresolved, Survives, Exiting };
+WorkloadState workload_state(const Client& client,int responder_tid=-1) {
+ if(exited(client.process.get())) return WorkloadState::Exiting;
  const auto group=fs::path("/proc/self/fd")/std::to_string(client.group.get());
+ const auto responder=std::to_string(responder_tid);
+ if(responder_tid>0) {
+  // The numeric /proc/TID entry remains accessible independently of the
+  // leader's task directory. Read Tgid and Threads from the same task.
+  const auto leader=task_state(fs::path("/proc")/std::to_string(client.pid));
+  if(leader==TaskState::GroupExit) return WorkloadState::Exiting;
+  std::ifstream status(fs::path("/proc")/responder/"status");
+  int tgid=-1,threads=-1;
+  for(std::string field;std::getline(status,field);) {
+   if(field.starts_with("Tgid:")) tgid=std::stoi(field.substr(5));
+   if(field.starts_with("Threads:")) threads=std::stoi(field.substr(8));
+  }
+  if(exited(client.process.get())) return WorkloadState::Exiting;
+  if(tgid!=client.pid || responder_tid==tgid || threads<=0) return WorkloadState::Unresolved;
+  if(threads==1 || (threads==2 && leader==TaskState::Exiting)) return WorkloadState::Exiting;
+ }
  std::error_code error;
  fs::directory_iterator tasks(group,error),end_tasks;
- bool observed_exiting=false;
+ bool responder_seen=false,application_present=false,observed=false,incomplete=false;
  for(;!error && tasks!=end_tasks;tasks.increment(error)) {
-  const auto& item=*tasks;
-  std::ifstream input(item.path()/"stat");
-  std::string record{std::istreambuf_iterator<char>(input),{}};
-  const auto end=record.rfind(')');
-  if(end==std::string::npos) {
-   if(!fs::exists(item.path())) continue;
-   return exited(client.process.get());
+  const auto task=tasks->path();
+  const auto state=task_state(task);
+  if(state==TaskState::GroupExit) return WorkloadState::Exiting;
+  if(state==TaskState::Unknown) {
+   std::error_code missing;
+   if(fs::exists(task,missing) || missing) incomplete=true;
+   continue;
   }
-  // proc_pid_stat(5) fields 3 through 9, following the final ')' in comm.
-  std::istringstream values(record.substr(end+1));
-  char state{};int ppid{},pgrp{},sid{},tty{},foreground{};unsigned long flags{};
-  constexpr unsigned long pf_exiting=0x4UL;
-  if(!(values>>state>>ppid>>pgrp>>sid>>tty>>foreground>>flags) || !(flags & pf_exiting)) return false;
-  observed_exiting=true;
+  observed=true;
+  if(responder_tid>0 && task.filename()==responder) responder_seen=true;
+  else if(state==TaskState::Present) application_present=true;
  }
- return (!error && observed_exiting) || exited(client.process.get());
+ if(exited(client.process.get())) return WorkloadState::Exiting;
+ if(error || incomplete || !observed || (responder_tid>0 && !responder_seen)) return WorkloadState::Unresolved;
+ if(!application_present) return WorkloadState::Exiting;
+ return responder_seen?WorkloadState::Survives:WorkloadState::Unresolved;
 }
 // The wrapper reads the terminal byte only after this supervisor unlocks the
 // run. Every acquisition, including the last pre-launch check, shares it.
@@ -118,7 +174,7 @@ int settle_capture_reservation(CaptureRun& custody,Operate operate,Restore resto
  if(failure) std::rethrow_exception(failure);
  return status;
 }
-export template<class Partition,class HostPolicy> class Supervisor final {
+export template<class Partition, class HostPolicy, sys::CaptureWorkerScheduling scheduling = sys::capture_worker_scheduling> class Supervisor final {
 public:
  Supervisor(const sys::CaptureCorePlacement& placement,uid_t uid,gid_t gid,std::vector<gid_t> groups,Partition& partition,HostPolicy& policy)
   : placement_(placement),uid_(uid),gid_(gid),groups_(std::move(groups)),partition_(partition),policy_(policy) {
@@ -183,10 +239,11 @@ public:
   if (::setpgid(child_,child_)<0 && errno!=EACCES && errno!=ESRCH) throw std::system_error(errno,std::generic_category(),"own capture process group");
   FileDescriptor process(checked(static_cast<int>(::syscall(SYS_pidfd_open,child_,0)),"observe capture workload exit"));
   for (;;) {
-   std::vector<pollfd> waits{{process.get(),POLLIN,0},{signal_fd.get(),POLLIN,0},{notify_.get(),POLLIN,0},{listener_.get(),POLLIN,0},{shutdown_deadline.get(),POLLIN,0},{hotplug_.get(),POLLIN,0},{custody.events(),POLLIN,0}};
+   std::vector<pollfd> waits{{process.get(),POLLIN,0},{signal_fd.get(),POLLIN,0},{notify_.get(),POLLIN,0},{listener_.get(),POLLIN,0},{shutdown_deadline.get(),POLLIN,0},{hotplug_.get(),POLLIN,0},{custody.events(),POLLIN,0},
+                             {std::ranges::any_of(clients_,&Client::resolving)?process_watch_.get():-1,POLLIN,0}};
    for (const auto& client:clients_) {
-    waits.push_back({client.socket.get(),POLLIN,0});
-    waits.push_back({client.ready?client.thread.get():-1,POLLIN,0});
+    waits.push_back({client.watch_worker()?client.socket.get():-1,POLLIN,0});
+    waits.push_back({client.watch_worker()?client.thread.get():-1,POLLIN,0});
     waits.push_back({client.process.get(),POLLIN,0});
    }
    int result;
@@ -231,22 +288,23 @@ public:
      if (event.contains(std::string_view("\0SUBSYSTEM=cpu\0",15))) sys::verify_online_capture_siblings(placement_);
     }
    }
+   // A surviving parent may already have connected to restart capture after
+   // waitpid. Settle every signalled group before serving that connection.
+   for(std::size_t i=0;i<clients_.size();++i)
+    if(waits[8+3*i+2].revents) forget(clients_[i]);
    for (std::size_t i=clients_.size(); i-- > 0;) {
     auto& client=clients_[i];
-    const auto base=7+3*i;
+    const auto base=8+3*i;
     bool keep=true;
-    if(waits[base+2].revents) {
-     forget(client);
-     keep=false;
-    } else if(waits[base+1].revents) {
-     keep=disconnected(client);
-    } else if(waits[base].revents) keep=serve(client);
+    if(waits[base+2].revents) keep=false;
+    else if(waits[base].revents & POLLIN) keep=serve(client);
+    else if(waits[base+1].revents || waits[base].revents) keep=disconnected(client);
     if(!keep) clients_.erase(clients_.begin()+static_cast<std::ptrdiff_t>(i));
    }
+   if(waits[7].revents && waits[7].fd==process_watch_.get()) resolve_challenge();
    if (waits[3].revents) accept();
   }
-  stream_sealed_=true;
-  policy_.retire_stream();
+  retire_stream();
   // Hold the zombie PID until any inherited process-group members are retired.
   ::kill(-child_,SIGKILL);
   int status{};
@@ -256,8 +314,7 @@ public:
  }
 private:
  void terminate() noexcept {
-  stream_sealed_=true;
-  policy_.retire_stream();
+  retire_stream();
   // pidfds name actual participating processes even if a fixture started a new
   // process group, or the kernel reused a numerical PID after an earlier exit.
   for (auto& client:clients_) if (client.process.get()>=0) ::syscall(SYS_pidfd_send_signal,client.process.get(),SIGKILL,nullptr,0);
@@ -271,6 +328,7 @@ private:
    while (::poll(&wait,1,-1)<0 && errno==EINTR) {}
   }
   clients_.clear();
+  process_watch_.reset();
   publish();
  }
  void accept() {
@@ -302,52 +360,65 @@ private:
   bool finished=false;
   std::array<mmltk::common::io::ScopedFd,2> controls;
   try {
+   if(size==sizeof(sys::CaptureProcessWatchRequest)) {
+    sys::CaptureProcessWatchRequest watch{};
+    std::memcpy(&watch,&request,sizeof(watch));
+    require(stream_==StreamState::Open && (process_watch_.get()<0 || readiness_alive()),"stream no longer accepts worker registrations");
+    require(!client.registered() && !received.count && process_watch_.get()<0 &&
+            std::ranges::none_of(clients_,[](const Client& entry){return entry.offered_watch.get()>=0;}),
+            "capture process watch already occupied");
+    client.pin_task(watch.tid);
+    client.offered_watch=sys::grant_capture_process_watch(client.socket.get(),placement_.workers[static_cast<std::size_t>(sys::CaptureWorkerRole::Readiness)]);
+    return true;
+   }
    require(size==sizeof(request) && request.node==placement_.node && static_cast<unsigned>(request.role)<placement_.workers.size(),"invalid capture role or NUMA node");
-   const int role=static_cast<int>(request.role), cpu=placement_.workers[role];
+   const auto role=request.role;
+   const int cpu=placement_.workers[static_cast<std::size_t>(role)];
    require(request.tid>0 && received.count==0,"invalid capture task or descriptors");
    switch (request.operation) {
     case sys::CapturePlacementOperation::Enter: {
-     require(!stream_sealed_ && request.camera_fd>=0,"stream no longer accepts worker registrations");
-     require(request.role==sys::CaptureWorkerRole::Readiness || std::ranges::any_of(clients_,[](const auto& entry){return entry.role==static_cast<int>(sys::CaptureWorkerRole::Readiness);}),"writer requires an admitted readiness owner");
-     require(client.tid<0 && std::ranges::none_of(clients_,[&](const auto& peer){
-      return peer.tid>0 && (peer.pid!=client.pid || peer.role==role || peer.tid==request.tid);
+     require(stream_==StreamState::Open && request.camera_fd>=0,"stream no longer accepts worker registrations");
+     require(role==sys::CaptureWorkerRole::Readiness || readiness_alive(),"writer requires an admitted readiness owner");
+     require((role==sys::CaptureWorkerRole::Readiness)==(client.offered_watch.get()>=0),"capture process watch registration mismatch");
+     require(!client.registered() && std::ranges::none_of(clients_,[&](const auto& peer){
+      return peer.registered() && (peer.pid!=client.pid || peer.role==role || peer.tid==request.tid);
      }),"capture owner, role or TID already occupied");
-     pollfd process{client.process.get(),POLLIN,0};
-     require(::poll(&process,1,0)==0,"capture process identity expired");
-     client.task.reset(checked(::openat(client.group.get(),std::to_string(request.tid).c_str(),O_PATH|O_DIRECTORY|O_CLOEXEC),"retain capture task identity"));
-     client.thread=thread_exit_event(request.tid);
+     client.pin_task(request.tid);
      controls=partition_.migration_files(client.task_path());
      policy_.admit_device(request,client.thread.get());
      require(!exited(client.thread.get()) && !exited(client.process.get()) && fs::exists(client.task_path()/"status"),"capture task exited during admission");
-     client.tid=request.tid; client.role=role;
+     if(role!=sys::CaptureWorkerRole::Readiness) require(readiness_alive(),"stream no longer accepts worker registrations");
+     if(role==sys::CaptureWorkerRole::Readiness) process_watch_=std::move(client.offered_watch);
+     client.role=role; client.admission=Admission::Entered;
      break;
     }
     case sys::CapturePlacementOperation::Ready: {
-     require(client.tid==request.tid && client.role==role && !client.ready && request.locked_bytes>0,"capture worker admission sequence invalid");
+     require(stream_==StreamState::Open && readiness_alive(),"stream no longer accepts ready workers");
+     require(client.admission==Admission::Entered && client.tid==request.tid && client.role==role && request.locked_bytes>0,"capture worker admission sequence invalid");
      partition_.inspect();
      std::istringstream members(sys::read_kernel_value(partition_.path()/"cgroup.threads"));
      std::set<int> actual,registered;
      for (int tid;members>>tid;) actual.insert(tid);
-     for(const auto& peer:clients_) if(peer.tid>0) registered.insert(peer.tid);
+     for(const auto& peer:clients_) if(peer.registered()) registered.insert(peer.tid);
      require(actual.contains(client.tid) && std::ranges::includes(registered,actual),"capture partition contains a thread without worker admission");
      require(partition_.membership(client.task_path())==partition_.path() && sys::parse_cpu_list(status_field(client.task_path(),"Cpus_allowed_list"))==std::vector<int>{cpu},"capture TID placement changed");
      sched_param params{};
      checked(::sched_getparam(client.tid,&params),"observe capture worker priority");
-     require(::sched_getscheduler(client.tid)==HostPolicy::worker_scheduler && params.sched_priority==HostPolicy::worker_priority,"capture TID lacks admitted RT scheduling");
+     require(::sched_getscheduler(client.tid)==scheduling.policy && params.sched_priority==scheduling.priority,"capture TID lacks admitted RT scheduling");
      require(std::stoull(status_field(client.task_path(),"VmLck"))*1024 >= request.locked_bytes,"capture process locked pages below admitted working set");
      require(!exited(client.thread.get()) && partition_.membership(client.task_path())==partition_.path(),"capture task identity expired during verification");
-     client.locked=request.locked_bytes; client.ready=true;
+     require(readiness_alive(),"stream no longer accepts ready workers");
+     client.locked=request.locked_bytes; client.admission=Admission::Ready;
      break;
     }
     case sys::CapturePlacementOperation::RetireStream:
-     require(request.role==sys::CaptureWorkerRole::Readiness && client.role==role && client.tid==request.tid,"stream release identity mismatch");
-     stream_sealed_=true;
-     policy_.retire_stream();
+     require(client.registered() && role==sys::CaptureWorkerRole::Readiness && client.role==role && client.tid==request.tid,"stream release identity mismatch");
+     retire_stream();
      break;
     case sys::CapturePlacementOperation::Leave:
-     require(request.role!=sys::CaptureWorkerRole::Readiness || !client.ready || stream_sealed_,"ready capture owner must retire its stream before leaving");
-     require(client.tid==request.tid && client.role==role,"capture worker release identity mismatch");
-     require(partition_.membership(client.task_path())==partition_.path().parent_path(),"capture task did not restore original membership");
+     require(request.role!=sys::CaptureWorkerRole::Readiness || client.admission!=Admission::Ready || stream_==StreamState::Retired,"ready capture owner must retire its stream before leaving");
+     require(client.registered() && client.tid==request.tid && client.role==role,"capture worker release identity mismatch");
+     require(exited(client.thread.get()) || partition_.membership(client.task_path())==partition_.path().parent_path(),"capture task did not restore original membership");
      forget(client); finished=true;
      break;
     default: throw ToolError("unknown capture placement request");
@@ -355,8 +426,8 @@ private:
    reply.cpu=cpu;
   } catch (const sys::CaptureRestorationError&) {throw;} catch (const std::exception& error) {
    std::snprintf(reply.error.data(), reply.error.size(),"%s",error.what());
-   if (client.tid<0 && std::ranges::none_of(clients_,[](const auto& entry){return entry.tid>0;})) release_device();
-   finished=client.tid<0;
+   if (!client.registered() && std::ranges::none_of(clients_,&Client::registered)) release_device();
+   finished=!client.registered();
   }
   publish();
   const std::array files{controls[0].get(),controls[1].get()};
@@ -366,32 +437,96 @@ private:
   } catch(const std::exception&) {return disconnected(client);}
   return !finished;
  }
+ void seal_stream() noexcept {
+  if(stream_==StreamState::Open) stream_=StreamState::Sealed;
+ }
+ void retire_stream() noexcept {
+  policy_.retire_stream();
+  stream_=StreamState::Retired;
+ }
  void release_device() {
+  process_watch_.reset();
   policy_.release_device();
-  stream_sealed_=false;
+  stream_=StreamState::Open;
+ }
+ bool readiness_alive() {
+  const auto owner=std::ranges::find_if(clients_,[](const Client& worker) {
+   return (worker.admission==Admission::Entered || worker.admission==Admission::Ready) && worker.role==sys::CaptureWorkerRole::Readiness;
+  });
+  if(owner==clients_.end()) return false;
+  if(exited(owner->thread.get()) || signalled(owner->socket.get(),POLLRDHUP)) seal_stream();
+  return stream_==StreamState::Open && std::ranges::none_of(clients_,&Client::resolving);
  }
  void forget(Client& client) {
-  client.tid=-1;client.role=-1;client.ready=false;
-  if(std::ranges::none_of(clients_,[](const auto& peer){return peer.tid>0;})) release_device();
+  if (!client.registered()) return;
+  if (client.role==sys::CaptureWorkerRole::Readiness) seal_stream();
+  client.admission=Admission::Connected;
+  client.thread.reset();
+  if(std::ranges::none_of(clients_,&Client::registered)) release_device();
   publish();
  }
+ void await_process_exit(Client& client) {
+  seal_stream();
+  client.admission=Admission::ProcessExiting;
+  process_watch_.reset();
+  client.socket.reset();
+  client.thread.reset();
+ }
  bool disconnected(Client& client) {
-  if(client.tid<0) return false;
-  if(workload_exiting(client)) {
-   client.ready=false;
-   client.socket.reset();
-   publish();
-   return true; // wait for the exact process pidfd, retaining device controls
+  if(!client.registered()) return false;
+  const bool ready=client.admission==Admission::Ready;
+  if(client.role==sys::CaptureWorkerRole::Readiness) seal_stream();
+  if(workload_state(client)==WorkloadState::Exiting) {
+   await_process_exit(client);
+  } else {
+   // Absence of visible exit flags is ambiguous. Pin this registration and
+   // disarm both consumed watches until the group exits or userspace answers.
+   client.admission=ready?Admission::ResolvingReady:Admission::ResolvingEntered;
+   if(ready) client.socket.reset();
+   require(last_challenge_!=std::numeric_limits<std::uint64_t>::max(),"capture process challenge space exhausted");
+   client.challenge=++last_challenge_;
+   if(process_watch_.get()>=0) {
+    try {sys::send_capture_packet(process_watch_.get(),std::as_bytes(std::span(&client.challenge,1)));}
+    catch(const std::system_error& error) {
+     if(error.code().value()!=EPIPE && error.code().value()!=ECONNRESET) throw;
+     process_watch_.reset();
+    }
+   }
   }
-  if(client.ready) {
-   client.ready=false;
-   publish();
-   throw ToolError("capture ready worker lost while its workload was live");
+  publish();
+  return true;
+ }
+ void resolve_challenge() {
+  sys::CaptureProcessWatchReply response{};
+  int sender=-1;
+  sys::CapturePacketDescriptors received;
+  const auto size=sys::receive_capture_packet(process_watch_.get(),std::as_writable_bytes(std::span(&response,1)),received,&sender);
+  if(size<=0) {
+   if(size<0 && (errno==EAGAIN || errno==EWOULDBLOCK)) return;
+   if(size<0 && errno!=ECONNRESET) throw std::system_error(errno,std::generic_category(),"read capture process response");
+   process_watch_.reset();
+   return;
   }
-  const auto group=fs::exists(client.task_path()/"cgroup")?partition_.membership(client.task_path()):fs::path{};
-  require(group.empty() || group==partition_.path().parent_path(),"capture worker disconnected inside isolated partition");
-  forget(client);
-  return false;
+  require(size==sizeof(response) && response.responder_tid>0 && !received.count,"invalid capture process response");
+  const auto lost=std::ranges::find_if(clients_,[&](const Client& client){
+   return client.resolving() && client.challenge==response.challenge && client.pid==sender;
+  });
+  if(lost==clients_.end()) return;
+  const auto workload=workload_state(*lost,response.responder_tid);
+  if(workload==WorkloadState::Unresolved) return;
+  if(workload==WorkloadState::Exiting) {
+   await_process_exit(*lost);
+   return;
+  }
+  if(lost->admission==Admission::ResolvingReady) throw ToolError("capture ready worker lost while its workload was live");
+  // A zombie leader's PIDFD_THREAD can remain unreadable while an independent
+  // application task survives. Consult the same pinned task after the reply.
+  if(!exited(lost->thread.get()) && !(lost->tid==lost->pid && task_state(lost->task_path())==TaskState::Exiting)) {
+   const auto group=fs::exists(lost->task_path()/"cgroup")?partition_.membership(lost->task_path()):fs::path{};
+   require(group.empty() || group==partition_.path().parent_path(),"capture worker disconnected inside isolated partition");
+  }
+  forget(*lost);
+  clients_.erase(lost);
  }
  void publish() noexcept {
   if(directory_.empty()) return;
@@ -403,8 +538,8 @@ private:
  }
  void write_observation() {
   json workers=json::array();
-  for (const auto& worker:clients_) if (worker.ready) workers.push_back({{"role",worker.role},{"pid",worker.pid},{"tid",worker.tid},{"cpu",placement_.workers[worker.role]},
-   {"scheduler",HostPolicy::worker_scheduler},{"priority",HostPolicy::worker_priority},{"numa_node",placement_.node},{"locked_bytes",worker.locked}});
+  for (const auto& worker:clients_) if (worker.admission==Admission::Ready) workers.push_back({{"role",static_cast<int>(worker.role)},{"pid",worker.pid},{"tid",worker.tid},{"cpu",placement_.workers[static_cast<std::size_t>(worker.role)]},
+   {"scheduler",scheduling.policy},{"priority",scheduling.priority},{"numa_node",placement_.node},{"locked_bytes",worker.locked}});
   const json evidence={{"mode","isolated-active"},{"partition",partition_.path().string()},{"reserved",placement_.reserved},{"worker_cpus",placement_.workers},{"node",placement_.node},
    {"active_workers",workers},{"all_four_active",workers.size()==placement_.workers.size()},{"host",policy_.facts}};
   std::ofstream file(directory_/"observed.next");
@@ -418,9 +553,11 @@ private:
  Partition& partition_;
  HostPolicy& policy_;
  FileDescriptor listener_,notify_,hotplug_;
+ common::io::ScopedFd process_watch_;
+ std::uint64_t last_challenge_=0;
  fs::path directory_;
  std::string endpoint_;
- bool stream_sealed_=false;
+ StreamState stream_=StreamState::Open;
  pid_t child_=-1;
  std::vector<Client> clients_;
 };

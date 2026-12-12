@@ -5,7 +5,8 @@
 #endif
 #include <filesystem>
 #include <fstream>
-#include <map>
+#include <iterator>
+#include <string>
 #include <ranges>
 #include <set>
 #include <stdexcept>
@@ -91,45 +92,6 @@ std::vector<int> performance_core_cpus(const NumaTopology& topology, std::span<c
   if (cpu.package == selected->package && cpu.core == selected->core && std::ranges::find(eligible, cpu.cpu) != eligible.end()) result.push_back(cpu.cpu);
  std::ranges::sort(result);
  return result;
-}
-CaptureCorePlacement select_capture_cores(const NumaTopology& topology, const ExecutionPlacement& placement) {
- if (!topology.verified_core_classes) throw std::invalid_argument("hybrid topology lacks performance-core identity");
- if (placement.numa_node < 0 || !std::ranges::contains(topology.permitted_nodes, placement.numa_node))
-  throw std::invalid_argument("capture NUMA node is unavailable");
- std::map<std::pair<int, int>, std::vector<const CpuTopology*>> cores;
- for (const auto& cpu : topology.cpus) {
-  if (cpu.cpu < 0 || cpu.package < 0 || cpu.core < 0) throw std::invalid_argument("capture physical topology is incomplete");
-  cores[{cpu.package, cpu.core}].push_back(&cpu);
- }
- CaptureCorePlacement result{.node = placement.numa_node};
- std::size_t count = 0;
- for (const auto& siblings : cores | std::views::values | std::views::reverse) {
-  if (!std::ranges::all_of(siblings, [&](const CpuTopology* fact) {
-   return fact->node == placement.numa_node && std::ranges::contains(placement.cpus, fact->cpu) &&
-          std::ranges::contains(topology.permitted_cpus, fact->cpu) &&
-          (topology.performance_cpus.empty() || std::ranges::contains(topology.performance_cpus, fact->cpu));
-  })) continue;
-  result.workers[count++] = std::ranges::min(siblings | std::views::transform(&CpuTopology::cpu));
-  for (const auto* sibling : siblings) result.reserved.push_back(sibling->cpu);
-  if (count == result.workers.size()) break;
- }
- if (count != result.workers.size()) throw std::invalid_argument("capture requires four complete eligible physical performance cores on one NUMA node");
- if (std::ranges::all_of(placement.cpus, [&](int cpu) { return std::ranges::contains(result.reserved, cpu); }))
-  throw std::invalid_argument("capture requires node-local housekeeping capacity");
- std::ranges::sort(result.reserved);
- return result;
-}
-void verify_online_capture_siblings(const CaptureCorePlacement& placement) {
- const std::filesystem::path root("/sys/devices/system/cpu");
- const auto online=parse_cpu_list(read(root/"online"));
- std::vector<int> observed;
- for (int cpu:placement.workers) {
-  const auto siblings=parse_cpu_list(read(root/("cpu"+std::to_string(cpu))/"topology/thread_siblings_list"));
-  if (!std::ranges::contains(online,cpu) || !std::ranges::contains(siblings,cpu)) throw std::runtime_error("capture worker CPU went offline");
-  for (int sibling:siblings) if (std::ranges::binary_search(online,sibling)) observed.push_back(sibling);
- }
- std::ranges::sort(observed);
- if (observed!=placement.reserved) throw std::runtime_error("online physical SMT membership differs from capture reservation");
 }
 void exclude_reserved_cpus(ExecutionPlacement& placement, std::span<const int> reserved) {
  const auto excluded = [&](int cpu) { return std::ranges::find(reserved, cpu) != reserved.end(); };

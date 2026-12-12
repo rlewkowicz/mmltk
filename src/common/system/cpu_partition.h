@@ -1,49 +1,30 @@
 #pragma once
 #include <array>
-#include <span>
-#include <optional>
-#include <string_view>
-#include <cstddef>
-#include <cstdint>
-#include <functional>
-#include <utility>
 #include <filesystem>
-#include <memory>
-#include <string>
+#include <functional>
+#include <optional>
+#include <span>
 #include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
-#include "src/common/system/numa_topology.h"
 #include "src/common/io/scoped_fd.h"
+#include "src/common/system/capture_worker_role.h"
+#include "src/common/system/numa_topology.h"
 
 namespace mmltk::common::system {
-// A local, same-build SOCK_SEQPACKET protocol. Credentials come from the kernel.
-// Enter names the opened file in the authenticated peer. Its reply transfers the
-// two migration descriptors for this thread within its resource domain.
-inline constexpr int capture_admission_unavailable_exit = 77;
-inline constexpr char capture_endpoint_variable[] = "MMLTK_CAPTURE_RT_SOCKET";
-inline constexpr char capture_evidence_variable[] = "MMLTK_CAPTURE_RT_DIRECTORY";
-enum class CapturePlacementOperation : std::uint8_t { Enter, Ready, RetireStream, Leave };
-struct CapturePlacementRequest final {
- CapturePlacementOperation operation{};
- CaptureWorkerRole role{};
- int tid{}, node{}, camera_fd = -1;
- std::array<char, 32> gpu_pci{};
- std::uint64_t locked_bytes{};
+struct CaptureCorePlacement final {
+ int node = -1;
+ std::array<int, capture_worker_roles.size()> workers{};
+ std::vector<int> reserved;
 };
-struct CapturePlacementReply final {
- int cpu = -1;
- std::array<char, 224> error{};
-};
-// Descriptor custody is transferred with the same sequenced packet as the typed message.
-struct CapturePacketDescriptors final {
- std::array<io::ScopedFd,2> files;
- std::size_t count{};
-};
-void send_capture_packet(int socket, std::span<const std::byte> message, std::span<const int> descriptors={});
-std::ptrdiff_t receive_capture_packet(int socket, std::span<std::byte> message, CapturePacketDescriptors&);
-void migrate_current_capture_thread(int membership);
+// Each selected core contributes one worker and every online SMT sibling. The
+// remaining node-local CPUs service CUDA, kernel completions and housekeeping.
+[[nodiscard]] CaptureCorePlacement select_capture_cores(const NumaTopology&, const ExecutionPlacement&);
+void verify_online_capture_siblings(const CaptureCorePlacement&);
+
 [[nodiscard]] bool capture_irq_route_matches(std::span<const int> reserved,std::string_view admitted,std::string_view observed);
-[[nodiscard]] bool capture_partition_requested() noexcept;
 [[nodiscard]] std::filesystem::path unified_cgroup(int tid);
 [[nodiscard]] std::filesystem::path unified_cgroup(const std::filesystem::path& proc_task);
 [[nodiscard]] std::string read_kernel_value(const std::filesystem::path&);
@@ -86,24 +67,5 @@ private:
  io::ScopedFd leaf_identity_;
  std::vector<std::pair<std::string,std::string>> leaf_settings_;
  bool enabled_controllers_ = false, created_ = false;
-};
-
-// One actual worker owns its cgroup, scheduler, stack and affinity through
-// physical settlement. Admission and restoration run on that same thread.
-class CaptureWorkerPlacement final {
-public:
- CaptureWorkerPlacement(CaptureWorkerRole, int node, int camera_fd, const std::string& gpu_pci);
- ~CaptureWorkerPlacement();
- CaptureWorkerPlacement(const CaptureWorkerPlacement&) = delete;
- CaptureWorkerPlacement& operator=(const CaptureWorkerPlacement&) = delete;
- [[nodiscard]] int cpu() const noexcept { return cpu_; }
- void ready(std::uint64_t locked_bytes);
- // Seal device admission and release every supervisor reference before last close.
- void retire_stream();
- void leave();
-private:
- struct State;
- std::unique_ptr<State> state_;
- int cpu_ = -1;
 };
 }  // namespace mmltk::common::system

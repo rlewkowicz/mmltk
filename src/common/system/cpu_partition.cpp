@@ -1,23 +1,18 @@
 #include "src/common/system/cpu_partition.h"
 #include "src/common/system/cpu_affinity.h"
 #include "src/common/io/scoped_fd.h"
-#include "src/common/io/socket_message.h"
 #include <linux/magic.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/statfs.h>
-#include <sys/sysmacros.h>
-#include <sys/un.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <algorithm>
 #include <cerrno>
 #include <cstddef>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <ranges>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
@@ -37,44 +32,44 @@ bool has_word(const std::string& words, const char* word) {
 }
 
 }
-void send_capture_packet(int socket,std::span<const std::byte> message,std::span<const int> descriptors) {
- if(descriptors.size()>2) throw std::invalid_argument("too many capture packet descriptors");
- iovec vector{const_cast<std::byte*>(message.data()),message.size()};
- alignas(cmsghdr) std::array<std::byte,CMSG_SPACE(2*sizeof(int))> control{};
- msghdr header{}; header.msg_iov=&vector; header.msg_iovlen=1;
- if(!descriptors.empty()) {
-  header.msg_control=control.data(); header.msg_controllen=CMSG_SPACE(descriptors.size_bytes());
-  io::write_socket_descriptors(*CMSG_FIRSTHDR(&header),descriptors);
+CaptureCorePlacement select_capture_cores(const NumaTopology& topology, const ExecutionPlacement& placement) {
+ if (!topology.verified_core_classes) throw std::invalid_argument("hybrid topology lacks performance-core identity");
+ if (placement.numa_node < 0 || !std::ranges::contains(topology.permitted_nodes, placement.numa_node))
+  throw std::invalid_argument("capture NUMA node is unavailable");
+ std::map<std::pair<int, int>, std::vector<const CpuTopology*>> cores;
+ for (const auto& cpu : topology.cpus) {
+  if (cpu.cpu < 0 || cpu.package < 0 || cpu.core < 0) throw std::invalid_argument("capture physical topology is incomplete");
+  cores[{cpu.package, cpu.core}].push_back(&cpu);
  }
- ssize_t n;
- do {n=::sendmsg(socket,&header,MSG_NOSIGNAL);} while(n<0 && errno==EINTR);
- syscall_check(n==static_cast<ssize_t>(message.size()),"send capture placement packet");
-}
-std::ptrdiff_t receive_capture_packet(int socket,std::span<std::byte> message,CapturePacketDescriptors& descriptors) {
- iovec vector{message.data(),message.size()};
- alignas(cmsghdr) std::array<std::byte,CMSG_SPACE(2*sizeof(int))> control{};
- msghdr header{}; header.msg_iov=&vector; header.msg_iovlen=1; header.msg_control=control.data(); header.msg_controllen=control.size();
- ssize_t n;
- do {n=::recvmsg(socket,&header,MSG_CMSG_CLOEXEC|MSG_TRUNC);} while(n<0 && errno==EINTR);
- if(n<=0) return n;
- for(auto* entry=CMSG_FIRSTHDR(&header);entry;entry=CMSG_NXTHDR(&header,entry)) {
-  if(entry->cmsg_level!=SOL_SOCKET || entry->cmsg_type!=SCM_RIGHTS) continue;
-  const auto bytes=entry->cmsg_len-CMSG_LEN(0);
-  for(std::size_t offset=0;offset+sizeof(int)<=bytes;offset+=sizeof(int)) {
-   int fd; std::memcpy(&fd,CMSG_DATA(entry)+offset,sizeof(fd));
-   io::ScopedFd owned(fd);
-   if(descriptors.count<descriptors.files.size()) descriptors.files[descriptors.count++]=std::move(owned);
-  }
+ CaptureCorePlacement result{.node = placement.numa_node};
+ std::size_t count = 0;
+ for (const auto& siblings : cores | std::views::values | std::views::reverse) {
+  if (!std::ranges::all_of(siblings, [&](const CpuTopology* fact) {
+   return fact->node == placement.numa_node && std::ranges::contains(placement.cpus, fact->cpu) &&
+          std::ranges::contains(topology.permitted_cpus, fact->cpu) &&
+          (topology.performance_cpus.empty() || std::ranges::contains(topology.performance_cpus, fact->cpu));
+  })) continue;
+  result.workers[count++] = std::ranges::min(siblings | std::views::transform(&CpuTopology::cpu));
+  for (const auto* sibling : siblings) result.reserved.push_back(sibling->cpu);
+  if (count == result.workers.size()) break;
  }
- check(!(header.msg_flags&(MSG_CTRUNC|MSG_TRUNC)),"truncated capture placement packet");
- return n;
+ if (count != result.workers.size()) throw std::invalid_argument("capture requires four complete eligible physical performance cores on one NUMA node");
+ if (std::ranges::all_of(placement.cpus, [&](int cpu) { return std::ranges::contains(result.reserved, cpu); }))
+  throw std::invalid_argument("capture requires node-local housekeeping capacity");
+ std::ranges::sort(result.reserved);
+ return result;
 }
-void migrate_current_capture_thread(int membership) {
- // Linux resolves zero to current under the cgroup migration lock. The caller
- // retains its original-domain fd before this write, including failed admission.
- ssize_t n;
- do {n=::write(membership,"0\n",2);} while(n<0 && errno==EINTR);
- syscall_check(n==2,"move current capture thread");
+void verify_online_capture_siblings(const CaptureCorePlacement& placement) {
+ const std::filesystem::path root("/sys/devices/system/cpu");
+ const auto online=parse_cpu_list(read_kernel_value(root/"online"));
+ std::vector<int> observed;
+ for (int cpu:placement.workers) {
+  const auto siblings=parse_cpu_list(read_kernel_value(root/("cpu"+std::to_string(cpu))/"topology/thread_siblings_list"));
+  if (!std::ranges::contains(online,cpu) || !std::ranges::contains(siblings,cpu)) throw std::runtime_error("capture worker CPU went offline");
+  for (int sibling:siblings) if (std::ranges::binary_search(online,sibling)) observed.push_back(sibling);
+ }
+ std::ranges::sort(observed);
+ if (observed!=placement.reserved) throw std::runtime_error("online physical SMT membership differs from capture reservation");
 }
 bool capture_irq_route_matches(std::span<const int> reserved,std::string_view admitted,std::string_view observed) {
  if(reserved.empty() || admitted.empty() || observed.empty()) return false;
@@ -83,7 +78,6 @@ bool capture_irq_route_matches(std::span<const int> reserved,std::string_view ad
   return !actual.empty() && actual==assigned && std::ranges::none_of(actual,[&](int cpu){return std::ranges::contains(reserved,cpu);});
  } catch(const std::exception&) {return false;}
 }
-bool capture_partition_requested() noexcept { return std::getenv(capture_endpoint_variable) != nullptr; }
 std::string read_kernel_value(const fs::path& path) {
  std::ifstream file(path);
  if (!file) throw std::system_error(errno, std::generic_category(), "open " + path.string());

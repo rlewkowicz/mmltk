@@ -1,5 +1,5 @@
 #include "src/common/system/cpu_affinity.h"
-#include "src/common/system/cpu_partition.h"
+#include "src/common/system/capture_placement_protocol.h"
 // Native Linux host counterpart of ./mmltk. Container-side shell programs and
 // existing repository tools remain their own execution boundaries.
 #include <cerrno>

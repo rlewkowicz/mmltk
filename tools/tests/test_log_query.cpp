@@ -3646,8 +3646,9 @@ struct NativeToolsFixture : FileFixture {
   fs::create_directories(root / "tools/bootstrap");
   fs::create_directories(root / "docker");
   fs::create_directories(root / "third_party/json/include");
-  fs::create_directories(root/"src");
+  fs::create_directories(root/"src/frameworks");
   fs::create_directory_symlink(repository()/"src/common",root/"src/common");
+  fs::create_directory_symlink(repository()/"src/frameworks/reflection",root/"src/frameworks/reflection");
   fs::create_directory_symlink(support::executable_path().parent_path() / "lib", root / "lib");
   support::write_text(root / "mmltk", support::read_text(repository() / "mmltk"));
   support::write_text(root / "tools/bootstrap/bootstrap_mmltk.sh", support::read_text(repository() / "tools/bootstrap/bootstrap_mmltk.sh"));

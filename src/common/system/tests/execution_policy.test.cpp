@@ -1,4 +1,5 @@
 #include "src/common/system/tests/numa_topology_test_support.h"
+#include "src/common/system/cpu_partition.h"
 #include "src/common/system/execution_policy.h"
 #include "src/common/system/cpu_affinity.h"
 #include "src/common/system/tests/denied_syscall.h"

@@ -1,9 +1,11 @@
-#include "src/common/system/cpu_partition.h"
+#include "src/common/system/capture_worker_placement.h"
+#include "src/common/system/capture_placement_protocol.h"
 #include "src/common/system/cpu_affinity.h"
 #include "src/common/system/execution_policy.h"
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/sysmacros.h>
+#include <span>
+#include <vector>
 #include <sys/un.h>
 #include <unistd.h>
 #include <cerrno>
@@ -18,6 +20,8 @@
 #include <limits>
 namespace mmltk::common::system {
 namespace {
+// ExecutionPolicyRequest derives the kernel scheduler from a positive priority.
+static_assert(ExecutionPolicyRequest::scheduler_for_priority(capture_worker_scheduling.priority) == capture_worker_scheduling.policy);
 int exchange(int fd,const CapturePlacementRequest& request,CapturePacketDescriptors& received) {
  send_capture_packet(fd,std::as_bytes(std::span(&request,1)));
  CapturePlacementReply reply{};
@@ -28,10 +32,12 @@ int exchange(int fd,const CapturePlacementRequest& request,CapturePacketDescript
  return reply.cpu;
 }
 }
+bool capture_partition_requested() noexcept { return std::getenv(capture_endpoint_variable) != nullptr; }
 struct CaptureWorkerPlacement::State {
  CapturePlacementRequest request{};
  std::vector<int> prior_affinity=allowed_cpu_set();
  io::ScopedFd socket, origin;
+ std::optional<CaptureLeaderExitWatch> leader_exit;
  bool migrated=false;
  std::optional<ScopedExecutionPolicy> policy;
  std::optional<LockedWorkerStack> stack;
@@ -51,13 +57,18 @@ CaptureWorkerPlacement::CaptureWorkerPlacement(CaptureWorkerRole role, int node,
  if (!S_ISCHR(device.st_mode) || pci.empty() || pci.size()>=request_.gpu_pci.size()) throw std::invalid_argument("capture requires an opened camera and selected PCI GPU");
  request_.role = role; request_.tid = ::gettid(); request_.node = node; request_.camera_fd = camera;
  pci.copy(request_.gpu_pci.data(), pci.size());
+ state.leader_exit.emplace(socket.get());
+ // Start on housekeeping before migration. The responder owns only its fd
+ // and exits on last registration release or supervisor death.
+ if(role==CaptureWorkerRole::Readiness)
+  start_capture_process_watch(request_capture_process_watch(socket.get()));
  CapturePacketDescriptors received;
  cpu_ = exchange(socket.get(),request_,received);
  state.origin=std::move(received.files[1]); state.socket=std::move(socket);
  try {
   migrate_current_capture_thread(received.files[0].get());
   state.migrated=true;
-  state.policy.emplace(ExecutionPolicyRequest{{cpu_},role==CaptureWorkerRole::Readiness?"capture":"capture-writer",0,node,-10,false,10});
+  state.policy.emplace(ExecutionPolicyRequest{{cpu_},role==CaptureWorkerRole::Readiness?"capture":"capture-writer",0,node,-10,false,capture_worker_scheduling.priority});
   state.stack.emplace(node);
  } catch (...) {
   leave();
@@ -92,6 +103,7 @@ void CaptureWorkerPlacement::leave() {
   set_thread_affinity(state_->prior_affinity);
  }
  auto socket=std::move(state_->socket);
+ state_->leader_exit.reset();
  request_.operation = CapturePlacementOperation::Leave;
  CapturePacketDescriptors received;
  exchange(socket.get(),request_,received);

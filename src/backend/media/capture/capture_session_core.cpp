@@ -5,7 +5,8 @@
 #include "src/frameworks/gpu/cuda/device_execution.h"
 #include "src/common/system/numa_memory.h"
 #include "src/common/system/execution_policy.h"
-#include "src/common/system/cpu_partition.h"
+#include "src/common/system/capture_worker_placement.h"
+#include "src/common/system/numa_topology.h"
 #include <cuda_runtime_api.h>
 #include <linux/videodev2.h>
 #include <sys/eventfd.h>
@@ -133,7 +134,7 @@ void CaptureSession::Impl::capture_owner_main() {
     isolated_device.emplace(std::move(execution));
    } else {
     if (cpus.empty()) cpus = common::system::performance_core_cpus(common::system::NumaTopology::Capture(), execution.placement.cpus);
-    placement_policy.emplace(common::system::ExecutionPolicyRequest{cpus, "capture", 0, execution.placement.numa_node, -10, false, 10});
+    placement_policy.emplace(common::system::ExecutionPolicyRequest{cpus, "capture", 0, execution.placement.numa_node, -10, false, common::system::capture_worker_scheduling.priority});
    }
   }
   if (!active_readiness_) advance_startup(&Impl::OpenDevice);

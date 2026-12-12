@@ -2,9 +2,11 @@
 #include "src/backend/media/live/live_measurement.h"
 #include "src/test_support/sample_quantiles.h"
 #include "src/common/io/scoped_fd.h"
+#include "src/common/system/capture_placement_protocol.h"
 #include "src/common/system/time_utils.h"
 #include "src/common/system/cpu_partition.h"
 #include "src/common/system/cpu_affinity.h"
+#include "src/common/system/capture_worker_placement.h"
 #include <sched.h>
 #include "src/frameworks/process/subprocess_utils.h"
 #include <chrono>
@@ -295,30 +297,52 @@ nlohmann::json PerformanceAudit::platform(int host_pid) {
   std::ifstream evidence(fs::path(directory)/"observed.json");
   evidence >> scheduling;
   const fs::path partition=scheduling.at("partition").get<std::string>();
-  const auto reserved=scheduling.at("reserved").get<std::vector<int>>();
-  const auto cpus_at=[&](const char* file){return common::system::parse_cpu_list(common::system::read_kernel_value(partition/file));};
-  const auto assigned=scheduling.at("worker_cpus").get<std::array<int,4>>();
-  std::set<int> tids,roles;
-  bool valid=common::system::read_kernel_value(partition/"cpuset.cpus.partition")=="isolated" &&
-    cpus_at("cpuset.cpus.effective")==reserved && cpus_at("cpuset.cpus.exclusive.effective")==reserved;
+  namespace sys=common::system;
+  const auto& assigned=scheduling.at("worker_cpus");
+  const sys::CaptureCorePlacement placement{
+   .node=scheduling.at("node").get<int>(),
+   .workers=assigned.get<decltype(sys::CaptureCorePlacement::workers)>(),
+   .reserved=scheduling.at("reserved").get<std::vector<int>>()};
+  bool valid=assigned.size()==placement.workers.size();
+  try {
+   sys::CpuPartition::inspect(partition,placement);
+   sys::verify_online_capture_siblings(placement);
+  } catch(const std::exception& error) {
+   valid=false;
+   scheduling["partition_error"]=error.what();
+  }
+  std::set<int> tids;
+  std::set<sys::CaptureWorkerRole> roles;
   for (const auto& worker:scheduling.at("active_workers")) {
-   const int tid=worker.at("tid"), role=worker.at("role"), cpu=worker.at("cpu");
+   const int tid=worker.at("tid"), ordinal=worker.at("role"), cpu=worker.at("cpu");
+   if(ordinal<0 || static_cast<std::size_t>(ordinal)>=sys::capture_worker_roles.size()) {
+    valid=false;
+    continue;
+   }
+   const auto role=sys::capture_worker_roles[ordinal];
+   const auto path=fs::path("/proc")/std::to_string(host_pid)/"task"/std::to_string(tid);
+   common::io::ScopedFd task(::open(path.c_str(),O_PATH|O_DIRECTORY|O_CLOEXEC));
+   if(worker.at("pid")!=host_pid || task.get()<0) {
+    valid=false;
+    continue;
+   }
+   const auto pinned=fs::path("/proc/self/fd")/std::to_string(task.get());
    sched_param params{};
-   valid &= role>=0 && role<4 && assigned.at(static_cast<std::size_t>(role))==cpu &&
-    worker.at("pid")==host_pid && fs::exists((fs::path("/proc")/std::to_string(host_pid)/"task")/std::to_string(tid)) &&
-    common::system::unified_cgroup(tid)==partition && tids.insert(tid).second && roles.insert(role).second &&
-    ::sched_getscheduler(tid)==SCHED_RR && ::sched_getparam(tid,&params)==0 && params.sched_priority==worker.at("priority");
-   std::ifstream status(fs::path("/proc")/std::to_string(tid)/"status");
+   valid &= placement.workers[ordinal]==cpu && worker.at("numa_node")==placement.node &&
+    sys::unified_cgroup(pinned)==partition && tids.insert(tid).second && roles.insert(role).second &&
+    worker.at("scheduler")==sys::capture_worker_scheduling.policy && ::sched_getscheduler(tid)==sys::capture_worker_scheduling.policy &&
+    worker.at("priority")==sys::capture_worker_scheduling.priority && ::sched_getparam(tid,&params)==0 && params.sched_priority==sys::capture_worker_scheduling.priority;
+   std::ifstream status(pinned/"status");
    bool mask=false;
    for (std::string field; std::getline(status,field);) if (field.starts_with("Cpus_allowed_list:"))
-    mask=common::system::parse_cpu_list(field.substr(field.find(':')+1))==std::vector<int>{cpu};
-   valid &= mask;
+    mask=sys::parse_cpu_list(field.substr(field.find(':')+1))==std::vector<int>{cpu};
+   valid &= mask && fs::exists(pinned/"status");
   }
-  std::istringstream members(common::system::read_kernel_value(partition/"cgroup.threads"));
+  std::istringstream members(sys::read_kernel_value(partition/"cgroup.threads"));
   std::set<int> observed; int tid{};
   while (members>>tid) observed.insert(tid);
-  scheduling["verified"]=valid && observed==tids && roles.contains(0);
-  scheduling["all_four_active"]=scheduling.at("verified")==true && roles.size()==4;
+  scheduling["verified"]=valid && observed==tids && roles.contains(sys::CaptureWorkerRole::Readiness);
+  scheduling["all_four_active"]=scheduling.at("verified")==true && roles.size()==sys::capture_worker_roles.size();
   scheduling["controller_observed"]=controller;
   scheduling["irq_route_verified"]=controller.is_object() && scheduling.at("host").contains("controller") &&
     controller.at("pci")==scheduling.at("host").at("controller") && controller.at("usb")==scheduling.at("host").at("usb_device") &&
@@ -331,7 +355,7 @@ nlohmann::json PerformanceAudit::platform(int host_pid) {
    observation["effective_cpus"]=line(fs::path("/proc/irq")/key/"effective_affinity_list");
    const auto& mask=observation.at("effective_cpus");
    if(!controller.is_object() || !std::ranges::contains(controller.at("irqs"),key) || !mask.is_string() ||
-      !common::system::capture_irq_route_matches(reserved,affinity.get<std::string>(),mask.get<std::string>())) scheduling["irq_route_verified"]=false;
+      !common::system::capture_irq_route_matches(placement.reserved,affinity.get<std::string>(),mask.get<std::string>())) scheduling["irq_route_verified"]=false;
    observation["count"]=nullptr;
    if (auto counts=line(irq/"per_cpu_count"); counts.is_string()) {
     auto text=counts.get<std::string>(); std::ranges::replace(text,',',' ');
@@ -389,7 +413,8 @@ nlohmann::json PerformanceAudit::platform(int host_pid) {
   auto& roles=scheduling["active_workers"];
   std::ranges::sort(roles.get_ref<nlohmann::json::array_t&>(),[](const auto& a,const auto& b){return a.at("name")<b.at("name");});
   scheduling["verified"]=std::ranges::count_if(roles,[](const auto& worker){
-   return worker.at("name")=="capture" && worker.at("policy")==std::to_string(SCHED_RR) && worker.at("priority")=="10" &&
+   return worker.at("name")=="capture" && worker.at("policy")==std::to_string(common::system::capture_worker_scheduling.policy) &&
+     worker.at("priority")==std::to_string(common::system::capture_worker_scheduling.priority) &&
      !worker.at("allowed").template get<std::string>().empty() && worker.at("effective").is_string() && worker.at("partition").is_string() && worker.at("partition")!="isolated";
   })==1;
  }

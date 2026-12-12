@@ -105,8 +105,12 @@ if(MMLTK_TOOLS_BUILD_DRIVER)
         "${MMLTK_TOOLS_REPOSITORY}/src/common/io/scoped_fd.cpp"
         "${MMLTK_TOOLS_REPOSITORY}/src/common/system/cpu_affinity.cpp"
         "${MMLTK_TOOLS_REPOSITORY}/src/common/system/numa_topology.cpp"
-        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/cpu_partition.cpp")
-    target_include_directories(mmltk_tool_modules PUBLIC "${MMLTK_TOOLS_REPOSITORY}")
+        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/cpu_partition.cpp"
+        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/capture_placement_protocol.cpp"
+        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/capture_placement_protocol.h"
+        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/capture_worker_role.h")
+    target_include_directories(mmltk_tool_modules PUBLIC "${MMLTK_TOOLS_REPOSITORY}"
+        "${MMLTK_TOOLS_REPOSITORY}/src/frameworks/reflection/include")
     target_link_libraries(mmltk_tool_modules PUBLIC mmltk_tool_support
         Boost::headers tomlplusplus::tomlplusplus ICU::uc ICU::i18n PkgConfig::PCRE2 LibArchive::LibArchive ${CMAKE_DL_LIBS})
     # CUDA, Vulkan and NUMA contribute declarations only. Runtime observation

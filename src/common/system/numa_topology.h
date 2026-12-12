@@ -1,9 +1,6 @@
 #pragma once
-#include <array>
-#include <cstddef>
 #include <cstdint>
 #include <span>
-#include <string>
 #include <vector>
 namespace mmltk::common::system {
 struct CpuTopology final {
@@ -28,12 +25,6 @@ struct NumaTopology final {
  bool verified_core_classes = true;
  [[nodiscard]] static NumaTopology Capture();
 };
-enum class CaptureWorkerRole : std::uint8_t { Readiness, Writer0, Writer1, Writer2 };
-struct CaptureCorePlacement final {
- int node = -1;
- std::array<int, 4> workers{};
- std::vector<int> reserved;
-};
 struct ExecutionPlacement final {
  bool operator==(const ExecutionPlacement&) const = default;
  int numa_node = -1;
@@ -45,10 +36,6 @@ struct ExecutionPlacement final {
 // Select one physical core and its eligible SMT siblings, preferring the
 // performance-core mask when Linux exposes it. Eligibility is already admitted.
 [[nodiscard]] std::vector<int> performance_core_cpus(const NumaTopology&, std::span<const int> eligible);
-// Each selected core contributes one worker and every online SMT sibling. The
-// remaining node-local CPUs service CUDA, kernel completions and housekeeping.
-[[nodiscard]] CaptureCorePlacement select_capture_cores(const NumaTopology&, const ExecutionPlacement&);
-void verify_online_capture_siblings(const CaptureCorePlacement&);
 // Preserve the admitted order and the original placement when a core is all that is available.
 void exclude_reserved_cpus(ExecutionPlacement&, std::span<const int> reserved);
 }  // namespace mmltk::common::system

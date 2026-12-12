@@ -3,7 +3,8 @@
 #include "src/common/system/time_utils.h"
 #include "live_performance_window.h"
 #include "src/common/system/execution_policy.h"
-#include "src/common/system/cpu_partition.h"
+#include "src/common/system/capture_worker_placement.h"
+#include "src/common/system/numa_topology.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
 #include <cuda_runtime_api.h>
 #include <spdlog/spdlog.h>

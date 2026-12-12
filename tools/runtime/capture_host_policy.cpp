@@ -1,4 +1,5 @@
 module;
+#include "src/common/system/capture_placement_protocol.h"
 #include "src/common/system/cpu_partition.h"
 #include "src/common/system/cpu_affinity.h"
 #include <nlohmann/json.hpp>
@@ -12,7 +13,6 @@ module;
 #include <cstring>
 #include <cerrno>
 #include <unistd.h>
-#include <sched.h>
 export module mmltk.tools.capture_host_policy;
 import std;
 import mmltk.tools.cpp_support;
@@ -36,7 +36,6 @@ std::string number_pair(const std::string& text) {
 }  // namespace
 export class CaptureHostPolicy final {
 public:
- static constexpr int worker_scheduler=SCHED_RR, worker_priority=10;
  explicit CaptureHostPolicy(const sys::CaptureCorePlacement& placement) : placement_(placement) {}
  CaptureHostPolicy(const CaptureHostPolicy&) = delete;
  CaptureHostPolicy& operator=(const CaptureHostPolicy&) = delete;

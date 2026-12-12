@@ -141,7 +141,7 @@ void PreparedExecutionPolicy::Apply() {
    capture_memory_policy(state.observed_memory);
    if (bound_memory_node(state.observed_memory) != request.numa_node) throw std::runtime_error("worker NUMA policy verification failed");
   }
-  const int requested_scheduler = request.realtime_priority ? SCHED_RR : SCHED_OTHER;
+  const int requested_scheduler = ExecutionPolicyRequest::scheduler_for_priority(request.realtime_priority);
   set_scheduler(requested_scheduler, request.realtime_priority);
   const auto target = std::min(state.previous_nice, request.target_nice);
   set_nice(target);
