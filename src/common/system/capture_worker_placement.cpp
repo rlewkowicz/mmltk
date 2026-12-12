@@ -27,7 +27,12 @@ int exchange(int fd,const CapturePlacementRequest& request,CapturePacketDescript
  CapturePlacementReply reply{};
  const auto count=receive_capture_packet(fd,std::as_writable_bytes(std::span(&reply,1)),received);
  if (count!=sizeof(reply)) throw std::runtime_error("capture supervisor disconnected or returned incompatible placement");
- if (reply.cpu<0) throw std::runtime_error(std::string(reply.error.data(),strnlen(reply.error.data(),reply.error.size())));
+ if(reply.cpu<0) {
+  std::string reason(reply.error.data(),strnlen(reply.error.data(),reply.error.size()));
+  if(request.operation==CapturePlacementOperation::Enter || request.operation==CapturePlacementOperation::Ready)
+   throw std::system_error(ENOTSUP,std::generic_category(),reason);
+  throw std::runtime_error(reason);
+ }
  if (received.count!=(request.operation==CapturePlacementOperation::Enter ? 2U:0U)) throw std::runtime_error("capture migration descriptors unavailable");
  return reply.cpu;
 }
@@ -42,7 +47,7 @@ struct CaptureWorkerPlacement::State {
  std::optional<ScopedExecutionPolicy> policy;
  std::optional<LockedWorkerStack> stack;
 };
-CaptureWorkerPlacement::CaptureWorkerPlacement(CaptureWorkerRole role, int node, int camera, const std::string& pci) : state_(std::make_unique<State>()) {
+CaptureWorkerPlacement::CaptureWorkerPlacement(CaptureWorkerRole role, int node, int camera, const std::string& pci, CaptureUsbFunction usb) : state_(std::make_unique<State>()) {
  auto& state=*state_;
  auto& request_=state.request;
  const char* endpoint = std::getenv(capture_endpoint_variable);
@@ -55,6 +60,8 @@ CaptureWorkerPlacement::CaptureWorkerPlacement(CaptureWorkerRole role, int node,
  struct stat device{};
  if (::fstat(camera,&device)!=0) throw std::system_error(errno,std::generic_category(),"identify capture device");
  if (!S_ISCHR(device.st_mode) || pci.empty() || pci.size()>=request_.gpu_pci.size()) throw std::invalid_argument("capture requires an opened camera and selected PCI GPU");
+ request_.usb = usb;
+ if(role!=CaptureWorkerRole::Readiness) request_.usb.selected_video_fd=-1;
  request_.role = role; request_.tid = ::gettid(); request_.node = node; request_.camera_fd = camera;
  pci.copy(request_.gpu_pci.data(), pci.size());
  state.leader_exit.emplace(socket.get());
@@ -79,6 +86,7 @@ void CaptureWorkerPlacement::ready(std::uint64_t locked_bytes) {
  auto& request_=state_->request;
  if (!locked_bytes || !state_->stack || request_.tid!=::gettid()) throw std::logic_error("capture worker must admit its own locked working storage");
  request_.operation = CapturePlacementOperation::Ready;
+ request_.usb.selected_video_fd=-1;
  if (locked_bytes>std::numeric_limits<std::uint64_t>::max()-state_->stack->bytes()) throw std::overflow_error("capture working set size overflow");
  request_.locked_bytes = locked_bytes + state_->stack->bytes();
  CapturePacketDescriptors received;

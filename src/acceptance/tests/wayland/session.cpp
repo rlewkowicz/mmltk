@@ -535,15 +535,12 @@ nlohmann::json inspect_script(const BrowserHostProcess& process, const std::file
  mmltk::testsupport::write_text_file(file, body);
  return process.Inspect({"script", "--script", file.string()});
 }
-nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, const std::filesystem::path& directory, double scale, std::optional<CanvasSubmission> held = {}) {
- auto observation = inspect_script(process, directory / "workspace-encoder.js", R"JS(
-  return (async () => {
-   const encoders = new WeakMap(), passes = new WeakMap(), buffers = new WeakMap(), views = new WeakMap();
-   const frames = [], restore = [];
-   const deadline = performance.now() + 9000;
-   let currentTexture, textureId = 0, viewId = 0, submission = 0, awaitingMark, timeout, animation;
-   const result = {device_pixel_ratio:devicePixelRatio, gpu_frame_time_ms:null,
-    gpu_time_availability:"Packaged Iced device does not request timestamp queries."};
+// The capture-delay and encoder fixtures observe the same submitted command
+// buffer, current canvas attachment and synchronous workspace mark.
+const std::string workspace_encoder_observer=R"JS(
+ function observeWorkspace(frames,restore,result,marked) {
+   const encoders=new WeakMap(),passes=new WeakMap(),buffers=new WeakMap(),views=new WeakMap();
+   let currentTexture,textureId=0,viewId=0,submission=0,awaitingMark;
    function hook(proto, name, observe) {
     const old = Object.getOwnPropertyDescriptor(proto, name);
     if (typeof old?.value !== "function") throw Error("Missing WebGPU observation: " + name);
@@ -555,7 +552,6 @@ nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, cons
     }});
     restore.push(() => Object.defineProperty(proto, name, old));
    }
-   try {
     const canvas = document.querySelector("canvas")?.getContext("webgpu");
     if (!canvas) throw Error("Iced WebGPU canvas unavailable");
     const contextProto = window.GPUCanvasContext.prototype;
@@ -610,6 +606,7 @@ nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, cons
       const frame = buffers.get(command);
       if (!frame) continue;
       frame.submission = submission;
+      frame.submitted_at = performance.now();
       frame.canvas_texture_at_submit = textureId || null;
      }
      // Renderer::present submits one command buffer, then marks synchronously.
@@ -618,9 +615,21 @@ nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, cons
      if (awaitingMark) queueMicrotask(() => { awaitingMark = undefined; });
     });
     if (typeof contextProto.markWorkspaceFrame === "function") hook(contextProto, "markWorkspaceFrame", (context, words) => {
-     if (context === canvas && awaitingMark) awaitingMark.canvas_mark = Array.from(words);
+     if (context === canvas && awaitingMark) {awaitingMark.canvas_mark = Array.from(words);marked(awaitingMark);}
      awaitingMark = undefined;
     });
+ }
+)JS";
+nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, const std::filesystem::path& directory, double scale, std::optional<CanvasSubmission> held = {}) {
+ auto observation = inspect_script(process, directory / "workspace-encoder.js", workspace_encoder_observer+R"JS(
+  return (async () => {
+   const frames=[],restore=[];
+   const deadline=performance.now()+9000;
+   let timeout,animation;
+   const result={device_pixel_ratio:devicePixelRatio,gpu_frame_time_ms:null,
+    gpu_time_availability:"Packaged Iced device does not request timestamp queries."};
+   try {
+    observeWorkspace(frames,restore,result,()=>{});
     await window.mmltkInspector.layout();
     await new Promise((resolve, reject) => {
      // Finish cleanup before the inspector's sandbox deadline if drawing stalls.
@@ -2433,6 +2442,7 @@ void WaylandSession::RunPerformance() {
  bool ran = false;
  try {
  const auto record = [&](nlohmann::json tree, bool expect_running) {
+  if(!screen_) if(auto failure=performance_->capture_failure()) throw *failure;
   if (!tree.contains("nodes")) throw WorkloadIssue{"inspection_failure","Live inspector did not return the workload layout"};
   layout = std::move(tree);
   last = performance_state(layout,bool(screen_));
@@ -2671,7 +2681,7 @@ void WaylandSession::RunPerformance() {
  workload["observed_crop"] = crop;
  const auto input_extent = [&]() -> nlohmann::json {
   if (screen_) return {monitor_.width,monitor_.height};
-  const auto camera = PerformanceAudit::camera_mode(std::getenv("MMLTK_LIVE_CAMERA_PATH"));
+  const auto camera = performance_->camera_mode(std::getenv("MMLTK_LIVE_CAMERA_PATH"));
   workload["editor_camera"] = camera;
   if (!camera.contains("width") || !camera.contains("height")) return nullptr;
   return {camera.at("width"),camera.at("height")};
@@ -2695,19 +2705,23 @@ void WaylandSession::RunPerformance() {
   },deadline_ns(),"endpoint_missing","Applied crop did not produce advancing analyzed frames and initial-decision/producer-ready telemetry");
  };
  verify_analysis("before_control");
- const auto platform = PerformanceAudit::platform(process.pid());
+ const auto platform = performance_->platform(process.pid());
  const auto& policy = platform.at("clock_policy");
  if (!screen_ && workload.at("editor_camera") != policy.at("camera")) throw WorkloadIssue{"mode_changed","Camera mode changed between crop admission and measurement"};
  const auto screen_rate = observations().negotiated_rate;
+ const bool direct=!screen_ && PerformanceAudit::direct_requested();
+ if(direct && (!platform.at("capture_scheduling").value("all_four_active",false) || !policy.at("camera").at("rate").is_array()))
+  throw WorkloadIssue{"endpoint_missing","The direct camera did not admit its negotiated mode and all four workers"};
  const auto source_rate = screen_ ? nlohmann::json({screen_rate.numerator,screen_rate.denominator}) : policy.at("camera").at("rate");
  if (source_rate.size() != 2 || source_rate.at(0) == 0 || source_rate.at(1) == 0) throw WorkloadIssue{"endpoint_missing","Negotiated delivery period unavailable"};
  run("analysis-control", false);
  verify_analysis("before_analysis");
  run("analysis", true);
  verify_analysis("after_analysis");
- const auto active_end = PerformanceAudit::platform(process.pid());
+ const auto active_end = performance_->platform(process.pid());
  const auto& scheduling = platform.at("capture_scheduling");
  const auto& scheduling_end = active_end.at("capture_scheduling");
+ if(direct && !scheduling_end.value("all_four_active",false)) throw WorkloadIssue{"mode_changed","Direct USB writer placement changed"};
  if (!screen_ && scheduling.at("mode")=="isolated-active") {
   if (scheduling.at("verified")!=true || scheduling_end.at("verified")!=true ||
       scheduling.at("active_workers")!=scheduling_end.at("active_workers") || scheduling.at("reserved")!=scheduling_end.at("reserved"))
@@ -2723,6 +2737,70 @@ void WaylandSession::RunPerformance() {
    if (before.at("count").is_number_unsigned() && after.at("count").is_number_unsigned() && after.at("count")>before.at("count")) progressed=true;
   }
   if (!progressed) throw WorkloadIssue{"endpoint_missing","No observed xHCI interrupt progress under capture and inference load"};
+ }
+ if(direct) {
+  // An independent functional interval, excluded from both treatment timings.
+  const auto begin=std::chrono::steady_clock::now()+std::chrono::milliseconds(1100);
+  const auto begin_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(begin.time_since_epoch()).count();
+  const auto epoch=std::chrono::duration_cast<std::chrono::milliseconds>((std::chrono::system_clock::now()+
+    (begin-std::chrono::steady_clock::now())).time_since_epoch()).count();
+  performance_->arm_control_delay(begin_ns,begin_ns+1'200'000'000ULL);
+  auto proof=inspect_script(process,directory/"withheld-control.js",workspace_encoder_observer+"const epoch="+std::to_string(epoch)+R"JS(;
+   return (async () => {
+    const canvas=document.querySelector("canvas")?.getContext("webgpu");
+    const begin=performance.now()+epoch-Date.now(),end=begin+1200;
+    let socket,receive,count=0,bytes=0,overflow=false;
+    const observed={frames:[],device_pixel_ratio:devicePixelRatio};
+    const held=[],undo=[];
+    function attach(candidate) {
+     if(socket || !(candidate instanceof window.WebSocket) || typeof candidate.onmessage !== 'function') return;
+     socket=candidate; receive=socket.onmessage;
+     socket.onmessage=function(event) {
+      const now=performance.now();
+      if(now<begin) return Reflect.apply(receive,this,[event]);
+      ++count;
+      bytes+=event.data.byteLength;
+      if(held.length<512 && bytes<=16*1024*1024) held.push(event);
+      else overflow=true;
+     };
+    }
+    function override(object,name,descriptor) {
+     const old=Object.getOwnPropertyDescriptor(object,name);
+     Object.defineProperty(object,name,descriptor(old));
+     undo.push(()=>Object.defineProperty(object,name,old));
+    }
+    try {
+     override(window.MessageEvent.prototype,"data",old=>({...old,get() {
+      attach(this.currentTarget); return Reflect.apply(old.get,this,[]);
+     }}));
+     override(window.WebSocket.prototype,"send",old=>({...old,value:function(...args) {
+      attach(this); return Reflect.apply(old.value,this,args);
+     }}));
+     observeWorkspace([],undo,observed,frame=>{
+      const now=performance.now();
+      if(socket && frame.submitted_at>=begin && frame.submitted_at<end && now>=begin && now<end) observed.frames.push(frame);
+     });
+     if(performance.now()>=begin) throw Error("Missed setup for control-delay interval");
+     await new Promise(r=>setTimeout(r,Math.max(0,begin-performance.now())));
+     if(!socket) throw Error("Could not identify the active application WebSocket before the sampled interval");
+     await new Promise(r=>setTimeout(r,Math.max(0,end-performance.now())));
+     return {...observed,withheld:count,bytes,overflow};
+    } finally {
+     for(const restore of undo.reverse()) restore();
+     if(socket) {
+      socket.onmessage=receive;
+      for(const event of held) Reflect.apply(receive,socket,[event]);
+     }
+    }
+   })();
+  )JS");
+  PerformanceAudit::finish_control_canvas(proof,capture);
+  proof["validated_usb_frames"]=performance_->finish_control_delay();
+  workload["withheld_control"]=proof;
+  if(proof.contains("instrumentation_error") || proof.value("withheld",0u)==0 || proof.value("overflow",true) || proof.value("changed",true) ||
+     proof.value("advances",0u)<2 || proof.value("validated_usb_frames",0u)<3 ||
+     !capture.same_capture(CanvasSubmission::from_words(proof.at("last"))))
+   throw WorkloadIssue{"endpoint_missing","Native USB frames and admitted canvas revisions did not advance with WebSocket delivery withheld"};
  }
  if (screen_ && observations().negotiated_rate != screen_rate) throw WorkloadIssue{"mode_changed","Private monitor negotiated rate changed"};
  click("live.sample.next");
@@ -2863,6 +2941,8 @@ void WaylandSession::RunPerformance() {
  REQUIRE(meter_on != meter_off);
  REQUIRE(restored == meter_off);
  shutdown();
+ if(direct && !performance_->restored(std::getenv("MMLTK_LIVE_CAMERA_PATH")))
+  throw WorkloadIssue{"restoration_failure","The selected camera video driver did not return after direct capture"};
  const auto& model = performance_model_;
  CUdevice device{};
  CUuuid uuid{};
@@ -2907,7 +2987,7 @@ void WaylandSession::RunPerformance() {
   {"fixture", {{"model_sha256", common::io::sha256_hex(common::io::sha256_file(model))}, {"requested_center_placement",workload.at("requested_center_placement")},{"crop",crop}, {"screen", bool(screen_)},
    {"delivery_rate", source_rate},
    {"older_than_period",{{"numerator",source_rate[1]},{"denominator",source_rate[0]},{"unit","seconds"},{"threshold_ns",period},
-     {"origin",screen_ ? "negotiated private PipeWire producer cadence" : "V4L2 G_PARM delivery interval"},{"console_rendered_period",nullptr}}},
+     {"origin",screen_ ? "negotiated private PipeWire producer cadence" : direct ? "verified UVC probe/commit interval" : "V4L2 G_PARM delivery interval"},{"console_rendered_period",nullptr}}},
    {"source_geometry", editor.at("source_extent")},{"processing","Applied single crop with advancing drawn analysis"},
    {"gpu_uuid", common::types::hex_encode({reinterpret_cast<const std::uint8_t*>(uuid.bytes), sizeof(uuid.bytes)})}, {"cuda_driver_api", driver},
    {"clock_policy", platform.at("clock_policy")}, {"scale", layout.at("devicePixelRatio")}, {"viewport", layout.at("viewport")}, {"ui_scale", layout.at("scale")}}},
@@ -2918,21 +2998,25 @@ void WaylandSession::RunPerformance() {
   {"interval_clock", "native monotonic and browser performance clock independently scheduled via a wall-clock rendezvous; native/fixture boundaries and browser setup lead are recorded"},
   {"availability", {{"physical_input_to_visible_commit","inspector verifies layout and relates trusted input to the first observed browser paint; physical scanout is unavailable"},
                     {"console_rendered_frame_identity","neither video delivery nor UVCH metadata establishes a newly rendered console frame"},
-                    {"usb_request_completion","ordinary V4L2 supplies no matched URB completion receipt"},{"kernel_buffer_done","no matched kernel buffer completion receipt"},
+                    {"usb_request_completion",direct?"usbfs reap; see matched USB windows":"ordinary V4L2 supplies no matched URB completion receipt"},{"kernel_buffer_done","no matched kernel buffer completion receipt"},
                     {"cpu_placement","capture_scheduling records verified live roles and worker membership; kernel buffer completion is unavailable"}}},
-  {"source_timestamp",screen_ ? "private producer monotonic PTS" : "driver-declared monotonic V4L2 capture timestamp"},
-  {"hardware_path",screen_ ? "private PipeWire monitor" : "V4L2 USERPTR with kernel USB driver"}, {"capture_scheduling",scheduling},{"verified_isolated_workers",scheduling.at("mode")=="isolated-active" && scheduling.at("verified")==true ? scheduling.at("active_workers") : nlohmann::json(nullptr)},
-  {"physical_input_to_visible_commit", nullptr}, {"console_rendered_frame_identity", nullptr}, {"kernel_buffer_done", nullptr}, {"usb_request_completion", nullptr},
-  {"transport_observability", {{"subframe_to_gpu",nullptr},{"first_payload_to_gpu",nullptr},{"last_payload_to_full_gpu",nullptr},{"usb_inflight_transfers",nullptr},
+  {"source_timestamp",screen_ ? "private producer monotonic PTS" : direct ? "UVC device clock has no verified host correlation" : "driver-declared monotonic V4L2 capture timestamp"},
+  {"hardware_path",screen_ ? "private PipeWire monitor" : direct ? "usbfs bulk video on Linux xHCI" : "V4L2 USERPTR with kernel USB driver"}, {"capture_scheduling",scheduling},{"verified_isolated_workers",scheduling.at("mode")=="isolated-active" && scheduling.at("verified")==true ? scheduling.at("active_workers") : nlohmann::json(nullptr)},
+  {"physical_input_to_visible_commit", nullptr}, {"console_rendered_frame_identity", nullptr}, {"kernel_buffer_done", nullptr},
+  {"usb_request_completion",direct?nlohmann::json("successful nonblocking usbfs reap on admitted readiness worker"):nlohmann::json(nullptr)},
+  {"transport_observability", {{"subframe_to_gpu",direct?nlohmann::json("windows[].native.usb.first_chunk_to_physical_completion"):nlohmann::json(nullptr)},
+   {"first_payload_to_gpu",nullptr},{"last_payload_to_full_gpu",direct?nlohmann::json("windows[].native.usb.final_request_to_ready"):nlohmann::json(nullptr)},
+   {"usb_inflight_transfers",nullptr},{"usbfs_outstanding",direct?nlohmann::json("windows[].native.usb.submitted_unreaped_after_reap"):nlohmann::json(nullptr)},
    {"kernel_timestamps","UVCH driver payload reception and V4L2 buffer timestamps have separate semantics; neither is buffer-done"},
-   {"isolated_event_driven",nullptr},{"isolated_active_readiness",scheduling.at("mode")=="isolated-active" && scheduling.at("verified")==true},{"direct_usb",nullptr}}}};
+   {"isolated_event_driven",nullptr},{"isolated_active_readiness",scheduling.at("mode")=="isolated-active" && scheduling.at("verified")==true},{"direct_usb",direct},{"restoration_verified",direct?nlohmann::json(true):nlohmann::json(nullptr)}}}};
  REQUIRE_FALSE(comparison.at("windows").empty());
  if (!full) {
   REQUIRE(performance_->attached());
   const auto& windows=comparison.at("windows");
   const auto active=std::ranges::find_if(windows,[](const auto& row){return row.at("stage")=="analysis";});
   REQUIRE(active!=windows.end());
-  REQUIRE(active->at("native").at("source_timestamp_to_gpu").at("count").get<unsigned>()>0);
+  if(direct) REQUIRE(active->at("native").at("usb").at("final_request_to_ready").at("count").get<unsigned>()>0);
+  else REQUIRE(active->at("native").at("source_timestamp_to_gpu").at("count").get<unsigned>()>0);
   REQUIRE(active->at("native").at("physical_detector_span").at("count").get<unsigned>()>0);
   REQUIRE(active->at("display_evidence").is_object());
   REQUIRE(active->at("display_evidence").at("coverage_complete") == true);
@@ -2940,9 +3024,17 @@ void WaylandSession::RunPerformance() {
  }
  write_report(comparison);
  } catch (const WorkloadIssue& issue) {
-  const nlohmann::json partial{{"workload_issue",issue.observation},{"reason",issue.reason},{"last_observed",last},{"workload",workload}};
+  nlohmann::json partial{{"workload_issue",issue.observation},{"reason",issue.reason},{"last_observed",last},{"workload",workload}};
   write_report(partial);
-  shutdown();
+  if(!process.reap_if_exited()) shutdown();
+  if(!screen_) if(auto final=performance_->capture_failure()) {
+   partial["workload_issue"]=final->observation;partial["reason"]=final->reason;write_report(partial);
+  }
+  if(!screen_ && PerformanceAudit::direct_requested() && !performance_->restored(std::getenv("MMLTK_LIVE_CAMERA_PATH"))) {
+   const nlohmann::json failure{{"workload_issue","restoration_failure"},{"reason","Video driver restoration was not verified after the failed direct run"},{"capture",partial}};
+   write_report(failure);
+   if(!full) FAIL(failure.dump());
+  }
   if (!full) FAIL(partial.dump());
  }
 }

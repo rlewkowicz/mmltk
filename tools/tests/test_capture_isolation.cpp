@@ -33,7 +33,71 @@ namespace {
 namespace tools=mmltk::tools;
 namespace sys=mmltk::common::system;
 using tools::testing::require;
+void video_driver_recovery() {
+ tools::TemporaryDirectory fixture("mmltk-video-recovery-");
+ const auto usb=fixture.path()/"usb",uvc=fixture.path()/"uvcvideo",alsa=fixture.path()/"snd-usb-audio";
+ const std::array interfaces{usb/"video-control",usb/"video-stream"};
+ const auto audio=usb/"audio";
+ for(const auto& path:{interfaces[0],interfaces[1],audio,uvc,alsa}) std::filesystem::create_directories(path);
+ std::filesystem::create_directory_symlink(uvc,interfaces[0]/"driver");
+ std::filesystem::create_directory_symlink(alsa,audio/"driver");
+ tools::capture_rt::CaptureVideoDriverCustody owner;
+ tools::testing::throws([&]{owner.prepare(interfaces);},"old UVC");
+ std::filesystem::create_directory_symlink(uvc,interfaces[1]/"driver");
+ const auto proc=fixture.path()/"proc",fds=proc/"12/fd";
+ std::filesystem::create_directories(fds);
+ struct stat video_node{},meta_node{};require(::stat("/dev/null",&video_node)==0 && ::stat("/dev/zero",&meta_node)==0,"fixture character node identity",__LINE__);
+ const std::array nodes{video_node.st_rdev,meta_node.st_rdev};
+ for(auto name:{"/dev/null","/dev/zero"}) {
+  std::filesystem::create_symlink(name,fds/"17");
+  tools::testing::throws([&]{owner.check_open_nodes(proc,nodes);},"still open");
+  std::filesystem::remove(fds/"17");
+ }
+ owner.check_open_nodes(proc,nodes);
+ owner.prepare(interfaces);
+ const auto journal=fixture.path()/"run-custody";
+ tools::capture_rt::CaptureRun::create(journal);
+ {
+  tools::capture_rt::CaptureRun run(journal);
+  run.video_binding("usb devnum=13 uvcvideo control stream");
+  run.complete(false);
+ }
+ tools::testing::throws([&]{tools::capture_rt::CaptureRun::settle(journal);},"devnum=13 uvcvideo control stream");
+ require(std::filesystem::exists(journal),"failed restoration retains the selected binding journal",__LINE__);
+ const auto lifetime=fixture.path()/"old-video-function";
+ tools::write_text(lifetime,"");
+ using mmltk::common::io::ScopedFd;
+ ScopedFd video(::open(lifetime.c_str(),O_RDWR|O_CLOEXEC));
+ ScopedFd selected_duplicate(::dup(video.get()));
+ ScopedFd metadata(::open(lifetime.c_str(),O_RDWR|O_CLOEXEC));
+ ScopedFd claim(::open(lifetime.c_str(),O_RDWR|O_CLOEXEC));
+ require(::flock(video.get(),LOCK_SH)==0 && ::flock(metadata.get(),LOCK_SH)==0,"retain old video and metadata descriptions",__LINE__);
+ auto claim_old=[&] {
+  if(::flock(claim.get(),LOCK_EX|LOCK_NB)<0) throw tools::ToolError("old streaming interface busy");
+ };
+ tools::testing::throws([&]{owner.detach([&]{std::filesystem::remove(interfaces[0]/"driver");},claim_old,[]{return false;});},"busy");
+ std::vector<unsigned> released;
+ owner.release([&](unsigned i){released.push_back(i);});
+ require(released==std::vector<unsigned>{0},"release only owned control after partial admission",__LINE__);
+ auto bind=[&](const auto& path){std::filesystem::create_directory_symlink(uvc,path/"driver");};
+ for(auto* old:{&video,&selected_duplicate,&metadata}) {
+  tools::testing::throws([&]{owner.settle_old(claim_old);},"busy");
+  tools::testing::throws([&]{owner.restore(usb,bind);},"old UVC");
+  require(owner.pending() && !std::filesystem::exists(interfaces[0]/"driver"),"no reprobe while an old file survives",__LINE__);
+  old->reset();
+ }
+ std::filesystem::remove(interfaces[1]/"driver");
+ owner.settle_old(claim_old);
+ tools::testing::throws([&]{owner.restore(usb,[](const auto&){throw tools::ToolError("bind refused");});},"bind refused");
+ require(owner.pending(),"failed rebind retains custody",__LINE__);
+ owner.restore(usb,bind);
+ owner.restore(usb,bind);
+ require(!owner.pending() && std::filesystem::equivalent(interfaces[0]/"driver",uvc) &&
+         std::filesystem::equivalent(interfaces[1]/"driver",uvc) && std::filesystem::equivalent(audio/"driver",alsa),
+         "last old release precedes verified new video bindings and preserves audio",__LINE__);
+}
 void partial_and_conflict() {
+ video_driver_recovery();
  tools::TemporaryDirectory directory("mmltk-capture-settings-");
  const auto first=directory.path()/"first", second=directory.path()/"second";
  tools::write_text(first,"powersave\n");
@@ -195,8 +259,23 @@ struct FixturePolicy {
     throw std::runtime_error("fixture clock verification failed");
   });
  }
+ void ready_device(const sys::CapturePlacementRequest& request) {
+  if(request.role==sys::CaptureWorkerRole::Readiness && fs::exists(dir/"refuse-after-detach")) {
+   tools::write_text(dir/"video-binding","detached");
+   throw std::runtime_error("fixture failed after detachment");
+  }
+ }
  void retire_stream(){streaming.reset();}
- void release_device(){retire_stream();controls.restore(Device);}
+ void release_device(){
+  retire_stream();
+  if(fs::exists(dir/"video-binding") && sys::read_kernel_value(dir/"video-binding")=="detached") {
+   require(fs::exists(dir/"received-refusal"),"client received refusal before reprobe",__LINE__);
+   ScopedFd claim(::open((dir/"old-video").c_str(),O_RDONLY|O_CLOEXEC));
+   require(claim.get()>=0 && ::flock(claim.get(),LOCK_EX|LOCK_NB)==0,"last old video handle closed before restoration",__LINE__);
+   tools::write_text(dir/"video-binding","restored");
+  }
+  controls.restore(Device);
+ }
  void restore(){release_device();controls.restore(Run);}
 };
 struct FixtureWorker {
@@ -593,6 +672,13 @@ int admission_client(const fs::path& dir,std::string_view scenario) {
   observation_lifecycle(dir,camera.get(),scenario);
   return 0;
  }
+ if(scenario=="old-placement") {
+  auto registration=FixtureWorker::connect_registration();
+  auto watch=sys::request_capture_process_watch(registration.get());
+  sys::CapturePlacementRequest old{};
+  sys::send_capture_packet(registration.get(),std::as_bytes(std::span(&old,1)).first(offsetof(sys::CapturePlacementRequest,usb)));
+  for(;;) ::pause();
+ }
  if(scenario.starts_with("group-")) group_exit(dir,camera.get(),scenario);
  if(scenario=="pending-owner-death" || scenario=="retire-pending" || scenario=="close-pending")
   pending_owner(dir,camera.get(),scenario);
@@ -622,6 +708,17 @@ int admission_client(const fs::path& dir,std::string_view scenario) {
   await_registration_release(held);
   retain_stream_custody(dir,camera.get());
   std::async(std::launch::async,worker,true).get();
+ }
+ if(scenario.starts_with("failed-direct-")) {
+  tools::write_text(dir/"old-video","");
+  ScopedFd old(::open((dir/"old-video").c_str(),O_RDONLY|O_CLOEXEC));
+  require(old.get()>=0 && ::flock(old.get(),LOCK_SH)==0,"retain old source until Ready refusal",__LINE__);
+  tools::write_text(dir/"refuse-after-detach","yes");
+  readiness.ready(dir,"failed after detachment");
+  tools::write_text(dir/"received-refusal","yes");
+  if(scenario=="failed-direct-death") ::raise(SIGKILL);
+  old.reset();readiness.retire_stream();readiness.leave();
+  return 0;
  }
  if(scenario=="ready-process-death") {readiness.ready(dir);::raise(SIGKILL);}
  if(scenario=="worker-exit" || scenario=="ready-leave") {
@@ -724,6 +821,37 @@ void comparison_evidence() {
  require(sys::capture_irq_route_matches(reserved,"0-3","0-3") && !sys::capture_irq_route_matches(reserved,"0-3","1-3") &&
    !sys::capture_irq_route_matches(reserved,"4","4") && !sys::capture_irq_route_matches(reserved,"",""),
    "endpoint IRQ route must be observed and disjoint",__LINE__);
+ const json schedule={{"mode","isolated-active"},{"verified",true},{"irq_route_verified",true},{"active_workers",{10}},
+  {"reserved",{4,5,6,7}},{"worker_cpus",{4,5,6,7}},{"controller_observed","0000:00:14.0"},{"host",{{"gpu_pci","01:00.0"}}}};
+ json ordinary={{"capture_scheduling",schedule},{"after_analysis",{{"capture_scheduling",schedule}}},{"platform",{{"gpu_configured_clocks",gpu}}}};
+ auto direct=ordinary;
+ auto& direct_schedule=direct["capture_scheduling"];
+ direct_schedule["active_workers"]={10,11,12,13};direct_schedule["all_four_active"]=true;
+ direct_schedule["host"]["usb_control_interface"]=0;direct_schedule["host"]["usb_stream_interface"]=1;
+ direct["after_analysis"]["capture_scheduling"]=direct_schedule;
+ direct["transport_observability"]["restoration_verified"]=true;
+ const json measured={{"clock_policy",{{"camera",{{"width",1920},{"fourcc",1},{"identity","3-4"},{"transport","V4l2"}}}}},
+                      {"older_than_period",{{"origin","G_PARM"}}}};
+ const auto usb_compare=[&](std::string_view field,json value){
+  auto a=measured,b=measured;
+  auto& mode=b["clock_policy"]["camera"];mode["transport"]="UsbDmaRows";mode["request_depth"]=32;mode[std::string(field)]=std::move(value);
+  rt::compare_usb_treatment(ordinary,direct,"UsbDmaRows",a,b);
+  require(a==b,"isolated transport comparison retains independent controls",__LINE__);
+ };
+ usb_compare("identity","3-4");
+ tools::testing::throws([&]{usb_compare("identity","3-5");},"physical camera");
+ direct["transport_observability"]["restoration_verified"]=false;
+ tools::testing::throws([&]{usb_compare("identity","3-4");},"restoration");
+ json overlap;
+ require(rt::usb_overlap(overlap).is_null(),"absent USB timing is unavailable",__LINE__);
+ for(const auto metric:{"write_before_final_request","physical_completion_before_final_request"}) overlap[metric]={{"count",5u},{"positive",0u},{"overflow",false}};
+ const auto zero=rt::usb_overlap(overlap);
+ require(zero.at("physical").at("outcome")=="measured_no_overlap" && zero.at("physical").at("matched")==5u,"observed zero overlap remains a measured result",__LINE__);
+ overlap["write_before_final_request"]["positive"]=2u;
+ auto early=rt::usb_overlap(overlap);
+ require(early.at("submission").at("outcome")=="observed_overlap" && early.at("physical")==zero.at("physical"),"submission and physical completion have independent denominators",__LINE__);
+ overlap["physical_completion_before_final_request"]["count"]=0u;
+ require(rt::usb_overlap(overlap).is_null(),"zero matched frames is missing evidence",__LINE__);
  require(rt::capture_notification_distribution(json::object(),10).is_null(),"missing distribution unavailable",__LINE__);
  const auto sample=json{{"count",101U},{"p95_ns",5U},{"p99_ns",10U},{"maximum_observed_ns",12U},{"threshold_ns",10U},{"deadline_misses",1U}};
  json measurements={{"v4l2_dequeue_to_exact_ingress_acquisition",sample}};
@@ -791,7 +919,7 @@ void admission_lifecycle() {
   std::cerr<<"capture task lifetime fixtures unavailable: "<<error.what()<<'\n';
   supported=false;
  }
- for(const auto scenario:{"normal","partial","replace","lost-release","queued-release","observe","observe-enabled","observe-disabled","observe-read-failure","limit-pipe","limit-full-file","limit-notice","limit-pending","preflight","conflict","death","ready-process-death","group-entered","group-ready","group-retired","group-exit-stop",
+ for(const auto scenario:{"normal","old-placement","failed-direct-live","failed-direct-death","partial","replace","lost-release","queued-release","observe","observe-enabled","observe-disabled","observe-read-failure","limit-pipe","limit-full-file","limit-notice","limit-pending","preflight","conflict","death","ready-process-death","group-entered","group-ready","group-retired","group-exit-stop",
                           "group-last-leader","group-last-worker","group-responder-epilogue","watch-only","pending-only","pending-writer","pending-owner-death","retire-pending","close-pending","worker-exit","ready-leave","invalidation","disconnect"}) {
   const std::string_view test=scenario;
   const bool limited=test.starts_with("limit-");
@@ -832,15 +960,20 @@ void admission_lifecycle() {
    return server.run(argv.data(),signals,prior,custody);
   },[&]{server.restore();});};
   if(test=="preflight" || conflict) tools::testing::throws(run,conflict?"ownership conflict":"final preflight rejected");
+  else if(test=="old-placement") {
+   try {run();throw std::runtime_error("obsolete capture protocol was accepted");}
+   catch(const tools::ToolError& e){require(e.status==sys::capture_admission_unavailable_exit && std::string_view(e.what()).contains("incompatible"),"obsolete immutable supervisor admission retains its capability reason",__LINE__);}
+  }
   else if(test=="worker-exit") {
    tools::testing::throws(run,"ready worker lost");
    const auto evidence=tools::read_json(sys::read_kernel_value(dir/"observation"));
    require(evidence.at("active_workers").empty() && !evidence.at("all_four_active").get<bool>(),"withdraw lost role and settle survivors",__LINE__);
   } else if(test=="invalidation") tools::testing::throws(run,"invalidated");
   else if(std::string_view(scenario)=="disconnect") tools::testing::throws(run,"disconnected");
-  else if(test=="death" || test=="ready-process-death") {
+  else if(test=="death" || test=="ready-process-death" || test=="failed-direct-death") {
    require(run()==128+SIGKILL,"preserved actual workload death",__LINE__);
   } else require(run()==0,"supervised workload exit",__LINE__);
+  if(test.starts_with("failed-direct-")) require(sys::read_kernel_value(dir/"video-binding")=="restored","recovered after live or dead client admission refusal",__LINE__);
   if(test.starts_with("observe")) {
    const auto expected=test=="observe-enabled"?3U:test=="observe-disabled"?0U:1U;
    require(policy.diagnostic_reads==expected,"deferred device read evaluated only while an observation was available",__LINE__);

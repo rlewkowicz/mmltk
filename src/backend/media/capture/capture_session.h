@@ -21,6 +21,11 @@ struct CaptureConfig final : LiveVideoSourceOptions {
  // mode the upload worker stays on housekeeping CPUs.
  std::vector<int> ordinary_pipeline_cpus;
  SourceArrivalListener arrival;
+ std::function<void(const CaptureFormatInfo&)> observe_admission;
+ std::function<void(const Status&,bool admitted,bool restored)> observe_failure;
+ std::function<void(UsbWork,std::uint64_t,std::size_t,unsigned)> observe_usb_work;
+ bool (*usb_observing)() noexcept = nullptr;
+ std::function<void(const UsbFrameObservation&)> observe_usb;
 };
 enum class CaptureStopKind : std::uint8_t {
  kRequested = 0,
@@ -96,6 +101,7 @@ public:
  [[nodiscard]] std::uint64_t consumer_drops() const noexcept;
  void set_rate_cap(SourceRate);
  [[nodiscard]] Status try_take_filled(FilledCaptureSlotLease* out_lease);
+ [[nodiscard]] cudaError_t wait_for_pixels(const FilledCaptureSlotLease&,cudaStream_t) const noexcept;
  [[nodiscard]] Status mark_h2d_completion_pending(const FilledCaptureSlotLease& lease);
  [[nodiscard]] Status return_after_h2d(FilledCaptureSlotLease&& lease) noexcept;
  [[nodiscard]] Status retire_unconfirmed_h2d(FilledCaptureSlotLease&&, cudaError_t) noexcept;
@@ -108,8 +114,6 @@ public:
  void set_filled_frame_listener(std::function<void()> listener);
 
 private:
- [[nodiscard]] static FilledCaptureSlotLease MakeFilledSlotLease(CaptureSessionIdentity identity, std::uint32_t slot, std::uint64_t sequence, const std::uint8_t* data, std::size_t bytes,
-  std::size_t stride_bytes, std::uint32_t pixel_format, CaptureRegion region, std::uint64_t capture_ns, bool short_frame, std::uint64_t produced_ns = 0, SourceArrival arrival = {}) noexcept;
  static void ConsumeFilledSlotLease(FilledCaptureSlotLease& lease) noexcept;
  struct Impl;
  struct OwnerHandle;

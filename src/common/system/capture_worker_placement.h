@@ -11,7 +11,7 @@ namespace mmltk::common::system {
 // physical settlement. Admission and restoration run on that same thread.
 class CaptureWorkerPlacement final {
 public:
- CaptureWorkerPlacement(CaptureWorkerRole, int node, int camera_fd, const std::string& gpu_pci);
+ CaptureWorkerPlacement(CaptureWorkerRole, int node, int camera_fd, const std::string& gpu_pci, CaptureUsbFunction = {});
  ~CaptureWorkerPlacement();
  CaptureWorkerPlacement(const CaptureWorkerPlacement&) = delete;
  CaptureWorkerPlacement& operator=(const CaptureWorkerPlacement&) = delete;

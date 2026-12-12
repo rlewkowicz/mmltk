@@ -365,6 +365,10 @@ private:
    // A vanished admitted worker must never leave running capture in a degraded placement.
    return disconnected(client);
   }
+  // Previous immutable packages used the V4L2-only packet ending before
+  // the USB function. Its bytes cannot authorize a same-build registration.
+  if(size==offsetof(sys::CapturePlacementRequest,usb) && !client.registered() && !received.count)
+   throw ToolError("selected program uses an incompatible V4L2-only capture supervision protocol",sys::capture_admission_unavailable_exit);
   sys::CapturePlacementReply reply;
   bool finished=false;
   std::array<mmltk::common::io::ScopedFd,2> controls;
@@ -417,6 +421,7 @@ private:
      require(std::stoull(status_field(client.task_path(),"VmLck"))*1024 >= request.locked_bytes,"capture process locked pages below admitted working set");
      require(!exited(client.thread.get()) && partition_.membership(client.task_path())==partition_.path(),"capture task identity expired during verification");
      require(readiness_alive(),"stream no longer accepts ready workers");
+     policy_.ready_device(request);
      client.locked=request.locked_bytes; client.admission=Admission::Ready;
      break;
     }
@@ -612,7 +617,7 @@ export int mmltk_tool_capture_isolation(int argc,char** argv) {
    const auto cores=sys::select_capture_cores(topology,placement);
    sys::verify_online_capture_siblings(cores);
    partition=std::make_unique<sys::CpuPartition>(sys::unified_cgroup(::gettid()),cores);
-   policy=std::make_unique<CaptureHostPolicy>(cores);
+   policy=std::make_unique<CaptureHostPolicy>(cores,custody);
    supervisor=std::make_unique<Supervisor<sys::CpuPartition,CaptureHostPolicy>>(cores,uid,gid,groups,*partition,*policy);
    sys::verify_online_capture_siblings(cores);
   } catch(const sys::CaptureRestorationError&) {throw;}

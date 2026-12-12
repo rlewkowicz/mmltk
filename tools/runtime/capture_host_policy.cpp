@@ -7,9 +7,8 @@ module;
 #include <sys/ioctl.h>
 #include <sys/sysmacros.h>
 #include <linux/videodev2.h>
+#include <linux/usbdevice_fs.h>
 #include <linux/kcmp.h>
-#include <pthread.h>
-#include <signal.h>
 #include <sys/syscall.h>
 #include <fcntl.h>
 #include <cstring>
@@ -18,6 +17,7 @@ module;
 export module mmltk.tools.capture_host_policy;
 import std;
 import mmltk.tools.cpp_support;
+import mmltk.tools.capture_run;
 
 namespace mmltk::tools::capture_rt {
 namespace fs = std::filesystem;
@@ -39,28 +39,10 @@ std::string number_pair(const std::string& text) {
 // File-size limits and disconnected pipes can signal the writing thread.
 // Limit the mask to these optional writes and leave any prior signal pending.
 export int write_capture_observation(int fd,std::initializer_list<std::string_view> parts) noexcept {
- sigset_t blocked{},previous{},pending{};
- ::sigemptyset(&blocked);
- ::sigaddset(&blocked,SIGXFSZ);
- ::sigaddset(&blocked,SIGPIPE);
- if(const int error=::pthread_sigmask(SIG_BLOCK,&blocked,&previous)) return error;
- int error=0;
- if(::sigpending(&pending)<0) error=errno;
- else {
-  for(const auto part:parts) {
-   error=try_write_all(fd,part);
-   if(error) break;
-  }
-  const int generated=error==EFBIG?SIGXFSZ:error==EPIPE?SIGPIPE:0;
-  if(generated && ::sigismember(&pending,generated)==0) {
-   sigset_t only{};
-   ::sigemptyset(&only);::sigaddset(&only,generated);
-   const timespec immediate{};
-   while(::sigtimedwait(&only,nullptr,&immediate)<0 && errno==EINTR) {}
-  }
- }
- const int restored=::pthread_sigmask(SIG_SETMASK,&previous,nullptr);
- return error?error:restored;
+ return capture_output_write([&]{
+  for(const auto part:parts) if(int error=try_write_all(fd,part)) return error;
+  return 0;
+ });
 }
 // Each journal owns the pinned controls for one lifetime. Its optional facts
 // can disappear at any point without affecting those ownership records.
@@ -112,10 +94,91 @@ private:
  Group run_,device_;
  bool observing_=false;
 };
+// The surviving supervisor owns the binding snapshot before the first
+// disconnect. VC detach can unbind VS as a side effect of driver teardown.
+export class CaptureVideoDriverCustody final {
+public:
+ void prepare(const std::array<fs::path,2>& interfaces) {
+  for(const auto& intf:interfaces) {
+   if(!fs::exists(intf/"driver") || fs::canonical(intf/"driver").filename()!="uvcvideo")
+    throw ToolError("direct admission requires the old UVC control and streaming bindings");
+  }
+  interfaces_=interfaces;
+ }
+ static void check_open_nodes(const fs::path& proc,std::span<const dev_t> nodes) {
+  // Admission preflight after both owners dropped their selection/queue
+  // files. The kernel claim remains authoritative for raced or hidden fds.
+  for(const auto& process:fs::directory_iterator(proc)) {
+   const auto pid=process.path().filename().string();
+   if(pid.empty() || pid.find_first_not_of("0123456789")!=std::string::npos) continue;
+   std::error_code error;
+   fs::directory_iterator fd(process.path()/"fd",error),end;
+   while(!error && fd!=end) {
+    struct stat node{};
+    if(::stat(fd->path().c_str(),&node)==0 && S_ISCHR(node.st_mode) && std::ranges::contains(nodes,node.st_rdev))
+     throw std::system_error(EBUSY,std::generic_category(),"selected UVC video or metadata node still open by process "+pid);
+    fd.increment(error);
+   }
+  }
+ }
+ template<class Control,class Stream,class StillRegistered>
+ void detach(Control control,Stream stream,StillRegistered old_video_still_registered) {
+  if(interfaces_[0].empty() || pending()) throw ToolError("video driver custody unavailable");
+  original_=interfaces_;
+  await_old_stream_=true;
+  try {control();} catch(...) {
+   // DISCONNECT_CLAIM can fail after disconnecting the original driver.
+   if(old_video_still_registered()) {original_={};await_old_stream_=false;}
+   throw;
+  }
+  claimed_[0]=true;
+  stream();
+  claimed_[1]=true;
+  await_old_stream_=false;
+ }
+ template<class Claim>
+ void settle_old(Claim acquire_released_stream) {
+  if(!await_old_stream_) return;
+  acquire_released_stream();
+  await_old_stream_=false;
+ }
+ template<class Release>
+ void release(Release release_one) {
+  for(const auto i:{1u,0u}) {
+   if(claimed_[i]) release_one(i);
+   claimed_[i]=false;
+  }
+ }
+ template<class Bind>
+ void restore(const fs::path& physical,Bind bind) {
+  std::string errors;
+  for(unsigned i=0;i<original_.size();++i) {
+   auto& intf=original_[i];
+   if(intf.empty()) continue;
+   try {
+    if(!fs::exists(intf) || !fs::equivalent(intf.parent_path(),physical))
+     throw ToolError("capture device disconnected before video driver restoration");
+    const auto driver=intf/"driver";
+    if(await_old_stream_) throw ToolError("old UVC video or metadata instance still owns the streaming interface");
+    if(!fs::exists(driver)) bind(intf);
+    if(!fs::exists(driver) || fs::canonical(driver).filename()!="uvcvideo")
+     throw ToolError("capture video driver restoration failed for "+intf.filename().string());
+    intf.clear();
+   } catch(const std::exception& error) {errors+=std::string(error.what())+'\n';}
+  }
+  if(!errors.empty()) throw sys::CaptureRestorationError(errors);
+  interfaces_={};
+ }
+ bool pending() const {return !original_[0].empty() || !original_[1].empty();}
+private:
+ std::array<fs::path,2> interfaces_{},original_{};
+ std::array<bool,2> claimed_{};
+ bool await_old_stream_{};
+};
 export class CaptureHostPolicy final {
  using enum CaptureHostControls::Scope;
 public:
- explicit CaptureHostPolicy(const sys::CaptureCorePlacement& placement) : placement_(placement) {}
+ CaptureHostPolicy(const sys::CaptureCorePlacement& placement,CaptureRun& custody) : placement_(placement),custody_(custody) {}
  CaptureHostPolicy(const CaptureHostPolicy&) = delete;
  CaptureHostPolicy& operator=(const CaptureHostPolicy&) = delete;
  ~CaptureHostPolicy() { try { restore(); } catch (const std::exception& error) { std::cerr << "capture host policy restoration: " << error.what() << '\n'; } }
@@ -202,7 +265,9 @@ public:
   const auto number=fs::path("/sys/dev/char")/(std::to_string(::major(device.st_rdev))+":"+std::to_string(::minor(device.st_rdev)));
   const auto camera=fs::canonical(number);
   FileDescriptor video_identity(::open(camera.c_str(),O_PATH|O_DIRECTORY|O_CLOEXEC));
-  if (fs::canonical(camera/"subsystem").filename() != "video4linux") throw ToolError("capture worker did not identify a V4L2 device");
+  const bool direct=request.usb.direct();
+  if (fs::canonical(camera/"subsystem").filename() != (direct ? "usb" : "video4linux"))
+   throw ToolError("capture file subsystem differs from selected transport");
   auto usb = camera;
   while (usb != usb.root_path() && !fs::exists(usb / "idVendor")) usb = usb.parent_path();
   if (usb == usb.root_path()) throw ToolError("capture device has no identifiable USB transport");
@@ -217,11 +282,17 @@ public:
   v4l2_capability capability{};
   // A disconnected open file cannot answer the live UVC QUERYCAP. Pin the
   // sysfs inode on both sides of that check before authorizing a control.
-  if (video_identity.get()<0 || usb_identity.get()<0 || ::ioctl(opened,VIDIOC_QUERYCAP,&capability)<0 ||
+  usbdevfs_connectinfo connection{};
+  const auto connected = [&] {
+   return direct ? ::ioctl(opened, USBDEVFS_CONNECTINFO, &connection) == 0 && connection.devnum == std::stoul(read_kernel_value(usb / "devnum"))
+                 : ::ioctl(opened, VIDIOC_QUERYCAP, &capability) == 0;
+  };
+  if (video_identity.get()<0 || usb_identity.get()<0 || !connected() ||
       !fs::equivalent(number,pin(video_identity.get())) || !fs::equivalent(usb,pin(usb_identity.get())))
    throw ToolError("opened capture interface disappeared or was replaced");
   if (!gpu_.empty()) {
-   if (::syscall(SYS_kcmp,::getpid(),::getpid(),KCMP_FILE,static_cast<unsigned long>(opened),static_cast<unsigned long>(camera_.get()))!=0 ||
+   if (direct != direct_ || (direct && (function_.control != request.usb.control || function_.stream != request.usb.stream)) ||
+       ::syscall(SYS_kcmp,::getpid(),::getpid(),KCMP_FILE,static_cast<unsigned long>(opened),static_cast<unsigned long>(camera_.get()))!=0 ||
        gpu_!=gpu || !fs::equivalent(pin(usb_identity_.get()),pin(usb_identity.get())) ||
        !fs::equivalent(pin(video_identity_.get()),pin(video_identity.get()))) throw ToolError("capture worker device ownership differs");
    return;
@@ -238,15 +309,21 @@ public:
   }
   camera_=std::move(transferred);
   usb_identity_=std::move(usb_identity); video_identity_=std::move(video_identity); gpu_ = gpu;
+  direct_ = direct;
+  if (direct) prepare_video(request, thread, usb);
   controls.collect(Device,[&](json& facts){
+   if (direct) {
+    facts["usb_control_interface"] = function_.control;
+    facts["usb_stream_interface"] = function_.stream;
+   }
    facts["controller"]=pci.filename().string();
-   facts["uvc_completion"]="kernel uvcvideo deferred work; individual workqueue execution CPU unavailable";
+   facts["uvc_completion"]=direct ? "usbfs bulk request reaped by readiness worker" : "kernel uvcvideo deferred work; individual workqueue execution CPU unavailable";
    facts["gpu_pci"]=gpu;
    facts["usb_device"]=usb.filename().string();
    facts["gpu_application_clocks_mhz"]=nullptr;
   });
   controls.set(Device,pin(usb_identity_.get())/"power/control","on",[&]{
-   if(::ioctl(opened,VIDIOC_QUERYCAP,&capability)<0 || !fs::equivalent(number,pin(video_identity_.get())))
+   if(!connected() || !fs::equivalent(number,pin(video_identity_.get())))
     throw ToolError("opened capture device lost during power admission");
   });
   controls.collect(Device,[&](json& facts){facts["usb_power"]=read_kernel_value(usb/"power/control");});
@@ -287,7 +364,21 @@ public:
   }
   controls.collect(Device,[](json& facts){facts["gpu_locked_clock_range"]="no restorable configured range readback";});
  }
- void retire_stream() noexcept {camera_.reset();}
+ void ready_device(const sys::CapturePlacementRequest& request) {
+  if(!direct_ || request.role!=sys::CaptureWorkerRole::Readiness) return;
+  // Client closed its original V4L2 fd between Enter and Ready. Drop every
+  // supervisor queue/selection reference before disconnecting the control.
+  old_video_.clear();
+  video_drivers_.check_open_nodes("/host/proc",old_nodes_);
+  recovery_.reset(::open((fs::path("/proc/self/fd")/std::to_string(camera_.get())).c_str(),O_RDWR|O_CLOEXEC));
+  if(recovery_.get()<0) throw std::system_error(errno,std::generic_category(),"open independent USB recovery description");
+  custody_.video_binding(binding_record_);
+  video_drivers_.detach([&]{
+   usbdevfs_disconnect_claim ctrl{.interface=function_.control,.flags=USBDEVFS_DISCONNECT_CLAIM_IF_DRIVER,.driver="uvcvideo"};
+   if(::ioctl(camera_.get(),USBDEVFS_DISCONNECT_CLAIM,&ctrl)<0) throw std::system_error(errno,std::generic_category(),"claim USB video control");
+  },[&]{claim_stream(camera_.get());},[&]{return selected_live(true);});
+ }
+ void retire_stream() noexcept {old_video_.clear();camera_.reset();}
  void release_device() {
   std::string errors;
   auto restore_one = [&](auto action) {
@@ -307,9 +398,42 @@ public:
    change({"-pm","0"});
    if (query("persistence_mode")!="Disabled") throw ToolError("GPU persistence restore failed");
   });
+  video_drivers_.release([&](unsigned i){
+   if(camera_.get()<0) return;
+   unsigned number=i?function_.stream:function_.control;
+   if(::ioctl(camera_.get(),USBDEVFS_RELEASEINTERFACE,&number)<0 && errno!=ENODEV && errno!=EINVAL)
+    errors+="release USB video interface: "+std::generic_category().message(errno)+"\n";
+  });
+  retire_stream();
+  restore_one([&]{
+   video_drivers_.settle_old([&]{
+    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    for(;;) {
+     try {claim_stream(recovery_.get());break;}
+     catch(const std::system_error& e) {
+      if(e.code().value()!=EBUSY || std::chrono::steady_clock::now()>=until) throw;
+      // A foreign video or metadata handle can outlive the initial refusal.
+      // Only a subsequent successful kernel claim authorizes a new UVC probe.
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+     }
+    }
+    unsigned stream=function_.stream;
+    if(::ioctl(recovery_.get(),USBDEVFS_RELEASEINTERFACE,&stream)<0) throw std::system_error(errno,std::generic_category(),"release recovery claim on old UVC streaming interface");
+   });
+   video_drivers_.restore(fs::path("/proc/self/fd")/std::to_string(usb_identity_.get()),[](const fs::path& intf){
+    sys::write_kernel_value("/sys/bus/usb/drivers/uvcvideo/bind",intf.filename().string());
+   });
+   if(recovery_.get()>=0) {
+    if(!selected_live(false)) throw ToolError("selected V4L2 source unavailable after UVC restoration");
+    custody_.video_binding({});
+   }
+   binding_record_.clear();
+   recovery_.reset();
+  });
   restore_one([&]{controls.restore(Device);});
   clocks_changed_=false; persistence_changed_=false; gpu_uuid_.clear(); gpu_.clear(); prior_clocks_.clear(); desired_clocks_.clear();
-  retire_stream();usb_identity_.reset();video_identity_.reset();
+  if (video_drivers_.pending() || recovery_.get()>=0) throw sys::CaptureRestorationError(errors);
+  usb_identity_.reset();video_identity_.reset();selected_instance_.reset();old_nodes_.clear();direct_=false;
   if (!errors.empty()) throw sys::CaptureRestorationError(errors);
  }
  void restore() {
@@ -319,6 +443,85 @@ public:
   if(!failures.empty()) throw sys::CaptureRestorationError(failures);
  }
 private:
+ // Restoration is armed for every previously bound video interface before
+ // the first disconnect, since disconnecting the VC can also unbind the VS.
+ void prepare_video(const sys::CapturePlacementRequest& request, int thread, const fs::path& usb) {
+  if (read_kernel_value(usb/"idVendor")!="0fd9" || read_kernel_value(usb/"idProduct")!="009b" ||
+      request.usb.control==request.usb.stream) throw ToolError("unsupported direct video function");
+  FileDescriptor selected(static_cast<int>(::syscall(SYS_pidfd_getfd, thread, request.usb.selected_video_fd, 0)));
+  struct stat info{};
+  v4l2_capability capability{};
+  if (selected.get()<0 || ::fstat(selected.get(),&info)<0 || !S_ISCHR(info.st_mode) ||
+      ::ioctl(selected.get(),VIDIOC_QUERYCAP,&capability)<0) throw ToolError("selected V4L2 file is no longer available");
+  const auto video=fs::canonical(fs::path("/sys/dev/char")/(std::to_string(major(info.st_rdev))+":"+std::to_string(minor(info.st_rdev))));
+  const auto cfg=read_kernel_value(usb/"bConfigurationValue");
+  const std::array<unsigned,2> numbers{request.usb.control,request.usb.stream};
+  std::array<fs::path,2> interfaces;
+  for (std::size_t i=0;i<numbers.size();++i) {
+   auto intf=usb/(usb.filename().string()+":"+cfg+"."+std::to_string(numbers[i]));
+   if (fs::canonical(intf).parent_path()!=usb || read_kernel_value(intf/"bInterfaceClass")!="0e" ||
+       read_kernel_value(intf/"bInterfaceSubClass")!=(i ? "02" : "01")) throw ToolError("selected USB video interfaces are not exclusively uvcvideo");
+   interfaces[i]=intf;
+  }
+  if (fs::canonical(video/"device")!=interfaces[0] && fs::canonical(video/"device")!=interfaces[1])
+   throw ToolError("selected V4L2 file and USB video function differ");
+  selected_name_=video.filename();
+  selected_instance_.reset(::open(video.c_str(),O_PATH|O_DIRECTORY|O_CLOEXEC));
+  if(selected_instance_.get()<0) throw std::system_error(errno,std::generic_category(),"pin selected V4L2 instance before takeover");
+  old_nodes_={info.st_rdev};
+  function_=request.usb;
+  video_drivers_.prepare(interfaces);
+  binding_record_=usb.string()+" devnum="+read_kernel_value(usb/"devnum")+" uvcvideo "+interfaces[0].filename().string()+" "+interfaces[1].filename().string();
+  // Reserve independent metadata queues on this function before changing any
+  // binding. The later plain VS claim also detects passive or raced opens.
+  for(const auto& entry:fs::directory_iterator("/sys/class/video4linux")) {
+   const auto sibling=fs::canonical(entry.path());
+   if(sibling==video) continue;
+   auto parent=fs::canonical(sibling/"device");
+   if(parent!=interfaces[0] && parent!=interfaces[1]) continue;
+   const auto path=fs::path("/dev")/entry.path().filename();
+   FileDescriptor meta(::open(path.c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC));
+   struct stat node{};
+   v4l2_capability caps{};
+   if(meta.get()<0 || ::fstat(meta.get(),&node)<0 || !S_ISCHR(node.st_mode) ||
+      fs::canonical(fs::path("/sys/dev/char")/(std::to_string(major(node.st_rdev))+":"+std::to_string(minor(node.st_rdev))))!=sibling ||
+      ::ioctl(meta.get(),VIDIOC_QUERYCAP,&caps)<0 || !(caps.device_caps&V4L2_CAP_META_CAPTURE))
+    throw ToolError("cannot exclusively admit selected UVC metadata node");
+   v4l2_requestbuffers buffers{.count=1,.type=V4L2_BUF_TYPE_META_CAPTURE,.memory=V4L2_MEMORY_MMAP};
+   if(::ioctl(meta.get(),VIDIOC_REQBUFS,&buffers)<0) throw std::system_error(errno,std::generic_category(),"reserve selected camera metadata queue");
+   old_nodes_.push_back(node.st_rdev);
+   old_video_.push_back(std::move(meta));
+  }
+  old_video_.push_back(std::move(selected));
+ }
+ bool selected_live(bool original) const {
+  std::error_code error;
+  const auto sys=fs::path("/sys/class/video4linux")/selected_name_;
+  const auto pinned=[](int fd){return fs::path("/proc/self/fd")/std::to_string(fd);};
+  if(original && !fs::equivalent(sys,pinned(selected_instance_.get()),error)) return false;
+  FileDescriptor fd(::open((fs::path("/dev")/selected_name_).c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC));
+  struct stat info{};
+  v4l2_capability caps{};
+  if(fd.get()<0 || ::fstat(fd.get(),&info)<0 || info.st_rdev!=old_nodes_.front() || ::ioctl(fd.get(),VIDIOC_QUERYCAP,&caps)<0 ||
+     !(caps.device_caps&V4L2_CAP_VIDEO_CAPTURE)) return false;
+  const auto number=fs::path("/sys/dev/char")/(std::to_string(major(info.st_rdev))+":"+std::to_string(minor(info.st_rdev)));
+  const auto intf=fs::canonical(sys/"device",error);
+  return !error && fs::equivalent(number,sys,error) && fs::equivalent(intf.parent_path(),pinned(usb_identity_.get()),error) &&
+         (!original || fs::equivalent(sys,pinned(selected_instance_.get()),error));
+ }
+ void claim_stream(int fd) {
+  unsigned number=function_.stream;
+  if(::ioctl(fd,USBDEVFS_CLAIMINTERFACE,&number)<0)
+   throw std::system_error(errno,std::generic_category(),"claim streaming interface released by last old UVC video/metadata owner");
+ }
+ fs::path selected_name_;
+ FileDescriptor selected_instance_;
+ std::vector<dev_t> old_nodes_;
+ std::vector<FileDescriptor> old_video_;
+ FileDescriptor recovery_;
+ CaptureVideoDriverCustody video_drivers_;
+ sys::CaptureUsbFunction function_{};
+ bool direct_{};
  CaptureHostControls controls;
  ProcessResult smi(std::vector<std::string> arguments) const {
   arguments.insert(arguments.begin(),{"/usr/bin/nvidia-smi","-i",gpu_uuid_.empty()?gpu_:gpu_uuid_});
@@ -347,6 +550,8 @@ private:
   if (result.exit_code) throw ToolError("capture GPU control failed: "+trim(result.err+result.out));
  }
  sys::CaptureCorePlacement placement_;
+ CaptureRun& custody_;
+ std::string binding_record_;
  std::string gpu_,gpu_uuid_, prior_clocks_, desired_clocks_;
  FileDescriptor camera_,usb_identity_,video_identity_;
  bool persistence_changed_=false,clocks_changed_=false;

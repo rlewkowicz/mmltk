@@ -9,6 +9,8 @@
 namespace mmltk::frameworks::gpu::detail {
 namespace {
 void check_gdr(int result, const char* operation) {
+ if(result==ENOTSUP || result==ENOSYS || result==EACCES || result==EPERM || result==EBUSY)
+  throw std::system_error(result,std::generic_category(),operation);
  if (result != 0) throw std::runtime_error(std::string(operation) + ": GDR status " + std::to_string(result));
 }
 class NativeGdrBackend final : public GdrBufferBackend {
@@ -100,6 +102,12 @@ public:
   return event;
  }
  void record_event(CUevent event, CUstream stream) override { ensure_cuda_driver_ok(cuEventRecord(event, stream), "record GDR consumption"); }
+ bool event_completed(CUevent event) override {
+  const auto result = cuEventQuery(event);
+  if (result == CUDA_ERROR_NOT_READY) return false;
+  ensure_cuda_driver_ok(result, "query GDR consumption");
+  return true;
+ }
  void wait_event(CUevent event) override { ensure_cuda_driver_ok(cuEventSynchronize(event), "wait for GDR consumption"); }
  int destroy_event(CUevent event) noexcept override { return static_cast<int>(cuEventDestroy(event)); }
  void synchronize_context() override { ensure_cuda_driver_ok(cuCtxSynchronize(), "settle unrecorded GDR consumption"); }

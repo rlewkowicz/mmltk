@@ -2769,8 +2769,10 @@ void test_capture_gui_settles_before_disposal() {
  CHECK(std::ranges::contains(run,"type=bind,source=/sys/fs/cgroup,target=/sys/fs/cgroup"));
  CHECK(fixture_custody_source(run).string().starts_with(daemon.string()+"/"));
  f.options.env["TEST_CAPTURE_STOP"]="cancel";
- auto first=f.launch({"--gui","--capture-rt"});
+ auto first=f.launch({"--gui","--capture-usb=UsbDmaRows"});
  f.wait_ready(first);
+ const auto direct=support::read_json(f.state/"latest-exec.args").get<Strings>();
+ CHECK(std::ranges::contains(direct,"MMLTK_CAPTURE_TRANSPORT=UsbDmaRows"));
  auto replacement=f.launch({"--gui"});
  f.wait_ready(first,"recovering");
  CHECK(::kill(first.first->pid(),SIGTERM)==0);

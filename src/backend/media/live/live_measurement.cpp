@@ -34,6 +34,73 @@ CaptureNotificationMeasurement* CaptureNotificationMeasurement::configured() noe
  }();
  return instance;
 }
+UsbCaptureMeasurement* UsbCaptureMeasurement::configured() noexcept {
+ static auto* const instance=[]()->UsbCaptureMeasurement* {
+  const auto* path=std::getenv("MMLTK_LIVE_MEASUREMENT");
+  if(!path || !*path || !LiveMeasurement::configured()) return nullptr;
+  static const Mapping<UsbCaptureMeasurement> mapping(std::string(path)+".usb");
+  return mapping.samples;
+ }();
+ return instance;
+}
+void UsbCaptureMeasurement::admit(const capture::CaptureFormatInfo& f) noexcept {
+ auto i=published.load(std::memory_order_relaxed);
+ if(i>=modes.size() || f.link.usb_path.size()>=modes.front().port.size()) {
+  published.store(static_cast<unsigned>(modes.size()+1),std::memory_order_release);return;
+ }
+ auto& m=modes[i];
+ m={.transport=f.transport,.width=f.width,.height=f.height,.stride=f.bytes_per_line,.fourcc=f.pixel_format,.colorspace=f.colorspace,
+    .quantization=f.quantization,.encoding=f.ycbcr_encoding,.transfer=f.transfer_function,.rate=f.cadence.negotiated,
+    .speed=f.link.speed_mbps.value_or(0),.request_bytes=f.usb_request_bytes,.depth=f.usb_request_depth,.persistent=f.usb_dma_mapping,.registered=f.usb_cuda_registered};
+ f.link.usb_path.copy(m.port.data(),m.port.size()-1);
+ published.store(i+1,std::memory_order_release);
+}
+void UsbCaptureMeasurement::failed(const capture::Status& status,bool admitted,bool restored) noexcept {
+ if(status.ok() || failure.load(std::memory_order_acquire)!=Failure::None) return;
+ const bool unavailable=status.code==capture::StatusCode::kUnsupported || status.code==capture::StatusCode::kPermissionDenied ||
+                        status.code==capture::StatusCode::kCapacityRefused || status.code==capture::StatusCode::kNoDevice;
+ status.message.copy(failure_reason.data(),failure_reason.size()-1);
+ failure.store(!restored?Failure::Restoration:!admitted && unavailable?Failure::Unavailable:Failure::Capture,std::memory_order_release);
+}
+void UsbCaptureMeasurement::work(capture::UsbWork kind,std::uint64_t stamp,std::size_t bytes,unsigned unreaped) noexcept {
+ auto* probe=LiveMeasurement::configured();
+ if(!probe) return;
+ if(auto* window=probe->at(stamp)) {
+  auto& record=windows[window-probe->windows.data()];
+  record.work[kind].add(bytes,1);
+  if(kind==capture::UsbWork::Reaped) {
+   record.minimum_unreaped.fetch_min(unreaped,std::memory_order_relaxed);
+   record.maximum_unreaped.fetch_max(unreaped,std::memory_order_relaxed);
+  }
+ }
+}
+void UsbCaptureMeasurement::observe(const capture::UsbFrameObservation& observation) noexcept {
+ auto* probe=LiveMeasurement::configured();
+ if(!probe || !probe->selected_window()) return;
+ const auto& o=observation;
+ auto* w=probe->at(o.ready_ns?o.ready_ns:o.last_request_ns);
+ if(!w || o.last_request_ns<w->begin_ns) return;
+ windows[w-probe->windows.data()].record(o,w->begin_ns);
+}
+void UsbCaptureMeasurement::Window::record(const capture::UsbFrameObservation& o,std::uint64_t window_begin) noexcept {
+ if(o.corrupt) ++corrupt;
+ if(o.dropped) {++drops;return;}
+ if(o.device_pts) {++pts_frames;last_pts.store(*o.device_pts);}
+ if(o.device_scr) {++scr_frames;last_scr.store(*o.device_scr);last_sof.store(o.device_sof);}
+ ++frames;bytes.fetch_add(o.dispatched_bytes,std::memory_order_relaxed);
+ if(o.first_chunk_ns<window_begin || !o.first_write_ns || o.first_write_ns<o.first_chunk_ns || o.ready_ns<o.last_request_ns) return;
+ if(o.first_mapped_store_begin_ns && o.first_mapped_store_begin_ns>=o.first_chunk_ns && o.first_mapped_store_begin_ns<=o.first_write_ns)
+  timing[UsbDuration::first_mapped_store_wall].add(o.first_write_ns-o.first_mapped_store_begin_ns);
+ timing[UsbDuration::first_chunk_to_write].add(o.first_write_ns-o.first_chunk_ns);
+ if(o.first_write_ns<o.last_request_ns) ++early_submissions;
+ timing[UsbDuration::write_before_final_request].add(o.first_write_ns<o.last_request_ns?o.last_request_ns-o.first_write_ns:0);
+ if(o.first_settled_ns>=o.first_write_ns && o.first_settled_ns<=o.ready_ns) {
+  timing[UsbDuration::first_chunk_to_physical_completion].add(o.first_settled_ns-o.first_chunk_ns);
+  if(o.first_settled_ns<o.last_request_ns) ++early_completions;
+  timing[UsbDuration::physical_completion_before_final_request].add(o.first_settled_ns<o.last_request_ns?o.last_request_ns-o.first_settled_ns:0);
+ }
+ timing[UsbDuration::final_request_to_ready].add(o.ready_ns-o.last_request_ns);
+}
 void CaptureNotificationMeasurement::observe(std::uint64_t dequeue_ns) noexcept {
  auto* measurement = LiveMeasurement::configured();
  if (!measurement || !measurement->selected_window()) return;

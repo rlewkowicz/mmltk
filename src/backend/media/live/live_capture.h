@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/media/capture/video_device_link.h"
 #include "live_display_settings.h"
 #include "src/backend/ml/runtime/analysis_catalog.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
@@ -86,6 +87,7 @@ struct LiveCaptureFacts final {
  std::optional<VisualRegion> previous_crop{};
  capture::SourceCadence cadence{};
  capture::VideoDeviceLink link{};
+ std::optional<capture::CaptureTransport> transport;
  MMLTK_MAX_NAME_BYTES std::string pixel_format{};
  MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> regions {};
  MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> default_regions {};

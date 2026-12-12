@@ -14,6 +14,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cstdlib>
+#include "detail/usb_capture.h"
+#include "src/frameworks/gpu/memory/gdr_mapped_buffer.h"
+#include <system_error>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -119,6 +123,14 @@ void CaptureSession::Impl::capture_owner_main() {
   const auto advance_startup = [this, &status](const auto operation) {
    if (status.ok() && !stop_requested_.load(std::memory_order_acquire)) { status = (this->*operation)(); }
   };
+  transport_ = CaptureTransport::V4l2;
+  if(const char* selection=std::getenv("MMLTK_CAPTURE_TRANSPORT");selection && *selection) {
+   const auto selected=frameworks::reflection::try_enum_from_name<CaptureTransport>(selection);
+   if(!selected) throw std::system_error(ENOTSUP,std::generic_category(),"unsupported capture transport "+std::string(selection));
+   transport_=*selected;
+  }
+  const bool direct = transport_ != CaptureTransport::V4l2;
+  if (direct && !active_readiness_) throw std::system_error(ENOTSUP,std::generic_category(),"direct USB capture requires supervised four-worker placement");
   advance_startup(&Impl::InitializeCuda);
   if (active_readiness_) advance_startup(&Impl::OpenDevice);
   if (status.ok() && !stop_requested_.load(std::memory_order_acquire)) {
@@ -142,18 +154,28 @@ void CaptureSession::Impl::capture_owner_main() {
   if (status.ok() && !stop_requested_.load(std::memory_order_acquire)) { packed_region_.store(PackRegion(NormalizeRegion(config.initial_region)), std::memory_order_release); }
   advance_startup(&Impl::AllocateHostSlots);
   if (isolated_device && status.ok() && !stop_requested_.load(std::memory_order_acquire)) {
+   if (direct) status = PrepareUsb(*isolated_device);
    placement_policy->Restore();
-   reservation.emplace(common::system::CaptureWorkerRole::Readiness, isolated_device->placement.numa_node, fd_, isolated_device->pci_identity);
-   std::uint64_t bytes = 0;
-   for (const auto& slot : host_slots_) {
-    auto& pages = *slot->capture_buffer.registered_storage;
-    pages.lock_resident_pages();
-    bytes += pages.capacity_bytes();
+   if (status.ok()) {
+    reservation.emplace(common::system::CaptureWorkerRole::Readiness, isolated_device->placement.numa_node, direct ? UsbFd() : fd_, isolated_device->pci_identity, direct ? UsbFunction() : common::system::CaptureUsbFunction{});
+    std::uint64_t bytes = direct ? usb_locked_bytes_ : 0;
+    for (const auto& slot : host_slots_) {
+     auto& pages = *slot->capture_buffer.registered_storage;
+     pages.lock_resident_pages();
+     bytes += pages.capacity_bytes();
+    }
+    if(direct) {
+     status=CloseDevice();
+     if(!status.ok()) throw std::runtime_error(status.message);
+    }
+    reservation->ready(bytes);
    }
-   reservation->ready(bytes);
   }
-  advance_startup(&Impl::QueueAllV4l2Buffers);
-  advance_startup(&Impl::StartStreaming);
+  if (direct) advance_startup(&Impl::StartUsb);
+  else {
+   advance_startup(&Impl::QueueAllV4l2Buffers);
+   advance_startup(&Impl::StartStreaming);
+  }
   if (!status.ok()) {
    result.kind = CaptureStopKind::kStartupFailed;
    result.status = std::move(status);
@@ -171,13 +193,24 @@ void CaptureSession::Impl::capture_owner_main() {
    published_host_slots_.store(actual_v4l2_buffer_count_);
    published_size_image_.store(size_image_);
    published_registered_bytes_.store(host_slots_.front()->capture_buffer.bytes);
+   admitted_transport_.store(transport_);
+   if(config.observe_admission) config.observe_admission(snapshot_format());
    running_.store(true, std::memory_order_release);
    NotifyState();
-   result = CaptureLoop();
+   result = direct ? UsbLoop() : CaptureLoop();
   }
  } catch (const std::exception& error) {
-  result.kind = CaptureStopKind::kOwnerFailure;
-  result.status = MakeStatus(StatusCode::kInternalError, error.what());
+  auto code=StatusCode::kInternalError;
+  if(!setup_complete && (active_readiness_ || transport_!=CaptureTransport::V4l2 || std::getenv("MMLTK_CAPTURE_TRANSPORT"))) {
+   if(dynamic_cast<const frameworks::gpu::GdrTransportUnavailable*>(&error)) code=StatusCode::kUnsupported;
+   else if(const auto* sys=dynamic_cast<const std::system_error*>(&error)) {
+    const auto ec=sys->code();
+    if(ec==std::errc::permission_denied || ec==std::errc::operation_not_permitted) code=StatusCode::kPermissionDenied;
+    else if(ec==std::errc::device_or_resource_busy || ec==std::errc::operation_not_supported) code=StatusCode::kUnsupported;
+   }
+  }
+  result.kind=code==StatusCode::kInternalError?CaptureStopKind::kOwnerFailure:CaptureStopKind::kStartupFailed;
+  result.status=MakeStatus(code,error.what());
   result.teardown = setup_complete && !camera_fault_.load(std::memory_order_acquire) ? CaptureTeardownDisposition::kRequeueThenStreamOff : CaptureTeardownDisposition::kNoStreamOrDeviceLost;
   SetLastError(result.status.message);
  } catch (...) {
@@ -189,29 +222,41 @@ void CaptureSession::Impl::capture_owner_main() {
  running_.store(false, std::memory_order_release);
  CloseFilledAdmission();
  RetainFirstFailure(active_identity(), result.status);
+ bool restored=true;
+ const auto cleanup_failure=[&](const Status& status){
+  if(!status.ok()) {
+   if(restored && !result.status.ok()) result.status.message+="; capture retirement: "+status.message;
+   else if(restored) result.status=status;
+   restored=false;
+   RetainFirstFailure(active_identity(),status);
+  }
+ };
+ if (usb_) cleanup_failure(StopUsb());
  const Status settlement = SettleSlotsBeforeTeardown(&result.teardown);
  {
   std::lock_guard lock(filled_mutex_);
   lease_slots_available_ = false;
  }
- RetainFirstFailure(active_identity(), settlement);
+ cleanup_failure(settlement);
  bool last_close_owned=true;
  if (reservation) {
   try { reservation->retire_stream(); }
   catch (const std::exception& error) {
    last_close_owned=false;
-   RetainFirstFailure(active_identity(),MakeStatus(StatusCode::kInternalError,error.what()));
+   cleanup_failure(MakeStatus(StatusCode::kInternalError,error.what()));
   }
  }
  const Status teardown_status = TeardownSession(result.teardown,last_close_owned);
- RetainFirstFailure(active_identity(), teardown_status);
+ cleanup_failure(teardown_status);
  if (reservation) {
   try {
    reservation->leave();
-  } catch (const std::exception& error) { RetainFirstFailure(active_identity(), MakeStatus(StatusCode::kInternalError, error.what())); }
+  } catch (const std::exception& error) { cleanup_failure(MakeStatus(StatusCode::kInternalError,error.what())); }
  }
  const Status authoritative_failure = FirstFailure();
- if (!authoritative_failure.ok()) result.status = authoritative_failure;
+ if (!authoritative_failure.ok() && (restored || transport_==CaptureTransport::V4l2)) result.status=authoritative_failure;
+ if(!restored && transport_!=CaptureTransport::V4l2) result.status.code=StatusCode::kInternalError;
+ if(!result.status.ok() && config.observe_failure) config.observe_failure(result.status,setup_complete,restored);
  if (!result.status.ok() && result.kind == CaptureStopKind::kRequested) {
   result.kind = CaptureStopKind::kOwnerFailure;
   SetLastError(result.status.message);
@@ -268,6 +313,11 @@ CaptureRegion CaptureSession::Impl::snapshot_capture_region() const { return Unp
 CaptureFormatInfo CaptureSession::Impl::snapshot_format() const {
  std::lock_guard lock(filled_mutex_);
  return CaptureFormatInfo{
+  .transport = admitted_transport_.load(),
+  .usb_request_bytes = admitted_transport_.load()!=CaptureTransport::V4l2 ? usb_request_bytes_.load() : 0u,
+  .usb_request_depth = admitted_transport_.load()!=CaptureTransport::V4l2 ? USB_CAPTURE_DEPTH : 0u,
+  .usb_dma_mapping = usb_persistent_.load(),
+  .usb_cuda_registered = usb_registered_.load(),
   .width = published_width_.load(std::memory_order_acquire),
   .height = published_height_.load(std::memory_order_acquire),
   .bytes_per_line = published_bytes_per_line_.load(std::memory_order_acquire),
@@ -275,6 +325,7 @@ CaptureFormatInfo CaptureSession::Impl::snapshot_format() const {
   .colorspace = published_colorspace_.load(std::memory_order_acquire),
   .ycbcr_encoding = published_ycbcr_encoding_.load(std::memory_order_acquire),
   .quantization = published_quantization_.load(std::memory_order_acquire),
+  .transfer_function = published_transfer_function_.load(),
   .cadence = cadence(),
   .link = link_,
   .host_slots = published_host_slots_.load(),
@@ -292,6 +343,7 @@ CaptureStats CaptureSession::Impl::snapshot_stats() const {
  stats.h2d_frames_admitted = load(h2d_frames_admitted_);
  stats.h2d_frames_completed = load(h2d_frames_completed_);
  stats.frames_dropped = load(frames_dropped_);
+ stats.usb_corrupt_frames = load(usb_corrupt_frames_);
  stats.empty_frames_dropped = load(empty_frames_dropped_);
  stats.replaced_filled_frames = load(replaced_filled_frames_);
  stats.active_occupancy_drops = load(active_occupancy_drops_);
@@ -313,6 +365,9 @@ Status CaptureSession::Impl::ValidateConfig() const {
  return Status::Ok();
 }
 void CaptureSession::Impl::ResetRuntimeState() {
+ admitted_transport_.store(CaptureTransport::V4l2);
+ usb_persistent_.store(false);
+ usb_registered_.store(false);
  streaming_.store(false, std::memory_order_release);
  returns_pending_.store(false);
  published_host_slots_.store(0);
@@ -330,6 +385,7 @@ void CaptureSession::Impl::ResetRuntimeState() {
  published_pixel_format_.store(0U, std::memory_order_release);
  published_colorspace_.store(0U, std::memory_order_release);
  published_ycbcr_encoding_.store(0U, std::memory_order_release);
+ published_transfer_function_.store(0);
  published_quantization_.store(0U, std::memory_order_release);
  {
   std::lock_guard lock(filled_mutex_);
@@ -371,6 +427,12 @@ Status CaptureSession::Impl::EnsureEventFds() {
 }
 Status CaptureSession::Impl::TeardownSession(const CaptureTeardownDisposition teardown,bool last_close_owned) {
  Status status = Status::Ok();
+ if (usb_) {
+  status = ReleaseUsb(last_close_owned);
+  retain_first_failure(&status, CloseDevice());
+  retain_first_failure(&status, DestroyHostSlots());
+  return status;
+ }
  bool queue_released=false;
  if(teardown!=CaptureTeardownDisposition::kNoStreamOrDeviceLost) {
   const bool started=streaming_.load(std::memory_order_acquire);
@@ -426,6 +488,7 @@ void CaptureSession::Impl::ResetStats() {
  h2d_frames_admitted_.store(0, std::memory_order_release);
  h2d_frames_completed_.store(0, std::memory_order_release);
  frames_dropped_.store(0, std::memory_order_release);
+ usb_corrupt_frames_.store(0);
  empty_frames_dropped_.store(0, std::memory_order_release);
  replaced_filled_frames_.store(0, std::memory_order_release);
  active_occupancy_drops_.store(0, std::memory_order_release);
@@ -510,13 +573,9 @@ bool CaptureSession::running() const noexcept { return owner_->state->running();
 std::uint64_t CaptureSession::consumer_drops() const noexcept { return owner_->state->consumer_drops(); }
 void CaptureSession::set_rate_cap(SourceRate rate) { owner_->state->set_rate_cap(rate); }
 CaptureFormatInfo CaptureSession::snapshot_format() const { return owner_->state->snapshot_format(); }
-FilledCaptureSlotLease CaptureSession::MakeFilledSlotLease(const CaptureSessionIdentity identity, const std::uint32_t slot, const std::uint64_t sequence, const std::uint8_t* const data,
- const std::size_t bytes, const std::size_t stride_bytes, const std::uint32_t pixel_format, const CaptureRegion region, const std::uint64_t capture_ns, const bool short_frame,
- const std::uint64_t produced_ns, SourceArrival arrival) noexcept {
- return FilledCaptureSlotLeaseAuthority::Create(identity, slot, sequence, data, bytes, stride_bytes, pixel_format, region, capture_ns, short_frame, produced_ns, arrival);
-}
 void CaptureSession::ConsumeFilledSlotLease(FilledCaptureSlotLease& lease) noexcept { FilledCaptureSlotLeaseAuthority::Consume(lease); }
 Status CaptureSession::try_take_filled(FilledCaptureSlotLease* out_lease) { return owner_->state->try_take_filled(out_lease); }
+cudaError_t CaptureSession::wait_for_pixels(const FilledCaptureSlotLease& lease,cudaStream_t downstream) const noexcept {return owner_->state->wait_for_pixels(lease,downstream);}
 Status CaptureSession::mark_h2d_completion_pending(const FilledCaptureSlotLease& lease) { return owner_->state->mark_h2d_completion_pending(lease); }
 Status CaptureSession::return_after_h2d(FilledCaptureSlotLease&& lease) noexcept { return owner_->state->return_after_h2d(std::move(lease)); }
 Status CaptureSession::retire_unconfirmed_h2d(FilledCaptureSlotLease&& lease, cudaError_t failure) noexcept { return owner_->state->retire_unconfirmed_h2d(std::move(lease), failure); }

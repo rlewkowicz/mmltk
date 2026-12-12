@@ -8,6 +8,7 @@
 #include <string_view>
 #include <catch2/catch_test_macros.hpp>
 #include "session.h"
+#include "performance_audit.h"
 namespace mmltk::acceptance::wayland {
 void workspace_wayland_retained() {
  WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, "retained"};
@@ -85,8 +86,8 @@ TEST_CASE("workspace_wayland_screen_portal", "[.][interactive][screen_portal]") 
  session.RunScenario("live-screen-host", true);
 }
 TEST_CASE("workspace_wayland_performance", "[workspace_hardware][workspace_wayland_integration][performance]") {
- if (const char* path = std::getenv("MMLTK_LIVE_CAMERA_PATH"); path && *path && ::access(path, R_OK | W_OK)) {
-  const std::string reason = std::generic_category().message(errno);
+ if (const char* path = std::getenv("MMLTK_LIVE_CAMERA_PATH"); path && *path && (PerformanceAudit::direct_requested() ? !PerformanceAudit::v4l2_camera_mode(path).contains("identity") : ::access(path, R_OK | W_OK)!=0)) {
+  const std::string reason = PerformanceAudit::direct_requested()?"selected V4L2 camera has no observable physical USB identity before direct admission":std::generic_category().message(errno);
   if (const char* output = std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT")) {
    std::ofstream report(output);
    report.exceptions(std::ios::badbit | std::ios::failbit);

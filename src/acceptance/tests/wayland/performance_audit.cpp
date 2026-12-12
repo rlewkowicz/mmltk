@@ -147,6 +147,33 @@ void PerformanceAudit::finish_workspace_encoder(nlohmann::json& observation, dou
  // Null means the required canvas submission or held identity was unobserved.
  observation["all_canvas_draws_inline"] = observed && complete ? nlohmann::json(!separate) : nlohmann::json(nullptr);
 }
+void PerformanceAudit::finish_control_canvas(nlohmann::json& observation,CanvasSubmission expected) {
+ finish_workspace_encoder(observation,observation.at("device_pixel_ratio").get<double>(),{});
+ unsigned marks=0,advances=0;
+ bool changed=false;
+ std::uint64_t last_revision{};
+ observation["first"]=observation["last"]=nullptr;
+ for(const auto& frame:observation.at("frames")) {
+  if(frame.at("canvas_image_draws")==0 || frame.at("canvas_mark").is_null()) continue;
+  const auto& words=frame.at("canvas_mark");
+  const auto mark=CanvasSubmission::from_words(words);
+  changed|=!expected.same_capture(mark) || (last_revision && mark.revision<last_revision);
+  if(!marks++) observation["first"]=words;
+  if(last_revision && mark.revision>last_revision) ++advances;
+  last_revision=mark.revision;observation["last"]=words;
+ }
+ observation.update({{"marks",marks},{"advances",advances},{"changed",changed}});
+}
+std::optional<WorkloadIssue> PerformanceAudit::capture_failure() const {
+ using enum backend::media::live::performance::UsbCaptureMeasurement::Failure;
+ switch(usb_->failure.load(std::memory_order_acquire)) {
+  case None:return {};
+  case Unavailable:return WorkloadIssue{"admission_unavailable",usb_->failure_reason.data()};
+  case Capture:return WorkloadIssue{"capture_loss",usb_->failure_reason.data()};
+  case Restoration:return WorkloadIssue{"restoration_failure",usb_->failure_reason.data()};
+ }
+ return {};
+}
 std::optional<WorkloadIssue> PerformanceAudit::window_issue(std::string_view stage, const nlohmann::json& browser, CanvasSubmission capture) {
  if (!browser.is_object() || browser.contains("instrumentation_error")) return WorkloadIssue{"inspection_failure","Could not observe the scheduled browser interval"};
  if (stage == "static" || stage == "analysis-control") return {};
@@ -162,21 +189,25 @@ std::optional<WorkloadIssue> PerformanceAudit::window_issue(std::string_view sta
  if (stage == "held" && first.revision != capture.revision) return WorkloadIssue{"endpoint_missing","Held window did not retain the admitted selection"};
  return {};
 }
-nlohmann::json PerformanceAudit::display_evidence(const nlohmann::json& native, const nlohmann::json& clock) {
+nlohmann::json PerformanceAudit::display_evidence(const nlohmann::json& native, const nlohmann::json& clock, bool arrival) {
  if (!native.is_object()) return nullptr;
  const auto& loss = native.at("overlapping_loss_reports"), &invalid = native.at("invalid_display_clocks");
- nlohmann::json result{{"clock",clock},{"overlapping_loss_reports",loss},{"invalid_display_clocks",invalid},{"coverage_complete",loss == 0 && invalid == 0},
+ nlohmann::json result{{"clock",clock},{"origin",arrival?"host arrival of a validated frame":"driver or producer source timestamp"},{"overlapping_loss_reports",loss},{"invalid_display_clocks",invalid},{"coverage_complete",loss == 0 && invalid == 0},
                        {"first_visible_source_count",nullptr},{"first_visible_source_overflow",nullptr},{"analyzed_product_receipts",nullptr},{"observed",false}};
  if (clock != "confirmed" && clock != "estimated") return result;
  const bool estimated = clock == "estimated";
- const auto& first = native.at(estimated ? "estimated_source_timestamp_to_visible_commit" : "source_timestamp_to_visible_commit");
+ const auto& first = arrival ? native.at(estimated ? "estimated_arrival_to_visible_commit" : "arrival_to_visible_commit") : native.at(estimated ? "estimated_source_timestamp_to_visible_commit" : "source_timestamp_to_visible_commit");
  const auto& analyzed = native.at(estimated ? "estimated_analyzed_products" : "presented_analyzed_products");
  result.update({{"first_visible_source_count",first.at("count")},{"first_visible_source_overflow",first.at("overflow")},
                 {"analyzed_product_receipts",analyzed},{"observed",first.at("count").get<unsigned>() != 0 && !first.at("overflow").get<bool>() && analyzed.get<unsigned>() != 0}});
  return result;
 }
-nlohmann::json PerformanceAudit::camera_mode(const char* path) {
- nlohmann::json result{{"path",path},{"rate",nullptr}};
+bool PerformanceAudit::direct_requested() {
+ const auto* route=std::getenv("MMLTK_CAPTURE_TRANSPORT");
+ return route && *route && std::string_view(route)!="V4l2";
+}
+nlohmann::json PerformanceAudit::v4l2_camera_mode(const char* path) {
+ nlohmann::json result{{"path",path},{"rate",nullptr},{"usb_path",nullptr},{"transport","V4l2"}};
  const auto missing = [&](const char* operation) {
   const auto error = errno;
   result["unavailable"] = std::string(operation) + ": " + std::generic_category().message(error);
@@ -187,6 +218,20 @@ nlohmann::json PerformanceAudit::camera_mode(const char* path) {
  const auto facts = backend::media::capture::inspect_video_device(fd.get(),path,{});
  result["usb_path"] = facts.link.usb_path;
  result["usb_mbps"] = facts.link.speed_mbps ? nlohmann::json(*facts.link.speed_mbps) : nlohmann::json(nullptr);
+ if(!facts.link.usb_path.empty()) {
+  const auto root=std::filesystem::path("/sys/bus/usb/devices")/facts.link.usb_path;
+  for(auto key:{"idVendor","idProduct","busnum","devnum","bcdDevice","serial"}) {
+   std::ifstream file(root/key);std::string value;
+   result["identity"][key]=std::getline(file,value)?nlohmann::json(value):nlohmann::json(nullptr);
+  }
+  for(const auto& entry:std::filesystem::directory_iterator(root)) {
+   std::ifstream cls(entry.path()/"bInterfaceClass");std::string value;
+   if(std::getline(cls,value) && value=="0e") {
+    std::error_code ec;auto driver=std::filesystem::canonical(entry.path()/"driver",ec);
+    result["video_drivers"][entry.path().filename().string()]=ec?"":driver.filename().string();
+   }
+  }
+ }
  v4l2_format format{};
  format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
  if (::ioctl(fd.get(),VIDIOC_G_FMT,&format)) return missing("VIDIOC_G_FMT");
@@ -197,10 +242,45 @@ nlohmann::json PerformanceAudit::camera_mode(const char* path) {
  rate.type = format.type;
  if (::ioctl(fd.get(),VIDIOC_G_PARM,&rate)) return missing("VIDIOC_G_PARM");
  const auto& interval = rate.parm.capture.timeperframe;
- if (interval.numerator && interval.denominator) result["rate"] = {interval.denominator,interval.numerator};
+ if (interval.numerator && interval.denominator) {
+  const auto rate=backend::media::capture::SourceRate::from(interval.denominator,interval.numerator);
+  result["rate"]={rate.numerator,rate.denominator};
+ }
  return result;
 }
-nlohmann::json PerformanceAudit::platform(int host_pid) {
+nlohmann::json PerformanceAudit::camera_mode(const char* path) const {
+ if(!direct_requested()) return v4l2_camera_mode(path);
+ const auto count=usb_->published.load(std::memory_order_acquire);
+ if(!count || count>usb_->modes.size() || !selected_camera_.contains("identity"))
+  throw WorkloadIssue{"endpoint_missing","No native USB admission matched the selected camera"};
+ const auto& m=usb_->modes[count-1];
+ if(m.transport==backend::media::capture::CaptureTransport::V4l2 || selected_camera_.at("usb_path")!=m.port.data())
+  throw WorkloadIssue{"mode_changed","Direct USB admission differs from the selected camera"};
+ const auto root=std::filesystem::path("/sys/bus/usb/devices")/m.port.data();
+ for(const auto& [key,expected]:selected_camera_.at("identity").items()) {
+  std::string now;std::ifstream file(root/key);
+  if((std::getline(file,now)?nlohmann::json(now):nlohmann::json(nullptr))!=expected)
+   throw WorkloadIssue{"capture_loss","Selected physical USB device disappeared or changed"};
+ }
+ auto record=selected_camera_;
+ for(auto& [name,driver]:record.at("video_drivers").items()) {
+  std::error_code ec;auto active=std::filesystem::canonical(root/name/"driver",ec);
+  if(ec || active.filename()!="usbfs") throw WorkloadIssue{"mode_changed","Selected video function is no longer claimed by usbfs"};
+  driver="usbfs";
+ }
+ record.update({{"transport",frameworks::reflection::enum_name(m.transport)},{"format",m.fourcc},{"width",m.width},{"height",m.height},{"stride",m.stride},
+   {"colorspace",m.colorspace},{"quantization",m.quantization},{"ycbcr_enc",m.encoding},{"xfer_func",m.transfer},{"rate",{m.rate.numerator,m.rate.denominator}},
+   {"usb_mbps",m.speed},{"request_bytes",m.request_bytes},{"request_depth",m.depth},{"persistent_dma",m.persistent},{"cuda_registered",m.registered}});
+ return record;
+}
+bool PerformanceAudit::restored(const char* path) const {
+ if(!direct_requested()) return true;
+ if(!path || !*path || !selected_camera_.contains("identity") || !selected_camera_.contains("video_drivers")) return false;
+ const auto now=v4l2_camera_mode(path);
+ return now.contains("identity") && now.contains("format") && now.contains("video_drivers") &&
+        now.at("identity")==selected_camera_.at("identity") && now.at("video_drivers")==selected_camera_.at("video_drivers");
+}
+nlohmann::json PerformanceAudit::platform(int host_pid) const {
  namespace fs = std::filesystem;
  auto line = [](const fs::path& path) -> nlohmann::json {
   if (!path.is_absolute()) return nullptr;
@@ -471,10 +551,24 @@ template<class Mapping> Mapping* create_measurement(const std::filesystem::path&
 }
 }
 PerformanceAudit::PerformanceAudit(const std::filesystem::path& path) : shared_(create_measurement<Measurement>(path)) {
- try { capture_ = create_measurement<backend::media::live::performance::CaptureNotificationMeasurement>(path.string()+".capture"); }
- catch (...) { ::munmap(shared_,sizeof(Measurement)); throw; }
+ try {
+  if(direct_requested()) {
+   const auto* camera=std::getenv("MMLTK_LIVE_CAMERA_PATH");
+   if(camera && *camera) selected_camera_=v4l2_camera_mode(camera);
+  }
+  capture_=create_measurement<backend::media::live::performance::CaptureNotificationMeasurement>(path.string()+".capture");
+  usb_=create_measurement<backend::media::live::performance::UsbCaptureMeasurement>(path.string()+".usb");
+ } catch (...) { if(capture_) ::munmap(capture_,sizeof(*capture_)); ::munmap(shared_,sizeof(Measurement)); throw; }
 }
-PerformanceAudit::~PerformanceAudit() { ::munmap(capture_,sizeof(*capture_)); ::munmap(shared_, sizeof(Measurement)); }
+PerformanceAudit::~PerformanceAudit() { ::munmap(usb_,sizeof(*usb_)); ::munmap(capture_,sizeof(*capture_)); ::munmap(shared_, sizeof(Measurement)); }
+void PerformanceAudit::arm_control_delay(std::uint64_t begin_ns,std::uint64_t end_ns) {
+ if(!usb_) throw std::runtime_error("USB control-delay fixture storage unavailable");
+ arm("withheld-control",true,begin_ns,end_ns);
+}
+std::uint64_t PerformanceAudit::finish_control_delay() {
+ shared_->selected.store(0,std::memory_order_release);
+ return usb_->windows.at(index_-1).frames.load(std::memory_order_acquire);
+}
 bool PerformanceAudit::attached() const { return shared_->attached.load(std::memory_order_acquire); }
 void PerformanceAudit::arm(std::string_view label, bool instrumented, std::uint64_t begin_ns, std::uint64_t end_ns) {
  if (index_ >= shared_->windows.size()) throw std::logic_error("Live measurement window limit exceeded");
@@ -527,6 +621,7 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
  auto result = windows_;
  for (unsigned i = 0; i < index_; ++i) {
   auto& row = result.at(i);
+  if(row.at("stage")=="withheld-control") continue;
   auto& probe = row["native"];
   row["display_evidence"] = nullptr;
   if (!attached() || !row.at("instrumented").get<bool>()) { probe = nullptr; continue; }
@@ -556,12 +651,38 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
    summary["overflow"] = false;
    summary["scope"] = "Userspace dequeue to acquisition of the same frame; deadline is one negotiated delivery period";
   }
+  if (direct_requested()) {
+   const auto& usb=usb_->windows.at(i);
+   auto& intervals=probe["usb"];
+   intervals={{"frames",usb.frames.load()},{"drops",usb.drops.load()},{"corrupt",usb.corrupt.load()},{"writer_bytes",usb.bytes.load()}};
+   if(usb.minimum_unreaped.load()!=UINT32_MAX) intervals["submitted_unreaped_after_reap"]={{"minimum",usb.minimum_unreaped.load()},{"maximum",usb.maximum_unreaped.load()}};
+   intervals["uvc_device_clock"]={{"frames_with_pts",usb.pts_frames.load()},{"frames_with_scr",usb.scr_frames.load()},
+    {"last_pts",usb.pts_frames.load()?nlohmann::json(usb.last_pts.load()):nlohmann::json(nullptr)},
+    {"last_scr",usb.scr_frames.load()?nlohmann::json(usb.last_scr.load()):nlohmann::json(nullptr)},
+    {"last_usb_sof",usb.scr_frames.load()?nlohmann::json(usb.last_sof.load()):nlohmann::json(nullptr)},{"host_correlation",nullptr}};
+   usb.work.for_each([&](auto kind,const Measurement::Rectangles& work) {
+    intervals["work"][kind.name]={{"bytes",work.bytes.load()},{"operations",work.count.load()}};
+   });
+   usb.timing.for_each([&](auto metric,const Measurement::Samples& sample){
+    const auto count=sample.count.load();
+    if(count>sample.ns.size()) intervals[metric.name]={{"count",count},{"overflow",true}};
+    else {
+     std::vector<std::uint64_t> values(sample.ns.begin(),sample.ns.begin()+count);
+     intervals[metric.name]=duration_summary_ns(values);
+     intervals[metric.name]["overflow"]=false;
+    }
+    using enum backend::media::live::performance::UsbDuration;
+    if(metric.value==write_before_final_request || metric.value==physical_completion_before_final_request)
+     intervals[metric.name]["positive"]=metric.value==write_before_final_request?usb.early_submissions.load():usb.early_completions.load();
+   });
+  }
   auto& copies = probe["copies"];
   w.copies.for_each([&](auto metric, const Measurement::Rectangles& copied) {
    copies[metric.name] = {{"bytes", copied.bytes.load()}, {"rectangles", copied.count.load()}};
   });
-  row["display_evidence"] = display_evidence(probe, row.at("browser").at("product").at("display_clock"));
+  row["display_evidence"] = display_evidence(probe, row.at("browser").at("product").at("display_clock"),direct_requested() || std::getenv("MMLTK_COMPARE_USB"));
  }
+ result.erase(std::remove_if(result.begin(),result.end(),[](const auto& row){return row.at("stage")=="withheld-control";}),result.end());
  return result;
 }
 }

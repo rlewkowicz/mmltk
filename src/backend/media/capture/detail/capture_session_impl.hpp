@@ -1,5 +1,8 @@
 #pragma once
+#include "src/backend/media/capture/video_device_link.h"
 #include "arrival_rate_limit.h"
+#include "capture_slot_pool.h"
+#include "src/common/system/capture_worker_role.h"
 #include "src/backend/media/capture/capture_session.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include "src/common/system/numa_memory.h"
@@ -19,27 +22,9 @@
 namespace mmltk::backend::media::capture {
 namespace capture_internal {
 using Clock = std::chrono::steady_clock;
-enum class CaptureSlotPhase : std::uint8_t {
- kHardwareQueued = 0,
- kReplaceableFilled,
- kH2dActive,
- kCompletionPending,
- kRequeuePending,
- kOwnerRetained,
- kQuarantining,
- kQuarantined,
-};
 inline constexpr std::uint32_t kBgr3V4l2PixelFormat = V4L2_PIX_FMT_BGR24;
 inline constexpr std::size_t kBgr3BytesPerPixel = 3;
 inline constexpr std::uint32_t kPackedRegionFieldLimit = 0xFFFFU;
-inline std::uint32_t CaptureSlotPhaseValue(const CaptureSlotPhase state) { return static_cast<std::uint32_t>(state); }
-struct HostBuffer {
- std::unique_ptr<mmltk::frameworks::gpu::PinnedHostBuffer> registered_storage;
- std::unique_ptr<mmltk::common::system::NumaMemory> storage;
- void* data = nullptr;
- std::size_t bytes = 0;
- bool pinned = false;
-};
 std::uint64_t NowNs();
 Status MakeStatus(StatusCode code, std::string message);
 Status MakeErrnoStatus(StatusCode code, const char* label);
@@ -52,7 +37,7 @@ Status FreeHostBuffer(HostBuffer* buffer);
 std::uint64_t PackRegion(const CaptureRegion& region);
 CaptureRegion UnpackRegion(std::uint64_t packed);
 }  // namespace capture_internal
-struct CaptureSession::Impl {
+struct CaptureSession::Impl : private capture_internal::CaptureSlotPool {
  enum class CaptureReadyResult : std::uint8_t {
   kFrameReady = 0,
   kIdle,
@@ -76,17 +61,6 @@ struct CaptureSession::Impl {
   Status status{};
   CaptureTeardownDisposition teardown = CaptureTeardownDisposition::kNoStreamOrDeviceLost;
  };
- struct HostSlotRuntime {
-  std::uint32_t slot_index = 0;
-  capture_internal::HostBuffer capture_buffer;
-  std::atomic<std::uint32_t> phase{capture_internal::CaptureSlotPhaseValue(capture_internal::CaptureSlotPhase::kHardwareQueued)};
-  std::uint64_t sequence = 0;
-  std::uint64_t capture_ns = 0;
-  std::uint64_t produced_ns = 0;
-  SourceArrival arrival{};
-  bool short_frame = false;
-  CaptureRegion region{};
- };
  explicit Impl(CaptureConfig config_in);
  ~Impl();
  CaptureSessionStartResult prepare_start();
@@ -107,6 +81,7 @@ struct CaptureSession::Impl {
  std::uint64_t consumer_drops() const noexcept { return replaced_filled_frames_.load(std::memory_order_relaxed) + active_occupancy_drops_.load(std::memory_order_relaxed); }
  void set_rate_cap(SourceRate);
  Status try_take_filled(FilledCaptureSlotLease* out_lease);
+ cudaError_t wait_for_pixels(const FilledCaptureSlotLease&,cudaStream_t) const noexcept;
  Status mark_h2d_completion_pending(const FilledCaptureSlotLease& lease);
  Status return_after_h2d(FilledCaptureSlotLease&& lease) noexcept;
  [[nodiscard]] Status retire_unconfirmed_h2d(FilledCaptureSlotLease&&, cudaError_t) noexcept;
@@ -129,6 +104,20 @@ private:
  int DeviceIoctl(unsigned long request, void* argument) noexcept;
  Status OpenDevice();
  Status CloseDevice();
+ struct Usb;
+ std::shared_ptr<Usb> usb_;
+ CaptureTransport transport_{};
+ std::atomic<CaptureTransport> admitted_transport_{};
+ std::atomic<unsigned> usb_request_bytes_{};
+ std::size_t usb_locked_bytes_{};
+ std::atomic<bool> usb_persistent_{}, usb_registered_{};
+ Status PrepareUsb(const frameworks::gpu::DeviceExecution&);
+ common::system::CaptureUsbFunction UsbFunction() const;
+ int UsbFd() const;
+ Status StartUsb();
+ CaptureLoopResult UsbLoop();
+ Status StopUsb();
+ Status ReleaseUsb(bool last_close_owned);
  Status ConfigureDevice();
  Status ConfigureCaptureFormat();
  Status ReadMaximumRate(const v4l2_format&, SourceRate*);
@@ -151,7 +140,8 @@ private:
  [[nodiscard]] Status FirstFailure() const;
  Status RequeueCompletedSlots(CaptureTeardownDisposition* teardown);
  Status SettleSlotsBeforeTeardown(CaptureTeardownDisposition* teardown);
- Status HandleDequeuedBuffer(const v4l2_buffer& buf, std::uint64_t received_ns, std::uint64_t poll_return_ns);
+ std::optional<CaptureLoopResult> DrainV4l2(std::uint64_t poll_return_ns,bool& published);
+ Status HandleDequeuedBuffer(const v4l2_buffer& buf, std::uint64_t received_ns, std::uint64_t poll_return_ns,bool& published);
  [[nodiscard]] HostSlotRuntime* FindLeaseSlot(const FilledCaptureSlotLease&) const noexcept;  // Requires filled_mutex_.
  void ZeroFillShortFrame(HostSlotRuntime& host_slot, std::size_t valid_bytes) const;
  void NotifyFilledFramePublished();
@@ -162,6 +152,7 @@ private:
  CaptureConfig config;
  std::atomic<SourceRate> requested_rate_{}, negotiated_rate_{}, source_rate_{};
  SourceRate applied_rate_{};
+ bool source_rate_enumerated_{};
  VideoDeviceLink link_;  // Protected by filled_mutex_; sampled at device admission.
  ArrivalRateLimit rate_limit_;
  const std::uint64_t session_id_;
@@ -181,8 +172,7 @@ private:
  std::atomic<std::uint32_t> published_height_{0};
  std::atomic<std::uint32_t> published_bytes_per_line_{0};
  std::atomic<std::uint32_t> published_pixel_format_{0};
- std::atomic<std::uint32_t> published_colorspace_{0}, published_ycbcr_encoding_{0}, published_quantization_{0};
- std::vector<std::unique_ptr<HostSlotRuntime>> host_slots_;
+ std::atomic<std::uint32_t> published_colorspace_{0}, published_ycbcr_encoding_{0}, published_quantization_{0}, published_transfer_function_{};
  mutable std::mutex error_mutex_;
  std::string last_error_;
  std::atomic<std::shared_ptr<const std::function<void()>>> state_listener_{};
@@ -208,8 +198,6 @@ private:
  std::condition_variable settlement_changed_;
  // Lease operations can access host_slots_ from allocation through shutdown settlement.
  bool lease_slots_available_ = false;
- int replaceable_filled_index_ = -1;
- std::uint32_t checked_out_host_slots_ = 0;
  // CLEANUP-IGNORE: The capture completion descriptor and atomic telemetry are unrelated to Explore render-work vectors.
  int completion_event_fd_ = -1;
  // CLEANUP-IGNORE: Capture I/O telemetry is unrelated to Explore's typed render-work storage.
@@ -221,6 +209,7 @@ private:
  std::atomic<std::uint64_t> h2d_frames_completed_{0};
  std::atomic<std::uint64_t> frames_dropped_{0};
  // CLEANUP-IGNORE: Capture drop counters remain independent physical acquisition diagnostics.
+ std::atomic<std::uint64_t> usb_corrupt_frames_{};
  std::atomic<std::uint64_t> empty_frames_dropped_{0};
  std::atomic<std::uint64_t> replaced_filled_frames_{0};
  std::atomic<std::uint64_t> active_occupancy_drops_{0};
@@ -228,6 +217,6 @@ private:
  std::atomic<std::uint64_t> sequence_gaps_{0};
  std::atomic<std::uint64_t> requeue_failures_{0};
  std::optional<std::uint32_t> last_sequence_;
- std::uint64_t next_frame_id_ = 1, arrival_ordinal_{};
+ std::uint64_t arrival_ordinal_{};
 };
 }  // namespace mmltk::backend::media::capture

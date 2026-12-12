@@ -6,7 +6,7 @@
 #include <string_view>
 #include <utility>
 #include <nlohmann/json.hpp>
-namespace mmltk::backend::media::live::performance { struct LiveMeasurement; struct CaptureNotificationMeasurement; }
+namespace mmltk::backend::media::live::performance { struct LiveMeasurement; struct CaptureNotificationMeasurement; struct UsbCaptureMeasurement; }
 namespace mmltk::acceptance::wayland {
 struct CanvasSubmission {
  std::uint64_t peer{}, session{}, revision{};
@@ -18,6 +18,8 @@ class PerformanceAudit final {
  using Measurement = backend::media::live::performance::LiveMeasurement;
  Measurement* shared_{};
  backend::media::live::performance::CaptureNotificationMeasurement* capture_{};
+ backend::media::live::performance::UsbCaptureMeasurement* usb_{};
+ nlohmann::json selected_camera_;
  unsigned index_{};
  nlohmann::json windows_ = nlohmann::json::array();
  std::uint64_t cpu_before_{}, fixture_begin_ns_{};
@@ -32,13 +34,20 @@ public:
  static bool advancing_analysis(const nlohmann::json& previous, const nlohmann::json& current);
  static bool held_selection(const nlohmann::json& state, CanvasSubmission capture);
  static void finish_workspace_encoder(nlohmann::json& observation, double expected_scale, std::optional<CanvasSubmission> held);
+ static void finish_control_canvas(nlohmann::json&,CanvasSubmission);
+ std::optional<WorkloadIssue> capture_failure() const;
  static std::optional<WorkloadIssue> window_issue(std::string_view stage, const nlohmann::json& browser, CanvasSubmission capture);
- static nlohmann::json display_evidence(const nlohmann::json& native, const nlohmann::json& clock);
+ static nlohmann::json display_evidence(const nlohmann::json& native, const nlohmann::json& clock, bool arrival = false);
  static nlohmann::json duration_summary_ns(std::span<std::uint64_t> samples, std::uint64_t period_ns = 0);
  static void finish_submission_intervals(nlohmann::json& observation);
  bool attached() const;
- static nlohmann::json camera_mode(const char* path);
- static nlohmann::json platform(int host_pid);
+ void arm_control_delay(std::uint64_t begin_ns, std::uint64_t end_ns);
+ std::uint64_t finish_control_delay();
+ static bool direct_requested();
+ static nlohmann::json v4l2_camera_mode(const char* path);
+ nlohmann::json camera_mode(const char* path) const;
+ bool restored(const char* path) const;
+ nlohmann::json platform(int host_pid) const;
  void arm(std::string_view label, bool instrumented, std::uint64_t begin_ns, std::uint64_t end_ns);
  void begin_observation();
  void end(std::optional<std::uint64_t> produced, std::optional<std::uint64_t> allocations, std::optional<std::uint64_t> ticks, std::optional<std::uint64_t> missed);

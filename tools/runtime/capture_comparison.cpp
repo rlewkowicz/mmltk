@@ -61,6 +61,48 @@ export void compare_capture_policies(const json& host,const json& original,json&
  if(host.contains("gpu_controls")) normalize(host.at("gpu_controls"),baseline.at(pci),applied.at(pci));
  matching(baseline==applied,"independent configured GPU policy differs");
 }
+// Compare independent controls while retaining both original observations.
+export void compare_usb_treatment(const json& before,const json& after,const std::string& route,json& baseline,json& candidate) {
+ for(const auto* run:{&before,&after})
+  observed(run->contains("capture_scheduling") && run->contains("after_analysis") && run->at("after_analysis").contains("capture_scheduling"),
+           "selected package supplied no compatible capture supervision observation");
+ const auto& left=before.at("capture_scheduling");
+ const auto& right=after.at("capture_scheduling");
+ for(const auto* run:{&before,&after}) {
+  const auto& start=run->at("capture_scheduling");
+  const auto& end=run->at("after_analysis").at("capture_scheduling");
+  observed(start.at("verified")==true && start.at("mode")=="isolated-active" && start.at("irq_route_verified")==true &&
+           end.at("verified")==true && end.at("irq_route_verified")==true && start.at("active_workers")==end.at("active_workers"),
+           "verified isolated capture roles unavailable");
+ }
+ observed(left.at("active_workers").size()==1 && right.at("all_four_active")==true &&
+          after.at("transport_observability").value("restoration_verified",false),"required USB writers or driver restoration unavailable");
+ matching(left.at("reserved")==right.at("reserved") && left.at("worker_cpus")==right.at("worker_cpus") &&
+          left.at("controller_observed")==right.at("controller_observed"),"transport treatments used different reservations or controllers");
+ auto host_before=left.at("host"), host_after=right.at("host");
+ for(auto key:{"uvc_completion","usb_control_interface","usb_stream_interface"}) {host_before.erase(key);host_after.erase(key);}
+ matching(host_before==host_after && before.at("platform").at("gpu_configured_clocks")==after.at("platform").at("gpu_configured_clocks"),
+          "supervised host or GPU policies differ");
+ auto& original=baseline.at("clock_policy").at("camera");
+ auto& direct=candidate.at("clock_policy").at("camera");
+ observed(original.at("transport")=="V4l2" && direct.at("transport")==route && original.contains("identity") && direct.contains("identity"),
+          "negotiated physical camera treatment unavailable");
+ for(auto key:{"transport","video_drivers","request_bytes","request_depth","persistent_dma","cuda_registered"}) {original.erase(key);direct.erase(key);}
+ matching(original==direct,"physical camera, pixel layout, color or negotiated interval differs");
+ baseline.at("older_than_period").erase("origin");
+ candidate.at("older_than_period").erase("origin");
+}
+export json usb_overlap(const json& usb) {
+ json result;
+ for(const auto& [name,metric]:{std::pair{"submission","write_before_final_request"},std::pair{"physical","physical_completion_before_final_request"}}) {
+  if(!usb.contains(metric)) return nullptr;
+  const auto& sample=usb.at(metric);
+  if(!sample.contains("positive") || !sample["positive"].is_number_unsigned() || !sample.contains("count") ||
+     !sample["count"].is_number_unsigned() || sample["count"]==0 || sample.value("overflow",true) || sample["positive"]>sample["count"]) return nullptr;
+  result[name]={{"positive",sample["positive"]},{"matched",sample["count"]},{"outcome",sample["positive"]==0?"measured_no_overlap":"observed_overlap"}};
+ }
+ return result;
+}
 export json capture_notification_distribution(const json& native,std::uint64_t period) {
  constexpr auto name="v4l2_dequeue_to_exact_ingress_acquisition";
  if(!native.is_object() || !native.contains(name) || !native.at(name).is_object()) return nullptr;

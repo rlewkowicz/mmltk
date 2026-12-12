@@ -147,7 +147,7 @@ struct GdrMappedBuffer::Storage {
  std::shared_ptr<Physical> physical;
  std::shared_ptr<Lifetime> lifetime;
  std::mutex mutex;
- std::size_t readers = 0;
+ std::size_t readers = 0, writers = 0;
  Storage(std::shared_ptr<detail::GdrBufferBackend> backend, CUcontext context, std::size_t count, std::shared_ptr<Lifetime> family)
      : physical(std::make_shared<Physical>(std::move(backend), context, count)), lifetime(std::move(family)) {
   lifetime->allocations.fetch_add(1, std::memory_order_relaxed);
@@ -227,7 +227,7 @@ bool GdrMappedBuffer::write(std::size_t offset, std::span<const std::byte> bytes
  std::lock_guard lock(storage_->mutex);
  auto& p = *storage_->physical;
  if (offset > p.capacity || bytes.size() > p.capacity - offset) throw std::out_of_range("GDR write exceeds capacity");
- if (storage_->readers) throw std::logic_error("GDR buffer is retained by a consumer");
+ if (storage_->readers || storage_->writers) throw std::logic_error("GDR buffer is retained by a consumer");
  if (stop.stop_requested()) return false;
  if (p.unrecorded || p.pending_consumers) {
   Context binding(*p.backend, p.context);
@@ -240,6 +240,59 @@ bool GdrMappedBuffer::write(std::size_t offset, std::span<const std::byte> bytes
  if (!bytes.empty()) p.backend->copy(p.registration, p.cpu_pointer + offset, bytes.data(), bytes.size());
  p.log("copy_complete", bytes.size());
  return true;
+}
+std::optional<GdrMappedBuffer::WriteLeases> GdrMappedBuffer::try_writers(const std::array<WriteRange, 3>& ranges) {
+ require_usable();
+ if (!storage_) throw std::logic_error("GDR buffer has no storage");
+ std::unique_lock lock(storage_->mutex, std::try_to_lock);
+ if (!lock || storage_->readers || storage_->writers) return std::nullopt;
+ auto& p = *storage_->physical;
+ if(p.dmabuf) throw GdrTransportUnavailable("disjoint writers require a GDR driver mapping");
+ std::size_t end = 0;
+ for (const auto range : ranges) {
+  if (range.offset < end || range.offset > p.capacity || range.bytes > p.capacity - range.offset)
+   throw std::out_of_range("GDR writer intervals overlap or exceed capacity");
+  end = range.offset + range.bytes;
+ }
+ if (p.unrecorded) return std::nullopt;
+ if (p.pending_consumers) {
+  Context binding(*p.backend, p.context);
+  for (auto& consumer : p.consumers) {
+   if (!consumer.pending || !p.backend->event_completed(consumer.event)) continue;
+   consumer.pending = false;
+   --p.pending_consumers;
+  }
+  binding.finish();
+  if (p.pending_consumers) return std::nullopt;
+ }
+ WriteLeases leases;
+ for (std::size_t i = 0; i < leases.size(); ++i) {
+  leases[i].range_ = ranges[i];
+  leases[i].storage_ = storage_;
+ }
+ storage_->writers = leases.size();
+ return leases;
+}
+GdrMappedBuffer::WriteLease::~WriteLease() noexcept { reset(); }
+GdrMappedBuffer::WriteLease::WriteLease(WriteLease&& other) noexcept : storage_(std::move(other.storage_)), range_(other.range_) {}
+GdrMappedBuffer::WriteLease& GdrMappedBuffer::WriteLease::operator=(WriteLease&& other) noexcept {
+ if (this != &other) {
+  reset();
+  storage_ = std::move(other.storage_);
+  range_ = other.range_;
+ }
+ return *this;
+}
+void GdrMappedBuffer::WriteLease::reset() noexcept {
+ if (!storage_) return;
+ { std::lock_guard lock(storage_->mutex); --storage_->writers; }
+ storage_.reset();
+}
+void GdrMappedBuffer::WriteLease::write(std::size_t offset, std::span<const std::byte> bytes) const {
+ if (!storage_ || offset < range_.offset || offset - range_.offset > range_.bytes || bytes.size() > range_.bytes - (offset - range_.offset))
+  throw std::out_of_range("GDR write exceeds exclusive interval");
+ auto& p = *storage_->physical;
+ if (!bytes.empty()) p.backend->copy(p.registration, p.cpu_pointer + offset, bytes.data(), bytes.size());
 }
 GdrMappedBuffer::ReadLease GdrMappedBuffer::borrow() {
  require_usable();
@@ -255,7 +308,7 @@ void GdrMappedBuffer::close() {
  }
  {
   std::lock_guard lock(storage_->mutex);
-  if (storage_->readers) throw std::logic_error("GDR shutdown still has CPU consumers");
+  if (storage_->readers || storage_->writers) throw std::logic_error("GDR shutdown still has CPU consumers");
   closing_ = true;
   storage_->physical->release();
  }
@@ -263,6 +316,7 @@ void GdrMappedBuffer::close() {
 }
 GdrMappedBuffer::ReadLease::ReadLease(std::shared_ptr<Storage> storage) : storage_(std::move(storage)) {
  std::lock_guard lock(storage_->mutex);
+ if (storage_->writers) throw std::logic_error("GDR slot still has CPU writers");
  ++storage_->readers;
 }
 GdrMappedBuffer::ReadLease::~ReadLease() noexcept { reset(); }

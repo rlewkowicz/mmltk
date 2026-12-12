@@ -1,4 +1,5 @@
 #include "detail/live_session_owner.h"
+#include "live_measurement.h"
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include "src/common/types/generation.h"
 #include <algorithm>
@@ -136,6 +137,13 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
  }
  auto camera_config = config.capture;
  camera_config.arrival = std::move(arrived);
+ if(auto* probe=performance::UsbCaptureMeasurement::configured()) {
+  camera_config.observe_failure=[probe](const auto& status,bool admitted,bool restored){probe->failed(status,admitted,restored);};
+  camera_config.observe_admission=[probe](const auto& format){probe->admit(format);};
+  camera_config.observe_usb_work=[probe](auto kind,auto stamp,auto bytes,unsigned outstanding){probe->work(kind,stamp,bytes,outstanding);};
+  camera_config.usb_observing=[]() noexcept {return performance::LiveMeasurement::configured()->selected_window()!=nullptr;};
+  camera_config.observe_usb=[probe](const auto& receipt){probe->observe(receipt);};
+ }
  camera = std::make_unique<capture::CaptureSession>(std::move(camera_config));
  camera->set_state_listener([this] { owner.wake(); });
  camera->set_filled_frame_listener([this] { owner.wake(); });
@@ -421,6 +429,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::capture_step() {
    if (camera_transfers) {
     const auto& format = camera_transfers->format;
     owner.facts_.link = format.link;
+    owner.facts_.transport = format.transport;
     for (unsigned i = 0; i < 4; ++i) owner.facts_.pixel_format.push_back(static_cast<char>((format.pixel_format >> (i * 8)) & 0xff));
    }
    if (command) {

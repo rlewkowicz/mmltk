@@ -16,7 +16,7 @@ std::uint64_t allocate_capture_session_id() noexcept {
 }
 FilledCaptureSlotLease::FilledCaptureSlotLease(const CaptureSessionIdentity identity, const std::uint32_t slot, const std::uint64_t sequence, const std::uint8_t* const data, const std::size_t bytes,
  const std::size_t stride_bytes, const std::uint32_t pixel_format, const CaptureRegion region, const std::uint64_t capture_ns_in, const bool short_frame_in, const std::uint64_t produced_ns,
- SourceArrival arrival) noexcept
+ SourceArrival arrival, CaptureTransport transport) noexcept
     : identity_(identity),
       slot_(slot),
       sequence_(sequence),
@@ -28,7 +28,7 @@ FilledCaptureSlotLease::FilledCaptureSlotLease(const CaptureSessionIdentity iden
       capture_ns_(capture_ns_in),
       produced_ns_(produced_ns),
       arrival_(arrival),
-      short_frame_(short_frame_in) {}
+      short_frame_(short_frame_in), transport_(transport) {}
 FilledCaptureSlotLease::~FilledCaptureSlotLease() noexcept {
  if (valid()) std::terminate();
 }
@@ -48,6 +48,7 @@ FilledCaptureSlotLease& FilledCaptureSlotLease::operator=(FilledCaptureSlotLease
  produced_ns_ = other.produced_ns_;
  arrival_ = other.arrival_;
  short_frame_ = other.short_frame_;
+ transport_ = other.transport_;
  other.reset();
  return *this;
 }
@@ -68,11 +69,12 @@ void FilledCaptureSlotLease::reset() noexcept {
  produced_ns_ = 0U;
  arrival_ = {};
  short_frame_ = false;
+ transport_ = CaptureTransport::V4l2;
 }
 FilledCaptureSlotLease FilledCaptureSlotLeaseAuthority::Create(const CaptureSessionIdentity identity, const std::uint32_t slot, const std::uint64_t sequence, const std::uint8_t* const data,
  const std::size_t bytes, const std::size_t stride_bytes, const std::uint32_t pixel_format, const CaptureRegion region, const std::uint64_t capture_ns, const bool short_frame,
- const std::uint64_t produced_ns, SourceArrival arrival) noexcept {
- return FilledCaptureSlotLease{identity, slot, sequence, data, bytes, stride_bytes, pixel_format, region, capture_ns, short_frame, produced_ns, arrival};
+ const std::uint64_t produced_ns, SourceArrival arrival, CaptureTransport transport) noexcept {
+ return FilledCaptureSlotLease{identity, slot, sequence, data, bytes, stride_bytes, pixel_format, region, capture_ns, short_frame, produced_ns, arrival, transport};
 }
 void FilledCaptureSlotLeaseAuthority::Consume(FilledCaptureSlotLease& lease) noexcept { lease.reset(); }
 }  // namespace mmltk::backend::media::capture

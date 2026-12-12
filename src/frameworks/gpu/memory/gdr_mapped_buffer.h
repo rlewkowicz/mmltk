@@ -1,5 +1,7 @@
 #pragma once
 #include <cuda.h>
+#include <array>
+#include <optional>
 #include <cstddef>
 #include <memory>
 #include <span>
@@ -23,6 +25,27 @@ class GdrMappedBuffer final {
  struct Lifetime;
 
 public:
+ struct WriteRange { std::size_t offset{}, bytes{}; };
+ class WriteLease final {
+ public:
+  WriteLease() = default;
+  ~WriteLease() noexcept;
+  WriteLease(const WriteLease&) = delete;
+  WriteLease& operator=(const WriteLease&) = delete;
+  WriteLease(WriteLease&&) noexcept;
+  WriteLease& operator=(WriteLease&&) noexcept;
+  // Absolute offsets must lie inside this writer's exclusive interval.
+  void write(std::size_t offset, std::span<const std::byte> bytes) const;
+ private:
+  friend class GdrMappedBuffer;
+  std::shared_ptr<Storage> storage_;
+  WriteRange range_;
+  void reset() noexcept;
+ };
+ using WriteLeases = std::array<WriteLease, 3>;
+ // Acquire the complete disjoint set or none. Outstanding asynchronous reads
+ // are queried on the owning context. No allocation or GPU wait is performed.
+ [[nodiscard]] std::optional<WriteLeases> try_writers(const std::array<WriteRange, 3>&);
  class ReadLease final {
  public:
   ReadLease() noexcept = default;
@@ -39,6 +62,8 @@ public:
   // ordinary owner thread. Retain this lease through later consumers such
   // as backward. An unrecorded lease conservatively settles its context.
   void record_consumed(CUstream);
+  // Caller has independently proved the last physical read has finished (or no read was submitted).
+  void release_settled() noexcept { recorded_ = true; reset(); }
 
  private:
   friend class GdrMappedBuffer;

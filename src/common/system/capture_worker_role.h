@@ -23,6 +23,13 @@ inline constexpr auto capture_worker_roles = [] consteval {
 static_assert(capture_worker_roles.front() == CaptureWorkerRole::Readiness);
 inline constexpr auto capture_writer_roles = std::span{capture_worker_roles}.subspan<1>();
 
+// Enter can authenticate a selected V4L2 file and its descriptor-resolved
+// video function in addition to the actual streaming usbfs file description.
+struct CaptureUsbFunction final {
+ int selected_video_fd = -1;
+ std::uint8_t control{}, stream{};
+ [[nodiscard]] bool direct() const noexcept {return control!=stream;}
+};
 struct CaptureWorkerScheduling final {
  int policy;
  int priority;

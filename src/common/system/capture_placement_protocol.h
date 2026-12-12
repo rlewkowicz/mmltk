@@ -21,6 +21,7 @@ struct CapturePlacementRequest final {
  int tid{}, node{}, camera_fd = -1;
  std::array<char, 32> gpu_pci{};
  std::uint64_t locked_bytes{};
+ CaptureUsbFunction usb{};
 };
 struct CapturePlacementReply final {
  int cpu = -1;

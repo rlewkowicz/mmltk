@@ -120,6 +120,7 @@ Status CaptureSession::Impl::ConfigureCaptureFormat() {
  if (!size_image_) return MakeStatus(StatusCode::kUnsupported, "camera returned an empty capture buffer capacity");
  SourceRate maximum{};
  if (auto status = ReadMaximumRate(format, &maximum); !status.ok()) return status;
+ source_rate_enumerated_=maximum.numerator!=0;
  source_rate_.store(maximum);
  published_width_.store(capture_width, std::memory_order_release);
  published_height_.store(capture_height, std::memory_order_release);
@@ -127,6 +128,7 @@ Status CaptureSession::Impl::ConfigureCaptureFormat() {
  published_pixel_format_.store(requested_format, std::memory_order_release);
  published_colorspace_.store(format.fmt.pix.colorspace, std::memory_order_release);
  published_ycbcr_encoding_.store(format.fmt.pix.ycbcr_enc, std::memory_order_release);
+ published_transfer_function_.store(format.fmt.pix.xfer_func);
  published_quantization_.store(format.fmt.pix.quantization, std::memory_order_release);
  return Status::Ok();
 }

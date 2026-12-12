@@ -202,6 +202,15 @@ TEST_CASE("Packaged workspace drawing follows the submitted pass attachment and 
  Json expected = true;
  Json extra_frames = Json::array();
  double scale = 1.0;
+ SECTION("offscreen and repeated synchronous marks cannot advance a withheld-control proof") {
+  auto offscreen=frame;offscreen["pass_records"][0]["canvas_target"]=nullptr;offscreen["canvas_mark"][5]=6U;
+  auto advancing=frame;advancing["canvas_mark"][5]=4U;
+  Json proof{{"device_pixel_ratio",1.0},{"frames",Json::array({frame,offscreen,frame,advancing})}};
+  PerformanceAudit::finish_control_canvas(proof,*held);
+  CHECK(proof.at("marks")==3);CHECK(proof.at("advances")==1);CHECK(proof.at("changed")==false);
+  proof["frames"].back()["canvas_mark"][3]=23U;
+  PerformanceAudit::finish_control_canvas(proof,*held);CHECK(proof.at("changed")==true);
+ }
  SECTION("matching inline held submission") {}
  SECTION("resolve into the selected canvas") { drawn["canvas_target"]["attachment"] = "resolve"; }
  SECTION("older dedicated workspace pass") { drawn["label"] = "mmltk presentation pass"; expected = false; }

@@ -1,4 +1,6 @@
 #pragma once
+#include "src/backend/media/capture/capture_types.h"
+#include "src/backend/media/capture/status.h"
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -140,6 +142,44 @@ struct CaptureNotificationMeasurement final {
  std::array<LiveMeasurement::Samples, std::tuple_size_v<decltype(LiveMeasurement::windows)>> windows;
  [[nodiscard]] static CaptureNotificationMeasurement* configured() noexcept;
  void observe(std::uint64_t dequeue_ns) noexcept;
+};
+enum class UsbDuration : std::uint8_t { first_chunk_to_write, write_before_final_request, final_request_to_ready, first_chunk_to_physical_completion, physical_completion_before_final_request, first_mapped_store_wall };
+MMLTK_REFLECT_ENUM(UsbDuration)
+// A separate, versioned file. Admission records are published once per run
+// and immutable to fixture readers, including after the video node detaches.
+struct UsbCaptureMeasurement final {
+ static constexpr std::uint64_t signature=0x4d4d4c544b554202ULL;
+ std::uint64_t version=signature;
+ struct Mode {
+  capture::CaptureTransport transport{};
+  std::uint32_t width{},height{},stride{},fourcc{},colorspace{},quantization{},encoding{},transfer{};
+  capture::SourceRate rate{};
+  std::array<char,64> port{};
+  double speed{};
+  std::uint32_t request_bytes{},depth{};
+  bool persistent{},registered{};
+ };
+ struct Window {
+  MetricValues<UsbDuration,LiveMeasurement::Samples> timing;
+  std::atomic<std::uint64_t> frames{},corrupt{},drops{},bytes{};
+  std::atomic<std::uint64_t> early_submissions{},early_completions{};
+  void record(const capture::UsbFrameObservation&,std::uint64_t window_begin) noexcept;
+  std::atomic<std::uint64_t> pts_frames{},scr_frames{};
+  std::atomic<std::uint32_t> last_pts{},last_scr{},last_sof{};
+  std::atomic<unsigned> minimum_unreaped{UINT32_MAX},maximum_unreaped{};
+  MetricValues<capture::UsbWork,LiveMeasurement::Rectangles> work;
+ };
+ std::array<Window,std::tuple_size_v<decltype(LiveMeasurement::windows)>> windows{};
+ enum class Failure : unsigned { None, Unavailable, Capture, Restoration };
+ std::array<char,384> failure_reason{};
+ std::atomic<Failure> failure{};
+ void failed(const capture::Status&,bool admitted,bool restored) noexcept;
+ std::array<Mode,8> modes{};
+ std::atomic<unsigned> published{};
+ [[nodiscard]] static UsbCaptureMeasurement* configured() noexcept;
+ void admit(const capture::CaptureFormatInfo&) noexcept;
+ void observe(const capture::UsbFrameObservation&) noexcept;
+ void work(capture::UsbWork,std::uint64_t,std::size_t,unsigned submitted_unreaped=0) noexcept;
 };
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free && std::atomic<std::uint32_t>::is_always_lock_free &&
               std::atomic<unsigned>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);

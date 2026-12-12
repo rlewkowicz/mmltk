@@ -35,6 +35,7 @@ public:
  virtual void copy(std::uintptr_t, void*, const void*, std::size_t) = 0;
  virtual CUevent create_event() = 0;
  virtual void record_event(CUevent, CUstream) = 0;
+ virtual bool event_completed(CUevent) = 0;
  virtual void wait_event(CUevent) = 0;
  virtual int destroy_event(CUevent) noexcept = 0;
  virtual void synchronize_context() = 0;

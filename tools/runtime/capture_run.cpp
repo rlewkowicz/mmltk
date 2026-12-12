@@ -2,6 +2,8 @@ module;
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <pthread.h>
+#include <signal.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -10,6 +12,29 @@ import std;
 import mmltk.tools.cpp_support;
 
 export namespace mmltk::tools::capture_rt {
+// Only the calling thread changes its mask, for the duration of the write.
+// Preserve pre-existing pending signals and the caller's original mask.
+template<class Write> int capture_output_write(Write write) noexcept {
+ sigset_t blocked{},previous{},pending{};
+ ::sigemptyset(&blocked);
+ ::sigaddset(&blocked,SIGXFSZ);
+ ::sigaddset(&blocked,SIGPIPE);
+ if(const int error=::pthread_sigmask(SIG_BLOCK,&blocked,&previous)) return error;
+ int error=0;
+ if(::sigpending(&pending)<0) error=errno;
+ else {
+  error=write();
+  const int generated=error==EFBIG?SIGXFSZ:error==EPIPE?SIGPIPE:0;
+  if(generated && ::sigismember(&pending,generated)==0) {
+   sigset_t only{};
+   ::sigemptyset(&only);::sigaddset(&only,generated);
+   const timespec immediate{};
+   while(::sigtimedwait(&only,nullptr,&immediate)<0 && errno==EINTR) {}
+  }
+ }
+ const int restored=::pthread_sigmask(SIG_SETMASK,&previous,nullptr);
+ return error?error:restored;
+}
 // The wrapper and supervisor share this single bind-mounted inode. Only the
 // supervisor holds the lifetime lock. A cancellation before startup seals the
 // inode too, so a late docker exec cannot start changing the host.
@@ -31,6 +56,20 @@ public:
  }
  [[nodiscard]] int events() const {return event_.get();}
  [[nodiscard]] bool cancelled() const {return read_byte(file_.get(),1)=='C';}
+ void video_binding(std::string_view record) {
+  const auto error=capture_output_write([&]() noexcept {
+   std::size_t offset{};
+   while(offset<record.size()) {
+    const auto n=::pwrite(file_.get(),record.data()+offset,record.size()-offset,static_cast<off_t>(2+offset));
+    if(n<0 && errno==EINTR) continue;
+    if(n<=0) return n<0?errno:EIO;
+    offset+=static_cast<std::size_t>(n);
+   }
+   if(::ftruncate(file_.get(),static_cast<off_t>(2+record.size()))<0 || ::fdatasync(file_.get())<0) return errno;
+   return 0;
+  });
+  if(error) throw std::system_error(error,std::generic_category(),"persist selected UVC recovery record");
+ }
  void complete(bool restored) {mark(file_.get(),0,restored?'R':'F');}
  static bool settle(const std::filesystem::path& path) {
   FileDescriptor file(::open(path.c_str(),O_RDWR|O_CLOEXEC|O_NOFOLLOW));
@@ -41,7 +80,11 @@ public:
   do {result=::flock(file.get(),LOCK_EX);} while(result<0 && errno==EINTR);
   check(result==0,"wait for capture host restoration");
   const char status=read_byte(file.get(),0);
-  if (status!='R' && status!='\0') throw ToolError("capture supervisor exited without successful host restoration");
+  if (status!='R' && status!='\0') {
+   std::array<char,1024> record{};
+   const auto n=::pread(file.get(),record.data(),record.size(),2);
+   throw ToolError("capture supervisor exited without successful host restoration"+(n>0?": "+std::string(record.data(),n):std::string{}));
+  }
   auto pinned=std::filesystem::path("/proc/self/fd")/std::to_string(file.get());
   std::error_code ignored;
   if (std::filesystem::equivalent(path,pinned,ignored)) std::filesystem::remove(path);

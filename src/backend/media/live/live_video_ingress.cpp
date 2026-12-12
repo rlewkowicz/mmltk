@@ -209,7 +209,8 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output, std::uint64_t in
   if (taken.code != capture::StatusCode::kNotReady) publish_failure(taken);
   return false;
  }
- if (notification_measurement_) notification_measurement_->observe(lease.capture_ns());
+ const bool direct = lease.transport() != capture::CaptureTransport::V4l2;
+ if (!direct && notification_measurement_) notification_measurement_->observe(lease.capture_ns());
  common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
   log.trace(R"({{"event":"live.camera.ingress_acquired","session":{},"frame":{},"wait_return_ns":{},"acquired_ns":{}}})", lease.identity().session, lease.sequence(), ingress_wake_ns, system::steady_clock_now_ns());
  });
@@ -261,17 +262,25 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output, std::uint64_t in
  const auto copy = [&](void* dst, std::size_t pitch, std::size_t offset, std::size_t bytes, std::size_t rows) {
   const auto touched = common::math::pitched_span_bytes(rows, source_pitch, bytes);
   if (!touched || offset > credit.host.bytes() || touched > credit.host.bytes() - offset) return scope.Record(cudaErrorInvalidValue);
-  const auto copied = scope.Record(cudaMemcpy2DAsync(dst, pitch, credit.host.data() + offset, source_pitch, bytes, rows, cudaMemcpyHostToDevice, upload));
+  const auto copied = scope.Record(cudaMemcpy2DAsync(dst, pitch, credit.host.data() + offset, source_pitch, bytes, rows, direct ? cudaMemcpyDeviceToDevice : cudaMemcpyHostToDevice, upload));
   common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
-   log.trace(R"({{"event":"live.camera.h2d_submission","session":{},"frame":{},"submit_return_ns":{},"offset":{},"row_bytes":{},"rows":{},"source_pitch":{},"destination_pitch":{},"cuda_status":{}}})",
-    slot->metadata.frame.session, slot->metadata.frame.sequence, system::steady_clock_now_ns(), offset, bytes, rows, source_pitch, pitch, static_cast<int>(copied));
+   log.trace(R"({{"event":"{}","session":{},"frame":{},"submit_return_ns":{},"offset":{},"row_bytes":{},"rows":{},"source_pitch":{},"destination_pitch":{},"cuda_status":{}}})",
+    direct ? "live.camera.d2d_submission" : "live.camera.h2d_submission", slot->metadata.frame.session, slot->metadata.frame.sequence, system::steady_clock_now_ns(), offset, bytes, rows, source_pitch, pitch, static_cast<int>(copied));
   });
   if (copied == cudaSuccess) {
-   if (auto* window = performance::LiveMeasurement::active()) window->copies[performance::CopyMetric::camera_h2d].add(bytes, rows);
+   if(auto* window=performance::LiveMeasurement::active()) {
+    if(!direct) window->copies[performance::CopyMetric::camera_h2d].add(bytes,rows);
+    else if(auto* usb=performance::UsbCaptureMeasurement::configured()) usb->work(capture::UsbWork::DeviceCopy,system::steady_clock_now_ns(),bytes*rows);
+   }
   }
   return copied;
  };
- cudaError_t failure;
+ cudaError_t failure = direct ? scope.Record(camera.wait_for_pixels(credit.host,upload)) : cudaSuccess;
+ if (failure != cudaSuccess) {
+  publish_failure(camera.return_after_h2d(std::move(credit.host)));
+  retire_output(credit);
+  return false;
+ }
  if (nv12) {
   conversion.source_x = region.x & 1U;
   conversion.source_y = region.y & 1U;

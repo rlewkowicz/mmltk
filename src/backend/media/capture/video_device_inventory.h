@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <filesystem>
-#include <optional>
+#include "video_device_link.h"
 #include <stop_token>
 #include <string>
 #include <vector>
@@ -23,12 +23,6 @@ enum class VideoDeviceAvailability : std::uint8_t {
  Unavailable,
 };
 MMLTK_REFLECT_ENUM(VideoDeviceAvailability)
-struct VideoDeviceLink final {
- MMLTK_MAX_NAME_BYTES std::string usb_path{};
- std::optional<double> speed_mbps{};
- bool operator==(const VideoDeviceLink&) const = default;
-};
-MMLTK_REFLECT_FIELDS(VideoDeviceLink)
 struct VideoDeviceFact final {
  MMLTK_MAX_PATH_BYTES std::string path{};
  MMLTK_MAX_NAME_BYTES std::string name{};
