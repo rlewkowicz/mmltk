@@ -18,7 +18,6 @@ impl App {
         // disconnect below discards admissions before any queue can dispatch.
         self.workspace.live_editor().finish_deferred(&self.model);
         self.model.peer_disconnected(error);
-        self.settings_debounce = None;
         self.settings.reset_transport();
         self.workspace.reset_transport(&self.model);
     }
@@ -70,7 +69,6 @@ impl App {
                 }
                 self.peer_generation = self.peer_generation.wrapping_add(1).max(1);
                 self.model.peer_connected();
-                self.settings_debounce = None;
                 self.settings.reset_transport();
                 self.workspace.reset_transport(&self.model);
                 self.workspace

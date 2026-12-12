@@ -386,6 +386,7 @@ mod tests {
 
     #[test]
     fn confidence_edits_keep_exact_values_and_use_the_shared_debounce() {
+        use crate::view::settings::{self, Message::DebounceElapsed};
         let model = crate::view_model::test_support::bootstrapped();
         let mut settings = crate::view::settings::SettingsModel::default();
         settings.install(model.settings_snapshot.as_ref().unwrap());
@@ -405,9 +406,13 @@ mod tests {
                 panic!("shared debounce");
             };
             if let Some(stale) = previous {
-                assert!(!settings.debounce_elapsed(stale));
+                assert!(
+                    settings::update(&mut settings, DebounceElapsed(stale))
+                        .unwrap()
+                        .is_none()
+                );
             }
-            assert!(settings.debounce_elapsed(generation));
+            assert_eq!(settings.debounce.pending(), Some((generation, 450)));
             previous = Some(generation);
             assert_eq!(
                 settings
@@ -421,6 +426,12 @@ mod tests {
                 value
             );
         }
+        let elapsed = DebounceElapsed(previous.unwrap());
+        assert!(matches!(
+            settings::update(&mut settings, elapsed.clone()).unwrap(),
+            Some(settings::Outcome::DebounceElapsed)
+        ));
+        assert!(settings::update(&mut settings, elapsed).unwrap().is_none());
         assert_eq!(settings.take_request([true; 3]).unwrap().updates.len(), 1);
     }
 

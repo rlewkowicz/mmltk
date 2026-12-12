@@ -100,8 +100,7 @@ pub(super) struct Editor {
     preview: Option<LiveAssistPreview>,
     sent_preview: Option<LiveAssistPreview>,
     refused_preview: bool,
-    preview_generation: u64,
-    preview_debounce: bool,
+    pub(super) debounce: crate::view::shared::debounce::TrailingDebounce,
 }
 pub(super) enum ClickResult {
     Command(Command),
@@ -131,8 +130,9 @@ fn layer_edit(
 
 impl Editor {
     pub(super) fn reset(&mut self) {
+        self.debounce.disarm();
         *self = Self {
-            preview_generation: self.preview_generation,
+            debounce: self.debounce,
             ..Self::default()
         };
     }
@@ -179,14 +179,14 @@ impl Editor {
             .find(|(_, l)| Some(l.id.value) == self.layer)
     }
     pub(super) fn disconnect(&mut self) {
-        self.preview_debounce = false;
+        self.debounce.disarm();
         self.sent_preview = None;
         self.refused_preview = self.preview.is_some();
         self.history.clear();
         self.pressed = false;
     }
     pub(super) fn next_preview(&mut self, model: &ApplicationModel) -> Option<LivePreviewRequest> {
-        if self.preview_debounce
+        if self.debounce.pending().is_some()
             || self.refused_preview
             || self.sent_preview.is_some()
             || !model.live_edit_dispatch_available()
@@ -218,19 +218,6 @@ impl Editor {
         } else if self.preview.as_ref() == Some(&sent) {
             self.preview = None;
         }
-    }
-    pub(super) fn pending_generation(&self) -> Option<u64> {
-        self.preview_debounce.then_some(self.preview_generation)
-    }
-    pub(super) fn debounce_elapsed(&mut self, generation: u64) -> bool {
-        if !self.preview_debounce || self.preview_generation != generation {
-            return false;
-        }
-        self.preview_debounce = false;
-        true
-    }
-    pub(super) fn flush_debounce(&mut self) {
-        self.preview_debounce = false;
     }
     pub(super) fn accepted_seed(&mut self, layer: &LiveAssistLayer) {
         self.history.insert(layer.id.value, layer.clone());
@@ -283,7 +270,7 @@ impl Editor {
             self.binding = binding;
             self.choosing_region = false;
             self.preview = None;
-            self.preview_debounce = false;
+            self.debounce.disarm();
             self.sent_preview = None;
             self.refused_preview = false;
             self.tool = ClickTool::Navigate;
@@ -630,11 +617,11 @@ impl Editor {
                 }
                 self.preview = Some(preview);
                 self.refused_preview = false;
-                self.preview_debounce = continuous;
                 if continuous {
-                    self.preview_generation = self.preview_generation.wrapping_add(1).max(1);
+                    self.debounce.arm(super::INPUT_DEBOUNCE_MS);
                     return None;
                 }
+                self.debounce.disarm();
                 return Some(Result::Preview);
             }
             _ => return None,
@@ -1176,11 +1163,11 @@ mod tests {
             0.35,
         )));
         assert!(editor.update(&model, &authored, Some(l.id.value), opacity).is_none());
-        assert_eq!(editor.pending_generation(), Some(1));
-        assert!(!editor.debounce_elapsed(0));
-        assert!(editor.preview_debounce);
-        assert!(editor.debounce_elapsed(1));
-        assert!(!editor.debounce_elapsed(1));
+        assert_eq!(editor.debounce.pending(), Some((1, 100)));
+        assert!(!editor.debounce.expire(0));
+        assert!(editor.debounce.pending().is_some());
+        assert!(editor.debounce.expire(1));
+        assert!(!editor.debounce.expire(1));
         let preview = editor.preview.as_ref().unwrap();
         assert_eq!((&preview.layer, preview.opacity), (&l.id, 0.35));
         model.live_snapshot.as_mut().unwrap().hold = LiveHoldPhase::Following;
@@ -1201,8 +1188,8 @@ mod tests {
             Some(l.id.value),
             Action::Editor(image_assist::Message::Edit(image_assist::Change::Opacity(0.7))),
         ).is_none());
-        assert_eq!(editor.pending_generation(), Some(2));
-        assert!(!editor.debounce_elapsed(1));
-        assert!(editor.debounce_elapsed(2));
+        assert_eq!(editor.debounce.pending(), Some((2, 100)));
+        assert!(!editor.debounce.expire(1));
+        assert!(editor.debounce.expire(2));
     }
 }

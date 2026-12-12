@@ -3,6 +3,7 @@ use crate::fluent_theme::Element;
 use crate::generated::*;
 use crate::view::shared::{
     controls::{choice, grid, summary_detail},
+    debounce::TrailingDebounce,
     image_assist::{bounds, scalar},
 };
 use crate::view_model::ApplicationModel;
@@ -49,8 +50,7 @@ pub(super) struct Draft {
     dragging_class: Option<LiveClassKey>,
     region_inherits_preview: bool,
     last_assist_slider: Option<super::assist::Slider>,
-    debounce_generation: u64,
-    debounce_pending: bool,
+    pub(super) debounce: TrailingDebounce,
 }
 
 fn list<T: Clone>(
@@ -258,7 +258,7 @@ impl Draft {
                 committed: Some(draft.clone()),
                 begins_region: false,
             });
-            self.debounce_pending = false;
+            self.debounce.disarm();
         }
     }
     pub(super) fn finish_class_drag(&mut self) -> bool {
@@ -282,7 +282,7 @@ impl Draft {
         let prior_slider = self.last_assist_slider.take();
         if let Edit::AbortRegion(id) = edit {
             self.abort_region(id, installed);
-            self.debounce_pending = false;
+            self.debounce.disarm();
             return None;
         }
         if let Edit::ReleaseClass(key) = &edit {
@@ -302,7 +302,7 @@ impl Draft {
             if !self.disconnected {
                 self.refused = false;
             }
-            self.debounce_pending = false;
+            self.debounce.disarm();
             return None;
         }
         if matches!(edit, Edit::Cancel) {
@@ -455,30 +455,15 @@ impl Draft {
                 .then(|| draft.clone()),
         });
         self.last_assist_slider = assist_slider;
-        self.debounce_pending = continuous;
         if continuous {
-            self.debounce_generation = self.debounce_generation.wrapping_add(1).max(1);
-            Some(self.debounce_generation)
+            Some(self.debounce.arm(super::INPUT_DEBOUNCE_MS))
         } else {
+            self.debounce.disarm();
             None
         }
     }
-    pub(super) fn pending_generation(&self) -> Option<u64> {
-        self.debounce_pending.then_some(self.debounce_generation)
-    }
-    pub(super) fn debounce_elapsed(&mut self, generation: u64) -> bool {
-        if self.debounce_pending && self.debounce_generation == generation {
-            self.debounce_pending = false;
-            true
-        } else {
-            false
-        }
-    }
-    pub(super) fn flush_debounce(&mut self) {
-        self.debounce_pending = false;
-    }
     pub(super) fn next(&self, model: &ApplicationModel) -> Option<LivePolicyEdit> {
-        if self.debounce_pending
+        if self.debounce.pending().is_some()
             || self.click.is_some()
             || !model.live_edit_dispatch_available()
             || self.refused
@@ -520,7 +505,7 @@ impl Draft {
         }
     }
     pub(super) fn reconnect(&mut self) {
-        self.debounce_pending = false;
+        self.debounce.disarm();
         self.end_assist_slider();
         self.queue.clear();
         self.awaiting = None;
@@ -934,9 +919,9 @@ mod tests {
         let change = |value| Edit::Class(key.clone(), Some(value), LiveEditDelivery::Preview);
         let first = draft.queue(change(0.4), &installed).unwrap();
         let latest = draft.queue(change(0.5), &installed).unwrap();
-        assert!(!draft.debounce_elapsed(first));
+        assert!(!draft.debounce.expire(first));
         assert!(draft.next(&model).is_none());
-        assert!(draft.debounce_elapsed(latest));
+        assert!(draft.debounce.expire(latest));
         let Mutation::LiveClassEdit(edit) = draft.next(&model).unwrap().mutation else {
             panic!()
         };
@@ -946,10 +931,10 @@ mod tests {
         let pending = draft.queue(change(0.6), &installed).unwrap();
         draft.settle(1, true);
         assert!(draft.next(&model).is_none());
-        assert!(draft.debounce_elapsed(pending));
+        assert!(draft.debounce.expire(pending));
         draft.sent(Some(2));
         let final_edit = draft.queue(change(0.7), &installed).unwrap();
-        assert!(draft.debounce_elapsed(final_edit));
+        assert!(draft.debounce.expire(final_edit));
         assert!(draft.next(&model).is_none());
         draft.settle(2, true);
         let Mutation::LiveClassEdit(edit) = draft.next(&model).unwrap().mutation else {
@@ -959,11 +944,11 @@ mod tests {
         assert_eq!(edit.value.unwrap().threshold, 0.7);
         draft.sent(Some(3));
         draft.settle(3, true);
-        assert!(!draft.debounce_elapsed(final_edit));
+        assert!(!draft.debounce.expire(final_edit));
         assert!(draft.next(&model).is_none());
         let stale = draft.queue(change(0.8), &installed).unwrap();
         draft.reconnect();
-        assert!(!draft.debounce_elapsed(stale));
+        assert!(!draft.debounce.expire(stale));
     }
 
     #[test]

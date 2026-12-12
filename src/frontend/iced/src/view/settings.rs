@@ -175,7 +175,7 @@ pub enum Message {
 #[derive(Debug, Clone)]
 pub enum Outcome {
     SettingsEdited(EditSchedule),
-    DebounceElapsed(u64),
+    DebounceElapsed,
     ResetRequested,
     Closed,
 }
@@ -254,7 +254,7 @@ pub fn update(state: &mut SettingsModel, message: Message) -> Result<Option<Outc
                 .map(|schedule| Some(Outcome::SettingsEdited(schedule)));
         }
         Message::DebounceElapsed(generation) => {
-            return Ok(Some(Outcome::DebounceElapsed(generation)));
+            return Ok(state.debounce.expire(generation).then_some(Outcome::DebounceElapsed));
         }
         Message::ResetRequested => state.reset_confirmation = true,
         Message::ResetConfirmed => {
@@ -815,6 +815,9 @@ mod tests {
             };
             generation
         };
+        let before_reset = edit(&mut component);
+        component.settle_reset(Some(&reset));
+        assert!(component.update(Message::DebounceElapsed(before_reset)).unwrap().is_none());
         let previous = edit(&mut component);
         component.reset_transport();
         assert!(component.draft().is_none());
@@ -823,7 +826,12 @@ mod tests {
         component.install(&reset);
         let current = edit(&mut component);
         assert_ne!(previous, current);
-        assert!(!component.state().debounce_elapsed(previous));
-        assert!(component.state().debounce_elapsed(current));
+        assert!(component.update(Message::DebounceElapsed(previous)).unwrap().is_none());
+        assert!(component.update(Message::DebounceElapsed(before_reset)).unwrap().is_none());
+        assert!(matches!(
+            component.update(Message::DebounceElapsed(current)).unwrap(),
+            Some(Outcome::DebounceElapsed)
+        ));
+        assert!(component.update(Message::DebounceElapsed(current)).unwrap().is_none());
     }
 }

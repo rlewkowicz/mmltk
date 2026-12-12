@@ -15,6 +15,7 @@ use crate::generated::{
 };
 use crate::generated::{LiveCaptureMode, LiveSource};
 use crate::presentation_surface::{self, Surface};
+use crate::view::settings::EditSchedule;
 use crate::view::shared::{
     controls::{self, grid},
     status_text,
@@ -25,6 +26,7 @@ use crate::view_model::{ApplicationModel, LiveDraw};
 use iced::widget::{column, container, row, text};
 
 pub(crate) const VIDEO_DEVICE_ID: &str = "live.source.video_device";
+const INPUT_DEBOUNCE_MS: u32 = 100;
 
 pub(crate) fn ready_model<'a>(
     snapshot: &'a crate::generated::LiveSnapshot,
@@ -158,7 +160,7 @@ pub enum Message {
 #[derive(Debug, Clone)]
 pub enum Outcome {
     Profile(crate::generated::LiveProfileRequest),
-    SourceEdited(crate::view::settings::EditSchedule),
+    SourceEdited(EditSchedule),
     PolicyQueued,
     PreviewQueued,
     Command(Command),
@@ -174,7 +176,7 @@ pub enum Outcome {
     StartRequested,
     StopRequested,
     // CLEANUP-IGNORE: Separate pages own their message type, input binding and child state; the match crosses that ownership boilerplate and a view signature.
-    SettingsEdited(crate::view::settings::EditSchedule),
+    SettingsEdited(EditSchedule),
 }
 
 #[derive(Default)]
@@ -314,14 +316,15 @@ impl Component {
         self.policy.active() || self.editing_assist(model)
     }
     pub(crate) fn subscription(&self) -> iced::Subscription<Message> {
-        let timer = |generation: Option<u64>| {
-            crate::view::shared::trailing_timer(
-                generation.map(|generation| (generation, crate::app::LIVE_INPUT_DEBOUNCE_MS)),
-            )
-        };
         iced::Subscription::batch([
-            timer(self.policy.pending_generation()).map(Message::PolicyDebounceElapsed),
-            timer(self.assist.pending_generation()).map(Message::PreviewDebounceElapsed),
+            self.policy
+                .debounce
+                .subscription()
+                .map(Message::PolicyDebounceElapsed),
+            self.assist
+                .debounce
+                .subscription()
+                .map(Message::PreviewDebounceElapsed),
         ])
     }
 
@@ -389,8 +392,8 @@ impl Component {
             }
             // These inputs already waited behind the pick and coalesced there.
             // They are ready to submit as soon as the pick settles.
-            self.policy.flush_debounce();
-            self.assist.flush_debounce();
+            self.policy.debounce.disarm();
+            self.assist.debounce.disarm();
         }
         self.deferred_assist.clear();
     }
@@ -437,9 +440,9 @@ impl Component {
             action,
             assist::Action::Editor(crate::view::shared::image_assist::Message::Finish)
         ) {
-            self.policy.flush_debounce();
+            self.policy.debounce.disarm();
             self.policy.end_assist_slider();
-            self.assist.flush_debounce();
+            self.assist.debounce.disarm();
             return Some(Outcome::PolicyQueued);
         }
         if !self.policy.accepts_edits()
@@ -462,7 +465,7 @@ impl Component {
                     .then_some(Outcome::PolicyQueued);
             }
             Some(assist::Result::Preview) => {
-                self.assist.flush_debounce();
+                self.assist.debounce.disarm();
                 Some(Outcome::PreviewQueued)
             }
             None => None,
@@ -1334,13 +1337,15 @@ impl Component {
             Message::PolicyDebounceElapsed(generation) => {
                 return Ok(self
                     .policy
-                    .debounce_elapsed(generation)
+                    .debounce
+                    .expire(generation)
                     .then_some(Outcome::PolicyQueued));
             }
             Message::PreviewDebounceElapsed(generation) => {
                 return Ok(self
                     .assist
-                    .debounce_elapsed(generation)
+                    .debounce
+                    .expire(generation)
                     .then_some(Outcome::PreviewQueued));
             }
             Message::Region(a)
@@ -1626,9 +1631,7 @@ impl Component {
                     crate::generated::edit_workflowslivedisplaymaskopacity(draft, value)
                 })?,
             ),
-            Message::MaskOpacityFinished => {
-                Outcome::SettingsEdited(crate::view::settings::EditSchedule::FlushNow)
-            }
+            Message::MaskOpacityFinished => Outcome::SettingsEdited(EditSchedule::FlushNow),
             Message::Overlay(message) => Outcome::SettingsEdited(settings.edit(
                 crate::view::settings::EditCadence::Immediate,
                 |draft| match message {
@@ -1658,6 +1661,9 @@ impl Component {
                 Outcome::SettingsEdited(schedule)
             }
         };
+        if let Outcome::SettingsEdited(EditSchedule::Debounce(generation)) = outcome {
+            settings.debounce.set_delay(generation, INPUT_DEBOUNCE_MS);
+        }
         Ok(Some(outcome))
     }
 }
@@ -2055,6 +2061,9 @@ mod tests {
     #[test]
     fn interleaved_sliders_rearm_only_their_own_trailing_timer() {
         use crate::generated::{LiveEditDelivery, default_liveclassoverride};
+        use crate::message::Message as AppMessage;
+        use crate::view::{router, settings};
+        use crate::view::settings::SettingsModel;
         use crate::view::shared::image_assist::{Change, Message as Input};
         use iced::advanced::subscription::into_recipes;
         use iced::futures::FutureExt;
@@ -2065,10 +2074,12 @@ mod tests {
         let mut tracker = iced_runtime::futures::subscription::Tracker::new();
         let (sender, mut received) = iced::futures::channel::mpsc::channel(8);
         let mut workers = Vec::new();
-        let mut reconcile = |editor: &Component, setting, started: usize, active: usize| {
+        let mut reconcile = |ui: &Component, draft: &SettingsModel, started: usize, active: usize| {
             let subscriptions = iced::Subscription::batch([
-                editor.subscription().map(|_| ()),
-                crate::view::shared::trailing_timer(setting).map(|_| ()),
+                ui.subscription()
+                    .map(router::Message::Live)
+                    .map(AppMessage::Workspace),
+                draft.subscription().map(AppMessage::Settings),
             ]);
             let new = tracker.update(into_recipes(subscriptions).into_iter(), sender.clone());
             assert_eq!(new.len(), started);
@@ -2077,41 +2088,86 @@ mod tests {
             assert_eq!(workers.len(), active);
             assert!(received.try_recv().is_err(), "cancelled timers must not deliver");
         };
-        let setting = Some((1, crate::app::LIVE_INPUT_DEBOUNCE_MS));
-        reconcile(&editor, setting, 1, 1);
+        let preference = |settings: &mut SettingsModel| {
+            let message = settings::Message::DarkModeChanged(true);
+            let Some(settings::Outcome::SettingsEdited(EditSchedule::Debounce(generation))) =
+                settings::update(settings, message).unwrap()
+            else {
+                panic!("expected a settings deadline");
+            };
+            assert_eq!(settings.debounce.pending(), Some((generation, 450)));
+            generation
+        };
+        let first = preference(&mut settings);
+        reconcile(&editor, &settings, 1, 1);
         let key = default_liveclassoverride().unwrap().key;
-        let mut input = |editor: &mut Component, message| {
-            editor.update(&model, &mut settings, message).unwrap()
+        let input = |editor: &mut Component, settings: &mut SettingsModel, message| {
+            editor.update(&model, settings, message).unwrap()
+        };
+        let expire_settings = |settings: &mut SettingsModel, generation| {
+            settings::update(settings, settings::Message::DebounceElapsed(generation)).unwrap()
         };
         for (index, value) in [0.25, 0.5, 0.75].into_iter().enumerate() {
             let edit = classes::Edit::Class(key.clone(), Some(value), LiveEditDelivery::Preview);
-            assert!(input(&mut editor, Message::Policy(edit)).is_none());
-            reconcile(&editor, setting, 1, if index == 0 { 2 } else { 3 });
+            assert!(input(&mut editor, &mut settings, Message::Policy(edit)).is_none());
+            reconcile(&editor, &settings, 1, if index == 0 { 2 } else { 3 });
             let opacity = assist::Action::Editor(Input::Edit(Change::Opacity(value)));
-            assert!(input(&mut editor, Message::AssistLayer(3, opacity)).is_none());
-            reconcile(&editor, setting, 1, 3);
-            // An unrelated view rebuild retains each deadline.
-            reconcile(&editor, setting, 0, 3);
+            let preview = Message::AssistLayer(3, opacity);
+            assert!(input(&mut editor, &mut settings, preview).is_none());
+            reconcile(&editor, &settings, 1, 3);
+            if index == 1 {
+                assert!(matches!(
+                    input(&mut editor, &mut settings, Message::Confidence(value)),
+                    Some(Outcome::SettingsEdited(EditSchedule::Debounce(2)))
+                ));
+                for deadline in [
+                    &editor.policy.debounce,
+                    &editor.assist.debounce,
+                    &settings.debounce,
+                ] {
+                    assert_eq!(deadline.pending(), Some((2, 100)));
+                }
+                reconcile(&editor, &settings, 1, 3);
+            }
+            let unrelated = Message::CustomRate(value.to_string());
+            assert!(input(&mut editor, &mut settings, unrelated).is_none());
+            reconcile(&editor, &settings, 0, 3);
         }
-        for generation in [1, 2] {
-            assert!(input(&mut editor, Message::PolicyDebounceElapsed(generation)).is_none());
-            assert!(input(&mut editor, Message::PreviewDebounceElapsed(generation)).is_none());
+        let current = preference(&mut settings);
+        reconcile(&editor, &settings, 1, 3);
+        for generation in [first, 2] {
+            assert!(expire_settings(&mut settings, generation).is_none());
+            for message in [
+                Message::PolicyDebounceElapsed(generation),
+                Message::PreviewDebounceElapsed(generation),
+            ] {
+                assert!(input(&mut editor, &mut settings, message).is_none());
+            }
         }
-        assert_eq!(editor.policy.pending_generation(), Some(3));
-        assert_eq!(editor.assist.pending_generation(), Some(3));
+        reconcile(&editor, &settings, 0, 3);
         assert!(matches!(
-            input(&mut editor, Message::PreviewDebounceElapsed(3)),
+            input(&mut editor, &mut settings, Message::PreviewDebounceElapsed(3)),
             Some(Outcome::PreviewQueued)
         ));
-        reconcile(&editor, setting, 0, 2);
+        reconcile(&editor, &settings, 0, 2);
         assert!(matches!(
-            input(&mut editor, Message::PolicyDebounceElapsed(3)),
+            input(&mut editor, &mut settings, Message::PolicyDebounceElapsed(3)),
             Some(Outcome::PolicyQueued)
         ));
-        reconcile(&editor, setting, 0, 1);
+        reconcile(&editor, &settings, 0, 1);
         let live = &model.settings_snapshot.as_ref().unwrap().settingsstate.workflows.live;
         assert_eq!(editor.displayed_policy(live).classes.last().unwrap().threshold, 0.75);
-        reconcile(&editor, None, 0, 0);
+        settings.settle_failure(None);
+        reconcile(&editor, &settings, 0, 0);
+        settings.install(model.settings_snapshot.as_ref().unwrap());
+        let fresh = preference(&mut settings);
+        reconcile(&editor, &settings, 1, 1);
+        assert!(expire_settings(&mut settings, current).is_none());
+        assert!(matches!(
+            expire_settings(&mut settings, fresh),
+            Some(settings::Outcome::DebounceElapsed)
+        ));
+        reconcile(&editor, &settings, 0, 0);
     }
 
     #[test]
@@ -3797,7 +3853,7 @@ mod tests {
             LiveEditDelivery::Preview,
         ));
         assert!(component.update(&model, &mut settings, drag).unwrap().is_none());
-        assert!(component.policy.pending_generation().is_some());
+        assert!(component.policy.debounce.pending().is_some());
         assert!(matches!(
             component.update(&model, &mut settings, open).unwrap(),
             Some(Outcome::PolicyQueued)
@@ -3850,7 +3906,7 @@ mod tests {
                 .as_slice(),
                 []
             ));
-            assert!(editor.policy.pending_generation().is_some());
+            assert!(editor.policy.debounce.pending().is_some());
             editor.sync_policy(&model);
             let moved = pointer(
                 &mut editor,
@@ -3862,9 +3918,10 @@ mod tests {
                 0.70,
             );
             assert!(moved.is_empty());
-            let generation = editor
+            let (generation, _) = editor
                 .policy
-                .pending_generation()
+                .debounce
+                .pending()
                 .expect("confidence drag retained across snapshot");
             editor
                 .update(
@@ -3935,7 +3992,7 @@ mod tests {
             panic!("one slider edit")
         };
         assert!(editor.update(&model, &mut settings, change.clone()).unwrap().is_none());
-        assert!(editor.policy.pending_generation().is_some());
+        assert!(editor.policy.debounce.pending().is_some());
         let installed = &model
             .settings_snapshot
             .as_ref()

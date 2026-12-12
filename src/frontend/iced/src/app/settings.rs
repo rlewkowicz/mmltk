@@ -25,7 +25,6 @@ impl App {
                     }
                     self.flush_settings_edits();
                 } else {
-                    self.settings_debounce = None;
                     self.settings.settle_failure(None);
                     self.model.report_error(
                         crate::view_model::notices::Origin::Protocol,
@@ -36,7 +35,6 @@ impl App {
                 }
             } else {
                 let authoritative = self.model.settings_snapshot.clone();
-                self.settings_debounce = None;
                 self.settings.settle_failure(authoritative.as_ref());
                 if let Some(authoritative) = authoritative {
                     self.rebase_page(authoritative.settingsstate.currentview);
@@ -50,7 +48,6 @@ impl App {
         let successful_reset =
             endpoint == Some(ApplicationIntentEndpoint::SettingsReset) && succeeded;
         if successful_reset {
-            self.settings_debounce = None;
             if let Some(authoritative) = self.model.settings_snapshot.clone() {
                 let authoritative_route = authoritative.settingsstate.currentview;
                 self.settings.settle_reset(Some(&authoritative));
@@ -129,14 +126,8 @@ impl App {
             Ok(Some(crate::view::settings::Outcome::SettingsEdited(schedule))) => {
                 return self.handle_settings_schedule(schedule);
             }
-            Ok(Some(crate::view::settings::Outcome::DebounceElapsed(generation))) => {
-                if self
-                    .settings_debounce
-                    .is_some_and(|(pending, _)| pending == generation)
-                {
-                    self.settings_debounce = None;
-                    self.flush_settings_edits();
-                }
+            Ok(Some(crate::view::settings::Outcome::DebounceElapsed)) => {
+                self.flush_settings_edits();
             }
             Ok(Some(crate::view::settings::Outcome::ResetRequested)) => {
                 let endpoint = ApplicationIntentEndpoint::SettingsReset;
@@ -274,14 +265,6 @@ impl App {
     }
 
     pub(super) fn handle_settings_schedule(&mut self, schedule: EditSchedule) -> Task<Message> {
-        self.handle_settings_schedule_after(schedule, SETTINGS_PERSIST_DEBOUNCE_MS)
-    }
-
-    pub(super) fn handle_settings_schedule_after(
-        &mut self,
-        schedule: EditSchedule,
-        delay_ms: u32,
-    ) -> Task<Message> {
         if self
             .model
             .workflow
@@ -304,20 +287,15 @@ impl App {
         {
             self.model.workflow.train_continuation.select(train);
         }
-        match schedule {
-            EditSchedule::Debounce(generation) => {
-                self.settings_debounce = Some((generation, delay_ms));
-            }
-            EditSchedule::FlushNow => {
-                self.settings_debounce = None;
-                self.flush_settings_edits();
-            }
+        if schedule == EditSchedule::FlushNow {
+            self.settings.state_mut().debounce.disarm();
+            self.flush_settings_edits();
         }
         Task::none()
     }
 
     pub(super) fn flush_settings_edits(&mut self) {
-        if self.settings_debounce.is_some() {
+        if self.settings.state().debounce.pending().is_some() {
             return;
         }
         let request = if self

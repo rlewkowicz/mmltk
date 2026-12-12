@@ -732,9 +732,11 @@ fn confirmed_reset_surfaces_local_refusals_and_settles_a_successful_retry() {
     let saved = app.model.settings_snapshot.clone().unwrap();
     shell.click(&mut app, settings::RESET_ID);
     let changed = !saved.settingsstate.ui.showworkspaceperformance;
-    app.settings
-        .update(settings::Message::PerformanceChanged(changed))
-        .unwrap();
+    let Some(settings::Outcome::SettingsEdited(EditSchedule::Debounce(generation))) =
+        app.settings.update(settings::Message::PerformanceChanged(changed)).unwrap()
+    else {
+        panic!("expected the independent edit to arm its deadline");
+    };
     let task = update(
         &mut app,
         Message::Settings(settings::Message::ResetConfirmed),
@@ -751,6 +753,8 @@ fn confirmed_reset_surfaces_local_refusals_and_settles_a_successful_retry() {
     );
     assert!(capture.try_recv().is_err());
     app.flush_settings_edits();
+    assert!(capture.try_recv().is_err());
+    drop(app.on_settings(settings::Message::DebounceElapsed(generation)));
     let Ok(CapturedRecord::Intent(edit)) = capture.try_recv() else {
         panic!("independent edit was dropped")
     };

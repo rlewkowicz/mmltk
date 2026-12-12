@@ -26,9 +26,6 @@ mod surface_input_tests;
 mod transport;
 mod workflows;
 
-pub(crate) const SETTINGS_PERSIST_DEBOUNCE_MS: u32 = 450;
-pub(crate) const LIVE_INPUT_DEBOUNCE_MS: u32 = 100;
-
 pub struct App {
     config: TransportConfig,
     connection: Option<Connection>,
@@ -38,7 +35,6 @@ pub struct App {
     workspace: crate::view::router::Router,
     settings: crate::view::settings::Component,
     picker: crate::view::file_dialog::Component,
-    settings_debounce: Option<(u64, u32)>,
     diagnostics: crate::view::diagnostics::Component,
     status: crate::view::status::Component,
     interaction_revision: u64,
@@ -95,7 +91,6 @@ pub fn boot() -> (App, Task<Message>) {
             workspace: crate::view::router::Router::default(),
             settings: crate::view::settings::Component::default(),
             picker: Default::default(),
-            settings_debounce: None,
             diagnostics: crate::view::diagnostics::Component::default(),
             status: crate::view::status::Component::default(),
             interaction_revision: 0,
@@ -120,9 +115,7 @@ pub fn scale_factor(app: &App) -> f32 {
 
 pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch([
-        crate::view::shared::trailing_timer(app.settings_debounce).map(|generation| {
-            Message::Settings(crate::view::settings::Message::DebounceElapsed(generation))
-        }),
+        app.settings.state().subscription().map(Message::Settings),
         if app.workspace.active() == FeatureId::Live {
             app.workspace.live().subscription()
                 .map(crate::view::router::Message::Live)

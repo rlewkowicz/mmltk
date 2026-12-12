@@ -2,6 +2,9 @@ use crate::generated::{
     GuiSettingsState, SettingsFieldValue, SettingsUiState, SettingsUpdateRequest,
     SettingsValueUpdate,
 };
+use crate::view::shared::debounce::TrailingDebounce;
+
+const PERSIST_DEBOUNCE_MS: u32 = 450;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditCadence {
@@ -26,7 +29,7 @@ pub struct SettingsModel {
     model_count_in_flight: bool,
     pub recipe_model: Option<u64>,
     pub execution_edit_locked: [bool; 3],
-    debounce_generation: u64,
+    pub(crate) debounce: TrailingDebounce,
     update_in_flight: bool,
     flush_deferred: bool,
     pub(super) save_failed: bool,
@@ -44,7 +47,7 @@ impl Default for SettingsModel {
             model_count_in_flight: false,
             recipe_model: None,
             execution_edit_locked: [false; 3],
-            debounce_generation: 0,
+            debounce: TrailingDebounce::default(),
             update_in_flight: false,
             flush_deferred: false,
             save_failed: false,
@@ -54,12 +57,29 @@ impl Default for SettingsModel {
 
 impl SettingsModel {
     pub(super) fn reset_transport(&mut self) {
-        // A timer may already have delivered its old message to the UI queue.
-        let generation = self.debounce_generation;
+        self.debounce.disarm();
         *self = Self {
-            debounce_generation: generation,
+            debounce: self.debounce,
             ..Self::default()
         };
+    }
+
+    pub(crate) fn subscription(&self) -> iced::Subscription<super::Message> {
+        self.debounce
+            .subscription()
+            .map(super::Message::DebounceElapsed)
+    }
+
+    fn schedule(&mut self, cadence: EditCadence) -> EditSchedule {
+        match cadence {
+            EditCadence::Debounced => {
+                EditSchedule::Debounce(self.debounce.arm(PERSIST_DEBOUNCE_MS))
+            }
+            EditCadence::Immediate => {
+                self.debounce.disarm();
+                EditSchedule::FlushNow
+            }
+        }
     }
 
     pub fn typography(
@@ -148,11 +168,7 @@ impl SettingsModel {
                 self.queued.push(update);
             }
         }
-        self.debounce_generation = self.debounce_generation.wrapping_add(1).max(1);
-        Ok(match cadence {
-            EditCadence::Debounced => EditSchedule::Debounce(self.debounce_generation),
-            EditCadence::Immediate => EditSchedule::FlushNow,
-        })
+        Ok(self.schedule(cadence))
     }
 
     pub fn edit_recipe(
@@ -206,8 +222,7 @@ impl SettingsModel {
             .ok_or("settings draft is not installed")?;
         draft.workflows.train.request.laneconfiguration = value.clone();
         self.queued_lanes = Some(value);
-        self.debounce_generation = self.debounce_generation.wrapping_add(1).max(1);
-        Ok(EditSchedule::FlushNow)
+        Ok(self.schedule(EditCadence::Immediate))
     }
 
     pub fn edit_fields<const COUNT: usize>(
@@ -244,21 +259,7 @@ impl SettingsModel {
         }
         self.draft = Some(candidate);
         self.queued = queued;
-        self.debounce_generation = self.debounce_generation.wrapping_add(1).max(1);
-        Ok(match cadence {
-            EditCadence::Debounced => EditSchedule::Debounce(self.debounce_generation),
-            EditCadence::Immediate => EditSchedule::FlushNow,
-        })
-    }
-
-    #[cfg(test)]
-    pub fn debounce_elapsed(&self, generation: u64) -> bool {
-        generation != 0
-            && generation == self.debounce_generation
-            && !(self.queued.is_empty()
-                && self.queued_lanes.is_none()
-                && self.queued_model_count.is_none())
-            && !self.update_in_flight
+        Ok(self.schedule(cadence))
     }
 
     pub fn take_request(
@@ -333,8 +334,7 @@ impl SettingsModel {
         self.queued
             .retain(|update| update.path != "workflows.train.request.lanes");
         self.queued_model_count = Some(count);
-        self.debounce_generation = self.debounce_generation.wrapping_add(1).max(1);
-        Ok(EditSchedule::FlushNow)
+        Ok(self.schedule(EditCadence::Immediate))
     }
 
     fn field_locked(&self, path: &str) -> bool {
@@ -415,7 +415,7 @@ impl SettingsModel {
         self.queued_lanes = None;
         self.queued_model_count = None;
         self.model_count_in_flight = false;
-        self.debounce_generation = self.debounce_generation.wrapping_add(1).max(1);
+        self.debounce.disarm();
         self.draft = authoritative.map(|snapshot| snapshot.settingsstate.clone());
         self.reconcile_recipe_scope();
     }
@@ -663,7 +663,6 @@ mod tests {
 
     #[test]
     fn stale_debounce_generations_do_not_flush_and_immediate_edits_do() {
-        assert_eq!(crate::app::SETTINGS_PERSIST_DEBOUNCE_MS, 450);
         let snapshot = settings_snapshot();
         let mut model = SettingsModel::default();
         model.install(&snapshot);
@@ -683,8 +682,10 @@ mod tests {
         else {
             panic!("debounced edit")
         };
-        assert!(!model.debounce_elapsed(stale));
-        assert!(model.debounce_elapsed(current));
+        assert!(model.resize_training_models(0).is_err());
+        assert_eq!(model.debounce.pending(), Some((current, 450)));
+        assert!(!model.debounce.expire(stale));
+        assert!(model.debounce.expire(current));
         assert_eq!(
             model
                 .edit(EditCadence::Immediate, |draft| {
@@ -1379,7 +1380,7 @@ mod tests {
             panic!("debounced edits")
         };
         model.execution_edit_locked = [true; 3];
-        assert!(model.debounce_elapsed(generation));
+        assert!(model.debounce.expire(generation));
         assert!(
             model
                 .edit(EditCadence::Debounced, |draft| {

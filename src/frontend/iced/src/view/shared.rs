@@ -1,4 +1,5 @@
 pub(crate) mod controls;
+pub(crate) mod debounce;
 pub(crate) mod deployment;
 pub(crate) mod icons;
 pub(crate) mod image_assist;
@@ -143,25 +144,4 @@ mod tests {
             }
         }
     }
-}
-
-// A mapped subscription identifies each editor independently, even when its
-// generation and deadline equal another editor's. Replacing or removing the
-// recipe drops its timeout. An unrelated update keeps the same trailing edge.
-pub(crate) fn trailing_timer(pending: Option<(u64, u32)>) -> iced::Subscription<u64> {
-    let Some(key) = pending else {
-        return iced::Subscription::none();
-    };
-    iced::Subscription::run_with(key, |&(generation, delay_ms)| {
-        iced::futures::stream::once(async move {
-            #[cfg(target_arch = "wasm32")]
-            gloo_timers::future::TimeoutFuture::new(delay_ms).await;
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let _ = delay_ms;
-                std::future::pending::<()>().await;
-            }
-            generation
-        })
-    })
 }

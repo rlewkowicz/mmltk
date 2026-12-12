@@ -252,7 +252,7 @@ impl App {
             },
             resume_checkpoint,
         });
-        self.settings_debounce = None;
+        self.settings.state_mut().debounce.disarm();
         self.flush_settings_edits();
         self.advance_start();
     }
@@ -1522,7 +1522,7 @@ impl App {
                 }
             }
             crate::view::live::Outcome::SettingsEdited(schedule) => {
-                return self.handle_settings_schedule_after(schedule, LIVE_INPUT_DEBOUNCE_MS);
+                return self.handle_settings_schedule(schedule);
             }
         }
         Task::none()
@@ -2456,35 +2456,27 @@ mod tests {
 
     #[test]
     fn live_settings_debounce_survives_replies_and_sends_the_last_edit_once() {
-        use crate::view::live::Outcome;
         use crate::view::settings::Message as SettingsMessage;
+        use crate::view::{live, router};
         for reply_before_timer in [false, true] {
             let (mut app, mut capture) = start_app();
-            let schedule = app
-                .settings
-                .state_mut()
-                .edit(EditCadence::Immediate, |draft| {
-                    crate::generated::edit_workflowslivedisplayconfidence(draft, 0.2)
-                })
-                .unwrap();
-            drop(app.on_live(Outcome::SettingsEdited(schedule)));
+            app.workspace.select(FeatureId::Live);
+            let edit = |app: &mut App, message| {
+                drop(app.on_workspace(router::Message::Live(message)));
+                let (generation, delay) = app.settings.state().debounce.pending().unwrap();
+                assert_eq!(delay, 100);
+                generation
+            };
+            edit(&mut app, live::Message::Confidence(0.2));
+            let opacity = edit(&mut app, live::Message::MaskOpacity(0.6));
+            assert!(capture.try_recv().is_err());
+            drop(app.on_workspace(router::Message::Live(live::Message::MaskOpacityFinished)));
+            assert!(app.settings.state().debounce.pending().is_none());
+            drop(app.on_settings(SettingsMessage::DebounceElapsed(opacity)));
             let first = next_intent(&mut capture, ApplicationIntentEndpoint::SettingsUpdate);
-            let authoritative = app.settings.draft().unwrap().clone();
-            let mut generations = Vec::new();
-            for value in [0.3, 0.4, 0.5] {
-                let schedule = app
-                    .settings
-                    .state_mut()
-                    .edit(EditCadence::Debounced, |draft| {
-                        crate::generated::edit_workflowslivedisplayconfidence(draft, value)
-                    })
-                    .unwrap();
-                let EditSchedule::Debounce(generation) = schedule else {
-                    panic!()
-                };
-                generations.push(generation);
-                drop(app.on_live(Outcome::SettingsEdited(schedule)));
-            }
+            let mut authoritative = app.settings.draft().unwrap().clone();
+            let generations =
+                [0.3, 0.4, 0.5].map(|value| edit(&mut app, live::Message::Confidence(value)));
             app.flush_settings_edits();
             drop(app.on_settings(SettingsMessage::DebounceElapsed(generations[0])));
             assert!(capture.try_recv().is_err());
@@ -2507,11 +2499,23 @@ mod tests {
             }
             assert!(capture.try_recv().is_err());
             drop(app.on_settings(SettingsMessage::DebounceElapsed(generations[2])));
+            assert!(app.settings.state().debounce.pending().is_none());
             if !reply_before_timer {
                 assert!(capture.try_recv().is_err());
                 settle(&mut app);
             }
-            next_intent(&mut capture, ApplicationIntentEndpoint::SettingsUpdate);
+            let last = next_intent(&mut capture, ApplicationIntentEndpoint::SettingsUpdate);
+            let update =
+                crate::generated::edit_workflowslivedisplayconfidence(&mut authoritative, 0.5);
+            let expected = crate::generated::encode_settings_Update(
+                last.correlation,
+                crate::generated::SettingsUpdateRequest {
+                    updates: vec![update],
+                    laneconfiguration: None,
+                    trainingmodelcount: None,
+                },
+            );
+            assert_eq!(last, expected.record);
             assert_eq!(
                 app.settings
                     .draft()
@@ -3647,12 +3651,16 @@ mod tests {
             })
             .unwrap();
         drop(app.handle_settings_schedule(schedule));
-        assert!(app.settings_debounce.is_some());
+        let EditSchedule::Debounce(generation) = schedule else {
+            panic!("expected pending training edit");
+        };
+        assert_eq!(app.settings.state().debounce.pending(), Some((generation, 450)));
         let mut saved = app.model.settings_snapshot.clone().unwrap();
         saved.revision += 1;
         saved.settingsstate = app.settings.draft().unwrap().clone();
         app.request_start(FeatureId::Train);
-        assert!(app.settings_debounce.is_none());
+        assert!(app.settings.state().debounce.pending().is_none());
+        drop(app.on_settings(crate::view::settings::Message::DebounceElapsed(generation)));
         let settings = next_intent(&mut capture, ApplicationIntentEndpoint::SettingsUpdate);
         app.model.settings_snapshot = Some(saved.clone());
         app.model.workflow.install_settings(&saved);
@@ -3676,13 +3684,14 @@ mod tests {
                 app.workspace.select(feature);
                 let mut first = None;
                 if earlier_update {
-                    app.settings
+                    let schedule = app
+                        .settings
                         .state_mut()
-                        .edit(EditCadence::Debounced, |draft| {
+                        .edit(EditCadence::Immediate, |draft| {
                             crate::generated::edit_uidarkmode(draft, true)
                         })
                         .unwrap();
-                    app.flush_settings_edits();
+                    drop(app.handle_settings_schedule(schedule));
                     let saved = app.settings.draft().unwrap().clone();
                     first = Some((
                         next_intent(&mut capture, ApplicationIntentEndpoint::SettingsUpdate),
