@@ -566,6 +566,7 @@ void ScreenProducer::observe(ScreenFixtureObservations& out) const {
  out.format_offers = impl_->format_offers;
  out.modifier = impl_->modifier.value_or(DRM_FORMAT_MOD_INVALID);
  out.planes = impl_->dma ? impl_->plane_count : 1;
+ out.negotiated_rate = impl_->negotiated_rate;
  out.allocations = impl_->allocations;
  out.published = impl_->published;
  // The current tick can still produce a frame. Account only closed intervals,

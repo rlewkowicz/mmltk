@@ -64,6 +64,7 @@
 #include "src/backend/imaging/resample/image_resize.h"
 #include "src/test_support/linux_process_test_utils.hpp"
 #include "src/acceptance/tests/workflow_wayland_inputs.h"
+#include "src/backend/media/live/live_capture_geometry.h"
 #include "src/backend/data/compiled/compiled_file_utils.h"
 #include "src/backend/data/compiler/dataset_compiler.h"
 #include "src/common/io/scoped_fd.h"
@@ -97,6 +98,7 @@ constexpr auto kWaylandWorkDeadline = std::chrono::seconds{15};
 constexpr auto kWaylandFailureSettlementDeadline = std::chrono::seconds{5};
 // CLEANUP-IGNORE: Acceptance opt-in and desktop opt-in are independent process gates, not a shared runtime owner.
 constexpr auto kWaylandShutdownDeadline = std::chrono::seconds{15};
+constexpr backend::media::live::LiveCropPlacement kPerformanceCrop{0, 0, {640, 640}};
 [[nodiscard]] bool execution_requested() noexcept {
  const char* const requested = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_INTEGRATION");
  return requested != nullptr && std::string_view{requested} == "1";
@@ -613,6 +615,10 @@ nlohmann::json reveal_inspected_control(const BrowserHostProcess& process, nlohm
  FAIL("Could not reveal " << id);
  return {};
 }
+void copy_focused_selection(const BrowserHostProcess& process, const std::filesystem::path& actions) {
+ const auto key = [](const char* type, const char* value) { return nlohmann::json{{"type", type}, {"value", value}}; };
+ inspect_actions(process, actions, "key", {key("keyDown", "\uE009"), key("keyDown", "a"), key("keyUp", "a"), key("keyDown", "c"), key("keyUp", "c"), key("keyUp", "\uE009")});
+}
 void check_model_title(const BrowserHostProcess& process, const std::filesystem::path& directory, nlohmann::json layout) {
  constexpr auto filename = "model-0-epoch-0-ema-a826dda1bd854567e7e85c6ee858c182.pt";
  const auto* label = inspected_text(layout, filename);
@@ -627,8 +633,7 @@ void check_model_title(const BrowserHostProcess& process, const std::filesystem:
  inspect_tooltip(process, directory, std::string{"Choose preset · "} + filename);
  capture_inspected_window(process, "studio-redesign/model-filename-tooltip");
  inspect_pointer(process, actions, text[0] + 4, text[1] + text[3] / 2, 0);
- const auto key = [](const char* type, const char* value) { return nlohmann::json{{"type", type}, {"value", value}}; };
- inspect_actions(process, actions, "key", {key("keyDown", "\uE009"), key("keyDown", "a"), key("keyUp", "a"), key("keyDown", "c"), key("keyUp", "c"), key("keyUp", "\uE009")});
+ copy_focused_selection(process, actions);
  CHECK(inspect_script(process, directory / "clipboard.js", "return navigator.clipboard.readText();") == filename);
  const auto start = inspected_control(layout, "train.primary").at("css");
  layout = process.Inspect({"click", "--id", "train.model.choose"});
@@ -1389,7 +1394,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
  if (profile_ == "performance") {
   performance_ = std::make_unique<PerformanceAudit>(working.path() / "live-samples");
   auto& live = initial_settings.workflows.live;
-  live.capture_regions = {{0, 0, {640, 640}}};
+  live.capture_regions = {kPerformanceCrop};
   live.model_source = controller::contracts::ModelSelectionSource::Custom;
   live.model_input = controller::contracts::ModelArtifactInputKind::Weights;
   live.engine = backend::models::rfdetr::InferenceArtifactKind::Weights;
@@ -2195,6 +2200,87 @@ void WaylandSession::RunWorkflows() {
   screen_audit_.check(profile_, acceptance_log, surface_audit, monitor_, screen_ ? screen_->observations() : backend::media::capture::test_support::ScreenFixtureObservations{});
  }
 }
+namespace {
+nlohmann::json performance_card(const nlohmann::json& tree) {
+ nlohmann::json result = {{"observed_ns",common::system::steady_clock_now_ns()},{"last_frame_window",nullptr},{"rows",nlohmann::json::object()}};
+ const auto& nodes = tree.at("nodes");
+ for (std::size_t j = 0; j + 1 < nodes.size(); ++j) {
+  const auto& label = nodes[j];
+  const auto& amount = nodes[j + 1];
+  if (label.at("kind") != "text" || !label.at("text").is_string()) continue;
+  if (label.at("text").get<std::string>().starts_with("Last ") && label.at("text").get<std::string>().ends_with(" frames")) result["last_frame_window"]=label.at("text");
+  if (amount.at("kind") != "text" || amount.at("parent") != label.at("parent")) continue;
+  auto parent = label.at("parent");
+  while (!parent.is_null() && nodes.at(parent.get<std::size_t>()).at("id") != "live.card.ttd") parent = nodes.at(parent.get<std::size_t>()).at("parent");
+  if (!parent.is_null()) result["rows"][label.at("text").get<std::string>()] = amount.at("text");
+ }
+ return result;
+}
+// Preserve only the first and last paired identities and intervening changes.
+// These marks are emitted by ordinary canvas submissions with tracing disabled.
+nlohmann::json performance_layout(const BrowserHostProcess& process, const std::filesystem::path& directory) {
+ const auto file = directory / "performance-workload.js";
+ mmltk::testsupport::write_text_file(file, R"JS(
+  return (async () => {
+   const ctx = document.querySelector("canvas")?.getContext("webgpu"), proto = window.GPUCanvasContext.prototype;
+   const method = Object.getOwnPropertyDescriptor(proto, "markWorkspaceFrame");
+   const first = new Uint32Array(7), last = new Uint32Array(7);
+   let count = 0, captureChanged = false, revisionChanged = false;
+   if (method) Object.defineProperty(proto, "markWorkspaceFrame", {...method, value: function() {
+    const result = Reflect.apply(method.value, this, arguments);
+    if (this === ctx) {
+     last.set(arguments);
+     if (!count++) first.set(last);
+     captureChanged ||= last[0] !== first[0] || last[1] !== first[1] || last[2] !== first[2] || last[3] !== first[3];
+     revisionChanged ||= last[4] !== first[4] || last[5] !== first[5];
+    }
+    return result;
+   }});
+   try {
+    const redraw = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await window.mmltkInspector.layout(); await redraw();
+    const before = count, tree = await window.mmltkInspector.layout();
+    await redraw();
+    return {...tree, submissions:{supported:!!ctx && typeof method?.value === "function",
+     first:count ? Array.from(first) : null, last:count ? Array.from(last) : null, before_layout:before, after_layout:count-before,
+     capture_changed:captureChanged, revision_changed:revisionChanged}};
+   } finally {
+    if (method) Object.defineProperty(proto,"markWorkspaceFrame",method);
+   }
+  })();
+ )JS");
+ return process.Inspect({"script","--script",file.string()},true);
+}
+nlohmann::json performance_state(const nlohmann::json& layout, bool screen) {
+ const auto& nodes = layout.at("nodes");
+ const auto has = [&](const char* id, const char* kind = "container") {
+  return std::ranges::any_of(nodes, [&](const auto& n) { return n.at("id") == id && n.at("kind") == kind; });
+ };
+ nlohmann::json result{{"running",has("live.primary.stop")},{"stopped",has("live.primary.start")},{"model",nullptr},
+  {"editing",has("live.crop.apply")},{"processing",has("live.crop.begin")},{"apply_enabled",has("live.crop.apply","focusable")},
+  {"hold_drawn_enabled",has("live.sample.hold","focusable")},{"resume_enabled",has("live.sample.resume","focusable")},{"held",false},{"waiting_for_held_draw",false},{"truncated",layout.at("truncated")},
+  {"source_extent",nullptr},{"source_label",nullptr},{"image_bounds",nullptr},{"selection_bounds",nullptr},
+  {"submissions",layout.value("submissions",nlohmann::json(nullptr))}};
+ for (const auto& node : nodes) {
+  if (node.at("id") == "live.crop.image") result["image_bounds"] = node.at("bounds");
+  if (node.at("id") == "live.crop.rectangle") result["selection_bounds"] = node.at("bounds");
+  if (node.at("kind") != "text" || !node.at("text").is_string()) continue;
+  const auto& label = node.at("text").get_ref<const std::string&>();
+  if (label == "Model ready" || label == "Model failed" || label == "Preparing model…" || label == "Model disabled" || label == "Stopping Live…") result["model"] = label;
+  if (label == "Held") result["held"] = true;
+  if (label == "Waiting for the held frame to be drawn") result["waiting_for_held_draw"] = true;
+  if (label.starts_with("Screen · ") || label.starts_with("Capture resolution · ")) {
+   result["source_label"] = label;
+   result["source_extent"] = PerformanceAudit::source_extent(label, screen);
+  }
+ }
+ const auto card = performance_card(layout);
+ const auto rates = PerformanceAudit::common(card,card).at("values");
+ result["initial_decision_fps"] = rates.at("initial_decision_rolling_fps");
+ result["producer_ready_fps"] = rates.at("product_rolling_fps");
+ return result;
+}
+}
 void WaylandSession::RunPerformance() {
  auto& process = *process_;
  namespace clock = common::system;
@@ -2220,21 +2306,34 @@ void WaylandSession::RunPerformance() {
  const bool full = std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT") != nullptr;
  const int duration_ms = full ? 5000 : 1100;
  const auto observations = [&] { return screen_ ? screen_->observations() : backend::media::capture::test_support::ScreenFixtureObservations{}; };
- const auto timing_card = [&] {
-  const auto tree = process.Inspect({"layout"});
-  nlohmann::json result = {{"observed_ns",clock::steady_clock_now_ns()},{"last_frame_window",nullptr},{"rows",nlohmann::json::object()}};
-  const auto& nodes = tree.at("nodes");
-  for (std::size_t j = 0; j + 1 < nodes.size(); ++j) {
-   const auto& label = nodes[j];
-   const auto& amount = nodes[j + 1];
-   if (label.at("kind") != "text" || !label.at("text").is_string()) continue;
-   if (label.at("text").get<std::string>().starts_with("Last ") && label.at("text").get<std::string>().ends_with(" frames")) result["last_frame_window"]=label.at("text");
-   if (amount.at("kind") != "text" || amount.at("parent") != label.at("parent")) continue;
-   auto parent = label.at("parent");
-   while (!parent.is_null() && nodes.at(parent.get<std::size_t>()).at("id") != "live.card.ttd") parent = nodes.at(parent.get<std::size_t>()).at("parent");
-   if (!parent.is_null()) result["rows"][label.at("text").get<std::string>()] = amount.at("text");
+ const auto timing_card = [&] { return performance_card(process.Inspect({"layout"})); };
+ const auto shutdown = [&] {
+  process.interrupt();
+  arm_timerfd(deadline.get(), kWaylandShutdownDeadline, "performance fixture shutdown");
+  REQUIRE(await_shutdown(process, deadline.get()) == 0);
+ };
+ const auto write_report = [&](const nlohmann::json& report) {
+  if (!full) return;
+  std::ofstream file(configured_path("MMLTK_WAYLAND_PERFORMANCE_RESULT", {}));
+  file.exceptions(std::ios::badbit | std::ios::failbit);
+  file << report.dump(2) << '\n';
+ };
+ nlohmann::json workload{{"requested_center_placement",{{"x",kPerformanceCrop.x},{"y",kPerformanceCrop.y},{"width",kPerformanceCrop.extent.width},{"height",kPerformanceCrop.extent.height}}}};
+ nlohmann::json last;
+ CanvasSubmission capture;
+ bool ran = false;
+ try {
+ const auto record = [&](nlohmann::json tree, bool expect_running) {
+  if (!tree.contains("nodes")) throw WorkloadIssue{"inspection_failure","Live inspector did not return the workload layout"};
+  layout = std::move(tree);
+  last = performance_state(layout,bool(screen_));
+  if (last.at("truncated") == true) throw WorkloadIssue{"inspection_failure","Incomplete Live inspector layout"};
+  if (last.at("model") == "Model failed" || (expect_running && (last.at("stopped") == true || last.at("model") == "Stopping Live…"))) {
+   workload["terminal_layout"] = layout;
+   if (last.at("model") == "Model failed") throw WorkloadIssue{"model_failure","Live model preparation failed"};
+   throw WorkloadIssue{"capture_loss","Live capture stopped during the active workload"};
   }
-  return result;
+  ran |= last.at("running").get<bool>();
  };
  const auto run = [&](const char* stage, bool instrumented) {
   const auto card_before = timing_card();
@@ -2248,10 +2347,9 @@ void WaylandSession::RunPerformance() {
    return (async () => {
     const restored = [], intervals = new Float64Array(8192);
     const first = new Uint32Array(7), last = new Uint32Array(7);
-    let marked = 0, changes = 0, activeChanges = 0, canvasFrames = 0, lastCanvas = -1, maxCanvasGap = 0;
+    let marked = 0, changes = 0, sessionChanged = false, activeChanges = 0, canvasFrames = 0, lastCanvas = -1, maxCanvasGap = 0;
     const canvas = document.querySelector("canvas")?.getContext("webgpu");
     const lead = epoch - Date.now(), begin = performance.now() + lead, end = begin + duration;
-    if (lead <= 0) throw Error("Measurement fixture missed scheduled window setup");
     const active = now => now >= begin && now < end;
     let previous, submits = 0, passes = 0, paints = 0;
     const seenPaint = () => { if (active(performance.now())) ++paints; };
@@ -2266,6 +2364,8 @@ void WaylandSession::RunPerformance() {
      restored.push(() => Object.defineProperty(prototype, key, old));
     }
     try {
+     if (lead <= 0) throw Error("Measurement fixture missed scheduled window setup");
+     let activeHi, activeLo, activeAdvances = 0;
      if (observe) {
       hook(window.GPUQueue.prototype, "submit", () => {
        const now = performance.now();
@@ -2283,8 +2383,15 @@ void WaylandSession::RunPerformance() {
       });
       hook(window.GPUCanvasContext.prototype,"markWorkspaceFrame", (words,context) => {
        if (context !== canvas) return;
+       const inWindow = active(performance.now());
        if (!marked) first.set(words);
-       else if (last[4] !== words[4] || last[5] !== words[5] || last[2] !== words[2] || last[3] !== words[3]) { ++changes; if (active(performance.now())) ++activeChanges; }
+       else if (last[4] !== words[4] || last[5] !== words[5] || last[2] !== words[2] || last[3] !== words[3]) { ++changes; if (inWindow) ++activeChanges; }
+       if (first[0] !== words[0] || first[1] !== words[1] || first[2] !== words[2] || first[3] !== words[3]) sessionChanged = true;
+       if (inWindow) {
+        const hi = words[4] >>> 0, lo = words[5] >>> 0;
+        if (activeHi !== undefined && (hi > activeHi || (hi === activeHi && lo > activeLo))) ++activeAdvances;
+        activeHi = hi; activeLo = lo;
+       }
        last.set(words); ++marked;
       });
       window.addEventListener("MozAfterPaint", seenPaint);
@@ -2308,11 +2415,16 @@ void WaylandSession::RunPerformance() {
      const rank = p => ordered.length ? ordered[Math.ceil(n * p / 100) - 1] : null;
      return {elapsed_ms: elapsed, setup_lead_ms: armed, hidden: document.hidden, submit_count: observe ? submits : null,
       workspace_marks: observe ? marked : null, workspace_changes: observe ? changes : null, active_workspace_changes: observe ? activeChanges : null,
+      active_workspace_advances: observe ? activeAdvances : null,
+      capture_session: marked ? ((BigInt(first[2]) << 32n) | BigInt(first[3])).toString() : null, capture_session_changed: observe ? sessionChanged : null,
       first_workspace_mark: marked ? Array.from(first) : null, last_workspace_mark: marked ? Array.from(last) : null,
       marks_before_window_start: beforeStart, marks_before_window_end: beforeEnd, marks_after_window_end: marked - beforeEnd,
       canvas_frames: observe ? canvasFrames : null, longest_canvas_gap_ms: observe ? canvasGap : null,
       render_passes: observe ? passes : null, after_paint_events: observe ? paints : null,
       interval_count: observe ? n : null, p50_interval_ms: rank(50), p95_interval_ms: n >= 20 ? rank(95) : null, p99_interval_ms: n >= 100 ? rank(99) : null};
+    } catch (error) {
+     return {instrumentation_error:String(error), workspace_marks:marked, submit_count:submits, render_passes:passes, canvas_frames:canvasFrames,
+      first_workspace_mark:marked ? Array.from(first) : null, last_workspace_mark:marked ? Array.from(last) : null};
     } finally {
      for (const restore of restored.reverse()) restore();
      window.removeEventListener("MozAfterPaint", seenPaint);
@@ -2332,17 +2444,18 @@ void WaylandSession::RunPerformance() {
                      screen_ ? std::optional{after.allocations - before.allocations} : std::nullopt,
                      screen_ ? std::optional{after.source_ticks - before.source_ticks} : std::nullopt, screen_ ? std::optional{after.missed_ticks - before.missed_ticks} : std::nullopt);
   });
-  auto browser_window = process.Inspect({"script", "--script", script.string()});
+  auto browser_window = process.Inspect({"script", "--script", script.string()},true);
   monitor.get();
-  REQUIRE_FALSE(browser_window.at("hidden").get<bool>());
   const std::string_view name(stage);
+  if (const auto issue = PerformanceAudit::window_issue(name,browser_window,capture)) {
+   workload["unexpected_window"] = {{"stage",stage},{"browser",browser_window},{"timing_card_before",card_before},{"preceding_ui",last}};
+   const auto terminal = process.Inspect({"layout"},true);
+   if (terminal.contains("nodes")) record(terminal,name == "analysis" || name == "analysis-control" || name == "held");
+   throw *issue;
+  }
+  REQUIRE_FALSE(browser_window.at("hidden").get<bool>());
   if (instrumented && name != "static") {
-   REQUIRE(browser_window.at("marks_before_window_start").get<unsigned>() > 0);
-   REQUIRE(browser_window.at("marks_after_window_end").get<unsigned>() > 0);
-   REQUIRE(browser_window.at("first_workspace_mark").is_array());
-   REQUIRE(browser_window.at("last_workspace_mark").is_array());
-   if (name == "analysis") REQUIRE(browser_window.at("active_workspace_changes").get<unsigned>() > 0);
-   else {
+   if (name != "analysis") {
     REQUIRE(browser_window.at("workspace_changes") == 0);
     REQUIRE(browser_window.at("first_workspace_mark") == browser_window.at("last_workspace_mark"));
    }
@@ -2358,24 +2471,137 @@ void WaylandSession::RunPerformance() {
  };
  run("static", true);
  const auto start_capture = clock::steady_clock_now_ns();
- click("live.primary.start");
- do {
-  layout = process.Inspect({"layout"});
-  const auto contains = [&](const char* value) { return std::ranges::any_of(layout.at("nodes"), [&](const auto& node) { return node.at("text") == value; }); };
-  if (contains("Model ready")) break;
-  INFO("Waiting for real model preparation in the packaged Live workflow");
-  REQUIRE_FALSE(contains("Model failed"));
-  REQUIRE(clock::steady_clock_now_ns() - start_capture < 120'000'000'000ULL);
+ record(click("live.primary.start"),false);
+ const auto observe = [&] {
+  record(performance_layout(process,directory),ran);
+  const auto& marks = last.at("submissions");
+  if (marks.is_null() || marks.at("supported") != true) throw WorkloadIssue{"inspection_failure","Live canvas mark observation unavailable"};
+  const auto observed = CanvasSubmission::from_words(marks.at("last"));
+  if (marks.at("capture_changed") == true || (capture.session && observed.session && !capture.same_capture(observed)))
+   throw WorkloadIssue{"capture_loss","Live submission peer or capture session replaced"};
+  if (observed.session && !capture.session) capture = observed;
+ };
+ const auto await = [&](auto ready, std::uint64_t until, const char* observation, const char* endpoint) {
+  do {
+   observe();
+   if (ready()) return;
+  } while (clock::steady_clock_now_ns() < until);
+  throw WorkloadIssue{observation,endpoint};
+ };
+ while (last.at("model") != "Model ready") {
+  if (clock::steady_clock_now_ns() - start_capture >= 120'000'000'000ULL) {
+   throw WorkloadIssue{"endpoint_missing","Model ready endpoint did not appear"};
+  }
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
- } while (true);
+  record(process.Inspect({"layout"},true),ran);
+ }
  const auto cold_capture_ns = clock::steady_clock_now_ns() - start_capture;
+ workload["start_to_model_ready_observation_ns"] = cold_capture_ns;
+ const auto deadline_ns = [&] { return clock::steady_clock_now_ns() + 8'000'000'000ULL; };
+ await([&]{return last.at("editing") == true && last.at("apply_enabled") == true && capture.same_capture(CanvasSubmission::from_words(last.at("submissions").at("last")));},
+       deadline_ns(),"geometry_unverified","Could not observe the initial Live crop editor and its captured preview");
+ auto& editor = workload["editor"] = last;
+ editor["fields"] = nlohmann::json::object();
+ editor["regions"] = nlohmann::json::array();
+ const auto click_crop = [&](const std::string& id) {
+  auto tree = process.Inspect({"layout"});
+  for (int attempt = 0; attempt < 3; ++attempt) {
+   const auto& nodes = tree.at("nodes");
+   const auto node = std::ranges::find_if(nodes,[&](const auto& n){return n.at("id") == id;});
+   if (node == nodes.end()) break;
+   if (!node->at("visible").is_null()) return process.Inspect({"click","--id",id},true);
+   const auto strip = std::ranges::find_if(nodes,[](const auto& n){return n.at("id") == "live.crop.strip" && !n.at("visible").is_null();});
+   if (strip == nodes.end()) break;
+   const auto r = strip->at("visible").get<InspectorRect>(), target = node->at("css").get<InspectorRect>();
+   const int x = std::lround(r[0] + r[2]/2), y = std::lround(r[1] + r[3]/2);
+   tree = process.Inspect({"scroll","--x",std::to_string(x),"--y",std::to_string(y),"--dx",std::to_string(std::lround(target[0] + target[2]/2 - x))},true);
+   if (!tree.is_object()) break;
+  }
+  return nlohmann::json(nullptr);
+ };
+ auto choices = click_crop("live.crop.select");
+ if (!choices.is_object()) throw WorkloadIssue{"geometry_unverified","Could not inspect the configured crop choices"};
+ std::set<std::string> regions;
+ for (const auto& node : choices.at("nodes")) {
+  if (node.at("id").is_string() && node.at("id").get_ref<const std::string&>().starts_with("live.crop.select.")) regions.insert(node.at("id").get<std::string>());
+ }
+ editor["regions"] = regions;
+ if (choices.at("truncated") == true || regions != std::set<std::string>{"live.crop.select.0"})
+  throw WorkloadIssue{"geometry_unverified","The editor did not show exactly one configured crop"};
+ if (!click_crop("live.crop.select.0").is_object()) throw WorkloadIssue{"geometry_unverified","Could not select the configured crop"};
+ for (const char* field : {"width","height","x","y"}) {
+  const auto id = std::string("live.crop.") + field;
+  const auto present = std::ranges::any_of(layout.at("nodes"), [&](const auto& node){return node.at("id") == id && node.at("kind") == "text_input";});
+  if (!present) continue;
+  const auto focused = click_crop(id);
+  if (!focused.is_object()) continue;
+  if (!std::ranges::any_of(focused.at("nodes"), [&](const auto& node){return node.at("id") == id && node.at("focused") == true;})) continue;
+  // A repeated value (two zero offsets, for example) still requires a fresh copy from this field.
+  const auto script = directory / "performance-clipboard.js";
+  if (inspect_script(process,script,"return navigator.clipboard.writeText('pending crop field').then(()=>true,()=>false);") != true) continue;
+  copy_focused_selection(process,directory / "crop-field-actions.json");
+  const auto copied = inspect_script(process,script,R"JS(
+   return (async () => {
+    const end = performance.now() + 1000;
+    do {
+     const text = await navigator.clipboard.readText().catch(()=>null);
+     if (text !== "pending crop field") return text;
+     await new Promise(requestAnimationFrame);
+    } while (performance.now() < end);
+    return null;
+   })();
+  )JS");
+  if (copied.is_string()) editor["fields"][field] = copied;
+ }
+ observe();
+ auto& applying = workload["before_apply"] = last;
+ applying["fields"] = editor.at("fields");
+ applying["regions"] = editor.at("regions");
+ const auto crop = PerformanceAudit::observed_crop(applying);
+ workload["observed_crop"] = crop;
+ const auto input_extent = [&]() -> nlohmann::json {
+  if (screen_) return {monitor_.width,monitor_.height};
+  const auto camera = PerformanceAudit::camera_mode(std::getenv("MMLTK_LIVE_CAMERA_PATH"));
+  workload["editor_camera"] = camera;
+  if (!camera.contains("width") || !camera.contains("height")) return nullptr;
+  return {camera.at("width"),camera.at("height")};
+ }();
+ workload["input_geometry"] = input_extent;
+ if (crop.is_null() || crop != PerformanceAudit::observed_crop(editor) || editor.at("source_extent") != input_extent ||
+     applying.at("source_extent") != input_extent || !capture.same_capture(CanvasSubmission::from_words(applying.at("submissions").at("last"))) || applying.at("apply_enabled") != true ||
+     crop.at(2) != kPerformanceCrop.extent.width || crop.at(3) != kPerformanceCrop.extent.height ||
+     editor.at("fields").at("x") != std::to_string(kPerformanceCrop.x) || editor.at("fields").at("y") != std::to_string(kPerformanceCrop.y))
+  throw WorkloadIssue{"geometry_unverified","Exact selected crop and matching admitted source geometry could not be established"};
+ if (!click_crop("live.crop.apply").is_object()) throw WorkloadIssue{"endpoint_missing","Live crop Apply did not complete"};
  if (std::ranges::none_of(layout.at("nodes"), [](const auto& node) { return node.at("id") == "live.ttd.details"; })) click("live.ttd.compact");
+ nlohmann::json previous;
+ const auto verify_analysis = [&](const char* endpoint) {
+  await([&] {
+   if (!last.at("source_extent").is_null() && last.at("source_extent") != input_extent) throw WorkloadIssue{"geometry_unverified","Capture input geometry changed"};
+   const bool advanced = previous.is_object() && PerformanceAudit::advancing_analysis(previous,last);
+   if (advanced) workload[endpoint] = {{"before",previous},{"after",last}};
+   previous = last;
+   return advanced;
+  },deadline_ns(),"endpoint_missing","Applied crop did not produce advancing analyzed frames and initial-decision/producer-ready telemetry");
+ };
+ verify_analysis("before_control");
  const auto platform = PerformanceAudit::platform(process.pid());
+ const auto& policy = platform.at("clock_policy");
+ if (!screen_ && workload.at("editor_camera") != policy.at("camera")) throw WorkloadIssue{"mode_changed","Camera mode changed between crop admission and measurement"};
+ const auto screen_rate = observations().negotiated_rate;
+ const auto source_rate = screen_ ? nlohmann::json({screen_rate.numerator,screen_rate.denominator}) : policy.at("camera").at("rate");
+ if (source_rate.size() != 2 || source_rate.at(0) == 0 || source_rate.at(1) == 0) throw WorkloadIssue{"endpoint_missing","Negotiated delivery period unavailable"};
  run("analysis-control", false);
+ verify_analysis("before_analysis");
  run("analysis", true);
+ verify_analysis("after_analysis");
  const auto active_end = PerformanceAudit::platform(process.pid());
+ if (screen_ && observations().negotiated_rate != screen_rate) throw WorkloadIssue{"mode_changed","Private monitor negotiated rate changed"};
  click("live.sample.next");
- await_inspected_control(process, directory, "live.primary.stop", "layout.nodes.some(n => n.text === 'Held')");
+ await([&]{return PerformanceAudit::held_selection(last,capture);},
+       deadline_ns(),"endpoint_missing","Hold did not draw an analyzed product in the admitted capture session");
+ workload["held"] = last;
+ capture = CanvasSubmission::from_words(last.at("submissions").at("last"));
  run("held", true);
  nlohmann::json edit_roundtrip = nlohmann::json::array();
  const auto event_file = directory / "performance-input.js";
@@ -2501,9 +2727,7 @@ void WaylandSession::RunPerformance() {
  const auto restored = badge("performance-meter-restored");
  REQUIRE(meter_on != meter_off);
  REQUIRE(restored == meter_off);
- process.interrupt();
- arm_timerfd(deadline.get(), kWaylandShutdownDeadline, "performance fixture shutdown");
- REQUIRE(await_shutdown(process, deadline.get()) == 0);
+ shutdown();
  const auto& model = performance_model_;
  CUdevice device{};
  CUuuid uuid{};
@@ -2512,7 +2736,6 @@ void WaylandSession::RunPerformance() {
  REQUIRE(cuDeviceGet(&device, 0) == CUDA_SUCCESS);
  REQUIRE(cuDeviceGetUuid(&uuid, device) == CUDA_SUCCESS);
  REQUIRE(cuDriverGetVersion(&driver) == CUDA_SUCCESS);
- const auto source_rate = screen_ ? nlohmann::json({monitor_.rate.numerator, monitor_.rate.denominator}) : platform.at("clock_policy").at("camera").at("rate");
  const auto period = 1'000'000'000ULL * source_rate[1].get<std::uint64_t>() / source_rate[0].get<std::uint64_t>();
  nlohmann::json worker_cpu = nlohmann::json::array();
  const auto elapsed = active_end.at("observed_ns").get<std::uint64_t>() - platform.at("observed_ns").get<std::uint64_t>();
@@ -2552,13 +2775,16 @@ void WaylandSession::RunPerformance() {
   }
  }
  const nlohmann::json comparison = {
-  {"fixture", {{"model_sha256", common::io::sha256_hex(common::io::sha256_file(model))}, {"crop", {0, 0, 640, 640}}, {"screen", bool(screen_)},
+  {"fixture", {{"model_sha256", common::io::sha256_hex(common::io::sha256_file(model))}, {"requested_center_placement",workload.at("requested_center_placement")},{"crop",crop}, {"screen", bool(screen_)},
    {"delivery_rate", source_rate},
-   {"source_geometry", screen_ ? nlohmann::json({monitor_.width, monitor_.height}) : nlohmann::json(nullptr)},
+   {"older_than_period",{{"numerator",source_rate[1]},{"denominator",source_rate[0]},{"unit","seconds"},{"threshold_ns",period},
+     {"origin",screen_ ? "negotiated private PipeWire producer cadence" : "V4L2 G_PARM delivery interval"},{"console_rendered_period",nullptr}}},
+   {"source_geometry", editor.at("source_extent")},{"processing","Applied single crop with advancing drawn analysis"},
    {"gpu_uuid", common::types::hex_encode({reinterpret_cast<const std::uint8_t*>(uuid.bytes), sizeof(uuid.bytes)})}, {"cuda_driver_api", driver},
    {"clock_policy", platform.at("clock_policy")}, {"scale", layout.at("devicePixelRatio")}, {"viewport", layout.at("viewport")}, {"ui_scale", layout.at("scale")}}},
   {"native_probe_attached",performance_->attached()}, {"platform", platform}, {"after_analysis", active_end}, {"active_worker_cpu_fraction", worker_cpu}, {"inspector_ready_and_navigation_ns", cold_ready_ns}, {"start_to_model_ready_observation_ns", cold_capture_ns},
-  {"windows", performance_->report(period)}, {"interaction", edit_roundtrip}, {"interaction_roundtrip", interaction_summary},
+  {"workload",workload},{"windows", performance_->report(period)}, {"interaction", edit_roundtrip}, {"interaction_roundtrip", interaction_summary},
+  {"native_display_endpoint","Visible-commit distributions time the first visible product per source. Analyzed product receipts independently prove a model commit at the stated clock quality."},
   {"probe_cost", "analysis-control disables browser hooks and native sampling; compare CPU use, producer rate, and common product age/rates/drops with warmed analysis"},
   {"interval_clock", "native monotonic and browser performance clock independently scheduled via a wall-clock rendezvous; native/fixture boundaries and browser setup lead are recorded"},
   {"availability", {{"physical_input_to_visible_commit","inspector verifies layout and relates trusted input to the first observed browser paint; physical scanout is unavailable"},
@@ -2579,12 +2805,16 @@ void WaylandSession::RunPerformance() {
   REQUIRE(active!=windows.end());
   REQUIRE(active->at("native").at("source_timestamp_to_gpu").at("count").get<unsigned>()>0);
   REQUIRE(active->at("native").at("physical_detector_span").at("count").get<unsigned>()>0);
+  REQUIRE(active->at("display_evidence").is_object());
+  REQUIRE(active->at("display_evidence").at("coverage_complete") == true);
+  REQUIRE(active->at("display_evidence").at("observed") == true);
  }
- if (full) {
-  const auto path = configured_path("MMLTK_WAYLAND_PERFORMANCE_RESULT", {});
-  std::ofstream report(path);
-  report.exceptions(std::ios::badbit | std::ios::failbit);
-  report << comparison.dump(2) << '\n';
+ write_report(comparison);
+ } catch (const WorkloadIssue& issue) {
+  const nlohmann::json partial{{"workload_issue",issue.observation},{"reason",issue.reason},{"last_observed",last},{"workload",workload}};
+  write_report(partial);
+  shutdown();
+  if (!full) FAIL(partial.dump());
  }
 }
 void WaylandSession::RunStatusClipboard() {

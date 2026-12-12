@@ -1,6 +1,7 @@
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "audit_facts.h"
 #include "screen_audit.h"
+#include "performance_audit.h"
 #include "src/backend/ml/runtime/analysis_terminal.h"
 #include "src/controller/contracts/visual_source.h"
 #include "src/acceptance/tests/workflow_wayland_inputs.h"
@@ -40,6 +41,134 @@
 #include "native_audit.h"
 #include "browser_audit.h"
 namespace mmltk::acceptance::wayland {
+TEST_CASE("Packaged crop admission resolves exact field values against the observed source and drawn selection", "[workspace][audit][performance]") {
+ const auto screen = PerformanceAudit::source_extent("Screen · 1025 × 769",true);
+ REQUIRE(screen == nlohmann::json::array({1025,769}));
+ CHECK(PerformanceAudit::source_extent("Capture resolution · 1920 × 1080",false) == nlohmann::json::array({1920,1080}));
+ CHECK(PerformanceAudit::source_extent("Screen · 1025 × 769",false).is_null());
+ CHECK(PerformanceAudit::source_extent("Capture resolution · native default",false).is_null());
+ nlohmann::json editor{{"source_extent",screen},{"fields",{{"width","640"},{"height","640"},{"x","0"},{"y","0"}}},
+  {"regions",{"live.crop.select.0"}},{"image_bounds",{10,20,512.5,384.5}},{"selection_bounds",{106,52,320,320}}};
+ REQUIRE(PerformanceAudit::observed_crop(editor) == nlohmann::json::array({192,64,640,640}));
+ SECTION("signed offsets") {
+  editor["fields"]["x"] = "-13";
+  editor["fields"]["y"] = "11";
+  editor["selection_bounds"] = {99.5,57.5,320,320};
+  CHECK(PerformanceAudit::observed_crop(editor) == nlohmann::json::array({179,75,640,640}));
+  return;
+ }
+ SECTION("unobserved extent") { editor["source_extent"] = nullptr; }
+ SECTION("wrong extent") { editor["source_extent"] = {1920,1080}; }
+ SECTION("another configured region") { editor["regions"].push_back("live.crop.select.1"); }
+ SECTION("unread clipboard") { editor["fields"].erase("x"); }
+ SECTION("out of bounds") { editor["fields"]["y"] = "-65"; }
+ SECTION("mismatched drawn selection") { editor["selection_bounds"][0] = 108; }
+ SECTION("missing drawn image") { editor["image_bounds"] = nullptr; }
+ CHECK(PerformanceAudit::observed_crop(editor).is_null());
+}
+TEST_CASE("Quiet packaged analysis pairs advancing canvas submissions with independent analyzed controls", "[workspace][audit][performance]") {
+ const nlohmann::json mark = {0x80000000U,1U,1U,23U,0x80000000U,UINT32_MAX,1U};
+ const nlohmann::json initial{{"model","Model ready"},{"running",true},{"editing",false},{"processing",true},{"hold_drawn_enabled",true},
+  {"submissions",{{"first",mark},{"last",mark},{"capture_changed",false}}},{"source_extent",{1024,768}},{"initial_decision_fps",24.0},{"producer_ready_fps",23.5}};
+ auto next = initial;
+ auto& latest = next["submissions"]["last"];
+ latest.at(4) = 0x80000001U;
+ latest.at(5) = 0U;
+ CHECK(CanvasSubmission::from_words(latest).revision == 0x8000000100000000ULL);
+ REQUIRE(PerformanceAudit::advancing_analysis(initial,next));
+ SECTION("model ready while editing") { next["editing"] = true; next["processing"] = false; }
+ SECTION("preview without analyzed pixels") { next["hold_drawn_enabled"] = false; }
+ SECTION("missing producer telemetry") { next["producer_ready_fps"] = nullptr; }
+ SECTION("missing detector telemetry") { next["initial_decision_fps"] = 0; }
+ SECTION("capture replacement") { latest.at(3) = 24U; }
+ SECTION("new peer reusing a session") { latest.at(1) = 2U; }
+ SECTION("replacement between observed marks") { next["submissions"]["capture_changed"] = true; }
+ SECTION("withdrawn capture") { next["running"] = false; }
+ SECTION("another extent") { next["source_extent"] = {1920,1080}; }
+ SECTION("retained product") { latest = mark; }
+ SECTION("missing submission") { latest = nullptr; }
+ SECTION("invalid submission word") { latest.at(4) = -1; }
+ SECTION("physical revision zero") { latest.at(4) = latest.at(5) = 0; }
+ CHECK_FALSE(PerformanceAudit::advancing_analysis(initial,next));
+}
+TEST_CASE("Hold requires a selected analyzed result and the same submission around its layout", "[workspace][audit][performance]") {
+ const nlohmann::json mark = {0,12,0,23,0,45,1};
+ const auto capture = CanvasSubmission::from_words(mark);
+ nlohmann::json state{{"running",true},{"processing",true},{"held",true},{"resume_enabled",true},{"waiting_for_held_draw",false},
+  {"submissions",{{"first",mark},{"last",mark},{"capture_changed",false},{"revision_changed",false},{"before_layout",1},{"after_layout",1}}}};
+ REQUIRE(PerformanceAudit::held_selection(state,capture));
+ SECTION("held native selection still waiting for draw") { state["waiting_for_held_draw"] = true; }
+ SECTION("following") { state["held"] = false; }
+ SECTION("sample controls not available") { state["resume_enabled"] = false; }
+ SECTION("frame changed") { state["submissions"]["last"][5] = 46; }
+ SECTION("new capture") { state["submissions"]["capture_changed"] = true; }
+ SECTION("missing redraw") { state["submissions"]["after_layout"] = 0; }
+ CHECK_FALSE(PerformanceAudit::held_selection(state,capture));
+}
+TEST_CASE("Measured workload observations distinguish missing progress from capture loss and inspection failure", "[workspace][audit][performance]") {
+ const nlohmann::json mark = {0,12,0,23,0,45,1};
+ const auto capture = CanvasSubmission::from_words(mark);
+ nlohmann::json browser{{"workspace_marks",2},{"first_workspace_mark",mark},{"last_workspace_mark",mark},{"capture_session_changed",false},
+  {"marks_before_window_start",1},{"marks_after_window_end",1},{"active_workspace_advances",0}};
+ for (const auto stage : {"static","held","stopped","stopped-with-meter"}) CHECK_FALSE(PerformanceAudit::window_issue(stage,browser,capture));
+ const auto issue = [&](const char* category) {
+  const auto result = PerformanceAudit::window_issue("analysis",browser,capture);
+  REQUIRE(result);
+  CHECK(std::string_view(result->observation) == category);
+ };
+ SECTION("retained product while analyzing") { issue("endpoint_missing"); }
+ SECTION("missing submission boundary") { browser["marks_after_window_end"] = 0; issue("endpoint_missing"); }
+ SECTION("no marks") { browser["marks_before_window_start"] = 0; browser["first_workspace_mark"] = browser["last_workspace_mark"] = nullptr; issue("endpoint_missing"); }
+ SECTION("capture replacement") { browser["last_workspace_mark"][3] = 24; issue("capture_loss"); }
+ SECTION("instrumentation error") { browser["instrumentation_error"] = "missing hook"; issue("inspection_failure"); }
+ SECTION("observed progress") {
+  browser["active_workspace_advances"] = 1;
+  browser["last_workspace_mark"][5] = 46;
+  CHECK_FALSE(PerformanceAudit::window_issue("analysis",browser,capture));
+ }
+}
+TEST_CASE("First visible source timing and analyzed feedback require the interval clock quality", "[workspace][audit][performance]") {
+ const bool estimated = GENERATE(false,true);
+ const nlohmann::json clock = estimated ? "estimated" : "confirmed";
+ nlohmann::json native{{"source_timestamp_to_visible_commit",{{"count",estimated ? 0 : 11},{"overflow",false}}},
+  {"estimated_source_timestamp_to_visible_commit",{{"count",estimated ? 13 : 0},{"overflow",false}}},
+  {"presented_analyzed_products",estimated ? 0 : 4},{"estimated_analyzed_products",estimated ? 6 : 0},{"overlapping_loss_reports",0},{"invalid_display_clocks",0}};
+ const auto matching = PerformanceAudit::display_evidence(native,clock);
+ REQUIRE(matching.at("observed") == true);
+ CHECK(matching.at("analyzed_product_receipts") == (estimated ? 6 : 4));
+ CHECK(PerformanceAudit::display_evidence(nullptr,clock).is_null());
+ CHECK(PerformanceAudit::display_evidence(native,"unavailable").at("observed") == false);
+ CHECK(matching.at("coverage_complete") == true);
+ SECTION("each attached side retains its own display coverage") {
+  const unsigned affected = GENERATE(0U,1U);
+  const auto issue = GENERATE("overlapping_loss_reports","invalid_display_clocks");
+  std::array pair{native,native};
+  for (const auto& side : pair) REQUIRE(PerformanceAudit::display_evidence(side,clock).at("coverage_complete") == true);
+  pair[affected][issue] = 1;
+  const auto incomplete = PerformanceAudit::display_evidence(pair[affected],clock);
+  CHECK(incomplete.at("observed") == true);
+  CHECK(incomplete.at("coverage_complete") == false);
+  CHECK(incomplete.at(issue) == 1);
+  CHECK(PerformanceAudit::display_evidence(pair[affected],"unavailable").at("coverage_complete") == false);
+  CHECK(PerformanceAudit::display_evidence(pair[1-affected],clock).at("coverage_complete") == true);
+  return;
+ }
+ SECTION("legacy baseline leaves its native coverage unavailable") {
+  CHECK(PerformanceAudit::display_evidence(nullptr,clock).is_null());
+  CHECK(PerformanceAudit::display_evidence(native,clock).at("coverage_complete") == true);
+  return;
+ }
+ SECTION("opposite-quality analyzed receipt") {
+  std::swap(native["presented_analyzed_products"], native["estimated_analyzed_products"]);
+ }
+ SECTION("opposite-quality visible source sample") {
+  std::swap(native["source_timestamp_to_visible_commit"], native["estimated_source_timestamp_to_visible_commit"]);
+ }
+ SECTION("visible source overflow") {
+  native[estimated ? "estimated_source_timestamp_to_visible_commit" : "source_timestamp_to_visible_commit"]["overflow"] = true;
+ }
+ CHECK(PerformanceAudit::display_evidence(native,clock).at("observed") == false);
+}
 TEST_CASE("Validate to Explore requires real gallery pixel evidence", "[workspace][audit][pixel]") {
  const auto defect = GENERATE("none", "control", "source", "presentation", "sampled", "visible", "placeholder", "background", "missing_tile", "unbounded");
  BrowserAudit audit;

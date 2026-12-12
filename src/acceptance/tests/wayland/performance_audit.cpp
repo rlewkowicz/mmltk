@@ -4,6 +4,7 @@
 #include "src/frameworks/process/subprocess_utils.h"
 #include <chrono>
 #include <charconv>
+#include <cerrno>
 #include <cmath>
 #include <memory>
 #include <cstdlib>
@@ -18,10 +19,18 @@
 #include "src/backend/media/capture/video_device_inventory.h"
 #include <fstream>
 #include <stdexcept>
+#include <system_error>
 #include <sys/mman.h>
 #include <unistd.h>
 namespace mmltk::acceptance::wayland {
 namespace {
+template<class T> std::optional<T> integer(std::string_view text) {
+ T value{};
+ if (text.empty()) return {};
+ const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+ if (error != std::errc{} || end != text.data() + text.size()) return {};
+ return value;
+}
 std::uint64_t cgroup_cpu_us() {
  std::ifstream input("/sys/fs/cgroup/cpu.stat");
  std::string key;
@@ -29,6 +38,117 @@ std::uint64_t cgroup_cpu_us() {
  while (input >> key >> value) if (key == "usage_usec") return value;
  return 0;
 }
+}
+nlohmann::json PerformanceAudit::source_extent(std::string_view label, bool screen) {
+ const std::string_view prefix = screen ? "Screen · " : "Capture resolution · ";
+ constexpr std::string_view times = " × ";
+ if (!label.starts_with(prefix)) return nullptr;
+ label.remove_prefix(prefix.size());
+ const auto split = label.find(times);
+ if (split == label.npos) return nullptr;
+ const auto w = integer<std::uint32_t>(label.substr(0, split)), h = integer<std::uint32_t>(label.substr(split + times.size()));
+ if (!w || !h || !*w || !*h) return nullptr;
+ return {*w, *h};
+}
+nlohmann::json PerformanceAudit::observed_crop(const nlohmann::json& editor) {
+ const auto& extent = editor.at("source_extent"), &image = editor.at("image_bounds"), &selection = editor.at("selection_bounds");
+ if (extent.size() != 2 || image.size() != 4 || selection.size() != 4 || editor.at("regions") != nlohmann::json::array({"live.crop.select.0"})) return nullptr;
+ std::array<std::int64_t, 4> crop{};
+ const auto& fields = editor.at("fields");
+ for (unsigned axis = 0; axis < 2; ++axis) {
+  const auto size = integer<std::uint32_t>(fields.value(axis ? "height" : "width", std::string{}));
+  const auto offset = integer<std::int32_t>(fields.value(axis ? "y" : "x", std::string{}));
+  const auto source = extent.at(axis).get<std::uint32_t>();
+  if (!size || !*size || *size > source || !offset) return nullptr;
+  const auto room = source - *size;
+  const auto origin = std::int64_t(room / 2) + *offset;
+  if (origin < 0 || origin > room) return nullptr;
+  const auto scale = image.at(axis + 2).get<double>() / source;
+  if (scale <= 0 || std::abs(selection.at(axis).get<double>() - (image.at(axis).get<double>() + origin * scale)) > 0.05 ||
+      std::abs(selection.at(axis + 2).get<double>() - *size * scale) > 0.05) return nullptr;
+  crop[axis] = origin;
+  crop[axis + 2] = *size;
+ }
+ return crop;
+}
+CanvasSubmission CanvasSubmission::from_words(const nlohmann::json& words) {
+ if (!words.is_array() || words.size() != 7) return {};
+ for (const auto& word : words) if (!word.is_number_integer() || word < 0 || word > UINT32_MAX) return {};
+ const auto pair = [&](unsigned i){return (words.at(i).get<std::uint64_t>() << 32) | words.at(i + 1).get<std::uint32_t>();};
+ const CanvasSubmission mark{pair(0),pair(2),pair(4)};
+ return mark.peer && mark.session && mark.revision ? mark : CanvasSubmission{};
+}
+bool PerformanceAudit::advancing_analysis(const nlohmann::json& previous, const nlohmann::json& current) {
+ const auto analyzed = [](const nlohmann::json& state) {
+  return state.at("model") == "Model ready" && state.at("running") == true && state.at("editing") == false &&
+         state.at("processing") == true && state.at("hold_drawn_enabled") == true && state.at("submissions").at("capture_changed") == false &&
+         state.at("initial_decision_fps").is_number() && state.at("initial_decision_fps").get<double>() > 0 &&
+         state.at("producer_ready_fps").is_number() && state.at("producer_ready_fps").get<double>() > 0;
+ };
+ if (!analyzed(previous) || !analyzed(current) || previous.at("source_extent").is_null() || previous.at("source_extent") != current.at("source_extent")) return false;
+ const auto a = CanvasSubmission::from_words(previous.at("submissions").at("last")), b = CanvasSubmission::from_words(current.at("submissions").at("last"));
+ return a.same_capture(b) && b.revision > a.revision;
+}
+bool PerformanceAudit::held_selection(const nlohmann::json& state, CanvasSubmission capture) {
+ const auto& marks = state.at("submissions");
+ const auto first = CanvasSubmission::from_words(marks.at("first")), last = CanvasSubmission::from_words(marks.at("last"));
+ return state.at("running") == true && state.at("processing") == true && state.at("held") == true && state.at("resume_enabled") == true &&
+        state.at("waiting_for_held_draw") == false && first.same_capture(capture) && first.same_capture(last) &&
+        marks.at("before_layout") != 0 && marks.at("after_layout") != 0 && marks.at("capture_changed") == false &&
+        marks.at("revision_changed") == false && first.revision == last.revision;
+}
+std::optional<WorkloadIssue> PerformanceAudit::window_issue(std::string_view stage, const nlohmann::json& browser, CanvasSubmission capture) {
+ if (!browser.is_object() || browser.contains("instrumentation_error")) return WorkloadIssue{"inspection_failure","Could not observe the scheduled browser interval"};
+ if (stage == "static" || stage == "analysis-control") return {};
+ if (!browser.at("workspace_marks").is_number()) return WorkloadIssue{"inspection_failure","Instrumented window has no submission observation"};
+ const auto first = CanvasSubmission::from_words(browser.at("first_workspace_mark")), last = CanvasSubmission::from_words(browser.at("last_workspace_mark"));
+ if (browser.at("capture_session_changed") == true || (first.revision && !first.same_capture(capture)) || (last.revision && !last.same_capture(capture)))
+  return WorkloadIssue{"capture_loss","Submission peer or capture session replaced during the measured window"};
+ if (browser.at("marks_before_window_start") == 0 || browser.at("marks_after_window_end") == 0)
+  return WorkloadIssue{"endpoint_missing","No workspace submission at a measurement boundary"};
+ if (!first.revision || !last.revision) return WorkloadIssue{"inspection_failure","Invalid workspace submission identity at a measured boundary"};
+ if (stage == "analysis" && (browser.at("active_workspace_advances") == 0 || last.revision <= first.revision))
+  return WorkloadIssue{"endpoint_missing","Canvas product revision did not advance during active analysis"};
+ if (stage == "held" && first.revision != capture.revision) return WorkloadIssue{"endpoint_missing","Held window did not retain the admitted selection"};
+ return {};
+}
+nlohmann::json PerformanceAudit::display_evidence(const nlohmann::json& native, const nlohmann::json& clock) {
+ if (!native.is_object()) return nullptr;
+ const auto& loss = native.at("overlapping_loss_reports"), &invalid = native.at("invalid_display_clocks");
+ nlohmann::json result{{"clock",clock},{"overlapping_loss_reports",loss},{"invalid_display_clocks",invalid},{"coverage_complete",loss == 0 && invalid == 0},
+                       {"first_visible_source_count",nullptr},{"first_visible_source_overflow",nullptr},{"analyzed_product_receipts",nullptr},{"observed",false}};
+ if (clock != "confirmed" && clock != "estimated") return result;
+ const bool estimated = clock == "estimated";
+ const auto& first = native.at(estimated ? "estimated_source_timestamp_to_visible_commit" : "source_timestamp_to_visible_commit");
+ const auto& analyzed = native.at(estimated ? "estimated_analyzed_products" : "presented_analyzed_products");
+ result.update({{"first_visible_source_count",first.at("count")},{"first_visible_source_overflow",first.at("overflow")},
+                {"analyzed_product_receipts",analyzed},{"observed",first.at("count").get<unsigned>() != 0 && !first.at("overflow").get<bool>() && analyzed.get<unsigned>() != 0}});
+ return result;
+}
+nlohmann::json PerformanceAudit::camera_mode(const char* path) {
+ nlohmann::json result{{"path",path},{"rate",nullptr}};
+ const auto missing = [&](const char* operation) {
+  const auto error = errno;
+  result["unavailable"] = std::string(operation) + ": " + std::generic_category().message(error);
+  return result;
+ };
+ common::io::ScopedFd fd{::open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)};
+ if (fd.get() < 0) return missing("open active camera");
+ const auto facts = backend::media::capture::inspect_video_device(fd.get(),path,{});
+ result["usb_path"] = facts.link.usb_path;
+ result["usb_mbps"] = facts.link.speed_mbps ? nlohmann::json(*facts.link.speed_mbps) : nlohmann::json(nullptr);
+ v4l2_format format{};
+ format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+ if (::ioctl(fd.get(),VIDIOC_G_FMT,&format)) return missing("VIDIOC_G_FMT");
+ const auto& pix = format.fmt.pix;
+ result.update({{"format",pix.pixelformat},{"width",pix.width},{"height",pix.height},{"stride",pix.bytesperline},{"colorspace",pix.colorspace},
+                {"quantization",pix.quantization},{"ycbcr_enc",pix.ycbcr_enc},{"xfer_func",pix.xfer_func}});
+ v4l2_streamparm rate{};
+ rate.type = format.type;
+ if (::ioctl(fd.get(),VIDIOC_G_PARM,&rate)) return missing("VIDIOC_G_PARM");
+ const auto& interval = rate.parm.capture.timeperframe;
+ if (interval.numerator && interval.denominator) result["rate"] = {interval.denominator,interval.numerator};
+ return result;
 }
 nlohmann::json PerformanceAudit::platform(int host_pid) {
  namespace fs = std::filesystem;
@@ -77,20 +197,7 @@ nlohmann::json PerformanceAudit::platform(int host_pid) {
   {"rt_runtime_us",line("/proc/sys/kernel/sched_rt_runtime_us")},{"rt_period_us",line("/proc/sys/kernel/sched_rt_period_us")},
   {"cpuset_effective",line(cgroup / "cpuset.cpus.effective")},{"cpuset_partition",line(cgroup / "cpuset.cpus.partition")},
   {"p_core_mask",line("/sys/bus/event_source/devices/cpu_core/cpus")},{"gpu",gpu("uuid,driver_version,power.limit,clocks.max.graphics,clocks.max.memory")}};
- if (const char* camera = std::getenv("MMLTK_LIVE_CAMERA_PATH"); camera && *camera) {
-  common::io::ScopedFd fd{::open(camera, O_RDONLY | O_NONBLOCK | O_CLOEXEC)};
-  if (fd.get() < 0) throw std::runtime_error("Active camera mode is unavailable for comparison");
-  const auto facts = backend::media::capture::inspect_video_device(fd.get(), camera, {});
-  v4l2_format format{}; format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-  v4l2_streamparm rate{}; rate.type = format.type;
-  if (::ioctl(fd.get(), VIDIOC_G_FMT, &format) || ::ioctl(fd.get(), VIDIOC_G_PARM, &rate)) throw std::runtime_error("Cannot verify active camera format and delivery interval");
-  const auto& pix = format.fmt.pix;
-  const auto& frame_period = rate.parm.capture.timeperframe;
-  if (!frame_period.numerator || !frame_period.denominator) throw std::runtime_error("Active camera frame interval unavailable");
-  policy["camera"] = {{"path",camera},{"usb_path",facts.link.usb_path},{"usb_mbps",facts.link.speed_mbps ? nlohmann::json(*facts.link.speed_mbps) : nlohmann::json(nullptr)},
-   {"format",pix.pixelformat},{"width",pix.width},{"height",pix.height},{"stride",pix.bytesperline},{"colorspace",pix.colorspace},{"quantization",pix.quantization},{"ycbcr_enc",pix.ycbcr_enc},{"xfer_func",pix.xfer_func},
-   {"rate", {frame_period.denominator,frame_period.numerator}}};
- }
+ if (const char* camera = std::getenv("MMLTK_LIVE_CAMERA_PATH"); camera && *camera) policy["camera"] = camera_mode(camera);
  for (const auto& entry : fs::directory_iterator(cpus)) {
   const auto id = entry.path().filename().string();
   if (!id.starts_with("cpu") || id.size() < 4 || id.find_first_not_of("0123456789", 3) != std::string::npos) continue;
@@ -198,6 +305,7 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
  for (unsigned i = 0; i < index_; ++i) {
   auto& row = result.at(i);
   auto& probe = row["native"];
+  row["display_evidence"] = nullptr;
   if (!shared_->attached.load(std::memory_order_acquire) || !row.at("instrumented").get<bool>()) { probe = nullptr; continue; }
   const auto& w = shared_->windows[i];
   const auto distribution = [](const Measurement::Samples& sample, std::uint64_t period_ns) {
@@ -221,6 +329,7 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
   auto rectangles = [](const auto& rects) { return nlohmann::json{{"bytes", rects.bytes.load()}, {"rectangles", rects.count.load()}}; };
   probe["copies"] = {{"camera_h2d", rectangles(w.camera_h2d)}, {"screen_shm_h2d", rectangles(w.screen_h2d)}, {"screen_dma_d2d", rectangles(w.screen_d2d)},
                      {"receiver_clean", rectangles(w.receiver_clean)}, {"receiver_semantic", rectangles(w.receiver_semantic)}};
+  row["display_evidence"] = display_evidence(probe, row.at("browser").at("product").at("display_clock"));
  }
  return result;
 }

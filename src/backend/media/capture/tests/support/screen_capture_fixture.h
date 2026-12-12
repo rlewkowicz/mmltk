@@ -80,6 +80,7 @@ struct ScreenProductionWindow final {
  [[nodiscard]] std::uint64_t nominal_period_ns() const { return rate.numerator ? 1'000'000'000ULL * rate.denominator / rate.numerator : 0; }
 };
 struct ScreenFixtureObservations final {
+ SourceRate negotiated_rate{};
  std::array<unsigned, 4> calls{};
  unsigned request_closes{}, session_closes{}, monitor_selections{};
  std::uint64_t published{}, recycled{}, source_ticks{}, served_ticks{}, missed_ticks{};

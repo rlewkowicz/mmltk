@@ -2896,6 +2896,20 @@ class Wrapper {
      comparison["capability"] = reports[variant];
      return stop("unavailable","fixture reported missing hardware capability",2);
     }
+    if (reports[variant].contains("workload_issue")) {
+     const auto& report = reports[variant];
+     comparison["workload_observations"][variant ? "candidate" : "baseline"] = report;
+     const auto reason = report.at("reason").get<std::string>();
+     const auto& issue = report.at("workload_issue");
+     if (issue == "model_failure" || issue == "capture_loss" || issue == "inspection_failure") return stop("failed",reason,1);
+     if (issue == "endpoint_missing") return stop("unavailable",reason,2);
+     require(issue == "geometry_unverified" || issue == "mode_changed","unknown workload observation");
+    }
+   }
+   for (const auto& report : reports) if (report.contains("workload_issue")) {
+    for (unsigned role = 0; role < 2; ++role)
+     if (reports[role].contains("fixture")) comparison["observed_configurations"][role ? "candidate" : "baseline"] = reports[role].at("fixture");
+    return stop("ineligible",report.at("reason").get<std::string>(),3);
    }
    const auto& baseline=reports[0].at("fixture");
    const auto& candidate=reports[1].at("fixture");
@@ -2923,6 +2937,7 @@ class Wrapper {
     deltas[std::string("cold/")+field].push_back(cold);
    }
    bool measured_analysis=false;
+   support::json display_coverage;
    for (std::size_t j = 0; j < previous.size(); ++j) {
     const auto& a = previous.at(j);
     const auto& b = current.at(j);
@@ -2943,14 +2958,26 @@ class Wrapper {
       if (!sample.at("count").get<unsigned>()) return stop("unavailable",std::string("empty active native endpoint: ")+metric,2);
       if (sample.at("overflow").get<bool>()) return stop("failed",std::string("active sample capacity exceeded: ")+metric,1);
      }
-     for (const auto field : {"invalid_source_clocks","invalid_display_clocks","invalid_provider_clocks"})
+     for (const auto field : {"invalid_source_clocks","invalid_provider_clocks"})
       if (native.at(field)!=0) return stop("ineligible",std::string("active clock validation failed: ")+field,3);
      if (pa.at("last_frame_window")!=pb.at("last_frame_window")) return stop("ineligible","rolling telemetry sample windows differ",3);
-     if (native.at("overlapping_loss_reports") != 0) return stop("ineligible","candidate display coverage lost during active interval",3);
+     display_coverage = {{"baseline",a.at("display_evidence")},{"candidate",b.at("display_evidence")}};
+     comparison["current_run"]["paired_display_coverage"] = display_coverage;
+     for (const auto& [role,proof] : display_coverage.items()) {
+      if (reports[role == "baseline" ? 0 : 1].at("native_probe_attached") != true) continue;
+      if (proof.is_null()) return stop("unavailable",role+" active native display evidence is unavailable",2);
+      if (proof.at("coverage_complete") != true) return stop("ineligible",role+" active display coverage is incomplete (loss reports "+
+       proof.at("overlapping_loss_reports").dump()+", invalid display clocks "+proof.at("invalid_display_clocks").dump()+")",3);
+     }
+     for (const auto& [role,clock] : {std::pair{"baseline",pa.at("display_clock")},std::pair{"candidate",pb.at("display_clock")}})
+      if (clock != "confirmed" && clock != "estimated") return stop("unavailable",std::string(role)+" packaged display interval has no clock quality",2);
      if (pa.at("display_clock") != pb.at("display_clock")) return stop("ineligible","active display clock quality differs",3);
-     const auto& display=native.at(pb.at("display_clock")=="estimated" ? "estimated_source_timestamp_to_visible_commit":"source_timestamp_to_visible_commit");
-     if (!native.at("presented_analyzed_products").get<unsigned>() && !native.at("estimated_analyzed_products").get<unsigned>()) return stop("unavailable","no matched analyzed product display receipt",2);
-     if (display.at("count")==0 || display.at("overflow")==true) return stop("unavailable","candidate has no usable matching display distribution",2);
+     for (const auto& [role,proof] : display_coverage.items()) {
+      if (proof.is_null()) continue;
+      if (proof.at("first_visible_source_overflow") == true) return stop("unavailable",role+" active first-visible-source distribution overflowed",2);
+      if (proof.at("clock") != pa.at("display_clock") || proof.at("observed") != true)
+       return stop("unavailable",role+" lacks first-visible-source timing and analyzed feedback at the active interval's clock quality",2);
+     }
      for (const auto* product : {&pa,&pb}) {
       if (product->at("last_frame_window").is_null()) return stop("failed","active timing card has no rolling window descriptor",1);
       for (const auto& [key,value] : product->at("values").items()) {
@@ -3005,7 +3032,7 @@ class Wrapper {
      deltas["interaction/" + metric].push_back(difference);
     }
    }
-   comparison["pairs"].push_back({{"pair", pair + 1}, {"first", pair % 2 ? "candidate" : "baseline"}, {"candidate_minus_baseline", change}, {"interaction_coverage", interaction_coverage}});
+   comparison["pairs"].push_back({{"pair", pair + 1}, {"first", pair % 2 ? "candidate" : "baseline"}, {"candidate_minus_baseline", change}, {"display_coverage",display_coverage},{"interaction_coverage", interaction_coverage}});
    write();
   }
   for (auto& [metric, values] : deltas) {

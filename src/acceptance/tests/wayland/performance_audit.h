@@ -7,6 +7,12 @@
 #include <utility>
 #include <nlohmann/json.hpp>
 namespace mmltk::acceptance::wayland {
+struct CanvasSubmission {
+ std::uint64_t peer{}, session{}, revision{};
+ static CanvasSubmission from_words(const nlohmann::json& words);
+ bool same_capture(const CanvasSubmission& other) const { return peer && session && peer == other.peer && session == other.session; }
+};
+struct WorkloadIssue { const char* observation; const char* reason; };
 class PerformanceAudit final {
  using Measurement = backend::media::live::performance::LiveMeasurement;
  Measurement* shared_{};
@@ -19,7 +25,14 @@ public:
  PerformanceAudit(const PerformanceAudit&) = delete;
  PerformanceAudit& operator=(const PerformanceAudit&) = delete;
  static nlohmann::json common(const nlohmann::json& before, const nlohmann::json& after);
+ static nlohmann::json source_extent(std::string_view label, bool screen);
+ static nlohmann::json observed_crop(const nlohmann::json& editor);
+ static bool advancing_analysis(const nlohmann::json& previous, const nlohmann::json& current);
+ static bool held_selection(const nlohmann::json& state, CanvasSubmission capture);
+ static std::optional<WorkloadIssue> window_issue(std::string_view stage, const nlohmann::json& browser, CanvasSubmission capture);
+ static nlohmann::json display_evidence(const nlohmann::json& native, const nlohmann::json& clock);
  bool attached() const { return shared_->attached.load(std::memory_order_acquire); }
+ static nlohmann::json camera_mode(const char* path);
  static nlohmann::json platform(int host_pid);
  void arm(std::string_view label, bool instrumented, std::uint64_t begin_ns, std::uint64_t end_ns);
  void begin_observation();

@@ -170,6 +170,7 @@ if(BUILD_RFDETR_NATIVE)
         target_compile_definitions(mmltk_workspace_wayland_integration PRIVATE
         MMLTK_TEST_MMLTK_GUI_LAUNCHER="/opt/mmltk/bin/mmltk-browser-host")
     target_link_libraries(mmltk_workspace_wayland_integration PRIVATE
+        mmltk::backend::media::capture
         mmltk::backend::media::live
         mmltk::common::system
         mmltk::backend::imaging::resample
