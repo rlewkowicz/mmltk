@@ -712,22 +712,13 @@ pub(super) fn physical_pan(transform: ViewTransform, scale: f32) -> (f32, f32) {
     (transform.pan_x * scale, transform.pan_y * scale)
 }
 
-fn content_uv_scale(surface: Surface) -> [f32; 2] {
-    let width_height = surface.content_extent();
-    [
-        width_height.0 as f32 / surface.width as f32,
-        width_height.1 as f32 / surface.height as f32,
-    ]
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct GeometryKey {
+    pub(super) image: Rectangle,
     pub(super) uv_scale: [f32; 2],
     pub(super) uv_offset: [f32; 2],
-    pub(super) draw_extent: [f32; 2],
     pub(super) grid: [u32; 2],
     pub(super) gallery: u32,
-    pub(super) image_origin: [f32; 2],
     pub(super) atlas: [u32; 2],
 }
 
@@ -736,28 +727,28 @@ pub(super) fn geometry_key(
     bounds: Rectangle,
     placement: Placement,
     transform: ViewTransform,
-) -> GeometryKey {
-    let content = surface.display_extent();
-    let [x, y, _, _] = surface.content_region();
-    let draw_extent = placement_geometry(bounds, content, placement, transform)
-        .map_or([0.0, 0.0], |geometry| [geometry.width, geometry.height]);
+) -> Option<GeometryKey> {
+    let [x, y, width, height] = surface.content_region();
+    let aspect = surface.display_aspect().unwrap_or((width, height));
+    let image = placement_geometry(bounds, aspect, placement, transform)?;
     let (grid, gallery) = match placement {
         Placement::Contain | Placement::Fitted => ([0, 0], 0),
         Placement::GalleryGrid { columns, rows, .. } | Placement::FixedGrid { columns, rows } => {
             ([columns, rows], 1)
         }
     };
-    GeometryKey {
-        uv_scale: content_uv_scale(surface),
+    Some(GeometryKey {
+        image,
+        uv_scale: [
+            width as f32 / surface.width as f32,
+            height as f32 / surface.height as f32,
+        ],
         uv_offset: [
             x as f32 / surface.width as f32,
             y as f32 / surface.height as f32,
         ],
-        draw_extent,
         grid,
         gallery,
-        image_origin: placement_geometry(bounds, content, placement, transform)
-            .map_or([0.0, 0.0], |g| [g.x, g.y]),
         atlas: match placement {
             Placement::GalleryGrid {
                 row_capacity,
@@ -766,7 +757,7 @@ pub(super) fn geometry_key(
             } => [row_capacity, row_origin],
             Placement::Contain | Placement::Fitted | Placement::FixedGrid { .. } => [0, 0],
         },
-    }
+    })
 }
 
 #[cfg(test)]
@@ -798,17 +789,12 @@ mod tests {
             };
             surface.configure_original(&frame, &frame, true);
             let bounds = Rectangle::with_size(iced::Size::new(800.0, 600.0));
-            let placed = placement_geometry(
-                bounds,
-                surface.display_extent(),
-                Placement::Contain,
-                ViewTransform::FIT,
-            )
-            .unwrap();
-            assert_eq!((placed.width, placed.height), (800.0, 200.0));
-            assert_eq!(content_uv_scale(surface), [1.0, content[3] as f32 / 480.0]);
+            let key = geometry_key(surface, bounds, Placement::Contain, ViewTransform::FIT).unwrap();
+            assert_eq!((key.image.width, key.image.height), (800.0, 200.0));
+            assert_eq!(key.uv_scale, [1.0, content[3] as f32 / 480.0]);
+            assert_eq!(key.uv_offset, [0.0, content[1] as f32 / 480.0]);
             assert_eq!(
-                inverse_content_point(placed, Point::new(400.0, 300.0), surface.content_extent()),
+                inverse_content_point(key.image, Point::new(400.0, 300.0), surface.content_extent()),
                 Some((320.0, content[3] as f32 / 2.0))
             );
             surface.configure_original(&frame, &frame, false);
@@ -1669,7 +1655,7 @@ mod tests {
 
     #[test]
     fn content_geometry_samples_only_the_completed_high_water_rectangle() {
-        let scale = content_uv_scale(Surface {
+        let surface = Surface {
             high: 1,
             low: 2,
             width: 1_280,
@@ -1679,8 +1665,10 @@ mod tests {
             display_extent: None,
             viewer_identity: None,
             fit_revision: 0,
-        });
-        assert_eq!(scale, [0.5, 0.5]);
+        };
+        let bounds = Rectangle::with_size(iced::Size::new(640.0, 360.0));
+        let key = geometry_key(surface, bounds, Placement::Contain, ViewTransform::FIT).unwrap();
+        assert_eq!(key.uv_scale, [0.5, 0.5]);
     }
 
     #[test]
@@ -1692,13 +1680,13 @@ mod tests {
         };
         let bounds = Rectangle::with_size(iced::Size::new(1000.0, 700.0));
         let transform = ViewTransform::FIT;
-        let key = geometry_key(cropped, bounds, Placement::Contain, transform);
+        let key = geometry_key(cropped, bounds, Placement::Contain, transform).unwrap();
         assert_eq!(cropped.frame, full.frame);
         assert_eq!(key.uv_offset, [0.125, 0.125]);
         assert_eq!(key.uv_scale, [0.75, 0.75]);
         assert_ne!(
             key,
-            geometry_key(full, bounds, Placement::Contain, transform)
+            geometry_key(full, bounds, Placement::Contain, transform).unwrap()
         );
         let mut state = ViewportOwner::default();
         let selected = Surface {
@@ -1960,20 +1948,8 @@ mod tests {
                 },
                 scale,
             );
-            let key = geometry_key(surface, translated, placement, ViewTransform::FIT);
-            let geometry = placement_geometry(
-                translated,
-                surface.content_extent(),
-                placement,
-                ViewTransform::FIT,
-            )
-            .unwrap();
-            let image = Rectangle {
-                x: geometry.x,
-                y: geometry.y,
-                width: geometry.width,
-                height: geometry.height,
-            };
+            let key = geometry_key(surface, translated, placement, ViewTransform::FIT).unwrap();
+            let image = key.image;
             let clip = physical_bounds(
                 Rectangle {
                     x: 30.0,
@@ -1985,11 +1961,11 @@ mod tests {
             );
             let visible = image.intersection(&clip).unwrap();
             assert_eq!(visible.y, 0.0);
-            assert!(key.image_origin[1] < 0.0);
-            let uv_y = (visible.y - key.image_origin[1]) / key.draw_extent[1];
+            assert!(image.y < 0.0);
+            let uv_y = (visible.y - image.y) / image.height;
             assert!((uv_y - 37.25 / 750.0).abs() < 0.00001);
             let point =
-                inverse_content_point(geometry, Point::new(visible.x, visible.y), (400, 500))
+                inverse_content_point(image, Point::new(visible.x, visible.y), (400, 500))
                     .unwrap();
             assert_eq!(point.0, 0.0);
             assert!((point.1 - 37.25 / 1.5).abs() < 0.0001);
@@ -2019,19 +1995,13 @@ mod tests {
             width: 600.0,
             height: 700.0,
         };
-        let geometry = placement_geometry(
-            bounds,
-            surface.display_extent(),
-            placement,
-            ViewTransform::FIT,
-        )
-        .unwrap();
+        let key = geometry_key(surface, bounds, placement, ViewTransform::FIT).unwrap();
+        let geometry = key.image;
         assert_eq!(geometry.height, 750.0);
         assert_eq!(
             placement.logical_extent(surface.content_extent()),
             (400, 500)
         );
-        let key = geometry_key(surface, bounds, placement, ViewTransform::FIT);
         assert_eq!(key.atlas, [8, 7]);
         // One row before wrap, followed by four rows at the allocation start.
         let source_rows: Vec<_> = (0..5)
@@ -2068,7 +2038,7 @@ mod tests {
             },
             placement,
             transform,
-        );
+        ).unwrap();
         let resized = geometry_key(
             surface,
             Rectangle {
@@ -2078,7 +2048,7 @@ mod tests {
             },
             placement,
             transform,
-        );
+        ).unwrap();
         assert!(same_allocation(surface, surface));
         assert_ne!(first, resized);
         assert_eq!(first.gallery, 1);
@@ -2092,7 +2062,7 @@ mod tests {
             },
             Placement::Contain,
             transform,
-        );
+        ).unwrap();
         assert_eq!(contain.gallery, 0);
         assert_eq!(contain.grid, [0, 0]);
     }

@@ -9,7 +9,7 @@ use iced::widget::shader::{self, Viewport};
 use iced::{Event, Point, mouse};
 use iced::{Rectangle, wgpu};
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
 #[cfg(target_arch = "wasm32")]
@@ -111,13 +111,20 @@ fn trace_draw_receipt(
     requested: Surface,
     control: &str,
     draw_identity: u64,
+    image: Rectangle,
 ) {
     if surface_trace_enabled() {
         emit_surface_trace(&format!(
-            "{{\"event\":\"{event}\",\"control\":\"{control}\",\"draw_identity\":{draw_identity},{}}}",
+            "{{\"event\":\"{event}\",\"control\":\"{control}\",\"draw_identity\":{draw_identity},\"image\":{},{}}}",
+            trace_rectangle(image),
             surface_trace_fields(surface, requested),
         ));
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn trace_rectangle(rect: Rectangle) -> String {
+    format!("[{},{},{},{}]", rect.x, rect.y, rect.width, rect.height)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -168,11 +175,10 @@ fn trace_image(
         return;
     };
     let geometry = geometry.map_or_else(String::new, |(bounds, visible)| {
-        let rect = |r: Rectangle| format!("[{},{},{},{}]", r.x, r.y, r.width, r.height);
         let visible = visible.map_or_else(String::new, |(image, clip)| {
-            format!(",\"image\":{},\"clip\":{}", rect(image), rect(clip))
+            format!(",\"image\":{},\"clip\":{}", trace_rectangle(image), trace_rectangle(clip))
         });
-        format!(",\"bounds\":{}{visible}", rect(bounds))
+        format!(",\"bounds\":{}{visible}", trace_rectangle(bounds))
     });
     emit_surface_trace(&format!(
         "{{\"event\":\"iced.surface.{event}\",\"control\":\"{control}\",\"draw_identity\":{draw_identity},{}{}{}{geometry}}}",
@@ -200,7 +206,6 @@ fn trace_draw(
     event: &str,
     control: &str,
     draw: &PreparedDraw,
-    image: Rectangle,
     clip: Rectangle,
     draw_identity: u64,
 ) {
@@ -213,7 +218,7 @@ fn trace_draw(
         draw.surface,
         draw.requested,
         draw.gallery.as_ref().map(|value| value.metadata.as_ref()),
-        Some((draw.bounds, Some((image, clip)))),
+        Some((draw.bounds, Some((draw.bindings.key.image, clip)))),
         draw_identity,
     );
 }
@@ -1223,12 +1228,17 @@ pub fn subscription() -> iced::Subscription<Notification> {
 }
 
 pub(crate) struct Primitive {
+    pub(super) prepared_slot: AtomicUsize,
     pub(super) submission: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     pub(super) surface: Surface,
     pub(super) transform: ViewTransform,
     pub(super) placement: Placement,
     pub(super) role: Role,
     pub(super) control_id: &'static str,
+}
+
+impl Primitive {
+    pub(super) const UNPREPARED: usize = usize::MAX;
 }
 
 impl std::fmt::Debug for Primitive {
@@ -1263,15 +1273,14 @@ impl shader::Primitive for Primitive {
             // retains its installed wrapper. Restore only that absent owner.
             let renderer = renderer
                 .get_or_insert_with(|| SurfaceRenderer::new(device, queue, pipeline.format));
-            renderer.prepare(
-                device,
-                queue,
-                self.surface,
+            renderer.prepare(device, queue, self.surface, self.placement);
+            let slot = renderer.prepare_draw(
+                self,
                 physical_bounds(*bounds, viewport.scale_factor()),
                 viewport.scale_factor(),
-                self.placement,
+                transform,
             );
-            renderer.prepare_draw(device, queue, self, transform);
+            self.prepared_slot.store(slot.unwrap_or(Self::UNPREPARED), Ordering::Relaxed);
         });
     }
 
@@ -1575,10 +1584,8 @@ struct SurfaceRenderer {
     sampler: wgpu::Sampler,
     imported: Option<Imported>,
     pending: Option<Imported>,
-    bounds: Rectangle,
-    scale_factor: f32,
     reconstruction_admissions: Option<std::collections::VecDeque<(u64, u64)>>,
-    draws: std::collections::HashMap<&'static str, PreparedDraw>,
+    draws: DrawSlots,
 }
 
 struct Imported {
@@ -1710,20 +1717,58 @@ pub(super) struct PendingImage {
     pub(super) view_ready: bool,
 }
 
+impl PendingImage {
+    fn authorized_for_draw(&self) -> bool {
+        self.view_ready
+            && self.surface.frame.is_some()
+            && DRAW_AUTHORIZATION
+                .with_borrow(|authorization| authorization.draw == self.surface.frame)
+    }
+}
+
 struct PreparedDraw {
     surface: Surface,
     requested: Surface,
     bounds: Rectangle,
-    geometry: PlacementGeometry,
+    scale_factor: f32,
     placement: Placement,
     gallery: Option<std::sync::Arc<super::labels::GalleryContent>>,
+    bindings: DrawBindings,
+}
+
+struct DrawBindings {
     uniform: wgpu::Buffer,
-    bindings: [wgpu::BindGroup; 2],
+    uniform_read: std::sync::Arc<()>,
+    groups: [wgpu::BindGroup; 2],
     views: [wgpu::TextureView; 2],
     key: GeometryKey,
 }
 
-impl PreparedDraw {
+impl DrawBindings {
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        views: &[wgpu::TextureView; 2],
+        key: GeometryKey,
+    ) -> Self {
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mmltk widget image geometry"),
+            size: 64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        write_content_geometry(queue, &uniform, key);
+        Self {
+            groups: std::array::from_fn(|index| bind_group(device, layout, sampler, &uniform, &views[index])),
+            views: views.clone(),
+            uniform,
+            uniform_read: std::sync::Arc::new(()),
+            key,
+        }
+    }
+
     fn refresh_views(
         &mut self,
         device: &wgpu::Device,
@@ -1733,10 +1778,49 @@ impl PreparedDraw {
     ) {
         for (index, view) in views.iter().enumerate() {
             if self.views[index] != *view {
-                self.bindings[index] = bind_group(device, layout, sampler, &self.uniform, view);
+                self.groups[index] = bind_group(device, layout, sampler, &self.uniform, view);
                 self.views[index] = view.clone();
             }
         }
+    }
+
+    fn update_geometry(&mut self, queue: &wgpu::Queue, key: GeometryKey) {
+        if self.key != key {
+            write_content_geometry(queue, &self.uniform, key);
+            self.key = key;
+        }
+    }
+}
+
+#[derive(Default)]
+struct DrawSlots {
+    slots: Vec<Option<PreparedDraw>>,
+    used: usize,
+}
+
+impl DrawSlots {
+    fn claim(&mut self, key: GeometryKey) -> (usize, &mut Option<PreparedDraw>) {
+        // Earlier occurrences keep their indices until this encoder is finished.
+        // Equal uniform bytes can be shared with an older encoder. A changed
+        // uniform needs storage that no outstanding encoder could still read.
+        let index = self.used;
+        let available = self.slots[index..]
+            .iter()
+            .position(|slot| {
+                slot.as_ref().is_none_or(|draw| {
+                    draw.bindings.key == key
+                        || std::sync::Arc::strong_count(&draw.bindings.uniform_read) == 1
+                })
+            })
+            .map_or(self.slots.len(), |offset| index + offset);
+        if available == self.slots.len() {
+            self.slots.push(None);
+        }
+        if available != index {
+            self.slots.swap(index, available);
+        }
+        self.used += 1;
+        (index, &mut self.slots[index])
     }
 }
 
@@ -1744,7 +1828,7 @@ impl Drop for SurfaceRenderer {
     fn drop(&mut self) {
         // Bindings are page-local caches, not encoded readers. Drop them before
         // imported fields begin their last-reader texture retirement.
-        self.draws.clear();
+        self.draws.slots.clear();
     }
 }
 
@@ -1766,6 +1850,14 @@ impl shader::Pipeline for Pipeline {
             *owner = Some(SurfaceRenderer::new(device, queue, format));
         });
         Self { format }
+    }
+
+    fn trim(&mut self) {
+        RENDERER.with_borrow_mut(|renderer| {
+            if let Some(renderer) = renderer {
+                renderer.draws.used = 0;
+            }
+        });
     }
 }
 
@@ -1818,10 +1910,8 @@ impl SurfaceRenderer {
             sampler,
             imported: None,
             pending: None,
-            bounds: Rectangle::default(),
-            scale_factor: 1.0,
             reconstruction_admissions: None,
-            draws: std::collections::HashMap::new(),
+            draws: DrawSlots::default(),
         }
     }
 
@@ -1957,7 +2047,7 @@ impl SurfaceRenderer {
             .find(|candidate| same_allocation(candidate.image.surface, surface))?;
         let change = imported.ensure_source(device, queue, surface);
         Self::propagate_source_views(
-            &mut self.draws,
+            &mut self.draws.slots,
             device,
             &self.layout,
             &self.sampler,
@@ -1968,7 +2058,7 @@ impl SurfaceRenderer {
     }
 
     fn propagate_source_views(
-        draws: &mut std::collections::HashMap<&'static str, PreparedDraw>,
+        draws: &mut [Option<PreparedDraw>],
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         sampler: &wgpu::Sampler,
@@ -1979,10 +2069,11 @@ impl SurfaceRenderer {
             // Displaced backing remains alive until every cached binding and
             // comparison view has been refreshed. It grants no sampling rights.
             for draw in draws
-                .values_mut()
+                .iter_mut()
+                .flatten()
                 .filter(|draw| same_allocation(draw.surface, imported.image.surface))
             {
-                draw.refresh_views(device, layout, sampler, &imported.views);
+                draw.bindings.refresh_views(device, layout, sampler, &imported.views);
             }
         }
         drop(change.retired);
@@ -1999,14 +2090,7 @@ impl SurfaceRenderer {
             imported.reconcile_sample(surface, placement);
             return;
         }
-        self.prepare(
-            device,
-            queue,
-            surface,
-            self.bounds,
-            self.scale_factor,
-            placement,
-        );
+        self.prepare(device, queue, surface, placement);
     }
 
     fn drawable<'a>(
@@ -2036,95 +2120,57 @@ impl SurfaceRenderer {
 
     fn prepare_draw(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
         primitive: &Primitive,
+        mut bounds: Rectangle,
+        scale_factor: f32,
         transform: ViewTransform,
-    ) {
-        let control = primitive.control_id;
-        let placement = primitive.placement;
+    ) -> Option<usize> {
+        let mut placement = primitive.placement;
         let requested = primitive.surface;
-        let Some((imported, mut surface, content)) =
-            Self::drawable(&self.pending, &self.imported, requested, placement)
-        else {
-            self.draws.remove(control);
-            return;
-        };
+        let (imported, mut surface, content) =
+            Self::drawable(&self.pending, &self.imported, requested, placement)?;
         if primitive.role == Role::Annotation {
             surface.fit_revision = requested.fit_revision;
         }
         let gallery = content.gallery();
-        let mut bounds = self.bounds;
-        let mut placement = placement;
         if matches!(placement, Placement::GalleryGrid { .. }) {
-            let Some(snapshot) = gallery else {
-                self.draws.remove(control);
-                return;
-            };
+            let snapshot = gallery?;
             bounds.y += gallery::row_offset(placement, &snapshot.metadata, bounds.width);
             placement = gallery::placement(&snapshot.metadata);
         }
-        let Some(geometry) =
-            placement_geometry(bounds, surface.display_extent(), placement, transform)
-        else {
+        let Some(key) = geometry_key(surface, bounds, placement, transform) else {
             trace_image(
                 "sample_draw_rejected",
-                control,
+                primitive.control_id,
                 surface,
                 requested,
                 gallery.map(|value| value.metadata.as_ref()),
                 Some((bounds, None)),
                 0,
             );
-            self.draws.remove(control);
-            return;
+            return None;
         };
-        let key = geometry_key(surface, bounds, placement, transform);
-        let draw = self.draws.entry(control).or_insert_with(|| {
-            let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("mmltk widget image geometry"),
-                size: 64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            write_content_geometry(queue, &uniform, key);
-            let bindings = std::array::from_fn(|index| {
-                bind_group(
-                    device,
-                    &self.layout,
-                    &self.sampler,
-                    &uniform,
-                    &imported.views[index],
-                )
-            });
-            PreparedDraw {
-                surface,
-                requested,
-                bounds,
-                geometry,
-                placement,
-                gallery: matches!(placement, Placement::GalleryGrid { .. })
-                    .then(|| gallery.cloned())
-                    .flatten(),
-                uniform,
-                bindings,
-                views: imported.views.clone(),
-                key,
-            }
+        let (index, slot) = self.draws.claim(key);
+        let bindings = if let Some(previous) = slot.take() {
+            let mut bindings = previous.bindings;
+            bindings.refresh_views(&self.device, &self.layout, &self.sampler, &imported.views);
+            bindings.update_geometry(&self.queue, key);
+            bindings
+        } else {
+            DrawBindings::new(
+                &self.device, &self.queue, &self.layout, &self.sampler, &imported.views, key,
+            )
+        };
+        *slot = Some(PreparedDraw {
+            surface,
+            requested,
+            bounds,
+            scale_factor,
+            placement,
+            gallery: gallery.filter(|_| matches!(placement, Placement::GalleryGrid { .. })).cloned(),
+            bindings,
         });
-        draw.refresh_views(device, &self.layout, &self.sampler, &imported.views);
-        if draw.key != key {
-            write_content_geometry(queue, &draw.uniform, key);
-            draw.key = key;
-        }
-        draw.surface = surface;
-        draw.requested = requested;
-        draw.bounds = bounds;
-        draw.geometry = geometry;
-        draw.placement = placement;
-        draw.gallery = matches!(placement, Placement::GalleryGrid { .. })
-            .then(|| gallery.cloned())
-            .flatten();
+        Some(index)
     }
 
     fn prepare(
@@ -2132,25 +2178,35 @@ impl SurfaceRenderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         surface: Surface,
-        bounds: Rectangle,
-        scale_factor: f32,
         placement: Placement,
     ) {
-        self.bounds = bounds;
-        self.scale_factor = scale_factor;
         if !surface.valid() {
             return;
         }
 
-        if self
-            .imported
-            .as_ref()
-            .is_some_and(|imported| same_allocation(imported.image.surface, surface))
+        // A sibling may request the completed fallback or a stale third
+        // allocation. Neither request supersedes an authorized submitted image.
+        let keep_candidate = self.pending.as_ref().is_some_and(|candidate| {
+            !same_allocation(candidate.image.surface, surface)
+                && candidate
+                    .image
+                    .pending_sample
+                    .as_ref()
+                    .is_some_and(PendingImage::authorized_for_draw)
+        });
+        if !keep_candidate
+            && self
+                .imported
+                .as_ref()
+                .is_some_and(|imported| same_allocation(imported.image.surface, surface))
         {
             self.discard_pending();
         }
         if let Some(imported) = self.prepare_source(device, queue, surface) {
             imported.prepare(surface, placement);
+            return;
+        }
+        if keep_candidate {
             return;
         }
         let Some(frame) = surface.frame else {
@@ -2230,27 +2286,31 @@ impl SurfaceRenderer {
     }
 
     fn prune_draws(&mut self) {
-        self.draws.retain(|_, draw| {
-            [&self.imported, &self.pending]
-                .into_iter()
-                .flatten()
-                .any(|imported| same_allocation(imported.image.surface, draw.surface))
-        });
+        // Leave holes in place. Iced may have already assigned the following
+        // slots to other occurrences in this encoder.
+        for slot in &mut self.draws.slots {
+            if slot.as_ref().is_some_and(|draw| {
+                ![&self.imported, &self.pending]
+                    .into_iter()
+                    .flatten()
+                    .any(|imported| same_allocation(imported.image.surface, draw.surface))
+            }) {
+                *slot = None;
+            }
+        }
     }
 
     fn discard_pending(&mut self) {
-        let pending = self.pending.take();
+        let Some(pending) = self.pending.take() else { return };
         self.prune_draws();
-        if let Some(pending) = pending {
-            trace_surface(
-                if pending.image.pending_sample.is_some() {
-                    "pending_sample_discarded"
-                } else {
-                    "pending_discarded"
-                },
-                pending.image.surface,
-            );
-        }
+        trace_surface(
+            if pending.image.pending_sample.is_some() {
+                "pending_sample_discarded"
+            } else {
+                "pending_discarded"
+            },
+            pending.image.surface,
+        );
     }
 
     fn draw(
@@ -2261,7 +2321,8 @@ impl SurfaceRenderer {
         resources: &mut shader::Resources,
     ) {
         let control_id = primitive.control_id;
-        let Some(draw) = self.draws.get(control_id) else {
+        let index = primitive.prepared_slot.load(Ordering::Relaxed);
+        let Some(draw) = self.draws.slots.get(index).and_then(Option::as_ref) else {
             let requested = primitive.surface;
             if requested.valid() {
                 trace_surface_request("sample_draw_missing", requested, requested, control_id);
@@ -2269,11 +2330,11 @@ impl SurfaceRenderer {
             return;
         };
         let bounds = draw.bounds;
-        let image = draw.geometry;
+        let image = draw.bindings.key.image;
         let frame = draw.surface.frame.expect("prepared completed image");
         let clip = Rectangle::from(clip);
         let Some(visible) = image.intersection(&clip) else {
-            trace_draw("sample_draw_clipped", control_id, draw, image, clip, 0);
+            trace_draw("sample_draw_clipped", control_id, draw, clip, 0);
             return;
         };
         let Some(imported) =
@@ -2288,7 +2349,7 @@ impl SurfaceRenderer {
                             .is_some_and(|pending| pending.surface.frame == Some(frame))
                 })
         else {
-            trace_draw("sample_draw_rejected", control_id, draw, image, clip, 0);
+            trace_draw("sample_draw_rejected", control_id, draw, clip, 0);
             return;
         };
         let read = if imported.image.completed == Some(frame) {
@@ -2312,9 +2373,10 @@ impl SurfaceRenderer {
             1.0,
         );
         pass.set_pipeline(&self.render);
-        pass.set_bind_group(0, Some(&draw.bindings[frame.slot as usize]), &[]);
+        pass.set_bind_group(0, Some(&draw.bindings.groups[frame.slot as usize]), &[]);
         pass.draw(0..3, 0..1);
         resources.retain(read.clone());
+        resources.retain(draw.bindings.uniform_read.clone());
         #[cfg(target_arch = "wasm32")]
         if let Some(content) = metadata::prediction(frame)
             && let Some(image) = content.live_metadata()
@@ -2348,6 +2410,7 @@ impl SurfaceRenderer {
                     requested,
                     control_id,
                     draw_identity,
+                    image,
                 );
             }));
             // The closure carries exact immutable publication facts only. The
@@ -2362,6 +2425,7 @@ impl SurfaceRenderer {
                     requested,
                     control_id,
                     draw_identity,
+                    image,
                 )
             });
         }
@@ -2371,7 +2435,7 @@ impl SurfaceRenderer {
             draw.requested,
             control_id,
         );
-        trace_draw("draw_encoded", control_id, draw, image, clip, draw_identity);
+        trace_draw("draw_encoded", control_id, draw, clip, draw_identity);
         crate::integration_control::notify_driver_draw(
             control_id,
             frame.content_sequence,
@@ -2391,7 +2455,7 @@ impl SurfaceRenderer {
                 bounds,
                 image,
                 clip,
-                self.scale_factor,
+                draw.scale_factor,
             );
             crate::integration_control::sample_boundary_pixels(
                 draw.surface,
@@ -2409,7 +2473,7 @@ impl SurfaceRenderer {
                         clip,
                     },
                     gallery::dark(),
-                    self.scale_factor,
+                    draw.scale_factor,
                 );
             }
             let (redraw, draw_count) =
@@ -2460,7 +2524,7 @@ impl SurfaceRenderer {
                 control_id,
                 frame.presentation_revision,
                 frame.content_sequence,
-                self.scale_factor,
+                draw.scale_factor,
             );
         }
     }
@@ -2595,12 +2659,9 @@ impl ImagePublication {
 
     pub(super) fn submitted_draw(&self, requested: Surface) -> Option<&PendingImage> {
         self.pending_sample.as_ref().filter(|pending| {
-            pending.view_ready
-                && pending.surface.frame.is_some()
-                && pending.surface.frame == requested.frame
+            pending.surface.frame == requested.frame
                 && same_allocation(pending.surface, requested)
-                && DRAW_AUTHORIZATION
-                    .with(|authorization| authorization.borrow().draw == pending.surface.frame)
+                && pending.authorized_for_draw()
         })
     }
 
@@ -2704,6 +2765,15 @@ impl Imported {
             })
         };
         if matches_source(&self._arena[index]) {
+            return SourceViewChange::default();
+        }
+        // A stale widget can request an old direct source while another
+        // occurrence still draws the publication occupying this mailbox slot.
+        // Only a different physical slot can admit a second live read.
+        if self.image.retained_read.iter()
+            .chain(self.image.pending_sample.as_ref().and_then(|pending| pending.read.as_ref()))
+            .any(|read| same_mailbox_slot(read.0, frame) && read.0 != frame)
+        {
             return SourceViewChange::default();
         }
         if let Some(existing) = self._arena.iter().position(matches_source) {
@@ -2949,15 +3019,15 @@ fn write_content_geometry(queue: &wgpu::Queue, geometry: &wgpu::Buffer, key: Geo
     let mut bytes = [0_u8; 64];
     bytes[..4].copy_from_slice(&key.uv_scale[0].to_ne_bytes());
     bytes[4..8].copy_from_slice(&key.uv_scale[1].to_ne_bytes());
-    bytes[8..12].copy_from_slice(&key.draw_extent[0].to_ne_bytes());
-    bytes[12..16].copy_from_slice(&key.draw_extent[1].to_ne_bytes());
+    bytes[8..12].copy_from_slice(&key.image.width.to_ne_bytes());
+    bytes[12..16].copy_from_slice(&key.image.height.to_ne_bytes());
     bytes[16..20].copy_from_slice(&key.grid[0].to_ne_bytes());
     bytes[20..24].copy_from_slice(&key.grid[1].to_ne_bytes());
     bytes[24..28].copy_from_slice(&key.gallery.to_ne_bytes());
     bytes[32..36].copy_from_slice(&key.uv_offset[0].to_ne_bytes());
     bytes[36..40].copy_from_slice(&key.uv_offset[1].to_ne_bytes());
-    bytes[40..44].copy_from_slice(&key.image_origin[0].to_ne_bytes());
-    bytes[44..48].copy_from_slice(&key.image_origin[1].to_ne_bytes());
+    bytes[40..44].copy_from_slice(&key.image.x.to_ne_bytes());
+    bytes[44..48].copy_from_slice(&key.image.y.to_ne_bytes());
     bytes[48..52].copy_from_slice(&key.atlas[0].to_ne_bytes());
     bytes[52..56].copy_from_slice(&key.atlas[1].to_ne_bytes());
     queue.write_buffer(geometry, 0, &bytes);
@@ -3322,6 +3392,10 @@ mod tests {
         assert!(drawn_detail().is_none());
         assert!(viewer_annotation_request().is_none());
         let node = layout::Node::new(bounds.size());
+        let left = layout::Node::new(iced::Size::new(40.0, 30.0)).move_to(Point::new(5.25, 8.25));
+        let right = layout::Node::new(iced::Size::new(48.0, 48.0)).move_to(Point::new(68.25, 40.25));
+        let clipped = layout::Node::new(bounds.size()).move_to(Point::new(300.0, 300.0));
+        let grid: crate::fluent_theme::Element<'_, ()> = iced::widget::shader(atlas.clone()).into();
         let start = iced::time::Instant::now();
         let sample = |tree: &mut widget::Tree, milliseconds| {
             let state = tree.state.downcast_mut::<WorkspaceViewport>();
@@ -3336,15 +3410,21 @@ mod tests {
         };
         assert_eq!(sample(&mut tree, 0), 0);
         renderer.reset(bounds);
-        paint_widget(&mut renderer, &element, &tree, &node, &bounds);
-        paint_widget(&mut renderer, &element, &tree, &node, &bounds);
+        paint_widget(&mut renderer, &grid, &tree, &left, &bounds);
+        paint_widget(&mut renderer, &element, &tree, &clipped, &bounds);
+        paint_widget(&mut renderer, &element, &tree, &right, &bounds);
         let pixels = renderer.screenshot(&viewport, iced::Color::WHITE);
-        // Both primitives encoded the same retained workspace; one actual
-        // screenshot queue submission counted, and its native test texture drew.
-        assert_eq!(
-            &pixels[(48 * 128 + 64) * 4..(48 * 128 + 64) * 4 + 3],
-            &[0, 0, 0]
-        );
+        // The same control and meter paint a grid on the left and an ordinary
+        // letterboxed viewer on the right. Iced skips the middle occurrence.
+        let expect_rgb = |pixels: &[u8], x: usize, y: usize, rgb: [u8; 3]| {
+            let i = (y * 128 + x) * 4;
+            assert_eq!(pixels[i..i + 3], rgb, "pixel ({x}, {y})");
+        };
+        expect_rgb(&pixels, 15, 14, [0; 3]);
+        expect_rgb(&pixels, 25, 14, [255; 3]); // White center grid line.
+        expect_rgb(&pixels, 70, 45, [255; 3]); // Top letterbox.
+        expect_rgb(&pixels, 70, 46, [0; 3]);
+        expect_rgb(&pixels, 116, 52, [255; 3]);
         assert_eq!(sample(&mut tree, 500), 1);
         assert_eq!(
             viewer_annotation_request().unwrap().source,
@@ -3356,7 +3436,6 @@ mod tests {
             let owner = owner.as_ref().unwrap();
             (owner.device.clone(), owner.queue.clone(), owner.format)
         });
-        retained_view_bindings(&device, surface);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("workspace FPS functional target"),
             size: wgpu::Extent3d {
@@ -3368,11 +3447,18 @@ mod tests {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let target = texture.create_view(&Default::default());
+        let warmed_bindings = || RENDERER.with_borrow(|owner| {
+            owner.as_ref().unwrap().draws.slots.iter().flatten()
+                .map(|draw| draw.bindings.groups.clone()).collect::<Vec<_>>()
+        });
+        let original_bindings = warmed_bindings();
+        assert_eq!(original_bindings.len(), 3);
         let _ = renderer.present(Some(iced::Color::WHITE), format, &target, &viewport);
+        assert_eq!(warmed_bindings(), original_bindings);
         assert_eq!(sample(&mut tree, 1000), 1);
         // Encoding the retained image and then abandoning the exact encoder
         // exercises physical custody without counting a queue submission.
@@ -3382,8 +3468,11 @@ mod tests {
             std::sync::Arc::downgrade(image.retained_read.as_ref().unwrap())
         });
         let installed_reads = read.strong_count();
-        let unsubmitted = renderer.draw(Some(iced::Color::WHITE), &target, &viewport);
-        assert_eq!(read.strong_count(), installed_reads + 2);
+        let (mut delayed, observers) = renderer.draw(Some(iced::Color::WHITE), &target, &viewport);
+        let abandoned = renderer.draw(Some(iced::Color::WHITE), &target, &viewport);
+        assert_eq!(read.strong_count(), installed_reads + 4);
+        assert_eq!(warmed_bindings(), original_bindings);
+        drop(original_bindings);
         for enabled in [false, true] {
             crate::integration_control::initialize_reporting(enabled, false);
             // Keep the exact encoded draw alive during pipeline reconstruction
@@ -3422,17 +3511,74 @@ mod tests {
                     .is_none()
             )
         });
-        drop(unsubmitted);
-        assert_eq!(read.strong_count(), installed_reads);
+        drop(abandoned);
+        assert_eq!(read.strong_count(), installed_reads + 2);
         renderer.reset(bounds);
-        let clipped = layout::Node::new(bounds.size()).move_to(Point::new(300.0, 300.0));
+        let rejected: crate::fluent_theme::Element<'_, ()> = iced::widget::shader(Program {
+            placement: Placement::FixedGrid { columns: 3, rows: 3 },
+            ..atlas.clone()
+        }).into();
+        // The first occurrence now needs a different uniform while its previous
+        // grid is still encoded and unsubmitted. Reject the second (640 % 3).
+        paint_widget(&mut renderer, &element, &tree, &left, &bounds);
+        paint_widget(&mut renderer, &rejected, &tree, &right, &bounds);
+        let replaced = renderer.screenshot(&viewport, iced::Color::WHITE);
+        expect_rgb(&replaced, 25, 14, [0; 3]);
+        expect_rgb(&replaced, 70, 46, [255; 3]);
+        assert_eq!(read.strong_count(), installed_reads + 2);
+
+        // Submit the older encoder after the replacement. Its grid line and
+        // interior must still use the exact original GPU-visible uniform bytes.
+        let row_bytes = viewport.physical_width() * 4;
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("deferred workspace encoder row"),
+            size: u64::from(row_bytes),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        delayed.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d { x: 0, y: 14, z: 0 },
+                ..texture.as_image_copy()
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: Default::default(),
+            },
+            wgpu::Extent3d { width: viewport.physical_width(), height: 1, depth_or_array_layers: 1 },
+        );
+        renderer.finish();
+        let submission = queue.submit([delayed.finish()]);
+        observers.submitted();
+        renderer.recall();
+        let row = staging.slice(..);
+        row.map_async(wgpu::MapMode::Read, |result| result.expect("map deferred workspace row"));
+        device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None })
+            .expect("settle deferred workspace encoder");
+        let mapped = row.get_mapped_range();
+        let start_byte = 14 * row_bytes as usize;
+        for (actual, original) in mapped.chunks_exact(4).zip(pixels[start_byte..].chunks_exact(4)) {
+            assert_eq!(actual[..3], original[..3]);
+        }
+        drop(mapped);
+        staging.unmap();
+        assert_eq!(read.strong_count(), installed_reads);
+        assert_eq!(sample(&mut tree, 1500), 2);
+        renderer.reset(bounds);
+        // A clipped second occurrence also leaves the visible first one intact.
+        paint_widget(&mut renderer, &element, &tree, &left, &bounds);
+        paint_widget(&mut renderer, &element, &tree, &clipped, &bounds);
+        let single = renderer.screenshot(&viewport, iced::Color::WHITE);
+        assert_eq!(single, replaced);
+        assert_eq!(sample(&mut tree, 2000), 1);
+        renderer.reset(bounds);
         paint_widget(&mut renderer, &element, &tree, &clipped, &bounds);
         let _ = renderer.screenshot(&viewport, iced::Color::WHITE);
-        assert_eq!(sample(&mut tree, 1500), 0);
+        assert_eq!(sample(&mut tree, 2500), 0);
         renderer.reset(bounds);
         paint_widget(&mut renderer, &element, &tree, &node, &bounds);
         let _ = renderer.screenshot(&viewport, iced::Color::WHITE);
-        assert_eq!(sample(&mut tree, 2000), 1);
+        assert_eq!(sample(&mut tree, 3000), 1);
 
         // Exercise both painter orders in one primitive batch with the real MSAA plot.
         let lower = iced_plot::HLine::new(-0.75);
@@ -3523,13 +3669,13 @@ mod tests {
             assert!(sample_at(35.25, 15.25).is_none());
             measure_iced_encoder(&mut renderer, &device, &queue, format, &viewport);
         }
-        assert!(sample(&mut tree, 2500) > 0);
+        assert!(sample(&mut tree, 3500) > 0);
         renderer.reset(bounds);
         let letterbox = Rectangle::new(Point::new(10.0, 8.0), iced::Size::new(32.0, 6.0));
         renderer.with_layer(letterbox, |renderer| paint_widget(renderer, &element, &tree, &square, &bounds));
         let empty = renderer.screenshot(&viewport, iced::Color::WHITE);
         assert!(empty.chunks_exact(4).all(|rgba| rgba[..3] == [255; 3]));
-        assert_eq!(sample(&mut tree, 3000), 0);
+        assert_eq!(sample(&mut tree, 4000), 0);
         renderer.reset(bounds);
         paint_widget(&mut renderer, &element, &tree, &node, &bounds);
         // Retiring the installed sample leaves zero prepared image draws. The
@@ -3537,7 +3683,7 @@ mod tests {
         retire_samples();
         let pixels = renderer.screenshot(&viewport, iced::Color::WHITE);
         assert_eq!(&pixels[(40 * 128 + 34) * 4..(40 * 128 + 34) * 4 + 3], &[255; 3]);
-        assert_eq!(sample(&mut tree, 3500), 0);
+        assert_eq!(sample(&mut tree, 4500), 0);
         assert_eq!(read.strong_count(), 0);
         assert_eq!(test_releases(), [frame]);
 
@@ -3566,20 +3712,22 @@ mod tests {
         use wgpu::util::DeviceExt as _;
         let source = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]
             .into_iter().flat_map(|color| std::iter::repeat_n(color, 640 * 160)).flatten().collect::<Vec<u8>>();
-        let texture = device.create_texture_with_data(&queue, &wgpu::TextureDescriptor {
+        let row_texture = wgpu::TextureDescriptor {
             label: Some("physical circular gallery rows"),
             size: wgpu::Extent3d { width: 640, height: 480, depth_or_array_layers: 1 },
             mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
-        }, Default::default(), &source);
+        };
+        let texture = device.create_texture_with_data(&queue, &row_texture, Default::default(), &source);
         RENDERER.with_borrow_mut(|owner| {
             let owner = owner.as_mut().unwrap();
             owner.imported.as_mut().unwrap().views[next.slot as usize] = texture.create_view(&Default::default());
         });
         let placement = gallery::placement(&gallery::matching(Some(next)).unwrap().metadata);
         let gallery: crate::fluent_theme::Element<'_, ()> = iced::widget::shader(Program {
-            surface, placement, ..atlas
+            surface, placement, ..atlas.clone()
         }).into();
         renderer.reset(bounds);
         renderer.with_layer(clip, |renderer| {
@@ -3598,9 +3746,160 @@ mod tests {
                 assert_eq!((hit.content_x, hit.content_y), (240.0, source_y));
             }
         }
+
+        let snapshot = model.explore.snapshot.as_mut().unwrap();
+        snapshot.mode = crate::generated::ExploreMode::Detail;
+        snapshot.frame.revision += 1;
+        let detail_frame = FrameReady {
+            slot: 0,
+            content_sequence: snapshot.frame.revision,
+            presentation_revision: next.presentation_revision + 1,
+            ..next
+        };
+        metadata::install_explore(detail_frame, snapshot);
+        let detail_widget = |surface, placement| -> crate::fluent_theme::Element<'static, ()> {
+            iced::widget::shader(Program {
+                surface,
+                placement,
+                role: Role::Viewer,
+                ..atlas.clone()
+            }).into()
+        };
+        // The router has acquired an independently allocated candidate B. Its
+        // copy is submitted but not completed; the colored gallery A is still
+        // the installed fallback. Each widget occurrence uses the same label.
+        let candidate = FrameReady { low: next.low + 1, slot: 1, ..detail_frame };
+        let copied = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("submitted replacement detail"),
+            size: wgpu::Extent3d { depth_or_array_layers: MAILBOX_SLOTS, ..row_texture.size },
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            ..row_texture
+        });
+        let mut copy = device.create_command_encoder(&Default::default());
+        copy.copy_texture_to_texture(
+            texture.as_image_copy(),
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d { z: candidate.slot, ..Default::default() },
+                ..copied.as_image_copy()
+            },
+            texture.size(),
+        );
+        queue.submit([copy.finish()]);
+        metadata::install_explore(candidate, snapshot);
+        assert!(accept_publication(candidate));
+        let requested = metadata::surface(candidate).unwrap();
+        reconcile_completed(requested, &model);
+        let (gallery_read, candidate_read) = RENDERER.with_borrow_mut(|owner| {
+            let owner = owner.as_mut().unwrap();
+            let installed = &owner.imported.as_ref().unwrap().image;
+            let candidate_import = owner.pending.as_mut().unwrap();
+            // Reconciliation acquired B before any widget prepared its bindings.
+            // Install the copy destination in its sole arena owner and replace
+            // both layer views before destroying the unused headless texture.
+            assert!(candidate_import.pixel_trace.iter().all(Option::is_none));
+            let arena = std::sync::Arc::get_mut(candidate_import._arena[0].as_mut().unwrap()).unwrap();
+            let unused = arena.texture.replace(copied.clone()).unwrap();
+            let backing = arena.texture.as_ref().unwrap();
+            candidate_import.views = std::array::from_fn(|slot| {
+                backing.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: slot as u32,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            });
+            unused.destroy();
+            let submitted = candidate_import.image.submitted_draw(requested).unwrap();
+            assert_eq!(installed.completed, Some(next));
+            assert!(!same_allocation(installed.surface, submitted.surface));
+            assert!(!submitted.complete);
+            (
+                std::sync::Arc::downgrade(installed.retained_read.as_ref().unwrap()),
+                std::sync::Arc::downgrade(submitted.read.as_ref().unwrap()),
+            )
+        });
+        let candidate_widget = detail_widget(requested, Placement::Contain);
+        let rejected_gallery = detail_widget(surface, Placement::FixedGrid { columns: 3, rows: 3 });
+        let stale_frame = FrameReady { low: candidate.low + 1, ..candidate };
+        let stale_widget = detail_widget(
+            Surface { low: stale_frame.low, frame: Some(stale_frame), ..requested },
+            Placement::Contain,
+        );
+        let mut first_encoder = None;
+        for (candidate_first, sibling, sibling_bounds, draws_gallery) in [
+            (true, &gallery, &left, true),
+            (false, &gallery, &left, true),
+            (true, &rejected_gallery, &left, false),
+            (true, &gallery, &clipped, false),
+            (true, &stale_widget, &left, false),
+        ] {
+            renderer.reset(bounds);
+            let mut pair = [(&candidate_widget, &right), (sibling, sibling_bounds)];
+            if !candidate_first {
+                pair.reverse();
+            }
+            for (widget, node) in pair {
+                paint_widget(&mut renderer, widget, &tree, node, &bounds);
+            }
+            let pixels = renderer.screenshot(&viewport, iced::Color::WHITE);
+            expect_rgb(&pixels, 11, 13, if draws_gallery { [0, 0, 255] } else { [255; 3] });
+            expect_rgb(&pixels, 70, 46, [255, 0, 0]);
+            let before = (gallery_read.strong_count(), candidate_read.strong_count());
+            let encoded = renderer.draw(Some(iced::Color::WHITE), &target, &viewport);
+            assert_eq!(gallery_read.strong_count(), before.0 + usize::from(draws_gallery));
+            assert_eq!(candidate_read.strong_count(), before.1 + 1);
+            if first_encoder.is_none() {
+                first_encoder = Some(encoded);
+            } else {
+                drop(encoded);
+                assert_eq!((gallery_read.strong_count(), candidate_read.strong_count()), before);
+            }
+        }
+        // Withdraw only B through the same publication and sample owners as
+        // router retirement. A future draw cannot reacquire B from its encoder.
+        retire_publication(candidate);
+        discard_sample(candidate);
+        reconcile_completed(surface, &model);
+        renderer.reset(bounds);
+        paint_widget(&mut renderer, &candidate_widget, &tree, &right, &bounds);
+        paint_widget(&mut renderer, &gallery, &tree, &left, &bounds);
+        let withdrawn = renderer.screenshot(&viewport, iced::Color::WHITE);
+        expect_rgb(&withdrawn, 11, 13, [0, 0, 255]);
+        expect_rgb(&withdrawn, 70, 46, [255; 3]);
+        assert_eq!((gallery_read.strong_count(), candidate_read.strong_count()), (2, 1));
+        let backing_awaits_read = || RETIRED_TEXTURES.with_borrow(|retired| {
+            retired.iter().flatten().any(|entry| entry.surface == requested && entry.texture == copied)
+        });
+        assert!(backing_awaits_read());
+        drop(first_encoder.unwrap());
+        assert!(!backing_awaits_read());
+        assert_eq!((gallery_read.strong_count(), candidate_read.strong_count()), (1, 0));
+        assert_eq!(test_releases().iter().filter(|frame| **frame == candidate).count(), 1);
+        assert!(!test_releases().contains(&next));
+
+        // Paint the retained gallery and the next submitted detail from separate
+        // physical slots of the same arena with the same control label.
+        assert!(accept_publication(detail_frame));
+        authorize_draw(Some(detail_frame));
+        let detail = detail_widget(metadata::surface(detail_frame).unwrap(), Placement::Contain);
+        renderer.reset(bounds);
+        paint_widget(&mut renderer, &gallery, &tree, &left, &bounds);
+        paint_widget(&mut renderer, &detail, &tree, &right, &bounds);
+        let pair = renderer.screenshot(&viewport, iced::Color::WHITE);
+        expect_rgb(&pair, 11, 13, [0, 0, 255]);
+        expect_rgb(&pair, 70, 46, [0; 3]);
+        let pair = renderer.draw(Some(iced::Color::WHITE), &target, &viewport);
+        retire_samples();
+        assert!(has_live_read(next) && has_live_read(detail_frame));
+        drop(pair);
+        assert!(!has_live_read(next) && !has_live_read(detail_frame));
+        retained_view_bindings(&device, surface);
     }
 
-    fn retained_view_bindings(device: &wgpu::Device, surface: Surface) {
+    fn retained_view_bindings(device: &wgpu::Device, mut surface: Surface) {
+        // Independent publication for the direct backing replacement cases.
+        surface.high += 1;
+        surface.frame.as_mut().unwrap().high = surface.high;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("retained binding identity cases"),
             size: wgpu::Extent3d {
@@ -3627,43 +3926,30 @@ mod tests {
             let owner = owner.borrow();
             let owner = owner.as_ref().unwrap();
             let bounds = Rectangle::with_size(iced::Size::new(32.0, 32.0));
-            let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: 64,
-                usage: wgpu::BufferUsages::UNIFORM,
-                mapped_at_creation: false,
-            });
-            let mut draw = PreparedDraw {
+            let make_draw = |bounds, views: &[wgpu::TextureView; 2]| PreparedDraw {
                 surface,
                 requested: surface,
                 bounds,
-                geometry: PlacementGeometry {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 32.0,
-                    height: 32.0,
-                },
+                scale_factor: 1.0,
                 placement: Placement::Contain,
                 gallery: None,
-                bindings: std::array::from_fn(|index| {
-                    bind_group(
-                        device,
-                        &owner.layout,
-                        &owner.sampler,
-                        &uniform,
-                        &views[index],
-                    )
-                }),
-                uniform,
-                views: views.clone(),
-                key: geometry_key(surface, bounds, Placement::Contain, ViewTransform::FIT),
+                bindings: DrawBindings::new(
+                    device,
+                    &owner.queue,
+                    &owner.layout,
+                    &owner.sampler,
+                    views,
+                    geometry_key(surface, bounds, Placement::Contain, ViewTransform::FIT).unwrap(),
+                ),
             };
+            let mut draw = make_draw(bounds, &views);
             assert_ne!(views[0], views[1]); // Distinct fallback layers.
-            let original = draw.bindings.clone();
+            let bindings = &mut draw.bindings;
+            let original = bindings.groups.clone();
             for revision in 0..3 {
                 draw.surface.frame.as_mut().unwrap().presentation_revision += revision;
-                draw.refresh_views(device, &owner.layout, &owner.sampler, &views);
-                assert_eq!(draw.bindings, original); // New publication, same views.
+                bindings.refresh_views(device, &owner.layout, &owner.sampler, &views);
+                assert_eq!(bindings.groups, original); // New publication, same views.
             }
             let replacement = texture.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2),
@@ -3671,34 +3957,25 @@ mod tests {
                 ..Default::default()
             });
             let changed = [replacement.clone(), views[1].clone()];
-            draw.refresh_views(device, &owner.layout, &owner.sampler, &changed);
-            assert_ne!(draw.bindings[0], original[0]); // Same publication, replaced view.
-            assert_eq!(draw.bindings[1], original[1]);
-            assert_eq!(draw.views, changed);
-            let before_alias = draw.bindings.clone();
+            bindings.refresh_views(device, &owner.layout, &owner.sampler, &changed);
+            assert_ne!(bindings.groups[0], original[0]); // Same publication, replaced view.
+            assert_eq!(bindings.groups[1], original[1]);
+            assert_eq!(bindings.views, changed);
+            let before_alias = bindings.groups.clone();
             let aliased = [replacement.clone(), replacement];
-            draw.refresh_views(device, &owner.layout, &owner.sampler, &aliased);
-            assert_eq!(draw.bindings[0], before_alias[0]);
-            assert_ne!(draw.bindings[1], before_alias[1]);
-            assert_eq!(draw.views[0], draw.views[1]);
-            let before_geometry = draw.bindings.clone();
+            bindings.refresh_views(device, &owner.layout, &owner.sampler, &aliased);
+            assert_eq!(bindings.groups[0], before_alias[0]);
+            assert_ne!(bindings.groups[1], before_alias[1]);
+            assert_eq!(bindings.views[0], bindings.views[1]);
+            let before_geometry = bindings.groups.clone();
             draw.bounds.width *= 2.0;
-            draw.key = geometry_key(surface, draw.bounds, Placement::Contain, ViewTransform::FIT);
-            draw.refresh_views(device, &owner.layout, &owner.sampler, &aliased);
-            assert_eq!(draw.bindings, before_geometry);
-            let second = PreparedDraw {
-                surface: draw.surface,
-                requested: draw.requested,
-                bounds: draw.bounds,
-                geometry: draw.geometry,
-                placement: draw.placement,
-                gallery: None,
-                uniform: draw.uniform.clone(),
-                bindings: draw.bindings.clone(),
-                views: draw.views.clone(),
-                key: draw.key,
-            };
-            let mut draws = std::collections::HashMap::from([("first", draw), ("second", second)]);
+            let resized = geometry_key(surface, draw.bounds, Placement::Contain, ViewTransform::FIT).unwrap();
+            bindings.update_geometry(&owner.queue, resized);
+            bindings.refresh_views(device, &owner.layout, &owner.sampler, &aliased);
+            assert_eq!(bindings.groups, before_geometry);
+            let second = make_draw(draw.bounds, &aliased);
+            let second_groups = second.bindings.groups.clone();
+            let mut draws = [Some(draw), None, Some(second)];
             let mut direct = surface;
             let frame = direct.frame.as_mut().unwrap();
             frame.direct_sampling = true;
@@ -3737,9 +4014,26 @@ mod tests {
                 &imported,
                 unchanged,
             );
-            assert!(draws.values().all(|draw| draw.bindings == before_geometry));
+            assert_eq!(draws[0].as_ref().unwrap().bindings.groups, before_geometry);
+            assert_eq!(draws[2].as_ref().unwrap().bindings.groups, second_groups);
             let fallback = imported.ensure_source(device, &owner.queue, surface);
             assert!(!fallback.changed && fallback.retired.is_none());
+
+            let incumbent = direct.frame.unwrap();
+            assert!(accept_publication(incumbent));
+            imported.image.retained_read = Some(SampleRead::acquire(incumbent).unwrap());
+            imported.image.completed = Some(incumbent);
+            let stale = Surface {
+                frame: Some(FrameReady {
+                    source_high: incumbent.source_high + 1,
+                    presentation_revision: incumbent.presentation_revision - 1,
+                    ..incumbent
+                }),
+                ..direct
+            };
+            let denied = imported.ensure_source(device, &owner.queue, stale);
+            assert!(!denied.changed && denied.retired.is_none());
+            assert_eq!(imported.views, views);
 
             let mut incoming = direct;
             incoming.frame.as_mut().unwrap().slot = 1;
@@ -3754,7 +4048,7 @@ mod tests {
                 &imported,
                 inserted,
             );
-            assert!(draws.values().all(|draw| draw.views == imported.views));
+            assert!(draws.iter().flatten().all(|draw| draw.bindings.views == imported.views));
             let predecessor = std::sync::Arc::downgrade(imported._arena[1].as_ref().unwrap());
             incoming.frame.as_mut().unwrap().source_high = direct.frame.unwrap().source_high;
             let alias = imported.ensure_source(device, &owner.queue, incoming);
@@ -3768,7 +4062,7 @@ mod tests {
                 &imported,
                 alias,
             );
-            assert!(draws.values().all(|draw| draw.views == imported.views));
+            assert!(draws.iter().flatten().all(|draw| draw.bindings.views == imported.views));
             assert_eq!(imported.views[0], imported.views[1]);
             assert!(predecessor.upgrade().is_none());
             let repeated = imported.ensure_source(device, &owner.queue, incoming);
@@ -3784,7 +4078,7 @@ mod tests {
                 &imported,
                 replaced,
             );
-            assert!(draws.values().all(|draw| draw.views == imported.views));
+            assert!(draws.iter().flatten().all(|draw| draw.bindings.views == imported.views));
             // Comparison views and bindings drop before their imported backing.
             drop(draws);
             drop(imported);

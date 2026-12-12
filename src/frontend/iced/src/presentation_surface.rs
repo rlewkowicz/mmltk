@@ -106,9 +106,12 @@ impl Surface {
     }
 
     fn display_extent(self) -> (u32, u32) {
-        self.display_extent
-            .filter(|(w, h)| *w != 0 && *h != 0)
+        self.display_aspect()
             .unwrap_or_else(|| self.content_extent())
+    }
+
+    fn display_aspect(self) -> Option<(u32, u32)> {
+        self.display_extent.filter(|(w, h)| *w != 0 && *h != 0)
     }
 
     pub(crate) fn configure_original(
@@ -217,6 +220,7 @@ impl<Message> shader::Program<Message> for Program<Message> {
         _bounds: Rectangle,
     ) -> Self::Primitive {
         Primitive {
+            prepared_slot: Primitive::UNPREPARED.into(),
             submission: state
                 .fps
                 .as_ref()
