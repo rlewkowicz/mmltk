@@ -18,6 +18,7 @@ void bind_memory_node(int node);
 [[nodiscard]] int bound_memory_node(const MemoryPolicy&);
 [[nodiscard]] std::size_t host_page_size();
 [[nodiscard]] std::size_t page_rounded_bytes(std::size_t);
+void verify_locked_numa_pages(void* address, std::size_t bytes, int node);
 // No allocator-cache pages: each extent is anonymous, bound before prefault,
 // and verified before publication. Growth is transactional and high-water.
 class NumaMemory final {
@@ -37,6 +38,7 @@ public:
  }
  void reset() noexcept;
  void verify() const;
+ void lock_pages();
  [[nodiscard]] void* data() const noexcept { return data_; }
  [[nodiscard]] std::size_t capacity_bytes() const noexcept { return bytes_; }
  [[nodiscard]] int node() const noexcept { return node_; }

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <tuple>
 #include "src/frameworks/reflection/reflection_metadata.h"
 
 namespace mmltk::backend::media::live::performance {
@@ -131,6 +132,15 @@ struct LiveMeasurement final {
  [[nodiscard]] static Window* active() noexcept;
 };
 
+// Independent extension leaves the immutable v2 mapping byte-for-byte usable.
+// A sample joins userspace DQBUF to acquisition of that exact V4L2 lease.
+struct CaptureNotificationMeasurement final {
+ static constexpr std::uint64_t signature = 0x4d4d4c544b434e01ULL;
+ std::uint64_t version = signature;
+ std::array<LiveMeasurement::Samples, std::tuple_size_v<decltype(LiveMeasurement::windows)>> windows;
+ [[nodiscard]] static CaptureNotificationMeasurement* configured() noexcept;
+ void observe(std::uint64_t dequeue_ns) noexcept;
+};
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free && std::atomic<std::uint32_t>::is_always_lock_free &&
               std::atomic<unsigned>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
 // ABI of the v2 file shared with immutable packages. The dense ordinals above

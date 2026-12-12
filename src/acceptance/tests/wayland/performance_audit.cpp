@@ -3,6 +3,9 @@
 #include "src/test_support/sample_quantiles.h"
 #include "src/common/io/scoped_fd.h"
 #include "src/common/system/time_utils.h"
+#include "src/common/system/cpu_partition.h"
+#include "src/common/system/cpu_affinity.h"
+#include <sched.h>
 #include "src/frameworks/process/subprocess_utils.h"
 #include <chrono>
 #include <charconv>
@@ -13,7 +16,9 @@
 #include <array>
 #include <algorithm>
 #include <sstream>
+#include <set>
 #include <vector>
+#include <limits>
 #include <string>
 #include <fcntl.h>
 #include <linux/videodev2.h>
@@ -33,8 +38,14 @@ template<class T> std::optional<T> integer(std::string_view text) {
  if (error != std::errc{} || end != text.data() + text.size()) return {};
  return value;
 }
+std::filesystem::path observed_cgroup(int tid) {
+ try { return common::system::unified_cgroup(tid); }
+ catch (const std::exception&) { return {}; }
+}
 std::uint64_t cgroup_cpu_us() {
- std::ifstream input("/sys/fs/cgroup/cpu.stat");
+ const auto cgroup=observed_cgroup(::gettid());
+ if (cgroup.empty()) return 0;
+ std::ifstream input(cgroup / "cpu.stat");
  std::string key;
  std::uint64_t value{};
  while (input >> key >> value) if (key == "usage_usec") return value;
@@ -190,11 +201,12 @@ nlohmann::json PerformanceAudit::camera_mode(const char* path) {
 nlohmann::json PerformanceAudit::platform(int host_pid) {
  namespace fs = std::filesystem;
  auto line = [](const fs::path& path) -> nlohmann::json {
+  if (!path.is_absolute()) return nullptr;
   std::ifstream file(path);
   std::string text;
   return std::getline(file, text) ? nlohmann::json(text) : nlohmann::json(nullptr);
  };
- const fs::path cpus = "/sys/devices/system/cpu", cgroup = "/sys/fs/cgroup";
+ const fs::path cpus = "/sys/devices/system/cpu", cgroup = observed_cgroup(host_pid);
  auto command = [](std::string program, std::vector<std::string> arguments) -> nlohmann::json {
   namespace child = frameworks::process;
   const child::ArgvBuffer args{arguments};
@@ -235,11 +247,119 @@ nlohmann::json PerformanceAudit::platform(int host_pid) {
   {"cpuset_effective",line(cgroup / "cpuset.cpus.effective")},{"cpuset_partition",line(cgroup / "cpuset.cpus.partition")},
   {"p_core_mask",line("/sys/bus/event_source/devices/cpu_core/cpus")},{"gpu",gpu("uuid,driver_version,power.limit,clocks.max.graphics,clocks.max.memory")}};
  if (const char* camera = std::getenv("MMLTK_LIVE_CAMERA_PATH"); camera && *camera) policy["camera"] = camera_mode(camera);
+ const bool observe_controls=std::getenv("MMLTK_CAPTURE_RT_COMPARE")!=nullptr;
+ auto observe=[&](const fs::path& path) {
+  std::error_code error;
+  const auto canonical=fs::canonical(path,error);
+  if(!error) policy["capture_controls"][canonical.string()]=line(canonical);
+ };
+ nlohmann::json controller=nullptr;
+ if(observe_controls) {
+  policy["capture_controls"]=nlohmann::json::object();
+  for(const auto& item:fs::directory_iterator("/proc/irq")) observe(item.path()/"smp_affinity_list");
+  if(policy.contains("camera") && policy.at("camera").at("usb_path").is_string()) {
+   const auto name=policy.at("camera").at("usb_path").get<std::string>();
+   std::error_code error;
+   const auto usb=fs::canonical(fs::path("/sys/bus/usb/devices")/name,error);
+   if(!error && !name.empty()) {
+    observe(usb/"power/control");
+    for(auto parent=usb;parent!=parent.root_path();parent=parent.parent_path()) {
+     if(fs::canonical(parent/"driver",error).filename()!="xhci_hcd" || error) continue;
+     std::vector<std::string> irqs;
+     if(fs::is_directory(parent/"msi_irqs")) for(const auto& file:fs::directory_iterator(parent/"msi_irqs")) irqs.push_back(file.path().filename().string());
+     else if(auto irq=line(parent/"irq");irq.is_string()) irqs.push_back(irq.get<std::string>());
+     std::ranges::sort(irqs);
+     controller={{"pci",parent.filename().string()},{"irqs",irqs},{"usb",name}};
+     break;
+    }
+   }
+  }
+  policy["capture_controller"]=controller;
+ }
  for (const auto& entry : fs::directory_iterator(cpus)) {
   const auto id = entry.path().filename().string();
   if (!id.starts_with("cpu") || id.size() < 4 || id.find_first_not_of("0123456789", 3) != std::string::npos) continue;
+  if(observe_controls) {
+   observe(entry.path()/"cpufreq/scaling_governor");observe(entry.path()/"cpufreq/energy_performance_preference");
+   const auto idle=entry.path()/"cpuidle";
+   if(fs::is_directory(idle)) for(const auto& state:fs::directory_iterator(idle)) observe(state.path()/"disable");
+  }
   policy["cpus"][id] = {{"core",line(entry.path() / "topology/core_id")},{"package",line(entry.path() / "topology/physical_package_id")},
                       {"siblings",line(entry.path() / "topology/thread_siblings_list")},{"governor",line(entry.path() / "cpufreq/scaling_governor")}};
+  if(observe_controls && fs::exists(entry.path()/"cpufreq/scaling_governor")) policy["cpus"][id]["governor_control"]=fs::canonical(entry.path()/"cpufreq/scaling_governor").string();
+ }
+ nlohmann::json scheduling{{"mode","ordinary-event-driven"},{"verified",false},{"all_four_active",false},{"active_workers",nlohmann::json::array()}};
+ const char* directory=std::getenv(common::system::capture_evidence_variable);
+ if (common::system::capture_partition_requested()) {
+  if (!directory) throw std::runtime_error("isolated run has no supervisor evidence");
+  std::ifstream evidence(fs::path(directory)/"observed.json");
+  evidence >> scheduling;
+  const fs::path partition=scheduling.at("partition").get<std::string>();
+  const auto reserved=scheduling.at("reserved").get<std::vector<int>>();
+  const auto cpus_at=[&](const char* file){return common::system::parse_cpu_list(common::system::read_kernel_value(partition/file));};
+  const auto assigned=scheduling.at("worker_cpus").get<std::array<int,4>>();
+  std::set<int> tids,roles;
+  bool valid=common::system::read_kernel_value(partition/"cpuset.cpus.partition")=="isolated" &&
+    cpus_at("cpuset.cpus.effective")==reserved && cpus_at("cpuset.cpus.exclusive.effective")==reserved;
+  for (const auto& worker:scheduling.at("active_workers")) {
+   const int tid=worker.at("tid"), role=worker.at("role"), cpu=worker.at("cpu");
+   sched_param params{};
+   valid &= role>=0 && role<4 && assigned.at(static_cast<std::size_t>(role))==cpu &&
+    worker.at("pid")==host_pid && fs::exists((fs::path("/proc")/std::to_string(host_pid)/"task")/std::to_string(tid)) &&
+    common::system::unified_cgroup(tid)==partition && tids.insert(tid).second && roles.insert(role).second &&
+    ::sched_getscheduler(tid)==SCHED_RR && ::sched_getparam(tid,&params)==0 && params.sched_priority==worker.at("priority");
+   std::ifstream status(fs::path("/proc")/std::to_string(tid)/"status");
+   bool mask=false;
+   for (std::string field; std::getline(status,field);) if (field.starts_with("Cpus_allowed_list:"))
+    mask=common::system::parse_cpu_list(field.substr(field.find(':')+1))==std::vector<int>{cpu};
+   valid &= mask;
+  }
+  std::istringstream members(common::system::read_kernel_value(partition/"cgroup.threads"));
+  std::set<int> observed; int tid{};
+  while (members>>tid) observed.insert(tid);
+  scheduling["verified"]=valid && observed==tids && roles.contains(0);
+  scheduling["all_four_active"]=scheduling.at("verified")==true && roles.size()==4;
+  scheduling["controller_observed"]=controller;
+  scheduling["irq_route_verified"]=controller.is_object() && scheduling.at("host").contains("controller") &&
+    controller.at("pci")==scheduling.at("host").at("controller") && controller.at("usb")==scheduling.at("host").at("usb_device") &&
+    !controller.at("irqs").empty() && controller.at("irqs").size()==scheduling.at("host").at("xhci_irqs").size();
+  scheduling["xhci_interrupts"]=nlohmann::json::object();
+  if (scheduling.at("host").contains("xhci_irqs")) for (const auto& [key,affinity]:scheduling.at("host").at("xhci_irqs").items()) {
+   const auto irq=fs::path("/sys/kernel/irq")/key;
+   auto& observation=scheduling["xhci_interrupts"][key];
+   observation["actions"]=line(irq/"actions");
+   observation["effective_cpus"]=line(fs::path("/proc/irq")/key/"effective_affinity_list");
+   const auto& mask=observation.at("effective_cpus");
+   if(!controller.is_object() || !std::ranges::contains(controller.at("irqs"),key) || !mask.is_string() ||
+      !common::system::capture_irq_route_matches(reserved,affinity.get<std::string>(),mask.get<std::string>())) scheduling["irq_route_verified"]=false;
+   observation["count"]=nullptr;
+   if (auto counts=line(irq/"per_cpu_count"); counts.is_string()) {
+    auto text=counts.get<std::string>(); std::ranges::replace(text,',',' ');
+    std::istringstream values(text);
+    std::uint64_t value{},total{};std::size_t columns{};
+    while(values>>value) {if(value>std::numeric_limits<std::uint64_t>::max()-total) break;total+=value;++columns;}
+    if(columns && values.eof()) observation["count"]=total;
+   }
+  }
+ }
+ nlohmann::json kernel_contexts=nlohmann::json::array(),cpu_conditions=nlohmann::json::object();
+ if (directory && scheduling.at("host").contains("xhci_irqs")) {
+  for (const auto& item:fs::directory_iterator("/host/proc",fs::directory_options::skip_permission_denied)) {
+   const auto pid=item.path().filename().string();
+   if (pid.empty() || pid.find_first_not_of("0123456789")!=pid.npos) continue;
+   const auto observed=line(item.path()/"comm");
+   if (!observed.is_string()) continue;
+   const auto name=observed.get<std::string>();
+   bool controller=false;
+   for (const auto& [irq,mask]:scheduling.at("host").at("xhci_irqs").items()) controller |= name.starts_with("irq/"+irq+"-");
+   const bool uvc=name.starts_with("kworker") && name.find("uvcvideo")!=name.npos;
+   if (controller || uvc) kernel_contexts.push_back({{"host_tid",pid},{"name",name},{"stat",line(item.path()/"stat")},
+     {"scope",controller?"selected controller IRQ thread":"UVC workqueue worker; device attribution unavailable"}});
+  }
+  for (int cpu:scheduling.at("reserved")) {
+   const auto dir=cpus/("cpu"+std::to_string(cpu));
+   cpu_conditions[std::to_string(cpu)]={{"reported_khz",line(dir/"cpufreq/scaling_cur_freq")},{"core_throttles",line(dir/"thermal_throttle/core_throttle_count")}};
+  }
  }
  nlohmann::json workers = nlohmann::json::array();
  const auto threads = fs::path("/proc") / std::to_string(host_pid) / "task";
@@ -256,10 +376,26 @@ nlohmann::json PerformanceAudit::platform(int host_pid) {
   std::ifstream status(entry.path() / "status");
   std::string mask;
   while (std::getline(status, mask) && !mask.starts_with("Cpus_allowed_list:")) {}
+  const auto name=value.substr(begin+1,end-begin-1);
+  if (!directory && (name=="capture" || name=="live-ingress")) {
+   const auto group=observed_cgroup(std::stoi(entry.path().filename().string()));
+   scheduling["active_workers"].push_back({{"name",name},{"tid",entry.path().filename().string()},{"start_ticks",fields[19]},{"allowed",mask},{"policy",fields[38]},
+    {"priority",fields[37]},{"partition",line(group/"cpuset.cpus.partition")},{"effective",line(group/"cpuset.cpus.effective")}});
+  }
   workers.push_back({{"tid",entry.path().filename().string()},{"name",value.substr(begin + 1, end - begin - 1)},{"cpus_allowed",mask},
    {"start_ticks",fields[19]}, {"user_ticks",fields[11]},{"system_ticks",fields[12]},{"last_cpu",fields[36]},{"rt_priority",fields[37]},{"policy",fields[38]}});
  }
- return {{"clock_policy",std::move(policy)},{"threads",std::move(workers)},{"ticks_per_second",::sysconf(_SC_CLK_TCK)},
+ if(!common::system::capture_partition_requested()) {
+  auto& roles=scheduling["active_workers"];
+  std::ranges::sort(roles.get_ref<nlohmann::json::array_t&>(),[](const auto& a,const auto& b){return a.at("name")<b.at("name");});
+  scheduling["verified"]=std::ranges::count_if(roles,[](const auto& worker){
+   return worker.at("name")=="capture" && worker.at("policy")==std::to_string(SCHED_RR) && worker.at("priority")=="10" &&
+     !worker.at("allowed").template get<std::string>().empty() && worker.at("effective").is_string() && worker.at("partition").is_string() && worker.at("partition")!="isolated";
+  })==1;
+ }
+ return {{"clock_policy",std::move(policy)},{"capture_scheduling",std::move(scheduling)},
+  {"kernel_contexts",std::move(kernel_contexts)},{"cpu_conditions",std::move(cpu_conditions)},
+  {"gpu_clock_reasons",gpu("uuid,clocks_event_reasons.active")},{"gpu_configured_clocks",gpu("pci.bus_id,persistence_mode,clocks.applications.memory,clocks.applications.graphics")},{"threads",std::move(workers)},{"ticks_per_second",::sysconf(_SC_CLK_TCK)},
   {"observed_ns",common::system::steady_clock_now_ns()},{"gpu_conditions",gpu("uuid,pstate,clocks.current.graphics,clocks.current.memory,temperature.gpu,power.draw")}};
 }
 nlohmann::json PerformanceAudit::common(const nlohmann::json& before, const nlohmann::json& after) {
@@ -300,14 +436,20 @@ nlohmann::json PerformanceAudit::common(const nlohmann::json& before, const nloh
  }
  return result;
 }
-PerformanceAudit::PerformanceAudit(const std::filesystem::path& path) {
+namespace {
+template<class Mapping> Mapping* create_measurement(const std::filesystem::path& path) {
  common::io::ScopedFd file{::open(path.c_str(), O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600)};
- if (file.get() < 0 || ::ftruncate(file.get(), sizeof(Measurement))) throw std::runtime_error("Cannot create Live measurement file");
- void* data = ::mmap(nullptr, sizeof(Measurement), PROT_READ | PROT_WRITE, MAP_SHARED, file.get(), 0);
+ if (file.get() < 0 || ::ftruncate(file.get(), sizeof(Mapping))) throw std::runtime_error("Cannot create Live measurement file");
+ void* data = ::mmap(nullptr, sizeof(Mapping), PROT_READ | PROT_WRITE, MAP_SHARED, file.get(), 0);
  if (data == MAP_FAILED) throw std::runtime_error("Cannot map Live measurement file");
- shared_ = std::construct_at(static_cast<Measurement*>(data));
+ return std::construct_at(static_cast<Mapping*>(data));
 }
-PerformanceAudit::~PerformanceAudit() { ::munmap(shared_, sizeof(Measurement)); }
+}
+PerformanceAudit::PerformanceAudit(const std::filesystem::path& path) : shared_(create_measurement<Measurement>(path)) {
+ try { capture_ = create_measurement<backend::media::live::performance::CaptureNotificationMeasurement>(path.string()+".capture"); }
+ catch (...) { ::munmap(shared_,sizeof(Measurement)); throw; }
+}
+PerformanceAudit::~PerformanceAudit() { ::munmap(capture_,sizeof(*capture_)); ::munmap(shared_, sizeof(Measurement)); }
 bool PerformanceAudit::attached() const { return shared_->attached.load(std::memory_order_acquire); }
 void PerformanceAudit::arm(std::string_view label, bool instrumented, std::uint64_t begin_ns, std::uint64_t end_ns) {
  if (index_ >= shared_->windows.size()) throw std::logic_error("Live measurement window limit exceeded");
@@ -341,6 +483,7 @@ void PerformanceAudit::end(std::optional<std::uint64_t> produced, std::optional<
 nlohmann::json PerformanceAudit::duration_summary_ns(std::span<std::uint64_t> samples, std::uint64_t period_ns) {
  std::ranges::sort(samples);
  nlohmann::json summary{{"count", samples.size()}};
+ if (!samples.empty()) summary["maximum_observed_ns"]=samples.back();
  for (const auto& [p, value] : testsupport::sample_quantiles(samples))
   if (value) summary["p" + std::to_string(p) + "_ns"] = *value;
  if (period_ns && !samples.empty()) summary["older_than_period"] = samples.end() - std::ranges::upper_bound(samples, period_ns);
@@ -375,6 +518,19 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
    summary["overflow"] = false;
   });
   w.counters.for_each([&](auto metric, const auto& counter) { probe[metric.name] = counter.load(); });
+  const auto& notifications = capture_->windows.at(i);
+  const auto count = notifications.count.load();
+  auto& summary = probe["v4l2_dequeue_to_exact_ingress_acquisition"];
+  if (!count) summary = {{"count",0},{"unavailable","no matching dequeue and acquisition samples"}};
+  else if (count > notifications.ns.size()) summary = {{"overflow",true},{"count",count}};
+  else {
+   std::vector<std::uint64_t> values(notifications.ns.begin(), notifications.ns.begin()+count);
+   summary = duration_summary_ns(values,period);
+   summary["deadline_misses"] = summary.at("older_than_period");
+   summary["threshold_ns"] = period;
+   summary["overflow"] = false;
+   summary["scope"] = "Userspace dequeue to acquisition of the same frame; deadline is one negotiated delivery period";
+  }
   auto& copies = probe["copies"];
   w.copies.for_each([&](auto metric, const Measurement::Rectangles& copied) {
    copies[metric.name] = {{"bytes", copied.bytes.load()}, {"rectangles", copied.count.load()}};

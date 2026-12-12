@@ -17,8 +17,9 @@ struct CaptureConfig final : LiveVideoSourceOptions {
  int cuda_device_index = 0;
  CaptureDeviceApi device_api{};
  std::optional<mmltk::frameworks::gpu::DeviceExecution> execution;
- // The capture owner and Live upload worker share this admitted physical core.
- std::vector<int> pipeline_cpus;
+ // Ordinary event-driven V4L2 keeps its capture/upload affinity. In supervised
+ // mode the upload worker stays on housekeeping CPUs.
+ std::vector<int> ordinary_pipeline_cpus;
  SourceArrivalListener arrival;
 };
 enum class CaptureStopKind : std::uint8_t {

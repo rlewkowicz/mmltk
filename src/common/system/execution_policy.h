@@ -45,6 +45,18 @@ private:
  struct Impl;
  std::unique_ptr<Impl> impl_;
 };
+// Locks the calling worker's existing pthread stack after memory policy admission.
+class LockedWorkerStack final {
+public:
+ explicit LockedWorkerStack(int numa_node);
+ ~LockedWorkerStack();
+ LockedWorkerStack(const LockedWorkerStack&) = delete;
+ LockedWorkerStack& operator=(const LockedWorkerStack&) = delete;
+ [[nodiscard]] std::size_t bytes() const noexcept { return bytes_; }
+private:
+ void* base_{};
+ std::size_t bytes_{};
+};
 class ScopedExecutionPolicy final {
 public:
  explicit ScopedExecutionPolicy(const ExecutionPolicyRequest&);

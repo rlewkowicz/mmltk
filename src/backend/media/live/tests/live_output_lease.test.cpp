@@ -7,6 +7,9 @@
 #include "src/backend/data/compiled/compiled_format.h"
 #include "src/backend/media/live/live_training_sample.h"
 #include "src/common/system/cpu_affinity.h"
+#include "src/common/system/cpu_partition.h"
+#include "src/common/system/numa_memory.h"
+#include <latch>
 #include "src/common/system/execution_policy.h"
 #include <nlohmann/json.hpp>
 #include <filesystem>
@@ -49,6 +52,9 @@
 #include <sched.h>
 #include <pthread.h>
 #include <sys/ioctl.h>
+#include <sys/file.h>
+#include <fcntl.h>
+#include "src/common/io/scoped_fd.h"
 #include <cstdlib>
 #include <new>
 #include <limits>
@@ -2401,6 +2407,48 @@ TEST_CASE("A finite camera frame displays the whole source at receiver capacity"
  std::move(preview).Complete();
  CHECK(plane.stop().ok());
 }
+// The physical fixture exercises the writer admission contract using disjoint
+// channels of an actual completed GPU read. Production V4L2 owns readiness only.
+void check_capture_worker_admission(int fd, const gpu::DeviceExecution& execution, const LiveCompositeOutputLease& frame) {
+ namespace sys=mmltk::common::system;
+ std::array<std::uint8_t,4*32> pixels{};
+ REQUIRE(cudaMemcpy(pixels.data(),reinterpret_cast<const void*>(frame.view().clean),pixels.size(),cudaMemcpyDeviceToHost)==cudaSuccess);
+ std::latch installed(3);
+ std::atomic_bool release{};
+ constexpr std::array roles{sys::CaptureWorkerRole::Writer0,sys::CaptureWorkerRole::Writer1,sys::CaptureWorkerRole::Writer2};
+ std::array<std::future<std::uint64_t>,3> workers;
+ testsupport::ScopedTestCleanup wake([&]{release.store(true);release.notify_all();});
+ for (std::size_t channel=0;channel<roles.size();++channel) {
+  workers[channel]=std::async(std::launch::async,[&,channel] {
+   bool reported=false;
+   try {
+    sys::CaptureWorkerPlacement worker(roles[channel],execution.placement.numa_node,fd,execution.pci_identity);
+    sys::NumaMemory range(execution.placement.numa_node,sys::NumaMemory::Lock::Pages);
+    auto storage=range.ensure_storage(pixels.size()/4);
+    for (std::size_t i=0;i<pixels.size()/4;++i) storage[i]=static_cast<std::byte>(pixels[4*i+channel]);
+    worker.ready(storage.size());
+    installed.count_down();
+    reported=true;
+    release.wait(false);
+    std::uint64_t sum{};
+    for (std::size_t i=0;i<pixels.size()/4;++i) sum+=std::to_integer<unsigned>(storage[i]);
+    return sum;
+   } catch (...) { if (!reported) installed.count_down(); throw; }
+  });
+ }
+ installed.wait();
+ const auto directory=std::getenv(sys::capture_evidence_variable);
+ REQUIRE(directory!=nullptr);
+ const auto facts=nlohmann::json::parse(std::ifstream(std::filesystem::path(directory)/"observed.json"));
+ CHECK(facts.at("all_four_active")==true);
+ CHECK(facts.at("active_workers").size()==4);
+ release.store(true); release.notify_all();
+ for (std::size_t channel=0;channel<roles.size();++channel) {
+  std::uint64_t expected{};
+  for (std::size_t i=channel;i<pixels.size();i+=4) expected+=pixels[i];
+  REQUIRE(workers[channel].get()==expected);
+ }
+}
 TEST_CASE("Live hardware camera delivers 1080p120 BGR through restart", "[.hardware][live][cuda][camera]") {
  const auto* path = std::getenv("MMLTK_LIVE_CAMERA_PATH");
  if (!path || !*path) SKIP("Set MMLTK_LIVE_CAMERA_PATH to an idle BGR 1080p120 capture device");
@@ -2414,6 +2462,7 @@ TEST_CASE("Live hardware camera delivers 1080p120 BGR through restart", "[.hardw
  config.capture.rate_cap = {120, 1};
  const char* metadata_output = std::getenv("MMLTK_CAMERA_UVCH_OUTPUT");
  struct Driver {
+  std::atomic<int> fd{-1};
   std::atomic<std::uint32_t> format{};
   std::array<test_support::UvcMetadata::CaptureRecord, 1024> video{};
   std::size_t count{}, overflow{};
@@ -2422,6 +2471,7 @@ TEST_CASE("Live hardware camera delivers 1080p120 BGR through restart", "[.hardw
  driver.correlate = metadata_output && *metadata_output;
  config.capture.device_api = {&driver, [](void* context, int fd, unsigned long op, void* arg) noexcept {
   auto& state = *static_cast<Driver*>(context);
+  state.fd.store(fd);
   int result;
   do { result = ::ioctl(fd, op, arg); } while (result < 0 && errno == EINTR);
   if (!result && op == VIDIOC_S_FMT) state.format = static_cast<v4l2_format*>(arg)->fmt.pix.pixelformat;
@@ -2454,9 +2504,17 @@ TEST_CASE("Live hardware camera delivers 1080p120 BGR through restart", "[.hardw
   CHECK(plane.capture_facts().pixel_format == "BGR3");
   CHECK(plane.capture_facts().source_extent == VisualExtent{1920, 1080});
   CHECK(plane.capture_facts().cadence.negotiated == capture::SourceRate{120, 1});
+  if (common::system::capture_partition_requested()) {
+   const auto execution=gpu::resolve_device_execution(config.capture.cuda_device_index, common::system::NumaTopology::Capture());
+   check_capture_worker_admission(driver.fd.load(),execution,frame);
+  }
   std::move(frame).Complete();
   if (driver.correlate && !evidence.contains("unavailable")) evidence = metadata.read();
   REQUIRE(plane.stop().ok());
+  if (common::system::capture_partition_requested()) {
+   const auto root=std::filesystem::path(std::getenv(common::system::capture_evidence_variable));
+   CHECK(nlohmann::json::parse(std::ifstream(root/"observed.json")).at("active_workers").empty());
+  }
   if (driver.correlate) {
    test_support::UvcMetadata::correlate(evidence, std::span(driver.video).first(driver.count), driver.overflow, run);
    correlation.push_back(std::move(evidence));
@@ -4651,6 +4709,52 @@ TEST_CASE("Bad completed model classes fall back to raw and replacement analyzes
  std::move(analyzed).Complete();
  std::move(raw).Complete();
  CHECK(plane.stop().ok());
+}
+TEST_CASE("Capture closes its streaming file before releasing USERPTR storage on device failure", "[live][cuda][planes]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const auto fail=GENERATE(static_cast<unsigned long>(VIDIOC_QBUF),static_cast<unsigned long>(VIDIOC_STREAMON),static_cast<unsigned long>(VIDIOC_STREAMOFF));
+ testsupport::ScopedTempDir directory("capture-last-close");
+ test_support::LiveCaptureFixture fixture(directory.path()/"capture.fifo",1);
+ mmltk::common::io::ScopedFd witness(::open(fixture.path().c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC));
+ REQUIRE(witness.get()>=0);
+ struct Device {
+  capture::CaptureDeviceApi api;
+  unsigned long fail;
+  int witness;
+  unsigned queued{},released{};
+  bool early=false;
+ } device{fixture.api(),fail,witness.get()};
+ StartupOwner owner;
+ auto config=owner.Configuration(&fixture).capture;
+ config.device_api={&device,[](void* state,int fd,unsigned long op,void* arg) noexcept {
+  auto& d=*static_cast<Device*>(state);
+  if (op==VIDIOC_QUERYCAP && ::flock(fd,LOCK_EX|LOCK_NB)<0) return -1;
+  if (op==d.fail && (op!=VIDIOC_QBUF || d.queued==1)) {errno=ENODEV;return -1;}
+  const int result=d.api.ioctl(d.api.context,fd,op,arg);
+  if (!result && op==VIDIOC_QBUF) ++d.queued;
+  return result;
+ },[](void* state,std::uint32_t) noexcept {
+  auto& d=*static_cast<Device*>(state);
+  if (::flock(d.witness,LOCK_EX|LOCK_NB)<0) d.early=true;
+  ++d.released;
+ }};
+ testsupport::TestNotification changed;
+ capture::CaptureSession camera(config);
+ camera.set_state_listener([&]{testsupport::TestNotification::Notify(&changed);});
+ const auto start=camera.start();
+ REQUIRE(start.running());
+ if (fail==VIDIOC_STREAMOFF) {
+  REQUIRE(changed.Wait([&]{return camera.running();},std::chrono::seconds(10)));
+  REQUIRE(camera.request_stop(start.identity).ok());
+ }
+ std::shared_ptr<const capture::CaptureStopTerminal> terminal;
+ REQUIRE(changed.Wait([&]{return bool(terminal=camera.try_take_stop_terminal());},std::chrono::seconds(10)));
+ CHECK_FALSE(terminal->status.ok());
+ CHECK(terminal->status.message.find(fail==VIDIOC_QBUF?"VIDIOC_QBUF":fail==VIDIOC_STREAMON?"VIDIOC_STREAMON":"VIDIOC_STREAMOFF")!=std::string::npos);
+ CHECK(device.queued>0);
+ CHECK_FALSE(device.early);
+ CHECK(device.released==config.v4l2_buffer_count);
+ CHECK(camera.finalize_stop(terminal).ok());
 }
 TEST_CASE("Unproved camera upload retains its USERPTR and accepts a detached callback after shutdown", "[live][cuda][planes]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");

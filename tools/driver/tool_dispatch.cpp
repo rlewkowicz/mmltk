@@ -9,6 +9,7 @@ import mmltk.tools.check_cargo_dupes;
 import mmltk.tools.check_toolchain_invariants;
 import mmltk.tools.collect_time_traces;
 import mmltk.tools.configure_cmake_graph;
+import mmltk.tools.capture_isolation;
 import mmltk.tools.diagnose_benchmark_image;
 import mmltk.tools.diagnose_dataset_io;
 import mmltk.tools.diagnose_gpu_environment;
@@ -45,6 +46,8 @@ constexpr auto implementation() {
   return &mmltk_tool_check_toolchain_invariants;
  else if constexpr (Selected == Command::collect_time_traces)
   return &mmltk_tool_collect_time_traces;
+ else if constexpr (Selected == Command::capture_isolation)
+  return &mmltk_tool_capture_isolation;
  else if constexpr (Selected == Command::configure_cmake_graph)
   return &mmltk_tool_configure_cmake_graph;
  else if constexpr (Selected == Command::diagnose_benchmark_image)

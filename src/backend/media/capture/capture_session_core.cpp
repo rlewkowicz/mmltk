@@ -5,6 +5,7 @@
 #include "src/frameworks/gpu/cuda/device_execution.h"
 #include "src/common/system/numa_memory.h"
 #include "src/common/system/execution_policy.h"
+#include "src/common/system/cpu_partition.h"
 #include <cuda_runtime_api.h>
 #include <linux/videodev2.h>
 #include <sys/eventfd.h>
@@ -106,7 +107,10 @@ void CaptureSession::Impl::cancel_prepared_start() noexcept {
  terminal_storage_.reset();
 }
 void CaptureSession::Impl::capture_owner_main() {
- std::optional<mmltk::common::system::ScopedExecutionPolicy> placement_policy;
+ std::optional<common::system::CaptureWorkerPlacement> reservation;
+ std::optional<frameworks::gpu::DeviceExecution> isolated_device;
+ std::optional<common::system::ScopedExecutionPolicy> placement_policy;
+ active_readiness_ = common::system::capture_partition_requested();
  CaptureLoopResult result{};
  bool setup_complete = false;
  try {
@@ -115,18 +119,38 @@ void CaptureSession::Impl::capture_owner_main() {
    if (status.ok() && !stop_requested_.load(std::memory_order_acquire)) { status = (this->*operation)(); }
   };
   advance_startup(&Impl::InitializeCuda);
-  if (status.ok()) {
-   const auto execution = config.execution ? *config.execution
+  if (active_readiness_) advance_startup(&Impl::OpenDevice);
+  if (status.ok() && !stop_requested_.load(std::memory_order_acquire)) {
+   auto execution = config.execution ? *config.execution
                                            : mmltk::frameworks::gpu::resolve_device_execution(config.cuda_device_index, mmltk::common::system::NumaTopology::Capture(),
                                               mmltk::common::system::bound_memory_node(mmltk::common::system::capture_memory_policy()));
    if (execution.device != config.cuda_device_index) throw std::invalid_argument("capture placement device mismatch");
-   if (config.pipeline_cpus.empty()) config.pipeline_cpus = mmltk::common::system::performance_core_cpus(mmltk::common::system::NumaTopology::Capture(), execution.placement.cpus);
-   placement_policy.emplace(mmltk::common::system::ExecutionPolicyRequest{config.pipeline_cpus, "capture", 0, execution.placement.numa_node, -10, false, 10});
+   auto cpus = config.ordinary_pipeline_cpus;
+   if (active_readiness_) {
+    // Initialize CUDA registration and any driver-owned helper threads from
+    // housekeeping before entering the capture leaf, where clone is disabled.
+    placement_policy.emplace(common::system::ExecutionPolicyRequest{execution.placement.cpus, "capture-setup", 0, execution.placement.numa_node, -10, false, 0});
+    isolated_device.emplace(std::move(execution));
+   } else {
+    if (cpus.empty()) cpus = common::system::performance_core_cpus(common::system::NumaTopology::Capture(), execution.placement.cpus);
+    placement_policy.emplace(common::system::ExecutionPolicyRequest{cpus, "capture", 0, execution.placement.numa_node, -10, false, 10});
+   }
   }
-  advance_startup(&Impl::OpenDevice);
+  if (!active_readiness_) advance_startup(&Impl::OpenDevice);
   advance_startup(&Impl::ConfigureDevice);
   if (status.ok() && !stop_requested_.load(std::memory_order_acquire)) { packed_region_.store(PackRegion(NormalizeRegion(config.initial_region)), std::memory_order_release); }
   advance_startup(&Impl::AllocateHostSlots);
+  if (isolated_device && status.ok() && !stop_requested_.load(std::memory_order_acquire)) {
+   placement_policy->Restore();
+   reservation.emplace(common::system::CaptureWorkerRole::Readiness, isolated_device->placement.numa_node, fd_, isolated_device->pci_identity);
+   std::uint64_t bytes = 0;
+   for (const auto& slot : host_slots_) {
+    auto& pages = *slot->capture_buffer.registered_storage;
+    pages.lock_resident_pages();
+    bytes += pages.capacity_bytes();
+   }
+   reservation->ready(bytes);
+  }
   advance_startup(&Impl::QueueAllV4l2Buffers);
   advance_startup(&Impl::StartStreaming);
   if (!status.ok()) {
@@ -170,8 +194,21 @@ void CaptureSession::Impl::capture_owner_main() {
   lease_slots_available_ = false;
  }
  RetainFirstFailure(active_identity(), settlement);
- const Status teardown_status = TeardownSession(result.teardown);
+ bool last_close_owned=true;
+ if (reservation) {
+  try { reservation->retire_stream(); }
+  catch (const std::exception& error) {
+   last_close_owned=false;
+   RetainFirstFailure(active_identity(),MakeStatus(StatusCode::kInternalError,error.what()));
+  }
+ }
+ const Status teardown_status = TeardownSession(result.teardown,last_close_owned);
  RetainFirstFailure(active_identity(), teardown_status);
+ if (reservation) {
+  try {
+   reservation->leave();
+  } catch (const std::exception& error) { RetainFirstFailure(active_identity(), MakeStatus(StatusCode::kInternalError, error.what())); }
+ }
  const Status authoritative_failure = FirstFailure();
  if (!authoritative_failure.ok()) result.status = authoritative_failure;
  if (!result.status.ok() && result.kind == CaptureStopKind::kRequested) {
@@ -331,23 +368,30 @@ Status CaptureSession::Impl::EnsureEventFds() {
  }
  return Status::Ok();
 }
-Status CaptureSession::Impl::TeardownSession(const CaptureTeardownDisposition teardown) {
+Status CaptureSession::Impl::TeardownSession(const CaptureTeardownDisposition teardown,bool last_close_owned) {
  Status status = Status::Ok();
- switch (teardown) {
-  case CaptureTeardownDisposition::kRequeueThenStreamOff:
-  case CaptureTeardownDisposition::kOwnerRetainThenStreamOff:
-   retain_first_failure(&status, StopStreaming());
-   // Closing the device after STREAMOFF also makes a failed
-   // STREAMOFF unable to retain access to USERPTR storage.
-   retain_first_failure(&status, CloseDevice());
-   retain_first_failure(&status, DestroyHostSlots());
-   break;
-  case CaptureTeardownDisposition::kNoStreamOrDeviceLost:
-   streaming_.store(false, std::memory_order_release);
-   retain_first_failure(&status, CloseDevice());
-   retain_first_failure(&status, DestroyHostSlots());
-   break;
+ bool queue_released=false;
+ if(teardown!=CaptureTeardownDisposition::kNoStreamOrDeviceLost) {
+  const bool started=streaming_.load(std::memory_order_acquire);
+  status=StopStreaming();
+  queue_released=started && status.ok();
+ } else streaming_.store(false,std::memory_order_release);
+ if(!last_close_owned && !queue_released && userptr_submitted_) {
+  // A partial QBUF sequence can pin USERPTRs even without a successful
+  // STREAMON. REQBUFS(0) explicitly returns those buffers to the owner.
+  v4l2_requestbuffers release{.count=0,.type=V4L2_BUF_TYPE_VIDEO_CAPTURE,.memory=V4L2_MEMORY_USERPTR};
+  if(DeviceIoctl(VIDIOC_REQBUFS,&release)<0) {
+   retain_first_failure(&status,MakeErrnoStatus(StatusCode::kInternalError,"release capture USERPTR queue"));
+   for(auto& slot:host_slots_) {
+    if (slot->phase.load()==capture_internal::CaptureSlotPhaseValue(capture_internal::CaptureSlotPhase::kQuarantined)) continue;
+    slot->capture_buffer.registered_storage->Quarantine(cudaErrorUnknown);
+    slot->phase.store(capture_internal::CaptureSlotPhaseValue(capture_internal::CaptureSlotPhase::kQuarantined));
+   }
+  }
  }
+ retain_first_failure(&status,CloseDevice());
+ retain_first_failure(&status,DestroyHostSlots());
+ userptr_submitted_=false;
  return status;
 }
 void CaptureSession::Impl::PublishStopTerminal(CaptureLoopResult result) {

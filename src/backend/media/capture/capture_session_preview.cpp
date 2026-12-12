@@ -43,7 +43,8 @@ CaptureSession::Impl::CaptureReadyResult CaptureSession::Impl::WaitForCaptureRea
   {.fd = completion_event_fd_, .events = POLLIN, .revents = 0},
  };
  int result = 0;
- do { result = ::poll(descriptors, 3, -1); } while (result < 0 && errno == EINTR);
+ do { result = ::poll(descriptors, 3, active_readiness_ ? 0 : -1); } while (result < 0 && errno == EINTR);
+ if (result == 0) return CaptureReadyResult::kIdle;
  if (result < 0) {
   ReportCameraFault(MakeErrnoStatus(StatusCode::kInternalError, "poll capture descriptors").message);
   return CaptureReadyResult::kCameraError;
@@ -111,6 +112,7 @@ CaptureSession::Impl::CaptureLoopResult CaptureSession::Impl::CaptureLoop() {
    if (auto status = ApplyRateCap(cap); !status.ok()) return {.kind = CaptureStopKind::kCameraError, .status = std::move(status), .teardown = CaptureTeardownDisposition::kRequeueThenStreamOff};
   }
   const CaptureReadyResult ready = WaitForCaptureReady();
+  if (ready == CaptureReadyResult::kIdle) continue;
   if (ready == CaptureReadyResult::kCompletionReady) {
    CaptureTeardownDisposition teardown = CaptureTeardownDisposition::kRequeueThenStreamOff;
    returns_pending_.store(false, std::memory_order_release);

@@ -6,7 +6,7 @@
 #include <string_view>
 #include <utility>
 #include <nlohmann/json.hpp>
-namespace mmltk::backend::media::live::performance { struct LiveMeasurement; }
+namespace mmltk::backend::media::live::performance { struct LiveMeasurement; struct CaptureNotificationMeasurement; }
 namespace mmltk::acceptance::wayland {
 struct CanvasSubmission {
  std::uint64_t peer{}, session{}, revision{};
@@ -17,6 +17,7 @@ struct WorkloadIssue { const char* observation; const char* reason; };
 class PerformanceAudit final {
  using Measurement = backend::media::live::performance::LiveMeasurement;
  Measurement* shared_{};
+ backend::media::live::performance::CaptureNotificationMeasurement* capture_{};
  unsigned index_{};
  nlohmann::json windows_ = nlohmann::json::array();
  std::uint64_t cpu_before_{}, fixture_begin_ns_{};

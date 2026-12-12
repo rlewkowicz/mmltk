@@ -8,6 +8,7 @@ import mmltk.tools.tests.format_declarations_test;
 import mmltk.tools.tests.generate_cleanup_json_test;
 import mmltk.tools.tests.review_candidates_test;
 import mmltk.tools.tests.test_headless_compositor;
+import mmltk.tools.tests.test_capture_isolation;
 namespace mmltk::tools::tests::dispatch {
 namespace {
 using command::Command;
@@ -21,6 +22,8 @@ constexpr auto implementation() {
   return &mmltk_tool_generate_cleanup_json_test;
  else if constexpr (Selected == Command::test_review_candidates)
   return &mmltk_tool_review_candidates_test;
+ else if constexpr (Selected == Command::test_capture_isolation)
+  return &mmltk_tool_test_capture_isolation;
  else if constexpr (Selected == Command::test_headless_compositor)
   return &mmltk_tool_test_headless_compositor;
  else if constexpr (Selected == Command::test_log_query)

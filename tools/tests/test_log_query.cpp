@@ -26,6 +26,7 @@ import mmltk.tools.tool_command;
 import mmltk.tools.diagnose_native_process;
 import mmltk.tools.cpp_linux;
 import mmltk.tools.cpp_support;
+import mmltk.tools.capture_run;
 import mmltk.tools.cpp_text;
 import mmltk.tools.runtime_package;
 import mmltk.tools.tests.cpp_test_support;
@@ -2514,7 +2515,7 @@ void test_fresh_all_stops_registered_tests_and_orphans_but_preserves_other_owner
  WrapperFixture f(R"SH(#!/usr/bin/env bash
 printf '%s\n' "$*" >>"${TEST_DOCKER_CALLS}"
 case "$1" in
-    ps) cat "${TEST_CONTAINER_RECORDS}" ;;
+    ps) if [[ "$*" == *"label=com.mmltk.mode=test"* ]]; then cat "${TEST_CONTAINER_RECORDS}"; fi ;;
     stop) exit 0 ;;
     rm) if [[ "$3" == orphan-container ]]; then : >"${TEST_CONTAINER_RECORDS}"; fi ;;
     version|run) exit 0 ;;
@@ -2553,7 +2554,7 @@ esac
  auto commands = support::lines(support::read_text(calls));
  CHECK(any(commands, [](auto& c) { return contains(c, "stop --time 22 orphan-container"); }));
  CHECK(any(commands, [](auto& c) { return contains(c, "rm -f orphan-container"); }));
- auto queries = select(commands, [](auto& c) { return c.starts_with("ps "); });
+ auto queries = select(commands, [](auto& c) { return c.starts_with("ps ") && contains(c,"label=com.mmltk.mode=test"); });
  CHECK(queries.size() >= 2);
  for (int i = 0; i < 2; ++i) includes(queries[i], {"label=com.mmltk.repo=" + f.root.string(), "label=com.mmltk.mode=test"});
  FALSE(matching_files(f.root / ".cache/locks", "test-run-", ".owner"));
@@ -2576,9 +2577,22 @@ std::string required_evidence_output(const Strings& args) {
  CHECK(!output.empty());
  return output;
 }
+fs::path fixture_custody_source(const Strings& args) {
+ const std::string suffix=std::string(",target=")+support::capture_rt::CaptureRun::mounted_path;
+ for(std::size_t i=0;i+1<args.size();++i)
+  if(args[i]=="--mount" && args[i+1].starts_with("type=bind,source=") && args[i+1].ends_with(suffix))
+   return args[i+1].substr(17,args[i+1].size()-17-suffix.size());
+ return {};
+}
 int runtime_docker(const Strings& args) {
  CHECK(!args.empty());
  const fs::path state = support::env("TEST_RUNTIME_STATE");
+ const auto resolve=[&](const std::string& target) -> fs::path {
+  if(target.empty() || target.contains('/')) return {};
+  for(const auto& path:matching_files(state,"",".json"))
+   if(path.stem()==target || support::read_json(path).value("instance-id",std::string{})==target) return path;
+  return {};
+ };
  const auto has = [&](std::string_view value) { return std::find(args.begin(), args.end(), value) != args.end(); };
  if (args[0] == "version" || args[0] == "image")
   std::cout << "fixture-image\n";
@@ -2595,17 +2609,24 @@ int runtime_docker(const Strings& args) {
      auto key = assignment.substr(0, split), expected = split == std::string::npos ? "" : assignment.substr(split + 1);
      return labels.contains(key) && (expected.empty() || labels[key] == expected);
     }
+    if(filter.starts_with("id=")) return filter.substr(3)==labels.value("instance-id",path.stem().string());
     return filter == "name=^/" + path.stem().string() + "$";
    };
    if (all(filters, matches)) {
-    std::cout << path.stem().string();
-    if (contains(option_value(args, "--format"), ".Label")) std::cout << ' ' << labels["com.mmltk.owner-pid"].get<std::string>() << ' ' << labels["com.mmltk.owner-start"].get<std::string>();
+    auto format=option_value(args,"--format");
+    std::cout << (format.contains(".Names")?path.stem().string():labels.value("instance-id",path.stem().string()));
+    if (format.contains("com.mmltk.owner-pid")) std::cout << ' ' << labels["com.mmltk.owner-pid"].get<std::string>() << ' ' << labels["com.mmltk.owner-start"].get<std::string>();
+    if(format.contains("com.mmltk.capture-run")) std::cout<<' '<<labels.value("com.mmltk.capture-run",std::string{});
     std::cout << '\n';
    }
   }
  } else if (args[0] == "inspect" || (args.size() > 1 && args[0] == "container" && args[1] == "inspect")) {
-  auto path = state / (args.back() + ".json");
-  if (!fs::exists(path)) return 1;
+  if (args.back()=="invoking-checkout" && option_value(args,"--format")=="{{json .Mounts}}") {
+   std::cout<<J::array({{{"Destination",state.parent_path().string()},{"Source",support::env("TEST_DAEMON_ROOT",state.parent_path().string())}}}).dump();
+   return 0;
+  }
+  auto path=resolve(args.back());
+  if(path.empty()) return 1;
   auto labels = support::read_json(path);
   auto format = option_value(args, "--format");
   for (auto it = labels.begin(); it != labels.end(); ++it)
@@ -2623,19 +2644,41 @@ int runtime_docker(const Strings& args) {
    send_ready("preparing", labels["com.mmltk.owner-pid"].get<std::string>());
    ::pause();
   }
+  auto source=fixture_custody_source(args);
+  if(!source.empty() && !fs::is_regular_file(source)) return 125;
   auto path = state / (option_value(args, "--name") + ".json"), temporary = path;
+  if(fs::exists(path)) return 125;
+  labels["instance-id"]="instance-"+std::to_string(::getpid());
+  labels["custody-source"]=source.string();
   temporary.replace_extension(".tmp");
   support::write_json(temporary, labels);
   fs::rename(temporary, path);
- } else if (args[0] == "rm" || args[0] == "stop")
-  fs::remove(state / (args.back() + ".json"));
- else if (args[0] == "exec") {
+  std::cout<<labels.at("instance-id").get<std::string>()<<'\n';
+ } else if (args[0] == "rm" || args[0] == "stop") {
+  const auto path=resolve(args.back());
+  if(!path.empty()) fs::remove(path);
+ } else if (args[0] == "exec") {
   support::write_json(state / "latest-exec.args", args);
   if (has("/opt/mmltk/bin/mmltk-browser-host") || has("/opt/mmltk/bin/mmltk"))
    for (const auto& value : args) {
-    auto path = state / (value + ".json");
-    if (!contains(value, "/") && fs::is_regular_file(path)) {
-     send_ready("running", support::read_json(path)["com.mmltk.owner-pid"].get<std::string>());
+    const auto path=resolve(value);
+    if (!path.empty()) {
+     const auto owner=support::read_json(path)["com.mmltk.owner-pid"].get<std::string>();
+     if (has("capture-isolation")) {
+      support::capture_rt::CaptureRun custody(support::read_json(path).at("custody-source").get<std::string>());
+      send_ready("running",owner);
+      if (support::env("TEST_CAPTURE_STOP")!="normal") {
+       while(!custody.cancelled()) {
+        std::array<char,512> buffer; pollfd item{custody.events(),POLLIN,0};
+        CHECK(::poll(&item,1,15000)>0 && ::read(item.fd,buffer.data(),buffer.size())>0);
+       }
+       send_ready("recovering",owner);
+       wait_ready_file(state/"release-recovery",20);
+      }
+      custody.complete(true);
+      return 0;
+     }
+     send_ready("running",owner);
      ::pause();
      break;
     }
@@ -2712,6 +2755,70 @@ void test_gui_desktop_bus_forwarding() {
   EQ(mounted, !abstract);
   CHECK(std::ranges::none_of(run, [](const auto& arg) { return arg.contains("unix:abstract="); }));
  }
+}
+void test_capture_gui_settles_before_disposal() {
+ RuntimeFixture f;
+ f.options.env["MMLTK_DOCKER_CONTAINER"]="invoking-checkout";
+ const auto daemon=f.root/"daemon-view";
+ fs::create_directory_symlink(f.root,daemon);
+ f.options.env["TEST_DAEMON_ROOT"]=daemon.string();
+ f.options.env["TEST_CAPTURE_STOP"]="normal";
+ auto normal=f.launch({"--gui","--capture-rt"});
+ f.wait_ready(normal); EQ(normal.first->wait(),0);
+ const auto run=support::read_json(f.state/"latest-run.args").get<Strings>();
+ CHECK(std::ranges::contains(run,"type=bind,source=/sys/fs/cgroup,target=/sys/fs/cgroup"));
+ CHECK(fixture_custody_source(run).string().starts_with(daemon.string()+"/"));
+ f.options.env["TEST_CAPTURE_STOP"]="cancel";
+ auto first=f.launch({"--gui","--capture-rt"});
+ f.wait_ready(first);
+ auto replacement=f.launch({"--gui"});
+ f.wait_ready(first,"recovering");
+ CHECK(::kill(first.first->pid(),SIGTERM)==0);
+ FALSE(first.first->poll());
+ CHECK(!matching_files(f.state,"",".json").empty());
+ f.write("containers/release-recovery","continue");
+ f.wait_ready(replacement);
+ NE(first.first->wait(),0);
+}
+void test_capture_cleanup_retains_selected_instance_and_late_bind_identity() {
+ RuntimeFixture f;
+ f.options.env["TEST_CAPTURE_STOP"]="cancel";
+ const auto docker=[&](const Strings& args){return support::run(plus({"docker"},args),f.options);};
+ auto preparing=f.launch({"--gui","--capture-rt"},true);
+ f.wait_ready(preparing,"preparing");
+ auto delayed=support::read_json(f.state/"latest-run.args").get<Strings>();
+ const auto cancelled=fixture_custody_source(delayed);
+ CHECK(fs::is_regular_file(cancelled));
+ CHECK(::kill(preparing.first->pid(),SIGTERM)==0);
+ NE(preparing.first->wait(),0);
+ FALSE(fs::exists(cancelled));
+ EQ(docker(delayed).exit_code,125);
+ FALSE(fs::exists(cancelled));
+ auto active=f.launch({"--gui","--capture-rt"});
+ f.wait_ready(active);
+ const auto original=support::read_json(f.state/"latest-run.args").get<Strings>();
+ const auto name=option_value(original,"--name");
+ const auto old_id=support::read_json(f.state/(name+".json")).at("instance-id").get<std::string>();
+ CHECK(::kill(active.first->pid(),SIGTERM)==0);
+ f.wait_ready(active,"recovering");
+ EQ(docker({"rm","-f",old_id}).exit_code,0);
+ const auto token="capture-"+std::to_string(::getpid())+"-"+start_ticks(::getpid())+"-1000.lease";
+ auto successor=fixture_custody_source(original).parent_path()/token;
+ support::capture_rt::CaptureRun::create(successor);
+ auto replacement=original;
+ for(auto& part:replacement) {
+  if(part.starts_with("com.mmltk.capture-run=")) part="com.mmltk.capture-run="+token;
+  if(part.contains(support::capture_rt::CaptureRun::mounted_path)) part="type=bind,source="+successor.string()+",target="+support::capture_rt::CaptureRun::mounted_path;
+ }
+ const auto next=docker(replacement);
+ EQ(next.exit_code,0);
+ NE(support::trim(next.out),old_id);
+ f.write("containers/release-recovery","settled");
+ NE(active.first->wait(),0);
+ EQ(support::read_json(f.state/(name+".json")).at("instance-id").get<std::string>(),support::trim(next.out));
+ support::capture_rt::CaptureRun untouched(successor);
+ FALSE(untouched.cancelled());
+ untouched.complete(true);
 }
 void test_gui_launch_replaces_runtime_sessions_and_preserves_other_owners() {
  RuntimeFixture f;
@@ -3539,6 +3646,8 @@ struct NativeToolsFixture : FileFixture {
   fs::create_directories(root / "tools/bootstrap");
   fs::create_directories(root / "docker");
   fs::create_directories(root / "third_party/json/include");
+  fs::create_directories(root/"src");
+  fs::create_directory_symlink(repository()/"src/common",root/"src/common");
   fs::create_directory_symlink(support::executable_path().parent_path() / "lib", root / "lib");
   support::write_text(root / "mmltk", support::read_text(repository() / "mmltk"));
   support::write_text(root / "tools/bootstrap/bootstrap_mmltk.sh", support::read_text(repository() / "tools/bootstrap/bootstrap_mmltk.sh"));
@@ -4898,6 +5007,8 @@ constexpr Case cases[]{
  {"FileQueryTests.test_wrapper_retains_both_streams_and_queryable_terminal_status", test_wrapper_retains_both_streams_and_queryable_terminal_status},
  {"FileQueryTests.test_fresh_all_stops_registered_tests_and_orphans_but_preserves_other_owners", test_fresh_all_stops_registered_tests_and_orphans_but_preserves_other_owners},
  {"FileQueryTests.test_gui_desktop_bus_forwarding", test_gui_desktop_bus_forwarding},
+ {"FileQueryTests.test_capture_cleanup_retains_selected_instance_and_late_bind_identity",test_capture_cleanup_retains_selected_instance_and_late_bind_identity},
+ {"FileQueryTests.test_capture_gui_settles_before_disposal",test_capture_gui_settles_before_disposal},
  {"FileQueryTests.test_gui_launch_replaces_runtime_sessions_and_preserves_other_owners", test_gui_launch_replaces_runtime_sessions_and_preserves_other_owners},
  {"FileQueryTests.test_gui_launch_replaces_an_owner_still_preparing_its_container", test_gui_launch_replaces_an_owner_still_preparing_its_container},
  {"FileQueryTests.test_delayed_older_gui_launch_preserves_the_newer_runtime", test_delayed_older_gui_launch_preserves_the_newer_runtime},

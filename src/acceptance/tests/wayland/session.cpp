@@ -2706,6 +2706,24 @@ void WaylandSession::RunPerformance() {
  run("analysis", true);
  verify_analysis("after_analysis");
  const auto active_end = PerformanceAudit::platform(process.pid());
+ const auto& scheduling = platform.at("capture_scheduling");
+ const auto& scheduling_end = active_end.at("capture_scheduling");
+ if (!screen_ && scheduling.at("mode")=="isolated-active") {
+  if (scheduling.at("verified")!=true || scheduling_end.at("verified")!=true ||
+      scheduling.at("active_workers")!=scheduling_end.at("active_workers") || scheduling.at("reserved")!=scheduling_end.at("reserved"))
+   throw WorkloadIssue{"mode_changed","Verified isolated readiness or worker membership changed during capture"};
+  if(scheduling.at("irq_route_verified")!=true || scheduling_end.at("irq_route_verified")!=true ||
+     scheduling.at("controller_observed")!=scheduling_end.at("controller_observed") ||
+     scheduling.at("host")!=scheduling_end.at("host"))
+   throw WorkloadIssue{"mode_changed","Observed controller, IRQ identity or effective CPU route differs from capture admission"};
+  bool progressed=false;
+  for (const auto& [irq,before]:scheduling.at("xhci_interrupts").items()) {
+   const auto& after=scheduling_end.at("xhci_interrupts").at(irq);
+   if (before.at("effective_cpus")!=after.at("effective_cpus")) throw WorkloadIssue{"mode_changed","xHCI IRQ routing changed"};
+   if (before.at("count").is_number_unsigned() && after.at("count").is_number_unsigned() && after.at("count")>before.at("count")) progressed=true;
+  }
+  if (!progressed) throw WorkloadIssue{"endpoint_missing","No observed xHCI interrupt progress under capture and inference load"};
+ }
  if (screen_ && observations().negotiated_rate != screen_rate) throw WorkloadIssue{"mode_changed","Private monitor negotiated rate changed"};
  click("live.sample.next");
  await([&]{return PerformanceAudit::held_selection(last,capture);},
@@ -2901,13 +2919,13 @@ void WaylandSession::RunPerformance() {
   {"availability", {{"physical_input_to_visible_commit","inspector verifies layout and relates trusted input to the first observed browser paint; physical scanout is unavailable"},
                     {"console_rendered_frame_identity","neither video delivery nor UVCH metadata establishes a newly rendered console frame"},
                     {"usb_request_completion","ordinary V4L2 supplies no matched URB completion receipt"},{"kernel_buffer_done","no matched kernel buffer completion receipt"},
-                    {"isolated_or_subframe","isolated readiness, dedicated writers, direct USB, and subframe GPU delivery are not active in this measurement"}}},
+                    {"cpu_placement","capture_scheduling records verified live roles and worker membership; kernel buffer completion is unavailable"}}},
   {"source_timestamp",screen_ ? "private producer monotonic PTS" : "driver-declared monotonic V4L2 capture timestamp"},
-  {"hardware_path",screen_ ? "private PipeWire monitor" : "V4L2 USERPTR with kernel USB driver"}, {"verified_isolated_workers", nullptr},
+  {"hardware_path",screen_ ? "private PipeWire monitor" : "V4L2 USERPTR with kernel USB driver"}, {"capture_scheduling",scheduling},{"verified_isolated_workers",scheduling.at("mode")=="isolated-active" && scheduling.at("verified")==true ? scheduling.at("active_workers") : nlohmann::json(nullptr)},
   {"physical_input_to_visible_commit", nullptr}, {"console_rendered_frame_identity", nullptr}, {"kernel_buffer_done", nullptr}, {"usb_request_completion", nullptr},
   {"transport_observability", {{"subframe_to_gpu",nullptr},{"first_payload_to_gpu",nullptr},{"last_payload_to_full_gpu",nullptr},{"usb_inflight_transfers",nullptr},
    {"kernel_timestamps","UVCH driver payload reception and V4L2 buffer timestamps have separate semantics; neither is buffer-done"},
-   {"isolated_event_driven",nullptr},{"isolated_active_readiness",nullptr},{"direct_usb",nullptr}}}};
+   {"isolated_event_driven",nullptr},{"isolated_active_readiness",scheduling.at("mode")=="isolated-active" && scheduling.at("verified")==true},{"direct_usb",nullptr}}}};
  REQUIRE_FALSE(comparison.at("windows").empty());
  if (!full) {
   REQUIRE(performance_->attached());

@@ -3,6 +3,7 @@
 #include "src/common/system/time_utils.h"
 #include "live_performance_window.h"
 #include "src/common/system/execution_policy.h"
+#include "src/common/system/cpu_partition.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
 #include <cuda_runtime_api.h>
 #include <spdlog/spdlog.h>
@@ -76,9 +77,9 @@ LiveDataPlaneConfig LiveMediaDataPlane::Impl::Validate(LiveDataPlaneConfig confi
   config.capture.execution = gpu::resolve_device_execution(
    config.capture.cuda_device_index, mmltk::common::system::NumaTopology::Capture(), mmltk::common::system::bound_memory_node(mmltk::common::system::capture_memory_policy()));
  if (config.capture.execution->device != config.capture.cuda_device_index) throw std::invalid_argument("Live placement device mismatch");
- if (config.source == LiveSource::VideoDevice) {
-  config.capture.pipeline_cpus = mmltk::common::system::performance_core_cpus(mmltk::common::system::NumaTopology::Capture(), config.capture.execution->placement.cpus);
-  common::system::exclude_reserved_cpus(config.capture.execution->placement, config.capture.pipeline_cpus);
+ if (config.source == LiveSource::VideoDevice && !common::system::capture_partition_requested()) {
+  config.capture.ordinary_pipeline_cpus = mmltk::common::system::performance_core_cpus(mmltk::common::system::NumaTopology::Capture(), config.capture.execution->placement.cpus);
+  common::system::exclude_reserved_cpus(config.capture.execution->placement, config.capture.ordinary_pipeline_cpus);
  }
  return config;
 }
@@ -492,7 +493,7 @@ void LiveMediaDataPlane::Impl::run(const std::stop_token stop) noexcept {
   const auto& placement = config_.capture.execution->placement;
   const bool camera = config_.source == LiveSource::VideoDevice;
   policy.emplace(
-   mmltk::common::system::ExecutionPolicyRequest{camera ? config_.capture.pipeline_cpus : placement.cpus, "live-ingress", camera ? 1U : 0U, placement.numa_node, -10, false, camera ? 10 : 0});
+   mmltk::common::system::ExecutionPolicyRequest{!config_.capture.ordinary_pipeline_cpus.empty() ? config_.capture.ordinary_pipeline_cpus : placement.cpus, "live-ingress", camera ? 1U : 0U, placement.numa_node, -10, false, camera ? 10 : 0});
   resources_.emplace(*this, config_);
   LiveAnalysisProviderFactory provider_factory;
   {

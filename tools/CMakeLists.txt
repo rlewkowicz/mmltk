@@ -77,6 +77,10 @@ if(MMLTK_TOOLS_BUILD_DRIVER)
         diagnostics/gui_inspect.cpp
         cleanup/format_declarations.cpp
         cleanup/generate_cleanup_json.cpp
+        runtime/capture_comparison.cpp
+        runtime/capture_run.cpp
+        runtime/capture_host_policy.cpp
+        runtime/capture_isolation.cpp
         wayland/headless_compositor.cpp
         logging/log_query.cpp
         driver/mmltk_container_commands.cpp
@@ -92,11 +96,17 @@ if(MMLTK_TOOLS_BUILD_DRIVER)
         tests/format_declarations.test.cpp
         tests/generate_cleanup_json.test.cpp
         tests/review_candidates.test.cpp
+        tests/test_capture_isolation.cpp
         tests/test_headless_compositor.cpp
     PRIVATE FILE_SET internal_modules TYPE CXX_MODULES FILES
         logging/log_query_internal.cpp
         tests/test_log_query.cpp)
-    target_sources(mmltk_tool_modules PRIVATE logging/log_query_runtime.cpp)
+    target_sources(mmltk_tool_modules PRIVATE logging/log_query_runtime.cpp
+        "${MMLTK_TOOLS_REPOSITORY}/src/common/io/scoped_fd.cpp"
+        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/cpu_affinity.cpp"
+        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/numa_topology.cpp"
+        "${MMLTK_TOOLS_REPOSITORY}/src/common/system/cpu_partition.cpp")
+    target_include_directories(mmltk_tool_modules PUBLIC "${MMLTK_TOOLS_REPOSITORY}")
     target_link_libraries(mmltk_tool_modules PUBLIC mmltk_tool_support
         Boost::headers tomlplusplus::tomlplusplus ICU::uc ICU::i18n PkgConfig::PCRE2 LibArchive::LibArchive ${CMAKE_DL_LIBS})
     # CUDA, Vulkan and NUMA contribute declarations only. Runtime observation

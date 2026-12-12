@@ -70,6 +70,10 @@ std::unique_ptr<PinnedHostBuffer> PinnedHostBuffer::ForCurrentDevice(bool portab
  const auto execution = resolve_device_execution(device, mmltk::common::system::NumaTopology::Capture(), node);
  return std::make_unique<PinnedHostBuffer>(context, execution.placement, portable, &cuMemHostRegister, std::move(retirement), operations);
 }
+void PinnedHostBuffer::lock_resident_pages() {
+ if (!state_ || !state_->registered) throw std::logic_error("cannot admit unregistered capture pages");
+ state_->memory.lock_pages();
+}
 void PinnedHostBuffer::ensure_bytes(std::size_t bytes) { static_cast<void>(Grow(bytes, false)); }
 bool PinnedHostBuffer::try_ensure_bytes(std::size_t bytes) { return Grow(bytes, true); }
 bool PinnedHostBuffer::try_ensure_settled_bytes(std::size_t bytes) {

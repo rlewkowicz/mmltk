@@ -19,6 +19,7 @@
 #include "live_state_signal.h"
 #include "src/backend/media/video/video_frame_convert.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
+namespace mmltk::backend::media::live::performance { struct CaptureNotificationMeasurement; }
 namespace mmltk::backend::media::live {
 namespace capture = mmltk::backend::media::capture;
 class LiveVideoIngress final {
@@ -109,6 +110,7 @@ private:
  VisualExtent capacity_;
  LivePhysicalCudaContext cuda_{};
  CameraTransfers* camera_;
+ performance::CaptureNotificationMeasurement* notification_measurement_{};
  LivePerformanceTracker* performance_;
  gpu::TerminalCudaRetirementOwner retirement_{1};
  gpu::TerminalCudaRetirementLease custody_ = gpu::ReserveTerminalCudaLease(retirement_);

@@ -113,6 +113,7 @@ LiveVideoIngress::CameraTransfers::~CameraTransfers() {
 LiveVideoIngress::LiveVideoIngress(
  CameraTransfers* camera, VisualExtent capacity, const std::uint32_t count, LivePhysicalCudaContext cuda, ScreenFrameTransfer* screen_transfer, LivePerformanceTracker* performance)
     : capacity_(capacity), cuda_(std::move(cuda)), camera_(camera), performance_(performance), slots_(count ? std::make_shared_for_overwrite<DeviceSlot[]>(count) : nullptr), slot_count_(count) {
+ if (camera) notification_measurement_=performance::CaptureNotificationMeasurement::configured();
  if (count == 0U || !cuda_.valid() || bool(camera) == bool(screen_transfer)) throw std::invalid_argument("Live ingress requires fixed slots and a CUDA owner");
  try {
   auto scope = cuda_.scope();
@@ -208,6 +209,7 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output, std::uint64_t in
   if (taken.code != capture::StatusCode::kNotReady) publish_failure(taken);
   return false;
  }
+ if (notification_measurement_) notification_measurement_->observe(lease.capture_ns());
  common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
   log.trace(R"({{"event":"live.camera.ingress_acquired","session":{},"frame":{},"wait_return_ns":{},"acquired_ns":{}}})", lease.identity().session, lease.sequence(), ingress_wake_ns, system::steady_clock_now_ns());
  });

@@ -10,6 +10,8 @@ struct ProgramName {
 };
 enum class Command {
  audit_includes[[= ProgramName{"audit_includes.mjs"}]],
+ capture_isolation[[= ProgramName{"capture_isolation"}]],
+ test_capture_isolation[[= ProgramName{"test_capture_isolation"}]],
  audit_test_inventory[[= ProgramName{"audit_test_inventory.py"}]],
  build_time_trace[[= ProgramName{"build_time_trace.sh"}]],
  check_cargo_dupes[[= ProgramName{"check_cargo_dupes.sh"}]],

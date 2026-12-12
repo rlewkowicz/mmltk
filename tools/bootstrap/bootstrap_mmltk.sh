@@ -34,6 +34,7 @@ finish() {
 inputs() {
     cd -- "${checkout}"
     printf '%s\0' docker/Dockerfile.gcc docker/Dockerfile.tools docker/nvidia-payload.json
+    printf '%s\0' src/common/system/{cpu_partition,cpu_affinity,numa_topology}.{h,cpp} src/common/io/scoped_fd.{h,cpp} src/common/io/socket_message.h src/common/types/container_utils.h
     find tools third_party/json/include -type f ! -path '*/__pycache__/*' ! -path '*/build/*' ! -path '*/generated/*' -print0
 }
 input_fingerprint() {

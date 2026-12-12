@@ -6,6 +6,8 @@
 #include <pthread.h>
 #include <sched.h>
 #include <sys/resource.h>
+#include <sys/mman.h>
+#include <cstdio>
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <algorithm>
@@ -70,6 +72,20 @@ void capture_scheduler(int& policy, int& priority) {
  priority = parameter.sched_priority;
 }
 }  // namespace
+LockedWorkerStack::LockedWorkerStack(int numa_node) {
+ pthread_attr_t attributes{};
+ int error = ::pthread_getattr_np(::pthread_self(), &attributes);
+ if (error) throw std::system_error(error, std::generic_category(), "inspect capture worker stack");
+ error = ::pthread_attr_getstack(&attributes, &base_, &bytes_);
+ ::pthread_attr_destroy(&attributes);
+ if (error) throw std::system_error(error, std::generic_category(), "locate capture worker stack");
+ if (::mlock(base_, bytes_) != 0) throw std::system_error(errno, std::generic_category(), "prefault and lock capture worker stack");
+ try { verify_locked_numa_pages(base_,bytes_,numa_node); }
+ catch (...) { ::munlock(base_,bytes_); throw; }
+}
+LockedWorkerStack::~LockedWorkerStack() {
+ if (::munlock(base_, bytes_) != 0) std::fprintf(stderr, "capture worker stack unlock failed (errno %d)\n", errno);
+}
 struct PreparedExecutionPolicy::Impl {
  explicit Impl(const ExecutionPolicyRequest& selected)
      : request(selected),

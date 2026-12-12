@@ -25,6 +25,7 @@ public:
  PinnedHostBuffer(const PinnedHostBuffer&) = delete;
  PinnedHostBuffer& operator=(const PinnedHostBuffer&) = delete;
  void ensure_bytes(std::size_t);
+ void lock_resident_pages();
  // A transactional reservation can decline host capacity once its context is restored.
  [[nodiscard]] bool try_ensure_bytes(std::size_t);
  // Release settled pages before allocating a larger buffer. Capacity refusal

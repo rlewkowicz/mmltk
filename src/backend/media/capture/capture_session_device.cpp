@@ -250,6 +250,7 @@ int CaptureSession::Impl::TryQueueV4l2Buffer(const std::uint32_t slot_index) noe
  if (capture_buffer_bytes > std::numeric_limits<decltype(buf.length)>::max()) { return EOVERFLOW; }
  buf.length = static_cast<decltype(buf.length)>(capture_buffer_bytes);
  if (DeviceIoctl(VIDIOC_QBUF, &buf) == -1) { return errno != 0 ? errno : EIO; }
+ userptr_submitted_=true;
  queued_v4l2_buffers_.fetch_add(1, std::memory_order_relaxed);
  return 0;
 }

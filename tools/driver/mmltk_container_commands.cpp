@@ -254,6 +254,7 @@ Test options:
   --config <release|dev>      Select the containerized CMake graph
   --env <NAME[=VALUE]>        Forward an additional environment variable
   --headless-compositor      Run workspace-wayland in a private NVIDIA GL Weston session
+  --capture-rt[=NUMA_NODE]   Supervise isolated active camera readiness (--gui or workspace-wayland)
   --compare-runtime ID       Five interleaved packaged performance pairs with the local sha256 baseline (requires headless)
   --gdb                       Run the selected executable through containerized GDB
   --gdb-command <command>     Add an ordered GDB command (repeatable)

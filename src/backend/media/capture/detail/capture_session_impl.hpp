@@ -55,6 +55,7 @@ CaptureRegion UnpackRegion(std::uint64_t packed);
 struct CaptureSession::Impl {
  enum class CaptureReadyResult : std::uint8_t {
   kFrameReady = 0,
+  kIdle,
   kCompletionReady,
   kStopRequested,
   kCameraError,
@@ -120,7 +121,7 @@ private:
  void ResetRuntimeState();
  CaptureRegion NormalizeRegion(CaptureRegion region) const;
  Status EnsureEventFds();
- Status TeardownSession(CaptureTeardownDisposition teardown);
+ Status TeardownSession(CaptureTeardownDisposition teardown,bool last_close_owned);
  void PublishStopTerminal(CaptureLoopResult result);
  void CloseFilledAdmission() noexcept;
  void ReportCameraFault(const std::string& message);
@@ -164,6 +165,8 @@ private:
  VideoDeviceLink link_;  // Protected by filled_mutex_; sampled at device admission.
  ArrivalRateLimit rate_limit_;
  const std::uint64_t session_id_;
+ bool active_readiness_ = false;
+ bool userptr_submitted_ = false;
  int fd_ = -1;
  int stop_event_fd_ = -1;
  int terminal_event_fd_ = -1;

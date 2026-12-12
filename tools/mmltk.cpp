@@ -1,3 +1,5 @@
+#include "src/common/system/cpu_affinity.h"
+#include "src/common/system/cpu_partition.h"
 // Native Linux host counterpart of ./mmltk. Container-side shell programs and
 // existing repository tools remain their own execution boundaries.
 #include <cerrno>
@@ -15,6 +17,8 @@
 #include <unistd.h>
 import std;
 import mmltk.tools.cpp_support;
+import mmltk.tools.capture_run;
+import mmltk.tools.capture_comparison;
 import mmltk.tools.cpp_text;
 import mmltk.tools.container_commands;
 import mmltk.tools.tool_command;
@@ -302,7 +306,14 @@ class Wrapper {
  gid_t gid = getgid();
  long jobs = 1;
  bool quiet_gui = false, producers_prepared = false, builder_ready = false, default_builder_ready = false, stale_cleaned = false;
- bool cleanup_armed = false, headless_active = false, trace_enabled = false;
+ bool cleanup_armed = false, trace_enabled = false;
+ std::string headless_cidfile;
+ bool capture_rt = false;
+ std::string capture_node = "-1", local_capture_run;
+ unsigned capture_launch_sequence{};
+ struct ContainerInstance {std::string id, capture_run;};
+ ContainerInstance runtime_instance;
+ static constexpr const char* instance_format="{{.ID}} {{.Label \"com.mmltk.capture-run\"}}";
  bool gui = false, build = false, build_gui = false, protocol = false, bindings = false, export_shiftlut = false, update_gui = false, update_firefox = false;
  bool build_tools = false, tidy_tools = false;
  bool tidy = false, third_party = false, prepare_gui = false, test = false, declaration = false, cleanup_report = false, diagnose_io = false, diagnose_nvidia = false, diagnose_gpu = false;
@@ -590,11 +601,16 @@ class Wrapper {
   owners.insert(owners.end(), build_children.begin(), build_children.end());
   for (const auto& owner : owners) {
    if (owner.start.empty() || (owner.pid == wrapper_pid && active_container_names.empty())) continue;
-   Args args{"docker", "ps", "-aq", "--filter", "label=com.mmltk.owner-pid=" + std::to_string(owner.pid), "--filter", "label=com.mmltk.owner-start=" + owner.start};
+   Args args{"docker", "ps", "-a", "--no-trunc", "--format",instance_format, "--filter", "label=com.mmltk.owner-pid=" + std::to_string(owner.pid), "--filter", "label=com.mmltk.owner-start=" + owner.start};
    if (owner.pid == wrapper_pid)
     for (const auto& name : active_container_names) append(args, {"--filter", "name=^/" + name + "$"});
    const auto ids = run(timeout(args, 5, false), {.capture = true, .stderr_quiet = true});
-   for (const auto& id : words(ids.out)) run(timeout({"docker", "rm", "-f", id}, 5, false), {.quiet = true});
+   for (const auto& line : support::lines(ids.out)) {
+    const auto fields=words(line);
+    if(fields.empty()) continue;
+    if(fields.size()>1) settle_capture(fields[1]);
+    run(timeout({"docker","rm","-f",fields[0]},5,false),{.quiet=true});
+   }
   }
   for (const auto& child : build_children) { reap(child.pid); }
   build_children.clear();
@@ -603,7 +619,7 @@ class Wrapper {
  template <class Operation>
  Result owned_container(const std::string& name, Operation&& operation) {
   active_container_names = {name};
-  docker({"rm", "-f", name}, {.quiet = true});
+  remove_selected(name);
   const auto result = operation();
   // Keep registration on exceptional exits so wrapper shutdown can remove it.
   active_container_names.clear();
@@ -776,29 +792,33 @@ class Wrapper {
  void stop_previous(const std::string& kind) {
   const Args modes = kind == "test" ? Args{"test"} : Args{"gui", "raw"};
   require(command_exists("docker"), "docker is not installed");
-  Args containers, registrations;
+  std::vector<ContainerInstance> containers;
+  Args registrations;
   std::map<pid_t, std::string> owners;
   for (const auto& old_mode : modes) {
-   auto result = capture(timeout({"docker", "ps", "-a", "--filter", "label=com.mmltk.wrapper=1", "--filter", "label=com.mmltk.repo=" + repo, "--filter", "label=com.mmltk.mode=" + old_mode, "--format",
-                                  "{{.ID}} {{.Label \"com.mmltk.owner-pid\"}} {{.Label \"com.mmltk.owner-start\"}}"},
+   auto result = capture(timeout({"docker", "ps", "-a", "--no-trunc", "--filter", "label=com.mmltk.wrapper=1", "--filter", "label=com.mmltk.repo=" + repo, "--filter", "label=com.mmltk.mode=" + old_mode, "--format",
+                                  "{{.ID}} {{.Label \"com.mmltk.owner-pid\"}} {{.Label \"com.mmltk.owner-start\"}} {{.Label \"com.mmltk.capture-run\"}}"},
     15));
    require(!result.status, "could not enumerate previous " + kind + " containers");
    for (const auto& line : support::lines(result.out)) {
     const auto fields = words(line);
     if (fields.empty() || (fields.size() > 1 && fields[1] == std::to_string(wrapper_pid))) continue;
-    containers.push_back(fields[0]);
+    containers.push_back({fields[0],fields.size()>3?fields[3]:""});
     if (fields.size() >= 3 && matches(fields[1], "[1-9][0-9]*") && matches(fields[2], "[0-9]+")) owners[static_cast<pid_t>(std::stol(fields[1]))] = fields[2];
    }
   }
   const std::string directory = repository_cache + "/locks";
+  std::vector<std::string> pending_runs;
   if (present(directory))
    for (const auto& entry : fs::directory_iterator(directory)) {
     const auto name = entry.path().filename().string();
     if (!entry.is_regular_file() || !starts(name, kind + "-run-") || !name.ends_with(".owner")) continue;
     registrations.push_back(entry.path().string());
     const auto fields = words(read_optional(entry.path().string()));
-    if (fields.size() == 2 && matches(fields[0], "[1-9][0-9]*") && matches(fields[1], "[0-9]+") && fields[0] != std::to_string(wrapper_pid))
-     owners[static_cast<pid_t>(std::stol(fields[0]))] = fields[1];
+    if (fields.size()>=2 && matches(fields[0],"[1-9][0-9]*") && matches(fields[1],"[0-9]+") && fields[0]!=std::to_string(wrapper_pid)) {
+     owners[static_cast<pid_t>(std::stol(fields[0]))]=fields[1];
+     if(fields.size()==3 && fields[2].starts_with("capture-"+fields[0]+"-"+fields[1]+"-")) pending_runs.push_back(fields[2]);
+    }
    }
   if (kind == "runtime")
    for (const auto& [pid, expected] : owners) {
@@ -810,17 +830,18 @@ class Wrapper {
     if (kind == "test" || !quiet_gui) log("stopping previous " + kind + " run pid=" + std::to_string(pid));
     kill(pid, SIGTERM);
    }
+  for(const auto& token:pending_runs) settle_capture(token);
   if (kind == "runtime")
    for (const auto& [pid, expected] : owners)
     if (start_ticks(pid) == expected) wait_pid(pid, 15000);
-  for (const auto& id : containers) run(timeout({"docker", "stop", "--time", "22", id}, 25), {.quiet = true});
+  for (const auto& instance : containers) { settle_capture(instance.capture_run); run(timeout({"docker", "stop", "--time", "22", instance.id}, 25), {.quiet = true}); }
   for (const auto& [pid, expected] : owners)
    if (start_ticks(pid) == expected && !wait_pid(pid, 5000)) {
     if (kind == "test" || !quiet_gui) log("forcing previous " + kind + " run to stop pid=" + std::to_string(pid));
     stop_process(pid, expected);
     require(wait_pid(pid, 5000), "previous " + kind + " wrapper did not stop");
    }
-  for (const auto& id : containers) run(timeout({"docker", "rm", "-f", id}, 15), {.quiet = true});
+  for (const auto& instance : containers) run(timeout({"docker", "rm", "-f", instance.id}, 15), {.quiet = true});
   for (const auto& old_mode : modes) {
    auto result = capture(timeout({"docker", "ps", "-aq", "--filter", "label=com.mmltk.wrapper=1", "--filter", "label=com.mmltk.repo=" + repo, "--filter", "label=com.mmltk.mode=" + old_mode}, 15));
    require(!result.status, "could not verify previous " + kind + " container cleanup");
@@ -864,14 +885,18 @@ class Wrapper {
  void stale_cleanup() {
   if (stale_cleaned) return;
   stale_cleaned = true;
-  const auto ids = docker({"ps", "-aq", "--filter", "label=com.mmltk.wrapper=1", "--filter", "label=com.mmltk.repo=" + repo}, {.capture = true, .stderr_quiet = true});
-  for (const auto& id : words(ids.out)) {
+  const auto ids = docker({"ps", "-a","--no-trunc","--format",instance_format, "--filter", "label=com.mmltk.wrapper=1", "--filter", "label=com.mmltk.repo=" + repo}, {.capture = true, .stderr_quiet = true});
+  for (const auto& line : support::lines(ids.out)) {
+   const auto fields=words(line);
+   if(fields.empty()) continue;
+   const auto& id=fields[0];
    auto owner = docker({"inspect", "--format", "{{ index .Config.Labels \"com.mmltk.owner-pid\" }}", id}, {.capture = true, .stderr_quiet = true});
    auto identity = docker({"inspect", "--format", "{{ index .Config.Labels \"com.mmltk.owner-start\" }}", id}, {.capture = true, .stderr_quiet = true});
    const auto owner_pid = trim(owner.out);
    const auto expected = trim(identity.out);
    if (matches(owner_pid, "[1-9][0-9]*") && !expected.empty() && start_ticks(static_cast<pid_t>(std::stol(owner_pid))) == expected) continue;
    quiet_log("removing orphaned wrapper container " + id);
+   if(fields.size()>1) settle_capture(fields[1]);
    docker({"rm", "-f", id}, {.quiet = true});
   }
  }
@@ -1251,6 +1276,56 @@ class Wrapper {
   struct stat info{};
   if (!stat("/dev/gdrdrv", &info) && S_ISCHR(info.st_mode)) append(args, {"--device", "/dev/gdrdrv"});
  }
+ void settle_capture(const std::string& token) {
+  if(token.empty()) return;
+  require(matches(token,R"(capture-[0-9]+-[0-9]+-[0-9]+\.lease)"),"invalid capture run identity");
+  support::capture_rt::CaptureRun::settle(fs::path(repository_cache)/"locks"/token);
+ }
+ void settle_local_capture() {
+  if(local_capture_run.empty()) return;
+  settle_capture(local_capture_run);
+  local_capture_run.clear();
+ }
+ ContainerInstance selected_container(const std::string& name,bool owned=false) {
+  Args args{"docker","ps","-a","--no-trunc","--filter","name=^/"+name+"$","--format",instance_format};
+  if(owned) append(args,{"--filter","label=com.mmltk.owner-pid="+std::to_string(wrapper_pid),"--filter","label=com.mmltk.owner-start="+wrapper_start});
+  const auto result=run(timeout(args,5,false),{.capture=true,.stderr_quiet=true});
+  auto fields=words(result.out);
+  if(result.status || fields.empty()) return {};
+  return {fields[0],fields.size()>1?fields[1]:""};
+ }
+ void remove_selected(const std::string& name) {
+  const auto old=selected_container(name);
+  if(old.id.empty()) return;
+  settle_capture(old.capture_run);
+  docker({"rm","-f",old.id},{.quiet=true});
+ }
+ void capture_mounts(Args& args) {
+  require(local_capture_run.empty(),"previous capture run still holds wrapper custody");
+  const auto token="capture-"+std::to_string(wrapper_pid)+"-"+wrapper_start+"-"+std::to_string(++capture_launch_sequence)+".lease";
+  const auto path=repository_cache+"/locks/"+token;
+  support::capture_rt::CaptureRun::create(path);
+  local_capture_run=token;
+  const auto& registration=test_registration.empty()?runtime_registration:test_registration;
+  require(!registration.empty(),"capture run has no wrapper owner registration");
+  // Publish the lease before submitting docker run. Replacement can seal
+  // it even when the daemon has not yet published a container ID.
+  const auto next=registration+".next";
+  write_text(next,std::to_string(wrapper_pid)+" "+wrapper_start+" "+token+"\n");
+  fs::rename(next,registration);
+  resolve_daemon_mounts();
+  auto source="source="+daemon_path(path);
+  if(source.find_first_of(",\"")!=std::string::npos) source="\""+replace(source,"\"","\"\"")+"\"";
+  append(args,{"--label","com.mmltk.capture-run="+local_capture_run,"--cgroupns","host","--mount","type=bind,source=/sys/fs/cgroup,target=/sys/fs/cgroup",
+               "--mount","type=bind,"+source+",target="+support::capture_rt::CaptureRun::mounted_path});
+ }
+ Args supervised(Args program) const {
+  Args supplementary{std::to_string(gid)};
+  for (std::size_t i=1;i<groups.size();i+=2) supplementary.push_back(groups[i]);
+  Args arguments{std::to_string(uid),std::to_string(gid),joined(supplementary,","),capture_node,"--"};
+  append(arguments,program);
+  return tool_arguments(Command::capture_isolation,arguments,"/opt/mmltk-tools/mmltk");
+ }
  void native_environment(Args& args) {
   for (const auto* name : {"GDRCOPY_USE_DMABUF_MMAP", "GDRCOPY_ENABLE_LOGGING", "GDRCOPY_LOG_LEVEL", "MMLTK_ANNOTATION_DIAGNOSTICS", "MMLTK_UPSCALE_ONNX_REFERENCE"})
    if (auto value = env(name); !value.empty()) append(args, {"--env", std::string(name) + "=" + value});
@@ -1435,6 +1510,7 @@ class Wrapper {
    "--env", "NVIDIA_DRIVER_CAPABILITIES=all", "--label", "com.mmltk.runtime=" + runtime_label, "--volume", "/:/host:rw", "--workdir", "/host" + repo
   };
   diagnostic_tools(args);
+  if (capture_rt) capture_mounts(args);
   execution_policy(args);
   labels(args, mode);
   if (gui) append(args, {"--tmpfs", tmpfs()});
@@ -1454,27 +1530,33 @@ class Wrapper {
   else
    specs.push_back("gui=0");
   for (const auto& mount : mounts) specs.push_back("mount=" + mount);
+  if (capture_rt) specs.push_back("capture-rt=1");
   runtime_label = joined(specs, "|");
-  auto exists = [&] { return docker_ok({"container", "inspect", container_name}); };
-  auto running = [&] { return trim(docker({"inspect", "--format", "{{.State.Running}}", container_name}, {.capture = true, .stderr_quiet = true}).out) == "true"; };
-  if (exists() && trim(docker({"inspect", "--format", "{{ index .Config.Labels \"com.mmltk.runtime\" }}", container_name}, {.capture = true, .stderr_quiet = true}).out) != runtime_label) {
-   quiet_log("recreating " + container_name + " for updated runtime configuration");
-   docker({"rm", "-f", container_name}, {.quiet = true});
+  runtime_instance=selected_container(container_name);
+  auto discard=[&] {
+   settle_capture(runtime_instance.capture_run);
+   docker({"rm","-f",runtime_instance.id},{.quiet=true});
+   runtime_instance={};
+  };
+  if(!runtime_instance.id.empty() && (capture_rt || trim(docker({"inspect","--format","{{ index .Config.Labels \"com.mmltk.runtime\" }}",runtime_instance.id},{.capture=true,.stderr_quiet=true}).out)!=runtime_label)) {
+   quiet_log("recreating "+container_name+" for updated runtime configuration");
+   discard();
   }
-  if (!exists()) {
-   docker_must(runtime_args(), {.capture = true});
+  if(!runtime_instance.id.empty()) {
+   auto running=[&]{return trim(docker({"inspect","--format","{{.State.Running}}",runtime_instance.id},{.capture=true,.stderr_quiet=true}).out)=="true";};
+   if(!running()) docker({"start",runtime_instance.id},{.capture=true});
+   if(!running()) discard();
+  }
+  if(runtime_instance.id.empty()) {
+   auto args=runtime_args();
+   const auto started=docker(std::move(args),{.capture=true});
+   if(started.status) throw Exit{started.status};
+   runtime_instance={trim(started.out),local_capture_run};
+   require(!runtime_instance.id.empty(),"Docker did not return the new container ID");
    return;
   }
-  if (!running()) docker({"start", container_name}, {.capture = true});
-  if (!running()) {
-   quiet_log("recreating " + container_name + " because it did not stay running");
-   docker({"rm", "-f", container_name}, {.quiet = true});
-   docker_must(runtime_args(), {.capture = true});
-  }
-  if (gui)
-   docker_must({"exec", "-u", "0", container_name, "/bin/sh", "-lc",
-                "mkdir -p " + shell_quote(gui_runtime) + " && chown " + shell_quote(user()) + " " + shell_quote(gui_runtime) + " && chmod 700 " + shell_quote(gui_runtime)},
-    {.capture = true});
+  if(gui) docker_must({"exec","-u","0",runtime_instance.id,"/bin/sh","-lc",
+    "mkdir -p "+shell_quote(gui_runtime)+" && chown "+shell_quote(user())+" "+shell_quote(gui_runtime)+" && chmod 700 "+shell_quote(gui_runtime)},{.capture=true});
  }
  void prepare_invocation() {
   cleanup_armed = true;
@@ -1486,21 +1568,23 @@ class Wrapper {
   if (gui) {
    resolve_gui();
    append_gui_environment(environment);
-   require(!docker({"exec", container_name, "/bin/sh", "-lc", std::string(commands::contract), "mmltk-contract-check", "/opt/mmltk/share/mmltk/browser-app"}).status,
+   require(!docker({"exec", runtime_instance.id, "/bin/sh", "-lc", std::string(commands::contract), "mmltk-contract-check", "/opt/mmltk/share/mmltk/browser-app"}).status,
     "runtime image is missing the packaged browser host, browser-bundle verifier, Firefox runtime, GUI assets, or native protocol marker; rebuild with ./mmltk --build");
    require(
-    !docker({"exec", container_name, "/opt/mmltk/bin/mmltk-browser-bundle-contract", "verify", "/opt/mmltk/share/mmltk/browser-app", "/opt/mmltk/share/mmltk/browser-app/browser_protocol.marker"})
+    !docker({"exec", runtime_instance.id, "/opt/mmltk/bin/mmltk-browser-bundle-contract", "verify", "/opt/mmltk/share/mmltk/browser-app", "/opt/mmltk/share/mmltk/browser-app/browser_protocol.marker"})
      .status,
     "the packaged GUI browser bundle contract is invalid or incompatible with the native host; rebuild with ./mmltk --build");
   }
   execution_args = {"exec", "-i"};
+  if (capture_rt) append(execution_args,{"--user","0"});
   const bool tty = isatty(0) && isatty(1);
   if (tty) execution_args.push_back("-t");
   append(execution_args, environment);
-  append(execution_args, {"-w", "/host" + host_workdir, container_name});
+  append(execution_args, {"-w", "/host" + host_workdir, runtime_instance.id});
   container_command = tty ? Args{} : Args{"stdbuf", "-oL", "-eL"};
   container_command.push_back(runtime_program.empty() ? (gui ? "/opt/mmltk/bin/mmltk-browser-host" : "/opt/mmltk/bin/mmltk") : runtime_program);
   append(container_command, rewritten);
+  if (capture_rt) container_command=supervised(std::move(container_command));
   if (gui) quiet_log("using packaged browser host and GUI bundle");
  }
  Result toolchain_command(const std::string& command, const std::string& owned_name = {}, const std::string& capabilities = {}, Run options = {}) {
@@ -1736,7 +1820,7 @@ class Wrapper {
    builder_ready = true;
    default_builder_ready = true;
    active_container_names = {release_container};
-   docker({"rm", "-f", release_container}, {.quiet = true});
+   remove_selected(release_container);
    task([&] {
     traced("release_ninja", [&] {
      ensure_build_image();
@@ -2806,7 +2890,7 @@ class Wrapper {
   append(args, arguments);
   return owned_docker(test_run_container, args).status;
  }
- Result workspace_program(const std::string& executable_path, const Args& arguments, bool capture_output = false) {
+ Result workspace_program(const std::string& executable_path, const Args& arguments, bool capture_output = false, bool ordinary_baseline = false) {
   require(docker_ok({"image", "inspect", image_name}), "workspace-wayland requires the packaged runtime image; run ./mmltk --build first");
   owned_dirs({cache + "/container-home", cache + "/tests/rfdetr", repo + "/build/validation"});
   prepare_mounts(true);
@@ -2833,10 +2917,36 @@ class Wrapper {
    if (debugger_commands.empty()) append(prefix, {"-ex", "run", "-ex", "bt"});
    prefix.push_back("--args");
   }
-  append(args, commands::workspace_test_command(headless, executable_path, arguments, image_name, validation_image, prefix));
-  headless_active = headless;
-  const auto result = owned_docker(test_run_container, args, {.capture = capture_output});
-  headless_active = false;
+  if(capture_rt && !capture_output) append(args,{"--env","MMLTK_CAPTURE_RT_COMPARE=1"});
+  auto invocation=commands::workspace_test_command(headless, executable_path, arguments, image_name, validation_image, prefix);
+  if (capture_rt && !ordinary_baseline && !capture_output) {
+   append(args,{"--env","MMLTK_CAPTURE_RT_OBSERVE=1"});
+   diagnostic_tools(args);
+   append(args,{"--user","0"});
+   const auto entry=std::ranges::find(invocation,"--entrypoint");
+   require(entry!=invocation.end() && invocation.end()-entry>=3,"workspace capture supervisor requires an executable and image");
+   Args workload{entry[1]};
+   workload.insert(workload.end(),entry+3,invocation.end());
+   const auto image=entry[2];
+   invocation.erase(entry,invocation.end());
+   auto wrapped=supervised(std::move(workload));
+   append(invocation,{"--entrypoint",wrapped.front(),image});
+   append(invocation,tail(wrapped));
+  }
+  append(args,invocation);
+  const auto result=owned_container(test_run_container,[&] {
+   if(headless) {
+    headless_cidfile=repository_cache+"/locks/headless-"+std::to_string(wrapper_pid)+"-"+wrapper_start+".cid";
+    args.insert(args.begin()+1,{"--cidfile",headless_cidfile});
+   }
+   if (capture_rt && !ordinary_baseline && !capture_output) {
+    Args custody; capture_mounts(custody);
+    args.insert(args.begin()+1,custody.begin(),custody.end());
+   }
+   return docker(std::move(args),{.capture=capture_output});
+  });
+  settle_local_capture();
+  if(!headless_cidfile.empty()) {fs::remove(headless_cidfile);headless_cidfile.clear();}
   return result;
  }
  int compare_wayland_runtime(const std::string& executable_path) {
@@ -2857,7 +2967,7 @@ class Wrapper {
   comparison["baseline_id"]=baseline_id;
   comparison["candidate_id"]=candidate_id;
   if (baseline_id.empty() || candidate_id.empty()) return stop("unavailable","requested immutable runtime is unavailable",2);
-  if (baseline_id != comparison_runtime || candidate_id == baseline_id) return stop("ineligible","two distinct immutable packages are required",3);
+  if (baseline_id != comparison_runtime || (!capture_rt && candidate_id == baseline_id)) return stop("ineligible","two distinct immutable packages are required",3);
   const std::array ids{baseline_id,candidate_id};
   std::array<std::string, 2> aliases, validations;
   for (unsigned variant = 0; variant < 2; ++variant) {
@@ -2887,8 +2997,10 @@ class Wrapper {
       return stop("unavailable","USB diagnostic could not establish live camera capability",2);
      }
     }
-    const auto result = workspace_program(executable_path, {"workspace_wayland_performance"});
+    const auto result = workspace_program(executable_path, {"workspace_wayland_performance"},false,variant==0);
     test_environment.resize(previous);
+    if (capture_rt && variant && result.status==mmltk::common::system::capture_admission_unavailable_exit)
+     return stop("unavailable","the capture supervisor could not admit the requested host reservation; see the fixture transcript",2);
     if (result.status) return stop("failed","packaged fixture exited with status "+std::to_string(result.status),1);
     if (!fs::is_regular_file(output+"/"+file)) return stop("failed","packaged fixture did not write its measurement",1);
     reports[variant] = support::json::parse(read_text(output + "/" + file));
@@ -2913,7 +3025,42 @@ class Wrapper {
    }
    const auto& baseline=reports[0].at("fixture");
    const auto& candidate=reports[1].at("fixture");
-   if (baseline != candidate || (pair && comparison.at("fixture") != baseline)) {
+   auto independent_baseline=baseline, independent_candidate=candidate;
+   if (capture_rt) {
+    const auto& ordinary=reports[0].at("capture_scheduling");
+    const auto& isolated=reports[1].at("capture_scheduling");
+    if (ordinary.at("mode")!="ordinary-event-driven" || ordinary.at("verified")!=true ||
+        ordinary.at("active_workers")!=reports[0].at("after_analysis").at("capture_scheduling").at("active_workers") ||
+        reports[0].at("after_analysis").at("capture_scheduling").at("verified")!=true ||
+        isolated.at("irq_route_verified")!=true || reports[1].at("after_analysis").at("capture_scheduling").at("irq_route_verified")!=true ||
+        isolated.at("mode")!="isolated-active" || isolated.at("verified")!=true || isolated.at("active_workers").empty())
+     return stop("unavailable","actual ordinary and isolated capture worker observations are required",2);
+    const auto reserved=isolated.at("reserved").get<std::vector<int>>();
+    auto& ordinary_policy=independent_baseline.at("clock_policy");
+    auto& isolated_policy=independent_candidate.at("clock_policy");
+    // The kernel withdraws the reserved logical CPUs from the application
+    // domain. Reconstitute the available set before comparing host eligibility.
+    auto available = [](const support::json& mask) {
+     if (!mask.is_string()) throw std::runtime_error("missing effective CPU eligibility");
+     return mmltk::common::system::parse_cpu_list(mask.get<std::string>());
+    };
+    auto house=available(isolated_policy.at("cpuset_effective"));
+    house.insert(house.end(),reserved.begin(),reserved.end());
+    std::ranges::sort(house);
+    if (house!=available(ordinary_policy.at("cpuset_effective"))) return stop("ineligible","CPU availability differs beyond the reservation",3);
+    isolated_policy["cpuset_effective"]=ordinary_policy.at("cpuset_effective");
+    try {
+     support::capture_rt::compare_capture_policies(isolated.at("host"),ordinary_policy,isolated_policy,
+       reports[0].at("platform").at("gpu_configured_clocks"),reports[1].at("platform").at("gpu_configured_clocks"));
+    } catch(const support::ToolError& error) {return stop(error.status==2?"unavailable":"ineligible",error.what(),error.status);}
+    support::json treatment{{"ordinary",ordinary},{"isolated",isolated},{"different_packages",baseline_id!=candidate_id},
+      {"scope",baseline_id==candidate_id?"same-package scheduling treatment":"scheduling and package differences"}};
+    comparison["scheduling_treatments"].push_back(treatment);
+    if (pair && (comparison.at("scheduling_treatments").front().at("isolated").at("reserved")!=isolated.at("reserved") ||
+        comparison.at("scheduling_treatments").front().at("isolated").at("host")!=isolated.at("host")))
+     return stop("ineligible","isolated reservation or supervised policy changed between pairs",3);
+   }
+   if (independent_baseline != independent_candidate || (pair && comparison.at("fixture") != baseline)) {
     comparison["observed_configurations"]={{"baseline",baseline},{"candidate",candidate}};
     return stop("ineligible","observed camera mode, inputs, model, output or clock policy differs",3);
    }
@@ -2927,6 +3074,8 @@ class Wrapper {
    for (const auto& report : reports) {
     const auto& policy=report.at("fixture").at("clock_policy");
     if(policy.at("wayland_current_outputs").empty() || !policy.at("gpu").contains("rows")) return stop("unavailable","compositor output or GPU power/driver conditions unavailable",2);
+    if(report.at("after_analysis").at("gpu_configured_clocks")!=report.at("platform").at("gpu_configured_clocks"))
+     return stop("ineligible","configured GPU persistence or clocks changed during active analysis",3);
     if(report.at("after_analysis").at("clock_policy") != policy) return stop("ineligible","conditions changed during active analysis",3);
     bool pressure=false;
     for (const auto& edit : report.at("interaction")) if (edit.contains("within_one_render_period")) pressure=edit.at("within_one_render_period").get<bool>();
@@ -2959,6 +3108,17 @@ class Wrapper {
     if (stage == "analysis") {
      const auto& native=b.at("native");
      if (!native.is_object()) return stop("failed","no candidate observation in the active window",1);
+     if(capture_rt) {
+      const auto period=candidate.at("older_than_period").at("threshold_ns").get<std::uint64_t>();
+      const auto prior=support::capture_rt::capture_notification_distribution(a.at("native"),period);
+      const auto current=support::capture_rt::capture_notification_distribution(native,period);
+      change[stage]["notification_observations"]={{"baseline",prior},{"candidate",current}};
+      if(current.is_null() || (prior.is_null() && baseline_id==candidate_id))
+       return stop("unavailable","matched capture notification distributions require count, p95, p99, maximum and delivery-period misses",2);
+      if(prior.is_null()) change[stage]["notification_comparison"]="unavailable in baseline package";
+      else for(auto field:{"count","p95_ns","p99_ns","maximum_observed_ns","deadline_misses"})
+       paired(std::string("dequeue_to_acquisition/")+field,prior.at(field),current.at(field));
+     }
      for (const auto metric : {"source_timestamp_to_gpu","physical_detector_span","complete_provider_wall"}) {
       const auto& sample=native.at(metric);
       if (!sample.at("count").get<unsigned>()) return stop("unavailable",std::string("empty active native endpoint: ")+metric,2);
@@ -3056,7 +3216,7 @@ class Wrapper {
    return stop("failed","wrapper operation failed; see command transcript",e.status);
   }
  }
- int headless_tool_tests(const Args& arguments = {}) {
+ int headless_tool_tests(const Args& arguments = {}, Command fixture = Command::test_headless_compositor) {
   const auto id = existing_diagnostic_image(build_image, "docker daemon is unavailable", "headless compositor tooling requires existing image '" + build_image + "'"),
              name = container_name + "-headless-tool";
   Args args{
@@ -3065,7 +3225,7 @@ class Wrapper {
   };
   labels(args, mode);
   args.push_back(id);
-  append(args, tail(tool_arguments(Command::test_headless_compositor, arguments)));
+  append(args, tail(tool_arguments(fixture, arguments)));
   return owned_docker(name, args).status;
  }
  int browser_tests(Args arguments) {
@@ -3238,6 +3398,7 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
   return suites;
  }
  int run_tests(const std::string& selected, Args arguments) {
+  require(!capture_rt || selected=="workspace-wayland" || selected=="headless-compositor","--capture-rt tests use the packaged workspace-wayland suite");
   require(!headless || selected == "workspace-wayland", "--headless-compositor is only valid with --test workspace-wayland");
   require(!(upstream_tests || encoder_pretraining_tests || quantization_tests) || selected == "rfdetr" || selected == "all", "--with-upstream is only valid with --test rfdetr or all");
   if (selected == "list" || selected == "help" || selected == "-h" || selected == "--help") {
@@ -3252,7 +3413,12 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    require(!debugger, "--test " + selected + " does not accept --gdb or --gdb-command");
    require(test_environment.empty(), "--test " + selected + " does not accept --env");
    begin_test(selected);
-   if (selected == "headless-compositor-tool") { return headless_tool_tests(arguments); }
+   if (selected == "headless-compositor-tool") {
+    const auto compositor=headless_tool_tests(arguments);
+    if(compositor && compositor!=2) return compositor;
+    const auto isolation=headless_tool_tests(arguments,Command::test_capture_isolation);
+    return isolation==2 && compositor==0 ? 0 : isolation;
+   }
    if (selected == "cleanup-tool") return cleanup_tool_tests(arguments);
    if (selected == "log-query-tool") {
     quiet_log("running log query tooling fixture tests");
@@ -3453,6 +3619,7 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    int compositor_status = 0;
    try {
     compositor_status = headless_tool_tests();
+    if (!compositor_status) compositor_status=headless_tool_tests({},Command::test_capture_isolation);
    } catch (const Exit& error) { compositor_status = error.status; }
    if (!first_failure) first_failure = compositor_status;
   }
@@ -3529,6 +3696,14 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    {"--update-gui-lock", &update_gui}, {"--update-firefox-lock", &update_firefox}, {"--tidy", &tidy}, {"--build-tools", &build_tools}, {"--tidy-tools", &tidy_tools}, {"--third_party", &third_party}
   };
   for (const auto& argument : original) {
+   if (argument=="--capture-rt" || starts(argument,"--capture-rt=")) {
+    capture_rt=true;
+    if (argument!="--capture-rt") {
+     capture_node=argument.substr(13);
+     require(matches(capture_node,"[0-9]+"),"--capture-rt=NODE requires a nonnegative NUMA node");
+    }
+    continue;
+   }
    if (argument == "--prepare-gui-container") {
     gui = true;
     prepare_gui = true;
@@ -3824,6 +3999,7 @@ public:
    gui_build();
    if (!gui) return 0;
   }
+  require(!capture_rt || gui,"capture RT launch requires --gui or --test workspace-wayland");
   mode = gui ? "gui" : "raw";
   acquire_runtime();
   prepare_invocation();
@@ -3843,9 +4019,13 @@ public:
    log("wrapper pid=" + std::to_string(getpid()) + " received SIGTERM from sender_pid=" + std::to_string(pending_signal_sender) + " signal_code=" + std::to_string(pending_signal_code) +
        "; cancelling " + mode + " with status 143");
   try {
-   if (headless_active) run(timeout({"docker", "stop", "--time", "22", test_run_container}, 25), {.quiet = true});
-   if (gui && cleanup_armed)
-    run(timeout({"docker", "exec", "-u", "0", container_name, "/bin/sh", "-lc", std::string(commands::shutdown), "mmltk-gui-shutdown", signal_number == SIGINT ? "INT" : "TERM", "100"}, 15),
+   settle_local_capture();
+   if(!headless_cidfile.empty()) {
+    const auto id=trim(read_optional(headless_cidfile));
+    if(!id.empty()) run(timeout({"docker","stop","--time","22",id},25),{.quiet=true});
+   }
+   if (gui && cleanup_armed && !capture_rt && !runtime_instance.id.empty())
+    run(timeout({"docker", "exec", "-u", "0", runtime_instance.id, "/bin/sh", "-lc", std::string(commands::shutdown), "mmltk-gui-shutdown", signal_number == SIGINT ? "INT" : "TERM", "100"}, 15),
      {.quiet = true});
    if (active_docker > 0) {
     kill(active_docker, signal_number);
@@ -3872,20 +4052,28 @@ public:
    if (!status) status = 1;
   };
   try {
+   settle_local_capture();
    terminate_builds();
    if (cleanup_armed) {
-    cleanup_armed = false;
-    if (run(timeout({"docker", "rm", "-f", container_name}, 15), {.quiet = true}).status) run(timeout({"docker", "rm", "-f", container_name}, 5), {.quiet = true});
-    const auto result = run(timeout({"docker", "container", "ls", "-a", "--filter", "name=^/" + container_name + "$", "--format", "{{.Names}}"}, 5), {.capture = true, .stderr_quiet = true});
-    if (result.status || !trim(result.out).empty()) {
-     log("container cleanup did not complete within its bounded deadline");
-     cleanup_failure();
+    cleanup_armed=false;
+    const bool discover=runtime_instance.id.empty();
+    if(discover) runtime_instance=selected_container(container_name,true);
+    if(!runtime_instance.id.empty()) {
+     const auto& id=runtime_instance.id;
+     settle_capture(runtime_instance.capture_run);
+     if(run(timeout({"docker","rm","-f",id},discover?10:15),{.quiet=true}).status) run(timeout({"docker","rm","-f",id},5),{.quiet=true});
+     const auto result=run(timeout({"docker","container","ls","-a","--filter","id="+id,"--format","{{.ID}}"},5),{.capture=true,.stderr_quiet=true});
+     if(result.status || !trim(result.out).empty()) {
+      log("container cleanup did not complete within its bounded deadline");
+      cleanup_failure();
+     }
     }
    }
   } catch (const std::exception& error) {
    log("container cleanup failed: " + std::string(error.what()));
    cleanup_failure();
   } catch (const Exit&) { cleanup_failure(); }
+  if(!headless_cidfile.empty()) {std::error_code ignored;fs::remove(headless_cidfile,ignored);}
   if (!log_pids.empty()) {
    std::cout.flush();
    std::cerr.flush();

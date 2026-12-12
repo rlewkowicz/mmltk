@@ -9,6 +9,7 @@
 #include <system_error>
 #include <algorithm>
 #include <thread>
+#include <limits>
 #include "src/common/concurrency/worker_pool.h"
 namespace {
 using namespace mmltk::common::system;
@@ -33,7 +34,8 @@ TEST_CASE("GPU placement honors sparse node IDs, SMT and explicit eligibility", 
  other.cpus = {7, 2};
  exclude_reserved_cpus(other, performance_core_cpus(facts, other.cpus));
  CHECK(other.cpus == std::vector<int>{7, 2});
- CHECK_THROWS_AS(performance_core_cpus(facts, std::vector<int>{19, 31}), std::invalid_argument);
+ CHECK(performance_core_cpus(facts, std::vector<int>{19, 31}) == std::vector<int>{31});
+ CHECK_THROWS_AS(performance_core_cpus(facts, {}), std::invalid_argument);
  CHECK(performance_core_cpus(facts, std::vector<int>{7}) == std::vector<int>{7});
  CHECK_THROWS_AS(resolve_placement(facts, -1), std::invalid_argument);
  CHECK(resolve_placement(facts, -1, 3).numa_node == 3);
@@ -169,4 +171,41 @@ TEST_CASE("Policy denial rolls back partially constructed worker pools", "[commo
   } catch (const std::system_error& error) { return error.code().value() == EPERM; }
   return false;
  }) == 0);
+}
+TEST_CASE("Isolated capture admits four complete local performance cores and leaves housekeeping", "[common][system][topology]") {
+ using namespace mmltk::common::system;
+ NumaTopology machine{.permitted_nodes={0,1},.nodes={{0,4096},{1,4096}}};
+ for (int core=0;core<8;++core) {
+  for (int cpu:{core,core+8}) {
+   machine.permitted_cpus.push_back(cpu);
+   machine.cpus.push_back({cpu,core==7?1:0,0,core});
+   if (core!=6) machine.performance_cpus.push_back(cpu);
+  }
+ }
+ auto local=resolve_placement(machine,0);
+ auto reservation=select_capture_cores(machine,local);
+ CHECK(reservation.workers==std::array<int,4>{5,4,3,2});
+ CHECK(reservation.reserved==std::vector<int>{2,3,4,5,10,11,12,13});
+ std::erase(local.cpus,13);
+ CHECK(select_capture_cores(machine,local).workers==std::array<int,4>{4,3,2,1});
+ std::erase(machine.permitted_cpus,12);
+ CHECK(select_capture_cores(machine,local).workers==std::array<int,4>{3,2,1,0});
+ std::erase(local.cpus,11);
+ CHECK_THROWS_AS(select_capture_cores(machine,local), std::invalid_argument);
+ CHECK_THROWS_AS(select_capture_cores(machine,resolve_placement(machine,1)), std::invalid_argument);
+ machine.verified_core_classes=false;
+ CHECK_THROWS_AS(select_capture_cores(machine,resolve_placement(machine,0)), std::invalid_argument);
+}
+
+TEST_CASE("Locked NUMA verification covers unaligned first and partial last pages","[common][system][topology]") {
+ using namespace mmltk::common::system;
+ const auto topology=NumaTopology::Capture();
+ REQUIRE_FALSE(topology.permitted_nodes.empty());
+ const auto node=topology.permitted_nodes.front();
+ const auto page=host_page_size();
+ NumaMemory storage(node,NumaMemory::Lock::Pages);
+ auto bytes=storage.ensure_storage(2*page);
+ REQUIRE_NOTHROW(verify_locked_numa_pages(bytes.data()+1,page,node));
+ REQUIRE_NOTHROW(verify_locked_numa_pages(bytes.data()+page-1,2,node));
+ CHECK_THROWS_AS(verify_locked_numa_pages(bytes.data()+1,std::numeric_limits<std::size_t>::max(),node),std::invalid_argument);
 }
