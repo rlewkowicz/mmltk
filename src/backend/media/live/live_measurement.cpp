@@ -11,11 +11,10 @@ namespace mmltk::backend::media::live::performance {
 LiveMeasurement::Window* LiveMeasurement::active() noexcept {
  auto* probe = configured();
  if (!probe) return nullptr;
- const auto index = probe->selected.load(std::memory_order_acquire);
- if (!index) return nullptr;
- auto& w = probe->windows[index - 1];
+ auto* window = probe->selected_window();
+ if (!window) return nullptr;
  const auto now = common::system::steady_clock_now_ns();
- return now >= w.begin_ns && now < w.end_ns ? &w : nullptr;
+ return now >= window->begin_ns && now < window->end_ns ? window : nullptr;
 }
 LiveMeasurement* LiveMeasurement::configured() noexcept {
  struct Mapping {

@@ -1,4 +1,6 @@
 #include "performance_audit.h"
+#include "src/backend/media/live/live_measurement.h"
+#include "src/test_support/sample_quantiles.h"
 #include "src/common/io/scoped_fd.h"
 #include "src/common/system/time_utils.h"
 #include "src/frameworks/process/subprocess_utils.h"
@@ -271,6 +273,7 @@ PerformanceAudit::PerformanceAudit(const std::filesystem::path& path) {
  shared_ = std::construct_at(static_cast<Measurement*>(data));
 }
 PerformanceAudit::~PerformanceAudit() { ::munmap(shared_, sizeof(Measurement)); }
+bool PerformanceAudit::attached() const { return shared_->attached.load(std::memory_order_acquire); }
 void PerformanceAudit::arm(std::string_view label, bool instrumented, std::uint64_t begin_ns, std::uint64_t end_ns) {
  if (index_ >= shared_->windows.size()) throw std::logic_error("Live measurement window limit exceeded");
  windows_.push_back({{"stage", label}, {"instrumented", instrumented}});
@@ -300,35 +303,47 @@ void PerformanceAudit::end(std::optional<std::uint64_t> produced, std::optional<
   {"source_tick_scope", "closed scheduling intervals; the current in-progress interval is excluded"},
   {"producer_frames", produced ? nlohmann::json(*produced) : nlohmann::json(nullptr)}, {"producer_allocations", allocations ? nlohmann::json(*allocations) : nlohmann::json(nullptr)}});
 }
+nlohmann::json PerformanceAudit::duration_summary_ns(std::span<std::uint64_t> samples, std::uint64_t period_ns) {
+ std::ranges::sort(samples);
+ nlohmann::json summary{{"count", samples.size()}};
+ for (const auto& [p, value] : testsupport::sample_quantiles(samples))
+  if (value) summary["p" + std::to_string(p) + "_ns"] = *value;
+ if (period_ns && !samples.empty()) summary["older_than_period"] = samples.end() - std::ranges::upper_bound(samples, period_ns);
+ return summary;
+}
+void PerformanceAudit::finish_submission_intervals(nlohmann::json& observation) {
+ const auto transfer = observation.find("submission_intervals_ms");
+ if (transfer == observation.end()) return; // The inspector can return a failure without measurements.
+ auto samples = transfer->get<std::vector<double>>();
+ observation.erase(transfer);
+ std::ranges::sort(samples);
+ for (const auto& [p, value] : testsupport::sample_quantiles(samples))
+  observation["p" + std::to_string(p) + "_interval_ms"] = value;
+}
 nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
  auto result = windows_;
  for (unsigned i = 0; i < index_; ++i) {
   auto& row = result.at(i);
   auto& probe = row["native"];
   row["display_evidence"] = nullptr;
-  if (!shared_->attached.load(std::memory_order_acquire) || !row.at("instrumented").get<bool>()) { probe = nullptr; continue; }
+  if (!attached() || !row.at("instrumented").get<bool>()) { probe = nullptr; continue; }
   const auto& w = shared_->windows[i];
-  const auto distribution = [](const Measurement::Samples& sample, std::uint64_t period_ns) {
+  w.durations.for_each([&](auto metric, const Measurement::Samples& sample) {
    const auto count = sample.count.load();
-   nlohmann::json json{{"count", count}, {"overflow", count > sample.ns.size()}};
-   if (!count || count > sample.ns.size()) return json;
-   std::vector<std::uint64_t> values(sample.ns.begin(), sample.ns.begin() + count);
-   std::ranges::sort(values);
-   for (unsigned p : {50U, 95U, 99U}) {
-    if ((100 - p) * count >= 100 || p == 50) json["p" + std::to_string(p) + "_ns"] = values[(p * count + 99) / 100 - 1];
+   auto& summary = probe[metric.name];
+   if (count > sample.ns.size()) {
+    summary = {{"count", count}, {"overflow", true}};
+    return;
    }
-   if (period_ns) json["older_than_period"] = values.end() - std::upper_bound(values.begin(), values.end(), period_ns);
-   return json;
-  };
-  probe = {{"source_timestamp_to_gpu", distribution(w.source_to_gpu, period)}, {"arrival_to_visible_commit", distribution(w.arrival_to_display, 0)}, {"source_timestamp_to_visible_commit", distribution(w.source_to_display, period)},
-           {"estimated_source_timestamp_to_visible_commit", distribution(w.estimated_source_to_display, period)},
-           {"estimated_arrival_to_visible_commit", distribution(w.estimated_arrival_to_display, 0)}, {"physical_detector_span", distribution(w.detector, 0)}, {"complete_provider_wall", distribution(w.provider_wall, 0)},
-           {"unavailable_source_timestamps", w.missing_source.load()}, {"invalid_source_clocks",w.invalid_source_clock.load()}, {"missing_display_source",w.missing_display_source.load()}, {"invalid_display_clocks",w.invalid_display_clock.load()}, {"invalid_provider_clocks",w.invalid_provider_clock.load()}, {"untimed_feedback_at_notice",w.feedback_without_timestamp.load()}, {"overlapping_loss_reports",w.lost_coverage.load()}, {"discarded", w.discarded.load()}, {"hidden", w.hidden.load()},
-           {"unavailable_feedback", w.unavailable_feedback.load()}, {"presented_analyzed_products", w.presented_analysis.load()}, {"estimated_analyzed_products", w.estimated_analysis.load()}, {"capture_drops_observed", w.capture_dropped.load()}, {"ingress_drops", w.ingress_dropped.load()},
-           {"model_drops", w.model_dropped.load()}, {"ingress_slot_allocations", w.ingress_allocations.load()}, {"ingress_occupancy_peak_at_publication", w.ingress_peak.load()}, {"ingress_replaced", w.ingress_replaced.load()}};
-  auto rectangles = [](const auto& rects) { return nlohmann::json{{"bytes", rects.bytes.load()}, {"rectangles", rects.count.load()}}; };
-  probe["copies"] = {{"camera_h2d", rectangles(w.camera_h2d)}, {"screen_shm_h2d", rectangles(w.screen_h2d)}, {"screen_dma_d2d", rectangles(w.screen_d2d)},
-                     {"receiver_clean", rectangles(w.receiver_clean)}, {"receiver_semantic", rectangles(w.receiver_semantic)}};
+   std::vector<std::uint64_t> values(sample.ns.begin(), sample.ns.begin() + count);
+   summary = duration_summary_ns(values, measures_source_age(metric.value) ? period : 0);
+   summary["overflow"] = false;
+  });
+  w.counters.for_each([&](auto metric, const auto& counter) { probe[metric.name] = counter.load(); });
+  auto& copies = probe["copies"];
+  w.copies.for_each([&](auto metric, const Measurement::Rectangles& copied) {
+   copies[metric.name] = {{"bytes", copied.bytes.load()}, {"rectangles", copied.count.load()}};
+  });
   row["display_evidence"] = display_evidence(probe, row.at("browser").at("product").at("display_clock"));
  }
  return result;

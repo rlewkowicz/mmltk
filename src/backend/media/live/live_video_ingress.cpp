@@ -144,7 +144,7 @@ LiveVideoIngress::LiveVideoIngress(
     slot.ready = slot.target->ready;
     slot.published->allocation = slot.target;
    }
-   if (auto* window = performance::LiveMeasurement::active()) ++window->ingress_allocations;
+   if (auto* window = performance::LiveMeasurement::active()) ++window->counters[performance::CounterMetric::ingress_slot_allocations];
   }
   if (camera)
    common::logging::observe("live", spdlog::level::debug, [&](auto& log) {
@@ -195,7 +195,7 @@ LiveVideoIngress::DeviceSlot* LiveVideoIngress::reserve() noexcept {
  const auto reserved = reserve_live_slot(slots_.get(), slot_count_, &latest_);
  if (reserved.replaced) {
   if (performance_) performance_->ingress_dropped();
-  if (auto* window = performance::LiveMeasurement::active()) ++window->ingress_replaced;
+  if (auto* window = performance::LiveMeasurement::active()) ++window->counters[performance::CounterMetric::ingress_replaced];
  }
  return reserved.slot;
 }
@@ -265,7 +265,7 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output, std::uint64_t in
     slot->metadata.frame.session, slot->metadata.frame.sequence, system::steady_clock_now_ns(), offset, bytes, rows, source_pitch, pitch, static_cast<int>(copied));
   });
   if (copied == cudaSuccess) {
-   if (auto* window = performance::LiveMeasurement::active()) window->camera_h2d.add(bytes, rows);
+   if (auto* window = performance::LiveMeasurement::active()) window->copies[performance::CopyMetric::camera_h2d].add(bytes, rows);
   }
   return copied;
  };
@@ -460,7 +460,7 @@ void LiveVideoIngress::complete_camera(bool finish_outputs) {
 void LiveVideoIngress::publish_ready(DeviceSlot& slot, const ScreenTransferTiming* timing) noexcept {
  if (auto* window = performance::LiveMeasurement::active()) {
   const auto occupied = std::ranges::count_if(std::span(slots_.get(), slot_count_), [](const auto& item) { return !slot_state_is(item.state, SlotState::Free) && !(slot_state_is(item.state, SlotState::Acquired) && item.published.use_count() == 1); });
-  window->ingress_peak.fetch_max(occupied, std::memory_order_relaxed);
+  window->counters[performance::CounterMetric::ingress_occupancy_peak_at_publication].fetch_max(occupied, std::memory_order_relaxed);
  }
  std::uint64_t published_ns{};
  if (!running_.load(std::memory_order_acquire) || slot.metadata.frame.sequence <= newest_sequence_) {
@@ -472,7 +472,7 @@ void LiveVideoIngress::publish_ready(DeviceSlot& slot, const ScreenTransferTimin
  const auto previous = latest_.load(std::memory_order_acquire);
  if (previous >= 0 && previous != static_cast<int>(slot.index) && claim_live_slot(slots_[previous].state, SlotState::Published)) {
   if (performance_) performance_->ingress_dropped();
-  if (auto* window = performance::LiveMeasurement::active()) ++window->ingress_replaced;
+  if (auto* window = performance::LiveMeasurement::active()) ++window->counters[performance::CounterMetric::ingress_replaced];
   publish_slot(slots_[previous], SlotState::Free);
  }
  publish_live_slot_state(slot.state, SlotState::Published);

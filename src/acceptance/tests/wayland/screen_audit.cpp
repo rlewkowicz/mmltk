@@ -1,4 +1,5 @@
 #include "screen_audit.h"
+#include "src/test_support/sample_quantiles.h"
 #include "artifact_cursor.h"
 #include "audit_facts.h"
 #include "surface_audit.h"
@@ -367,7 +368,9 @@ Json ScreenAudit::latency_evidence(std::size_t index) const {
  Json distributions;
  for (auto& [stage, values] : samples) {
   std::ranges::sort(values);
-  distributions[stage] = {{"count", values.size()}, {"p50", values[(values.size() - 1) / 2]}, {"p95", values.size() >= 20 ? Json(values[(values.size()*95+99)/100-1]) : Json(nullptr)}, {"p99", values.size() >= 100 ? Json(values[(values.size()*99+99)/100-1]) : Json(nullptr)}, {"max", values.back()}};
+  auto& summary = distributions[stage];
+  summary = {{"count", values.size()}, {"max", values.back()}};
+  for (const auto& [p, value] : testsupport::sample_quantiles(values)) summary["p" + std::to_string(p)] = value;
  }
  return {
   {"rate", {rate.numerator, rate.denominator}}, {"nominal_period_ns", period ? Json(period) : Json(nullptr)}, {"first_sequence", ticks.front().sequence}, {"last_sequence", ticks.back().sequence},

@@ -1043,24 +1043,82 @@ TEST_CASE("Camera source and cap changes preserve the driver's admitted fraction
  std::move(held).Complete();
 }
 TEST_CASE("Live measurement retains immutable monotonic intervals after disarming and retains overflow counts", "[live][telemetry]") {
- using Measurement = mmltk::backend::media::live::performance::LiveMeasurement;
- auto probe = std::make_unique<Measurement>();
- CHECK(probe->at(150) == nullptr);
+ using performance::CounterMetric;
+ using performance::DurationMetric;
+ auto probe = std::make_unique<performance::LiveMeasurement>();
+ const auto capacity = static_cast<unsigned>(probe->windows.size());
+ for (unsigned i = 0; i < capacity; ++i) {
+  auto& window = probe->windows[i];
+  window.begin_ns = 100 + 200 * i;
+  window.end_ns = window.begin_ns + 101;
+  window.instrumented = i != 1;
+ }
  auto& first = probe->windows.front();
- first.begin_ns = 100;
- first.end_ns = 201;
- first.instrumented = true;
- probe->published.store(1);
+ auto& last = probe->windows.back();
+ const auto losses = CounterMetric::overlapping_loss_reports;
+ CHECK(probe->at(150) == nullptr);
+ CHECK(probe->selected_window() == nullptr);
  probe->selected.store(1);
- CHECK(probe->at(99) == nullptr);
- CHECK(probe->at(100) == &first);
- CHECK(probe->at(200) == &first);
- CHECK(probe->at(201) == nullptr);
- for (std::size_t i = 0; i <= first.source_to_gpu.ns.size(); ++i) first.source_to_gpu.add(i);
- CHECK(first.source_to_gpu.count.load() == first.source_to_gpu.ns.size() + 1);
- CHECK(first.source_to_gpu.ns.back() == first.source_to_gpu.ns.size() - 1);
- probe->selected.store(0);
- CHECK(probe->at(150) == &first);
+ CHECK(probe->selected_window() == nullptr); // The first interval has not been published.
+ probe->published.store(1);
+ CHECK(probe->selected_window() == &first);
+ probe->selected.store(capacity);
+ CHECK(probe->selected_window() == nullptr);
+ probe->published.store(capacity);
+ CHECK(probe->selected_window() == &last);
+ SECTION("published bounds and instrumentation govern selection") {
+  probe->selected.store(2);
+  CHECK(probe->selected_window() == nullptr);
+  CHECK(probe->at(300) == nullptr);
+  for (const auto index : {capacity + 1, std::numeric_limits<unsigned>::max()}) {
+   probe->selected.store(index);
+   CHECK(probe->selected_window() == nullptr);
+   probe->published.store(index);
+   probe->selected.store(1);
+   CHECK(probe->selected_window() == nullptr);
+   CHECK(probe->at(150) == nullptr);
+   probe->lost(100, last.end_ns);
+   CHECK(first.counters[losses].load() == 0);
+   CHECK(last.counters[losses].load() == 0);
+   probe->published.store(capacity);
+  }
+ }
+ SECTION("completion timestamps retain their half-open interval after disarm") {
+  probe->selected.store(0);
+  CHECK(probe->selected_window() == nullptr);
+  CHECK(probe->at(0) == nullptr);
+  CHECK(probe->at(99) == nullptr);
+  CHECK(probe->at(100) == &first);
+  REQUIRE(probe->at(200) == &first);
+  CHECK(probe->at(201) == nullptr);
+  CHECK(probe->at(last.begin_ns) == &last);
+  CHECK(probe->at(last.end_ns) == nullptr);
+  probe->at(200)->durations[DurationMetric::complete_provider_wall].add(70);
+  CHECK(first.durations[DurationMetric::complete_provider_wall].ns.front() == 70);
+  CHECK(last.durations[DurationMetric::complete_provider_wall].count.load() == 0);
+ }
+ SECTION("loss reports cover precisely the intersecting instrumented windows") {
+  probe->selected.store(0);
+  probe->lost(0, last.end_ns);
+  probe->lost(201, 200);
+  probe->lost(201, 499);
+  probe->lost(last.end_ns, last.end_ns);
+  for (const auto& window : probe->windows) CHECK(window.counters[losses].load() == 0);
+  probe->lost(99, 100);
+  probe->lost(200, last.begin_ns);
+  CHECK(first.counters[losses].load() == 2);
+  CHECK(probe->windows[1].counters[losses].load() == 0);
+  for (unsigned i = 2; i < capacity; ++i) CHECK(probe->windows[i].counters[losses].load() == 1);
+ }
+ SECTION("samples retain the first capacity entries and count subsequent submissions") {
+  auto& samples = first.durations[DurationMetric::source_timestamp_to_gpu];
+  for (std::size_t i = 0; i < samples.ns.size(); ++i) samples.add(i);
+  CHECK(samples.count.load() == samples.ns.size());
+  samples.add(42);
+  CHECK(samples.count.load() == samples.ns.size() + 1);
+  CHECK(samples.ns.front() == 0);
+  CHECK(samples.ns.back() == samples.ns.size() - 1);
+ }
 }
 TEST_CASE("TTD samples consecutive source arrivals and whole concurrent detector spans", "[live][telemetry]") {
  using mmltk::backend::ml::runtime::DetectorExecution;

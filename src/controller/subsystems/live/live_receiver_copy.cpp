@@ -10,8 +10,9 @@ cudaError_t Copy(const mmltk::frameworks::gpu::ImagePlaneView target, const std:
   target.descriptor.height, cudaMemcpyDeviceToDevice, reinterpret_cast<cudaStream_t>(stream));
  if (submitted == cudaSuccess) {
   if (auto* window = backend::media::live::performance::LiveMeasurement::active()) {
-   auto& copies = target.descriptor.kind == frameworks::gpu::ImagePlaneKind::Clean ? window->receiver_clean : window->receiver_semantic;
-   copies.add(target.descriptor.row_bytes(), target.descriptor.height);
+   using backend::media::live::performance::CopyMetric;
+   const auto metric = target.descriptor.kind == frameworks::gpu::ImagePlaneKind::Clean ? CopyMetric::receiver_clean : CopyMetric::receiver_semantic;
+   window->copies[metric].add(target.descriptor.row_bytes(), target.descriptor.height);
   }
  }
  return submitted;

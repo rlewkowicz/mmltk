@@ -1,11 +1,12 @@
 #pragma once
-#include "src/backend/media/live/live_measurement.h"
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <nlohmann/json.hpp>
+namespace mmltk::backend::media::live::performance { struct LiveMeasurement; }
 namespace mmltk::acceptance::wayland {
 struct CanvasSubmission {
  std::uint64_t peer{}, session{}, revision{};
@@ -31,7 +32,9 @@ public:
  static bool held_selection(const nlohmann::json& state, CanvasSubmission capture);
  static std::optional<WorkloadIssue> window_issue(std::string_view stage, const nlohmann::json& browser, CanvasSubmission capture);
  static nlohmann::json display_evidence(const nlohmann::json& native, const nlohmann::json& clock);
- bool attached() const { return shared_->attached.load(std::memory_order_acquire); }
+ static nlohmann::json duration_summary_ns(std::span<std::uint64_t> samples, std::uint64_t period_ns = 0);
+ static void finish_submission_intervals(nlohmann::json& observation);
+ bool attached() const;
  static nlohmann::json camera_mode(const char* path);
  static nlohmann::json platform(int host_pid);
  void arm(std::string_view label, bool instrumented, std::uint64_t begin_ns, std::uint64_t end_ns);

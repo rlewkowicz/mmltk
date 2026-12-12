@@ -527,7 +527,7 @@ struct ScreenFrameTransfer::Impl {
   pending = true;
   const auto uploaded = checked(cudaMemcpy2DAsync(dst.bgr, dst.pitch, staging, row, row, target.height, cudaMemcpyHostToDevice, dst.stream), "upload sampled screen");
   if (uploaded.ok()) {
-   if (auto* window = performance::LiveMeasurement::active()) window->screen_h2d.add(row, target.height);
+   if (auto* window = performance::LiveMeasurement::active()) window->copies[performance::CopyMetric::screen_shm_h2d].add(row, target.height);
   }
   return uploaded;
  }
@@ -632,7 +632,7 @@ struct ScreenFrameTransfer::Impl {
   copy.Height = target.height;
   s = checked(cuMemcpy2DAsync(&copy, copy_stream), "copy packed screen BGR to shared storage");
   if (!s.ok()) return s;
-  if (auto* window = performance::LiveMeasurement::active()) window->screen_d2d.add(copy.WidthInBytes, copy.Height);
+  if (auto* window = performance::LiveMeasurement::active()) window->copies[performance::CopyMetric::screen_dma_d2d].add(copy.WidthInBytes, copy.Height);
   if (timing) {
    timing->copied = common::system::steady_clock_now_ns();
    stamp(2, copy_stream);

@@ -2351,7 +2351,7 @@ void WaylandSession::RunPerformance() {
     const canvas = document.querySelector("canvas")?.getContext("webgpu");
     const lead = epoch - Date.now(), begin = performance.now() + lead, end = begin + duration;
     const active = now => now >= begin && now < end;
-    let previous, submits = 0, passes = 0, paints = 0;
+    let previous, observation, submits = 0, passes = 0, paints = 0;
     const seenPaint = () => { if (active(performance.now())) ++paints; };
     function hook(prototype, key, count) {
      const old = Object.getOwnPropertyDescriptor(prototype, key);
@@ -2410,10 +2410,7 @@ void WaylandSession::RunPerformance() {
       await window.mmltkInspector.layout();
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
      }
-     const n = Math.max(0, submits - 1);
-     const ordered = n <= intervals.length ? intervals.subarray(0, n).sort() : [];
-     const rank = p => ordered.length ? ordered[Math.ceil(n * p / 100) - 1] : null;
-     return {elapsed_ms: elapsed, setup_lead_ms: armed, hidden: document.hidden, submit_count: observe ? submits : null,
+     observation = {elapsed_ms: elapsed, setup_lead_ms: armed, hidden: document.hidden, submit_count: observe ? submits : null,
       workspace_marks: observe ? marked : null, workspace_changes: observe ? changes : null, active_workspace_changes: observe ? activeChanges : null,
       active_workspace_advances: observe ? activeAdvances : null,
       capture_session: marked ? ((BigInt(first[2]) << 32n) | BigInt(first[3])).toString() : null, capture_session_changed: observe ? sessionChanged : null,
@@ -2421,7 +2418,7 @@ void WaylandSession::RunPerformance() {
       marks_before_window_start: beforeStart, marks_before_window_end: beforeEnd, marks_after_window_end: marked - beforeEnd,
       canvas_frames: observe ? canvasFrames : null, longest_canvas_gap_ms: observe ? canvasGap : null,
       render_passes: observe ? passes : null, after_paint_events: observe ? paints : null,
-      interval_count: observe ? n : null, p50_interval_ms: rank(50), p95_interval_ms: n >= 20 ? rank(95) : null, p99_interval_ms: n >= 100 ? rank(99) : null};
+      interval_count: observe ? Math.max(0, submits - 1) : null};
     } catch (error) {
      return {instrumentation_error:String(error), workspace_marks:marked, submit_count:submits, render_passes:passes, canvas_frames:canvasFrames,
       first_workspace_mark:marked ? Array.from(first) : null, last_workspace_mark:marked ? Array.from(last) : null};
@@ -2429,6 +2426,9 @@ void WaylandSession::RunPerformance() {
      for (const restore of restored.reverse()) restore();
      window.removeEventListener("MozAfterPaint", seenPaint);
     }
+    const n = observation.interval_count;
+    observation.submission_intervals_ms = n !== null && n <= intervals.length ? Array.from(intervals.subarray(0, n)) : [];
+    return observation;
    })();
   )JS";
   mmltk::testsupport::write_text_file(script, source);
@@ -2446,6 +2446,7 @@ void WaylandSession::RunPerformance() {
   });
   auto browser_window = process.Inspect({"script", "--script", script.string()},true);
   monitor.get();
+  PerformanceAudit::finish_submission_intervals(browser_window);
   const std::string_view name(stage);
   if (const auto issue = PerformanceAudit::window_issue(name,browser_window,capture)) {
    workload["unexpected_window"] = {{"stage",stage},{"browser",browser_window},{"timing_card_before",card_before},{"preceding_ui",last}};
@@ -2766,14 +2767,8 @@ void WaylandSession::RunPerformance() {
    }
   }
  }
- for (auto& [operation, samples] : measurements) {
-  std::ranges::sort(samples);
-  auto& summary = interaction_summary[operation];
-  summary["count"] = samples.size();
-  for (unsigned p : {50U,95U,99U}) {
-   if ((100 - p) * samples.size() >= 100 || p == 50) summary["p" + std::to_string(p) + "_ns"] = samples[(samples.size()*p+99)/100-1];
-  }
- }
+ for (auto& [operation, samples] : measurements)
+  interaction_summary[operation] = PerformanceAudit::duration_summary_ns(samples);
  const nlohmann::json comparison = {
   {"fixture", {{"model_sha256", common::io::sha256_hex(common::io::sha256_file(model))}, {"requested_center_placement",workload.at("requested_center_placement")},{"crop",crop}, {"screen", bool(screen_)},
    {"delivery_rate", source_rate},

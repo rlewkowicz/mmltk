@@ -41,6 +41,91 @@
 #include "native_audit.h"
 #include "browser_audit.h"
 namespace mmltk::acceptance::wayland {
+TEST_CASE("Native and browser measurement ranks preserve their thresholds, units and missing fields", "[workspace][audit][performance]") {
+ using Json = nlohmann::json;
+ struct Example { unsigned count, p50, p95, p99; };
+ for (const Example example : {Example{0,0,0,0}, {1,1,0,0}, {2,1,0,0}, {3,2,0,0}, {19,10,0,0}, {20,10,19,0}, {99,50,95,0}, {100,50,95,99}}) {
+  CAPTURE(example.count);
+  std::vector<std::uint64_t> ns;
+  std::vector<double> ms;
+  for (auto i = example.count; i > 0; --i) {
+   ns.push_back(i * 1'000'000ULL + 250'000);
+   ms.push_back(i + 0.25);
+  }
+  auto browser = Json{{"interval_count", example.count}, {"submission_intervals_ms", ms}};
+  PerformanceAudit::finish_submission_intervals(browser);
+  const auto native = PerformanceAudit::duration_summary_ns(ns);
+  CHECK_FALSE(browser.contains("submission_intervals_ms"));
+  CHECK(browser.at("interval_count") == example.count);
+  CHECK(native.at("count") == example.count);
+  for (const auto [p, rank] : {std::pair{50U, example.p50}, {95U, example.p95}, {99U, example.p99}}) {
+   const auto key = "p" + std::to_string(p);
+   const auto& interval = browser.at(key + "_interval_ms");
+   if (rank) {
+    CHECK(native.at(key + "_ns") == rank * 1'000'000ULL + 250'000);
+    CHECK(interval == rank + 0.25);
+   } else {
+    CHECK_FALSE(native.contains(key + "_ns"));
+    CHECK(interval.is_null());
+   }
+  }
+ }
+ for (const auto& count : {Json(nullptr), Json(8193)}) {
+  Json browser{{"interval_count", count}, {"submission_intervals_ms", Json::array()}};
+  PerformanceAudit::finish_submission_intervals(browser);
+  CHECK(browser == Json{{"interval_count",count},{"p50_interval_ms",nullptr},{"p95_interval_ms",nullptr},{"p99_interval_ms",nullptr}});
+ }
+ Json failed{{"instrumentation_error","missing hook"},{"submit_count",2}};
+ const auto original = failed;
+ PerformanceAudit::finish_submission_intervals(failed);
+ CHECK(failed == original);
+}
+TEST_CASE("Packaged measurement report reads the v2 file with its original field layout", "[workspace][audit][performance]") {
+ using Json = nlohmann::json;
+ testsupport::ScopedTempDir directory{"v2-live-measurement"};
+ const auto path = directory.path() / "measurement";
+ PerformanceAudit audit(path);
+ constexpr auto end = std::numeric_limits<std::uint64_t>::max();
+ audit.arm("analysis", true, end - 3, end - 2);
+ audit.browser({{"product", {{"display_clock", "confirmed"}}}});
+ audit.arm("analysis-control", false, end - 2, end - 1);
+ CHECK(audit.report(500).at(0).at("native").is_null());
+
+ // Write the same offsets as an exited v2 package, independently of the current C++ declarations.
+ std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
+ const auto write = [&](std::streamoff offset, const auto& value) {
+  file.seekp(offset);
+  file.write(reinterpret_cast<const char*>(&value), sizeof(value));
+ };
+ REQUIRE(std::filesystem::file_size(path) == 919960);
+ std::uint64_t signature{};
+ file.read(reinterpret_cast<char*>(&signature), sizeof(signature));
+ REQUIRE(signature == 0x4d4d4c544b4d5302ULL);
+ write(8, true);
+ constexpr std::streamoff window = 24, series = window + 24, stride = 16392;
+ write(series, std::uint32_t{4});
+ write(series + 8, std::array<std::uint64_t, 4>{900, 500, 100, 500});
+ write(series + stride, std::uint32_t{2049});
+ write(series + 6 * stride, std::uint32_t{1});
+ write(series + 6 * stride + 8, std::uint64_t{900});
+ write(window + 114768 + 17 * 8, std::uint64_t{12});
+ write(window + 114912 + 4 * 16, std::array<std::uint64_t, 2>{512, 2});
+ file.close();
+ REQUIRE(file.good());
+
+ const auto report = audit.report(500);
+ const auto& native = report.at(0).at("native");
+ CHECK(native.size() == 7 + 18 + 1);
+ CHECK(native.at("source_timestamp_to_gpu") == Json{{"count",4},{"overflow",false},{"p50_ns",500},{"older_than_period",1}});
+ CHECK(native.at("arrival_to_visible_commit") == Json{{"count",2049},{"overflow",true}});
+ CHECK(native.at("source_timestamp_to_visible_commit") == Json{{"count",0},{"overflow",false}});
+ CHECK(native.at("physical_detector_span") == Json{{"count",1},{"overflow",false},{"p50_ns",900}});
+ CHECK(native.at("ingress_replaced") == 12);
+ CHECK(native.at("copies").size() == 5);
+ CHECK(native.at("copies").at("receiver_semantic") == Json{{"bytes",512},{"rectangles",2}});
+ CHECK(report.at(1).at("native").is_null());
+ CHECK(report.at(1).at("display_evidence").is_null());
+}
 TEST_CASE("Packaged crop admission resolves exact field values against the observed source and drawn selection", "[workspace][audit][performance]") {
  const auto screen = PerformanceAudit::source_extent("Screen · 1025 × 769",true);
  REQUIRE(screen == nlohmann::json::array({1025,769}));
@@ -1753,6 +1838,9 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
    const auto& warmed = data.at("durations_ns").at("warmed_model_ns");
    CHECK(warmed.at("count") == 1);
    CHECK(warmed.at("max") == 2 * period);
+   CHECK(warmed.at("p50") == 2 * period);
+   CHECK(warmed.at("p95").is_null());
+   CHECK(warmed.at("p99").is_null());
   }
  }
  if (fault == "cold-clock") CHECK(failure == "provider call lacks its identity or an ordered terminal time");

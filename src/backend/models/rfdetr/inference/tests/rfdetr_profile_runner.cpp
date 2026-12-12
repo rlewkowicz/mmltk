@@ -24,6 +24,7 @@
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
 #include "src/test_support/profile_runner_common.h"
+#include "src/test_support/sample_quantiles.h"
 #include "src/backend/models/rfdetr/inference/validate.h"
 import mmltk.backend.models.rfdetr.inference.analysis_provider;
 import mmltk.backend.models.rfdetr.inference.runtime_backend;
@@ -226,16 +227,20 @@ public:
    for (const auto& [label, samples] : {std::pair{"wall", wall}, std::pair{"stream", gpu}}) {
     std::vector<double> sorted(samples.begin(), samples.end());
     std::ranges::sort(sorted);
-    for (const unsigned p : {50U, 95U, 99U})
-     row[std::format("{}_p{}_ms", label, p)] = (p == 50 || (100 - p) * sorted.size() >= 100) ? nlohmann::json(sorted[(sorted.size() * p + 99) / 100 - 1]) : nlohmann::json(nullptr);
+    for (const auto& [p, value] : sample_quantiles(sorted)) row[std::format("{}_p{}_ms", label, p)] = value;
     if (label == std::string_view{"wall"}) row["wall_median_ms"] = sorted[sorted.size() / 2];
    }
    return row;
   };
   auto report = summarize(wall_, stream_);
-  auto& windows = report["windows"] = nlohmann::json::array();
-  for (std::size_t offset = 0; offset < wall_.size(); offset += window_size)
-   windows.push_back(summarize(std::span{wall_}.subspan(offset, window_size), std::span{stream_}.subspan(offset, window_size)));
+  auto windows = nlohmann::json::array();
+  if (window_size == wall_.size()) {
+   windows.push_back(report);
+  } else {
+   for (std::size_t offset = 0; offset < wall_.size(); offset += window_size)
+    windows.push_back(summarize(std::span{wall_}.subspan(offset, window_size), std::span{stream_}.subspan(offset, window_size)));
+  }
+  report["windows"] = std::move(windows);
   report["quantile_method"] = "nearest rank per settled invocation; p95 needs 20 and p99 needs 100; wall_median_ms retains the upper middle sample";
   return report;
  }

@@ -61,6 +61,7 @@ target_link_libraries(mmltk_backend_media_live
         mmltk::backend::media::capture
         mmltk::backend::ml::runtime
         mmltk::frameworks::gpu
+        mmltk::frameworks::reflection
     PRIVATE
         mmltk::backend::data
         mmltk::frameworks::serialization

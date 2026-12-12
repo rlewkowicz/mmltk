@@ -59,13 +59,13 @@ bool DisplayTiming::presented(const LiveTiming& timing, const LivePresentationFe
    const bool timed = feedback.monotonic_ns && feedback.monotonic_ns <= now;
    if (status == LivePresentationStatus::Lost || status == LivePresentationStatus::Unmatched) probe->lost(feedback.first_observed_ns, feedback.last_observed_ns);
    if (auto* window = probe->at(timed ? feedback.monotonic_ns : now)) {
-    if (!timed) ++window->feedback_without_timestamp;
+    if (!timed) ++window->counters[CounterMetric::untimed_feedback_at_notice];
     if ((status == LivePresentationStatus::Lost || status == LivePresentationStatus::Unmatched) &&
-        (!feedback.first_observed_ns || feedback.first_observed_ns > feedback.last_observed_ns)) ++window->lost_coverage;
-    if (confirmed && matched && (feedback.monotonic_ns < product.product_ns || feedback.monotonic_ns > now)) ++window->invalid_display_clock;
-    if (status == LivePresentationStatus::Discarded) ++window->discarded;
-    else if (status == LivePresentationStatus::Hidden) ++window->hidden;
-    else ++window->unavailable_feedback;
+        (!feedback.first_observed_ns || feedback.first_observed_ns > feedback.last_observed_ns)) ++window->counters[CounterMetric::overlapping_loss_reports];
+    if (confirmed && matched && (feedback.monotonic_ns < product.product_ns || feedback.monotonic_ns > now)) ++window->counters[CounterMetric::invalid_display_clocks];
+    if (status == LivePresentationStatus::Discarded) ++window->counters[CounterMetric::discarded];
+    else if (status == LivePresentationStatus::Hidden) ++window->counters[CounterMetric::hidden];
+    else ++window->counters[CounterMetric::unavailable_feedback];
    }
   }
   const bool lost = status == LivePresentationStatus::Lost || status == LivePresentationStatus::Unmatched;
@@ -96,11 +96,11 @@ bool DisplayTiming::presented(const LiveTiming& timing, const LivePresentationFe
  if (current_generation && source.screen.generation != generation_) {
   if (auto* probe = LiveMeasurement::configured()) {
    if (auto* window = probe->at(feedback.monotonic_ns)) {
-    (estimated ? window->estimated_arrival_to_display : window->arrival_to_display).add(feedback.monotonic_ns - product.arrival.monotonic_ns);
+    window->durations[estimated ? DurationMetric::estimated_arrival_to_visible_commit : DurationMetric::arrival_to_visible_commit].add(feedback.monotonic_ns - product.arrival.monotonic_ns);
     if (product.produced_ns && product.produced_ns <= product.product_ns)
-     (estimated ? window->estimated_source_to_display : window->source_to_display).add(feedback.monotonic_ns - product.produced_ns);
-    else if (!product.produced_ns) ++window->missing_display_source;
-    else ++window->invalid_display_clock;
+     window->durations[estimated ? DurationMetric::estimated_source_timestamp_to_visible_commit : DurationMetric::source_timestamp_to_visible_commit].add(feedback.monotonic_ns - product.produced_ns);
+    else if (!product.produced_ns) ++window->counters[CounterMetric::missing_display_source];
+    else ++window->counters[CounterMetric::invalid_display_clocks];
    }
   }
   source.screen = {
@@ -112,7 +112,7 @@ bool DisplayTiming::presented(const LiveTiming& timing, const LivePresentationFe
  }
  if (current_generation && commit.pending_model_proof) {
   if (auto* probe = LiveMeasurement::configured()) {
-   if (auto* window = probe->at(feedback.monotonic_ns)) ++(estimated ? window->estimated_analysis : window->presented_analysis);
+   if (auto* window = probe->at(feedback.monotonic_ns)) ++window->counters[estimated ? CounterMetric::estimated_analyzed_products : CounterMetric::presented_analyzed_products];
   }
   const auto epoch = now / kTimingPeriodNs;
   analyzed_windows_[epoch % analyzed_windows_.size()] = {epoch, product.model_generation};

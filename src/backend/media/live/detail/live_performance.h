@@ -54,7 +54,7 @@ public:
   if (arrival.session != arrival_.session || arrival.ordinal <= detector_ordinal_) return;
   detector_ordinal_ = arrival.ordinal;
   if (probe_) {
-   if (auto* window = probe_->at(span.end_ns)) window->detector.add(span.end_ns - span.begin_ns);
+   if (auto* window = probe_->at(span.end_ns)) window->durations[performance::DurationMetric::physical_detector_span].add(span.end_ns - span.begin_ns);
   }
   const auto available = common::system::steady_clock_now_ns();
   before_.observe(arrival.monotonic_ns, span.begin_ns, available);
@@ -65,9 +65,9 @@ public:
   std::lock_guard lock(mutex_);
   if (probe_) {
    if (auto* window = probe_->at(ready)) {
-    if (produced && ready >= produced) window->source_to_gpu.add(ready - produced);
-    else if (!produced) ++window->missing_source;
-    else ++window->invalid_source_clock;
+    if (produced && ready >= produced) window->durations[performance::DurationMetric::source_timestamp_to_gpu].add(ready - produced);
+    else if (!produced) ++window->counters[performance::CounterMetric::unavailable_source_timestamps];
+    else ++window->counters[performance::CounterMetric::invalid_source_clocks];
    }
   }
   capture_.add(performance::elapsed(produced, ready));
@@ -79,8 +79,8 @@ public:
   std::lock_guard lock(mutex_);
   if (probe_) {
    if (auto* window = probe_->at(finished)) {
-    if (started && finished >= started) window->provider_wall.add(finished - started);
-    else ++window->invalid_provider_clock;
+    if (started && finished >= started) window->durations[performance::DurationMetric::complete_provider_wall].add(finished - started);
+    else ++window->counters[performance::CounterMetric::invalid_provider_clocks];
    }
   }
   inference_.add(performance::elapsed(started, finished));
@@ -92,21 +92,21 @@ public:
  void capture_dropped(std::uint64_t count) {
   std::lock_guard lock(mutex_);
   if (probe_ && count > capture_dropped_) {
-   if (auto* window = performance::LiveMeasurement::active()) window->capture_dropped += count - capture_dropped_;
+   if (auto* window = performance::LiveMeasurement::active()) window->counters[performance::CounterMetric::capture_drops_observed] += count - capture_dropped_;
   }
   capture_dropped_ = count;
  }
  void ingress_dropped() {
   std::lock_guard lock(mutex_);
   if (probe_) {
-   if (auto* window = performance::LiveMeasurement::active()) ++window->ingress_dropped;
+   if (auto* window = performance::LiveMeasurement::active()) ++window->counters[performance::CounterMetric::ingress_drops];
   }
   ++ingress_dropped_;
  }
  void model_dropped() {
   std::lock_guard lock(mutex_);
   if (probe_) {
-   if (auto* window = performance::LiveMeasurement::active()) ++window->model_dropped;
+   if (auto* window = performance::LiveMeasurement::active()) ++window->counters[performance::CounterMetric::model_drops];
   }
   ++model_dropped_;
  }
