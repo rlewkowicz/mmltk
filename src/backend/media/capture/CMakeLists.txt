@@ -30,10 +30,9 @@ mmltk_register_ordinary_sources(
     capture_session_core.cpp
     capture_session_device.cpp
     capture_session_internal.cpp
-    capture_session_preview.cpp
 )
 mmltk_register_retained_module_importers(mmltk_backend_media_capture
-    screen_capture_session.cpp detail/pipewire_stream.cpp detail/screencast_portal.cpp)
+    capture_session_preview.cpp screen_capture_session.cpp detail/pipewire_stream.cpp detail/screencast_portal.cpp)
 mmltk_register_private_headers(mmltk_backend_media_capture
     detail/arrival_rate_limit.h detail/capture_session_impl.hpp detail/pipewire_support.h detail/pipewire_stream.h detail/screencast_portal.h)
 target_include_directories(mmltk_backend_media_capture PRIVATE

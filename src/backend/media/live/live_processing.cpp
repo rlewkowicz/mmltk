@@ -418,6 +418,11 @@ void LiveMediaDataPlane::Impl::PhysicalResources::capture_step() {
    if (owner.stop_requested_ || !owner.first_failure_.ok() || (screen && screen->stopping())) return;
    owner.facts_ = region.facts();
    owner.facts_.cadence = screen ? screen->rates() : camera->cadence();
+   if (camera_transfers) {
+    const auto& format = camera_transfers->format;
+    owner.facts_.link = format.link;
+    for (unsigned i = 0; i < 4; ++i) owner.facts_.pixel_format.push_back(static_cast<char>((format.pixel_format >> (i * 8)) & 0xff));
+   }
    if (command) {
     owner.pending_edit_->result = std::move(status);
     owner.pending_edit_ = nullptr;
@@ -466,7 +471,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::capture_step() {
   }
  }
 }
-void LiveMediaDataPlane::Impl::PhysicalResources::drain() {
+void LiveMediaDataPlane::Impl::PhysicalResources::drain(std::uint64_t ingress_wake_ns) {
  collect_retired();
  std::optional<capture::SourceRate> cap;
  {
@@ -498,7 +503,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::drain() {
   if (camera) {
    // Leave time for ready slots and control even if the producer recycles
    // camera buffers as quickly as this worker returns them.
-   for (std::uint32_t i = 0; i < camera_transfers->format.host_slots && current->ingress.ingest_camera(region.output()); ++i) {}
+   for (std::uint32_t i = 0; i < camera_transfers->format.host_slots && current->ingress.ingest_camera(region.output(), ingress_wake_ns); ++i) {}
   }
   current->drain();
  }

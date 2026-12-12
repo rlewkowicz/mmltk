@@ -1018,7 +1018,7 @@ owns delivery/artifact families. Query one captured lifetime at a time.
 
 ### Live camera capture
 
-The ordinary media Live suite covers NV12 negotiation, persistent pinned
+The ordinary media Live suite covers BGR preference, NV12 fallback, persistent pinned
 USERPTR addresses, real-time capture policy, padded plane strides and GPU BGR
 conversion. Delayed GPU readers exercise host upload retirement independently
 of conversion and display. Telemetry checks cover 15-completion windows,
@@ -1032,13 +1032,13 @@ reuse, one stream start, model reuse, Cancel and Undo. The rendered keypoints
 workflow opens the camera's centered editor, applies and changes its region,
 recenters it, undoes the change, and cancels an edit.
 
-For an idle hardware camera advertising 1920 × 1080 NV12 at 120 fps:
+For an idle hardware camera advertising 1920 × 1080 BGR at 120 fps:
 
 ```bash
 ./mmltk --test application-systems --executable mmltk_backend_media_live_tests -- '[live][telemetry]'
 ./mmltk --test headless-compositor -- /usr/bin/env MMLTK_LIVE_CAMERA_PATH=/dev/video0 \
   /workspace/.cache/cmake/release/mmltk_backend_media_live_tests \
-  'Live hardware camera delivers 1080p120 NV12 through restart'
+  'Live hardware camera delivers 1080p120 BGR through restart'
 ```
 
 This opt-in case configures the selected device, requires a completed GPU frame

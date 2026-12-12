@@ -150,7 +150,7 @@ private:
  [[nodiscard]] Status FirstFailure() const;
  Status RequeueCompletedSlots(CaptureTeardownDisposition* teardown);
  Status SettleSlotsBeforeTeardown(CaptureTeardownDisposition* teardown);
- Status HandleDequeuedBuffer(const v4l2_buffer& buf, std::uint64_t received_ns);
+ Status HandleDequeuedBuffer(const v4l2_buffer& buf, std::uint64_t received_ns, std::uint64_t poll_return_ns);
  [[nodiscard]] HostSlotRuntime* FindLeaseSlot(const FilledCaptureSlotLease&) const noexcept;  // Requires filled_mutex_.
  void ZeroFillShortFrame(HostSlotRuntime& host_slot, std::size_t valid_bytes) const;
  void NotifyFilledFramePublished();
@@ -161,6 +161,7 @@ private:
  CaptureConfig config;
  std::atomic<SourceRate> requested_rate_{}, negotiated_rate_{}, source_rate_{};
  SourceRate applied_rate_{};
+ VideoDeviceLink link_;  // Protected by filled_mutex_; sampled at device admission.
  ArrivalRateLimit rate_limit_;
  const std::uint64_t session_id_;
  int fd_ = -1;

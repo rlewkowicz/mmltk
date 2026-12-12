@@ -10,6 +10,42 @@ pub(crate) fn device_id(path: &str) -> String {
     format!("live.video.device.{path}")
 }
 
+pub(super) fn link<'a>(
+    model: &'a ApplicationModel,
+    selected: Option<&str>,
+    capture: Option<&'a crate::generated::LiveCaptureFacts>,
+) -> Element<'a, Message> {
+    let connection = capture.map(|capture| &capture.link).or_else(|| {
+        model
+            .live_video_devices
+            .as_ref()?
+            .inventory
+            .devices
+            .iter()
+            .find(|device| Some(device.path.as_str()) == selected)
+            .map(|device| &device.link)
+    });
+    let label = connection
+        .filter(|link| !link.usbpath.is_empty())
+        .map_or_else(
+            || "USB link · not reported".to_owned(),
+            |link| {
+                let speed = link.speedmbps.map_or_else(
+                    || "speed unavailable".to_owned(),
+                    |speed| {
+                        if speed >= 1000.0 {
+                            format!("{} Gb/s", speed / 1000.0)
+                        } else {
+                            format!("{speed} Mb/s")
+                        }
+                    },
+                );
+                format!("USB {} · {speed}", link.usbpath)
+            },
+        );
+    crate::view::shared::identified("live.capture.usb", status_text(label))
+}
+
 pub(super) fn view<'a>(
     model: &'a ApplicationModel,
     selected: Option<&str>,

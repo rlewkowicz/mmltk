@@ -367,7 +367,7 @@ Json ScreenAudit::latency_evidence(std::size_t index) const {
  Json distributions;
  for (auto& [stage, values] : samples) {
   std::ranges::sort(values);
-  distributions[stage] = {{"count", values.size()}, {"p50", values[(values.size() - 1) / 2]}, {"p95", values[(values.size() - 1) * 95 / 100]}, {"max", values.back()}};
+  distributions[stage] = {{"count", values.size()}, {"p50", values[(values.size() - 1) / 2]}, {"p95", values.size() >= 20 ? Json(values[(values.size()*95+99)/100-1]) : Json(nullptr)}, {"p99", values.size() >= 100 ? Json(values[(values.size()*99+99)/100-1]) : Json(nullptr)}, {"max", values.back()}};
  }
  return {
   {"rate", {rate.numerator, rate.denominator}}, {"nominal_period_ns", period ? Json(period) : Json(nullptr)}, {"first_sequence", ticks.front().sequence}, {"last_sequence", ticks.back().sequence},

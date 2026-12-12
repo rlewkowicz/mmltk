@@ -5,12 +5,15 @@
 #include <nlohmann/json.hpp>
 #include <exception>
 #include <array>
+#include <algorithm>
 #include <bit>
 #include <cstring>
 #include <format>
 #include <fstream>
 #include <iostream>
 #include <numeric>
+#include <span>
+#include <string_view>
 #include "src/backend/data/compiled/compiled_dataset.h"
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_types.h"
 #include "src/backend/models/rfdetr/core/model.h"
@@ -215,14 +218,26 @@ public:
    stream_.push_back(begin_.elapsed_time(end_));
   }
  }
- nlohmann::json report() {
-  const auto mean = [](const auto& values) { return std::accumulate(values.begin(), values.end(), 0.0) / static_cast<double>(values.size()); };
-  const auto average_wall = mean(wall_), average_stream = mean(stream_);
-  std::ranges::sort(wall_);
-  return {
-   {"measured_frames", wall_.size()}, {"wall_mean_ms", average_wall}, {"wall_median_ms", wall_[wall_.size() / 2]}, {"wall_p95_ms", wall_[std::min(wall_.size() - 1, (wall_.size() * 95) / 100)]},
-   {"stream_mean_ms", average_stream}, {"frames_per_second", 1000.0 / average_wall}
+ nlohmann::json report(std::size_t window_size) const {
+  auto summarize = [](std::span<const double> wall, std::span<const double> gpu) {
+   const auto wall_mean = std::accumulate(wall.begin(), wall.end(), 0.) / wall.size();
+   nlohmann::json row = {{"measured_frames", wall.size()}, {"wall_mean_ms", wall_mean},
+                        {"stream_mean_ms", std::accumulate(gpu.begin(), gpu.end(), 0.) / gpu.size()}, {"frames_per_second", 1000. / wall_mean}};
+   for (const auto& [label, samples] : {std::pair{"wall", wall}, std::pair{"stream", gpu}}) {
+    std::vector<double> sorted(samples.begin(), samples.end());
+    std::ranges::sort(sorted);
+    for (const unsigned p : {50U, 95U, 99U})
+     row[std::format("{}_p{}_ms", label, p)] = (p == 50 || (100 - p) * sorted.size() >= 100) ? nlohmann::json(sorted[(sorted.size() * p + 99) / 100 - 1]) : nlohmann::json(nullptr);
+    if (label == std::string_view{"wall"}) row["wall_median_ms"] = sorted[sorted.size() / 2];
+   }
+   return row;
   };
+  auto report = summarize(wall_, stream_);
+  auto& windows = report["windows"] = nlohmann::json::array();
+  for (std::size_t offset = 0; offset < wall_.size(); offset += window_size)
+   windows.push_back(summarize(std::span{wall_}.subspan(offset, window_size), std::span{stream_}.subspan(offset, window_size)));
+  report["quantile_method"] = "nearest rank per settled invocation; p95 needs 20 and p99 needs 100; wall_median_ms retains the upper middle sample";
+  return report;
  }
 
 private:
@@ -330,7 +345,7 @@ void run_model(const Options& options) {
  if (serialized && serialized->Close() != runtime::kRuntimeSuccess) throw std::runtime_error("model profile runtime retirement failed");
  cudaDeviceProp properties{};
  ensure_cuda_ok(cudaGetDeviceProperties(&properties, options.device_id), "profile GPU properties");
- auto report = timing.report();
+ auto report = timing.report(options.model_frames);
  report.update(
   {{"scope", "model forward with every task head; fixed normalized GPU input; excludes preprocessing, copies, postprocessing, capture and drawing"}, {"cuda_device", options.device_id},
    {"gpu_name", properties.name}, {"gpu_uuid", mmltk::common::types::hex_encode({reinterpret_cast<const std::uint8_t*>(properties.uuid.bytes), sizeof(properties.uuid.bytes)})},
@@ -404,7 +419,7 @@ void run_analysis(const Options& options) {
   });
  }
  if (!provider->Shutdown()) throw std::runtime_error("analysis profile shutdown failed");
- auto report = timing.report();
+ auto report = timing.report(options.analysis_frames);
  report.update(
   {{"scope", "Live provider: GPU BGR source through preprocessing, model, postprocessing and settled annotations; excludes capture and drawing"}, {"cuda_device", options.device_id},
    {"gpu_name", properties.name}, {"gpu_uuid", uuid}, {"artifact", meaning.artifact ? meaning.artifact->path.string() : ""},

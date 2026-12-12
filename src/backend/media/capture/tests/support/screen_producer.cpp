@@ -89,7 +89,8 @@ struct ScreenProducer::Impl {
  bool modifier_selected{};
  spa_video_format selected_format = SPA_VIDEO_FORMAT_UNKNOWN;
  unsigned plane_count{1}, dma_pitch{};
- std::uint64_t tick{}, allocations{};
+ std::uint64_t tick{}, allocations{}, served_ticks{};
+ std::optional<std::uint64_t> last_published_tick;
  ScopedFd measured;
  std::optional<ScreenProductionWindow> window;
  std::size_t measured_count{};
@@ -334,6 +335,8 @@ struct ScreenProducer::Impl {
   check(pw_stream_queue_buffer(stream, handle) >= 0, "publish fixture frame");
   ++storage->submissions;
   ++published;
+  if (tick && (!last_published_tick || tick != *last_published_tick)) ++served_ticks;
+  last_published_tick = tick;
   if (window && measured_count < window->frames.size()) {
    window->frames[measured_count++] = {sequence, static_cast<std::uint64_t>(produced_ns), tick};
    if (measured_count == window->frames.size()) check(common::io::signal_event_fd(measured.get()), "signal completed production interval");
@@ -565,6 +568,12 @@ void ScreenProducer::observe(ScreenFixtureObservations& out) const {
  out.planes = impl_->dma ? impl_->plane_count : 1;
  out.allocations = impl_->allocations;
  out.published = impl_->published;
+ // The current tick can still produce a frame. Account only closed intervals,
+ // including empty intervals at the tail, without waiting for another frame.
+ out.source_ticks = impl_->tick ? impl_->tick - 1 : 0;
+ const auto current_served = impl_->tick && impl_->last_published_tick == impl_->tick;
+ out.served_ticks = impl_->served_ticks - static_cast<std::uint64_t>(current_served);
+ out.missed_ticks = out.source_ticks - out.served_ticks;
  out.recycled = impl_->recycled;
  out.dma = impl_->dma;
  out.targeted_by_serial = impl_->serial_route;

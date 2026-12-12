@@ -218,7 +218,7 @@ Validation additive GT/Det preserve forward composition.
 ## Live camera input
 
 Camera startup queries V4L2 formats and frame intervals on its worker, preferring
-NV12 at the requested dimensions and retaining BGR3 for cameras without it.
+BGR3 at the requested dimensions and retaining NV12 for cameras without it.
 The driver-returned dimensions, strides, buffer sizes, color matrix and range
 govern allocation and conversion. Source-controlled mode requests the maximum
 advertised rate; explicit caps request a driver interval and retain arrival

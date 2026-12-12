@@ -2,11 +2,17 @@
 #include "src/common/io/scoped_fd.h"
 #include "src/common/types/utf8.h"
 #include <algorithm>
+#include <array>
 #include <cerrno>
+#include <charconv>
+#include <cmath>
 #include <cstring>
 #include <fcntl.h>
+#include <fstream>
 #include <linux/videodev2.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <string_view>
 #include <utility>
 namespace mmltk::backend::media::capture {
@@ -17,6 +23,28 @@ int query(int fd, CaptureDeviceApi api, unsigned long operation, void* argument)
  return result;
 }
 VideoDeviceAvailability failed_query(int error) { return error == EACCES || error == EPERM ? VideoDeviceAvailability::PermissionDenied : VideoDeviceAvailability::Unavailable; }
+VideoDeviceLink device_link(int fd) {
+ struct stat info{};
+ if (::fstat(fd, &info) != 0 || !S_ISCHR(info.st_mode)) return {};
+ std::error_code error;
+ auto parent = std::filesystem::canonical(std::filesystem::path{"/sys/dev/char"} /
+                                          (std::to_string(major(info.st_rdev)) + ":" + std::to_string(minor(info.st_rdev))) / "device", error);
+ if (error) return {};
+ for (; !parent.empty() && parent != parent.root_path(); parent = parent.parent_path()) {
+  if (!std::filesystem::exists(parent / "idVendor", error) || error) continue;
+  VideoDeviceLink link{.usb_path = parent.filename().string()};
+  std::ifstream input(parent / "speed");
+  std::array<char, 32> value{};
+  if (input.getline(value.data(), value.size())) {
+   const auto length = std::char_traits<char>::length(value.data());
+   double speed{};
+   const auto parsed = std::from_chars(value.data(), value.data() + length, speed);
+   if (parsed.ec == std::errc{} && parsed.ptr == value.data() + length && std::isfinite(speed) && speed > 0) link.speed_mbps = speed;
+  }
+  return link;
+ }
+ return {};
+}
 }  // namespace
 bool video_device_node(const std::filesystem::path& path, const std::filesystem::path& directory) {
  const auto name = path.filename().string();
@@ -24,6 +52,7 @@ bool video_device_node(const std::filesystem::path& path, const std::filesystem:
 }
 VideoDeviceFact inspect_video_device(int fd, std::string path, CaptureDeviceApi api, std::stop_token stop) {
  VideoDeviceFact fact{.path = std::move(path)};
+ fact.link = device_link(fd);
  v4l2_capability capability{};
  if (query(fd, api, VIDIOC_QUERYCAP, &capability) < 0) {
   fact.availability = errno == ENOTTY ? VideoDeviceAvailability::NotCapture : failed_query(errno);

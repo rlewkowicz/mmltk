@@ -82,7 +82,7 @@ struct ScreenProductionWindow final {
 struct ScreenFixtureObservations final {
  std::array<unsigned, 4> calls{};
  unsigned request_closes{}, session_closes{}, monitor_selections{};
- std::uint64_t published{}, recycled{};
+ std::uint64_t published{}, recycled{}, source_ticks{}, served_ticks{}, missed_ticks{};
  bool dma{}, targeted_by_serial{}, producer_registered{};
  bool producer_streaming{};
  std::string producer_error;

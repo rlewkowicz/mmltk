@@ -146,7 +146,7 @@ if(BUILD_RFDETR_NATIVE)
         tests/wayland/audit_facts.cpp
         tests/wayland/artifact_cursor.cpp
         tests/wayland/surface_audit.cpp
-        tests/wayland/screen_audit.cpp
+        tests/wayland/performance_audit.cpp tests/wayland/screen_audit.cpp
         tests/wayland/pixel_audit.cpp
         tests/wayland/native_audit.cpp
         tests/wayland/browser_audit.cpp
@@ -162,7 +162,7 @@ if(BUILD_RFDETR_NATIVE)
         tests/wayland/artifact_cursor.h
         tests/wayland/audit_facts.h
         tests/wayland/surface_audit.h
-        tests/wayland/screen_audit.h
+        tests/wayland/performance_audit.h tests/wayland/screen_audit.h
         tests/wayland/pixel_audit.h
         tests/wayland/native_audit.h
         tests/wayland/browser_audit.h
@@ -170,6 +170,8 @@ if(BUILD_RFDETR_NATIVE)
         target_compile_definitions(mmltk_workspace_wayland_integration PRIVATE
         MMLTK_TEST_MMLTK_GUI_LAUNCHER="/opt/mmltk/bin/mmltk-browser-host")
     target_link_libraries(mmltk_workspace_wayland_integration PRIVATE
+        mmltk::backend::media::live
+        mmltk::common::system
         mmltk::backend::imaging::resample
         mmltk_screen_capture_fixture
         mmltk_backend_models_rfdetr_encoder_training_test_support

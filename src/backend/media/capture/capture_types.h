@@ -1,5 +1,6 @@
 #pragma once
 #include "source_rate.h"
+#include "video_device_inventory.h"
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -33,6 +34,7 @@ struct CaptureFormatInfo {
  std::uint32_t ycbcr_encoding = 0;
  std::uint32_t quantization = 0;
  SourceCadence cadence{};
+ VideoDeviceLink link{};
  std::uint32_t host_slots{};
  std::size_t size_image{}, registered_bytes_per_slot{};
 };

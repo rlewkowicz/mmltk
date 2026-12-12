@@ -784,6 +784,11 @@ impl Component {
                             draft.map(|live| live.videodevicepath.as_str()),
                             settings_edit_available && !active,
                         )),
+                        (self.source == LiveSource::VideoDevice).then(|| video_devices::link(
+                            model,
+                            draft.map(|live| live.videodevicepath.as_str()),
+                            capture.filter(|capture| capture.source == LiveSource::VideoDevice),
+                        )),
                         status_text("Frame rate"),
                         rates,
                         row![
@@ -801,7 +806,20 @@ impl Component {
                         cap.map(|r| status_text(format!("Requested cap · {}", rate_label(r)))),
                         source_rate
                             .map(|r| status_text(format!("Source rate · {}", rate_label(r)))),
-                        negotiated.map(|r| status_text(format!("Negotiated · {}", rate_label(r)))),
+                        negotiated.map(|r| status_text(format!("Negotiated rate · {}", rate_label(r)))),
+                        capture.filter(|c| c.source == LiveSource::VideoDevice && !c.pixelformat.is_empty()).map(|c|
+                            crate::view::shared::identified("live.capture.format", status_text(format!("Capture format · {}", c.pixelformat)))
+                        ),
+                        capture.and_then(|_| model.live_snapshot.as_ref()).map(|state| {
+                            let between = &state.performance.timing.between;
+                            let measured = (between.samples > 0 && between.averagems > 0.0)
+                                .then(|| format!("{:.1} FPS", 1000.0 / between.averagems))
+                                .unwrap_or_else(|| "—".into());
+                            passive(
+                                crate::view::shared::identified("live.capture.delivered", status_text(format!("Delivered frames · {measured}"))),
+                                "Measured usable frame arrivals before rate caps. A capture card may repeat HDMI images; delivery rate does not establish distinct HDMI frames.",
+                            ).for_target("Delivered frames")
+                        }),
                         status_text(match self.source {
                             LiveSource::Screen =>
                                 capture.filter(|c| c.sourceextent.width > 0).map_or_else(
@@ -3977,6 +3995,10 @@ mod tests {
                     name: "Camera".into(),
                     path: "/dev/video7".into(),
                     availability: VideoDeviceAvailability::Available,
+                    link: crate::generated::VideoDeviceLink {
+                        usbpath: "2-4".into(),
+                        speedmbps: Some(5000.0),
+                    },
                 }],
                 error: String::new(),
                 truncated: false,
@@ -3997,6 +4019,10 @@ mod tests {
         );
         let controls = tree.visit(component.view(&model, &settings, None, 1280.0), false);
         assert!(controls.camera && controls.gpu && controls.refresh && controls.ttd);
+        assert!(
+            controls.bounds[&widget::Id::from("live.card.ttd")].y
+                < controls.bounds[&widget::Id::from("live.card.tools")].y
+        );
         let select = || Message::VideoDevice("/dev/video7".into());
         model.live_snapshot.as_mut().unwrap().running = true;
         assert!(
@@ -4020,6 +4046,34 @@ mod tests {
                 .videodevicepath,
             "/dev/video7"
         );
+        let controls = tree.visit(component.view(&model, &settings, None, 1280.0), false);
+        assert!(
+            controls
+                .labels
+                .iter()
+                .any(|label| label == "USB 2-4 · 5 Gb/s")
+        );
+        let snapshot = model.live_snapshot.as_mut().unwrap();
+        snapshot.running = true;
+        snapshot.capture.source = LiveSource::VideoDevice;
+        snapshot.capture.pixelformat = "BGR3".into();
+        snapshot.capture.link = crate::generated::VideoDeviceLink {
+            usbpath: "2-4".into(),
+            speedmbps: Some(10000.0),
+        };
+        snapshot.performance.timing.between.samples = 119;
+        snapshot.performance.timing.between.averagems = 1000.0 / 120.0;
+        let controls = tree.visit(component.view(&model, &settings, None, 1280.0), false);
+        for label in [
+            "USB 2-4 · 10 Gb/s",
+            "Capture format · BGR3",
+            "Delivered frames · 120.0 FPS",
+        ] {
+            assert!(
+                controls.labels.iter().any(|value| value == label),
+                "{label}"
+            );
+        }
     }
 
     #[test]

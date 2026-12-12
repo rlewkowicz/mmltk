@@ -126,7 +126,7 @@ private:
   void close_transfer() noexcept;
   capture::Status activate(LiveOutputGeometry, std::span<const VisualRegion>, const capture::ScreenFrame* = nullptr, bool permit_capacity_refusal = false, std::stop_token withdrawn = {});
   void capture_step();
-  void drain();
+  void drain(std::uint64_t ingress_wake_ns);
   Impl& owner;
   gpu::ResourceOwnerCommandAuthority commands;
   LivePhysicalCudaContext cuda;

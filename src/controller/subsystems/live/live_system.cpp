@@ -402,6 +402,7 @@ struct LivePublishedSample final {
  std::optional<LiveReadyModel> model;
  live::LiveDisplaySettings display;
  backend::media::capture::SourceArrival arrival{};
+ std::uint64_t produced_ns{};
 };
 LiveAnalysisRead::LiveAnalysisRead(std::shared_ptr<const LivePublishedSample> sample, frameworks::gpu::BorrowedImageProductReadView image) noexcept
     : sample_(std::move(sample)), image_(std::move(image)) {}
@@ -1238,7 +1239,7 @@ private:
     rendered_policy = applied_policy_ ? applied_policy_ : (held_->selection ? held_->selection->request : nullptr);
     request = state_.view;
     held_attempt_ = request.revision;
-    output = LiveOutputGeometry{held_->metadata.frame.extent, held_->metadata.capture, held_->metadata.model_generation, desired_display_, held_->arrival};
+    output = LiveOutputGeometry{held_->metadata.frame.extent, held_->metadata.capture, held_->metadata.model_generation, desired_display_, held_->arrival, held_->produced_ns};
    }
   }
   if (!selected)
@@ -1428,6 +1429,7 @@ private:
       if (publication->model && publication->model->generation != output->model_generation) publication->model.reset();
       publication->display = output->display;
       publication->arrival = selected ? selected->arrival : output->arrival;
+      publication->produced_ns = output->produced_ns;
       publication->analysis = analysis;
       publication->document = std::move(document);
       publication->metadata = std::move(*metadata);
@@ -1481,7 +1483,7 @@ private:
      } else {
       preview_.emplace(std::move(pixels), std::move(*metadata));
      }
-     receiver_timing_.committed({output->arrival, frame.revision, product_ns, output->model_generation}, detector_end);
+     receiver_timing_.committed({output->arrival, frame.revision, product_ns, output->model_generation, output->produced_ns}, detector_end);
      receiver_timing_.merge(state_.performance);
      event_performance = state_.performance;
     };

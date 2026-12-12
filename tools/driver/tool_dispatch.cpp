@@ -12,6 +12,7 @@ import mmltk.tools.configure_cmake_graph;
 import mmltk.tools.diagnose_benchmark_image;
 import mmltk.tools.diagnose_dataset_io;
 import mmltk.tools.diagnose_gpu_environment;
+import mmltk.tools.diagnose_usb;
 import mmltk.tools.diagnose_native_link;
 import mmltk.tools.diagnose_native_process;
 import mmltk.tools.diagnose_native_symbols;
@@ -52,6 +53,8 @@ constexpr auto implementation() {
   return &mmltk_tool_diagnose_dataset_io;
  else if constexpr (Selected == Command::diagnose_gpu_environment)
   return &mmltk_tool_diagnose_gpu_environment;
+ else if constexpr (Selected == Command::diagnose_usb)
+  return &mmltk_tool_diagnose_usb;
  else if constexpr (Selected == Command::diagnose_native_link)
   return &mmltk_tool_diagnose_native_link;
  else if constexpr (Selected == Command::diagnose_native_process)

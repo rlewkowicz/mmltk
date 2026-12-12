@@ -812,7 +812,9 @@ the last frame of a finite source. `producer_ms`, `producer_samples` and
 `producer_fps` describe the same committed window shown on the card.
 [Timing boundaries and window semantics](gpu-execution.md#live-timing)
 
-For camera storage, the Live debug records `live.camera.storage` and
+The Live debug record `live.camera.negotiated` reports admitted dimensions,
+pixel-format FourCC, rational FPS and the observed USB path/speed once at ingress
+creation. Zero USB speed means unavailable. For camera storage, the Live debug records `live.camera.storage` and
 `live.camera.retained_storage` report the negotiated host ring, device staging
 and retained output sizes. At trace level `live.collection.decision` reports
 candidate/background/qualifying counts and reservation state for an initial

@@ -67,7 +67,7 @@ public:
  LiveVideoIngress& operator=(const LiveVideoIngress&) = delete;
  void start() noexcept { running_.store(true); }
  void settle() noexcept;
- [[nodiscard]] bool ingest_camera(LiveOutputGeometry);
+ [[nodiscard]] bool ingest_camera(LiveOutputGeometry, std::uint64_t ingress_wake_ns = 0);
  [[nodiscard]] bool ingest_screen(capture::ScreenFrameLease, ScreenFrameTransfer&, LiveOutputGeometry, LiveFrameId, std::stop_token stop = {});
  void complete_screen(ScreenFrameTransfer&);
  void settle_camera_hosts() noexcept;

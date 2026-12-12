@@ -1863,6 +1863,10 @@ mod tests {
                                 .clone(),
                             name: "Fixture camera".into(),
                             availability: crate::generated::VideoDeviceAvailability::Available,
+                            link: crate::generated::VideoDeviceLink {
+                                usbpath: String::new(),
+                                speedmbps: None,
+                            },
                         }],
                         error: String::new(),
                         truncated: false,

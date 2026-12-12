@@ -38,6 +38,7 @@ struct LiveOutputFrame final {
  std::uintptr_t ready_event = 0U;
  LiveFrameGeometry capture{};
  mmltk::backend::media::capture::SourceArrival arrival{};
+ std::uint64_t produced_ns{};
  std::uint64_t model_generation{};
  LiveDisplaySettings display{};
  // Borrowed until the output lease completes; its frame equals the lease revision.

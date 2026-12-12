@@ -113,7 +113,7 @@ fn line(
     .into()
 }
 
-const ARRIVAL: &str = "Time between consecutive usable source arrivals, including images skipped by capture or inference.";
+const ARRIVAL: &str = "Measured time between usable frame deliveries before rate caps, including skipped images. A capture card may repeat HDMI images; this is not a measurement of distinct HDMI frames.";
 const DETECTOR: &str = "Wall time from the first crop starting its detector to the last crop finishing. Concurrent crops share one interval.";
 const POST: &str = "Time from the last detector completion until the matching native image, decisions, assistance and drawing are ready.";
 const BUDGET: &str = "Mean observed source interval minus elapsed time from availability of that image. Negative values are over budget.";

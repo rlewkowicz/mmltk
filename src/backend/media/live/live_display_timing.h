@@ -10,7 +10,7 @@ class DisplayTiming final {
 public:
  struct Product {
   capture::SourceArrival arrival{};
-  std::uint64_t revision{}, product_ns{}, model_generation{};
+  std::uint64_t revision{}, product_ns{}, model_generation{}, produced_ns{};
  };
  void reset_processing() noexcept;
  bool retire_peer(std::uint64_t now) noexcept;

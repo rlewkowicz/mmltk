@@ -1,12 +1,20 @@
 #include "src/controller/subsystems/live/live_receiver_copy.h"
 #include <new>
+#include "src/backend/media/live/live_measurement.h"
 #include <utility>
 namespace mmltk::controller::detail {
 namespace {
 cudaError_t Wait(const std::uintptr_t stream, const std::uintptr_t event) noexcept { return cudaStreamWaitEvent(reinterpret_cast<cudaStream_t>(stream), reinterpret_cast<cudaEvent_t>(event), 0U); }
 cudaError_t Copy(const mmltk::frameworks::gpu::ImagePlaneView target, const std::uintptr_t source, const std::size_t source_pitch, const std::uintptr_t stream) noexcept {
- return cudaMemcpy2DAsync(reinterpret_cast<void*>(target.data), target.descriptor.pitch_bytes, reinterpret_cast<const void*>(source), source_pitch, target.descriptor.row_bytes(),
+ const auto submitted = cudaMemcpy2DAsync(reinterpret_cast<void*>(target.data), target.descriptor.pitch_bytes, reinterpret_cast<const void*>(source), source_pitch, target.descriptor.row_bytes(),
   target.descriptor.height, cudaMemcpyDeviceToDevice, reinterpret_cast<cudaStream_t>(stream));
+ if (submitted == cudaSuccess) {
+  if (auto* window = backend::media::live::performance::LiveMeasurement::active()) {
+   auto& copies = target.descriptor.kind == frameworks::gpu::ImagePlaneKind::Clean ? window->receiver_clean : window->receiver_semantic;
+   copies.add(target.descriptor.row_bytes(), target.descriptor.height);
+  }
+ }
+ return submitted;
 }
 }  // namespace
 LiveReceiverCopyOperations native_live_receiver_copy_operations() noexcept {

@@ -1271,6 +1271,10 @@ impl State {
                     return Task::none();
                 }
                 let timing = &snapshot.performance;
+                if snapshot.capture.pixelformat != "BGR3" {
+                    driver.fail("Live camera must report its negotiated BGR capture format");
+                    return Task::none();
+                }
                 if timing.capturesamples < 2
                     || (index != 0 && (timing.inferencesamples < 2 || timing.producersamples < 2))
                 {

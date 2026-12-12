@@ -305,7 +305,7 @@ a camera or changing permissions. **Start Live** becomes available when the scan
 finishes and the saved GPU and camera are available. Camera capture negotiates
 the native capture configuration independently of the application window size
 and opens the crop editor before processing.
-The default camera size is 1920 × 1080. NV12 is preferred and **Source**
+The default camera size is 1920 × 1080. BGR3 is preferred, with NV12 fallback, and **Source**
 requests the fastest advertised rate for the negotiated size and format. An
 explicit FPS requests that rate; the displayed negotiated rate is what the
 driver accepted. Available modes depend on the USB connection and camera.
@@ -488,9 +488,17 @@ handoffs do not disable them. Dispatch still validates the exact readable image.
 [Product selection](../src/frontend/iced/src/view_model/presentation.rs)
 · [Native capture ownership](architecture.md#live-capture)
 
+The Live capture card reports the selected camera's observed USB device path
+and negotiated link speed. Device refresh and capture admission read these
+facts; no per-frame USB probing runs. During capture it also shows the accepted
+V4L2 pixel format, dimensions, negotiated frame rate and measured usable-frame
+delivery rate. Missing USB facts are shown as unavailable. Delivery cadence
+counts frames received from the card, which can include repeated HDMI images;
+it does not establish the rate of distinct HDMI source frames.
+
 ### Reading Live TTD
 
-The **TTD** card follows the tools in the right inspector. **2s update** and
+The **TTD** card sits above the tools in the right inspector. **2s update** and
 **Compact** both default on. Clear **2s update** to see the latest completed
 measurements. Both choices survive a page reload in the same browser profile.
 If local storage is unavailable, the current component keeps them in memory.

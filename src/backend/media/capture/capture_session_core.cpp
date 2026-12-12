@@ -228,6 +228,7 @@ Status CaptureSession::Impl::set_capture_region(CaptureRegion region) {
 }
 CaptureRegion CaptureSession::Impl::snapshot_capture_region() const { return UnpackRegion(packed_region_.load(std::memory_order_acquire)); }
 CaptureFormatInfo CaptureSession::Impl::snapshot_format() const {
+ std::lock_guard lock(filled_mutex_);
  return CaptureFormatInfo{
   .width = published_width_.load(std::memory_order_acquire),
   .height = published_height_.load(std::memory_order_acquire),
@@ -237,6 +238,7 @@ CaptureFormatInfo CaptureSession::Impl::snapshot_format() const {
   .ycbcr_encoding = published_ycbcr_encoding_.load(std::memory_order_acquire),
   .quantization = published_quantization_.load(std::memory_order_acquire),
   .cadence = cadence(),
+  .link = link_,
   .host_slots = published_host_slots_.load(),
   .size_image = published_size_image_.load(),
   .registered_bytes_per_slot = published_registered_bytes_.load(),
@@ -295,6 +297,7 @@ void CaptureSession::Impl::ResetRuntimeState() {
   std::lock_guard lock(filled_mutex_);
   replaceable_filled_index_ = -1;
   checked_out_host_slots_ = 0;
+  link_ = {};
  }
  last_sequence_.reset();
  next_frame_id_ = 1;

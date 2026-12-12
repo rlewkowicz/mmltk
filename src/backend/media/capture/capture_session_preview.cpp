@@ -23,6 +23,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <spdlog/spdlog.h>
+import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::media::capture {
 using capture_internal::CaptureSlotPhase;
 using capture_internal::CaptureSlotPhaseValue;
@@ -121,6 +123,7 @@ CaptureSession::Impl::CaptureLoopResult CaptureSession::Impl::CaptureLoop() {
    return {.kind = CaptureStopKind::kCameraHangup, .status = MakeStatus(StatusCode::kNoDevice, last_error()), .teardown = CaptureTeardownDisposition::kNoStreamOrDeviceLost};
   if (ready == CaptureReadyResult::kCameraError)
    return {.kind = CaptureStopKind::kCameraError, .status = MakeStatus(StatusCode::kInternalError, last_error()), .teardown = CaptureTeardownDisposition::kNoStreamOrDeviceLost};
+  const auto poll_return_ns = common::logging::enabled(spdlog::level::trace) ? NowNs() : 0;
   for (std::size_t index = 0; index < host_slots_.size(); ++index) {
    if (stop_requested_.load(std::memory_order_acquire)) return StopRequestedResult();
    if (returns_pending_.load(std::memory_order_acquire) || requested_rate_.load() != applied_rate_) break;
@@ -130,7 +133,7 @@ CaptureSession::Impl::CaptureLoopResult CaptureSession::Impl::CaptureLoop() {
    const DequeueResult dequeued = TryDequeueBuffer(&buffer, &error, received_ns);
    if (dequeued == DequeueResult::kNotReady) break;
    if (dequeued == DequeueResult::kCameraError) return {.kind = CaptureStopKind::kCameraError, .status = std::move(error), .teardown = CaptureTeardownDisposition::kNoStreamOrDeviceLost};
-   const Status handled = HandleDequeuedBuffer(buffer, received_ns);
+   const Status handled = HandleDequeuedBuffer(buffer, received_ns, poll_return_ns);
    if (!handled.ok())
     return {
      .kind = camera_fault_.load(std::memory_order_acquire) ? CaptureStopKind::kCameraError : CaptureStopKind::kOwnerFailure,
@@ -140,7 +143,7 @@ CaptureSession::Impl::CaptureLoopResult CaptureSession::Impl::CaptureLoop() {
   }
  }
 }
-Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer, const std::uint64_t received_ns) {
+Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer, const std::uint64_t received_ns, const std::uint64_t poll_return_ns) {
  const auto index = ResolveHostSlotIndex(buffer);
  if (!index.has_value()) {
   const Status failure = MakeStatus(StatusCode::kInternalError, "unable to match dequeued USERPTR buffer");
@@ -221,6 +224,10 @@ Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer, con
  slot.region = CaptureRegion{.width = published_width_.load(std::memory_order_acquire), .height = published_height_.load(std::memory_order_acquire)};
  slot.phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kReplaceableFilled), std::memory_order_release);
  replaceable_filled_index_ = static_cast<int>(*index);
+ common::logging::observe("capture", spdlog::level::trace, [&](auto& log) {
+  log.trace(R"({{"event":"live.camera.published","session":{},"frame":{},"device_sequence":{},"poll_return_ns":{},"dequeued_ns":{},"published_ns":{},"v4l2_timestamp_ns":{},"timestamp_flags":{},"active_host_reads":{},"slot":{},"captured_bytes":{}}})",
+   slot.arrival.session, slot.sequence, buffer.sequence, poll_return_ns, received_ns, NowNs(), slot.produced_ns, buffer.flags, checked_out_host_slots_, *index, valid);
+ });
  filled_frames_published_.fetch_add(1U, std::memory_order_relaxed);
  lock.unlock();
  NotifyFilledFramePublished();

@@ -2,6 +2,7 @@
 #include "src/backend/media/live/live_performance_window.h"
 #include <cstdint>
 #include <mutex>
+#include "../live_measurement.h"
 #include <optional>
 #include "src/common/system/time_utils.h"
 #include "src/backend/media/capture/capture_types.h"
@@ -52,6 +53,9 @@ public:
   std::lock_guard lock(mutex_);
   if (arrival.session != arrival_.session || arrival.ordinal <= detector_ordinal_) return;
   detector_ordinal_ = arrival.ordinal;
+  if (probe_) {
+   if (auto* window = probe_->at(span.end_ns)) window->detector.add(span.end_ns - span.begin_ns);
+  }
   const auto available = common::system::steady_clock_now_ns();
   before_.observe(arrival.monotonic_ns, span.begin_ns, available);
   detector_.observe(span.begin_ns, span.end_ns, available);
@@ -59,6 +63,13 @@ public:
  }
  void captured(std::uint64_t produced, std::uint64_t received, std::uint64_t ready) {
   std::lock_guard lock(mutex_);
+  if (probe_) {
+   if (auto* window = probe_->at(ready)) {
+    if (produced && ready >= produced) window->source_to_gpu.add(ready - produced);
+    else if (!produced) ++window->missing_source;
+    else ++window->invalid_source_clock;
+   }
+  }
   capture_.add(performance::elapsed(produced, ready));
   source_.add(performance::elapsed(produced, received));
   upload_.add(performance::elapsed(received, ready));
@@ -66,6 +77,12 @@ public:
  }
  void inferred(std::uint64_t started, std::uint64_t finished) {
   std::lock_guard lock(mutex_);
+  if (probe_) {
+   if (auto* window = probe_->at(finished)) {
+    if (started && finished >= started) window->provider_wall.add(finished - started);
+    else ++window->invalid_provider_clock;
+   }
+  }
   inference_.add(performance::elapsed(started, finished));
  }
  void detected(std::uint64_t produced, std::uint64_t decision_ready) {
@@ -74,14 +91,23 @@ public:
  }
  void capture_dropped(std::uint64_t count) {
   std::lock_guard lock(mutex_);
+  if (probe_ && count > capture_dropped_) {
+   if (auto* window = performance::LiveMeasurement::active()) window->capture_dropped += count - capture_dropped_;
+  }
   capture_dropped_ = count;
  }
  void ingress_dropped() {
   std::lock_guard lock(mutex_);
+  if (probe_) {
+   if (auto* window = performance::LiveMeasurement::active()) ++window->ingress_dropped;
+  }
   ++ingress_dropped_;
  }
  void model_dropped() {
   std::lock_guard lock(mutex_);
+  if (probe_) {
+   if (auto* window = performance::LiveMeasurement::active()) ++window->model_dropped;
+  }
   ++model_dropped_;
  }
  [[nodiscard]] LivePerformance snapshot() const {
@@ -121,6 +147,7 @@ private:
   before_ = detector_ = source_to_detector_ = {};
   detector_ordinal_ = 0;
  }
+ performance::LiveMeasurement* const probe_ = performance::LiveMeasurement::configured();
  mutable std::mutex mutex_;
  capture::SourceArrival arrival_{};
  performance::TimedMeasurement between_, before_, detector_, source_to_detector_;

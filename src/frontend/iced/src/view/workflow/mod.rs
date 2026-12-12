@@ -350,7 +350,7 @@ pub fn view<'a, Message: 'a>(
         let mut content = iced::widget::column![content].spacing(SECTION_SPACING);
         if composition.inspector_settings() {
             let tools = advanced.take().expect("one inspector settings region");
-            content = if editor {
+            content = if editor && regions.page != crate::generated::FeatureId::Live {
                 iced::widget::column![tools, content].spacing(SECTION_SPACING)
             } else {
                 content.push(tools)

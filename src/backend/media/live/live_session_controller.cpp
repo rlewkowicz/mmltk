@@ -1,5 +1,6 @@
 #include "detail/live_session_owner.h"
 #include "live_sample_collector.h"
+#include "src/common/system/time_utils.h"
 #include "live_performance_window.h"
 #include "src/common/system/execution_policy.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
@@ -410,6 +411,7 @@ void LiveMediaDataPlane::Impl::publish_terminal(std::shared_ptr<const capture::C
 void LiveMediaDataPlane::Impl::finish_admitted_run(const std::stop_token stop, const bool admission_closing) noexcept {
  auto& r = *resources_;
  std::shared_ptr<const capture::CaptureStopTerminal> terminal;
+ std::uint64_t ingress_wake_ns{};
  while (!terminal) {
   try {
    bool close;
@@ -433,7 +435,7 @@ void LiveMediaDataPlane::Impl::finish_admitted_run(const std::stop_token stop, c
     const auto status = r.camera->report_failure(r.identity, std::move(failure));
     if (!status.ok() && status.code != capture::StatusCode::kNotRunning) record_failure(status);
    }
-   if (!close_issued_) r.drain();
+   if (!close_issued_) r.drain(ingress_wake_ns);
    if (r.screen) {
     if (auto status = r.screen->terminal()) {
      const auto operation = r.screen->operation_status();
@@ -460,6 +462,7 @@ void LiveMediaDataPlane::Impl::finish_admitted_run(const std::stop_token stop, c
   std::unique_lock lock(lifecycle_);
   // Window expiry is a publication deadline, including when a source stops
   // producing. Only input and lifecycle notifications drive the resource drain.
+  ingress_wake_ns = 0;
   while (!wake_pending_) {
    if (phase_ != PhysicalPhase::Running) {
     wake_condition_.wait(lock, [this] { return wake_pending_; });
@@ -468,7 +471,10 @@ void LiveMediaDataPlane::Impl::finish_admitted_run(const std::stop_token stop, c
    using Clock = std::chrono::steady_clock;
    const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
    const auto deadline = Clock::time_point(std::chrono::nanoseconds(performance::window_end(now) + performance::kTimingPeriodNs));
-   if (wake_condition_.wait_until(lock, deadline, [this] { return wake_pending_; })) break;
+   if (wake_condition_.wait_until(lock, deadline, [this] { return wake_pending_; })) {
+    if (r.camera && common::logging::enabled(spdlog::level::trace)) ingress_wake_ns = common::system::steady_clock_now_ns();
+    break;
+   }
    auto listener = revision_listener_;
    lock.unlock();
    listener();

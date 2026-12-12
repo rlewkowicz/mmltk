@@ -1,4 +1,5 @@
 #include <cmath>
+#include "src/backend/media/live/tests/support/uvc_metadata.h"
 #include <format>
 #include "src/test_support/image_test_utils.hpp"
 #include "src/backend/media/live/live_types.h"
@@ -13,6 +14,7 @@
 #include "src/backend/media/live/detail/live_analyzer_worker.h"
 #include "src/backend/media/live/detail/live_performance.h"
 #include "src/backend/media/live/live_display_timing.h"
+#include "src/backend/media/live/live_measurement.h"
 #include "src/backend/ml/runtime/detector_execution.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/media/live/detail/live_video_ingress.h"
@@ -506,6 +508,8 @@ TEST_CASE("Video discovery reads capture capabilities and formats without starti
  const auto entries = scan();
  REQUIRE(entries.size() == 1);
  CHECK(entries.front().name == "Studio");
+ CHECK(entries.front().link.usb_path.empty());
+ CHECK_FALSE(entries.front().link.speed_mbps.has_value());
  CHECK(entries.front().availability == VideoDeviceAvailability::Available);
  CHECK(driver.queries == 1);
  CHECK(driver.formats == 1);
@@ -1037,6 +1041,26 @@ TEST_CASE("Camera source and cap changes preserve the driver's admitted fraction
  REQUIRE(held.view().analysis);
  CHECK(held.view().analysis->frame() == held.frame_revision().frame);
  std::move(held).Complete();
+}
+TEST_CASE("Live measurement retains immutable monotonic intervals after disarming and retains overflow counts", "[live][telemetry]") {
+ using Measurement = mmltk::backend::media::live::performance::LiveMeasurement;
+ auto probe = std::make_unique<Measurement>();
+ CHECK(probe->at(150) == nullptr);
+ auto& first = probe->windows.front();
+ first.begin_ns = 100;
+ first.end_ns = 201;
+ first.instrumented = true;
+ probe->published.store(1);
+ probe->selected.store(1);
+ CHECK(probe->at(99) == nullptr);
+ CHECK(probe->at(100) == &first);
+ CHECK(probe->at(200) == &first);
+ CHECK(probe->at(201) == nullptr);
+ for (std::size_t i = 0; i <= first.source_to_gpu.ns.size(); ++i) first.source_to_gpu.add(i);
+ CHECK(first.source_to_gpu.count.load() == first.source_to_gpu.ns.size() + 1);
+ CHECK(first.source_to_gpu.ns.back() == first.source_to_gpu.ns.size() - 1);
+ probe->selected.store(0);
+ CHECK(probe->at(150) == &first);
 }
 TEST_CASE("TTD samples consecutive source arrivals and whole concurrent detector spans", "[live][telemetry]") {
  using mmltk::backend::ml::runtime::DetectorExecution;
@@ -1570,6 +1594,37 @@ TEST_CASE("Live telemetry averages the last fifteen frames and separates consume
  CHECK(metrics.snapshot().detection_fps == 125.0);
  CHECK(metrics.snapshot().model_dropped == 0);
 }
+TEST_CASE("Camera prefers full-color BGR when both BGR and NV12 are available", "[live][cuda][cadence]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const auto cap = GENERATE(0U, 240U);
+ testsupport::ScopedTempDir directory("live-color-preference");
+ test_support::LiveCaptureFixture camera(directory.path() / "capture.fifo");
+ struct Driver {
+  capture::CaptureDeviceApi api;
+  std::atomic<std::uint32_t> accepted{};
+ } driver{camera.api()};
+ StartupOwner owner;
+ auto config = owner.Configuration(&camera);
+ config.capture.rate_cap = {cap, 1};
+ config.capture.device_api = {&driver, [](void* context, int fd, unsigned long operation, void* argument) noexcept {
+  auto& device = *static_cast<Driver*>(context);
+  if (operation == VIDIOC_TRY_FMT && static_cast<v4l2_format*>(argument)->fmt.pix.pixelformat == V4L2_PIX_FMT_NV12) {
+   auto& format = static_cast<v4l2_format*>(argument)->fmt.pix;
+   format.bytesperline = format.width;
+   format.sizeimage = format.width * format.height * 3 / 2;
+   return 0;
+  }
+  const int result = device.api.ioctl(device.api.context, fd, operation, argument);
+  if (result == 0 && operation == VIDIOC_S_FMT) device.accepted = static_cast<v4l2_format*>(argument)->fmt.pix.pixelformat;
+  return result;
+ }, nullptr};
+ LiveMediaDataPlane plane(config);
+ testsupport::TestNotification changed;
+ const auto stop = start_scoped_plane(plane, &changed);
+ REQUIRE(changed.Wait([&] { return !plane.capture_facts().pixel_format.empty(); }, std::chrono::seconds(10)));
+ CHECK(driver.accepted == V4L2_PIX_FMT_BGR24);
+ CHECK(plane.capture_facts().pixel_format == "BGR3");
+}
 TEST_CASE("NV12 capture negotiates the fastest mode and reuses pinned USERPTRs through GPU conversion", "[live][cuda][cadence]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  enum class CpuSet { Available, Single, Siblings };
@@ -1664,6 +1719,7 @@ TEST_CASE("NV12 capture negotiates the fastest mode and reuses pinned USERPTRs t
  CHECK(driver.rate.load() == capture::SourceRate{120, 1});
  CHECK(plane.capture_facts().cadence.source == capture::SourceRate{120, 1});
  CHECK(plane.capture_facts().cadence.negotiated == capture::SourceRate{120, 1});
+ CHECK(plane.capture_facts().pixel_format == "NV12");
  CHECK(driver.stable);
  CHECK(driver.pinned);
  CHECK(driver.realtime);
@@ -2287,9 +2343,10 @@ TEST_CASE("A finite camera frame displays the whole source at receiver capacity"
  std::move(preview).Complete();
  CHECK(plane.stop().ok());
 }
-TEST_CASE("Live hardware camera delivers 1080p120 NV12 through restart", "[.hardware][live][cuda][camera]") {
+TEST_CASE("Live hardware camera delivers 1080p120 BGR through restart", "[.hardware][live][cuda][camera]") {
  const auto* path = std::getenv("MMLTK_LIVE_CAMERA_PATH");
- if (!path || !*path) SKIP("Set MMLTK_LIVE_CAMERA_PATH to an idle NV12 1080p120 capture device");
+ if (!path || !*path) SKIP("Set MMLTK_LIVE_CAMERA_PATH to an idle BGR 1080p120 capture device");
+ if (::access(path, R_OK | W_OK) < 0) SKIP("Physical camera unavailable: " << std::strerror(errno));
  REQUIRE(testsupport::checked_cuda_device_count());
  StartupOwner owner;
  auto config = owner.Configuration();
@@ -2297,28 +2354,65 @@ TEST_CASE("Live hardware camera delivers 1080p120 NV12 through restart", "[.hard
  config.capture.width = 1920;
  config.capture.height = 1080;
  config.capture.rate_cap = {120, 1};
- std::atomic<std::uint32_t> format{};
- config.capture.device_api = {&format, [](void* context, int fd, unsigned long op, void* arg) noexcept {
+ const char* metadata_output = std::getenv("MMLTK_CAMERA_UVCH_OUTPUT");
+ struct Driver {
+  std::atomic<std::uint32_t> format{};
+  std::array<test_support::UvcMetadata::CaptureRecord, 1024> video{};
+  std::size_t count{}, overflow{};
+  bool correlate{};
+ } driver;
+ driver.correlate = metadata_output && *metadata_output;
+ config.capture.device_api = {&driver, [](void* context, int fd, unsigned long op, void* arg) noexcept {
+  auto& state = *static_cast<Driver*>(context);
   int result;
   do { result = ::ioctl(fd, op, arg); } while (result < 0 && errno == EINTR);
-  if (result == 0 && op == VIDIOC_S_FMT) *static_cast<std::atomic<std::uint32_t>*>(context) = static_cast<v4l2_format*>(arg)->fmt.pix.pixelformat;
+  if (!result && op == VIDIOC_S_FMT) state.format = static_cast<v4l2_format*>(arg)->fmt.pix.pixelformat;
+  if (!result && op == VIDIOC_DQBUF && state.correlate) {
+   const auto& frame = *static_cast<v4l2_buffer*>(arg);
+   if (state.count < state.video.size()) state.video[state.count++] = test_support::UvcMetadata::CaptureRecord{frame};
+   else ++state.overflow;
+  }
   return result;
  }, nullptr};
+ nlohmann::json correlation = nlohmann::json::array();
  LiveMediaDataPlane plane(config);
  testsupport::TestNotification changed;
  plane.set_revision_listener({&changed, &testsupport::TestNotification::Notify});
  for (int run = 0; run < 2; ++run) {
+  test_support::UvcMetadata metadata;
+  driver.count = driver.overflow = 0;
+  auto evidence = nlohmann::json::object();
+  if (driver.correlate) {
+   const auto reason = metadata.start(path);
+   if (!reason.empty()) evidence["unavailable"] = reason;
+  }
   const auto stop = start_scoped_plane(plane);
   LiveCompositeOutputLease frame;
   REQUIRE(changed.Wait([&] {
    const auto revision = plane.newest_revision();
    return revision && plane.try_acquire_output(*revision, &frame);
   }, std::chrono::seconds(15)));
-  CHECK(format == V4L2_PIX_FMT_NV12);
+  CHECK(driver.format == V4L2_PIX_FMT_BGR24);
+  CHECK(plane.capture_facts().pixel_format == "BGR3");
   CHECK(plane.capture_facts().source_extent == VisualExtent{1920, 1080});
   CHECK(plane.capture_facts().cadence.negotiated == capture::SourceRate{120, 1});
   std::move(frame).Complete();
+  if (driver.correlate && !evidence.contains("unavailable")) evidence = metadata.read();
   REQUIRE(plane.stop().ok());
+  if (driver.correlate) {
+   test_support::UvcMetadata::correlate(evidence, std::span(driver.video).first(driver.count), driver.overflow, run);
+   correlation.push_back(std::move(evidence));
+  }
+ }
+ if (driver.correlate) {
+  std::ofstream report(metadata_output);
+  report.exceptions(std::ios::failbit | std::ios::badbit);
+  report << correlation.dump(2) << '\n';
+  report.close();
+  for (const auto& epoch : correlation) {
+   if (epoch.value("video_overflow",0U) || epoch.value("malformed_metadata",0U)) FAIL("Invalid bounded UVCH measurement; see " << metadata_output);
+   if (epoch.contains("unavailable")) SKIP("UVCH measurement unavailable in restart " << epoch.at("run") << ": " << epoch.at("unavailable"));
+  }
  }
 }
 TEST_CASE("Camera crop edits preserve pinned capture and exact GPU pixels", "[live][cuda][camera][crop]") {

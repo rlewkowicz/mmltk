@@ -125,7 +125,7 @@ public:
   }
   const auto& output = lease_.view();
   if (observed_screen_frame && output.capture.source == LiveSource::Screen) *observed_screen_frame = lease_.frame_revision().frame;
-  return LiveOutputGeometry{{output.width, output.height}, output.capture, output.model_generation, output.display, output.arrival};
+  return LiveOutputGeometry{{output.width, output.height}, output.capture, output.model_generation, output.display, output.arrival, output.produced_ns};
  }
  void DiscardOutput() noexcept override { std::move(lease_).Complete(); }
  bool EnqueueCapture(const mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, const std::uintptr_t stream_value, media::LiveCompositeOutputLease& read,

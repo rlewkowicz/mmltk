@@ -20,6 +20,7 @@
 #include <array>
 #include <cstring>
 #include <cstdio>
+#include "live_measurement.h"
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -524,7 +525,11 @@ struct ScreenFrameTransfer::Impl {
    }
   }
   pending = true;
-  return checked(cudaMemcpy2DAsync(dst.bgr, dst.pitch, staging, row, row, target.height, cudaMemcpyHostToDevice, dst.stream), "upload sampled screen");
+  const auto uploaded = checked(cudaMemcpy2DAsync(dst.bgr, dst.pitch, staging, row, row, target.height, cudaMemcpyHostToDevice, dst.stream), "upload sampled screen");
+  if (uploaded.ok()) {
+   if (auto* window = performance::LiveMeasurement::active()) window->screen_h2d.add(row, target.height);
+  }
+  return uploaded;
  }
  Status bind_input(const ScreenFrame& frame, std::stop_token stop) {
   if (stop.stop_requested()) return cancelled_transfer();
@@ -627,6 +632,7 @@ struct ScreenFrameTransfer::Impl {
   copy.Height = target.height;
   s = checked(cuMemcpy2DAsync(&copy, copy_stream), "copy packed screen BGR to shared storage");
   if (!s.ok()) return s;
+  if (auto* window = performance::LiveMeasurement::active()) window->screen_d2d.add(copy.WidthInBytes, copy.Height);
   if (timing) {
    timing->copied = common::system::steady_clock_now_ns();
    stamp(2, copy_stream);

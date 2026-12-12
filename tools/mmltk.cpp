@@ -293,6 +293,7 @@ class Wrapper {
  std::string repo, host_workdir, self, cache, repository_cache, buildkit, cmake, cargo, ccache, firefox, firefox_input, fingerprints, locks, release_stage;
  std::string container_cache, container_stage, sccache_basedirs;
  std::string tools_image;
+ std::string comparison_runtime;
  std::string image_name, validation_image, build_image, toolchain_image, gcc_image, payload_image, runtime_base, ubuntu_image, ort_image, dependencies_image, analysis_image;
  std::string base_name, container_name, release_container, package_container, gui_container, test_build_container, test_run_container, tidy_container, cleanup_container, builder;
  std::string donor, cpu_list, mode = "initializing", wrapper_start;
@@ -2018,6 +2019,24 @@ class Wrapper {
   append(args, tail(tool_arguments(Command::diagnose_gpu_environment)));
   return owned_docker(name, args).status;
  }
+ int usb_diagnostic(const Args& arguments) {
+  const auto id = existing_diagnostic_image(build_image, "docker daemon is unavailable; USB diagnostic did not start");
+  const auto name = container_name + "-usb";
+  Args args{
+   "run", "--rm", "--init", "--pull", "never", "--name", name, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--network", "none", "--user", user(),
+   "--volume", "/sys:/host-sys:ro", "--entrypoint", "/opt/mmltk-tools/mmltk"
+  };
+  labels(args, "diagnose-usb");
+  if (std::ranges::find(arguments, std::string{"--video"}) != arguments.end()) {
+   append(args, {"--volume", "/dev:/host-dev:ro", "--device-cgroup-rule", "c 81:* r"});
+   common_groups();
+   append(args, groups);
+  }
+  diagnostic_tools(args);
+  args.push_back(id);
+  append(args, tail(tool_arguments(Command::diagnose_usb, arguments)));
+  return owned_docker(name, args).status;
+ }
  int io_diagnostic(const std::string& input) {
   std::string path;
   try {
@@ -2764,6 +2783,14 @@ class Wrapper {
   labels(args, mode);
   const bool tty = isatty(0) && isatty(1);
   if (tty) args.push_back("-t");
+  if (const auto camera = test_environment_value("MMLTK_LIVE_CAMERA_PATH"); camera && !camera->empty() && fs::exists(*camera)) {
+   require(matches(*camera, "/dev/video[0-9]+"), "expected /dev/videoN for hardware camera fixture");
+   const auto root = fs::path("/sys/class/video4linux"), selected = fs::canonical(root / fs::path(*camera).filename() / "device");
+   for (const auto& item : fs::directory_iterator(root)) {
+    std::error_code ec;
+    if (fs::canonical(item.path() / "device", ec) == selected && !ec) append(args, {"--device", "/dev/" + item.path().filename().string()});
+   }
+  }
   logging_environment(args, "test", arguments);
   forwarded_test_environment(args);
   explicit_test_environment(args);
@@ -2811,6 +2838,190 @@ class Wrapper {
   const auto result = owned_docker(test_run_container, args, {.capture = capture_output});
   headless_active = false;
   return result;
+ }
+ int compare_wayland_runtime(const std::string& executable_path) {
+  const auto base = "build/validation/capture-performance-" + std::to_string(wrapper_pid);
+  const auto output = repo + "/" + base, mounted = "/workspace/" + base;
+  require(fs::create_directory(output), "comparison output already exists: " + output);
+  support::json comparison{{"requested_baseline_id",comparison_runtime},{"pairs",support::json::array()},{"status","incomplete"}};
+  const auto write = [&] { oracle_record(output + "/comparison.json", comparison); };
+  const auto stop = [&](const char* status, const std::string& reason,int code) {
+   comparison["status"]=status; comparison["reason"]=reason; write();
+   log("performance comparison " + std::string(status) + ": " + reason + " (" + output + "/comparison.json)");
+   return code;
+  };
+  write();
+  try {
+  if (!docker_ok({"image","inspect",image_name}) || !docker_ok({"image","inspect",comparison_runtime})) return stop("unavailable","requested local immutable runtime is unavailable",2);
+  const auto candidate_id=image_id(image_name), baseline_id=image_id(comparison_runtime);
+  comparison["baseline_id"]=baseline_id;
+  comparison["candidate_id"]=candidate_id;
+  if (baseline_id.empty() || candidate_id.empty()) return stop("unavailable","requested immutable runtime is unavailable",2);
+  if (baseline_id != comparison_runtime || candidate_id == baseline_id) return stop("ineligible","two distinct immutable packages are required",3);
+  const std::array ids{baseline_id,candidate_id};
+  std::array<std::string, 2> aliases, validations;
+  for (unsigned variant = 0; variant < 2; ++variant) {
+   image_name = aliases[variant] = image_alias("performance-runtime", ids[variant]);
+   validation_image = validations[variant] = "mmltk-performance-validation:" + ids[variant].substr(7);
+   ensure_validation_image();
+  }
+  comparison["fixture_sha256"]=get({"sha256sum",cmake+"/"+test_config+"/mmltk_workspace_wayland_integration"}).substr(0,64);
+  write();
+  std::map<std::string, std::vector<double>> deltas;
+  for (unsigned pair = 0; pair < 5; ++pair) {
+   std::array<support::json, 2> reports;
+   for (unsigned order = 0; order < 2; ++order) {
+    const auto variant = (pair + order) % 2;
+    const auto file = std::to_string(pair + 1) + (variant ? "-candidate.json" : "-baseline.json");
+    image_name = aliases[variant];
+    validation_image = validations[variant];
+    comparison["current_run"]={{"pair",pair+1},{"role",variant ? "candidate":"baseline"},{"raw_file",file}};
+    write();
+    verify_alias(image_name, ids[variant]);
+    const auto previous = test_environment.size();
+    test_environment.push_back("MMLTK_WAYLAND_PERFORMANCE_RESULT=" + mounted + "/" + file);
+    if (const auto path = test_environment_value("MMLTK_LIVE_CAMERA_PATH"); path && !path->empty()) {
+     const int status = usb_diagnostic({"--video","--device",*path});
+     if (status) {
+      comparison["camera"]=*path;
+      return stop("unavailable","USB diagnostic could not establish live camera capability",2);
+     }
+    }
+    const auto result = workspace_program(executable_path, {"workspace_wayland_performance"});
+    test_environment.resize(previous);
+    if (result.status) return stop("failed","packaged fixture exited with status "+std::to_string(result.status),1);
+    if (!fs::is_regular_file(output+"/"+file)) return stop("failed","packaged fixture did not write its measurement",1);
+    reports[variant] = support::json::parse(read_text(output + "/" + file));
+    if (reports[variant].contains("unavailable")) {
+     comparison["capability"] = reports[variant];
+     return stop("unavailable","fixture reported missing hardware capability",2);
+    }
+   }
+   const auto& baseline=reports[0].at("fixture");
+   const auto& candidate=reports[1].at("fixture");
+   if (baseline != candidate || (pair && comparison.at("fixture") != baseline)) {
+    comparison["observed_configurations"]={{"baseline",baseline},{"candidate",candidate}};
+    return stop("ineligible","observed camera mode, inputs, model, output or clock policy differs",3);
+   }
+   if (!reports[1].at("native_probe_attached").get<bool>()) return stop("failed","candidate native sampler did not attach",1);
+   for (const auto& report : reports) {
+    const auto& policy=report.at("fixture").at("clock_policy");
+    if(policy.at("wayland_current_outputs").empty() || !policy.at("gpu").contains("rows")) return stop("unavailable","compositor output or GPU power/driver conditions unavailable",2);
+    if(report.at("after_analysis").at("clock_policy") != policy) return stop("ineligible","conditions changed during active analysis",3);
+    bool pressure=false;
+    for (const auto& edit : report.at("interaction")) if (edit.contains("within_one_render_period")) pressure=edit.at("within_one_render_period").get<bool>();
+    if (!pressure) return stop("ineligible","trusted wheel deliveries did not fit one measured render period",3);
+   }
+   if (!pair) comparison["fixture"]=baseline;
+   support::json change;
+   const auto& previous = reports[0].at("windows");
+   const auto& current = reports[1].at("windows");
+   if (previous.size()!=current.size()) return stop("failed","paired window inventory differs",1);
+   for (const auto field : {"inspector_ready_and_navigation_ns","start_to_model_ready_observation_ns"}) {
+    const auto cold=reports[1].at(field).get<double>()-reports[0].at(field).get<double>();
+    change["cold"][field]=cold;
+    deltas[std::string("cold/")+field].push_back(cold);
+   }
+   bool measured_analysis=false;
+   for (std::size_t j = 0; j < previous.size(); ++j) {
+    const auto& a = previous.at(j);
+    const auto& b = current.at(j);
+    require(a.at("stage") == b.at("stage") && a.at("instrumented") == b.at("instrumented"), "unmatched performance windows");
+    const auto stage = a.at("stage").get<std::string>();
+    auto paired = [&](const std::string& field, const support::json& left, const support::json& right) {
+     if (!left.is_number() || !right.is_number()) return;
+     const double difference = right.get<double>() - left.get<double>();
+     change[stage][field] = difference;
+     deltas[stage + "/" + field].push_back(difference);
+    };
+    const auto& pa=a.at("browser").at("product"), &pb=b.at("browser").at("product");
+    if (stage == "analysis") {
+     const auto& native=b.at("native");
+     if (!native.is_object()) return stop("failed","no candidate observation in the active window",1);
+     for (const auto metric : {"source_timestamp_to_gpu","physical_detector_span","complete_provider_wall"}) {
+      const auto& sample=native.at(metric);
+      if (!sample.at("count").get<unsigned>()) return stop("unavailable",std::string("empty active native endpoint: ")+metric,2);
+      if (sample.at("overflow").get<bool>()) return stop("failed",std::string("active sample capacity exceeded: ")+metric,1);
+     }
+     for (const auto field : {"invalid_source_clocks","invalid_display_clocks","invalid_provider_clocks"})
+      if (native.at(field)!=0) return stop("ineligible",std::string("active clock validation failed: ")+field,3);
+     if (pa.at("last_frame_window")!=pb.at("last_frame_window")) return stop("ineligible","rolling telemetry sample windows differ",3);
+     if (native.at("overlapping_loss_reports") != 0) return stop("ineligible","candidate display coverage lost during active interval",3);
+     if (pa.at("display_clock") != pb.at("display_clock")) return stop("ineligible","active display clock quality differs",3);
+     const auto& display=native.at(pb.at("display_clock")=="estimated" ? "estimated_source_timestamp_to_visible_commit":"source_timestamp_to_visible_commit");
+     if (!native.at("presented_analyzed_products").get<unsigned>() && !native.at("estimated_analyzed_products").get<unsigned>()) return stop("unavailable","no matched analyzed product display receipt",2);
+     if (display.at("count")==0 || display.at("overflow")==true) return stop("unavailable","candidate has no usable matching display distribution",2);
+     for (const auto* product : {&pa,&pb}) {
+      if (product->at("last_frame_window").is_null()) return stop("failed","active timing card has no rolling window descriptor",1);
+      for (const auto& [key,value] : product->at("values").items()) {
+       if (!value.is_number()) return stop("unavailable","active packaged product metric unavailable: "+key,2);
+       if (value.get<double>()<0 || (key.ends_with("_fps") && value.get<double>()<=0)) return stop("failed","invalid active packaged product metric: "+key,1);
+      }
+     }
+     if (baseline.at("screen")==true && (a.at("source_ticks")==0 || b.at("source_ticks")==0 || !a.at("missed_source_ticks").is_number() || !b.at("missed_source_ticks").is_number()))
+      return stop("failed","fixture did not observe the active source interval",1);
+     measured_analysis=true;
+    }
+    for (const auto& [key,value] : pa.at("values").items()) {
+     if ((key=="arrival_to_display_2s_ms" || key=="product_to_display_2s_ms") && pa.at("display_clock")!=pb.at("display_clock")) continue;
+     paired("product/"+key,value,pb.at("values").at(key));
+    }
+    for (const auto field : {"/source_ticks","/served_source_ticks","/missed_source_ticks","/browser/canvas_frames","/browser/workspace_changes","/browser/longest_canvas_gap_ms","/fixture_cgroup_cpu_cores", "/producer_fps", "/fixture_cgroup_cpu_us", "/producer_frames", "/producer_allocations", "/browser/submit_count", "/browser/render_passes",
+                              "/browser/p50_interval_ms", "/browser/p95_interval_ms", "/browser/p99_interval_ms"}) {
+     const support::json::json_pointer path(field);
+     paired(field,a.at(path),b.at(path));
+    }
+   }
+   if (!measured_analysis) return stop("failed","active analysis stage missing",1);
+   const auto& baseline_interactions = reports[0].at("interaction_roundtrip");
+   const auto& candidate_interactions = reports[1].at("interaction_roundtrip");
+   for (const auto* groups : {&baseline_interactions, &candidate_interactions}) {
+    for (const auto required : {"modal_entry_or_exit", "resize", "wheel_burst"}) {
+     const auto found = groups->find(required);
+     if (found == groups->end() || !found->contains("count") || found->at("count") == 0 || !found->contains("p50_ns") || !found->at("p50_ns").is_number())
+      return stop("failed", std::string("required confirmed interaction endpoint missing: ") + required, 1);
+    }
+   }
+   std::set<std::string> interactions;
+   for (const auto* groups : {&baseline_interactions, &candidate_interactions})
+    for (const auto& [name, summary] : groups->items()) interactions.insert(name);
+   support::json interaction_coverage = support::json::object();
+   for (const auto& interaction : interactions) {
+    const auto left = baseline_interactions.find(interaction), right = candidate_interactions.find(interaction);
+    const bool have_left = left != baseline_interactions.end(), have_right = right != candidate_interactions.end();
+    interaction_coverage[interaction] = {
+     {"baseline_count", have_left ? left->at("count") : support::json(0)}, {"candidate_count", have_right ? right->at("count") : support::json(0)},
+     {"availability", have_left && have_right ? "both observed" : have_left ? "candidate unobserved" : "baseline unobserved"}
+    };
+    // Optional browser event observations are thresholded; absence is not a zero-duration sample.
+    if (!have_left || !have_right) continue;
+    const auto& summary = *left;
+    const auto& other = *right;
+    for (const auto field : {"p50_ns","p95_ns","p99_ns"}) {
+     if (!summary.contains(field) || !other.contains(field)) continue;
+     const auto metric = interaction + "/" + field;
+     const double difference = other.at(field).get<double>() - summary.at(field).get<double>();
+     change["interaction"][metric] = difference;
+     deltas["interaction/" + metric].push_back(difference);
+    }
+   }
+   comparison["pairs"].push_back({{"pair", pair + 1}, {"first", pair % 2 ? "candidate" : "baseline"}, {"candidate_minus_baseline", change}, {"interaction_coverage", interaction_coverage}});
+   write();
+  }
+  for (auto& [metric, values] : deltas) {
+   std::ranges::sort(values);
+   comparison["paired_spread"][metric] = {{"count", values.size()}, {"minimum", values.front()}, {"median", values[values.size()/2]}, {"maximum", values.back()}};
+  }
+  comparison.erase("current_run");
+  comparison["status"] = "complete";
+  write();
+  log("matched packaged performance reports: " + output + "/comparison.json");
+  return 0;
+  } catch (const std::exception& e) {
+   return stop("failed",e.what(),1);
+  } catch (const Exit& e) {
+   return stop("failed","wrapper operation failed; see command transcript",e.status);
+  }
  }
  int headless_tool_tests(const Args& arguments = {}) {
   const auto id = existing_diagnostic_image(build_image, "docker daemon is unavailable", "headless compositor tooling requires existing image '" + build_image + "'"),
@@ -3059,6 +3270,7 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    }
   }
   const bool workspace = selected == "workspace-wayland", cuda_vulkan = selected == "cuda-vulkan";
+  require(comparison_runtime.empty() || (workspace && headless && arguments.empty() && !debugger), "--compare-runtime requires workspace-wayland --headless-compositor without a case filter or debugger");
   if (workspace) {
    require(test_config == "release", "workspace-wayland requires the packaged release graph");
    require(!debugger || headless, "workspace-wayland debugging requires --headless-compositor");
@@ -3146,7 +3358,7 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
      die("workspace-wayland executable is missing expected hardware case '" + std::string(name) + "'");
     }
    quiet_log("running " + executables[0]);
-   const int status = workspace_program(executable_path, arguments).status;
+   const int status = comparison_runtime.empty() ? workspace_program(executable_path, arguments).status : compare_wayland_runtime(executable_path);
    release_mutation();
    return status;
   }
@@ -3228,6 +3440,12 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    }
    if (argument == "--gdb") {
     debugger = true;
+    continue;
+   }
+   if (argument == "--compare-runtime") {
+    require(i + 1 < arguments.size(), "--compare-runtime requires sha256:IMAGE_ID");
+    comparison_runtime = arguments[++i];
+    require(matches(comparison_runtime, "sha256:[[:xdigit:]]{64}"), "expected an immutable local image ID for --compare-runtime");
     continue;
    }
    if (argument == "--headless-compositor") {
@@ -3342,7 +3560,7 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    require(argument != "--raw-cpd" && argument != "--format-declarations" && argument != "--audit-includes", "--raw-cpd, --format-declarations and --audit-includes must be standalone operations");
    for (const auto* standalone :
     {"--logs", "--gui-inspect", "--diagnose-gpu-environment", "--diagnose-gpu-program", "--diagnose-native-symbols", "--diagnose-rfdetr-upstream", "--diagnose-processes", "--diagnose-benchmark-image",
-     "--diagnose-native-link"})
+     "--diagnose-native-link", "--diagnose-usb"})
     if (argument == standalone)
      die(argument + (argument == "--diagnose-rfdetr-upstream" ? " must be first and standalone; use './mmltk " : " must be the standalone operation; use './mmltk ") + argument + " --help'");
   }
@@ -3439,6 +3657,10 @@ public:
   if (initial == "--gui-inspect") {
    mode = "gui-inspect";
    return gui_inspect(arguments);
+  }
+  if (initial == "--diagnose-usb") {
+   mode = "diagnose-usb";
+   return usb_diagnostic(arguments);
   }
   if (initial == "--diagnose-gpu-program") {
    mode = "diagnose-gpu-program";

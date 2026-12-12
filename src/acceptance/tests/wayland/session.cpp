@@ -1,6 +1,9 @@
 #include "src/common/io/poll.h"
 #include "audit_facts.h"
 #include "session.h"
+#include "performance_audit.h"
+#include "src/common/io/file_digest.h"
+#include "src/common/system/time_utils.h"
 #include "src/backend/imaging/explore/tests/explore_dataset_fixture.h"
 #include <cstddef>
 #include "src/controller/presentation/annotation_palette.h"
@@ -46,6 +49,9 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <sstream>
+#include "src/common/types/byte_encoding.h"
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -207,7 +213,7 @@ public:
     *existing = std::move(entry);
   };
   if (!private_bus.empty()) configure("DBUS_SESSION_BUS_ADDRESS", private_bus.c_str());
-  if (viewer_scenario == "live-screen" || viewer_scenario == "live-screen-masks" || viewer_scenario == "workflows" || viewer_scenario == "status-clipboard") {
+  if (viewer_scenario == "performance" || viewer_scenario == "live-screen" || viewer_scenario == "live-screen-masks" || viewer_scenario == "workflows" || viewer_scenario == "status-clipboard") {
    ScopedFd reservation{::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)};
    sockaddr_in address{.sin_family = AF_INET, .sin_port = 0, .sin_addr = {.s_addr = htonl(INADDR_LOOPBACK)}, .sin_zero = {}};
    socklen_t size = sizeof(address);
@@ -220,7 +226,8 @@ public:
   } else {
    configure("MMLTK_GUI_INSPECT_PORT", nullptr);
   }
-  configure("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS", private_bus.empty() ? "0" : "1");
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS", private_bus.empty() || viewer_scenario == "performance" ? "0" : "1");
+  if (viewer_scenario == "performance") configure("MMLTK_LIVE_MEASUREMENT", (working_directory / "live-samples").c_str());
   if (viewer_scenario == "scratch") configure("MMLTK_REPO_ROOT", working_directory.c_str());
   configure("MMLTK_LOG_LEVEL", logging ? "trace" : nullptr);
   configure("MMLTK_LOG_FILE", logging ? artifact_sibling(diagnostics, "-application.log").c_str() : nullptr);
@@ -232,7 +239,7 @@ public:
                                : nullptr);
   configure("MOZ_LOG_FILE", logging ? artifact_sibling(diagnostics, "-mozilla%PID.log").c_str() : nullptr);
   configure("RUST_BACKTRACE", logging ? "full" : nullptr);
-  configure("MMLTK_RUN_WORKSPACE_WAYLAND_INTEGRATION", viewer_scenario == "status-clipboard" ? nullptr : "1");
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_INTEGRATION", (viewer_scenario == "status-clipboard" || viewer_scenario == "performance") ? nullptr : "1");
   if (viewer_scenario == "status-clipboard") configure("MMLTK_APPLICATION_ORIGIN", "http://127.0.0.1:1");
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_DPI", high_dpi ? "1.5" : "1");
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_VIEWER_SCENARIO", viewer_scenario.c_str());
@@ -286,9 +293,10 @@ public:
  [[nodiscard]] std::string_view frontend_failure() const noexcept { return frontend_failure_; }
  [[nodiscard]] bool explore_control_closed() const noexcept { return explore_control_closed_; }
  [[nodiscard]] int pidfd() const noexcept { return pidfd_.get(); }
+ [[nodiscard]] pid_t pid() const noexcept { return child_; }
  [[nodiscard]] bool active() const noexcept { return child_ > 0 && pidfd_.get() >= 0; }
  [[nodiscard]] unsigned inspector_port() const noexcept { return inspector_port_; }
- nlohmann::json Inspect(std::vector<std::string> arguments) const {
+ nlohmann::json Inspect(std::vector<std::string> arguments, bool awaiting_start = false) const {
   namespace child = mmltk::frameworks::process;
   nlohmann::json evidence;
   if (!inspector_log_.empty()) {
@@ -330,6 +338,7 @@ public:
    if (result.status != 0) evidence["detail"] = result.output.substr(0, 1024);
    append_acceptance_record(inspector_log_, std::move(evidence));
   }
+  if (awaiting_start && !result.setup_failure && result.status != 0) return nullptr;
   INFO(result.output);
   REQUIRE_FALSE(result.setup_failure);
   REQUIRE(result.status == 0);
@@ -631,12 +640,15 @@ void check_model_title(const BrowserHostProcess& process, const std::filesystem:
  process.Inspect({"click", "--id", "train.model.choose"});
 }
 void check_compact_timing(const nlohmann::json& layout) {
+ const auto timing = inspected_control(layout, "live.card.ttd").at("bounds").get<InspectorRect>();
+ const auto inspector = inspected_control(layout, "live.card.tools").at("bounds").get<InspectorRect>();
+ CHECK(timing[1] + timing[3] <= inspector[1]);
  const auto title_bounds = inspected_control(layout, "live.ttd.title").at("css").get<InspectorRect>();
  CHECK(title_bounds[2] >= 24);
  CHECK(title_bounds[3] >= 14);
  const auto& nodes = layout.at("nodes");
  std::optional<double> right;
- double bottom = 0;
+ double bottom = timing[1];
  for (const char* label :
   {"Time between frames", "Time before detect", "Time to detect", "Time to post process", "Time to screen", "Frame budget post detect", "Frame budget post processing", "Frame budget post display",
    "Display frames behind"}) {
@@ -653,6 +665,7 @@ void check_compact_timing(const nlohmann::json& layout) {
   right = amount[0] + amount[2];
   bottom = caption[1] + caption[3];
  }
+ CHECK(bottom <= timing[1] + timing[3]);
  CHECK_FALSE(std::ranges::any_of(nodes, [](const auto& n) { return n.at("id") == "live.ttd.details"; }));
 }
 nlohmann::json inspect_wheel(const BrowserHostProcess& process, const std::filesystem::path& actions, int x, int y, int dy, bool ctrl) {
@@ -1373,6 +1386,32 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   explore.custom_compiled_path = (working.path() / "truncated.bin").string();
   mmltk::testsupport::write_text_file(explore.custom_compiled_path, "short");
  }
+ if (profile_ == "performance") {
+  performance_ = std::make_unique<PerformanceAudit>(working.path() / "live-samples");
+  auto& live = initial_settings.workflows.live;
+  live.capture_regions = {{0, 0, {640, 640}}};
+  live.model_source = controller::contracts::ModelSelectionSource::Custom;
+  live.model_input = controller::contracts::ModelArtifactInputKind::Weights;
+  live.engine = backend::models::rfdetr::InferenceArtifactKind::Weights;
+  live.request.resolution = 64;
+  live.enable_model = true;
+  const char* result = std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT");
+  const auto root = result ? std::filesystem::path(result).parent_path() : working.path();
+  performance_model_ = configured_path("MMLTK_WAYLAND_MODEL", root / "model.pt");
+  const auto& artifact = performance_model_;
+  if (!std::filesystem::is_regular_file(artifact)) {
+   if (std::getenv("MMLTK_WAYLAND_MODEL")) throw std::runtime_error("Supplied comparison model is missing: " + artifact.string());
+   const auto& generated = inputs_->workflows(true).weights();
+   const auto staged = artifact.string() + ".partial-" + std::to_string(::getpid());
+   std::filesystem::copy_file(generated, staged);
+   std::filesystem::rename(staged, artifact);
+  }
+  live.request.weights_path = artifact;
+  if (const char* path = std::getenv("MMLTK_LIVE_CAMERA_PATH"); path && *path) {
+   live.source = backend::media::live::LiveSource::VideoDevice;
+   live.video_device_path = path;
+  }
+ }
  if (profile_ == "live-screen-host") initial_settings.workflows.live.capture_regions = {{0, 0, {640, 640}}};
  if (profile_ == "workflows" || profile_ == "workflows-oom" || profile_ == "keypoints") inputs_->workflows(profile_ == "keypoints").Configure(initial_settings, working.path());
  // The camera crop workflow exercises one centered region; stitched screen coverage owns the three-region defaults.
@@ -1396,7 +1435,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   live.model_input = controller::contracts::ModelArtifactInputKind::Weights;
   live.engine = backend::models::rfdetr::InferenceArtifactKind::Weights;
  }
- if (profile_.starts_with("live-screen") && profile_ != "live-screen-host") {
+ if ((profile_.starts_with("live-screen") && profile_ != "live-screen-host") || (profile_ == "performance" && initial_settings.workflows.live.source == backend::media::live::LiveSource::Screen)) {
   namespace fixture = backend::media::capture::test_support;
   fixture::ScreenFixtureOptions options;
   if (profile_ == "live-screen-permission") options.delay = fixture::PortalStep::Start;
@@ -1421,7 +1460,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
     SKIP("CUDA device has no matching DRM render node for the DMA-BUF producer");
    }
   }
-  if (profile_ == "live-screen") {
+  if (profile_ == "live-screen" || profile_ == "performance") {
    monitor_.stationary = false;
    monitor_.sequence_marker = true;
    monitor_.marker_size = 8;
@@ -1447,6 +1486,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
  settings_file << mmltk::controller::contracts::snapshot_gui_settings(initial_settings).dump();
  settings_file.close();
  notifications_ = std::make_unique<ArtifactNotifications>(diagnostics, firefox_log);
+ if (performance_) performance_launch_ns_ = common::system::steady_clock_now_ns();
  process_ = std::make_unique<BrowserHostProcess>(MMLTK_TEST_MMLTK_GUI_LAUNCHER, diagnostics, runtime_log, firefox_log, working.path(), termination, ordinary_fixture_, ordinary_compiled_,
   profile_ == "blocked" || profile_ == "recover" ? "quiet" : profile_, logging, high_dpi, h2d, pixel_probes, probe_failure, &inputs_->square(), screen_ ? screen_->bus_address() : std::string{});
  deadline.reset(::timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK));
@@ -2153,6 +2193,398 @@ void WaylandSession::RunWorkflows() {
  if (profile_.starts_with("live-screen")) {
   screen_audit_.read_application(screen_log_, profile_ == "live-screen" || profile_ == "live-screen-masks" || profile_ == "live-screen-dma" ? &monitor_ : nullptr);
   screen_audit_.check(profile_, acceptance_log, surface_audit, monitor_, screen_ ? screen_->observations() : backend::media::capture::test_support::ScreenFixtureObservations{});
+ }
+}
+void WaylandSession::RunPerformance() {
+ auto& process = *process_;
+ namespace clock = common::system;
+ const auto started = performance_launch_ns_;
+ // Old and new packages expose the same on-demand inspector. Bootstrap
+ // retries are outside every measurement, including the settled idle case.
+ nlohmann::json layout;
+ do {
+  layout = process.Inspect({"layout"}, true);
+  if (layout.contains("nodes")) break;
+  REQUIRE(!process.reap_if_exited().has_value());
+  REQUIRE(clock::steady_clock_now_ns() - started < 30'000'000'000ULL);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+ } while (true);
+ const auto directory = working.path();
+ const auto click = [&](const char* id) {
+  reveal_inspected_control(process, process.Inspect({"layout"}), id);
+  return process.Inspect({"click", "--id", id});
+ };
+ click("navigation.live");
+ layout = await_inspected_control(process, directory, "live.primary.start");
+ const auto cold_ready_ns = clock::steady_clock_now_ns() - started;
+ const bool full = std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT") != nullptr;
+ const int duration_ms = full ? 5000 : 1100;
+ const auto observations = [&] { return screen_ ? screen_->observations() : backend::media::capture::test_support::ScreenFixtureObservations{}; };
+ const auto timing_card = [&] {
+  const auto tree = process.Inspect({"layout"});
+  nlohmann::json result = {{"observed_ns",clock::steady_clock_now_ns()},{"last_frame_window",nullptr},{"rows",nlohmann::json::object()}};
+  const auto& nodes = tree.at("nodes");
+  for (std::size_t j = 0; j + 1 < nodes.size(); ++j) {
+   const auto& label = nodes[j];
+   const auto& amount = nodes[j + 1];
+   if (label.at("kind") != "text" || !label.at("text").is_string()) continue;
+   if (label.at("text").get<std::string>().starts_with("Last ") && label.at("text").get<std::string>().ends_with(" frames")) result["last_frame_window"]=label.at("text");
+   if (amount.at("kind") != "text" || amount.at("parent") != label.at("parent")) continue;
+   auto parent = label.at("parent");
+   while (!parent.is_null() && nodes.at(parent.get<std::size_t>()).at("id") != "live.card.ttd") parent = nodes.at(parent.get<std::size_t>()).at("parent");
+   if (!parent.is_null()) result["rows"][label.at("text").get<std::string>()] = amount.at("text");
+  }
+  return result;
+ };
+ const auto run = [&](const char* stage, bool instrumented) {
+  const auto card_before = timing_card();
+  const auto script = directory / "measure.js";
+  // The timer merely delimits the window. It schedules no animation frames.
+  // Observe successful page WebGPU calls in both immutable packages, including
+  // zero during idle. No GPU readback, formatting or inspector layout per frame.
+  const auto arm = std::chrono::steady_clock::now() + std::chrono::milliseconds(750);
+  const auto epoch_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch() + arm.time_since_epoch() - std::chrono::steady_clock::now().time_since_epoch()).count();
+  const std::string source = "const epoch=" + std::to_string(epoch_ms) + "; const observe=" + std::string(instrumented ? "true" : "false") + ", duration=" + std::to_string(duration_ms) + R"JS(;
+   return (async () => {
+    const restored = [], intervals = new Float64Array(8192);
+    const first = new Uint32Array(7), last = new Uint32Array(7);
+    let marked = 0, changes = 0, activeChanges = 0, canvasFrames = 0, lastCanvas = -1, maxCanvasGap = 0;
+    const canvas = document.querySelector("canvas")?.getContext("webgpu");
+    const lead = epoch - Date.now(), begin = performance.now() + lead, end = begin + duration;
+    if (lead <= 0) throw Error("Measurement fixture missed scheduled window setup");
+    const active = now => now >= begin && now < end;
+    let previous, submits = 0, passes = 0, paints = 0;
+    const seenPaint = () => { if (active(performance.now())) ++paints; };
+    function hook(prototype, key, count) {
+     const old = Object.getOwnPropertyDescriptor(prototype, key);
+     if (!old || typeof old.value !== 'function') throw Error("WebGPU measurement endpoint unavailable: " + key);
+     Object.defineProperty(prototype, key, {...old, value: function() {
+      const result = Reflect.apply(old.value, this, arguments);
+      count(arguments, this);
+      return result;
+     }});
+     restored.push(() => Object.defineProperty(prototype, key, old));
+    }
+    try {
+     if (observe) {
+      hook(window.GPUQueue.prototype, "submit", () => {
+       const now = performance.now();
+       if (!active(now)) return;
+       if (submits && submits <= intervals.length) intervals[submits - 1] = now - previous;
+       previous = now;
+       ++submits;
+      });
+      hook(window.GPUCommandEncoder.prototype, "beginRenderPass", () => { if (active(performance.now())) ++passes; });
+      hook(window.GPUCanvasContext.prototype,"getCurrentTexture", (_, context) => {
+       const t = performance.now();
+       if (context !== canvas || !active(t)) return;
+       maxCanvasGap = Math.max(maxCanvasGap,t-(lastCanvas < 0 ? begin : lastCanvas));
+       ++canvasFrames; lastCanvas = t;
+      });
+      hook(window.GPUCanvasContext.prototype,"markWorkspaceFrame", (words,context) => {
+       if (context !== canvas) return;
+       if (!marked) first.set(words);
+       else if (last[4] !== words[4] || last[5] !== words[5] || last[2] !== words[2] || last[3] !== words[3]) { ++changes; if (active(performance.now())) ++activeChanges; }
+       last.set(words); ++marked;
+      });
+      window.addEventListener("MozAfterPaint", seenPaint);
+      // Force an ordinary operation-tree redraw only before and after the interval.
+      await window.mmltkInspector.layout();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+     }
+     const beforeStart = marked;
+     const armed = begin - performance.now();
+     if (armed <= 0) throw Error("WebGPU hooks missed window start");
+     await new Promise(resolve => setTimeout(resolve, Math.ceil(end - performance.now())));
+     const elapsed = Math.min(duration, performance.now() - begin);
+     const beforeEnd = marked;
+     const canvasGap = Math.max(maxCanvasGap, end - (lastCanvas < 0 ? begin : lastCanvas));
+     if (observe) {
+      await window.mmltkInspector.layout();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+     }
+     const n = Math.max(0, submits - 1);
+     const ordered = n <= intervals.length ? intervals.subarray(0, n).sort() : [];
+     const rank = p => ordered.length ? ordered[Math.ceil(n * p / 100) - 1] : null;
+     return {elapsed_ms: elapsed, setup_lead_ms: armed, hidden: document.hidden, submit_count: observe ? submits : null,
+      workspace_marks: observe ? marked : null, workspace_changes: observe ? changes : null, active_workspace_changes: observe ? activeChanges : null,
+      first_workspace_mark: marked ? Array.from(first) : null, last_workspace_mark: marked ? Array.from(last) : null,
+      marks_before_window_start: beforeStart, marks_before_window_end: beforeEnd, marks_after_window_end: marked - beforeEnd,
+      canvas_frames: observe ? canvasFrames : null, longest_canvas_gap_ms: observe ? canvasGap : null,
+      render_passes: observe ? passes : null, after_paint_events: observe ? paints : null,
+      interval_count: observe ? n : null, p50_interval_ms: rank(50), p95_interval_ms: n >= 20 ? rank(95) : null, p99_interval_ms: n >= 100 ? rank(99) : null};
+    } finally {
+     for (const restore of restored.reverse()) restore();
+     window.removeEventListener("MozAfterPaint", seenPaint);
+    }
+   })();
+  )JS";
+  mmltk::testsupport::write_text_file(script, source);
+  const auto begin_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(arm.time_since_epoch()).count();
+  performance_->arm(stage,instrumented,begin_ns,begin_ns+std::uint64_t(duration_ms)*1'000'000);
+  auto monitor = std::async(std::launch::async, [&] {
+   std::this_thread::sleep_until(arm);
+   const auto before = observations();
+   performance_->begin_observation();
+   std::this_thread::sleep_until(arm + std::chrono::milliseconds(duration_ms));
+   const auto after = observations();
+   performance_->end(screen_ ? std::optional{after.published - before.published} : std::nullopt,
+                     screen_ ? std::optional{after.allocations - before.allocations} : std::nullopt,
+                     screen_ ? std::optional{after.source_ticks - before.source_ticks} : std::nullopt, screen_ ? std::optional{after.missed_ticks - before.missed_ticks} : std::nullopt);
+  });
+  auto browser_window = process.Inspect({"script", "--script", script.string()});
+  monitor.get();
+  REQUIRE_FALSE(browser_window.at("hidden").get<bool>());
+  const std::string_view name(stage);
+  if (instrumented && name != "static") {
+   REQUIRE(browser_window.at("marks_before_window_start").get<unsigned>() > 0);
+   REQUIRE(browser_window.at("marks_after_window_end").get<unsigned>() > 0);
+   REQUIRE(browser_window.at("first_workspace_mark").is_array());
+   REQUIRE(browser_window.at("last_workspace_mark").is_array());
+   if (name == "analysis") REQUIRE(browser_window.at("active_workspace_changes").get<unsigned>() > 0);
+   else {
+    REQUIRE(browser_window.at("workspace_changes") == 0);
+    REQUIRE(browser_window.at("first_workspace_mark") == browser_window.at("last_workspace_mark"));
+   }
+   if (name == "stopped-with-meter") {
+    REQUIRE(browser_window.at("canvas_frames").get<unsigned>() >= 2);
+    REQUIRE(browser_window.at("longest_canvas_gap_ms").get<double>() < 1000);
+   }
+  }
+  browser_window["timing_card_before"] = card_before;
+  browser_window["timing_card_after"] = timing_card();
+  browser_window["product"] = PerformanceAudit::common(card_before,browser_window.at("timing_card_after"));
+  performance_->browser(std::move(browser_window));
+ };
+ run("static", true);
+ const auto start_capture = clock::steady_clock_now_ns();
+ click("live.primary.start");
+ do {
+  layout = process.Inspect({"layout"});
+  const auto contains = [&](const char* value) { return std::ranges::any_of(layout.at("nodes"), [&](const auto& node) { return node.at("text") == value; }); };
+  if (contains("Model ready")) break;
+  INFO("Waiting for real model preparation in the packaged Live workflow");
+  REQUIRE_FALSE(contains("Model failed"));
+  REQUIRE(clock::steady_clock_now_ns() - start_capture < 120'000'000'000ULL);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+ } while (true);
+ const auto cold_capture_ns = clock::steady_clock_now_ns() - start_capture;
+ if (std::ranges::none_of(layout.at("nodes"), [](const auto& node) { return node.at("id") == "live.ttd.details"; })) click("live.ttd.compact");
+ const auto platform = PerformanceAudit::platform(process.pid());
+ run("analysis-control", false);
+ run("analysis", true);
+ const auto active_end = PerformanceAudit::platform(process.pid());
+ click("live.sample.next");
+ await_inspected_control(process, directory, "live.primary.stop", "layout.nodes.some(n => n.text === 'Held')");
+ run("held", true);
+ nlohmann::json edit_roundtrip = nlohmann::json::array();
+ const auto event_file = directory / "performance-input.js";
+ const auto arm_input = [&](const char* type) {
+  return inspect_script(process, event_file, "const type=" + nlohmann::json(type).dump() + R"JS(;
+    return (async () => {
+     const ticks = [];
+     for (let n=0; n<5; ++n) ticks.push(await new Promise(requestAnimationFrame));
+     // Page-native arrays and bound native functions outlive an individual inspector sandbox.
+     const p = window.performanceInput = new window.Object();
+     p.events = new window.Array(); p.paints = new window.Array(); p.entries = new window.Array(); p.type = type;
+     p.event = window.Array.prototype.push.bind(p.events); p.paint = window.Array.prototype.push.bind(p.paints);
+     window.addEventListener(type,p.event,{capture:true,passive:true});
+     window.addEventListener("MozAfterPaint",p.paint,true);
+     if (window.PerformanceObserver?.supportedEntryTypes.includes("event")) {
+      p.observer = new window.PerformanceObserver(window.Array.prototype.push.bind(p.entries));
+      p.observer.observe({type:"event",durationThreshold:16});
+     }
+     const gaps=ticks.slice(1).map((t,i)=>t-ticks[i]).sort((a,b)=>a-b);
+     return gaps[1];
+    })();
+   )JS").get<double>();
+ };
+ const auto take_input = [&] {
+  return inspect_script(process, event_file, R"JS(
+   const now = performance.now(), p = window.performanceInput;
+   window.removeEventListener(p.type,p.event,true); window.removeEventListener("MozAfterPaint",p.paint,true);
+   const retained = p.entries.filter(list=>typeof list.getEntries === "function").flatMap(list=>list.getEntries());
+   if (p.observer) {retained.push(...p.observer.takeRecords()); p.observer.disconnect();}
+   const events = p.events.filter(e => e.isTrusted && e.target?.nodeName === "CANVAS");
+   const result = events.map(e => {
+    const next = p.paints.find(paint=>paint.timeStamp >= e.timeStamp);
+    const duration = retained.find(r=>r.name===e.type && Math.abs(r.startTime-e.timeStamp)<1);
+    return {type:e.type,x:e.clientX,y:e.clientY,start_ms:e.timeStamp,
+     trusted_input_to_first_observed_paint_ms:next ? next.timeStamp-e.timeStamp : null,
+     trusted_input_to_verified_layout_upper_bound_ms:now-e.timeStamp,
+     browser_event_duration_ms:duration?.duration ?? null};
+   });
+   delete window.performanceInput;
+   return {events:result, clock:"DOMHighResTimeStamp; verified layout already returned", event_timing_supported:!!p.observer};
+  )JS");
+ };
+ const unsigned repeat = full ? 100 : 2;
+ for (unsigned i = 0; i < repeat; ++i) {
+  const bool open = i % 2 == 0;
+  const auto* id = open ? "navigation.settings" : "settings.close";
+  const auto prior = process.Inspect({"layout"});
+  const auto rect = inspected_control(prior,id).at("visible").get<InspectorRect>();
+  arm_input("click");
+  const auto begin = clock::steady_clock_now_ns();
+  const auto changed = process.Inspect({"click", "--id", id});
+  const bool dialog = std::ranges::any_of(changed.at("nodes"), [](const auto& node) { return node.at("id") == "settings.close" && !node.at("visible").is_null(); });
+  REQUIRE(dialog == open);
+  auto receipt = nlohmann::json{{"dialog_open",open},{"control",id},{"fixture_to_confirmed_layout_ns",clock::steady_clock_now_ns()-begin}};
+  receipt["browser"] = take_input();
+  const auto& events = receipt.at("browser").at("events");
+  REQUIRE(events.size() == 1);
+  const auto x = events.front().at("x").get<double>(), y = events.front().at("y").get<double>();
+  REQUIRE((x >= rect[0] && x <= rect[0]+rect[2] && y >= rect[1] && y <= rect[1]+rect[3]));
+  edit_roundtrip.push_back(std::move(receipt));
+ }
+ auto sized = resize_inspected_window(process, 1020, 800);
+ for (unsigned i = 0; i < (full ? 20U : 2U); ++i) {
+  const bool growing = i % 2 == 0;
+  const auto before = sized.at("viewport").at(0).get<int>();
+  const auto begin = clock::steady_clock_now_ns();
+  sized = resize_inspected_window(process, growing ? 1500 : 1020, 800);
+  const auto width = sized.at("viewport").at(0).get<int>();
+  REQUIRE((growing ? width > before : width < before));
+  edit_roundtrip.push_back({{"width",width},{"previous_width",before},{"height",sized.at("viewport")[1]},{"fixture_to_confirmed_layout_ns",clock::steady_clock_now_ns()-begin}});
+ }
+ auto scrolled = click("navigation.settings");
+ const auto& pane = inspected_control(scrolled,"settings.preferences.scroll");
+ const auto box = pane.at("visible").get<InspectorRect>();
+ const auto before = pane.at("scroll").at(1).get<double>();
+ const auto x = std::lround(box[0]+box[2]-2), y = std::lround(box[1]+box[3]*0.5);
+ auto sources = nlohmann::json::array();
+ // The public actor dispatches all sources in this single tick before its render handoff.
+ for (unsigned i=0;i<8;++i) sources.push_back({{"type","wheel"},{"id","wheel-"+std::to_string(i)},
+    {"actions", {{{"type","scroll"},{"x",x},{"y",y},{"deltaX",0},{"deltaY",30}}}}});
+ const auto file = directory/"pressure.json";
+ mmltk::testsupport::write_text_file(file,nlohmann::json{{"actions",sources}}.dump());
+ const auto render_period = arm_input("wheel");
+ const auto wheel_start = clock::steady_clock_now_ns();
+ process.Inspect({"actions","--actions",file.string()});
+ scrolled = process.Inspect({"layout"});
+ REQUIRE(inspected_control(scrolled,"settings.preferences.scroll").at("scroll").at(1).get<double>() > before);
+ auto pressure = nlohmann::json{{"wheel_events",sources.size()},{"fixture_to_confirmed_layout_ns",clock::steady_clock_now_ns()-wheel_start},{"observed_render_period_ms",render_period}};
+ pressure["browser"] = take_input();
+ const auto& wheels = pressure.at("browser").at("events");
+ REQUIRE_FALSE(wheels.empty());
+ const auto span = wheels.empty() ? 0.0 : wheels.back().at("start_ms").get<double>() - wheels.front().at("start_ms").get<double>();
+ pressure["delivered_span_ms"] = span;
+ const bool targeted=std::ranges::all_of(wheels,[&](const auto& event) {return std::abs(event.at("x").template get<double>()-x)<=1 && std::abs(event.at("y").template get<double>()-y)<=1;});
+ pressure["within_one_render_period"] = targeted && wheels.size() == sources.size() && render_period > 0 && span >= 0 && span < render_period;
+ edit_roundtrip.push_back(std::move(pressure));
+ click("settings.close");
+ click("live.primary.stop");
+ await_inspected_control(process, directory, "live.primary.start");
+ run("stopped", true);
+ // Outside comparative windows, compare only the overlay region of the retained product.
+ const auto badge = [&](const char* name) {
+  const auto tree = process.Inspect({"layout"});
+  const auto area = inspected_control(tree,"workflow.visual.workspace").at("visible").get<InspectorRect>();
+  const auto png = mmltk::testsupport::read_rgba_image(capture_inspected_window(process,name));
+  const double sx=png.width/tree.at("viewport")[0].get<double>(), sy=png.height/tree.at("viewport")[1].get<double>(), scale=tree.at("scale").get<double>();
+  const int left=std::lround((area[0]+area[2]-80*scale)*sx), top=std::lround((area[1]+6*scale)*sy);
+  const int right=std::lround((area[0]+area[2]-6*scale)*sx), bottom=std::lround((area[1]+28*scale)*sy);
+  REQUIRE((left>=0 && top>=0 && right>left && bottom>top && right<=int(png.width) && bottom<=int(png.height)));
+  std::vector<unsigned char> crop;
+  for(int row=top;row<bottom;++row) {
+   const auto* begin=png.pixels.get()+4*(png.width*row+left);
+   crop.insert(crop.end(),begin,begin+(right-left)*4);
+  }
+  return crop;
+ };
+ const auto toggle_meter = [&] {click("navigation.settings"); click("settings.show_fps"); click("settings.close");};
+ const auto meter_off = badge("performance-meter-off");
+ toggle_meter();
+ run("stopped-with-meter",true);
+ const auto meter_on = badge("performance-meter-on");
+ toggle_meter();
+ const auto restored = badge("performance-meter-restored");
+ REQUIRE(meter_on != meter_off);
+ REQUIRE(restored == meter_off);
+ process.interrupt();
+ arm_timerfd(deadline.get(), kWaylandShutdownDeadline, "performance fixture shutdown");
+ REQUIRE(await_shutdown(process, deadline.get()) == 0);
+ const auto& model = performance_model_;
+ CUdevice device{};
+ CUuuid uuid{};
+ int driver{};
+ REQUIRE(cuInit(0) == CUDA_SUCCESS);
+ REQUIRE(cuDeviceGet(&device, 0) == CUDA_SUCCESS);
+ REQUIRE(cuDeviceGetUuid(&uuid, device) == CUDA_SUCCESS);
+ REQUIRE(cuDriverGetVersion(&driver) == CUDA_SUCCESS);
+ const auto source_rate = screen_ ? nlohmann::json({monitor_.rate.numerator, monitor_.rate.denominator}) : platform.at("clock_policy").at("camera").at("rate");
+ const auto period = 1'000'000'000ULL * source_rate[1].get<std::uint64_t>() / source_rate[0].get<std::uint64_t>();
+ nlohmann::json worker_cpu = nlohmann::json::array();
+ const auto elapsed = active_end.at("observed_ns").get<std::uint64_t>() - platform.at("observed_ns").get<std::uint64_t>();
+ const auto ticks = platform.at("ticks_per_second").get<double>();
+ for (const auto& worker : active_end.at("threads")) {
+  const auto& prior = platform.at("threads");
+  auto found = std::ranges::find_if(prior, [&](const auto& before) { return before.at("tid") == worker.at("tid") && before.at("start_ticks") == worker.at("start_ticks"); });
+  if (found == prior.end() || !elapsed || ticks <= 0) continue;
+  const auto runtime = [](const auto& task) { return std::stoull(task.at("user_ticks").template get<std::string>()) + std::stoull(task.at("system_ticks").template get<std::string>()); };
+  const auto before = runtime(*found), after = runtime(worker);
+  if (after >= before) worker_cpu.push_back({{"tid",worker.at("tid")},{"name",worker.at("name")},{"cpu_fraction",double(after-before)*1e9/ticks/double(elapsed)}});
+ }
+ nlohmann::json interaction_summary;
+ std::map<std::string, std::vector<std::uint64_t>> measurements;
+ for (const auto& edit : edit_roundtrip) {
+  if (edit.contains("fixture_to_confirmed_layout_ns")) {
+   auto name = edit.contains("dialog_open") ? "modal_entry_or_exit" : edit.contains("width") ? "resize" : "wheel_burst";
+   measurements[name].push_back(edit.at("fixture_to_confirmed_layout_ns").get<std::uint64_t>());
+   if (edit.contains("browser")) {
+    for (const auto& event : edit.at("browser").at("events")) {
+     for (const auto metric : {"trusted_input_to_first_observed_paint_ms", "trusted_input_to_verified_layout_upper_bound_ms","browser_event_duration_ms"}) {
+      if (event.at(metric).is_number()) {
+       const std::string_view origin(metric);
+       measurements[std::string(name) + "/" + std::string(origin.substr(0,origin.size()-3))].push_back(std::llround(event.at(metric).get<double>() * 1e6));
+      }
+     }
+    }
+   }
+  }
+ }
+ for (auto& [operation, samples] : measurements) {
+  std::ranges::sort(samples);
+  auto& summary = interaction_summary[operation];
+  summary["count"] = samples.size();
+  for (unsigned p : {50U,95U,99U}) {
+   if ((100 - p) * samples.size() >= 100 || p == 50) summary["p" + std::to_string(p) + "_ns"] = samples[(samples.size()*p+99)/100-1];
+  }
+ }
+ const nlohmann::json comparison = {
+  {"fixture", {{"model_sha256", common::io::sha256_hex(common::io::sha256_file(model))}, {"crop", {0, 0, 640, 640}}, {"screen", bool(screen_)},
+   {"delivery_rate", source_rate},
+   {"source_geometry", screen_ ? nlohmann::json({monitor_.width, monitor_.height}) : nlohmann::json(nullptr)},
+   {"gpu_uuid", common::types::hex_encode({reinterpret_cast<const std::uint8_t*>(uuid.bytes), sizeof(uuid.bytes)})}, {"cuda_driver_api", driver},
+   {"clock_policy", platform.at("clock_policy")}, {"scale", layout.at("devicePixelRatio")}, {"viewport", layout.at("viewport")}, {"ui_scale", layout.at("scale")}}},
+  {"native_probe_attached",performance_->attached()}, {"platform", platform}, {"after_analysis", active_end}, {"active_worker_cpu_fraction", worker_cpu}, {"inspector_ready_and_navigation_ns", cold_ready_ns}, {"start_to_model_ready_observation_ns", cold_capture_ns},
+  {"windows", performance_->report(period)}, {"interaction", edit_roundtrip}, {"interaction_roundtrip", interaction_summary},
+  {"probe_cost", "analysis-control disables browser hooks and native sampling; compare CPU use, producer rate, and common product age/rates/drops with warmed analysis"},
+  {"interval_clock", "native monotonic and browser performance clock independently scheduled via a wall-clock rendezvous; native/fixture boundaries and browser setup lead are recorded"},
+  {"availability", {{"physical_input_to_visible_commit","inspector verifies layout and relates trusted input to the first observed browser paint; physical scanout is unavailable"},
+                    {"console_rendered_frame_identity","neither video delivery nor UVCH metadata establishes a newly rendered console frame"},
+                    {"usb_request_completion","ordinary V4L2 supplies no matched URB completion receipt"},{"kernel_buffer_done","no matched kernel buffer completion receipt"},
+                    {"isolated_or_subframe","isolated readiness, dedicated writers, direct USB, and subframe GPU delivery are not active in this measurement"}}},
+  {"source_timestamp",screen_ ? "private producer monotonic PTS" : "driver-declared monotonic V4L2 capture timestamp"},
+  {"hardware_path",screen_ ? "private PipeWire monitor" : "V4L2 USERPTR with kernel USB driver"}, {"verified_isolated_workers", nullptr},
+  {"physical_input_to_visible_commit", nullptr}, {"console_rendered_frame_identity", nullptr}, {"kernel_buffer_done", nullptr}, {"usb_request_completion", nullptr},
+  {"transport_observability", {{"subframe_to_gpu",nullptr},{"first_payload_to_gpu",nullptr},{"last_payload_to_full_gpu",nullptr},{"usb_inflight_transfers",nullptr},
+   {"kernel_timestamps","UVCH driver payload reception and V4L2 buffer timestamps have separate semantics; neither is buffer-done"},
+   {"isolated_event_driven",nullptr},{"isolated_active_readiness",nullptr},{"direct_usb",nullptr}}}};
+ REQUIRE_FALSE(comparison.at("windows").empty());
+ if (!full) {
+  REQUIRE(performance_->attached());
+  const auto& windows=comparison.at("windows");
+  const auto active=std::ranges::find_if(windows,[](const auto& row){return row.at("stage")=="analysis";});
+  REQUIRE(active!=windows.end());
+  REQUIRE(active->at("native").at("source_timestamp_to_gpu").at("count").get<unsigned>()>0);
+  REQUIRE(active->at("native").at("physical_detector_span").at("count").get<unsigned>()>0);
+ }
+ if (full) {
+  const auto path = configured_path("MMLTK_WAYLAND_PERFORMANCE_RESULT", {});
+  std::ofstream report(path);
+  report.exceptions(std::ios::badbit | std::ios::failbit);
+  report << comparison.dump(2) << '\n';
  }
 }
 void WaylandSession::RunStatusClipboard() {

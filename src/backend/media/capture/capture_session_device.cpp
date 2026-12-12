@@ -64,6 +64,10 @@ Status CaptureSession::Impl::CloseDevice() {
 }
 Status CaptureSession::Impl::ConfigureDevice() {
  const auto device = inspect_video_device(fd_, config.device_path, config.device_api);
+ {
+  std::lock_guard lock(filled_mutex_);
+  link_ = device.link;
+ }
  if (device.availability != VideoDeviceAvailability::Available)
   return MakeStatus(StatusCode::kUnsupported, config.device_path + " does not provide accessible single-plane NV12 or BGR streaming capture");
  Status status = ConfigureCaptureFormat();
@@ -71,12 +75,11 @@ Status CaptureSession::Impl::ConfigureDevice() {
  return ConfigureFrameRateAndBuffers();
 }
 Status CaptureSession::Impl::ConfigureCaptureFormat() {
- // Prefer NV12 at the requested geometry: half the transfer bytes of BGR with
- // no compressed-image decoder. Retain BGR for devices without that mode.
+ // Prefer full-color RGB/BGR at the requested geometry. NV12 remains the
+ // fallback; its higher advertised FPS must not silently change color format.
  v4l2_format best{};
- SourceRate best_rate{};
  bool best_exact = false;
- for (const auto pixel_format : {V4L2_PIX_FMT_NV12, kBgr3V4l2PixelFormat}) {
+ for (const auto pixel_format : {kBgr3V4l2PixelFormat, V4L2_PIX_FMT_NV12}) {
   v4l2_format candidate{};
   candidate.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
   candidate.fmt.pix.width = config.width;
@@ -88,14 +91,9 @@ Status CaptureSession::Impl::ConfigureCaptureFormat() {
    return MakeErrnoStatus(StatusCode::kUnsupported, "VIDIOC_TRY_FMT");
   }
   if (candidate.fmt.pix.pixelformat != pixel_format || !candidate.fmt.pix.width || !candidate.fmt.pix.height) continue;
-  SourceRate rate{};
-  if (auto status = ReadMaximumRate(candidate, &rate); !status.ok()) return status;
   const bool exact = candidate.fmt.pix.width == config.width && candidate.fmt.pix.height == config.height;
-  const auto cap = requested_rate_.load();
-  const auto limited = [cap](SourceRate value) { return cap.numerator && faster_rate(value, cap) ? cap : value; };
-  if (!best.type || (exact && !best_exact) || (exact == best_exact && cap.numerator && faster_rate(limited(rate), limited(best_rate)))) {
+  if (!best.type || (exact && !best_exact)) {
    best = candidate;
-   best_rate = rate;
    best_exact = exact;
   }
  }

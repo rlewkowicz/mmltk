@@ -1,4 +1,5 @@
 #include "detail/live_video_ingress.h"
+#include "live_measurement.h"
 #include "src/backend/media/capture/capture_types.h"
 #include "src/common/math/checked_arithmetic.h"
 #include "src/frameworks/gpu/cuda/cuda_priority.h"
@@ -90,6 +91,8 @@ LiveVideoIngress::CameraTransfers::CameraTransfers(capture::CaptureSession& sour
   allocate_pitched(scope, handles, credit.pitch, format.bytes_per_line, rows);
  }
  common::logging::observe("live", spdlog::level::debug, [&](auto& log) {
+  log.debug(R"({{"event":"live.camera.negotiated","width":{},"height":{},"pixel_format":{},"fps_numerator":{},"fps_denominator":{},"usb_path":"{}","usb_mbps":{}}})",
+   format.width, format.height, format.pixel_format, format.cadence.negotiated.numerator, format.cadence.negotiated.denominator, format.link.usb_path, format.link.speed_mbps.value_or(0));
   std::size_t transfer_bytes = 0;
   for (const auto& credit : std::span(credits.get(), staging_depth)) transfer_bytes += credit.pitch * rows;
   log.debug(R"({{"event":"live.camera.storage","device":{},"host_slots":{},"size_image":{},"registered_bytes":{},"transfer_depth":{},"staging_depth":{},"transfer_bytes":{}}})", cuda.device(),
@@ -141,6 +144,7 @@ LiveVideoIngress::LiveVideoIngress(
     slot.ready = slot.target->ready;
     slot.published->allocation = slot.target;
    }
+   if (auto* window = performance::LiveMeasurement::active()) ++window->ingress_allocations;
   }
   if (camera)
    common::logging::observe("live", spdlog::level::debug, [&](auto& log) {
@@ -189,10 +193,13 @@ LiveVideoIngress::DeviceSlot* LiveVideoIngress::reserve() noexcept {
   if (slot.published.use_count() == 1 && transition_slot_state(slot.state, SlotState::Acquired, SlotState::Uploading)) return &slot;
  }
  const auto reserved = reserve_live_slot(slots_.get(), slot_count_, &latest_);
- if (reserved.replaced && performance_) performance_->ingress_dropped();
+ if (reserved.replaced) {
+  if (performance_) performance_->ingress_dropped();
+  if (auto* window = performance::LiveMeasurement::active()) ++window->ingress_replaced;
+ }
  return reserved.slot;
 }
-bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output) {
+bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output, std::uint64_t ingress_wake_ns) {
  if (!running() || camera_->unconfirmed != cudaSuccess) return false;
  capture::FilledCaptureSlotLease lease;
  auto& camera = camera_->camera;
@@ -201,6 +208,9 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output) {
   if (taken.code != capture::StatusCode::kNotReady) publish_failure(taken);
   return false;
  }
+ common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+  log.trace(R"({{"event":"live.camera.ingress_acquired","session":{},"frame":{},"wait_return_ns":{},"acquired_ns":{}}})", lease.identity().session, lease.sequence(), ingress_wake_ns, system::steady_clock_now_ns());
+ });
  const auto region = output.capture.sampled;
  const auto& format = camera_->format;
  const VisualExtent source_extent{format.width, format.height};
@@ -249,7 +259,15 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output) {
  const auto copy = [&](void* dst, std::size_t pitch, std::size_t offset, std::size_t bytes, std::size_t rows) {
   const auto touched = common::math::pitched_span_bytes(rows, source_pitch, bytes);
   if (!touched || offset > credit.host.bytes() || touched > credit.host.bytes() - offset) return scope.Record(cudaErrorInvalidValue);
-  return scope.Record(cudaMemcpy2DAsync(dst, pitch, credit.host.data() + offset, source_pitch, bytes, rows, cudaMemcpyHostToDevice, upload));
+  const auto copied = scope.Record(cudaMemcpy2DAsync(dst, pitch, credit.host.data() + offset, source_pitch, bytes, rows, cudaMemcpyHostToDevice, upload));
+  common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+   log.trace(R"({{"event":"live.camera.h2d_submission","session":{},"frame":{},"submit_return_ns":{},"offset":{},"row_bytes":{},"rows":{},"source_pitch":{},"destination_pitch":{},"cuda_status":{}}})",
+    slot->metadata.frame.session, slot->metadata.frame.sequence, system::steady_clock_now_ns(), offset, bytes, rows, source_pitch, pitch, static_cast<int>(copied));
+  });
+  if (copied == cudaSuccess) {
+   if (auto* window = performance::LiveMeasurement::active()) window->camera_h2d.add(bytes, rows);
+  }
+  return copied;
  };
  cudaError_t failure;
  if (nv12) {
@@ -440,6 +458,10 @@ void LiveVideoIngress::complete_camera(bool finish_outputs) {
  }
 }
 void LiveVideoIngress::publish_ready(DeviceSlot& slot, const ScreenTransferTiming* timing) noexcept {
+ if (auto* window = performance::LiveMeasurement::active()) {
+  const auto occupied = std::ranges::count_if(std::span(slots_.get(), slot_count_), [](const auto& item) { return !slot_state_is(item.state, SlotState::Free) && !(slot_state_is(item.state, SlotState::Acquired) && item.published.use_count() == 1); });
+  window->ingress_peak.fetch_max(occupied, std::memory_order_relaxed);
+ }
  std::uint64_t published_ns{};
  if (!running_.load(std::memory_order_acquire) || slot.metadata.frame.sequence <= newest_sequence_) {
   if (running_.load(std::memory_order_relaxed) && performance_) performance_->ingress_dropped();
@@ -450,6 +472,7 @@ void LiveVideoIngress::publish_ready(DeviceSlot& slot, const ScreenTransferTimin
  const auto previous = latest_.load(std::memory_order_acquire);
  if (previous >= 0 && previous != static_cast<int>(slot.index) && claim_live_slot(slots_[previous].state, SlotState::Published)) {
   if (performance_) performance_->ingress_dropped();
+  if (auto* window = performance::LiveMeasurement::active()) ++window->ingress_replaced;
   publish_slot(slots_[previous], SlotState::Free);
  }
  publish_live_slot_state(slot.state, SlotState::Published);

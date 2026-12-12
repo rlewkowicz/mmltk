@@ -69,6 +69,7 @@ if(MMLTK_TOOLS_BUILD_DRIVER)
         diagnostics/diagnose_benchmark_image.cpp
         diagnostics/diagnose_dataset_io.cpp
         diagnostics/diagnose_gpu_environment.cpp
+        diagnostics/diagnose_usb.cpp
         diagnostics/diagnose_native_link.cpp
         diagnostics/diagnose_native_process.cpp
         diagnostics/diagnose_native_symbols.cpp

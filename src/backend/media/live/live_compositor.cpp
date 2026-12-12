@@ -273,6 +273,7 @@ bool LiveCompositor::try_acquire(const PhysicalFrameRevision revision, LiveCompo
    .ready_event = reinterpret_cast<std::uintptr_t>(slot.ready),
    .capture = slot.metadata.capture,
    .arrival = slot.metadata.arrival,
+   .produced_ns = slot.metadata.produced_ns,
    .model_generation = slot.input().generation(),
    .display = slot.input().display,
    .analysis = slot.metadata.capture.preview ? nullptr : &slot.analysis},

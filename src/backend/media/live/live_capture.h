@@ -85,6 +85,8 @@ struct LiveCaptureFacts final {
  VisualRegion committed{}, default_crop{};
  std::optional<VisualRegion> previous_crop{};
  capture::SourceCadence cadence{};
+ capture::VideoDeviceLink link{};
+ MMLTK_MAX_NAME_BYTES std::string pixel_format{};
  MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> regions {};
  MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> default_regions {};
  MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> previous_regions {};
@@ -101,6 +103,7 @@ struct LiveOutputGeometry final {
  std::uint64_t model_generation{};
  LiveDisplaySettings display{};
  mmltk::backend::media::capture::SourceArrival arrival{};
+ std::uint64_t produced_ns{};
 };
 MMLTK_REFLECT_ENUM(LiveModelPhase)
 MMLTK_REFLECT_ENUM(LivePresentationStatus)

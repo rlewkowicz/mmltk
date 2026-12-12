@@ -1,4 +1,5 @@
 #include "live_display_timing.h"
+#include "live_measurement.h"
 #include <algorithm>
 namespace mmltk::backend::media::live::performance {
 void DisplayTiming::reset_processing() noexcept {
@@ -54,6 +55,19 @@ bool DisplayTiming::presented(const LiveTiming& timing, const LivePresentationFe
  if (status == LivePresentationStatus::Lost || status == LivePresentationStatus::Unmatched) { mark_loss(feedback.first_observed_ns, feedback.last_observed_ns, now); }
  const bool active = feedback.surface == current_surface_;
  if (status != LivePresentationStatus::Presented && status != LivePresentationStatus::Estimated) {
+  if (auto* probe = LiveMeasurement::configured()) {
+   const bool timed = feedback.monotonic_ns && feedback.monotonic_ns <= now;
+   if (status == LivePresentationStatus::Lost || status == LivePresentationStatus::Unmatched) probe->lost(feedback.first_observed_ns, feedback.last_observed_ns);
+   if (auto* window = probe->at(timed ? feedback.monotonic_ns : now)) {
+    if (!timed) ++window->feedback_without_timestamp;
+    if ((status == LivePresentationStatus::Lost || status == LivePresentationStatus::Unmatched) &&
+        (!feedback.first_observed_ns || feedback.first_observed_ns > feedback.last_observed_ns)) ++window->lost_coverage;
+    if (confirmed && matched && (feedback.monotonic_ns < product.product_ns || feedback.monotonic_ns > now)) ++window->invalid_display_clock;
+    if (status == LivePresentationStatus::Discarded) ++window->discarded;
+    else if (status == LivePresentationStatus::Hidden) ++window->hidden;
+    else ++window->unavailable_feedback;
+   }
+  }
   const bool lost = status == LivePresentationStatus::Lost || status == LivePresentationStatus::Unmatched;
   if (!active || hidden_surface_ == feedback.surface) return lost;
   // An expired physical observation can still establish ordering even though
@@ -80,6 +94,15 @@ bool DisplayTiming::presented(const LiveTiming& timing, const LivePresentationFe
  const bool current_generation = commit.generation == generation_;
  bool sampled = false;
  if (current_generation && source.screen.generation != generation_) {
+  if (auto* probe = LiveMeasurement::configured()) {
+   if (auto* window = probe->at(feedback.monotonic_ns)) {
+    (estimated ? window->estimated_arrival_to_display : window->arrival_to_display).add(feedback.monotonic_ns - product.arrival.monotonic_ns);
+    if (product.produced_ns && product.produced_ns <= product.product_ns)
+     (estimated ? window->estimated_source_to_display : window->source_to_display).add(feedback.monotonic_ns - product.produced_ns);
+    else if (!product.produced_ns) ++window->missing_display_source;
+    else ++window->invalid_display_clock;
+   }
+  }
   source.screen = {
    generation_, static_cast<double>(feedback.monotonic_ns - product.product_ns) / 1'000'000.0, static_cast<double>(feedback.monotonic_ns - product.arrival.monotonic_ns) / 1'000'000.0, estimated
   };
@@ -88,6 +111,9 @@ bool DisplayTiming::presented(const LiveTiming& timing, const LivePresentationFe
   sampled = true;
  }
  if (current_generation && commit.pending_model_proof) {
+  if (auto* probe = LiveMeasurement::configured()) {
+   if (auto* window = probe->at(feedback.monotonic_ns)) ++(estimated ? window->estimated_analysis : window->presented_analysis);
+  }
   const auto epoch = now / kTimingPeriodNs;
   analyzed_windows_[epoch % analyzed_windows_.size()] = {epoch, product.model_generation};
   commit.pending_model_proof = false;

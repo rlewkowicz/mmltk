@@ -40,6 +40,7 @@ enum class TerminationMode : std::uint8_t {
 }
 class ArtifactNotifications;
 class BrowserHostProcess;
+class PerformanceAudit;
 class PreparedWaylandInputs final {
 public:
  PreparedWaylandInputs();
@@ -66,6 +67,7 @@ public:
  WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, TerminationMode terminal, std::string profile, bool diagnostics_enabled = true, bool dpi = false, bool host_to_device = true,
   std::string fault = {}, bool pixels_enabled = true, const mmltk::backend::data::testsupport::FixtureSpec* ordinary_fixture = nullptr, backend::media::capture::SourceRate dma_rate = {60000, 1001});
  ~WaylandSession();
+ void RunPerformance();
  void RunScenario(const std::string& viewer_scenario, bool last, bool dark = false, bool pending_reconstruction = false);
 
 private:
@@ -99,6 +101,9 @@ private:
  std::unique_ptr<ArtifactNotifications> notifications_;
  backend::media::capture::test_support::MonitorPattern monitor_{.stationary = true, .tiled = true};
  std::unique_ptr<backend::media::capture::test_support::ScreenCaptureFixture> screen_;
+ std::filesystem::path performance_model_;
+ std::uint64_t performance_launch_ns_{};
+ std::unique_ptr<PerformanceAudit> performance_;
  std::unique_ptr<BrowserHostProcess> process_;
  std::unique_ptr<mmltk::testsupport::WorkflowScratchInputs> scratch_;
  ScopedFd deadline;

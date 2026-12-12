@@ -1,5 +1,9 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <cstdlib>
+#include <cerrno>
+#include <fstream>
+#include <system_error>
+#include <unistd.h>
 #include <string>
 #include <string_view>
 #include <catch2/catch_test_macros.hpp>
@@ -79,6 +83,19 @@ TEST_CASE("workspace_wayland_screen_portal", "[.][interactive][screen_portal]") 
  REQUIRE(std::getenv("DBUS_SESSION_BUS_ADDRESS") != nullptr);
  WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, "live-screen-host", true, false, true, {}, false};
  session.RunScenario("live-screen-host", true);
+}
+TEST_CASE("workspace_wayland_performance", "[workspace_hardware][workspace_wayland_integration][performance]") {
+ if (const char* path = std::getenv("MMLTK_LIVE_CAMERA_PATH"); path && *path && ::access(path, R_OK | W_OK)) {
+  const std::string reason = std::generic_category().message(errno);
+  if (const char* output = std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT")) {
+   std::ofstream report(output);
+   report.exceptions(std::ios::badbit | std::ios::failbit);
+   report << nlohmann::json{{"unavailable", reason},{"camera",path}}.dump() << '\n';
+  }
+  SKIP("Camera unavailable: " << path << " (" << reason << ")");
+ }
+ WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, "performance", false, false, true, {}, false};
+ session.RunPerformance();
 }
 TEST_CASE("workspace_wayland_dpi", "[workspace_hardware][workspace_wayland_integration][dpi]") { workspace_wayland_dpi(); }
 TEST_CASE("workspace_wayland_terminal", "[workspace_hardware][workspace_wayland_integration][terminal]") { workspace_wayland_terminal(); }

@@ -19,6 +19,7 @@ enum class Command {
  diagnose_benchmark_image[[= ProgramName{"diagnose_benchmark_image.py"}]],
  diagnose_dataset_io[[= ProgramName{"diagnose_dataset_io.py"}]],
  diagnose_gpu_environment[[= ProgramName{"diagnose_gpu_environment.py"}]],
+ diagnose_usb[[= ProgramName{"diagnose_usb"}]],
  diagnose_native_link[[= ProgramName{"diagnose_native_link.py"}]],
  diagnose_native_process[[= ProgramName{"diagnose_native_process.py"}]],
  diagnose_native_symbols[[= ProgramName{"diagnose_native_symbols.py"}]],
