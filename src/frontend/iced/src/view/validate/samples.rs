@@ -282,7 +282,10 @@ impl Component {
         )>,
         settings: &crate::view::settings::SettingsModel,
         input: crate::workspace_input::Binding,
+        model: &ApplicationModel,
     ) -> Element<'a, Message> {
+        let show_fps = crate::workspace_fps::enabled(settings)
+            && !paired.as_ref().is_some_and(|(_, content)| content.metadata.detail);
         let (surface, labels, local) = match paired.filter(|(_, content)| !content.metadata.detail)
         {
             Some((surface, content)) => {
@@ -333,7 +336,7 @@ impl Component {
             presentation_surface::Program {
                 live_capture: None,
                 surface,
-                show_fps: crate::workspace_fps::enabled(settings),
+                show_fps,
                 input: Some(input.for_source(
                     crate::generated::PresentationSourceKind::Validation,
                     0,
@@ -349,6 +352,7 @@ impl Component {
                 control_id: ATLAS_ID,
             },
             labels,
+            surface.frame.is_some() && model.workflow.validation.as_ref().is_some_and(|s| s.operation.active),
         ))
         .id(ATLAS_ID)
         .width(Fill)
@@ -384,6 +388,7 @@ impl Component {
             Some(input.for_source(content.frame().source.kind, 0, None)),
             crate::workspace_fps::enabled(settings),
             "validate.detail.image",
+            model.viewer_upscale_busy(),
         );
         let fit = row![
             button("Fit")

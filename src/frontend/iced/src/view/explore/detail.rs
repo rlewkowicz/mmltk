@@ -80,6 +80,8 @@ pub(super) fn view<'a>(
         Some(input.for_source(content.frame().source.kind, 0, None)),
         crate::workspace_fps::enabled(settings),
         super::DETAIL_WORKSPACE_ID,
+        model.explore.snapshot.as_ref().is_some_and(|s| s.busy || s.renderpending)
+            || model.viewer_upscale_busy(),
     );
     let active = model.displayed_upscale_kernel();
     let pending = model

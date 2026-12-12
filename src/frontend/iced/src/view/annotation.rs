@@ -378,6 +378,8 @@ impl Component {
             review_frame,
             self.keyboard_canvas.clone(),
             crate::workspace_fps::enabled(settings),
+            surface.is_some_and(|surface| surface.frame.is_some())
+                && model.annotation.snapshot.as_ref().is_some_and(|s| s.busy),
         );
         let advanced = self
             .timeline

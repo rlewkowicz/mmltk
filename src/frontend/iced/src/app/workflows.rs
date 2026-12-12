@@ -252,6 +252,7 @@ impl App {
             },
             resume_checkpoint,
         });
+        self.settings_debounce = None;
         self.flush_settings_edits();
         self.advance_start();
     }
@@ -1365,23 +1366,7 @@ impl App {
                 self.drain_live_policy();
                 self.drain_live_preview();
             }
-            crate::view::live::Outcome::PolicyDebounced(generation) => {
-                return super::settings::delayed_message(
-                    LIVE_INPUT_DEBOUNCE_MS,
-                    Message::Workspace(crate::view::router::Message::Live(
-                        crate::view::live::Message::PolicyDebounceElapsed(generation),
-                    )),
-                );
-            }
             crate::view::live::Outcome::PreviewQueued => self.drain_live_preview(),
-            crate::view::live::Outcome::PreviewDebounced(generation) => {
-                return super::settings::delayed_message(
-                    LIVE_INPUT_DEBOUNCE_MS,
-                    Message::Workspace(crate::view::router::Message::Live(
-                        crate::view::live::Message::PreviewDebounceElapsed(generation),
-                    )),
-                );
-            }
             crate::view::live::Outcome::Dialog(id) => {
                 self.open_dialog(id);
             }
@@ -3651,7 +3636,8 @@ mod tests {
     #[test]
     fn start_flushes_drafts_and_waits_for_settings_reply_after_its_event() {
         let (mut app, mut capture) = start_app();
-        app.settings
+        let schedule = app
+            .settings
             .state_mut()
             .edit(EditCadence::Debounced, |draft| {
                 crate::generated::edit_workflowstrainrequesttraincompiledpath(
@@ -3660,10 +3646,13 @@ mod tests {
                 )
             })
             .unwrap();
+        drop(app.handle_settings_schedule(schedule));
+        assert!(app.settings_debounce.is_some());
         let mut saved = app.model.settings_snapshot.clone().unwrap();
         saved.revision += 1;
         saved.settingsstate = app.settings.draft().unwrap().clone();
         app.request_start(FeatureId::Train);
+        assert!(app.settings_debounce.is_none());
         let settings = next_intent(&mut capture, ApplicationIntentEndpoint::SettingsUpdate);
         app.model.settings_snapshot = Some(saved.clone());
         app.model.workflow.install_settings(&saved);

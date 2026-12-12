@@ -463,6 +463,9 @@ impl Draft {
             None
         }
     }
+    pub(super) fn pending_generation(&self) -> Option<u64> {
+        self.debounce_pending.then_some(self.debounce_generation)
+    }
     pub(super) fn debounce_elapsed(&mut self, generation: u64) -> bool {
         if self.debounce_pending && self.debounce_generation == generation {
             self.debounce_pending = false;

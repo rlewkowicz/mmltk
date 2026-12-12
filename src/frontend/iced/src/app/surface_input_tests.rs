@@ -369,6 +369,168 @@ fn fixture(feature: FeatureId) -> (App, Shell, crate::transport_connection::Capt
 }
 
 #[test]
+fn each_visible_workspace_owns_its_redraw_demand() {
+    use crate::generated::{LiveCaptureMode, LiveHoldPhase};
+    use crate::presentation_surface::{self as surface, labels::SELF_REQUESTS};
+    use crate::view_model::test_support::{
+        explore_presentation, gallery_layout, live_image, live_surface, screen_editing,
+    };
+    let _renderer_cleanup = surface::TestRendererCleanup;
+    surface::reset_test_releases();
+    let (mut app, mut shell, _records) = fixture(FeatureId::Export);
+    app.settings.state_mut().draft.as_mut().unwrap().ui.showworkspaceperformance = false;
+    let next_frame = |app: &App, shell: &mut Shell, expected| {
+        SELF_REQUESTS.set(0);
+        let event = Event::Window(iced::window::Event::RedrawRequested(iced::time::Instant::now()));
+        shell.widget_input(app, &[(event, mouse::Cursor::Unavailable)]);
+        assert_eq!(SELF_REQUESTS.get(), expected, "{:?}", app.workspace.active());
+    };
+    let present = |app: &App, shell: &mut Shell, offered: Surface| {
+        shell.surface = Some(offered);
+        let frame = offered.frame.unwrap();
+        surface::complete_sample(frame);
+        surface::reconcile_completed(offered, &app.model);
+        let size = Size::new(shell.width as u32, shell.height as u32);
+        shell.ui(app, |ui, renderer| {
+            ui.draw(renderer, &theme(app), &Default::default(), mouse::Cursor::Unavailable);
+            let _ = renderer.screenshot(
+                &iced::widget::shader::Viewport::with_physical_size(size, 1.0),
+                iced::Color::BLACK,
+            );
+        });
+        surface::reconcile_completed(offered, &app.model);
+        assert_eq!(surface::retained_surface().unwrap().frame, Some(frame));
+    };
+    for feature in [
+        FeatureId::Export,
+        FeatureId::Predict,
+        FeatureId::Annotate,
+        FeatureId::Validate,
+        FeatureId::Explore,
+        FeatureId::Live,
+    ] {
+        app.workspace.select(feature);
+        app.model.set_foreground_feature(feature);
+        next_frame(&app, &mut shell, 0);
+        next_frame(&app, &mut shell, 0);
+    }
+    // The picker and following feed wake before their first graphics offer.
+    app.model.live_snapshot = Some(screen_editing());
+    next_frame(&app, &mut shell, 1);
+    app.model.live_snapshot.as_mut().unwrap().capture.mode = LiveCaptureMode::Processing;
+    next_frame(&app, &mut shell, 1);
+    app.model.live_snapshot.as_mut().unwrap().hold = LiveHoldPhase::Held;
+    next_frame(&app, &mut shell, 0);
+    app.model.live_snapshot.as_mut().unwrap().running = false;
+    next_frame(&app, &mut shell, 0);
+    app.settings.state_mut().draft.as_mut().unwrap().ui.showworkspaceperformance = true;
+    next_frame(&app, &mut shell, 1);
+    app.settings.state_mut().draft.as_mut().unwrap().ui.showworkspaceperformance = false;
+    next_frame(&app, &mut shell, 0);
+
+    let state = app.model.live_snapshot.as_mut().unwrap();
+    state.running = true;
+    state.heldselection = 7;
+    let mut held = live_image(state, 1, false);
+    held.analyzed = true;
+    state.frame = held.frame.clone();
+    state.heldframe = Some(held.frame.clone());
+    let incumbent = live_surface(&held, 1);
+    assert!(surface::accept_publication(incumbent.frame.unwrap()));
+    present(&app, &mut shell, incumbent);
+    next_frame(&app, &mut shell, 0);
+    app.model.live_snapshot.as_mut().unwrap().assistpending = true;
+    next_frame(&app, &mut shell, 1);
+    let state = app.model.live_snapshot.as_mut().unwrap();
+    state.assistpending = false;
+    state.view.revision += 1;
+    // The accepted edit has not produced a different graphics authorization yet.
+    next_frame(&app, &mut shell, 1);
+    app.model.live_snapshot.as_mut().unwrap().viewfailure = "Held view refused".into();
+    next_frame(&app, &mut shell, 0);
+    let state = app.model.live_snapshot.as_mut().unwrap();
+    state.viewfailure.clear();
+    state.view.revision += 1;
+    next_frame(&app, &mut shell, 1);
+    let state = app.model.live_snapshot.as_mut().unwrap();
+    let mut result = live_image(state, 2, false);
+    result.analyzed = true;
+    state.frame = result.frame.clone();
+    state.heldframe = Some(result.frame.clone());
+    let replacement = live_surface(&result, 2);
+    assert!(surface::accept_publication(replacement.frame.unwrap()));
+    present(&app, &mut shell, replacement);
+    next_frame(&app, &mut shell, 0);
+    let state = app.model.live_snapshot.as_mut().unwrap();
+    state.view.revision += 1;
+    state.cancellationrequested = true;
+    next_frame(&app, &mut shell, 0);
+    let state = app.model.live_snapshot.as_mut().unwrap();
+    state.cancellationrequested = false;
+    state.heldselection += 1;
+    state.frame.revision += 1;
+    state.heldframe = Some(state.frame.clone());
+    next_frame(&app, &mut shell, 0);
+
+    surface::retire_samples();
+    surface::reset_test_releases();
+    let (model, frame) = explore_presentation();
+    app.workspace.select(FeatureId::Explore);
+    app.model = model;
+    assert!(crate::presentation_surface::accept_publication(frame));
+    shell.surface = crate::presentation_surface::metadata::surface(frame);
+    next_frame(&app, &mut shell, 0);
+    app.model.explore.snapshot.as_mut().unwrap().renderpending = true;
+    next_frame(&app, &mut shell, 1);
+    app.model.explore.snapshot.as_mut().unwrap().renderpending = false;
+    shell.width = 1220.0;
+    next_frame(&app, &mut shell, 0);
+    surface::retire_publication(frame);
+
+    // Alternate a covered gallery and a visible gallery. In both cases a new
+    // offer is authorized while the previous atlas is still physically drawable.
+    let mut previous = None;
+    for (sequence, count) in [(2, 0), (3, 1), (4, 0)] {
+        let snapshot = app.model.explore.snapshot.as_mut().unwrap();
+        snapshot.mode = crate::generated::ExploreMode::Gallery;
+        snapshot.order.matchingcount = count;
+        snapshot.order.visibleindices = (0..count).collect();
+        snapshot.gallery.slots = vec![true; count as usize];
+        snapshot.dataset.imagecount = 1;
+        snapshot.viewport.extent = snapshot.frame.extent.clone();
+        snapshot.viewport.columns = 4;
+        snapshot.viewport.rowcount = 3;
+        snapshot.viewport.firstrow = 0;
+        snapshot.frame.revision = sequence;
+        gallery_layout(snapshot);
+        let candidate = surface::FrameReady {
+            content_sequence: sequence,
+            presentation_revision: frame.presentation_revision + sequence,
+            slot: (sequence % 2) as u32,
+            ..frame
+        };
+        surface::metadata::install_explore(candidate, snapshot);
+        assert!(surface::accept_publication(candidate));
+        let offered = surface::metadata::surface(candidate).unwrap();
+        shell.surface = Some(offered);
+        surface::authorize_draw(Some(candidate));
+        if let Some((prior, prior_count)) = previous {
+            let (shown, content) = surface::gallery::displayed().unwrap();
+            assert_eq!(shown.frame, Some(prior));
+            assert_eq!(content.metadata.order.matchingcount, prior_count);
+            assert!(!surface::has_live_read(candidate));
+            next_frame(&app, &mut shell, usize::from(prior_count != 0));
+        }
+        present(&app, &mut shell, offered);
+        let (shown, content) = surface::gallery::displayed().unwrap();
+        assert_eq!(shown.frame, Some(candidate));
+        assert_eq!(content.metadata.order.matchingcount, count);
+        next_frame(&app, &mut shell, 0);
+        previous = Some((candidate, count));
+    }
+}
+
+#[test]
 fn ordinary_form_restores_its_absolute_scroll_after_each_bounded_editor() {
     let (mut app, mut shell, _records) = fixture(FeatureId::Train);
     shell.height = 310.0;

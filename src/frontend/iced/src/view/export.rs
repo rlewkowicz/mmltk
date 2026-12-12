@@ -142,6 +142,7 @@ impl Component {
             width,
             Message::Workspace,
             crate::workspace_input::Binding::default(),
+            false,
         );
         let branch_advanced = controls::grid(116.0, 2)
             .push(crate::view::workflow::fields::number_i32(

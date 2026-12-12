@@ -47,6 +47,7 @@ pub(super) fn view(
     assist_frame: Option<crate::generated::VisualFrame>,
     keyboard: std::sync::Arc<std::sync::atomic::AtomicBool>,
     show_fps: bool,
+    repaint: bool,
 ) -> crate::fluent_theme::Element<'static, super::Message> {
     use crate::view::workspace;
     use iced::widget::container;
@@ -72,6 +73,7 @@ pub(super) fn view(
                 control_id: workspace::STABLE_ID,
             },
             crate::presentation_surface::labels::Source::Hidden,
+            repaint,
         );
     let image = if surface.is_none() {
         iced::widget::stack![

@@ -207,7 +207,7 @@ impl Component {
             .align_y(iced::Center);
         let atlas = self
             .samples
-            .atlas(paired.clone(), settings, self.input.clone())
+            .atlas(paired.clone(), settings, self.input.clone(), model)
             .map(Message::Samples);
         let controls = if paired
             .as_ref()

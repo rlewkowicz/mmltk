@@ -160,8 +160,6 @@ pub enum Outcome {
     Profile(crate::generated::LiveProfileRequest),
     SourceEdited(crate::view::settings::EditSchedule),
     PolicyQueued,
-    PolicyDebounced(u64),
-    PreviewDebounced(u64),
     PreviewQueued,
     Command(Command),
     Dialog(u64),
@@ -315,6 +313,18 @@ impl Component {
     fn can_settle_assist(&self, model: &ApplicationModel) -> bool {
         self.policy.active() || self.editing_assist(model)
     }
+    pub(crate) fn subscription(&self) -> iced::Subscription<Message> {
+        let timer = |generation: Option<u64>| {
+            crate::view::shared::trailing_timer(
+                generation.map(|generation| (generation, crate::app::LIVE_INPUT_DEBOUNCE_MS)),
+            )
+        };
+        iced::Subscription::batch([
+            timer(self.policy.pending_generation()).map(Message::PolicyDebounceElapsed),
+            timer(self.assist.pending_generation()).map(Message::PreviewDebounceElapsed),
+        ])
+    }
+
     pub(crate) fn next_policy(
         &self,
         model: &ApplicationModel,
@@ -378,7 +388,7 @@ impl Component {
                 self.edit_assist(model, &settings.settingsstate.workflows.live, id, action);
             }
             // These inputs already waited behind the pick and coalesced there.
-            // Their outcomes were not returned to App to schedule a new timer.
+            // They are ready to submit as soon as the pick settles.
             self.policy.flush_debounce();
             self.assist.flush_debounce();
         }
@@ -445,19 +455,15 @@ impl Component {
         {
             Some(assist::Result::Edit(edit)) => {
                 self.assist_dirty = true;
-                return Some(
-                    match self.policy.queue_with_slider(edit, &live.policy, slider) {
-                        Some(generation) => Outcome::PolicyDebounced(generation),
-                        None => Outcome::PolicyQueued,
-                    },
-                );
+                return self
+                    .policy
+                    .queue_with_slider(edit, &live.policy, slider)
+                    .is_none()
+                    .then_some(Outcome::PolicyQueued);
             }
             Some(assist::Result::Preview) => {
                 self.assist.flush_debounce();
                 Some(Outcome::PreviewQueued)
-            }
-            Some(assist::Result::PreviewDebounced(generation)) => {
-                Some(Outcome::PreviewDebounced(generation))
             }
             None => None,
         };
@@ -908,6 +914,7 @@ impl Component {
                     control_id: crop_editor::PREVIEW_ID,
                 },
                 presentation_surface::labels::Source::Hidden,
+                capture.is_some(),
             );
             let content = match picker {
                 Some((surface, capture, editor)) => iced::widget::stack![
@@ -934,6 +941,10 @@ impl Component {
             let mut gesture_source = None;
             let stroke_binding = self.regions.stroke_binding();
             let panel = self.panel;
+            let repaint = model.live_processing_repaint(
+                paired.as_ref().and_then(|(_, content)| content.live_metadata()).map(AsRef::as_ref),
+            ) || (surface.is_some_and(|surface| surface.frame.is_some())
+                && model.viewer_upscale_busy());
             let labels = paired.map_or(
                 presentation_surface::labels::Source::Hidden,
                 |(_, objects)| {
@@ -981,7 +992,6 @@ impl Component {
                             });
                             return presentation_surface::labels::Source::LiveRegions {
                                 content: objects,
-                                continuous: capture.is_some(),
                                 rectangles,
                                 resize_handles: self.panel == Panel::Regions
                                     && gesture_source.is_some(),
@@ -989,10 +999,7 @@ impl Component {
                             };
                         }
                     }
-                    presentation_surface::labels::Source::Prediction {
-                        content: objects,
-                        continuous: capture.is_some(),
-                    }
+                    presentation_surface::labels::Source::Prediction(objects)
                 },
             );
             let image: Element<'static, crate::view::workspace::Message> =
@@ -1012,6 +1019,7 @@ impl Component {
                         )
                     },
                     crate::workspace_fps::enabled(settings),
+                    repaint,
                 )
                 .into();
             image.map(move |message| {
@@ -1313,10 +1321,12 @@ impl Component {
             Message::Policy(e) => {
                 if let Some(s) = &model.settings_snapshot {
                     self.deferred_assist.last_slider = None;
-                    if let Some(generation) =
-                        self.policy.queue(e, &s.settingsstate.workflows.live.policy)
+                    if self
+                        .policy
+                        .queue(e, &s.settingsstate.workflows.live.policy)
+                        .is_some()
                     {
-                        return Ok(Some(Outcome::PolicyDebounced(generation)));
+                        return Ok(None);
                     }
                 }
                 Outcome::PolicyQueued
@@ -2040,6 +2050,68 @@ mod tests {
                 .update(model, &mut self.settings, message)
                 .unwrap()
         }
+    }
+
+    #[test]
+    fn interleaved_sliders_rearm_only_their_own_trailing_timer() {
+        use crate::generated::{LiveEditDelivery, default_liveclassoverride};
+        use crate::view::shared::image_assist::{Change, Message as Input};
+        use iced::advanced::subscription::into_recipes;
+        use iced::futures::FutureExt;
+
+        let (model, _) = held_pick_model(None);
+        let mut settings = crate::view::settings::installed_settings_model();
+        let mut editor = Component::default();
+        let mut tracker = iced_runtime::futures::subscription::Tracker::new();
+        let (sender, mut received) = iced::futures::channel::mpsc::channel(8);
+        let mut workers = Vec::new();
+        let mut reconcile = |editor: &Component, setting, started: usize, active: usize| {
+            let subscriptions = iced::Subscription::batch([
+                editor.subscription().map(|_| ()),
+                crate::view::shared::trailing_timer(setting).map(|_| ()),
+            ]);
+            let new = tracker.update(into_recipes(subscriptions).into_iter(), sender.clone());
+            assert_eq!(new.len(), started);
+            workers.extend(new);
+            workers.retain_mut(|worker| worker.as_mut().now_or_never().is_none());
+            assert_eq!(workers.len(), active);
+            assert!(received.try_recv().is_err(), "cancelled timers must not deliver");
+        };
+        let setting = Some((1, crate::app::LIVE_INPUT_DEBOUNCE_MS));
+        reconcile(&editor, setting, 1, 1);
+        let key = default_liveclassoverride().unwrap().key;
+        let mut input = |editor: &mut Component, message| {
+            editor.update(&model, &mut settings, message).unwrap()
+        };
+        for (index, value) in [0.25, 0.5, 0.75].into_iter().enumerate() {
+            let edit = classes::Edit::Class(key.clone(), Some(value), LiveEditDelivery::Preview);
+            assert!(input(&mut editor, Message::Policy(edit)).is_none());
+            reconcile(&editor, setting, 1, if index == 0 { 2 } else { 3 });
+            let opacity = assist::Action::Editor(Input::Edit(Change::Opacity(value)));
+            assert!(input(&mut editor, Message::AssistLayer(3, opacity)).is_none());
+            reconcile(&editor, setting, 1, 3);
+            // An unrelated view rebuild retains each deadline.
+            reconcile(&editor, setting, 0, 3);
+        }
+        for generation in [1, 2] {
+            assert!(input(&mut editor, Message::PolicyDebounceElapsed(generation)).is_none());
+            assert!(input(&mut editor, Message::PreviewDebounceElapsed(generation)).is_none());
+        }
+        assert_eq!(editor.policy.pending_generation(), Some(3));
+        assert_eq!(editor.assist.pending_generation(), Some(3));
+        assert!(matches!(
+            input(&mut editor, Message::PreviewDebounceElapsed(3)),
+            Some(Outcome::PreviewQueued)
+        ));
+        reconcile(&editor, setting, 0, 2);
+        assert!(matches!(
+            input(&mut editor, Message::PolicyDebounceElapsed(3)),
+            Some(Outcome::PolicyQueued)
+        ));
+        reconcile(&editor, setting, 0, 1);
+        let live = &model.settings_snapshot.as_ref().unwrap().settingsstate.workflows.live;
+        assert_eq!(editor.displayed_policy(live).classes.last().unwrap().threshold, 0.75);
+        reconcile(&editor, None, 0, 0);
     }
 
     #[test]
@@ -3724,10 +3796,8 @@ mod tests {
             Some(0.7),
             LiveEditDelivery::Preview,
         ));
-        assert!(matches!(
-            component.update(&model, &mut settings, drag).unwrap(),
-            Some(Outcome::PolicyDebounced(_))
-        ));
+        assert!(component.update(&model, &mut settings, drag).unwrap().is_none());
+        assert!(component.policy.pending_generation().is_some());
         assert!(matches!(
             component.update(&model, &mut settings, open).unwrap(),
             Some(Outcome::PolicyQueued)
@@ -3778,8 +3848,9 @@ mod tests {
                     0.45
                 )
                 .as_slice(),
-                [Outcome::PolicyDebounced(_)]
+                []
             ));
+            assert!(editor.policy.pending_generation().is_some());
             editor.sync_policy(&model);
             let moved = pointer(
                 &mut editor,
@@ -3790,14 +3861,16 @@ mod tests {
                 },
                 0.70,
             );
-            let [Outcome::PolicyDebounced(generation)] = moved.as_slice() else {
-                panic!("confidence drag retained across snapshot")
-            };
+            assert!(moved.is_empty());
+            let generation = editor
+                .policy
+                .pending_generation()
+                .expect("confidence drag retained across snapshot");
             editor
                 .update(
                     &model,
                     &mut settings,
-                    Message::PolicyDebounceElapsed(*generation),
+                    Message::PolicyDebounceElapsed(generation),
                 )
                 .unwrap();
             let preview = editor.next_policy(&model).unwrap();
@@ -3861,12 +3934,8 @@ mod tests {
         let [change] = inputs.as_slice() else {
             panic!("one slider edit")
         };
-        assert!(matches!(
-            editor
-                .update(&model, &mut settings, change.clone())
-                .unwrap(),
-            Some(Outcome::PolicyDebounced(_))
-        ));
+        assert!(editor.update(&model, &mut settings, change.clone()).unwrap().is_none());
+        assert!(editor.policy.pending_generation().is_some());
         let installed = &model
             .settings_snapshot
             .as_ref()

@@ -15,6 +15,10 @@ pub(crate) fn enabled(settings: &crate::view::settings::SettingsModel) -> bool {
         .is_some_and(|draft| draft.ui.showworkspaceperformance)
 }
 
+pub(crate) fn visible(clip: iced::Rectangle) -> bool {
+    clip.width >= 80.0 && clip.height >= 28.0
+}
+
 pub(crate) fn draw(
     renderer: &mut iced::Renderer,
     theme: &crate::fluent_theme::Theme,
@@ -25,7 +29,7 @@ pub(crate) fn draw(
     use iced::advanced::Renderer as _;
     use iced::advanced::renderer;
     use iced::advanced::text::Renderer as _;
-    if clip.width < 80.0 || clip.height < 28.0 {
+    if !visible(clip) {
         return;
     }
     let bounds = iced::Rectangle {

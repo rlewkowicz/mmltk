@@ -10,6 +10,7 @@ pub fn image<'a, Message: 'a>(
     input: Option<crate::workspace_input::Binding>,
     show_fps: bool,
     id: &'static str,
+    repaint: bool,
 ) -> Element<'a, Message> {
     presentation_surface::labels::view(
         presentation_surface::Program {
@@ -24,6 +25,7 @@ pub fn image<'a, Message: 'a>(
             control_id: id,
         },
         labels,
+        repaint,
     )
 }
 /// Complete modal viewer shared by source owners. IDs and actions stay with each owner.

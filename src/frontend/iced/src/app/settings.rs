@@ -25,6 +25,7 @@ impl App {
                     }
                     self.flush_settings_edits();
                 } else {
+                    self.settings_debounce = None;
                     self.settings.settle_failure(None);
                     self.model.report_error(
                         crate::view_model::notices::Origin::Protocol,
@@ -35,6 +36,7 @@ impl App {
                 }
             } else {
                 let authoritative = self.model.settings_snapshot.clone();
+                self.settings_debounce = None;
                 self.settings.settle_failure(authoritative.as_ref());
                 if let Some(authoritative) = authoritative {
                     self.rebase_page(authoritative.settingsstate.currentview);
@@ -128,7 +130,10 @@ impl App {
                 return self.handle_settings_schedule(schedule);
             }
             Ok(Some(crate::view::settings::Outcome::DebounceElapsed(generation))) => {
-                if self.settings_debounce == Some(generation) {
+                if self
+                    .settings_debounce
+                    .is_some_and(|(pending, _)| pending == generation)
+                {
                     self.settings_debounce = None;
                     self.flush_settings_edits();
                 }
@@ -301,18 +306,14 @@ impl App {
         }
         match schedule {
             EditSchedule::Debounce(generation) => {
-                self.settings_debounce = Some(generation);
-                delayed_message(
-                    delay_ms,
-                    Message::Settings(crate::view::settings::Message::DebounceElapsed(generation)),
-                )
+                self.settings_debounce = Some((generation, delay_ms));
             }
             EditSchedule::FlushNow => {
                 self.settings_debounce = None;
                 self.flush_settings_edits();
-                Task::none()
             }
         }
+        Task::none()
     }
 
     pub(super) fn flush_settings_edits(&mut self) {
@@ -352,20 +353,4 @@ impl App {
             self.reconcile_explore_viewport();
         }
     }
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn delayed_message(delay_ms: u32, message: Message) -> Task<Message> {
-    Task::perform(
-        async move {
-            gloo_timers::future::TimeoutFuture::new(delay_ms).await;
-            message
-        },
-        |message| message,
-    )
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn delayed_message(_delay_ms: u32, _message: Message) -> Task<Message> {
-    Task::none()
 }

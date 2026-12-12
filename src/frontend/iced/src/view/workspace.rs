@@ -59,6 +59,7 @@ pub fn view(
     center_width: f32,
     input: crate::workspace_input::Binding,
     show_fps: bool,
+    repaint: bool,
 ) -> Element<'static, Message> {
     let (surface_width, surface_height) = surface_extent(center_width, selected);
     iced::widget::column![
@@ -68,7 +69,7 @@ pub fn view(
             Message::AspectSelected,
         ))
         .width(Length::Fixed(surface_width)),
-        image(surface, labels, input, show_fps)
+        image(surface, labels, input, show_fps, repaint)
             .width(Length::Fixed(surface_width))
             .height(Length::Fixed(surface_height)),
     ]
@@ -83,6 +84,7 @@ pub fn image(
     labels: crate::presentation_surface::labels::Source,
     input: crate::workspace_input::Binding,
     show_fps: bool,
+    repaint: bool,
 ) -> iced::widget::Container<'static, Message, crate::fluent_theme::Theme> {
     let content: Element<'static, Message> = crate::presentation_surface::labels::view(
         crate::presentation_surface::Program {
@@ -97,6 +99,7 @@ pub fn image(
             control_id: STABLE_ID,
         },
         labels,
+        repaint,
     );
     let content = if surface.is_none() {
         iced::widget::stack![

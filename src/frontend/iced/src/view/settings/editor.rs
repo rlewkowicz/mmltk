@@ -53,6 +53,15 @@ impl Default for SettingsModel {
 }
 
 impl SettingsModel {
+    pub(super) fn reset_transport(&mut self) {
+        // A timer may already have delivered its old message to the UI queue.
+        let generation = self.debounce_generation;
+        *self = Self {
+            debounce_generation: generation,
+            ..Self::default()
+        };
+    }
+
     pub fn typography(
         &self,
         authoritative: crate::view_model::Typography,

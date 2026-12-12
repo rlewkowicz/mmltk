@@ -110,7 +110,6 @@ pub(super) enum ClickResult {
 pub(super) enum Result {
     Edit(Edit),
     Preview,
-    PreviewDebounced(u64),
 }
 
 fn layer_edit(
@@ -219,6 +218,9 @@ impl Editor {
         } else if self.preview.as_ref() == Some(&sent) {
             self.preview = None;
         }
+    }
+    pub(super) fn pending_generation(&self) -> Option<u64> {
+        self.preview_debounce.then_some(self.preview_generation)
     }
     pub(super) fn debounce_elapsed(&mut self, generation: u64) -> bool {
         if !self.preview_debounce || self.preview_generation != generation {
@@ -631,7 +633,7 @@ impl Editor {
                 self.preview_debounce = continuous;
                 if continuous {
                     self.preview_generation = self.preview_generation.wrapping_add(1).max(1);
-                    return Some(Result::PreviewDebounced(self.preview_generation));
+                    return None;
                 }
                 return Some(Result::Preview);
             }
@@ -1173,10 +1175,8 @@ mod tests {
         let opacity = Action::Editor(image_assist::Message::Edit(image_assist::Change::Opacity(
             0.35,
         )));
-        assert!(matches!(
-            editor.update(&model, &authored, Some(l.id.value), opacity),
-            Some(Result::PreviewDebounced(1))
-        ));
+        assert!(editor.update(&model, &authored, Some(l.id.value), opacity).is_none());
+        assert_eq!(editor.pending_generation(), Some(1));
         assert!(!editor.debounce_elapsed(0));
         assert!(editor.preview_debounce);
         assert!(editor.debounce_elapsed(1));
@@ -1195,17 +1195,13 @@ mod tests {
         ));
         assert_eq!(editor.preview.as_ref().unwrap().view, LiveAssistView::Edges);
         editor.reset();
-        assert!(matches!(
-            editor.update(
-                &model,
-                &authored,
-                Some(l.id.value),
-                Action::Editor(image_assist::Message::Edit(image_assist::Change::Opacity(
-                    0.7
-                )))
-            ),
-            Some(Result::PreviewDebounced(2))
-        ));
+        assert!(editor.update(
+            &model,
+            &authored,
+            Some(l.id.value),
+            Action::Editor(image_assist::Message::Edit(image_assist::Change::Opacity(0.7))),
+        ).is_none());
+        assert_eq!(editor.pending_generation(), Some(2));
         assert!(!editor.debounce_elapsed(1));
         assert!(editor.debounce_elapsed(2));
     }

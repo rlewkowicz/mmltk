@@ -1355,6 +1355,22 @@ pub(crate) fn retained_surface() -> Option<Surface> {
     })
 }
 
+// A visible retained image can still be in use while its replacement is in
+// flight, independently of producer busy flags and logical snapshot arrival.
+pub(super) fn drawing_fallback(requested: Surface, placement: Placement) -> bool {
+    if !requested.valid() {
+        return false;
+    }
+    let Some(target) = DRAW_AUTHORIZATION.with_borrow(|authorization| authorization.draw) else {
+        return false;
+    };
+    RENDERER.with_borrow(|renderer| {
+        let Some(renderer) = renderer else { return false };
+        SurfaceRenderer::drawable(&renderer.pending, &renderer.imported, requested, placement)
+            .is_some_and(|(_, shown, _)| shown.frame != Some(target))
+    })
+}
+
 #[derive(Clone)]
 pub(crate) enum ExploreDisplay {
     Gallery(Surface, std::sync::Arc<super::labels::GalleryContent>),
@@ -4053,6 +4069,8 @@ mod tests {
         motion(&program, &mut tree, resized, position, 92.0, 40.0);
 
         authorize_draw(replacement.frame);
+        assert!(drawing_fallback(incumbent, Placement::Contain));
+        assert!(!drawing_fallback(Surface::empty(), Placement::Contain));
         motion(&program, &mut tree, resized, position, 92.0, 40.0);
         assert!(annotation_draw_matches(&a, Some(7)));
         assert!(!annotation_draw_matches(&b, None));
@@ -4061,6 +4079,7 @@ mod tests {
         complete_sample(replacement.frame.unwrap());
         reconcile_completed(program.surface, &model);
         assert_eq!(retained_surface().unwrap().frame, replacement.frame);
+        assert!(!drawing_fallback(replacement, Placement::Contain));
         motion(&program, &mut tree, resized, position, 60.0, 80.0);
 
         // A completed replacement may promote at receipt handling, before the

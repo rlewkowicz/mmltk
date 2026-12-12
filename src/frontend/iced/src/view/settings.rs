@@ -113,7 +113,7 @@ impl Component {
     }
 
     pub fn reset_transport(&mut self) {
-        self.state = SettingsModel::default();
+        self.state.reset_transport();
         self.applied_scale = 1.0;
         self.ui_scale_drag_active = false;
     }
@@ -799,6 +799,7 @@ mod tests {
         let mut component = Component::default();
         component.install(&snapshot);
         let changed = another_scale(component.applied_scale());
+        let original_scale = component.applied_scale();
         let mut reset = snapshot;
         reset.settingsstate.ui.uiscale = changed;
 
@@ -806,9 +807,23 @@ mod tests {
         assert_eq!(component.draft().unwrap().ui.uiscale, changed);
         assert_eq!(component.applied_scale(), changed);
 
+        let edit = |component: &mut Component| {
+            let Some(Outcome::SettingsEdited(EditSchedule::Debounce(generation))) =
+                component.update(Message::UiScaleChanged(original_scale)).unwrap()
+            else {
+                panic!("expected a settings deadline")
+            };
+            generation
+        };
+        let previous = edit(&mut component);
         component.reset_transport();
         assert!(component.draft().is_none());
         assert_eq!(component.applied_scale(), 1.0);
         assert!(!component.ui_scale_drag_active);
+        component.install(&reset);
+        let current = edit(&mut component);
+        assert_ne!(previous, current);
+        assert!(!component.state().debounce_elapsed(previous));
+        assert!(component.state().debounce_elapsed(current));
     }
 }

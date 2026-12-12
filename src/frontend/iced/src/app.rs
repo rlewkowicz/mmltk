@@ -38,7 +38,7 @@ pub struct App {
     workspace: crate::view::router::Router,
     settings: crate::view::settings::Component,
     picker: crate::view::file_dialog::Component,
-    settings_debounce: Option<u64>,
+    settings_debounce: Option<(u64, u32)>,
     diagnostics: crate::view::diagnostics::Component,
     status: crate::view::status::Component,
     interaction_revision: u64,
@@ -120,6 +120,16 @@ pub fn scale_factor(app: &App) -> f32 {
 
 pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch([
+        crate::view::shared::trailing_timer(app.settings_debounce).map(|generation| {
+            Message::Settings(crate::view::settings::Message::DebounceElapsed(generation))
+        }),
+        if app.workspace.active() == FeatureId::Live {
+            app.workspace.live().subscription()
+                .map(crate::view::router::Message::Live)
+                .map(Message::Workspace)
+        } else {
+            Subscription::none()
+        },
         crate::gui_inspector::subscription(app.config.inspector).map(Message::Inspector),
         crate::view::status::environment::subscription().map(Message::Status),
         crate::transport::subscription(app.config.clone()).map(Message::Transport),

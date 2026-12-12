@@ -104,6 +104,14 @@ fn matching_live_image(state: &LiveSnapshot, image: &LiveImageMetadata) -> bool 
     }
 }
 
+fn held_live_image(state: &LiveSnapshot, image: &LiveImageMetadata) -> bool {
+    state.hold == crate::generated::LiveHoldPhase::Held
+        && state.heldselection != 0
+        && image.analyzed
+        && state.heldframe.as_ref() == Some(&image.frame)
+        && state.frame == image.frame
+}
+
 impl ApplicationModel {
     pub(crate) fn gallery_presentation(&self) -> GalleryPresentation {
         self.presentation_model.gallery_presentation
@@ -190,6 +198,23 @@ impl ApplicationModel {
         })
     }
 
+    pub(crate) fn live_processing_repaint(&self, paired: Option<&LiveImageMetadata>) -> bool {
+        let Some(state) = self.live_snapshot.as_ref().filter(|state| state.running) else {
+            return false;
+        };
+        if state.hold != crate::generated::LiveHoldPhase::Held {
+            return true;
+        }
+        // A native edit can start before there is a replacement graphics offer.
+        // Only the incumbent for this held selection owns that interim repaint.
+        !state.cancellationrequested && paired.is_some_and(|image| {
+            matching_live_image(state, image)
+                && held_live_image(state, image)
+                && (state.assistpending
+                    || (state.viewfailure.is_empty() && state.view.revision > image.view.revision))
+        })
+    }
+
     fn live_receiver_snapshot(&self) -> Option<&LiveSnapshot> {
         self.live_snapshot.as_ref().filter(|state| {
             !self.has_pending(ApplicationIntentEndpoint::LiveStart)
@@ -263,11 +288,7 @@ impl ApplicationModel {
         if !matching_live_image(state, image) || !matching_live_image(state, &input) {
             return None;
         }
-        let held = state.hold == crate::generated::LiveHoldPhase::Held
-            && state.heldselection != 0
-            && input.analyzed
-            && state.heldframe.as_ref() == Some(&input.frame)
-            && state.frame == input.frame;
+        let held = held_live_image(state, &input);
         Some(LiveDraw {
             surface,
             product,
@@ -410,6 +431,14 @@ impl ApplicationModel {
                     && drawn.matches_content(&method.frame))
                 .then_some(kernel)
             })
+    }
+
+    pub(crate) fn viewer_upscale_busy(&self) -> bool {
+        self.requested_upscale.as_ref().is_some_and(|request| {
+            self.upscale_snapshot
+                .as_ref()
+                .is_some_and(|state| state.busy && state.pending.as_ref() == Some(request))
+        })
     }
 
     pub fn current_upscale(&self) -> Option<&crate::generated::UpscaleSnapshot> {

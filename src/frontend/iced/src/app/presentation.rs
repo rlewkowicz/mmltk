@@ -2012,11 +2012,14 @@ mod tests {
             }
             app.model.explore.snapshot = None;
             app.model.presentation = None;
+            let placeholder = app.presentation.surface();
+            assert!(iced_runtime::task::into_stream(app.presentation.redraw(placeholder)).is_none());
             let update = app.presentation.update(
                 Message::Surface(crate::presentation_surface::Notification::Native(frame)),
                 &app.model,
             );
             assert!(update.redraw);
+            assert!(iced_runtime::task::into_stream(app.presentation.redraw(placeholder)).is_some());
             app.reconcile_surface_frame();
             let surface = app.presentation.surface();
             match crate::presentation_surface::explore_display(surface).unwrap() {
@@ -2058,6 +2061,8 @@ mod tests {
                     .redraw
             );
             app.presentation.discard();
+            assert!(iced_runtime::task::into_stream(app.presentation.redraw(surface)).is_some());
+            assert!(iced_runtime::task::into_stream(app.presentation.redraw(None)).is_none());
             assert_eq!(test_releases(), vec![frame]);
         }
     }

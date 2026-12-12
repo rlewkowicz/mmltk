@@ -424,7 +424,8 @@ fn gallery_viewport<'a>(
             let input_layer = crate::presentation_surface::labels::view(
                 crate::presentation_surface::Program {
                     live_capture: None,
-                    show_fps,
+                    // The opaque empty-state panel covers this input layer.
+                    show_fps: false,
                     input: Some(input.clone()),
                     local: None,
                     publish: None,
@@ -434,6 +435,7 @@ fn gallery_viewport<'a>(
                     control_id: super::GALLERY_WORKSPACE_ID,
                 },
                 crate::presentation_surface::labels::Source::Hidden,
+                false,
             );
             stack![
                 input_layer,
@@ -454,9 +456,10 @@ fn gallery_viewport<'a>(
             .into()
         },
         |(surface, metadata)| {
+            let empty = metadata.is_empty();
             let image = crate::presentation_surface::labels::view(
                 crate::presentation_surface::Program {
-                    show_fps,
+                    show_fps: show_fps && !empty,
                     live_capture: None,
                     input: Some(input.for_source(
                         crate::generated::PresentationSourceKind::Explore,
@@ -487,8 +490,9 @@ fn gallery_viewport<'a>(
                             request.overlay.showlabels
                         }),
                 ),
+                snapshot.is_some_and(|s| s.busy || s.renderpending),
             );
-            if metadata.metadata.order.matchingcount == 0 {
+            if empty {
                 stack![
                     image,
                     container(text("No samples match the filters").size(22))

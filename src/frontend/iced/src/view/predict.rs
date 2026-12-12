@@ -207,10 +207,7 @@ impl Component {
         let surface = prediction.as_ref().map(|(surface, _)| *surface).or(surface);
         let labels = prediction.map_or(
             crate::presentation_surface::labels::Source::Hidden,
-            |(_, prediction)| crate::presentation_surface::labels::Source::Prediction {
-                content: prediction,
-                continuous: true,
-            },
+            |(_, prediction)| crate::presentation_surface::labels::Source::Prediction(prediction),
         );
         let workspace = crate::view::workflow::workspace(
             surface,
@@ -222,6 +219,9 @@ impl Component {
             Message::Workspace,
             self.input
                 .for_source(crate::generated::PresentationSourceKind::Predict, 0, None),
+            surface.is_some_and(|surface| surface.frame.is_some())
+                && (model.predict_snapshot.as_ref().is_some_and(|s| s.operation.active && !s.paused)
+                    || model.viewer_upscale_busy()),
         );
         let paused = model
             .predict_snapshot

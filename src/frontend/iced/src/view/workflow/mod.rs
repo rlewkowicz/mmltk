@@ -227,6 +227,7 @@ pub fn workspace<'a, Message: 'a>(
     page_width: f32,
     map: impl Fn(crate::view::workspace::Message) -> Message + 'a,
     input: crate::workspace_input::Binding,
+    repaint: bool,
 ) -> Element<'a, Message> {
     let aspect = settings.draft.as_ref().map_or(
         crate::generated::WorkspaceAspectRatio::Widescreen,
@@ -240,6 +241,7 @@ pub fn workspace<'a, Message: 'a>(
         Composition::new(page, page_width).center_width(),
         input,
         crate::workspace_fps::enabled(settings),
+        repaint,
     )
     .map(map)
 }

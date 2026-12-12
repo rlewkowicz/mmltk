@@ -7,6 +7,12 @@ use iced::{Color, Event, Fill, Point, Rectangle, Size};
 use std::cell::RefCell;
 use std::sync::Arc;
 
+#[cfg(test)]
+thread_local! {
+    // Count only this widget's own scheduling decision during composed-page tests.
+    pub(crate) static SELF_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone, Copy)]
 struct CaptionProjection {
     geometry: PlacementGeometry,
@@ -65,6 +71,10 @@ impl GalleryContent {
             metadata.labels.iter().map(|label| label.category),
         );
         Self { metadata, captions }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.metadata.order.matchingcount == 0
     }
 }
 
@@ -428,16 +438,12 @@ impl ValidationContent {
 pub(crate) enum Source {
     Gallery(std::sync::Arc<GalleryContent>, bool),
     Detail(super::DetailContent, bool),
-    Prediction {
-        content: std::sync::Arc<PredictionContent>,
-        continuous: bool,
-    },
+    Prediction(std::sync::Arc<PredictionContent>),
     LiveRegions {
         content: std::sync::Arc<PredictionContent>,
         rectangles: Vec<(crate::generated::VisualRegion, bool, bool)>,
         resize_handles: bool,
         continue_drag: Option<bool>,
-        continuous: bool,
     },
     Validation(std::sync::Arc<ValidationContent>, bool, bool),
     Hidden,
@@ -446,7 +452,7 @@ pub(crate) enum Source {
 impl Source {
     fn prediction(&self) -> Option<&Arc<PredictionContent>> {
         match self {
-            Self::Prediction { content, .. } | Self::LiveRegions { content, .. } => Some(content),
+            Self::Prediction(content) | Self::LiveRegions { content, .. } => Some(content),
             _ => None,
         }
     }
@@ -571,6 +577,7 @@ impl Source {
 pub(crate) fn view<'a, Message: 'a>(
     mut program: Program<Message>,
     source: Source,
+    repaint: bool,
 ) -> Element<'a, Message> {
     program.live_capture = source
         .prediction()
@@ -590,6 +597,7 @@ pub(crate) fn view<'a, Message: 'a>(
         transform_surface,
         placement,
         source,
+        repaint,
         show_fps,
         control_id,
     })
@@ -601,6 +609,7 @@ struct Labelled<'a, Message> {
     transform_surface: Surface,
     placement: super::Placement,
     source: Source,
+    repaint: bool,
     show_fps: bool,
     control_id: &'static str,
 }
@@ -814,24 +823,21 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Labelled<'_, Message> {
             shell,
             viewport,
         );
-        // Capture and ordinary viewers retain browser-driven cadence. A stopped
-        // Live image repaints on input/content updates without scheduling itself.
-        let continuous = match &self.source {
-            Source::Prediction { continuous, .. } | Source::LiveRegions { continuous, .. } => {
-                *continuous
-            }
-            _ => true,
-        };
-        if continuous
-            && matches!(
-                event,
-                Event::Window(iced::window::Event::RedrawRequested(_))
-            )
-            && layout
-                .bounds()
-                .intersection(viewport)
-                .is_some_and(|clip| clip.width > 0.0 && clip.height > 0.0)
+        // Input, offers, layout and exposure already wake the window. Only a
+        // visible ongoing presentation or a drawable meter needs its next frame.
+        // The gallery's empty panel completely covers its still-mounted atlas.
+        if matches!(event, Event::Window(iced::window::Event::RedrawRequested(_)))
+            && !matches!(&self.source, Source::Gallery(content, _) if content.is_empty())
+            && layout.bounds().intersection(viewport).is_some_and(|clip| {
+                clip.width > 0.0
+                    && clip.height > 0.0
+                    && (self.repaint
+                        || (self.show_fps && crate::workspace_fps::visible(clip))
+                        || super::renderer::drawing_fallback(self.surface, self.placement))
+            })
         {
+            #[cfg(test)]
+            SELF_REQUESTS.set(SELF_REQUESTS.get() + 1);
             shell.request_redraw();
         }
     }
@@ -1368,10 +1374,7 @@ mod tests {
         surface::authorize_draw(Some(frame));
         surface::complete_sample(frame);
         let (_, content) = surface::drawable_prediction(offered).unwrap();
-        let prediction = Source::Prediction {
-            content: content.clone(),
-            continuous: true,
-        };
+        let prediction = Source::Prediction(content.clone());
         let _renderer_cleanup = surface::TestRendererCleanup;
         let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
             Default::default(),
@@ -1380,11 +1383,11 @@ mod tests {
         .expect("retained Live captions require the container GPU backend");
         let canvas = Rectangle::with_size(Size::new(128.0, 96.0));
         let limits = layout::Limits::new(canvas.size(), canvas.size());
-        let element_for = |source, surface| {
+        let element_for = |source, surface, repaint, show_fps| {
             view(
                 Program::<()> {
                     live_capture: None,
-                    show_fps: false,
+                    show_fps,
                     input: None,
                     local: None,
                     publish: None,
@@ -1394,30 +1397,36 @@ mod tests {
                     control_id: crate::view::workspace::STABLE_ID,
                 },
                 source,
+                repaint,
             )
         };
-        for continuous in [true, false] {
-            for regions in [false, true] {
-                let source = if regions {
-                    Source::LiveRegions {
-                        content: content.clone(),
-                        rectangles: Vec::new(),
-                        resize_handles: false,
-                        continue_drag: None,
-                        continuous,
-                    }
-                } else {
-                    Source::Prediction {
-                        content: content.clone(),
-                        continuous,
-                    }
-                };
-                let mut element = element_for(source, offered);
-                let mut tree = widget::Tree::empty();
-                tree.diff(element.as_widget_mut());
-                let node = element
-                    .as_widget_mut()
-                    .layout(&mut tree, &renderer, &limits);
+        let regions = Source::LiveRegions {
+            content: content.clone(),
+            rectangles: Vec::new(),
+            resize_handles: false,
+            continue_drag: None,
+        };
+        let clipped = Rectangle::new(Point::new(200.0, 0.0), canvas.size());
+        let narrow = Rectangle::with_size(Size::new(79.0, 28.0));
+        let mut tree = widget::Tree::empty();
+        for (source, surface, repaint, fps, clip, next) in [
+            (Source::Hidden, Surface::empty(), false, false, canvas, false),
+            (Source::Hidden, Surface::empty(), true, false, canvas, true),
+            (prediction.clone(), offered, true, false, canvas, true),
+            (regions.clone(), offered, true, false, clipped, false),
+            (regions.clone(), offered, true, false, canvas, true),
+            (regions, offered, false, false, canvas, false),
+            (prediction.clone(), offered, false, true, narrow, false),
+            (prediction.clone(), offered, false, true, canvas, true),
+            (prediction.clone(), offered, false, false, canvas, false),
+            (Source::Hidden, Surface::empty(), false, false, canvas, false),
+        ] {
+            let mut element = element_for(source, surface, repaint, fps);
+            tree.diff(element.as_widget_mut());
+            let node = element.as_widget_mut().layout(&mut tree, &renderer, &limits);
+            // Keep one tree through the first frame of each transition and
+            // through subsequent browser/compositor-initiated exposures.
+            for _ in 0..4 {
                 let mut messages = Vec::new();
                 let mut shell = Shell::new(
                     &iced::window::Headless,
@@ -1426,29 +1435,25 @@ mod tests {
                 );
                 element.as_widget_mut().update(
                     &mut tree,
-                    &Event::Window(iced::window::Event::RedrawRequested(
-                        iced::time::Instant::now(),
-                    )),
+                    &Event::Window(iced::window::Event::RedrawRequested(iced::time::Instant::now())),
                     Layout::new(&node),
                     mouse::Cursor::Unavailable,
                     &renderer,
                     &mut shell,
-                    &canvas,
+                    &clip,
                 );
-                assert_eq!(
-                    shell.redraw_request(),
-                    if continuous {
-                        iced::window::RedrawRequest::NextFrame
-                    } else {
-                        iced::window::RedrawRequest::Wait
-                    }
-                );
+                let expected = if next {
+                    iced::window::RedrawRequest::NextFrame
+                } else {
+                    iced::window::RedrawRequest::Wait
+                };
+                assert_eq!(shell.redraw_request(), expected);
                 assert!(shell.is_empty());
             }
         }
         let mut tree = widget::Tree::empty();
         let mut draw = |source, surface, viewport, scale, preparations| {
-            let mut element = element_for(source, surface);
+            let mut element = element_for(source, surface, false, false);
             tree.diff(element.as_widget_mut());
             renderer.reset(canvas);
             renderer.hint(scale);
@@ -1487,11 +1492,6 @@ mod tests {
         let first = draw(prediction.clone(), offered, canvas, 1.0, 1);
         assert_eq!(rgb(&first, 17, 13), [255, 0, 0]);
         assert_eq!(draw(prediction.clone(), offered, canvas, 1.0, 1), first);
-        let stopped = Source::Prediction {
-            content: content.clone(),
-            continuous: false,
-        };
-        assert_eq!(draw(stopped, offered, canvas, 1.0, 1), first);
         let draft = Source::LiveRegions {
             content: content.clone(),
             rectangles: vec![(
@@ -1506,7 +1506,6 @@ mod tests {
             )],
             resize_handles: false,
             continue_drag: None,
-            continuous: true,
         };
         let mut selected = draft.clone();
         if let Source::LiveRegions { rectangles, .. } = &mut selected {
@@ -1547,9 +1546,8 @@ mod tests {
             width: 8,
             height: 4,
         });
-        let paired = |image| Source::Prediction {
-            content: Arc::new(PredictionContent::from_live(Arc::new(image))),
-            continuous: true,
+        let paired = |image| {
+            Source::Prediction(Arc::new(PredictionContent::from_live(Arc::new(image))))
         };
         let narrow_text = draw(paired(image.clone()), offered, canvas, 1.0, 2);
         assert_eq!(rgb(&narrow_text, 9, 13), [255, 0, 0]);
@@ -1732,6 +1730,7 @@ mod tests {
                     transform_surface: surface,
                     placement: super::super::Placement::Contain,
                     source,
+                    repaint: false,
                     show_fps: false,
                     control_id: "validation.caption.case",
                 };
@@ -2289,7 +2288,7 @@ mod tests {
             Some("wgpu"),
         ))
         .expect("label-wrapper acceptance requires the container GPU backend");
-        let mut element = view(program(true), source.clone());
+        let mut element = view(program(true), source.clone(), false);
         let mut tree = widget::Tree::new(&element);
         tree.diff(element.as_widget_mut());
         let bounds = Rectangle::new(Point::new(10.0, 20.0), Size::new(640.0, 480.0));
@@ -2322,14 +2321,16 @@ mod tests {
                 &mut shell,
                 &bounds,
             );
+            shell.redraw_request()
         };
-        deliver(
+        let first_redraw = deliver(
             &mut element,
             &mut tree,
             &renderer,
             Event::Window(iced::window::Event::RedrawRequested(now)),
             mouse::Cursor::Unavailable,
         );
+        assert_eq!(first_redraw, iced::window::RedrawRequest::NextFrame);
         let cursor = mouse::Cursor::Available(Point::new(200.0, 150.0));
         deliver(
             &mut element,
@@ -2340,7 +2341,7 @@ mod tests {
             )),
             cursor,
         );
-        deliver(
+        let zoom = deliver(
             &mut element,
             &mut tree,
             &renderer,
@@ -2349,6 +2350,7 @@ mod tests {
             }),
             cursor,
         );
+        assert_eq!(zoom, iced::window::RedrawRequest::NextFrame);
         deliver(
             &mut element,
             &mut tree,
@@ -2356,7 +2358,7 @@ mod tests {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
             cursor,
         );
-        deliver(
+        let pan = deliver(
             &mut element,
             &mut tree,
             &renderer,
@@ -2365,6 +2367,7 @@ mod tests {
             }),
             mouse::Cursor::Available(Point::new(220.0, 160.0)),
         );
+        assert_eq!(pan, iced::window::RedrawRequest::NextFrame);
         let render =
             |element: &Element<'_, ()>, tree: &widget::Tree, renderer: &mut iced::Renderer| {
                 let extent = iced::Size::new(680, 540);
@@ -2409,15 +2412,16 @@ mod tests {
             glyph_pixels >= 12,
             "FPS glyphs must occupy the counter interior"
         );
-        let mut replacement = view(program(false), source);
+        let mut replacement = view(program(false), source, false);
         tree.diff(replacement.as_widget_mut());
-        deliver(
+        let settled = deliver(
             &mut replacement,
             &mut tree,
             &renderer,
             Event::Window(iced::window::Event::RedrawRequested(now)),
             cursor,
         );
+        assert_eq!(settled, iced::window::RedrawRequest::Wait);
         let after = render(&replacement, &tree, &mut renderer);
         assert_eq!(pixel(&after, 79, 98), pixel(&before, 79, 98));
         assert_eq!(pixel(&after, 11, 30), pixel(&before, 11, 30));
