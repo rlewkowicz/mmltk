@@ -168,7 +168,8 @@ struct ExploreExportState final : backend::imaging::explore::ExploreExportProgre
  MMLTK_MAX_PATH_BYTES std::string dataset_path;
  MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string failure;
 };
-struct ExploreSnapshot final {
+namespace control {
+struct ExploreSnapshot {
  ExploreExportState dataset_export{};
  std::uint64_t revision = 0U;
  bool busy = false;
@@ -192,6 +193,11 @@ struct ExploreSnapshot final {
  ExploreDetailView detail{};
  ExploreMode mode = ExploreMode::Gallery;
  std::optional<std::uint32_t> selected_image{};
+};
+MMLTK_REFLECT_FIELDS(ExploreSnapshot)
+}  // namespace control
+struct ExploreSnapshot final : control::ExploreSnapshot {
+ using control_type = control::ExploreSnapshot;
  VisualFrame frame{};
  VisualDocumentFacts document{};
  contracts::AnnotationSceneContent scene{};
@@ -314,13 +320,13 @@ public:
  // CLEANUP-IGNORE: ExploreAlgorithm is a sealed domain interface despite matching another class terminator.
 };
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::LatestState}]] ExploreChanged final {
- ExploreSnapshot snapshot{};
+ control::ExploreSnapshot snapshot{};
 };
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::LatestState}]] ExploreExportChanged final {
  ExploreExportState snapshot{};
 };
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] ExploreFailed final {
- ExploreSnapshot snapshot{};
+ control::ExploreSnapshot snapshot{};
  // CLEANUP-IGNORE: Explore failure fields and its direct source registration are canonical domain declarations, independent of Upscale.
  MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string detail;
  // CLEANUP-IGNORE: Explore source projection and direct input API retain their own canonical identity; execution is already shared.

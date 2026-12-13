@@ -36,7 +36,7 @@ namespace {
 // image admitted against this bound.
 constexpr std::size_t kPredictImageByteBudget = [] consteval {
  std::size_t overhead = contracts::kArtifactErrorCapacity + 1024U;
- mmltk::frameworks::reflection::visit_materialized_members<PredictSnapshot>([&]<class Field>(const auto&) {
+ mmltk::frameworks::reflection::visit_record_fields<PredictSnapshot>([&]<class Field>(const auto&) {
   if constexpr (std::meta::reflect_constant(Field::pointer) != std::meta::reflect_constant(&PredictSnapshot::labels))
    overhead += mmltk::frameworks::serialization::reflected_maximum_cbor_bytes<typename Field::member_type>();
  });
@@ -437,7 +437,6 @@ private:
  void Product(std::expected<PredictRuntime::Product, std::string> product, const std::string& source_key, bool video) {
   {
    std::scoped_lock lock(mutex_);
-   preview_failure_.clear();
    if (product) {
     const auto image = video ? 0 : product->source_index;
     if (source_key_ != source_key || source_image_ != image) {
@@ -512,7 +511,7 @@ private:
    if (!visual_metadata_admitted(metadata, kPredictImageByteBudget)) throw std::runtime_error("Prediction preview metadata exceeds the aggregate publication capacity");
    detail::VisualRuntimeOwner::Notification notification = [this, frame, labels = std::move(metadata.labels), identity = product.image_id, content_identity = pending.content_identity, preview,
                                                             document = std::move(document)]() mutable {
-    PredictSnapshot changed;
+    std::optional<control::PredictSnapshot> recovered;
     {
      std::scoped_lock lock(mutex_);
      const auto revision = detail::PredictRevision::Frame(state_.revision, state_.operation.active, state_.operation.terminal.outcome == contracts::ComputeOperationOutcome::CancellationRequested);
@@ -525,9 +524,14 @@ private:
      state_.preview = preview;
      state_.content_identity = content_identity;
      state_.revision = *revision;
-     changed = state_;
+     if (!preview_failure_.empty()) {
+      preview_failure_.clear();
+      state_.preview_status_revision = *revision;
+      recovered = state_;
+     }
     }
-    Publish(PredictChanged{std::move(changed)});
+    Publish(VisualSourceChanged{});
+    if (recovered) Publish(PredictChanged{std::move(*recovered)});
    };
    static_cast<void>(runtime.CommitOutput(std::move(candidate)));
    return notification;
@@ -574,6 +578,7 @@ private:
    const auto revision = detail::PredictRevision::Progress(state_.revision, state_.operation.terminal.outcome == contracts::ComputeOperationOutcome::CancellationRequested);
    if (!revision) return;
    preview_failure_ = detail;
+   state_.preview_status_revision = *revision;
    state_.revision = *revision;
    changed = state_;
   }

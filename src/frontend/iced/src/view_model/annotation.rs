@@ -8,7 +8,6 @@ pub struct AnnotationModel {
     pending_candidate: Option<u64>,
     save_admission: Option<u64>,
     settled_revision: u64,
-    pending_frame: Option<crate::generated::AnnotationFrameState>,
     save_terminal: Option<SaveTerminal>,
 }
 
@@ -56,24 +55,6 @@ impl AnnotationModel {
                 "inconsistent Annotation snapshot revision",
             ));
         }
-        let mut keep_pending = false;
-        if let Some(frame) = self.pending_frame.as_ref() {
-            if frame.revision == incoming.revision
-                && (frame.uirevision != incoming.uirevision || frame.frame != incoming.frame)
-            {
-                return Err(UiError::protocol(
-                    "inconsistent Annotation frame and full-state revision",
-                ));
-            }
-            if frame.revision > incoming.revision {
-                if frame.uirevision == incoming.uirevision {
-                    incoming.frame = frame.frame.clone();
-                    incoming.revision = frame.revision;
-                } else {
-                    keep_pending = frame.uirevision >= incoming.uirevision;
-                }
-            }
-        }
         // Retain ordered idle settlement even when a later unrelated command
         // has overtaken it, or when the Save admission reply arrives last.
         if !incoming.busy {
@@ -90,10 +71,8 @@ impl AnnotationModel {
                 if incoming.uirevision != installed.uirevision {
                     return Ok(Observation::Stale);
                 }
-                // A newer frame cannot retire an equal logical UI observation:
-                // the earlier full event may carry its first failure detail.
+                // Equal UI revisions preserve the first terminal detail for a save.
                 incoming.revision = installed.revision;
-                incoming.frame = installed.frame.clone();
                 if incoming != *installed {
                     return Err(UiError::protocol("inconsistent Annotation UI revision"));
                 }
@@ -122,9 +101,6 @@ impl AnnotationModel {
             self.selected_candidate = None;
             self.pending_candidate = None;
             self.candidate = None;
-        }
-        if !keep_pending {
-            self.pending_frame = None;
         }
         let state = self
             .snapshot
@@ -165,57 +141,7 @@ impl AnnotationModel {
         })
     }
 
-    fn install_frame(
-        &mut self,
-        incoming: crate::generated::AnnotationFrameState,
-    ) -> Result<Observation, UiError> {
-        if incoming.uirevision > incoming.revision {
-            return Err(UiError::protocol("invalid Annotation frame UI revision"));
-        }
-        if let Some(pending) = self.pending_frame.as_ref() {
-            if pending.revision == incoming.revision && *pending != incoming {
-                return Err(UiError::protocol(
-                    "inconsistent pending Annotation frame revision",
-                ));
-            }
-        }
-        if let Some(installed) = self.snapshot.as_mut() {
-            if incoming.revision == installed.revision {
-                return if incoming.uirevision == installed.uirevision
-                    && incoming.frame == installed.frame
-                {
-                    Ok(Observation::Current)
-                } else {
-                    Err(UiError::protocol("inconsistent Annotation frame revision"))
-                };
-            }
-            if incoming.revision < installed.revision || incoming.uirevision < installed.uirevision
-            {
-                return Ok(Observation::Stale);
-            }
-            if incoming.uirevision == installed.uirevision {
-                if self
-                    .pending_frame
-                    .as_ref()
-                    .is_some_and(|pending| pending.revision <= incoming.revision)
-                {
-                    self.pending_frame = None;
-                }
-                installed.revision = incoming.revision;
-                installed.frame = incoming.frame;
-                return Ok(Observation::Installed);
-            }
-        }
-        if self
-            .pending_frame
-            .as_ref()
-            .is_some_and(|pending| pending.revision > incoming.revision)
-        {
-            return Ok(Observation::Stale);
-        }
-        self.pending_frame = Some(incoming);
-        Ok(Observation::Current)
-    }
+
 }
 
 use super::{ApplicationEvent, ApplicationModel, ApplicationReply, Observation};
@@ -232,9 +158,6 @@ impl crate::generated::AnnotationApplicationProjection<UiError> for ApplicationM
         let observation = match event {
             ApplicationEvent::AnnotationAnnotationChanged(value) => {
                 self.install_annotation_snapshot(value.snapshot)
-            }
-            ApplicationEvent::AnnotationAnnotationFrameChanged(value) => {
-                self.annotation.install_frame(value.snapshot)
             }
             ApplicationEvent::AnnotationAnnotationFailed(value) => {
                 let generation = value.snapshot.uirevision;
@@ -412,25 +335,17 @@ mod tests {
     }
 
     #[test]
-    fn logical_ui_and_frame_observations_keep_revision_order() {
+    fn stale_document_observations_preserve_the_latest_ui() {
         let mut model = super::super::test_support::bootstrapped().annotation;
-        let mut snapshot = model.snapshot.clone().unwrap();
-        snapshot.revision = 4;
-        snapshot.uirevision = 3;
-        model.install_snapshot(snapshot.clone()).unwrap();
-        let newer = crate::generated::AnnotationFrameState {
-            revision: 5,
-            uirevision: 3,
-            frame: snapshot.frame.clone(),
-        };
-        model.install_frame(newer).unwrap();
-        assert_eq!(model.snapshot.as_ref().unwrap().revision, 5);
-        assert_eq!(
-            model.install_snapshot(snapshot).unwrap(),
-            Observation::Current
-        );
-        assert_eq!(model.snapshot.as_ref().unwrap().revision, 5);
+        let previous = model.snapshot.clone().unwrap();
+        let mut current = previous.clone();
+        current.revision += 2;
+        current.uirevision = current.revision;
+        model.install_snapshot(current.clone()).unwrap();
+        assert_eq!(model.install_snapshot(previous).unwrap(), Observation::Stale);
+        assert_eq!(model.snapshot.as_ref(), Some(&current));
     }
+
 }
 
 impl ApplicationModel {

@@ -141,8 +141,9 @@ public:
  [[nodiscard]] bool admit_source(
   workspace_surface_import::Record, std::uint64_t generation, int frame_edge, int frame_signal, int access_signal, std::uint64_t selection_generation = 0U, std::uint64_t frame_revision = 0U);
  [[nodiscard]] bool read_settled(WorkspaceSurfaceImportId, WorkspaceContentIdentity, std::uint64_t presentation_revision, std::uint64_t transfer_sequence);
- // Transfers one exact withdrawal ticket. Capacity retains the ticket in the
- // channel, and a claimed capability remains admitted through Retired.
+ // Remove publications through this source cutoff while keeping the arena admitted.
+ [[nodiscard]] bool withdraw_visible(WorkspaceSurfaceImportId arena, std::uint64_t source, std::uint64_t through_revision);
+ // Transfer a physical retirement ticket; an admitted capability settles through Retired.
  [[nodiscard]] WorkspaceSurfaceWithdrawal withdraw(WorkspaceSurfaceImportId id);
  // Accepts a connection and drains replies when the writer observes
  // readiness.

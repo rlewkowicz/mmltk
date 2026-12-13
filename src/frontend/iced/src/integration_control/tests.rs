@@ -412,13 +412,13 @@ fn destructive_profile_continues_viewer_completion_into_annotation() {
             "viewer evidence cannot settle a destructive Annotation workflow"
         );
         let (mut model, _) = crate::view_model::test_support::explore_presentation();
-        let source = model.explore.snapshot.as_ref().unwrap().frame.clone();
+        let source = crate::view_model::test_support::offered_explore().frame;
         let snapshot = model.annotation.snapshot.as_mut().unwrap();
         snapshot.ready = true;
         snapshot.busy = false;
-        snapshot.frame.revision = 23;
         snapshot.ui.documentrevision = 9;
         snapshot.inputdocumentepoch = 31;
+        crate::view_model::test_support::annotation_offer(snapshot, 23);
         driver.driver.phase = Phase::AwaitAnnotation;
         let settings = crate::view::settings::SettingsModel::default();
         let router = crate::view::router::Router::default();

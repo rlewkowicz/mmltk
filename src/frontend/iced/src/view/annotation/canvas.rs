@@ -9,7 +9,6 @@ impl Component {
     }
     pub fn binding(
         &self,
-        model: &crate::view_model::ApplicationModel,
         radius: u16,
         review: bool,
     ) -> crate::workspace_input::Binding {
@@ -18,26 +17,13 @@ impl Component {
         }
         self.input.for_source(
             crate::generated::PresentationSourceKind::Annotation,
-            model
-                .annotation
-                .snapshot
-                .as_ref()
-                .map_or(0, |snapshot| snapshot.inputdocumentepoch),
+            0,
             Some(radius),
         )
     }
-    pub fn cancel(&self, model: &crate::view_model::ApplicationModel) {
-        self.input
-            .for_source(
-                crate::generated::PresentationSourceKind::Annotation,
-                model
-                    .annotation
-                    .snapshot
-                    .as_ref()
-                    .map_or(0, |snapshot| snapshot.inputdocumentepoch),
-                None,
-            )
-            .cancel();
+    pub fn cancel(&self) {
+        self.input.for_source(crate::generated::PresentationSourceKind::Annotation, 0, None)
+            .for_drawn_annotation(crate::presentation_surface::annotation_input_epoch(None)).cancel();
     }
 }
 
@@ -100,4 +86,21 @@ pub(super) fn view(
     .width(iced::Fill)
     .height(iced::Fill)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_assist_tool_without_a_readable_sample_disarms_ordinary_edits() {
+        let component = Component::default();
+        let (connection, mut records) = crate::transport_connection::Connection::test_channel();
+        component.set_connection(Some(connection));
+        for epoch in [None, Some(12)] {
+            component.binding(5, true).for_drawn_annotation(epoch)
+                .send(crate::workspace_input::record(crate::generated::WorkspaceMouseKind::Motion, None));
+        }
+        assert!(records.try_recv().is_err());
+    }
 }

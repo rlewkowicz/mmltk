@@ -426,7 +426,9 @@ mod tests {
             Some("wgpu"),
         ))
         .expect("Explore progress requires the container renderer");
-        let mut model = crate::view_model::test_support::bootstrapped();
+        crate::presentation_surface::reset_test_releases();
+        let (mut model, physical) = crate::view_model::test_support::explore_presentation();
+        let before = crate::presentation_surface::metadata::product(physical).unwrap();
         let original = model.explore.snapshot.clone().unwrap();
         let state = state::State::default();
         let settings = SettingsModel::default();
@@ -446,7 +448,7 @@ mod tests {
             ));
             let current = model.explore.snapshot.as_ref().unwrap();
             assert_eq!(current.revision, original.revision);
-            assert_eq!(current.frame, original.frame);
+            assert_eq!(crate::view_model::test_support::current_explore_frame().as_ref(), Some(&before));
             let mut view = details::view(&state, &model, &settings);
             let mut tree = widget::Tree::new(&view);
             tree.diff(view.as_widget_mut());
@@ -483,6 +485,7 @@ mod tests {
         for logical in 0..3 {
             crate::presentation_surface::reset_test_releases();
             let (mut model, frame) = crate::view_model::test_support::explore_presentation();
+            let expected_frame = crate::presentation_surface::metadata::product(frame).unwrap();
             let expected = model.explore.snapshot.clone().unwrap();
             assert!(crate::presentation_surface::accept_publication(frame));
             let surface = crate::presentation_surface::metadata::surface(frame).unwrap();
@@ -512,7 +515,7 @@ mod tests {
                     .map(|image| (expected.dataset.identity, image))
             );
             assert_eq!(content.overlay(), &expected.overlay);
-            assert_eq!(content.frame(), &expected.frame);
+            assert_eq!(content.frame(), &expected_frame);
             let state = state::State::default();
             assert_eq!(
                 state.detail_original(&content),

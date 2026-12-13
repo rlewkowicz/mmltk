@@ -297,7 +297,7 @@ impl Connection {
             let _previous = std::mem::replace(&mut retained.epoch, bootstrap.input_epoch);
             drop(retained);
             #[cfg(target_arch = "wasm32")]
-            crate::presentation_surface::set_workspace_peer(_previous, bootstrap.input_epoch);
+            crate::presentation_surface::set_workspace_receipt_peer(_previous, bootstrap.input_epoch);
         }
         Ok(())
     }
@@ -398,7 +398,7 @@ impl Connection {
         };
         #[cfg(target_arch = "wasm32")]
         if _previous != 0 {
-            crate::presentation_surface::set_workspace_peer(_previous, 0);
+            crate::presentation_surface::set_workspace_receipt_peer(_previous, 0);
         }
         let _ = self.outbound.clone().try_send(OutboundRecord::Wake);
     }

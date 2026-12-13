@@ -109,11 +109,14 @@ TEST_CASE("Explore Stop unloads gallery and detail resources and permits reopeni
   REQUIRE(scenario.Wait([&] { return explore.snapshot().mode == ExploreMode::Detail; }));
  }
  const auto frame = explore.snapshot().frame;
+ CHECK(explore.ObserveSource().withdrawn_through == 0U);
  auto held = hold_read ? explore.BorrowFrame() : mmltk::frameworks::gpu::BorrowedImageProductReadView{};
  const auto stopping = explore.Stop();
  CHECK(stopping.busy);
  CHECK(stopping.cancellation_requested);
  check_closed_explore(scenario);
+ const auto closed = explore.ObserveSource();
+ REQUIRE(closed.withdrawn_through >= frame.revision);
  CHECK_FALSE(explore.ImageSnapshot(frame).has_value());
  if (hold_read) {
   CHECK(held.valid());
@@ -125,7 +128,9 @@ TEST_CASE("Explore Stop unloads gallery and detail resources and permits reopeni
  REQUIRE(scenario.Wait([&] { return backend->contexts_destroyed.load() == 1U; }));
  CHECK(backend->planes_freed.load() == backend->planes_allocated.load());
  scenario.OpenAndWait(viewport);
- CHECK(explore.snapshot().frame.revision > frame.revision);
+ const auto reopened = explore.ObserveSource();
+ CHECK(reopened.frame.revision > closed.withdrawn_through);
+ CHECK(reopened.withdrawn_through == closed.withdrawn_through);
  static_cast<void>(explore.Stop());
  check_closed_explore(scenario);
 }
@@ -560,7 +565,9 @@ public:
                   using Event = std::remove_cvref_t<decltype(value)>;
                   if constexpr (!std::is_same_v<Event, ExploreExportChanged>) {
                    std::scoped_lock lock(observation_mutex);
-                   observations.push_back({std::move(value.snapshot), probe.runtimes.load(std::memory_order_acquire), std::is_same_v<Event, ExploreFailed>});
+                   auto physical = scenario.system().snapshot();
+                   if (physical.revision != value.snapshot.revision) return;
+                   observations.push_back({std::move(physical), probe.runtimes.load(std::memory_order_acquire), std::is_same_v<Event, ExploreFailed>});
                   }
                  }, event);
                 }, probe.sink()} {}
@@ -1181,6 +1188,8 @@ TEST_CASE("Explore prepared-product failure restores exact borrows or retires fa
  // CLEANUP-IGNORE: This scenario observes allocation before its specific rollback, stop, or pre-read transition.
  scenario.probe().AllowAllocationAndWait(2U);
  const auto incumbent = explore.snapshot();
+ const auto before = explore.ObserveSource();
+ REQUIRE(before.frame == incumbent.frame);
  auto borrowed = rollback_fails ? mmltk::frameworks::gpu::BorrowedImageProductReadView{} : explore.BorrowFrame();
  if (!rollback_fails) REQUIRE(borrowed.valid());
  {
@@ -1191,6 +1200,7 @@ TEST_CASE("Explore prepared-product failure restores exact borrows or retires fa
  explore.UpdateViewport({.viewport = {.extent = {8U, 4U}, .first_row = 1U, .row_count = 1U, .columns = 2U}});
  REQUIRE(scenario.Wait([&] { return scenario.failure_count() == 1U; }));
  const auto failed = explore.snapshot();
+ const auto after = explore.ObserveSource();
  CHECK_FALSE(failed.failure.empty());
  {
   std::scoped_lock lock(scenario.probe().mutex);
@@ -1198,11 +1208,17 @@ TEST_CASE("Explore prepared-product failure restores exact borrows or retires fa
  }
  if (rollback_fails) {
   CHECK_FALSE(failed.ready);
+  CHECK_FALSE(after.valid());
+  CHECK(after.withdrawn_through >= incumbent.frame.revision);
+  CHECK(after.withdrawn_through > before.withdrawn_through);
   CHECK_FALSE(explore.BorrowFrame().valid());
   explore.Shutdown();
   CHECK(scenario.backend().streams_destroyed == 1U);
  } else {
   CHECK(failed.frame == incumbent.frame);
+  CHECK(after.frame == before.frame);
+  CHECK(after.withdrawn_through == before.withdrawn_through);
+  CHECK(visual_product_matches_frame(before.frame, explore.BorrowFrame()));
   check_gallery_identity(failed, incumbent);
   CHECK(failed.viewport == incumbent.viewport);
   CHECK(failed.order.visible_indices == incumbent.order.visible_indices);
@@ -1252,11 +1268,11 @@ TEST_CASE("Explore failed staged runtime construction resumes the incumbent unfi
   throw std::runtime_error("deterministic staged Explore construction failure");
  }, [&](ExploreSystem::event_type event) {
   if (const auto* value = std::get_if<ExploreFailed>(&event)) {
-   exact_incumbent_borrow = visual_product_matches_frame(value->snapshot.frame, active->BorrowFrame());
+   exact_incumbent_borrow = visual_product_matches_frame(active->ObserveSource().frame, active->BorrowFrame());
    // Remove the rejected execution request before the next normal
    // completion rechecks settings. No new Explore demand is sent.
    select_transport(initial_h2d);
-   failed.set_value(value->snapshot);
+   failed.set_value(active->snapshot());
    probe->ReleaseAll();
   }
  }};

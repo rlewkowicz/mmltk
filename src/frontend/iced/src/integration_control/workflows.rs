@@ -810,7 +810,7 @@ fn ready_gallery_tile(model: &ApplicationModel) -> Option<(super::probe::ProbeRe
         return None;
     }
     let (receipt, draw) = super::probe::current_gallery_draw()?;
-    if draw.snapshot.frame != current.frame
+    if draw.snapshot.frame != crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>()?.frame
         || draw.snapshot.dataset.identity != current.dataset.identity
         || draw.snapshot.order.matchingcount == 0
     {
@@ -4573,7 +4573,8 @@ impl State {
                     } else {
                         Picture::Image
                     };
-                    if snapshot.labels.is_empty() {
+                    let Some(image) = crate::presentation_surface::metadata::offered::<crate::generated::PredictImageMetadata>() else { return Task::none(); };
+                    if image.labels.is_empty() {
                         driver.fail("Prediction has no class labels or confidence values");
                         return Task::none();
                     }
@@ -4592,7 +4593,7 @@ impl State {
                         picture.name(),
                         [
                             snapshot.operation.terminal.completed as f64,
-                            snapshot.labels.len() as f64,
+                            image.labels.len() as f64,
                             0.0,
                             0.0,
                         ],

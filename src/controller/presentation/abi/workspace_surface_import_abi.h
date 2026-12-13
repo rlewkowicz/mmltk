@@ -8,7 +8,7 @@
 // assertion into the build-owned graphics artifact consumed by Firefox.
 // kAbiVersion changes only when layout or opcode meaning changes.
 namespace mmltk::controller::presentation::detail::workspace_surface_import {
-inline constexpr std::uint32_t kAbiVersion = 14U;
+inline constexpr std::uint32_t kAbiVersion = 15U;
 // The underlying type is the wire type: the Rust half of this record declares
 // `u32` fields, and the static assertions below are what keep the two frozen
 // layouts identical, so this may not shrink to fit its value set.
@@ -54,6 +54,9 @@ enum class Opcode : std::uint32_t {
  // Shell detached this device's arena. Existing reads settle normally;
  // native withdraws the arena and advertises a replacement independently.
  BindingRetired = 14U,
+ // The selected source was closed. Stride identifies the native source family,
+ // presentation_revision bounds its visible pictures. Drop retires the allocation.
+ WithdrawVisible = 15U,
 };
 // Why the shell produced no texture. These describe what happened in the shell,
 // not what the host should do about it.
@@ -160,7 +163,7 @@ static_assert(std::is_trivially_copyable_v<LayoutPacket>);
  const bool known = record.opcode == Opcode::Allocate || record.opcode == Opcode::Drop || record.opcode == Opcode::Ready || record.opcode == Opcode::Failed || record.opcode == Opcode::Available ||
                     record.opcode == Opcode::Presented || record.opcode == Opcode::Completed || record.opcode == Opcode::Retired || record.opcode == Opcode::Arena ||
                     record.opcode == Opcode::ArenaReady || record.opcode == Opcode::ReadSettled || record.opcode == Opcode::Acquired || record.opcode == Opcode::ReleaseSubmitted ||
-                    record.opcode == Opcode::BindingRetired;
+                    record.opcode == Opcode::BindingRetired || record.opcode == Opcode::WithdrawVisible;
  if (!known || record.abi_version != kAbiVersion || record.modifier != kModifierLinear || record.descriptors != descriptor_count(record.opcode) || (record.id_high == 0U && record.id_low == 0U)) {
   return false;
  }
@@ -189,6 +192,7 @@ static_assert(std::is_trivially_copyable_v<LayoutPacket>);
   case Opcode::Acquired:
   case Opcode::ReleaseSubmitted:
    return record.offset != 0U && record.width == 0U && record.height == 0U && record.code == 0U && (record.stride != 0U || record.size != 0U) && record.presentation_revision != 0U;
+  case Opcode::WithdrawVisible: return record.width == 0U && record.height == 0U && record.size == 0U && record.code == 0U && record.stride != 0U && record.presentation_revision != 0U;
   case Opcode::Drop:
   case Opcode::Retired:
   case Opcode::BindingRetired: return empty_extent && record.modifier == kModifierLinear && record.code == 0U && record.presentation_revision == 0U;

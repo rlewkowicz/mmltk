@@ -33,6 +33,15 @@ impl Binding {
         }
     }
 
+    pub(crate) fn for_drawn_annotation(&self, epoch: Option<u64>) -> Self {
+        let mut bound = self.clone();
+        if self.source == Some(PresentationSourceKind::Annotation) {
+            bound.source = epoch.map(|_| PresentationSourceKind::Annotation);
+            bound.document_epoch = epoch.unwrap_or(0);
+        }
+        bound
+    }
+
     pub fn send(&self, mut mouse: WorkspaceMouse) {
         let Some(source) = self.source else { return };
         mouse.source = source;

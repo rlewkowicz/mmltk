@@ -53,12 +53,11 @@ private:
  };
 }
 [[nodiscard]] ExploreSystem::event_type ready_explore_event() {
- return ExploreChanged{ExploreSnapshot{
+ return ExploreChanged{control::ExploreSnapshot{
   .revision = 7U,
   .ready = true,
   .dataset = {.image_count = 3U, .slot_count = 3U, .image_width = 80U, .image_height = 45U},
   .viewport = {.extent = {80U, 40U}, .columns = 2U},
-  .frame = visual_frame({PresentationSourceKind::Explore, 1U}, {80U, 40U}, 4U),
  }};
 }
 class ExploreRouteHarness final {
@@ -163,7 +162,7 @@ TEST_CASE("shell keeps Explore ready when warm publishes an isolated Upscale fai
  const auto* unchanged = std::get_if<ExploreChanged>(&route.ready());
  REQUIRE(unchanged != nullptr);
  CHECK(unchanged->snapshot.ready);
- CHECK(unchanged->snapshot.frame.valid());
+ CHECK(unchanged->snapshot.dataset.image_count == 3U);
  CHECK(upscale_failures.load(std::memory_order_acquire) == 1U);
  failed.get();
  settled.get();

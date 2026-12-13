@@ -389,9 +389,8 @@ pub(crate) fn inspected_products(model: &crate::view_model::ApplicationModel) ->
         && let Some((shown, image)) =
             surface::retained_surface().and_then(surface::drawable_annotation)
         && let Some(frame) = shown.frame
-        && surface::annotation_draw_matches(&state.frame, Some(image.metadata.assistrevision))
-        && image.metadata.frame == state.frame
-        && frame.content_sequence == state.frame.revision
+        && surface::annotation_draw_matches(&image.metadata.frame, Some(image.metadata.assistrevision))
+        && frame.matches_content(&image.metadata.frame)
         && workspace == Some(frame)
         && image.metadata.diagnostics.as_ref().is_some_and(|facts| {
             facts.documentepoch == epoch
@@ -408,7 +407,7 @@ pub(crate) fn inspected_products(model: &crate::view_model::ApplicationModel) ->
         set(
             &annotation,
             "source",
-            state.frame.revision.to_string().into(),
+            image.metadata.frame.revision.to_string().into(),
         );
         set(
             &annotation,
@@ -445,7 +444,7 @@ fn inspected_gallery_slot(
     draw: &AtlasDraw,
     explore: &crate::generated::ExploreSnapshot,
 ) -> Option<(u32, Rectangle)> {
-    if draw.snapshot.frame != explore.frame
+    if draw.snapshot.frame != crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>()?.frame
         || draw.snapshot.dataset.identity != explore.dataset.identity
         || draw.snapshot.viewport != explore.viewport
     {
@@ -476,9 +475,9 @@ fn inspected_detail_selection(
     {
         return None;
     }
-    let completed_basic = detail.input_document() == &explore.document
+    let completed_basic = model.requested_upscale.as_ref().is_some_and(|request| &request.document == detail.input_document() && &request.source == detail.input_frame())
         && model.current_upscale().is_some_and(|upscale| {
-            upscale.kernel == UpscaleKernel::Default && &upscale.frame == detail.frame()
+            upscale.kernel == UpscaleKernel::Default && surface::metadata::paired::<crate::generated::UpscaleImageMetadata>(frame).is_some_and(|derived| &derived.frame == detail.frame())
         })
         && model.upscale_kernel_for_draw(detail.input_frame(), detail.input_document(), drawn)
             == Some(UpscaleKernel::Default);
@@ -778,9 +777,7 @@ impl Requests {
         ) {
             return;
         }
-        let Some(annotation) = model.annotation.snapshot.as_ref() else {
-            return;
-        };
+        let Some(annotation) = crate::presentation_surface::metadata::offered::<crate::generated::AnnotationImageMetadata>() else { return; };
         let Some(sampleable) = sampleable_presentation(
             frame,
             crate::generated::PresentationSourceKind::Annotation,

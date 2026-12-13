@@ -25,9 +25,20 @@ struct VisualFrame final {
  bool operator==(const VisualFrame&) const = default;
  [[nodiscard]] constexpr bool valid() const noexcept { return source.valid() && extent.valid() && revision != 0U; }
 };
+// Native wake for an installed or withdrawn product. The reader owns the observation.
+struct VisualSourceChanged final {};
 struct VisualSourceObservation final {
  VisualFrame frame{};
  std::uint64_t snapshot_revision = 0U;
+ // Source-owned product revision through which a completed unload invalidated pixels.
+ std::uint64_t withdrawn_through = 0U;
+ VisualFrame input{};
+ [[nodiscard]] bool affected_by(PresentationSourceIdentity source, std::uint64_t through) const noexcept {
+  const auto retired = [&](const VisualFrame& product) {
+   return product.source == source && product.revision != 0U && product.revision <= through;
+  };
+  return retired(frame) || retired(input);
+ }
  bool operator==(const VisualSourceObservation&) const = default;
  [[nodiscard]] constexpr bool valid() const noexcept { return frame.valid() && snapshot_revision != 0U; }
 };

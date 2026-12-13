@@ -427,11 +427,11 @@ mod tests {
     #[test]
     fn export_events_preserve_visual_state_and_survive_delayed_snapshots_and_replies() {
         use crate::generated::{ExploreExportChanged, ExploreExportStatus};
-        let mut model = bootstrapped();
-        let original = explore_snapshot();
-        model
-            .install_explore_snapshot(original.clone(), true)
-            .unwrap();
+        crate::presentation_surface::reset_test_releases();
+        let (mut model, publication) = crate::view_model::test_support::explore_presentation();
+        let original = model.explore.snapshot.clone().unwrap();
+        let physical = crate::view_model::test_support::current_explore_frame;
+        let before_frame = crate::presentation_surface::metadata::product(publication).unwrap();
         let mut progress = original.datasetexport.clone();
         progress.revision += 2;
         progress.status = ExploreExportStatus::Running;
@@ -445,7 +445,7 @@ mod tests {
         ));
         let installed = model.explore.snapshot.as_ref().unwrap();
         assert_eq!(installed.revision, original.revision);
-        assert_eq!(installed.frame, original.frame);
+        assert_eq!(physical().as_ref(), Some(&before_frame));
         assert_eq!(installed.datasetexport, progress);
 
         model
@@ -623,7 +623,6 @@ mod tests {
         snapshot.ready = true;
         snapshot.order.matchingcount = 1;
         snapshot.failure = "replacement failed".into();
-        snapshot.frame = visual_frame(PresentationSourceKind::Explore, 1);
         model.reduce_event(ApplicationEvent::ExploreExploreFailed(
             crate::generated::ExploreFailed {
                 snapshot,
@@ -649,11 +648,13 @@ mod tests {
         explore.mode = crate::generated::ExploreMode::Detail;
         explore.selectedimage = Some(0);
         explore.ready = true;
-        explore.frame =
-            super::super::test_support::visual_frame(PresentationSourceKind::Explore, 1);
+        explore.dataset.identity = 1;
+        let image = crate::generated::ExploreImageMetadata::fixture(&explore, visual_frame(PresentationSourceKind::Explore, 1));
+        crate::presentation_surface::reset_test_releases();
+        super::super::test_support::draw_surface(super::super::test_support::offer_explore(&image, 1));
         let first = crate::generated::UpscaleRequest {
-            source: explore.frame.clone(),
-            document: explore.document.clone(),
+            source: image.frame.clone(),
+            document: image.document.clone(),
             kernel: crate::generated::UpscaleKernel::Default,
         };
         let second = crate::generated::UpscaleRequest {
@@ -692,12 +693,8 @@ mod tests {
         snapshot.revision += 1;
         snapshot.ready = true;
         snapshot.kernel = second.kernel;
-        snapshot.input = second.source.clone();
-        snapshot.frame =
-            super::super::test_support::visual_frame(PresentationSourceKind::Upscale, 2);
         snapshot.methods[1].available = true;
         snapshot.methods[1].completed = Some(second.clone());
-        snapshot.methods[1].frame = snapshot.frame.clone();
         model.reduce_event(ApplicationEvent::UpscaleUpscaleChanged(
             crate::generated::UpscaleChanged { snapshot },
         ));
@@ -774,6 +771,10 @@ mod tests {
     #[test]
     fn no_dataset_toggle_changes_only_from_the_authoritative_reply() {
         let mut model = bootstrapped();
+        crate::presentation_surface::reset_test_releases();
+        let physical = crate::view_model::test_support::current_explore_frame;
+        let before_frame = physical();
+        assert!(before_frame.is_none());
         let before = model.explore.snapshot.clone().unwrap();
         assert!(!before.ready);
         let correlation = model
@@ -792,7 +793,7 @@ mod tests {
         );
         let installed = model.explore.snapshot.as_ref().unwrap();
         assert_eq!(installed, &returned);
-        assert_eq!(installed.frame, before.frame);
+        assert_eq!(physical(), before_frame);
         assert_eq!(installed.augmentation.seed, before.augmentation.seed);
         assert!(!installed.ready);
     }

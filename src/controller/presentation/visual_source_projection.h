@@ -21,6 +21,7 @@ struct VisualSourceProjection final {
    return mmltk::frameworks::reflection::project_record<Image>(snapshot);
  }
  static constexpr auto kind = Kind;
+ static constexpr PresentationSourceIdentity identity{Kind, 1U};
  static constexpr auto frame = Frame;
  static constexpr auto revision = Revision;
  [[nodiscard]] static consteval bool valid() {
@@ -39,6 +40,7 @@ struct VisualSourceProjection final {
   static_assert(valid(), "invalid visual snapshot projection");
   VisualSourceObservation result;
   relation::Project(snapshot, result);
+  if constexpr (requires { { snapshot.input } -> std::same_as<const VisualFrame&>; }) result.input = snapshot.input;
   return result;
  }
 };

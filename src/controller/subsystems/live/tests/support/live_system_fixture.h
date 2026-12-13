@@ -42,7 +42,7 @@ public:
      : captures_(std::move(captures)), token_changed_(std::move(token_changed)) {}
  void SetOutputAvailableSink(std::function<void()> sink) override { ready_ = std::move(sink); }
  bool EnqueueCapture(const mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, std::uintptr_t, mmltk::backend::media::live::LiveCompositeOutputLease&,
-  mmltk::backend::media::live::LiveAnalysisProduct& analysis, const std::stop_token stop) override {
+  mmltk::backend::media::live::LiveAnalysisProduct& analysis, const std::stop_token stop, bool) override {
   if (!first_stop_)
    first_stop_ = stop;
   else if (*first_stop_ != stop && token_changed_)

@@ -816,7 +816,7 @@ pub(super) fn displayed_detail(
         == snapshot
             .selectedimage
             .map(|image| (snapshot.dataset.identity, image))
-        && content.input_frame() == &snapshot.frame)
+        && content.input_frame() == &crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>()?.frame)
         .then_some((shown, content))
 }
 
@@ -825,20 +825,27 @@ pub(super) fn fully_drawn_gallery(
     snapshot: &crate::generated::ExploreSnapshot,
     drawn: Option<(u64, u64)>,
 ) -> Option<SampleablePresentation> {
+    let frame = frame?;
+    let image = crate::presentation_surface::metadata::paired::<crate::generated::ExploreImageMetadata>(frame)?;
     if !snapshot.ready
         || snapshot.busy
         || snapshot.mode != crate::generated::ExploreMode::Gallery
-        || snapshot.gallery.generation == 0
-        || snapshot.gallery.slots.is_empty()
-        || snapshot.gallery.slots.len() != snapshot.order.visibleindices.len()
-        || snapshot.gallery.slots.iter().any(|ready| !*ready)
+        || image.mode != snapshot.mode
+        || image.dataset.identity != snapshot.dataset.identity
+        || image.viewport != snapshot.viewport
+        || image.gallery != snapshot.gallery
+        || image.order != snapshot.order
+        || image.gallery.generation == 0
+        || image.gallery.slots.is_empty()
+        || image.gallery.slots.len() != image.order.visibleindices.len()
+        || image.gallery.slots.iter().any(|ready| !*ready)
     {
         return None;
     }
     let sampleable = sampleable_presentation(
-        frame,
+        Some(frame),
         crate::generated::PresentationSourceKind::Explore,
-        snapshot.frame.revision,
+        image.frame.revision,
     )?;
     (drawn == Some((sampleable.presentation_revision, sampleable.source_revision)))
         .then_some(sampleable)

@@ -12,10 +12,9 @@ use crate::{
 #[path = "mmltk_workspace_channel.rs"]
 mod mmltk_workspace_channel;
 
-/// The reserved texture label prefix. A page names an allocation the host
-/// admitted by creating an ordinary texture labelled with this prefix and the
-/// allocation identifier; stock WebGPU offers no other way to name one.
-const MMLTK_WORKSPACE_LABEL_PREFIX: &str = "mmltk-surface-v4/";
+#[path = "mmltk_workspace_texture_claim.rs"]
+mod texture_claim;
+use texture_claim::{PageSlotClaim, TextureClaim};
 
 use nsstring::{nsACString, nsCString};
 
@@ -1695,12 +1694,15 @@ extern "C" {
     fn wgpu_parent_workspace_source_requested(parent: WebGPUParentPtr, source_high: u64, source_low: u64);
     fn wgpu_parent_workspace_request_ready(parent: WebGPUParentPtr, device: id::DeviceId, generation: u64,
         high: u64, low: u64, width: u32, height: u32);
-    fn wgpu_parent_external_texture_import_ready(
+    fn wgpu_parent_external_texture_arena_changed(
         parent: WebGPUParentPtr,
         device_id: id::DeviceId,
         generation: u64,
         surface_id_high: u64,
         surface_id_low: u64,
+        source_session: u64,
+        through_revision: u64,
+        retiring: bool,
     );
     fn wgpu_parent_external_texture_source_get_external_texture_descriptor<'a>(
         parent: WebGPUParentPtr,
@@ -1970,6 +1972,7 @@ struct MmltkWorkspaceArena {
     queue_family: u32,
     queue_gate: Arc<Mutex<()>>,
     ready: AtomicBool,
+    retiring: AtomicBool,
     closed: AtomicBool,
     extent: vk::Extent3D,
     layout: mmltk_workspace_channel::Record,
@@ -1985,10 +1988,11 @@ struct MmltkWorkspaceMirror {
 
 impl MmltkWorkspaceArena {
     fn retire_binding(&self) {
-        self.texture_id.lock().unwrap().take();
-        if !self.closed.swap(true, Ordering::AcqRel) {
-            self.channel.retire_binding(self.surface_id);
-        }
+        let mut destination = self.texture_id.lock().unwrap();
+        let notify = !self.closed.swap(true, Ordering::AcqRel);
+        destination.take();
+        drop(destination);
+        if notify { self.channel.retire_binding(self.surface_id); }
     }
 }
 
@@ -2053,8 +2057,8 @@ fn valid_mmltk_workspace_eventfd(fd: RawFd) -> bool {
     flags >= 0 && flags & libc::O_NONBLOCK != 0
 }
 
-const MMLTK_WORKSPACE_LAYER_COUNT: usize = 1;
-const MMLTK_WORKSPACE_MAILBOX_SLOTS: usize = 2;
+const MMLTK_WORKSPACE_LAYER_COUNT: usize = texture_claim::LAYERS as usize;
+const MMLTK_WORKSPACE_MAILBOX_SLOTS: usize = texture_claim::SLOTS as usize;
 const MMLTK_WORKSPACE_MAILBOX_COUNT: usize =
     MMLTK_WORKSPACE_LAYER_COUNT * MMLTK_WORKSPACE_MAILBOX_SLOTS;
 
@@ -2119,6 +2123,11 @@ impl MmltkWorkspaceFrameIdentity {
             })
     }
 
+    fn texture_claim(self, id: mmltk_workspace_channel::SurfaceId, slot: u32) -> TextureClaim {
+        TextureClaim { allocation: (id.high, id.low), layer: self.layer, slot,
+            session: self.session, sequence: self.sequence, publication: self.presentation_revision }
+    }
+
     fn copy_index(self, slot: u32) -> Option<usize> {
         (slot < MMLTK_WORKSPACE_MAILBOX_SLOTS as u32)
             .then_some(self.layer as usize * MMLTK_WORKSPACE_MAILBOX_SLOTS + slot as usize)
@@ -2145,9 +2154,15 @@ struct MmltkWorkspacePhysicalReceipt {
     mailbox: Option<(u32, MmltkWorkspaceMailboxReceipt)>,
 }
 
+struct MmltkWorkspacePageSlot {
+    receipt: MmltkWorkspaceMailboxReceipt,
+    backing: mmltk_workspace_channel::SurfaceId,
+    claim: PageSlotClaim,
+}
+
 #[derive(Default)]
 struct MmltkWorkspaceMailboxes {
-    occupied: [[Option<MmltkWorkspaceMailboxReceipt>; MMLTK_WORKSPACE_MAILBOX_SLOTS];
+    occupied: [[Option<MmltkWorkspacePageSlot>; MMLTK_WORKSPACE_MAILBOX_SLOTS];
         MMLTK_WORKSPACE_LAYER_COUNT],
     next: [usize; MMLTK_WORKSPACE_LAYER_COUNT],
     latest_presented_revision: [u64; MMLTK_WORKSPACE_LAYER_COUNT],
@@ -2155,6 +2170,27 @@ struct MmltkWorkspaceMailboxes {
 }
 
 impl MmltkWorkspaceMailboxes {
+    fn reserve_texture(&mut self, requested: TextureClaim, destination_claimed: bool, closed: bool) -> bool {
+        let Some(slot) = self.occupied.get_mut(requested.layer as usize)
+            .and_then(|layer| layer.get_mut(requested.slot as usize)).and_then(Option::as_mut) else { return false; };
+        let occupant = slot.receipt.identity.texture_claim(slot.backing, requested.slot);
+        slot.claim.reserve(requested, occupant, destination_claimed, closed)
+    }
+
+    fn cancel_import(&mut self, requested: TextureClaim) {
+        if let Some(slot) = self.occupied.get_mut(requested.layer as usize)
+            .and_then(|layer| layer.get_mut(requested.slot as usize)).and_then(Option::as_mut) {
+            if slot.receipt.identity.texture_claim(slot.backing, requested.slot) == requested {
+                slot.claim.cancel_import();
+            }
+        }
+    }
+
+    fn release_page(&mut self, identity: MmltkWorkspaceFrameIdentity, slot: u32) -> bool {
+        self.occupied.get_mut(identity.layer as usize).and_then(|layer| layer.get_mut(slot as usize))
+            .and_then(Option::as_mut).is_some_and(|page| page.receipt.identity == identity && page.claim.release())
+    }
+
     fn already_presented(&self, identity: MmltkWorkspaceFrameIdentity) -> bool {
         identity.presentation_revision <= self.latest_presented_revision[identity.layer as usize]
     }
@@ -2171,14 +2207,14 @@ impl MmltkWorkspaceMailboxes {
             .map(|slot| slot as u32)
     }
 
-    fn occupy(&mut self, receipt: MmltkWorkspaceMailboxReceipt, slot: u32) -> bool {
+    fn occupy(&mut self, receipt: MmltkWorkspaceMailboxReceipt, slot: u32, backing: mmltk_workspace_channel::SurfaceId) -> bool {
         let identity = receipt.identity;
         let layer = identity.layer as usize;
         let slot = slot as usize;
         if self.already_presented(identity) || self.occupied[layer][slot].is_some() {
             return false;
         }
-        self.occupied[layer][slot] = Some(receipt);
+        self.occupied[layer][slot] = Some(MmltkWorkspacePageSlot { receipt, backing, claim: PageSlotClaim::Available });
         // Transfer retries can arrive after a page release. Publication revisions
         // remain monotonic for this surface even when no slot is occupied.
         self.latest_presented_revision[layer] = identity.presentation_revision;
@@ -2191,10 +2227,10 @@ impl MmltkWorkspaceMailboxes {
             return None;
         }
         let occupied = &mut self.occupied[identity.layer as usize][slot as usize];
-        if occupied.as_ref().map(|receipt| receipt.identity) != Some(identity) {
+        if occupied.as_ref().map(|page| page.receipt.identity) != Some(identity) {
             return None;
         }
-        occupied.take()
+        occupied.take().map(|page| page.receipt)
     }
 
     fn note_capacity_exhausted(&mut self, identity: MmltkWorkspaceFrameIdentity) -> bool {
@@ -2216,8 +2252,8 @@ impl MmltkWorkspaceMailboxes {
     fn drain(&mut self, mut release: impl FnMut(MmltkWorkspaceFrameIdentity, u32)) {
         for (layer, slots) in self.occupied.iter_mut().enumerate() {
             for (slot, occupied) in slots.iter_mut().enumerate() {
-                if let Some(receipt) = occupied.take() {
-                    let identity = receipt.identity;
+                if let Some(page) = occupied.take() {
+                    let identity = page.receipt.identity;
                     debug_assert_eq!(identity.layer as usize, layer);
                     release(identity, slot as u32);
                 }
@@ -2580,7 +2616,7 @@ fn submit_mmltk_workspace_transfer(
     let snapshot = snapshot.ok_or(vk::Result::ERROR_UNKNOWN)?;
     let arena = entry.arena.clone();
     let mut mailboxes = arena.mailboxes.lock().unwrap();
-    if arena.closed.load(Ordering::Acquire) || !arena.binding.active.load(Ordering::Acquire) || identity.is_none()
+    if arena.retiring.load(Ordering::Acquire) || arena.closed.load(Ordering::Acquire) || !arena.binding.active.load(Ordering::Acquire) || identity.is_none()
         || identity.is_some_and(|identity| mailboxes.already_presented(identity))
         || snapshot.content_width == 0 || snapshot.content_height == 0
         || snapshot.content_width > entry.blit.extent.width || snapshot.content_height > entry.blit.extent.height
@@ -2701,7 +2737,8 @@ fn submit_mmltk_workspace_transfer(
     }
     settle_mmltk_workspace_cursor(&mut entry.next_transfer_sequence,
         Some((submitted.ready(), submitted.copied_slot())), (!direct).then_some(slot as usize), false)?;
-    if !mailboxes.occupy(receipt, slot) {
+    let backing = if direct { entry.surface_id } else { arena.surface_id };
+    if !mailboxes.occupy(receipt, slot, backing) {
         return Err(vk::Result::ERROR_UNKNOWN);
     }
     entry.arena.channel.send_mailbox_presented(
@@ -2889,10 +2926,10 @@ impl MmltkWorkspaceDispatcherShared {
         identity: MmltkWorkspaceFrameIdentity, slot: u32) {
         let arenas = self.arenas.lock().unwrap();
         let Some(arena) = arenas.get(&surface_id) else { return; };
-        let mailboxes = arena.mailboxes.lock().unwrap();
-        let Some(index) = identity.copy_index(slot) else { return; };
-        if !mailboxes.occupied[identity.layer as usize][index % MMLTK_WORKSPACE_MAILBOX_SLOTS]
-            .is_some_and(|receipt| receipt.identity == identity) { return; }
+        // The page's release can precede the stable-state WebGPU create
+        // flush. End claim admission now; the dispatcher still owns the
+        // occupied slot and its Vulkan/native release work.
+        if !arena.mailboxes.lock().unwrap().release_page(identity, slot) { return; }
         self.enqueue(MmltkWorkspaceDispatcherCommand::ReleaseSlot { surface_id, identity, slot });
     }
 }
@@ -3187,8 +3224,8 @@ fn run_mmltk_workspace_dispatcher(shared: Arc<MmltkWorkspaceDispatcherShared>) {
                                 arena.ready.store(true, Ordering::Release);
                                 arenas.insert(arena.surface_id, arena.clone());
                                 mmltk_workspace_channel::trace_state("registry_inserted", arena.surface_id, "dispatcher_owned", || false);
-                                unsafe { wgpu_parent_external_texture_import_ready(shared.owner, arena.device_id, arena.binding.generation,
-                                    arena.surface_id.high, arena.surface_id.low) };
+                                unsafe { wgpu_parent_external_texture_arena_changed(shared.owner, arena.device_id, arena.binding.generation,
+                                    arena.surface_id.high, arena.surface_id.low, 0, 0, false) };
                                 mmltk_workspace_channel::trace_state("import_ready_emitted", arena.surface_id, "layout_negotiated", || false);
                                 shared.channel.send_arena_ready(arena.surface_id, arena.layout);
                                 if !arena.binding.active.load(Ordering::Acquire) {
@@ -3295,8 +3332,8 @@ fn run_mmltk_workspace_dispatcher(shared: Arc<MmltkWorkspaceDispatcherShared>) {
                                     release_mmltk_workspace_mailbox(&shared, &mut entries, surface_id, identity, slot);
                                     shared.channel.send_mailbox_completed(surface_id, identity.layer, slot,
                                         identity.session, identity.sequence, identity.presentation_revision);
-                                    unsafe { wgpu_parent_external_texture_import_ready(shared.owner, arena.device_id, arena.binding.generation,
-                                        surface_id.high, surface_id.low) };
+                                    unsafe { wgpu_parent_external_texture_arena_changed(shared.owner, arena.device_id, arena.binding.generation,
+                                        surface_id.high, surface_id.low, 0, 0, false) };
                                     if mailboxes.take_retry_after_release(identity) {
                                         shared.channel.send_mailbox_available(surface_id, identity.layer, slot,
                                             identity.session, identity.sequence, identity.presentation_revision);
@@ -3378,8 +3415,33 @@ fn run_mmltk_workspace_dispatcher(shared: Arc<MmltkWorkspaceDispatcherShared>) {
                         entry.surface_id, edges, snapshot
                     ));
                 }
-                unsafe { wgpu_parent_external_texture_import_ready(shared.owner, entry.device_id, entry.arena.binding.generation,
-                    entry.arena.surface_id.high, entry.arena.surface_id.low) };
+                unsafe { wgpu_parent_external_texture_arena_changed(shared.owner, entry.device_id, entry.arena.binding.generation,
+                    entry.arena.surface_id.high, entry.arena.surface_id.low, 0, 0, false) };
+            }
+        }
+        for (id, source, through) in shared.channel.take_visible_withdrawals() {
+            if let Some(arena) = arenas.get(&id) {
+                unsafe { wgpu_parent_external_texture_arena_changed(shared.owner, arena.device_id, arena.binding.generation,
+                    id.high, id.low, source, through, false) };
+            }
+        }
+        for id in shared.channel.withdrawn_arenas() {
+            if let Some(arena) = arenas.get(&id) {
+                if !arena.retiring.swap(true, Ordering::AcqRel) {
+                    unsafe { wgpu_parent_external_texture_arena_changed(shared.owner, arena.device_id, arena.binding.generation,
+                        id.high, id.low, 0, 0, true) };
+                }
+            }
+            let disposable = arenas.get(&id).is_some_and(|arena|
+                (arena.storage.is_none() || arena.texture_id.lock().unwrap().is_none()) &&
+                arena.mailboxes.lock().unwrap().occupied.iter().flatten().all(Option::is_none));
+            if disposable {
+                if let Some(arena) = arenas.remove(&id) {
+                    arena.closed.store(true, Ordering::Release);
+                    if matches!(shared.channel.release_live(id), mmltk_workspace_channel::LiveRelease::Withdrawn) {
+                        completed_retirements.push(id);
+                    }
+                }
             }
         }
         // Graphics readiness and capacity edges drive publication independently
@@ -3397,19 +3459,6 @@ fn run_mmltk_workspace_dispatcher(shared: Arc<MmltkWorkspaceDispatcherShared>) {
                 if submit_mmltk_workspace_transfer(&shared, entry, Some(snapshot)).is_err() {
                     shared.channel.fail();
                     break;
-                }
-            }
-        }
-        for id in shared.channel.withdrawn_arenas() {
-            let disposable = arenas.get(&id).is_some_and(|arena|
-                (arena.storage.is_none() || arena.texture_id.lock().unwrap().is_none()) &&
-                arena.mailboxes.lock().unwrap().occupied.iter().flatten().all(Option::is_none));
-            if disposable {
-                if let Some(arena) = arenas.remove(&id) {
-                    arena.closed.store(true, Ordering::Release);
-                    if matches!(shared.channel.release_live(id), mmltk_workspace_channel::LiveRelease::Withdrawn) {
-                        completed_retirements.push(id);
-                    }
                 }
             }
         }
@@ -3628,6 +3677,7 @@ mod mmltk_workspace_transition_tests {
             ..r1
         };
         let mut mailboxes = MmltkWorkspaceMailboxes::default();
+        let backing = mmltk_workspace_channel::SurfaceId { high: 1, low: 2 };
         let receipt = |identity: MmltkWorkspaceFrameIdentity| MmltkWorkspaceMailboxReceipt {
             identity,
             pixels: Some(MmltkWorkspacePixelReceipt {
@@ -3650,10 +3700,10 @@ mod mmltk_workspace_transition_tests {
             }),
         };
         assert_eq!(mailboxes.writable_slot(r1), Some(0));
-        assert!(mailboxes.occupy(receipt(r1), 0));
+        assert!(mailboxes.occupy(receipt(r1), 0, backing));
         assert_eq!(mailboxes.writable_slot(r1), None);
         assert_eq!(mailboxes.writable_slot(r2), Some(1));
-        assert!(mailboxes.occupy(receipt(r2), 1));
+        assert!(mailboxes.occupy(receipt(r2), 1, backing));
         assert_eq!(mailboxes.writable_slot(r3), None);
         assert!(!mailboxes.note_capacity_exhausted(r2));
         assert!(mailboxes.release(r2, 0).is_none());
@@ -3666,7 +3716,7 @@ mod mmltk_workspace_transition_tests {
         assert_eq!(released.copy_index, 2);
         assert!(!mailboxes.take_retry_after_release(r1));
         assert_eq!(mailboxes.writable_slot(r1), None);
-        assert!(!mailboxes.occupy(receipt(r1), 0));
+        assert!(!mailboxes.occupy(receipt(r1), 0, backing));
         assert!(!mailboxes.note_capacity_exhausted(r1));
         assert_eq!(mailboxes.writable_slot(r3), Some(0));
         assert!(mailboxes.note_capacity_exhausted(r3));
@@ -3674,7 +3724,7 @@ mod mmltk_workspace_transition_tests {
         assert!(mailboxes.release(r2, 1).is_some());
         assert!(mailboxes.take_retry_after_release(r2));
         assert!(!mailboxes.take_retry_after_release(r2));
-        assert!(mailboxes.occupy(receipt(r3), 0));
+        assert!(mailboxes.occupy(receipt(r3), 0, backing));
         assert!(mailboxes.release(r3, 0).is_some());
         assert_eq!(mailboxes.writable_slot(r3), None);
     }
@@ -3682,10 +3732,11 @@ mod mmltk_workspace_transition_tests {
     #[test]
     fn failed_optional_work_preserves_mailbox_progress_and_later_receipts() {
         let mut mailboxes = MmltkWorkspaceMailboxes::default();
+        let backing = mmltk_workspace_channel::SurfaceId { high: 1, low: 2 };
         let failed = frame(1, 1, 0, 11, 21);
         let identity = failed.identity().unwrap();
         let slot = mailboxes.writable_slot(identity).unwrap();
-        assert!(mailboxes.occupy(MmltkWorkspaceMailboxReceipt { identity, pixels: None }, slot));
+        assert!(mailboxes.occupy(MmltkWorkspaceMailboxReceipt { identity, pixels: None }, slot, backing));
         // An unrelated physical slot remains available before this one releases.
         let overlapping = frame(2, 3, 0, 11, 22).identity().unwrap();
         assert_ne!(mailboxes.writable_slot(overlapping), Some(slot));
@@ -3702,7 +3753,7 @@ mod mmltk_workspace_transition_tests {
         };
         assert!(mailboxes.occupy(MmltkWorkspaceMailboxReceipt {
             identity: recovered_identity, pixels: Some(receipt),
-        }, slot));
+        }, slot, backing));
         assert!(mailboxes.release(identity, slot).is_none());
         assert_eq!(mailboxes.release(recovered_identity, slot).unwrap().pixels.unwrap().release, 6);
         mailboxes.drain(|_, _| panic!("released products must not be drained again"));
@@ -4390,21 +4441,6 @@ impl Drop for MmltkWorkspaceBlit {
 }
 
 impl Global {
-    /// Reads the identifier out of a reserved texture label. The label is the
-    /// only page-visible way to name an allocation the host admitted, because
-    /// stock WebGPU cannot name a foreign texture. Admission itself is checked
-    /// against the host channel, not against the label.
-    fn parse_mmltk_workspace_label(
-        &self,
-        desc: &wgc::resource::TextureDescriptor,
-    ) -> Option<mmltk_workspace_channel::SurfaceId> {
-        mmltk_workspace_channel::SurfaceId::parse(
-            desc.label
-                .as_deref()?
-                .strip_prefix(MMLTK_WORKSPACE_LABEL_PREFIX)?,
-        )
-    }
-
     /// Gives the page its own texture for the allocation the host described
     /// under `id`, and starts the watch that keeps it current.
     ///
@@ -4442,7 +4478,7 @@ impl Global {
             device_id, texture_id: Mutex::new(None), surface_id: id,
             destination: storage.as_ref().map_or(vk::Image::null(), |storage| storage.image), storage,
             initial_source: Mutex::new(Some(initial_source)), device: device.clone(), queue: hal.raw_queue(),
-            queue_family: hal.queue_family_index(), queue_gate: hal.queue_operation_gate(), ready: AtomicBool::new(false), closed: AtomicBool::new(false),
+            queue_family: hal.queue_family_index(), queue_gate: hal.queue_operation_gate(), ready: AtomicBool::new(false), retiring: AtomicBool::new(false), closed: AtomicBool::new(false),
             extent, layout, mailboxes: Mutex::new(MmltkWorkspaceMailboxes::default()),
         });
         shared.register_arena(arena);
@@ -4451,8 +4487,9 @@ impl Global {
 
     fn create_mmltk_workspace_texture(
         &self, device_id: id::DeviceId, texture_id: id::TextureId,
-        desc: &wgc::resource::TextureDescriptor, id: mmltk_workspace_channel::SurfaceId,
-    ) -> Result<(), MmltkWorkspaceImportError> {
+        desc: &wgc::resource::TextureDescriptor, claim: TextureClaim,
+    ) -> Result<bool, MmltkWorkspaceImportError> {
+        let id = mmltk_workspace_channel::SurfaceId { high: claim.allocation.0, low: claim.allocation.1 };
         let unsupported = || MmltkWorkspaceImportError::code(mmltk_workspace_channel::FAILED_UNSUPPORTED_DESCRIPTOR);
         let unavailable = || MmltkWorkspaceImportError::code(mmltk_workspace_channel::FAILED_NOT_ADMITTED);
         if desc.format != wgt::TextureFormat::Rgba8Unorm || desc.dimension != wgt::TextureDimension::D2
@@ -4461,56 +4498,67 @@ impl Global {
             return Err(unsupported());
         }
         let shared = &self.mmltk_workspace_dispatcher.get().ok_or_else(unavailable)?.shared;
-        let arena = shared.arenas.lock().unwrap().get(&id).cloned();
-        let Some(arena) = arena else {
-            let source = shared.entries.lock().unwrap().values().find(|entry|
-                    entry.surface_id == id && entry.device_id == device_id && entry.blit.direct)
-                    .map(|entry| {
-                        if mmltk_workspace_acceptance_trace_enabled() {
-                            entry.blit.trace_binding("page_texture_binding", &entry.arena, entry.surface_id,
-                                &entry.frame_signal, entry.physical_read.as_ref().map(|read| read.snapshot), Some(texture_id), true);
-                        }
-                        (entry.blit.storage.clone(), entry.arena.extent)
-                    }).ok_or_else(unavailable)?;
-            if desc.size.width != source.1.width || desc.size.height != source.1.height ||
-                desc.size.depth_or_array_layers != 1 { return Err(unsupported()); }
+        let destination_arena = shared.arenas.lock().unwrap().get(&id).cloned();
+        let direct = destination_arena.is_none();
+        let (arena, storage) = if let Some(arena) = destination_arena {
+            if arena.device_id != device_id || !arena.ready.load(Ordering::Acquire) { return Err(unsupported()); }
+            let Some(storage) = arena.storage.clone() else { return Ok(false); };
+            (arena, storage)
+        } else {
+            let entries = shared.entries.lock().unwrap();
+            let Some(source) = entries.values().find(|entry|
+                entry.surface_id == id && entry.device_id == device_id && entry.blit.direct) else { return Ok(false); };
+            (source.arena.clone(), source.blit.storage.clone())
+        };
+        let layers = if direct { 1 } else { MMLTK_WORKSPACE_MAILBOX_COUNT as u32 };
+        let shape_matches = desc.size.width == arena.extent.width && desc.size.height == arena.extent.height &&
+            desc.size.depth_or_array_layers == layers;
+        if !direct && !shape_matches { return Err(unsupported()); }
+
+        // Copy destinations have one owner across publications. Direct backings
+        // admit one import for this held publication. Both resolve ownership
+        // from the same occupied page slot, including during native retirement.
+        let mut destination = (!direct).then(|| arena.texture_id.lock().unwrap());
+        let claimed = destination.as_ref().is_some_and(|owner| owner.is_some());
+        if !arena.mailboxes.lock().unwrap().reserve_texture(claim, claimed, arena.closed.load(Ordering::Acquire)) {
+            return Ok(false);
+        }
+        if direct && mmltk_workspace_acceptance_trace_enabled() {
+            if let Some(entry) = shared.entries.lock().unwrap().values().find(|entry| entry.surface_id == id) {
+                entry.blit.trace_binding("page_texture_binding", &arena, id, &entry.frame_signal,
+                    entry.physical_read.as_ref().map(|read| read.snapshot), Some(texture_id), true);
+            }
+        }
+        let imported = (|| {
+            if !shape_matches { return Err(unsupported()); }
             let hal = unsafe { self.device_as_hal::<wgc::api::Vulkan>(device_id) }.ok_or_else(unavailable)?;
+            let usage = if direct { wgt::TextureUses::RESOURCE } else { wgt::TextureUses::COPY_DST | wgt::TextureUses::RESOURCE };
             let hal_desc = wgh::TextureDescriptor { label: None, size: desc.size, mip_level_count: 1, sample_count: 1,
                 dimension: wgt::TextureDimension::D2, format: wgt::TextureFormat::Rgba8Unorm,
-                usage: wgt::TextureUses::RESOURCE, memory_flags: wgh::MemoryFlags::empty(), view_formats: vec![] };
-            let storage = source.0;
+                usage, memory_flags: wgh::MemoryFlags::empty(), view_formats: vec![] };
             let mut texture = unsafe { hal.texture_from_raw(storage.image, &hal_desc,
                 Some(Box::new(move || drop(storage))), wgh::vulkan::TextureMemory::External) };
-            unsafe { texture.use_external_general_layout(); }
+            if direct { unsafe { texture.use_external_general_layout(); } }
             let (_, error) = unsafe { self.create_texture_from_hal(Box::new(texture), device_id, desc,
                 wgt::TextureUses::RESOURCE, Some(texture_id)) };
-            if mmltk_workspace_acceptance_trace_enabled() {
+            if direct && mmltk_workspace_acceptance_trace_enabled() {
                 mmltk_workspace_channel::write_diagnostic(|line| write!(line,
                     "{{\"event\":\"firefox.workspace.direct_texture_import\",\"source\":\"{}\",\"texture_id\":\"{:?}\",\"view_layers\":1,\"chosen_layout\":\"GENERAL\",\"outcome\":{}}}",
                     id, texture_id, error.is_none()));
             }
-            return if error.is_none() { Ok(()) } else { Err(unavailable()) };
-        };
-        if arena.device_id != device_id || !arena.ready.load(Ordering::Acquire)
-            || desc.size.width != arena.extent.width || desc.size.height != arena.extent.height
-            || desc.size.depth_or_array_layers != MMLTK_WORKSPACE_MAILBOX_COUNT as u32 {
-            return Err(unsupported());
+            error.map_or(Ok(()), |_| Err(unavailable()))
+        })();
+        if let Err(error) = imported {
+            arena.mailboxes.lock().unwrap().cancel_import(claim);
+            return Err(error);
         }
-        let storage = arena.storage.clone().ok_or_else(unavailable)?;
-        let hal = unsafe { self.device_as_hal::<wgc::api::Vulkan>(device_id) }.ok_or_else(unavailable)?;
-        let hal_desc = wgh::TextureDescriptor { label: None, size: desc.size, mip_level_count: 1, sample_count: 1,
-            dimension: wgt::TextureDimension::D2, format: wgt::TextureFormat::Rgba8Unorm,
-            usage: wgt::TextureUses::COPY_DST | wgt::TextureUses::RESOURCE,
-            memory_flags: wgh::MemoryFlags::empty(), view_formats: vec![] };
-        let texture = unsafe { hal.texture_from_raw(storage.image, &hal_desc,
-            Some(Box::new(move || drop(storage))), wgh::vulkan::TextureMemory::External) };
-        let (_, error) = unsafe { self.create_texture_from_hal(Box::new(texture), device_id, desc,
-            wgt::TextureUses::RESOURCE, Some(texture_id)) };
-        if error.is_some() { return Err(unavailable()); }
-        *arena.texture_id.lock().unwrap() = Some(texture_id);
-        self.mmltk_workspace_mirrors.lock().unwrap().insert(texture_id, MmltkWorkspaceMirror {
-            arena, dispatcher: shared.clone(), active: true });
-        Ok(())
+        if let Some(mut owner) = destination.take() {
+            *owner = Some(texture_id);
+            drop(owner);
+            self.mmltk_workspace_mirrors.lock().unwrap().insert(texture_id, MmltkWorkspaceMirror {
+                arena: arena.clone(), dispatcher: shared.clone(), active: true });
+        }
+        Ok(true)
     }
 
     fn create_mmltk_workspace_source(&self, hal: &wgh::vulkan::Device, device_id: id::DeviceId,
@@ -5379,9 +5427,21 @@ impl Global {
                     return;
                 }
 
-                if let Some(workspace_id) = self.parse_mmltk_workspace_label(&desc) {
-                    match self.create_mmltk_workspace_texture(device_id, id, &desc, workspace_id) {
-                        Ok(()) => {},
+                if let Some(label) = desc.label.as_deref().filter(|value| value.starts_with(texture_claim::PREFIX)) {
+                    let Ok(claim) = label.parse::<TextureClaim>() else {
+                        self.create_texture_error(device_id, Some(id), &desc);
+                        error_buf.init(ErrMsg { message: "invalid workspace texture claim".into(), r#type: ErrorType::Validation }, device_id);
+                        return;
+                    };
+                    let workspace_id = mmltk_workspace_channel::SurfaceId { high: claim.allocation.0, low: claim.allocation.1 };
+                    match self.create_mmltk_workspace_texture(device_id, id, &desc, claim) {
+                        Ok(true) => {},
+                        Ok(false) => {
+                            // A stale or duplicate page request owns no FD outcome.
+                            self.create_texture_error(device_id, Some(id), &desc);
+                            error_buf.init(ErrMsg { message: format!("workspace allocation {workspace_id} has no matching unclaimed texture").into(),
+                                r#type: ErrorType::Validation }, device_id);
+                        }
                         Err(error) => {
                             if mmltk_workspace_channel::workspace_diagnostics_enabled() {
                                 mmltk_workspace_channel::write_diagnostic(|line| write!(line,

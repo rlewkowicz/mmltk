@@ -572,7 +572,7 @@ mod route_tests {
             let mut app = installed_app();
             app.model = model;
             app.workspace.select(FeatureId::Explore);
-            let source = app.model.explore.snapshot.as_mut().unwrap();
+            let mut source = crate::view_model::test_support::offered_explore();
             source.frame.content.y = 120;
             source.frame.content.height = 240;
             source.frame.sourceextent.height = 240;
@@ -607,6 +607,7 @@ mod route_tests {
                 presentation_surface::metadata::encode_product(
                     crate::generated::ApplicationSystem::Upscale,
                     crate::generated::UpscaleImageMetadata {
+                        kernel: crate::generated::UpscaleKernel::Default,
                         frame: product,
                         preparedextent: original.frame.extent.clone(),
                         preparedcontent: original.frame.content.clone(),
@@ -616,7 +617,7 @@ mod route_tests {
                 ),
                 Some(presentation_surface::metadata::encode_product(
                     crate::generated::ApplicationSystem::Explore,
-                    crate::generated::ExploreImageMetadata::from(&original),
+                    original.clone(),
                 )),
             );
             presentation_surface::metadata::retire(input_frame);
@@ -653,7 +654,7 @@ mod route_tests {
                 }
             }
             let correlation = detail_correlation.expect("ordinary detail submission");
-            let mut accepted = original.clone();
+            let mut accepted = app.model.explore.snapshot.clone().unwrap();
             accepted.revision += 1;
             accepted.detail.showoriginaldimensions = true;
             if !lost_reply {
@@ -1313,7 +1314,6 @@ mod tests {
             };
             let source =
                 crate::view_model::test_support::visual_frame(PresentationSourceKind::Live, 1);
-            app.model.live_snapshot.as_mut().unwrap().frame = source.clone();
             let (sender, mut receiver) = Connection::test_channel();
             app.connection = Some(sender);
             drop(update(
@@ -1542,8 +1542,7 @@ mod tests {
         install_default_bootstrap(&mut app);
         let annotation = app.model.annotation.snapshot.as_mut().unwrap();
         annotation.ready = true;
-        annotation.frame =
-            crate::view_model::test_support::visual_frame(PresentationSourceKind::Annotation, 1);
+        crate::view_model::test_support::annotation_offer(annotation, 1);
         app.settings
             .state_mut()
             .edit(EditCadence::Debounced, |draft| {
@@ -1574,8 +1573,7 @@ mod tests {
         annotation.ready = true;
         annotation.ui.documentrevision = 1;
         annotation.inputdocumentepoch = 1;
-        annotation.frame =
-            crate::view_model::test_support::visual_frame(PresentationSourceKind::Annotation, 1);
+        crate::view_model::test_support::annotation_offer(annotation, 1);
         let (connection, mut capture) = Connection::test_channel();
         app.connection = Some(connection);
         super::surface_input_tests::annotation_pointer(&mut app, true);
@@ -1842,10 +1840,7 @@ mod tests {
                     let explore = app.model.explore.snapshot.as_mut().unwrap();
                     explore.ready = true;
                     explore.busy = false;
-                    explore.frame = crate::view_model::test_support::visual_frame(
-                        PresentationSourceKind::Explore,
-                        1,
-                    );
+
                     drop(app.on_workspace(crate::view::router::Message::Explore(
                         crate::view::explore::Message::Dataset(
                             crate::view::explore::dataset::Message::MinimumInstancesChanged(3),
@@ -1860,7 +1855,7 @@ mod tests {
                     assert!(!app.settings.state().update_in_flight());
                 }
                 3 => {
-                    app.select_presentation(crate::view_model::invalid_visual_frame());
+                    app.select_presentation(crate::generated::registered_presentation_source(PresentationSourceKind::Explore).unwrap());
                     assert_eq!(
                         app.model.pending_endpoint(1),
                         Some(crate::generated::ENDPOINT_Presentation_Select)
@@ -1886,6 +1881,10 @@ mod tests {
         install_default_bootstrap(&mut app);
         let (sender, _receiver) = Connection::test_channel();
         app.connection = Some(sender);
+        crate::presentation_surface::reset_test_releases();
+        let physical = crate::view_model::test_support::current_explore_frame;
+        let before_frame = physical();
+        assert!(before_frame.is_none());
         let before = app.model.explore.snapshot.clone().unwrap();
         assert!(!before.ready);
         assert!(app.model.explore_augmentation_update_available());
@@ -1900,7 +1899,7 @@ mod tests {
             Some(crate::generated::ENDPOINT_Explore_UpdateAugmentation)
         );
         let pending = app.model.explore.snapshot.as_ref().unwrap();
-        assert_eq!(pending.frame, before.frame);
+        assert_eq!(physical(), before_frame);
         assert_eq!(pending.augmentation, before.augmentation);
 
         drop(
@@ -1915,7 +1914,7 @@ mod tests {
             Some(crate::generated::ExploreAugmentationUpdate { enabled: false })
         );
         let still_pending = app.model.explore.snapshot.as_ref().unwrap();
-        assert_eq!(still_pending.frame, before.frame);
+        assert_eq!(physical(), before_frame);
         assert_eq!(still_pending.augmentation, before.augmentation);
     }
 

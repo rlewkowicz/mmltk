@@ -433,7 +433,6 @@ fn each_visible_workspace_owns_its_redraw_demand() {
     state.heldselection = 7;
     let mut held = live_image(state, 1, false);
     held.analyzed = true;
-    state.frame = held.frame.clone();
     state.heldframe = Some(held.frame.clone());
     let incumbent = live_surface(&held, 1);
     assert!(surface::accept_publication(incumbent.frame.unwrap()));
@@ -455,7 +454,6 @@ fn each_visible_workspace_owns_its_redraw_demand() {
     let state = app.model.live_snapshot.as_mut().unwrap();
     let mut result = live_image(state, 2, false);
     result.analyzed = true;
-    state.frame = result.frame.clone();
     state.heldframe = Some(result.frame.clone());
     let replacement = live_surface(&result, 2);
     assert!(surface::accept_publication(replacement.frame.unwrap()));
@@ -468,8 +466,9 @@ fn each_visible_workspace_owns_its_redraw_demand() {
     let state = app.model.live_snapshot.as_mut().unwrap();
     state.cancellationrequested = false;
     state.heldselection += 1;
-    state.frame.revision += 1;
-    state.heldframe = Some(state.frame.clone());
+    let mut replacement = result.frame.clone();
+    replacement.revision += 1;
+    state.heldframe = Some(replacement);
     next_frame(&app, &mut shell, 0);
 
     surface::retire_samples();
@@ -497,19 +496,20 @@ fn each_visible_workspace_owns_its_redraw_demand() {
         snapshot.order.visibleindices = (0..count).collect();
         snapshot.gallery.slots = vec![true; count as usize];
         snapshot.dataset.imagecount = 1;
-        snapshot.viewport.extent = snapshot.frame.extent.clone();
+        let source = crate::view_model::test_support::visual_frame(crate::generated::PresentationSourceKind::Explore, sequence);
+        snapshot.viewport.extent = source.extent.clone();
         snapshot.viewport.columns = 4;
         snapshot.viewport.rowcount = 3;
         snapshot.viewport.firstrow = 0;
-        snapshot.frame.revision = sequence;
         gallery_layout(snapshot);
+        let image = crate::generated::ExploreImageMetadata::fixture(snapshot, source);
         let candidate = surface::FrameReady {
             content_sequence: sequence,
             presentation_revision: frame.presentation_revision + sequence,
             slot: (sequence % 2) as u32,
             ..frame
         };
-        surface::metadata::install_explore(candidate, snapshot);
+        surface::metadata::install_explore(candidate, &image);
         assert!(surface::accept_publication(candidate));
         let offered = surface::metadata::surface(candidate).unwrap();
         shell.surface = Some(offered);
@@ -2245,8 +2245,7 @@ fn annotation_source_and_output_actions_activate_by_keyboard() {
     let explore = app.model.explore.snapshot.as_mut().unwrap();
     explore.mode = ExploreMode::Detail;
     explore.selectedimage = Some(0);
-    explore.frame =
-        crate::view_model::test_support::visual_frame(PresentationSourceKind::Explore, 1);
+
     let snapshot = app.model.annotation.snapshot.as_mut().unwrap();
     snapshot.ready = true;
     snapshot.ui.documentrevision = 1;
@@ -2587,10 +2586,7 @@ fn unavailable_and_non_pointer_workspace_gestures_remain_local() {
             annotation.uirevision = 1;
             annotation.inputdocumentepoch = 1;
             annotation.ui.documentrevision = 1;
-            annotation.frame = crate::view_model::test_support::visual_frame(
-                PresentationSourceKind::Annotation,
-                1,
-            );
+            crate::view_model::test_support::annotation_offer(annotation, 1);
             match configuration {
                 1 => annotation.ui.documentrevision = 0,
                 2 => annotation.cancellationrequested = true,

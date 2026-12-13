@@ -395,7 +395,7 @@ public:
    }, resolver);
   if (factories.prediction)
    prediction_.emplace(settings, dataset, model, VisualDeviceSettings{.device = 0, .maximum_width = extent.width, .maximum_height = extent.height}, std::move(factories.prediction),
-    [this](const PredictSystem::event_type& event) { std::visit([this](const auto& value) { observe_(value.snapshot.operation); }, event); }, resolver);
+    [this](const PredictSystem::event_type& event) { std::visit([this](const auto& value) { if constexpr (requires { value.snapshot.operation; }) observe_(value.snapshot.operation); }, event); }, resolver);
  }
  void Start() {
   switch (feature_) {

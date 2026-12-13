@@ -80,19 +80,24 @@ class NativeExploreAudit final {
  };
 
 public:
- void Observe(controller::ExploreSystem::event_type event) noexcept {
+ void Observe(controller::ExploreSystem::event_type event, const controller::ExploreSystem& source) noexcept {
   if (const auto* changed = std::get_if<controller::ExploreChanged>(&event); changed && changed->snapshot.ready) {
    if (require_retained_ready_.load(std::memory_order_acquire) && changed->snapshot.mode == controller::ExploreMode::Gallery &&
        std::ranges::any_of(changed->snapshot.gallery.slots, [](const bool ready) { return !ready; }))
     lost_retained_ready_.store(true, std::memory_order_release);
-   const auto frame_revision = changed->snapshot.frame.revision;
+   const auto physical = source.snapshot();
+   if (physical.revision != changed->snapshot.revision) {
+    Wake();
+    return;
+   }
+   const auto frame_revision = physical.frame.revision;
    std::uint64_t unset = 0U;
    static_cast<void>(first_ready_frame_.compare_exchange_strong(unset, frame_revision));
    last_ready_frame_.store(frame_revision, std::memory_order_release);
    if (changed->snapshot.mode == controller::ExploreMode::Gallery && !changed->snapshot.gallery.slots.empty() &&
        std::ranges::all_of(changed->snapshot.gallery.slots, [](auto ready) { return ready == 0U; })) {
     std::scoped_lock lock(mutex_);
-    pending_snapshot_ = changed->snapshot;
+    pending_snapshot_ = physical;
    }
   } else if (const auto* failed = std::get_if<controller::ExploreFailed>(&event)) {
    {
@@ -327,7 +332,7 @@ struct NativeExploreFixture final {
  NativeExploreFixture(controller::SettingsSystem& settings, bool h2d)
      : system{
         settings, device, parallelism, controller::make_native_explore_runtime_factory(device, parallelism, {.loading = data::data_loading_options(h2d), .diagnostics = audit.diagnostics()}),
-        [this](controller::ExploreSystem::event_type event) { audit.Observe(std::move(event)); }, audit.diagnostics()
+        [this](controller::ExploreSystem::event_type event) { audit.Observe(std::move(event), system); }, audit.diagnostics()
        } {}
 };
 void wait_for_native_gallery(
@@ -1302,7 +1307,7 @@ void test_compiled_explore_cancelled_lane_preserves_atomic_product() {
  const controller::VisualDeviceSettings device{.device = 0, .maximum_width = 256U, .maximum_height = 256U};
  controller::ExploreSystem system{
   settings, device, 1U, controller::make_native_explore_runtime_factory(device, 1U, {.loading = data::data_loading_options(h2d), .acceptance = gate, .diagnostics = diagnostics}),
-  [&audit](controller::ExploreSystem::event_type event) { audit.Observe(std::move(event)); }, diagnostics
+  [&audit, &system](controller::ExploreSystem::event_type event) { audit.Observe(std::move(event), system); }, diagnostics
  };
  // Stop blocked I/O before system destruction, including assertion unwinding.
  const mmltk::testsupport::ScopedTestCleanup stop{[&] {
@@ -1483,7 +1488,7 @@ void test_native_explore_transaction_faults_and_inactive_release() {
  const controller::VisualDeviceSettings device{.device = 0, .maximum_width = 256U, .maximum_height = 256U};
  controller::ExploreSystem system{
   settings, device, 1U, controller::make_native_explore_runtime_factory(device, 1U, {.loading = data::data_loading_options(true), .acceptance = gate}),
-  [&audit](controller::ExploreSystem::event_type event) { audit.Observe(std::move(event)); }
+  [&audit, &system](controller::ExploreSystem::event_type event) { audit.Observe(std::move(event), system); }
  };
  const mmltk::testsupport::ScopedTestCleanup stop{[&] { gate->Stop(); }};
  const controller::ExploreViewport viewport{.extent = {64U, 32U}, .columns = 2U};
@@ -1634,7 +1639,7 @@ TEST_CASE("Explore export reports completions independently of visual revisions"
   [&](controller::ExploreSystem::event_type event) {
   const auto* changed = std::get_if<controller::ExploreExportChanged>(&event);
   const auto progress = changed ? changed->snapshot : controller::ExploreExportState{};
-  audit.Observe(std::move(event));
+  audit.Observe(std::move(event), system);
   if (progress.status != Status::Running || !progress.processed) return;
   if (progress.processed == 1) {
    if (!first_held.exchange(true)) { first.receipt().ArriveAndWait(); }
@@ -1706,7 +1711,7 @@ TEST_CASE("Explore dataset export freezes the full committed selection while vis
   const auto* changed = std::get_if<controller::ExploreExportChanged>(&event);
   const bool progress = changed && changed->snapshot.status == Status::Running && changed->snapshot.processed == 1;
   const bool terminal = changed && changed->snapshot.status == Status::Succeeded;
-  audit.Observe(std::move(event));
+  audit.Observe(std::move(event), system);
   if (progress && !held.exchange(true)) {
    writing_thread.store(std::this_thread::get_id());
    writing.receipt().ArriveAndWait();

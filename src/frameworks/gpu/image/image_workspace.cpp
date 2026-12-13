@@ -260,7 +260,7 @@ struct ImageWorkspace::State final {
  std::uintptr_t producer_completion = 0U;
  std::array<std::unique_ptr<ImageProductBuffer>, 2U> transfers;
  std::optional<BorrowedImageProductReadView> unsettled_source;
- std::unique_ptr<ImageProductReadCompletion> pending_source;
+ std::optional<ImageProductReadCompletion> pending_source;
  ImageStream* pending_execution = nullptr;
  ImageWorkspaceContent pending_content{};
  std::uint32_t pending_width = 0U, pending_height = 0U;
@@ -674,7 +674,7 @@ void ImageWorkspace::Finalize(BorrowedImageProductReadView source, ImageWorkspac
    if (!finalize) throw std::invalid_argument("workspace finalization policy is unavailable");
    finalize(input, source.plane_count() == 2U ? source.plane(1U).plane() : ImagePlaneView{}, destination, coverage, execution->native_handle());
   }
-  state_->pending_source = std::make_unique<ImageProductReadCompletion>(std::move(source));
+  state_->pending_source.emplace(std::move(source));
   state_->pending_execution = execution;
   state_->pending_content = content;
   state_->pending_width = clean.descriptor.width;

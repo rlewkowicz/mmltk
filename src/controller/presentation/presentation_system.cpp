@@ -89,27 +89,24 @@ public:
   bool wake = false;
   {
    std::scoped_lock lock(mutex_);
-   if (!stopping_ && state_.selected == source) {
+   const bool selected = state_.selected == source || (source.kind == PresentationSourceKind::Explore && state_.selected.kind == PresentationSourceKind::Upscale);
+   const auto uses_source = [source](const VisualSourceObservation& product) { return product.frame.source == source || product.input.source == source; };
+   if (!stopping_ && source.kind == PresentationSourceKind::Explore && (selected || uses_source(published_source_) || (in_flight_ && uses_source(in_flight_->observation)))) {
+    withdrawal_check_ = source;
+    wake = true;
+   }
+   if (!stopping_ && selected) {
     wake = true;
     // Coalesce demand without suppressing the producer's readiness
     // edge: an in-flight publication may still await an older frame.
-    if (!pending_) pending_ = Pending{.source = source, .generation = selection_generation_, .force = false};
+    if (!pending_) pending_ = Pending{.source = state_.selected, .generation = selection_generation_, .force = false};
    }
   }
   if (wake && !Wake()) Failed(std::make_exception_ptr(std::runtime_error("Presentation source notification failed")));
  }
  void SetApplicationPeerConnected(const bool connected) noexcept {
-  bool wake = false;
-  {
-   std::scoped_lock lock(mutex_);
-   if (stopping_ || application_peer_connected_ == connected) return;
-   application_peer_connected_ = connected;
-   if (connected) {
-    if (state_.selected.valid() && !pending_) pending_ = Pending{.source = state_.selected, .generation = selection_generation_, .force = false};
-    wake = true;
-   }
-  }
-  if (wake && !Wake()) Failed(std::make_exception_ptr(std::runtime_error("Presentation peer notification failed")));
+  std::scoped_lock lock(mutex_);
+  application_peer_connected_ = connected;
  }
  void SetExpectedBrowserProcessGroup(const pid_t process_group) {
   {
@@ -205,12 +202,53 @@ private:
    writer_ = CreateWriter(settings_, factory_);
    {
     std::scoped_lock lock(mutex_);
+    published_source_ = {};
+    published_revision_ = 0U;
     restart_completed_ = true;
     state_.capability = {};
     AdvanceRevision();
     if (state_.selected.valid() && !stopping_) pending_ = Pending{.source = state_.selected, .generation = selection_generation_};
    }
    restart_settled_.notify_all();
+  }
+  bool retiring_withdrawal = false;
+  PresentationSourceIdentity check;
+  {
+   std::scoped_lock lock(mutex_);
+   check = std::exchange(withdrawal_check_, PresentationSourceIdentity{});
+  }
+  if (check.valid()) {
+   const auto issuer = Find(check);
+   if (issuer != sources_.end()) {
+    const auto cutoff = issuer->observe().withdrawn_through;
+    bool withdraw = false;
+    bool retire_arenas = false;
+    std::optional<std::uint64_t> through_publication;
+    {
+     std::scoped_lock lock(mutex_);
+     const bool stale_transfer = in_flight_ && in_flight_->observation.affected_by(check, cutoff);
+     const bool newly_stale_transfer = stale_transfer && !in_flight_withdrawn_;
+     if (newly_stale_transfer) in_flight_withdrawn_ = true;
+     if (newly_stale_transfer && in_flight_->selection_generation == selection_generation_) {
+      selection_generation_ = mmltk::common::types::advance_monotonic_identity(selection_generation_);
+      pending_ = Pending{.source = state_.selected, .generation = selection_generation_};
+     }
+     const bool stale_publication = published_source_.affected_by(check, cutoff);
+     retire_arenas = (!published_source_.valid() || stale_publication) && (!in_flight_ || stale_transfer);
+     if (stale_publication) {
+      if (in_flight_ && !stale_transfer) through_publication = published_revision_;
+      published_source_ = {};
+      state_.completed = {};
+      state_.completed_source_revision = 0U;
+      withdraw = true;
+     }
+     withdraw |= newly_stale_transfer;
+    }
+    if (withdraw) {
+     writer_->WithdrawDisplay(check, through_publication, retire_arenas);
+     retiring_withdrawal = retire_arenas;
+    }
+   }
   }
   std::optional<Pending> pending;
   const VisualSourceReader* reader = nullptr;
@@ -220,12 +258,13 @@ private:
    std::scoped_lock lock(mutex_);
    if (stopping_) return;
    expected_process_group = std::exchange(expected_process_group_, std::nullopt);
-   if (!in_flight_ && pending_) {
+   if (!retiring_withdrawal && !in_flight_ && pending_) {
     pending = *pending_;
     pending_.reset();
     const auto found = Find(pending->source);
     if (found != sources_.end()) {
      reader = std::addressof(*found);
+     in_flight_withdrawn_ = false;
      in_flight_ = PresentationSubmittedSource{
       .observation = {.frame = {.source = pending->source}},
       .selection_generation = pending->generation,
@@ -235,7 +274,12 @@ private:
   }
   if (expected_process_group) writer_->SetExpectedBrowserProcessGroup(*expected_process_group);
   if (reader) {
-   const VisualSourceObservation observation = reader->observe();
+   const auto observation = reader->observe();
+   bool eligible = !observation.affected_by(pending->source, observation.withdrawn_through);
+   if (observation.input.valid() && observation.input.source.kind == PresentationSourceKind::Explore) {
+    const auto issuer = Find(observation.input.source);
+    if (issuer != sources_.end()) eligible = eligible && !observation.affected_by(issuer->source, issuer->observe().withdrawn_through);
+   }
    const PresentationSubmittedSource submitted{observation, pending->generation};
    const auto& frame = observation.frame;
    if (observation.valid() && (frame.extent.width > settings_.maximum_width || frame.extent.height > settings_.maximum_height))
@@ -244,7 +288,7 @@ private:
    {
     std::scoped_lock lock(mutex_);
     const bool reserved = in_flight_ && in_flight_->selection_generation == pending->generation && in_flight_->observation.frame.source == pending->source;
-    if (reserved && !stopping_ && !stop.stop_requested() && observation.valid() && frame.source == pending->source && pending->generation == selection_generation_ &&
+    if (reserved && !stopping_ && !stop.stop_requested() && eligible && observation.valid() && frame.source == pending->source && pending->generation == selection_generation_ &&
         state_.selected == pending->source && (pending->force || state_.completed != frame || state_.completed_source_revision != observation.snapshot_revision)) {
      in_flight_ = submitted;
      submit = true;
@@ -329,7 +373,11 @@ private:
     const auto& frame = observation.frame;
     const bool current = in_flight_->selection_generation == selection_generation_ && state_.selected == frame.source;
     in_flight_.reset();
-    if (current) {
+    if (!in_flight_withdrawn_) {
+     published_source_ = observation;
+     published_revision_ = outcome.publication.presentation_revision;
+    }
+    if (current && !in_flight_withdrawn_) {
      completed = state_;
      completed.completed = frame;
      completed.completed_source_revision = observation.snapshot_revision;
@@ -455,8 +503,12 @@ private:
  PresentationNativeWriterFactory factory_;
  mutable std::mutex mutex_;
  PresentationSnapshot state_;
+ VisualSourceObservation published_source_{};
+ std::uint64_t published_revision_ = 0U;
+ PresentationSourceIdentity withdrawal_check_{};
  std::optional<Pending> pending_;
  std::optional<PresentationSubmittedSource> in_flight_;
+ bool in_flight_withdrawn_ = false;
  std::optional<pid_t> expected_process_group_;
  std::uint64_t selection_generation_ = 0U;
  bool stopping_ = false;

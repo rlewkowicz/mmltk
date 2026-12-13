@@ -429,6 +429,8 @@ pub(super) fn upscale_settlement(
             return;
         };
         let native = model.upscale_snapshot.as_ref();
+        let derived = crate::presentation_surface::metadata::offered::<crate::generated::UpscaleImageMetadata>();
+        let input = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>();
         let observed = retained.upscale_observation();
         // Read only real frontiers here. The controller reports the branch that
         // blocked; reporting neither repeats its predicates nor settles work.
@@ -445,7 +447,7 @@ pub(super) fn upscale_settlement(
                     state.busy,
                     state.ready,
                     state.kernel,
-                    &state.frame,
+                    derived.as_ref().map(|image| &image.frame),
                 )),
                 frame.and_then(|frame| crate::presentation_surface::metadata::product(frame)
                     .map(|product| (product, frame.presentation_revision))),
@@ -457,20 +459,20 @@ pub(super) fn upscale_settlement(
                 observed.button,
                 observed.repeat,
                 model.requested_upscale,
-                native.map(|state| &state.input),
+                derived.as_ref().map(|image| &image.input),
                 native.and_then(|state| state.pending.as_ref()),
                 native.and_then(|state| state.methods.get(kernel)),
                 model.explore.snapshot.as_ref().map(|state| (
                     state.mode,
                     state.selectedimage,
                     model.explore.requested_selection,
-                    &state.frame,
-                    &state.document,
+                    input.as_ref().map(|image| &image.frame),
+                    input.as_ref().map(|image| &image.document),
                 )),
             ),
             [
                 native.map_or(0.0, |state| state.revision as f64),
-                native.map_or(0.0, |state| state.frame.revision as f64),
+                derived.as_ref().map_or(0.0, |image| image.frame.revision as f64),
                 crate::presentation_surface::retained_surface().and_then(|surface| surface.frame)
                     .map_or(0.0, |frame| frame.presentation_revision as f64),
                 frame.map_or(0.0, |value| value.presentation_revision as f64),
@@ -995,6 +997,8 @@ impl State {
                     f64::from(crate::view::aspect_ratio::height_factor(aspect)),
                 ],
             );
+            let image = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>();
+            if let Some(image) = &image {
             SINK.record(
                 "integration.explore_frame",
                 explore::DETAIL_WORKSPACE_ID,
@@ -1004,12 +1008,13 @@ impl State {
                     "padded"
                 },
                 [
-                    snapshot.frame.revision as f64,
-                    snapshot.frame.extent.width as f64,
-                    snapshot.frame.extent.height as f64,
-                    snapshot.selectedimage.map_or(-1.0, f64::from),
+                    image.frame.revision as f64,
+                    image.frame.extent.width as f64,
+                    image.frame.extent.height as f64,
+                    image.selectedimage.map_or(-1.0, f64::from),
                 ],
             );
+            }
             if snapshot.mode == crate::generated::ExploreMode::Gallery {
                 for (slot, compiled_index) in
                     snapshot.order.visibleindices.iter().copied().enumerate()
@@ -1020,7 +1025,7 @@ impl State {
                         "current",
                         [
                             snapshot.revision,
-                            snapshot.frame.revision,
+                            image.as_ref().map_or(0, |offer| offer.frame.revision),
                             slot as u64,
                             u64::from(compiled_index),
                         ],
@@ -1151,7 +1156,7 @@ impl State {
                 "newest-without-wait-all",
                 [
                     snapshot.revision as f64,
-                    snapshot.frame.revision as f64,
+                    crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>().map_or(0, |image| image.frame.revision) as f64,
                     snapshot.viewport.firstrow as f64,
                     snapshot.order.visibleindices.len() as f64,
                 ],
@@ -1167,11 +1172,12 @@ impl State {
         selection_grid_present: bool,
         gallery_drawn: Option<(u64, u64)>,
     ) {
+        let offered_revision = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>().map_or(0, |image| image.frame.revision);
         if snapshot.revision > self.reopen_wait_revision {
             let sampleable = sampleable_presentation(
                 frame,
                 crate::generated::PresentationSourceKind::Explore,
-                snapshot.frame.revision,
+                offered_revision,
             );
             let blocker = if !snapshot.ready {
                 "snapshot-not-ready"
@@ -1179,7 +1185,7 @@ impl State {
                 "snapshot-busy"
             } else if snapshot.revision <= revision {
                 "snapshot-revision"
-            } else if snapshot.frame.revision <= frame_revision {
+            } else if offered_revision <= frame_revision {
                 "frame-revision"
             } else if snapshot.gallery.generation == 0 {
                 "gallery-generation"
@@ -1194,7 +1200,7 @@ impl State {
             } else if sampleable.is_none() {
                 "sampleable-presentation"
             } else if gallery_drawn.is_none_or(|(presentation, source)| {
-                source != snapshot.frame.revision
+                source != offered_revision
                     || frame.is_none_or(|frame| frame.presentation_revision != presentation)
             }) {
                 "physical-gallery-draw"
@@ -1207,7 +1213,7 @@ impl State {
                 blocker,
                 [
                     snapshot.revision as f64,
-                    snapshot.frame.revision as f64,
+                    offered_revision as f64,
                     snapshot.gallery.generation as f64,
                     snapshot
                         .gallery

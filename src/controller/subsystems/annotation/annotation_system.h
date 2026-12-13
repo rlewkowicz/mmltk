@@ -141,6 +141,7 @@ struct AnnotationImageMetadata final {
  // Opt-in evidence for the exact rendered image; never authorizes input.
  std::optional<AnnotationRenderedFacts> diagnostics{};
  std::uint64_t assist_revision{};
+ std::uint64_t input_document_epoch{};
 };
 struct AnnotationRefineRequest final {
  VisualFrame source{};
@@ -192,13 +193,13 @@ MMLTK_REFLECT_FIELDS(AnnotationAssistRequest)
 MMLTK_REFLECT_FIELDS(AnnotationCandidateRequest)
 MMLTK_REFLECT_FIELDS(AnnotationAssistState)
 MMLTK_REFLECT_FIELDS(AnnotationTrainingSave)
-struct AnnotationSnapshot final {
+namespace control {
+struct AnnotationSnapshot {
  std::uint64_t revision = 0U;
  std::uint64_t ui_revision = 0U;
  std::uint64_t input_document_epoch = 0U;
  bool busy = false;
  bool cancellation_requested = false;
- // CLEANUP-IGNORE: Annotation readiness begins a domain-specific reflected snapshot tail, not shared state.
  bool ready = false;
  bool legacy_source_attached = false;
  std::optional<VisualTrainingSource> training_source{};
@@ -207,35 +208,26 @@ struct AnnotationSnapshot final {
  AnnotationAssistState assist{};
  AnnotationTrainingSave training_save{};
  contracts::AnnotationUiState ui{};
+};
+MMLTK_REFLECT_FIELDS(AnnotationSnapshot)
+}  // namespace control
+struct AnnotationSnapshot final : control::AnnotationSnapshot {
+ using control_type = control::AnnotationSnapshot;
  VisualFrame frame{};
- // CLEANUP-IGNORE: The Annotation snapshot terminator precedes domain-specific transient and critical events.
 };
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::LatestState}]] AnnotationChanged final {
- AnnotationSnapshot snapshot{};
-};
-// A frame may advance without changing UI. The matching full-state identity also
-// orders command admission/settlement when socket records arrive in either order.
-struct AnnotationFrameState final {
- // CLEANUP-IGNORE: Compact frame identity is distinct from Live's full lifecycle snapshot.
- std::uint64_t revision = 0U;
- std::uint64_t ui_revision = 0U;
- // CLEANUP-IGNORE: Annotation UI, compact frame notifications, and Upscale events have distinct canonical types and delivery meanings.
- VisualFrame frame{};
-};
-// CLEANUP-IGNORE: Annotation frame state and Presentation capability events belong to different canonical owners.
-struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::LatestState}]] AnnotationFrameChanged final {
- AnnotationFrameState snapshot{};
+ control::AnnotationSnapshot snapshot{};
 };
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] AnnotationFailed final {
- AnnotationSnapshot snapshot{};
+ control::AnnotationSnapshot snapshot{};
  // CLEANUP-IGNORE: This critical Annotation detail is a distinct reflected event boundary.
  MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string detail;
 };
 class AnnotationSystem final {
 public:
  using visual_source = VisualSourceProjection<AnnotationSnapshot, PresentationSourceKind::Annotation, mmltk::frameworks::reflection::member_path<&AnnotationSnapshot::frame>,
-  mmltk::frameworks::reflection::member_path<&AnnotationSnapshot::revision>, AnnotationImageMetadata>;
- using event_type = std::variant<AnnotationChanged, AnnotationFrameChanged, AnnotationFailed>;
+  mmltk::frameworks::reflection::member_path<&AnnotationSnapshot::frame, &VisualFrame::revision>, AnnotationImageMetadata>;
+ using event_type = std::variant<AnnotationChanged, VisualSourceChanged, AnnotationFailed>;
  AnnotationSystem(VisualDeviceSettings, VisualRuntimeFactory, ExactVisualDocumentBorrower, HeldVisualTrainingBorrower, SystemEventSink<event_type> = {}, VisualDiagnosticSink = {});
  ~AnnotationSystem();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] AnnotationSnapshot Open(AnnotationOpen);
@@ -304,7 +296,5 @@ MMLTK_REFLECT_FIELDS(AnnotationRenderedFacts)
 MMLTK_REFLECT_FIELDS(AnnotationImageMetadata)
 MMLTK_REFLECT_FIELDS(AnnotationSnapshot)
 MMLTK_REFLECT_FIELDS(AnnotationChanged)
-MMLTK_REFLECT_FIELDS(AnnotationFrameState)
-MMLTK_REFLECT_FIELDS(AnnotationFrameChanged)
 MMLTK_REFLECT_FIELDS(AnnotationFailed)
 }  // namespace mmltk::controller

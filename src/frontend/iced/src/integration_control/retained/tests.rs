@@ -38,14 +38,16 @@ fn quiet_gallery_input_waits_for_the_submitted_open_to_replace_retained_readines
     snapshot.ready = true;
     snapshot.busy = false;
     snapshot.mode = crate::generated::ExploreMode::Gallery;
-    snapshot.frame = crate::view_model::test_support::visual_frame(
-        crate::generated::PresentationSourceKind::Explore,
-        5,
-    );
+
     snapshot.dataset.classcatalogidentity = 1;
     snapshot.order.matchingcount = 1;
     snapshot.viewport = viewport;
-    let baseline = snapshot.frame.clone();
+    crate::presentation_surface::reset_test_releases();
+    crate::view_model::test_support::gallery_layout(snapshot);
+    let mut image = crate::view_model::test_support::gallery_image(snapshot);
+    image.frame.revision = 5;
+    crate::view_model::test_support::offer_explore(&image, 5);
+    let baseline = image.frame.clone();
     let driver = &mut controller;
     driver.driver.phase = Phase::AwaitExploreReady;
     let drive = |driver: &mut Controller, model: &ApplicationModel| {
@@ -61,10 +63,11 @@ fn quiet_gallery_input_waits_for_the_submitted_open_to_replace_retained_readines
     };
     drive(driver, &model);
     assert_eq!(driver.driver.phase, Phase::AwaitExploreReady);
-    driver.observe_explore_open(baseline);
+    driver.observe_explore_open(Some(baseline));
     drive(driver, &model);
     assert_eq!(driver.driver.phase, Phase::AwaitExploreReady);
-    model.explore.snapshot.as_mut().unwrap().frame.revision += 1;
+    image.frame.revision += 1;
+    crate::view_model::test_support::offer_explore(&image, 6);
     model.explore.desired_open = true;
     drive(driver, &model);
     assert_eq!(driver.driver.phase, Phase::AwaitExploreReady);
@@ -590,9 +593,7 @@ fn atlas_invalidation_cannot_retire_a_replacement_request_on_the_same_draw() {
         bounds,
         image: bounds,
         clip: bounds,
-        snapshot: std::sync::Arc::new(crate::generated::ExploreImageMetadata::from(
-            &crate::view_model::test_support::explore_snapshot(),
-        )),
+        snapshot: std::sync::Arc::new(crate::generated::fixture_exploreimagemetadata().unwrap()),
     };
     record_probe_draw(
         EXPLORE_GALLERY,
@@ -785,12 +786,12 @@ fn retained_workflows_require_the_unique_settled_control_owner() {
             // Logical Close settlement cannot uncover the old graphics overlay.
             drive(&mut driver, &model);
             assert_eq!(driver.driver.phase, Phase::AwaitExploreGallery);
-            let mut gallery = model.explore.snapshot.clone().unwrap();
+            let mut gallery = crate::generated::ExploreImageMetadata::fixture(model.explore.snapshot.as_ref().unwrap(), crate::view_model::test_support::visual_frame(crate::generated::PresentationSourceKind::Explore, frame.content_sequence));
             gallery.viewport.columns = 4;
             gallery.viewport.rowcount = 3;
             gallery.viewport.firstrow = 0;
             gallery.viewport.extent = gallery.frame.extent.clone();
-            crate::view_model::test_support::gallery_layout(&mut gallery);
+            crate::view_model::test_support::gallery_image_layout(&mut gallery);
             crate::presentation_surface::metadata::retire(frame);
             crate::presentation_surface::metadata::install_explore(frame, &gallery);
             // A new Gallery composition can precede logical Close settlement too.
@@ -835,9 +836,8 @@ fn retained_workflows_require_the_unique_settled_control_owner() {
     // The shared padding donors have no annotations. Missing or unready
     // donor slots cannot advance even when the published frame is drawn.
     let snapshot = model.explore.snapshot.as_mut().unwrap();
-    snapshot.labels.clear();
     let revision = snapshot.revision;
-    let source = snapshot.frame.revision;
+    let source = frame.content_sequence;
     driver
         .probes
         .record_gallery_draw(frame.presentation_revision, source);
@@ -852,13 +852,13 @@ fn retained_workflows_require_the_unique_settled_control_owner() {
         snapshot.gallery.slots = slots;
         crate::presentation_surface::metadata::retire(frame);
         if timeline != 0 {
-            let mut product = snapshot.clone();
+            let mut product = crate::generated::ExploreImageMetadata::fixture(snapshot, crate::view_model::test_support::visual_frame(crate::generated::PresentationSourceKind::Explore, frame.content_sequence));
             product.mode = crate::generated::ExploreMode::Gallery;
             product.viewport.columns = 4;
             product.viewport.rowcount = 3;
             product.viewport.firstrow = 0;
             product.viewport.extent = product.frame.extent.clone();
-            crate::view_model::test_support::gallery_layout(&mut product);
+            crate::view_model::test_support::gallery_image_layout(&mut product);
             crate::presentation_surface::metadata::install_explore(frame, &product);
         }
         driver.driver.phase = Phase::AwaitExploreInitialPatch {
@@ -914,30 +914,17 @@ fn retained_workflows_require_the_unique_settled_control_owner() {
     let annotation = model.annotation.snapshot.as_mut().unwrap();
     annotation.ready = true;
     annotation.ui.documentrevision = 1;
-    annotation.frame = crate::view_model::test_support::visual_frame(
-        crate::generated::PresentationSourceKind::Annotation,
-        1,
-    );
+    crate::view_model::test_support::annotation_offer(annotation, 1);
     annotation.inputdocumentepoch = 1;
     driver.observe_annotation_open(
         crate::generated::AnnotationOpen {
-            crop: model
-                .explore
-                .snapshot
-                .as_ref()
-                .unwrap()
-                .frame
+            crop: crate::view_model::test_support::offered_explore().frame
                 .content
                 .clone(),
-            target: model
-                .explore
-                .snapshot
-                .as_ref()
-                .unwrap()
-                .frame
+            target: crate::view_model::test_support::offered_explore().frame
                 .extent
                 .clone(),
-            source: model.explore.snapshot.as_ref().unwrap().frame.clone(),
+            source: crate::view_model::test_support::offered_explore().frame.clone(),
         },
         0,
     );

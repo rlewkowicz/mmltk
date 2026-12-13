@@ -265,7 +265,7 @@ impl State {
                 value.ui.scene.objects.len(),
                 value.ui.canundo,
                 value.ui.editor.tool,
-                value.frame.revision
+                crate::presentation_surface::metadata::offered::<crate::generated::AnnotationImageMetadata>().map_or(0, |image| image.frame.revision)
             ))
         )
     }
@@ -327,6 +327,7 @@ impl State {
                 )
             }
             Phase::CopyAwaitRedo { index, mask: _ } => {
+                let Some(offered) = crate::presentation_surface::metadata::offered::<crate::generated::AnnotationImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.annotation.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -350,7 +351,7 @@ impl State {
                             index as f64,
                             snapshot.ui.scene.objects.len() as f64,
                             snapshot.ui.documentrevision as f64,
-                            snapshot.frame.revision as f64,
+                            offered.frame.revision as f64,
                         ],
                     )
                 });
@@ -711,6 +712,7 @@ impl State {
                 }
             }
             Phase::CopyProductStart => {
+                let Some(offered) = crate::presentation_surface::metadata::offered::<crate::generated::AnnotationImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.annotation.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -734,7 +736,7 @@ impl State {
                         },
                     );
                 };
-                self.copy_product_frame = snapshot.frame.revision;
+                self.copy_product_frame = offered.frame.revision;
                 // Commands and completed reads can leave pixels unchanged.
                 // Scene/editor matching and exact draw evidence remain required.
                 self.copy_product_ui_revision = snapshot.uirevision;
@@ -818,13 +820,14 @@ impl State {
                 Task::none()
             }
             Phase::AwaitAnnotation => {
+                let Some(offered) = crate::presentation_surface::metadata::offered::<crate::generated::AnnotationImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.annotation.snapshot.as_ref() else {
                     return Task::none();
                 };
                 if active != FeatureId::Annotate
                     || !snapshot.ready
                     || snapshot.busy
-                    || snapshot.frame.revision == 0
+                    || offered.frame.revision == 0
                     || !model.annotation_edit_available()
                     || self
                         .annotation_open
@@ -839,7 +842,7 @@ impl State {
                         "",
                         "receiver-owned",
                         [
-                            snapshot.frame.revision as f64,
+                            offered.frame.revision as f64,
                             snapshot.ui.documentrevision as f64,
                             snapshot.ui.interactionrevision as f64,
                             0.0,
@@ -885,8 +888,8 @@ impl State {
                     };
                     let expected = [request.target.width, request.target.height];
                     if request.crop != request.source.content
-                        || snapshot.frame.extent.width != expected[0]
-                        || snapshot.frame.extent.height != expected[1]
+                        || offered.frame.extent.width != expected[0]
+                        || offered.frame.extent.height != expected[1]
                         || u32::from(scene.framewidth) != expected[0]
                         || u32::from(scene.frameheight) != expected[1]
                     {
@@ -948,6 +951,7 @@ impl State {
                 self.annotation_arm_tool(widgets, driver, probes, revision, tool)
             }
             Phase::AwaitTool { revision, tool } => {
+                let Some(offered) = crate::presentation_surface::metadata::offered::<crate::generated::AnnotationImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.annotation.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -975,7 +979,7 @@ impl State {
                                 revision as f64,
                                 snapshot.ui.interactionrevision as f64,
                                 self.copy_product_frame as f64,
-                                snapshot.frame.revision as f64,
+                                offered.frame.revision as f64,
                             ],
                         )
                     });
@@ -1021,13 +1025,14 @@ impl State {
                 self.annotation_arm_surface(widgets, driver, probes, revision)
             }
             Phase::AwaitAnnotationFrame(revision) => {
+                let Some(offered) = crate::presentation_surface::metadata::offered::<crate::generated::AnnotationImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.annotation.snapshot.as_ref() else {
                     return Task::none();
                 };
                 if !probes
                     .annotation_observation()
                     .frame_ready
-                    .is_some_and(|sampleable| sampleable.source_revision == snapshot.frame.revision)
+                    .is_some_and(|sampleable| sampleable.source_revision == offered.frame.revision)
                 {
                     return Task::none();
                 }
@@ -1039,6 +1044,7 @@ impl State {
                 self.annotation_arm(widgets, driver, probes, ANNOTATION_SURFACE)
             }
             Phase::AwaitPointer(_) | Phase::CopyProductWait => {
+                let Some(offered) = crate::presentation_surface::metadata::offered::<crate::generated::AnnotationImageMetadata>() else { return Task::none(); };
                 let revision = if let Phase::AwaitPointer(revision) = driver.phase {
                     revision
                 } else {
@@ -1101,7 +1107,7 @@ impl State {
                         ),
                         [
                             self.copy_product_frame as f64,
-                            snapshot.frame.revision as f64,
+                            offered.frame.revision as f64,
                             revision as f64,
                             self.copy_step as f64,
                         ],
@@ -1114,18 +1120,18 @@ impl State {
                 if !model.annotation_edit_available()
                     || (self.copy_step != 8 && snapshot.ui.interactionrevision <= revision)
                     || (self.copy_step == 8 && !self.copy_product_settled(snapshot))
-                    || sampleable.source_revision != snapshot.frame.revision
+                    || sampleable.source_revision != offered.frame.revision
                     || frame
                         .and_then(crate::presentation_surface::metadata::product)
                         .is_none_or(|product| {
                             product.source.kind
                                 != crate::generated::PresentationSourceKind::Annotation
-                                || product.revision != snapshot.frame.revision
+                                || product.revision != offered.frame.revision
                         })
                     || frame
                         .is_none_or(|frame| frame.presentation_revision != presentation_revision)
                     || probes.draws().annotation
-                        != Some((presentation_revision, snapshot.frame.revision))
+                        != Some((presentation_revision, offered.frame.revision))
                 {
                     return Task::none();
                 }
@@ -1156,14 +1162,14 @@ impl State {
                             "visible-before-cancel",
                             [
                                 self.copy_product_frame,
-                                snapshot.frame.revision,
+                                offered.frame.revision,
                                 presentation_revision,
                                 0,
                             ],
                         )
                     });
                     self.copy_product_cancelled = true;
-                    self.copy_product_frame = snapshot.frame.revision;
+                    self.copy_product_frame = offered.frame.revision;
                     return annotation_message(annotation::Message::CancelRequested);
                 }
                 let receipt = current_receipt("workflow.visual.workspace");
@@ -1176,7 +1182,7 @@ impl State {
                         return Task::none();
                     }
                     let samples = annotation_checks::probes(&snapshot.ui);
-                    let key = (snapshot.frame.revision, presentation_revision);
+                    let key = (offered.frame.revision, presentation_revision);
                     if self.annotation_pixel_progress.0 != key
                         || self.annotation_pixel_progress.1 >= samples.len() / 7
                     {
@@ -1189,9 +1195,9 @@ impl State {
                     };
                     if !probes.prepare_annotation_probe(
                         widgets,
-                        snapshot.frame.revision,
+                        offered.frame.revision,
                         presentation_revision,
-                        [snapshot.frame.extent.width, snapshot.frame.extent.height],
+                        [offered.frame.extent.width, offered.frame.extent.height],
                         pixel.to_vec(),
                     ) {
                         return Task::none();
@@ -1224,7 +1230,7 @@ impl State {
                                     ANNOTATION_SURFACE,
                                     &step.detail(),
                                     [
-                                        snapshot.frame.revision,
+                                        offered.frame.revision,
                                         presentation_revision,
                                         snapshot.ui.documentrevision,
                                         snapshot
@@ -1286,7 +1292,7 @@ impl State {
                             &format!("{:?}", object.shape),
                             [
                                 index as f64,
-                                snapshot.frame.revision as f64,
+                                offered.frame.revision as f64,
                                 object.splineknots.len() as f64,
                                 object.skeletonnodes.len() as f64,
                             ],
@@ -1376,7 +1382,7 @@ impl State {
                         "",
                         "typed-mvc-wayland",
                         [
-                            snapshot.frame.revision,
+                            offered.frame.revision,
                             presentation_revision,
                             presentation_revision,
                             crate::presentation_surface::retained_surface()
@@ -1623,7 +1629,7 @@ impl State {
                 snapshot.uirevision > self.copy_product_ui_revision
             }
             annotation_product::Settlement::RenderedFrame => {
-                snapshot.frame.revision > self.copy_product_frame
+                crate::presentation_surface::metadata::offered::<crate::generated::AnnotationImageMetadata>().is_some_and(|image| image.frame.revision > self.copy_product_frame)
             }
         }
     }

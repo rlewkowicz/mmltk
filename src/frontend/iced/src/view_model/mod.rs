@@ -14,8 +14,6 @@ mod workflow;
 
 #[cfg(test)]
 use crate::generated::VisualExtent;
-#[cfg(test)]
-pub(crate) use reduction::invalid_visual_frame;
 
 pub use crate::generated::ApplicationIntentEndpoint;
 pub use annotation::AnnotationModel;
@@ -179,8 +177,8 @@ pub struct ApplicationModel {
     pub(super) live_catalog_cursor: Option<crate::generated::LiveCatalogCursor>,
     live_catalog_partial: Option<crate::generated::LiveCatalogPage>,
     live_catalog_requested: Option<crate::generated::LiveCatalogCursor>,
+    pub(super) waiting_live_telemetry: Option<crate::generated::LiveTelemetry>,
     pub(super) waiting_live_collection: Option<crate::generated::LiveCollectionState>,
-    pub(super) waiting_live_frame: Option<crate::generated::LiveFrameCompleted>,
     pub live_video_devices: Option<crate::generated::LiveVideoDevicesChanged>,
     pub predict_snapshot: Option<PredictSnapshot>,
     predict_full_progress: Option<crate::generated::PredictProgressState>,
@@ -215,7 +213,7 @@ impl Default for ApplicationModel {
             live_catalog_partial: None,
             live_catalog_requested: None,
             waiting_live_collection: None,
-            waiting_live_frame: None,
+            waiting_live_telemetry: None,
             live_video_devices: None,
             predict_snapshot: None,
             predict_full_progress: None,

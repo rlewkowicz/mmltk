@@ -1978,9 +1978,8 @@ mod tests {
             state.capture.mode = LiveCaptureMode::Processing;
             let previous = if origin == FeatureId::Predict {
                 let predict = app.model.predict_snapshot.as_mut().unwrap();
-                predict.frame = visual_frame(PresentationSourceKind::Predict, 10);
-                predict.contentidentity = 73;
-                let image = PredictImageMetadata::from(&*predict);
+                let mut image = PredictImageMetadata::fixture(predict, visual_frame(PresentationSourceKind::Predict, 10));
+                image.contentidentity = 73;
                 product_surface(
                     &image.frame,
                     metadata::encode_product(ApplicationSystem::Predict, image.clone()),
@@ -1989,7 +1988,7 @@ mod tests {
                 )
             } else {
                 let screen = live_image(&state, 11, false);
-                state.frame = screen.frame.clone();
+
                 receive_live_state(&mut app, &state);
                 live_surface(&screen, 1)
             };
@@ -1999,8 +1998,7 @@ mod tests {
             state.revision += 1;
             state.capture.source = LiveSource::VideoDevice;
             state.capture.identity.session += 1;
-            state.frame = visual_frame(PresentationSourceKind::Live, 13);
-            state.document.meaningidentity = 74;
+
             receive_live_state(&mut app, &state);
 
             // An admitted old encoder may still publish its draw after navigation.
@@ -2021,7 +2019,8 @@ mod tests {
             assert_eq!(app.workspace.active(), FeatureId::Live);
             assert!(capture.try_recv().is_err());
             assert!(!app.model.upscale_start_available());
-            let camera = live_image(&state, 12, false);
+            let mut camera = live_image(&state, 12, false);
+            camera.document.meaningidentity = 74;
             let current = live_surface(&camera, 2);
             app.present_native_frame(current.frame.unwrap());
             let _camera_read = encode_live_draw(&mut app, current, Placement::Contain);
@@ -2061,9 +2060,9 @@ mod tests {
                 app.rebase_page(FeatureId::Live);
                 let mut state = screen_editing();
                 state.capture.mode = LiveCaptureMode::Processing;
-                state.document.meaningidentity = 41;
-                let input = live_image(&state, 17, false);
-                state.frame = input.frame.clone();
+                let mut input = live_image(&state, 17, false);
+                input.document.meaningidentity = 41;
+
                 receive_live_state(&mut app, &state);
                 let (displayed, mut display) = if derived {
                     let mut output = input.frame.clone();
@@ -2080,11 +2079,12 @@ mod tests {
                         .checked_scale(UpscaleImageMetadata::OUTPUT_SCALE)
                         .unwrap();
                     let image = UpscaleImageMetadata {
+                        kernel: crate::generated::UpscaleKernel::Default,
                         frame: output.clone(),
                         input: input.frame.clone(),
                         preparedextent: input.frame.extent.clone(),
                         preparedcontent: input.frame.content.clone(),
-                        scene: app.model.upscale_snapshot.as_ref().unwrap().scene.clone(),
+                        scene: crate::generated::fixture_upscaleimagemetadata().unwrap().scene,
                     };
                     let display = product_surface(
                         &output,
@@ -2104,13 +2104,13 @@ mod tests {
                 let _display_read = encode_live_draw(&mut app, display, Placement::Contain);
                 let _replacement_read;
                 let current = if replace_before_draw {
-                    state.document.meaningidentity += 1;
-                    let replacement = live_image(&state, 21, false);
+                    let mut replacement = live_image(&state, 21, false);
+                    replacement.document.meaningidentity = input.document.meaningidentity + 1;
                     let next = live_surface(&replacement, 2);
                     app.present_native_frame(next.frame.unwrap());
                     _replacement_read = surface::test_sample_read(next.frame.unwrap());
                     state.revision += 1;
-                    state.frame = replacement.frame.clone();
+
                     receive_live_state(&mut app, &state);
                     replacement
                 } else {
@@ -2153,18 +2153,14 @@ mod tests {
                 let snapshot = app.model.upscale_snapshot.as_mut().unwrap();
                 snapshot.kernel = cached.kernel;
                 snapshot.ready = true;
-                snapshot.input = cached.source.clone();
-                snapshot.frame = crate::view_model::test_support::visual_frame(
-                    PresentationSourceKind::Upscale,
-                    23,
-                );
+
                 let slot = UPSCALE_KERNEL_VALUES
                     .iter()
                     .position(|k| *k == cached.kernel)
                     .unwrap();
                 snapshot.methods[slot].completed = Some(cached);
                 snapshot.methods[slot].available = true;
-                snapshot.methods[slot].frame = snapshot.frame.clone();
+
                 assert_live_upscale(&mut app, &mut capture, current.frame, current.document);
                 assert_eq!(
                     app.model.foreground_visual(),
@@ -2212,7 +2208,7 @@ mod tests {
             let mut state = screen_editing();
             state.capture.mode = LiveCaptureMode::Processing;
             let image = live_image(&state, 7, false);
-            state.frame = image.frame.clone();
+
             let mut region = default_livepolicyregion().unwrap();
             region.id.value = 1;
             region.kind = LiveRuleKind::Background;
@@ -2556,12 +2552,12 @@ mod tests {
                     }
                     ApplicationIntentEndpoint::LiveBeginCropEdit => {
                         state.capture.mode = LiveCaptureMode::Processing;
-                        state.frame = live_image(&state, 7, false).frame;
+                        let image = live_image(&state, 7, false);
                         receive_live_state(&mut app, &state);
                         app.model.requested_upscale = Some(crate::generated::UpscaleRequest {
                             kernel: crate::generated::UpscaleKernel::Default,
-                            source: state.frame.clone(),
-                            document: state.document.clone(),
+                            source: image.frame.clone(),
+                            document: image.document.clone(),
                         });
                         app.model
                             .set_foreground_visual(Some(PresentationSourceKind::Upscale));
@@ -2569,7 +2565,7 @@ mod tests {
                     }
                     ApplicationIntentEndpoint::LiveApplyCrop => {
                         let image = live_image(&state, 8, true);
-                        state.frame = image.frame.clone();
+
                         receive_live_state(&mut app, &state);
                         let surface = live_surface(&image, 1);
                         app.present_native_frame(surface.frame.unwrap());
@@ -2680,7 +2676,7 @@ mod tests {
         app.rebase_page(FeatureId::Live);
         let mut state = screen_editing();
         let preview = live_image(&state, 6, true);
-        state.frame = preview.frame.clone();
+
         receive_live_state(&mut app, &state);
         let first_surface = live_surface(&preview, 1);
         app.present_native_frame(first_surface.frame.unwrap());

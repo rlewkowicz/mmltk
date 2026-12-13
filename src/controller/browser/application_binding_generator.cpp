@@ -1475,14 +1475,37 @@ private:
   output_ << "} }\n}\n";
  }
  void EmitImageMetadata() {
-  Schema::VisitVisualSources([&]<class Cell, std::meta::info, class Projection>() { EmitRecordProjection<typename Projection::snapshot_type, typename Projection::image_type>(false, false); });
+  Schema::VisitVisualSources([&]<class Cell, std::meta::info, class Projection>() { EmitType<typename Projection::image_type>(); });
+  Schema::VisitVisualSources([&]<class Cell, std::meta::info, class Projection>() {
+   using Image = typename Projection::image_type;
+   using Control = mmltk::controller::browser::ApplicationLogicalResultT<typename Projection::snapshot_type>;
+   const auto image = rust_type<Image>();
+   const auto defaults = "fixture_" + rust_relation_identifier(image);
+   output_ << "#[cfg(test)]\n";
+   EmitDefaultFunction(defaults, "native graphics fixture " + image, Image{});
+   output_ << "#[cfg(test)] impl " << image << " { pub fn fixture(control: &" << rust_type<Control>() << ", frame: VisualFrame) -> Self { Self { frame,\n";
+   VisitRustFields<Image>([&]<class Target, class>(const auto&, const std::string& name) {
+    if (name == "frame") return;
+    VisitRustFields<Control>([&]<class Member, class>(const auto&, const std::string& member) {
+     if constexpr (std::same_as<Member, Target>)
+      if (member == name) output_ << member << ": control." << member << ".clone(),\n";
+    });
+   });
+   output_ << ".." << defaults << "().expect(\"canonical image fixture\") } } }\n";
+  });
   symbols_.Reserve("module", "WorkspaceImageProduct", "canonical visual source image projections");
   symbols_.Reserve("module", "decode_workspace_image_product", "canonical visual source image projections");
   output_ << "#[derive(Debug, Clone, PartialEq)]\npub enum WorkspaceImageProduct {\n";
   Schema::VisitVisualSources(
    [&]<class Cell, std::meta::info, class Projection>() { output_ << rust_identifier(Cell::name, true) << "(std::sync::Arc<" << rust_type<typename Projection::image_type>() << ">),\n"; });
-  output_ << "}\npub fn decode_workspace_image_product(system_id: u64, value: Value) -> Result<WorkspaceImageProduct, String> { "
-             "match system_id {\n";
+  symbols_.Reserve("module", "WorkspaceProductMetadata", "typed paired graphics metadata");
+  output_ << "}\npub trait WorkspaceProductMetadata: Sized { fn from_product(product: &WorkspaceImageProduct) -> Option<&std::sync::Arc<Self>>; }\n";
+  Schema::VisitVisualSources([&]<class Cell, std::meta::info, class Projection>() {
+   output_ << "impl WorkspaceProductMetadata for " << rust_type<typename Projection::image_type>()
+           << " { fn from_product(product: &WorkspaceImageProduct) -> Option<&std::sync::Arc<Self>> { match product { WorkspaceImageProduct::"
+           << rust_identifier(Cell::name, true) << "(value) => Some(value), _ => None } } }\n";
+  });
+  output_ << "pub fn decode_workspace_image_product(system_id: u64, value: Value) -> Result<WorkspaceImageProduct, String> { match system_id {\n";
   Schema::VisitVisualSources([&]<class Cell, std::meta::info, class Projection>() {
    output_ << Cell::stable_id << " => { let image: " << rust_type<typename Projection::image_type>() << " = FromApplicationValue::from_application_transport_value(value)?;\n"
            << "if presentation_source_session(image.frame.source.kind) != " << mmltk::controller::presentation_source_session(Projection::kind)

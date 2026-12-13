@@ -439,7 +439,7 @@ impl State {
             (img.frame == product
                 && img.analyzed
                 && (s.hold == LiveHoldPhase::Following
-                    || (s.heldframe.as_ref() == Some(&product) && product == s.frame))
+                    || s.heldframe.as_ref() == Some(&product))
                 && img.view == s.view)
                 .then_some(img)
         });
@@ -466,7 +466,7 @@ impl State {
         let current_layer = draft.layers.iter().find(|l| l.id.value == self.layer_id);
         let ready = ready && !router.live().edit_pending();
         self.expected = if active == FeatureId::Annotate {
-            annotation.map(|a| a.frame.clone())
+            annotation.and_then(|_| crate::presentation_surface::drawn_annotation(None))
         } else {
             image.as_ref().map(|image| image.frame.clone())
         };
@@ -1497,7 +1497,7 @@ impl State {
             ReviewBaseline
                 if annotation.is_some_and(|a| {
                     a.reviewtarget.category.is_some()
-                        && surface::annotation_draw_matches(&a.frame, None)
+                        && surface::drawn_annotation(None).is_some()
                 }) =>
             {
                 return self.pixels(widgets, driver, Pixel::AnnotationBase);
@@ -1516,7 +1516,7 @@ impl State {
                 (format!("{review}.pick"), ReviewPickPoint)
             }
             ReviewPickPoint
-                if annotation.is_some_and(|a| surface::annotation_draw_matches(&a.frame, None)) =>
+                if annotation.is_some_and(|a| surface::drawn_annotation(None).is_some()) =>
             {
                 self.gesture = Some([principal; 2]);
                 (workspace.into(), ReviewColor)
@@ -1567,13 +1567,13 @@ impl State {
             }
             ReviewAdd
                 if annotation.is_some_and(|a| {
-                    a.assist.recipe.connected && surface::annotation_draw_matches(&a.frame, None)
+                    a.assist.recipe.connected && surface::drawn_annotation(None).is_some()
                 }) =>
             {
                 (format!("{review}.seed.Add"), ReviewPoint)
             }
             ReviewPoint
-                if annotation.is_some_and(|a| surface::annotation_draw_matches(&a.frame, None)) =>
+                if annotation.is_some_and(|a| surface::drawn_annotation(None).is_some()) =>
             {
                 self.gesture = Some([principal; 2]);
                 (workspace.into(), Create)
@@ -1582,10 +1582,7 @@ impl State {
                 if annotation.is_some_and(|a| {
                     a.assist.preview
                         && a.assist.recipe.seeds.len() == 1
-                        && surface::annotation_draw_matches(
-                            &a.frame,
-                            Some(a.reviewtarget.reciperevision),
-                        )
+                        && surface::drawn_annotation(Some(a.reviewtarget.reciperevision)).is_some()
                 }) =>
             {
                 return self.pixels(widgets, driver, Pixel::Annotation);
@@ -1992,7 +1989,7 @@ impl State {
                             "stage={stage:?}; ready={ready}; labels={}; edits={}; frame={}; held={:?}; view={}; drawn={:?}; image={:?}; class={:?}; decision={:?}",
                             live.display.labels,
                             settings.has_local_edits(),
-                            s.frame.revision,
+                            image.as_ref().map_or(0, |source| source.frame.revision),
                             s.heldframe.as_ref().map(|f| f.revision),
                             s.view.revision,
                             surface::drawn_live().map(|(_, p, i)| (p.revision, i.view.revision, i.labels.len(), i.analyzed)),
@@ -2067,7 +2064,7 @@ impl State {
                 self.expected = s
                     .heldframe
                     .as_ref()
-                    .filter(|frame| *frame == &s.frame)
+                    .filter(|frame| surface::drawn_live().is_some_and(|(_, product, source)| product == **frame && source.frame == product))
                     .cloned();
                 if self.expected.is_none() {
                     return Task::none();

@@ -39,7 +39,7 @@ public:
  void close_admission() noexcept;
  void stop() noexcept;
  void invalidate_submission() noexcept { submitted_frame_ = {}; }
- [[nodiscard]] bool process(LiveAnalyzedInput);
+ [[nodiscard]] bool process(LiveAnalyzedInput, std::size_t* semantic_clear_bytes = nullptr);
  [[nodiscard]] bool drain_completions();
  [[nodiscard]] bool settled() const noexcept;
  [[nodiscard]] bool try_acquire(
@@ -60,6 +60,7 @@ private:
   std::size_t rgba_pitch = 0U;
   CUdeviceptr overlay = 0U;
   std::size_t overlay_pitch = 0U;
+  imaging::VisualExtent transparent_extent{};
   cudaStream_t stream = nullptr;
   cudaEvent_t ready = nullptr;
   LiveAnalysisProduct analysis;

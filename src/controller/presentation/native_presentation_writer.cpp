@@ -135,7 +135,7 @@ struct SampleArena final {
  abi::Record layout{};
  std::optional<gpu::DeviceContext> context;
  bool ready = false;
- bool binding_retired = false;
+ bool withdrawal_requested = false;
 };
 struct AdmittedSource;
 struct Pending final {
@@ -332,6 +332,17 @@ public:
    }
   } catch (...) { std::terminate(); }
  }
+ void WithdrawDisplay(PresentationSourceIdentity source, std::optional<std::uint64_t> through_publication, bool retire_arenas) override {
+  const auto through = through_publication.value_or(next_publication_ - 1U);
+  for (auto* arena : {active_.get(), candidate_.get()}) {
+   if (!arena) continue;
+   if (through && !channel_.withdraw_visible(arena->id, presentation_source_session(source.kind), through))
+    throw std::runtime_error("Firefox visible workspace withdrawal failed");
+   // A bounded incumbent-only withdrawal preserves the healthy reservation
+   // and the arena it is using. Physical Drop follows only actual retirement.
+   if (retire_arenas) arena->withdrawal_requested = true;
+  }
+ }
  void Submit(PresentationSubmittedSource submitted, const VisualSourceReader& reader) override {
   if (!submitted.valid() || reader.source != submitted.observation.frame.source || !reader.observe_workspace || !reader.request_workspace || pending_)
    throw std::invalid_argument("direct workspace submission is invalid");
@@ -369,15 +380,15 @@ public:
   RetireSources();
   PresentationNativeOutcome result;
   if (transfer_ && stage_ == Stage::ReadyComplete) result = Publish();
-  if (!transfer_ && result.progress != PresentationNativeProgress::Published && ((active_ && active_->binding_retired) || (candidate_ && candidate_->binding_retired))) {
+  if (!transfer_ && result.progress != PresentationNativeProgress::Published && ((active_ && active_->withdrawal_requested) || (candidate_ && candidate_->withdrawal_requested))) {
    result.capability = Capability();
    if (pending_ && pending_->destination && pending_->destination->preparing->load(std::memory_order_acquire)) return result;
-   const std::ptrdiff_t needed = int(active_ && active_->binding_retired) + int(candidate_ && candidate_->binding_retired);
+   const std::ptrdiff_t needed = int(active_ && active_->withdrawal_requested) + int(candidate_ && candidate_->withdrawal_requested);
    if (std::ranges::count_if(retiring_, [](const auto& arena) { return !arena; }) < needed) return result;
    if (pending_ && pending_->destination) pending_->destination->workspace->CancelDisplayWrite();
    pending_.reset();
-   if (candidate_ && candidate_->binding_retired) RetireArena(candidate_, VisualDiagnosticOperation::PresentationCandidateWithdrawal);
-   if (active_ && active_->binding_retired) RetireArena(active_, VisualDiagnosticOperation::PresentationActiveWithdrawal);
+   if (candidate_ && candidate_->withdrawal_requested) RetireArena(candidate_, VisualDiagnosticOperation::PresentationCandidateWithdrawal);
+   if (active_ && active_->withdrawal_requested) RetireArena(active_, VisualDiagnosticOperation::PresentationActiveWithdrawal);
    result.progress = PresentationNativeProgress::BindingRetired;
   }
   if (!transfer_ && pending_ && result.progress != PresentationNativeProgress::Published) result = Prepare(selection);
@@ -619,7 +630,7 @@ private:
   if (candidate_ && candidate_->id == outcome.id) {
    DiagnoseArena(VisualDiagnosticOperation::PresentationImportOutcome, *candidate_, outcome.imported ? 1U : 0U);
    if (!outcome.imported) {
-    if (candidate_->binding_retired) return;
+    if (candidate_->withdrawal_requested) return;
     throw std::runtime_error("Firefox arena admission failed");
    }
    if (outcome.layout.opcode != abi::Opcode::ArenaReady || outcome.layout.width != candidate_->extent.width || outcome.layout.height != candidate_->extent.height)
@@ -637,7 +648,7 @@ private:
   for (auto& source : sources_) {
    if (source->id() != outcome.id) continue;
    if (!outcome.imported) {
-    if (source->withdrawing || (active_ && active_->id == source->arena() && active_->binding_retired) || (candidate_ && candidate_->id == source->arena() && candidate_->binding_retired)) return;
+    if (source->withdrawing || (active_ && active_->id == source->arena() && active_->withdrawal_requested) || (candidate_ && candidate_->id == source->arena() && candidate_->withdrawal_requested)) return;
     throw std::runtime_error("Firefox source admission failed");
    }
    if (source->withdrawing) return;
@@ -894,7 +905,7 @@ private:
   if (record.opcode == abi::Opcode::BindingRetired) {
    const native::WorkspaceSurfaceImportId id{record.id_high, record.id_low};
    for (auto* arena : {active_.get(), candidate_.get()})
-    if (arena && arena->id == id) arena->binding_retired = true;
+    if (arena && arena->id == id) arena->withdrawal_requested = true;
    return;
   }
   const auto found = std::ranges::find_if(sources_, [&](const auto& source) { return source->description.id_high == record.id_high && source->description.id_low == record.id_low; });

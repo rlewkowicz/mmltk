@@ -50,17 +50,7 @@ int main(const int argument_count, char* const* const arguments) {
  bool snapshots_valid = true;
  std::optional<wire::Value> named_annotation_reference;
  ApplicationSchema<ApplicationSystems>::VisitSnapshotDefaults([&]<class Cell, class Snapshot>(Snapshot snapshot) {
-  if constexpr (requires { typename Cell::type::visual_source; }) {
-   using Projection = typename Cell::type::visual_source;
-   const auto session = presentation_source_session(Projection::kind);
-   mmltk::frameworks::reflection::access<Snapshot, Projection::revision>(snapshot) = std::numeric_limits<std::uint64_t>::max() - session;
-   auto& frame = mmltk::frameworks::reflection::access<Snapshot, Projection::frame>(snapshot);
-   frame = visual_frame({Projection::kind, 1U}, {32U, 24U}, 7U + session);
-   frame.content = {1U, 2U, 20U, 16U};
-   frame.clean_revision = 43U;
-   snapshots_valid = snapshots_valid && visual_clean_content_identity(frame).revision == 43U;
-  }
-  if constexpr (std::same_as<Snapshot, ValidationSnapshot>) {
+  if constexpr (std::same_as<Snapshot, control::ValidationSnapshot>) {
    snapshot.operation.generation_frontier = 7U;
    snapshot.metrics.emplace();
    snapshot.metrics->bbox.available = true;
@@ -75,7 +65,7 @@ int main(const int argument_count, char* const* const arguments) {
    snapshot.sample_identities[0] = {7U, 3U};
    snapshot.sample_available[0] = true;
   }
-  if constexpr (std::same_as<Snapshot, AnnotationSnapshot>) {
+  if constexpr (std::same_as<Snapshot, control::AnnotationSnapshot>) {
    auto& scene = snapshot.ui.scene;
    scene.document = contracts::WorkspaceResource::From("annotation-codec-fixture", 1U);
    scene.frame_width = 32U;
@@ -170,6 +160,16 @@ int main(const int argument_count, char* const* const arguments) {
  // dynamic value. The client compares every decoded transport field against
  // it through the separate named codec, without a handwritten field mirror.
  records.emplace_back(IntentReply{.correlation = 19U, .result = std::move(*named_annotation_reference)});
+ ApplicationSchema<ApplicationSystems>::VisitVisualSources([&]<class Cell, std::meta::info, class Projection>() {
+  const auto session = presentation_source_session(Projection::kind);
+  auto frame = visual_frame(Projection::identity, {32U, 24U}, 7U + session);
+  frame.content = {1U, 2U, 20U, 16U};
+  frame.clean_revision = 43U;
+  const auto encoded = mmltk::frameworks::serialization::reflected_transport_value(frame);
+  if (!encoded || visual_clean_content_identity(frame).revision != 43U) { snapshots_valid = false; return; }
+  records.emplace_back(IntentReply{.correlation = 1700U + session, .result = *encoded, .error = {}});
+ });
+ if (!snapshots_valid) return EXIT_FAILURE;
  using ControlKind = contracts::IntegrationControlKind;
  contracts::visit_integration_commands([&]<auto Kind, auto Policy>(auto) {
   if constexpr (Policy.server && Kind != ControlKind::Advance) {

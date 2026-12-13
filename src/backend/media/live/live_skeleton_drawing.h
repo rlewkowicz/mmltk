@@ -10,7 +10,7 @@
 namespace mmltk::backend::media::live {
 class LiveSkeletonDrawing final {
 public:
- void Draw(frameworks::gpu::ImagePlaneView, std::uintptr_t, const LiveAnalysisProduct&, LiveDisplaySettings);
+ bool Draw(frameworks::gpu::ImagePlaneView, std::uintptr_t, const LiveAnalysisProduct&, LiveDisplaySettings);
  [[nodiscard]] bool Release() noexcept;
 
 private:

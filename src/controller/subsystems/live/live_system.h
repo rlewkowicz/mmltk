@@ -125,8 +125,8 @@ public:
   std::exception_ptr& render_refusal, std::stop_token);
  // Transfer the source credit before its first possible read. Capture owns it through receiver settlement.
  [[nodiscard]] virtual bool EnqueueCapture(frameworks::gpu::ImagePlaneView target, frameworks::gpu::ImagePlaneView semantic, std::uintptr_t stream, backend::media::live::LiveCompositeOutputLease&,
-  backend::media::live::LiveAnalysisProduct&, std::stop_token) = 0;
- virtual void RenderAnalysis(mmltk::frameworks::gpu::ImagePlaneView, std::uintptr_t, const mmltk::backend::media::live::LiveAnalysisProduct&, backend::media::live::LiveDisplaySettings) {}
+  backend::media::live::LiveAnalysisProduct&, std::stop_token, bool semantic_already_transparent) = 0;
+ virtual bool RenderAnalysis(mmltk::frameworks::gpu::ImagePlaneView, std::uintptr_t, const mmltk::backend::media::live::LiveAnalysisProduct&, backend::media::live::LiveDisplaySettings) { return false; }
 
 protected:
  virtual void OpenCapture(const LiveCaptureStart&, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) = 0;
@@ -231,15 +231,20 @@ MMLTK_REFLECT_ENUM(LiveHoldPhase)
 MMLTK_REFLECT_FIELDS(LiveHoldRequest)
 MMLTK_REFLECT_FIELDS(LiveAssistClick)
 MMLTK_REFLECT_FIELDS(LiveAssistClickResult)
-struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Transient}]] LiveFrameCompleted {
+struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Transient}]] LiveTelemetry {
+ static constexpr std::uint64_t control_interval_ns = 100'000'000U;
  std::uint64_t revision{}, lifecycle_revision{}, completed_frames{};
  backend::media::live::LivePerformance performance{};
+};
+MMLTK_REFLECT_FIELDS(LiveTelemetry)
+struct LiveOutputObservation : LiveTelemetry {
  VisualFrame frame{};
  VisualDocumentFacts document{};
 };
-MMLTK_REFLECT_FIELDS(LiveFrameCompleted)
+MMLTK_REFLECT_FIELDS(LiveOutputObservation)
 using backend::media::live::LivePresentationFeedback;
-struct LiveSnapshot final : LiveFrameCompleted {
+namespace control {
+struct LiveSnapshot : LiveTelemetry {
  bool running = false;
  bool cancellation_requested = false;
  LiveCaptureFacts capture{};
@@ -259,6 +264,19 @@ struct LiveSnapshot final : LiveFrameCompleted {
  std::optional<LiveAssistClickResult> assist_result;
  bool crop_pending = false;
  std::uint64_t policy_revision{};
+};
+MMLTK_REFLECT_FIELDS(LiveSnapshot)
+}  // namespace control
+struct LiveSnapshot final : control::LiveSnapshot {
+ using control_type = control::LiveSnapshot;
+ VisualFrame frame{};
+ VisualDocumentFacts document{};
+ [[nodiscard]] LiveOutputObservation output() const { return {static_cast<const LiveTelemetry&>(*this), frame, document}; }
+ void InstallOutput(const LiveOutputObservation& observed) {
+  static_cast<LiveTelemetry&>(*this) = observed;
+  frame = observed.frame;
+  document = observed.document;
+ }
 };
 struct LiveImageMetadata final {
  LiveFrameGeometry capture{};
@@ -280,10 +298,10 @@ struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Cri
 };
 MMLTK_REFLECT_FIELDS(LiveCollectionChanged)
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] LiveChanged final {
- LiveSnapshot snapshot{};
+ control::LiveSnapshot snapshot{};
 };
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] LiveFailed final {
- LiveSnapshot snapshot{};
+ control::LiveSnapshot snapshot{};
  MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string detail;
 };
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] LiveVideoDevicesChanged final {
@@ -304,8 +322,8 @@ public:
  void SettingsChanged() noexcept;
  using visual_source = VisualSourceProjection<LiveSnapshot, PresentationSourceKind::Live, mmltk::frameworks::reflection::member_path<&LiveSnapshot::frame>,
   mmltk::frameworks::reflection::member_path<&LiveSnapshot::frame, &VisualFrame::revision>, LiveImageMetadata>;
- using progress_type = LiveFrameCompleted;
- using event_type = std::variant<LiveFrameCompleted, LiveChanged, LiveFailed, LiveVideoDevicesChanged, LiveCollectionChanged>;
+ using progress_type = LiveTelemetry;
+ using event_type = std::variant<LiveOutputObservation, LiveTelemetry, LiveChanged, LiveFailed, LiveVideoDevicesChanged, LiveCollectionChanged>;
  LiveSystem(VisualDeviceSettings, LiveRuntimeFactory, SystemEventSink<event_type> = {}, VisualDiagnosticSink = {}, SettingsSystem* = nullptr, ModelSystem* = nullptr, LiveNativeConfiguration = {},
   DatasetSystem* = nullptr);
  ~LiveSystem();

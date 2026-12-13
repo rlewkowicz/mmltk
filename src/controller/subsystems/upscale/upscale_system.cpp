@@ -639,7 +639,6 @@ public:
        .warm = true,
        .graph_replay = model->GraphReplay(request.kernel),
        .completed = request,
-       .frame = record.frame,
       };
       if (desired_ == request)
        Select(record);

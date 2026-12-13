@@ -11,14 +11,35 @@ export function mmltkIntegrationDriver(enabled) {
     integrationDriver?.keyboardCompletion?.(false);
     const retired = integrationDriver;
     integrationDriver = undefined;
+    if (retired) {
+      delete window.mmltkIntegrationWithheld;
+      retired.withheld?.finish();
+    }
     for (const complete of retired?.completions ?? []) complete('invalidated');
     const pending = integrationState?.fpsPending;
     if (integrationState) integrationState.fpsPending = undefined;
     pending?.completed('failed');
     return;
   }
-  integrationDriver ??= {integrationFullscreenSettled:false, integrationAnnotationPointerEnd:null,
+  if (integrationDriver) return;
+  const driver = integrationDriver = {integrationFullscreenSettled:false, integrationAnnotationPointerEnd:null,
     pendingSurfaceClick:undefined, readySurface:undefined, completions:undefined};
+  window.mmltkIntegrationWithheld = (operation, encoded) => {
+    if (integrationDriver !== driver) return false;
+    if (operation === 'start') {
+      if (driver.withheld) throw Error('A withheld source observation is already active');
+      // The inspector compartment is destroyed after this call. Its only input
+      // is text; parse it here so every retained object lives in the page.
+      driver.withheld = observeWithheldSources(JSON.parse(encoded));
+      return true;
+    }
+    if (!driver.withheld) throw Error('No active withheld source observation');
+    if (operation === 'read') return driver.withheld.read();
+    if (operation !== 'finish') throw Error('Unknown withheld source observation operation');
+    const observation = driver.withheld;
+    driver.withheld = undefined;
+    return observation.finish();
+  };
 }
 
 export function mmltkIntegrationInitialize(enabled) {
@@ -97,6 +118,170 @@ export function mmltkIntegrationInitialize(enabled) {
   }
 }
 
+// Hold project control traffic only after an actual write. The source must
+// offer new FD pixels and draw them in a submitted canvas pass during the hold.
+function observeWithheldSources(expected) {
+  if (!Array.isArray(expected) || !expected.length || expected.length > 8 ||
+      !expected.every(item => typeof item.kind === 'string' && typeof item.control === 'string')) {
+    throw Error('Invalid expected workspace sources');
+  }
+  const result = {device_pixel_ratio: window.devicePixelRatio, frames: []};
+  const undo = [], completed = new Set();
+  let current, restoreReceiver, held, lastGallery, withdrawal, withdrawalFrame, retirement, timer;
+  let stopped = false, replaying = false, overflow = false;
+  const send = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'send');
+  const data = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data');
+  const error = reason => { result.instrumentation_error ??= String(reason); };
+  function release() {
+    clearTimeout(timer);
+    const prior = held;
+    held = undefined;
+    if (!prior) return;
+    replaying = true;
+    try {
+      for (const call of prior.calls) {
+        try { call(); } catch (e) { error(e); }
+      }
+    } finally { replaying = false; }
+  }
+  function releaseAfterSubmission() {
+    const recorded = held;
+    queueMicrotask(() => { if (held === recorded) release(); });
+  }
+  function queue(call, bytes) {
+    if (held.calls.length >= 512 || (held.bytes += bytes) > 16 * 1024 * 1024) {
+      overflow = true;
+      release();
+      call();
+    } else held.calls.push(call);
+  }
+  function attach(socket) {
+    if (!(socket instanceof WebSocket) || socket === current || socket.readyState !== WebSocket.OPEN || typeof socket.onmessage !== 'function') return;
+    const url = new URL(socket.url);
+    if (url.host !== window.location.host || url.pathname !== '/mmltk' || !url.searchParams.has('session')) return;
+    if (held && held.socket !== socket) release();
+    restoreReceiver?.();
+    current = socket;
+    const receive = socket.onmessage;
+    const wrapped = function(event) {
+      if (held?.socket === this) {
+        queue(() => Reflect.apply(receive, this, [event]), event.data.byteLength);
+        return;
+      }
+      return Reflect.apply(receive, this, [event]);
+    };
+    socket.onmessage = wrapped;
+    restoreReceiver = () => { if (socket.onmessage === wrapped) socket.onmessage = receive; };
+  }
+  function begin() {
+    held = {socket: current, start: performance.now(), offers: new Map(), calls: [], bytes: 0};
+  }
+  function expectWithdrawal() {
+    release();
+    if (!lastGallery || current?.readyState !== WebSocket.OPEN) {
+      error('No submitted Explore gallery or active control socket before Stop');
+      return;
+    }
+    begin();
+    withdrawal = lastGallery;
+    timer = setTimeout(() => {
+      error('No empty canvas after authoritative FD withdrawal with control callbacks held');
+      withdrawal = withdrawalFrame = undefined;
+      release();
+    }, 4000);
+  }
+  function withdrawn(event) {
+    if (!withdrawal || !event.isTrusted) return;
+    const [arena, source, through] = event.detail.split(':');
+    if (arena === withdrawal.arena && source === withdrawal.kind && BigInt(through) >= BigInt(withdrawal.publication)) {
+      withdrawalFrame = {arena, source, through, after: performance.now()};
+    }
+  }
+  function retiring(event) {
+    const prior = withdrawal ?? result.withdrawal?.prior;
+    if (!event.isTrusted || !prior || event.detail !== prior.arena) return;
+    // The dispatcher has requested physical retirement of the destination.
+    // Existing encoder reads settle independently of this observation.
+    retirement = {arena: event.detail, after: performance.now()};
+    if (result.withdrawal) result.withdrawal.retirement = retirement;
+  }
+  function finish() {
+    if (!stopped) {
+      stopped = true;
+      release();
+      for (const restore of undo.reverse()) {
+        try { restore(); } catch (e) { error(e); }
+      }
+      restoreReceiver?.();
+      current = restoreReceiver = undefined;
+    }
+    return {...result, overflow};
+  }
+  try {
+    Object.defineProperty(MessageEvent.prototype, 'data', {...data, get() {
+      attach(this.currentTarget);
+      return Reflect.apply(data.get, this, []);
+    }});
+    undo.push(() => Object.defineProperty(MessageEvent.prototype, 'data', data));
+    Object.defineProperty(WebSocket.prototype, 'send', {...send, value: function(...args) {
+      attach(this);
+      if (held?.socket === this && !withdrawal) {
+        queue(() => Reflect.apply(send.value, this, args), args[0].byteLength);
+        return;
+      }
+      const returned = Reflect.apply(send.value, this, args);
+      if (!stopped && !replaying && !held && completed.size < expected.length &&
+          current === this && this.readyState === WebSocket.OPEN) {
+        begin();
+        timer = setTimeout(release, 250);
+      }
+      return returned;
+    }});
+    undo.push(() => Object.defineProperty(WebSocket.prototype, 'send', send));
+    window.addEventListener('pagehide', finish, true);
+    undo.push(() => window.removeEventListener('pagehide', finish, true));
+    window.addEventListener('gpuexternaltexturewithdrawn', withdrawn, true);
+    undo.push(() => window.removeEventListener('gpuexternaltexturewithdrawn', withdrawn, true));
+    window.addEventListener('gpuexternaltextureretiring', retiring, true);
+    undo.push(() => window.removeEventListener('gpuexternaltextureretiring', retiring, true));
+    window.mmltkInspector.observeWorkspace(null, undo, result, () => {}, {
+      offer(fd) {
+        if (!held || !expected.some((entry, index) => entry.kind === fd.kind && !completed.has(index))) return;
+        if (held.offers.size >= 32) held.offers.delete(held.offers.keys().next().value);
+        held.offers.set(fd.publication, performance.now());
+      },
+      canvas(frame) {
+        if (!withdrawalFrame || !held || !frame.pass_records.some(pass => pass.canvas_target?.texture === frame.canvas_texture_at_submit) ||
+            frame.pass_records.some(pass => pass.image_draws && pass.canvas_target?.texture === frame.canvas_texture_at_submit)) return;
+        result.withdrawal = {prior: withdrawal, fd: withdrawalFrame, retirement, empty: frame, blocked_records: held.calls.length};
+        withdrawal = withdrawalFrame = undefined;
+        releaseAfterSubmission();
+      },
+      submitted(frame) {
+        if (!frame.submission || !frame.product.fd_verified) return;
+        const product = frame.product;
+        if (product.control === 'explore.gallery.workspace') lastGallery = {...product};
+        if (!held || withdrawal) return;
+        const index = expected.findIndex((entry, i) => !completed.has(i) && entry.kind === product.kind &&
+          (!entry.control || entry.control === product.control));
+        const offered = held.offers.get(product.publication);
+        if (index < 0 || offered === undefined || !frame.pass_records.some(pass =>
+          pass.image_draws && pass.canvas_target?.texture === frame.canvas_texture_at_submit)) return;
+        result.frames.push({...frame, product: {...product}, expected_index: index, withheld_at: held.start,
+          offered_at: offered, blocked_records: held.calls.length});
+        completed.add(index);
+        releaseAfterSubmission();
+      }
+    });
+    return {expectWithdrawal, finish, read: () => ({completed: completed.size, holding: !!held, overflow})};
+  } catch (e) {
+    finish();
+    throw e;
+  }
+}
+export function mmltkIntegrationExpectExploreWithdrawal() {
+  integrationDriver?.withheld?.expectWithdrawal();
+}
 export function mmltkIntegrationExpectInitialAtlas() {
   if (integrationState && !integrationState.initialAtlasCompleted) integrationState.initialAtlasExpected = true;
 }

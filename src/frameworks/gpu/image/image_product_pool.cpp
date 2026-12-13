@@ -30,6 +30,7 @@ struct ImageProductPool::Slot final {
  std::shared_ptr<Admission> admission;
  ImageProductBuffer buffer;
  Facts facts;
+ ImagePlaneView transparent_semantic{};
  std::size_t products = 0U;
  bool reserved = false;
  bool selected = false;
@@ -155,6 +156,12 @@ ImageProductPool::Candidate& ImageProductPool::Candidate::operator=(Candidate&& 
 bool ImageProductPool::Candidate::valid() const noexcept { return slot_ != nullptr; }
 std::uint64_t ImageProductPool::Candidate::revision() const noexcept { return revision_; }
 std::array<ImageAllocation, 2U> ImageProductPool::Candidate::allocations() const { return slot_ ? slot_->buffer.Allocations() : std::array<ImageAllocation, 2U>{}; }
+ImagePlaneView ImageProductPool::Candidate::transparent_semantic() const noexcept { return slot_ ? slot_->transparent_semantic : ImagePlaneView{}; }
+void ImageProductPool::Candidate::RememberTransparentSemantic(ImagePlaneView plane) {
+ if (!revision_ || !plane.valid() || plane.descriptor.kind != ImagePlaneKind::Semantic || !plane.allocation.identity || plane.allocation != allocations()[1])
+  throw std::logic_error("transparent semantic plane does not belong to the completed candidate");
+ slot_->transparent_semantic = plane;
+}
 ImageWorkspaceObservation ImageProductPool::Candidate::ObserveWorkspace() const { return slot_ ? slot_->buffer.ObserveWorkspace() : ImageWorkspaceObservation{}; }
 void ImageProductPool::Candidate::Release() noexcept {
  if (!slot_) return;
@@ -227,6 +234,7 @@ void ImageProductPool::Publish(ImageStream& stream, Candidate& candidate, std::u
  if (!candidate.slot_ || candidate.slot_->admission != admission_ || candidate.revision_ != 0U || revision == 0U) throw std::invalid_argument("image product candidate is invalid");
  if (width == 0U || height == 0U || !submit) throw std::invalid_argument("image product submit is empty");
  auto& slot = *candidate.slot_;
+ slot.transparent_semantic = {};
  const bool same_slot = candidate.baseline_.slot_ == candidate.slot_;
  bool initialized = false;
  if (candidate.baseline_.slot_) {
@@ -253,6 +261,7 @@ void ImageProductPool::PublishRetained(
  if (!candidate.slot_ || candidate.slot_->admission != admission_ || candidate.revision_ != 0U || revision == 0U) throw std::invalid_argument("retained image candidate is invalid");
  if (width == 0U || height == 0U || !submit) throw std::invalid_argument("image product submit is empty");
  auto& slot = *candidate.slot_;
+ slot.transparent_semantic = {};
  if (slot.buffer.terminal() || !slot.buffer.writable()) throw std::runtime_error("retained image candidate is unavailable");
  {
   std::scoped_lock lock(admission_->mutex);
@@ -284,6 +293,7 @@ std::array<ImageCopyPath, 2U> ImageProductPool::CopyFrom(ImageStream& stream, Ca
  if (revision == 0U || !candidate.slot_ || candidate.slot_->admission != admission_ || candidate.revision_ != 0U) throw std::invalid_argument("image copy candidate is invalid");
  ValidateCopySource(source, revision);
  auto& slot = *candidate.slot_;
+ slot.transparent_semantic = {};
  {
   std::scoped_lock lock(admission_->mutex);
   slot.selected = false;

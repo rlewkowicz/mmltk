@@ -601,25 +601,8 @@ fn validate_server_fixture() -> Result<(), Box<dyn std::error::Error>> {
             && mmltk_browser_app::generated::application_bootstrap_complete(&bootstrap.snapshots),
         "native Bootstrap did not decode into the generated snapshot",
     )?;
-    let mut visual = mmltk_browser_app::generated::ApplicationVisualSnapshots {
-        explore: None,
-        annotation: None,
-        predict: None,
-        validation: None,
-        live: None,
-        upscale: None,
-    };
-    for snapshot in &bootstrap.snapshots {
-        match snapshot {
-            ApplicationSnapshot::Explore(value) => visual.explore = Some(value),
-            ApplicationSnapshot::Annotation(value) => visual.annotation = Some(value),
-            ApplicationSnapshot::Predict(value) => visual.predict = Some(value),
-            ApplicationSnapshot::Validation(value) => visual.validation = Some(value),
-            ApplicationSnapshot::Live(value) => visual.live = Some(value),
-            ApplicationSnapshot::Upscale(value) => visual.upscale = Some(value),
-            _ => {}
-        }
-    }
+    let annotation = bootstrap.snapshots.iter().find_map(|snapshot| if let ApplicationSnapshot::Annotation(value) = snapshot { Some(value) } else { None });
+    let validation = bootstrap.snapshots.iter().find_map(|snapshot| if let ApplicationSnapshot::Validation(value) = snapshot { Some(value) } else { None });
     let Some(ServerRecord::IntentReply(reference)) = records.iter().find(
         |record| matches!(record, ServerRecord::IntentReply(reply) if reply.correlation == 19),
     ) else {
@@ -678,7 +661,7 @@ fn validate_server_fixture() -> Result<(), Box<dyn std::error::Error>> {
     )
     .map_err(io::Error::other)?;
     require(
-        visual.annotation == Some(&expected),
+        annotation == Some(&expected),
         "positional Annotation transport changed a logical, displayed or inactive field",
     )?;
     let transported = expected.clone().into_application_transport_value();
@@ -1034,8 +1017,7 @@ fn validate_server_fixture() -> Result<(), Box<dyn std::error::Error>> {
             if std::sync::Arc::ptr_eq(first, next) && first.as_ref() == &sample_image),
         "image product cloning copied or changed the immutable native metadata",
     )?;
-    let validation = visual
-        .validation
+    let validation = validation
         .ok_or_else(|| io::Error::other("validation bootstrap is missing"))?;
     require(
         validation.metrics.as_ref().is_some_and(|summary| {
@@ -1051,35 +1033,27 @@ fn validate_server_fixture() -> Result<(), Box<dyn std::error::Error>> {
         (generated::PresentationSourceKind::Predict, 3),
         (generated::PresentationSourceKind::Live, 4),
         (generated::PresentationSourceKind::Upscale, 5),
+        (generated::PresentationSourceKind::Validation, 6),
     ] {
         require(
             generated::presentation_source_session(kind) == session,
             "stable browser session changed",
         )?;
-        let Some(observed) = visual.observe(kind) else {
-            require(session == 0, "producer observation missing")?;
+        let Some(source) = generated::registered_presentation_source(kind) else {
+            require(session == 0, "registered visual source missing")?;
             continue;
         };
-        require(
-            observed.snapshotrevision
-                == if matches!(
-                    kind,
-                    generated::PresentationSourceKind::Predict
-                        | generated::PresentationSourceKind::Live
-                ) {
-                    7 + session
-                } else {
-                    u64::MAX - session
-                }
-                && observed.frame.revision == 7 + session,
-            "native visual observation differs from Rust projection",
-        )?;
-        let clean = generated::visual_clean_content_identity(observed.frame);
+        let Some(ServerRecord::IntentReply(reply)) = records.iter().find(|r| matches!(r, ServerRecord::IntentReply(reply) if reply.correlation == 1700 + session)) else {
+            return Err(io::Error::other("native graphics frame fixture missing").into());
+        };
+        let frame = generated::VisualFrame::from_application_transport_value(reply.result.clone().map_err(|_| io::Error::other("native graphics frame unavailable"))?).map_err(io::Error::other)?;
+        require(frame.source == source && frame.revision == 7 + session, "native graphics identity differs from source registration")?;
+        let clean = generated::visual_clean_content_identity(&frame);
         require(
             clean.revision == 43 && clean.content.x == 1 && clean.extent.width == 32,
             "native clean-content identity differs from Rust projection",
         )?;
-        let mut semantic = observed.frame.clone();
+        let mut semantic = frame.clone();
         semantic.revision += 1;
         require(
             generated::visual_clean_content_identity(&semantic) == clean,
@@ -1090,7 +1064,7 @@ fn validate_server_fixture() -> Result<(), Box<dyn std::error::Error>> {
             generated::visual_clean_content_identity(&semantic).revision == semantic.revision,
             "zero clean revision fallback changed",
         )?;
-        semantic = observed.frame.clone();
+        semantic = frame.clone();
         semantic.extent.width += 1;
         require(
             generated::visual_clean_content_identity(&semantic) != clean,

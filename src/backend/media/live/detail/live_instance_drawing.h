@@ -1,5 +1,6 @@
 #pragma once
 #include "analysis_frame.h"
+#include "src/backend/imaging/visual_geometry.h"
 #include "src/frameworks/gpu/cuda/cuda_high_water_allocation.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include <optional>
@@ -13,7 +14,8 @@ struct LiveInstanceDrawing final {
  [[nodiscard]] cudaError_t Release() noexcept;
  void Prepare(const LiveAnalyzedInput&);
  [[nodiscard]] static cudaError_t DrawManual(const DeviceFrameView&, const OverlayView&, CUdeviceptr, std::size_t, cudaStream_t) noexcept;
- [[nodiscard]] cudaError_t Enqueue(const LiveAnalyzedInput&, CUdeviceptr clean, std::size_t clean_pitch, CUdeviceptr semantic, std::size_t semantic_pitch, cudaStream_t) noexcept;
+ [[nodiscard]] cudaError_t Enqueue(const LiveAnalyzedInput&, CUdeviceptr clean, std::size_t clean_pitch, CUdeviceptr semantic, std::size_t semantic_pitch, cudaStream_t,
+  imaging::VisualExtent* transparent_extent = nullptr, std::size_t* semantic_clear_bytes = nullptr) noexcept;
 
 private:
  gpu::CudaHighWaterAllocation<void*> indices_;

@@ -95,7 +95,8 @@ void LiveCompositor::stop() noexcept {
  publication_.clear();
 }
 LiveCompositor::CompositeSlot* LiveCompositor::reserve() noexcept { return reserve_live_slot(slots_.get(), slot_count_).slot; }
-bool LiveCompositor::process(LiveAnalyzedInput input) {
+bool LiveCompositor::process(LiveAnalyzedInput input, std::size_t* semantic_clear_bytes) {
+ if (semantic_clear_bytes) *semantic_clear_bytes = 0U;
  if (!running_.load(std::memory_order_acquire) || !input.source() || (analyzer_ && !analyzer_->display(input))) return false;
  if (input.completion && !input.HasFinalDecisions()) return false;
  if (input.source()->width > width_ || input.source()->height > height_ || (input.completion && input.origin()->device != cuda_.device()))
@@ -185,7 +186,8 @@ bool LiveCompositor::process(LiveAnalyzedInput input) {
    return false;
   }
  }
- cudaError_t status = scope.Record(slot->drawing.Enqueue(slot->input(), slot->rgba, slot->rgba_pitch, slot->overlay, slot->overlay_pitch, slot->stream));
+ cudaError_t status = scope.Record(slot->drawing.Enqueue(slot->input(), slot->rgba, slot->rgba_pitch, slot->overlay, slot->overlay_pitch, slot->stream, &slot->transparent_extent, semantic_clear_bytes));
+ if (manual_overlay.has_content) slot->transparent_extent = {};
  if (status == cudaSuccess) status = scope.Record(LiveInstanceDrawing::DrawManual(source, manual_overlay, slot->overlay, slot->overlay_pitch, slot->stream));
  if (status == cudaSuccess) {
   slot->metadata = DeviceFrameMetadata::From(source);
@@ -204,6 +206,7 @@ bool LiveCompositor::process(LiveAnalyzedInput input) {
   });
   return true;
  }
+ slot->transparent_extent = {};
  const bool synchronized = scope.Record(cudaStreamSynchronize(slot->stream)) == cudaSuccess;
  release_manual(*slot, synchronized);
  publish_slot(*slot, synchronized ? SlotState::Free : SlotState::Terminal);
@@ -268,6 +271,7 @@ bool LiveCompositor::try_acquire(const PhysicalFrameRevision revision, LiveCompo
    .clean_pitch_bytes = slot.rgba_pitch,
    .semantic = static_cast<std::uintptr_t>(slot.overlay),
    .semantic_pitch_bytes = slot.overlay_pitch,
+   .semantic_transparent = slot.transparent_extent.valid(),
    .width = slot.metadata.region.width,
    .height = slot.metadata.region.height,
    .ready_event = reinterpret_cast<std::uintptr_t>(slot.ready),

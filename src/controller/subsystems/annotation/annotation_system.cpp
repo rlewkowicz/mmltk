@@ -734,6 +734,7 @@ private:
    state.frame = visual_frame({PresentationSourceKind::Annotation, 1U}, target, out.revision());
    state.frame.clean_revision = state.frame.revision;
    next->image.frame = state.frame;
+   next->image.input_document_epoch = first.document_epoch;
    if (diagnostics_.valid()) next->image.diagnostics.emplace(AnnotationRenderedFacts{first.generation, first.document_epoch, first.scene_revision, first.editor});
    next->event = state;
    Completion install = [this, next]() noexcept { InstallRefinement(*next); };
@@ -1056,18 +1057,15 @@ private:
    std::optional<AnnotationRenderedFacts> evidence;
    if (diagnostics_.valid())
     evidence = AnnotationRenderedFacts{completed_description.generation, completed_description.document_epoch, completed_description.scene_revision, completed_description.editor};
-   AnnotationFrameState rendered;
    {
     std::scoped_lock lock(mutex_);
     if (!state_.ready) return;
     if (completed_description.document_epoch != state_.input_document_epoch) return;
     if (training_) reviewed_pixels_ = std::move(completed);
     state_.frame = frame;
-    image_ = {frame, std::move(evidence), completed_description.assist_revision};
-    state_.revision = mmltk::common::types::advance_monotonic_identity(state_.revision);
-    rendered = {state_.revision, state_.ui_revision, frame};
+    image_ = {frame, std::move(evidence), completed_description.assist_revision, completed_description.document_epoch};
    }
-   Publish(AnnotationFrameChanged{rendered});
+   Publish(VisualSourceChanged{});
    DiagnoseRender(VisualDiagnosticOperation::AnnotationRenderPublished, completed_description, &pending_baseline_, frame.revision);
   });
  }

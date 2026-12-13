@@ -95,6 +95,32 @@ template <class Composition>
   for (std::size_t right = left + 1U; right < identities.size(); ++right) matched = matched && identities[left] != identities[right];
  return matched && system_count == 13U && identities.size() >= system_count;
 }
+TEST_CASE("A stalled visual control consumer preserves native publication and reports essential overflow", "[controller][browser][presentation]") {
+ using namespace mmltk::controller;
+ using namespace mmltk::controller::browser;
+ mmltk::testsupport::TestGate blocked{"deferred logical encoder"};
+ std::promise<void> loss;
+ VisualControlDelivery delivery([](auto, SystemEvent) {}, [&](auto) { mmltk::testsupport::release_test_promise(loss); });
+ delivery.BeginPeer(1U);
+ mmltk::testsupport::ScopedTestCleanup release{[&] { blocked.Release(); }};
+ delivery.Submit(1U, [gate=blocked.receipt()] { gate.ArriveAndWait(); },true);
+ REQUIRE(blocked.WaitEntered(std::chrono::seconds{2}));
+ // Fill the bounded consumer without consuming an image or entering the wire encoder.
+ for (unsigned index=0; index<128U; ++index) delivery.Submit(1U, [] {}, false);
+ std::size_t wakes=0U;
+ std::function<void(SystemEvent)> sink=[](SystemEvent) {};
+ ApplicationEventPublisher<&ApplicationSystems::live> live(sink,{},[&](auto source) { if (source==LiveSystem::visual_source::identity) ++wakes; },&delivery);
+ LiveOutputObservation output{};
+ for (unsigned sequence=1; sequence<=8U; ++sequence) {
+  output.frame=visual_frame(LiveSystem::visual_source::identity,{8U,4U},sequence);
+  live(LiveSystem::event_type{output});
+ }
+ CHECK(wakes==8U);
+ live(LiveSystem::event_type{LiveFailed{}});
+ CHECK(wakes==9U);
+ blocked.Release();
+ mmltk::testsupport::await_test_promise(loss,"essential control overflow");
+}
 TEST_CASE("host event identities derive from every application member") {
  STATIC_REQUIRE(reflected_application_ids_match_members<ApplicationSystems>());
  STATIC_REQUIRE(reflected_event_ids_are_exhaustive<ApplicationSystems>());
@@ -105,6 +131,7 @@ enum class OpenPressure : std::uint8_t {
  Critical,
  LatestState,
  Activation,
+ BeforeAdmission,
 };
 struct HostCallbackContext final {
  transport::BrowserServer::Callbacks host;
@@ -112,14 +139,23 @@ struct HostCallbackContext final {
  transport::BrowserServer* server = nullptr;
  std::uint64_t epoch = 0U;
  OpenPressure pressure = OpenPressure::None;
+ std::atomic<std::uint64_t> before_admission_peer{}, before_admission_transport{};
+ std::atomic_bool ran_before_admission{};
  std::mutex mutex;
  std::condition_variable changed;
  std::array<std::size_t, static_cast<std::size_t>(transport::BrowserServerEvent::WriteDrained) + 1U> diagnostics{};
  static void Opened(void* opaque) noexcept {
   auto& self = *static_cast<HostCallbackContext*>(opaque);
   ++self.epoch;
+  if (self.pressure == OpenPressure::BeforeAdmission) {
+   auto& delivery = self.owner->visual_events();
+   const auto admitted = delivery.peer();
+   self.before_admission_peer.store(admitted);
+   self.before_admission_transport.store(self.server->output_generation());
+   delivery.Submit(admitted, [&self] { self.ran_before_admission.store(true); }, true);
+  }
   self.host.opened(self.host.context.get());
-  if (self.pressure == OpenPressure::None || self.pressure == OpenPressure::Activation) return;
+  if (self.pressure == OpenPressure::None || self.pressure == OpenPressure::Activation || self.pressure == OpenPressure::BeforeAdmission) return;
   const auto delivery = self.pressure == OpenPressure::LatestState ? contracts::reflection::EventDelivery::LatestState
                         : self.pressure == OpenPressure::Critical  ? contracts::reflection::EventDelivery::Critical
                                                                    : contracts::reflection::EventDelivery::Transient;
@@ -480,6 +516,47 @@ TEST_CASE("direct host emits Bootstrap and dispatches intent on a real peer") {
  REQUIRE(std::holds_alternative<InteractionRejected>(decode(*replacement_progress)));
  CHECK(std::get<InteractionRejected>(decode(*replacement_progress)).endpoint_id == std::get<Bootstrap>(bootstrap).input_epoch);
 }
+TEST_CASE("deferred encoding from a replaced real peer cannot publish to or close its successor") {
+ const bool invalid = GENERATE(false, true);
+ std::atomic_bool ran_retired{};
+ mmltk::testsupport::TestGate encoder{"admitted old peer encoder"};
+ RunningHost server{OpenPressure::BeforeAdmission};
+ LoopbackWebSocket first{server.websocket()};
+ const auto initial = receive_record(first);
+ REQUIRE(std::holds_alternative<Bootstrap>(initial));
+ auto& delivery = server.context()->owner->visual_events();
+ const auto old = delivery.peer();
+ REQUIRE(old != 0U);
+ CHECK(server.context()->before_admission_peer == 0U);
+ CHECK(server.context()->before_admission_transport == old);
+ mmltk::testsupport::ScopedTestCleanup release{[&] { encoder.Release(); }};
+ delivery.Submit(old, [&, receipt = encoder.receipt()] {
+  receipt.ArriveAndWait();
+  ExploreFailed failure{.detail = invalid ? std::string(kVisualFailureByteCapacity + 1U, 'x') : "retired encoder"};
+  delivery.PublishEvent(old, encode_system_event<&ApplicationSystems::explore>(failure));
+ }, true);
+ REQUIRE(encoder.WaitEntered(std::chrono::seconds{2}));
+ for (unsigned index = 0; index < 64; ++index) delivery.Submit(old, [&] { ran_retired.store(true); }, true);
+ LoopbackWebSocket next{server.websocket()};
+ const auto replacement = receive_record(next);
+ REQUIRE(std::holds_alternative<Bootstrap>(replacement));
+ CHECK(std::get<Bootstrap>(replacement).input_epoch > std::get<Bootstrap>(initial).input_epoch);
+ const auto current = delivery.peer();
+ REQUIRE(current > old);
+ CHECK(server.context()->before_admission_peer == 0U);
+ CHECK(server.context()->before_admission_transport == current);
+ delivery.Submit(current, [&delivery, current] {
+  delivery.PublishEvent(current, encode_system_event<&ApplicationSystems::explore>(ExploreFailed{.detail = "current peer"}));
+ }, true);
+ encoder.Release();
+ const auto result = receive_record(next);
+ REQUIRE(std::holds_alternative<SystemEvent>(result));
+ const auto expected = encode_system_event<&ApplicationSystems::explore>(ExploreFailed{.detail = "current peer"});
+ CHECK(std::get<SystemEvent>(result) == expected);
+ CHECK_FALSE(ran_retired.load());
+ CHECK_FALSE(server.context()->ran_before_admission.load());
+}
+
 TEST_CASE("direct host closes a real peer on malformed Protocol-17 input") {
  RunningHost server{OpenPressure::None};
  LoopbackWebSocket peer{server.websocket()};

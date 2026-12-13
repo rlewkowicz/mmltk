@@ -60,11 +60,11 @@ extern void wgpu_parent_workspace_request_ready(WGPUWebGPUParentPtr aParent,
   static_cast<WebGPUParent*>(aParent)->NotifyWorkspaceRequestReady(aDevice, aGeneration, aHigh, aLow, aWidth, aHeight);
 }
 
-extern void wgpu_parent_external_texture_import_ready(
+extern void wgpu_parent_external_texture_arena_changed(
     WGPUWebGPUParentPtr aParent, WGPUDeviceId aDeviceId,
-    uint64_t aGeneration, uint64_t aSurfaceIdHigh, uint64_t aSurfaceIdLow) {
-  static_cast<WebGPUParent*>(aParent)->NotifyExternalTextureImportReady(
-      aDeviceId, aGeneration, aSurfaceIdHigh, aSurfaceIdLow);
+    uint64_t aGeneration, uint64_t aSurfaceIdHigh, uint64_t aSurfaceIdLow, uint64_t aSourceSession, uint64_t aThroughRevision, bool aRetiring) {
+  static_cast<WebGPUParent*>(aParent)->NotifyExternalTextureArenaChanged(
+      aDeviceId, aGeneration, aSurfaceIdHigh, aSurfaceIdLow, aSourceSession, aThroughRevision, aRetiring);
 }
 
 extern bool wgpu_server_use_shared_texture_for_swap_chain(
@@ -550,18 +550,18 @@ void WebGPUParent::NotifyWorkspaceRequestReady(const RawId aDeviceId,
   MOZ_ALWAYS_SUCCEEDS(mOwningEventTarget->Dispatch(runnable.forget(), nsIThread::DISPATCH_NORMAL));
 }
 
-void WebGPUParent::NotifyExternalTextureImportReady(
+void WebGPUParent::NotifyExternalTextureArenaChanged(
     const RawId aDeviceId, const uint64_t aGeneration, const uint64_t aSurfaceIdHigh,
-    const uint64_t aSurfaceIdLow) {
+    const uint64_t aSurfaceIdLow, uint64_t aSourceSession, uint64_t aThroughRevision, bool aRetiring) {
   RefPtr<WebGPUParent> self = this;
   nsCOMPtr<nsIRunnable> runnable = NS_NewRunnableFunction(
-      "WebGPUParent::NotifyExternalTextureImportReady",
-      [self = std::move(self), aDeviceId, aGeneration, aSurfaceIdHigh, aSurfaceIdLow]() {
+      "WebGPUParent::NotifyExternalTextureArenaChanged",
+      [self = std::move(self), aDeviceId, aGeneration, aSurfaceIdHigh, aSurfaceIdLow, aSourceSession, aThroughRevision, aRetiring]() {
         if (self->mContext && self->CanSend() &&
             ffi::wgpu_server_workspace_callback_valid(self->mContext.get(),
-                aDeviceId, aGeneration, false) && !self->SendExternalTextureImportReady(
-                                   aDeviceId, aSurfaceIdHigh, aSurfaceIdLow)) {
-          NS_WARNING("SendExternalTextureImportReady failed");
+                aDeviceId, aGeneration, aRetiring) && !self->SendExternalTextureArenaChanged(
+                                   aDeviceId, aSurfaceIdHigh, aSurfaceIdLow, aSourceSession, aThroughRevision, aRetiring)) {
+          NS_WARNING("SendExternalTextureArenaChanged failed");
         }
       });
   MOZ_ALWAYS_SUCCEEDS(mOwningEventTarget->Dispatch(

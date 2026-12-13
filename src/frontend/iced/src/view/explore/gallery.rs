@@ -1036,9 +1036,10 @@ mod tests {
             width: 400,
             height: 200,
         };
-        snapshot.frame.extent = snapshot.viewport.extent.clone();
         snapshot.gallery.slots = vec![true; snapshot.order.visibleindices.len()];
         crate::view_model::test_support::gallery_layout(&mut snapshot);
+        crate::presentation_surface::reset_test_releases();
+        crate::view_model::test_support::offer_explore(&crate::view_model::test_support::gallery_image(&snapshot), 1);
         let mut state = state::State::default();
         assert!(state.measure_gallery(
             400.0,

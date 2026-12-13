@@ -150,7 +150,7 @@ impl Component {
         };
         let overlays = snapshot.overlayselection.value.clone();
         let available = model.validation_navigation_available()
-            && (snapshot.frame.revision == 0
+            && (snapshot.sampleselectionrevision == 0
                 || snapshot.overlayselection.value == snapshot.overlays);
         let group = |ground_truth: bool| {
             let (boxes, masks, labels, layer, ids, name) = if ground_truth {

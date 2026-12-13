@@ -98,16 +98,21 @@ pub(crate) fn explore_snapshot() -> crate::generated::ExploreSnapshot {
 }
 
 pub(crate) fn gallery_layout(snapshot: &mut crate::generated::ExploreSnapshot) {
-    let viewport = &snapshot.viewport;
+    snapshot.gallery.layout = atlas_layout(&snapshot.viewport, snapshot.viewport.extent.height);
+}
+pub(crate) fn gallery_image_layout(image: &mut crate::generated::ExploreImageMetadata) {
+    image.gallery.layout = atlas_layout(&image.viewport, image.frame.extent.height);
+}
+fn atlas_layout(viewport: &crate::generated::ExploreViewport, height: u32) -> crate::generated::ExploreAtlasLayout {
     let side = viewport.extent.width / viewport.columns.max(1);
-    snapshot.gallery.layout = crate::generated::ExploreAtlasLayout {
+    crate::generated::ExploreAtlasLayout {
         firstrow: viewport.firstrow,
         rowcount: viewport.rowcount,
-        rowcapacity: snapshot.frame.extent.height / side.max(1),
+        rowcapacity: height / side.max(1),
         roworigin: 0,
         columns: viewport.columns,
         cardextent: side,
-    };
+    }
 }
 
 pub(crate) fn visual_frame(kind: PresentationSourceKind, revision: u64) -> VisualFrame {
@@ -147,10 +152,9 @@ pub(crate) fn explore_presentation() -> (ApplicationModel, crate::presentation_s
     explore.mode = crate::generated::ExploreMode::Detail;
     explore.dataset.identity = 1;
     explore.selectedimage = Some(0);
-    explore.frame = source.clone();
     let control = model.presentation.as_mut().unwrap();
     control.selected = source.source.clone();
-    crate::presentation_surface::metadata::install_explore(frame, explore);
+    crate::presentation_surface::metadata::install_explore(frame, &crate::generated::ExploreImageMetadata::fixture(explore, source));
     (model, frame)
 }
 
@@ -449,7 +453,7 @@ pub(crate) fn validation_image_metadata() -> crate::generated::ValidationImageMe
         contentidentity: 9,
         detail: false,
         selected: None,
-        document: snapshot.document,
+        document: crate::generated::default_request_upscaleStartdocument().unwrap(),
         overlays: snapshot.overlays,
         samples: std::array::from_fn(|index| ValidationSampleMetadata {
             identity: ValidationSampleIdentity {
@@ -692,7 +696,7 @@ pub(crate) fn live_image(
             cropregions: capture.regions.clone(),
         },
         frame,
-        document: state.document.clone(),
+        document: crate::generated::default_request_upscaleStartdocument().unwrap(),
         analyzed: false,
         modelgeneration: 0,
         captureframe: crate::generated::LiveFrameId {
@@ -745,6 +749,7 @@ pub(crate) fn live_upscale_surface(
         .unwrap();
     let derived = UpscaleImageMetadata {
         frame: frame.clone(),
+        kernel: crate::generated::UpscaleKernel::Default,
         input: image.frame.clone(),
         preparedextent: image.frame.extent.clone(),
         preparedcontent: image.frame.content.clone(),
@@ -798,4 +803,56 @@ pub(crate) fn product_surface(
     )
     .unwrap();
     metadata::surface(frame).unwrap()
+}
+
+pub(crate) fn current_explore_frame() -> Option<VisualFrame> {
+    crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>().map(|image| image.frame.clone())
+}
+
+pub(crate) fn offered_explore() -> crate::generated::ExploreImageMetadata {
+    (*crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>()
+        .expect("paired Explore product")).clone()
+}
+
+pub(crate) fn offer_explore(image: &crate::generated::ExploreImageMetadata, transfer: u64) -> crate::presentation_surface::Surface {
+    product_surface(&image.frame, crate::presentation_surface::metadata::encode_product(
+        crate::generated::ApplicationSystem::Explore, image.clone()), None, transfer)
+}
+
+pub(crate) fn draw_surface(surface: crate::presentation_surface::Surface) {
+    crate::presentation_surface::record_workspace_draw(surface, crate::presentation_surface::Placement::Contain);
+}
+
+pub(crate) fn upscale_image(request: &crate::generated::UpscaleRequest, revision: u64) -> crate::generated::UpscaleImageMetadata {
+    let mut frame = request.source.clone();
+    frame.source.kind = PresentationSourceKind::Upscale;
+    frame.revision = revision;
+    frame.extent = request.source.extent.checked_scale(crate::generated::UpscaleImageMetadata::OUTPUT_SCALE).unwrap();
+    frame.content = request.source.content.checked_scale(crate::generated::UpscaleImageMetadata::OUTPUT_SCALE).unwrap();
+    crate::generated::UpscaleImageMetadata {
+        input: request.source.clone(),
+        preparedextent: request.source.extent.clone(),
+        preparedcontent: request.source.content.clone(),
+        kernel: request.kernel,
+        scene: crate::generated::fixture_upscaleimagemetadata().unwrap().scene,
+        frame,
+    }
+}
+
+pub(crate) fn gallery_image(control: &crate::generated::ExploreSnapshot) -> crate::generated::ExploreImageMetadata {
+    let mut frame = visual_frame(PresentationSourceKind::Explore, 1);
+    let layout = &control.gallery.layout;
+    frame.extent.width = layout.columns.saturating_mul(layout.cardextent);
+    frame.extent.height = layout.rowcapacity.saturating_mul(layout.cardextent);
+    frame.sourceextent = frame.extent.clone();
+    frame.content.width = frame.extent.width;
+    frame.content.height = frame.extent.height;
+    crate::generated::ExploreImageMetadata::fixture(control, frame)
+}
+
+pub(crate) fn annotation_offer(control: &crate::generated::AnnotationSnapshot, revision: u64) -> crate::presentation_surface::Surface {
+    let frame = visual_frame(PresentationSourceKind::Annotation, revision);
+    let image = crate::generated::AnnotationImageMetadata::fixture(control, frame.clone());
+    product_surface(&frame, crate::presentation_surface::metadata::encode_product(
+        crate::generated::ApplicationSystem::Annotation, image), None, revision)
 }

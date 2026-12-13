@@ -55,12 +55,12 @@ struct ValidationImageMetadata {
  VisualDocumentFacts document{};
  std::array<ValidationSampleMetadata, mmltk::backend::models::rfdetr::kValidationSampleCapacity> samples{};
 };
-struct ValidationSnapshot final {
- VisualFrame frame{};
+namespace control {
+struct ValidationSnapshot {
+ std::uint64_t sample_selection_revision = 0U;
  std::uint64_t content_identity = 0U;
  bool detail = false;
  std::optional<ValidationSampleIdentity> selected;
- VisualDocumentFacts document{};
  std::array<ValidationSampleIdentity, mmltk::backend::models::rfdetr::kValidationSampleCapacity> sample_identities{};
  std::array<bool, mmltk::backend::models::rfdetr::kValidationSampleCapacity> sample_available{};
  contracts::ComputeUiState operation{};
@@ -71,8 +71,15 @@ struct ValidationSnapshot final {
  ValidationOverlays overlays{};
  ValidationOverlaySelection overlay_selection{};
 };
+MMLTK_REFLECT_FIELDS(ValidationSnapshot)
+}  // namespace control
+struct ValidationSnapshot final : control::ValidationSnapshot {
+ using control_type = control::ValidationSnapshot;
+ VisualFrame frame{};
+ VisualDocumentFacts document{};
+};
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] ValidationChanged final {
- ValidationSnapshot snapshot{};
+ control::ValidationSnapshot snapshot{};
 };
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Transient}]] ValidationProgress final {
  contracts::ComputeUiState operation{};

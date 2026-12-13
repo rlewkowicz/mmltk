@@ -673,9 +673,9 @@ ipc::IPCResult WebGPUChild::RecvExternalTextureFrame(
   return IPC_OK();
 }
 
-ipc::IPCResult WebGPUChild::RecvExternalTextureImportReady(
+ipc::IPCResult WebGPUChild::RecvExternalTextureArenaChanged(
     const RawId aDeviceId, const uint64_t aSurfaceIdHigh,
-    const uint64_t aSurfaceIdLow) {
+    const uint64_t aSurfaceIdLow, uint64_t aSourceSession, uint64_t aThroughRevision, bool aRetiring) {
   const auto entry = mDeviceMap.find(aDeviceId);
   if (entry == mDeviceMap.end() || !entry->second) {
     return IPC_OK();
@@ -690,8 +690,11 @@ ipc::IPCResult WebGPUChild::RecvExternalTextureImportReady(
   if (!api.Init(global)) {
     return IPC_OK();
   }
-  const nsPrintfCString identity("%016" PRIx64 "%016" PRIx64,
-                                 aSurfaceIdHigh, aSurfaceIdLow);
+  nsAutoCString identity;
+  identity.AppendPrintf("%016" PRIx64 "%016" PRIx64, aSurfaceIdHigh, aSurfaceIdLow);
+  if (aThroughRevision) {
+    identity.AppendPrintf(":%" PRIu64 ":%" PRIu64, aSourceSession, aThroughRevision);
+  }
   JSString* const identityString =
       JS_NewStringCopyN(api.cx(), identity.get(), identity.Length());
   if (!identityString) {
@@ -700,7 +703,7 @@ ipc::IPCResult WebGPUChild::RecvExternalTextureImportReady(
   JS::Rooted<JS::Value> detail(api.cx(), JS::StringValue(identityString));
   RefPtr<dom::CustomEvent> event =
       NS_NewDOMCustomEvent(nsGlobalWindowInner::Cast(window), nullptr, nullptr);
-  event->InitCustomEvent(api.cx(), u"gpuexternaltextureimportready"_ns,
+  event->InitCustomEvent(api.cx(), aRetiring ? u"gpuexternaltextureretiring"_ns : aThroughRevision ? u"gpuexternaltexturewithdrawn"_ns : u"gpuexternaltextureimportready"_ns,
                          false, false, detail);
   event->SetTrusted(true);
   nsGlobalWindowInner::Cast(window)->DispatchEvent(*event);

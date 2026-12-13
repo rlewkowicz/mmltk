@@ -33,6 +33,7 @@ struct LiveOutputFrame final {
  std::size_t clean_pitch_bytes = 0U;
  std::uintptr_t semantic = 0U;
  std::size_t semantic_pitch_bytes = 0U;
+ bool semantic_transparent = false;
  std::uint32_t width = 0U;
  std::uint32_t height = 0U;
  std::uintptr_t ready_event = 0U;

@@ -2,6 +2,8 @@
 #include "audit_facts.h"
 #include "session.h"
 #include "performance_audit.h"
+#include "src/controller/contracts/visual_source.h"
+#include <initializer_list>
 #include "src/common/io/file_digest.h"
 #include "src/common/system/time_utils.h"
 #include "src/backend/imaging/explore/tests/explore_dataset_fixture.h"
@@ -552,93 +554,62 @@ nlohmann::json inspect_script(const BrowserHostProcess& process, const std::file
  mmltk::testsupport::write_text_file(file, body);
  return process.Inspect({"script", "--script", file.string()},false,report_failure);
 }
-// The capture-delay and encoder fixtures observe the same submitted command
-// buffer, current canvas attachment and synchronous workspace mark.
-const std::string workspace_encoder_observer=R"JS(
- function observeWorkspace(frames,restore,result,marked) {
-   const encoders=new WeakMap(),passes=new WeakMap(),buffers=new WeakMap(),views=new WeakMap();
-   let currentTexture,textureId=0,viewId=0,submission=0,awaitingMark;
-   function hook(proto, name, observe) {
-    const old = Object.getOwnPropertyDescriptor(proto, name);
-    if (typeof old?.value !== "function") throw Error("Missing WebGPU observation: " + name);
-    Object.defineProperty(proto, name, {...old, value: function(...args) {
-     const value = Reflect.apply(old.value, this, args);
-     try { observe(this, args, value); }
-     catch (error) { result.instrumentation_error = String(error); }
-     return value;
-    }});
-    restore.push(() => Object.defineProperty(proto, name, old));
-   }
-    const canvas = document.querySelector("canvas")?.getContext("webgpu");
-    if (!canvas) throw Error("Iced WebGPU canvas unavailable");
-    const contextProto = window.GPUCanvasContext.prototype;
-    hook(contextProto, "getCurrentTexture", (context, _, texture) => {
-     if (context !== canvas) return;
-     awaitingMark = undefined;
-     if (texture !== currentTexture) {
-      currentTexture = texture;
-      ++textureId;
-     }
-    });
-    hook(window.GPUTexture.prototype, "createView", (texture, _, view) => {
-     if (texture === currentTexture) views.set(view, {texture:textureId, view:++viewId});
-    });
-    hook(window.GPUDevice.prototype, "createCommandEncoder", (device, [desc], encoder) => {
-     if (desc?.label !== "iced_wgpu encoder") return;
-     const frame = {start:performance.now(), encoder:frames.length + 1, pass_records:[], encode_ms:null,
-      submission:null, canvas_texture_at_submit:null, canvas_mark:null};
-     frames.push(frame);
-     encoders.set(encoder, frame);
-    });
-    hook(window.GPUCommandEncoder.prototype, "beginRenderPass", (encoder, [desc], pass) => {
-     const frame = encoders.get(encoder);
-     if (!frame) return;
-     // The workspace fragment shader writes color location zero.
-     const attachment = desc.colorAttachments[0];
-     const resolve = views.get(attachment?.resolveTarget);
-     const color = attachment?.storeOp === "store" && views.get(attachment.view);
-     const canvas_target = resolve ? {...resolve, attachment:"resolve"} : color ? {...color, attachment:"color"} : null;
-     const record = {label:desc.label ?? "", canvas_target, image_draws:0};
-     frame.pass_records.push(record);
-     passes.set(pass, {record, workspace:false});
-    });
-    hook(window.GPURenderPassEncoder.prototype, "setPipeline", (pass, [pipeline]) => {
-     const state = passes.get(pass);
-     if (state) state.workspace = pipeline.label === "mmltk presentation pipeline";
-    });
-    hook(window.GPURenderPassEncoder.prototype, "draw", pass => {
-     const state = passes.get(pass);
-     if (state?.workspace) ++state.record.image_draws;
-    });
-    hook(window.GPUCommandEncoder.prototype, "finish", (encoder, _, buffer) => {
-     const frame = encoders.get(encoder);
-     if (frame) {
-      frame.encode_ms = performance.now() - frame.start;
-      buffers.set(buffer, frame);
-     }
-    });
-    hook(window.GPUQueue.prototype, "submit", (_, [commands]) => {
-     ++submission;
-     for (const command of commands) {
-      const frame = buffers.get(command);
-      if (!frame) continue;
-      frame.submission = submission;
-      frame.submitted_at = performance.now();
-      frame.canvas_texture_at_submit = textureId || null;
-     }
-     // Renderer::present submits one command buffer, then marks synchronously.
-     // An intervening submit or a later task cannot donate its mark.
-     awaitingMark = commands.length === 1 ? buffers.get(commands[0]) : undefined;
-     if (awaitingMark) queueMicrotask(() => { awaitingMark = undefined; });
-    });
-    if (typeof contextProto.markWorkspaceFrame === "function") hook(contextProto, "markWorkspaceFrame", (context, words) => {
-     if (context === canvas && awaitingMark) {awaitingMark.canvas_mark = Array.from(words);marked(awaitingMark);}
-     awaitingMark = undefined;
-    });
+// Hold callbacks and further writes after a real socket write. Accept only a
+// subsequent trusted FD offer that reaches the submitted canvas in that window.
+class WithheldSourceEvidence final {
+public:
+ explicit WithheldSourceEvidence(std::initializer_list<std::pair<controller::PresentationSourceKind,std::string_view>> sources) {
+  for (const auto& [kind,control]:sources)
+   expected_.push_back({{"kind",std::to_string(controller::presentation_source_session(kind))},{"control",control}});
  }
-)JS";
+ void Start(const BrowserHostProcess& process,const std::filesystem::path& directory) {
+  if (active_ || expected_.empty()) return;
+  // The inspector serializes inputs; the packaged integration page owns every
+  // callback and restored descriptor between this request and Finish.
+  const auto setup = inspect_script(process, directory / "withheld-source-offers.js",
+   "return window.mmltkIntegrationWithheld('start'," + nlohmann::json(expected_.dump()).dump() + ");");
+  REQUIRE(setup==true);
+  active_=true;
+ }
+ void Finish(const BrowserHostProcess& process,const std::filesystem::path& directory) {
+  if (expected_.empty()) return;
+  REQUIRE(active_);
+  const auto progress = inspect_script(process, directory / "withheld-source-progress.js", "return window.mmltkIntegrationWithheld('read');");
+  auto result = inspect_script(process, directory / "withheld-source-results.js", "return window.mmltkIntegrationWithheld('finish');");
+  INFO(result.dump());
+  REQUIRE(progress.at("completed") == expected_.size());
+  REQUIRE_FALSE(PerformanceAudit::inspector_failure(result));
+  REQUIRE(result.at("overflow")==false);
+  PerformanceAudit::finish_workspace_encoder(result,result.at("device_pixel_ratio").get<double>(),{});
+  REQUIRE(result.at("frames").size()==expected_.size());
+  if(std::ranges::any_of(expected_,[](const auto& entry){return entry.at("control")=="explore.gallery.workspace";})) {
+   const auto& closure=result.at("withdrawal");
+   CHECK(closure.at("prior").at("arena")==closure.at("fd").at("arena"));
+   CHECK(closure.at("prior").at("kind")==closure.at("fd").at("source"));
+   CHECK(closure.at("retirement").at("arena")==closure.at("fd").at("arena"));
+   CHECK(closure.at("retirement").at("after")>=closure.at("fd").at("after"));
+   CHECK(closure.at("empty").at("submitted_at")>=closure.at("fd").at("after"));
+   CHECK(closure.at("empty").at("submission")>0);
+  }
+  std::set<std::size_t> checked;
+  for(const auto& frame:result.at("frames")) {
+   const auto index=frame.at("expected_index").get<std::size_t>();
+   REQUIRE(index<expected_.size());
+   CHECK(checked.insert(index).second);
+   CHECK(frame.at("canvas_image_draws")>0);
+   CHECK(frame.at("withheld_at")<=frame.at("offered_at"));
+   CHECK(frame.at("offered_at")<=frame.at("submitted_at"));
+   CHECK(frame.at("product").at("fd_verified")==true);
+   CHECK(frame.at("product").at("kind")==expected_.at(index).at("kind"));
+   if(expected_.at(index).at("control")!="") CHECK(frame.at("product").at("control")==expected_.at(index).at("control"));
+  }
+ }
+private:
+ nlohmann::json expected_=nlohmann::json::array();
+ bool active_{};
+};
 nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, const std::filesystem::path& directory, double scale, std::optional<CanvasSubmission> held = {}) {
- auto observation = inspect_script(process, directory / "workspace-encoder.js", workspace_encoder_observer+R"JS(
+ auto observation = inspect_script(process, directory / "workspace-encoder.js", R"JS(
   return (async () => {
    const frames=[],restore=[];
    const deadline=performance.now()+9000;
@@ -646,7 +617,7 @@ nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, cons
    const result={device_pixel_ratio:devicePixelRatio,gpu_frame_time_ms:null,
     gpu_time_availability:"Packaged Iced device does not request timestamp queries."};
    try {
-    observeWorkspace(frames,restore,result,()=>{});
+    window.mmltkInspector.observeWorkspace(frames,restore,result,()=>{});
     await window.mmltkInspector.layout();
     await new Promise((resolve, reject) => {
      // Finish cleanup before the inspector's sandbox deadline if drawing stalls.
@@ -1831,6 +1802,10 @@ void WaylandSession::RunWorkflows() {
  if (profile_ == "keypoints")
   artifacts = std::make_unique<mmltk::testsupport::WorkflowArtifactMutation>(working.path(), inputs_->workflows(true).alternate_model(), inputs_->workflows(true).empty_model());
  auto& process = *process_;
+ using Producer=controller::PresentationSourceKind;
+ WithheldSourceEvidence withheld=profile_=="workflows" ? WithheldSourceEvidence{{Producer::Validation,""},{Producer::Predict,""},{Producer::Upscale,""}} :
+  profile_=="live-screen" ? WithheldSourceEvidence{{Producer::Live,""}} : WithheldSourceEvidence{};
+ std::optional<std::size_t> before_graphics_failure;
  arm_timerfd(deadline.get(), kWaylandStartupDeadline, "workflow browser startup");
  std::size_t progress = 0U;
  std::size_t work_progress = 0U;
@@ -1840,6 +1815,8 @@ void WaylandSession::RunWorkflows() {
  const auto diagnostics_on_exit = [&] { std::cerr << "\nworkflow native log:\n" << read_tail(runtime_log) << "\nworkflow browser log:\n" << read_tail(firefox_log) << std::flush; };
  for (;;) {
   ConsumeRecords();
+  if (native.active_peer() && browser.phase_progress_revision) withheld.Start(process,working.path());
+  if(profile_=="workflows-oom" && !before_graphics_failure && native.active_peer()) before_graphics_failure=native.peer_open_count;
   if (browser_failed_ || native.failed_before_termination() || !surface_audit.failure.empty()) {
    diagnostics_on_exit();
    INFO("browser failure: " << browser.failure_blocker());
@@ -1847,7 +1824,7 @@ void WaylandSession::RunWorkflows() {
    INFO("physical evidence: " << surface_audit.failure << "; draws=" << surface_audit.draws.size() << "/" << surface_audit.draw_limit);
    FAIL("workflow browser reported a product or physical ownership failure");
   }
-  if (frontend_settled_ && surface_audit.evidence_settled()) break;
+  if (frontend_settled_ && surface_audit.evidence_settled()) { withheld.Finish(process,working.path()); break; }
   if (browser.phase_progress_revision != progress || (browser.phase_progress_class == "work" && browser.work_progress_revision != work_progress)) {
    progress = browser.phase_progress_revision;
    work_progress = browser.work_progress_revision;
@@ -2053,6 +2030,8 @@ void WaylandSession::RunWorkflows() {
  } else if (profile_ == "workflows-oom") {
   REQUIRE(canvas_allocation_failed_);
   REQUIRE(graphics_recovery_visible_);
+  REQUIRE(before_graphics_failure);
+  CHECK(native.peer_open_count==*before_graphics_failure);
   REQUIRE(workflow_steps_.contains("train-after-graphics-failure"));
  } else if (profile_ == "scratch") {
   REQUIRE(scratch_);
@@ -2778,23 +2757,27 @@ void WaylandSession::RunPerformance() {
   const auto begin_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(begin.time_since_epoch()).count();
   const auto epoch=std::chrono::duration_cast<std::chrono::milliseconds>((std::chrono::system_clock::now()+
     (begin-std::chrono::steady_clock::now())).time_since_epoch()).count();
-  performance_->arm_control_delay(begin_ns,begin_ns+1'200'000'000ULL);
-  auto& proof=workload["withheld_control"]=inspect_script(process,directory/"withheld-control.js",workspace_encoder_observer+"const epoch="+std::to_string(epoch)+R"JS(;
+  performance_->arm_control_delay(begin_ns,begin_ns+3'000'000'000ULL);
+  auto& proof=workload["withheld_control"]=inspect_script(process,directory/"withheld-control.js","const epoch="+std::to_string(epoch)+R"JS(;
    return (async () => {
-    const canvas=document.querySelector("canvas")?.getContext("webgpu");
-    const begin=performance.now()+epoch-Date.now(),end=begin+1200;
-    let socket,receive,count=0,bytes=0,overflow=false;
+    const begin=performance.now()+epoch-Date.now(),end=begin+3000;
+    let original, replacement, count=0, bytes=0, blocked=0, overflow=false;
     const observed={frames:[],device_pixel_ratio:devicePixelRatio};
     const held=[],undo=[];
-    function attach(candidate) {
-     if(socket || !(candidate instanceof window.WebSocket) || typeof candidate.onmessage !== 'function') return;
-     socket=candidate; receive=socket.onmessage;
+    const restoreAt=begin+1900;
+    const Socket=window.WebSocket;
+    const receives=new Map();
+    function attach(socket) {
+     if(!(socket instanceof Socket) || receives.has(socket) || typeof socket.onmessage!=="function") return;
+     if (!original) original=socket;
+     else if (socket!==original) replacement=socket;
+     const receive=socket.onmessage;
+     receives.set(socket,receive);
      socket.onmessage=function(event) {
-      const now=performance.now();
-      if(now<begin) return Reflect.apply(receive,this,[event]);
+      if(performance.now()<begin || performance.now()>=restoreAt) return Reflect.apply(receive,this,[event]);
       ++count;
       bytes+=event.data.byteLength;
-      if(held.length<512 && bytes<=16*1024*1024) held.push(event);
+      if(held.length<512 && bytes<=16*1024*1024) held.push([socket,event]);
       else overflow=true;
      };
     }
@@ -2803,31 +2786,41 @@ void WaylandSession::RunPerformance() {
      Object.defineProperty(object,name,descriptor(old));
      undo.push(()=>Object.defineProperty(object,name,old));
     }
+    const wait=at=>new Promise(resolve=>setTimeout(resolve,Math.max(0,at-performance.now())));
     try {
+     override(window,"WebSocket",old=>({...old,value:new Proxy(Socket,{construct(target,args) {
+      const socket=Reflect.construct(target,args);
+      socket.addEventListener("open",()=>attach(socket),{once:true});
+      return socket;
+     }})}));
      override(window.MessageEvent.prototype,"data",old=>({...old,get() {
       attach(this.currentTarget); return Reflect.apply(old.get,this,[]);
      }}));
-     override(window.WebSocket.prototype,"send",old=>({...old,value:function(...args) {
-      attach(this); return Reflect.apply(old.value,this,args);
+     override(Socket.prototype,"send",old=>({...old,value:function(...args) {
+      attach(this);
+      if(this===original && performance.now()>=begin && performance.now()<restoreAt) { ++blocked; return; }
+      return Reflect.apply(old.value,this,args);
      }}));
-     observeWorkspace([],undo,observed,frame=>{
-      const now=performance.now();
-      if(socket && frame.submitted_at>=begin && frame.submitted_at<end && now>=begin && now<end) observed.frames.push(frame);
-     });
+     window.mmltkInspector.observeWorkspace(null,undo,observed,frame=>{
+      if(frame.submitted_at>=begin && frame.submitted_at<end) observed.frames.push(frame);
+     },true);
      if(performance.now()>=begin) throw Error("Missed setup for control-delay interval");
-     await new Promise(r=>setTimeout(r,Math.max(0,begin-performance.now())));
-     if(!socket) throw Error("Could not identify the active application WebSocket before the sampled interval");
-     await new Promise(r=>setTimeout(r,Math.max(0,end-performance.now())));
-    } catch (error) {
+     await wait(begin+650);
+     if(!original) throw Error("Could not identify the active application WebSocket");
+     observed.closed_at=performance.now();
+     original.close();
+     await wait(restoreAt);
+     if(!replacement) throw Error("Application WebSocket did not reconnect");
+     observed.restored_at=performance.now();
+     for(const [socket,event] of held) if(socket===replacement) Reflect.apply(receives.get(socket),socket,[event]);
+     await wait(end);
+    } catch(error) {
      observed.instrumentation_error ??= String(error);
     } finally {
      for(const restore of undo.reverse()) restore();
-     if(socket) {
-      socket.onmessage=receive;
-      for(const event of held) Reflect.apply(receive,socket,[event]);
-     }
+     for(const [socket,receive] of receives) socket.onmessage=receive;
     }
-    return {...observed,withheld:count,bytes,overflow};
+    return {...observed,withheld:count,blocked_writes:blocked,bytes,overflow};
    })();
   )JS",true);
   const auto validated_frames = performance_->finish_control_delay();
@@ -2837,9 +2830,11 @@ void WaylandSession::RunPerformance() {
   try {
    PerformanceAudit::finish_control_canvas(proof,capture);
    if(proof.value("withheld",0u)==0 || proof.value("overflow",true) || proof.value("changed",true) ||
-      proof.value("advances",0u)<2 || proof.value("validated_usb_frames",0u)<3 ||
-      !capture.same_capture(CanvasSubmission::from_words(proof.at("last"))))
-    throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"Native USB frames and admitted canvas revisions did not advance with WebSocket delivery withheld"};
+      proof.value("withheld_advances",0u)<1 || proof.value("disconnected_advances",0u)<1 || proof.value("reconnected_advances",0u)<1 ||
+      proof.value("physical_slots",0u)<2 || !proof.value("reused_slot",false) ||
+      !proof.value("blocked_writes",0u) || proof.value("validated_usb_frames",0u)<3)
+    throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"Native USB frames and submitted canvas draws must advance through blocked writes, disconnection and reconnection",proof};
+   capture=CanvasSubmission::from_words(proof.at("last"));
   } catch (const nlohmann::json::exception& error) {
    throw WorkloadIssue{WorkloadIssueKind::inspection_failure,error.what(),proof};
   }
@@ -3395,6 +3390,9 @@ void WaylandSession::RunScenario(const std::string& viewer_scenario, const bool 
   }
   return;
  }
+ using Producer=controller::PresentationSourceKind;
+ WithheldSourceEvidence withheld=profile_=="retained" && viewer_scenario.empty() ? WithheldSourceEvidence{{Producer::Explore,"explore.gallery.workspace"},
+  {Producer::Explore,"explore.detail.workspace"},{Producer::Annotation,""}} : WithheldSourceEvidence{};
  std::size_t observed_phase_progress = 0U;
  std::size_t observed_work_progress = 0U;
  const auto refresh_progress_deadline = [&] {
@@ -3523,6 +3521,7 @@ void WaylandSession::RunScenario(const std::string& viewer_scenario, const bool 
  bool readiness_reached = false;
  for (;;) {
   ConsumeRecords();
+  if (native.active_peer() && browser.phase_progress_revision) withheld.Start(process,working.path());
   if (!terminal_failure_observed) static_cast<void>(refresh_progress_deadline());
   if (!terminal_failure_observed && frontend_settled_ && !browser_failed_ && !viewer_scenario.empty() && browser.viewer_complete && browser.surface_draws.contains(browser.viewer_presentation) &&
       native.presentation_ready && native.explore_rendered && surface_audit.failure.empty() && pixel_audit.failure.empty() &&
@@ -3758,6 +3757,7 @@ void WaylandSession::RunScenario(const std::string& viewer_scenario, const bool 
  REQUIRE(readiness_reached);
  REQUIRE(frontend_settled_);
  REQUIRE_FALSE(browser_failed_);
+ withheld.Finish(process, working.path());
  if (last) {
   if (termination == TerminationMode::SignalInterrupt)
    process.interrupt();

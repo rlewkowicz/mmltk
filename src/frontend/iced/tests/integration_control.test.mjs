@@ -108,6 +108,75 @@ function assertQuiet(fixture) {
   assert.deepEqual(fixture.reports, []);
 }
 
+for (const end of ['finish', 'reset', 'setup failure']) {
+  test(`the integration page retains and restores source observation across inspector calls: ${end}`, t => {
+    const f = canvasFixture(t);
+    const messages = [], writes = [], timers = new Set();
+    class Socket {
+      static OPEN = 1;
+      readyState = Socket.OPEN;
+      constructor(path) { this.url = 'ws://127.0.0.1:1234/' + path; }
+      send(bytes) { writes.push(bytes[0]); }
+    }
+    class Incoming {
+      get data() { return this.payload; }
+    }
+    f.install('WebSocket', Socket);
+    f.install('MessageEvent', Incoming);
+    f.install('setTimeout', callback => { timers.add(callback); return callback; });
+    f.install('clearTimeout', callback => timers.delete(callback));
+    window.location = {host: '127.0.0.1:1234'};
+    window.devicePixelRatio = 1;
+    let observer, restored = false;
+    window.mmltkInspector = {observeWorkspace(_frames, undo, _result, _marked, callbacks) {
+      undo.push(() => { restored = true; });
+      observer = callbacks;
+      if (end === 'setup failure') throw Error('unavailable encoder');
+    }};
+    const send = Socket.prototype.send, get = Object.getOwnPropertyDescriptor(Incoming.prototype, 'data').get;
+    const call = window.mmltkIntegrationWithheld;
+    const sources = JSON.stringify([{kind: '1', control: gallery}]);
+    if (end === 'setup failure') {
+      assert.throws(() => call('start', sources), /unavailable encoder/);
+    } else {
+      assert.equal(call('start', sources), true);
+      const project = new Socket('mmltk?session=fixture'), foreign = new Socket('other');
+      const receive = event => messages.push(event.data[0]);
+      project.onmessage = foreign.onmessage = receive;
+      project.send(Uint8Array.of(1));
+      project.send(Uint8Array.of(2));
+      foreign.send(Uint8Array.of(3));
+      assert.deepEqual(writes, [1, 3]);
+      const event = Object.assign(new Incoming(), {currentTarget: project, payload: Uint8Array.of(4)});
+      project.onmessage(event);
+      assert.deepEqual(messages, []);
+      assert.deepEqual(call('read'), {completed: 0, holding: true, overflow: false});
+      if (end === 'finish') {
+        observer.offer({kind: '1', publication: '17'});
+        observer.submitted({submission: 2, canvas_texture_at_submit: 7, pass_records: [{image_draws: 1, canvas_target: {texture: 7}}],
+          product: {kind: '1', control: gallery, publication: '17', fd_verified: true}});
+        assert.deepEqual(messages, []);
+        f.flushMicrotasks();
+        assert.deepEqual(call('read'), {completed: 1, holding: false, overflow: false});
+        const result = call('finish');
+        assert.equal(result.frames[0].product.publication, '17');
+        assert.equal(result.frames[0].blocked_records, 2);
+      } else {
+        browser.mmltkIntegrationResetScenario();
+        assert.equal(call('read'), false);
+      }
+      assert.deepEqual(writes, [1, 3, 2]);
+      assert.deepEqual(messages, [4]);
+      assert.equal(project.onmessage, receive);
+      assert.equal(foreign.onmessage, receive);
+    }
+    assert.equal(restored, true);
+    assert.equal(Socket.prototype.send, send);
+    assert.equal(Object.getOwnPropertyDescriptor(Incoming.prototype, 'data').get, get);
+    assert.equal(timers.size, 0);
+  });
+}
+
 test('wheel input establishes the target cursor before its pixel delta', t => {
   const f = canvasFixture(t, true);
   const delivered = [];

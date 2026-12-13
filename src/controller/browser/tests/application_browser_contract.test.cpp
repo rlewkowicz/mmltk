@@ -675,14 +675,13 @@ TEST_CASE("visual producer projections derive nested observations and compositio
  std::ostringstream output;
  RoutingTextWriter writer(output);
  emit_application_visual_projection<ExtendedVisualComposition>(writer);
- CHECK(output.str().find("snapshot.operation.revision") != std::string::npos);
- CHECK(output.str().find("self.additional.map") != std::string::npos);
- CHECK(output.str().find("snapshot.product") != std::string::npos);
+ CHECK(output.str().find("registered_presentation_source") != std::string::npos);
+ CHECK(output.str().find("snapshot.product") == std::string::npos);
  std::ostringstream collision_output;
  RoutingTextWriter collision(collision_output);
- collision.reserve("module", "ApplicationVisualSnapshots", "conflicting declaration");
+ collision.reserve("module", "registered_presentation_source", "conflicting declaration");
  CHECK_THROWS_AS(emit_application_visual_projection<ExtendedVisualComposition>(collision), std::logic_error);
- CHECK(application_schema_fingerprint<VisualFingerprintComposition>() != application_schema_fingerprint<AlternateVisualFingerprintComposition>());
+ CHECK(application_schema_fingerprint<VisualFingerprintComposition>() == application_schema_fingerprint<AlternateVisualFingerprintComposition>());
  application_schema_detail::FingerprintSink double_structure;
  application_schema_detail::FingerprintSink triple_structure;
  application_schema_detail::append_type<DoubleScaleImage>(double_structure);
@@ -728,7 +727,7 @@ TEST_CASE("materialized event publisher preserves transient and essential failur
  std::optional<PresentationSourceIdentity> notified;
  std::function<void(SystemEvent)> absent;
  ApplicationEventPublisher<&ApplicationSystems::annotation> annotation(absent, {}, [&](const PresentationSourceIdentity source) { notified = source; });
- annotation(AnnotationSystem::event_type{AnnotationFrameChanged{}});
+ annotation(AnnotationSystem::event_type{VisualSourceChanged{}});
  CHECK((notified == std::optional{PresentationSourceIdentity{PresentationSourceKind::Annotation, 1U}}));
  notified.reset();
  ApplicationEventPublisher<&ApplicationSystems::explore> explore(presentation_sink, {}, [&](const PresentationSourceIdentity source) { notified = source; });
@@ -742,7 +741,7 @@ TEST_CASE("materialized event publisher preserves transient and essential failur
  CHECK((notified == std::optional{PresentationSourceIdentity{PresentationSourceKind::Explore, 1U}}));
  notified.reset();
  ApplicationEventPublisher<&ApplicationSystems::live> live(absent, {}, [&](const PresentationSourceIdentity source) { notified = source; });
- live(LiveSystem::event_type{LiveFrameCompleted{.revision = 9U, .frame = visual_frame({PresentationSourceKind::Live, 1U}, {640U, 640U}, 7U)}});
+ live(LiveSystem::event_type{LiveOutputObservation{}});
  CHECK((notified == std::optional{PresentationSourceIdentity{PresentationSourceKind::Live, 1U}}));
  notified.reset();
  live(LiveSystem::event_type{LiveCollectionChanged{}});
@@ -1960,7 +1959,7 @@ namespace mmltk::controller::browser {
 TEST_CASE("Live policy edits and complete settings fit their independent wire envelopes", "[browser][live][settings][capacity]") {
  namespace live = backend::media::live;
  namespace serial = frameworks::serialization;
- LiveFrameCompleted frame;
+ LiveTelemetry frame;
  REQUIRE(serial::measure_transport(frame, {.max_bytes = 4096, .max_items = kMaxOutputValueItems}));
  LiveCatalogPage page{.cursor = {1, 0, 0}, .next = LiveCatalogCursor{1, 0, 16}};
  page.schema.names.resize(16, std::string(backend::data::catalog::kKeypointNameCapacity, 'x'));

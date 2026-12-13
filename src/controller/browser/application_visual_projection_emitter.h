@@ -36,7 +36,6 @@ void emit_visual_geometry_scale(Writer& writer) {
 template <class Composition, ApplicationOuterRoutingWriter Writer>
 void emit_application_visual_projection(Writer& writer) {
  using Schema = ApplicationSchema<Composition>;
- constexpr auto count = Schema::VisualSourceCount();
  auto& output = writer.output();
  emit_visual_geometry_scale<VisualExtent>(writer);
  emit_visual_geometry_scale<VisualRegion>(writer);
@@ -49,47 +48,20 @@ void emit_application_visual_projection(Writer& writer) {
    output << "impl " << type << " { pub const OUTPUT_SCALE: u32 = " << Image::output_scale << "; }\n";
   }
  });
- for (const auto symbol : {"ApplicationVisualSnapshots", "ApplicationVisualObservation", "presentation_source_session", "visual_clean_content_identity"})
+ for (const auto symbol : {"registered_presentation_source", "presentation_source_session", "visual_clean_content_identity"})
   writer.reserve("module", symbol, "canonical visual source projections");
  const auto kind_type = writer.template rust_type<PresentationSourceKind>();
  output << "pub const fn presentation_source_session(kind: " << kind_type << ") -> u64 { match kind {\n";
  for (const auto source : presentation_source_metadata)
   output << kind_type << "::" << writer.identifier(mmltk::frameworks::reflection::enum_name(source.kind), true) << " => " << source.session << ",\n";
  output << "} }\n";
- output << "pub struct ApplicationVisualObservation<'a> {\n";
- Schema::template VisitFields<VisualSourceObservation>([&]<class, class Declaration>(const auto& fact) {
-  using Member = typename Declaration::member_type;
-  const auto field = writer.identifier(fact.member_name, false);
-  writer.reserve("struct ApplicationVisualObservation", field, "native observation " + std::string(fact.member_name));
-  output << "pub " << field << ": " << (std::same_as<Member, VisualFrame> ? "&'a " : "") << writer.template rust_type<Member>() << ",\n";
+ const auto identity_type = writer.template rust_type<PresentationSourceIdentity>();
+ output << "pub fn registered_presentation_source(kind: " << kind_type << ") -> Option<" << identity_type << "> { match kind {\n";
+ Schema::VisitVisualSources([&]<class, std::meta::info, class Projection>() {
+  output << kind_type << "::" << writer.identifier(mmltk::frameworks::reflection::enum_name(Projection::kind), true)
+         << " => Some(" << identity_type << " { kind, instance: " << Projection::identity.instance << " }),\n";
  });
- output << "}\n";
- output << "pub struct ApplicationVisualSnapshots" << (count == 0U ? "" : "<'a>") << " {\n";
- Schema::VisitVisualSources([&]<class Cell, std::meta::info, class Projection>() {
-  const auto field = writer.identifier(Cell::name, false);
-  writer.reserve("struct ApplicationVisualSnapshots", field, "visual source " + std::string(Cell::name));
-  output << "pub " << field << ": Option<&'a " << writer.template rust_type<typename Projection::snapshot_type>() << ">,\n";
- });
- output << "}\nimpl" << (count == 0U ? "" : "<'a>") << " ApplicationVisualSnapshots" << (count == 0U ? "" : "<'a>") << " { pub fn observe(&self, kind: " << kind_type
-        << ") -> Option<ApplicationVisualObservation<'" << (count == 0U ? "static" : "a") << ">> { match kind {\n";
- for (const auto source : presentation_source_metadata) {
-  output << kind_type << "::" << writer.identifier(mmltk::frameworks::reflection::enum_name(source.kind), true) << " => ";
-  bool found = false;
-  Schema::VisitVisualSources([&]<class Cell, std::meta::info, class Projection>() {
-   if (source.kind != Projection::kind) return;
-   found = true;
-   output << "self." << writer.identifier(Cell::name, false) << ".map(|snapshot| ApplicationVisualObservation { ";
-   Projection::relation::VisitMembers([&]<class Entry>() {
-    constexpr bool frame = std::same_as<mmltk::frameworks::reflection::accessor_value_t<typename Projection::snapshot_type, Entry::source>, VisualFrame>;
-    output << visual_projection_path<VisualSourceObservation, Entry::destination>(writer) << ": " << (frame ? "&" : "") << "snapshot."
-           << visual_projection_path<typename Projection::snapshot_type, Entry::source>(writer) << ", ";
-   });
-   output << "})";
-  });
-  if (!found) output << "None";
-  output << ",\n";
- }
- output << "} } }\n";
+ output << "_ => None, } }\n";
  // This is a structural relation with an explicit zero fallback, not native function translation.
  output << "pub fn visual_clean_content_identity(frame: &" << writer.template rust_type<VisualFrame>() << ") -> " << writer.template rust_type<VisualCleanContentIdentity>()
         << " { let mut identity = " << writer.template rust_type<VisualCleanContentIdentity>() << " {\n";

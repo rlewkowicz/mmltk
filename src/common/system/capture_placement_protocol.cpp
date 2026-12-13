@@ -184,7 +184,8 @@ void start_capture_process_watch(io::ScopedFd endpoint) {
    } catch(...) {responder->failure=std::current_exception();}
    responder->identified.count_down();
    if(responder->failure) return;
-   CaptureProcessWatchReply response{.responder_tid=responder->tid};
+   CaptureProcessWatchReply response{};
+   response.responder_tid=responder->tid;
    for(;;) {
     ssize_t n;
     do {n=::recv(socket.get(),&response.challenge,sizeof(response.challenge),MSG_TRUNC);} while(n<0 && errno==EINTR);

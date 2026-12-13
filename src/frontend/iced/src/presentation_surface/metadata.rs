@@ -8,6 +8,7 @@ use std::{cell::RefCell, sync::Arc};
 #[derive(Clone, Default)]
 pub(super) struct Content {
     product: Option<WorkspaceImageProduct>,
+    source: Option<WorkspaceImageProduct>,
     prepared: Prepared,
 }
 #[derive(Clone, Default)]
@@ -58,6 +59,7 @@ impl Content {
         };
         Self {
             product: Some(WorkspaceImageProduct::Explore(value.metadata.clone())),
+            source: None,
             prepared: Prepared::Gallery(value),
         }
     }
@@ -71,6 +73,7 @@ impl Content {
                 Some(upscale) => WorkspaceImageProduct::Upscale(upscale.clone()),
                 None => WorkspaceImageProduct::Explore(value.explore.clone()),
             }),
+            source: value.upscale.as_ref().map(|_| WorkspaceImageProduct::Explore(value.explore.clone())),
             prepared: Prepared::Detail(value),
         }
     }
@@ -303,6 +306,7 @@ pub(crate) fn install(
     };
     let content = Content {
         product: Some(product),
+        source,
         prepared,
     };
     let surface = Surface {
@@ -379,6 +383,36 @@ fn fingerprint(bytes: &[u8]) -> u64 {
     })
 }
 
+impl Content {
+    fn metadata<T: generated::WorkspaceProductMetadata>(&self) -> Option<&Arc<T>> {
+        self.product.as_ref().and_then(T::from_product)
+            .or_else(|| self.source.as_ref().and_then(T::from_product))
+    }
+}
+
+/// Borrow immutable input from an actual graphics offer, including the source
+/// physically paired with a derived product. Retirement removes it from IMAGES.
+pub(crate) fn offered<T: generated::WorkspaceProductMetadata>() -> Option<Arc<T>> {
+    IMAGES.with_borrow(|images| {
+        images.iter().filter_map(|image| {
+            let content = &image.pending.content;
+            let product = content.product.as_ref()?;
+            let (revision, metadata) = if let Some(direct) = T::from_product(product) {
+                (image.product.revision, direct)
+            } else {
+                let WorkspaceImageProduct::Upscale(derived) = product else { return None; };
+                (derived.input.revision, T::from_product(content.source.as_ref()?)?)
+            };
+            Some(((revision, image.frame.presentation_revision), metadata))
+        }).max_by_key(|(identity, _)| *identity).map(|(_, metadata)| metadata.clone())
+    })
+}
+
+pub(crate) fn paired<T: generated::WorkspaceProductMetadata>(frame: FrameReady) -> Option<Arc<T>> {
+    IMAGES.with_borrow(|images| images.iter().find(|image| image.frame == frame)?
+        .pending.content.metadata::<T>().cloned())
+}
+
 pub(crate) fn surface(frame: FrameReady) -> Option<Surface> {
     IMAGES.with(|images| {
         images
@@ -425,6 +459,33 @@ pub(super) fn trace_fields(frame: FrameReady) -> String {
                 image.transfer, image.bytes))).unwrap_or_default())
 }
 
+pub(super) fn withdraw(withdrawal: super::Withdrawal) {
+    IMAGES.with_borrow_mut(|images| images.retain(|image| {
+        let input = image.pending.content.metadata::<generated::UpscaleImageMetadata>().map(|derived| derived.input.source.kind);
+        !withdrawal.matches_input(image.frame, input)
+    }));
+}
+
+pub(super) fn has_arena(arena: (u64, u64)) -> bool {
+    IMAGES.with_borrow(|images| images.iter().any(|image| (image.frame.high, image.frame.low) == arena))
+}
+
+pub(super) fn release_unacquired(arena: (u64, u64)) {
+    // Release dispatch may synchronously retire metadata or settle another read.
+    let mut frames = Vec::new();
+    IMAGES.with_borrow_mut(|images| images.retain(|image| {
+        let frame = image.frame;
+        if (frame.high, frame.low) != arena || super::has_live_read(frame) {
+            return true;
+        }
+        frames.push(frame);
+        false
+    }));
+    for frame in frames {
+        super::release(frame);
+    }
+}
+
 pub(crate) fn retire(frame: FrameReady) {
     IMAGES.with(|images| images.borrow_mut().retain(|image| image.frame != frame));
 }
@@ -465,7 +526,7 @@ pub(crate) fn encode(
 }
 
 #[cfg(test)]
-pub(crate) fn install_explore(frame: FrameReady, snapshot: &generated::ExploreSnapshot) {
+pub(crate) fn install_explore(frame: FrameReady, snapshot: &generated::ExploreImageMetadata) {
     retire(frame);
     install(
         frame,
@@ -476,7 +537,7 @@ pub(crate) fn install_explore(frame: FrameReady, snapshot: &generated::ExploreSn
             snapshot.frame.clone(),
             encode_product(
                 generated::ApplicationSystem::Explore,
-                generated::ExploreImageMetadata::from(snapshot),
+                snapshot.clone(),
             ),
             None,
         ),
@@ -555,7 +616,7 @@ mod tests {
     fn paired_geometry_accepts_missing_source_and_rejects_inconsistent_samples() {
         let (model, _) = crate::view_model::test_support::explore_presentation();
         let mut detail =
-            generated::ExploreImageMetadata::from(model.explore.snapshot.as_ref().unwrap());
+            crate::view_model::test_support::offered_explore();
         for region in [
             generated::VisualRegion {
                 x: 0,
@@ -707,6 +768,7 @@ mod tests {
             800,
         );
         let derived = generated::UpscaleImageMetadata {
+            kernel: crate::generated::UpscaleKernel::Default,
             frame: derived_frame.clone(),
             preparedextent: generated::VisualExtent {
                 width: 400,
@@ -719,7 +781,7 @@ mod tests {
                 height: 200,
             },
             input: source.frame.clone(),
-            scene: crate::view_model::test_support::explore_snapshot().scene,
+            scene: generated::fixture_exploreimagemetadata().unwrap().scene,
         };
         let bytes = encode(
             derived_frame.clone(),
@@ -731,6 +793,18 @@ mod tests {
         );
         super::super::reset_test_releases();
         install(physical, 1600, 800, 1, &bytes).unwrap();
+        assert_eq!(offered::<generated::ValidationImageMetadata>().unwrap().frame, source.frame);
+        let mut next = source.clone();
+        next.frame.revision += 1;
+        let next_offer = crate::view_model::test_support::product_surface(
+            &next.frame, encode_product(generated::ApplicationSystem::Validation, next.clone()), None, 2,
+        ).frame.unwrap();
+        let later_derived_offer = FrameReady { presentation_revision: next_offer.presentation_revision + 1, ..physical };
+        install(later_derived_offer, 1600, 800, 3, &bytes).unwrap();
+        assert_eq!(paired::<generated::ValidationImageMetadata>(later_derived_offer).unwrap().frame, source.frame);
+        assert_eq!(offered::<generated::ValidationImageMetadata>().unwrap().frame, next.frame);
+        retire(next_offer);
+        retire(later_derived_offer);
         retire(physical);
         for invalid in 0..5 {
             let mut changed = derived.clone();
@@ -770,7 +844,7 @@ mod tests {
         for referenced in [false, true] {
             super::super::reset_test_releases();
             let (model, frame) = crate::view_model::test_support::explore_presentation();
-            let mut snapshot = model.explore.snapshot.as_ref().unwrap().clone();
+            let mut snapshot = crate::view_model::test_support::offered_explore();
             snapshot.scene.categories = (0..256)
                 .map(|category| generated::ClassName {
                     value: format!("class {category}"),

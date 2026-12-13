@@ -1,4 +1,5 @@
 #include "performance_audit.h"
+#include "src/controller/contracts/visual_source.h"
 #include "src/backend/media/capture/capture_transport.h"
 #include "src/test_support/sample_quantiles.h"
 #include "src/common/io/scoped_fd.h"
@@ -14,6 +15,7 @@
 #include <cerrno>
 #include <cmath>
 #include <memory>
+#include <map>
 #include <cstdlib>
 #include <array>
 #include <algorithm>
@@ -275,7 +277,7 @@ CanvasSubmission CanvasSubmission::from_words(const nlohmann::json& words) {
  for (const auto& word : words) if (!word.is_number_integer() || word < 0 || word > UINT32_MAX) return {};
  const auto pair = [&](unsigned i){return (words.at(i).get<std::uint64_t>() << 32) | words.at(i + 1).get<std::uint32_t>();};
  const CanvasSubmission mark{pair(0),pair(2),pair(4)};
- return mark.peer && mark.session && mark.revision ? mark : CanvasSubmission{};
+ return mark.session && mark.revision ? mark : CanvasSubmission{};
 }
 bool PerformanceAudit::advancing_analysis(const nlohmann::json& previous, const nlohmann::json& current) {
  const auto analyzed = [](const nlohmann::json& state) {
@@ -333,20 +335,62 @@ void PerformanceAudit::finish_workspace_encoder(nlohmann::json& observation, dou
 }
 void PerformanceAudit::finish_control_canvas(nlohmann::json& observation,CanvasSubmission expected) {
  finish_workspace_encoder(observation,observation.at("device_pixel_ratio").get<double>(),{});
- unsigned marks=0,advances=0;
- bool changed=false;
- std::uint64_t last_revision{};
+ const auto& peers=observation.at("peer_history");
+ const auto original=std::to_string(expected.peer);
+ bool changed=peers.size()!=3U || peers.at(0)!=original || peers.at(1)!="0" || peers.at(2)==original;
+ const auto replacement=changed ? 0U : integer<std::uint64_t>(peers.at(2).get<std::string>()).value_or(0U);
+ changed |= !replacement || !expected.peer;
+ const auto closed=observation.at("closed_at").get<double>();
+ const auto restored=observation.at("restored_at").get<double>();
+ std::array<unsigned,3> progress{};
+ std::array<std::uint64_t,3> previous_sequence{};
+ std::set<std::string> arenas;
+ std::map<std::pair<std::string,unsigned>,std::uint64_t> slots;
+ std::optional<std::uint64_t> lifetime;
+ unsigned marks=0, advances=0, previous_phase=0;
+ bool reused=false;
+ std::uint64_t revision=0,sequence=0,publication=0;
  observation["first"]=observation["last"]=nullptr;
  for(const auto& frame:observation.at("frames")) {
   if(frame.at("canvas_image_draws")==0 || frame.at("canvas_mark").is_null()) continue;
   const auto& words=frame.at("canvas_mark");
   const auto mark=CanvasSubmission::from_words(words);
-  changed|=!expected.same_capture(mark) || (last_revision && mark.revision<last_revision);
+  const auto at=frame.at("submitted_at").get<double>();
+  const auto phase=mark.peer==expected.peer ? 0U : mark.peer==0U ? 1U : 2U;
+  changed |= phase<previous_phase || (phase==1U && at<closed) || (phase==2U && (mark.peer!=replacement || at<restored));
+  // Closing a WebSocket is asynchronous. A last submission on the old peer
+  // during close cannot count as progress during the withheld-before-close interval.
+  const auto& product=frame.at("product");
+  const auto field=[&](const char* name) {return integer<std::uint64_t>(product.at(name).get<std::string>()).value_or(0U);};
+  const auto capture_sequence=field("sequence"), transfer=field("publication");
+  const auto arena=product.at("arena").get<std::string>();
+  const auto slot=product.at("slot").get<unsigned>();
+  const auto kind=controller::presentation_source_session(controller::PresentationSourceKind::Live);
+  changed |= !mark.revision || mark.session!=expected.session || field("run")!=expected.session ||
+   !capture_sequence || !transfer || field("source")!=mark.revision || field("kind")!=kind || product.at("fd_verified")!=true ||
+   arena.size()!=32U || slot>=2U || mark.revision<revision || capture_sequence<sequence || transfer<publication;
+  if(!lifetime) lifetime=words.at(6).get<std::uint64_t>();
+  changed |= words.at(6)!=*lifetime;
+  if((phase!=0U || at<closed) && (phase!=1U || at<restored)) {
+   if(previous_sequence[phase] && capture_sequence>previous_sequence[phase] && mark.revision>revision) ++progress[phase];
+   previous_sequence[phase]=capture_sequence;
+  }
+  arenas.insert(arena);
+  auto& prior=slots[{arena,slot}];
+  reused |= prior && transfer>prior;
+  prior=transfer;
   if(!marks++) observation["first"]=words;
-  if(last_revision && mark.revision>last_revision) ++advances;
-  last_revision=mark.revision;observation["last"]=words;
+  if(revision && mark.revision>revision) ++advances;
+  sequence=capture_sequence;
+  publication=transfer;
+  revision=mark.revision;
+  previous_phase=phase;
+  observation["last"]=words;
  }
- observation.update({{"marks",marks},{"advances",advances},{"changed",changed}});
+ changed |= arenas.size()>3U;
+ observation.update({{"marks",marks},{"advances",advances},{"changed",changed},{"physical_slots",slots.size()},{"reused_slot",reused},
+  {"withheld_advances",progress[0]},{"disconnected_advances",progress[1]},{"reconnected_advances",progress[2]}});
+
 }
 std::optional<WorkloadIssue> PerformanceAudit::capture_failure() const {
  using enum backend::media::live::performance::UsbCaptureMeasurement::Failure;

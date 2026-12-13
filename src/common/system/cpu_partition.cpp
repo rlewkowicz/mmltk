@@ -41,7 +41,8 @@ CaptureCorePlacement select_capture_cores(const NumaTopology& topology, const Ex
   if (cpu.cpu < 0 || cpu.package < 0 || cpu.core < 0) throw std::invalid_argument("capture physical topology is incomplete");
   cores[{cpu.package, cpu.core}].push_back(&cpu);
  }
- CaptureCorePlacement result{.node = placement.numa_node};
+ CaptureCorePlacement result{};
+ result.node = placement.numa_node;
  std::size_t count = 0;
  for (const auto& siblings : cores | std::views::values | std::views::reverse) {
   if (!std::ranges::all_of(siblings, [&](const CpuTopology* fact) {

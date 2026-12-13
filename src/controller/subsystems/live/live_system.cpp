@@ -293,12 +293,17 @@ bool LiveAlgorithm::Capture(frameworks::gpu::SystemImageRuntime& runtime, framew
  live::LiveCompositeOutputLease read;
  render_refusal = {};
  bool captured = false;
+ const auto previous = candidate.transparent_semantic();
+ frameworks::gpu::ImagePlaneView transparent{};
  try {
   runtime.PublishRetained(candidate, output.extent.width, output.extent.height, [&](auto target, auto semantic, auto stream) {
-   captured = EnqueueCapture(target, semantic, stream, read, analysis, stop);
+   const bool already_transparent = previous.valid() && previous.allocation == semantic.allocation && previous.descriptor.width >= semantic.descriptor.width &&
+                                    previous.descriptor.height >= semantic.descriptor.height;
+   captured = EnqueueCapture(target, semantic, stream, read, analysis, stop, already_transparent);
+   if (captured && read && read.view().semantic_transparent) transparent = semantic;
    if (captured && !output.capture.preview) {
     try {
-     RenderAnalysis(semantic, stream, analysis, output.display);
+     if (RenderAnalysis(semantic, stream, analysis, output.display)) transparent = {};
     } catch (const std::invalid_argument&) {
      render_refusal = std::current_exception();
      throw;
@@ -314,6 +319,7 @@ bool LiveAlgorithm::Capture(frameworks::gpu::SystemImageRuntime& runtime, framew
   throw;
  }
  std::move(read).Complete();
+ if (transparent.valid()) candidate.RememberTransparentSemantic(transparent);
  return captured;
 }
 void LiveAlgorithm::Start(const LiveCaptureStart& request, std::shared_ptr<const LiveAnalysisConfiguration> analysis, std::stop_token stop) {
@@ -725,6 +731,7 @@ public:
   state_.collection = configuration_.samples->state();
   return state_;
  }
+ void PublishTelemetry(const LiveTelemetry& value) noexcept { Publish(event_type{value}); }
  void Publish(event_type event) noexcept {
   if (!events_ || visual_events_failed_.load(std::memory_order_relaxed)) return;
   try {
@@ -965,7 +972,7 @@ public:
   algorithm.ConfigurePolicy(std::move(effective), std::move(view));
   algorithm.ConfigureModel(live.enable_model, display);
  }
- static void AdvanceRevision(LiveFrameCompleted& observation, bool lifecycle) {
+ static void AdvanceRevision(LiveTelemetry& observation, bool lifecycle) {
   const auto next = contracts::next_compute_generation(observation.revision);
   if (!next) throw std::overflow_error("Live observation revision exhausted");
   observation.revision = *next;
@@ -1192,13 +1199,13 @@ private:
   }
   const auto performance_update = [&]() -> detail::VisualRuntimeOwner::Notification {
    if (!performance_changed) return {};
-   LiveFrameCompleted event;
+   LiveTelemetry event;
    {
     std::scoped_lock lock(mutex_);
     AdvanceRevision(false);
-    event = static_cast<const LiveFrameCompleted&>(state_);
+    event = static_cast<const LiveTelemetry&>(state_);
    }
-   return [this, event] { Publish(event); };
+   return [this, event] { PublishTelemetry(event); };
   };
   std::uint64_t selection_epoch;
   bool refresh_following{};
@@ -1210,8 +1217,8 @@ private:
    if (!held_ && facts.mode == LiveCaptureMode::Processing) refresh_following = following_refresh_;
   }
   if (hidden) return performance_update();
-  // Live writes both planes from scratch. Giving the pool the selected image as
-  // a writable baseline could replace it in place while every other slot is held.
+  // Keep the selected image available while the receiver writes its reserved
+  // replacement. Transparent semantic reuse belongs to that physical slot.
   mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput no_baseline;
   auto candidate = worker_.TryAcquireOutput(runtime, no_baseline);
   if (!candidate.valid()) {
@@ -1413,13 +1420,12 @@ private:
       if (!next) next = state_;
       next->view_failure = failure;
      }
-     LiveFrameCompleted compact;
-     if (!next) compact = state_;
-     LiveFrameCompleted& observed = next ? static_cast<LiveFrameCompleted&>(*next) : compact;
+     auto observed = (next ? *next : state_).output();
      ++observed.completed_frames;
      observed.frame = frame;
      observed.document = metadata->document;
      AdvanceRevision(observed, false);
+     if (next) next->InstallOutput(observed);
      if (publication) {
       publication->selection = selected ? selected->selection : analysis->decisions();
       if (selected)
@@ -1436,18 +1442,22 @@ private:
      }
      if (lifecycle_changed) {
       if (pin) SetHeldFacts(*next, *publication, !held, model_changed ? latest_model.catalog : catalog_, catalog_revision, view_sequence);
-      AdvanceRevision(observed, true);
-      frame_event_ = LiveChanged{*next};
-     } else
-      frame_event_ = observed;
-     auto& event_performance = lifecycle_changed ? std::get<LiveChanged>(frame_event_).snapshot.performance : std::get<LiveFrameCompleted>(frame_event_).performance;
-     publish_frame = [this] { Publish(std::move(frame_event_)); };
-     if (ready) {
-      publish_frame = [this, model_event = std::move(*ready), frame_event = std::move(publish_frame)]() mutable {
-       Publish(std::move(model_event));
-       frame_event();
-      };
-     }
+      AdvanceRevision(*next, true);
+      frame_change_ = LiveChanged{*next};
+     } else frame_change_.reset();
+     frame_output_ = next ? next->output() : observed;
+     auto& event_performance = frame_output_.performance;
+     publish_frame = [this, ready = std::move(ready)]() mutable {
+      // The exact product is already installed. Wake the native reader before
+      // forwarding any model transition or scalar control observation.
+      Publish(frame_output_);
+      if (ready) Publish(std::move(*ready));
+      if (frame_change_) {
+       frame_change_->snapshot.performance = frame_output_.performance;
+       Publish(std::move(*frame_change_));
+       frame_change_.reset();
+      } else PublishTelemetry(frame_output_);
+     };
      // Publication is now fully prepared. Move its pixels, logical state and selection together.
      static_assert(std::is_nothrow_move_assignable_v<LiveSnapshot> && std::is_nothrow_move_constructible_v<CropPreview>);
      auto pixels = runtime.CommitFinalizedOutput(std::move(candidate));
@@ -1459,7 +1469,7 @@ private:
      if (next)
       state_ = std::move(*next);
      else
-      static_cast<LiveFrameCompleted&>(state_) = std::move(compact);
+      state_.InstallOutput(observed);
      catalog_revision_ = catalog_revision;
      view_sequence_ = view_sequence;
      if (model_changed) InstallModelMeaning(latest_model, std::move(latest_model.error));
@@ -1597,7 +1607,8 @@ private:
  live::performance::CompletionWindow producer_;
  std::uint64_t producer_watermark_{};
  // The serial worker delivers this prepared notification before its next capture.
- event_type frame_event_;
+ LiveOutputObservation frame_output_{};
+ std::optional<LiveChanged> frame_change_;
  std::shared_ptr<const LivePublishedSample> committed_, held_;
  std::uint64_t held_attempt_{};
  std::uint64_t hold_sequence_{}, view_sequence_{}, sampled_settings_version_{};
@@ -1681,7 +1692,7 @@ private:
  std::jthread geometry_worker_;
 };
 void LiveSystem::ObservePresentation(LivePresentationFeedback feedback) {
- LiveFrameCompleted event;
+ LiveTelemetry event;
  {
   std::scoped_lock lock(impl_->mutex_);
   if (!impl_->state_.running || !feedback.peer_epoch || feedback.peer_epoch != impl_->peer_) return;
@@ -1691,9 +1702,9 @@ void LiveSystem::ObservePresentation(LivePresentationFeedback feedback) {
   impl_->receiver_timing_.merge(performance);
   if (performance.timing == previous) return;
   impl_->AdvanceRevision(false);
-  event = static_cast<const LiveFrameCompleted&>(impl_->state_);
+  event = static_cast<const LiveTelemetry&>(impl_->state_);
  }
- impl_->Publish(std::move(event));
+ impl_->PublishTelemetry(event);
 }
 LiveSystem::LiveSystem(const VisualDeviceSettings settings, LiveRuntimeFactory factory, SystemEventSink<event_type> events, VisualDiagnosticSink diagnostics, SettingsSystem* application_settings,
  ModelSystem* model, LiveNativeConfiguration configuration, DatasetSystem* dataset)

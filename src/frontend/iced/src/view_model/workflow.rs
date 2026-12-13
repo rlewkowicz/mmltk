@@ -692,19 +692,16 @@ impl ApplicationModel {
     ) -> Result<(), UiError> {
         let mut installed = true;
         if let Some(current) = self.workflow.validation.as_ref() {
-            // Neutralize only the independent logical facts: equality then covers
-            // every physical field in the canonical generated snapshot, including
-            // future additions, without a second physical member inventory.
-            if value.frame.revision == current.frame.revision {
-                let mut physical = value.clone();
-                physical.operation = current.operation.clone();
-                physical.execution = current.execution.clone();
-                physical.metrics = current.metrics.clone();
-                physical.deployment = current.deployment.clone();
-                physical.detailrows = current.detailrows;
-                physical.overlayselection = current.overlayselection.clone();
-                if physical != *current {
-                    return Err(UiError::protocol("inconsistent Validation frame revision"));
+            if value.sampleselectionrevision == current.sampleselectionrevision {
+                let mut sample = value.clone();
+                sample.operation = current.operation.clone();
+                sample.execution = current.execution.clone();
+                sample.metrics = current.metrics.clone();
+                sample.deployment = current.deployment.clone();
+                sample.detailrows = current.detailrows;
+                sample.overlayselection = current.overlayselection.clone();
+                if sample != *current {
+                    return Err(UiError::protocol("inconsistent Validation sample selection revision"));
                 }
             }
             if value.overlayselection.revision == current.overlayselection.revision
@@ -732,7 +729,7 @@ impl ApplicationModel {
                 value.deployment = current.deployment.clone();
                 value.detailrows = current.detailrows;
             }
-            if value.frame.revision < current.frame.revision {
+            if value.sampleselectionrevision < current.sampleselectionrevision {
                 let metrics = value.metrics.take();
                 let deployment = value.deployment.take();
                 let detail_rows = value.detailrows;
@@ -871,12 +868,7 @@ impl crate::generated::PredictApplicationProjection<UiError> for ApplicationMode
                     Err(error) => {
                         self.report_error(crate::view_model::notices::Origin::Protocol, error)
                     }
-                    Ok(Observation::Installed) => {
-                        if self.source_for(PresentationSourceKind::Predict).is_some() {
-                            self.set_foreground_visual(Some(PresentationSourceKind::Predict));
-                        }
-                    }
-                    Ok(Observation::Current | Observation::Stale) => {}
+                    Ok(_) => {}
                 }
             }
             ApplicationEvent::PredictPredictFailed(value) => {
@@ -900,7 +892,7 @@ impl crate::generated::PredictApplicationProjection<UiError> for ApplicationMode
                                 self.notices.visual_condition(
                                     super::notices::Origin::PredictionPreview,
                                     state.operation.generationfrontier,
-                                    state.frame.revision,
+                                    state.previewstatusrevision,
                                     Some(super::notices::warning(
                                         "Prediction preview unavailable",
                                         value.detail,
@@ -951,26 +943,18 @@ impl ApplicationModel {
             self.report_error(crate::view_model::notices::Origin::Protocol, error);
         }
     }
-    fn install_live_frame(&mut self, frame: crate::generated::LiveFrameCompleted) {
-        let Some(state) = self.live_snapshot.as_mut() else {
-            return;
-        };
-        if frame.revision <= state.revision || frame.lifecyclerevision < state.lifecyclerevision {
-            return;
-        }
-        if frame.lifecyclerevision > state.lifecyclerevision {
-            if self
-                .waiting_live_frame
-                .as_ref()
-                .is_none_or(|prior| prior.revision < frame.revision)
-            {
-                self.waiting_live_frame = Some(frame);
+    fn install_live_telemetry(&mut self, frame: crate::generated::LiveTelemetry) {
+        if let Some(state) = self.live_snapshot.as_mut() {
+            if frame.lifecyclerevision <= state.lifecyclerevision {
+                if frame.lifecyclerevision == state.lifecyclerevision && frame.revision > state.revision {
+                    frame.apply_to(state);
+                }
+                return;
             }
-            return;
         }
-        frame.apply_to(state);
-        if self.presentation_model.foreground() == Some(PresentationSourceKind::Live) {
-            self.set_foreground_visual(Some(PresentationSourceKind::Live));
+        if self.waiting_live_telemetry.as_ref().is_none_or(|waiting|
+            (frame.lifecyclerevision, frame.revision) > (waiting.lifecyclerevision, waiting.revision)) {
+            self.waiting_live_telemetry = Some(frame);
         }
     }
     pub(crate) fn has_live_catalog_row(
@@ -1039,8 +1023,8 @@ impl crate::generated::LiveApplicationProjection<UiError> for ApplicationModel {
             ApplicationEvent::LiveLiveCollectionChanged(event) => {
                 self.install_live_collection(event.collection)
             }
-            ApplicationEvent::LiveLiveFrameCompleted(frame) => {
-                self.install_live_frame(frame);
+            ApplicationEvent::LiveLiveTelemetry(frame) => {
+                self.install_live_telemetry(frame);
             }
             ApplicationEvent::LiveLiveChanged(crate::generated::LiveChanged { snapshot }) => {
                 match self.install_live_snapshot(snapshot) {
@@ -1177,7 +1161,7 @@ mod tests {
 
     #[test]
     fn following_capacity_recovery_clears_the_drawn_error_across_compact_frames() {
-        use crate::generated::{LiveChanged, LiveFailed, LiveFrameCompleted, LiveHoldPhase};
+        use crate::generated::{LiveChanged, LiveFailed, LiveTelemetry, LiveHoldPhase};
         let mut model = super::super::test_support::bootstrapped();
         let mut failure = model.live_snapshot.clone().unwrap();
         failure.running = true;
@@ -1190,10 +1174,10 @@ mod tests {
             detail: failure.viewfailure.clone(),
             snapshot: failure.clone(),
         }));
-        let mut progress = LiveFrameCompleted::from(&failure);
+        let mut progress = LiveTelemetry::from(&failure);
         progress.revision += 1;
         progress.performance.inferencesamples += 1;
-        model.reduce_event(ApplicationEvent::LiveLiveFrameCompleted(progress.clone()));
+        model.reduce_event(ApplicationEvent::LiveLiveTelemetry(progress.clone()));
         let installed = model.live_snapshot.as_ref().unwrap();
         assert_eq!(installed.viewfailure, failure.viewfailure);
         assert_eq!(installed.performance, progress.performance);
@@ -1203,16 +1187,16 @@ mod tests {
         recovered.lifecyclerevision = recovered.revision;
         recovered.completedframes += 1;
         recovered.viewfailure.clear();
-        let mut next = LiveFrameCompleted::from(&recovered);
+        let mut next = LiveTelemetry::from(&recovered);
         next.revision += 1;
         next.completedframes += 1;
-        model.reduce_event(ApplicationEvent::LiveLiveFrameCompleted(next.clone()));
+        model.reduce_event(ApplicationEvent::LiveLiveTelemetry(next.clone()));
         assert_eq!(
             model.live_snapshot.as_ref().unwrap().viewfailure,
             failure.viewfailure
         );
         model.reduce_event(ApplicationEvent::LiveLiveChanged(LiveChanged {
-            snapshot: recovered,
+            snapshot: recovered.clone(),
         }));
         let installed = model.live_snapshot.as_ref().unwrap();
         assert!(installed.viewfailure.is_empty());
@@ -1220,6 +1204,33 @@ mod tests {
         assert_eq!(installed.completedframes, next.completedframes);
         assert_eq!(installed.modelphase, failure.modelphase);
         assert_eq!(installed.hold, failure.hold);
+    }
+
+    #[test]
+    fn future_telemetry_is_coalesced_by_lifecycle_and_scoped_to_its_peer() {
+        use crate::generated::LiveTelemetry;
+        for replaced in [false, true] {
+            let mut model = super::super::test_support::bootstrapped();
+            let mut latest = model.live_snapshot.clone().unwrap();
+            latest.revision += 10;
+            latest.lifecyclerevision = latest.revision;
+            let mut next = LiveTelemetry::from(&latest);
+            next.revision += 2;
+            next.completedframes = 80;
+            model.install_live_telemetry(next.clone());
+            let mut old = next.clone();
+            old.revision -= 1;
+            old.completedframes = 40;
+            model.install_live_telemetry(old.clone());
+            old.lifecyclerevision -= 1;
+            model.install_live_telemetry(old);
+            if replaced { model.clear_peer_state(); }
+            model.install_live_snapshot(latest.clone()).unwrap();
+            let installed = model.live_snapshot.as_ref().unwrap();
+            assert_eq!(installed.completedframes, if replaced { latest.completedframes } else { next.completedframes });
+            assert_eq!(installed.revision, if replaced { latest.revision } else { next.revision });
+            assert!(model.waiting_live_telemetry.is_none());
+        }
     }
 
     #[test]
@@ -1312,18 +1323,17 @@ mod tests {
         later.revision += 3;
         later.lifecyclerevision = later.revision;
         later.catalog.revision += 1;
-        let mut frame = crate::generated::LiveFrameCompleted::from(&later);
+        let mut frame = crate::generated::LiveTelemetry::from(&later);
         frame.revision += 1;
         frame.completedframes = 15;
-        model.install_live_frame(frame.clone());
+        model.install_live_telemetry(frame.clone());
         assert_eq!(model.live_snapshot.as_ref(), Some(&ready));
-        model.install_live_snapshot(later).unwrap();
+        model.install_live_snapshot(later.clone()).unwrap();
         model.install_live_catalog_page(page);
         assert!(model.live_catalog_rows.is_empty());
-        assert_eq!(
-            model.live_snapshot.as_ref().unwrap().revision,
-            frame.revision
-        );
+        assert_eq!(model.live_snapshot.as_ref().unwrap().revision, frame.revision);
+        assert_eq!(model.live_snapshot.as_ref().unwrap().completedframes, frame.completedframes);
+        model.install_live_telemetry(frame);
         assert_eq!(model.live_snapshot.as_ref().unwrap().completedframes, 15);
     }
 
@@ -1405,13 +1415,12 @@ mod validation_tests {
         ValidationProgress,
     };
     #[test]
-    fn validation_keeps_physical_generation_independent_and_rejects_old_detail_pages() {
+    fn validation_keeps_sample_selection_generation_independent_and_rejects_old_detail_pages() {
         let mut model = crate::view_model::test_support::bootstrapped();
         let mut current = model.workflow.validation.clone().unwrap();
         current.operation.generationfrontier = 2;
         current.operation.progress.sequence = 1;
-        current.frame =
-            crate::view_model::test_support::visual_frame(PresentationSourceKind::Validation, 7);
+        current.sampleselectionrevision = 7;
         current.contentidentity = 11;
         current.sampleidentities[0].generation = 2;
         current.sampleavailable[0] = true;
@@ -1422,13 +1431,13 @@ mod validation_tests {
         ));
         let mut old = current.clone();
         old.operation.generationfrontier = 1;
-        old.frame.revision = 8;
+        old.sampleselectionrevision = 8;
         model.project_validation_event(ApplicationEvent::ValidationValidationChanged(
             ValidationChanged { snapshot: old },
         ));
         let installed = model.workflow.validation.as_ref().unwrap();
         assert_eq!(installed.operation.generationfrontier, 2);
-        assert_eq!(installed.frame.revision, 8);
+        assert_eq!(installed.sampleselectionrevision, 8);
         let mut progress = current.operation.clone();
         progress.progress.sequence = 2;
         model.project_validation_event(ApplicationEvent::ValidationValidationProgress(
@@ -1483,8 +1492,7 @@ mod validation_tests {
     fn validation_overlay_selection_settles_independently_from_physical_publication() {
         let mut model = crate::view_model::test_support::bootstrapped();
         let mut snapshot = model.workflow.validation.clone().unwrap();
-        snapshot.frame =
-            crate::view_model::test_support::visual_frame(PresentationSourceKind::Validation, 4);
+        snapshot.sampleselectionrevision = 4;
         model.install_validation_snapshot(snapshot.clone()).unwrap();
         let applied = snapshot.overlays.clone();
         let correlation = model
@@ -1534,7 +1542,7 @@ mod validation_tests {
         snapshot.overlayselection.value = applied.clone();
         model.install_validation_snapshot(snapshot.clone()).unwrap();
         assert_eq!(
-            model.workflow.validation.as_ref().unwrap().frame.revision,
+            model.workflow.validation.as_ref().unwrap().sampleselectionrevision,
             4
         );
         assert_eq!(
@@ -1551,7 +1559,7 @@ mod validation_tests {
         snapshot.overlayselection.value.predictionlayer = false;
         model.install_validation_snapshot(snapshot.clone()).unwrap();
         snapshot.overlays = snapshot.overlayselection.value.clone();
-        snapshot.frame.revision += 1;
+        snapshot.sampleselectionrevision += 1;
         model.install_validation_snapshot(snapshot.clone()).unwrap();
         assert_eq!(
             model.workflow.validation.as_ref().unwrap().overlays,
@@ -1590,7 +1598,7 @@ mod validation_tests {
         value.execution.configuredcapacity = 4;
         value.execution.admittedcapacity = 1;
         value.execution.limitation = crate::generated::ExecutionLimitation::SourceCapacity;
-        let frame = value.frame.clone();
+        let frame = value.sampleselectionrevision;
         model.install_validation_snapshot(value.clone()).unwrap();
         let notices = model.notices.len();
         assert!(notices > 0);
@@ -1603,7 +1611,7 @@ mod validation_tests {
             model.workflow.validation.as_ref().unwrap().execution,
             admitted
         );
-        assert_eq!(model.workflow.validation.as_ref().unwrap().frame, frame);
+        assert_eq!(model.workflow.validation.as_ref().unwrap().sampleselectionrevision, frame);
         value.execution.admittedcapacity = 2;
         assert!(model.install_validation_snapshot(value).is_err());
         let mut bootstrap = super::super::notices::NoticeStore::default();
@@ -1623,11 +1631,10 @@ mod validation_tests {
     }
 
     #[test]
-    fn validation_equal_physical_revisions_require_identical_product_facts() {
+    fn validation_equal_selection_revisions_require_identical_committed_selection() {
         let mut model = crate::view_model::test_support::bootstrapped();
         let mut baseline = model.workflow.validation.clone().unwrap();
-        baseline.frame =
-            crate::view_model::test_support::visual_frame(PresentationSourceKind::Validation, 9);
+        baseline.sampleselectionrevision = 9;
         baseline.operation.generationfrontier = 3;
         baseline.contentidentity = 17;
         model.install_validation_snapshot(baseline.clone()).unwrap();
@@ -1657,7 +1664,7 @@ mod validation_tests {
         for mutation in 0..6 {
             let mut conflict = progress.clone();
             match mutation {
-                0 => conflict.frame.extent.width += 1,
+                0 => conflict.selected = Some(conflict.sampleidentities[0].clone()),
                 1 => conflict.contentidentity += 1,
                 2 => conflict.detail = !conflict.detail,
                 3 => conflict.sampleidentities[0].datasetindex += 1,
@@ -1668,7 +1675,7 @@ mod validation_tests {
             assert_eq!(model.workflow.validation.as_ref().unwrap(), &progress);
         }
         let mut older = progress.clone();
-        older.frame.revision -= 1;
+        older.sampleselectionrevision -= 1;
         older.contentidentity += 1;
         older.overlays.predictionboxes = !older.overlays.predictionboxes;
         older.operation.progress.sequence = 2;
@@ -1677,13 +1684,13 @@ mod validation_tests {
         let deployment = older.deployment.clone();
         model.install_validation_snapshot(older).unwrap();
         let installed = model.workflow.validation.as_ref().unwrap();
-        assert_eq!(installed.frame, baseline.frame);
+        assert_eq!(installed.sampleselectionrevision, baseline.sampleselectionrevision);
         assert_eq!(installed.contentidentity, baseline.contentidentity);
         assert_eq!(installed.overlays, baseline.overlays);
         assert_eq!(installed.operation.progress.sequence, 2);
         assert_eq!(installed.deployment, deployment);
         let mut newer = baseline.clone();
-        newer.frame.revision += 1;
+        newer.sampleselectionrevision += 1;
         newer.operation.generationfrontier -= 1;
         newer.overlays.predictionboxes = !newer.overlays.predictionboxes;
         model.install_validation_snapshot(newer.clone()).unwrap();
@@ -2087,7 +2094,7 @@ impl ApplicationModel {
             self.notices.visual_condition(
                 Origin::PredictionPreview,
                 state.operation.generationfrontier,
-                state.frame.revision,
+                state.previewstatusrevision,
                 None,
             );
             self.notices.condition(
@@ -2130,12 +2137,13 @@ impl ApplicationModel {
                     offset: 0,
                 });
         }
+        if let Some(telemetry) = self.waiting_live_telemetry.take() {
+            self.install_live_telemetry(telemetry);
+        }
         if let Some(collection) = self.waiting_live_collection.take() {
             self.install_live_collection(collection);
         }
-        if let Some(frame) = self.waiting_live_frame.take() {
-            self.install_live_frame(frame);
-        }
+
         if observation != Observation::Stale {
             let state = self
                 .live_snapshot

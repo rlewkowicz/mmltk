@@ -497,7 +497,7 @@ fn predict_preview_failure_preserves_compute_and_acknowledgement_until_a_new_fra
     }));
     assert!(model.notices.is_empty());
     snapshot.revision += 1;
-    snapshot.frame.revision += 1;
+    snapshot.previewstatusrevision += 1;
     model.reduce_event(ApplicationEvent::PredictPredictChanged(PredictChanged {
         snapshot: snapshot.clone(),
     }));
@@ -718,15 +718,6 @@ fn save_reply_and_event_share_detail_independently_of_newer_display_frames() {
             Ok(ApplicationReply::AnnotationSave(failed.clone())),
         );
         let id = model.notices.latest().unwrap().id;
-        model.reduce_event(ApplicationEvent::AnnotationAnnotationFrameChanged(
-            AnnotationFrameChanged {
-                snapshot: AnnotationFrameState {
-                    revision: failed.revision + 1,
-                    uirevision: failed.uirevision,
-                    frame: failed.frame.clone(),
-                },
-            },
-        ));
         model.reduce_event(event.clone());
         let notice = model.notices.latest().unwrap().clone();
         assert_eq!(notice.id, id);
@@ -736,7 +727,7 @@ fn save_reply_and_event_share_detail_independently_of_newer_display_frames() {
         assert_eq!(model.notices.latest().unwrap(), &notice);
         assert_eq!(
             model.annotation.snapshot.as_ref().unwrap().revision,
-            failed.revision + 1
+            failed.revision
         );
         model.notices.dismiss_all();
         model.reduce_event(event);

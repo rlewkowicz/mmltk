@@ -1,4 +1,4 @@
-// Local diagnostics only. A single on-demand traversal, never a redraw hook.
+// Local inspection. Layout traversals and scoped canvas observations are requested explicitly.
 let request, pending, sequence = 0;
 function trace(fields) {
   if (typeof dump === 'function') dump(JSON.stringify({event: 'gui.inspector', ...fields}) + '\n');
@@ -14,6 +14,7 @@ export function install(callback) {
   uninstall();
   request = callback;
   window.mmltkInspector = Object.freeze({
+    observeWorkspace,
     layout({products = false} = {}) {
       if (pending) {
         pending.products ||= products;
@@ -72,3 +73,119 @@ export function complete(id, nodes, truncated, scale, revision, products) {
     nodes: nodes.map(node => ({ ...node, css: transform(node.bounds), visible: transform(node.visible) })),
   });
 }
+
+// Observe the actual Iced encoder only during an explicit local inspection.
+function observeWorkspace(frames,restore,result,marked,physical=false) {
+   const encoders=new WeakMap(),passes=new WeakMap(),buffers=new WeakMap(),views=new WeakMap();
+   let currentTexture,textureId=0,viewId=0,submission=0,encoderCount=0,awaitingMark,submitted;
+   if (physical) {
+    const offers=new Map();
+    result.peer_history=[];
+    const offer=event=>{
+     if (!event.isTrusted) return;
+     const [arena,layer,slot,kind,source,publication,,,backing]=event.detail.identity.split(":");
+     if (layer!=="0") return;
+     offers.set(publication,{arena,slot:Number(slot),kind,source,backing});
+     if (offers.size>32) offers.delete(offers.keys().next().value);
+     physical.offer?.({kind,source,publication,arena,slot:Number(slot)});
+    };
+    window.addEventListener("gpuexternaltextureframe",offer,true);
+    restore.push(()=>window.removeEventListener("gpuexternaltextureframe",offer,true));
+    const watch=detail=>document.dispatchEvent(new CustomEvent("mmltk-workspace-submission-observer",{detail}));
+    watch({
+     peer:peer=>result.peer_history.push(peer),
+     product:product=>{
+      if(!submitted) return;
+      const pass=submitted.workspace_passes[submitted.next_product++];
+      if(!pass?.canvas_target || pass.canvas_target.texture!==submitted.canvas_texture_at_submit) return;
+      const fd=offers.get(product.publication);
+      submitted.product={...product,fd_verified:!!fd && Object.entries(fd).every(([k,v])=>product[k]===v)};
+      physical.submitted?.(submitted);
+     }
+    });
+    restore.push(()=>watch(null));
+   }
+   function hook(proto, name, observe) {
+    const old = Object.getOwnPropertyDescriptor(proto, name);
+    if (typeof old?.value !== "function") throw Error("Missing WebGPU observation: " + name);
+    Object.defineProperty(proto, name, {...old, value: function(...args) {
+     const value = Reflect.apply(old.value, this, args);
+     try { observe(this, args, value); }
+     catch (error) { result.instrumentation_error = String(error); }
+     return value;
+    }});
+    restore.push(() => Object.defineProperty(proto, name, old));
+   }
+    const canvas = document.querySelector("canvas")?.getContext("webgpu");
+    if (!canvas) throw Error("Iced WebGPU canvas unavailable");
+    const contextProto = window.GPUCanvasContext.prototype;
+    hook(contextProto, "getCurrentTexture", (context, _, texture) => {
+     if (context !== canvas) return;
+     awaitingMark = undefined;
+     if (texture !== currentTexture) {
+      currentTexture = texture;
+      ++textureId;
+     }
+    });
+    hook(window.GPUTexture.prototype, "createView", (texture, _, view) => {
+     if (texture === currentTexture) views.set(view, {texture:textureId, view:++viewId});
+    });
+    hook(window.GPUDevice.prototype, "createCommandEncoder", (device, [desc], encoder) => {
+     if (desc?.label !== "iced_wgpu encoder") return;
+     const frame = {start:performance.now(), encoder:++encoderCount, pass_records:[], encode_ms:null,
+      submission:null, canvas_texture_at_submit:null, canvas_mark:null};
+     if(physical) {frame.workspace_passes=[];frame.next_product=0;}
+     frames?.push(frame);
+     encoders.set(encoder, frame);
+    });
+    hook(window.GPUCommandEncoder.prototype, "beginRenderPass", (encoder, [desc], pass) => {
+     const frame = encoders.get(encoder);
+     if (!frame) return;
+     // The workspace fragment shader writes color location zero.
+     const attachment = desc.colorAttachments[0];
+     const resolve = views.get(attachment?.resolveTarget);
+     const color = attachment?.storeOp === "store" && views.get(attachment.view);
+     const canvas_target = resolve ? {...resolve, attachment:"resolve"} : color ? {...color, attachment:"color"} : null;
+     const record = {label:desc.label ?? "", canvas_target, image_draws:0};
+     frame.pass_records.push(record);
+     passes.set(pass, {frame,record,workspace:false});
+    });
+    hook(window.GPURenderPassEncoder.prototype, "setPipeline", (pass, [pipeline]) => {
+     const state = passes.get(pass);
+     if (state) state.workspace = pipeline.label === "mmltk presentation pipeline";
+    });
+    hook(window.GPURenderPassEncoder.prototype, "draw", pass => {
+     const state = passes.get(pass);
+     if (state?.workspace) {
+      ++state.record.image_draws;
+      if(physical) state.frame.workspace_passes.push(state.record);
+     }
+    });
+    hook(window.GPUCommandEncoder.prototype, "finish", (encoder, _, buffer) => {
+     const frame = encoders.get(encoder);
+     if (frame) {
+      frame.encode_ms = performance.now() - frame.start;
+      buffers.set(buffer, frame);
+     }
+    });
+    hook(window.GPUQueue.prototype, "submit", (_, [commands]) => {
+     ++submission;
+     for (const command of commands) {
+      const frame = buffers.get(command);
+      if (!frame) continue;
+      frame.submission = submission;
+      frame.submitted_at = performance.now();
+      frame.canvas_texture_at_submit = textureId || null;
+      if(physical) physical.canvas?.(frame);
+     }
+     // Renderer::present submits one command buffer, then marks synchronously.
+     // An intervening submit or a later task cannot donate its mark.
+     awaitingMark = commands.length === 1 ? buffers.get(commands[0]) : undefined;
+     submitted=awaitingMark;
+     if (awaitingMark) queueMicrotask(() => { awaitingMark = undefined; submitted = undefined; });
+    });
+    if (typeof contextProto.markWorkspaceFrame === "function") hook(contextProto, "markWorkspaceFrame", (context, words) => {
+     if (context === canvas && awaitingMark) {awaitingMark.canvas_mark = Array.from(words);marked(awaitingMark);}
+     awaitingMark = undefined;
+    });
+ }

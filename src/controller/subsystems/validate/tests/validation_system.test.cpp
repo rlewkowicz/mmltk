@@ -1042,7 +1042,7 @@ TEST_CASE("validation semantic metrics survive required sample refusal without r
   if (auto* changed = std::get_if<ValidationChanged>(&event);
    changed && !changed->snapshot.operation.active && changed->snapshot.operation.terminal.outcome == contracts::ComputeOperationOutcome::Failed) {
    try {
-    finished.set_value(changed->snapshot);
+    finished.set_value(validation.snapshot());
    } catch (const std::future_error&) {}
   }
  }, [](int, int) {
@@ -1537,7 +1537,7 @@ TEST_CASE("validation public Stop and Shutdown settle an engaged PNG before term
   if (auto* changed = std::get_if<ValidationChanged>(&event);
    changed && !changed->snapshot.operation.active && changed->snapshot.operation.terminal.outcome == contracts::ComputeOperationOutcome::Cancelled) {
    try {
-    terminal.set_value(changed->snapshot);
+    terminal.set_value(validation.snapshot());
    } catch (const std::future_error&) {}
   }
  }, [execution](int, int) { return DirectComputeConfiguration{execution}; }, {}, pending_png_encoder(encoding));
@@ -1584,9 +1584,9 @@ TEST_CASE("validation runtime throw settles selected PNG before failure and rest
   if (auto* changed = std::get_if<ValidationChanged>(&event); changed && !changed->snapshot.operation.active) {
    try {
     if (changed->snapshot.operation.terminal.outcome == contracts::ComputeOperationOutcome::Failed)
-     failed.set_value(changed->snapshot);
+     failed.set_value(validation.snapshot());
     else if (changed->snapshot.operation.terminal.outcome == contracts::ComputeOperationOutcome::Succeeded)
-     restarted.set_value(changed->snapshot);
+     restarted.set_value(validation.snapshot());
    } catch (const std::future_error&) {}
   }
  }, [execution](int, int) { return DirectComputeConfiguration{execution}; }, {}, pending_png_encoder(encoding));

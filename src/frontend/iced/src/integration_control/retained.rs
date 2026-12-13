@@ -34,7 +34,7 @@ use iced::{Rectangle, Task};
 
 /// Mutable observations owned by this scenario or mechanism.
 pub(super) struct State {
-    explore_open_baseline: Option<crate::generated::VisualFrame>,
+    explore_open_baseline: Option<Option<crate::generated::VisualFrame>>,
     explore_paste_read: bool,
     sparse_range_checked: bool,
     original_roundtrip: u8,
@@ -121,7 +121,7 @@ impl Default for State {
 }
 
 impl State {
-    pub(super) fn observe_open(&mut self, baseline: crate::generated::VisualFrame) {
+    pub(super) fn observe_open(&mut self, baseline: Option<crate::generated::VisualFrame>) {
         self.explore_open_baseline = Some(baseline);
     }
 
@@ -160,6 +160,7 @@ impl State {
         let frame = surface.and_then(|surface| surface.frame);
         match driver.phase.clone() {
             Phase::AtlasPixelColumns(columns) => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -170,11 +171,11 @@ impl State {
                     || !snapshot.overlay.showmasks
                     || !snapshot.overlay.showboxes
                     || self.atlas_composition.as_ref().is_none_or(|draw| {
-                        draw.snapshot.frame != snapshot.frame
+                        draw.snapshot.frame != explore_offer.frame
                             || draw.snapshot.viewport.columns != columns
                     })
                     || self.atlas_pixels.as_ref().is_none_or(|draw| {
-                        draw.snapshot.frame != snapshot.frame
+                        draw.snapshot.frame != explore_offer.frame
                             || draw.snapshot.gallery.slots.iter().any(|ready| !*ready)
                     })
                 {
@@ -211,6 +212,7 @@ impl State {
                 }
             }
             Phase::AtlasPixelRestore => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -223,13 +225,14 @@ impl State {
                     || self
                         .atlas_pixels
                         .as_ref()
-                        .is_none_or(|draw| draw.snapshot.frame != snapshot.frame)
+                        .is_none_or(|draw| draw.snapshot.frame != explore_offer.frame)
                 {
                     return Task::none();
                 }
                 driver.advance_to(Phase::AwaitExploreReady)
             }
             Phase::ViewerConfirmSettings | Phase::ViewerRestoreSettings => {
+                let Some(upscale_offer) = crate::presentation_surface::metadata::offered::<crate::generated::UpscaleImageMetadata>() else { return Task::none(); };
                 let restore = driver.phase == Phase::ViewerRestoreSettings;
                 let Some(snapshot) = settled_settings_snapshot(
                     model,
@@ -248,7 +251,7 @@ impl State {
                 }
                 if model.requested_upscale != self.viewer_continuity_request
                     || model.current_upscale().is_none_or(|upscale| {
-                        self.upscale_cached_frames[2].as_ref() != Some(&upscale.frame)
+                        self.upscale_cached_frames[2].as_ref() != Some(&upscale_offer.frame)
                     })
                 {
                     driver.fail("same-route Settings confirmation changed the resident viewer demand or result");
@@ -365,6 +368,7 @@ impl State {
                 ))
             }
             Phase::ViewerReenter => {
+                let Some(upscale_offer) = crate::presentation_surface::metadata::offered::<crate::generated::UpscaleImageMetadata>() else { return Task::none(); };
                 if active != FeatureId::Explore {
                     return Task::none();
                 }
@@ -391,11 +395,11 @@ impl State {
                     })
                     || model.displayed_upscale_kernel()
                         != Some(crate::generated::UpscaleKernel::Default)
-                    || self.upscale_cached_frames[0].as_ref() != Some(&upscale.frame)
+                    || self.upscale_cached_frames[0].as_ref() != Some(&upscale_offer.frame)
                     || probes
                         .draws()
                         .viewer
-                        .is_none_or(|(_, source, _)| source != upscale.frame.revision)
+                        .is_none_or(|(_, source, _)| source != upscale_offer.frame.revision)
                 {
                     return Task::none();
                 }
@@ -412,7 +416,7 @@ impl State {
                 let Some(sampleable) = sampleable_presentation(
                     frame,
                     crate::generated::PresentationSourceKind::Upscale,
-                    upscale.frame.revision,
+                    upscale_offer.frame.revision,
                 ) else {
                     return Task::none();
                 };
@@ -454,14 +458,14 @@ impl State {
                         explore::DETAIL_WORKSPACE_ID,
                         "automatic-completed-draw",
                         [
-                            upscale.frame.revision,
+                            upscale_offer.frame.revision,
                             sampleable.presentation_revision,
-                            u64::from(upscale.frame.source.instance),
-                            upscale.frame.cleanrevision,
+                            u64::from(upscale_offer.frame.source.instance),
+                            upscale_offer.frame.cleanrevision,
                         ],
                     )
                 });
-                if !self.require_original_crop(driver, probes, &upscale.frame) {
+                if !self.require_original_crop(driver, probes, &upscale_offer.frame) {
                     return Task::none();
                 }
                 self.viewer_continuity_request = Some(request.clone());
@@ -484,6 +488,7 @@ impl State {
                 Task::none()
             }
             Phase::ViewerReconnect => {
+                let Some(upscale_offer) = crate::presentation_surface::metadata::offered::<crate::generated::UpscaleImageMetadata>() else { return Task::none(); };
                 if model.connection == crate::view_model::ConnectionState::Connected {
                     if let Some(notice) = model.notices.rows().find(|notice| {
                         notice.origin == crate::view_model::notices::Origin::Transport
@@ -508,10 +513,10 @@ impl State {
                 let Some((drawn, source, _)) = probes.draws().viewer else {
                     return Task::none();
                 };
-                if source != upscale.frame.revision
+                if source != upscale_offer.frame.revision
                     || model.displayed_upscale_kernel()
                         != Some(crate::generated::UpscaleKernel::Default)
-                    || self.upscale_cached_frames[0].as_ref() != Some(&upscale.frame)
+                    || self.upscale_cached_frames[0].as_ref() != Some(&upscale_offer.frame)
                 {
                     return Task::none();
                 }
@@ -533,12 +538,12 @@ impl State {
                         [
                             source,
                             drawn,
-                            u64::from(upscale.frame.source.instance),
-                            upscale.frame.cleanrevision,
+                            u64::from(upscale_offer.frame.source.instance),
+                            upscale_offer.frame.cleanrevision,
                         ],
                     )
                 });
-                if !self.require_original_crop(driver, probes, &upscale.frame) {
+                if !self.require_original_crop(driver, probes, &upscale_offer.frame) {
                     return Task::none();
                 }
                 probes.await_annotation_sample(drawn);
@@ -640,6 +645,7 @@ impl State {
             }
             Phase::ExploreOpen => widgets.arm(driver, EXPLORE_OPEN),
             Phase::AwaitExploreReady => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -650,7 +656,7 @@ impl State {
                     && (self
                         .explore_open_baseline
                         .as_ref()
-                        .is_none_or(|old| old == &snapshot.frame)
+                        .is_none_or(|baseline| baseline.as_ref() == Some(&explore_offer.frame))
                         || model.has_explore_pending()
                         || model.explore.desired_open
                         || snapshot.renderpending
@@ -660,7 +666,7 @@ impl State {
                 }
                 if snapshot.ready
                     && !snapshot.busy
-                    && snapshot.frame.revision != 0
+                    && explore_offer.frame.revision != 0
                     && !settings.has_local_edits()
                     && model.explore_viewport_available()
                 {
@@ -716,7 +722,7 @@ impl State {
                             snapshot.viewport.rowcount,
                             0,
                             snapshot.revision,
-                            snapshot.frame.revision,
+                            explore_offer.frame.revision,
                         ));
                         COMPLETION_WITHOUT_INPUT.with(|active| active.set(false));
                         driver.phase = Phase::ViewerSelect;
@@ -725,7 +731,7 @@ impl State {
                     let Some(draw) = self.atlas_pixels.as_ref().filter(|draw| {
                         draw.snapshot.dataset.identity == snapshot.dataset.identity
                             && draw.snapshot.gallery.generation == snapshot.gallery.generation
-                            && draw.snapshot.frame == snapshot.frame
+                            && draw.snapshot.frame == explore_offer.frame
                             && draw.snapshot.viewport == snapshot.viewport
                             && draw.surface.frame == frame
                             && !snapshot.gallery.slots.is_empty()
@@ -759,7 +765,7 @@ impl State {
                             [
                                 snapshot.dataset.identity,
                                 snapshot.gallery.generation,
-                                snapshot.frame.revision,
+                                explore_offer.frame.revision,
                                 draw.surface
                                     .frame
                                     .map_or(0, |frame| frame.presentation_revision),
@@ -826,7 +832,7 @@ impl State {
                             snapshot.viewport.rowcount,
                             0,
                             snapshot.revision,
-                            snapshot.frame.revision,
+                            explore_offer.frame.revision,
                         ));
                         driver.phase = Phase::ViewerSelect;
                         if driver.viewer_scenario == "rapid" {
@@ -866,7 +872,7 @@ impl State {
                     self.sweep_baseline = Some((snapshot.revision, snapshot.viewport.clone()));
                     return driver.advance_to(Phase::AwaitExploreInitialPatch {
                         revision: snapshot.revision,
-                        frame_revision: snapshot.frame.revision,
+                        frame_revision: explore_offer.frame.revision,
                     });
                 }
                 Task::none()
@@ -879,12 +885,13 @@ impl State {
                 revision,
                 frame_revision,
             } => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
                 let initial_patch = matches!(driver.phase, Phase::AwaitExploreInitialPatch { .. });
                 let revision_pending =
-                    snapshot.revision < revision || snapshot.frame.revision < frame_revision;
+                    snapshot.revision < revision || explore_offer.frame.revision < frame_revision;
                 // Padding donors are background images. Their published tile
                 // readiness, independent of annotations, must precede resizing.
                 let initial_tiles_pending = initial_patch
@@ -901,7 +908,7 @@ impl State {
                 let sampleable = sampleable_presentation(
                     frame,
                     crate::generated::PresentationSourceKind::Explore,
-                    snapshot.frame.revision,
+                    explore_offer.frame.revision,
                 );
                 if initial_patch {
                     reporting::emit(|sink| {
@@ -976,7 +983,7 @@ impl State {
                             revision as f64,
                             snapshot.revision as f64,
                             frame_revision as f64,
-                            snapshot.frame.revision as f64,
+                            explore_offer.frame.revision as f64,
                         ],
                     )
                 });
@@ -998,6 +1005,7 @@ impl State {
                 ))
             }
             Phase::AwaitExploreExactGrid(revision) => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -1045,7 +1053,7 @@ impl State {
                         "measured-revision-capacity",
                         [
                             snapshot.revision,
-                            snapshot.frame.revision,
+                            explore_offer.frame.revision,
                             u64::from(capacity.width),
                             u64::from(capacity.height),
                         ],
@@ -1053,7 +1061,7 @@ impl State {
                 });
                 driver.advance_to(Phase::AwaitExploreExactGridPatch {
                     revision: snapshot.revision,
-                    frame_revision: snapshot.frame.revision,
+                    frame_revision: explore_offer.frame.revision,
                 })
             }
             Phase::ExploreDatasetPane => widgets.arm(driver, EXPLORE_DATASET_PANE),
@@ -1385,6 +1393,7 @@ impl State {
                 ));
             }
             Phase::AwaitExploreOverlayRestored(revision) => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -1397,7 +1406,7 @@ impl State {
                 }
                 driver.phase = Phase::ExploreAugmentationToggle {
                     revision: snapshot.revision,
-                    frame_revision: snapshot.frame.revision,
+                    frame_revision: explore_offer.frame.revision,
                 };
                 widgets.arm_gallery_option(driver, EXPLORE_AUGMENTATION_TOGGLE)
             }
@@ -1408,6 +1417,7 @@ impl State {
                 revision,
                 frame_revision,
             } => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -1418,7 +1428,7 @@ impl State {
                     driver.fail("augmentation enable changed its seed or did not publish a new rendered frame");
                     return Task::none();
                 }
-                if snapshot.frame.revision <= frame_revision
+                if explore_offer.frame.revision <= frame_revision
                     || fully_drawn_gallery(frame, snapshot, probes.draws().gallery).is_none()
                 {
                     return Task::none();
@@ -1432,13 +1442,13 @@ impl State {
                             revision,
                             snapshot.revision,
                             frame_revision,
-                            snapshot.frame.revision,
+                            explore_offer.frame.revision,
                         ],
                     )
                 });
                 driver.phase = Phase::ExploreAugmentationReroll {
                     revision: snapshot.revision,
-                    frame_revision: snapshot.frame.revision,
+                    frame_revision: explore_offer.frame.revision,
                 };
                 widgets.arm(driver, EXPLORE_AUGMENTATION_REROLL)
             }
@@ -1449,13 +1459,14 @@ impl State {
                 revision,
                 frame_revision,
             } => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
                 if snapshot.revision <= revision || snapshot.augmentation.seed != 1 {
                     return Task::none();
                 }
-                if snapshot.frame.revision <= frame_revision
+                if explore_offer.frame.revision <= frame_revision
                     || fully_drawn_gallery(frame, snapshot, probes.draws().gallery).is_none()
                 {
                     return Task::none();
@@ -1469,13 +1480,13 @@ impl State {
                             revision,
                             snapshot.revision,
                             frame_revision,
-                            snapshot.frame.revision,
+                            explore_offer.frame.revision,
                         ],
                     )
                 });
                 driver.phase = Phase::ExploreReshuffle {
                     revision: snapshot.revision,
-                    frame_revision: snapshot.frame.revision,
+                    frame_revision: explore_offer.frame.revision,
                     shuffle_seed: snapshot.order.shuffleseed,
                     augmentation_seed: snapshot.augmentation.seed,
                     order_signature: explore_order_signature(&snapshot.order.visibleindices),
@@ -1490,6 +1501,7 @@ impl State {
                 augmentation_seed,
                 order_signature,
             } => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -1500,7 +1512,7 @@ impl State {
                     return Task::none();
                 }
                 if snapshot.augmentation.seed != augmentation_seed
-                    || snapshot.frame.revision <= frame_revision
+                    || explore_offer.frame.revision <= frame_revision
                 {
                     driver.fail("Reshuffle changed augmentation state or did not publish the reordered gallery");
                     return Task::none();
@@ -1530,7 +1542,7 @@ impl State {
                         "reshuffle-placeholder",
                         [
                             snapshot.revision as f64,
-                            snapshot.frame.revision as f64,
+                            explore_offer.frame.revision as f64,
                             0.0,
                             0.0,
                         ],
@@ -1538,7 +1550,7 @@ impl State {
                 });
                 driver.phase = Phase::ExploreCard {
                     revision: snapshot.revision,
-                    frame_revision: snapshot.frame.revision,
+                    frame_revision: explore_offer.frame.revision,
                 };
                 Task::none()
             }
@@ -1547,16 +1559,17 @@ impl State {
                 revision,
                 frame_revision,
             } => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
                 if snapshot.revision < revision
-                    || snapshot.frame.revision < frame_revision
+                    || explore_offer.frame.revision < frame_revision
                     || snapshot.busy
                     || sampleable_presentation(
                         frame,
                         crate::generated::PresentationSourceKind::Explore,
-                        snapshot.frame.revision,
+                        explore_offer.frame.revision,
                     )
                     .is_none()
                 {
@@ -1571,7 +1584,7 @@ impl State {
                             revision as f64,
                             snapshot.revision as f64,
                             frame_revision as f64,
-                            snapshot.frame.revision as f64,
+                            explore_offer.frame.revision as f64,
                         ],
                     )
                 });
@@ -1715,6 +1728,7 @@ impl State {
             }
             Phase::GalleryLater(_) => widgets.arm(driver, EXPLORE_LATER),
             Phase::AwaitGalleryScroll(baseline) => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -1731,13 +1745,13 @@ impl State {
                 if sampleable_presentation(
                     frame,
                     crate::generated::PresentationSourceKind::Explore,
-                    snapshot.frame.revision,
+                    explore_offer.frame.revision,
                 )
                 .is_none()
                     || probes
                         .draws()
                         .gallery
-                        .is_none_or(|(_, source)| source != snapshot.frame.revision)
+                        .is_none_or(|(_, source)| source != explore_offer.frame.revision)
                 {
                     return Task::none();
                 }
@@ -1754,7 +1768,7 @@ impl State {
                     snapshot.viewport.rowcount,
                     slot as u32,
                     snapshot.revision,
-                    snapshot.frame.revision,
+                    explore_offer.frame.revision,
                 ));
                 reporting::emit(|sink| {
                     sink.record(
@@ -1774,6 +1788,7 @@ impl State {
             }
             Phase::GalleryImage(_) => widgets.arm(driver, EXPLORE_GALLERY),
             Phase::AwaitDetail(expected) => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -1798,7 +1813,7 @@ impl State {
                                 u64::from(expected),
                                 u64::from(selected),
                                 snapshot.revision,
-                                snapshot.frame.revision,
+                                explore_offer.frame.revision,
                             ],
                         )
                     });
@@ -1825,12 +1840,12 @@ impl State {
                         "integration.explore_detail",
                         "",
                         "",
-                        [selected as f64, snapshot.frame.revision as f64, 0.0, 0.0],
+                        [selected as f64, explore_offer.frame.revision as f64, 0.0, 0.0],
                     )
                 });
                 if snapshot.detail.showoriginaldimensions
-                    || snapshot.frame.extent.width != snapshot.dataset.imagewidth
-                    || snapshot.frame.extent.height != snapshot.dataset.imageheight
+                    || explore_offer.frame.extent.width != snapshot.dataset.imagewidth
+                    || explore_offer.frame.extent.height != snapshot.dataset.imageheight
                 {
                     driver.fail("initial Explore detail was not the native padded product");
                     return Task::none();
@@ -1838,7 +1853,7 @@ impl State {
                 if sampleable_presentation(
                     frame,
                     crate::generated::PresentationSourceKind::Explore,
-                    snapshot.frame.revision,
+                    explore_offer.frame.revision,
                 )
                 .is_none()
                 {
@@ -1853,9 +1868,9 @@ impl State {
                 }
                 driver.phase = Phase::DetailOriginal {
                     revision: snapshot.revision,
-                    frame_revision: snapshot.frame.revision,
-                    padded_width: snapshot.frame.extent.width,
-                    padded_height: snapshot.frame.extent.height,
+                    frame_revision: explore_offer.frame.revision,
+                    padded_width: explore_offer.frame.extent.width,
+                    padded_height: explore_offer.frame.extent.height,
                 };
                 widgets.arm(driver, EXPLORE_DETAIL_ORIGINAL)
             }
@@ -1866,6 +1881,7 @@ impl State {
                 padded_width,
                 padded_height,
             } => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -1875,9 +1891,9 @@ impl State {
                 {
                     return Task::none();
                 }
-                if snapshot.frame.revision != frame_revision
-                    || snapshot.frame.extent.width != padded_width
-                    || snapshot.frame.extent.height != padded_height
+                if explore_offer.frame.revision != frame_revision
+                    || explore_offer.frame.extent.width != padded_width
+                    || explore_offer.frame.extent.height != padded_height
                 {
                     driver.fail("original crop changed the native product");
                     return Task::none();
@@ -1886,7 +1902,7 @@ impl State {
                 if sampleable_presentation(
                     frame,
                     crate::generated::PresentationSourceKind::Explore,
-                    snapshot.frame.revision,
+                    explore_offer.frame.revision,
                 )
                 .is_none()
                 {
@@ -1895,7 +1911,7 @@ impl State {
                 let Some((_, drawn_revision, drawn)) = probes.draws().viewer else {
                     return Task::none();
                 };
-                let content = &snapshot.frame.content;
+                let content = &explore_offer.frame.content;
                 let Some(viewed) = model.viewed_explore_frame() else {
                     return Task::none();
                 };
@@ -2040,6 +2056,7 @@ impl State {
                 ))
             }
             Phase::AwaitAtlasRestored => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -2049,7 +2066,7 @@ impl State {
                     || probes
                         .draws()
                         .gallery
-                        .is_none_or(|(_, source)| source != snapshot.frame.revision)
+                        .is_none_or(|(_, source)| source != explore_offer.frame.revision)
                 {
                     return Task::none();
                 }
@@ -2058,12 +2075,13 @@ impl State {
                     snapshot.viewport.rowcount,
                     0,
                     snapshot.revision,
-                    snapshot.frame.revision,
+                    explore_offer.frame.revision,
                 ));
                 driver.phase = Phase::ViewerSelect;
                 widgets.arm(driver, EXPLORE_GALLERY)
             }
             Phase::AwaitAtlasWindow(fullscreen) => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 #[cfg(target_arch = "wasm32")]
                 let settled = fullscreen_settled_js(fullscreen);
                 #[cfg(not(target_arch = "wasm32"))]
@@ -2074,7 +2092,7 @@ impl State {
                 let gallery_matches = probes
                     .draws()
                     .gallery
-                    .is_some_and(|(_, source)| source == snapshot.frame.revision);
+                    .is_some_and(|(_, source)| source == explore_offer.frame.revision);
                 let viewport_matches = router
                     .explore_measured_viewport(
                         snapshot.viewport.columns,
@@ -2110,7 +2128,7 @@ impl State {
                         EXPLORE_GALLERY,
                         if fullscreen { "fullscreen" } else { "restored" },
                         [
-                            snapshot.frame.revision as f64,
+                            explore_offer.frame.revision as f64,
                             model.window_width as f64,
                             model.window_height as f64,
                             snapshot.viewport.columns as f64,
@@ -2151,6 +2169,7 @@ impl State {
             Phase::AwaitVisibleReadHover(_, _) => Task::none(),
             Phase::AwaitVisibleReadPixels(index, generation)
             | Phase::VisibleReadSelect(index, generation) => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -2192,7 +2211,7 @@ impl State {
                         f64::from(target.center_x()),
                         f64::from(target.center_y()),
                         EXPLORE_GALLERY,
-                        snapshot.frame.revision,
+                        explore_offer.frame.revision,
                     ) != 1
                     {
                         driver.fail("held-placeholder hover dispatch failed");
@@ -2206,7 +2225,7 @@ impl State {
                             [
                                 u64::from(index),
                                 generation,
-                                snapshot.frame.revision,
+                                explore_offer.frame.revision,
                                 draw.surface.frame.unwrap().presentation_revision,
                             ],
                         )
@@ -2215,7 +2234,7 @@ impl State {
                     if !click_after_surface_draw(
                         target,
                         EXPLORE_GALLERY,
-                        snapshot.frame.revision,
+                        explore_offer.frame.revision,
                         false,
                     ) {
                         driver.fail("held-placeholder selection dispatch failed");
@@ -2224,6 +2243,7 @@ impl State {
                 Task::none()
             }
             Phase::AwaitVisibleReadSelection(index, generation) => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -2238,7 +2258,7 @@ impl State {
                         "integration.pending_selection",
                         EXPLORE_GALLERY,
                         "typed-image-before-thumbnail-read",
-                        [u64::from(index), generation, snapshot.frame.revision, 0],
+                        [u64::from(index), generation, explore_offer.frame.revision, 0],
                     )
                 });
                 driver.phase = Phase::AwaitVisibleReadReturn(index, generation);
@@ -2327,6 +2347,7 @@ impl State {
                 Task::none()
             }
             Phase::AwaitVisibleReadComplete(index) => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -2348,12 +2369,13 @@ impl State {
                     snapshot.viewport.rowcount,
                     0,
                     snapshot.revision,
-                    snapshot.frame.revision,
+                    explore_offer.frame.revision,
                 ));
                 driver.phase = Phase::AtlasAwaySelect(0);
                 widgets.arm(driver, EXPLORE_GALLERY)
             }
             Phase::AwaitAtlasAwayFilter(step, baseline) => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -2374,7 +2396,7 @@ impl State {
                     snapshot.viewport.rowcount,
                     0,
                     snapshot.revision,
-                    snapshot.frame.revision,
+                    explore_offer.frame.revision,
                 ));
                 driver.phase = Phase::AtlasAwaySelect(step);
                 widgets.arm(driver, EXPLORE_GALLERY)
@@ -2452,17 +2474,18 @@ impl State {
                 self.scroll_atlas(driver, 0)
             }
             Phase::AwaitCapacitySlots(baseline) => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
                 if snapshot.busy
                     || model.has_explore_pending()
-                    || snapshot.frame.revision == baseline
+                    || explore_offer.frame.revision == baseline
                     || crate::presentation_surface::capacity_acceptance_slots() != 2
                     || probes
                         .draws()
                         .gallery
-                        .is_none_or(|(_, source)| source != snapshot.frame.revision)
+                        .is_none_or(|(_, source)| source != explore_offer.frame.revision)
                 {
                     return Task::none();
                 }
@@ -2525,6 +2548,7 @@ impl State {
                 Task::none()
             }
             Phase::AwaitAtlasResizeGallery(step) => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let (Some(snapshot), Some(size)) = (
                     model.explore.snapshot.as_ref(),
                     router.explore_gallery_size(),
@@ -2598,7 +2622,7 @@ impl State {
                             EXPLORE_GALLERY,
                             "pixels",
                             [
-                                snapshot.frame.revision as f64,
+                                explore_offer.frame.revision as f64,
                                 self.atlas_receipt
                                     .as_ref()
                                     .map_or(0, |draw| draw.snapshot.frame.revision)
@@ -2658,7 +2682,7 @@ impl State {
                     snapshot.viewport.rowcount,
                     snapshot.viewport.firstrow,
                     snapshot.revision,
-                    snapshot.frame.revision,
+                    explore_offer.frame.revision,
                 ));
                 self.resize_previous_size = Some(size);
                 driver.phase = Phase::AtlasResizeSelect(step);
@@ -2730,6 +2754,7 @@ impl State {
                 }
             }
             Phase::AwaitAtlasReturnReady => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -2759,7 +2784,7 @@ impl State {
                     rows,
                     0,
                     snapshot.revision,
-                    snapshot.frame.revision,
+                    explore_offer.frame.revision,
                 ));
                 driver.phase = Phase::AtlasReturnSelect;
                 widgets.arm(driver, EXPLORE_GALLERY)
@@ -2820,6 +2845,7 @@ impl State {
                 }
             }
             Phase::AwaitAtlasScroll(stage) => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -2827,12 +2853,12 @@ impl State {
                     || model.has_explore_pending()
                     || self
                         .atlas_drawn
-                        .is_none_or(|(source, _)| source != snapshot.frame.revision)
+                        .is_none_or(|(source, _)| source != explore_offer.frame.revision)
                 {
                     return Task::none();
                 }
                 let Some(receipt) = self.atlas_receipt.as_ref().filter(|draw| {
-                    draw.snapshot.frame == snapshot.frame
+                    draw.snapshot.frame == explore_offer.frame
                         && draw.snapshot.viewport == snapshot.viewport
                 }) else {
                     return Task::none();
@@ -2888,7 +2914,7 @@ impl State {
                             "restored",
                         ][stage as usize],
                         [
-                            snapshot.frame.revision as f64,
+                            explore_offer.frame.revision as f64,
                             snapshot.viewport.firstrow as f64,
                             self.atlas_clip.0 as f64,
                             self.atlas_clip.1 as f64,
@@ -2904,7 +2930,7 @@ impl State {
                                 driver.fail("capacity acceptance lacks retained fallback");
                                 return Task::none();
                             }
-                            driver.phase = Phase::AwaitCapacitySlots(snapshot.frame.revision);
+                            driver.phase = Phase::AwaitCapacitySlots(explore_offer.frame.revision);
                             explore_message(explore::Message::Gallery(
                                 explore::gallery::Message::Overlay(
                                     explore::overlay::Message::BoxesToggled(
@@ -2925,19 +2951,20 @@ impl State {
                 widgets.arm_gallery_option(driver, overlay_control(index, false))
             }
             Phase::AwaitAtlasOverlay(index) => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
                 let expected = [6, 4, 5, 1, 0, 2, 3, 7][index];
                 if snapshot.busy
                     || model.has_explore_pending()
-                    || self.atlas_drawn != Some((snapshot.frame.revision, expected))
+                    || self.atlas_drawn != Some((explore_offer.frame.revision, expected))
                 {
                     return Task::none();
                 }
                 if let Some((revision, seed)) = self.atlas_baseline {
                     if snapshot.augmentation.seed != seed
-                        || (index % 4 == 3 && snapshot.frame.revision != revision)
+                        || (index % 4 == 3 && explore_offer.frame.revision != revision)
                     {
                         driver.fail(
                             "atlas visibility changed augmentation or labels changed the GPU frame",
@@ -2953,12 +2980,12 @@ impl State {
                         [
                             index as f64,
                             expected as f64,
-                            snapshot.frame.revision as f64,
+                            explore_offer.frame.revision as f64,
                             snapshot.augmentation.seed as f64,
                         ],
                     )
                 });
-                self.atlas_baseline = Some((snapshot.frame.revision, snapshot.augmentation.seed));
+                self.atlas_baseline = Some((explore_offer.frame.revision, snapshot.augmentation.seed));
                 if index == 7 {
                     let continuation = driver.advance_to(Phase::AtlasResizeStart);
                     iced::widget::operation::snap_to(EXPLORE_GALLERY, RelativeOffset::START)
@@ -2970,6 +2997,7 @@ impl State {
             }
             Phase::ViewerOverlay(index) => widgets.arm(driver, overlay_control(index, true)),
             Phase::AwaitViewerOverlay(index) => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -2996,8 +3024,8 @@ impl State {
                         [
                             index as f64,
                             actual as f64,
-                            snapshot.frame.revision as f64,
-                            snapshot.frame.cleanrevision as f64,
+                            explore_offer.frame.revision as f64,
+                            explore_offer.frame.cleanrevision as f64,
                         ],
                     )
                 });
@@ -3040,14 +3068,14 @@ impl State {
                             "paired-selection-retained-redraw",
                             [
                                 self.detail_selection_step as f64,
-                                snapshot.frame.revision as f64,
+                                explore_offer.frame.revision as f64,
                                 snapshot.overlay.classselection.classes.len() as f64,
                                 shown.frame.map_or(0, |frame| frame.slot) as f64,
                             ],
                         )
                     });
                     if self.detail_selection_step == 4 {
-                        return self.begin_upscale_series(widgets, driver, model, &snapshot.frame);
+                        return self.begin_upscale_series(widgets, driver, model, &explore_offer.frame);
                     }
                     self.detail_selection_step += 1;
                     self.detail_selection_redraw = false;
@@ -3067,6 +3095,8 @@ impl State {
                 }
             }
             Phase::ViewerSquareBasic => {
+                let Some(upscale_offer) = crate::presentation_surface::metadata::offered::<crate::generated::UpscaleImageMetadata>() else { return Task::none(); };
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -3076,25 +3106,24 @@ impl State {
                 let Some(upscale) = model.current_upscale() else {
                     return Task::none();
                 };
-                if snapshot.frame.extent.width != 384
-                    || snapshot.frame.extent.height != 384
-                    || request.source != snapshot.frame
+                if explore_offer.frame.extent.width != 384
+                    || explore_offer.frame.extent.height != 384
+                    || request.source != explore_offer.frame
                     || request.kernel != crate::generated::UpscaleKernel::Default
-                    || upscale
-                        .preparedextent
+                    || upscale_offer.preparedextent
                         .checked_scale(crate::generated::UpscaleImageMetadata::OUTPUT_SCALE)
                         .as_ref()
-                        != Some(&upscale.frame.extent)
+                        != Some(&upscale_offer.frame.extent)
                     || model.displayed_upscale_kernel()
                         != Some(crate::generated::UpscaleKernel::Default)
                 {
                     return Task::none();
                 }
-                let Some(sampleable) = probes.draws().upscale(frame, upscale.frame.revision) else {
+                let Some(sampleable) = probes.draws().upscale(frame, upscale_offer.frame.revision) else {
                     return Task::none();
                 };
-                if sampleable.content_width != upscale.frame.extent.width
-                    || sampleable.content_height != upscale.frame.extent.height
+                if sampleable.content_width != upscale_offer.frame.extent.width
+                    || sampleable.content_height != upscale_offer.frame.extent.height
                 {
                     return Task::none();
                 }
@@ -3103,6 +3132,7 @@ impl State {
             }
             Phase::ViewerNoAspect => widgets.arm(driver, "explore.detail.aspect"),
             Phase::ViewerRapidGallery => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -3115,7 +3145,7 @@ impl State {
                     || snapshot.gallery.slots.len() != snapshot.order.visibleindices.len()
                     || snapshot.gallery.slots.iter().any(|ready| !*ready)
                     || self.atlas_pixels.as_ref().is_none_or(|draw| {
-                        draw.snapshot.frame != snapshot.frame
+                        draw.snapshot.frame != explore_offer.frame
                             || draw.snapshot.gallery.generation != snapshot.gallery.generation
                             || draw.snapshot.dataset.identity != snapshot.dataset.identity
                             || draw.surface.frame != frame
@@ -3123,7 +3153,7 @@ impl State {
                     || probes
                         .draws()
                         .gallery
-                        .is_none_or(|(_, source)| source != snapshot.frame.revision)
+                        .is_none_or(|(_, source)| source != explore_offer.frame.revision)
                 {
                     return Task::none();
                 }
@@ -3135,7 +3165,7 @@ impl State {
                         [
                             snapshot.gallery.generation as f64,
                             snapshot.gallery.slots.len() as f64,
-                            snapshot.frame.revision as f64,
+                            explore_offer.frame.revision as f64,
                             snapshot.augmentation.seed as f64,
                         ],
                     )
@@ -3146,13 +3176,14 @@ impl State {
                     snapshot.viewport.rowcount,
                     0,
                     snapshot.revision,
-                    snapshot.frame.revision,
+                    explore_offer.frame.revision,
                 ));
-                self.atlas_baseline = Some((snapshot.frame.revision, snapshot.augmentation.seed));
+                self.atlas_baseline = Some((explore_offer.frame.revision, snapshot.augmentation.seed));
                 driver.phase = Phase::AtlasOverlay(0);
                 widgets.arm(driver, overlay_control(0, false))
             }
             Phase::ViewerRapidSelection(revision) => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -3165,9 +3196,10 @@ impl State {
                 {
                     return Task::none();
                 }
-                self.begin_upscale_series(widgets, driver, model, &snapshot.frame)
+                self.begin_upscale_series(widgets, driver, model, &explore_offer.frame)
             }
             Phase::AwaitDetailFit => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some((_, _, drawn)) = probes.draws().viewer else {
                     return Task::none();
                 };
@@ -3244,13 +3276,13 @@ impl State {
                         "after-detail-fit",
                         [
                             0.0,
-                            snapshot.frame.extent.width as f64,
-                            snapshot.frame.extent.height as f64,
-                            snapshot.frame.revision as f64,
+                            explore_offer.frame.extent.width as f64,
+                            explore_offer.frame.extent.height as f64,
+                            explore_offer.frame.revision as f64,
                         ],
                     )
                 });
-                self.begin_upscale_series(widgets, driver, model, &snapshot.frame)
+                self.begin_upscale_series(widgets, driver, model, &explore_offer.frame)
             }
             Phase::StartUpscale { kernel, .. } => {
                 widgets.arm(driver, EXPLORE_UPSCALE_ACTIONS[kernel])
@@ -3263,6 +3295,7 @@ impl State {
                 upscale_frame_revision,
                 presentation_revision,
             } => {
+                let Some(upscale_offer) = crate::presentation_surface::metadata::offered::<crate::generated::UpscaleImageMetadata>() else { return Task::none(); };
                 let Some(upscale) = model.current_upscale() else {
                     reporting::upscale_settlement(
                         driver,
@@ -3288,7 +3321,7 @@ impl State {
                 let Some(sampleable) = sampleable_presentation(
                     frame,
                     crate::generated::PresentationSourceKind::Upscale,
-                    upscale.frame.revision,
+                    upscale_offer.frame.revision,
                 ) else {
                     reporting::upscale_settlement(
                         driver,
@@ -3311,7 +3344,7 @@ impl State {
                     );
                     return Task::none();
                 }
-                if upscale.frame.revision != upscale_frame_revision
+                if upscale_offer.frame.revision != upscale_frame_revision
                     && sampleable.presentation_revision <= presentation_revision
                 {
                     reporting::upscale_settlement(
@@ -3324,18 +3357,18 @@ impl State {
                     );
                     return Task::none();
                 }
-                let Some(expected_width) = upscale.preparedextent.width.checked_mul(4) else {
+                let Some(expected_width) = upscale_offer.preparedextent.width.checked_mul(4) else {
                     driver
                         .fail("Upscale prepared width cannot be represented at four-times extent");
                     return Task::none();
                 };
-                let Some(expected_height) = upscale.preparedextent.height.checked_mul(4) else {
+                let Some(expected_height) = upscale_offer.preparedextent.height.checked_mul(4) else {
                     driver
                         .fail("Upscale prepared height cannot be represented at four-times extent");
                     return Task::none();
                 };
-                if upscale.frame.extent.width != expected_width
-                    || upscale.frame.extent.height != expected_height
+                if upscale_offer.frame.extent.width != expected_width
+                    || upscale_offer.frame.extent.height != expected_height
                 {
                     driver.fail("Upscale did not publish the exact four-times output extent");
                     return Task::none();
@@ -3348,8 +3381,8 @@ impl State {
                         [
                             source_width as f64,
                             source_height as f64,
-                            upscale.frame.extent.width as f64,
-                            upscale.frame.extent.height as f64,
+                            upscale_offer.frame.extent.width as f64,
+                            upscale_offer.frame.extent.height as f64,
                         ],
                     )
                 });
@@ -3388,7 +3421,7 @@ impl State {
                 let Some((drawn, source, viewer)) =
                     probes.draws().viewer.filter(|(drawn, source, _)| {
                         *drawn == sampleable.presentation_revision
-                            && *source == upscale.frame.revision
+                            && *source == upscale_offer.frame.revision
                     })
                 else {
                     reporting::upscale_settlement(
@@ -3521,7 +3554,7 @@ impl State {
                     return Task::none();
                 }
                 if self.upscale_cache_pass {
-                    if self.upscale_cached_frames[kernel].as_ref() != Some(&upscale.frame) {
+                    if self.upscale_cached_frames[kernel].as_ref() != Some(&upscale_offer.frame) {
                         driver.fail("cached method changed its completed physical product");
                         return Task::none();
                     }
@@ -3575,7 +3608,7 @@ impl State {
                         )));
                     }
                 } else {
-                    self.upscale_cached_frames[kernel] = Some(upscale.frame.clone());
+                    self.upscale_cached_frames[kernel] = Some(upscale_offer.frame.clone());
                     if kernel + 1 == EXPLORE_UPSCALE_ACTIONS.len()
                         && driver.viewer_scenario != "rapid"
                     {
@@ -3585,7 +3618,7 @@ impl State {
                             source_width,
                             source_height,
                             upscale_revision: upscale.revision,
-                            upscale_frame_revision: upscale.frame.revision,
+                            upscale_frame_revision: upscale_offer.frame.revision,
                             presentation_revision: sampleable.presentation_revision,
                         };
                         return widgets.arm(driver, EXPLORE_UPSCALE_ACTIONS[0]);
@@ -3604,7 +3637,7 @@ impl State {
                 if let Some(reason) = pending_draw {
                     if probes.draws().viewer.is_none_or(|(drawn, source, _)| {
                         drawn != sampleable.presentation_revision
-                            || source != upscale.frame.revision
+                            || source != upscale_offer.frame.revision
                     }) {
                         reporting::upscale_settlement(driver, self, probes, model, frame, reason);
                         return Task::none();
@@ -3628,7 +3661,7 @@ impl State {
                             "rapid",
                             [
                                 sampleable.presentation_revision,
-                                upscale.frame.revision,
+                                upscale_offer.frame.revision,
                                 1,
                                 kernel as u64,
                             ],
@@ -3647,7 +3680,7 @@ impl State {
                             [
                                 next_kernel as f64,
                                 upscale.revision as f64,
-                                upscale.frame.revision as f64,
+                                upscale_offer.frame.revision as f64,
                                 sampleable.presentation_revision as f64,
                             ],
                         )
@@ -3657,7 +3690,7 @@ impl State {
                         source_width,
                         source_height,
                         upscale_revision: upscale.revision,
-                        upscale_frame_revision: upscale.frame.revision,
+                        upscale_frame_revision: upscale_offer.frame.revision,
                         presentation_revision: sampleable.presentation_revision,
                     };
                     widgets.arm(driver, EXPLORE_UPSCALE_ACTIONS[next_kernel])
@@ -3677,6 +3710,8 @@ impl State {
             Phase::DetailNext(_) => widgets.arm(driver, EXPLORE_NEXT),
             Phase::DetailPrevious(_) => widgets.arm(driver, EXPLORE_PREVIOUS),
             Phase::AwaitNext(prior) | Phase::AwaitPrevious(prior) => {
+                let Some(upscale_offer) = crate::presentation_surface::metadata::offered::<crate::generated::UpscaleImageMetadata>() else { return Task::none(); };
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let forward = matches!(driver.phase, Phase::AwaitNext(_));
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
@@ -3696,13 +3731,13 @@ impl State {
                 let Some(upscale) = model.current_upscale() else {
                     return Task::none();
                 };
-                if upscale.input != snapshot.frame
+                if upscale_offer.input != explore_offer.frame
                     || model.displayed_upscale_kernel()
                         != Some(crate::generated::UpscaleKernel::Default)
                 {
                     return Task::none();
                 }
-                let Some(sampleable) = probes.draws().upscale(frame, upscale.frame.revision) else {
+                let Some(sampleable) = probes.draws().upscale(frame, upscale_offer.frame.revision) else {
                     return Task::none();
                 };
                 if sampleable.presentation_revision
@@ -3722,7 +3757,7 @@ impl State {
                         [
                             u64::from(prior),
                             u64::from(selected),
-                            upscale.frame.revision,
+                            upscale_offer.frame.revision,
                             sampleable.presentation_revision,
                         ],
                     )
@@ -3751,6 +3786,7 @@ impl State {
             }
             Phase::DetailCloseEvidence => widgets.arm(driver, EXPLORE_DETAIL_CLOSE),
             Phase::AwaitDetailClose => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -3761,9 +3797,11 @@ impl State {
                 {
                     return Task::none();
                 }
+                #[cfg(target_arch = "wasm32")]
+                super::expect_explore_withdrawal_js();
                 driver.phase = Phase::ExploreDatasetStop {
                     revision: snapshot.revision,
-                    frame_revision: snapshot.frame.revision,
+                    frame_revision: explore_offer.frame.revision,
                 };
                 widgets.arm(driver, explore::STOP_ID)
             }
@@ -3782,9 +3820,13 @@ impl State {
                 {
                     return Task::none();
                 }
-                if snapshot.frame.revision != 0
-                    || snapshot.dataset.identity != 0
-                    || crate::presentation_surface::retained_surface().is_some()
+                // Logical closure and the FD withdrawal can arrive in either order.
+                if crate::presentation_surface::retained_surface().is_some()
+                    || crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>().is_some()
+                    || crate::presentation_surface::drawn_detail().is_some_and(|(surface, _)| surface.frame.is_some_and(|frame| frame.content_session == crate::generated::presentation_source_session(crate::generated::PresentationSourceKind::Explore))) {
+                    return Task::none();
+                }
+                if snapshot.dataset.identity != 0
                     || model.explore.presentation_title() != "Waiting for a dataset"
                     || !model.explore_open_available()
                     || model.explore_stop_available()
@@ -3818,6 +3860,7 @@ impl State {
                 revision,
                 frame_revision,
             } => {
+                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return Task::none(); };
                 let Some(snapshot) = model.explore.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -3834,7 +3877,7 @@ impl State {
                 if !snapshot.ready
                     || snapshot.busy
                     || snapshot.revision <= revision
-                    || snapshot.frame.revision <= frame_revision
+                    || explore_offer.frame.revision <= frame_revision
                     || snapshot.gallery.generation == 0
                     || snapshot.gallery.slots.len() != snapshot.order.visibleindices.len()
                     || snapshot.gallery.slots.iter().any(|ready| !*ready)
@@ -3851,14 +3894,14 @@ impl State {
                 if sampleable_presentation(
                     frame,
                     crate::generated::PresentationSourceKind::Explore,
-                    snapshot.frame.revision,
+                    explore_offer.frame.revision,
                 )
                 .is_none()
                 {
                     return Task::none();
                 }
                 if probes.draws().gallery.is_none_or(|(presentation, source)| {
-                    source != snapshot.frame.revision
+                    source != explore_offer.frame.revision
                         || frame.is_none_or(|frame| frame.presentation_revision != presentation)
                 }) {
                     return Task::none();
@@ -3870,7 +3913,7 @@ impl State {
                         "usable-after-reopen",
                         [
                             snapshot.revision as f64,
-                            snapshot.frame.revision as f64,
+                            explore_offer.frame.revision as f64,
                             snapshot.order.visibleindices.len() as f64,
                             snapshot.dataset.imagecount as f64,
                         ],
@@ -3883,7 +3926,7 @@ impl State {
                         "coherent-placeholder",
                         [
                             snapshot.revision,
-                            snapshot.frame.revision,
+                            explore_offer.frame.revision,
                             snapshot.gallery.generation,
                             snapshot.order.visibleindices.len() as u64,
                         ],
@@ -3902,7 +3945,7 @@ impl State {
                     snapshot.viewport.rowcount,
                     slot as u32,
                     snapshot.revision,
-                    snapshot.frame.revision,
+                    explore_offer.frame.revision,
                 ));
                 driver.phase = Phase::GalleryReselect;
                 widgets.arm(driver, EXPLORE_GALLERY)
@@ -3973,10 +4016,8 @@ impl State {
                 .upscale_snapshot
                 .as_ref()
                 .map_or(0, |value| value.revision),
-            upscale_frame_revision: model
-                .upscale_snapshot
-                .as_ref()
-                .map_or(0, |value| value.frame.revision),
+            upscale_frame_revision: crate::presentation_surface::metadata::offered::<crate::generated::UpscaleImageMetadata>()
+                .map_or(0, |image| image.frame.revision),
             presentation_revision: crate::presentation_surface::retained_surface()
                 .and_then(|surface| surface.frame)
                 .map_or(0, |frame| frame.presentation_revision),
@@ -4014,8 +4055,9 @@ impl State {
         &self,
         snapshot: &crate::generated::ExploreSnapshot,
     ) -> Option<&AtlasDraw> {
+        let offered = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>()?;
         self.atlas_pixels.as_ref().filter(|draw| {
-            draw.snapshot.frame == snapshot.frame && self.atlas_receipt.as_ref() == Some(*draw)
+            draw.snapshot.frame == offered.frame && snapshot.dataset.identity == offered.dataset.identity && self.atlas_receipt.as_ref() == Some(*draw)
         })
     }
     pub(super) fn detail_drawn(
@@ -4024,11 +4066,12 @@ impl State {
         frame: Option<crate::presentation_surface::FrameReady>,
         snapshot: &crate::generated::ExploreSnapshot,
     ) -> bool {
-        snapshot.mode == crate::generated::ExploreMode::Detail
+        let Some(image) = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>() else { return false; };
+        snapshot.mode == crate::generated::ExploreMode::Detail && image.selectedimage == snapshot.selectedimage && image.dataset.identity == snapshot.dataset.identity
             && sampleable_presentation(
                 frame,
                 crate::generated::PresentationSourceKind::Explore,
-                snapshot.frame.revision,
+                image.frame.revision,
             )
             .is_some_and(|sampleable| {
                 probes

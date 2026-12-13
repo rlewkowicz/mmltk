@@ -5,6 +5,17 @@ let workspacePeer = 0n, surface = 0;
 let lastSession = 0n, lastRevision = 0n;
 let received = null, departed = null;
 let retainedProbe = null;
+let submissionObserver = null;
+// This packaged-inspection hook only observes completed submissions and peer installation.
+function observe(name, ...args) {
+    try { submissionObserver?.[name]?.(...args); } catch {}
+}
+export function observedWorkspaceProduct(control, arenaHigh, arenaLow, slot, sourceHigh, sourceLow,
+    kind, source, publication, run, sequence) {
+    observe("product", {control, arena: arenaHigh.toString(16).padStart(16, "0") + arenaLow.toString(16).padStart(16, "0"),
+        slot, backing: sourceHigh.toString(16).padStart(16, "0") + sourceLow.toString(16).padStart(16, "0"),
+        kind: String(kind), source: String(source), publication: String(publication), run: String(run), sequence: String(sequence)});
+}
 const part = n => Number(n & 0xffffffffn);
 const join = (hi, lo) => (BigInt(hi) << 32n) | BigInt(lo);
 
@@ -15,19 +26,22 @@ function leave() {
     departed?.(workspacePeer, lastSession, lastRevision, surface);
     lastSession = lastRevision = 0n;
 }
-export function setWorkspacePeer(previous, next) {
+export function setWorkspaceReceiptPeer(previous, next) {
     if ((previous && previous !== workspacePeer) || next === workspacePeer) return;
-    leave();
+    // Receipt delivery may disappear while this canvas and its GPU reads remain active.
+    retainedProbe?.finish(false);
     workspacePeer = next;
+    if (submissionObserver) observe("peer", String(next));
 }
 export function markWorkspaceFrame(session, revision) {
     if (!session || !revision) { leave(); return; }
-    if (!workspaceCanvas || !workspacePeer || document.hidden) return;
+    if (!workspaceCanvas || document.hidden) return;
     if (!lastSession || lastSession !== session) ++surface;
     lastSession = session;
     lastRevision = revision;
     workspaceCanvas.markWorkspaceFrame?.(part(workspacePeer >> 32n), part(workspacePeer),
         part(session >> 32n), part(session), part(revision >> 32n), part(revision), surface);
+    if (!workspacePeer) return;
     retainedProbe?.submitted(workspacePeer, session, revision, surface);
 }
 
@@ -36,14 +50,21 @@ export function bindWorkspaceReceipts(onPresentation, onDeparture) {
     departed = onDeparture;
     return () => {
         if (received !== onPresentation) return;
-        setWorkspacePeer(workspacePeer, 0n);
+        setWorkspaceReceiptPeer(workspacePeer, 0n);
         received = departed = null;
     };
 }
 
-export function bindWorkspace() {
+export function bindWorkspace(arm) {
+    const inspect = event => {
+        submissionObserver = event.detail?.product ? event.detail : null;
+        arm?.(!!submissionObserver);
+        if (submissionObserver) observe("peer", String(workspacePeer));
+    };
+    document.addEventListener("mmltk-workspace-submission-observer", inspect);
     const feedback = (ph, pl, sh, sl, rh, rl, th, tl, ih, il, fh, fl, lh, ll, lifetime, quality) => {
         const peer = join(ph, pl), session = join(sh, sl), revision = join(rh, rl), stamp = join(th, tl);
+        if (!peer || peer !== workspacePeer) return;
         const matched = received?.(peer, session, revision, stamp, join(ih, il), join(fh, fl), join(lh, ll),
             (BigInt(lifetime) << 8n) | BigInt(quality));
         if (matched === true) retainedProbe?.presented(peer, session, revision, lifetime);
@@ -112,6 +133,9 @@ export function bindWorkspace() {
     return () => {
         if (stopped) return;
         stopped = true;
+        document.removeEventListener("mmltk-workspace-submission-observer", inspect);
+        submissionObserver = null;
+        arm?.(false);
         leave();
         registered?.setWorkspacePresentationCallback?.(null);
         workspaceCanvas = null;

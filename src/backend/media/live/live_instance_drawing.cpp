@@ -187,7 +187,9 @@ cudaError_t LiveInstanceDrawing::Release() noexcept {
  const auto host = staging_ ? staging_->ReleaseSettled() : CUDA_SUCCESS;
  return device == cudaSuccess ? static_cast<cudaError_t>(host) : device;
 }
-cudaError_t LiveInstanceDrawing::Enqueue(const LiveAnalyzedInput& input, CUdeviceptr clean, std::size_t clean_pitch, CUdeviceptr semantic, std::size_t semantic_pitch, cudaStream_t stream) noexcept {
+cudaError_t LiveInstanceDrawing::Enqueue(const LiveAnalyzedInput& input, CUdeviceptr clean, std::size_t clean_pitch, CUdeviceptr semantic, std::size_t semantic_pitch, cudaStream_t stream,
+ imaging::VisualExtent* transparent_extent, std::size_t* semantic_clear_bytes) noexcept {
+ if (semantic_clear_bytes) *semantic_clear_bytes = 0U;
  if (input.completion && (!input.HasFinalDecisions() || (draws_instances(input) && (!visible_ || source_.lock() != input.completion || decisions_.lock() != input.decisions))))
   return cudaErrorInvalidValue;
  const auto& source = *input.source();
@@ -200,7 +202,19 @@ cudaError_t LiveInstanceDrawing::Enqueue(const LiveAnalyzedInput& input, CUdevic
   };
   status = static_cast<cudaError_t>(raster::copy_bgr_to_rgba(copy));
  }
- if (status == cudaSuccess) status = cudaMemset2DAsync(reinterpret_cast<void*>(semantic), semantic_pitch, 0, static_cast<std::size_t>(source.width) * 4U, source.height, stream);
+ const bool already_clear = transparent_extent && transparent_extent->width >= source.width && transparent_extent->height >= source.height;
+ const auto covered = already_clear ? *transparent_extent : imaging::VisualExtent{source.width, source.height};
+ if (transparent_extent) *transparent_extent = {};
+ bool writes_semantic = false;
+ if (status == cudaSuccess && !already_clear) {
+  const auto row_bytes = static_cast<std::size_t>(source.width) * 4U;
+  status = cudaMemset2DAsync(reinterpret_cast<void*>(semantic), semantic_pitch, 0, row_bytes, source.height, stream);
+  if (status == cudaSuccess && semantic_clear_bytes) *semantic_clear_bytes = row_bytes * source.height;
+ }
+ if (status == cudaSuccess) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+  log.trace(R"({{"event":"live.semantic.clear","session":{},"frame":{},"width":{},"height":{},"bytes":{}}})",source.frame.session,source.frame.sequence,source.width,source.height,
+   already_clear ? 0ULL : static_cast<unsigned long long>(source.width)*source.height*4U);
+ });
  auto* owners = stacked_ ? reinterpret_cast<std::uint32_t*>(static_cast<std::byte*>(indices_.active()) + upload_bytes_) : nullptr;
  if (status == cudaSuccess && owners) status = cudaMemsetAsync(owners, 0, std::size_t(source.width) * source.height * sizeof(std::uint32_t), stream);
  if (status == cudaSuccess && draws_instances(input)) {
@@ -254,6 +268,7 @@ cudaError_t LiveInstanceDrawing::Enqueue(const LiveAnalyzedInput& input, CUdevic
       .mask_color = {0, 255, 0},
       .allowed_regions = reinterpret_cast<const raster::RegionClip*>(packed + clips_offset_) + regions_[r].boxes
      };
+     writes_semantic = true;
      status = static_cast<cudaError_t>(raster::raster_instance_overlay_rgba(inference_overlay));
     }
    }
@@ -264,6 +279,7 @@ cudaError_t LiveInstanceDrawing::Enqueue(const LiveAnalyzedInput& input, CUdevic
    if (status != cudaSuccess) break;
    const auto& mask = authored.mask;
    if (!mask.mask || !mask.bounds.valid()) continue;
+   writes_semantic = true;
    auto clip = reinterpret_cast<const raster::RegionClip*>(static_cast<const std::byte*>(staging_->data()) + clips_offset_)[input.decisions->candidates.size() + i];
    raster::RgbColor color;
    raster::color::class_color(authored.class_reference, static_cast<int>(input.completion->catalog().catalog->size()), color.r, color.g, color.b);
@@ -285,16 +301,18 @@ cudaError_t LiveInstanceDrawing::Enqueue(const LiveAnalyzedInput& input, CUdevic
   }
  }
  if (status == cudaSuccess && input.preview) {
+  writes_semantic = true;
   status = static_cast<cudaError_t>(raster::composite_rgba(
    {raster::pitched_rgba_target(reinterpret_cast<std::uint8_t*>(semantic), semantic_pitch, int(source.width), int(source.height)),
     {input.preview->rgba, source.width * 4ULL, int(source.width), int(source.height)}, stream, true}));
  }
- if (input.decisions) {
+ if (writes_semantic && input.decisions) {
   for (const auto r : input.decisions->Clip()) {
    if (status != cudaSuccess) break;
    status = cudaMemset2DAsync(reinterpret_cast<void*>(semantic + r.y * semantic_pitch + r.x * 4ULL), semantic_pitch, 0, r.width * 4ULL, r.height, stream);
   }
  }
+ if (status == cudaSuccess && !writes_semantic && transparent_extent) *transparent_extent = covered;
  return status;
 }
 cudaError_t LiveInstanceDrawing::DrawManual(const DeviceFrameView& source, const OverlayView& manual_overlay, CUdeviceptr semantic, std::size_t pitch, cudaStream_t stream) noexcept {

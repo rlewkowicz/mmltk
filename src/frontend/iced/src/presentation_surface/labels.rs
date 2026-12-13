@@ -305,6 +305,12 @@ impl PredictionContent {
             _ => None,
         }
     }
+    pub(super) fn input_document(&self) -> &crate::generated::VisualDocumentFacts {
+        match &self.metadata {
+            ObjectMetadata::Prediction(value) => &value.document,
+            ObjectMetadata::Live(value) => &value.document,
+        }
+    }
     pub(crate) fn input_frame(&self) -> &crate::generated::VisualFrame {
         match &self.metadata {
             ObjectMetadata::Prediction(value) => &value.frame,
@@ -1243,6 +1249,7 @@ mod tests {
         enlarged.content = frame.content.checked_scale(factor).unwrap();
         let derived = PredictionContent::from_live(metadata.clone()).with_upscale(
             std::sync::Arc::new(crate::generated::UpscaleImageMetadata {
+                kernel: crate::generated::UpscaleKernel::Default,
                 input: frame.clone(),
                 preparedextent: frame.extent.clone(),
                 preparedcontent: frame.content.clone(),
@@ -1776,9 +1783,7 @@ mod tests {
 
     #[test]
     fn explore_captions_keep_the_original_single_render_layer() {
-        let explore = std::sync::Arc::new(crate::generated::ExploreImageMetadata::from(
-            &crate::view_model::test_support::explore_snapshot(),
-        ));
+        let explore = std::sync::Arc::new(crate::generated::fixture_exploreimagemetadata().unwrap());
         for visible in [false, true] {
             let layers = Source::Gallery(
                 std::sync::Arc::new(GalleryContent::new(explore.clone())),
@@ -1806,7 +1811,7 @@ mod tests {
         use std::sync::Arc;
         let (model, _) = crate::view_model::test_support::explore_presentation();
         let mut native =
-            crate::generated::ExploreImageMetadata::from(model.explore.snapshot.as_ref().unwrap());
+            crate::view_model::test_support::offered_explore();
         native.scene.categories = vec![crate::generated::ClassName {
             value: "source".into(),
         }];
@@ -1857,6 +1862,7 @@ mod tests {
         let native = Arc::new(native);
         let original = super::super::DetailContent::new(native.clone(), None);
         let mut derived = crate::generated::UpscaleImageMetadata {
+            kernel: crate::generated::UpscaleKernel::Default,
             preparedextent: native.frame.extent.clone(),
             preparedcontent: native.frame.content.clone(),
             input: native.frame.clone(),
@@ -1934,7 +1940,7 @@ mod tests {
         use crate::generated::*;
         use std::sync::Arc;
         let mut native =
-            ExploreImageMetadata::from(&crate::view_model::test_support::explore_snapshot());
+            crate::generated::fixture_exploreimagemetadata().unwrap();
         native.dataset.classnames = (0..256)
             .map(|category| ClassName {
                 value: format!("class {category}"),
@@ -2054,7 +2060,7 @@ mod tests {
     #[test]
     fn prediction_labels_cache_exact_text_and_keep_source_products_distinct() {
         let model = crate::view_model::test_support::bootstrapped();
-        let mut snapshot = model.predict_snapshot.unwrap();
+        let mut snapshot = crate::generated::fixture_predictimagemetadata().unwrap();
         snapshot.frame.extent.width = 4112;
         snapshot.frame.extent.height = 32;
         snapshot.frame.content.width = 4112;
@@ -2101,7 +2107,7 @@ mod tests {
             })
             .collect();
         let retained = Arc::new(PredictionContent::new(
-            crate::generated::PredictImageMetadata::from(&snapshot),
+            snapshot.clone(),
         ));
         let canvas = Rectangle::with_size(Size::new(4112.0, 32.0));
         let view = caption_view(canvas, [0, 0, 4112, 32]);
@@ -2136,7 +2142,7 @@ mod tests {
         snapshot.contentidentity += 1;
         snapshot.labels[0].name = "changed".into();
         let replacement = Arc::new(PredictionContent::new(
-            crate::generated::PredictImageMetadata::from(&snapshot),
+            snapshot.clone(),
         ));
         layout.prepare(&replacement, view);
         assert_eq!(layout.preparations, 2);
@@ -2153,7 +2159,7 @@ mod tests {
     fn prediction_captions_use_paired_policy_original_indices_and_derived_bounds() {
         use crate::generated::*;
         let model = crate::view_model::test_support::bootstrapped();
-        let mut snapshot = model.predict_snapshot.unwrap();
+        let mut snapshot = crate::generated::fixture_predictimagemetadata().unwrap();
         snapshot.frame.extent.width = 64;
         snapshot.frame.extent.height = 64;
         snapshot.frame.content.width = 64;
@@ -2165,7 +2171,7 @@ mod tests {
             .enumerate()
             .map(|(index, confidence)| prediction_label(index, confidence))
             .collect();
-        let paired = PredictionContent::new(PredictImageMetadata::from(&snapshot));
+        let paired = PredictionContent::new(snapshot.clone());
         assert_eq!(paired.objects(), snapshot.labels);
         let mut layout = CaptionLayout::default();
         let canvas = Rectangle::with_size(Size::new(64.0, 64.0));
@@ -2177,9 +2183,7 @@ mod tests {
         ] {
             snapshot.preview.labels = labels;
             snapshot.preview.confidencethreshold = threshold;
-            let content = Arc::new(PredictionContent::new(PredictImageMetadata::from(
-                &snapshot,
-            )));
+            let content = Arc::new(PredictionContent::new(snapshot.clone()));
             layout.prepare(&content, caption_view(canvas, [0, 0, 64, 64]));
             let indices: Vec<_> = layout
                 .visible
@@ -2191,6 +2195,7 @@ mod tests {
         }
         // Upscale retains the policy of its paired input through later snapshot edits.
         let mut derived = UpscaleImageMetadata {
+            kernel: crate::generated::UpscaleKernel::Default,
             preparedextent: paired.frame().extent.clone(),
             preparedcontent: paired.frame().content.clone(),
             input: paired.frame().clone(),
@@ -2236,7 +2241,7 @@ mod tests {
         use iced::advanced::renderer::Headless;
         super::super::reset_test_releases();
         let (mut model, frame) = crate::view_model::test_support::explore_presentation();
-        let snapshot = model.explore.snapshot.as_mut().unwrap();
+        let snapshot = &mut crate::view_model::test_support::offered_explore();
         snapshot.scene.categories = vec![crate::generated::ClassName {
             value: "person".into(),
         }];
@@ -2266,7 +2271,7 @@ mod tests {
         let surface = crate::view_model::test_support::physical_surface(frame);
         let source = Source::Detail(
             super::super::DetailContent::new(
-                std::sync::Arc::new(crate::generated::ExploreImageMetadata::from(&*snapshot)),
+                std::sync::Arc::new(snapshot.clone()),
                 None,
             ),
             true,
@@ -2487,7 +2492,7 @@ mod tests {
 
     #[test]
     fn detail_uses_its_own_catalog_geometry_and_visibility_without_gallery_labels() {
-        let mut snapshot = crate::view_model::test_support::explore_snapshot();
+        let mut snapshot = crate::generated::fixture_exploreimagemetadata().unwrap();
         snapshot.scene.categories = vec![crate::generated::ClassName {
             value: "人".into()
         }];
@@ -2515,12 +2520,12 @@ mod tests {
         };
         let detail = |scene: &crate::generated::AnnotationSceneContent,
                       overlay: &crate::generated::ExploreOverlay| {
-            let mut snapshot = crate::view_model::test_support::explore_snapshot();
+            let mut snapshot = crate::generated::fixture_exploreimagemetadata().unwrap();
             snapshot.scene = scene.clone();
             snapshot.overlay = overlay.clone();
             Source::Detail(
                 super::super::DetailContent::new(
-                    std::sync::Arc::new(crate::generated::ExploreImageMetadata::from(&snapshot)),
+                    std::sync::Arc::new(snapshot.clone()),
                     None,
                 ),
                 overlay.showlabels,
@@ -2529,7 +2534,7 @@ mod tests {
         assert!(
             collect(Source::Gallery(
                 std::sync::Arc::new(GalleryContent::new(std::sync::Arc::new(
-                    crate::generated::ExploreImageMetadata::from(&snapshot)
+                    snapshot.clone()
                 ))),
                 snapshot.overlay.showlabels
             ))

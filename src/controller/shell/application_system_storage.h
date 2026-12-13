@@ -7,6 +7,7 @@
 #include <memory>
 #include <string_view>
 #include "src/controller/browser/client_record.h"
+#include "src/controller/browser/application_event_publisher.h"
 #include "src/controller/browser/application_schema.h"
 #include "src/controller/contracts/application_systems.h"
 #include "src/controller/presentation/visual_diagnostics.h"
@@ -34,7 +35,7 @@ class ApplicationSystemStorage final {
 public:
  using EventSink = std::function<void(browser::SystemEvent)>;
  using ContinuitySink = std::function<void()>;
- ApplicationSystemStorage(ApplicationSystemConfiguration, EventSink, VisualDiagnosticSink = {}, ContinuitySink = {});
+ ApplicationSystemStorage(ApplicationSystemConfiguration, EventSink, VisualDiagnosticSink = {}, ContinuitySink = {}, browser::VisualControlDelivery* = nullptr);
  ~ApplicationSystemStorage();
  ApplicationSystemStorage(const ApplicationSystemStorage&) = delete;
  ApplicationSystemStorage& operator=(const ApplicationSystemStorage&) = delete;
@@ -77,5 +78,5 @@ private:
  ApplicationSystems systems_{};
 };
 [[nodiscard]] SystemEventSink<ExploreSystem::event_type> make_explore_upscale_event_sink(
- ApplicationSystemStorage::EventSink&, UpscaleSystem&, ApplicationSystemStorage::ContinuitySink = {}, std::function<void(PresentationSourceIdentity)> = {});
+ ApplicationSystemStorage::EventSink&, UpscaleSystem&, ApplicationSystemStorage::ContinuitySink = {}, std::function<void(PresentationSourceIdentity)> = {}, browser::VisualControlDelivery* = nullptr);
 }  // namespace mmltk::controller::shell

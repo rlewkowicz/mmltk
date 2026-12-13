@@ -54,7 +54,7 @@ template <class Schema, class Endpoint>
 }
 template <class Result>
 [[nodiscard]] wire::Value encode_result(Result&& result) {
- auto encoded = reflected_value(result);
+ auto encoded = reflected_value(static_cast<const ApplicationLogicalResultT<std::remove_cvref_t<Result>>&>(result));
  if (!encoded) throw std::runtime_error("intent result cannot be encoded");
  return std::move(*encoded);
 }
@@ -154,7 +154,9 @@ template <class Composition>
  ApplicationSchema<Composition>::VisitSystems([&]<class SystemCell, std::meta::info Snapshot>() {
   auto* system = systems.*SystemCell::pointer;
   if (system == nullptr) return;
-  auto value = application_materializer_detail::reflected_value(std::invoke(&[:Snapshot:], *system));
+  using Control = typename SystemMethodSignature<decltype(&[:Snapshot:])>::result_type;
+  const Control snapshot = std::invoke(&[:Snapshot:], *system);
+  auto value = application_materializer_detail::reflected_value(snapshot);
   if (!value) throw std::runtime_error("system snapshot cannot be encoded");
   snapshots.push_back({.system_id = SystemCell::stable_id, .value = std::move(*value)});
  });
@@ -176,7 +178,7 @@ template <class Composition>
   auto* system = systems.*Cell::pointer;
   if (system == nullptr) throw std::logic_error("visual source is unavailable during application construction");
   readers[index++] = {
-   .source = {Projection::kind, 1U},
+   .source = Projection::identity,
    .observe =
     [system] {
    if constexpr (requires {

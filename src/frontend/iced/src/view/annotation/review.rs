@@ -62,7 +62,7 @@ impl Command {
             }
             Cancel | UndoSeed | RedoSeed => {
                 self.request.target = s.reviewtarget.clone();
-                self.request.drawn = s.frame.clone();
+                self.request.drawn = crate::generated::default_request_annotationAssistdrawn().expect("native assist frame default");
             }
             _ => {} // Physical clicks and Apply keep their original drawn target.
         }
@@ -101,7 +101,7 @@ fn request(
 ) -> AnnotationAssistRequest {
     AnnotationAssistRequest {
         target: s.reviewtarget.clone(),
-        drawn: s.frame.clone(),
+        drawn: crate::presentation_surface::drawn_annotation(None).unwrap_or_else(|| crate::generated::default_request_annotationAssistdrawn().expect("native assist frame default")),
         operation,
         application: default_request_annotationAssistapplication()
             .expect("native mask application"),
@@ -368,7 +368,6 @@ impl Editor {
             || std::mem::replace(&mut self.pressed, true)
             || s.busy
             || !self.queue.is_empty()
-            || &s.frame != frame
             || !annotation_draw_matches(frame, None)
         {
             return None;
@@ -401,7 +400,7 @@ impl Editor {
         let t = &s.reviewtarget;
         let display = self.displayed(s);
         let state = display.as_ref();
-        let drawn = annotation_draw_matches(&s.frame, None);
+        let drawn = crate::presentation_surface::drawn_annotation(None).is_some();
         let can_click = drawn && !s.busy && self.queue.is_empty();
         let mut content = column![
             status_text(format!(
@@ -517,7 +516,7 @@ impl Editor {
         content = content.push(edit.view().map(Message::AssistEdit));
         let ready = s.assist.preview
             && can_click
-            && annotation_draw_matches(&s.frame, Some(t.reciperevision));
+            && crate::presentation_surface::drawn_annotation(Some(t.reciperevision)).is_some();
         let mut apply = grid(105.0, 4);
         for &mode in ANNOTATION_MASK_APPLICATION_VALUES {
             let available = ready
@@ -650,11 +649,10 @@ mod tests {
     use super::*;
     fn held_source() -> AnnotationSnapshot {
         let mut model = crate::view_model::test_support::bootstrapped();
-        let live = model.live_snapshot.take().unwrap();
         let mut s = model.annotation.snapshot.take().unwrap();
         s.busy = false;
         s.trainingsource = Some(VisualTrainingSource {
-            document: live.document,
+            document: crate::generated::default_request_upscaleStartdocument().unwrap(),
             frame: default_request_annotationConfirmTrainingSamplesample()
                 .unwrap()
                 .frame,

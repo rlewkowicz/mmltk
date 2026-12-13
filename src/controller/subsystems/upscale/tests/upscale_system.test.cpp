@@ -1613,7 +1613,7 @@ TEST_CASE("A preempted warm failure remains method-local through another method 
  activation->fail_warm = true;
  activation->hold_warm = true;
  auto entered = activation->warm_entered.get_future();
- std::promise<UpscaleSnapshot> completed;
+ std::promise<control::UpscaleSnapshot> completed;
  auto result = completed.get_future();
  std::atomic_bool observed{false};
  UpscaleSystem upscale{
@@ -1852,7 +1852,7 @@ TEST_CASE("Upscale method failure preserves healthy resident products and permit
  auto failed_event = failure.get_future();
  const auto failed = mmltk::testsupport::await_test_future(failed_event, "failed event", 2s);
  CHECK(failed.snapshot.ready);
- CHECK(failed.snapshot.frame.valid());
+ CHECK(upscale.snapshot().frame.valid());
  CHECK(upscale.BorrowFrame().valid());
  CHECK(failed.snapshot.methods[0U].available);
  CHECK(failed.snapshot.methods[1U].failed);

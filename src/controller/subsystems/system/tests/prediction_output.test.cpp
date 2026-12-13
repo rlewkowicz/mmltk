@@ -86,23 +86,18 @@ TEST_CASE("Predict publishes full custom schemas and refuses aggregate excess be
   return std::make_unique<Runtime>(count, catalog_ptr);
  }, [&](PredictSystem::event_type event) {
   if (trace) {
-   std::visit([](const auto& value) {
-    if constexpr (requires {
-                   value.snapshot.frame;
-                   value.snapshot.labels;
-                  }) {
-     nlohmann::json record{
-      {"event", "test.prediction_publication"}, {"generation", value.snapshot.operation.generation_frontier}, {"active", value.snapshot.operation.active},
-      {"frame_valid", value.snapshot.frame.valid()}, {"labels", value.snapshot.labels.size()}
-     };
-     if constexpr (requires { value.detail; }) record["detail"] = value.detail;
-     std::fprintf(stderr, "%s\n", record.dump().c_str());
-    }
-   }, event);
+   const auto state = prediction.snapshot();
+   nlohmann::json record{{"event","test.prediction_publication"},{"generation",state.operation.generation_frontier},{"active",state.operation.active},
+    {"frame_valid",state.frame.valid()},{"labels",state.labels.size()}};
+   if (const auto* failed=std::get_if<PredictFailed>(&event)) record["detail"]=failed->detail;
+   std::fprintf(stderr,"%s\n",record.dump().c_str());
+  }
+  if (std::holds_alternative<VisualSourceChanged>(event)) {
+   const auto snapshot = prediction.snapshot();
+   if (snapshot.frame.valid() && snapshot.operation.generation_frontier == 1) mmltk::testsupport::release_test_promise(first);
   }
   if (const auto* changed = std::get_if<PredictChanged>(&event)) {
    const auto& snapshot = changed->snapshot;
-   if (snapshot.frame.valid() && snapshot.operation.generation_frontier == 1) mmltk::testsupport::release_test_promise(first);
    if (!snapshot.operation.active && snapshot.operation.generation_frontier == 1) mmltk::testsupport::release_test_promise(first_done);
    if (!snapshot.operation.active && snapshot.operation.generation_frontier == 2) mmltk::testsupport::release_test_promise(second_done);
   }

@@ -95,8 +95,8 @@ mod tests {
         }
     }
 
-    fn gallery_snapshot() -> crate::generated::ExploreSnapshot {
-        let mut snapshot = crate::view_model::test_support::explore_snapshot();
+    fn gallery_snapshot() -> ExploreImageMetadata {
+        let mut snapshot = crate::generated::fixture_exploreimagemetadata().unwrap();
         snapshot.mode = ExploreMode::Gallery;
         snapshot.frame = crate::view_model::test_support::visual_frame(
             crate::generated::PresentationSourceKind::Explore,
@@ -106,13 +106,16 @@ mod tests {
             width: 400,
             height: 400,
         };
+        snapshot.frame.sourceextent = snapshot.frame.extent.clone();
+        snapshot.frame.content.width = snapshot.frame.extent.width;
+        snapshot.frame.content.height = snapshot.frame.extent.height;
         snapshot.viewport = crate::generated::ExploreViewport {
             columns: 4,
             rowcount: 4,
             firstrow: 0,
             extent: snapshot.frame.extent.clone(),
         };
-        crate::view_model::test_support::gallery_layout(&mut snapshot);
+        crate::view_model::test_support::gallery_image_layout(&mut snapshot);
         snapshot
     }
 
@@ -142,7 +145,6 @@ mod tests {
     fn gallery_copy_completion_and_encoder_custody_are_independent_of_application_observations() {
         super::super::reset_test_releases();
         let mut snapshot = gallery_snapshot();
-        snapshot.ready = true;
         let frame = frame_ready();
         metadata::install_explore(frame, &snapshot);
         assert!(super::super::accept_publication(frame));
@@ -156,7 +158,7 @@ mod tests {
             retained_read: None,
             pending_sample: Some(pending),
             content: metadata::Content::default(),
-            placement: placement(&ExploreImageMetadata::from(&snapshot)),
+            placement: placement(&snapshot),
         };
         let mut model = crate::view_model::test_support::bootstrapped();
         model.presentation = None;
@@ -173,7 +175,7 @@ mod tests {
         snapshot.viewport.rowcount = 5;
         snapshot.viewport.firstrow = 1;
         snapshot.viewport.extent = snapshot.frame.extent.clone();
-        crate::view_model::test_support::gallery_layout(&mut snapshot);
+        crate::view_model::test_support::gallery_image_layout(&mut snapshot);
         let next = FrameReady {
             slot: 1,
             content_sequence: snapshot.frame.revision,
@@ -197,11 +199,14 @@ mod tests {
 
     #[test]
     fn retained_rows_keep_their_document_origin_through_grid_replacement() {
-        let mut retained = crate::view_model::test_support::explore_snapshot();
-        retained.viewport.columns = 4;
-        retained.viewport.rowcount = 4;
+        let mut retained = gallery_snapshot();
+        // Four drawn rows can occupy five physical rows in this circular atlas.
+        retained.frame.extent.height = 500;
+        retained.frame.sourceextent.height = 500;
+        retained.frame.content.height = 500;
         retained.viewport.firstrow = 1;
-        crate::view_model::test_support::gallery_layout(&mut retained);
+        crate::view_model::test_support::gallery_image_layout(&mut retained);
+        assert!(valid_layout(&retained));
         let newer = Placement::GalleryGrid {
             columns: 4,
             rows: 5,
@@ -210,20 +215,22 @@ mod tests {
             first_row: 2,
         };
         assert_eq!(
-            row_offset(newer, &ExploreImageMetadata::from(&retained), 600.0),
+            row_offset(newer, &retained, 600.0),
             -150.0
         );
         assert_eq!(
             row_offset(
-                placement(&ExploreImageMetadata::from(&retained)),
-                &ExploreImageMetadata::from(&retained),
+                placement(&retained),
+                &retained,
                 600.0
             ),
             0.0
         );
         retained.viewport.rowcount = 5;
+        retained.viewport.extent.height = 500;
         retained.viewport.firstrow = 10;
-        crate::view_model::test_support::gallery_layout(&mut retained);
+        crate::view_model::test_support::gallery_image_layout(&mut retained);
+        assert!(valid_layout(&retained));
         let earlier = Placement::GalleryGrid {
             columns: 4,
             rows: 4,
@@ -232,7 +239,7 @@ mod tests {
             first_row: 2,
         };
         assert_eq!(
-            row_offset(earlier, &ExploreImageMetadata::from(&retained), 600.0),
+            row_offset(earlier, &retained, 600.0),
             1200.0
         );
     }
@@ -281,14 +288,14 @@ mod tests {
         snapshot.viewport.rowcount = 5;
         snapshot.viewport.extent.height = 500;
         snapshot.frame.extent.height = 800;
-        crate::view_model::test_support::gallery_layout(&mut snapshot);
+        crate::view_model::test_support::gallery_image_layout(&mut snapshot);
         snapshot.gallery.layout.roworigin = 7;
         let physical = FrameReady {
             content_height: 800,
             ..frame_ready()
         };
         assert!(physical.matches_content(&snapshot.frame));
-        assert!(valid_layout(&ExploreImageMetadata::from(&snapshot)));
+        assert!(valid_layout(&snapshot));
         metadata::install_explore(physical, &snapshot);
         let retained = matching(Some(physical)).unwrap();
         assert_eq!(retained.metadata.gallery.layout.roworigin, 7);

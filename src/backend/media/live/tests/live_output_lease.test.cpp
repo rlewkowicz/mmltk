@@ -5269,6 +5269,7 @@ TEST_CASE("Stationary manual revisions preserve reader pixels through reversed c
   REQUIRE(cudaDeviceSynchronize() == cudaSuccess);
   REQUIRE(compositor.drain_completions());
   auto original = acquire();
+  CHECK(original.view().semantic_transparent);
   CHECK_FALSE(compositor.process({source}));
   const auto semantic_pixel = [&](const LiveCompositeOutputLease& lease) { return pixel(lease.view().semantic + lease.view().semantic_pitch_bytes + 4); };
   CHECK(semantic_pixel(original)[3] == 0);
@@ -5288,6 +5289,7 @@ TEST_CASE("Stationary manual revisions preserve reader pixels through reversed c
    REQUIRE(compositor.drain_completions());
    auto newest = acquire();
    CHECK(newest.frame_revision().frame == original.frame_revision().frame);
+   CHECK_FALSE(newest.view().semantic_transparent);
    CHECK(semantic_pixel(newest)[1] == 180);
    delayed->complete();
    REQUIRE(compositor.drain_completions());
@@ -5310,6 +5312,87 @@ TEST_CASE("Stationary manual revisions preserve reader pixels through reversed c
  } else
   CHECK(fixture.physical == cudaSuccess);
  if (!unproved) {
+  // Present two independently leased slots at each size; the next pass must
+  // actually reuse both allocations, including the previously painted outer rows.
+  {
+   ManualOverlayDocument document;
+   LiveCompletedFramePublication publication;
+   LiveManualOverlayWorker manual(document, 2U, 32U, 32U, 2U, LiveManualOverlayUploadLimits{}, fixture.cuda);
+   LiveCompositor compositor(nullptr, &manual, publication, 2U, 32U, 32U, fixture.cuda);
+   manual.start();
+   compositor.start();
+   using Image = std::array<std::uint8_t, 32 * 32 * 4>;
+   std::array<std::uint8_t, 32 * 32 * 3> source_bytes{};
+   REQUIRE(cudaMemcpy2D(source_bytes.data(), 32 * 3, reinterpret_cast<const void*>(source->pixels), source->pitch_bytes, 32 * 3, 32, cudaMemcpyDeviceToHost) == cudaSuccess);
+   auto composed = mmltk::testsupport::allocate_cuda_test_object<Image>();
+   mmltk::testsupport::ScopedTestStream stream;
+   std::array<std::uintptr_t, 2> allocations{};
+   std::uint64_t sequence = source->frame.sequence;
+   struct Stage { unsigned size; bool dirty; bool clear; };
+   for (const auto [size, dirty, clear] : std::array{Stage{32, false, true}, Stage{32, false, false}, Stage{32, true, false}, Stage{8, false, true},
+                                                    Stage{8, false, false}, Stage{32, false, true}, Stage{32, false, false}}) {
+    if (dirty) publish_mask(document, manual, 32, 32, 117);
+    else if (size == 8 && clear) {
+     ManualOverlayDocumentSnapshot empty{};
+     empty.capture_width = empty.capture_height = 32;
+     document.publish_snapshot(std::move(empty));
+     REQUIRE(manual.render_pending());
+     REQUIRE(cudaDeviceSynchronize() == cudaSuccess);
+     static_cast<void>(manual.render_pending());
+    }
+    std::array<LiveCompositeOutputLease, 2> outputs;
+    for (auto& output : outputs) {
+     auto crop = std::make_shared<DeviceFrameView>(*source);
+     crop->frame.sequence = ++sequence;
+     crop->width = crop->height = size;
+     crop->region.width = crop->region.height = size;
+     crop->capture.sampled.width = crop->capture.sampled.height = size;
+     std::size_t cleared{};
+     REQUIRE(compositor.process({crop}, &cleared));
+     REQUIRE(cudaDeviceSynchronize() == cudaSuccess);
+     REQUIRE(compositor.drain_completions());
+     const auto revision = compositor.newest_revision();
+     REQUIRE(revision);
+     REQUIRE(compositor.try_acquire(*revision, &output, &compositor, [](void* owner, PhysicalFrameRevision id) noexcept {static_cast<LiveCompositor*>(owner)->complete_output(id);},
+      [](void* owner, PhysicalFrameRevision id) noexcept {static_cast<LiveCompositor*>(owner)->abandon_output(id);}));
+     const auto& view = output.view();
+     REQUIRE(revision->slot < allocations.size());
+     auto& allocation = allocations[revision->slot];
+     if (!allocation) allocation = view.semantic;
+     CHECK(allocation == view.semantic);
+     CHECK(cleared == (clear ? size * size * 4U : 0U));
+     CHECK(view.semantic_transparent == !dirty);
+     REQUIRE(view.width == size);
+     REQUIRE(view.height == size);
+     Image clean{}, semantic{}, display{};
+     const auto row = size * 4U;
+     REQUIRE(cudaMemcpy2D(clean.data(), row, reinterpret_cast<const void*>(view.clean), view.clean_pitch_bytes, row, size, cudaMemcpyDeviceToHost) == cudaSuccess);
+     REQUIRE(cudaMemcpy2D(semantic.data(), row, reinterpret_cast<const void*>(view.semantic), view.semantic_pitch_bytes, row, size, cudaMemcpyDeviceToHost) == cudaSuccess);
+     const auto dimension = static_cast<int>(size);
+     REQUIRE(mmltk::backend::imaging::raster::finalize_rgba({
+      .clean = {reinterpret_cast<const std::uint8_t*>(view.clean), view.clean_pitch_bytes, dimension, dimension},
+      .semantic = {reinterpret_cast<const std::uint8_t*>(view.semantic), view.semantic_pitch_bytes, dimension, dimension},
+      .destination = {reinterpret_cast<std::uint8_t*>(composed.get()), row, dimension, dimension}, .stream = {stream.get()}}) == cudaSuccess);
+     REQUIRE(cudaMemcpyAsync(display.data(), composed.get(), row * size, cudaMemcpyDeviceToHost, stream.get()) == cudaSuccess);
+     REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
+     for (unsigned y=0; y<size; ++y) for (unsigned x=0; x<size; ++x) {
+      const auto offset=y*row+x*4U;
+      const auto source_offset=(32U*y+x)*3U;
+      for (unsigned c=0; c<4U; ++c) {
+       const auto expected = c==3U ? 255U : source_bytes[source_offset+2U-c];
+       REQUIRE(clean[offset+c] == expected);
+       if (!dirty) REQUIRE(semantic[offset+c] == 0U);
+       REQUIRE(display[offset+c] == (dirty ? semantic[offset+c] : expected));
+      }
+      if (dirty) { REQUIRE(semantic[offset+1U]==117U); REQUIRE(semantic[offset+3U]==255U); }
+     }
+    }
+    REQUIRE(outputs[0].frame_revision().slot != outputs[1].frame_revision().slot);
+    for (auto& output : outputs) std::move(output).Complete();
+   }
+   compositor.stop();
+   manual.stop();
+  }
   // One physical slot must recover its host staging after refused growth while
   // retaining the smaller device allocation; a different slot cannot mask it.
   ManualOverlayDocument document;
@@ -6212,7 +6295,22 @@ TEST_CASE("Live screen leases preserve one permission and exact preview and crop
   CHECK(plain.view().analysis->regions().front().count == 1);
   CHECK(read(plain.view().clean, plain.view().clean_pitch_bytes) == fixture::MonitorPattern::rgba(14, 15));
   CHECK(signals.analysis == calls);
-  final_output = std::move(plain);
+  const auto dirty_slot = plain.frame_revision().slot;
+  const auto dirty_allocation = plain.view().semantic;
+  CHECK_FALSE(plain.view().semantic_transparent);
+  std::move(plain).Complete();
+  plane.configure_model(true, {.labels=false, .masks=false, .boxes=false, .skeletons=false});
+  auto empty = output();
+  CHECK(empty.frame_revision().frame == original);
+  CHECK(empty.view().semantic_transparent);
+  const auto& view = empty.view();
+  REQUIRE(cudaEventSynchronize(reinterpret_cast<cudaEvent_t>(view.ready_event)) == cudaSuccess);
+  std::array<std::uint8_t,32U*32U*4U> bytes{};
+  REQUIRE(cudaMemcpy2D(bytes.data(),128U,reinterpret_cast<const void*>(view.semantic),view.semantic_pitch_bytes,128U,32U,cudaMemcpyDeviceToHost)==cudaSuccess);
+  CHECK(std::ranges::all_of(bytes,[](auto byte){return byte==0U;}));
+  if (empty.frame_revision().slot==dirty_slot) CHECK(view.semantic==dirty_allocation);
+  CHECK(signals.analysis == calls);
+  final_output = std::move(empty);
  }
  SECTION("Withdrawing Apply during transfer preparation retains the crop across a same-coordinate replacement") {
   testsupport::TestGate preparing{"reserve larger transfer pages"};

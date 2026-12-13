@@ -233,6 +233,9 @@ TEST_CASE("Annotation unavailable source settles ordered input and commands befo
    if (index != 0U) CHECK(failures[index].detail == "Annotation source image is unavailable");
   }
  }
+ const auto shown = annotation.ImageSnapshot(annotation.snapshot().frame);
+ REQUIRE(shown);
+ CHECK(shown->input_document_epoch == prior.input_document_epoch + 1U);
  CHECK_FALSE(std::filesystem::exists(destination));
  CHECK(render.probe->samples.load() == 0U);
  REQUIRE(retained.valid());
@@ -350,7 +353,7 @@ TEST_CASE("Annotation Open consumes retained prior-document input and accepts th
  EventGate events;
  std::atomic_uint64_t failures{0U};
  std::mutex observations_mutex;
- std::vector<AnnotationSnapshot> replacements;
+ std::vector<control::AnnotationSnapshot> replacements;
  AnnotationSystem annotation{kDevice, TestAnnotationAlgorithm::CreateRuntime(backend, render.probe), borrow_exactly_from(source.system()), {}, [&](AnnotationSystem::event_type event) {
   if (std::holds_alternative<AnnotationFailed>(event)) ++failures;
   if (const auto* changed = std::get_if<AnnotationChanged>(&event); changed && changed->snapshot.input_document_epoch == 2U) {
@@ -569,6 +572,9 @@ TEST_CASE("Refine preserves receiver pixels and journal through input and first-
  }
  REQUIRE(editor.snapshot().ready);
  REQUIRE(editor.snapshot().input_document_epoch == original.input_document_epoch + 1);
+ const auto refined = editor.ImageSnapshot(editor.snapshot().frame);
+ REQUIRE(refined);
+ CHECK(refined->input_document_epoch == original.input_document_epoch + 1);
  CHECK(editor.snapshot().frame.extent == VisualExtent{32, 32});
  REQUIRE(events.Wait([&] {
   std::scoped_lock lock(observations);

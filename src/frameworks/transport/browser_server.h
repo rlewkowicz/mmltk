@@ -65,10 +65,11 @@ public:
  // Returns true once physical resources are finalized. Off-owner calls
  // request stop and return false while owner finalization remains required.
  [[nodiscard]] bool close() noexcept;
- void close_peer() noexcept;
+ void close_peer(std::uint64_t expected_generation = 0U) noexcept;
+ [[nodiscard]] std::uint64_t output_generation() const noexcept;
  // May be called by system workers. Transient records are best effort.
  // Critical capacity failure schedules closure of the current peer.
- [[nodiscard]] BrowserRecordPush publish(BrowserOutputRecord record) noexcept;
+ [[nodiscard]] BrowserRecordPush publish(BrowserOutputRecord record, std::uint64_t expected_generation = 0U) noexcept;
  [[nodiscard]] bool running() const noexcept;
  [[nodiscard]] bool connected() const noexcept;
  [[nodiscard]] std::size_t queued_records() const noexcept;

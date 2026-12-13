@@ -739,6 +739,16 @@ TEST_CASE("Graphics arena negotiation and source completion use independent reco
   layout.alignment = 3U;
   CHECK_FALSE(abi::valid(layout));
  }
+ SECTION("explicit visible withdrawal is bounded by its native arena, source and presentation frontier") {
+  abi::Record hidden{.opcode = abi::Opcode::WithdrawVisible, .id_high = 3U, .stride = 2U, .presentation_revision = 9U};
+  REQUIRE(abi::valid(hidden));
+  hidden.stride = 0U;
+  CHECK_FALSE(abi::valid(hidden));
+  hidden.opcode = abi::Opcode::Drop;
+  CHECK_FALSE(abi::valid(hidden));
+  hidden.presentation_revision = 0U;
+  CHECK(abi::valid(hidden));
+ }
  abi::Record completed{.opcode = abi::Opcode::ReadSettled, .id_high = 3U, .stride = 7U, .size = 8U, .presentation_revision = 9U, .offset = 1U};
  REQUIRE(abi::valid(completed));
  SECTION("exact acquisition and submitted release use the same physical identity") {

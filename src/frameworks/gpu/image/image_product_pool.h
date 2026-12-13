@@ -88,6 +88,8 @@ public:
   [[nodiscard]] bool valid() const noexcept;
   [[nodiscard]] std::uint64_t revision() const noexcept;
   [[nodiscard]] std::array<ImageAllocation, 2U> allocations() const;
+  [[nodiscard]] ImagePlaneView transparent_semantic() const noexcept;
+  void RememberTransparentSemantic(ImagePlaneView);
   [[nodiscard]] ImageWorkspaceObservation ObserveWorkspace() const;
 
  private:

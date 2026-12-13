@@ -1,4 +1,5 @@
 #include "src/controller/browser/application_browser_host.h"
+#include "src/controller/browser/application_event_publisher.h"
 #include <atomic>
 #include <mutex>
 #include <limits>
@@ -50,12 +51,14 @@ namespace transport = mmltk::frameworks::transport;
 }
 }  // namespace
 struct ApplicationBrowserHost::Impl final {
- Impl(transport::BrowserServer& server_value, const services::RuntimeDiagnosticTarget diagnostics_value) : server(&server_value), diagnostics(diagnostics_value) {}
+ Impl(transport::BrowserServer& server_value, const services::RuntimeDiagnosticTarget diagnostics_value) : server(&server_value), diagnostics(diagnostics_value),
+     visual_events([this](std::uint64_t generation, SystemEvent event) { publish(std::move(event), generation); },
+      [this](std::uint64_t generation) { continuity_lost(generation); }) {}
  [[nodiscard]] bool install(ApplicationSystems& value) noexcept {
   ApplicationSystems* expected = nullptr;
   return systems.compare_exchange_strong(expected, &value, std::memory_order_release, std::memory_order_acquire) || expected == &value;
  }
- [[nodiscard]] bool publish_record(const ServerRecord& record, const transport::BrowserRecordPriority record_priority) noexcept {
+ [[nodiscard]] bool publish_record(const ServerRecord& record, const transport::BrowserRecordPriority record_priority, const std::uint64_t generation = 0U) noexcept {
   try {
    wire::ByteBuffer encoded;
    const auto encoding = encode_server_record(record, encoded);
@@ -68,7 +71,7 @@ struct ApplicationBrowserHost::Impl final {
       .detail = static_cast<std::uint64_t>(record_priority),
      };
     });
-    if (record_priority != transport::BrowserRecordPriority::Transient) continuity_lost();
+    if (record_priority != transport::BrowserRecordPriority::Transient) continuity_lost(generation);
     return false;
    }
    diagnostics.Emit([&] {
@@ -84,7 +87,7 @@ struct ApplicationBrowserHost::Impl final {
     .state_system = state != nullptr ? state->system_id : 0U,
     .state_event = state != nullptr ? state->event_id : 0U,
     .state_revision = state != nullptr ? state->state_revision : 0U,
-   });
+   }, generation);
    const bool accepted = record_priority == transport::BrowserRecordPriority::Transient || result == transport::BrowserRecordPush::Enqueued;
    if (!accepted) {
     diagnostics.Emit([&] {
@@ -95,11 +98,11 @@ struct ApplicationBrowserHost::Impl final {
       .detail = static_cast<std::uint64_t>(record_priority),
      };
     });
-    continuity_lost();
+    continuity_lost(generation);
    }
    return accepted;
   } catch (...) {
-   if (record_priority != transport::BrowserRecordPriority::Transient) continuity_lost();
+   if (record_priority != transport::BrowserRecordPriority::Transient) continuity_lost(generation);
    if (diagnostics.valid()) {
     const auto error = map_current_exception();
     diagnostics.Emit([&] {
@@ -119,6 +122,7 @@ struct ApplicationBrowserHost::Impl final {
   try {
    auto* installed = systems.load(std::memory_order_acquire);
    if (admission.load(std::memory_order_acquire) && installed != nullptr) {
+    visual_events.BeginPeer(server->output_generation());
     if (installed->presentation != nullptr) installed->presentation->SetApplicationPeerConnected(true);
     std::uint64_t epoch;
     {
@@ -315,24 +319,25 @@ struct ApplicationBrowserHost::Impl final {
   }
   return true;
  }
- void publish(SystemEvent event) noexcept {
+ void publish(SystemEvent event, std::uint64_t generation = 0U) noexcept {
   if (!admission.load(std::memory_order_acquire)) return;
   const auto record_priority = priority(event.delivery);
-  (void)publish_record(std::move(event), record_priority);
+  (void)publish_record(std::move(event), record_priority, generation);
  }
- void continuity_lost() noexcept {
+ void continuity_lost(std::uint64_t generation = 0U) noexcept {
   diagnostics.Emit([&] {
    return services::RuntimeDiagnosticFact{
     .owner = contracts::DiagnosticOwner::BrowserRuntime,
     .event = "browser.state_continuity_lost",
    };
   });
-  if (server) server->close_peer();
+  if (server) server->close_peer(generation);
  }
  static void Opened(void* context) noexcept { static_cast<Impl*>(context)->opened(); }
  static void Activated(void* context) noexcept { static_cast<Impl*>(context)->activated(); }
  static bool Record(void* context, const std::span<const std::byte> bytes) noexcept { return static_cast<Impl*>(context)->record(bytes); }
  void closed() noexcept {
+  visual_events.EndPeer();
   if (!admission.load(std::memory_order_acquire)) return;
   auto* installed = systems.load(std::memory_order_acquire);
   if (installed != nullptr) {
@@ -366,6 +371,7 @@ struct ApplicationBrowserHost::Impl final {
  services::RuntimeDiagnosticTarget diagnostics;
  std::atomic<ApplicationSystems*> systems = nullptr;
  std::atomic_bool admission = true;
+ VisualControlDelivery visual_events;
 };
 ApplicationBrowserHost::ApplicationBrowserHost(transport::BrowserServer& server, const services::RuntimeDiagnosticTarget diagnostics) : impl_(std::make_shared<Impl>(server, diagnostics)) {}
 bool ApplicationBrowserHost::install(ApplicationSystems& systems) noexcept { return impl_->install(systems); }
@@ -434,10 +440,12 @@ transport::BrowserServer::Callbacks ApplicationBrowserHost::callbacks() const no
   .diagnostic = impl_->diagnostics.valid() ? &Impl::Diagnostic : nullptr,
  };
 }
+VisualControlDelivery& ApplicationBrowserHost::visual_events() noexcept { return impl_->visual_events; }
 void ApplicationBrowserHost::publish(SystemEvent event) noexcept { impl_->publish(std::move(event)); }
 void ApplicationBrowserHost::continuity_lost() noexcept { impl_->continuity_lost(); }
 void ApplicationBrowserHost::close_admission() noexcept {
  impl_->admission.store(false, std::memory_order_release);
+ impl_->visual_events.EndPeer();
  if (impl_->integration) {
   impl_->integration->SetFrontendCommand({});
   impl_->integration->SetRedrawCommand({});

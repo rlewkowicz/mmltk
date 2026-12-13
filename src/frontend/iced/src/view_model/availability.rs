@@ -633,14 +633,6 @@ impl ApplicationModel {
                 .is_some_and(|snapshot| snapshot.cancellationrequested)
     }
 
-    pub(crate) fn explore_preview_closed(&self) -> bool {
-        self.explore_stopping()
-            || (!self.has_pending(ApplicationIntentEndpoint::ExploreOpen)
-                && self.explore.snapshot.as_ref().is_some_and(|snapshot| {
-                    !snapshot.ready && !snapshot.busy && snapshot.frame.revision == 0
-                }))
-    }
-
     pub fn explore_mutation_available(&self) -> bool {
         self.connection == ConnectionState::Connected
             && !self.explore_stopping()
@@ -674,16 +666,11 @@ impl ApplicationModel {
     }
 
     pub fn annotation_open_available(&self) -> bool {
-        self.annotation_import_available()
-            && (self.explore.snapshot.as_ref().is_some_and(|snapshot| {
-                snapshot.mode == crate::generated::ExploreMode::Detail
-                    && snapshot.selectedimage.is_some()
-                    && Self::valid_visual_source(&snapshot.frame).is_some()
-            }))
+        self.annotation_import_available() && self.selected_detail_source().is_some()
     }
 
     pub fn upscale_start_available(&self) -> bool {
-        self.upscale_available_for(self.viewer_base_source().map(|(source, _)| source))
+        self.upscale_available_for(self.viewer_base_source().as_ref().map(|(source, _)| source))
     }
 
     pub(crate) fn upscale_available_for(&self, source: Option<&VisualFrame>) -> bool {

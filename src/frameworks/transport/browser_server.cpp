@@ -2,6 +2,7 @@
 #include <App.h>
 #include <libusockets.h>
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <exception>
 #include <filesystem>
@@ -105,6 +106,8 @@ struct BrowserServer::Impl final : std::enable_shared_from_this<Impl> {
  std::size_t maximum_output_bytes = kMaximumMessageBytes;
  Callbacks callbacks;
  mutable std::mutex lifecycle_mutex;
+ std::condition_variable output_opened;
+ std::atomic_uint64_t output_generation{0U};
  uWS::Loop* wake_loop = nullptr;
  std::optional<UrlState> urls;
  detail::BrowserOutputEpoch output_epoch;
@@ -173,16 +176,21 @@ struct BrowserServer::Impl final : std::enable_shared_from_this<Impl> {
  }
  void begin_output_epoch(const std::uint64_t generation) noexcept {
   std::scoped_lock lock(lifecycle_mutex);
+  close_requested.store(false, std::memory_order_release);
   output_epoch.begin_open(generation);
+  output_generation.store(generation, std::memory_order_release);
   output.clear();
  }
  void finish_output_epoch(const std::uint64_t generation) noexcept {
   std::scoped_lock lock(lifecycle_mutex);
   output_epoch.finish_open(generation);
+  output_opened.notify_all();
  }
  void close_output_epoch() noexcept {
   std::scoped_lock lock(lifecycle_mutex);
   output_epoch.close();
+  output_generation.store(0U, std::memory_order_release);
+  output_opened.notify_all();
   output.clear();
  }
  [[nodiscard]] bool active_peer(Socket* const peer) const noexcept {
@@ -295,10 +303,16 @@ struct BrowserServer::Impl final : std::enable_shared_from_this<Impl> {
   flush_worker_diagnostics();
   stop_on_owner();
  }
- [[nodiscard]] BrowserRecordPush publish(BrowserOutputRecord record) noexcept {
+ [[nodiscard]] BrowserRecordPush publish(BrowserOutputRecord record, const std::uint64_t expected_generation) noexcept {
   const bool critical = record.priority != BrowserRecordPriority::Transient;
   const bool owner = on_owner_thread();
-  std::scoped_lock lock(lifecycle_mutex);
+  std::unique_lock lock(lifecycle_mutex);
+  if (expected_generation) {
+   if (!owner) output_opened.wait(lock, [&] {
+    return output_epoch.generation != expected_generation || output_epoch.phase != detail::BrowserOutputPhase::Opening || stop_requested.load(std::memory_order_acquire);
+   });
+   if (output_epoch.generation != expected_generation || output_epoch.phase == detail::BrowserOutputPhase::Closed) return BrowserRecordPush::Dropped;
+  }
   if (!accepting_wakes || wake_loop == nullptr || !output_epoch.admits(owner) || stop_requested.load(std::memory_order_acquire) || close_requested.load(std::memory_order_acquire))
    return critical ? BrowserRecordPush::ClosePeer : BrowserRecordPush::Dropped;
   const std::size_t bytes = record.bytes.size();
@@ -342,11 +356,14 @@ struct BrowserServer::Impl final : std::enable_shared_from_this<Impl> {
  void request_stop() noexcept {
   stop_requested.store(true, std::memory_order_release);
   std::scoped_lock lock(lifecycle_mutex);
+  output_opened.notify_all();
   static_cast<void>(request_stop_wake_locked());
  }
- void request_peer_close() noexcept {
+ void request_peer_close(std::uint64_t expected_generation) noexcept {
+  std::scoped_lock lock(lifecycle_mutex);
+  if (expected_generation && (output_epoch.generation != expected_generation || output_epoch.phase == detail::BrowserOutputPhase::Closed)) return;
   close_requested.store(true, std::memory_order_release);
-  static_cast<void>(request_wake());
+  static_cast<void>(request_wake_locked());
  }
  [[nodiscard]] std::optional<LaunchPage> launch_page() const {
   std::scoped_lock lock(lifecycle_mutex);
@@ -506,6 +523,8 @@ bool BrowserServer::start(Config config, Callbacks callbacks) noexcept {
    ++state->wake_generation;
    state->wake_loop = state->app->getLoop();
    state->output_epoch.close();
+   state->output_generation.store(0U, std::memory_order_release);
+   state->output_opened.notify_all();
    state->output.clear();
    state->urls = Impl::UrlState{.page = std::move(page), .websocket = websocket};
    state->accepting_wakes = true;
@@ -548,8 +567,9 @@ bool BrowserServer::close() noexcept {
  state->finalize_on_owner();
  return true;
 }
-void BrowserServer::close_peer() noexcept { impl_->request_peer_close(); }
-BrowserRecordPush BrowserServer::publish(BrowserOutputRecord record) noexcept { return impl_->publish(std::move(record)); }
+void BrowserServer::close_peer(std::uint64_t expected_generation) noexcept { impl_->request_peer_close(expected_generation); }
+std::uint64_t BrowserServer::output_generation() const noexcept { return impl_->output_generation.load(std::memory_order_acquire); }
+BrowserRecordPush BrowserServer::publish(BrowserOutputRecord record, const std::uint64_t expected_generation) noexcept { return impl_->publish(std::move(record), expected_generation); }
 bool BrowserServer::running() const noexcept { return impl_->running.load(std::memory_order_acquire); }
 bool BrowserServer::connected() const noexcept { return impl_->connected.load(std::memory_order_acquire); }
 std::size_t BrowserServer::queued_records() const noexcept { return impl_->output.size(); }

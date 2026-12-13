@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bindWorkspace, bindWorkspaceReceipts, markWorkspaceFrame, setWorkspacePeer } from "../src/presentation_surface/graphics.mjs";
+import { bindWorkspace, bindWorkspaceReceipts, markWorkspaceFrame, setWorkspaceReceiptPeer } from "../src/presentation_surface/graphics.mjs";
 
 function environment() {
     let configured = [];
@@ -58,7 +58,7 @@ test("complete window departure, hidden document and replacement canvas require 
     const retire = bindWorkspaceReceipts((...args) => seen.push(args), (...args) => leaves.push(args));
     try {
         await flush();
-        setWorkspacePeer(0n, 0x20000000000001n);
+        setWorkspaceReceiptPeer(0n, 0x20000000000001n);
         markWorkspaceFrame(9n, 30n);
         active = contexts[0].mark.at(-1);
         contexts[0].feedback(0x200000, 1, 0, 9, 0, 30, 0, 91, 0, 2, 0, 92, 0, 93, active, 0);
@@ -79,13 +79,18 @@ test("complete window departure, hidden document and replacement canvas require 
         assert.equal(leaves.length, 3);
         markWorkspaceFrame(9n, 30n);
         assert.ok(contexts[1].mark.at(-1) > leaves[2][3]);
-        setWorkspacePeer(0x20000000000001n, 0n);
-        assert.equal(leaves.length, 4);
+        const lifetime = contexts[1].mark.at(-1);
+        setWorkspaceReceiptPeer(0x20000000000001n, 0n);
+        markWorkspaceFrame(9n, 31n);
+        assert.deepEqual(contexts[1].mark, [0, 0, 0, 9, 0, 31, lifetime]);
+        assert.equal(leaves.length, 3);
+        assert.equal(d.unbinds, 0);
         const newer = [];
         const disconnect = bindWorkspaceReceipts((...args) => newer.push(args), () => {});
         retire();
-        setWorkspacePeer(0n, 13n);
+        setWorkspaceReceiptPeer(0n, 13n);
         markWorkspaceFrame(9n, 30n);
+        assert.equal(contexts[1].mark.at(-1), lifetime);
         contexts[1].feedback(0, 13, 0, 9, 0, 30, 0, 96, 0, 4, 0, 97, 0, 97, contexts[1].mark.at(-1), 1);
         assert.equal(newer.length, 1);
         assert.equal(seen.length, 1);

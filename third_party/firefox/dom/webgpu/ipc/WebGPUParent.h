@@ -183,9 +183,9 @@ class WebGPUParent final : public PWebGPUParent, public SupportsWeakPtr {
   void NotifyWorkspaceSourceRequested(uint64_t aSourceHigh, uint64_t aSourceLow);
   void NotifyWorkspaceRequestReady(RawId aDeviceId, uint64_t aGeneration, uint64_t aHigh,
                                   uint64_t aLow, uint32_t aWidth, uint32_t aHeight);
-  void NotifyExternalTextureImportReady(RawId aDeviceId, uint64_t aGeneration,
+  void NotifyExternalTextureArenaChanged(RawId aDeviceId, uint64_t aGeneration,
                                         uint64_t aSurfaceIdHigh,
-                                        uint64_t aSurfaceIdLow);
+                                        uint64_t aSurfaceIdLow, uint64_t aSourceSession, uint64_t aThroughRevision, bool aRetiring);
   struct MapRequest {
     WeakPtr<WebGPUParent> mParent;
     ffi::WGPUDeviceId mDeviceId;

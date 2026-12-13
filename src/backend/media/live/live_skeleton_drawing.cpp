@@ -77,11 +77,11 @@ void LiveSkeletonDrawing::Prepare(const LiveAnalysisProduct& product, LiveDispla
  decisions_ = decisions;
  display_ = display;
 }
-void LiveSkeletonDrawing::Draw(const gpu::ImagePlaneView semantic, const std::uintptr_t stream_value, const LiveAnalysisProduct& product, LiveDisplaySettings display) {
- if (semantic.data == 0U || !(display.skeletons || display.uncertainty) || std::ranges::none_of(product.regions(), &LiveAnalysisRegion::keypoints_available)) return;
+bool LiveSkeletonDrawing::Draw(const gpu::ImagePlaneView semantic, const std::uintptr_t stream_value, const LiveAnalysisProduct& product, LiveDisplaySettings display) {
+ if (semantic.data == 0U || !(display.skeletons || display.uncertainty) || std::ranges::none_of(product.regions(), &LiveAnalysisRegion::keypoints_available)) return false;
  const auto stream = reinterpret_cast<cudaStream_t>(stream_value);
  Prepare(product, display, stream);
- if (words_.empty()) return;
+ if (words_.empty()) return false;
  raster::MutableBytes target{
   reinterpret_cast<std::uint8_t*>(semantic.data), semantic.descriptor.pitch_bytes, static_cast<int>(semantic.descriptor.width), static_cast<int>(semantic.descriptor.height)
  };
@@ -89,6 +89,7 @@ void LiveSkeletonDrawing::Draw(const gpu::ImagePlaneView semantic, const std::ui
   gpu::ensure_cuda_ok(static_cast<cudaError_t>(raster::raster_projected_skeleton(target, static_cast<const std::uint32_t*>(geometry_device_.active()), skeleton, {stream}, display.skeletons,
                        display.uncertainty, false, {static_cast<const std::uint32_t*>(geometry_device_.active()) + clip_offset_, static_cast<std::uint32_t>((words_.size() - clip_offset_) / 4)})),
    "render Live skeletons");
+ return true;
 }
 bool LiveSkeletonDrawing::Release() noexcept {
  const auto device = geometry_device_.ReleaseAll([](void* value) { return cudaFree(value); });

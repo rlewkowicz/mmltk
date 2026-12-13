@@ -63,9 +63,9 @@ struct UpscaleMethodSnapshot final {
  bool graph_replay = false;
  std::optional<UpscaleRequest> completed{};
  std::optional<UpscaleRequest> failure{};
- VisualFrame frame{};
 };
 struct UpscaleImageMetadata final {
+ UpscaleKernel kernel = UpscaleKernel::Default;
  static constexpr std::uint32_t output_scale = 4U;
  VisualFrame frame{};
  VisualFrame input{};
@@ -73,28 +73,30 @@ struct UpscaleImageMetadata final {
  VisualRegion prepared_content{};
  contracts::AnnotationSceneContent scene{};
 };
-struct UpscaleSnapshot final {
+namespace control {
+struct UpscaleSnapshot {
  std::uint64_t revision = 0U;
  bool busy = false;
  bool ready = false;
  std::optional<UpscaleRequest> pending{};
  std::array<UpscaleMethodSnapshot, 3U> methods{};
- // CLEANUP-IGNORE: Upscale kernel selection is a domain field in its canonical generated snapshot.
  UpscaleKernel kernel = UpscaleKernel::Default;
- // CLEANUP-IGNORE: Upscale owns a receiver-private visual frame with its own generated identity.
+};
+MMLTK_REFLECT_FIELDS(UpscaleSnapshot)
+}  // namespace control
+struct UpscaleSnapshot final : control::UpscaleSnapshot {
+ using control_type = control::UpscaleSnapshot;
  VisualFrame frame{};
  VisualFrame input{};
  VisualExtent prepared_extent{};
  VisualRegion prepared_content{};
- // CLEANUP-IGNORE: Upscale completion and failure records retain distinct canonical field identities and delivery semantics.
  contracts::AnnotationSceneContent scene{};
- // CLEANUP-IGNORE: UpscaleSnapshot remains a distinct reflected application boundary.
 };
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::LatestState}]] UpscaleChanged final {
- UpscaleSnapshot snapshot{};
+ control::UpscaleSnapshot snapshot{};
 };
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] UpscaleFailed final {
- UpscaleSnapshot snapshot{};
+ control::UpscaleSnapshot snapshot{};
  MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string detail;
  std::optional<UpscaleRequest> request{};
  // CLEANUP-IGNORE: Upscale failure kind and source registration are domain declarations, not another runtime implementation.

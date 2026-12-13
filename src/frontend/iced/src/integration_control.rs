@@ -357,6 +357,8 @@ extern "C" {
     fn initialize_js(enabled: bool);
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationExpectInitialAtlas)]
     fn expect_initial_atlas_js();
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationExpectExploreWithdrawal)]
+    fn expect_explore_withdrawal_js();
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationDriver)]
     fn initialize_driver_js(enabled: bool);
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = mmltkIntegrationDriverDraw)]
@@ -1616,7 +1618,7 @@ impl Controller {
         }
     }
 
-    pub(crate) fn observe_explore_open(&mut self, baseline: crate::generated::VisualFrame) {
+    pub(crate) fn observe_explore_open(&mut self, baseline: Option<crate::generated::VisualFrame>) {
         if self.driver.phase == Phase::AwaitExploreReady {
             self.retained.observe_open(baseline);
         }

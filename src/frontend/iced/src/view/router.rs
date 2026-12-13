@@ -142,7 +142,6 @@ impl Router {
     }
 
     pub fn reset_transport(&mut self, model: &ApplicationModel) {
-        self.active = FeatureId::Train;
         self.live.disconnect_policy();
         self.annotation.assist_disconnected();
         self.live.discard_crop();

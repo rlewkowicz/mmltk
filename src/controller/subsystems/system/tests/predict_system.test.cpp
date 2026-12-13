@@ -192,7 +192,7 @@ TEST_CASE("Predict observes receiver retirement discovered while releasing a rep
   return std::make_unique<ReleasingRuntime>();
  }, [&](const PredictSystem::event_type& event) {
   std::visit([&](const auto& value) {
-   if (!value.snapshot.operation.active && value.snapshot.operation.generation_frontier) mmltk::testsupport::release_test_promise(settled.at(value.snapshot.operation.generation_frontier - 1U));
+   if constexpr (requires { value.snapshot.operation; }) if (!value.snapshot.operation.active && value.snapshot.operation.generation_frontier) mmltk::testsupport::release_test_promise(settled.at(value.snapshot.operation.generation_frontier - 1U));
   }, event);
  }, [](int device, int numa) { return DirectComputeConfiguration{.numa_node = device + numa}; }};
  static_cast<void>(prediction.Start({}));
@@ -519,7 +519,7 @@ TEST_CASE("prediction preview refusal preserves successful inference completion"
  // CLEANUP-IGNORE: Model preparation and the existing StopGate fixture precede different prediction-custody and publication scenarios.
  auto [settings, dataset, model] = fixture.PrepareModel(contracts::FeatureId::Predict);
  auto gate = std::make_shared<mmltk::testsupport::StopGate>(true);
- std::promise<PredictSnapshot> completed;
+ std::promise<control::PredictSnapshot> completed;
  std::promise<PredictFailed> preview_failed;
  PredictSystem prediction{settings, dataset, model, {.device = 0, .maximum_width = 64U, .maximum_height = 64U}, [gate](DirectComputeConfiguration) {
   return std::make_unique<FakePredictRuntime>(PredictionScenario{.compute = {.gate = gate}, .refuse_preview = true});
@@ -971,6 +971,9 @@ TEST_CASE("Predict replacement pressure coalesces without overwriting its select
   if (const auto* changed = std::get_if<PredictChanged>(&event)) {
    const auto& snapshot = changed->snapshot;
    if (!snapshot.operation.active && snapshot.operation.generation_frontier <= done.size()) mmltk::testsupport::release_test_promise(done[snapshot.operation.generation_frontier - 1U]);
+  }
+  if (std::holds_alternative<VisualSourceChanged>(event)) {
+   const auto snapshot = prediction.ObserveSource();
    if (snapshot.frame.valid() && snapshot.frame.revision > last_revision.load()) {
     last_revision = snapshot.frame.revision;
     const auto index = published.fetch_add(1U);

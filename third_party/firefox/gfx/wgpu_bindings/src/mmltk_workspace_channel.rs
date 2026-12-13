@@ -241,16 +241,7 @@ impl SurfaceId {
         self.high != 0 || self.low != 0
     }
 
-    pub fn parse(value: &str) -> Option<Self> {
-        if value.len() != 32 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return None;
-        }
-        let id = Self {
-            high: u64::from_str_radix(&value[..16], 16).ok()?,
-            low: u64::from_str_radix(&value[16..], 16).ok()?,
-        };
-        id.valid().then_some(id)
-    }
+
 }
 
 impl fmt::Display for SurfaceId {
@@ -397,6 +388,7 @@ struct Channel {
     settled_releases: VecDeque<SurfaceId>,
     replied: HashSet<SurfaceId>,
     withdrawn: HashSet<SurfaceId>,
+    visible_withdrawals: Vec<(SurfaceId, u64, u64)>,
     pending: VecDeque<PendingRecord>,
     dispatch_wake: Option<OwnedFd>,
     terminal: ChannelTerminal,
@@ -472,6 +464,7 @@ impl Channel {
             settled_releases: VecDeque::new(),
             replied: HashSet::new(),
             withdrawn: HashSet::new(),
+            visible_withdrawals: Vec::new(),
             pending: VecDeque::new(),
             dispatch_wake: None,
             terminal: ChannelTerminal::Open,
@@ -795,22 +788,31 @@ impl Channel {
                     self.read_settlements.push_back((id, record.stride, record.size, record.presentation_revision, record.offset));
                     self.wake_dispatcher();
                 }
-                OPCODE_DROP => {
-                    trace_state("drop_received", id, "native_withdrawal", || self.sources.contains_key(&id));
+                OPCODE_DROP | OPCODE_WITHDRAW_VISIBLE => {
+                    let visible = record.opcode == OPCODE_WITHDRAW_VISIBLE;
+                    trace_state(if visible { "visible_withdrawal_received" } else { "drop_received" }, id, "native_withdrawal", || self.sources.contains_key(&id));
                     if record.width != 0
                         || record.height != 0
-                        || record.stride != 0
+                        || (record.stride != 0) != visible
                         || record.size != 0
                         || record.modifier != MODIFIER_LINEAR
                         || record.code != 0
-                        || record.presentation_revision != 0
+                        || (record.presentation_revision != 0) != visible
+                        || (visible && self.sources.contains_key(&id))
                         || !self.seen.contains(&id)
                         || self.withdrawn.contains(&id)
                     {
                         self.fail();
                         return;
                     }
-                    self.apply_drop(id);
+                    if visible {
+                        if self.visible_withdrawals.len() >= PENDING_RECORD_CAPACITY { self.fail(); return; }
+                        self.visible_withdrawals.push((id, record.stride, record.presentation_revision));
+                        self.wake_dispatcher();
+                    } else {
+                        self.apply_drop(id);
+                        self.wake_dispatcher();
+                    }
                 }
                 _ => {
                     self.fail();
@@ -1199,6 +1201,10 @@ impl Connection {
             .unwrap_or_default()
     }
 
+    pub fn take_visible_withdrawals(&self) -> Vec<(SurfaceId, u64, u64)> {
+        self.channel.lock().map(|mut channel| std::mem::take(&mut channel.visible_withdrawals)).unwrap_or_default()
+    }
+
     pub fn withdrawn_arenas(&self) -> Vec<SurfaceId> {
         self.channel.lock().ok().map(|channel|
             channel.withdrawn.iter().filter(|id| !channel.sources.contains_key(id) && channel.live.contains(id))
@@ -1510,6 +1516,7 @@ mod tests {
                 settled_unclaimed: HashSet::new(),
                 replied: HashSet::new(),
                 withdrawn: HashSet::new(),
+            visible_withdrawals: Vec::new(),
                 pending: VecDeque::new(),
                 dispatch_wake: None,
                 terminal: ChannelTerminal::Open,

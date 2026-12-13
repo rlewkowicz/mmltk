@@ -134,18 +134,23 @@ TEST_CASE("Workspace layout rejects delayed undersized capacity") {
 }
 class PresentationSourceFixture final {
 public:
- explicit PresentationSourceFixture(const std::size_t buffers = 1U)
+ explicit PresentationSourceFixture(const std::size_t buffers = 1U, PresentationSourceKind kind = PresentationSourceKind::Explore, VisualFrame input = {})
      : backend_(std::make_shared<FakeImageBackend>()),
        revisions_(std::make_shared<mmltk::frameworks::gpu::ImageProductRevisionSequence>()),
        source_(std::make_unique<mmltk::frameworks::gpu::SystemImageRuntime>(
         mmltk::frameworks::gpu::SystemImageRuntimeConfig{.device = 0, .backend = backend_, .output_buffer_count = buffers, .product_revisions = revisions_})),
+       identity_{kind, 1U}, input_source_(input.source), input_revision_(input.revision),
        sources_{VisualSourceReader{
         .source = identity_,
         .observe =
          [this] {
+          const auto cutoff = withdrawn_through_.load(std::memory_order_acquire);
+          if (lifecycle_.load(std::memory_order_acquire) != Lifecycle::Ready) return VisualSourceObservation{.withdrawn_through = cutoff};
           return VisualSourceObservation{
            .frame = visual_frame(identity_, {16U, 16U}, latest_revision_.load(std::memory_order_acquire)),
            .snapshot_revision = snapshot_revision_.load(std::memory_order_acquire),
+           .withdrawn_through = cutoff,
+           .input = visual_frame(input_source_, {16U, 16U}, input_revision_.load(std::memory_order_acquire)),
           };
          },
         .borrow = [this] { return source_->Borrow(); },
@@ -155,6 +160,21 @@ public:
  [[nodiscard]] std::shared_ptr<FakeImageBackend> backend() const noexcept { return backend_; }
  [[nodiscard]] std::span<const VisualSourceReader> sources() const noexcept { return sources_; }
  [[nodiscard]] PresentationSourceIdentity identity() const noexcept { return identity_; }
+ void Close() {
+  withdrawn_through_.store(latest_revision_.load(std::memory_order_acquire), std::memory_order_release);
+  lifecycle_.store(Lifecycle::Closed, std::memory_order_release);
+ }
+ void Reopen() { REQUIRE(lifecycle_.exchange(Lifecycle::Opening) == Lifecycle::Closed); }
+ void CommitReopened() {
+  REQUIRE(lifecycle_ == Lifecycle::Opening);
+  Advance();
+  lifecycle_.store(Lifecycle::Ready, std::memory_order_release);
+ }
+ void Derive(const VisualFrame& input) {
+  REQUIRE(input.source == input_source_);
+  input_revision_.store(input.revision, std::memory_order_release);
+  Advance();
+ }
  void AdvanceObservation() { snapshot_revision_.fetch_add(1U, std::memory_order_acq_rel); }
  void PublishUnobserved() {
   source_->Publish(16U, 16U, [](auto, auto, auto) {});
@@ -187,9 +207,14 @@ private:
  std::shared_ptr<FakeImageBackend> backend_;
  std::shared_ptr<mmltk::frameworks::gpu::ImageProductRevisionSequence> revisions_;
  std::unique_ptr<mmltk::frameworks::gpu::SystemImageRuntime> source_;
+ enum class Lifecycle { Ready, Closed, Opening };
+ std::atomic<Lifecycle> lifecycle_{Lifecycle::Ready};
+ std::atomic<std::uint64_t> withdrawn_through_{};
  std::atomic<std::uint64_t> latest_revision_{1U};
  std::atomic<std::uint64_t> snapshot_revision_{1U};
  PresentationSourceIdentity identity_{PresentationSourceKind::Explore, 1U};
+ PresentationSourceIdentity input_source_;
+ std::atomic<std::uint64_t> input_revision_;
  std::array<VisualSourceReader, 1U> sources_;
 };
 class PresentationFailureProbe final {
@@ -550,6 +575,34 @@ private:
   CHECK(received.id_low == id.low);
  }
 };
+TEST_CASE("Explicit visible withdrawal crosses the FD channel with the exact publication cutoff", "[workspace][protocol]") {
+ WorkspaceChannelFixture fixture;
+ const presentation::WorkspaceSurfaceImportId arena{12U, 13U};
+ const auto layout = fixture.AdmitArena(arena, 2U, false);
+ const auto producer = presentation_source_session(PresentationSourceKind::Explore);
+ REQUIRE(fixture.channel.withdraw_visible(arena, producer, 19U));
+ presentation::detail::workspace_surface_import::Record received{};
+ REQUIRE(mmltk::testsupport::receive_workspace_record(fixture.peer.get(), received).descriptor_count == 0U);
+ CHECK(received.opcode == presentation::detail::workspace_surface_import::Opcode::WithdrawVisible);
+ CHECK(received.id_high == arena.high);
+ CHECK(received.id_low == arena.low);
+ CHECK(received.stride == producer);
+ CHECK(received.presentation_revision == 19U);
+ CHECK(fixture.channel.claimable(arena));
+ CHECK_FALSE(fixture.channel.take_retirement());
+ const presentation::WorkspaceSurfaceImportId successor{14U, 15U};
+ fixture.AdmitSource(successor, arena, layout, 3U);
+ const auto acquired = WorkspaceChannelFixture::Acquisition(successor);
+ fixture.SubmitTransition(acquired);
+ fixture.Withdraw(arena);
+ CHECK_FALSE(fixture.channel.claimable(arena));
+ CHECK(fixture.channel.claimable(successor));
+ fixture.Withdraw(successor);
+ CHECK_FALSE(fixture.channel.read_settled(successor, {7U, 8U}, 9U, 1U));
+ fixture.ReleaseRead(acquired);
+ fixture.Retire(successor, 3U);
+ fixture.Retire(arena, 2U);
+}
 TEST_CASE("Retired source admission does not retire its occupied sample arena", "[workspace][protocol]") {
  // CLEANUP-IGNORE: This case aliases an existing shared workspace fixture; the following retirement scenario is independent.
  namespace abi = presentation::detail::workspace_surface_import;
@@ -1172,8 +1225,11 @@ TEST_CASE("Presentation directly refreshes a selected private product") {
  CHECK(writer_state->submissions.load(std::memory_order_acquire) == 4U);
  CHECK(writer_state->timeline.load(std::memory_order_acquire) == 3U);
  presentation.SetApplicationPeerConnected(false);
+ CHECK_THROWS_AS(presentation.Select(source.identity()), contracts::UnavailableError);
+ const auto retained_selection = presentation.snapshot().selected;
  advance_source();
  REQUIRE(events.Wait([&] { return presentation.snapshot().completed.revision == 5U; }));
+ CHECK(presentation.snapshot().selected == retained_selection);
  presentation.SetApplicationPeerConnected(true);
  CHECK(writer_state->submissions.load(std::memory_order_acquire) == 5U);
  CHECK(writer_state->timeline.load(std::memory_order_acquire) == 4U);
@@ -1228,6 +1284,108 @@ TEST_CASE("Presentation republishes an unchanged completed product after scoped 
  writer->retire_binding.store(true, std::memory_order_release);
  await_preserved_product(presentation, events, *writer, prior);
  CHECK(presentation.snapshot().selected == prior.selected);
+}
+TEST_CASE("An authoritative source withdrawal clears the retained view while its control peer is absent") {
+ PresentationSourceFixture source;
+ const auto original = source.sources().front().observe().frame;
+ PresentationSourceFixture derived{1U, PresentationSourceKind::Upscale, original};
+ const bool derived_view = GENERATE(false, true);
+ const bool coalesced = GENERATE(false, true);
+ const std::array readers{source.sources().front(), derived.sources().front()};
+ EventGate events;
+ auto writer = std::make_shared<TestPresentationWriterState>();
+ PresentationSystem presentation{kDevice, TestPresentationWriter::Factory(source.backend(), writer), readers, [&events](PresentationSystem::event_type) { events.Advance(); }};
+ PresentationScenario scenario{presentation, writer};
+ static_cast<void>(presentation.Select(derived_view ? derived.identity() : source.identity()));
+ const auto prior = await_completed_presentation(presentation, events, 1U);
+ presentation.SetApplicationPeerConnected(false);
+ REQUIRE(presentation.snapshot().completed == prior.completed);
+ if (derived_view) {
+  const auto observed = writer->PumpCount();
+  source.Advance(presentation);
+  REQUIRE(writer->WaitForPumpAfter(observed));
+  CHECK(presentation.snapshot().completed == prior.completed);
+  CHECK(writer->submissions == 1U);
+ }
+ source.Close();
+ if (!coalesced) {
+  const auto observed = writer->PumpCount();
+  presentation.SourceChanged(source.identity());
+  REQUIRE(writer->WaitForPumpAfter(observed));
+  CHECK_FALSE(presentation.snapshot().completed.valid());
+ }
+ // Open is admitted before it has produced any pixels. Its wake can replace
+ // the Stop wake, while the selected Upscale system still retains U1.
+ source.Reopen();
+ const auto reopened = writer->PumpCount();
+ presentation.SourceChanged(source.identity());
+ REQUIRE(writer->WaitForPumpAfter(reopened));
+ CHECK_FALSE(presentation.snapshot().completed.valid());
+ CHECK(presentation.snapshot().selected == prior.selected);
+ CHECK(writer->submissions == 1U);
+ source.CommitReopened();
+ const auto replacement = source.sources().front().observe().frame;
+ REQUIRE(replacement.revision > original.revision);
+ if (derived_view) {
+  const auto observed = writer->PumpCount();
+  presentation.SourceChanged(source.identity());
+  REQUIRE(writer->WaitForPumpAfter(observed));
+  CHECK_FALSE(presentation.snapshot().completed.valid());
+  CHECK(writer->submissions == 1U);
+  derived.Derive(replacement);
+  presentation.SourceChanged(derived.identity());
+ } else presentation.SourceChanged(source.identity());
+ const auto successor = await_completed_presentation(presentation, events, 2U);
+ const auto exact = (derived_view ? derived : source).sources().front().observe();
+ CHECK(successor.completed == exact.frame);
+ if (derived_view) CHECK(exact.input == replacement);
+}
+TEST_CASE("An Explore withdrawal scopes an in-flight derived transfer to its actual parent") {
+ const auto ordering = GENERATE(0U, 1U, 2U);
+ const bool healthy_transfer = ordering == 1U;
+ const bool unrelated_incumbent = ordering == 2U;
+ PresentationSourceFixture source;
+ const auto original = source.sources().front().observe().frame;
+ PresentationSourceFixture derived{1U, PresentationSourceKind::Upscale, original};
+ PresentationSourceFixture other{1U, PresentationSourceKind::Validation};
+ const std::array readers{source.sources().front(), derived.sources().front(), other.sources().front()};
+ EventGate events;
+ auto writer = std::make_shared<TestPresentationWriterState>();
+ PresentationSystem presentation{kDevice, TestPresentationWriter::Factory(source.backend(), writer), readers, [&events](PresentationSystem::event_type) { events.Advance(); }};
+ PresentationScenario scenario{presentation, writer};
+ static_cast<void>(presentation.Select(unrelated_incumbent ? other.identity() : derived.identity()));
+ const auto prior = await_completed_presentation(presentation, events, 1U);
+ writer->allow_publication.store(false);
+ if (healthy_transfer) {
+  source.Close();
+  source.Reopen();
+  source.CommitReopened();
+ }
+ derived.Derive(source.sources().front().observe().frame);
+ if (unrelated_incumbent) static_cast<void>(presentation.Select(derived.identity()));
+ else presentation.SourceChanged(derived.identity());
+ mmltk::testsupport::await_test_promise(writer->second_submission, "submitted derived replacement", 2s);
+ if (!healthy_transfer) source.Close();
+ const auto pumped = writer->PumpCount();
+ presentation.SourceChanged(source.identity());
+ REQUIRE(writer->WaitForPumpAfter(pumped));
+ REQUIRE(events.Wait([&] { return writer->source_withdrawal.load(); }));
+ CHECK(writer->withdrawn_publication == (healthy_transfer ? prior.presentation_revision : 0U));
+ if (unrelated_incumbent) CHECK(presentation.snapshot().completed == other.sources().front().observe().frame);
+ else CHECK_FALSE(presentation.snapshot().completed.valid());
+ if (healthy_transfer) {
+  writer->AllowPublication();
+  const auto successor = await_completed_presentation(presentation, events, 2U);
+  CHECK(successor.completed == derived.sources().front().observe().frame);
+  CHECK(writer->submissions == 2U);
+ } else {
+  const auto settled = writer->PumpCount();
+  writer->AllowPublication();
+  REQUIRE(writer->WaitForPumpAfter(settled));
+  if (unrelated_incumbent) CHECK(presentation.snapshot().completed == prior.completed);
+  else CHECK_FALSE(presentation.snapshot().completed.valid());
+  CHECK(writer->submissions == 2U);
+ }
 }
 TEST_CASE("Presentation carries its submitted observation through metadata changes and reselection") {
  PresentationSourceFixture source;

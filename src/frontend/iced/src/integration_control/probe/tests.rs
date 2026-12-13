@@ -239,7 +239,7 @@ fn first_native_gallery_draw_reports_placeholders_and_retains_pixels_in_enabled_
         initialize_reporting(enabled, false);
         while fixture.receiver.try_recv().is_ok() {}
         let frame = fixture.surface.frame.unwrap();
-        let mut snapshot = crate::view_model::test_support::explore_snapshot();
+        let mut snapshot = crate::generated::fixture_exploreimagemetadata().unwrap();
         snapshot.mode = crate::generated::ExploreMode::Gallery;
         snapshot.frame = crate::view_model::test_support::visual_frame(
             crate::generated::PresentationSourceKind::Explore,
@@ -252,7 +252,7 @@ fn first_native_gallery_draw_reports_placeholders_and_retains_pixels_in_enabled_
         snapshot.order.matchingcount = 12;
         snapshot.order.visibleindices = (0..12).collect();
         snapshot.gallery.slots = vec![false; 12];
-        crate::view_model::test_support::gallery_layout(&mut snapshot);
+        crate::view_model::test_support::gallery_image_layout(&mut snapshot);
         surface::metadata::install_explore(frame, &snapshot);
         // Only the graphics receipt and its paired metadata reach the renderer.
         // No application snapshot is installed or reconciled before either draw.
@@ -443,7 +443,8 @@ fn quiet_driver_and_disabled_frontend_collect_no_probe_state() {
     snapshot.dataset.imagewidth = frame.content_width;
     snapshot.dataset.imageheight = frame.content_height;
     snapshot.detail.showoriginaldimensions = false;
-    crate::presentation_surface::metadata::install_explore(frame, snapshot);
+    let paired = crate::generated::ExploreImageMetadata::fixture(snapshot, crate::view_model::test_support::offered_explore().frame);
+    crate::presentation_surface::metadata::install_explore(frame, &paired);
     let surface = crate::presentation_surface::metadata::surface(frame).unwrap();
     let bounds = Rectangle::new(iced::Point::ORIGIN, iced::Size::new(640.0, 480.0));
     record_probe_draw(
@@ -569,7 +570,7 @@ fn check_inspected_detail_selection(
         super::inspected_detail_selection(model, Some(shown))
     };
     let explore = model.explore.snapshot.as_ref().unwrap();
-    let source = ExploreImageMetadata::from(explore);
+    let source = (*surface::metadata::paired::<ExploreImageMetadata>(base.frame.unwrap()).unwrap()).clone();
     let kernel = UpscaleKernel::Default;
     let request = UpscaleRequest {
         source: source.frame.clone(),
@@ -590,25 +591,17 @@ fn check_inspected_detail_selection(
     upscale.pending = None;
     upscale.ready = true;
     upscale.kernel = kernel;
-    upscale.input = source.frame.clone();
-    upscale.preparedextent = source.frame.extent.clone();
-    upscale.preparedcontent = source.frame.content.clone();
-    upscale.frame = source.frame.clone();
-    upscale.frame.source.kind = PresentationSourceKind::Upscale;
-    let scale = UpscaleImageMetadata::OUTPUT_SCALE;
-    upscale.frame.extent = upscale.preparedextent.checked_scale(scale).unwrap();
-    upscale.frame.content = upscale.preparedcontent.checked_scale(scale).unwrap();
+    let image = crate::view_model::test_support::upscale_image(&request, 2);
     let method = &mut upscale.methods[kernel as usize];
     method.available = true;
     method.completed = Some(request.clone());
-    method.frame = upscale.frame.clone();
     let derived = product_surface(
-        &upscale.frame,
+        &image.frame,
         encode_product(
             ApplicationSystem::Upscale,
-            UpscaleImageMetadata::from(&*upscale),
+            image.clone(),
         ),
-        Some(encode_product(ApplicationSystem::Explore, source)),
+        Some(encode_product(ApplicationSystem::Explore, source.clone())),
         base.frame.unwrap().presentation_revision + 2,
     );
     assert!(surface::accept_publication(derived.frame.unwrap()));
@@ -619,8 +612,9 @@ fn check_inspected_detail_selection(
 
     // Reusing the same input and output does not change the document paired
     // with the encoded image, even when the logical request has completed.
-    let explore = model.explore.snapshot.as_mut().unwrap();
+    let mut explore = source;
     explore.document.meaningidentity += 1;
+    crate::view_model::test_support::offer_explore(&explore, base.frame.unwrap().presentation_revision + 3);
     let changed = UpscaleRequest {
         document: explore.document.clone(),
         ..request
@@ -779,9 +773,7 @@ fn scenario_reset_isolates_queued_messages_geometry_and_obsolete_subscription_te
             _ => assert_eq!(controller.probes.annotation_drawn.take(), Some((5, 1))),
         }
     }
-    let snapshot = std::sync::Arc::new(crate::generated::ExploreImageMetadata::from(
-        &crate::view_model::test_support::explore_snapshot(),
-    ));
+    let snapshot = std::sync::Arc::new(crate::generated::fixture_exploreimagemetadata().unwrap());
     let draw = AtlasDraw {
         surface,
         snapshot,
@@ -1140,14 +1132,14 @@ pub(in crate::integration_control) fn check_empty_atlas_draws(
         snapshot.order.matchingcount = logical_matches;
         crate::presentation_surface::metadata::retire(frame);
         if let Some(matching) = displayed_matches {
-            let mut product = snapshot.clone();
+            let mut product = crate::generated::ExploreImageMetadata::fixture(snapshot, crate::view_model::test_support::visual_frame(crate::generated::PresentationSourceKind::Explore, frame.content_sequence));
             product.mode = crate::generated::ExploreMode::Gallery;
             product.order.matchingcount = matching;
             product.viewport.columns = 4;
             product.viewport.rowcount = 3;
             product.viewport.firstrow = 0;
             product.viewport.extent = product.frame.extent.clone();
-            crate::view_model::test_support::gallery_layout(&mut product);
+            crate::view_model::test_support::gallery_image_layout(&mut product);
             crate::presentation_surface::metadata::install_explore(frame, &product);
         }
         driver.probes.gallery_drawn = drawn;
@@ -1174,19 +1166,14 @@ fn atlas_pixel_evidence_covers_only_ready_interiors_inside_the_real_clip() {
     snapshot.viewport.rowcount = 2;
     snapshot.gallery.slots = vec![true, true, false, true];
     snapshot.order.visibleindices = vec![0, 1, 2, 3];
+    snapshot.mode = crate::generated::ExploreMode::Gallery;
+    snapshot.viewport.extent = crate::generated::VisualExtent { width: 200, height: 200 };
+    crate::view_model::test_support::gallery_layout(&mut snapshot);
+    let product = crate::view_model::test_support::gallery_image(&snapshot);
+    crate::presentation_surface::reset_test_releases();
     let mut draw = AtlasDraw {
-        surface: crate::presentation_surface::Surface {
-            high: 1,
-            low: 2,
-            width: 200,
-            height: 200,
-            frame: None,
-            crop: None,
-            display_extent: None,
-            viewer_identity: None,
-            fit_revision: 0,
-        },
-        snapshot: std::sync::Arc::new(crate::generated::ExploreImageMetadata::from(&snapshot)),
+        surface: crate::view_model::test_support::offer_explore(&product, 1),
+        snapshot: std::sync::Arc::new(product.clone()),
         bounds: Rectangle {
             x: 10.0,
             y: 20.0,
@@ -1240,9 +1227,11 @@ fn atlas_pixel_evidence_covers_only_ready_interiors_inside_the_real_clip() {
     other.dataset.identity = snapshot.dataset.identity;
     other.viewport.firstrow += 1;
     assert!(super::inspected_gallery_slot(&draw, &other).is_none());
-    other.viewport = snapshot.viewport.clone();
-    other.frame.revision += 1;
-    assert!(super::inspected_gallery_slot(&draw, &other).is_none());
+    let mut replacement = product;
+    replacement.frame.revision += 1;
+    replacement.order.visibleindices.reverse();
+    crate::view_model::test_support::offer_explore(&replacement, 2);
+    assert!(super::inspected_gallery_slot(&draw, &snapshot).is_none());
     initialize_reporting(true, true);
     let mut controller = Controller::new(
         true,

@@ -377,19 +377,19 @@ mod tests {
     fn server_decode_errors_identify_the_record_object_and_fixed_text_boundary() {
         for size in [0, 97] {
             let mut snapshot = crate::view_model::test_support::bootstrapped()
-                .upscale_snapshot
+                .annotation.snapshot
                 .unwrap();
             let annotation = crate::view_model::test_support::annotation_object(0);
-            snapshot.scene.objects = vec![annotation.clone(), annotation];
-            snapshot.scene.objects[1].name.bytes.0.fill(0);
-            snapshot.scene.objects[1].name.size = size;
+            snapshot.ui.scene.objects = vec![annotation.clone(), annotation];
+            snapshot.ui.scene.objects[1].name.bytes.0.fill(0);
+            snapshot.ui.scene.objects[1].name.size = size;
             let bootstrap = bootstrap_payload(
                 1,
                 crate::generated::SCHEMA_FINGERPRINT,
                 vec![object([
                     (
                         "system_id",
-                        Value::Unsigned(crate::generated::SYSTEM_Upscale),
+                        Value::Unsigned(crate::generated::SYSTEM_Annotation),
                     ),
                     ("value", snapshot.clone().into_application_transport_value()),
                 ])],
@@ -397,17 +397,17 @@ mod tests {
             let event = protocol_payload([
                 (
                     "system_id",
-                    Value::Unsigned(crate::generated::SYSTEM_Upscale),
+                    Value::Unsigned(crate::generated::SYSTEM_Annotation),
                 ),
                 (
                     "event_id",
-                    Value::Unsigned(crate::generated::EVENT_Upscale_UpscaleChanged),
+                    Value::Unsigned(crate::generated::EVENT_Annotation_AnnotationChanged),
                 ),
                 ("delivery", Value::Text("LatestState".into())),
                 ("state_revision", Value::Unsigned(7)),
                 (
                     "value",
-                    crate::generated::UpscaleChanged { snapshot }
+                    crate::generated::AnnotationChanged { snapshot }
                         .into_application_transport_value(),
                 ),
             ]);
@@ -418,7 +418,7 @@ mod tests {
                 for expected in [
                     kind,
                     "system_id=",
-                    "UpscaleSnapshot.scene",
+                    "AnnotationSnapshot.ui",
                     "AnnotationSceneContent.objects",
                     "[1]",
                     "AnnotationObject.name",
@@ -434,21 +434,16 @@ mod tests {
     #[test]
     fn full_scene_output_reaches_typed_server_decode_without_relaxing_input() {
         use crate::application_codec::IntoApplicationValue as _;
-        let mut snapshot = crate::view_model::test_support::explore_snapshot();
+        let mut snapshot = crate::view_model::test_support::bootstrapped().annotation.snapshot.unwrap();
         snapshot.ready = true;
-        snapshot.mode = crate::generated::ExploreMode::Detail;
-        snapshot.selectedimage = Some(0);
-        snapshot.frame = crate::view_model::test_support::visual_frame(
-            crate::generated::PresentationSourceKind::Explore,
-            1,
-        );
-        snapshot.scene.framewidth = 640;
-        snapshot.scene.frameheight = 480;
-        snapshot.scene.objects = vec![crate::view_model::test_support::annotation_object(0); 4096];
-        snapshot.scene.categories = vec![crate::generated::ClassName {
+        snapshot.revision = 1;
+        snapshot.ui.scene.framewidth = 640;
+        snapshot.ui.scene.frameheight = 480;
+        snapshot.ui.scene.objects = vec![crate::view_model::test_support::annotation_object(0); 4096];
+        snapshot.ui.scene.categories = vec![crate::generated::ClassName {
             value: "person".into(),
         }];
-        snapshot.scene.palette = vec![crate::generated::AnnotationColor {
+        snapshot.ui.scene.palette = vec![crate::generated::AnnotationColor {
             hue: 0.0,
             saturation: 1.0,
             value: 1.0,
@@ -460,7 +455,7 @@ mod tests {
             vec![object([
                 (
                     "system_id",
-                    Value::Unsigned(crate::generated::SYSTEM_Explore),
+                    Value::Unsigned(crate::generated::SYSTEM_Annotation),
                 ),
                 ("value", value.clone()),
             ])],
@@ -472,17 +467,17 @@ mod tests {
         let event = protocol_payload([
             (
                 "system_id",
-                Value::Unsigned(crate::generated::SYSTEM_Explore),
+                Value::Unsigned(crate::generated::SYSTEM_Annotation),
             ),
             (
                 "event_id",
-                Value::Unsigned(crate::generated::EVENT_Explore_ExploreChanged),
+                Value::Unsigned(crate::generated::EVENT_Annotation_AnnotationChanged),
             ),
             ("delivery", Value::Text("LatestState".into())),
             ("state_revision", Value::Unsigned(snapshot.revision)),
             (
                 "value",
-                crate::generated::ExploreChanged { snapshot }.into_application_transport_value(),
+                crate::generated::AnnotationChanged { snapshot }.into_application_transport_value(),
             ),
         ]);
         assert!(matches!(

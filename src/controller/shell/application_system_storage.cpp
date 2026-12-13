@@ -18,13 +18,13 @@
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
 namespace mmltk::controller::shell {
 SystemEventSink<ExploreSystem::event_type> make_explore_upscale_event_sink(
- ApplicationSystemStorage::EventSink& sink, UpscaleSystem& upscale, ApplicationSystemStorage::ContinuitySink continuity, std::function<void(PresentationSourceIdentity)> source) {
- return [&upscale, publisher = browser::ApplicationEventPublisher<&ApplicationSystems::explore>(sink, std::move(continuity), std::move(source))](ExploreSystem::event_type event) noexcept {
+ ApplicationSystemStorage::EventSink& sink, UpscaleSystem& upscale, ApplicationSystemStorage::ContinuitySink continuity, std::function<void(PresentationSourceIdentity)> source, browser::VisualControlDelivery* delivery) {
+ return [&upscale, publisher = browser::ApplicationEventPublisher<&ApplicationSystems::explore>(sink, std::move(continuity), std::move(source), delivery)](ExploreSystem::event_type event) noexcept {
   if (const auto* changed = std::get_if<ExploreChanged>(&event);
    changed != nullptr && changed->snapshot.ready && !changed->snapshot.busy &&
    (changed->snapshot.mode != ExploreMode::Gallery || std::ranges::all_of(changed->snapshot.gallery.slots, [](const bool ready) { return ready; })))
    upscale.Warm({changed->snapshot.dataset.image_width, changed->snapshot.dataset.image_height});
-  publisher(event);
+  publisher(std::move(event));
  };
 }
 std::unique_ptr<ExploreSystem> make_shell_explore_system(SettingsSystem& settings, const ApplicationSystemConfiguration& configuration, const mmltk::frameworks::gpu::DeviceExecution& execution,
@@ -38,14 +38,14 @@ std::unique_ptr<ExploreSystem> make_shell_explore_system(SettingsSystem& setting
   return make_native_explore_runtime_factory(visual, nproc, native)(std::move(revisions));
  }, std::move(events), diagnostics);
 }
-ApplicationSystemStorage::ApplicationSystemStorage(ApplicationSystemConfiguration configuration, EventSink events, const VisualDiagnosticSink diagnostics, ContinuitySink continuity)
+ApplicationSystemStorage::ApplicationSystemStorage(ApplicationSystemConfiguration configuration, EventSink events, const VisualDiagnosticSink diagnostics, ContinuitySink continuity, browser::VisualControlDelivery* delivery)
     : events_(std::move(events)), continuity_(std::move(continuity)) {
  const auto borrow_exact = [this](const VisualFrame& frame) { return BorrowDocument(frame); };
  const auto source_changed = [this](const PresentationSourceIdentity source) {
   if (auto* presentation = presentation_notifications_.load(std::memory_order_acquire)) presentation->SourceChanged(source);
  };
  settings_ = std::make_unique<SettingsSystem>([this, publisher = browser::ApplicationEventPublisher<&ApplicationSystems::settings>(events_, continuity_)](SettingsSystem::event_type event) noexcept {
-  publisher(event);
+  publisher(std::move(event));
   if (live_) live_->SettingsChanged();
   if (explore_) explore_->ExecutionSettingsChanged();
   if (validation_) validation_->DisplaySettingsChanged();
@@ -77,13 +77,13 @@ ApplicationSystemStorage::ApplicationSystemStorage(ApplicationSystemConfiguratio
  }, browser::ApplicationEventPublisher<&ApplicationSystems::training>(events_, continuity_), configuration.runtime_diagnostics);
  validation_ = std::make_unique<ValidationSystem>(*settings_, *dataset_, *model_, [diagnostics = configuration.runtime_diagnostics](DirectComputeConfiguration selected) {
   return std::make_unique<CudaValidationRuntime>(selected, diagnostics);
- }, browser::ApplicationEventPublisher<&ApplicationSystems::validation>(events_, continuity_, source_changed), resolve_compute_configuration, configuration.base_visual);
+ }, browser::ApplicationEventPublisher<&ApplicationSystems::validation>(events_, continuity_, source_changed, delivery), resolve_compute_configuration, configuration.base_visual);
  export_ = std::make_unique<ExportSystem>(*settings_, *dataset_, *model_, [diagnostics = configuration.runtime_diagnostics](DirectComputeConfiguration selected) {
   return std::make_unique<CudaExportRuntime>(selected, diagnostics);
  }, browser::ApplicationEventPublisher<&ApplicationSystems::export_system>(events_, continuity_), resolve_compute_configuration);
  predict_ = std::make_unique<PredictSystem>(*settings_, *dataset_, *model_, configuration.base_visual, [diagnostics = configuration.runtime_diagnostics](DirectComputeConfiguration selected) {
   return std::make_unique<CudaPredictRuntime>(selected, diagnostics);
- }, browser::ApplicationEventPublisher<&ApplicationSystems::predict>(events_, continuity_, source_changed));
+ }, browser::ApplicationEventPublisher<&ApplicationSystems::predict>(events_, continuity_, source_changed, delivery));
  mmltk::backend::imaging::upscale::ImageUpscalerExecutionCheckpoint upscale_checkpoint;
  if (diagnostics.valid()) {
   upscale_checkpoint = [diagnostics, device = configuration.output_visual.device](const auto stage) {
@@ -101,13 +101,13 @@ ApplicationSystemStorage::ApplicationSystemStorage(ApplicationSystemConfiguratio
   };
  }
  upscale_ = std::make_unique<UpscaleSystem>(configuration.output_visual, make_native_upscale_runtime_factory(configuration.output_visual, std::move(upscale_checkpoint)), borrow_exact,
-  browser::ApplicationEventPublisher<&ApplicationSystems::upscale>(events_, continuity_, source_changed), diagnostics);
- explore_ = make_shell_explore_system(*settings_, configuration, *compute.execution, make_explore_upscale_event_sink(events_, *upscale_, continuity_, source_changed), diagnostics);
- live_ = std::make_unique<LiveSystem>(configuration.base_visual, make_native_live_runtime, browser::ApplicationEventPublisher<&ApplicationSystems::live>(events_, continuity_, source_changed),
+  browser::ApplicationEventPublisher<&ApplicationSystems::upscale>(events_, continuity_, source_changed, delivery), diagnostics);
+ explore_ = make_shell_explore_system(*settings_, configuration, *compute.execution, make_explore_upscale_event_sink(events_, *upscale_, continuity_, source_changed, delivery), diagnostics);
+ live_ = std::make_unique<LiveSystem>(configuration.base_visual, make_native_live_runtime, browser::ApplicationEventPublisher<&ApplicationSystems::live>(events_, continuity_, source_changed, delivery),
   diagnostics, settings_.get(), model_.get(), std::move(configuration.live), dataset_.get());
  annotation_ = std::make_unique<AnnotationSystem>(configuration.output_visual, make_native_annotation_runtime_factory(configuration.output_visual), borrow_exact,
   [live = live_.get()](const VisualFrame& frame) { return live->BorrowHeldTrainingDocument(frame); },
-  browser::ApplicationEventPublisher<&ApplicationSystems::annotation>(events_, continuity_, source_changed), diagnostics);
+  browser::ApplicationEventPublisher<&ApplicationSystems::annotation>(events_, continuity_, source_changed, delivery), diagnostics);
  systems_.settings = settings_.get();
  systems_.file_dialog = file_dialog_.get();
  systems_.dataset = dataset_.get();

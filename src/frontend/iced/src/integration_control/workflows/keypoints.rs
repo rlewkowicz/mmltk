@@ -197,7 +197,7 @@ fn success(value: &ComputeUiState) -> bool {
     !value.active && value.terminal.outcome == ComputeOperationOutcome::Succeeded
 }
 fn annotation_current(metadata: &AnnotationImageMetadata, snapshot: &AnnotationSnapshot) -> bool {
-    metadata.frame == snapshot.frame
+    crate::presentation_surface::metadata::offered::<AnnotationImageMetadata>().is_some_and(|offered| offered.frame == metadata.frame)
         && metadata.diagnostics.as_ref().is_some_and(|rendered| {
             rendered.documentepoch == snapshot.inputdocumentepoch
                 && rendered.scenerevision == snapshot.ui.scenerevision
@@ -1021,7 +1021,7 @@ impl State {
                 if content.frame().source.kind != PresentationSourceKind::Upscale {
                     return Task::none();
                 }
-                let derived = model.upscale_snapshot.as_ref().unwrap();
+                let Some(derived) = requested.and_then(|surface| surface.frame).and_then(surface::metadata::paired::<crate::generated::UpscaleImageMetadata>) else { return Task::none(); };
                 if !schema_scene(&derived.scene) || derived.input != *content.input_frame() {
                     driver.fail("Upscale lost paired skeleton source geometry");
                     return Task::none();
@@ -1202,7 +1202,8 @@ impl State {
                 let Some((_, content)) = requested.and_then(surface::drawable_prediction) else {
                     return Task::none();
                 };
-                if content.frame() != &snapshot.frame {
+                let Some(offered) = surface::metadata::offered::<crate::generated::LiveImageMetadata>() else { return Task::none(); };
+                if content.frame() != &offered.frame {
                     return Task::none();
                 }
                 if model.live_picker_workspace() {
@@ -1225,8 +1226,8 @@ impl State {
                 };
                 if Some(&snapshot.capture.identity) != self.camera_crop_identity.as_ref()
                     || snapshot.capture.committed != expected
-                    || snapshot.frame.extent.width != expected.width
-                    || snapshot.frame.extent.height != expected.height
+                    || offered.frame.extent.width != expected.width
+                    || offered.frame.extent.height != expected.height
                 {
                     driver
                         .fail("Camera crop edit changed the session or published the wrong region");
@@ -1337,8 +1338,9 @@ impl State {
             Stage::StoppedLive(index)
                 if live.is_some_and(|value| !value.running && !value.cancellationrequested) =>
             {
-                self.retained_frame = live.map(|value| value.frame.clone());
-                self.retained_document = live.map(|value| value.document.clone());
+                let paired = surface::drawn_live().map(|(_, _, image)| image);
+                self.retained_frame = paired.as_ref().map(|image| image.frame.clone());
+                self.retained_document = paired.as_ref().map(|image| image.document.clone());
                 phase(driver, Stage::InspectTiming(index))
             }
             Stage::RetainedLive(index) => self.object_pixels(
@@ -1424,7 +1426,7 @@ impl State {
                     .and_then(surface::drawable_prediction)
                     .is_some_and(|(_, content)| {
                         content.analyzed() == Some(false)
-                            && live.is_some_and(|snapshot| content.frame() == &snapshot.frame)
+                            && surface::metadata::offered::<crate::generated::LiveImageMetadata>().is_some_and(|image| content.frame() == &image.frame)
                     }) =>
             {
                 completed(
@@ -1446,7 +1448,7 @@ impl State {
             Stage::UpscaleLive
                 if active == FeatureId::Live
                     && model.upscale_start_available()
-                    && model.viewer_base_source().map(|(frame, _)| frame)
+                    && model.viewer_base_source().as_ref().map(|(frame, _)| frame)
                         == self.retained_frame.as_ref() =>
             {
                 control(widgets, driver, "live.upscale.basic")
@@ -1460,7 +1462,7 @@ impl State {
                 let Some((_, content)) = requested.and_then(surface::drawable_prediction) else {
                     return Task::none();
                 };
-                let derived = model.upscale_snapshot.as_ref().unwrap();
+                let Some(derived) = requested.and_then(|surface| surface.frame).and_then(surface::metadata::paired::<crate::generated::UpscaleImageMetadata>) else { return Task::none(); };
                 if content.frame().source.kind != PresentationSourceKind::Upscale {
                     return Task::none();
                 }
@@ -1639,10 +1641,7 @@ impl State {
                     .predict_snapshot
                     .as_ref()
                     .map_or(0, |value| value.operation.generationfrontier);
-                self.catalog_frame = model
-                    .predict_snapshot
-                    .as_ref()
-                    .map(|value| value.frame.clone());
+                self.catalog_frame = surface::metadata::offered::<crate::generated::PredictImageMetadata>().map(|image| image.frame.clone());
                 control(widgets, driver, primary(FeatureId::Predict))
             }
             Stage::PeRunning
@@ -1652,11 +1651,12 @@ impl State {
                 }) =>
             {
                 let value = model.predict_snapshot.as_ref().unwrap();
+                let Some(offered) = surface::metadata::offered::<crate::generated::PredictImageMetadata>() else { return Task::none(); };
                 if !self.catalog_selection_current(model)
                     || value.execution.operationgeneration != value.operation.generationfrontier
                     || value.execution.admittedcapacity == 0
-                    || self.catalog_frame.as_ref() == Some(&value.frame)
-                    || value.frame.extent.width == 0
+                    || self.catalog_frame.as_ref() == Some(&offered.frame)
+                    || offered.frame.extent.width == 0
                 {
                     driver.fail(
                         "Catalog completion is not the prepared operation and new native product",
@@ -1670,10 +1670,7 @@ impl State {
                 else {
                     return Task::none();
                 };
-                if model
-                    .predict_snapshot
-                    .as_ref()
-                    .is_none_or(|value| value.frame != *content.frame())
+                if surface::metadata::offered::<crate::generated::PredictImageMetadata>().is_none_or(|image| image.frame != *content.frame())
                 {
                     return Task::none();
                 }

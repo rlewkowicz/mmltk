@@ -548,7 +548,7 @@ fn atlas_composition_samples_bound_all_three_grid_lines_at_required_columns_and_
     PIXEL_FIXTURE_ENABLED.with(|enabled| enabled.set(true));
     for columns in [4, 10] {
         for dpi in [1.0, 1.5] {
-            let mut snapshot = crate::view_model::test_support::explore_snapshot();
+            let mut snapshot = crate::generated::fixture_exploreimagemetadata().unwrap();
             snapshot.viewport.columns = columns;
             snapshot.viewport.rowcount = columns;
             snapshot.gallery.layout.columns = columns;
@@ -572,9 +572,7 @@ fn atlas_composition_samples_bound_all_three_grid_lines_at_required_columns_and_
             let bounds = Rectangle::new(iced::Point::ORIGIN, iced::Size::new(width, width));
             let draw = AtlasDraw {
                 surface,
-                snapshot: std::sync::Arc::new(crate::generated::ExploreImageMetadata::from(
-                    &snapshot,
-                )),
+                snapshot: std::sync::Arc::new(snapshot.clone()),
                 bounds,
                 image: bounds,
                 clip: bounds,

@@ -103,22 +103,27 @@ struct PredictionSourceInspection final {
 };
 MMLTK_REFLECT_FIELDS(PredictionSourceQuery)
 MMLTK_REFLECT_FIELDS(PredictionSourceInspection)
-struct PredictSnapshot final {
+namespace control {
+struct PredictSnapshot {
+ std::uint64_t preview_status_revision = 0U;
  PredictionSourceInspection inspection{};
- std::uint64_t content_identity = 0U;
  std::uint64_t revision = 0U;
- // CLEANUP-IGNORE: Predict composes compute facts with its private visual frame in one canonical snapshot.
  contracts::ComputeUiState operation{};
  mmltk::backend::models::rfdetr::ExecutionFacts execution{};
  std::optional<backend::models::rfdetr::DeploymentArtifactFact> deployment;
  bool paused = false;
  bool video = false;
+};
+MMLTK_REFLECT_FIELDS(PredictSnapshot)
+}  // namespace control
+struct PredictSnapshot final : control::PredictSnapshot {
+ using control_type = control::PredictSnapshot;
+ std::uint64_t content_identity = 0U;
  VisualFrame frame{};
  VisualDocumentFacts document{};
  MMLTK_MAX_ITEMS(contracts::kAnnotationObjectCapacity) std::vector<VisualObjectLabel> labels {};
  std::int64_t image_id = 0;
  contracts::PredictionRunPreview preview{};
- // CLEANUP-IGNORE: PredictSnapshot is a distinct reflected boundary type.
 };
 // Scalar observation excludes immutable image labels and metadata.
 struct PredictProgressState final {
@@ -132,10 +137,10 @@ struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Tra
  PredictProgressState snapshot{};
 };
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] PredictChanged final {
- PredictSnapshot snapshot{};
+ control::PredictSnapshot snapshot{};
 };
 struct[[= contracts::reflection::Event{contracts::reflection::EventDelivery::Critical}]] PredictFailed final {
- PredictSnapshot snapshot{};
+ control::PredictSnapshot snapshot{};
  // CLEANUP-IGNORE: Predict failure fields and source registration have independent canonical domain identities.
  MMLTK_MAX_BYTES(kVisualFailureByteCapacity) std::string detail;
  // CLEANUP-IGNORE: Predict direct input and source declarations are not a duplicate input or rendering implementation.
@@ -148,7 +153,7 @@ public:
   // Logical progress does not invalidate committed pixels or metadata.
   mmltk::frameworks::reflection::member_path<&PredictSnapshot::frame, &VisualFrame::revision>, PredictImageMetadata>;
  using progress_type = PredictProgressState;
- using event_type = std::variant<PredictProgress, PredictChanged, PredictFailed>;
+ using event_type = std::variant<PredictProgress, PredictChanged, PredictFailed, VisualSourceChanged>;
  PredictSystem(SettingsSystem&, DatasetSystem&, ModelSystem&, VisualDeviceSettings, PredictRuntimeFactory, SystemEventSink<event_type> = {}, DirectComputeResolver = resolve_compute_configuration);
  ~PredictSystem();
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] PredictSnapshot Inspect(PredictionSourceQuery);

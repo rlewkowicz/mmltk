@@ -534,14 +534,14 @@ impl State {
                         return Task::none();
                     };
                     if snapshot.inputdocumentepoch <= *baseline
-                        || snapshot.frame != image.metadata.frame
+                        || surface::metadata::offered::<crate::generated::AnnotationImageMetadata>().is_none_or(|offered| offered.frame != image.metadata.frame)
                         || drawn.frame != Some(draw)
                     {
                         return Task::none();
                     }
                     if Some(open) != self.expected_open.as_ref()
                         || open.crop != open.source.content
-                        || snapshot.frame.extent != open.target
+                        || image.metadata.frame.extent != open.target
                     {
                         driver.fail(
                             "Screen annotation opened a different source frame, crop or extent",
@@ -550,7 +550,7 @@ impl State {
                     }
                     (
                         self.live_frame.as_ref().unwrap().revision,
-                        snapshot.frame.revision,
+                        image.metadata.frame.revision,
                         analysis,
                     )
                 } else {
@@ -1144,7 +1144,7 @@ impl State {
             ),
             Stage::Receiver(check) if active == FeatureId::Live => {
                 if check == Check::Upscale {
-                    if model.viewer_base_source().map(|(f, _)| f) != self.live_frame.as_ref() {
+                    if model.viewer_base_source().as_ref().map(|(f, _)| f) != self.live_frame.as_ref() {
                         return Task::none();
                     }
                     control(widgets, driver, "live.upscale.basic")

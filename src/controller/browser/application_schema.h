@@ -90,13 +90,23 @@ struct ApplicationSettingsDefaultFact final {
  std::string_view path{};
  std::uint64_t stable_id = 0U;
 };
+template <class T, class = void>
+struct ApplicationLogicalResult { using type = T; };
+template <class T>
+struct ApplicationLogicalResult<T, std::void_t<typename T::control_type>> {
+ using type = typename T::control_type;
+ static_assert(std::derived_from<T, type>);
+};
+template <class T>
+using ApplicationLogicalResultT = typename ApplicationLogicalResult<T>::type;
 template <class>
 struct SystemMethodSignature;
 #define MMLTK_SYSTEM_METHOD_SIGNATURE(Qualifiers)                            \
  template <class Result, class Owner>                                        \
  struct SystemMethodSignature<Result (Owner::*)() Qualifiers> final {        \
   using owner_type = Owner;                                                  \
-  using result_type = Result;                                                \
+  using native_result_type = Result;                                         \
+  using result_type = ApplicationLogicalResultT<Result>;                     \
   using request_type = void;                                                 \
   static constexpr bool has_request = false;                                 \
   static constexpr bool request_by_value = true;                             \
@@ -105,7 +115,8 @@ struct SystemMethodSignature;
  template <class Result, class Owner, class Request>                         \
  struct SystemMethodSignature<Result (Owner::*)(Request) Qualifiers> final { \
   using owner_type = Owner;                                                  \
-  using result_type = Result;                                                \
+  using native_result_type = Result;                                         \
+  using result_type = ApplicationLogicalResultT<Result>;                     \
   using request_type = std::remove_cvref_t<Request>;                         \
   static constexpr bool has_request = true;                                  \
   static constexpr bool request_by_value = !std::is_reference_v<Request>;    \
@@ -1184,7 +1195,7 @@ struct ApplicationSchema final {
     using Projection = typename System::visual_source;
     using Signature = SystemMethodSignature<decltype(&[:Snapshot:])>;
     static_assert(Projection::valid(), "malformed visual producer descriptor");
-    static_assert(std::same_as<typename Projection::snapshot_type, typename Signature::result_type>, "visual projection must name the system snapshot");
+    static_assert(std::same_as<typename Projection::snapshot_type, typename Signature::native_result_type>, "visual projection must name the system snapshot");
     static_assert(requires(const System& system) {
      { system.BorrowFrame() } -> std::same_as<mmltk::frameworks::gpu::BorrowedImageProductReadView>;
      { system.BorrowWorkspace() } -> std::same_as<mmltk::frameworks::gpu::BorrowedImageWorkspace>;
@@ -1460,12 +1471,7 @@ template <class Composition>
   }
   sink.append_number(Cell::stable_id);
   sink.append(mmltk::frameworks::reflection::enum_name(Projection::kind));
-  Projection::relation::VisitMembers([&]<class Entry>() {
-   constexpr auto source = mmltk::frameworks::reflection::reflected_member_path<typename Projection::snapshot_type, Entry::source>();
-   constexpr auto destination = mmltk::frameworks::reflection::reflected_member_path<VisualSourceObservation, Entry::destination>();
-   sink.append(source.view());
-   sink.append(destination.view());
-  });
+  sink.append_number(Projection::identity.instance);
  });
  sink.append("visual-clean-content-relation");
  VisualCleanContentRelation::VisitMembers([&]<class Entry>() {

@@ -29,11 +29,11 @@ impl ApplicationModel {
         // Replies from the departed peer are retired with their correlations.
         // A cancelled preparation cannot wait for one to arrive after reconnect.
         self.workflow.pending_start = None;
+        self.waiting_live_telemetry = None;
         self.explore.reset_transport();
-        self.requested_upscale = None;
         self.sent_upscale = None;
         self.dialog_context = None;
-        self.presentation_model = presentation::PresentationModel::default();
+        self.presentation_model.clear_sent();
     }
 
     pub fn install_bootstrap(
@@ -57,6 +57,8 @@ impl ApplicationModel {
             settled_replies: self.settled_replies.clone(),
             notices: self.notices.clone(),
             annotation: self.annotation.bootstrap_baseline(),
+            presentation_model: self.presentation_model.clone(),
+            requested_upscale: self.requested_upscale.clone(),
             connection: ConnectionState::AwaitingBootstrap,
             ..Self::default()
         };
@@ -80,7 +82,7 @@ impl ApplicationModel {
         &mut self,
         correlation: u64,
         result: Result<ApplicationReply, ApplicationError>,
-    ) -> Option<VisualFrame> {
+    ) -> Option<PresentationSourceIdentity> {
         let Some(context) = self
             .pending
             .get(&correlation)
@@ -162,7 +164,7 @@ impl ApplicationModel {
         refresh
     }
 
-    pub fn reduce_event(&mut self, event: ApplicationEvent) -> Option<VisualFrame> {
+    pub fn reduce_event(&mut self, event: ApplicationEvent) -> Option<PresentationSourceIdentity> {
         crate::generated::dispatch_application_event::<_, UiError>(self, event);
         self.presentation_refresh()
     }
@@ -307,48 +309,22 @@ impl ApplicationModel {
         snapshot: crate::generated::ExploreSnapshot,
         _allow_clean_hydration: bool,
     ) -> Result<Observation, UiError> {
-        let dataset_changed = self
-            .explore
-            .snapshot
-            .as_ref()
-            .is_some_and(|previous| previous.dataset.identity != snapshot.dataset.identity);
-        let same_image = self
-            .explore
-            .snapshot
-            .as_ref()
-            .is_some_and(|previous| previous.selectedimage == snapshot.selectedimage);
+        let selection_changed = self.explore.snapshot.as_ref().is_some_and(|previous| {
+            previous.dataset.identity != snapshot.dataset.identity || previous.selectedimage != snapshot.selectedimage
+        });
         let observation = merge_explore_snapshot(&mut self.explore.snapshot, snapshot)?;
         self.observe_explore();
         if observation == Observation::Installed {
             let snapshot = self.explore.snapshot.as_ref().expect("installed snapshot");
-            if let Some(request) = self
-                .requested_upscale
-                .as_mut()
-                .filter(|request| request.source.source.kind == PresentationSourceKind::Explore)
-            {
-                if !dataset_changed
-                    && same_image
-                    && snapshot.mode == crate::generated::ExploreMode::Detail
-                {
-                    request.source = snapshot.frame.clone();
-                    request.document = snapshot.document.clone();
-                } else {
-                    self.requested_upscale = None;
-                    self.sent_upscale = None;
-                    if self.presentation_model.foreground() == Some(PresentationSourceKind::Upscale)
-                    {
-                        self.set_foreground_visual(Some(PresentationSourceKind::Explore));
-                    }
+            self.presentation_model.reconcile_explore_annotation(snapshot);
+            if self.requested_upscale.as_ref().is_some_and(|request| request.source.source.kind == PresentationSourceKind::Explore)
+                && (selection_changed || snapshot.mode != crate::generated::ExploreMode::Detail) {
+                self.requested_upscale = None;
+                self.sent_upscale = None;
+                if self.presentation_model.foreground() == Some(PresentationSourceKind::Upscale) {
+                    self.set_foreground_visual(Some(PresentationSourceKind::Explore));
                 }
             }
-        }
-        if observation == Observation::Installed
-            && self.requested_upscale.as_ref().is_some_and(|request| {
-                request.source.source.kind == PresentationSourceKind::Explore
-            })
-            && self.current_upscale().is_none()
-        {
-            self.set_foreground_visual(Some(PresentationSourceKind::Explore));
         }
         Ok(observation)
     }
@@ -698,12 +674,6 @@ pub(super) fn merge_predict_snapshot(
             Err(UiError::protocol("inconsistent Predict snapshot revision"))
         };
     }
-    if incoming.frame.revision < installed.frame.revision {
-        return Ok(Observation::Stale);
-    }
-    if incoming.frame.revision == installed.frame.revision && incoming.frame != installed.frame {
-        return Err(UiError::protocol("inconsistent Predict frame revision"));
-    }
     let mut operation = installed.operation.clone();
     if merge_compute_state(&mut operation, incoming.operation.clone())? == Observation::Stale {
         return Ok(Observation::Stale);
@@ -718,33 +688,6 @@ pub(super) fn merge_predict_snapshot(
     *full_progress = Some(full);
     *installed = incoming;
     Ok(Observation::Installed)
-}
-
-#[cfg(test)]
-pub(crate) fn invalid_visual_frame() -> VisualFrame {
-    VisualFrame {
-        source: PresentationSourceIdentity {
-            kind: PresentationSourceKind::None,
-            instance: 0,
-        },
-        extent: VisualExtent {
-            width: 0,
-            height: 0,
-        },
-        revision: 0,
-        cleanrevision: 0,
-        resizemode: None,
-        sourceextent: crate::generated::VisualExtent {
-            width: 0,
-            height: 0,
-        },
-        content: crate::generated::VisualRegion {
-            x: 0,
-            y: 0,
-            width: 0,
-            height: 0,
-        },
-    }
 }
 
 const fn compute_outcome_is_final(outcome: ComputeOperationOutcome) -> bool {
@@ -1406,16 +1349,12 @@ mod tests {
         incoming.busy = !incoming.busy;
         incoming.selectedimage = Some(7);
         incoming.order.visibleindices.push(7);
-        incoming.labels.push(crate::generated::ExploreLabel {
-            box_: annotation_object(2).box_,
-            category: 2,
-            compiledindex: 7,
-        });
+        incoming.gallery.slots.push(true);
         fields.clear();
         installed.visit_differing_fields(&incoming, |field| fields.push(field));
         assert_eq!(
             fields,
-            ["busy", "renderpending", "order", "selectedimage", "labels"]
+            ["busy", "renderpending", "order", "gallery", "selectedimage"]
         );
         assert!(merge_explore_snapshot(&mut target, incoming).is_err());
         assert_eq!(target.as_ref(), Some(&installed));

@@ -129,7 +129,7 @@ public:
  }
  void DiscardOutput() noexcept override { std::move(lease_).Complete(); }
  bool EnqueueCapture(const mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, const std::uintptr_t stream_value, media::LiveCompositeOutputLease& read,
-  media::LiveAnalysisProduct& analysis, const std::stop_token stop) override {
+  media::LiveAnalysisProduct& analysis, const std::stop_token stop, bool semantic_already_transparent) override {
   if (stop.stop_requested()) {
    std::move(lease_).Complete();
    return false;
@@ -138,13 +138,13 @@ public:
   const auto source = lease_.view();
   if (source.width != target.descriptor.width || source.height != target.descriptor.height) throw std::runtime_error("Live composite extent changed unexpectedly");
   read = std::move(lease_);
-  const auto status = detail::copy_live_receiver_frame(target, semantic, read, analysis, stream_value, detail::native_live_receiver_copy_operations());
+  const auto status = detail::copy_live_receiver_frame(target, semantic, read, analysis, stream_value, detail::native_live_receiver_copy_operations(), semantic_already_transparent);
   if (status == cudaErrorMemoryAllocation) throw std::bad_alloc{};
   gpu::ensure_cuda_ok(status, "copy Live composite receiver");
   return true;
  }
- void RenderAnalysis(gpu::ImagePlaneView semantic, std::uintptr_t stream, const media::LiveAnalysisProduct& product, media::LiveDisplaySettings display) override {
-  skeleton_.Draw(semantic, stream, product, display);
+ bool RenderAnalysis(gpu::ImagePlaneView semantic, std::uintptr_t stream, const media::LiveAnalysisProduct& product, media::LiveDisplaySettings display) override {
+  return skeleton_.Draw(semantic, stream, product, display);
  }
  Release ReleaseReceiverResources() noexcept override {
   const bool held_released = held_.Close();

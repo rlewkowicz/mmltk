@@ -13,5 +13,5 @@ struct LiveReceiverCopyOperations final {
 };
 [[nodiscard]] LiveReceiverCopyOperations native_live_receiver_copy_operations() noexcept;
 [[nodiscard]] cudaError_t copy_live_receiver_frame(mmltk::frameworks::gpu::ImagePlaneView clean, mmltk::frameworks::gpu::ImagePlaneView semantic,
- mmltk::backend::media::live::LiveCompositeOutputLease const&, mmltk::backend::media::live::LiveAnalysisProduct&, std::uintptr_t stream, const LiveReceiverCopyOperations&) noexcept;
+ mmltk::backend::media::live::LiveCompositeOutputLease const&, mmltk::backend::media::live::LiveAnalysisProduct&, std::uintptr_t stream, const LiveReceiverCopyOperations&, bool semantic_already_transparent) noexcept;
 }  // namespace mmltk::controller::detail

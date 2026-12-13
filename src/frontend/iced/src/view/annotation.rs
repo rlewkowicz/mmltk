@@ -152,7 +152,7 @@ impl Component {
                     &edit,
                     crate::view::shared::image_assist::Message::ClickTool(_)
                 ) {
-                    self.canvas.cancel(application);
+                    self.canvas.cancel();
                 }
                 return Ok(self.review.edit(s, edit));
             }
@@ -206,7 +206,7 @@ impl Component {
                 return Ok(None);
             }
             Message::CancelRequested => {
-                self.canvas.cancel(application);
+                self.canvas.cancel();
                 return Ok(None);
             }
             Message::Review(ReviewAction::Assist(r)) => {
@@ -306,23 +306,16 @@ impl Component {
                 "Annotation source",
                 "Open an image from Explore, or continue editing the transferred image.",
                 text(
-                    model
-                        .explore
-                        .snapshot
-                        .as_ref()
-                        .filter(|snapshot| {
-                            snapshot.mode == crate::generated::ExploreMode::Detail
-                                && snapshot.selectedimage.is_some()
-                        })
+                    model.selected_detail_source()
                         .map_or_else(
                             || "Explore detail source unavailable".to_owned(),
-                            |snapshot| format!(
+                            |source| format!(
                                 "{:?} {} · frame {} · {} × {}",
-                                snapshot.frame.source.kind,
-                                snapshot.frame.source.instance,
-                                snapshot.frame.revision,
-                                snapshot.frame.extent.width,
-                                snapshot.frame.extent.height
+                                source.source.source.kind,
+                                source.source.source.instance,
+                                source.source.revision,
+                                source.source.extent.width,
+                                source.source.extent.height
                             ),
                         )
                 ),
@@ -356,24 +349,17 @@ impl Component {
         ]
         .spacing(crate::view::workflow::SECTION_SPACING)
         .into();
-        let review_frame = model
-            .annotation
-            .snapshot
-            .as_ref()
-            .filter(|s| {
-                s.trainingsource.is_some()
-                    && self.review.tool != crate::view::shared::image_assist::ClickTool::Navigate
-            })
-            .map(|s| s.frame.clone());
+        let assist_selected = model.annotation.snapshot.as_ref().is_some_and(|s| s.trainingsource.is_some()
+            && self.review.tool != crate::view::shared::image_assist::ClickTool::Navigate);
+        let review_frame = assist_selected.then(|| crate::presentation_surface::drawn_annotation(None)).flatten();
         let workspace: Element<'a, Message> = canvas::view(
             surface,
             self.canvas.binding(
-                model,
                 settings.draft.as_ref().map_or_else(
                     || crate::generated::default_uiannotationbrushradius().unwrap(),
                     |draft| draft.ui.annotationbrushradius,
                 ) as u16,
-                review_frame.is_some(),
+                assist_selected,
             ),
             review_frame,
             self.keyboard_canvas.clone(),
@@ -444,10 +430,7 @@ mod tests {
         annotation.uirevision = 1;
         annotation.inputdocumentepoch = 1;
         annotation.ui.documentrevision = 1;
-        annotation.frame = crate::view_model::test_support::visual_frame(
-            crate::generated::PresentationSourceKind::Annotation,
-            1,
-        );
+        crate::view_model::test_support::annotation_offer(annotation, 1);
         model
     }
 

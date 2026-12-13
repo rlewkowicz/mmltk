@@ -51,12 +51,13 @@ CaptureWorkerPlacement::CaptureWorkerPlacement(CaptureWorkerRole role, int node,
  auto& state=*state_;
  auto& request_=state.request;
  const char* endpoint = std::getenv(capture_endpoint_variable);
- sockaddr_un address{.sun_family = AF_UNIX};
+ sockaddr_un address{};
+ address.sun_family = AF_UNIX;
  if (!endpoint || !*endpoint || std::strlen(endpoint)>=sizeof(address.sun_path)-1) throw std::runtime_error("capture requires its run supervisor");
  const auto length = std::strlen(endpoint);
  std::memcpy(address.sun_path + 1, endpoint, length);
  io::ScopedFd socket(::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
- if (socket.get()<0 || ::connect(socket.get(),reinterpret_cast<sockaddr*>(&address),offsetof(sockaddr_un,sun_path)+1+length)!=0) throw std::system_error(errno,std::generic_category(),"connect capture supervisor");
+ if (socket.get()<0 || ::connect(socket.get(),reinterpret_cast<sockaddr*>(&address),static_cast<socklen_t>(offsetof(sockaddr_un,sun_path)+1+length))!=0) throw std::system_error(errno,std::generic_category(),"connect capture supervisor");
  struct stat device{};
  if (::fstat(camera,&device)!=0) throw std::system_error(errno,std::generic_category(),"identify capture device");
  if (!S_ISCHR(device.st_mode) || pci.empty() || pci.size()>=request_.gpu_pci.size()) throw std::invalid_argument("capture requires an opened camera and selected PCI GPU");

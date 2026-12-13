@@ -10,6 +10,7 @@ class ExploreAcceptanceGate;
 class PresentationAcceptanceGate;
 }  // namespace mmltk::controller
 namespace mmltk::controller::browser {
+class VisualControlDelivery;
 class ApplicationBrowserHost final {
 public:
  ApplicationBrowserHost(mmltk::frameworks::transport::BrowserServer&, services::RuntimeDiagnosticTarget = {});
@@ -18,6 +19,7 @@ public:
  [[nodiscard]] bool install(ApplicationSystems&) noexcept;
  void install_integration(std::shared_ptr<ExploreAcceptanceGate>, std::shared_ptr<PresentationAcceptanceGate> = {});
  [[nodiscard]] mmltk::frameworks::transport::BrowserServer::Callbacks callbacks() const noexcept;
+ [[nodiscard]] VisualControlDelivery& visual_events() noexcept;
  void publish(SystemEvent) noexcept;
  void continuity_lost() noexcept;
  void close_admission() noexcept;

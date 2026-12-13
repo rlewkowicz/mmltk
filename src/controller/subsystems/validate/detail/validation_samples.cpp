@@ -386,6 +386,7 @@ public:
      if (attempt != request_revision_) return;
      displayed_ = std::move(drawing);
      image_ = std::move(image);
+     sample_selection_revision_ = attempt;
      dirty_ = false;
      if (current_ && settled_success_ && !image_.detail && requested_.atlas == current_ && displayed_->clean_revision == current_->clean_revision) {
       current_.reset();
@@ -477,6 +478,7 @@ public:
  std::uint64_t content_frontier_ = 0U, clean_frontier_ = 0U;
  PredictionPreviewComposition preparation_;
  std::uint64_t request_revision_ = 0U;
+ std::uint64_t sample_selection_revision_ = 0U;
  unsigned attempts_remaining_ = 0U;
  bool dirty_ = false, render_requested_ = false, settled_success_ = false;
  VisualRuntimeOwner worker_;
@@ -514,6 +516,7 @@ void ValidationSamples::SetOverlays(ValidationOverlays overlays) { impl_->SetOve
 ValidationSnapshot ValidationSamples::snapshot() const {
  std::scoped_lock lock(impl_->mutex_);
  ValidationSnapshot result;
+ result.sample_selection_revision = impl_->sample_selection_revision_;
  result.frame = impl_->image_.frame;
  result.content_identity = impl_->image_.content_identity;
  result.detail = impl_->image_.detail;

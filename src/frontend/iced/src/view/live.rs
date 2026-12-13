@@ -893,7 +893,8 @@ impl Component {
         });
         let picker =
             preview.and_then(|(surface, capture)| Some((surface, capture, self.editor.as_ref()?)));
-        let picker_workspace = model.live_picker_workspace();
+        let picker_workspace = paired.as_ref().and_then(|(_, content)| content.live_metadata())
+            .map_or_else(|| model.live_picker_workspace(), |image| image.capture.preview);
         let draw = model.live_draw();
         let controls = model.live_controls();
         let native_binding = if self.panel == Panel::Regions {
@@ -917,7 +918,7 @@ impl Component {
                     control_id: crop_editor::PREVIEW_ID,
                 },
                 presentation_surface::labels::Source::Hidden,
-                capture.is_some(),
+                paired.is_some(),
             );
             let content = match picker {
                 Some((surface, capture, editor)) => iced::widget::stack![
@@ -2009,7 +2010,7 @@ mod tests {
         state.hold = LiveHoldPhase::Held;
         state.heldselection = 7;
         let click = LiveAssistClick {
-            frame: state.frame.clone(),
+            frame: crate::view_model::test_support::visual_frame(PresentationSourceKind::Live, 1),
             layer: layer.id.clone(),
             policyversion: 1,
             editrevision: 1,
@@ -2576,7 +2577,7 @@ mod tests {
                 region.binding = binding.clone();
                 region.area = area.clone();
                 installed.policy.regions.push(region);
-                state.frame = first.frame.clone();
+
                 model.live_snapshot = Some(state.clone());
                 let first_read = draw_live_image(&mut model, &first, 1);
 
@@ -2614,7 +2615,7 @@ mod tests {
                     state.capture.identity.session += 1;
                 }
                 let later = live_image(&state, 6, false);
-                state.frame = later.frame.clone();
+
                 model.live_snapshot = Some(state);
                 let later_read = draw_live_image(&mut model, &later, 2);
                 ui.click_reply(93, None);
@@ -2679,7 +2680,7 @@ mod tests {
         state.capture.mode = LiveCaptureMode::Processing;
         state.assistpending = true;
         let image = live_image(&state, 5, false);
-        state.frame = image.frame.clone();
+
         model.live_snapshot = Some(state);
         let _read = draw_live_image(&mut model, &image, 1);
         let binding = image.capture.spatial_binding();
@@ -2741,7 +2742,7 @@ mod tests {
         let mut state = screen_editing();
         state.capture.mode = LiveCaptureMode::Processing;
         let image = live_image(&state, 5, false);
-        state.frame = image.frame.clone();
+
         model.live_snapshot = Some(state);
         let read = draw_live_image(&mut model, &image, 1);
         let displayed = model.live_draw().unwrap().surface;
@@ -2951,7 +2952,7 @@ mod tests {
         let mut state = screen_editing();
         state.capture.mode = LiveCaptureMode::Processing;
         let first = live_image(&state, 5, false);
-        state.frame = first.frame.clone();
+
         model.live_snapshot = Some(state.clone());
         let first_read = draw_live_image(&mut model, &first, 1);
         let native = model.live_draw().unwrap().surface;
@@ -2974,7 +2975,7 @@ mod tests {
         assert!(page.pointer(&model, native, press(), 0.0).is_some());
         let mut later = live_image(&state, 6, false);
         later.analyzed = true;
-        state.frame = later.frame.clone();
+
         model.live_snapshot = Some(state.clone());
         let later_read = draw_live_image(&mut model, &later, 2);
         let current = model.live_draw().unwrap().surface;
@@ -3153,7 +3154,7 @@ mod tests {
                 changed.capture.committed.x += 1;
             }
             let image = live_image(&changed, 7 + index as u64, false);
-            changed.frame = image.frame.clone();
+
             model.live_snapshot = Some(changed);
             let other_read = draw_live_image(&mut model, &image, 4 + index as u64 * 2);
             let other = model.live_draw().unwrap().surface;
@@ -4845,7 +4846,7 @@ mod tests {
         let mut state = screen_editing();
         state.capture.mode = LiveCaptureMode::Processing;
         let preview_image = live_image(&state, 7, true);
-        state.frame = preview_image.frame.clone();
+
         let preview = live_surface(&preview_image, 1);
         let frame = preview.frame.unwrap();
         assert!(presentation_surface::accept_publication(frame));
@@ -4874,7 +4875,7 @@ mod tests {
         drop(preview_read);
 
         let crop = live_image(&state, 8, false);
-        state.frame = crop.frame.clone();
+
         model.live_snapshot = Some(state.clone());
         component.sync(&model);
         let previous = live_surface(&crop, 2);

@@ -65,8 +65,8 @@ child:
 
   async UncapturedError(RawId aDeviceId, GPUErrorFilter type, nsCString message);
   async DeviceLost(RawId aDeviceId, GPUDeviceLostReason reason, nsCString message);
-  async ExternalTextureImportReady(RawId aDeviceId, uint64_t aSurfaceIdHigh,
-                                   uint64_t aSurfaceIdLow);
+  async ExternalTextureArenaChanged(RawId aDeviceId, uint64_t aSurfaceIdHigh,
+                                   uint64_t aSurfaceIdLow, uint64_t aSourceSession, uint64_t aThroughRevision, bool aRetiring);
   async ExternalTextureFrame(RawId aDeviceId, uint64_t aSurfaceIdHigh,
                              uint64_t aSurfaceIdLow, uint64_t aLayer,
                              uint32_t aSlot,

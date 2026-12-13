@@ -317,6 +317,7 @@ struct PredictReaderComposition final {
 class PredictReaderWriter final : public PresentationNativeWriter {
 public:
  explicit PredictReaderWriter(std::function<void()> pumped = {}) : pumped_(std::move(pumped)) {}
+ void WithdrawDisplay(PresentationSourceIdentity, std::optional<std::uint64_t>, bool retire_arenas) override { if (retire_arenas) pending_.reset(); }
  void Submit(PresentationSubmittedSource submitted, const VisualSourceReader& reader) override {
   auto pixels = reader.borrow();
   if (!visual_product_matches_frame(submitted.observation.frame, pixels) || !reader.image_metadata(submitted.observation.frame))
@@ -388,7 +389,7 @@ TEST_CASE("Predict materialized routing keeps one producer across input changes 
  }, [&](PredictSystem::event_type event) {
   if (auto* presentation = route.load()) presentation->SourceChanged({PresentationSourceKind::Predict, 1U});
   std::visit([&](const auto& value) {
-   if (!value.snapshot.operation.active) {
+   if constexpr (requires { value.snapshot.operation; }) if (!value.snapshot.operation.active) {
     std::scoped_lock lock(mutex);
     terminal_generation = std::max(terminal_generation, value.snapshot.operation.generation_frontier);
     changed.notify_all();
@@ -560,8 +561,8 @@ TEST_CASE("export and predict wrappers share Busy Stop and failure isolation", "
   const bool fail = constructions++ == 0U;
   return std::make_unique<FakePredictRuntime>(PredictionScenario{.compute = {.gate = predict_gate, .fail = fail}, .predictions = predictions});
  }, [&](PredictSystem::event_type event) {
-  if (const auto* changed = std::get_if<PredictChanged>(&event); changed && changed->snapshot.frame.valid() && !frame_seen.exchange(true)) prediction_frame.set_value();
-  const auto terminal = std::visit([](const auto& value) { return value.snapshot.operation.terminal.outcome; }, event);
+  if (std::holds_alternative<VisualSourceChanged>(event) && predict.ObserveSource().valid() && !frame_seen.exchange(true)) prediction_frame.set_value();
+  const auto terminal = std::visit([](const auto& value) { if constexpr (requires { value.snapshot.operation; }) return value.snapshot.operation.terminal.outcome; else return contracts::ComputeOperationOutcome{}; }, event);
   if (std::holds_alternative<PredictFailed>(event))
    predict_failed.set_value(std::move(event));
   else if (terminal == contracts::ComputeOperationOutcome::Succeeded && predict_terminals.fetch_add(1U) == 0U)

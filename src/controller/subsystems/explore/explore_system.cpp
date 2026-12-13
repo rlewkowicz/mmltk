@@ -583,8 +583,9 @@ public:
  [[nodiscard]] VisualSourceObservation ObserveSource() const {
   std::scoped_lock lock(mutex_);
   const auto& retained = state_.mode == ExploreMode::Gallery ? retained_gallery_ : retained_detail_;
-  if (!state_.ready || !retained.metadata || retained.frame != state_.frame) return {};
-  return {retained.frame, retained.observation_revision};
+  if (!state_.ready || !retained.metadata || retained.frame != state_.frame)
+   return {.withdrawn_through = withdrawn_through_};
+  return {.frame = retained.frame, .snapshot_revision = retained.observation_revision, .withdrawn_through = withdrawn_through_};
  }
  [[nodiscard]] std::optional<ExploreImageMetadata> ImageSnapshot(const VisualFrame& frame) const {
   std::scoped_lock lock(mutex_);
@@ -702,14 +703,18 @@ private:
    export_wake_.notify_all();
   });
  }
+ void WithdrawCommittedProductsLocked() {
+  withdrawn_through_ = committed_product_revision_;
+  retained_gallery_ = {};
+  retained_detail_ = {};
+  retained_runtime_ = nullptr;
+ }
  void ReleaseProductsLocked() {
   active_gallery_generation_ = 0U;
   desired_.reset();
   pending_discrete_.reset();
   reserved_output_ = {};
-  retained_gallery_ = {};
-  retained_detail_ = {};
-  retained_runtime_ = nullptr;
+  WithdrawCommittedProductsLocked();
   configured_algorithm_ = nullptr;
   document_.reset();
   committed_source_.clear();
@@ -1053,6 +1058,7 @@ private:
    auto& retained = settled.mode == ExploreMode::Gallery ? retained_gallery_ : retained_detail_;
    retained.output = std::move(product.retained);
    retained.frame = product.frame;
+   committed_product_revision_ = std::max(committed_product_revision_, product.frame.revision);
    retained.gallery = std::move(product.gallery);
    retained.InstallMetadata(std::move(metadata), settled.revision);
    install();
@@ -1687,9 +1693,7 @@ private:
   const bool retain_product = retained.ready && retained.frame.valid() && visual_product_matches_frame(retained.frame, worker_.Borrow());
   if (!retain_product) {
    std::scoped_lock lock(mutex_);
-   retained_gallery_ = {};
-   retained_detail_ = {};
-   retained_runtime_ = nullptr;
+   WithdrawCommittedProductsLocked();
   }
   // Releasing the last domain product can complete healthy retirement.
   // Establish admission before publishing the failure that permits reopen.
@@ -1756,6 +1760,10 @@ private:
  std::mutex open_finalization_mutex_;
  mutable std::mutex mutex_;
  ExploreSnapshot state_;
+ // The runtime owner's product revision sequence spans every Load/Unload.
+ // Cached gallery/detail reselection may return an older issued revision.
+ std::uint64_t committed_product_revision_ = 0U;
+ std::uint64_t withdrawn_through_ = 0U;
  ExploreScrollDirection scroll_direction_ = ExploreScrollDirection::Forward;
  std::shared_ptr<DesiredRequest> desired_;
  std::uint64_t desired_work_sequence_ = 0U;

@@ -13,6 +13,7 @@ pub(super) struct Controller {
     // Last completion-associated allocation. An advertised growth allocation
     // is not evidence that the incumbent's delayed receipt is obsolete.
     incumbent: Option<Surface>,
+    withdrawn: [Option<crate::presentation_surface::Withdrawal>; crate::generated::PRESENTATION_SOURCE_KIND_VALUES.len()],
     pending: Option<Surface>,
     pending_rejected: bool,
     retained: Option<Surface>,
@@ -37,26 +38,18 @@ struct GalleryIdentity {
 impl GalleryIdentity {
     // Detail and a pending viewer transition retain the same Explore context.
     // They suspend Gallery demand without abandoning a returning atlas receipt.
-    fn context(model: &ApplicationModel) -> Option<Self> {
-        let snapshot = model.explore.snapshot.as_ref()?;
-        (snapshot.dataset.identity != 0
-            && snapshot.frame.source.kind == PresentationSourceKind::Explore
-            && snapshot.frame.source.instance != 0)
-            .then(|| Self {
-                dataset: snapshot.dataset.identity,
-                frame: snapshot.frame.clone(),
-            })
+    fn context() -> Option<Self> {
+        let image = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>()?;
+        Some(Self { dataset: image.dataset.identity, frame: image.frame.clone() })
     }
 
     fn current(model: &ApplicationModel) -> Option<Self> {
-        let snapshot = model.explore.snapshot.as_ref()?;
+        let image = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>()?;
         (model.foreground_visual() == Some(PresentationSourceKind::Explore)
-            && snapshot.ready
             && model.explore.requested_selection.is_none()
             && model.explore.desired_selection.is_none()
-            && snapshot.mode == crate::generated::ExploreMode::Gallery)
-            .then(|| Self::context(model))
-            .flatten()
+            && image.mode == crate::generated::ExploreMode::Gallery)
+            .then(|| Self { dataset: image.dataset.identity, frame: image.frame.clone() })
     }
 
     fn same_context(&self, other: &Self) -> bool {
@@ -134,12 +127,6 @@ fn queued_redraw(surface: Surface) -> Task<Message> {
 
 impl Controller {
     pub(super) fn suspend_viewer(&mut self, model: &ApplicationModel, route: FeatureId) {
-        crate::presentation_surface::authorize_draw(None);
-        if route == FeatureId::Live {
-            crate::presentation_surface::clear_drawn_detail();
-        } else {
-            crate::presentation_surface::clear_drawn_preview();
-        }
         self.stop_requested |= model.has_pending(ApplicationIntentEndpoint::UpscaleStop);
         if self.suspended.is_none() {
             self.suspended = Some(SuspendedViewer {
@@ -162,131 +149,43 @@ impl Controller {
         if model.connection != crate::view_model::ConnectionState::Connected {
             return None;
         }
-        if route == FeatureId::Validate {
-            let source = model.workflow.validation.as_ref().filter(|value| {
-                value.detail
-                    && value.selected.is_some()
-                    && !model.has_pending(ApplicationIntentEndpoint::ValidationSelectSample)
-                    && !model.has_pending(ApplicationIntentEndpoint::ValidationCloseDetail)
-            });
-            let identity = source.map(|value| {
-                (
-                    value.contentidentity,
-                    value.selected.as_ref().unwrap().datasetindex,
-                )
-            });
-            if let Some(suspended) = self.suspended.take() {
-                if suspended.route == route
-                    && identity == self.viewer
-                    && suspended.request.as_ref().is_some_and(|request| {
-                        source.is_some_and(|snapshot| {
-                            snapshot.frame == request.source
-                                && snapshot.document == request.document
-                        })
-                    })
-                {
-                    return suspended.request.map(ViewerOutcome::Opened);
-                }
-                // A changed retained sample must reopen through its current native facts.
-                self.viewer = None;
+        let selected = match route {
+            FeatureId::Validate => {
+                let state = model.workflow.validation.as_ref()?;
+                if !state.detail || model.has_pending(ApplicationIntentEndpoint::ValidationCloseDetail) { return self.abandon_viewer(); }
+                if model.has_pending(ApplicationIntentEndpoint::ValidationSelectSample) { return None; }
+                let selection = state.selected.as_ref()?;
+                (state.contentidentity, selection.datasetindex)
             }
-            if identity == self.viewer {
-                if let (Some(source), Some(request)) = (source, model.requested_upscale.as_ref())
-                    && request.source != source.frame
-                {
-                    return Some(ViewerOutcome::Opened(crate::generated::UpscaleRequest {
-                        source: source.frame.clone(),
-                        document: source.document.clone(),
-                        kernel: request.kernel,
-                    }));
-                }
-                return None;
+            FeatureId::Explore => {
+                let state = model.explore.snapshot.as_ref()?;
+                if state.mode != crate::generated::ExploreMode::Detail || model.explore_stopping() || model.explore.desired_close
+                    || model.has_pending(ApplicationIntentEndpoint::ExploreCloseDetail) { return self.abandon_viewer(); }
+                let selection = state.selectedimage?;
+                if !state.ready || state.busy || state.renderpending || model.explore.navigation_offset != 0
+                    || model.has_pending(ApplicationIntentEndpoint::ExploreNavigate)
+                    || model.explore.requested_selection.is_some_and(|id| id != selection) { return None; }
+                (state.dataset.identity, selection)
             }
-            if let Some(source) = source {
-                let replaced = self.viewer.is_some();
-                self.suspended = None;
-                self.viewer = identity;
-                let request = crate::generated::UpscaleRequest {
-                    source: source.frame.clone(),
-                    document: source.document.clone(),
-                    kernel: crate::generated::UpscaleKernel::Default,
-                };
-                return Some(if replaced {
-                    ViewerOutcome::Replaced(request)
-                } else {
-                    ViewerOutcome::Opened(request)
-                });
-            }
-            return self.abandon_viewer();
+            _ => return self.abandon_viewer(),
+        };
+        let (frame, document) = model.viewer_base_source()?;
+        let same = self.viewer == Some(selected);
+        if let Some(suspended) = self.suspended.take()
+            && suspended.route == route && same
+            && let Some(request) = suspended.request
+            && request.source == frame && request.document == document {
+            return Some(ViewerOutcome::Opened(request));
         }
-        let source = model.explore.snapshot.as_ref().filter(|snapshot| {
-            route == FeatureId::Explore
-                && !model.explore_stopping()
-                && snapshot.mode == crate::generated::ExploreMode::Detail
-                && !model.explore.desired_close
-                && model.explore.navigation_offset == 0
-                && !model.has_pending(ApplicationIntentEndpoint::ExploreCloseDetail)
-                && !model.has_pending(ApplicationIntentEndpoint::ExploreNavigate)
-                && snapshot.selectedimage.is_some()
-                && model
-                    .explore
-                    .requested_selection
-                    .is_none_or(|image| snapshot.selectedimage == Some(image))
-        });
-        let identity = source.and_then(|snapshot| {
-            snapshot
-                .selectedimage
-                .map(|image| (snapshot.dataset.identity, image))
-        });
-        if let Some(suspended) = self.suspended.take() {
-            let matching = suspended.route == route
-                && identity == self.viewer
-                && suspended.request.as_ref().is_some_and(|request| {
-                    source.is_some_and(|snapshot| {
-                        snapshot.frame == request.source && snapshot.document == request.document
-                    })
-                });
-            if matching {
-                return suspended.request.map(ViewerOutcome::Opened);
-            }
-            if self.viewer.is_some() {
-                let abandoned = self.abandon_viewer();
-                if let Some(snapshot) = source
-                    .filter(|snapshot| snapshot.ready && !snapshot.busy && !snapshot.renderpending)
-                {
-                    self.viewer = identity;
-                    return Some(ViewerOutcome::Replaced(crate::generated::UpscaleRequest {
-                        source: snapshot.frame.clone(),
-                        document: snapshot.document.clone(),
-                        kernel: crate::generated::UpscaleKernel::Default,
-                    }));
-                }
-                return abandoned;
-            }
-        }
-        if identity == self.viewer {
-            return None;
-        }
-        if let Some(snapshot) =
-            source.filter(|snapshot| snapshot.ready && !snapshot.busy && !snapshot.renderpending)
-        {
-            let replacing = self.viewer.is_some();
-            self.viewer = identity;
-            let request = crate::generated::UpscaleRequest {
-                source: snapshot.frame.clone(),
-                kernel: crate::generated::UpscaleKernel::Default,
-                document: snapshot.document.clone(),
-            };
-            return Some(if replacing {
-                ViewerOutcome::Replaced(request)
-            } else {
-                ViewerOutcome::Opened(request)
-            });
-        }
-        if identity != self.viewer {
-            return self.abandon_viewer();
-        }
-        None
+        let existing = model.requested_upscale.as_ref();
+        if same && existing.is_none_or(|request| request.source == frame && request.document == document) { return None; }
+        let request = crate::generated::UpscaleRequest {
+            source: frame,
+            document,
+            kernel: existing.filter(|_| same).map_or(crate::generated::UpscaleKernel::Default, |request| request.kernel),
+        };
+        let previous = self.viewer.replace(selected);
+        Some(if !same && previous.is_some() { ViewerOutcome::Replaced(request) } else { ViewerOutcome::Opened(request) })
     }
 
     pub(super) fn surface(&self) -> Option<Surface> {
@@ -312,6 +211,26 @@ impl Controller {
                 update.native = Some((frame, self.surface()));
                 update.redraw = self.present(frame, model);
             }
+            Message::Surface(crate::presentation_surface::Notification::ArenaRetiring(arena)) => {
+                if self.pending.and_then(|surface| surface.frame).is_some_and(|frame|
+                    (frame.high, frame.low) == arena && !crate::presentation_surface::has_live_read(frame)) {
+                    self.retire_pending();
+                }
+                crate::presentation_surface::retire_destination(arena);
+                update.redraw = true;
+            }
+            Message::Surface(crate::presentation_surface::Notification::Withdrawn(withdrawal)) => {
+                if let Some(index) = crate::generated::PRESENTATION_SOURCE_KIND_VALUES.iter().position(|kind| crate::generated::presentation_source_session(*kind) == withdrawal.source)
+                    && self.withdrawn[index].is_none_or(|prior| prior.through <= withdrawal.through) {
+                    self.withdrawn[index] = Some(withdrawal);
+                }
+                let withdrawn = |surface: Surface| surface.frame.map_or((surface.high, surface.low) == withdrawal.arena, |frame| withdrawal.matches(frame));
+                if self.pending.is_some_and(withdrawn) { self.retire_pending(); }
+                if self.retained.is_some_and(withdrawn) { self.retained = None; }
+                if self.pending.is_none() && self.retained.is_none() { self.surface = None; }
+                crate::presentation_surface::withdraw_samples(withdrawal);
+                update.redraw = true;
+            }
             Message::Surface(crate::presentation_surface::Notification::Copied(frame)) => {
                 crate::presentation_surface::complete_sample(frame);
                 if self.pending.and_then(|surface| surface.frame) == Some(frame) {
@@ -330,7 +249,7 @@ impl Controller {
                     self.pending_rejected = true;
                     update.redraw = true;
                 }
-                self.reject_gallery_handoff(frame, model);
+                self.reject_gallery_handoff(frame);
             }
             Message::Surface(crate::presentation_surface::Notification::Drawn) => {
                 update.redraw = true;
@@ -369,8 +288,7 @@ impl Controller {
                             crate::presentation_surface::surface_trace_fields(surface, surface),
                             surface.fit_revision,
                         )
-                    },
-                )
+                    })
             };
             let current = self.surface();
             let gallery_awaiting_display = current
@@ -493,11 +411,17 @@ impl App {
             &message,
             Message::Surface(crate::presentation_surface::Notification::Drawn)
         );
+        if let Message::Surface(crate::presentation_surface::Notification::Withdrawn(withdrawal)) = message {
+            self.model.withdraw_explore_action(withdrawal);
+        }
         let update = self.presentation.update(message, &self.model);
         if drawn {
             self.drain_live_preview();
         }
         if let Some((frame, surface)) = update.native {
+            if update.redraw {
+                self.model.observe_explore_action(frame);
+            }
             if let Some(integration) = self.integration.as_mut() {
                 integration.observe_reporting(|reporting| {
                     reporting.observe_native_frame(frame, surface);
@@ -505,6 +429,10 @@ impl App {
             }
         }
         self.reconcile_surface_frame();
+        if drawn {
+            self.reconcile_viewer();
+            self.dispatch_viewer_desired();
+        }
         if let Some(frame) = self.model.presentation_refresh() {
             self.select_presentation(frame);
         }
@@ -590,16 +518,14 @@ impl App {
         task
     }
 
-    pub(super) fn select_presentation(&mut self, frame: VisualFrame) {
+    pub(super) fn select_presentation(&mut self, source: crate::generated::PresentationSourceIdentity) {
         if self
             .model
             .has_pending(ApplicationIntentEndpoint::PresentationSelect)
         {
             return;
         }
-        let source = frame.source.clone();
-        let gallery =
-            GalleryIdentity::current(&self.model).filter(|identity| identity.frame == frame);
+        let gallery = GalleryIdentity::current(&self.model).filter(|identity| identity.frame.source == source);
         if gallery.as_ref().is_some_and(|identity| {
             self.presentation.gallery.as_ref().is_some_and(|demand| {
                 demand.identity == *identity && demand.status == GalleryStatus::Failed
@@ -615,12 +541,12 @@ impl App {
             ApplicationIntentEndpoint::PresentationSelect,
             |correlation| {
                 request = correlation;
-                crate::generated::encode_presentation_Select(correlation, source)
+                crate::generated::encode_presentation_Select(correlation, source.clone())
             },
         );
         if submitted {
             self.presentation.selection = gallery.clone().map(|identity| (request, identity));
-            self.model.record_presentation_sent(frame);
+            self.model.record_presentation_sent(source);
             for evidence in [
                 &mut self.presentation.gallery_loss,
                 &mut self.presentation.gallery_blocked,
@@ -758,23 +684,19 @@ impl Controller {
     }
 
     fn reconcile_gallery(&mut self, model: &ApplicationModel, feature: FeatureId) {
-        let context = GalleryIdentity::context(model);
+        let context = GalleryIdentity::context();
         // Reconnect temporarily removes snapshots. The settled route and next
         // authoritative context determine abandonment, not that transient gap.
         for evidence in [&mut self.gallery_loss, &mut self.gallery_blocked] {
             if feature != FeatureId::Explore
-                || context.as_ref().map_or(
-                    model.connection == crate::view_model::ConnectionState::Connected,
-                    |context| {
-                        evidence
-                            .as_ref()
-                            .is_some_and(|handoff| !handoff.context.same_context(context))
-                    },
-                )
+                || context.as_ref().is_some_and(|context| {
+                    evidence.as_ref().is_some_and(|handoff| !handoff.context.same_context(context))
+                })
             {
                 *evidence = None;
             }
         }
+        if feature == FeatureId::Explore && context.is_none() { return; }
         let identity = (feature == FeatureId::Explore)
             .then(|| GalleryIdentity::current(model))
             .flatten();
@@ -805,23 +727,6 @@ impl Controller {
                     }
                 });
             self.gallery = Some(GalleryRestoration { identity, status });
-        }
-        let demand = self.gallery.as_ref().expect("current gallery demand");
-        if self.pending.is_some_and(|surface| {
-            crate::presentation_surface::gallery::matching(surface.frame)
-                .is_none_or(|content| content.metadata.dataset.identity != demand.identity.dataset)
-        }) {
-            // Retiring logical publication leaves SampleRead/encoded draws alive.
-            self.retire_pending();
-        }
-        if self.retained.is_some_and(|surface| {
-            crate::presentation_surface::gallery::matching(surface.frame).is_none_or(|content| {
-                self.gallery.as_ref().is_some_and(|demand| {
-                    content.metadata.dataset.identity != demand.identity.dataset
-                })
-            })
-        }) {
-            self.retained = None;
         }
         self.observe_gallery_display();
     }
@@ -890,7 +795,7 @@ impl Controller {
         }
     }
 
-    fn reject_gallery_handoff(&mut self, frame: FrameReady, model: &ApplicationModel) {
+    fn reject_gallery_handoff(&mut self, frame: FrameReady) {
         let rejected_pending =
             self.pending_rejected && self.pending.and_then(|surface| surface.frame) == Some(frame);
         if frame.content_session
@@ -906,7 +811,7 @@ impl Controller {
             .gallery_rejection_revision
             .max(frame.presentation_revision);
         let content = crate::presentation_surface::gallery::matching(Some(frame));
-        let retained_context = GalleryIdentity::context(model);
+        let retained_context = GalleryIdentity::context().or_else(|| self.gallery.as_ref().map(|demand| demand.identity.clone()));
         let context = match content.as_ref() {
             Some(content) => {
                 // Valid paired Gallery metadata is authoritative even during a
@@ -978,45 +883,40 @@ impl Controller {
     }
 
     fn present(&mut self, frame: FrameReady, model: &ApplicationModel) -> bool {
-        if model.explore_preview_closed()
-            && frame.content_session
-                == crate::generated::presentation_source_session(PresentationSourceKind::Explore)
-        {
-            crate::presentation_surface::release(frame);
-            return false;
-        }
         if self.pending.and_then(|pending| pending.frame) == Some(frame) {
             return false;
         }
         let Some(surface) = crate::presentation_surface::metadata::surface(frame) else {
-            self.reject_gallery_handoff(frame, model);
+            self.reject_gallery_handoff(frame);
             crate::presentation_surface::release(frame);
             return false;
         };
-        if self.gallery.as_ref().is_some_and(|demand| {
-            self.pending
-                .and_then(|pending| crate::presentation_surface::gallery::matching(pending.frame))
-                .is_some_and(|content| demand.identity.contains(&content))
-        }) && GalleryIdentity::current(model).is_some_and(|identity| {
-            crate::presentation_surface::gallery::matching(Some(frame))
-                .is_none_or(|content| !identity.contains(&content))
-        }) {
-            // A delayed viewer/dataset offer cannot displace useful gallery
-            // admission. A requested Detail transition has no current gallery
-            // identity and remains admissible before its logical snapshot.
+        if self.withdrawn.iter().flatten().any(|withdrawal| withdrawal.matches(frame)) {
             crate::presentation_surface::release(frame);
             return false;
         }
-        if let Some(previous) = self.pending.and_then(|pending| pending.frame)
+        if let Some(previous) = self.incumbent.and_then(|surface| surface.frame)
             && previous.presentation_revision >= frame.presentation_revision
         {
-            if previous != frame {
-                crate::presentation_surface::release(frame);
-            }
+            if previous != frame { crate::presentation_surface::release(frame); }
             return false;
         }
+        if let Some(route) = model.foreground_visual() {
+            let owner = if route == PresentationSourceKind::Upscale {
+                model.requested_upscale.as_ref().map(|request| request.source.source.kind)
+            } else { Some(route) };
+            let same_page = owner.is_none_or(|owner| {
+                frame.content_session == crate::generated::presentation_source_session(owner)
+                    || crate::presentation_surface::metadata::paired::<crate::generated::UpscaleImageMetadata>(frame)
+                        .is_some_and(|image| image.input.source.kind == owner)
+            });
+            if !same_page {
+                crate::presentation_surface::release(frame);
+                return false;
+            }
+        }
         if !crate::presentation_surface::accept_publication(frame) {
-            self.reject_gallery_handoff(frame, model);
+            self.reject_gallery_handoff(frame);
             crate::presentation_surface::release(frame);
             return false;
         }
@@ -1052,6 +952,7 @@ impl Controller {
     }
 
     pub(super) fn retire_frame(&mut self) {
+        crate::presentation_surface::authorize_draw(None);
         self.gallery = None;
         self.selection = None;
         self.gallery_blocked = None;
@@ -1083,22 +984,13 @@ impl Controller {
         &mut self,
         model: &ApplicationModel,
         feature: FeatureId,
-        recovery: bool,
+        _recovery: bool,
     ) -> Result<(), UiError> {
-        crate::presentation_surface::authorize_draw(None);
-        // Transport reset temporarily installs the router's default page.
-        // The suspended owner retains the actual route until reentry or departure.
-        let feature = self
-            .suspended
-            .as_ref()
-            .map_or(feature, |suspended| suspended.route);
         if matches!(feature, FeatureId::Train | FeatureId::Export)
-            || (feature == FeatureId::Explore && model.explore_preview_closed())
         {
             self.retire_frame();
             return Ok(());
         }
-        let _ = recovery;
         self.reconcile_gallery(model, feature);
         if self.pending_rejected {
             self.retire_pending();
@@ -1140,7 +1032,8 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::generated::{ExploreMode, PresentationSourceKind};
+    use crate::generated::{ExploreMode, PresentationSourceKind, ExploreImageMetadata};
+    use crate::view_model::test_support::{offered_explore, draw_surface, offer_explore, upscale_image};
     use crate::presentation_surface::{record_drawn_detail, reset_test_releases, test_releases};
 
     #[test]
@@ -1152,13 +1045,15 @@ mod tests {
                     let explore = app.model.explore.snapshot.as_mut().unwrap();
                     explore.mode = ExploreMode::Gallery;
                     explore.selectedimage = None;
+                    let mut gallery = ExploreImageMetadata::fixture(explore, offered_explore().frame);
+                    gallery.viewport.columns = 4;
+                    gallery.viewport.rowcount = 3;
+                    gallery.viewport.extent = gallery.frame.extent.clone();
+                    crate::view_model::test_support::gallery_image_layout(&mut gallery);
+                    offer_explore(&gallery, 6);
                     app.model.abandon_viewer();
                     if results {
-                        app.model.workflow.validation.as_mut().unwrap().frame =
-                            crate::view_model::test_support::visual_frame(
-                                PresentationSourceKind::Validation,
-                                9,
-                            );
+                        app.model.workflow.validation.as_mut().unwrap().sampleavailable[0] = true;
                     }
                     app.workspace.select(origin);
                     app.model.set_foreground_feature(origin);
@@ -1174,10 +1069,7 @@ mod tests {
                     assert!(GalleryIdentity::current(&app.model).is_some());
                     assert!(app.model.requested_upscale.is_none());
                     let mut late = app.model.workflow.validation.clone().unwrap();
-                    late.frame = crate::view_model::test_support::visual_frame(
-                        PresentationSourceKind::Validation,
-                        10,
-                    );
+                    late.sampleselectionrevision += 1;
                     app.model.reduce_event(
                         crate::generated::ApplicationEvent::ValidationValidationChanged(
                             crate::generated::ValidationChanged { snapshot: late },
@@ -1208,14 +1100,16 @@ mod tests {
             } else {
                 FeatureId::Explore
             };
+            let mut image = offered_explore();
             if changed == 1 {
-                explore.frame.revision += 1;
-                explore.frame.cleanrevision += 1;
+                image.frame.revision += 1;
+                image.frame.cleanrevision += 1;
                 explore.revision += 1;
             } else if changed == 2 {
-                explore.document.meaningidentity += 1;
+                image.document.meaningidentity += 1;
                 explore.revision += 1;
             }
+            draw_surface(offer_explore(&image, 8));
             let snapshots = crate::generated::application_snapshot_defaults()
                 .unwrap()
                 .into_iter()
@@ -1289,8 +1183,8 @@ mod tests {
                         UpscaleKernel::Default
                     }
                 );
-                assert_eq!(restored.source, explore.frame);
-                assert_eq!(restored.document, explore.document);
+                assert_eq!(restored.source, image.frame);
+                assert_eq!(restored.document, image.document);
                 assert_eq!(app.model.sent_upscale.as_ref(), Some(restored));
             }
         }
@@ -1307,8 +1201,11 @@ mod tests {
         let snapshot = app.model.explore.snapshot.as_mut().unwrap();
         snapshot.selectedimage = Some(1);
         snapshot.revision += 1;
-        snapshot.frame.revision += 1;
-        snapshot.frame.cleanrevision += 1;
+        let mut image = offered_explore();
+        image.selectedimage = snapshot.selectedimage;
+        image.frame.revision += 1;
+        image.frame.cleanrevision += 1;
+        draw_surface(offer_explore(&image, 8));
         let (sender, mut receiver) = Connection::test_channel();
         app.connection = Some(sender);
         app.reconcile_presentation(false);
@@ -1434,14 +1331,21 @@ mod tests {
                 );
                 let snapshot = app.model.explore.snapshot.as_mut().unwrap();
                 snapshot.revision += 1;
-                snapshot.frame.revision += 1;
-                snapshot.frame.cleanrevision += 1;
+                let mut image = offered_explore();
+                image.frame.revision += 1;
+                image.frame.cleanrevision += 1;
                 if next_image {
                     snapshot.selectedimage = snapshot.selectedimage.map(|index| index + 1);
                 }
+                image.selectedimage = snapshot.selectedimage;
+                // A newer native offer is eligible for drawing immediately. The action
+                // still belongs to the last draw until the new selection is encoded.
+                let next = offer_explore(&image, 8);
+                assert_eq!(app.model.viewer_upscale_request(kernel).as_ref().map(|r| &r.source), (!next_image).then_some(&previous.source));
+                draw_surface(next);
                 let expected = crate::generated::UpscaleRequest {
-                    source: snapshot.frame.clone(),
-                    document: snapshot.document.clone(),
+                    source: image.frame.clone(),
+                    document: image.document.clone(),
                     kernel,
                 };
                 app.reconcile_viewer();
@@ -1470,27 +1374,11 @@ mod tests {
                 app.model.sent_upscale = Some(request.clone());
                 let native = app.model.upscale_snapshot.as_mut().unwrap();
                 native.kernel = kernel;
-                native.input = request.source.clone();
-                native.preparedextent = request.source.extent.clone();
-                native.preparedcontent = request.source.content.clone();
-                native.frame = request.source.clone();
-                native.frame.source.kind = PresentationSourceKind::Upscale;
-                native.frame.extent = request
-                    .source
-                    .extent
-                    .checked_scale(crate::generated::UpscaleImageMetadata::OUTPUT_SCALE)
-                    .unwrap();
-                native.frame.content = request
-                    .source
-                    .content
-                    .checked_scale(crate::generated::UpscaleImageMetadata::OUTPUT_SCALE)
-                    .unwrap();
                 native.busy = status == 0;
                 native.ready = status == 2;
                 native.pending = (status == 0).then_some(request.clone());
                 let method = &mut native.methods[kernel as usize];
                 method.available = true;
-                method.frame = native.frame.clone();
                 method.failed = status == 1;
                 method.failure = (status == 1).then_some(request.clone());
                 method.completed = (status == 2).then_some(request.clone());
@@ -1654,18 +1542,11 @@ mod tests {
         for settings_first in [false, true] {
             let (mut app, _) = viewer_app();
             app.reconcile_viewer();
-            let source = app.model.explore.snapshot.as_ref().unwrap().frame.clone();
+            let source = offered_explore().frame;
             app.model.request_upscale(crate::generated::UpscaleRequest {
                 source,
                 kernel: crate::generated::UpscaleKernel::ShiftLut,
-                document: app
-                    .model
-                    .explore
-                    .snapshot
-                    .as_ref()
-                    .unwrap()
-                    .document
-                    .clone(),
+                document: offered_explore().document,
             });
             app.model.sent_upscale = app.model.requested_upscale.clone();
             let (sender, mut receiver) = Connection::test_channel();
@@ -1678,14 +1559,16 @@ mod tests {
                 .currentview = FeatureId::Explore;
             let mut revised = app.model.explore.snapshot.clone().unwrap();
             revised.revision += 1;
-            revised.frame.revision += 1;
-            revised.frame.cleanrevision += 1;
-            let revised_frame = revised.frame.clone();
+            let mut revised_image = offered_explore();
+            revised_image.frame.revision += 1;
+            revised_image.frame.cleanrevision += 1;
+            let revised_frame = revised_image.frame.clone();
             for settings in [settings_first, !settings_first] {
                 if settings {
                     app.settle_settings_reply(None, true, true);
                     app.reconcile_presentation(false);
                 } else {
+                    draw_surface(offer_explore(&revised_image, 8));
                     app.reduce_event(SystemEvent {
                         state_revision: revised.revision,
                         delivery: crate::generated::EventDelivery::LatestState,
@@ -1741,14 +1624,9 @@ mod tests {
             completed.busy = false;
             completed.pending = None;
             completed.kernel = requested.kernel;
-            completed.input = requested.source.clone();
-            completed.frame =
-                crate::view_model::test_support::visual_frame(PresentationSourceKind::Upscale, 19);
-            completed.frame.extent.width = requested.source.extent.width * 4;
-            completed.frame.extent.height = requested.source.extent.height * 4;
+            let derived = upscale_image(&requested, 19);
             completed.methods[1].available = true;
             completed.methods[1].completed = Some(requested);
-            completed.methods[1].frame = completed.frame.clone();
             app.reduce_event(SystemEvent {
                 state_revision: completed.revision,
                 delivery: crate::generated::EventDelivery::LatestState,
@@ -1758,7 +1636,11 @@ mod tests {
                     },
                 ),
             });
-            assert_eq!(app.model.viewed_explore_frame(), Some(completed.frame));
+            let shown = crate::view_model::test_support::product_surface(&derived.frame,
+                crate::presentation_surface::metadata::encode_product(crate::generated::ApplicationSystem::Upscale, derived.clone()),
+                Some(crate::presentation_surface::metadata::encode_product(crate::generated::ApplicationSystem::Explore, revised_image)), 12);
+            draw_surface(shown);
+            assert_eq!(app.model.viewed_explore_frame(), Some(derived.frame));
         }
     }
 
@@ -1825,14 +1707,7 @@ mod tests {
                 crop: (crop != [0, 0, frame.content_width, frame.content_height]).then_some(crop),
                 display_extent: (crop != [0, 0, frame.content_width, frame.content_height]).then(
                     || {
-                        let source = &app
-                            .model
-                            .explore
-                            .snapshot
-                            .as_ref()
-                            .unwrap()
-                            .frame
-                            .sourceextent;
+                        let source = offered_explore().frame.sourceextent;
                         (source.width, source.height)
                     },
                 ),
@@ -1855,7 +1730,70 @@ mod tests {
                 ..surface
             });
         app.reconcile_surface_frame();
+        app.model.observe_explore_action(frame);
+        draw_surface(crate::presentation_surface::metadata::surface(frame).unwrap());
         (app, frame)
+    }
+
+    #[test]
+    fn automatic_basic_reconciles_the_exact_draw_and_authoritative_selection_in_either_order() {
+        use crate::generated::{ApplicationEvent, ApplicationSystem, EventDelivery};
+        use crate::presentation_surface::{Notification, clear_drawn_detail, metadata};
+        use crate::view_model::test_support::{product_surface, validation_image_metadata};
+        for route in [FeatureId::Explore, FeatureId::Validate] {
+            for draw_first in [false, true] {
+                let (mut app, initial) = viewer_app();
+                clear_drawn_detail();
+                app.workspace.select(route);
+                app.model.set_foreground_feature(route);
+                let (surface, event, revision) = if route == FeatureId::Explore {
+                    let mut selected = app.model.explore.snapshot.clone().unwrap();
+                    selected.revision += 1;
+                    app.model.explore.snapshot.as_mut().unwrap().selectedimage = None;
+                    (metadata::surface(initial).unwrap(), ApplicationEvent::ExploreExploreChanged(
+                        crate::generated::ExploreChanged {snapshot: selected.clone()}), selected.revision)
+                } else {
+                    let mut image = validation_image_metadata();
+                    let sample = image.samples[0].clone();
+                    image.selected = Some(sample.identity.clone());
+                    image.detail = true;
+                    image.frame.extent = sample.pixelextent;
+                    image.frame.content = sample.content;
+                    image.frame.sourceextent = sample.sourceextent;
+                    image.samples[0].crop = image.frame.content.clone();
+                    let mut selected = app.model.workflow.validation.clone().unwrap();
+                    selected.detail = true;
+                    selected.contentidentity = image.contentidentity;
+                    selected.selected = image.selected.clone();
+                    selected.sampleselectionrevision += 1;
+                    (product_surface(&image.frame, metadata::encode_product(ApplicationSystem::Validation, image.clone()), None, 12),
+                     ApplicationEvent::ValidationValidationChanged(crate::generated::ValidationChanged {snapshot:selected.clone()}), selected.sampleselectionrevision)
+                };
+                let expected = metadata::product(surface.frame.unwrap()).unwrap();
+                let (connection, mut outgoing) = Connection::test_channel();
+                app.connection = Some(connection);
+                for draw in [draw_first, !draw_first] {
+                    if draw {
+                        draw_surface(surface);
+                        drop(app.on_presentation(Message::Surface(Notification::Drawn)));
+                    } else {
+                        app.reduce_event(SystemEvent { state_revision: revision, event: event.clone(), delivery: if route == FeatureId::Validate { EventDelivery::Critical } else { EventDelivery::LatestState } });
+                    }
+                }
+                drop(app.on_presentation(Message::Surface(Notification::Drawn)));
+                let desired = app.model.sent_upscale.as_ref().expect("the last event starts Basic");
+                assert_eq!(desired.source, expected);
+                assert_eq!(desired.kernel, crate::generated::UpscaleKernel::Default);
+                let mut starts = 0;
+                while let Ok(crate::transport_connection::CapturedRecord::Intent(intent)) = outgoing.try_recv() {
+                    if intent.endpoint_id == crate::generated::application_intent_endpoint_stable_id(ApplicationIntentEndpoint::UpscaleStart) {
+                        assert_eq!(intent, crate::generated::encode_upscale_Start(intent.correlation, desired.clone()).record);
+                        starts += 1;
+                    }
+                }
+                assert_eq!(starts, 1);
+            }
+        }
     }
 
     fn dispatch_automatic_basic() -> (
@@ -1966,7 +1904,7 @@ mod tests {
                 explore.ready = true;
                 explore.mode = ExploreMode::Gallery;
                 explore.order.matchingcount = 0;
-                explore.frame.revision += 1;
+                explore.revision += 1;
                 match condition {
                     0 => explore.busy = true,
                     1 => explore.ready = false,
@@ -1998,7 +1936,7 @@ mod tests {
         for empty in [false, true] {
             let (mut app, frame) = viewer_app();
             if empty {
-                let mut metadata = app.model.explore.snapshot.clone().unwrap();
+                let mut metadata = offered_explore();
                 metadata.mode = ExploreMode::Gallery;
                 metadata.order.matchingcount = 0;
                 metadata.order.visibleindices.clear();
@@ -2007,7 +1945,7 @@ mod tests {
                 metadata.viewport.rowcount = 3;
                 metadata.viewport.firstrow = 0;
                 metadata.viewport.extent = metadata.frame.extent.clone();
-                crate::view_model::test_support::gallery_layout(&mut metadata);
+                crate::view_model::test_support::gallery_image_layout(&mut metadata);
                 crate::presentation_surface::metadata::install_explore(frame, &metadata);
             }
             app.model.explore.snapshot = None;
@@ -2081,11 +2019,59 @@ mod tests {
     }
 
     fn install_next(app: &App, frame: FrameReady) {
-        let mut product = app.model.explore.snapshot.clone().unwrap();
+        let mut product = ExploreImageMetadata::fixture(app.model.explore.snapshot.as_ref().unwrap(), offered_explore().frame);
         product.frame.revision = frame.content_sequence;
         product.frame.extent.width = frame.content_width;
         product.frame.extent.height = frame.content_height;
         crate::presentation_surface::metadata::install_explore(frame, &product);
+    }
+
+    #[test]
+    fn authoritative_withdrawal_removes_the_old_page_texture_and_preserves_an_encoded_reader() {
+        use crate::presentation_surface::{Notification, Withdrawal};
+        let (mut app, old) = viewer_app();
+        let old_surface = crate::presentation_surface::metadata::surface(old).unwrap();
+        app.present_native_frame(old);
+        app.model.observe_explore_action(old);
+        app.presentation.retained = Some(old_surface);
+        app.presentation.incumbent = Some(old_surface);
+        let product = offered_explore();
+        let read = crate::presentation_surface::test_sample_read(old);
+        app.model.peer_disconnected(UiError::presentation("control gone"));
+        let withdrawal = Withdrawal { arena: (old.high, old.low), source: old.content_session, through: old.presentation_revision };
+        let other_session = crate::generated::presentation_source_session(crate::generated::PresentationSourceKind::Validation);
+        assert!(!withdrawal.matches(FrameReady { content_session: other_session, ..old }));
+        drop(app.on_presentation(Message::Surface(Notification::Withdrawn(withdrawal))));
+        assert!(app.presentation.surface().is_none());
+        assert!(app.model.selected_detail_source().is_none());
+        assert!(test_releases().is_empty());
+        drop(read);
+        assert_eq!(test_releases(), [old]);
+        let mut next = product;
+        next.frame.revision += 1;
+        let next_frame = offer_explore(&next, old.presentation_revision + 1).frame.unwrap();
+        drop(app.on_presentation(Message::Surface(Notification::Native(next_frame))));
+        drop(app.on_presentation(Message::Surface(Notification::Withdrawn(withdrawal))));
+        assert_eq!(app.presentation.surface().and_then(|surface| surface.frame), Some(next_frame));
+        // An FD message already dequeued by Iced, and an independent locally
+        // accepted offer, both lose admission at the same physical Drop.
+        let queued = FrameReady { presentation_revision: next_frame.presentation_revision + 1,
+            slot: 1 - next_frame.slot, ..next_frame };
+        install_next(&app, queued);
+        let unrelated = FrameReady { low: queued.low + 1, ..queued };
+        install_next(&app, unrelated);
+        drop(app.on_presentation(Message::Surface(Notification::ArenaRetiring((next_frame.high, next_frame.low)))));
+        assert!(app.presentation.surface().and_then(|surface| surface.frame).is_none());
+        assert!(crate::presentation_surface::metadata::surface(queued).is_none());
+        assert!(crate::presentation_surface::metadata::surface(unrelated).is_some());
+        drop(app.on_presentation(Message::Surface(Notification::Native(queued))));
+        drop(app.on_presentation(Message::Surface(Notification::Native(next_frame))));
+        assert!(app.presentation.surface().and_then(|surface| surface.frame).is_none());
+        for released in [old, next_frame, queued] {
+            assert_eq!(test_releases().iter().filter(|frame| **frame == released).count(), 1);
+        }
+        drop(app.on_presentation(Message::Surface(Notification::Native(unrelated))));
+        assert_eq!(app.presentation.surface().and_then(|surface| surface.frame), Some(unrelated));
     }
 
     #[test]
@@ -2133,7 +2119,7 @@ mod tests {
             app.retire_peer(UiError::transport("capture continuity"));
             assert_eq!(app.presentation.surface().unwrap().frame, Some(frame));
             if changed {
-                restored.as_mut().unwrap().frame.revision += 10;
+                restored.as_mut().unwrap().revision += 10;
             }
             app.model.explore.snapshot = restored;
             app.model.presentation = None;
@@ -2173,7 +2159,6 @@ mod tests {
             for position in 0..4 {
                 if position == domain_position {
                     let explore = app.model.explore.snapshot.as_mut().unwrap();
-                    explore.frame.revision = 99;
                     explore.revision += 20;
                     app.reconcile_surface_frame();
                 } else if position == control_position {
@@ -2424,6 +2409,7 @@ mod tests {
     #[test]
     fn annotation_page_open_and_viewer_copy_have_distinct_source_contracts() {
         let (mut app, frame) = viewer_app();
+        crate::presentation_surface::clear_drawn_detail();
         let before = app.model.annotation.snapshot.clone();
         let (sender, _receiver) = Connection::test_channel();
         app.connection = Some(sender);
@@ -2521,14 +2507,14 @@ mod tests {
     fn viewer_copy_ignores_unrelated_logical_sources_and_encodes_the_drawn_frame() {
         for condition in 0..5 {
             let (mut app, frame) = viewer_app();
-            let expected = app.model.explore.snapshot.as_ref().unwrap().frame.clone();
+            let expected = offered_explore().frame;
             record_draw(&app, frame, [0, 0, 640, 480]);
             let (sender, mut receiver) = Connection::test_channel();
             app.connection = Some(sender);
             match condition {
                 0 => app.model.explore.snapshot = None,
                 1 => app.model.explore.snapshot.as_mut().unwrap().mode = ExploreMode::Gallery,
-                2 => app.model.explore.snapshot.as_mut().unwrap().frame.revision = 0,
+                2 => app.model.explore.snapshot.as_mut().unwrap().selectedimage = None,
                 3 => {
                     app.model
                         .explore
@@ -2574,40 +2560,27 @@ mod tests {
         let (mut app, mut frame) = viewer_app();
         let explore = app.model.explore.snapshot.as_mut().unwrap();
         explore.detail.showoriginaldimensions = false;
-        explore.frame.content = crate::generated::VisualRegion {
+        let mut source = offered_explore();
+        source.frame.content = crate::generated::VisualRegion {
             x: 10,
             y: 20,
             width: 500,
             height: 300,
         };
-        let input = explore.frame.clone();
+        let input = source.frame.clone();
         let upscale = app.model.upscale_snapshot.as_mut().unwrap();
         upscale.ready = true;
         upscale.busy = false;
-        upscale.input = input.clone();
-        upscale.preparedextent = input.extent.clone();
-        upscale.preparedcontent = input.content.clone();
-        upscale.frame =
-            crate::view_model::test_support::visual_frame(PresentationSourceKind::Upscale, 2);
-        upscale.frame.extent = VisualExtent {
-            width: 2560,
-            height: 1920,
-        };
-        upscale.frame.content = crate::generated::VisualRegion {
-            x: 40,
-            y: 80,
-            width: 2000,
-            height: 1200,
-        };
-        let expected = upscale.frame.clone();
-        app.model.requested_upscale = Some(crate::generated::UpscaleRequest {
+        let request = crate::generated::UpscaleRequest {
             source: input,
             kernel: upscale.kernel,
-            document: explore.document.clone(),
-        });
+            document: source.document.clone(),
+        };
+        let derived = upscale_image(&request, 2);
+        let expected = derived.frame.clone();
+        app.model.requested_upscale = Some(request.clone());
         upscale.methods[0].available = true;
-        upscale.methods[0].completed = app.model.requested_upscale.clone();
-        upscale.methods[0].frame = upscale.frame.clone();
+        upscale.methods[0].completed = Some(request);
         app.model
             .set_foreground_visual(Some(PresentationSourceKind::Upscale));
         frame.content_session = 5;
@@ -2619,15 +2592,11 @@ mod tests {
             expected.clone(),
             metadata::encode_product(
                 crate::generated::ApplicationSystem::Upscale,
-                crate::generated::UpscaleImageMetadata::from(
-                    app.model.upscale_snapshot.as_ref().unwrap(),
-                ),
+                derived,
             ),
             Some(metadata::encode_product(
                 crate::generated::ApplicationSystem::Explore,
-                crate::generated::ExploreImageMetadata::from(
-                    app.model.explore.snapshot.as_ref().unwrap(),
-                ),
+                source,
             )),
         );
         metadata::install(
@@ -2654,7 +2623,7 @@ mod tests {
             .unwrap()
             .detail
             .showoriginaldimensions = true;
-        app.model.explore.snapshot.as_mut().unwrap().frame.revision += 100;
+        app.model.explore.snapshot.as_mut().unwrap().revision += 100;
         record_draw(&app, frame, [40, 80, 2000, 1200]);
         assert!(app.copy_viewer_to_annotation());
         let crate::transport_connection::CapturedRecord::Intent(intent) =

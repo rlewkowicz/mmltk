@@ -111,6 +111,7 @@ if(BUILD_MMLTK_BROWSER_APP AND BUILD_RFDETR_NATIVE)
         "${CMAKE_SOURCE_DIR}/third_party/iced-fluent-theme/*.toml"
     )
     set(_mmltk_frontend_build_inputs
+        "${CMAKE_SOURCE_DIR}/third_party/firefox/gfx/wgpu_bindings/src/mmltk_workspace_texture_claim.rs"
         "${MMLTK_APPLICATION_BINDINGS}"
         "${MMLTK_BROWSER_PROTOCOL_MARKER}"
         "${MMLTK_BROWSER_PROTOCOL_V17_CLIENT_FIXTURE}"

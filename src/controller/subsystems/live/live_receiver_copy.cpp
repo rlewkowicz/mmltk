@@ -26,7 +26,7 @@ LiveReceiverCopyOperations native_live_receiver_copy_operations() noexcept {
 }
 cudaError_t copy_live_receiver_frame(const mmltk::frameworks::gpu::ImagePlaneView clean, const mmltk::frameworks::gpu::ImagePlaneView semantic,
  mmltk::backend::media::live::LiveCompositeOutputLease const& lease, mmltk::backend::media::live::LiveAnalysisProduct& analysis, const std::uintptr_t stream,
- const LiveReceiverCopyOperations& operations) noexcept {
+ const LiveReceiverCopyOperations& operations, const bool semantic_already_transparent) noexcept {
  if (!clean.valid() || !semantic.valid() || clean.data == semantic.data || !lease || stream == 0U || !operations.valid()) return cudaErrorInvalidValue;
  const auto& source = lease.view();
  if (clean.descriptor.kind != mmltk::frameworks::gpu::ImagePlaneKind::Clean || semantic.descriptor.kind != mmltk::frameworks::gpu::ImagePlaneKind::Semantic ||
@@ -36,7 +36,7 @@ cudaError_t copy_live_receiver_frame(const mmltk::frameworks::gpu::ImagePlaneVie
   return cudaErrorInvalidValue;
  cudaError_t status = operations.wait(stream, source.ready_event);
  if (status == cudaSuccess) status = operations.copy(clean, source.clean, source.clean_pitch_bytes, stream);
- if (status == cudaSuccess) status = operations.copy(semantic, source.semantic, source.semantic_pitch_bytes, stream);
+ if (status == cudaSuccess && !(source.semantic_transparent && semantic_already_transparent)) status = operations.copy(semantic, source.semantic, source.semantic_pitch_bytes, stream);
  if (status == cudaSuccess) {
   try {
    if (source.capture.preview)

@@ -70,7 +70,7 @@ ApplicationShell::ApplicationShell(ApplicationShellConfig config)
    .training_executable = std::move(config.training_executable),
    .runtime_diagnostics = runtime_diagnostics_.target()
   },
-  [this](browser::SystemEvent event) { browser_host_.publish(std::move(event)); }, diagnostics, [this] { browser_host_.continuity_lost(); });
+  [this](browser::SystemEvent event) { browser_host_.publish(std::move(event)); }, diagnostics, [this] { browser_host_.continuity_lost(); }, &browser_host_.visual_events());
  if (!browser_host_.install(systems_->application_systems())) {
   browser_host_.close_admission();
   request_system_stops();

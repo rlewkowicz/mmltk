@@ -230,7 +230,7 @@ struct WorkspaceSurfaceImportChannel::Impl {
   committed.reserve(kLedgerCapacity);
   withdrawn.reserve(kLedgerCapacity);
   retired.reserve(kLedgerCapacity);
-  pending_withdrawals.reserve(kLedgerCapacity);
+  pending_withdrawals.reserve(2U * kLedgerCapacity);
   replied.reserve(kLedgerCapacity);
  }
  [[nodiscard]] static bool contains(const std::vector<WorkspaceSurfaceImportId>& values, const WorkspaceSurfaceImportId id) noexcept { return std::ranges::find(values, id) != values.end(); }
@@ -275,7 +275,8 @@ struct WorkspaceSurfaceImportChannel::Impl {
  std::vector<WorkspaceSurfaceImportId> committed;
  std::vector<WorkspaceSurfaceImportId> withdrawn;
  std::vector<RetirementRecord> retired;
- std::vector<RetirementRecord> pending_withdrawals;
+ struct PendingWithdrawal { WorkspaceSurfaceImportId id; std::uint64_t generation; Record record; };
+ std::vector<PendingWithdrawal> pending_withdrawals;
  std::vector<WorkspaceSurfaceImportId> replied;
  std::optional<std::string> terminal;
  PeerEpochState peer_epoch = PeerEpochState::Accepting;
@@ -421,12 +422,25 @@ struct WorkspaceSurfaceImportChannel::Impl {
   retired.emplace_back(id, generation);
   withdrawn.push_back(id);
  }
+ [[nodiscard]] bool pending_drop(WorkspaceSurfaceImportId id) const {
+  return std::ranges::any_of(pending_withdrawals, [id](const auto& pending) { return pending.id == id && pending.record.opcode == Opcode::Drop; });
+ }
+ WorkspaceSurfaceWithdrawalProgress enqueue_withdrawal(WorkspaceSurfaceImportId id, std::uint64_t generation, Record record) {
+  if (pending_withdrawals.empty() && send(record, {})) {
+   if (record.opcode == Opcode::Drop) begin_withdrawal(id, generation);
+   return WorkspaceSurfaceWithdrawalProgress::Submitted;
+  }
+  if (terminal || peer.get() < 0) return WorkspaceSurfaceWithdrawalProgress::Invalid;
+  if (pending_withdrawals.size() >= 2U * kLedgerCapacity) return WorkspaceSurfaceWithdrawalProgress::Capacity;
+  pending_withdrawals.push_back({id, generation, record});
+  return WorkspaceSurfaceWithdrawalProgress::Retained;
+ }
  void promote_withdrawals() {
   while (!pending_withdrawals.empty() && pending.size() < kPendingRecordCapacity && !terminal.has_value()) {
-   const auto [id, generation] = pending_withdrawals.front();
-   if (!send(Record{.opcode = Opcode::Drop, .id_high = id.high, .id_low = id.low}, {})) return;
+   const auto [id, generation, record] = pending_withdrawals.front();
+   if (!send(record, {})) return;
    pending_withdrawals.erase(pending_withdrawals.begin());
-   begin_withdrawal(id, generation);
+   if (record.opcode == Opcode::Drop) begin_withdrawal(id, generation);
   }
  }
  void drain() {
@@ -647,6 +661,7 @@ struct WorkspaceSurfaceImportChannel::Impl {
     case Opcode::BindingRetired:
     case Opcode::ReadSettled:
     case Opcode::Allocate:
+    case Opcode::WithdrawVisible:
     case Opcode::Drop:
     case Opcode::Available:
     case Opcode::Presented:
@@ -679,7 +694,7 @@ bool WorkspaceSurfaceImportChannel::connected() const noexcept { return impl_->p
 bool WorkspaceSurfaceImportChannel::wants_write() const noexcept { return connected() && (!impl_->pending.empty() || !impl_->pending_withdrawals.empty()); }
 bool WorkspaceSurfaceImportChannel::claimable(const WorkspaceSurfaceImportId id) const noexcept {
  return connected() && Impl::contains(impl_->committed, id) && !Impl::contains(impl_->withdrawn, id) &&
-        std::ranges::find(impl_->pending_withdrawals, id, &Impl::RetirementRecord::first) == impl_->pending_withdrawals.end();
+        !impl_->pending_drop(id);
 }
 bool WorkspaceSurfaceImportChannel::consume_peer_loss() noexcept {
  if (impl_->peer_epoch != Impl::PeerEpochState::ClosedPendingObservation) return false;
@@ -738,23 +753,27 @@ bool WorkspaceSurfaceImportChannel::read_settled(const WorkspaceSurfaceImportId 
  admission->second.release_submitted = false;
  return true;
 }
-WorkspaceSurfaceWithdrawal WorkspaceSurfaceImportChannel::withdraw(const WorkspaceSurfaceImportId id) {
- if (!connected() || !id) { return {.progress = WorkspaceSurfaceWithdrawalProgress::Invalid, .id = id}; }
+bool WorkspaceSurfaceImportChannel::withdraw_visible(WorkspaceSurfaceImportId id, std::uint64_t source, std::uint64_t through_revision) {
+ const Record record{.opcode = Opcode::WithdrawVisible, .id_high = id.high, .id_low = id.low, .stride = source, .presentation_revision = through_revision};
+ if (!connected() || !workspace_surface_import::valid(record)) return false;
  const auto admission = impl_->find_admission(id);
- if (admission == impl_->admitted.end()) { return {.progress = Impl::contains(impl_->seen, id) ? WorkspaceSurfaceWithdrawalProgress::Retired : WorkspaceSurfaceWithdrawalProgress::Invalid, .id = id}; }
- if (Impl::contains(impl_->withdrawn, id)) { return {.progress = WorkspaceSurfaceWithdrawalProgress::Pending, .id = id, .generation = admission->second.generation}; }
- const auto pending = std::ranges::find(impl_->pending_withdrawals, id, &Impl::RetirementRecord::first);
- if (pending != impl_->pending_withdrawals.end()) { return {.progress = WorkspaceSurfaceWithdrawalProgress::Pending, .id = id, .generation = pending->second}; }
- if (impl_->withdrawn.size() + impl_->pending_withdrawals.size() >= Impl::kLedgerCapacity) {
-  return {.progress = WorkspaceSurfaceWithdrawalProgress::Capacity, .id = id, .generation = admission->second.generation};
+ if (admission == impl_->admitted.end() || !admission->second.arena || Impl::contains(impl_->withdrawn, id) || impl_->pending_drop(id)) return false;
+ for (auto& waiting : impl_->pending_withdrawals) {
+  if (waiting.id == id && waiting.record.opcode == Opcode::WithdrawVisible && waiting.record.stride == source) {
+   waiting.record.presentation_revision = std::max(waiting.record.presentation_revision, through_revision);
+   return true;
+  }
  }
- if (!impl_->send(Record{.opcode = Opcode::Drop, .id_high = id.high, .id_low = id.low}, {})) {
-  if (impl_->terminal.has_value()) { return {.progress = WorkspaceSurfaceWithdrawalProgress::Invalid, .id = id, .generation = admission->second.generation}; }
-  impl_->pending_withdrawals.emplace_back(id, admission->second.generation);
-  return {.progress = WorkspaceSurfaceWithdrawalProgress::Retained, .id = id, .generation = admission->second.generation};
- }
- impl_->begin_withdrawal(id, admission->second.generation);
- return {.progress = WorkspaceSurfaceWithdrawalProgress::Submitted, .id = id, .generation = admission->second.generation};
+ const auto progress = impl_->enqueue_withdrawal(id, admission->second.generation, record);
+ return progress == WorkspaceSurfaceWithdrawalProgress::Submitted || progress == WorkspaceSurfaceWithdrawalProgress::Retained;
+}
+WorkspaceSurfaceWithdrawal WorkspaceSurfaceImportChannel::withdraw(const WorkspaceSurfaceImportId id) {
+ if (!connected() || !id) return {.progress = WorkspaceSurfaceWithdrawalProgress::Invalid, .id = id};
+ const auto admission = impl_->find_admission(id);
+ if (admission == impl_->admitted.end()) return {.progress = Impl::contains(impl_->seen, id) ? WorkspaceSurfaceWithdrawalProgress::Retired : WorkspaceSurfaceWithdrawalProgress::Invalid, .id = id};
+ const auto generation = admission->second.generation;
+ if (Impl::contains(impl_->withdrawn, id) || impl_->pending_drop(id)) return {.progress = WorkspaceSurfaceWithdrawalProgress::Pending, .id = id, .generation = generation};
+ return {.progress = impl_->enqueue_withdrawal(id, generation, {.opcode = Opcode::Drop, .id_high = id.high, .id_low = id.low}), .id = id, .generation = generation};
 }
 void WorkspaceSurfaceImportChannel::pump() {
  if (impl_->terminal.has_value()) { return; }

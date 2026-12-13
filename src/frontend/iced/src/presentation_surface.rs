@@ -24,16 +24,17 @@ pub use renderer::subscription;
 pub(crate) use renderer::surface_trace_fields;
 pub(crate) use renderer::{
     AnnotationContent, DetailContent, ExploreDisplay, Primitive, accept_publication,
-    annotation_draw_matches, authorize_draw, begin_capacity_acceptance, capacity_acceptance_slots,
+    annotation_draw_matches, drawn_annotation, authorize_draw, begin_capacity_acceptance, capacity_acceptance_slots,
     clear_drawn_detail, clear_drawn_preview, complete_sample, discard_sample, drawable_annotation,
-    drawable_prediction, drawable_validation, drawn_detail, drawn_live, drawn_live_geometry,
+    drawable_prediction, drawable_validation, drawn_detail, drawn_viewer_source, drawn_explore_source, explore_annotation_request, drawn_live, drawn_live_geometry,
     end_capacity_acceptance, explore_display, has_live_read, initialize_diagnostics,
     invalidate_drawn_slot, matches_drawn_preview, publication_admission_blocked,
     reconcile_completed, release, release_capacity_sample, reset_reconstruction_probe,
-    retained_surface, retire_publication, retire_samples, same_allocation, trace_atlas_stage,
+    retained_surface, retire_destination, retire_publication, retire_samples, withdraw_samples, same_allocation, trace_atlas_stage,
     trace_surface, viewer_annotation_request,
 };
-pub use renderer::{FrameReady, Notification};
+pub use renderer::{FrameReady, Notification, Withdrawal};
+pub(crate) use renderer::annotation_input_epoch;
 use renderer::{PendingImage, SAMPLE_CAPACITY, SampleRead, copy_completed, trace_gallery_source};
 #[cfg(test)]
 pub(crate) use renderer::{
@@ -42,7 +43,7 @@ pub(crate) use renderer::{
 };
 #[cfg(target_arch = "wasm32")]
 pub(crate) use renderer::{
-    emit_surface_trace, gallery_trace_fields, set_workspace_peer, surface_trace_enabled,
+    emit_surface_trace, gallery_trace_fields, set_workspace_receipt_peer, surface_trace_enabled,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,9 +175,6 @@ impl Surface {
         (self.high != 0 || self.low != 0) && self.width != 0 && self.height != 0
     }
 
-    fn label(self) -> String {
-        format!("mmltk-surface-v4/{:016x}{:016x}", self.high, self.low)
-    }
 }
 
 /// The composing widget owns the use of its image independently of its observer ID.
@@ -286,7 +284,10 @@ impl<Message> shader::Program<Message> for Program<Message> {
                         y: sample.content_y,
                     })
             };
-            state.input.event(input, event, bounds, cursor, point);
+            let binding = if self.role == Role::Annotation {
+                input.for_drawn_annotation(renderer::annotation_input_epoch(Some(surface)))
+            } else { input.clone() };
+            state.input.event(&binding, event, bounds, cursor, point);
         }
         state.viewport.update(
             event,

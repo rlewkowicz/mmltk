@@ -234,14 +234,46 @@ TEST_CASE("Packaged workspace drawing follows the submitted pass attachment and 
  Json expected = true;
  Json extra_frames = Json::array();
  double scale = 1.0;
- SECTION("offscreen and repeated synchronous marks cannot advance a withheld-control proof") {
-  auto offscreen=frame;offscreen["pass_records"][0]["canvas_target"]=nullptr;offscreen["canvas_mark"][5]=6U;
-  auto advancing=frame;advancing["canvas_mark"][5]=4U;
-  Json proof{{"device_pixel_ratio",1.0},{"frames",Json::array({frame,offscreen,frame,advancing})}};
+ SECTION("withheld draws require each peer interval, exact FD storage and an advancing capture") {
+  const auto replacement=held->peer+1U;
+  Json proof{{"device_pixel_ratio",1.0},{"closed_at",2.5},{"restored_at",4.5},{"peer_history",{std::to_string(held->peer),"0",std::to_string(replacement)}},{"frames",Json::array()}};
+  for(unsigned index=0U;index<6U;++index) {
+   auto sample=frame;
+   sample["submission"]=index+1U;
+   sample["submitted_at"]=index+1.0;
+   auto& words=sample["canvas_mark"];
+   if(index==2U || index==3U) words[0]=words[1]=0U;
+   else if(index>=4U) words[1]=2U;
+   words[5]=3U+index;
+   sample["product"]={{"kind",std::to_string(mmltk::controller::presentation_source_session(mmltk::controller::PresentationSourceKind::Live))},
+    {"run",std::to_string(held->session)},{"sequence",std::to_string(index+10U)},{"publication",std::to_string(index+1U)},
+    {"source",std::to_string(held->revision+index)},{"arena","00000000000000000000000000000002"},{"slot",index%2U},{"fd_verified",true}};
+   proof["frames"].push_back(std::move(sample));
+  }
   PerformanceAudit::finish_control_canvas(proof,*held);
-  CHECK(proof.at("marks")==3);CHECK(proof.at("advances")==1);CHECK(proof.at("changed")==false);
-  proof["frames"].back()["canvas_mark"][3]=23U;
-  PerformanceAudit::finish_control_canvas(proof,*held);CHECK(proof.at("changed")==true);
+  REQUIRE(proof.at("changed")==false);
+  CHECK(proof.at("physical_slots")==2U);
+  CHECK(proof.at("reused_slot")==true);
+  for(const char* stage:{"withheld_advances","disconnected_advances","reconnected_advances"}) CHECK(proof.at(stage)==1U);
+  SECTION("offscreen advancement cannot satisfy the pre-close window") {
+   proof["frames"][1]["pass_records"][0]["canvas_target"]=nullptr;
+   PerformanceAudit::finish_control_canvas(proof,*held);
+   CHECK(proof.at("withheld_advances")==0U);
+   CHECK(proof.at("marks")==5U);
+   return;
+  }
+  SECTION("mismatched FD offer") { proof["frames"][2]["product"]["fd_verified"]=false; }
+  SECTION("mismatched producer run") { proof["frames"][2]["product"]["run"]="300"; }
+  SECTION("capture sequence regresses") { proof["frames"][5]["product"]["sequence"]="1"; }
+  SECTION("old peer after recovery") { proof["frames"][5]["canvas_mark"][1]=1U; }
+  SECTION("unexpected replacement") { proof["peer_history"][2]="77"; }
+  SECTION("surface lifetime replaced") { proof["frames"][3]["canvas_mark"][6]=2U; }
+  SECTION("physical arena churn exceeds native capacity") {
+   for(unsigned index=0U;index<6U;++index) proof["frames"][index]["product"]["arena"]=std::string(31U,'1')+std::to_string(index);
+  }
+  PerformanceAudit::finish_control_canvas(proof,*held);
+  CHECK(proof.at("changed")==true);
+  return;
  }
  SECTION("held encoder timeout retains its inspector reply and healthy missing draws remain nullable") {
   Json no_draw{{"frames",Json::array()},{"device_pixel_ratio",1.0}};
