@@ -5,6 +5,7 @@
 #include "src/controller/subsystems/annotation/tests/support/annotation_test_utils.hpp"
 #include "src/controller/browser/application_browser_host.h"
 #include "src/controller/browser/application_event_publisher.h"
+#include "src/controller/browser/visual_control_delivery.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -99,8 +100,8 @@ TEST_CASE("A stalled visual control consumer preserves native publication and re
  using namespace mmltk::controller;
  using namespace mmltk::controller::browser;
  mmltk::testsupport::TestGate blocked{"deferred logical encoder"};
- std::promise<void> loss;
- VisualControlDelivery delivery([](auto, SystemEvent) {}, [&](auto) { mmltk::testsupport::release_test_promise(loss); });
+ std::promise<std::uint64_t> loss;
+ VisualControlDelivery delivery([](auto, SystemEvent) {}, [&](auto generation) { loss.set_value(generation); });
  delivery.BeginPeer(1U);
  mmltk::testsupport::ScopedTestCleanup release{[&] { blocked.Release(); }};
  delivery.Submit(1U, [gate=blocked.receipt()] { gate.ArriveAndWait(); },true);
@@ -118,8 +119,11 @@ TEST_CASE("A stalled visual control consumer preserves native publication and re
  CHECK(wakes==8U);
  live(LiveSystem::event_type{LiveFailed{}});
  CHECK(wakes==9U);
+ delivery.EndPeer();
+ live(LiveSystem::event_type{output});
+ CHECK(wakes == 10U);
  blocked.Release();
- mmltk::testsupport::await_test_promise(loss,"essential control overflow");
+ CHECK(mmltk::testsupport::await_test_promise(loss, "essential control overflow") == 1U);
 }
 TEST_CASE("host event identities derive from every application member") {
  STATIC_REQUIRE(reflected_application_ids_match_members<ApplicationSystems>());
@@ -545,14 +549,19 @@ TEST_CASE("deferred encoding from a replaced real peer cannot publish to or clos
  REQUIRE(current > old);
  CHECK(server.context()->before_admission_peer == 0U);
  CHECK(server.context()->before_admission_transport == current);
- delivery.Submit(current, [&delivery, current] {
-  delivery.PublishEvent(current, encode_system_event<&ApplicationSystems::explore>(ExploreFailed{.detail = "current peer"}));
- }, true);
+ constexpr std::array details{"current peer first", "current peer second"};
+ for (const auto* detail : details) {
+  delivery.Submit(current, [&delivery, current, detail] {
+   delivery.PublishEvent(current, encode_system_event<&ApplicationSystems::explore>(ExploreFailed{.detail = detail}));
+  }, true);
+ }
  encoder.Release();
- const auto result = receive_record(next);
- REQUIRE(std::holds_alternative<SystemEvent>(result));
- const auto expected = encode_system_event<&ApplicationSystems::explore>(ExploreFailed{.detail = "current peer"});
- CHECK(std::get<SystemEvent>(result) == expected);
+ for (const auto* detail : details) {
+  const auto result = receive_record(next);
+  REQUIRE(std::holds_alternative<SystemEvent>(result));
+  const auto expected = encode_system_event<&ApplicationSystems::explore>(ExploreFailed{.detail = detail});
+  CHECK(std::get<SystemEvent>(result) == expected);
+ }
  CHECK_FALSE(ran_retired.load());
  CHECK_FALSE(server.context()->ran_before_admission.load());
 }

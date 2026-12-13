@@ -120,6 +120,7 @@ public:
  [[nodiscard]] bool stopped() const noexcept;
  // CLEANUP-IGNORE: The sealed Upscale facade publishes its own reflected snapshot and frame borrow.
  [[= contracts::reflection::Snapshot{contracts::kAnnotationUiStateByteBudget}]] [[nodiscard]] UpscaleSnapshot snapshot() const;
+ [[nodiscard]] VisualSourceObservation ObserveSource() const;
  [[nodiscard]] std::optional<UpscaleImageMetadata> ImageSnapshot(const VisualFrame&) const;
  // CLEANUP-IGNORE: Upscale owns this sealed metadata and workspace API; shared implementation is already private.
  [[nodiscard]] std::shared_ptr<const mmltk::frameworks::serialization::wire::Value> ImageSourceMetadata(const VisualFrame&) const;

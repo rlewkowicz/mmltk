@@ -878,6 +878,10 @@ void UpscaleSystem::Stop() noexcept {
 void UpscaleSystem::Shutdown() noexcept { impl_->Shutdown(); }
 bool UpscaleSystem::stopped() const noexcept { return impl_->stopped(); }
 UpscaleSnapshot UpscaleSystem::snapshot() const { return impl_->snapshot(); }
+VisualSourceObservation UpscaleSystem::ObserveSource() const {
+ std::scoped_lock lock(impl_->mutex_);
+ return visual_source::Observe(impl_->state_);
+}
 std::optional<UpscaleImageMetadata> UpscaleSystem::ImageSnapshot(const VisualFrame& frame) const { return impl_->ImageSnapshot(frame); }
 // CLEANUP-IGNORE: Upscale forwards its sealed source API to its own owner and the existing shared renderer.
 std::shared_ptr<const mmltk::frameworks::serialization::wire::Value> UpscaleSystem::ImageSourceMetadata(const VisualFrame& frame) const {

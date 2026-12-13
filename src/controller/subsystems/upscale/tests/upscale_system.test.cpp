@@ -267,7 +267,11 @@ TEST_CASE("Upscale equal extent source changes replace actual receiver pixels") 
   const auto input = source.frame();
   const auto clears = backend->plane_clears.load();
   start_upscale_and_wait(upscale, events, {.source = input}, true);
-  const auto output = upscale.BorrowDocument(upscale.snapshot().frame);
+  const auto selected = upscale.snapshot();
+  const auto observed = upscale.ObserveSource();
+  CHECK(observed == UpscaleSystem::visual_source::Observe(selected));
+  CHECK(observed.input == input);
+  const auto output = upscale.BorrowDocument(selected.frame);
   REQUIRE(output.valid());
   const auto plane = output.pixels.plane(0U).plane();
   const auto* pixels = reinterpret_cast<const std::uint8_t*>(plane.data);
@@ -543,6 +547,9 @@ TEST_CASE("Upscale cached selection cannot redirect an active candidate and all 
  CHECK(selected.pending->kernel == UpscaleKernel::RealPlksr);
  CHECK(selected.frame == cached[0U]);
  CHECK(selected.frame.revision < cached[1U].revision);
+ const auto cached_observation = upscale.ObserveSource();
+ CHECK(cached_observation == UpscaleSystem::visual_source::Observe(selected));
+ CHECK(cached_observation.input == source.frame());
  CHECK(upscale.ObserveWorkspace().product_revision == selected.frame.revision);
  CHECK(diagnostics.reused_revision.load() == selected.frame.revision);
  CHECK(diagnostics.reused_meaning.load() == test_document({}).document->facts().meaning_identity);
@@ -1886,6 +1893,9 @@ TEST_CASE("Shared Upscale execution failure invalidates every resident product a
  CHECK(result.request == request);
  CHECK_FALSE(result.snapshot.ready);
  CHECK_FALSE(upscale.BorrowFrame().valid());
+ const auto unavailable = upscale.ObserveSource();
+ CHECK(unavailable == UpscaleSystem::visual_source::Observe(upscale.snapshot()));
+ CHECK_FALSE(unavailable.valid());
  for (const auto& method : result.snapshot.methods) CHECK_FALSE(method.available);
  CHECK(mmltk::frameworks::gpu::CudaError(cudaErrorIllegalAddress, "shared").shared_failure());
  CHECK_FALSE(mmltk::frameworks::gpu::CudaError(cudaErrorMemoryAllocation, "local").shared_failure());

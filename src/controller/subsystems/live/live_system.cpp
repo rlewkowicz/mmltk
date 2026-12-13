@@ -2048,6 +2048,10 @@ LiveSnapshot LiveSystem::Stop() noexcept {
 void LiveSystem::Shutdown() noexcept { impl_->Shutdown(); }
 bool LiveSystem::stopped() const noexcept { return impl_->stopped(); }
 LiveSnapshot LiveSystem::snapshot() const { return impl_->snapshot(); }
+VisualSourceObservation LiveSystem::ObserveSource() const {
+ std::scoped_lock lock(impl_->mutex_);
+ return visual_source::Observe(impl_->state_);
+}
 // CLEANUP-IGNORE: Live forwards its sealed source API to its own owner and the existing shared renderer.
 std::optional<LiveImageMetadata> LiveSystem::ImageSnapshot(const VisualFrame& frame) const {
  // CLEANUP-OFF: Image metadata admits a CropPreview; analysis admits only retained inference samples. Only the held lookup and owner lock are shared scaffolding.

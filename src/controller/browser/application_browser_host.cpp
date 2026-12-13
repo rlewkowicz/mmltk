@@ -1,5 +1,5 @@
 #include "src/controller/browser/application_browser_host.h"
-#include "src/controller/browser/application_event_publisher.h"
+#include "src/controller/browser/visual_control_delivery.h"
 #include <atomic>
 #include <mutex>
 #include <limits>

@@ -7,13 +7,15 @@
 #include <memory>
 #include <string_view>
 #include "src/controller/browser/client_record.h"
-#include "src/controller/browser/application_event_publisher.h"
 #include "src/controller/browser/application_schema.h"
 #include "src/controller/contracts/application_systems.h"
 #include "src/controller/presentation/visual_diagnostics.h"
 #include "src/controller/presentation/visual_runtime.h"
 #include "src/controller/services/diagnostics/runtime_diagnostics.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
+namespace mmltk::controller::browser {
+class VisualControlDelivery;
+}
 namespace mmltk::controller::shell {
 struct ApplicationSystemConfiguration final {
  VisualDeviceSettings base_visual{};

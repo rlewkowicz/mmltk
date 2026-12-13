@@ -22,10 +22,12 @@ mmltk_register_public_headers(
     BASE_DIRS ${CMAKE_SOURCE_DIR}
     FILES
         application_materializer.h
-        application_event_publisher.h)
+        application_event_publisher.h
+        visual_control_delivery.h)
 mmltk_register_ordinary_sources(
     mmltk_controller_browser_protocol_v17
-    client_record.cpp)
+    client_record.cpp
+    visual_control_delivery.cpp)
 target_include_directories(mmltk_controller_browser_protocol_v17 PRIVATE
     ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR})
@@ -35,7 +37,8 @@ target_link_libraries(mmltk_controller_browser_protocol_v17
         mmltk::controller::browser::schema
         mmltk::controller::application_systems_projection
         mmltk::frameworks::reflection
-        mmltk::frameworks::serialization)
+        mmltk::frameworks::serialization
+    PRIVATE Threads::Threads)
 mmltk_register_header_isolation(mmltk_controller_browser_protocol_v17)
 mmltk_register_header_include_orders(mmltk_controller_browser_protocol_v17
     src/controller/presentation/visual_system_types.h

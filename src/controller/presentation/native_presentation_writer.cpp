@@ -23,6 +23,7 @@
 #include "src/controller/presentation/detail/native_presentation_writer_test_access.h"
 #include "src/controller/presentation/detail/workspace_surface_import_channel.h"
 #include "src/frameworks/gpu/image/external_graphics_timeline.h"
+#include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 import mmltk.backend.imaging.raster;
 namespace mmltk::controller {
@@ -826,7 +827,7 @@ private:
    if (!admitted->workspace->ReserveDisplayWrite()) return wait("shared_back_slot_unavailable", arena, &observed, admitted);
    pending_->requested_owner = observed.product_owner;
    if (direct) {
-    source_read_ = std::make_unique<gpu::ImageProductReadCompletion>(std::move(raw));
+    source_read_.emplace(std::move(raw));
    } else {
     admitted->workspace->InvalidateWrite();
     Request(*pending_->reader, observed, *admitted);
@@ -835,6 +836,7 @@ private:
   }
   if (!admitted->workspace->Contains({pending_->requested_owner, frame.revision})) {
    admitted->workspace->CancelDisplayWrite();
+   ReleaseRead();
    return Supersede();
   }
   try {
@@ -1072,7 +1074,7 @@ private:
  std::array<std::unique_ptr<SampleArena>, 2> retiring_;
  std::optional<Pending> pending_;
  std::optional<Transfer> transfer_;
- std::unique_ptr<gpu::ImageProductReadCompletion> source_read_;
+ std::optional<gpu::ImageProductReadCompletion> source_read_;
  std::uint64_t next_generation_ = 1U, next_publication_ = 1U;
  Stage stage_ = Stage::Idle;
  friend struct test_support::NativePresentationWriterTestAccess;

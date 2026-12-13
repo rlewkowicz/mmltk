@@ -179,15 +179,7 @@ template <class Composition>
   if (system == nullptr) throw std::logic_error("visual source is unavailable during application construction");
   readers[index++] = {
    .source = Projection::identity,
-   .observe =
-    [system] {
-   if constexpr (requires {
-                  { system->ObserveSource() } -> std::same_as<VisualSourceObservation>;
-                 })
-    return system->ObserveSource();
-   else
-    return Projection::Observe(std::invoke(&[:Snapshot:], *system));
-  },
+   .observe = [system] { return std::as_const(*system).ObserveSource(); },
    .borrow = [system] { return system->BorrowFrame(); },
    .observe_workspace = [system] { return system->ObserveWorkspace(); },
    .borrow_workspace = [system] { return system->BorrowWorkspace(); },

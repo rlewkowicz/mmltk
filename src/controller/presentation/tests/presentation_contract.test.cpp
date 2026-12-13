@@ -1759,12 +1759,15 @@ TEST_CASE("Native display release hands retained receiver cleanup to producer cu
  auto& producer = *resources.runtime;
  auto& workspace = resources.workspace;
  auto completion = std::move(producer.BorrowWorkspace()).TakeCompletion();
+ REQUIRE(completion);
+ REQUIRE(completion->pending());
  auto observation = workspace->ObserveRetirement();
  auto retirement = producer.Retire();
  REQUIRE(retirement.custody.deferred());
  mmltk::testsupport::ScopedTempDir temporary{"mmltk-native-receiver-retirement"};
  auto writer = test_support::NativePresentationWriterTestAccess::Create(gpu::DeviceContext(0, backend), {.import_socket = temporary.path() / "import.sock"}, std::move(workspace));
  CHECK(writer->BrowserPeerLost() == PresentationNativeWriter::Retirement::Released);
+ CHECK(completion->pending());
  CHECK_FALSE(observation.TakeResult().complete);
  CHECK(retirement.custody.deferred());
  std::atomic<unsigned> notifications{0U};
@@ -1772,6 +1775,7 @@ TEST_CASE("Native display release hands retained receiver cleanup to producer cu
  const auto cleanup = std::make_exception_ptr(std::runtime_error("receiver-last binding failure"));
  if (fail_release) backend->FailDeviceBinding(1, cleanup);
  completion->Complete();
+ CHECK_FALSE(completion->pending());
  CHECK_FALSE(observation.TakeResult().complete);
  completion.reset();
  CHECK(notifications.load() != 0U);

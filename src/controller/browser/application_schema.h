@@ -1197,10 +1197,11 @@ struct ApplicationSchema final {
     static_assert(Projection::valid(), "malformed visual producer descriptor");
     static_assert(std::same_as<typename Projection::snapshot_type, typename Signature::native_result_type>, "visual projection must name the system snapshot");
     static_assert(requires(const System& system) {
+     { system.ObserveSource() } -> std::same_as<VisualSourceObservation>;
      { system.BorrowFrame() } -> std::same_as<mmltk::frameworks::gpu::BorrowedImageProductReadView>;
      { system.BorrowWorkspace() } -> std::same_as<mmltk::frameworks::gpu::BorrowedImageWorkspace>;
      { system.ObserveWorkspace() } -> std::same_as<mmltk::frameworks::gpu::ImageWorkspaceObservation>;
-    }, "visual producer must expose borrowed-product access");
+    }, "visual producer must expose source observation and borrowed-product access");
     static_assert(requires(System& system, VisualWorkspaceRequest request) {
      { system.RequestWorkspace(std::move(request)) } -> std::same_as<void>;
     }, "visual producer must service workspace requests on its owner");

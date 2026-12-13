@@ -891,7 +891,8 @@ void exercise_live_selection(SelectionCase selection_case) {
   CHECK(fresh.performance.producer_fps > 0);
   CHECK(original_read.analysis().completion()->capture_frame().sequence == 1);
   const auto preceding_frame = fresh.frame;
-  const auto preceding_observation = LiveSystem::visual_source::Observe(live.snapshot());
+  const auto preceding_observation = live.ObserveSource();
+  CHECK(preceding_observation == LiveSystem::visual_source::Observe(live.snapshot()));
   CHECK(preceding_observation.snapshot_revision == fresh.frame.revision);
   live.ObservePresentation({live.snapshot().capture.identity.session + 1, fresh.frame.revision, 0, media::LivePresentationStatus::Unmatched});
   CHECK(live.snapshot().performance == fresh.performance);
@@ -920,6 +921,7 @@ void exercise_live_selection(SelectionCase selection_case) {
   CHECK(stage_event.performance == stage_only);
   CHECK(stage.performance == stage_event.performance);
   CHECK(LiveSystem::visual_source::Observe(stage) == preceding_observation);
+  CHECK(live.ObserveSource() == preceding_observation);
   static_cast<void>(live.Resume());
   state->ready_generation = 5;
   live.SettingsChanged();
@@ -2234,13 +2236,16 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  LiveAnalysisRead pinned;
  if (hold) {
   REQUIRE(live.Hold({crop.frame}).held_frame == crop.frame);
+  CHECK(live.ObserveSource() == LiveSystem::visual_source::Observe(crop));
   pinned = live.ReadAnalysis(crop.frame);
   REQUIRE(pinned.valid());
  }
  REQUIRE(live.BeginCropEdit().crop_pending);
  REQUIRE(events.Wait([&] { return live.snapshot().capture.mode == LiveCaptureMode::Editing; }));
  capture->Offer();
- const auto preview = await_frame(live, events, 2).frame;
+ const auto preview_state = await_frame(live, events, 2);
+ const auto preview = preview_state.frame;
+ CHECK(live.ObserveSource() == LiveSystem::visual_source::Observe(preview_state));
  const auto preview_metadata = live.ImageSnapshot(preview);
  REQUIRE(preview_metadata);
  REQUIRE(preview_metadata->capture.preview);
@@ -2288,9 +2293,11 @@ TEST_CASE("Live joins source loss during Stop before selecting the retained crop
  if (unsafe) {
   CHECK(result.detail.find(loss.result.retirement.message) != std::string::npos);
   CHECK_FALSE(live.snapshot().frame.valid());
+  CHECK_FALSE(live.ObserveSource().valid());
   CHECK_FALSE(live.BorrowDocument(crop.frame).valid());
  } else {
   CHECK(live.snapshot().frame == crop.frame);
+  CHECK(live.ObserveSource() == LiveSystem::visual_source::Observe(crop));
   CHECK(live.snapshot().document == crop.document);
   auto selected = live.BorrowFrame();
   REQUIRE(selected.valid());

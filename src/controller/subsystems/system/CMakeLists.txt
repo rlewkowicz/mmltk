@@ -125,6 +125,7 @@ function(mmltk_add_controller_subsystems_system_tests)
         mmltk::backend::models::rfdetr::inference
         mmltk::backend::media::video
         mmltk::common::io
+        mmltk::controller::browser::protocol_v17
         mmltk::controller::data_compute_systems
         mmltk::controller::runtime
         mmltk::controller::direct_services

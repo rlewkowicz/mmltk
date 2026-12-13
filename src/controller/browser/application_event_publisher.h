@@ -1,124 +1,15 @@
 #pragma once
-#include "src/controller/contracts/application_systems.h"
-#include <functional>
-#include <array>
-#include <atomic>
-#include <chrono>
 #include <concepts>
-#include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <memory>
-#include <stop_token>
-#include <thread>
 #include <type_traits>
 #include <utility>
 #include <variant>
 #include "src/controller/browser/application_materializer.h"
+#include "src/controller/browser/visual_control_delivery.h"
+#include "src/controller/contracts/application_systems.h"
 #include "src/controller/presentation/visual_system_types.h"
 namespace mmltk::controller::browser {
-// Logical events queued by visual workers. Encoding and transport run on the
-// consumer; frame readiness and graphics custody never enter this queue.
-class VisualControlDelivery final {
-public:
- using Work = std::move_only_function<void()>;
- using Publish = std::function<void(std::uint64_t, SystemEvent)>;
- using Close = std::function<void(std::uint64_t)>;
- VisualControlDelivery(Publish publish, Close continuity)
-     : publish_(std::move(publish)), continuity_(std::move(continuity)), worker_([this](std::stop_token stop) { Run(stop); }) {}
- [[nodiscard]] std::uint64_t peer() const noexcept {
-  const auto queue = queue_.load(std::memory_order_acquire);
-  return queue ? queue->generation : 0U;
- }
- void EndPeer() noexcept {
-  queue_.store({}, std::memory_order_release);
-  Wake();
- }
- void BeginPeer(std::uint64_t generation) {
-  queue_.store(std::make_shared<Queue>(generation), std::memory_order_release);
-  Wake();
- }
- void PublishEvent(std::uint64_t generation, SystemEvent event) { publish_(generation, std::move(event)); }
- ~VisualControlDelivery() {
-  worker_.request_stop();
-  Wake();
- }
- [[nodiscard]] bool ObserveTelemetry(std::uint64_t interval) noexcept {
-  const auto now = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-  auto previous = last_telemetry_.load(std::memory_order_relaxed);
-  return now >= previous && now - previous >= interval && last_telemetry_.compare_exchange_strong(previous, now, std::memory_order_relaxed);
- }
- void LoseContinuity(std::uint64_t generation) noexcept {
-  if (!generation) return;
-  auto previous = lost_.load(std::memory_order_relaxed);
-  while (previous < generation && !lost_.compare_exchange_weak(previous, generation, std::memory_order_release, std::memory_order_relaxed)) {}
-  Wake();
- }
- void Submit(std::uint64_t generation, Work work, bool essential) noexcept {
-  const auto queue = queue_.load(std::memory_order_acquire);
-  if (!queue || queue->generation != generation) return;
-  auto position = queue->tail.load(std::memory_order_relaxed);
-  for (;;) {
-   const auto head = queue->head.load(std::memory_order_acquire);
-   if (position < head) {
-    position = queue->tail.load(std::memory_order_relaxed);
-    continue;
-   }
-   if (position - head >= queue->entries.size()) {
-    if (essential) LoseContinuity(generation);
-    return;
-   }
-   if (queue->tail.compare_exchange_weak(position, position + 1, std::memory_order_relaxed)) break;
-  }
-  auto& slot = queue->entries[position % queue->entries.size()];
-  slot.work = std::move(work);
-  slot.ready.store(true, std::memory_order_release);
-  Wake();
- }
-
-private:
- void Wake() noexcept { wake_.fetch_add(1, std::memory_order_release); wake_.notify_one(); }
- void Run(std::stop_token stop) noexcept {
-  std::uint64_t invalidated = 0U;
-  for (;;) {
-   const auto epoch = wake_.load(std::memory_order_acquire);
-   const auto queue = queue_.load(std::memory_order_acquire);
-   Work next;
-   if (queue) {
-    const auto position = queue->head.load(std::memory_order_relaxed);
-    auto& slot = queue->entries[position % queue->entries.size()];
-    if (slot.ready.load(std::memory_order_acquire)) {
-     next = std::move(slot.work);
-     slot.ready.store(false, std::memory_order_relaxed);
-     queue->head.store(position + 1, std::memory_order_release);
-    }
-   }
-   if (auto lost = lost_.exchange(0U, std::memory_order_acq_rel)) {
-    if (lost > invalidated) invalidated = lost;
-    try { continuity_(lost); } catch (...) {}
-   }
-   if (next) {
-    if (queue->generation > invalidated && queue->generation == peer()) {
-     try { next(); } catch (...) { LoseContinuity(queue->generation); }
-    }
-   } else if (stop.stop_requested()) return;
-   else wake_.wait(epoch, std::memory_order_acquire);
-  }
- }
- Publish publish_;
- Close continuity_;
- struct Entry { Work work; std::atomic<bool> ready{}; };
- struct Queue final {
-  explicit Queue(std::uint64_t owner) : generation(owner) {}
-  const std::uint64_t generation;
-  std::array<Entry, 64> entries{};
-  std::atomic<std::size_t> head{}, tail{};
- };
- std::atomic<std::shared_ptr<Queue>> queue_;
- std::atomic_uint64_t lost_{};
- std::atomic<std::uint64_t> wake_{}, last_telemetry_{};
- std::jthread worker_;
-};
 template <auto Member, class Composition = ApplicationSystems>
 class ApplicationEventPublisher final {
 public:

@@ -352,6 +352,7 @@ public:
  [[nodiscard]] bool stopped() const noexcept;
  // CLEANUP-IGNORE: The Live snapshot and adjacent read API belong to this sealed domain, with shared execution in VisualRuntimeOwner.
  [[= contracts::reflection::Snapshot{64U * 1024U}]] [[nodiscard]] LiveSnapshot snapshot() const;
+ [[nodiscard]] VisualSourceObservation ObserveSource() const;
  // CLEANUP-IGNORE: Live exposes a sealed image and workspace API; the existing private runtime already supplies shared behavior.
  [[nodiscard]] std::optional<LiveImageMetadata> ImageSnapshot(const VisualFrame&) const;
  [[nodiscard]] VisualDocumentRead BorrowDocument(const VisualFrame&) const;

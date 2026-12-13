@@ -298,6 +298,7 @@ struct SyntheticVisualOperation final {
 struct SyntheticVisualSnapshot final {
  SyntheticVisualOperation operation{};
  VisualFrame product{};
+ MMLTK_MAX_BYTES(4096U) std::string detail{};
 };
 struct UnreflectedVisualOperation final {
  std::uint64_t revision = 0U;
@@ -309,25 +310,31 @@ struct UnreflectedNestedVisualSnapshot final {
 MMLTK_REFLECT_FIELDS(SyntheticVisualOperation)
 MMLTK_REFLECT_FIELDS(SyntheticVisualSnapshot)
 MMLTK_REFLECT_FIELDS(UnreflectedNestedVisualSnapshot)
-template <PresentationSourceKind Kind, auto Revision = mmltk::frameworks::reflection::member_path<&SyntheticVisualSnapshot::operation, &SyntheticVisualOperation::revision>,
- class Image = VisualImageMetadata>
-class SyntheticVisualSystem final {
-public:
- using event_type = std::variant<SyntheticChanged>;
- using visual_source = VisualSourceProjection<SyntheticVisualSnapshot, Kind, mmltk::frameworks::reflection::member_path<&SyntheticVisualSnapshot::product>, Revision, Image>;
- [[= contracts::reflection::direct::IntentEndpoint{}]] std::uint32_t Apply(SyntheticRequest request) { return request.value; }
- [[= contracts::reflection::Snapshot{64U * 1024U}]] [[nodiscard]] SyntheticVisualSnapshot snapshot() const {
-  ++samples;
-  SyntheticVisualSnapshot result;
-  result.operation.revision = 91U;
-  result.product = visual_frame({Kind, 1U}, {12U, 8U}, 7U);
-  return result;
+struct SyntheticVisualReads {
+ mutable std::size_t observations{}, snapshot_calls{};
+ [[nodiscard]] auto CopySnapshot(this const auto& producer) {
+  ++producer.snapshot_calls;
+  return producer.state;
+ }
+ [[nodiscard]] VisualSourceObservation ObserveSource(this const auto& producer) {
+  using Projection = typename std::remove_cvref_t<decltype(producer)>::visual_source;
+  ++producer.observations;
+  return Projection::Observe(producer.state);
  }
  [[nodiscard]] mmltk::frameworks::gpu::BorrowedImageProductReadView BorrowFrame() const { return {}; }
  [[nodiscard]] mmltk::frameworks::gpu::BorrowedImageWorkspace BorrowWorkspace() const { return {}; }
  [[nodiscard]] mmltk::frameworks::gpu::ImageWorkspaceObservation ObserveWorkspace() const { return {}; }
  void RequestWorkspace(VisualWorkspaceRequest) {}
- mutable std::size_t samples = 0U;
+};
+template <PresentationSourceKind Kind, auto Revision = mmltk::frameworks::reflection::member_path<&SyntheticVisualSnapshot::operation, &SyntheticVisualOperation::revision>,
+ class Image = VisualImageMetadata>
+class SyntheticVisualSystem final : public SyntheticVisualReads {
+public:
+ using event_type = std::variant<SyntheticChanged>;
+ using visual_source = VisualSourceProjection<SyntheticVisualSnapshot, Kind, mmltk::frameworks::reflection::member_path<&SyntheticVisualSnapshot::product>, Revision, Image>;
+ [[= contracts::reflection::direct::IntentEndpoint{}]] std::uint32_t Apply(SyntheticRequest request) { return request.value; }
+ [[= contracts::reflection::Snapshot{64U * 1024U}]] [[nodiscard]] SyntheticVisualSnapshot snapshot() const { return CopySnapshot(); }
+ SyntheticVisualSnapshot state{.operation = {.revision = 91U}, .product = visual_frame({Kind, 1U}, {12U, 8U}, 7U)};
 };
 struct SyntheticDerivedSnapshot final {
  std::uint64_t revision = 1U;
@@ -335,18 +342,14 @@ struct SyntheticDerivedSnapshot final {
  VisualFrame input{};
 };
 MMLTK_REFLECT_FIELDS(SyntheticDerivedSnapshot)
-class SyntheticDerivedSystem final {
+class SyntheticDerivedSystem final : public SyntheticVisualReads {
 public:
  using event_type = std::variant<SyntheticChanged>;
  using visual_source = VisualSourceProjection<SyntheticDerivedSnapshot, PresentationSourceKind::Upscale, mmltk::frameworks::reflection::member_path<&SyntheticDerivedSnapshot::frame>,
   mmltk::frameworks::reflection::member_path<&SyntheticDerivedSnapshot::revision>, SyntheticDerivedSnapshot>;
- [[= contracts::reflection::Snapshot{64U * 1024U}]] SyntheticDerivedSnapshot snapshot() const { return {.frame = visual_frame({PresentationSourceKind::Upscale, 1U}, {48U, 32U}, 9U), .input = input}; }
- [[nodiscard]] mmltk::frameworks::gpu::BorrowedImageProductReadView BorrowFrame() const { return {}; }
- [[nodiscard]] mmltk::frameworks::gpu::BorrowedImageWorkspace BorrowWorkspace() const { return {}; }
- [[nodiscard]] mmltk::frameworks::gpu::ImageWorkspaceObservation ObserveWorkspace() const { return {}; }
- void RequestWorkspace(VisualWorkspaceRequest) {}
+ [[= contracts::reflection::Snapshot{64U * 1024U}]] SyntheticDerivedSnapshot snapshot() const { return CopySnapshot(); }
  auto ImageSourceMetadata(const VisualFrame&) const { return source; }
- VisualFrame input{};
+ SyntheticDerivedSnapshot state{.frame = visual_frame(visual_source::identity, {48U, 32U}, 9U)};
  std::shared_ptr<const wire::Value> source;
 };
 struct DerivedVisualComposition final {
@@ -534,11 +537,20 @@ TEST_CASE("derived image envelopes select the exact reflected source system") {
  const auto found = std::ranges::find_if(readers, [](const auto& reader) { return reader.source.kind == PresentationSourceKind::Upscale; });
  REQUIRE(found != readers.end());
  for (const auto kind : {PresentationSourceKind::Explore, PresentationSourceKind::Validation}) {
-  derived.input = kind == PresentationSourceKind::Explore ? explore.snapshot().product : validation.snapshot().product;
-  auto source = mmltk::frameworks::serialization::reflected_transport_value(VisualImageMetadata{derived.input});
+  derived.state.input = kind == PresentationSourceKind::Explore ? explore.state.product : validation.state.product;
+  const auto snapshot_calls = derived.snapshot_calls;
+  const auto observations = derived.observations;
+  for (int read = 0; read < 3; ++read) {
+   const auto observed = found->observe();
+   CHECK(observed == SyntheticDerivedSystem::visual_source::Observe(derived.state));
+   CHECK(observed.input == derived.state.input);
+  }
+  CHECK(derived.observations == observations + 3U);
+  CHECK(derived.snapshot_calls == snapshot_calls);
+  auto source = mmltk::frameworks::serialization::reflected_transport_value(VisualImageMetadata{derived.state.input});
   REQUIRE(source);
   derived.source = std::make_shared<const wire::Value>(*source);
-  const auto bytes = found->image_metadata(derived.snapshot().frame);
+  const auto bytes = found->image_metadata(derived.state.frame);
   REQUIRE(bytes);
   auto decoded = wire::decode({.first = *bytes}, {.max_bytes = 4096U, .max_items = 1024U, .max_depth = wire::kMaximumNestingDepth});
   REQUIRE(decoded);
@@ -551,7 +563,7 @@ TEST_CASE("derived image envelopes select the exact reflected source system") {
   REQUIRE(product);
   const auto expected = mmltk::frameworks::serialization::reflected_transport_value(WorkspaceImageMetadata{
    .schema_fingerprint = application_schema_fingerprint<DerivedVisualComposition>().words,
-   .frame = derived.snapshot().frame,
+   .frame = derived.state.frame,
    .product = {.system_id = product_id, .value = *product},
    .source = SystemSnapshot{.system_id = source_id, .value = *source}
   });
@@ -636,16 +648,22 @@ TEST_CASE("visual producer projections derive nested observations and compositio
  STATIC_REQUIRE_FALSE(application_event_is_member<TestSystems, &TestSystems::counter, SyntheticChanged>());
  SyntheticVisualSystem<PresentationSourceKind::Predict> producer;
  SyntheticVisualSystem<PresentationSourceKind::Explore> additional;
+ producer.state.detail.assign(4096U, 'p');
+ additional.state.detail.assign(4096U, 'e');
  TestSettingsSystem settings;
  auto readers = materialize_visual_source_readers(ExtendedVisualComposition{.producer = &producer, .additional = &additional, .settings = &settings});
  for (const auto& reader : readers) {
-  const auto observation = reader.observe();
-  CHECK(observation.snapshot_revision == 91U);
-  CHECK(observation.frame.revision == 7U);
-  CHECK(observation.frame.source == reader.source);
+  for (int read = 0; read < 3; ++read) {
+   const auto observation = reader.observe();
+   CHECK(observation.snapshot_revision == 91U);
+   CHECK(observation.frame.revision == 7U);
+   CHECK(observation.frame.source == reader.source);
+  }
  }
- CHECK(producer.samples == 1U);
- CHECK(additional.samples == 1U);
+ CHECK(producer.observations == 3U);
+ CHECK(additional.observations == 3U);
+ CHECK(producer.snapshot_calls == 0U);
+ CHECK(additional.snapshot_calls == 0U);
  for (const auto& reader : readers) {
   const auto frame = reader.observe().frame;
   const auto bytes = reader.image_metadata(frame);
