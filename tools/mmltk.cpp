@@ -2986,6 +2986,7 @@ class Wrapper {
    validations[variant]=image_id(validation_image);
    verify_label(validations[variant],"runtime-identity",ids[variant]);
   }
+  comparison["validation_images"]={{"baseline",validations[0]},{"candidate",validations[1]}};
   comparison["fixture_sha256"]=get({"sha256sum",cmake+"/"+test_config+"/mmltk_workspace_wayland_integration"}).substr(0,64);
   write();
   std::map<std::string, std::vector<double>> deltas;
@@ -2997,7 +2998,7 @@ class Wrapper {
     const auto file = std::to_string(pair + 1) + (variant ? "-candidate.json" : "-baseline.json");
     image_name = ids[variant];
     validation_image = validations[variant];
-    comparison["current_run"]={{"pair",pair+1},{"role",variant ? "candidate":"baseline"},{"raw_file",file}};
+    comparison["current_run"]={{"pair",pair+1},{"role",variant ? "candidate":"baseline"},{"raw_file",file},{"runtime_id",ids[variant]},{"validation_id",validations[variant]}};
     write();
     const auto previous = test_environment.size();
     test_environment.push_back("MMLTK_WAYLAND_PERFORMANCE_RESULT=" + mounted + "/" + file);
@@ -3010,7 +3011,9 @@ class Wrapper {
     }
     const auto transcript=capture_usb?output+"/"+file+".log":std::string{};
     if(!transcript.empty()) {comparison["current_run"]["transcript"]=file+".log";write();}
-    const auto result = workspace_program(executable_path, {"workspace_wayland_performance"},false,variant==0 && !capture_usb,variant==0 && capture_usb,transcript);
+    // A single skipped Catch case can publish an explicit capability report.
+    // The required per-run file below still rejects an empty or unmatched run.
+    const auto result = workspace_program(executable_path, {"workspace_wayland_performance","--allow-running-no-tests"},false,variant==0 && !capture_usb,variant==0 && capture_usb,transcript);
     test_environment.resize(previous);
     if (capture_rt && (variant || capture_usb) && result.status==mmltk::common::system::capture_admission_unavailable_exit)
      return stop("unavailable","the capture supervisor could not admit the requested host reservation; see the fixture transcript",2);
@@ -3130,6 +3133,49 @@ class Wrapper {
      deltas[stage + "/" + field].push_back(difference);
     };
     const auto& pa=a.at("browser").at("product"), &pb=b.at("browser").at("product");
+    if (baseline.at("screen") == true) {
+     if (a.at("screen_source") != b.at("screen_source")) return stop("ineligible","observed private monitor configurations differ at the window boundaries",3);
+     if (stage == "preview" || stage == "analysis" || stage == "analysis-control" || stage == "held") {
+      const auto& source = baseline.at("screen_source");
+      if (a.at("screen_source").at("begin") != source || a.at("screen_source").at("end") != source)
+       return stop("ineligible","active private monitor differs from preview admission",3);
+      if (a.at("instrumented") == true) {
+       const bool dma = source.at("transport") == "dma-buf";
+       const std::string copies = std::string("/copies/") + (dma ? "screen_dma_d2d" : "screen_shm_h2d");
+       const auto& left = a.at("native"), &right = b.at("native");
+       if (stage == "analysis" || stage == "preview") {
+        for (const auto* native : {&left,&right}) {
+         if (!native->is_object()) continue;
+         const auto& work = native->at("copies");
+         const auto& selected = work.at(dma ? "screen_dma_d2d" : "screen_shm_h2d");
+         if (selected.at("rectangles")==0 || selected.at("bytes")==0) return stop("unavailable","active screen transfer has no matched physical copies",2);
+         if (work.at(dma ? "screen_shm_h2d" : "screen_dma_d2d").at("rectangles")!=0)
+          return stop("ineligible","both screen transports copied pixels in the same active window",3);
+         const auto& crop = baseline.at("crop");
+         if (stage == "analysis" && selected.at("mean_active_bytes_per_copy") != 3ULL*crop.at(2).get<unsigned>()*crop.at(3).get<unsigned>())
+          return stop("ineligible","active screen copy does not match the applied crop",3);
+        }
+       }
+       for (const auto& path : {copies+"/bytes",copies+"/rectangles",copies+"/mean_active_bytes_per_copy",std::string("/source_timestamp_to_gpu/older_than_period")}) {
+        const support::json::json_pointer key(path);
+        if (left.contains(key) && right.contains(key)) paired(path,left.at(key),right.at(key));
+       }
+       for (const auto metric : {"screen_pack","source_timestamp_to_gpu"}) {
+        const std::string metric_name(metric);
+        auto& evidence = change[stage]["screen_measurements"][metric_name];
+        for (unsigned role = 0; role < 2; ++role) {
+         const auto& native = role ? right : left;
+         const auto it = native.find(metric);
+         evidence[role ? "candidate":"baseline"] = it != native.end() && it->is_object() && it->value("count",0u) && !it->value("overflow",true) ? *it : support::json(nullptr);
+        }
+        for (const auto* quantile : {"p50_ns","p95_ns","p99_ns"}) {
+         const auto& prior = evidence.at("baseline"), &next = evidence.at("candidate");
+         if (prior.contains(quantile) && next.contains(quantile)) paired(metric_name+"/"+quantile,prior.at(quantile),next.at(quantile));
+        }
+       }
+      }
+     }
+    }
     if (stage == "analysis") {
      const auto& native=b.at("native");
      if (!native.is_object()) return stop("failed","no candidate observation in the active window",1);

@@ -24,24 +24,28 @@ template<class M> struct Mapping {
  }
  ~Mapping() { if (samples) ::munmap(samples, sizeof(M)); }
 };
-}
-CaptureNotificationMeasurement* CaptureNotificationMeasurement::configured() noexcept {
- static auto* const instance=[]()->CaptureNotificationMeasurement* {
+template <class M>
+M* extension_mapping(const char* suffix) noexcept {
+ static auto* const instance=[suffix]()->M* {
   const auto* path=std::getenv("MMLTK_LIVE_MEASUREMENT");
   if (!path || !*path || !LiveMeasurement::configured()) return nullptr;
-  static const Mapping<CaptureNotificationMeasurement> mapping(std::string(path)+".capture");
+  static const Mapping<M> mapping(std::string(path)+suffix);
   return mapping.samples;
  }();
  return instance;
 }
+}
+CaptureNotificationMeasurement* CaptureNotificationMeasurement::configured() noexcept {
+ return extension_mapping<CaptureNotificationMeasurement>(".capture");
+}
 UsbCaptureMeasurement* UsbCaptureMeasurement::configured() noexcept {
- static auto* const instance=[]()->UsbCaptureMeasurement* {
-  const auto* path=std::getenv("MMLTK_LIVE_MEASUREMENT");
-  if(!path || !*path || !LiveMeasurement::configured()) return nullptr;
-  static const Mapping<UsbCaptureMeasurement> mapping(std::string(path)+".usb");
-  return mapping.samples;
- }();
- return instance;
+ return extension_mapping<UsbCaptureMeasurement>(".usb");
+}
+LiveMeasurement::Samples* ScreenPackMeasurement::active() noexcept {
+ auto* mapping = extension_mapping<ScreenPackMeasurement>(".screen");
+ if (!mapping) return nullptr;
+ auto* window = LiveMeasurement::active();
+ return window ? &mapping->windows[window - LiveMeasurement::configured()->windows.data()] : nullptr;
 }
 void UsbCaptureMeasurement::admit(const capture::CaptureFormatInfo& f) noexcept {
  auto i=published.load(std::memory_order_relaxed);

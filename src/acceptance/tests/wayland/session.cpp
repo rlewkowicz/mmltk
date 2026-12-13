@@ -298,7 +298,7 @@ public:
  [[nodiscard]] pid_t pid() const noexcept { return child_; }
  [[nodiscard]] bool active() const noexcept { return child_ > 0 && pidfd_.get() >= 0; }
  [[nodiscard]] unsigned inspector_port() const noexcept { return inspector_port_; }
- nlohmann::json Inspect(std::vector<std::string> arguments, bool awaiting_start = false) const {
+ nlohmann::json Inspect(std::vector<std::string> arguments, bool awaiting_start = false, bool report_failure = false) const {
   namespace child = mmltk::frameworks::process;
   nlohmann::json evidence;
   if (!inspector_log_.empty()) {
@@ -326,6 +326,10 @@ public:
     evidence["outcome"] = aborted.reason() == child::CapturedChildAbortReason::TimedOut ? "inspector_timeout" : "inspector_cancelled";
     append_acceptance_record(inspector_log_, std::move(evidence));
    }
+   if (report_failure) return {{"instrumentation_error",aborted.what()}};
+   throw;
+  } catch (const std::exception& error) {
+   if (report_failure) return {{"instrumentation_error",error.what()}};
    throw;
   }
   const auto output = result.status == 0 && !result.setup_failure ? nlohmann::json::parse(result.output, nullptr, false) : nlohmann::json{};
@@ -339,6 +343,11 @@ public:
    }
    if (result.status != 0) evidence["detail"] = result.output.substr(0, 1024);
    append_acceptance_record(inspector_log_, std::move(evidence));
+  }
+  if (report_failure && (result.setup_failure || result.status != 0 || output.is_discarded())) {
+   nlohmann::json failure{{"instrumentation_error","GUI inspector command failed or returned invalid JSON"},{"command_status",result.status},{"output",result.output.substr(0,1024)}};
+   if (result.setup_failure) failure.update({{"setup_stage",child::child_setup_stage_label(result.setup_failure->stage)},{"setup_errno",result.setup_failure->error_number}});
+   return failure;
   }
   if (awaiting_start && !result.setup_failure && result.status != 0) return nullptr;
   INFO(result.output);
@@ -1558,6 +1567,16 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
  if ((profile_.starts_with("live-screen") && profile_ != "live-screen-host") || (profile_ == "performance" && initial_settings.workflows.live.source == backend::media::live::LiveSource::Screen)) {
   namespace fixture = backend::media::capture::test_support;
   fixture::ScreenFixtureOptions options;
+  const auto dma_unavailable = [&](const char* reason, const char* pci = nullptr) {
+   nlohmann::json facts{{"event","acceptance.screen.capability"},{"render_node",monitor_.render_node},{"selected_rate",{dma_rate.numerator,dma_rate.denominator}},{"reason",reason}};
+   if (pci) facts["pci"] = pci;
+   append_acceptance_record(acceptance_log,facts);
+   if (performance_) {
+    facts["unavailable"] = reason;
+    facts["requested_transport"] = "dma-buf";
+    PerformanceAudit::unavailable(facts);
+   }
+  };
   if (profile_ == "live-screen-permission") options.delay = fixture::PortalStep::Start;
   if (profile_ == "live-screen-dma") {
    monitor_.stationary = false;
@@ -1565,7 +1584,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
    monitor_.width = 2560;
    monitor_.height = 1440;
   }
-  if (profile_ == "live-screen-dma" || (profile_ == "live-screen" && dma_rate.numerator)) {
+  if (profile_ == "live-screen-dma" || ((profile_ == "live-screen" || performance_) && dma_rate.numerator)) {
    monitor_.rate = dma_rate;
    monitor_.select_modifier = true;
    CUdevice device{};
@@ -1575,8 +1594,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
    REQUIRE(cuDeviceGetPCIBusId(pci, sizeof(pci), device) == CUDA_SUCCESS);
    monitor_.render_node = fixture::monitor_render_node(pci);
    if (monitor_.render_node.empty()) {
-    append_acceptance_record(
-     acceptance_log, {{"event", "acceptance.screen.capability"}, {"pci", pci}, {"selected_rate", {dma_rate.numerator, dma_rate.denominator}}, {"reason", "no matching DRM render node"}});
+    dma_unavailable("no matching DRM render node",pci);
     SKIP("CUDA device has no matching DRM render node for the DMA-BUF producer");
    }
   }
@@ -1590,8 +1608,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   try {
    screen_ = std::make_unique<fixture::ScreenCaptureFixture>(std::move(options));
   } catch (const fixture::FixtureDmaUnavailable& unavailable) {
-   append_acceptance_record(
-    acceptance_log, {{"event", "acceptance.screen.capability"}, {"render_node", monitor_.render_node}, {"selected_rate", {dma_rate.numerator, dma_rate.denominator}}, {"reason", unavailable.what()}});
+   dma_unavailable(unavailable.what());
    SKIP(unavailable.what());
   }
  }
@@ -2367,9 +2384,9 @@ nlohmann::json performance_layout(const BrowserHostProcess& process, const std::
    }
   })();
  )JS");
- return process.Inspect({"script","--script",file.string()},true);
+ return process.Inspect({"script","--script",file.string()},true,true);
 }
-nlohmann::json performance_state(const nlohmann::json& layout, bool screen) {
+nlohmann::json performance_state(const nlohmann::json& layout, bool screen, bool include_rates) {
  const auto& nodes = layout.at("nodes");
  const auto has = [&](const char* id, const char* kind = "container") {
   return std::ranges::any_of(nodes, [&](const auto& n) { return n.at("id") == id && n.at("kind") == kind; });
@@ -2392,10 +2409,12 @@ nlohmann::json performance_state(const nlohmann::json& layout, bool screen) {
    result["source_extent"] = PerformanceAudit::source_extent(label, screen);
   }
  }
- const auto card = performance_card(layout);
- const auto rates = PerformanceAudit::common(card,card).at("values");
- result["initial_decision_fps"] = rates.at("initial_decision_rolling_fps");
- result["producer_ready_fps"] = rates.at("product_rolling_fps");
+ if (include_rates) {
+  const auto card = performance_card(layout);
+  const auto rates = PerformanceAudit::common(card,card).at("values");
+  result["initial_decision_fps"] = rates.at("initial_decision_rolling_fps");
+  result["producer_ready_fps"] = rates.at("product_rolling_fps");
+ }
  return result;
 }
 }
@@ -2425,10 +2444,13 @@ void WaylandSession::RunPerformance() {
  const int duration_ms = full ? 5000 : 1100;
  const auto observations = [&] { return screen_ ? screen_->observations() : backend::media::capture::test_support::ScreenFixtureObservations{}; };
  const auto timing_card = [&] { return performance_card(process.Inspect({"layout"})); };
+ bool shutdown_requested = false;
  const auto shutdown = [&] {
+  if (auto status = process.reap_if_exited()) return status;
+  shutdown_requested = true;
   process.interrupt();
   arm_timerfd(deadline.get(), kWaylandShutdownDeadline, "performance fixture shutdown");
-  REQUIRE(await_shutdown(process, deadline.get()) == 0);
+  return await_shutdown(process, deadline.get());
  };
  const auto write_report = [&](const nlohmann::json& report) {
   if (!full) return;
@@ -2439,19 +2461,21 @@ void WaylandSession::RunPerformance() {
  nlohmann::json workload{{"requested_center_placement",{{"x",kPerformanceCrop.x},{"y",kPerformanceCrop.y},{"width",kPerformanceCrop.extent.width},{"height",kPerformanceCrop.extent.height}}}};
  nlohmann::json last;
  CanvasSubmission capture;
+ std::optional<backend::media::capture::test_support::ScreenFixtureObservations> admitted_screen;
+ if (screen_) workload["requested_screen"] = {{"transport",monitor_.render_node.empty() ? "shm" : "dma-buf"},
+   {"rate",{monitor_.rate.numerator,monitor_.rate.denominator}},{"geometry",{monitor_.width,monitor_.height}}};
  bool ran = false;
  try {
  const auto record = [&](nlohmann::json tree, bool expect_running) {
   if(!screen_) if(auto failure=performance_->capture_failure()) throw *failure;
-  if (!tree.contains("nodes")) throw WorkloadIssue{"inspection_failure","Live inspector did not return the workload layout"};
-  layout = std::move(tree);
-  last = performance_state(layout,bool(screen_));
-  if (last.at("truncated") == true) throw WorkloadIssue{"inspection_failure","Incomplete Live inspector layout"};
-  if (last.at("model") == "Model failed" || (expect_running && (last.at("stopped") == true || last.at("model") == "Stopping Live…"))) {
-   workload["terminal_layout"] = layout;
-   if (last.at("model") == "Model failed") throw WorkloadIssue{"model_failure","Live model preparation failed"};
-   throw WorkloadIssue{"capture_loss","Live capture stopped during the active workload"};
+  auto state = tree.contains("nodes") ? performance_state(tree,bool(screen_),true) : nlohmann::json(nullptr);
+  if (auto issue = PerformanceAudit::live_issue(state,expect_running)) {
+   workload["terminal_layout"] = std::move(tree);
+   if (!state.is_null()) last = std::move(state);
+   throw *issue;
   }
+  layout = std::move(tree);
+  last = std::move(state);
   ran |= last.at("running").get<bool>();
  };
  const auto run = [&](const char* stage, bool instrumented) {
@@ -2562,20 +2586,31 @@ void WaylandSession::RunPerformance() {
    performance_->end(screen_ ? std::optional{after.published - before.published} : std::nullopt,
                      screen_ ? std::optional{after.allocations - before.allocations} : std::nullopt,
                      screen_ ? std::optional{after.source_ticks - before.source_ticks} : std::nullopt, screen_ ? std::optional{after.missed_ticks - before.missed_ticks} : std::nullopt);
+   return std::pair{before,after};
   });
-  auto browser_window = process.Inspect({"script", "--script", script.string()},true);
-  monitor.get();
-  PerformanceAudit::finish_submission_intervals(browser_window);
+  auto browser_window = process.Inspect({"script", "--script", script.string()},true,true);
+  const auto [before,after] = monitor.get();
   const std::string_view name(stage);
-  if (const auto issue = PerformanceAudit::window_issue(name,browser_window,capture)) {
-   workload["unexpected_window"] = {{"stage",stage},{"browser",browser_window},{"timing_card_before",card_before},{"preceding_ui",last}};
-   const auto terminal = process.Inspect({"layout"},true);
-   if (terminal.contains("nodes")) record(terminal,name == "analysis" || name == "analysis-control" || name == "held");
+  auto issue = PerformanceAudit::window_issue(name,browser_window,capture);
+  if (screen_) {
+   performance_->screen_window(PerformanceAudit::screen_mode(before),PerformanceAudit::screen_mode(after));
+   for (const auto* boundary : {&before,&after})
+    issue = WorkloadIssue::prefer(std::move(issue),PerformanceAudit::screen_issue(monitor_,*boundary,admitted_screen ? &*admitted_screen : nullptr,PerformanceAudit::active_window(name)));
+  }
+  if (issue) {
+   auto& disputed = workload["unexpected_window"];
+   disputed = {{"stage",stage},{"browser",browser_window},{"timing_card_before",card_before},{"preceding_ui",last}};
+   if (screen_) disputed["producer"] = {{"begin",PerformanceAudit::screen_observation(before)},{"end",PerformanceAudit::screen_observation(after)}};
+   else {
+    const auto terminal = process.Inspect({"layout"},true);
+    if (terminal.contains("nodes")) record(terminal,PerformanceAudit::active_window(name));
+   }
    throw *issue;
   }
+  PerformanceAudit::finish_submission_intervals(browser_window);
   REQUIRE_FALSE(browser_window.at("hidden").get<bool>());
   if (instrumented && name != "static") {
-   if (name != "analysis") {
+   if (name != "analysis" && name != "preview") {
     REQUIRE(browser_window.at("workspace_changes") == 0);
     REQUIRE(browser_window.at("first_workspace_mark") == browser_window.at("last_workspace_mark"));
    }
@@ -2613,13 +2648,24 @@ void WaylandSession::RunPerformance() {
    throw WorkloadIssue{"endpoint_missing","Model ready endpoint did not appear"};
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  record(process.Inspect({"layout"},true),ran);
+  record(process.Inspect({"layout"},true,true),ran);
  }
  const auto cold_capture_ns = clock::steady_clock_now_ns() - start_capture;
  workload["start_to_model_ready_observation_ns"] = cold_capture_ns;
  const auto deadline_ns = [&] { return clock::steady_clock_now_ns() + 8'000'000'000ULL; };
  await([&]{return last.at("editing") == true && last.at("apply_enabled") == true && capture.same_capture(CanvasSubmission::from_words(last.at("submissions").at("last")));},
        deadline_ns(),"geometry_unverified","Could not observe the initial Live crop editor and its captured preview");
+ if (screen_) {
+  const auto preview = observations();
+  if (auto issue = PerformanceAudit::screen_issue(monitor_,preview,nullptr)) {
+   workload["preview_admission"] = PerformanceAudit::screen_observation(preview);
+   throw *issue;
+  }
+  admitted_screen = preview;
+  workload["screen_source"] = PerformanceAudit::screen_mode(preview);
+  run("preview",true);
+  observe();
+ }
  auto& editor = workload["editor"] = last;
  editor["fields"] = nlohmann::json::object();
  editor["regions"] = nlohmann::json::array();
@@ -2802,7 +2848,13 @@ void WaylandSession::RunPerformance() {
      !capture.same_capture(CanvasSubmission::from_words(proof.at("last"))))
    throw WorkloadIssue{"endpoint_missing","Native USB frames and admitted canvas revisions did not advance with WebSocket delivery withheld"};
  }
- if (screen_ && observations().negotiated_rate != screen_rate) throw WorkloadIssue{"mode_changed","Private monitor negotiated rate changed"};
+ if (admitted_screen) {
+  const auto observed = observations();
+  if (auto issue = PerformanceAudit::screen_issue(monitor_,observed,&*admitted_screen)) {
+   workload["after_analysis_producer"] = PerformanceAudit::screen_observation(observed);
+   throw *issue;
+  }
+ }
  click("live.sample.next");
  await([&]{return PerformanceAudit::held_selection(last,capture);},
        deadline_ns(),"endpoint_missing","Hold did not draw an analyzed product in the admitted capture session");
@@ -2813,7 +2865,8 @@ void WaylandSession::RunPerformance() {
  auto& held_encoder = workload["held_encoder"] = inspect_workspace_encoder(process, directory, 1.0, capture);
  held_encoder["admitted_held_mark"] = workload.at("held").at("submissions").at("last");
  if (!full) {
-  mmltk::testsupport::write_text_file(latest_wayland_artifact("performance-held-encoder.json"), held_encoder.dump(2));
+  const auto filename = screen_ && !monitor_.render_node.empty() ? "performance-held-encoder-dma-" + std::to_string(monitor_.rate.numerator) + "-" + std::to_string(monitor_.rate.denominator) + ".json" : "performance-held-encoder.json";
+  mmltk::testsupport::write_text_file(latest_wayland_artifact(filename), held_encoder.dump(2));
   REQUIRE(held_encoder.at("all_canvas_draws_inline") == true);
  }
  nlohmann::json edit_roundtrip = nlohmann::json::array();
@@ -2912,6 +2965,7 @@ void WaylandSession::RunPerformance() {
  pressure["within_one_render_period"] = targeted && wheels.size() == sources.size() && render_period > 0 && span >= 0 && span < render_period;
  edit_roundtrip.push_back(std::move(pressure));
  click("settings.close");
+ ran = false;
  click("live.primary.stop");
  await_inspected_control(process, directory, "live.primary.start");
  run("stopped", true);
@@ -2940,7 +2994,9 @@ void WaylandSession::RunPerformance() {
  const auto restored = badge("performance-meter-restored");
  REQUIRE(meter_on != meter_off);
  REQUIRE(restored == meter_off);
- shutdown();
+ const auto exit = shutdown();
+ if (!exit) throw WorkloadIssue{"capture_loss","Packaged browser host did not exit within the shutdown deadline"};
+ if (auto issue = PerformanceAudit::process_issue(*exit,shutdown_requested)) throw *issue;
  if(direct && !performance_->restored(std::getenv("MMLTK_LIVE_CAMERA_PATH")))
   throw WorkloadIssue{"restoration_failure","The selected camera video driver did not return after direct capture"};
  const auto& model = performance_model_;
@@ -2983,7 +3039,7 @@ void WaylandSession::RunPerformance() {
  }
  for (auto& [operation, samples] : measurements)
   interaction_summary[operation] = PerformanceAudit::duration_summary_ns(samples);
- const nlohmann::json comparison = {
+ nlohmann::json comparison = {
   {"fixture", {{"model_sha256", common::io::sha256_hex(common::io::sha256_file(model))}, {"requested_center_placement",workload.at("requested_center_placement")},{"crop",crop}, {"screen", bool(screen_)},
    {"delivery_rate", source_rate},
    {"older_than_period",{{"numerator",source_rate[1]},{"denominator",source_rate[0]},{"unit","seconds"},{"threshold_ns",period},
@@ -3009,6 +3065,7 @@ void WaylandSession::RunPerformance() {
    {"usb_inflight_transfers",nullptr},{"usbfs_outstanding",direct?nlohmann::json("windows[].native.usb.submitted_unreaped_after_reap"):nlohmann::json(nullptr)},
    {"kernel_timestamps","UVCH driver payload reception and V4L2 buffer timestamps have separate semantics; neither is buffer-done"},
    {"isolated_event_driven",nullptr},{"isolated_active_readiness",scheduling.at("mode")=="isolated-active" && scheduling.at("verified")==true},{"direct_usb",direct},{"restoration_verified",direct?nlohmann::json(true):nlohmann::json(nullptr)}}}};
+ if (admitted_screen) comparison["fixture"]["screen_source"] = workload.at("screen_source");
  REQUIRE_FALSE(comparison.at("windows").empty());
  if (!full) {
   REQUIRE(performance_->attached());
@@ -3025,16 +3082,52 @@ void WaylandSession::RunPerformance() {
  write_report(comparison);
  } catch (const WorkloadIssue& issue) {
   nlohmann::json partial{{"workload_issue",issue.observation},{"reason",issue.reason},{"last_observed",last},{"workload",workload}};
-  write_report(partial);
-  if(!process.reap_if_exited()) shutdown();
-  if(!screen_) if(auto final=performance_->capture_failure()) {
-   partial["workload_issue"]=final->observation;partial["reason"]=final->reason;write_report(partial);
+  std::optional<WorkloadIssue> selected = issue;
+  const auto consider = [&](const char* source, std::optional<WorkloadIssue> candidate) {
+   if (!candidate) return;
+   partial["causes"][source] = {{"workload_issue",candidate->observation},{"reason",candidate->reason}};
+   selected = WorkloadIssue::prefer(std::move(candidate),std::move(selected));
+   partial["workload_issue"] = selected->observation;
+   partial["reason"] = selected->reason;
+  };
+  consider("initial",issue);
+  auto status = process.reap_if_exited();
+  if (screen_ && !shutdown_requested) {
+   const bool expect_running = workload.contains("unexpected_window") ?
+     PerformanceAudit::active_window(workload.at("unexpected_window").at("stage").get_ref<const std::string&>()) : ran;
+   if (!status) {
+    const auto tree = process.Inspect({"layout"},true,true);
+    partial["terminal_layout"] = tree;
+    try {
+     const auto state = tree.contains("nodes") ? performance_state(tree,true,false) : nlohmann::json(nullptr);
+     consider("live",PerformanceAudit::live_issue(state,expect_running));
+    } catch (const nlohmann::json::exception& error) {
+     consider("live",WorkloadIssue{"inspection_failure",error.what()});
+    }
+    status = process.reap_if_exited();
+   }
+   const auto producer = observations();
+   partial["terminal_producer"] = PerformanceAudit::screen_observation(producer);
+   consider("producer",PerformanceAudit::screen_issue(monitor_,producer,admitted_screen ? &*admitted_screen : nullptr,expect_running));
   }
+  // Preserve the facts gathered before a requested teardown closes the capture source.
+  write_report(partial);
+  if (!status && !shutdown_requested) status = shutdown();
+  if (status) {
+   partial["process_wait_status"] = *status;
+   partial["shutdown_requested"] = shutdown_requested;
+   consider("process",PerformanceAudit::process_issue(*status,shutdown_requested));
+  } else {
+   consider("process",WorkloadIssue{"capture_loss","Packaged browser host did not exit within the shutdown deadline"});
+  }
+  if (!screen_) consider("camera",performance_->capture_failure());
+  write_report(partial);
   if(!screen_ && PerformanceAudit::direct_requested() && !performance_->restored(std::getenv("MMLTK_LIVE_CAMERA_PATH"))) {
    const nlohmann::json failure{{"workload_issue","restoration_failure"},{"reason","Video driver restoration was not verified after the failed direct run"},{"capture",partial}};
    write_report(failure);
    if(!full) FAIL(failure.dump());
   }
+  if (!full && screen_ && partial.at("workload_issue") == "admission_unavailable") SKIP(partial.dump());
   if (!full) FAIL(partial.dump());
  }
 }

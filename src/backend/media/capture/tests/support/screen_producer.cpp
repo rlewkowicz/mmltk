@@ -56,6 +56,11 @@ struct Buffer {
  }
 };
 }  // namespace
+std::uint32_t MonitorPattern::fourcc() const {
+ if (fourth == FourthChannel::Absent) return rgb ? DRM_FORMAT_BGR888 : DRM_FORMAT_RGB888;
+ if (fourth == FourthChannel::Alpha) return rgb ? DRM_FORMAT_ABGR8888 : DRM_FORMAT_ARGB8888;
+ return rgb ? DRM_FORMAT_XBGR8888 : DRM_FORMAT_XRGB8888;
+}
 struct ScreenProducer::Impl {
  MonitorPattern pattern;
  std::filesystem::path socket;
@@ -74,6 +79,8 @@ struct ScreenProducer::Impl {
  std::atomic_bool serial_route{}, registered{};
  spa_source* cadence{};
  SourceRate negotiated_rate{};
+ spa_video_info_raw negotiated{};
+ std::uint64_t mode_changes{};
  spa_hook registry_hook{}, stream_hook{}, core_hook{}, link_hook{}, consumer_hook{};
  std::mutex mutex;
  std::condition_variable ready;
@@ -153,7 +160,9 @@ struct ScreenProducer::Impl {
   spa_pod_builder b = SPA_POD_BUILDER_INIT(bytes.data(), bytes.size());
   const spa_pod* params[3]{};
   unsigned count{};
-  auto packed = pattern.rgb ? SPA_VIDEO_FORMAT_RGBx : SPA_VIDEO_FORMAT_BGRx;
+  const auto packed = pattern.fourth == FourthChannel::Absent ? (pattern.rgb ? SPA_VIDEO_FORMAT_RGB : SPA_VIDEO_FORMAT_BGR)
+                    : pattern.fourth == FourthChannel::Alpha ? (pattern.rgb ? SPA_VIDEO_FORMAT_RGBA : SPA_VIDEO_FORMAT_BGRA)
+                                                             : (pattern.rgb ? SPA_VIDEO_FORMAT_RGBx : SPA_VIDEO_FORMAT_BGRx);
   // Fixation adds the preferred format ahead of the original capabilities;
   // replacing them withdraws the still-negotiating format from the graph.
   if (pattern.select_modifier && modifier_selected) params[count++] = format(b, true, selected_format, true);
@@ -192,13 +201,18 @@ struct ScreenProducer::Impl {
    return;
   }
   const auto offered = raw.framerate.num ? raw.framerate : raw.max_framerate;
-  negotiated_rate = SourceRate::from(offered.num, offered.denom);
-  dma = spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_modifier) != nullptr;
+  const bool use_dma = spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_modifier) != nullptr;
+  const auto rate = SourceRate::from(offered.num, offered.denom);
+  if (raw.format != negotiated.format || raw.size.width != negotiated.size.width || raw.size.height != negotiated.size.height ||
+      rate != negotiated_rate || use_dma != dma || (use_dma && raw.modifier != negotiated.modifier)) ++mode_changes;
+  negotiated = raw;
+  negotiated_rate = rate;
+  dma = use_dma;
   pw_log_debug("{\"event\":\"test.screen.fixture.format\",\"width\":%u,\"height\":%u,\"dma\":%u}", pattern.width, pattern.height, unsigned(dma.load()));
   alignas(8) std::array<std::uint8_t, 1024> storage{};
   spa_pod_builder b = SPA_POD_BUILDER_INIT(storage.data(), storage.size());
   if (dma && renderer) check(modifier && raw.modifier == *modifier, "unexpected negotiated DMA modifier");
-  const unsigned stride = dma && renderer ? dma_pitch : pattern.width * 4 + 16;
+  const unsigned stride = dma && renderer ? dma_pitch : pattern.width * pattern.pixel_bytes() + 16;
   auto* buffer_parameters = static_cast<spa_pod*>(spa_pod_builder_add_object(&b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers, SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(4, 3, 8),
    SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(dma ? plane_count : 1), SPA_PARAM_BUFFERS_size, SPA_POD_Int(stride * pattern.height + 16), SPA_PARAM_BUFFERS_stride, SPA_POD_Int(stride),
    SPA_PARAM_BUFFERS_dataType, SPA_POD_CHOICE_FLAGS_Int(1 << (dma ? SPA_DATA_DmaBuf : SPA_DATA_MemFd))));
@@ -221,7 +235,7 @@ struct ScreenProducer::Impl {
    dma_pitch = layout.planes[0].stride;
    return b;
   } else {
-   b->pitch = pattern.width * 4 + 16;
+   b->pitch = pattern.width * pattern.pixel_bytes() + 16;
    b->size = 16 + static_cast<std::size_t>(b->pitch) * pattern.height;
    b->fd.reset(memfd_create("screen-fixture", MFD_CLOEXEC));
    check(b->fd.get() >= 0 && ftruncate(b->fd.get(), b->size) == 0, "allocate fixture SHM");
@@ -235,10 +249,11 @@ struct ScreenProducer::Impl {
    auto* row = pixels + static_cast<std::size_t>(pattern.bottom_up ? pattern.height - 1 - y : y) * stride;
    for (unsigned x = 0; x < pattern.width; ++x) {
     const auto color = pattern.pixel(x, y);
-    row[x * 4] = color[pattern.rgb ? 2 : 0];
-    row[x * 4 + 1] = color[1];
-    row[x * 4 + 2] = color[pattern.rgb ? 0 : 2];
-    row[x * 4 + 3] = 255;
+    auto* pixel = row + x * pattern.pixel_bytes();
+    pixel[0] = color[pattern.rgb ? 2 : 0];
+    pixel[1] = color[1];
+    pixel[2] = color[pattern.rgb ? 0 : 2];
+    if (pattern.pixel_bytes() == 4) pixel[3] = pattern.fourth == FourthChannel::Alpha ? static_cast<std::uint8_t>(x + y) : 255;
    }
   }
   return b;
@@ -300,7 +315,7 @@ struct ScreenProducer::Impl {
     for (unsigned y = position[1]; y < position[1] + p.marker_size; ++y) {
      auto* row = storage->bytes + 16 + (p.bottom_up ? p.height - 1 - y : y) * storage->pitch;
      for (unsigned x = position[0]; x < position[0] + p.marker_size; ++x)
-      for (unsigned c = 0; c < 3; ++c) row[4 * x + c] = bgr[p.rgb ? 2 - c : c];
+      for (unsigned c = 0; c < 3; ++c) row[p.pixel_bytes() * x + c] = bgr[p.rgb ? 2 - c : c];
     }
    }
   }
@@ -567,6 +582,10 @@ void ScreenProducer::observe(ScreenFixtureObservations& out) const {
  out.modifier = impl_->modifier.value_or(DRM_FORMAT_MOD_INVALID);
  out.planes = impl_->dma ? impl_->plane_count : 1;
  out.negotiated_rate = impl_->negotiated_rate;
+ out.spa_format = impl_->negotiated.format;
+ out.width = impl_->negotiated.size.width;
+ out.height = impl_->negotiated.size.height;
+ out.mode_changes = impl_->mode_changes;
  out.allocations = impl_->allocations;
  out.published = impl_->published;
  // The current tick can still produce a frame. Account only closed intervals,

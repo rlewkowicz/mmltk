@@ -143,6 +143,14 @@ struct CaptureNotificationMeasurement final {
  [[nodiscard]] static CaptureNotificationMeasurement* configured() noexcept;
  void observe(std::uint64_t dequeue_ns) noexcept;
 };
+// A window samples the packing operation on its executing processor. The
+// producer's negotiated transport identifies CPU SHM and GPU DMA-BUF time.
+struct ScreenPackMeasurement final {
+ static constexpr std::uint64_t signature = 0x4d4d4c544b535001ULL;
+ std::uint64_t version = signature;
+ std::array<LiveMeasurement::Samples, std::tuple_size_v<decltype(LiveMeasurement::windows)>> windows{};
+ [[nodiscard]] static LiveMeasurement::Samples* active() noexcept;
+};
 enum class UsbDuration : std::uint8_t { first_chunk_to_write, write_before_final_request, final_request_to_ready, first_chunk_to_physical_completion, physical_completion_before_final_request, first_mapped_store_wall };
 MMLTK_REFLECT_ENUM(UsbDuration)
 // A separate, versioned file. Admission records are published once per run

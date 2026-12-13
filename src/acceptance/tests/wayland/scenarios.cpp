@@ -1,7 +1,6 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <cstdlib>
 #include <cerrno>
-#include <fstream>
 #include <system_error>
 #include <unistd.h>
 #include <string>
@@ -86,17 +85,31 @@ TEST_CASE("workspace_wayland_screen_portal", "[.][interactive][screen_portal]") 
  session.RunScenario("live-screen-host", true);
 }
 TEST_CASE("workspace_wayland_performance", "[workspace_hardware][workspace_wayland_integration][performance]") {
- if (const char* path = std::getenv("MMLTK_LIVE_CAMERA_PATH"); path && *path && (PerformanceAudit::direct_requested() ? !PerformanceAudit::v4l2_camera_mode(path).contains("identity") : ::access(path, R_OK | W_OK)!=0)) {
+ const char* path = std::getenv("MMLTK_LIVE_CAMERA_PATH");
+ const bool camera = path && *path;
+ if (camera && (PerformanceAudit::direct_requested() ? !PerformanceAudit::v4l2_camera_mode(path).contains("identity") : ::access(path, R_OK | W_OK)!=0)) {
   const std::string reason = PerformanceAudit::direct_requested()?"selected V4L2 camera has no observable physical USB identity before direct admission":std::generic_category().message(errno);
-  if (const char* output = std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT")) {
-   std::ofstream report(output);
-   report.exceptions(std::ios::badbit | std::ios::failbit);
-   report << nlohmann::json{{"unavailable", reason},{"camera",path}}.dump() << '\n';
-  }
+  PerformanceAudit::unavailable({{"unavailable",reason},{"camera",path}});
   SKIP("Camera unavailable: " << path << " (" << reason << ")");
  }
- WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, "performance", false, false, true, {}, false};
- session.RunPerformance();
+ using backend::media::capture::SourceRate;
+ const auto run = [&](SourceRate rate) {
+  CAPTURE(rate.numerator,rate.denominator);
+  WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, "performance", false, false, true, {}, false, nullptr, rate};
+  session.RunPerformance();
+ };
+ if (const char* rate = std::getenv("MMLTK_WAYLAND_SCREEN_DMA_RATE")) {
+  REQUIRE_FALSE(camera);
+  const std::string_view value(rate);
+  REQUIRE((value == "60000/1001" || value == "120/1"));
+  run(value == "120/1" ? SourceRate{120,1} : SourceRate{60000,1001});
+ } else if (camera || std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT")) {
+  run({});
+ } else {
+  SECTION("shared-memory") { run({}); }
+  SECTION("dma-buf 60000/1001") { run({60000,1001}); }
+  SECTION("dma-buf 120/1") { run({120,1}); }
+ }
 }
 TEST_CASE("workspace_wayland_dpi", "[workspace_hardware][workspace_wayland_integration][dpi]") { workspace_wayland_dpi(); }
 TEST_CASE("workspace_wayland_terminal", "[workspace_hardware][workspace_wayland_integration][terminal]") { workspace_wayland_terminal(); }

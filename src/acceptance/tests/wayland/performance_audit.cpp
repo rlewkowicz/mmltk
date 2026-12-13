@@ -30,6 +30,7 @@
 #include <stdexcept>
 #include <system_error>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <unistd.h>
 namespace mmltk::acceptance::wayland {
 namespace {
@@ -58,6 +59,66 @@ std::uint64_t cgroup_cpu_us() {
  while (input >> key >> value) if (key == "usage_usec") return value;
  return 0;
 }
+nlohmann::json negotiated_screen_mode(const backend::media::capture::test_support::ScreenFixtureObservations& facts) {
+ return {{"transport",facts.dma ? "dma-buf" : "shm"},{"spa_video_format",facts.spa_format},{"modifier",facts.dma ? nlohmann::json(facts.modifier) : nlohmann::json(nullptr)},
+         {"planes",facts.planes},{"rate",{facts.negotiated_rate.numerator,facts.negotiated_rate.denominator}},{"geometry",{facts.width,facts.height}}};
+}
+}
+std::optional<WorkloadIssue> WorkloadIssue::prefer(std::optional<WorkloadIssue> first, std::optional<WorkloadIssue> next) {
+ const auto priority = [](std::string_view kind) {
+  if (kind == "restoration_failure") return 4;
+  if (kind == "model_failure" || kind == "capture_loss") return 3;
+  if (kind == "inspection_failure") return 2;
+  if (kind == "mode_changed" || kind == "geometry_unverified" || kind == "admission_unavailable") return 1;
+  return 0;
+ };
+ if (next && (!first || priority(next->observation) > priority(first->observation))) return next;
+ return first;
+}
+nlohmann::json PerformanceAudit::screen_mode(const backend::media::capture::test_support::ScreenFixtureObservations& facts) {
+ if (!facts.producer_streaming || !facts.spa_format || !facts.width || !facts.height || !facts.negotiated_rate.numerator || !facts.negotiated_rate.denominator) return nullptr;
+ return negotiated_screen_mode(facts);
+}
+nlohmann::json PerformanceAudit::screen_observation(const backend::media::capture::test_support::ScreenFixtureObservations& facts) {
+ return {{"negotiated",facts.spa_format ? negotiated_screen_mode(facts) : nlohmann::json(nullptr)},{"streaming",facts.producer_streaming},{"registered",facts.producer_registered},
+         {"producer_error",facts.producer_error},{"mode_changes",facts.mode_changes},{"published",facts.published},{"recycled",facts.recycled},{"allocations",facts.allocations},
+         {"source_ticks",facts.source_ticks},{"served_ticks",facts.served_ticks},{"missed_ticks",facts.missed_ticks},{"format_offers",facts.format_offers},
+         {"calls",facts.calls},{"request_closes",facts.request_closes},{"session_closes",facts.session_closes},{"monitor_selections",facts.monitor_selections},
+         {"targeted_by_serial",facts.targeted_by_serial}};
+}
+void PerformanceAudit::unavailable(const nlohmann::json& facts) {
+ if (const char* path = std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT")) {
+  std::ofstream file(path);
+  file.exceptions(std::ios::badbit | std::ios::failbit);
+  file << facts.dump(2) << '\n';
+ }
+}
+std::optional<WorkloadIssue> PerformanceAudit::screen_issue(const backend::media::capture::test_support::MonitorPattern& requested,
+ const backend::media::capture::test_support::ScreenFixtureObservations& observed, const backend::media::capture::test_support::ScreenFixtureObservations* admitted, bool require_mode) {
+ if (!observed.producer_error.empty()) return WorkloadIssue{"capture_loss",observed.producer_error};
+ if (!require_mode) return {};
+ const auto mode = screen_mode(observed);
+ if (mode.is_null()) return WorkloadIssue{"endpoint_missing","No active negotiated private monitor configuration"};
+ if (admitted && (admitted->mode_changes != observed.mode_changes || screen_mode(*admitted) != mode))
+  return WorkloadIssue{"mode_changed","Private monitor configuration changed after preview admission"};
+ if (!requested.render_node.empty() && !observed.dma) return WorkloadIssue{"admission_unavailable","Private monitor negotiated SHM for the requested DMA-BUF workload"};
+ if (observed.dma != !requested.render_node.empty() || observed.negotiated_rate != requested.rate || observed.width != requested.width || observed.height != requested.height)
+  return WorkloadIssue{"mode_changed","Private monitor transport, rate or dimensions differ from the requested workload"};
+ return {};
+}
+bool PerformanceAudit::active_window(std::string_view stage) { return stage == "preview" || stage == "analysis" || stage == "analysis-control" || stage == "held"; }
+std::optional<WorkloadIssue> PerformanceAudit::process_issue(int status, bool requested_shutdown) {
+ if (requested_shutdown && status == 0) return {};
+ const auto reason = WIFEXITED(status) ? "exit status " + std::to_string(WEXITSTATUS(status)) :
+                     WIFSIGNALED(status) ? "signal " + std::to_string(WTERMSIG(status)) : "wait status " + std::to_string(status);
+ return WorkloadIssue{"capture_loss","Packaged browser host terminated with " + reason};
+}
+std::optional<WorkloadIssue> PerformanceAudit::live_issue(const nlohmann::json& state, bool expect_running) {
+ if (!state.contains("truncated") || !state.contains("model") || !state.contains("stopped")) return WorkloadIssue{"inspection_failure","Live inspector did not return the workload layout"};
+ if (state.at("truncated") == true) return WorkloadIssue{"inspection_failure","Incomplete Live inspector layout"};
+ if (state.at("model") == "Model failed") return WorkloadIssue{"model_failure","Live model preparation failed"};
+ if (expect_running && (state.at("stopped") == true || state.at("model") == "Stopping Live…")) return WorkloadIssue{"capture_loss","Live capture stopped during the active workload"};
+ return {};
 }
 nlohmann::json PerformanceAudit::source_extent(std::string_view label, bool screen) {
  const std::string_view prefix = screen ? "Screen · " : "Capture resolution · ";
@@ -180,17 +241,21 @@ std::optional<WorkloadIssue> PerformanceAudit::capture_failure() const {
  return {};
 }
 std::optional<WorkloadIssue> PerformanceAudit::window_issue(std::string_view stage, const nlohmann::json& browser, CanvasSubmission capture) {
- if (!browser.is_object() || browser.contains("instrumentation_error")) return WorkloadIssue{"inspection_failure","Could not observe the scheduled browser interval"};
+ if (!browser.is_object()) return WorkloadIssue{"inspection_failure","Could not observe the scheduled browser interval"};
+ if (browser.contains("instrumentation_error")) return WorkloadIssue{"inspection_failure",browser.at("instrumentation_error").is_string() ?
+   browser.at("instrumentation_error").get<std::string>() : "Could not observe the scheduled browser interval"};
  if (stage == "static" || stage == "analysis-control") return {};
- if (!browser.at("workspace_marks").is_number()) return WorkloadIssue{"inspection_failure","Instrumented window has no submission observation"};
+ if (!browser.contains("workspace_marks") || !browser.at("workspace_marks").is_number()) return WorkloadIssue{"inspection_failure","Instrumented window has no submission observation"};
+ for (const auto key : {"first_workspace_mark","last_workspace_mark","capture_session_changed","marks_before_window_start","marks_after_window_end","active_workspace_advances"})
+  if (!browser.contains(key)) return WorkloadIssue{"inspection_failure",std::string("Incomplete submission observation: ") + key};
  const auto first = CanvasSubmission::from_words(browser.at("first_workspace_mark")), last = CanvasSubmission::from_words(browser.at("last_workspace_mark"));
  if (browser.at("capture_session_changed") == true || (first.revision && !first.same_capture(capture)) || (last.revision && !last.same_capture(capture)))
   return WorkloadIssue{"capture_loss","Submission peer or capture session replaced during the measured window"};
  if (browser.at("marks_before_window_start") == 0 || browser.at("marks_after_window_end") == 0)
   return WorkloadIssue{"endpoint_missing","No workspace submission at a measurement boundary"};
  if (!first.revision || !last.revision) return WorkloadIssue{"inspection_failure","Invalid workspace submission identity at a measured boundary"};
- if (stage == "analysis" && (browser.at("active_workspace_advances") == 0 || last.revision <= first.revision))
-  return WorkloadIssue{"endpoint_missing","Canvas product revision did not advance during active analysis"};
+ if ((stage == "analysis" || stage == "preview") && (browser.at("active_workspace_advances") == 0 || last.revision <= first.revision))
+  return WorkloadIssue{"endpoint_missing","Canvas product revision did not advance during active capture"};
  if (stage == "held" && first.revision != capture.revision) return WorkloadIssue{"endpoint_missing","Held window did not retain the admitted selection"};
  return {};
 }
@@ -589,10 +654,12 @@ PerformanceAudit::PerformanceAudit(const std::filesystem::path& path) : shared_(
    if(camera && *camera) selected_camera_=v4l2_camera_mode(camera);
   }
   capture_=create_measurement<backend::media::live::performance::CaptureNotificationMeasurement>(path.string()+".capture");
+  if (const char* camera=std::getenv("MMLTK_LIVE_CAMERA_PATH"); !camera || !*camera)
+   screen_pack_=create_measurement<backend::media::live::performance::ScreenPackMeasurement>(path.string()+".screen");
   usb_=create_measurement<backend::media::live::performance::UsbCaptureMeasurement>(path.string()+".usb");
- } catch (...) { if(capture_) ::munmap(capture_,sizeof(*capture_)); ::munmap(shared_,sizeof(Measurement)); throw; }
+ } catch (...) { if(screen_pack_) ::munmap(screen_pack_,sizeof(*screen_pack_)); if(capture_) ::munmap(capture_,sizeof(*capture_)); ::munmap(shared_,sizeof(Measurement)); throw; }
 }
-PerformanceAudit::~PerformanceAudit() { ::munmap(usb_,sizeof(*usb_)); ::munmap(capture_,sizeof(*capture_)); ::munmap(shared_, sizeof(Measurement)); }
+PerformanceAudit::~PerformanceAudit() { if(screen_pack_) ::munmap(screen_pack_,sizeof(*screen_pack_)); ::munmap(usb_,sizeof(*usb_)); ::munmap(capture_,sizeof(*capture_)); ::munmap(shared_, sizeof(Measurement)); }
 void PerformanceAudit::arm_control_delay(std::uint64_t begin_ns,std::uint64_t end_ns) {
  if(!usb_) throw std::runtime_error("USB control-delay fixture storage unavailable");
  arm("withheld-control",true,begin_ns,end_ns);
@@ -658,16 +725,24 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
   row["display_evidence"] = nullptr;
   if (!attached() || !row.at("instrumented").get<bool>()) { probe = nullptr; continue; }
   const auto& w = shared_->windows[i];
-  w.durations.for_each([&](auto metric, const Measurement::Samples& sample) {
+  const auto distribution = [&](const Measurement::Samples& sample, std::uint64_t threshold) -> nlohmann::json {
    const auto count = sample.count.load();
-   auto& summary = probe[metric.name];
-   if (count > sample.ns.size()) {
-    summary = {{"count", count}, {"overflow", true}};
-    return;
-   }
+   if (count > sample.ns.size()) return {{"count",count},{"overflow",true}};
    std::vector<std::uint64_t> values(sample.ns.begin(), sample.ns.begin() + count);
-   summary = duration_summary_ns(values, measures_source_age(metric.value) ? period : 0);
+   auto summary = duration_summary_ns(values,threshold);
    summary["overflow"] = false;
+   return summary;
+  };
+  if (screen_pack_) {
+   const auto& sample = screen_pack_->windows[i];
+   auto& pack = probe["screen_pack"];
+   if (sample.count.load()) {
+    pack = distribution(sample,0);
+    pack["scope"] = "DMA-BUF uses GL_TIME_ELAPSED for the packing draw. SHM uses host monotonic time for packing rows.";
+   }
+  }
+  w.durations.for_each([&](auto metric, const Measurement::Samples& sample) {
+   probe[metric.name] = distribution(sample, measures_source_age(metric.value) ? period : 0);
   });
   w.counters.for_each([&](auto metric, const auto& counter) { probe[metric.name] = counter.load(); });
   const auto& notifications = capture_->windows.at(i);
@@ -710,7 +785,12 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
   }
   auto& copies = probe["copies"];
   w.copies.for_each([&](auto metric, const Measurement::Rectangles& copied) {
-   copies[metric.name] = {{"bytes", copied.bytes.load()}, {"rectangles", copied.count.load()}};
+   const auto bytes = copied.bytes.load(), count = copied.count.load();
+   auto& observation = copies[metric.name];
+   observation = {{"bytes",bytes},{"rectangles",count}};
+   using enum backend::media::live::performance::CopyMetric;
+   if (screen_pack_ && (metric.value == screen_shm_h2d || metric.value == screen_dma_d2d))
+    observation["mean_active_bytes_per_copy"] = count ? nlohmann::json(double(bytes) / double(count)) : nlohmann::json(nullptr);
   });
   row["display_evidence"] = display_evidence(probe, row.at("browser").at("product").at("display_clock"),direct_requested() || std::getenv("MMLTK_COMPARE_USB"));
  }

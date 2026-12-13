@@ -83,6 +83,8 @@ TEST_CASE("Native and browser measurement ranks preserve their thresholds, units
 }
 TEST_CASE("Packaged measurement report reads the v2 file with its original field layout", "[workspace][audit][performance]") {
  using Json = nlohmann::json;
+ testsupport::ScopedEnvironmentVariable screen("MMLTK_LIVE_CAMERA_PATH");
+ testsupport::ScopedEnvironmentVariable ordinary("MMLTK_CAPTURE_TRANSPORT");
  testsupport::ScopedTempDir directory{"v2-live-measurement"};
  const auto path = directory.path() / "measurement";
  PerformanceAudit audit(path);
@@ -114,13 +116,36 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
  file.close();
  REQUIRE(file.good());
 
+ using Packing = backend::media::live::performance::ScreenPackMeasurement;
+ const auto pack_path = path.string()+".screen";
+ REQUIRE(std::filesystem::file_size(pack_path)==sizeof(Packing));
+ const bool measured = GENERATE(false,true);
+ if (measured) {
+  std::fstream timing(pack_path,std::ios::in|std::ios::out|std::ios::binary);
+  timing.exceptions(std::ios::badbit|std::ios::failbit);
+  std::uint64_t version{};
+  timing.read(reinterpret_cast<char*>(&version),sizeof(version));
+  REQUIRE(version==Packing::signature);
+  decltype(Packing::windows)::value_type sample{};
+  for (std::uint64_t i=100;i>0;--i) sample.add(i);
+  timing.seekp(offsetof(Packing,windows));
+  timing.write(reinterpret_cast<const char*>(&sample),sizeof(sample));
+  timing.close();
+ }
  const auto report = audit.report(500);
  const auto& native = report.at(0).at("native");
- CHECK(native.size() == 7 + 18 + 1);
- CHECK(native.at("source_timestamp_to_gpu") == Json{{"count",4},{"overflow",false},{"p50_ns",500},{"older_than_period",1}});
+ CHECK(native.size() == 7 + 18 + 3); // v2 copy rectangles, optional camera notification, optional screen packing.
+ CHECK(native.at("v4l2_dequeue_to_exact_ingress_acquisition").at("count")==0);
+ if (measured) {
+  const auto& pack=native.at("screen_pack");
+  CHECK(pack.at("count")==100);
+  CHECK(pack.at("p95_ns")==95);
+  CHECK(pack.at("p99_ns")==99);
+ } else CHECK(native.at("screen_pack").is_null());
+ CHECK(native.at("source_timestamp_to_gpu") == Json{{"count",4},{"overflow",false},{"maximum_observed_ns",900},{"p50_ns",500},{"older_than_period",1}});
  CHECK(native.at("arrival_to_visible_commit") == Json{{"count",2049},{"overflow",true}});
  CHECK(native.at("source_timestamp_to_visible_commit") == Json{{"count",0},{"overflow",false}});
- CHECK(native.at("physical_detector_span") == Json{{"count",1},{"overflow",false},{"p50_ns",900}});
+ CHECK(native.at("physical_detector_span") == Json{{"count",1},{"overflow",false},{"maximum_observed_ns",900},{"p50_ns",900}});
  CHECK(native.at("ingress_replaced") == 12);
  CHECK(native.at("copies").size() == 5);
  CHECK(native.at("copies").at("receiver_semantic") == Json{{"bytes",512},{"rectangles",2}});
@@ -294,14 +319,76 @@ TEST_CASE("Wayland camera selection follows the native transport declaration", "
  testsupport::ScopedEnvironmentVariable unknown("MMLTK_CAPTURE_TRANSPORT","UsbUnknown");
  CHECK_THROWS(PerformanceAudit::direct_requested());
 }
+TEST_CASE("Screen performance windows retain negotiated transport, pixel format, geometry and rational rate", "[workspace][audit][performance]") {
+ using namespace backend::media::capture::test_support;
+ using Json = nlohmann::json;
+ const bool dma = GENERATE(false,true);
+ const auto rate = GENERATE(backend::media::capture::SourceRate{60000,1001},backend::media::capture::SourceRate{120,1});
+ MonitorPattern request{.render_node=dma ? "/dev/dri/renderD128" : "",.rate=rate};
+ ScreenFixtureObservations facts{.negotiated_rate=rate,.spa_format=8,.width=request.width,.height=request.height,.mode_changes=2,
+  .dma=dma,.producer_streaming=true,.modifier=0x300000000001abcULL,.planes=dma ? 2U : 1U};
+ const auto admitted = facts;
+ auto issue = [&] { return PerformanceAudit::screen_issue(request,facts,&admitted); };
+ REQUIRE_FALSE(issue());
+ const auto mode = PerformanceAudit::screen_mode(facts);
+ CHECK(mode.at("rate")==Json::array({rate.numerator,rate.denominator}));
+ CHECK(mode.at("geometry")==Json::array({request.width,request.height}));
+ CHECK(mode.at("spa_video_format")==facts.spa_format);
+ CHECK(mode.at("modifier")== (dma ? Json(facts.modifier) : Json(nullptr)));
+ SECTION("fallback before DMA admission") {
+  request.render_node="/dev/dri/renderD128";
+  facts.dma=false;
+  const auto refusal=PerformanceAudit::screen_issue(request,facts,nullptr);
+  REQUIRE(refusal);
+  CHECK(std::string_view(refusal->observation)=="admission_unavailable");
+ }
+ SECTION("idle fixture has no observed transport") {
+  facts.producer_streaming=false;
+  REQUIRE(PerformanceAudit::screen_mode(facts).is_null());
+  REQUIRE_FALSE(PerformanceAudit::screen_issue(request,facts,nullptr,false));
+  const auto missing = PerformanceAudit::screen_issue(request,facts,nullptr);
+  REQUIRE(missing);
+  CHECK(std::string_view(missing->observation)=="endpoint_missing");
+  REQUIRE(issue());
+  CHECK(std::string_view(issue()->observation)=="endpoint_missing");
+ }
+ SECTION("sticky producer failure survives missing or apparently healthy mode facts") {
+  facts.producer_streaming = GENERATE(false,true);
+  facts.producer_error = "PipeWire monitor failed to publish buffer";
+  const auto active = issue();
+  const auto idle = PerformanceAudit::screen_issue(request,facts,nullptr,false);
+  REQUIRE(active);
+  REQUIRE(idle);
+  const auto raw = PerformanceAudit::screen_observation(facts);
+  facts.producer_error.clear();
+  CHECK(std::string_view(active->observation)=="capture_loss");
+  CHECK(std::string_view(idle->observation)=="capture_loss");
+  CHECK(active->reason=="PipeWire monitor failed to publish buffer");
+  CHECK(idle->reason==active->reason);
+  CHECK(raw.at("producer_error")==active->reason);
+  CHECK(raw.at("streaming")==facts.producer_streaming);
+  CHECK(raw.at("negotiated")==mode);
+ }
+ SECTION("a different configuration or change away and back ends the treatment") {
+  const auto changed=GENERATE(0,1,2,3,4);
+  if (changed==0) ++facts.width;
+  if (changed==1) ++facts.spa_format;
+  if (changed==2) ++facts.negotiated_rate.numerator;
+  if (changed==3) ++facts.mode_changes;
+  if (changed==4) facts.dma=!facts.dma;
+  REQUIRE(issue());
+  CHECK(std::string_view(issue()->observation)=="mode_changed");
+ }
+}
 TEST_CASE("Measured workload observations distinguish missing progress from capture loss and inspection failure", "[workspace][audit][performance]") {
+ const auto active_stage = GENERATE("analysis","preview");
  const nlohmann::json mark = {0,12,0,23,0,45,1};
  const auto capture = CanvasSubmission::from_words(mark);
  nlohmann::json browser{{"workspace_marks",2},{"first_workspace_mark",mark},{"last_workspace_mark",mark},{"capture_session_changed",false},
   {"marks_before_window_start",1},{"marks_after_window_end",1},{"active_workspace_advances",0}};
  for (const auto stage : {"static","held","stopped","stopped-with-meter"}) CHECK_FALSE(PerformanceAudit::window_issue(stage,browser,capture));
  const auto issue = [&](const char* category) {
-  const auto result = PerformanceAudit::window_issue("analysis",browser,capture);
+  const auto result = PerformanceAudit::window_issue(active_stage,browser,capture);
   REQUIRE(result);
   CHECK(std::string_view(result->observation) == category);
  };
@@ -310,10 +397,55 @@ TEST_CASE("Measured workload observations distinguish missing progress from capt
  SECTION("no marks") { browser["marks_before_window_start"] = 0; browser["first_workspace_mark"] = browser["last_workspace_mark"] = nullptr; issue("endpoint_missing"); }
  SECTION("capture replacement") { browser["last_workspace_mark"][3] = 24; issue("capture_loss"); }
  SECTION("instrumentation error") { browser["instrumentation_error"] = "missing hook"; issue("inspection_failure"); }
+ SECTION("a disputed active source preserves the independently observed failure") {
+  using namespace backend::media::capture::test_support;
+  MonitorPattern request{.render_node="/dev/dri/renderD128"};
+  ScreenFixtureObservations producer{.negotiated_rate=request.rate,.spa_format=8,.width=request.width,.height=request.height,.producer_streaming=true};
+  const auto refusal = PerformanceAudit::screen_issue(request,producer,nullptr);
+  REQUIRE(refusal);
+  REQUIRE(std::string_view(refusal->observation)=="admission_unavailable");
+  producer.producer_streaming = false;
+  const auto missing = PerformanceAudit::screen_issue(request,producer,nullptr);
+  REQUIRE(missing);
+  const auto limits = WorkloadIssue::prefer(missing,refusal);
+  const bool active = PerformanceAudit::active_window(active_stage);
+  REQUIRE(active);
+  REQUIRE_FALSE(PerformanceAudit::active_window("static"));
+  REQUIRE_FALSE(PerformanceAudit::active_window("stopped"));
+  nlohmann::json live{{"truncated",false},{"model","Model ready"},{"stopped",true}};
+  CHECK_FALSE(PerformanceAudit::live_issue(live,false));
+  const auto terminal = PerformanceAudit::live_issue(live,active);
+  const auto stopped = WorkloadIssue::prefer(limits,terminal);
+  REQUIRE(stopped);
+  CHECK(std::string_view(stopped->observation)=="capture_loss");
+  CHECK(stopped->reason=="Live capture stopped during the active workload");
+  live["model"] = "Model failed";
+  const auto model = WorkloadIssue::prefer(limits,PerformanceAudit::live_issue(live,active));
+  REQUIRE(model);
+  CHECK(std::string_view(model->observation)=="model_failure");
+  CHECK(model->reason=="Live model preparation failed");
+  browser["instrumentation_error"] = "workspace hook failed";
+  const auto inspection = WorkloadIssue::prefer(PerformanceAudit::window_issue(active_stage,browser,capture),limits);
+  REQUIRE(inspection);
+  CHECK(std::string_view(inspection->observation)=="inspection_failure");
+  CHECK(inspection->reason=="workspace hook failed");
+  const auto failed_exit = WorkloadIssue::prefer(limits,PerformanceAudit::process_issue(17 << 8,false));
+  REQUIRE(failed_exit);
+  CHECK(std::string_view(failed_exit->observation)=="capture_loss");
+  CHECK(failed_exit->reason=="Packaged browser host terminated with exit status 17");
+  const auto signaled = PerformanceAudit::process_issue(9,true);
+  REQUIRE(signaled);
+  CHECK(signaled->reason=="Packaged browser host terminated with signal 9");
+  CHECK(PerformanceAudit::process_issue(0,false));
+  CHECK_FALSE(PerformanceAudit::process_issue(0,true));
+  const auto restored = WorkloadIssue::prefer(signaled,WorkloadIssue{"restoration_failure","video driver unavailable"});
+  REQUIRE(restored);
+  CHECK(std::string_view(restored->observation)=="restoration_failure");
+ }
  SECTION("observed progress") {
   browser["active_workspace_advances"] = 1;
   browser["last_workspace_mark"][5] = 46;
-  CHECK_FALSE(PerformanceAudit::window_issue("analysis",browser,capture));
+  CHECK_FALSE(PerformanceAudit::window_issue(active_stage,browser,capture));
  }
 }
 TEST_CASE("First visible source timing and analyzed feedback require the interval clock quality", "[workspace][audit][performance]") {

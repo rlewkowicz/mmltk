@@ -19,6 +19,9 @@
 #include <atomic>
 #include <array>
 #include <cstring>
+#ifdef __SSSE3__
+#include <tmmintrin.h>
+#endif
 #include <cstdio>
 #include "live_measurement.h"
 #include <limits>
@@ -92,21 +95,42 @@ uniform sampler2D source;
 uniform ivec2 origin, dx, dy, region, extent;
 out vec4 pixel;
 void main() {
- ivec2 output = ivec2(gl_FragCoord.xy);
- for (int component = 0; component < 4; ++component) {
-  int byte = 4*output.x + component;
-  int x = byte/3;
-  pixel[component] = 0;
-  if (x < extent.x) {
-   ivec2 p = ivec2(x, output.y)*region/extent;
-   vec4 rgba = texelFetch(source, origin+dx*p.x+dy*p.y, 0);
-   pixel[component] = rgba[2-byte%3];
-  }
+ ivec2 cell = ivec2(gl_FragCoord.xy);
+ int byteOffset = 4 * cell.x;
+ int x = byteOffset / 3;
+ ivec2 rowOrigin = origin + dy * (cell.y * region.y / extent.y);
+ int sourceX = x * region.x / extent.x;
+ vec3 first = texelFetch(source, rowOrigin + dx * sourceX, 0).bgr;
+ vec3 second = vec3(0);
+ if (x + 1 < extent.x) {
+  int nextX = (x + 1) * region.x / extent.x;
+  second = nextX == sourceX ? first : texelFetch(source, rowOrigin + dx * nextX, 0).bgr;
  }
+ int channel = byteOffset % 3;
+ if (channel == 0) pixel = vec4(first, second.x);
+ else if (channel == 1) pixel = vec4(first.yz, second.xy);
+ else pixel = vec4(first.z, second);
 })";
 // Four RGBA lanes carry four consecutive BGR bytes, including a padded final
 // texel. This keeps the packed row within the original texture-width limit.
 constexpr unsigned packed_width(unsigned width) { return (width * 3U + 3U) / 4U; }
+template <bool Bgr>
+void pack_four_byte_row(const std::uint8_t* source, std::uint8_t* output, unsigned pixels) {
+#ifdef __SSSE3__
+ constexpr int b = Bgr ? 0 : 2, r = 2 - b;
+ const auto channels = _mm_setr_epi8(b, 1, r, b + 4, 5, r + 4, b + 8, 9, r + 8, b + 12, 13, r + 12, -1, -1, -1, -1);
+ for (; pixels >= 4; pixels -= 4, source += 16, output += 12) {
+  const auto block = _mm_loadu_si128(reinterpret_cast<const __m128i*>(source));
+  const auto packed = _mm_shuffle_epi8(block, channels);
+  std::memcpy(output, &packed, 12);
+ }
+#endif
+ for (; pixels; --pixels, source += 4, output += 3) {
+  output[0] = source[Bgr ? 0 : 2];
+  output[1] = source[1];
+  output[2] = source[Bgr ? 2 : 0];
+ }
+}
 GLuint shader(GLenum type, const char* text) {
  GLuint result = glCreateShader(type);
  glShaderSource(result, 1, &text, nullptr);
@@ -119,6 +143,42 @@ GLuint shader(GLenum type, const char* text) {
  }
  return result;
 }
+// One private GL context and one outstanding draw. Read an earlier query only
+// when the driver already has its result. The context owns the query name.
+class PackDrawTimer final {
+ GLuint query_{};
+ bool probed_{};
+ performance::LiveMeasurement::Samples* previous_{};
+public:
+ bool begin() {
+  if (!probed_) {
+   probed_ = true;
+   GLint bits{};
+   glGetQueryiv(GL_TIME_ELAPSED, GL_QUERY_COUNTER_BITS, &bits);
+   if (glGetError() != GL_NO_ERROR || bits <= 0) return false;
+   glGenQueries(1, &query_);
+   if (glGetError() != GL_NO_ERROR) query_ = 0;
+  }
+  if (!query_) return false;
+  if (previous_) {
+   GLint ready{};
+   glGetQueryObjectiv(query_, GL_QUERY_RESULT_AVAILABLE, &ready);
+   if (glGetError() != GL_NO_ERROR) query_ = 0;
+   if (!query_ || !ready) return false;
+   GLuint64 ns{};
+   glGetQueryObjectui64v(query_, GL_QUERY_RESULT, &ns);
+   if (glGetError() == GL_NO_ERROR) previous_->add(ns);
+   previous_ = nullptr;
+  }
+  glBeginQuery(GL_TIME_ELAPSED, query_);
+  if (glGetError() != GL_NO_ERROR) query_ = 0;
+  return query_ != 0;
+ }
+ void end(performance::LiveMeasurement::Samples* samples) {
+  glEndQuery(GL_TIME_ELAPSED);
+  if (glGetError() == GL_NO_ERROR) previous_ = samples;
+ }
+};
 class ScreenCopyContext final {
 public:
  explicit ScreenCopyContext(std::shared_ptr<LiveCudaReleaseStatus> release) : release_(std::move(release)) {
@@ -209,6 +269,7 @@ struct ScreenFrameTransfer::Impl {
  using BindImage = void (*)(GLenum, void*);
  BindImage bind_image{};
  GLuint program{}, vao{}, framebuffer{}, destination{};
+ PackDrawTimer pack_timer;
  struct ImportedTexture {
   std::weak_ptr<const void> storage;
   decltype(screen_egl::dma_attributes(ScreenFrame{})) attributes{};
@@ -510,11 +571,18 @@ struct ScreenFrameTransfer::Impl {
   const auto step = [&](Point p) -> std::ptrdiff_t { return static_cast<std::ptrdiff_t>(p.y) * plane.stride + static_cast<std::ptrdiff_t>(p.x) * frame.bytes_per_pixel; };
   const auto dx = step(map.dx), dy = step(map.dy);
   const auto* origin = plane.first_row + step(map.origin);
+  auto* pack_samples = performance::ScreenPackMeasurement::active();
+  const auto pack_begin = pack_samples ? common::system::steady_clock_now_ns() : 0;
   for (unsigned y = 0; y < target.height; ++y) {
    const auto* line = origin + dy * static_cast<std::ptrdiff_t>(y * crop.height / target.height);
    auto* output = staging + y * row;
    if (dx == 3 && frame.bgr && crop.width == target.width) {
     std::memcpy(output, line, row);
+    continue;
+   }
+   if (frame.bytes_per_pixel == 4 && dx == 4 && crop.width == target.width && crop.height == target.height) {
+    if (frame.bgr) pack_four_byte_row<true>(line, output, target.width);
+    else pack_four_byte_row<false>(line, output, target.width);
     continue;
    }
    for (unsigned x = 0; x < target.width; ++x) {
@@ -524,6 +592,7 @@ struct ScreenFrameTransfer::Impl {
     output[3 * x + 2] = pixel[frame.bgr ? 2 : 0];
    }
   }
+  if (pack_samples) pack_samples->add(common::system::steady_clock_now_ns() - pack_begin);
   pending = true;
   const auto uploaded = checked(cudaMemcpy2DAsync(dst.bgr, dst.pitch, staging, row, row, target.height, cudaMemcpyHostToDevice, dst.stream), "upload sampled screen");
   if (uploaded.ok()) {
@@ -597,9 +666,15 @@ struct ScreenFrameTransfer::Impl {
   glUniform2i(region_uniform, crop.width, crop.height);
   glUniform2i(extent_uniform, target.width, target.height);
   glBindVertexArray(vao);
+  auto* pack_samples = performance::ScreenPackMeasurement::active();
+  const auto setup_error = pack_samples ? glGetError() : GL_NO_ERROR;
+  const bool measuring = pack_samples && setup_error == GL_NO_ERROR && pack_timer.begin();
   glDrawArrays(GL_TRIANGLES, 0, 3);
   drew = true;
-  if (auto error = glGetError(); error != GL_NO_ERROR) return graphics_error("draw sampled screen to output framebuffer", error);
+  const auto draw_error = glGetError();
+  if (measuring) pack_timer.end(draw_error == GL_NO_ERROR ? pack_samples : nullptr);
+  if (const auto error = setup_error != GL_NO_ERROR ? setup_error : draw_error; error != GL_NO_ERROR)
+   return graphics_error("draw sampled screen to output framebuffer", error);
   // The producer and EGL use implicit DMA-BUF fences. CUDA mapping orders the
   // consuming stream after the GL draw. No explicit-sync metadata is negotiated.
   if (timing) {

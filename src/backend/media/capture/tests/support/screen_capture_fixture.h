@@ -17,15 +17,20 @@ class FixtureDmaUnavailable final : public std::runtime_error {
 enum class NeutralSignal { None, HeaderGap, EmptyChunk };
 enum class FixtureFormats { Packed, Incompatible, NegotiationOnly };
 enum class InvalidLayout { None, ShortChunk, ExcessOffset, ShortStride, ExcessCrop };
+enum class FourthChannel { Padding, Alpha, Absent };
 struct MonitorPattern final {
  unsigned width = 1024, height = 768, transform = 0;
  bool rgb = false, bottom_up = false;
+ FourthChannel fourth = FourthChannel::Padding;
+ unsigned pixel_bytes() const { return fourth == FourthChannel::Absent ? 3U : 4U; }
+ std::uint32_t fourcc() const;
  bool stationary = false;
  bool producing = true;
  unsigned inset = 0;
  InvalidLayout invalid = InvalidLayout::None;
  FixtureFormats offers = FixtureFormats::Packed;
  bool select_modifier{};
+ bool require_non_linear_modifier{};
  // An absolute DRM render node requests an actual GPU-rendered DMA-BUF.
  std::string render_node{};
  // Large uniform cells survive preview fitting and GPU texture filtering.
@@ -81,6 +86,8 @@ struct ScreenProductionWindow final {
 };
 struct ScreenFixtureObservations final {
  SourceRate negotiated_rate{};
+ unsigned spa_format{}, width{}, height{};
+ std::uint64_t mode_changes{};
  std::array<unsigned, 4> calls{};
  unsigned request_closes{}, session_closes{}, monitor_selections{};
  std::uint64_t published{}, recycled{}, source_ticks{}, served_ticks{}, missed_ticks{};
