@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
+namespace mmltk::backend::media::live::performance { struct AnalysisMeasurement; }
 namespace mmltk::acceptance::wayland {
 struct CanvasSubmission {
  std::uint64_t peer{}, session{}, revision{};

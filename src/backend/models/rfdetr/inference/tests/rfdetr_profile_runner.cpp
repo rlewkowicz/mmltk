@@ -24,6 +24,7 @@
 #include "src/backend/models/rfdetr/core/model_state.h"
 #include "src/backend/models/rfdetr/core/execution_precision.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
+#include "src/backend/ml/runtime/analysis_ranking.h"
 #include "src/common/types/byte_encoding.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
@@ -615,13 +616,11 @@ void run_analysis(const Options& options) {
  for (unsigned i=0;i<ranking.size();++i) {
   const auto& work=ranking[i]; const auto& artifact=providers[i]->catalog().artifact;
   if (!artifact || !artifact->file) throw std::runtime_error("profile crop artifact unavailable");
-  report["crop_work"].push_back({{"provider",work.provider},{"operation",work.operation},{"scores",{work.scores.extents[0],work.scores.extents[1],work.scores.extents[2]}},
-   {"input_resolution",work.input_resolution},{"input_scalar",work.input_scalar},{"score_scalar",work.score_scalar},{"precision",work.precision.empty() ? nlohmann::json(nullptr) : nlohmann::json(work.precision)},
-   {"admitted_masks",work.admitted_masks},{"admitted_keypoints",work.admitted_keypoints},
-   {"selected",work.selected_per_row},{"ordered",work.ordered_per_row},{"key_bytes",work.key_storage_bytes},{"eager_key_bytes",work.eager_key_bytes},{"captured_key_bytes",work.captured_key_bytes},{"masks",work.masks},{"keypoints",work.keypoints},{"proposals",work.proposals},
-   {"artifact_sha256",mmltk::common::types::hex_encode(artifact->file->sha256)},
-   {"companion_sha256",artifact->companion ? nlohmann::json(mmltk::common::types::hex_encode(*artifact->companion)) : nlohmann::json(nullptr)},
-   {"descriptor_sha256",artifact->descriptor ? nlohmann::json(mmltk::common::types::hex_encode(*artifact->descriptor)) : nlohmann::json(nullptr)}});
+  nlohmann::json crop{{"artifact_sha256",mmltk::common::types::hex_encode(artifact->file->sha256)},
+                      {"companion_sha256",artifact->companion ? nlohmann::json(mmltk::common::types::hex_encode(*artifact->companion)) : nlohmann::json(nullptr)},
+                      {"descriptor_sha256",artifact->descriptor ? nlohmann::json(mmltk::common::types::hex_encode(*artifact->descriptor)) : nlohmann::json(nullptr)}};
+  runtime::visit_analysis_ranking(work, [&](auto key, const auto& value) { crop[key] = value; });
+  report["crop_work"].push_back(std::move(crop));
  }
  std::ranges::sort(callback_span);
  if (!callback_span.empty()) for (const auto& [p,value]:sample_quantiles(std::span<const double>(callback_span))) report["detector_span_ms"]["p"+std::to_string(p)]=value;

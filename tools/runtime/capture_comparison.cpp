@@ -1,6 +1,7 @@
 module;
 #include "src/acceptance/tests/wayland/performance_workload.h"
 #include "src/backend/media/capture/capture_transport.h"
+#include "src/backend/ml/runtime/analysis_ranking.h"
 #include "src/backend/models/rfdetr/contract/postprocess_selection.h"
 #include "src/common/system/capture_worker_role.h"
 #include <nlohmann/json.hpp>
@@ -10,6 +11,21 @@ import mmltk.tools.cpp_support;
 
 namespace mmltk::tools::capture_rt {
 namespace {
+namespace runtime = backend::ml::runtime;
+// The wire keys come from the receipt. The wrapper reports each group in its established failure order.
+template <class Value, std::meta::info Last = ^^void>
+consteval auto ranking_check_keys() {
+ std::vector<const char*> keys;
+ template for (constexpr auto field : runtime::kAnalysisRankingMembers) {
+  if constexpr (std::is_same_v<typename[:std::meta::type_of(field):], Value> && field != Last)
+   keys.push_back(std::define_static_string(runtime::analysis_ranking_key(field)));
+ }
+ if constexpr (Last != ^^void) {
+  static_assert(std::is_same_v<typename[:std::meta::type_of(Last):], Value>);
+  keys.push_back(std::define_static_string(runtime::analysis_ranking_key(Last)));
+ }
+ return std::define_static_array(keys);
+}
 void observed(bool ok,const std::string& why){if(!ok) throw ToolError(why,2);}
 void matching(bool ok,const std::string& why){if(!ok) throw ToolError(why,3);}
 bool nonempty_string(const json& value) { return value.is_string() && !value.get_ref<const std::string&>().empty(); }
@@ -129,14 +145,29 @@ export json selection_treatment(const json& native,const json& fixture,const jso
    }
    matching(crop.at(name)==model.at(name),"submitted artifact provenance differs from saved model");
   }
-  for (auto name:{"provider","input_scalar","score_scalar","precision","operation"})
-   observed(nonempty_string(crop.at(name)),std::string("executed crop fact unavailable: ")+name);
-  for (auto name:{"masks","keypoints","proposals","admitted_masks","admitted_keypoints","measure_detector"})
-   observed(crop.at(name).is_boolean(),std::string("executed crop flag unavailable: ")+name);
-  const auto& shape=crop.at("scores");
-  observed(coordinates(shape,3) && std::ranges::all_of(shape,positive_integer) && positive_integer(crop.at("selected")) && positive_integer(crop.at("ordered")) &&
-           positive_integer(crop.at("input_resolution")) && positive_integer(crop.at("provider_generation")),"physical ranking shape or provider unavailable");
-  for (auto name:{"key_bytes","eager_key_bytes","captured_key_bytes"}) observed(natural(crop.at(name)),"physical ranking storage unavailable");
+  using Work = runtime::AnalysisRankingWork;
+  static constexpr auto names = ranking_check_keys<std::string_view, ^^Work::operation>();
+  static constexpr auto flags = ranking_check_keys<bool>();
+  static constexpr auto widths = ranking_check_keys<std::uint32_t, ^^Work::input_resolution>();
+  static constexpr auto storage = ranking_check_keys<std::uint64_t>();
+  static_assert(std::is_same_v<decltype(Work::scores), runtime::AnalysisShape> &&
+                names.size() + flags.size() + widths.size() + storage.size() + 1 == runtime::kAnalysisRankingMembers.size());
+  template for (constexpr auto name : names) {
+   observed(nonempty_string(crop.at(name)), std::string("executed crop fact unavailable: ") + name);
+  }
+  template for (constexpr auto name : flags) {
+   observed(crop.at(name).is_boolean(), std::string("executed crop flag unavailable: ") + name);
+  }
+  observed(crop.at("measure_detector").is_boolean(), "executed crop flag unavailable: measure_detector");
+  const auto& shape = crop.at(runtime::analysis_ranking_key(^^Work::scores));
+  observed(coordinates(shape, 3) && std::ranges::all_of(shape, positive_integer), "physical ranking shape or provider unavailable");
+  template for (constexpr auto name : widths) {
+   observed(positive_integer(crop.at(name)), "physical ranking shape or provider unavailable");
+  }
+  observed(positive_integer(crop.at("provider_generation")), "physical ranking shape or provider unavailable");
+  template for (constexpr auto name : storage) {
+   observed(natural(crop.at(name)), "physical ranking storage unavailable");
+  }
   const auto n=shape[1].get<std::uint64_t>()*shape[2].get<std::uint64_t>();
   matching(crop.at("source")==expected.at(i) && crop.at("measure_detector")==true &&
            installations.insert(crop.at("provider_generation").get<std::uint64_t>()).second,"ordered geometry, physical provider or detector setting differs");

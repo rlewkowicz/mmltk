@@ -2,6 +2,7 @@
 #include "audit_facts.h"
 #include "screen_audit.h"
 #include "performance_audit.h"
+#include "src/backend/media/live/live_analysis_measurement.h"
 #include "src/backend/ml/runtime/analysis_terminal.h"
 #include "src/controller/contracts/visual_source.h"
 #include "src/controller/contracts/gui_settings.h"
@@ -131,23 +132,23 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
 
  // Write the same offsets as an exited v2 package, independently of the current C++ declarations.
  std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
- const auto write = [&](std::streamoff offset, const auto& value) {
-  file.seekp(offset);
-  file.write(reinterpret_cast<const char*>(&value), sizeof(value));
+ const auto write = [](std::fstream& output, std::streamoff offset, const auto& value) {
+  output.seekp(offset);
+  output.write(reinterpret_cast<const char*>(&value), sizeof(value));
  };
  REQUIRE(std::filesystem::file_size(path) == 919960);
  std::uint64_t signature{};
  file.read(reinterpret_cast<char*>(&signature), sizeof(signature));
  REQUIRE(signature == 0x4d4d4c544b4d5302ULL);
- write(8, true);
+ write(file, 8, true);
  constexpr std::streamoff window = 24, series = window + 24, stride = 16392;
- write(series, std::uint32_t{4});
- write(series + 8, std::array<std::uint64_t, 4>{900, 500, 100, 500});
- write(series + stride, std::uint32_t{2049});
- write(series + 6 * stride, std::uint32_t{1});
- write(series + 6 * stride + 8, std::uint64_t{900});
- write(window + 114768 + 17 * 8, std::uint64_t{12});
- write(window + 114912 + 4 * 16, std::array<std::uint64_t, 2>{512, 2});
+ write(file, series, std::uint32_t{4});
+ write(file, series + 8, std::array<std::uint64_t, 4>{900, 500, 100, 500});
+ write(file, series + stride, std::uint32_t{2049});
+ write(file, series + 6 * stride, std::uint32_t{1});
+ write(file, series + 6 * stride + 8, std::uint64_t{900});
+ write(file, window + 114768 + 17 * 8, std::uint64_t{12});
+ write(file, window + 114912 + 4 * 16, std::array<std::uint64_t, 2>{512, 2});
  file.close();
  REQUIRE(file.good());
 
@@ -169,11 +170,12 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
  }
  using Analysis=backend::media::live::performance::AnalysisMeasurement;
  const auto analysis_path=path.string()+".analysis";
- REQUIRE(std::filesystem::file_size(analysis_path)==sizeof(Analysis));
+ REQUIRE(std::filesystem::file_size(analysis_path) == 2801168);
+ static_assert(sizeof(Analysis::Crop) == 344 && alignof(Analysis::Crop) == 8);
  if (measured) {
   std::fstream sidecar(analysis_path,std::ios::in|std::ios::out|std::ios::binary);
   sidecar.exceptions(std::ios::badbit|std::ios::failbit);
-  std::uint64_t version{}; sidecar.read(reinterpret_cast<char*>(&version),sizeof(version)); REQUIRE(version==Analysis::signature);
+  std::uint64_t version{}; sidecar.read(reinterpret_cast<char*>(&version),sizeof(version)); REQUIRE(version==0x4d4d4c544b414e02ULL);
   const bool attached=true;
   sidecar.seekp(offsetof(Analysis,attached)); sidecar.write(reinterpret_cast<const char*>(&attached),sizeof(attached));
   Analysis::Window window{};
@@ -191,6 +193,23 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
   window.presented({{7,3,70},3,88},65,92,98,false); // Matching forward settled after publication.
   window.presented({{7,4,200},3,207},199,215,216,false);
   sidecar.seekp(offsetof(Analysis,windows)); sidecar.write(reinterpret_cast<const char*>(&window),sizeof(window));
+  // Write an original analysis crop at the physical mapping, window, and treatment offsets.
+  constexpr std::streamoff crop = 16 + 344480 + 88;
+  write(sidecar, crop, std::array<std::uint32_t, 4>{5, 8, 320, 192});
+  write(sidecar, crop + 16, "Bounded");
+  write(sidecar, crop + 48, "weights");
+  write(sidecar, crop + 80, "Half");
+  std::array<char, 32> unterminated;
+  unterminated.fill('S');
+  write(sidecar, crop + 112, unterminated);
+  write(sidecar, crop + 176, std::array<std::uint32_t, 6>{384, 1, 300, 91, 11, 13});
+  write(sidecar, crop + 200, std::array<std::uint64_t, 4>{8589934592ULL, 17179869184ULL, 34359738368ULL, 7});
+  write(sidecar, crop + 232, std::array<std::uint8_t, 9>{1, 0, 1, 0, 1, 1, 1, 0, 1});
+  std::array<std::uint8_t, 32> digest;
+  digest.fill(0xaa);
+  write(sidecar, crop + 241, digest);
+  digest.fill(0xcc);
+  write(sidecar, crop + 305, digest);
  }
  const auto report = audit.report(500);
  const auto& native = report.at(0).at("native");
@@ -198,6 +217,12 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
  if (!measured) CHECK(native.at("analysis").is_null());
  else {
   const auto& a=native.at("analysis");
+  const Json expected_crop{{"source", {5, 8, 320, 192}}, {"operation", "Bounded"}, {"provider", "weights"}, {"input_scalar", "Half"},
+   {"score_scalar", std::string(32, 'S')}, {"precision", nullptr}, {"input_resolution", 384}, {"scores", {1, 300, 91}}, {"selected", 11}, {"ordered", 13},
+   {"key_bytes", 8589934592ULL}, {"eager_key_bytes", 17179869184ULL}, {"captured_key_bytes", 34359738368ULL}, {"provider_generation", 7},
+   {"masks", true}, {"keypoints", false}, {"proposals", true}, {"admitted_masks", false}, {"admitted_keypoints", true}, {"measure_detector", true},
+   {"artifact_sha256", std::string(64, 'a')}, {"descriptor_sha256", nullptr}, {"companion_sha256", std::string(64, 'c')}};
+  CHECK(a.at("crops") == Json::array({expected_crop}));
   CHECK(a.at("arrival_to_analyzed_commit").at("count")==4);
   CHECK(a.at("missing_source")==1);
   const auto& joined=a.at("matched_provider_commits");

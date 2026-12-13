@@ -23,7 +23,8 @@
 #include "src/backend/media/live/detail/live_analyzer_worker.h"
 #include "src/backend/media/live/detail/live_performance.h"
 #include "src/backend/media/live/live_display_timing.h"
-#include "src/backend/media/live/live_measurement.h"
+#include "src/backend/media/live/live_analysis_measurement.h"
+#include "src/backend/ml/runtime/analysis_ranking.h"
 #include "src/backend/ml/runtime/detector_execution.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/media/live/detail/live_video_ingress.h"
@@ -665,7 +666,12 @@ TEST_CASE("Live semantic capacity is reusable and failed growth preserves receiv
    for (const auto& plane:observation.submitted) observed_bytes+=plane.bytes.load();
    CHECK(observed_bytes==AnalysisAllocationProbe::copied_bytes);
    constexpr auto count_slot=performance::AnalysisReadbackTotals::slot(^^mmltk::backend::ml::runtime::AnalysisAnnotationStorage::count);
+   static_assert(count_slot == 0);
    CHECK(observation.submitted[count_slot].count.load()==static_cast<unsigned>(pending));
+   constexpr auto mask_slot = performance::AnalysisReadbackTotals::slot(^^mmltk::backend::ml::runtime::AnalysisAnnotationStorage::masks);
+   static_assert(mask_slot == 6);
+   CHECK(observation.attempted[mask_slot].count.load() == 0);
+   CHECK(observation.submitted[mask_slot].bytes.load() == 0);
    REQUIRE(submission.status == cudaSuccess);
    CHECK(submission.attempted == (pending || *source.count != 0));
    product.CompleteDeviceCopy();
@@ -791,6 +797,10 @@ TEST_CASE("Live partial semantic submission remains unpublished until its owner 
  for (const auto& plane:observation.submitted) submitted+=plane.count.load();
  CHECK(attempted==3);
  CHECK(submitted==2);
+ // The third physical submission is class references. The reserved proposal slot had no transfer.
+ CHECK(observation.attempted[3].bytes.load() == 2 * sizeof(std::int32_t));
+ CHECK(observation.submitted[3].count.load() == 0);
+ CHECK(observation.attempted[2].count.load() == 0);
  CHECK(failed.status == cudaErrorLaunchFailure);
  CHECK(failed.attempted);
  CHECK(AnalysisCopyFailure::copies == 3);
@@ -1202,6 +1212,52 @@ TEST_CASE("TTD samples consecutive source arrivals and whole concurrent detector
 TEST_CASE("Settled RF-DETR treatment preserves transient changes and confirmed or estimated analyzed ages","[live][telemetry]") {
  using Analysis=performance::AnalysisMeasurement;
  using D=performance::AnalysisDuration;
+ namespace runtime = mmltk::backend::ml::runtime;
+ runtime::AnalysisRankingWork work{
+  .operation = "StableSort", .provider = "1234567890123456789012345678901", .input_scalar = "Half", .score_scalar = "BFloat16",
+  .input_resolution = 384, .scores = {3, {1, 300, 91}}, .selected_per_row = 17, .ordered_per_row = 27300,
+  .key_storage_bytes = 1ULL << 33, .eager_key_bytes = 1ULL << 34, .captured_key_bytes = 1ULL << 35};
+ Analysis::Crop crop{};
+ const auto report = [](const auto& receipt) {
+  nlohmann::json values = nlohmann::json::object();
+  runtime::visit_analysis_ranking(receipt, [&](auto key, const auto& value) { values[key] = value; });
+  return values;
+ };
+ for (unsigned head = 0; head < 5; ++head) {
+  work.masks = head == 0;
+  work.keypoints = head == 1;
+  work.proposals = head == 2;
+  work.admitted_masks = head == 3;
+  work.admitted_keypoints = head == 4;
+  REQUIRE(crop.record_ranking(work));
+  const nlohmann::json expected{{"operation", "StableSort"}, {"provider", "1234567890123456789012345678901"}, {"input_scalar", "Half"},
+   {"score_scalar", "BFloat16"}, {"precision", nullptr}, {"input_resolution", 384}, {"scores", {1, 300, 91}}, {"selected", 17}, {"ordered", 27300},
+   {"key_bytes", 8589934592ULL}, {"eager_key_bytes", 17179869184ULL}, {"captured_key_bytes", 34359738368ULL},
+   {"masks", head == 0}, {"keypoints", head == 1}, {"proposals", head == 2}, {"admitted_masks", head == 3}, {"admitted_keypoints", head == 4}};
+  CHECK(report(work) == expected);
+  CHECK(report(crop) == expected);
+ }
+ CHECK(crop.provider.data() != work.provider.data());
+ CHECK(crop.provider.back() == '\0');
+ work.precision = "Float16";
+ work.provider = "12345678901234567890123456789012";
+ CHECK_FALSE(crop.record_ranking(work));
+ CHECK(report(crop).at("provider") == "");
+ CHECK(report(crop).at("input_scalar") == "");
+ CHECK(report(crop).at("precision") == "Float16");
+ CHECK(crop.captured_key_bytes == (1ULL << 35));
+ work.provider = "weights";
+ work.precision = "12345678901234567890123456789012";
+ CHECK_FALSE(crop.record_ranking(work));
+ CHECK(report(crop).at("precision").is_null());
+ work.precision = {};
+ work.scores = {4, {1, 2, 3, 4}};
+ CHECK_FALSE(crop.record_ranking(work));
+ CHECK(crop.scores == std::array<std::uint32_t, 3>{1, 2, 3});
+ CHECK(work.scores.rank == 4);
+ work.scores.rank = 3;
+ work.input_resolution = 0;
+ CHECK_FALSE(crop.record_ranking(work));
  Analysis::Window w{};
  Analysis::Treatment t{.model=8,.installation=6,.count=1};
  w.observe(t,{4,1,10},14,15,true);

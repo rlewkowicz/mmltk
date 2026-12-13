@@ -1,7 +1,7 @@
 #include "detail/live_analyzer_worker.h"
 #include "detail/live_performance.h"
 #include "live_sample_collector.h"
-#include "live_measurement.h"
+#include "live_analysis_measurement.h"
 #include "detail/live_decision_worker.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/backend_factory.h"
@@ -154,20 +154,7 @@ void observe_treatment(performance::AnalysisMeasurement::Window& window,const De
    if (artifact->companion) {crop.companion=*artifact->companion;crop.companion_present=true;}
   } else complete=false;
   if (!annotation.ranking) {complete=false;continue;}
-  const auto& work=*annotation.ranking;
-  const auto copy_name=[](std::string_view name, auto& target) {
-   if (name.empty() || name.size()>=target.size()) return false;
-   std::ranges::copy(name,target.begin()); return true;
-  };
-  complete &= copy_name(work.operation,crop.operation) && copy_name(work.provider,crop.provider) &&
-              copy_name(work.input_scalar,crop.input_scalar) && copy_name(work.score_scalar,crop.score_scalar) && work.scores.rank==3 && work.input_resolution;
-  if (!work.precision.empty()) complete &= copy_name(work.precision,crop.precision);
-  crop.admitted_masks=work.admitted_masks;crop.admitted_keypoints=work.admitted_keypoints;
-  crop.eager_key_bytes=work.eager_key_bytes;crop.captured_key_bytes=work.captured_key_bytes;
-  crop.input_resolution=work.input_resolution;
-  std::copy_n(work.scores.extents,3,crop.scores.begin());
-  crop.selected=work.selected_per_row; crop.ordered=work.ordered_per_row; crop.key_bytes=work.key_storage_bytes;
-  crop.masks=work.masks;crop.keypoints=work.keypoints;crop.proposals=work.proposals;
+  complete &= crop.record_ranking(*annotation.ranking);
  }
  window.observe(treatment,input.arrival,detector_end,settled,complete);
 }

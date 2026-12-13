@@ -867,9 +867,12 @@ void comparison_evidence() {
  for(int pair=1;pair<=5;++pair) require(compare_pair(runs(pair)),"five stable same-image pairs with new PIDs, TIDs and IRQ counts",__LINE__);
  require(reference.at("candidate").at("fixture").at("clock_policy").at("camera").at("cuda_registered")==false,
          "observed staged request storage retained",__LINE__);
- const auto rejected=[&](int status,const auto& operation) {
+ const auto rejected=[&](int status,const auto& operation,std::string_view reason = {}) {
   try { operation(); }
-  catch(const tools::ToolError& error) { require(error.status==status,error.what(),__LINE__);return; }
+  catch(const tools::ToolError& error) {
+   require(error.status == status && (reason.empty() || reason == error.what()), error.what(), __LINE__);
+   return;
+  }
   require(false,"expected comparison rejection",__LINE__);
  };
  for (const unsigned count : {1U, 3U}) {
@@ -910,11 +913,36 @@ void comparison_evidence() {
   require(admit(stable,false)==admit(bounded,true),"matching ordered treatments across independent process and source-buffer identities",__LINE__);
   rejected(2,[&]{admit(json::object(),true);});
   rejected(2,[&]{admit(stable,true);});
-  for (auto field:{"masks","keypoints","proposals","admitted_masks","admitted_keypoints","provider","provider_generation","score_scalar","precision","artifact_sha256","descriptor_sha256","companion_sha256"}) {
+  for (auto field:{"operation","provider","input_scalar","score_scalar","precision","input_resolution","scores","selected","ordered","key_bytes",
+                   "eager_key_bytes","captured_key_bytes","masks","keypoints","proposals","admitted_masks","admitted_keypoints","measure_detector",
+                   "provider_generation","artifact_sha256","descriptor_sha256","companion_sha256"}) {
    auto missing=bounded;missing["analysis"]["crops"].back().erase(field);
    rejected(2,[&]{admit(missing,true);});
   }
+  const json invalid_fields{{"input_scalar", 16}, {"precision", nullptr}, {"input_resolution", 384.5}, {"scores", {1, 300}},
+   {"selected", 0}, {"ordered", -1}, {"key_bytes", -1}, {"eager_key_bytes", "0"}, {"captured_key_bytes", false}, {"masks", 1}};
+  for (const auto& [field, value] : invalid_fields.items()) {
+   auto malformed = bounded;
+   malformed["analysis"]["crops"].back()[field] = value;
+   rejected(2, [&] { admit(malformed, true); });
+  }
+  const auto first_failure = [&](json faults, std::string_view missing, std::string_view reason) {
+   auto malformed = bounded;
+   auto& crop = malformed["analysis"]["crops"].back();
+   crop.update(faults);
+   if (!missing.empty()) crop.erase(std::string(missing));
+   rejected(2, [&] { admit(malformed, true); }, reason);
+  };
+  first_failure({{"masks", 1}, {"key_bytes", -1}}, {}, "executed crop flag unavailable: masks");
+  first_failure({{"provider", ""}, {"operation", ""}}, {}, "executed crop fact unavailable: provider");
+  first_failure({{"measure_detector", 0}}, "scores", "executed crop flag unavailable: measure_detector");
+  first_failure({{"selected", 0}}, "input_resolution", "physical ranking shape or provider unavailable");
+  first_failure({{"provider_generation", 0}}, "captured_key_bytes", "physical ranking shape or provider unavailable");
   auto change=bounded;
+  change["analysis"]["crops"].back()["scores"] = {1, 0, 91}; rejected(2, [&] { admit(change, true); });
+  change=bounded; change["analysis"]["crops"].back()["scores"] = {1, 299, 91}; rejected(3, [&] { admit(change, true); });
+  change=bounded; change["analysis"]["crops"].back()["score_scalar"] = "Float"; rejected(3, [&] { admit(change, true); });
+  change=bounded;
   change["analysis"]["mismatched_frames"]=1; rejected(3,[&]{admit(change,true);});
   change=bounded; change["analysis"]["incomplete_frames"]=1; rejected(2,[&]{admit(change,true);});
   change=bounded; change["analysis"]["geometry_session"]=change.at("analysis").at("capture_session"); rejected(3,[&]{admit(change,true);});

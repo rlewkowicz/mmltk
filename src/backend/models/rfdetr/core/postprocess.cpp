@@ -6,7 +6,7 @@
 #include <ATen/ops/topk.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
-#include "src/backend/ml/runtime/analysis_storage.h"
+#include "src/backend/ml/runtime/analysis_ranking.h"
 #include "detail/postprocess_select_cuda.h"
 #include <ATen/ops/gather.h>
 #include <ATen/ops/index_select.h>

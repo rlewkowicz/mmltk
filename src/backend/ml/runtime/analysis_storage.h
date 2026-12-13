@@ -1,5 +1,7 @@
 #pragma once
 #include "src/backend/data/catalog/class_catalog.h"
+#include "analysis_ranking.h"
+#include "analysis_shape.h"
 #include "src/backend/ml/runtime/analysis_value_count.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
 #include <cstddef>
@@ -7,11 +9,9 @@
 #include <limits>
 #include <memory>
 #include <optional>
-#include <string_view>
+#include <vector>
 #include <meta>
-#include <type_traits>
 namespace mmltk::backend::ml::runtime {
-inline constexpr std::size_t kMaximumAnalysisRank = 4U;
 inline constexpr std::size_t kMaximumAnalysisRegions = 16U;
 struct AnalysisRegion final {
  std::uint32_t x = 0U;
@@ -20,43 +20,6 @@ struct AnalysisRegion final {
  std::uint32_t height = 0U;
  [[nodiscard]] constexpr bool valid() const noexcept { return width != 0U && height != 0U; }
  bool operator==(const AnalysisRegion&) const noexcept = default;
-};
-enum class AnalysisElementType : std::uint8_t { Float16, Float32, Int32, Int64, Uint8 };
-[[nodiscard]] constexpr std::size_t analysis_element_bytes(AnalysisElementType type) noexcept {
- switch (type) {
-  case AnalysisElementType::Float16: return 2U;
-  case AnalysisElementType::Float32:
-  case AnalysisElementType::Int32: return 4U;
-  case AnalysisElementType::Int64: return 8U;
-  case AnalysisElementType::Uint8: return 1U;
- }
- return 0U;
-}
-struct AnalysisShape final {
- std::uint8_t rank = 0U;
- std::uint32_t extents[kMaximumAnalysisRank]{};
- bool operator==(const AnalysisShape&) const = default;
- // Bytes for a prefix along the leading dimension. Zero denotes an empty or unrepresentable extent.
- [[nodiscard]] constexpr std::size_t bytes(AnalysisElementType type, std::size_t rows) const noexcept {
-  if (!rank || rank > kMaximumAnalysisRank) return 0;
-  auto stride = analysis_element_bytes(type);
-  for (std::size_t axis = 1; axis < rank; ++axis) {
-   if (!extents[axis] || stride > std::numeric_limits<std::size_t>::max() / extents[axis]) return 0;
-   stride *= extents[axis];
-  }
-  return stride && rows <= std::numeric_limits<std::size_t>::max() / stride ? rows * stride : 0;
- }
-};
-// Host observation of submitted work. Operation and provider names have static storage.
-struct AnalysisRankingWork final {
- std::string_view operation{}, provider{}, input_scalar{}, score_scalar{}, precision{};
- std::uint32_t input_resolution{};
- AnalysisShape scores{};
- std::uint32_t selected_per_row{}, ordered_per_row{};
- // Current-operation storage can alias the lane's retained eager allocation. Captured keys belong to the graph pool.
- std::uint64_t key_storage_bytes{}, eager_key_bytes{}, captured_key_bytes{};
- bool masks{}, keypoints{}, proposals{}, admitted_masks{}, admitted_keypoints{};
- bool operator==(const AnalysisRankingWork&) const = default;
 };
 enum class AnalysisExtent : std::uint8_t { Exact, Prefix };
 struct AnalysisDeviceBuffer final {
@@ -136,12 +99,18 @@ struct AnalysisAnnotationStorage final {
  std::optional<AnalysisRankingWork> ranking{};
  [[nodiscard]] bool valid_planes(AnalysisPlaneUse use) const noexcept;
 };
+inline constexpr auto kAnalysisDeviceBufferMembers = frameworks::reflection::materialize<AnalysisAnnotationStorage>([]<class, class Fields>() consteval {
+ std::vector<std::meta::info> planes;
+ for (const auto field : Fields::members)
+  if (std::meta::type_of(field) == ^^AnalysisDeviceBuffer) planes.push_back(field);
+ return std::define_static_array(planes);
+});
 template <std::meta::info Member>
 inline constexpr auto analysis_plane_rule = frameworks::reflection::reflected_annotation<Member, AnalysisPlaneRule>();
 template <class Storage, class Visitor>
 constexpr void visit_analysis_planes(Storage& storage, Visitor&& visitor) {
- template for (constexpr auto member : std::define_static_array(std::meta::nonstatic_data_members_of(^^AnalysisAnnotationStorage, std::meta::access_context::current()))) {
-  if constexpr (std::is_same_v<typename[:std::meta::type_of(member):], AnalysisDeviceBuffer>) visitor.template operator()<member>(analysis_plane_rule<member>, storage.[:member:]);
+ template for (constexpr auto member : kAnalysisDeviceBufferMembers) {
+  visitor.template operator()<member>(analysis_plane_rule<member>, storage.[:member:]);
  }
 }
 inline bool AnalysisAnnotationStorage::valid_planes(AnalysisPlaneUse use) const noexcept {

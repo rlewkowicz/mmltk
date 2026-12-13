@@ -1,4 +1,7 @@
 #include "performance_audit.h"
+#include "src/backend/media/live/live_analysis_measurement.h"
+#include "src/backend/ml/runtime/analysis_ranking.h"
+#include "src/common/io/file_digest.h"
 #include "surface_audit.h"
 #include "audit_facts.h"
 #include "src/controller/contracts/visual_source.h"
@@ -1020,14 +1023,13 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
               {"display_session",a.display_session},{"display_model",a.display_model},{"display_changes",a.display_changes},
               {"missing_source",a.missing_source},{"invalid_source",a.invalid_source},{"readback_failures",a.readback_failures},
               {"source_extent",{t.extent.width,t.extent.height}},{"sampled",rect(t.sampled)},{"crops",nlohmann::json::array()}};
-    const auto text=[](const auto& field){return std::string(field.begin(),std::ranges::find(field,'\0'));};
     for (const auto& c : std::span(t.crops).first(std::min<std::size_t>(t.count,t.crops.size()))) {
      auto digest=[](bool present,const auto& hash){return present ? nlohmann::json(common::io::sha256_hex(hash)) : nlohmann::json(nullptr);};
-     evidence["crops"].push_back({{"source",rect(c.source)},{"operation",text(c.operation)},{"provider",text(c.provider)},{"provider_generation",c.provider_generation},{"scores",c.scores},{"input_resolution",c.input_resolution},{"input_scalar",text(c.input_scalar)},{"score_scalar",text(c.score_scalar)},
-      {"precision",c.precision.front() ? nlohmann::json(text(c.precision)) : nlohmann::json(nullptr)},{"admitted_masks",c.admitted_masks},{"admitted_keypoints",c.admitted_keypoints},
-      {"selected",c.selected},{"ordered",c.ordered},
-      {"key_bytes",c.key_bytes},{"eager_key_bytes",c.eager_key_bytes},{"captured_key_bytes",c.captured_key_bytes},{"masks",c.masks},{"keypoints",c.keypoints},{"proposals",c.proposals},{"measure_detector",c.measure_detector},
-      {"artifact_sha256",digest(c.file_present,c.file)},{"descriptor_sha256",digest(c.descriptor_present,c.descriptor)},{"companion_sha256",digest(c.companion_present,c.companion)}});
+     nlohmann::json crop{{"source",rect(c.source)},{"provider_generation",c.provider_generation},{"measure_detector",c.measure_detector},
+                         {"artifact_sha256",digest(c.file_present,c.file)},{"descriptor_sha256",digest(c.descriptor_present,c.descriptor)},
+                         {"companion_sha256",digest(c.companion_present,c.companion)}};
+     backend::ml::runtime::visit_analysis_ranking(c, [&](auto key, const auto& value) { crop[key] = value; });
+     evidence["crops"].push_back(std::move(crop));
     }
     a.durations.for_each([&](auto metric,const auto& sample) {
      using D=backend::media::live::performance::AnalysisDuration;

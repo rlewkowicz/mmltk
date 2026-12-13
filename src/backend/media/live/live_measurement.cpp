@@ -1,4 +1,4 @@
-#include "live_measurement.h"
+#include "live_analysis_measurement.h"
 #include "src/common/io/scoped_fd.h"
 #include <cstdio>
 #include <string>
@@ -46,6 +46,31 @@ AnalysisMeasurement* AnalysisMeasurement::configured() noexcept {
 AnalysisMeasurement::Window* AnalysisMeasurement::at(const LiveMeasurement::Window* window) noexcept {
  auto* mapping=window ? configured() : nullptr;
  return mapping ? &mapping->windows[window-LiveMeasurement::configured()->windows.data()] : nullptr;
+}
+bool AnalysisMeasurement::Crop::record_ranking(const ml::runtime::AnalysisRankingWork& work) noexcept {
+ bool complete = work.scores.rank == scores.size() && work.input_resolution != 0;
+ bool required_names = true;
+ template for (constexpr auto field : ml::runtime::kAnalysisRankingMembers) {
+  constexpr auto member = ranking_crop_member<field>();
+  auto& target = this->[:member:];
+  const auto& value = ml::runtime::ranking_report_value<field>(work);
+  if constexpr (std::is_same_v<typename[:std::meta::type_of(field):], std::string_view>) {
+   target = {};
+   const auto copy_name = [&] {
+    if (value.empty() || value.size() >= target.size()) return false;
+    std::ranges::copy(value, target.begin());
+    return true;
+   };
+   if constexpr (field == ^^ml::runtime::AnalysisRankingWork::precision) {
+    if (!value.empty()) complete &= copy_name();
+   } else {
+    required_names = required_names && copy_name();
+   }
+  } else {
+   target = value;
+  }
+ }
+ return required_names && complete;
 }
 void AnalysisMeasurement::Window::observe(const Treatment& next,capture::SourceArrival arrival,std::uint64_t detector_end,std::uint64_t settled,bool complete) noexcept {
  if (!provider_frames) treatment=next;

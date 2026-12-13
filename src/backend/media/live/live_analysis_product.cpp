@@ -1,5 +1,5 @@
 #include "live_analysis_product.h"
-#include "live_measurement.h"
+#include "live_analysis_measurement.h"
 #include "src/common/system/time_utils.h"
 #include "detail/analysis_frame.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
