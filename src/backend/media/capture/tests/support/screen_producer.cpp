@@ -56,10 +56,30 @@ struct Buffer {
  }
 };
 }  // namespace
-std::uint32_t MonitorPattern::fourcc() const {
- if (fourth == FourthChannel::Absent) return rgb ? DRM_FORMAT_BGR888 : DRM_FORMAT_RGB888;
- if (fourth == FourthChannel::Alpha) return rgb ? DRM_FORMAT_ABGR8888 : DRM_FORMAT_ARGB8888;
- return rgb ? DRM_FORMAT_XBGR8888 : DRM_FORMAT_XRGB8888;
+MonitorPixelLayout MonitorPattern::layout() const {
+ switch (fourth) {
+  case FourthChannel::Absent: return rgb ? MonitorPixelLayout{SPA_VIDEO_FORMAT_RGB, DRM_FORMAT_BGR888, 3} : MonitorPixelLayout{SPA_VIDEO_FORMAT_BGR, DRM_FORMAT_RGB888, 3};
+  case FourthChannel::Alpha: return rgb ? MonitorPixelLayout{SPA_VIDEO_FORMAT_RGBA, DRM_FORMAT_ABGR8888, 4} : MonitorPixelLayout{SPA_VIDEO_FORMAT_BGRA, DRM_FORMAT_ARGB8888, 4};
+  case FourthChannel::Padding: return rgb ? MonitorPixelLayout{SPA_VIDEO_FORMAT_RGBx, DRM_FORMAT_XBGR8888, 4} : MonitorPixelLayout{SPA_VIDEO_FORMAT_BGRx, DRM_FORMAT_XRGB8888, 4};
+ }
+ throw std::invalid_argument("unknown monitor fourth channel");
+}
+void ScreenFixtureNegotiation::finalize(ScreenFixtureFormat format) {
+ if (format_current && last_format->format == format) return;
+ last_format = ScreenFixtureMode{format, 0};
+ format_current = true;
+ ++changes;
+}
+void ScreenFixtureNegotiation::withdraw() {
+ if (!format_current) return;
+ format_current = false;
+ ++changes;
+}
+void ScreenFixtureNegotiation::grant(unsigned planes) {
+ if (!format_current || !planes || last_format->planes == planes) return;
+ if (last_format->planes) ++changes;
+ last_format->planes = planes;
+ last_granted = last_format;
 }
 struct ScreenProducer::Impl {
  MonitorPattern pattern;
@@ -79,8 +99,7 @@ struct ScreenProducer::Impl {
  std::atomic_bool serial_route{}, registered{};
  spa_source* cadence{};
  SourceRate negotiated_rate{};
- spa_video_info_raw negotiated{};
- std::uint64_t mode_changes{};
+ ScreenFixtureNegotiation negotiation;
  spa_hook registry_hook{}, stream_hook{}, core_hook{}, link_hook{}, consumer_hook{};
  std::mutex mutex;
  std::condition_variable ready;
@@ -160,12 +179,10 @@ struct ScreenProducer::Impl {
   spa_pod_builder b = SPA_POD_BUILDER_INIT(bytes.data(), bytes.size());
   const spa_pod* params[3]{};
   unsigned count{};
-  const auto packed = pattern.fourth == FourthChannel::Absent ? (pattern.rgb ? SPA_VIDEO_FORMAT_RGB : SPA_VIDEO_FORMAT_BGR)
-                    : pattern.fourth == FourthChannel::Alpha ? (pattern.rgb ? SPA_VIDEO_FORMAT_RGBA : SPA_VIDEO_FORMAT_BGRA)
-                                                             : (pattern.rgb ? SPA_VIDEO_FORMAT_RGBx : SPA_VIDEO_FORMAT_BGRx);
+  const auto packed = static_cast<spa_video_format>(pattern.layout().spa_format);
   // Fixation adds the preferred format ahead of the original capabilities;
   // replacing them withdraws the still-negotiating format from the graph.
-  if (pattern.select_modifier && modifier_selected) params[count++] = format(b, true, selected_format, true);
+  if (modifier_selected) params[count++] = format(b, true, selected_format, true);
   if (pattern.offers == FixtureFormats::NegotiationOnly) {
    // Only the native negotiation tests request these offers. They exercise
    // descriptor and rejection sequencing without reading or importing pixels.
@@ -178,20 +195,28 @@ struct ScreenProducer::Impl {
   if (initial) return pw_stream_connect(stream, PW_DIRECTION_OUTPUT, PW_ID_ANY, static_cast<pw_stream_flags>(PW_STREAM_FLAG_DRIVER | PW_STREAM_FLAG_ALLOC_BUFFERS), params, count);
   return pw_stream_update_params(stream, params, count);
  }
+ void remove_link() {
+  if (link) pw_proxy_destroy(std::exchange(link, nullptr));
+  negotiation.withdraw();
+ }
  void replace_format() {
   // Retire the link's allocation before publishing a replacement format.
   // Reusing it can deliver skeleton descriptors before allocator callbacks.
   // The monitor, authorized remote and borrowed backing remain unchanged.
-  if (link) pw_proxy_destroy(std::exchange(link, nullptr));
+  remove_link();
   check(offer(false) >= 0, "change fixture monitor format");
   relink_sync = pw_core_sync(core, PW_ID_CORE, 0);
   check(relink_sync >= 0, "synchronize fixture format before relinking");
  }
  void configure(const spa_pod* param) {
+  if (!param) {
+   negotiation.withdraw();
+   return;
+  }
   stationary_frame_sent = false;
   spa_video_info_raw raw{};
   check(spa_format_video_raw_parse(param, &raw) >= 0, "read fixture negotiated rate");
-  if (pattern.select_modifier && (raw.flags & SPA_VIDEO_FLAG_MODIFIER_FIXATION_REQUIRED)) {
+  if (raw.flags & SPA_VIDEO_FLAG_MODIFIER_FIXATION_REQUIRED) {
    // Complete this format callback by publishing the selected offer. A core
    // round trip here acknowledges the provisional format before its replacement
    // and lets the daemon allocate buffers without valid buffer parameters.
@@ -203,16 +228,14 @@ struct ScreenProducer::Impl {
   const auto offered = raw.framerate.num ? raw.framerate : raw.max_framerate;
   const bool use_dma = spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_modifier) != nullptr;
   const auto rate = SourceRate::from(offered.num, offered.denom);
-  if (raw.format != negotiated.format || raw.size.width != negotiated.size.width || raw.size.height != negotiated.size.height ||
-      rate != negotiated_rate || use_dma != dma || (use_dma && raw.modifier != negotiated.modifier)) ++mode_changes;
-  negotiated = raw;
+  negotiation.finalize({raw.format, raw.size.width, raw.size.height, use_dma ? std::optional{raw.modifier} : std::nullopt, rate});
   negotiated_rate = rate;
   dma = use_dma;
-  pw_log_debug("{\"event\":\"test.screen.fixture.format\",\"width\":%u,\"height\":%u,\"dma\":%u}", pattern.width, pattern.height, unsigned(dma.load()));
+  pw_log_debug("{\"event\":\"test.screen.fixture.format\",\"width\":%u,\"height\":%u,\"dma\":%u}", raw.size.width, raw.size.height, unsigned(dma.load()));
   alignas(8) std::array<std::uint8_t, 1024> storage{};
   spa_pod_builder b = SPA_POD_BUILDER_INIT(storage.data(), storage.size());
   if (dma && renderer) check(modifier && raw.modifier == *modifier, "unexpected negotiated DMA modifier");
-  const unsigned stride = dma && renderer ? dma_pitch : pattern.width * pattern.pixel_bytes() + 16;
+  const unsigned stride = dma && renderer ? dma_pitch : pattern.width * pattern.layout().bytes + 16;
   auto* buffer_parameters = static_cast<spa_pod*>(spa_pod_builder_add_object(&b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers, SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(4, 3, 8),
    SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(dma ? plane_count : 1), SPA_PARAM_BUFFERS_size, SPA_POD_Int(stride * pattern.height + 16), SPA_PARAM_BUFFERS_stride, SPA_POD_Int(stride),
    SPA_PARAM_BUFFERS_dataType, SPA_POD_CHOICE_FLAGS_Int(1 << (dma ? SPA_DATA_DmaBuf : SPA_DATA_MemFd))));
@@ -225,35 +248,31 @@ struct ScreenProducer::Impl {
  std::unique_ptr<Buffer> allocate_storage(bool use_dma) {
   auto b = std::make_unique<Buffer>();
   b->pattern = pattern;
-  std::uint8_t* pixels{};
-  unsigned stride{};
   if (use_dma) {
    b->image = renderer->allocate(pattern, modifier);
-   const auto& layout = b->image->layout();
-   modifier = layout.format.modifier;
-   plane_count = layout.plane_count;
-   dma_pitch = layout.planes[0].stride;
+   const auto& image = b->image->layout();
+   modifier = image.format.modifier;
+   plane_count = image.plane_count;
+   dma_pitch = image.planes[0].stride;
    return b;
-  } else {
-   b->pitch = pattern.width * pattern.pixel_bytes() + 16;
-   b->size = 16 + static_cast<std::size_t>(b->pitch) * pattern.height;
-   b->fd.reset(memfd_create("screen-fixture", MFD_CLOEXEC));
-   check(b->fd.get() >= 0 && ftruncate(b->fd.get(), b->size) == 0, "allocate fixture SHM");
-   void* p = mmap(nullptr, b->size, PROT_READ | PROT_WRITE, MAP_SHARED, b->fd.get(), 0);
-   check(p != MAP_FAILED, "map fixture SHM");
-   b->bytes = static_cast<std::uint8_t*>(p);
-   pixels = b->bytes + 16;
-   stride = b->pitch;
   }
+  const auto layout = pattern.layout();
+  b->pitch = pattern.width * layout.bytes + 16;
+  b->size = 16 + static_cast<std::size_t>(b->pitch) * pattern.height;
+  b->fd.reset(memfd_create("screen-fixture", MFD_CLOEXEC));
+  check(b->fd.get() >= 0 && ftruncate(b->fd.get(), b->size) == 0, "allocate fixture SHM");
+  void* p = mmap(nullptr, b->size, PROT_READ | PROT_WRITE, MAP_SHARED, b->fd.get(), 0);
+  check(p != MAP_FAILED, "map fixture SHM");
+  b->bytes = static_cast<std::uint8_t*>(p);
   for (unsigned y = 0; y < pattern.height; ++y) {
-   auto* row = pixels + static_cast<std::size_t>(pattern.bottom_up ? pattern.height - 1 - y : y) * stride;
+   auto* row = b->bytes + 16 + static_cast<std::size_t>(pattern.bottom_up ? pattern.height - 1 - y : y) * b->pitch;
    for (unsigned x = 0; x < pattern.width; ++x) {
     const auto color = pattern.pixel(x, y);
-    auto* pixel = row + x * pattern.pixel_bytes();
+    auto* pixel = row + x * layout.bytes;
     pixel[0] = color[pattern.rgb ? 2 : 0];
     pixel[1] = color[1];
     pixel[2] = color[pattern.rgb ? 0 : 2];
-    if (pattern.pixel_bytes() == 4) pixel[3] = pattern.fourth == FourthChannel::Alpha ? static_cast<std::uint8_t>(x + y) : 255;
+    if (layout.bytes == 4) pixel[3] = pattern.fourth == FourthChannel::Alpha ? static_cast<std::uint8_t>(x + y) : 255;
    }
   }
   return b;
@@ -286,6 +305,7 @@ struct ScreenProducer::Impl {
   b->device = identity.st_dev;
   buffers.push_back(b.get());
   handle->user_data = b.release();
+  negotiation.grant(handle->buffer->n_datas);
  }
  void produce() {
   if (!pattern.producing || (pattern.stationary && stationary_frame_sent)) return;
@@ -312,10 +332,11 @@ struct ScreenProducer::Impl {
     renderer->marker(*storage->image, p, sequence);
    else {
     const auto bgr = MonitorPattern::marker_color(sequence);
+    const auto bytes = p.layout().bytes;
     for (unsigned y = position[1]; y < position[1] + p.marker_size; ++y) {
      auto* row = storage->bytes + 16 + (p.bottom_up ? p.height - 1 - y : y) * storage->pitch;
      for (unsigned x = position[0]; x < position[0] + p.marker_size; ++x)
-      for (unsigned c = 0; c < 3; ++c) row[p.pixel_bytes() * x + c] = bgr[p.rgb ? 2 - c : c];
+      for (unsigned c = 0; c < 3; ++c) row[bytes * x + c] = bgr[p.rgb ? 2 - c : c];
     }
    }
   }
@@ -354,7 +375,10 @@ struct ScreenProducer::Impl {
   last_published_tick = tick;
   if (window && measured_count < window->frames.size()) {
    window->frames[measured_count++] = {sequence, static_cast<std::uint64_t>(produced_ns), tick};
-   if (measured_count == window->frames.size()) check(common::io::signal_event_fd(measured.get()), "signal completed production interval");
+   if (measured_count == window->frames.size()) {
+    window->mode_changes_after = negotiation.changes;
+    check(common::io::signal_event_fd(measured.get()), "signal completed production interval");
+   }
   }
   stationary_frame_sent = true;
  }
@@ -370,10 +394,7 @@ struct ScreenProducer::Impl {
   static const auto events = [] {
    pw_proxy_events callbacks{};
    callbacks.version = PW_VERSION_PROXY_EVENTS;
-   callbacks.removed = [](void* data) {
-    auto& s = *static_cast<Impl*>(data);
-    if (s.link) pw_proxy_destroy(std::exchange(s.link, nullptr));
-   };
+   callbacks.removed = [](void* data) { static_cast<Impl*>(data)->remove_link(); };
    return callbacks;
   }();
   pw_proxy_add_listener(link, &link_hook, &events, this);
@@ -431,7 +452,7 @@ struct ScreenProducer::Impl {
   }
  }
  void remove_consumer() {
-  if (link) pw_proxy_destroy(std::exchange(link, nullptr));
+  remove_link();
   if (consumer) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(std::exchange(consumer, nullptr)));
   consumer_id = input_port = PW_ID_ANY;
   consumer_format_flags.reset();
@@ -523,7 +544,7 @@ struct ScreenProducer::Impl {
     });
    };
    callbacks.param_changed = [](void* data, unsigned parameter_id, const spa_pod* param) {
-    if (parameter_id == SPA_PARAM_Format && param) handle(data, [&](Impl& s) { s.configure(param); });
+    if (parameter_id == SPA_PARAM_Format) handle(data, [&](Impl& s) { s.configure(param); });
    };
    callbacks.add_buffer = [](void* data, pw_buffer* b) { handle(data, [&](Impl& s) { s.allocate(b); }); };
    callbacks.remove_buffer = [](void* data, pw_buffer* b) {
@@ -579,13 +600,7 @@ std::uint64_t ScreenProducer::serial() const {
 void ScreenProducer::observe(ScreenFixtureObservations& out) const {
  LoopLock lock(impl_->loop);
  out.format_offers = impl_->format_offers;
- out.modifier = impl_->modifier.value_or(DRM_FORMAT_MOD_INVALID);
- out.planes = impl_->dma ? impl_->plane_count : 1;
- out.negotiated_rate = impl_->negotiated_rate;
- out.spa_format = impl_->negotiated.format;
- out.width = impl_->negotiated.size.width;
- out.height = impl_->negotiated.size.height;
- out.mode_changes = impl_->mode_changes;
+ out.negotiation = impl_->negotiation;
  out.allocations = impl_->allocations;
  out.published = impl_->published;
  // The current tick can still produce a frame. Account only closed intervals,
@@ -595,7 +610,6 @@ void ScreenProducer::observe(ScreenFixtureObservations& out) const {
  out.served_ticks = impl_->served_ticks - static_cast<std::uint64_t>(current_served);
  out.missed_ticks = out.source_ticks - out.served_ticks;
  out.recycled = impl_->recycled;
- out.dma = impl_->dma;
  out.targeted_by_serial = impl_->serial_route;
  out.producer_registered = impl_->registered;
  out.producer_streaming = impl_->stream && pw_stream_get_state(impl_->stream, nullptr) == PW_STREAM_STATE_STREAMING;
@@ -628,12 +642,16 @@ bool ScreenProducer::wait_for_retirement(int fd, std::chrono::milliseconds timeo
 }
 void ScreenProducer::begin_measurement() {
  LoopLock lock(impl_->loop);
- check(!impl_->window && impl_->negotiated_rate.numerator, "measurement requires an active fixed-rate source");
+ const auto& mode = impl_->negotiation.last_format;
+ {
+  std::lock_guard observed(impl_->mutex);
+  if (!impl_->error.empty()) throw std::runtime_error(impl_->error);
+ }
+ check(!impl_->window && impl_->stream && pw_stream_get_state(impl_->stream, nullptr) == PW_STREAM_STATE_STREAMING && impl_->negotiation.format_current && mode && mode->planes && mode->format.rate.numerator,
+       "measurement requires a streaming, granted fixed-rate source");
  auto& interval = impl_->window.emplace();
- interval.rate = impl_->negotiated_rate;
- interval.width = impl_->pattern.width;
- interval.height = impl_->pattern.height;
- interval.modifier = impl_->modifier.value_or(DRM_FORMAT_MOD_INVALID);
+ interval.mode = *mode;
+ interval.mode_changes_before = impl_->negotiation.changes;
  interval.allocations_before = impl_->allocations;
  impl_->measured_count = 0;
 }

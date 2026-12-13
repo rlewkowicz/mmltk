@@ -18,12 +18,15 @@ enum class NeutralSignal { None, HeaderGap, EmptyChunk };
 enum class FixtureFormats { Packed, Incompatible, NegotiationOnly };
 enum class InvalidLayout { None, ShortChunk, ExcessOffset, ShortStride, ExcessCrop };
 enum class FourthChannel { Padding, Alpha, Absent };
+struct MonitorPixelLayout final {
+ std::uint32_t spa_format, fourcc;
+ unsigned bytes;
+};
 struct MonitorPattern final {
  unsigned width = 1024, height = 768, transform = 0;
  bool rgb = false, bottom_up = false;
  FourthChannel fourth = FourthChannel::Padding;
- unsigned pixel_bytes() const { return fourth == FourthChannel::Absent ? 3U : 4U; }
- std::uint32_t fourcc() const;
+ MonitorPixelLayout layout() const;
  bool stationary = false;
  bool producing = true;
  unsigned inset = 0;
@@ -65,6 +68,27 @@ struct ScreenFixtureOptions final {
  std::string remote_error{};
  bool invalid_fd_index = false;
 };
+struct ScreenFixtureFormat final {
+ unsigned spa_format{}, width{}, height{};
+ // An engaged modifier selects DMA-BUF. DRM_FORMAT_MOD_INVALID denotes implicit layout.
+ std::optional<std::uint64_t> modifier;
+ SourceRate rate{};
+ bool operator==(const ScreenFixtureFormat&) const = default;
+};
+struct ScreenFixtureMode final {
+ ScreenFixtureFormat format;
+ unsigned planes{};
+ bool operator==(const ScreenFixtureMode&) const = default;
+};
+struct ScreenFixtureNegotiation final {
+ // The final SPA callback can precede a grant or an allocation failure.
+ std::optional<ScreenFixtureMode> last_format, last_granted;
+ bool format_current{};
+ std::uint64_t changes{};
+ void finalize(ScreenFixtureFormat);
+ void withdraw();
+ void grant(unsigned planes);
+};
 struct ScreenProductionWindow final {
  struct Frame {
   std::uint64_t sequence{}, produced_ns{}, tick{};
@@ -78,25 +102,30 @@ struct ScreenProductionWindow final {
  };
  // A leading sample and one subsequent tick delimit 300 complete source periods.
  std::array<Frame, 302> frames{};
- SourceRate rate{};
- unsigned width{}, height{};
- std::uint64_t modifier{}, allocations_before{}, allocations_after{};
+ ScreenFixtureMode mode{};
+ std::uint64_t mode_changes_before{}, mode_changes_after{}, allocations_before{}, allocations_after{};
  [[nodiscard]] Interval interval(std::size_t index) const { return {frames.at(index), frames.at(index + 1)}; }
- [[nodiscard]] std::uint64_t nominal_period_ns() const { return rate.numerator ? 1'000'000'000ULL * rate.denominator / rate.numerator : 0; }
+ [[nodiscard]] std::uint64_t nominal_period_ns() const {
+  const auto rate = mode.format.rate;
+  return rate.numerator ? 1'000'000'000ULL * rate.denominator / rate.numerator : 0;
+ }
 };
 struct ScreenFixtureObservations final {
- SourceRate negotiated_rate{};
- unsigned spa_format{}, width{}, height{};
- std::uint64_t mode_changes{};
+ ScreenFixtureNegotiation negotiation;
  std::array<unsigned, 4> calls{};
  unsigned request_closes{}, session_closes{}, monitor_selections{};
  std::uint64_t published{}, recycled{}, source_ticks{}, served_ticks{}, missed_ticks{};
- bool dma{}, targeted_by_serial{}, producer_registered{};
+ bool targeted_by_serial{}, producer_registered{};
  bool producer_streaming{};
  std::string producer_error;
- std::uint64_t modifier{}, allocations{};
- unsigned planes{};
+ std::uint64_t allocations{};
  unsigned format_offers{};
+ const ScreenFixtureMode* active_mode() const {
+  const auto& mode = negotiation.last_format;
+  if (!producer_streaming || !negotiation.format_current || !mode || !mode->planes) return nullptr;
+  const auto& format = mode->format;
+  return format.spa_format && format.width && format.height && format.rate.numerator && format.rate.denominator ? &*mode : nullptr;
+ }
 };
 std::string monitor_render_node(std::string pci_address);
 class ScreenCaptureFixture final {

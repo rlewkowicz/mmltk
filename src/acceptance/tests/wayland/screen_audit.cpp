@@ -212,7 +212,8 @@ void ScreenAudit::observe_latency(const Json& record) {
 Json ScreenAudit::latency_evidence(std::size_t index) const {
  const auto& window = windows_.at(index);
  const auto& ticks = window.production.frames;
- const auto rate = window.production.rate;
+ const auto& format = window.production.mode.format;
+ const auto rate = format.rate;
  const auto period = window.production.nominal_period_ns();
  std::map<std::string, std::vector<double>> samples;
  std::uint64_t success{}, late{}, superseded{}, missed_ticks{}, stale{}, dropped{}, admitted{}, invalid{period == 0};
@@ -255,8 +256,8 @@ Json ScreenAudit::latency_evidence(std::size_t index) const {
    ++success;
    const auto accepted = scalar(ready, "accepted_ns"), callback = scalar(ready, "callback_ns"), published = scalar(ready, "ready_ns");
    if (sample.submission.is_null() || accepted != scalar(sample.submission, "accepted_ns") || ready.at("preview") != (index == 0)) ++invalid;
-   if (ready.at("transport") != "dma-buf" || ready.at("modifier") != window.production.modifier) ++invalid;
-   if (!index && ready.at("sampled") != Json::array({0, 0, window.production.width, window.production.height})) ++invalid;
+   if (ready.at("transport") != "dma-buf" || !format.modifier || ready.at("modifier") != *format.modifier) ++invalid;
+   if (!index && ready.at("sampled") != Json::array({0, 0, format.width, format.height})) ++invalid;
    if (index && (ready.at("sampled").at(2) != 640 || ready.at("sampled").at(3) != 640)) ++invalid;
    const auto import = scalar(ready, "import_begin"), bound = scalar(ready, "imported"), draw = scalar(ready, "drawn");
    const auto mapped = scalar(ready, "mapped"), copied = scalar(ready, "copied"), unmapped = scalar(ready, "unmapped");
@@ -375,7 +376,7 @@ Json ScreenAudit::latency_evidence(std::size_t index) const {
  return {
   {"rate", {rate.numerator, rate.denominator}}, {"nominal_period_ns", period ? Json(period) : Json(nullptr)}, {"first_sequence", ticks.front().sequence}, {"last_sequence", ticks.back().sequence},
   {"source_periods", ticks.size() - 1}, {"allocations_before", window.production.allocations_before}, {"allocations_after", window.production.allocations_after},
-  {"source_extent", {window.production.width, window.production.height}}, {"successful", success}, {"late", late}, {"dropped", dropped}, {"superseded", superseded},
+  {"source_extent", {format.width, format.height}}, {"successful", success}, {"late", late}, {"dropped", dropped}, {"superseded", superseded},
   {"missed_source_ticks", missed_ticks}, {"stale_at_tick", stale}, {"no_usable_at_tick", unavailable}, {"invalid", invalid}, {"admitted", admitted}, {"slots", slots}, {"slot_counts", slot_counts},
   {"model_generations", generations}, {"model_installations", installations}, {"model_started", window.model_outcomes.size()}, {"model_completed", model_completed},
   {"model_cancelled", model_cancelled}, {"model_refused", model_refused}, {"model_failed", model_failed}, {"model_unobserved", model_unobserved}, {"model_unpublished", model_unpublished},
@@ -636,12 +637,21 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
             dma = profile == "live-screen-dma", analysis = full || host || masks || dma;
  constexpr std::array latency_stages{"Initial", "Center", "Native", "Onnx", "TensorRt"};
  std::vector<Json> latency;
+ const auto& last_mode = fixture.negotiation.last_granted;
+ if (!fixture.producer_error.empty()) FAIL(fixture.producer_error);
+ if (!host && !permission) {
+  REQUIRE(last_mode);
+  REQUIRE(last_mode->format.spa_format == monitor.layout().spa_format);
+  REQUIRE(last_mode->planes > 0);
+ }
  if (dma) {
   for (std::size_t i = 0; i < windows_.size(); ++i) {
    auto& evidence = latency.emplace_back(latency_evidence(i));
    evidence["selected_rate"] = {monitor.rate.numerator, monitor.rate.denominator};
+   const auto& mode = windows_[i].production.mode;
+   REQUIRE(mode.format.modifier);
    evidence.update(
-    {{"event", "acceptance.screen.latency"}, {"stage", latency_stages.at(i)}, {"transport", "dma-buf"}, {"modifier", fixture.modifier}, {"planes", fixture.planes},
+    {{"event", "acceptance.screen.latency"}, {"stage", latency_stages.at(i)}, {"transport", "dma-buf"}, {"modifier", *mode.format.modifier}, {"planes", mode.planes},
      {"producer_allocations", fixture.allocations}});
    append_acceptance_record(acceptance_log, evidence);
   }
@@ -695,7 +705,8 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
   if (stage == "Upscale" || stage == "RawAnnotation" || stage == "DerivedAnnotation") REQUIRE_FALSE(preview);
   const auto sampled = source.at("sampled").get<std::array<unsigned, 4>>();
   if (!host) {
-   REQUIRE(transport == (fixture.dma ? "dma-buf" : "shm"));
+   REQUIRE(negotiated.at("fourcc") == monitor.layout().fourcc);
+   REQUIRE(transport == (last_mode->format.modifier ? "dma-buf" : "shm"));
    const auto& pixels = draw.at("samples");
    REQUIRE(pixels.size() >= 4);
    std::map<std::string, unsigned> counts;
@@ -851,7 +862,7 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
                    {"maximum_receiver_slots", maximum_receiver_}, {"producer_frames", fixture.published}, {"private_monitor_selections", host ? Json(nullptr) : Json(fixture.monitor_selections)}});
  if (dma) {
   REQUIRE(transports == std::set<std::string>{"dma-buf"});
-  REQUIRE(fixture.dma);
+  REQUIRE(last_mode->format.modifier);
   REQUIRE(windows_.size() == latency_stages.size());
   Json providers = Json::array();
   std::set<PhysicalFrame> verified_providers;
@@ -863,7 +874,8 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
    const auto draw = std::ranges::find_if(draws_, [&](const auto& d) { return d.at("stage") == latency_stages[i]; });
    REQUIRE(draw != draws_.end());
    INFO(evidence.dump());
-   CHECK(windows_[i].production.rate == monitor.rate);
+   CHECK(windows_[i].production.mode.format.rate == monitor.rate);
+   CHECK(windows_[i].production.mode_changes_before == windows_[i].production.mode_changes_after);
    CHECK(evidence.at("invalid") == 0);
    CHECK(evidence.at("missed_source_ticks") == 0);
    CHECK(evidence.at("late") == 0);
@@ -891,6 +903,6 @@ void ScreenAudit::check(std::string_view profile, const std::filesystem::path& a
   append_acceptance_record(acceptance_log,
    {{"event", "acceptance.screen.cold"}, {"rate", {monitor.rate.numerator, monitor.rate.denominator}}, {"allocations", allocations_}, {"first_gpu", first_ready_}, {"providers", providers}});
  }
- if (full) REQUIRE(transports == std::set<std::string>{fixture.dma ? "dma-buf" : "shm"});
+ if (full) REQUIRE(transports == std::set<std::string>{last_mode->format.modifier ? "dma-buf" : "shm"});
 }
 }  // namespace mmltk::acceptance::wayland

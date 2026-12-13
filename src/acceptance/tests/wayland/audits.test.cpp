@@ -325,26 +325,51 @@ TEST_CASE("Screen performance windows retain negotiated transport, pixel format,
  const bool dma = GENERATE(false,true);
  const auto rate = GENERATE(backend::media::capture::SourceRate{60000,1001},backend::media::capture::SourceRate{120,1});
  MonitorPattern request{.render_node=dma ? "/dev/dri/renderD128" : "",.rate=rate};
- ScreenFixtureObservations facts{.negotiated_rate=rate,.spa_format=8,.width=request.width,.height=request.height,.mode_changes=2,
-  .dma=dma,.producer_streaming=true,.modifier=0x300000000001abcULL,.planes=dma ? 2U : 1U};
- const auto admitted = facts;
- auto issue = [&] { return PerformanceAudit::screen_issue(request,facts,&admitted); };
+ constexpr std::uint64_t modifier = 0x300000000001abcULL;
+ ScreenFixtureFormat format{request.layout().spa_format,request.width,request.height,dma ? std::optional{modifier} : std::nullopt,rate};
+ ScreenFixtureObservations facts{.producer_streaming=true};
+ facts.negotiation.finalize(format);
+ CHECK(PerformanceAudit::screen_observation(facts).at("last_granted").is_null());
+ CHECK(PerformanceAudit::screen_mode(facts).is_null());
+ facts.negotiation.grant(dma ? 2 : 1);
+ const auto admitted = facts.negotiation;
+ const auto issue = [&] { return PerformanceAudit::screen_issue(request,facts,&admitted); };
+ REQUIRE_FALSE(PerformanceAudit::screen_issue(request,facts,nullptr));
  REQUIRE_FALSE(issue());
  const auto mode = PerformanceAudit::screen_mode(facts);
  CHECK(mode.at("rate")==Json::array({rate.numerator,rate.denominator}));
  CHECK(mode.at("geometry")==Json::array({request.width,request.height}));
- CHECK(mode.at("spa_video_format")==facts.spa_format);
- CHECK(mode.at("modifier")== (dma ? Json(facts.modifier) : Json(nullptr)));
+ CHECK(mode.at("spa_video_format")==format.spa_format);
+ CHECK(mode.at("modifier")== (dma ? Json(modifier) : Json(nullptr)));
+ CHECK(mode.at("transport")== (dma ? "dma-buf" : "shm"));
+ CHECK(mode.at("planes")== (dma ? 2 : 1));
+ SECTION("equivalent requested rational is admitted") {
+  request.rate = {rate.numerator*2,rate.denominator*2};
+  CHECK_FALSE(PerformanceAudit::screen_issue(request,facts,nullptr));
+ }
+ SECTION("first format differs in channel order or fourth-channel meaning") {
+  if (GENERATE(false,true)) request.rgb = true;
+  else request.fourth = FourthChannel::Alpha;
+  const auto different = PerformanceAudit::screen_issue(request,facts,nullptr);
+  REQUIRE(different);
+  CHECK(std::string_view(different->observation)=="mode_changed");
+ }
  SECTION("fallback before DMA admission") {
   request.render_node="/dev/dri/renderD128";
-  facts.dma=false;
+  format.modifier.reset();
+  facts.negotiation.finalize(format);
+  facts.negotiation.grant(1);
   const auto refusal=PerformanceAudit::screen_issue(request,facts,nullptr);
   REQUIRE(refusal);
   CHECK(std::string_view(refusal->observation)=="admission_unavailable");
  }
- SECTION("idle fixture has no observed transport") {
-  facts.producer_streaming=false;
+ SECTION("an idle or withdrawn mode leaves terminal facts available") {
+  if (GENERATE(false,true)) facts.producer_streaming=false;
+  else facts.negotiation.withdraw();
   REQUIRE(PerformanceAudit::screen_mode(facts).is_null());
+  const auto raw = PerformanceAudit::screen_observation(facts);
+  CHECK(raw.at("negotiated")==mode);
+  CHECK(raw.at("format_current")==facts.negotiation.format_current);
   REQUIRE_FALSE(PerformanceAudit::screen_issue(request,facts,nullptr,false));
   const auto missing = PerformanceAudit::screen_issue(request,facts,nullptr);
   REQUIRE(missing);
@@ -352,8 +377,22 @@ TEST_CASE("Screen performance windows retain negotiated transport, pixel format,
   REQUIRE(issue());
   CHECK(std::string_view(issue()->observation)=="endpoint_missing");
  }
+ SECTION("a final callback needs a physical plane grant") {
+  facts.negotiation.withdraw();
+  facts.negotiation.finalize(format);
+  const auto missing = PerformanceAudit::screen_issue(request,facts,nullptr);
+  REQUIRE(missing);
+  CHECK(std::string_view(missing->observation)=="endpoint_missing");
+  CHECK(PerformanceAudit::screen_mode(facts).is_null());
+  const auto raw = PerformanceAudit::screen_observation(facts);
+  CHECK(raw.at("negotiated").at("planes")==0);
+  CHECK(raw.at("last_granted")==mode);
+  facts.negotiation.grant(admitted.last_granted->planes);
+  REQUIRE(issue());
+  CHECK(std::string_view(issue()->observation)=="mode_changed");
+ }
  SECTION("sticky producer failure survives missing or apparently healthy mode facts") {
-  facts.producer_streaming = GENERATE(false,true);
+  if (GENERATE(false,true)) facts.negotiation.withdraw();
   facts.producer_error = "PipeWire monitor failed to publish buffer";
   const auto active = issue();
   const auto idle = PerformanceAudit::screen_issue(request,facts,nullptr,false);
@@ -369,13 +408,34 @@ TEST_CASE("Screen performance windows retain negotiated transport, pixel format,
   CHECK(raw.at("streaming")==facts.producer_streaming);
   CHECK(raw.at("negotiated")==mode);
  }
- SECTION("a different configuration or change away and back ends the treatment") {
-  const auto changed=GENERATE(0,1,2,3,4);
-  if (changed==0) ++facts.width;
-  if (changed==1) ++facts.spa_format;
-  if (changed==2) ++facts.negotiated_rate.numerator;
-  if (changed==3) ++facts.mode_changes;
-  if (changed==4) facts.dma=!facts.dma;
+ SECTION("an allocation failure retains the ungranted final SPA fields after withdrawal") {
+  ++format.width;
+  facts.negotiation.finalize(format);
+  facts.producer_error = "negotiated plane count does not match allocation";
+  facts.negotiation.withdraw();
+  const auto failure = PerformanceAudit::screen_issue(request,facts,GENERATE(false,true) ? &admitted : nullptr);
+  REQUIRE(failure);
+  CHECK(std::string_view(failure->observation)=="capture_loss");
+  CHECK(failure->reason==facts.producer_error);
+  const auto raw = PerformanceAudit::screen_observation(facts);
+  CHECK(PerformanceAudit::screen_mode(facts).is_null());
+  CHECK(raw.at("producer_error")==failure->reason);
+  CHECK(raw.at("format_current")==false);
+  CHECK(raw.at("negotiated").at("geometry")==Json::array({format.width,format.height}));
+  CHECK(raw.at("negotiated").at("planes")==0);
+  CHECK(raw.at("last_granted")==mode);
+ }
+ SECTION("every physical field participates in the boundary comparison") {
+  auto& changed = *facts.negotiation.last_format;
+  switch (GENERATE(0,1,2,3,4,5,6)) {
+   case 0: ++changed.format.width; break;
+   case 1: ++changed.format.height; break;
+   case 2: ++changed.format.spa_format; break;
+   case 3: ++changed.format.rate.numerator; break;
+   case 4: ++changed.planes; break;
+   case 5: changed.format.modifier = dma ? std::nullopt : std::optional{modifier}; break;
+   case 6: changed.format.modifier = modifier+1; break;
+  }
   REQUIRE(issue());
   CHECK(std::string_view(issue()->observation)=="mode_changed");
  }
@@ -400,7 +460,9 @@ TEST_CASE("Measured workload observations distinguish missing progress from capt
  SECTION("a disputed active source preserves the independently observed failure") {
   using namespace backend::media::capture::test_support;
   MonitorPattern request{.render_node="/dev/dri/renderD128"};
-  ScreenFixtureObservations producer{.negotiated_rate=request.rate,.spa_format=8,.width=request.width,.height=request.height,.producer_streaming=true};
+  ScreenFixtureObservations producer{.producer_streaming=true};
+  producer.negotiation.finalize({request.layout().spa_format,request.width,request.height,std::nullopt,request.rate});
+  producer.negotiation.grant(1);
   const auto refusal = PerformanceAudit::screen_issue(request,producer,nullptr);
   REQUIRE(refusal);
   REQUIRE(std::string_view(refusal->observation)=="admission_unavailable");
@@ -1847,7 +1909,7 @@ TEST_CASE("Screen measurement joins each producer tick to its original PTS, acce
  const std::string encoding = test_encoding ? GENERATE("missing", "null", "false", "-1", "6", "256", "0.5", R"("0oops")", R"("18446744073709551616")", R"("0")", "0") : "";
  CAPTURE(fault, encoding);
  ScreenAudit screen;
- ScreenAudit::ProductionWindow window{.rate = {100, 1}, .width = 2560, .height = 1440, .modifier = 45};
+ ScreenAudit::ProductionWindow window{.mode = {.format={.width=2560,.height=1440,.modifier=45,.rate={100,1}},.planes=1}};
  mmltk::testsupport::ScopedTempDir directory{"screen-freshness"};
  const auto path = directory.path() / "application.log";
  std::ofstream log(path);

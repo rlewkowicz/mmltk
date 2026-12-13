@@ -5,6 +5,7 @@
 #include <drm_fourcc.h>
 #include <string>
 #include "src/backend/media/capture/detail/pipewire_support.h"
+#include <spa/param/video/format-utils.h>
 #include <atomic>
 #include <string_view>
 namespace {
@@ -228,8 +229,64 @@ TEST_CASE("Screen consumers wait for the producer to select its DMA modifier") {
  REQUIRE(first.frame().storage == ScreenStorage::DmaBuf);
  CHECK(first.frame().format.modifier == DRM_FORMAT_MOD_INVALID);
  const auto facts = fixture.observations();
+ REQUIRE(facts.active_mode());
+ CHECK(facts.active_mode()->format.modifier == DRM_FORMAT_MOD_INVALID);
+ CHECK(facts.active_mode()->planes == first.frame().plane_count);
  CHECK(facts.format_offers == 1);
  CHECK(facts.monitor_selections == 1);
+}
+TEST_CASE("PipeWire producer mode follows the final format and its physical plane grant") {
+ const MonitorPattern pattern{.width=15,.height=11,.rate={120000,2002}};
+ ScreenCaptureFixture fixture({.pattern=pattern});
+ ObservedScreen source(fixture);
+ auto first = source.frame();
+ const auto start = fixture.observations();
+ REQUIRE(start.active_mode());
+ const ScreenFixtureMode expected{{SPA_VIDEO_FORMAT_BGRx,15,11,std::nullopt,{60000,1001}},1};
+ REQUIRE(*start.active_mode() == expected);
+ CHECK(first.frame().plane_count == expected.planes);
+ const auto changes = start.negotiation.changes;
+ SECTION("identical final callbacks and grants preserve continuity") {
+  auto callbacks = start.negotiation;
+  callbacks.finalize(expected.format);
+  callbacks.grant(expected.planes);
+  CHECK(callbacks.last_format == expected);
+  CHECK(callbacks.changes == changes);
+  callbacks.withdraw();
+  callbacks.withdraw();
+  callbacks.grant(expected.planes);
+  CHECK_FALSE(callbacks.format_current);
+  CHECK(callbacks.last_granted == expected);
+  CHECK(callbacks.changes == changes+1);
+  callbacks.finalize(expected.format);
+  callbacks.finalize(expected.format);
+  REQUIRE(callbacks.format_current);
+  REQUIRE(callbacks.last_format);
+  CHECK(callbacks.last_format->planes == 0);
+  callbacks.grant(expected.planes);
+  CHECK(callbacks.last_format == expected);
+  CHECK(callbacks.changes == changes+2);
+ }
+ SECTION("relinking the same format retains borrowed storage and records the withdrawal") {
+  const auto fd = first.frame().planes[0].fd;
+  const auto submissions = fixture.submissions(fd);
+  fixture.change(pattern);
+  source.wait([&] {
+   auto next = source.source.acquire(first.frame().sequence);
+   return next && next.frame().format_epoch > first.frame().format_epoch;
+  });
+  const auto restored = fixture.observations();
+  REQUIRE(restored.active_mode());
+  CHECK(*restored.active_mode() == expected);
+  CHECK(restored.negotiation.changes >= changes+2);
+  CHECK(fixture.submissions(fd) == submissions);
+  CHECK(first.frame().planes[0].first_row[4] == MonitorPattern::bgr(1,0)[0]);
+  fixture.remove_source();
+  const auto terminal = fixture.observations();
+  CHECK_FALSE(terminal.active_mode());
+  CHECK_FALSE(terminal.negotiation.format_current);
+  CHECK(terminal.negotiation.last_granted == expected);
+ }
 }
 TEST_CASE("Held input rejection preserves an independently completed replacement") {
  enum class Completion { OldOnly, ReplacementBefore, ReplacementAfter };

@@ -40,7 +40,7 @@ public:
  static nlohmann::json screen_mode(const backend::media::capture::test_support::ScreenFixtureObservations&);
  static nlohmann::json screen_observation(const backend::media::capture::test_support::ScreenFixtureObservations&);
  static std::optional<WorkloadIssue> screen_issue(const backend::media::capture::test_support::MonitorPattern& requested,
-  const backend::media::capture::test_support::ScreenFixtureObservations& observed, const backend::media::capture::test_support::ScreenFixtureObservations* admitted, bool require_mode = true);
+  const backend::media::capture::test_support::ScreenFixtureObservations& observed, const backend::media::capture::test_support::ScreenFixtureNegotiation* admitted, bool require_mode = true);
  static bool active_window(std::string_view stage);
  static std::optional<WorkloadIssue> live_issue(const nlohmann::json& state, bool expect_running);
  static std::optional<WorkloadIssue> process_issue(int wait_status, bool requested_shutdown);
@@ -67,7 +67,9 @@ public:
  void arm(std::string_view label, bool instrumented, std::uint64_t begin_ns, std::uint64_t end_ns);
  void begin_observation();
  void end(std::optional<std::uint64_t> produced, std::optional<std::uint64_t> allocations, std::optional<std::uint64_t> ticks, std::optional<std::uint64_t> missed);
- void screen_window(const nlohmann::json& before, const nlohmann::json& after) { windows_.back()["screen_source"] = {{"begin",before},{"end",after}}; }
+ void screen_window(const backend::media::capture::test_support::ScreenFixtureObservations& before, const backend::media::capture::test_support::ScreenFixtureObservations& after) {
+  windows_.back()["screen_source"] = {{"begin",screen_mode(before)},{"end",screen_mode(after)}};
+ }
  void browser(nlohmann::json evidence) { windows_.back()["browser"] = std::move(evidence); }
  nlohmann::json report(std::uint64_t period_ns) const;
 };

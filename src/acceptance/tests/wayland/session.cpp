@@ -1907,7 +1907,10 @@ void WaylandSession::RunWorkflows() {
     REQUIRE(process.command_explore(static_cast<std::uint8_t>(Command::ArtifactMutationReady)));
    } else if (kind == Kind::ArtifactMutationRequested && profile_ == "live-screen-dma") {
     REQUIRE(event->compiled_index == measured_screen_windows);
-    REQUIRE(screen_->observations().dma);
+    const auto observed = screen_->observations();
+    if (!observed.producer_error.empty()) FAIL(observed.producer_error);
+    REQUIRE(observed.active_mode());
+    REQUIRE(observed.active_mode()->format.modifier.has_value());
     screen_->begin_measurement();
     arm_timerfd(deadline.get(), kWaylandWorkDeadline, "fixed-cadence screen production interval");
    } else if (kind == Kind::ArtifactMutationRequested && profile_ == "workflows") {
@@ -2461,8 +2464,8 @@ void WaylandSession::RunPerformance() {
  nlohmann::json workload{{"requested_center_placement",{{"x",kPerformanceCrop.x},{"y",kPerformanceCrop.y},{"width",kPerformanceCrop.extent.width},{"height",kPerformanceCrop.extent.height}}}};
  nlohmann::json last;
  CanvasSubmission capture;
- std::optional<backend::media::capture::test_support::ScreenFixtureObservations> admitted_screen;
- if (screen_) workload["requested_screen"] = {{"transport",monitor_.render_node.empty() ? "shm" : "dma-buf"},
+ std::optional<backend::media::capture::test_support::ScreenFixtureNegotiation> admitted_screen;
+ if (screen_) workload["requested_screen"] = {{"transport",monitor_.render_node.empty() ? "shm" : "dma-buf"},{"spa_video_format",monitor_.layout().spa_format},
    {"rate",{monitor_.rate.numerator,monitor_.rate.denominator}},{"geometry",{monitor_.width,monitor_.height}}};
  bool ran = false;
  try {
@@ -2593,7 +2596,7 @@ void WaylandSession::RunPerformance() {
   const std::string_view name(stage);
   auto issue = PerformanceAudit::window_issue(name,browser_window,capture);
   if (screen_) {
-   performance_->screen_window(PerformanceAudit::screen_mode(before),PerformanceAudit::screen_mode(after));
+   performance_->screen_window(before,after);
    for (const auto* boundary : {&before,&after})
     issue = WorkloadIssue::prefer(std::move(issue),PerformanceAudit::screen_issue(monitor_,*boundary,admitted_screen ? &*admitted_screen : nullptr,PerformanceAudit::active_window(name)));
   }
@@ -2661,7 +2664,7 @@ void WaylandSession::RunPerformance() {
    workload["preview_admission"] = PerformanceAudit::screen_observation(preview);
    throw *issue;
   }
-  admitted_screen = preview;
+  admitted_screen = preview.negotiation;
   workload["screen_source"] = PerformanceAudit::screen_mode(preview);
   run("preview",true);
   observe();
@@ -2754,11 +2757,10 @@ void WaylandSession::RunPerformance() {
  const auto platform = performance_->platform(process.pid());
  const auto& policy = platform.at("clock_policy");
  if (!screen_ && workload.at("editor_camera") != policy.at("camera")) throw WorkloadIssue{"mode_changed","Camera mode changed between crop admission and measurement"};
- const auto screen_rate = observations().negotiated_rate;
  const bool direct=!screen_ && PerformanceAudit::direct_requested();
  if(direct && (!platform.at("capture_scheduling").value("all_four_active",false) || !policy.at("camera").at("rate").is_array()))
   throw WorkloadIssue{"endpoint_missing","The direct camera did not admit its negotiated mode and all four workers"};
- const auto source_rate = screen_ ? nlohmann::json({screen_rate.numerator,screen_rate.denominator}) : policy.at("camera").at("rate");
+ const auto source_rate = admitted_screen ? nlohmann::json({admitted_screen->last_granted->format.rate.numerator,admitted_screen->last_granted->format.rate.denominator}) : policy.at("camera").at("rate");
  if (source_rate.size() != 2 || source_rate.at(0) == 0 || source_rate.at(1) == 0) throw WorkloadIssue{"endpoint_missing","Negotiated delivery period unavailable"};
  run("analysis-control", false);
  verify_analysis("before_analysis");

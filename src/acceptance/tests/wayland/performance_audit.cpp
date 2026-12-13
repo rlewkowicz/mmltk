@@ -59,9 +59,10 @@ std::uint64_t cgroup_cpu_us() {
  while (input >> key >> value) if (key == "usage_usec") return value;
  return 0;
 }
-nlohmann::json negotiated_screen_mode(const backend::media::capture::test_support::ScreenFixtureObservations& facts) {
- return {{"transport",facts.dma ? "dma-buf" : "shm"},{"spa_video_format",facts.spa_format},{"modifier",facts.dma ? nlohmann::json(facts.modifier) : nlohmann::json(nullptr)},
-         {"planes",facts.planes},{"rate",{facts.negotiated_rate.numerator,facts.negotiated_rate.denominator}},{"geometry",{facts.width,facts.height}}};
+nlohmann::json negotiated_screen_mode(const backend::media::capture::test_support::ScreenFixtureMode& mode) {
+ const auto& format = mode.format;
+ return {{"transport",format.modifier ? "dma-buf" : "shm"},{"spa_video_format",format.spa_format},{"modifier",format.modifier ? nlohmann::json(*format.modifier) : nlohmann::json(nullptr)},
+         {"planes",mode.planes},{"rate",{format.rate.numerator,format.rate.denominator}},{"geometry",{format.width,format.height}}};
 }
 }
 std::optional<WorkloadIssue> WorkloadIssue::prefer(std::optional<WorkloadIssue> first, std::optional<WorkloadIssue> next) {
@@ -76,12 +77,14 @@ std::optional<WorkloadIssue> WorkloadIssue::prefer(std::optional<WorkloadIssue> 
  return first;
 }
 nlohmann::json PerformanceAudit::screen_mode(const backend::media::capture::test_support::ScreenFixtureObservations& facts) {
- if (!facts.producer_streaming || !facts.spa_format || !facts.width || !facts.height || !facts.negotiated_rate.numerator || !facts.negotiated_rate.denominator) return nullptr;
- return negotiated_screen_mode(facts);
+ const auto* mode = facts.active_mode();
+ return mode ? negotiated_screen_mode(*mode) : nlohmann::json(nullptr);
 }
 nlohmann::json PerformanceAudit::screen_observation(const backend::media::capture::test_support::ScreenFixtureObservations& facts) {
- return {{"negotiated",facts.spa_format ? negotiated_screen_mode(facts) : nlohmann::json(nullptr)},{"streaming",facts.producer_streaming},{"registered",facts.producer_registered},
-         {"producer_error",facts.producer_error},{"mode_changes",facts.mode_changes},{"published",facts.published},{"recycled",facts.recycled},{"allocations",facts.allocations},
+ const auto encode = [](const auto& mode) { return mode ? negotiated_screen_mode(*mode) : nlohmann::json(nullptr); };
+ return {{"negotiated",encode(facts.negotiation.last_format)},{"last_granted",encode(facts.negotiation.last_granted)},
+         {"format_current",facts.negotiation.format_current},{"streaming",facts.producer_streaming},{"registered",facts.producer_registered},
+         {"producer_error",facts.producer_error},{"mode_changes",facts.negotiation.changes},{"published",facts.published},{"recycled",facts.recycled},{"allocations",facts.allocations},
          {"source_ticks",facts.source_ticks},{"served_ticks",facts.served_ticks},{"missed_ticks",facts.missed_ticks},{"format_offers",facts.format_offers},
          {"calls",facts.calls},{"request_closes",facts.request_closes},{"session_closes",facts.session_closes},{"monitor_selections",facts.monitor_selections},
          {"targeted_by_serial",facts.targeted_by_serial}};
@@ -94,16 +97,18 @@ void PerformanceAudit::unavailable(const nlohmann::json& facts) {
  }
 }
 std::optional<WorkloadIssue> PerformanceAudit::screen_issue(const backend::media::capture::test_support::MonitorPattern& requested,
- const backend::media::capture::test_support::ScreenFixtureObservations& observed, const backend::media::capture::test_support::ScreenFixtureObservations* admitted, bool require_mode) {
+ const backend::media::capture::test_support::ScreenFixtureObservations& observed, const backend::media::capture::test_support::ScreenFixtureNegotiation* admitted, bool require_mode) {
  if (!observed.producer_error.empty()) return WorkloadIssue{"capture_loss",observed.producer_error};
  if (!require_mode) return {};
- const auto mode = screen_mode(observed);
- if (mode.is_null()) return WorkloadIssue{"endpoint_missing","No active negotiated private monitor configuration"};
- if (admitted && (admitted->mode_changes != observed.mode_changes || screen_mode(*admitted) != mode))
+ const auto* mode = observed.active_mode();
+ if (!mode) return WorkloadIssue{"endpoint_missing","No active negotiated private monitor configuration"};
+ if (admitted && (admitted->changes != observed.negotiation.changes || admitted->last_granted != *mode))
   return WorkloadIssue{"mode_changed","Private monitor configuration changed after preview admission"};
- if (!requested.render_node.empty() && !observed.dma) return WorkloadIssue{"admission_unavailable","Private monitor negotiated SHM for the requested DMA-BUF workload"};
- if (observed.dma != !requested.render_node.empty() || observed.negotiated_rate != requested.rate || observed.width != requested.width || observed.height != requested.height)
-  return WorkloadIssue{"mode_changed","Private monitor transport, rate or dimensions differ from the requested workload"};
+ const auto& format = mode->format;
+ if (!admitted && !requested.render_node.empty() && !format.modifier) return WorkloadIssue{"admission_unavailable","Private monitor negotiated SHM for the requested DMA-BUF workload"};
+ if (format.modifier.has_value() != !requested.render_node.empty() || format.spa_format != requested.layout().spa_format ||
+     format.rate != requested.rate.normalized_cap() || format.width != requested.width || format.height != requested.height)
+  return WorkloadIssue{"mode_changed","Private monitor transport, pixel layout, rate or dimensions differ from the requested workload"};
  return {};
 }
 bool PerformanceAudit::active_window(std::string_view stage) { return stage == "preview" || stage == "analysis" || stage == "analysis-control" || stage == "held"; }

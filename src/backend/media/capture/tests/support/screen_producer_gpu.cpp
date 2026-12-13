@@ -156,7 +156,7 @@ ScreenProducerGpu::Image::~Image() = default;
 const ScreenFrame& ScreenProducerGpu::Image::layout() const { return storage_->frame; }
 std::unique_ptr<ScreenProducerGpu::Image> ScreenProducerGpu::allocate(const MonitorPattern& p, std::optional<std::uint64_t> required) {
  Binding current(impl_->display, impl_->context);
- const auto fourcc = p.fourcc();
+ const auto fourcc = p.layout().fourcc;
  const auto modifiers = required ? std::vector<EGLuint64KHR>{*required} : impl_->shared_modifiers(fourcc);
  for (std::uint64_t modifier : modifiers) {
   if (p.require_non_linear_modifier && (modifier == DRM_FORMAT_MOD_LINEAR || modifier == DRM_FORMAT_MOD_INVALID)) continue;

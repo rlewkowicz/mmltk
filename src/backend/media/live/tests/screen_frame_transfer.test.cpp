@@ -27,6 +27,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <drm_fourcc.h>
+#include <spa/param/video/format-utils.h>
 #include <GL/gl.h>
 #include <GL/glext.h>
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
@@ -103,6 +104,34 @@ using imaging::VisualRegion;
 constexpr unsigned pitch = 400, slot_width = 128, slot_height = 64;
 using Rows = std::array<std::uint8_t, pitch * slot_height>;
 using Allocation = std::shared_ptr<const ScreenCopyTarget::Allocation>;
+struct MonitorLayoutCase {
+ bool rgb;
+ FourthChannel fourth;
+ unsigned spa_format;
+ std::uint32_t fourcc;
+ unsigned bytes;
+};
+MonitorLayoutCase monitor_layout_case() {
+ return GENERATE(MonitorLayoutCase{false,FourthChannel::Padding,SPA_VIDEO_FORMAT_BGRx,DRM_FORMAT_XRGB8888,4},
+                 MonitorLayoutCase{true,FourthChannel::Padding,SPA_VIDEO_FORMAT_RGBx,DRM_FORMAT_XBGR8888,4},
+                 MonitorLayoutCase{false,FourthChannel::Alpha,SPA_VIDEO_FORMAT_BGRA,DRM_FORMAT_ARGB8888,4},
+                 MonitorLayoutCase{true,FourthChannel::Alpha,SPA_VIDEO_FORMAT_RGBA,DRM_FORMAT_ABGR8888,4},
+                 MonitorLayoutCase{false,FourthChannel::Absent,SPA_VIDEO_FORMAT_BGR,DRM_FORMAT_RGB888,3},
+                 MonitorLayoutCase{true,FourthChannel::Absent,SPA_VIDEO_FORMAT_RGB,DRM_FORMAT_BGR888,3});
+}
+void verify_negotiation(const ScreenFixtureObservations& facts, const capture::ScreenFrame& frame, const MonitorLayoutCase& expected, capture::SourceRate rate) {
+ REQUIRE(facts.active_mode());
+ const auto& mode = *facts.active_mode();
+ CHECK(mode.format.spa_format == expected.spa_format);
+ CHECK(mode.format.width == frame.geometry.buffer_width);
+ CHECK(mode.format.height == frame.geometry.buffer_height);
+ CHECK(mode.format.rate == rate);
+ CHECK(mode.planes == frame.plane_count);
+ CHECK(mode.format.modifier == (frame.storage == capture::ScreenStorage::DmaBuf ? std::optional{frame.format.modifier} : std::nullopt));
+ CHECK(frame.format.fourcc == expected.fourcc);
+ CHECK(frame.bytes_per_pixel == expected.bytes);
+ CHECK(frame.bgr == !expected.rgb);
+}
 struct ScreenTransferFixture final {
  const int device = [] {
   REQUIRE(cudaSetDevice(0) == cudaSuccess);
@@ -167,25 +196,32 @@ std::string render_node(int device) {
 TEST_CASE("Pinned screen transfer samples exact pitched BGR crops and previews for every orientation") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA device unavailable for pinned screen transfer");
  const unsigned transform = GENERATE(0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U);
- const bool reverse = GENERATE(false, true);
- const auto fourth = GENERATE(FourthChannel::Padding, FourthChannel::Alpha, FourthChannel::Absent);
- const MonitorPattern pattern{.width = 17, .height = 13, .transform = transform, .rgb = reverse, .bottom_up = reverse, .fourth = fourth, .inset = 1};
- CAPTURE(transform, reverse, fourth);
+ const auto layout = monitor_layout_case();
+ const bool bottom_up = GENERATE(false, true);
+ const MonitorPattern pattern{.width = 17, .height = 13, .transform = transform, .rgb = layout.rgb, .bottom_up = bottom_up, .fourth = layout.fourth, .inset = 1};
+ CAPTURE(transform, layout.spa_format, bottom_up);
  ScreenTransferFixture graphics;
  auto& transfer = graphics.transfer;
  ScreenCaptureFixture fixture({.pattern = pattern});
  ObservedScreen source(fixture, transfer.dma_formats());
  auto first = source.frame();
  REQUIRE(first.frame().storage == capture::ScreenStorage::SharedMemory);
- REQUIRE(first.frame().format.fourcc == pattern.fourcc());
- REQUIRE(first.frame().bytes_per_pixel == pattern.pixel_bytes());
+ verify_negotiation(fixture.observations(),first.frame(),layout,pattern.rate);
+ const auto& plane = first.frame().planes[0];
+ REQUIRE(plane.first_row);
+ REQUIRE((plane.stride < 0) == bottom_up);
+ const auto* pixel = plane.first_row + plane.stride + 2 * layout.bytes;
+ const auto expected = MonitorPattern::bgr(2,1);
+ CHECK(pixel[0] == expected[layout.rgb ? 2 : 0]);
+ CHECK(pixel[1] == expected[1]);
+ CHECK(pixel[2] == expected[layout.rgb ? 0 : 2]);
+ if (layout.bytes == 4) CHECK(pixel[3] == (layout.fourth == FourthChannel::Alpha ? 3 : 255));
  const auto geometry = first.frame().geometry;
  const auto slot = make_slot(transfer);
  verify(transfer, slot, std::move(first), pattern, {2, 3, 7, 5}, 7, 5);
  verify(transfer, slot, source.source.acquire(), pattern, {0, 0, geometry.width(), geometry.height()}, 6, 4);
  for (unsigned width = 4; width <= 6; ++width)
   verify(transfer, slot, source.source.acquire(), pattern, {geometry.width() - width, 0, width, 2}, width, 2);
- REQUIRE_FALSE(fixture.observations().dma);
 }
 TEST_CASE("Header GAP and empty chunks publish black crop and preview over a nonblack retained monitor") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA device unavailable for neutral screen transfer");
@@ -382,21 +418,22 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
  std::ranges::sort(periods);
  std::ranges::sort(ages);
  const auto percentile = [](const auto& values, unsigned percent) -> Json { return values.empty() ? Json(nullptr) : Json(values[(values.size() - 1) * percent / 100]); };
- const auto facts = fixture->observations();
+ REQUIRE(window.mode.format.modifier);
  Json evidence{
-  {"event", "test.screen.dma_synchronous_settlement"}, {"preview", preview}, {"rate", {window.rate.numerator, window.rate.denominator}}, {"nominal_period_ns", period},
+  {"event", "test.screen.dma_synchronous_settlement"}, {"preview", preview}, {"rate", {window.mode.format.rate.numerator, window.mode.format.rate.denominator}}, {"nominal_period_ns", period},
   {"cold_ns", cold_settled - cold_begin}, {"cold_begin_ns", cold_begin}, {"cold_producer_pts", cold_produced}, {"cold_local_sequence", cold_sequence}, {"cold_settled_ns", cold_settled},
   {"cold_production_to_settlement_ns", cold_produced && cold_settled >= cold_produced ? Json(cold_settled - cold_produced) : Json(nullptr)}, {"source_period_p50_ns", percentile(periods, 50)},
   {"source_period_max_ns", percentile(periods, 100)}, {"settlement_p50_ns", percentile(ages, 50)}, {"settlement_p95_ns", percentile(ages, 95)}, {"maximum_ns", percentile(ages, 100)},
   {"maximum_settlement", maximum_sample}, {"violations", violations}, {"periods", periods.size()}, {"missed", missed}, {"late", late}, {"stale_at_tick", stalled}, {"missed_source_ticks", skipped},
-  {"invalid", invalid}, {"modifier", facts.modifier}, {"planes", facts.planes}, {"imports", dma_imports.load() - imports_before}, {"producer_allocations", window.allocations_after}
+  {"invalid", invalid}, {"modifier", *window.mode.format.modifier}, {"planes", window.mode.planes}, {"imports", dma_imports.load() - imports_before}, {"producer_allocations", window.allocations_after}
  };
  for (const auto& [p, value] : testsupport::sample_quantiles(ages))
   evidence["usable_input_age"]["p" + std::to_string(p) + "_ns"] = value;
  evidence["usable_input_age"]["count"] = ages.size();
  evidence["usable_input_age"]["older_than_period"] = late;
  std::cout << evidence.dump() << std::endl;
- CHECK(window.rate == rate);
+ CHECK(window.mode.format.rate == rate);
+ CHECK(window.mode_changes_before == window.mode_changes_after);
  CHECK(period > 0);
  CHECK(window.allocations_before == window.allocations_after);
  CHECK(dma_imports.load() - imports_before <= window.allocations_after);
@@ -412,13 +449,12 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
 TEST_CASE("DMA packing preserves oriented source channels and the last partial texel", "[live][screen][cuda]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for screen packing");
  ScreenTransferFixture graphics;
- const bool rgb = GENERATE(false,true);
- const auto fourth = GENERATE(FourthChannel::Padding,FourthChannel::Alpha,FourthChannel::Absent);
- const bool non_linear = !rgb && fourth==FourthChannel::Padding ? GENERATE(false,true) : false;
- MonitorPattern pattern{.width=17,.height=15,.rgb=rgb,.fourth=fourth,.stationary=true,.inset=1,.select_modifier=true,.require_non_linear_modifier=non_linear,.render_node=render_node(0)};
- CAPTURE(rgb,fourth,non_linear);
+ const auto layout = monitor_layout_case();
+ const bool non_linear = layout.fourcc == DRM_FORMAT_XRGB8888 ? GENERATE(false,true) : false;
+ MonitorPattern pattern{.width=17,.height=15,.rgb=layout.rgb,.fourth=layout.fourth,.stationary=true,.inset=1,.select_modifier=true,.require_non_linear_modifier=non_linear,.render_node=render_node(0)};
+ CAPTURE(layout.spa_format,non_linear);
  if (pattern.render_node.empty()) SKIP("CUDA device has no matching DRM render node");
- if (std::ranges::find(graphics.transfer.dma_formats(),pattern.fourcc(),&capture::ScreenDmaFormat::fourcc)==graphics.transfer.dma_formats().end())
+ if (std::ranges::find(graphics.transfer.dma_formats(),layout.fourcc,&capture::ScreenDmaFormat::fourcc)==graphics.transfer.dma_formats().end())
   SKIP("EGL/CUDA has no sampled modifiers for the requested channel layout");
  auto fixture = dma_fixture(pattern);
  ObservedScreen source(*fixture,graphics.transfer.dma_formats());
@@ -433,8 +469,7 @@ TEST_CASE("DMA packing preserves oriented source channels and the last partial t
   auto input = source.frame(generation);
   if (!transform && input.frame().storage != capture::ScreenStorage::DmaBuf) SKIP("No common DMA-BUF modifier for this channel layout");
   REQUIRE(input.frame().storage == capture::ScreenStorage::DmaBuf);
-  REQUIRE(input.frame().format.fourcc == pattern.fourcc());
-  REQUIRE(input.frame().format.modifier == fixture->observations().modifier);
+  verify_negotiation(fixture->observations(),input.frame(),layout,pattern.rate);
   if (non_linear) REQUIRE((input.frame().format.modifier != DRM_FORMAT_MOD_LINEAR && input.frame().format.modifier != DRM_FORMAT_MOD_INVALID));
   REQUIRE(input.frame().geometry.transform == transform);
   generation=input.frame().geometry.identity.generation;
@@ -479,7 +514,9 @@ TEST_CASE("Device-compatible modifier-backed DMA-BUF traverses EGL and CUDA then
    }, std::chrono::seconds(12)));
   }
   REQUIRE_FALSE(incompatible_next_import.load());
-  CHECK_FALSE(fixture.observations().dma);
+  const auto facts = fixture.observations();
+  REQUIRE(facts.active_mode());
+  CHECK_FALSE(facts.active_mode()->format.modifier);
   REQUIRE(output.view().capture.preview);
   std::array<std::uint8_t, 4> pixel{};
   REQUIRE(cudaMemcpy(pixel.data(), reinterpret_cast<const void*>(output.view().clean + 4), 4, cudaMemcpyDeviceToHost) == cudaSuccess);
