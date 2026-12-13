@@ -184,6 +184,18 @@ fn valid_validation(snapshot: &generated::ValidationImageMetadata) -> bool {
         })
 }
 
+// One FnMut graphics listener owns this storage. The initialized slice from
+// Uint8Array::copy_to_uninit is consumed synchronously before the next offer.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(super) fn receive_storage(bytes: &mut Vec<u8>, length: usize) -> Option<&mut [std::mem::MaybeUninit<u8>]> {
+    if length > generated::WORKSPACE_METADATA_BYTE_CAPACITY {
+        return None;
+    }
+    bytes.clear();
+    bytes.try_reserve_exact(length).ok()?;
+    Some(&mut bytes.spare_capacity_mut()[..length])
+}
+
 pub(crate) fn install(
     frame: FrameReady,
     width: u32,
@@ -194,11 +206,19 @@ pub(crate) fn install(
     if transfer == 0 || width < frame.content_width || height < frame.content_height {
         return Err("invalid graphics image capacity".into());
     }
+    #[cfg(target_arch = "wasm32")]
+    let decode_started = super::renderer::surface_trace_enabled().then(iced::time::Instant::now);
     let value = crate::protocol::cbor::decode_graphics_value(
         bytes,
         generated::WORKSPACE_METADATA_BYTE_CAPACITY,
     )
     .map_err(|error| error.0)?;
+    #[cfg(target_arch = "wasm32")]
+    let decode_observation = decode_started.map(|start| {
+        let decode_ns = start.elapsed().as_nanos();
+        let allocations = crate::protocol::cbor::graphics_value_allocations(&value);
+        (decode_ns, allocations, iced::time::Instant::now())
+    });
     let metadata = generated::WorkspaceImageMetadata::from_application_transport_value(value)?;
     if metadata.schemafingerprint != generated::SCHEMA_FINGERPRINT
         || !frame.matches_content(&metadata.frame)
@@ -213,6 +233,14 @@ pub(crate) fn install(
         .source
         .map(|source| generated::decode_workspace_image_product(source.systemid, source.value))
         .transpose()?;
+    #[cfg(target_arch = "wasm32")]
+    if let Some((decode_ns, allocations, start)) = decode_observation {
+        let projection_ns = start.elapsed().as_nanos();
+        super::renderer::emit_surface_trace(&format!(
+            r#"{{"event":"iced.frame.metadata_decode","metadata_bytes":{},"value_decode_ns":{decode_ns},"value_allocations":{allocations},"typed_projection_ns":{projection_ns}{}}}"#,
+            bytes.len(), super::renderer::frame_trace_fields(Some(frame))
+        ));
+    }
     if source.is_some() && !matches!(&product, WorkspaceImageProduct::Upscale(_)) {
         return Err("unexpected graphics source metadata".into());
     }
@@ -671,6 +699,28 @@ pub(crate) fn install_explore(frame: FrameReady, snapshot: &generated::ExploreIm
 mod tests {
     use super::*;
     #[test]
+    fn graphics_receive_storage_reuses_exact_slices_and_keeps_listeners_independent() {
+        let mut active = Vec::new();
+        let mut other = Vec::new();
+        let first = receive_storage(&mut active, 512).unwrap();
+        assert_eq!(first.len(), 512);
+        let pointer = first.as_ptr();
+        let concurrent = receive_storage(&mut other, 512).unwrap();
+        assert_ne!(concurrent.as_ptr(), pointer);
+        for size in [8, 511, 0, 512] {
+            let storage = receive_storage(&mut active, size).unwrap();
+            assert_eq!(storage.as_ptr(), pointer);
+            assert_eq!(storage.len(), size);
+        }
+        assert!(receive_storage(&mut active, generated::WORKSPACE_METADATA_BYTE_CAPACITY + 1).is_none());
+        assert_eq!(receive_storage(&mut active, 512).unwrap().as_ptr(), pointer);
+        assert_eq!(receive_storage(&mut active, 2048).unwrap().len(), 2048);
+        use crate::application_codec::Value;
+        let projected = Value::Object(vec![("key".into(), Value::Array(vec![Value::Text("value".into()), Value::Bytes(vec![1; 8]), Value::Null]))]);
+        assert_eq!(crate::protocol::cbor::graphics_value_allocations(&projected), 5);
+    }
+
+    #[test]
     fn generated_pixel_geometry_scaling_checks_each_member() {
         let scale = generated::UpscaleImageMetadata::OUTPUT_SCALE;
         assert_eq!(scale, 4);
@@ -917,6 +967,12 @@ mod tests {
         install(physical, 1600, 800, 1, &bytes).unwrap();
         assert!(offered::<generated::ValidationImageMetadata>().is_none());
         select(physical);
+        assert_eq!(offered::<generated::ValidationImageMetadata>().unwrap().frame, source.frame);
+        let missing = encode(derived_frame.clone(), encode_product(generated::ApplicationSystem::Upscale, derived.clone()), None);
+        let later = FrameReady { presentation_revision: physical.presentation_revision + 1, ..physical };
+        assert!(install(later, 1600, 800, 2, &missing).is_err());
+        assert!(pending(later).is_none());
+        assert!(pending(physical).is_some());
         assert_eq!(offered::<generated::ValidationImageMetadata>().unwrap().frame, source.frame);
         for wrong_outer in [false, true] {
             let mut incoming = derived.clone();

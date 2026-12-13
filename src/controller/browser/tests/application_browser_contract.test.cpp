@@ -13,6 +13,9 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <expected>
 #include <span>
 #include <string_view>
@@ -35,6 +38,7 @@
 #include "src/controller/contracts/model_selection.h"
 #include "src/controller/presentation/abi/workspace_surface_import_abi.h"
 #include "src/controller/services/file_dialog/file_dialog_catalog.h"
+#include "src/controller/presentation/tests/support/allocation_tracking.h"
 #include "src/controller/subsystems/annotation/annotation_system.h"
 #include "src/controller/subsystems/explore/explore_system.h"
 #include "src/controller/subsystems/upscale/upscale_system.h"
@@ -550,9 +554,9 @@ TEST_CASE("derived image envelopes select the exact reflected source system") {
   auto source = mmltk::frameworks::serialization::reflected_transport_value(VisualImageMetadata{derived.state.input});
   REQUIRE(source);
   derived.source = std::make_shared<const wire::Value>(*source);
-  const auto bytes = found->image_metadata(derived.state.frame);
-  REQUIRE(bytes);
-  auto decoded = wire::decode({.first = *bytes}, {.max_bytes = 4096U, .max_items = 1024U, .max_depth = wire::kMaximumNestingDepth});
+  wire::ByteBuffer bytes;
+  REQUIRE(found->image_metadata(derived.state.frame, bytes));
+  auto decoded = wire::decode({.first = bytes}, {.max_bytes = 4096U, .max_items = 1024U, .max_depth = wire::kMaximumNestingDepth});
   REQUIRE(decoded);
   std::uint64_t source_id = 0U, product_id = 0U;
   ApplicationSchema<DerivedVisualComposition>::VisitVisualSources([&]<class Cell, std::meta::info, class Projection>() {
@@ -569,6 +573,15 @@ TEST_CASE("derived image envelopes select the exact reflected source system") {
   });
   REQUIRE(expected);
   CHECK(*decoded == *expected);
+  wire::ByteBuffer reference;
+  REQUIRE(wire::encode(*expected, reference, {.max_bytes = 4096U, .max_items = 1024U}));
+  CHECK(bytes == reference);
+  const auto* allocation = bytes.data();
+  REQUIRE(found->image_metadata(derived.state.frame, bytes));
+  CHECK(bytes.data() == allocation);
+  CHECK(bytes == reference);
+  derived.source.reset();
+  CHECK_FALSE(found->image_metadata(derived.state.frame, bytes));
  }
 }
 TEST_CASE("canonical application schema owns endpoint dispatch and stable identities", "[controller][browser][reflection]") {
@@ -666,10 +679,10 @@ TEST_CASE("visual producer projections derive nested observations and compositio
  CHECK(additional.snapshot_calls == 0U);
  for (const auto& reader : readers) {
   const auto frame = reader.observe().frame;
-  const auto bytes = reader.image_metadata(frame);
-  REQUIRE(bytes.has_value());
-  CHECK(bytes->size() < 1024U);
-  const auto image = wire::decode({.first = *bytes}, {.max_bytes = 1024U, .max_items = 1024U, .max_depth = wire::kMaximumNestingDepth});
+  wire::ByteBuffer bytes;
+  REQUIRE(reader.image_metadata(frame, bytes));
+  CHECK(bytes.size() < 1024U);
+  const auto image = wire::decode({.first = bytes}, {.max_bytes = 1024U, .max_items = 1024U, .max_depth = wire::kMaximumNestingDepth});
   REQUIRE(image.has_value());
   std::uint64_t system_id = 0U;
   ApplicationSchema<ExtendedVisualComposition>::VisitVisualSources([&]<class Cell, std::meta::info, class Projection>() {
@@ -688,7 +701,7 @@ TEST_CASE("visual producer projections derive nested observations and compositio
   CHECK(*image == *expected);
   auto mismatched = frame;
   ++mismatched.revision;
-  CHECK_FALSE(reader.image_metadata(mismatched).has_value());
+  CHECK_FALSE(reader.image_metadata(mismatched, bytes));
  }
  std::ostringstream output;
  RoutingTextWriter writer(output);
@@ -1619,6 +1632,53 @@ TEST_CASE("Maximum Annotation logical and distinct Upscale facts retain the exis
  REQUIRE(browser::encode_server_record(browser::ServerRecord{std::move(bootstrap)}, encoded));
  CHECK(encoded.size() < browser::kMaxRecordWireBytes);
 }
+namespace {
+template <class Product>
+void compare_graphics_envelope(std::string_view name, const Product& product, const mmltk::controller::browser::SystemSnapshot* source = nullptr) {
+ using namespace mmltk::controller;
+ namespace serial = mmltk::frameworks::serialization;
+ namespace browser = mmltk::controller::browser;
+ constexpr auto limits = browser::application_materializer_detail::kGraphicsMetadataLimits;
+ browser::WorkspaceImageMetadata metadata{.schema_fingerprint = browser::application_schema_fingerprint<ApplicationSystems>().words, .frame = product.frame};
+ browser::ApplicationSchema<ApplicationSystems>::VisitVisualSources([&]<class Cell, std::meta::info, class Projection>() {
+  if (product.frame.source.kind == Projection::kind) metadata.product.system_id = Cell::stable_id;
+ });
+ REQUIRE(metadata.product.system_id);
+ if (source) metadata.source = browser::SystemSnapshot{.system_id = source->system_id};
+ serial::wire::ByteBuffer streamed, reference;
+ auto write_direct = [&] { browser::application_materializer_detail::write_image_metadata(metadata, product, source ? &source->value : nullptr, streamed); };
+ auto write_reference = [&] {
+  auto owned = metadata;
+  owned.product.value = serial::reflected_transport_value(product).value();
+  if (source) owned.source = *source;
+  const auto value = serial::reflected_transport_value(owned).value();
+  serial::wire::encode(value, reference, limits).value();
+ };
+ write_direct();
+ write_reference();
+ REQUIRE(streamed == reference);
+ const auto* allocation = streamed.data();
+ const bool profile = std::getenv("MMLTK_GRAPHICS_METADATA_PROFILE") != nullptr;
+ using Clock = std::chrono::steady_clock;
+ for (unsigned sample = 0; sample < (profile ? 10U : 1U); ++sample) {
+  const auto observe = [&](auto&& write) {
+   const native_gallery_allocations::Scope count;
+   const auto start = profile ? Clock::now() : Clock::time_point{};
+   write();
+   return std::pair{native_gallery_allocations::count, profile ? std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count() : 0};
+  };
+  std::pair<std::size_t, std::int64_t> original, current;
+  if (sample % 2U == 0U) { original = observe(write_reference); current = observe(write_direct); }
+  else { current = observe(write_direct); original = observe(write_reference); }
+  CAPTURE(name, sample);
+  CHECK(streamed == reference);
+  CHECK(streamed.data() == allocation);
+  CHECK(current.first < original.first);
+  if (profile) std::fprintf(stderr, "graphics_metadata product=%.*s sample=%u bytes=%zu reference_allocations=%zu streamed_allocations=%zu reference_ns=%lld streamed_ns=%lld\n",
+   static_cast<int>(name.size()), name.data(), sample, streamed.size(), original.first, current.first, static_cast<long long>(original.second), static_cast<long long>(current.second));
+ }
+}
+}  // namespace
 TEST_CASE("native image and Annotation measurements agree with emitted complete joint metadata", "[browser][reflection][capacity][keypoints]") {
  using namespace mmltk::controller;
  namespace serial = mmltk::frameworks::serialization;
@@ -1640,6 +1700,12 @@ TEST_CASE("native image and Annotation measurements agree with emitted complete 
    serial::wire::ByteBuffer bytes;
    const auto emitted = projected ? serial::wire::encode(*projected, bytes, {.max_bytes = ceiling, .max_items = kVisualMetadataByteBudget})
                                   : std::expected<void, serial::wire::EncodeError>(std::unexpected(projected.error()));
+   if (transport) {
+    serial::wire::ByteBuffer streamed;
+    const auto written = serial::encode_transport(source, streamed, {.max_bytes = ceiling, .max_items = kVisualMetadataByteBudget});
+    REQUIRE(written.has_value() == emitted.has_value());
+    CHECK(streamed == bytes);
+   }
    const auto counted = index == 0U ? result : measure(ceiling);
    REQUIRE(counted.has_value() == emitted.has_value());
    if (!emitted) {
@@ -1723,6 +1789,39 @@ TEST_CASE("native image and Annotation measurements agree with emitted complete 
  for (const auto edge : full.schema.skeleton) object.skeleton_edges.push_back({edge.first, edge.second});
  scene.objects = {object, c::AnnotationObject{.name = c::AnnotationText::From("empty"), .category = 2U}};
  REQUIRE(annotation.valid());
+ compare_graphics_envelope("preview", LiveImageMetadata{.capture = {.preview = true}, .frame = live.frame});
+ compare_graphics_envelope("live", live);
+ compare_graphics_envelope("predict", prediction);
+ compare_graphics_envelope("validation_gallery", validation);
+ ExploreImageMetadata explore{.frame = visual_frame({PresentationSourceKind::Explore, 1U}, {64U, 64U}, 4U)};
+ explore.dataset.class_names = scene.categories;
+ explore.order.visible_indices = {0U, 1U};
+ explore.labels.push_back({.box = {{0, 0}, {8, 8}}});
+ compare_graphics_envelope("explore_gallery", explore);
+ explore.mode = ExploreMode::Detail;
+ explore.selected_image = 1U;
+ explore.scene = scene;
+ explore.scene.objects[0].mask = {.runs = {{1U, 2U, 3U}, {2U, 2U, 3U}}, .present = true};
+ compare_graphics_envelope("explore_detail", explore);
+ AnnotationImageMetadata edited{.frame = visual_frame({PresentationSourceKind::Annotation, 1U}, {64U, 64U}, 5U), .diagnostics = AnnotationRenderedFacts{}, .assist_revision = 3U};
+ compare_graphics_envelope("annotation", edited);
+ const auto compare_derived = [&](std::string_view name, const auto& input) {
+  constexpr auto scale = UpscaleImageMetadata::output_scale;
+  auto frame = input.frame;
+  frame.source = {PresentationSourceKind::Upscale, 1U};
+  frame.revision = 6U;
+  frame.extent = {frame.extent.width * scale, frame.extent.height * scale};
+  frame.content = {frame.content.x * scale, frame.content.y * scale, frame.content.width * scale, frame.content.height * scale};
+  UpscaleImageMetadata derived{.frame = frame, .input = input.frame, .prepared_extent = input.frame.extent, .prepared_content = input.frame.content, .scene = explore.scene};
+  browser::SystemSnapshot embedded{.value = serial::reflected_transport_value(input).value()};
+  browser::ApplicationSchema<ApplicationSystems>::VisitVisualSources([&]<class Cell, std::meta::info, class Projection>() {
+   if (Projection::kind == input.frame.source.kind) embedded.system_id = Cell::stable_id;
+  });
+  compare_graphics_envelope(name, derived, &embedded);
+ };
+ compare_derived("upscale_explore", explore);
+ compare_derived("upscale_predict", prediction);
+ compare_derived("upscale_live", live);
  for (const bool transport : {false, true}) {
   REQUIRE(compare(prediction, transport));
   REQUIRE(compare(live, transport));
@@ -1733,6 +1832,8 @@ TEST_CASE("native image and Annotation measurements agree with emitted complete 
  }
  validation.detail = true;
  validation.selected = validation.samples.front().identity;
+ compare_graphics_envelope("validation_detail", validation);
+ compare_derived("upscale_validation", validation);
  REQUIRE(compare(validation, true));
  REQUIRE(visual_metadata_admitted(prediction));
  REQUIRE(visual_metadata_admitted(live));

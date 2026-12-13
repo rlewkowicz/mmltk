@@ -12,6 +12,7 @@
 #include <inplace_vector>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <meta>
 #include <optional>
 #include <span>
@@ -407,10 +408,32 @@ enum class ObjectLayout { Named, Positional };
 // stay with the counter until the entire projection has been validated.
 template <bool Materialize>
 using ProjectedValue = std::conditional_t<Materialize, wire::Value, std::monostate>;
+class Projection;
+using ProjectedItem = std::expected<std::monostate, wire::EncodeError>;
+// Only dynamic Value fields can borrow a different representation. Their
+// declarations still own position, optionality and per-container limits.
+struct BorrowedValue final {
+ const wire::Value* field{};
+ const void* input{};
+ ProjectedItem (*project)(const void*, Projection&, std::size_t){};
+ bool* invalid_input{};
+};
+class Projection final : public wire::ProjectionEncoder {
+public:
+ explicit Projection(wire::Limits limits) : ProjectionEncoder(limits) {}
+ Projection(wire::ByteBuffer& bytes, wire::Limits limits, std::span<const BorrowedValue> fields)
+     : ProjectionEncoder(bytes, limits), fields_(fields) {}
+ [[nodiscard]] const BorrowedValue* borrowed(const wire::Value& field) const noexcept {
+  const auto found = std::ranges::find(fields_, &field, &BorrowedValue::field);
+  return found == fields_.end() ? nullptr : std::addressof(*found);
+ }
+private:
+ std::span<const BorrowedValue> fields_{};
+};
 template <ObjectLayout Layout, bool Materialize, class T>
-[[nodiscard]] std::expected<ProjectedValue<Materialize>, wire::EncodeError> project_value(const T& value, wire::CountingEncoder* counter, std::size_t depth);
+[[nodiscard]] std::expected<ProjectedValue<Materialize>, wire::EncodeError> project_value(const T& value, Projection* counter, std::size_t depth);
 template <bool Materialize, class T>
-[[nodiscard]] ProjectedValue<Materialize> project_scalar(const T& value, wire::CountingEncoder* counter, std::size_t depth) {
+[[nodiscard]] ProjectedValue<Materialize> project_scalar(const T& value, Projection* counter, std::size_t depth) {
  if constexpr (Materialize) {
   if constexpr (std::same_as<T, std::string_view>)
    return wire::Value(std::string(value));
@@ -421,7 +444,7 @@ template <bool Materialize, class T>
   return {};
  }
 }
-void count_path(wire::CountingEncoder& counter, const std::filesystem::path& value, std::size_t depth);
+void project_path(wire::ProjectionEncoder& counter, const std::filesystem::path& value, std::size_t depth);
 template <class T>
 [[nodiscard]] consteval std::size_t flattened_member_count();
 template <ObjectLayout Layout = ObjectLayout::Named, class T>
@@ -430,7 +453,7 @@ template <class T>
 [[nodiscard]] std::expected<T, wire::DecodeError> from_value(const wire::Value& value);
 struct OpaqueCborFacade final {
  template <bool Materialize, class T>
- [[nodiscard]] static std::expected<ProjectedValue<Materialize>, wire::EncodeError> EncodeObject(const T& value, wire::CountingEncoder* counter, std::size_t depth);
+ [[nodiscard]] static std::expected<ProjectedValue<Materialize>, wire::EncodeError> EncodeObject(const T& value, Projection* counter, std::size_t depth);
  template <class T>
  [[nodiscard]] static std::expected<T, wire::DecodeError> DecodeObject(const wire::Value& value);
  template <class T>
@@ -574,7 +597,7 @@ template <class T>
 }
 template <ObjectLayout Layout, bool Materialize, class T, class Fields>
  requires(!mmltk::frameworks::reflection::kOpaqueRelationStorage<T>)
-void append_reflected_object_fields(const T& value, Fields& object, std::optional<wire::EncodeError>& failure, wire::CountingEncoder* counter, const std::size_t depth) {
+void append_reflected_object_fields(const T& value, Fields& object, std::optional<wire::EncodeError>& failure, Projection* counter, const std::size_t depth) {
  visit_bases<T>([&]<class Base>() {
   if (!failure) append_reflected_object_fields<Layout, Materialize>(static_cast<const Base&>(value), object, failure, counter, depth);
  });
@@ -586,6 +609,21 @@ void append_reflected_object_fields(const T& value, Fields& object, std::optiona
     using MemberType = RemoveCvRef<decltype(value.*member)>;
     if constexpr (Layout == ObjectLayout::Named && kIsOptional<MemberType>) present = (value.*member).has_value();
     if (present) {
+     if constexpr (!Materialize && Layout == ObjectLayout::Positional && std::same_as<MemberType, wire::Value>) {
+      if (const auto* field = counter->borrowed(value.*member)) {
+       constexpr auto policy = serialized_member_policy<Declaration>();
+       auto encoded = counter->bounded_field(policy.maximum_bytes, policy.maximum_items, depth + 1U, [&] {
+        auto item = field->project(field->input, *counter, depth + 1U);
+        if (!item && field->invalid_input) *field->invalid_input = true;
+        return item;
+       });
+       if (!encoded) {
+        failure = std::move(encoded.error());
+        prepend_path(*failure, fact.member_name);
+       }
+       return;
+      }
+     }
      if (!member_constraints_accept<Declaration>(value.*member)) {
       failure = encode_error(wire::ErrorCode::LimitExceeded);
       prepend_path(*failure, fact.member_name);
@@ -608,7 +646,7 @@ void append_reflected_object_fields(const T& value, Fields& object, std::optiona
  });
 }
 template <ObjectLayout Layout, bool Materialize, class T>
-[[nodiscard]] std::expected<ProjectedValue<Materialize>, wire::EncodeError> encode_object(const T& value, wire::CountingEncoder* counter, const std::size_t depth) {
+[[nodiscard]] std::expected<ProjectedValue<Materialize>, wire::EncodeError> encode_object(const T& value, Projection* counter, const std::size_t depth) {
  audit_object<T>();
  if constexpr (mmltk::frameworks::reflection::kOpaqueRelationStorage<T>) {
   return OpaqueCborFacade::EncodeObject<Materialize>(value, counter, depth);
@@ -740,7 +778,7 @@ template <class T>
  }
 }
 template <bool Materialize, class T>
-[[nodiscard]] std::expected<ProjectedValue<Materialize>, wire::EncodeError> OpaqueCborFacade::EncodeObject(const T& value, wire::CountingEncoder* counter, const std::size_t depth) {
+[[nodiscard]] std::expected<ProjectedValue<Materialize>, wire::EncodeError> OpaqueCborFacade::EncodeObject(const T& value, Projection* counter, const std::size_t depth) {
  static_assert(mmltk::frameworks::reflection::kOpaqueRelationStorage<T>);
  std::conditional_t<Materialize, wire::Value::Object, std::monostate> object;
  if constexpr (Materialize)
@@ -804,7 +842,7 @@ template <class T>
  return finish_decoded_object(std::move(result), *object, source_index, std::move(failure));
 }
 template <ObjectLayout Layout, bool Materialize, class Variant>
-[[nodiscard]] std::expected<ProjectedValue<Materialize>, wire::EncodeError> encode_variant(const Variant& value, wire::CountingEncoder* counter, const std::size_t depth) {
+[[nodiscard]] std::expected<ProjectedValue<Materialize>, wire::EncodeError> encode_variant(const Variant& value, Projection* counter, const std::size_t depth) {
  return std::visit([&](const auto& alternative) -> std::expected<ProjectedValue<Materialize>, wire::EncodeError> {
   using Alternative = RemoveCvRef<decltype(alternative)>;
   if constexpr (!Materialize) {
@@ -869,7 +907,7 @@ template <class Variant>
  return std::move(*decoded);
 }
 template <ObjectLayout Layout, bool Materialize, class T>
-[[nodiscard]] std::expected<ProjectedValue<Materialize>, wire::EncodeError> project_value(const T& value, wire::CountingEncoder* counter, const std::size_t depth) {
+[[nodiscard]] std::expected<ProjectedValue<Materialize>, wire::EncodeError> project_value(const T& value, Projection* counter, const std::size_t depth) {
  using U = RemoveCvRef<T>;
  static_assert(supported_type<U>(), "Attempted to encode an unsupported reflected CBOR type.");
  if constexpr (std::is_same_v<U, wire::Value>) {
@@ -916,7 +954,7 @@ template <ObjectLayout Layout, bool Materialize, class T>
   if constexpr (Materialize)
    return wire::Value(value.generic_string());
   else {
-   count_path(*counter, value, depth);
+   project_path(*counter, value, depth);
    return std::monostate{};
   }
  } else if constexpr (std::is_enum_v<U>) {
@@ -931,7 +969,7 @@ template <ObjectLayout Layout, bool Materialize, class T>
    std::transform(value.begin(), value.end(), std::back_inserter(bytes), [](const auto byte) { return to_wire_byte(byte); });
    return wire::Value(std::move(bytes));
   } else {
-   counter->bytes(value.size(), depth);
+   counter->scalar(std::as_bytes(std::span(value)), depth);
    return std::monostate{};
   }
  } else if constexpr (kIsOptional<U>) {
@@ -1813,7 +1851,7 @@ template <class T>
 }
 template <detail::ObjectLayout Layout = detail::ObjectLayout::Named, class T>
 [[nodiscard]] std::expected<std::size_t, wire::EncodeError> measure(const T& value, const wire::Limits limits) {
- wire::CountingEncoder counter(limits);
+ detail::Projection counter(limits);
  auto projected = detail::project_value<Layout, false>(value, &counter, 0U);
  if (!projected) return std::unexpected(std::move(projected.error()));
  return counter.finish();

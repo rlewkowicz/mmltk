@@ -61,7 +61,7 @@ pub(crate) fn trace_frame(event: &str, frame: FrameReady) {
 // One projection of the physical native receipt. Sample notifications carry
 // the receipt by value, including when the requested surface has since changed.
 #[cfg(any(target_arch = "wasm32", test))]
-fn frame_trace_fields(frame: Option<FrameReady>) -> String {
+pub(super) fn frame_trace_fields(frame: Option<FrameReady>) -> String {
     format!(
         ",\"frame_revision\":{},\"presentation_revision\":{},\"content_session\":{},\"layer\":{},\"slot\":{},\"content_width\":{},\"content_height\":{},\"source\":\"{:016x}{:016x}\",\"direct_sampling\":{}",
         frame.map_or(0, |f| f.content_sequence),
@@ -801,7 +801,7 @@ pub(crate) fn invalidate_drawn_slot(frame: FrameReady) {
         if drawn
             .detail
             .and_then(|(surface, _)| surface.frame)
-            .is_some_and(|previous| same_mailbox_slot(previous, frame) && previous != frame)
+            .is_some_and(|previous| same_mailbox_slot(previous, frame) && previous.presentation_revision < frame.presentation_revision)
         {
             drawn.detail = None;
         }
@@ -1092,6 +1092,7 @@ fn frame_stream() -> impl iced::futures::Stream<Item = Notification> {
     let listener = web_sys::window().and_then(|window| {
         let pending = mailbox.clone();
         let notify = wake.clone();
+        let mut receive = Vec::new();
         let callback = Closure::wrap(Box::new(move |event: web_sys::Event| {
             let Some(event) = event.dyn_ref::<web_sys::CustomEvent>() else {
                 return;
@@ -1217,10 +1218,20 @@ fn frame_stream() -> impl iced::futures::Stream<Item = Notification> {
                 .zip(transfer)
                 .zip(metadata)
                 .is_some_and(|(((width, height), transfer), bytes)| {
-                    if bytes.length() as usize > crate::generated::WORKSPACE_METADATA_BYTE_CAPACITY {
+                    let length = bytes.length() as usize;
+                    let trace = surface_trace_enabled().then(|| (iced::time::Instant::now(), length > receive.capacity()));
+                    let Some(storage) = metadata::receive_storage(&mut receive, length) else {
                         return false;
+                    };
+                    let copied = bytes.copy_to_uninit(storage);
+                    if let Some((start, grew)) = trace {
+                        let copy_ns = start.elapsed().as_nanos();
+                        emit_surface_trace(&format!(
+                            r#"{{"event":"iced.frame.metadata_receive","metadata_bytes":{length},"receive_ns":{copy_ns},"receive_allocations":{}{}}}"#,
+                            u8::from(grew), frame_trace_fields(Some(ready))
+                        ));
                     }
-                    match metadata::install(ready, width, height, transfer, &bytes.to_vec()) {
+                    match metadata::install(ready, width, height, transfer, copied) {
                         Ok(()) => {
                             trace_frame("metadata_installed", ready);
                             true
@@ -1252,8 +1263,8 @@ fn frame_stream() -> impl iced::futures::Stream<Item = Notification> {
                 notify.wake();
                 return;
             }
-            invalidate_drawn_slot(ready);
             let displaced = pending.borrow_mut().push(ready);
+            if displaced != Some(ready) { invalidate_drawn_slot(ready); }
             if let Some(displaced) = displaced {
                 release(displaced);
             }
@@ -3276,6 +3287,10 @@ pub(crate) fn release(frame: FrameReady) {
     take_publication(frame);
     if reserve_release(frame) {
         settle_sample(frame);
+    } else {
+        // A delayed offer may have staged exact metadata after its physical
+        // release. Retire only that receipt, without issuing a second release.
+        metadata::retire(frame);
     }
 }
 
@@ -5715,6 +5730,37 @@ mod tests {
         COMPLETION_WAKE.with(|slot| *slot.borrow_mut() = None);
         drop(stream);
         assert!(test_releases().is_empty());
+    }
+
+    #[test]
+    fn out_of_order_graphics_metadata_keeps_the_draw_and_retires_its_own_receipt() {
+        reset_test_releases();
+        let (_, old) = crate::view_model::test_support::explore_presentation();
+        let current = FrameReady { presentation_revision: old.presentation_revision + 1, ..old };
+        let snapshot = crate::view_model::test_support::offered_explore();
+        let bytes = metadata::encode(snapshot.frame.clone(), metadata::encode_product(crate::generated::ApplicationSystem::Explore, snapshot), None);
+        release(old);
+        let install = |frame| metadata::install(frame, old.content_width, old.content_height, 1, &bytes).unwrap();
+        install(current);
+        metadata::select(current);
+        assert!(accept_publication(current));
+        let read = SampleRead::acquire(current).unwrap();
+        let surface = metadata::surface(current).unwrap();
+        record_drawn_detail(surface, surface.content_region());
+        install(old);
+        let mut mailbox = FrameMailbox::default();
+        assert!(mailbox.push(current).is_none());
+        assert_eq!(mailbox.push(old), Some(old));
+        invalidate_drawn_slot(old);
+        release(old);
+        assert_eq!(drawn_detail().unwrap().0.frame, Some(current));
+        assert!(metadata::pending(old).is_none());
+        assert!(metadata::pending(current).is_some());
+        assert_eq!(mailbox.pop(), Some(current));
+        assert_eq!(test_releases(), vec![old]);
+        drop(read);
+        assert_eq!(test_releases(), vec![old, current]);
+        reset_test_releases();
     }
 
     #[test]

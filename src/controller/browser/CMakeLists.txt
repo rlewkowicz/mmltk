@@ -170,11 +170,13 @@ function(mmltk_add_controller_browser_tests)
     mmltk_register_ordinary_sources(
         mmltk_controller_browser_tests
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/application_browser_contract.test.cpp
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../presentation/tests/support/allocation_tracking.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/application_browser_host.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/client_record.test.cpp
     )
     mmltk_register_private_headers(
         mmltk_controller_browser_tests
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../presentation/tests/support/allocation_tracking.h
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/annotation_wire_fixture.h
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/application_outer_routing_emitter.h
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/application_visual_projection_emitter.h

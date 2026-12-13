@@ -145,7 +145,6 @@ struct Pending final {
  contracts::DiagnosticLink link{};
  std::uint64_t requested_owner = 0U;
  AdmittedSource* destination = nullptr;
- std::vector<std::byte> metadata{};
 };
 struct Transfer final {
  AdmittedSource* source;
@@ -168,6 +167,8 @@ struct PixelDeviceDeleter final {
  }
 };
 struct AdmittedSource final {
+ // An admitted slot owns these bytes through its last publication diagnostic.
+ std::vector<std::byte> metadata{};
  explicit AdmittedSource(const abi::Record& imported, gpu::DeviceContext shared_context, int wake, VisualDiagnosticSink diagnostic_sink)
      : description(imported), context(std::move(shared_context)), stream(context), diagnostics(diagnostic_sink) {
   completion.fd = wake;
@@ -345,10 +346,6 @@ public:
   if (!submitted.valid() || reader.source != submitted.observation.frame.source || !reader.observe_workspace || !reader.request_workspace || pending_)
    throw std::invalid_argument("direct workspace submission is invalid");
   pending_ = Pending{.submitted = submitted, .reader = &reader, .link = diagnostics_.valid() ? services::DiagnosticSpanIds::Next() : contracts::DiagnosticLink{}};
-  if (reader.image_metadata) {
-   auto metadata = reader.image_metadata(submitted.observation.frame);
-   if (metadata) pending_->metadata = std::move(*metadata);
-  }
  }
  PresentationNativeOutcome Pump(std::uint64_t selection) override {
   {
@@ -744,7 +741,6 @@ private:
    return PresentationNativeOutcome{};
   };
   if (!channel_.connected()) return wait("peer_unavailable");
-  if (pending_->reader->image_metadata && pending_->metadata.empty()) return Supersede();
   if (pending_->destination && pending_->destination->preparing->load(std::memory_order_acquire)) return wait("producer_finalization_pending", nullptr, nullptr, pending_->destination);
   if (pending_->submitted.selection_generation != selection) {
    if (pending_->destination) pending_->destination->workspace->CancelDisplayWrite();
@@ -818,10 +814,21 @@ private:
    return visual_diagnostic_boundary(fact, VisualDiagnosticOperation::PresentationSourceBorrowCompleted);
   }, pending_->link);
   if (pending_->requested_owner == 0U) {
+   if (pending_->reader->image_metadata && pending_->reader->observe && pending_->reader->observe() != pending_->submitted.observation) return Supersede();
    const bool direct = observed.workspace == admitted->workspace && admitted->workspace->Contains({observed.product_owner, frame.revision});
    auto raw = direct ? pending_->reader->borrow() : gpu::BorrowedImageProductReadView{};
    if (direct && (!raw.valid() || raw.plane(0U).revision() != frame.revision)) return Supersede();
    if (!admitted->workspace->ReserveDisplayWrite()) return wait("shared_back_slot_unavailable", arena, &observed, admitted);
+   try {
+    admitted->metadata.clear();
+    if (pending_->reader->image_metadata && (!pending_->reader->image_metadata(frame, admitted->metadata) || admitted->metadata.empty())) {
+     admitted->workspace->CancelDisplayWrite();
+     return Supersede();
+    }
+   } catch (...) {
+    admitted->workspace->CancelDisplayWrite();
+    throw;
+   }
    pending_->requested_owner = observed.product_owner;
    if (direct) {
     source_read_.emplace(std::move(raw));
@@ -884,7 +891,7 @@ private:
   static_cast<void>(channel_.take_capacity_wake());
   native::detail::publish_workspace_frame_signal(source.signal.mapping(), transfer.publication.timeline_ready, transfer.publication.transfer_sequence, native::WorkspacePresentationLayer::Primary,
    {presentation_source_session(frame.source.kind), frame.revision}, transfer.publication.presentation_revision, frame.extent.width, frame.extent.height, transfer.physical_revision,
-   transfer.pending.metadata);
+   transfer.source->metadata);
   source.workspace->CancelWrite();
   source.exposed = true;
   if (!mmltk::common::io::signal_event_fd(source.edge.get())) throw std::runtime_error("native source frame publication failed");
@@ -1044,8 +1051,8 @@ private:
    auto fact = Fact(operation, transfer, outcome);
    if (operation == VisualDiagnosticOperation::PresentationFrameEdge) {
     std::uint64_t hash = 0xcbf29ce484222325ULL;
-    for (const auto byte : transfer.pending.metadata) hash = (hash ^ std::to_integer<std::uint8_t>(byte)) * 0x100000001b3ULL;
-    fact.context.metadata_bytes = transfer.pending.metadata.size();
+    for (const auto byte : transfer.source->metadata) hash = (hash ^ std::to_integer<std::uint8_t>(byte)) * 0x100000001b3ULL;
+    fact.context.metadata_bytes = transfer.source->metadata.size();
     fingerprint.fill('0');
     std::array<char, 16U> digits{};
     const auto converted = std::to_chars(digits.data(), digits.data() + digits.size(), hash, 16);

@@ -6,6 +6,8 @@
 #include <expected>
 #include <functional>
 #include <iterator>
+#include <memory>
+#include <span>
 #include <optional>
 #include <ranges>
 #include <stdexcept>
@@ -59,6 +61,20 @@ template <class Result>
  return std::move(*encoded);
 }
 [[nodiscard]] inline wire::Value void_result() { return wire::Value(wire::Value::Object{}); }
+inline constexpr wire::Limits kGraphicsMetadataLimits{.max_bytes = presentation::detail::kWorkspaceMetadataByteCapacity, .max_items = presentation::detail::kWorkspaceMetadataByteCapacity};
+template <class Product>
+void write_image_metadata(const WorkspaceImageMetadata& metadata, const Product& product, const wire::Value* source, wire::ByteBuffer& bytes, wire::Limits limits = kGraphicsMetadataLimits) {
+ namespace serial = mmltk::frameworks::serialization;
+ bool invalid_product = false;
+ std::array fields{serial::borrow_transport_value(metadata.product.value, product, &invalid_product), serial::BorrowedTransportValue{}};
+ if (source) fields[1] = serial::borrow_transport_value(metadata.source.value().value, *source);
+ const auto result = serial::encode_transport(metadata, bytes, limits, std::span{fields}.first(source ? 2U : 1U));
+ if (!result) {
+  if (invalid_product) throw std::runtime_error("workspace image metadata cannot be projected");
+  if (!result.error().path.empty()) throw std::runtime_error("workspace image envelope cannot be projected");
+  throw std::runtime_error("workspace image metadata exceeds the graphics envelope");
+ }
+}
 }  // namespace application_materializer_detail
 template <class Composition>
 [[nodiscard]] IntentReply dispatch_intent(Composition& systems, Intent intent) noexcept {
@@ -184,40 +200,32 @@ template <class Composition>
    .observe_workspace = [system] { return system->ObserveWorkspace(); },
    .borrow_workspace = [system] { return system->BorrowWorkspace(); },
    .request_workspace = [system](VisualWorkspaceRequest request) { system->RequestWorkspace(std::move(request)); },
-   .image_metadata = [system](const VisualFrame& frame) -> std::optional<std::vector<std::byte>> {
-   using ProductSnapshot = typename Projection::image_type;
-   const auto retained = [&]() -> std::optional<ProductSnapshot> {
-    if constexpr (requires { system->ImageSnapshot(frame); })
-     return system->ImageSnapshot(frame);
-    else
-     return Projection::ImageOf(std::invoke(&[:Snapshot:], *system));
-   }();
-   if (!retained) return std::nullopt;
-   const auto& snapshot = *retained;
-   if (snapshot.frame != frame) return std::nullopt;
-   auto value = application_materializer_detail::reflected_value(snapshot);
-   if (!value) throw std::runtime_error("workspace image metadata cannot be projected");
-   WorkspaceImageMetadata metadata{
-    .schema_fingerprint = application_schema_fingerprint<Composition>().words,
-    .frame = frame,
-    .product = {.system_id = Cell::stable_id, .value = std::move(*value)},
-   };
-   if constexpr (Projection::kind == PresentationSourceKind::Upscale) {
-    const auto source = system->ImageSourceMetadata(frame);
-    if (!source) return std::nullopt;
-    Schema::VisitVisualSources([&]<class SourceCell, std::meta::info, class SourceProjection>() {
-     if (SourceProjection::kind == snapshot.input.source.kind) metadata.source = SystemSnapshot{.system_id = SourceCell::stable_id, .value = *source};
-    });
-    if (!metadata.source) return std::nullopt;
-   }
-   auto projected = application_materializer_detail::reflected_value(metadata);
-   if (!projected) throw std::runtime_error("workspace image envelope cannot be projected");
-   wire::ByteBuffer bytes;
-   if (!wire::encode(*projected, bytes,
-        {.max_bytes = presentation::detail::kWorkspaceMetadataByteCapacity, .max_items = presentation::detail::kWorkspaceMetadataByteCapacity, .max_depth = wire::kMaximumNestingDepth}))
-    throw std::runtime_error("workspace image metadata exceeds the graphics envelope");
-   return bytes;
-  },
+   .image_metadata = [system](const VisualFrame& frame, wire::ByteBuffer& bytes) {
+    using ProductSnapshot = typename Projection::image_type;
+    const auto write = [&](const ProductSnapshot& product) {
+     if (product.frame != frame) return false;
+     WorkspaceImageMetadata metadata{.schema_fingerprint = application_schema_fingerprint<Composition>().words, .frame = frame, .product = {.system_id = Cell::stable_id}};
+     std::shared_ptr<const wire::Value> source;
+     if constexpr (Projection::kind == PresentationSourceKind::Upscale) {
+      source = system->ImageSourceMetadata(frame);
+      if (!source) return false;
+      Schema::VisitVisualSources([&]<class SourceCell, std::meta::info, class SourceProjection>() {
+       if (SourceProjection::kind == product.input.source.kind) metadata.source = SystemSnapshot{.system_id = SourceCell::stable_id};
+      });
+      if (!metadata.source) return false;
+     }
+     application_materializer_detail::write_image_metadata(metadata, product, source.get(), bytes);
+     return true;
+    };
+    if constexpr (requires { system->VisitImageMetadata(frame, write); }) {
+     return system->VisitImageMetadata(frame, write);
+    } else if constexpr (requires { system->ImageSnapshot(frame); }) {
+     const auto retained = system->ImageSnapshot(frame);
+     return retained && write(*retained);
+    } else {
+     return write(Projection::ImageOf(std::invoke(&[:Snapshot:], *system)));
+    }
+   },
   };
  });
  return readers;

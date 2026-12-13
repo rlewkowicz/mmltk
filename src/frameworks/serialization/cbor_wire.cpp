@@ -86,6 +86,8 @@ namespace {
 [[nodiscard]] EncodeError encode_error(const ErrorCode code = ErrorCode::LimitExceeded) { return {.code = code, .offset = 0U, .path = {}}; }
 [[nodiscard]] bool fits_remaining(const std::size_t value, const std::size_t used, const std::size_t limit) noexcept { return used <= limit && value <= limit - used; }
 [[nodiscard]] bool duplicate_object_key(const Value::Object& object) {
+ // The canonical variant envelope has two keys.
+ if (object.size() <= 2U) return object.size() == 2U && object[0].first == object[1].first;
  std::set<std::string_view, std::less<>> names;
  for (const auto& [name, ignored] : object) {
   static_cast<void>(ignored);
@@ -665,6 +667,11 @@ std::expected<void, EncodeError> Writer::append(const ByteView bytes) {
  if (count_only_) {
   fixed_size_ += bytes.size();
  } else if (dynamic_destination_ != nullptr) {
+  if (size + bytes.size() > dynamic_destination_->capacity()) {
+   const auto capacity = dynamic_destination_->capacity();
+   const auto growth = std::min(capacity, limits_.max_bytes - capacity);
+   dynamic_destination_->reserve(std::max(size + bytes.size(), capacity + growth));
+  }
   dynamic_destination_->insert(dynamic_destination_->end(), bytes.begin(), bytes.end());
  } else {
   if (size > fixed_destination_.size() || bytes.size() > fixed_destination_.size() - size) { return std::unexpected(encode_error()); }
@@ -804,18 +811,22 @@ std::expected<void, EncodeError> Writer::append_raw_item(const ByteSegments item
  items_ += reader.items_read();
  return {};
 }
-void CountingEncoder::accept(std::expected<void, EncodeError> result) {
+void ProjectionEncoder::accept(std::expected<void, EncodeError> result) {
  if (!result) failure_ = std::move(result.error());
 }
-void CountingEncoder::value(const Value& value, const std::size_t depth) {
+void ProjectionEncoder::value(const Value& value, const std::size_t depth) {
+ if (field_limits_.max_depth != std::numeric_limits<std::size_t>::max())
+  field_refused_ |= depth > field_limits_.max_depth || !dynamic_value_within_limits(value, {field_limits_.max_bytes, field_limits_.max_items, field_limits_.max_depth - depth});
  if (!failure_) accept(writer_.write_item(value, depth));
 }
-void CountingEncoder::array(const std::size_t size, const std::size_t depth) {
+void ProjectionEncoder::array(const std::size_t size, const std::size_t depth) {
+ field_refused_ |= depth > field_limits_.max_depth || size > field_limits_.max_items;
  if (failure_) return;
  auto begun = writer_.begin_item(depth);
  accept(begun ? writer_.write_array_body(size) : begun);
 }
-void CountingEncoder::object(const std::size_t size, const std::size_t depth) {
+void ProjectionEncoder::object(const std::size_t size, const std::size_t depth) {
+ field_refused_ |= depth > field_limits_.max_depth || size > field_limits_.max_items;
  if (failure_) return;
  auto begun = writer_.begin_item(depth);
  accept(begun ? writer_.write_object_body(size) : begun);
@@ -823,10 +834,26 @@ void CountingEncoder::object(const std::size_t size, const std::size_t depth) {
 void CountingEncoder::bytes(const std::size_t size, const std::size_t depth) {
  if (!failure_) accept(writer_.count_bytes(size, depth));
 }
-void CountingEncoder::text(const std::string_view spelling, const std::size_t size, const std::size_t depth) {
- if (!failure_) accept(writer_.count_text(spelling, size, depth));
+void ProjectionEncoder::text(const std::string_view spelling, const std::size_t size, const std::size_t depth) {
+ field_refused_ |= depth > field_limits_.max_depth || size > field_limits_.max_bytes;
+ if (failure_) return;
+ if (counting()) {
+  accept(writer_.count_text(spelling, size, depth));
+  return;
+ }
+ auto result = writer_.begin_item(depth);
+ if (result) result = writer_.write_text_head(spelling, size);
+ // generic_string on Linux collapses consecutive separators, including at the root.
+ for (std::size_t begin = 0U; result && begin < spelling.size();) {
+  auto end = spelling.find("//", begin);
+  end = end == std::string_view::npos ? spelling.size() : end + 1U;
+  result = writer_.append(std::as_bytes(std::span{spelling.substr(begin, end - begin)}));
+  begin = end;
+  while (begin < spelling.size() && spelling[begin] == '/') ++begin;
+ }
+ accept(std::move(result));
 }
-std::expected<std::size_t, EncodeError> CountingEncoder::finish() const { return failure_ ? std::unexpected(*failure_) : std::expected<std::size_t, EncodeError>{writer_.bytes_written()}; }
+std::expected<std::size_t, EncodeError> ProjectionEncoder::finish() const { return failure_ ? std::unexpected(*failure_) : std::expected<std::size_t, EncodeError>{writer_.bytes_written()}; }
 std::expected<std::size_t, EncodeError> CountingEncoder::measure(const Value& value) {
  // Whole-document measurements remain independent, including repeated calls.
  Writer writer{writer_.limits_, writer_.raw_array_};

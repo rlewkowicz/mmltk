@@ -49,6 +49,11 @@ struct OpaqueFixtureOwner {
  OpaqueFixture overrides;
  bool operator==(const OpaqueFixtureOwner&) const = default;
 };
+struct BorrowedPair {
+ MMLTK_MAX_BYTES(4U) MMLTK_MAX_ITEMS(2U) wire::Value product;
+ MMLTK_MAX_BYTES(4U) MMLTK_MAX_ITEMS(2U) wire::Value source;
+};
+MMLTK_REFLECT_FIELDS(BorrowedPair)
 struct OpaqueProjectedEnvelope {
  OpaqueFixtureOwner owner;
  MMLTK_MAX_BYTES(128U) MMLTK_MAX_ITEMS(16U) mmltk::frameworks::serialization::wire::FlatValue payload;
@@ -93,6 +98,16 @@ std::expected<std::size_t, wire::EncodeError> check_measurement_against_encoder(
  wire::ByteBuffer bytes;
  const auto encoded = projected ? wire::encode(*projected, bytes, limits) : std::expected<void, wire::EncodeError>(std::unexpected(projected.error()));
  const auto counted = transport ? cbor::measure_transport(source, limits) : cbor::measure(source, limits);
+ if (transport) {
+  wire::ByteBuffer direct;
+  const auto written = cbor::encode_transport(source, direct, limits);
+  REQUIRE(written.has_value() == encoded.has_value());
+  if (written) CHECK(direct == bytes);
+  else {
+   CHECK(written.error() == encoded.error());
+   CHECK(direct.empty());
+  }
+ }
  REQUIRE(counted.has_value() == encoded.has_value());
  if (encoded)
   CHECK(*counted == bytes.size());
@@ -820,6 +835,36 @@ TEST_CASE("direct measurement preserves projection validation before aggregate w
   nested = wire::Value(wire::Value::Array{std::move(nested)});
  }
  check_failure(nested, wire::ErrorCode::DepthExceeded, "");
+}
+TEST_CASE("borrowed positional values retain individual declaration and combined graphics limits", "[frameworks][serialization][bounds]") {
+ namespace cbor = mmltk::frameworks::serialization;
+ const auto compare = [](const auto& product, const auto& source, wire::Limits limits) {
+  cbor::test::BorrowedPair record;
+  const std::array fields{cbor::borrow_transport_value(record.product, product), cbor::borrow_transport_value(record.source, source)};
+  wire::ByteBuffer streamed;
+  auto direct = cbor::encode_transport(record, streamed, limits, fields);
+  record.product = cbor::reflected_transport_value(product).value();
+  record.source = cbor::reflected_transport_value(source).value();
+  const auto owned = cbor::reflected_transport_value(record);
+  wire::ByteBuffer reference;
+  const auto encoded = owned ? wire::encode(*owned, reference, limits) : std::expected<void, wire::EncodeError>{std::unexpected(owned.error())};
+  REQUIRE(direct.has_value() == encoded.has_value());
+  CHECK(streamed == reference);
+  if (!direct) CHECK(direct.error() == encoded.error());
+  return direct.has_value();
+ };
+ const std::string text(4, 'v');
+ const wire::ByteBuffer bytes(4U);
+ CHECK(compare(text, bytes, test_limits(11U, 3U, 1U)));
+ CHECK_FALSE(compare(text, bytes, test_limits(10U, 3U, 1U)));
+ CHECK_FALSE(compare(text, bytes, test_limits(11U, 2U, 1U)));
+ CHECK_FALSE(compare(text, bytes, test_limits(11U, 3U, 0U)));
+ CHECK_FALSE(compare(text + "x", bytes, test_limits(128U)));
+ CHECK_FALSE(compare(text, wire::ByteBuffer(5U), test_limits(128U)));
+ CHECK(compare(std::array{text, text}, wire::Value(wire::Value::Array{wire::Value(bytes), wire::Value(bytes)}), test_limits(128U)));
+ CHECK_FALSE(compare(std::array{text, text, text}, bytes, test_limits(128U)));
+ CHECK_FALSE(compare(text, wire::Value(wire::Value::Object{{"large", wire::Value{}}}), test_limits(128U)));
+ CHECK_FALSE(compare(text, wire::Value(wire::Value::Array{wire::Value(text + "x")}), test_limits(1U)));
 }
 TEST_CASE("borrowed counting rejects payload and map arithmetic beyond size capacity", "[frameworks][serialization][bounds]") {
  constexpr auto maximum = std::numeric_limits<std::size_t>::max();

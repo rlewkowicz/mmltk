@@ -13,7 +13,7 @@
 namespace mmltk::frameworks::serialization::implementation::detail {
 wire::EncodeError encode_error(const wire::ErrorCode code) { return {.code = code, .offset = 0U, .path = {}}; }
 wire::DecodeError decode_error(const wire::ErrorCode code) { return {.code = code, .offset = 0U, .path = {}}; }
-void count_path(wire::CountingEncoder& counter, const std::filesystem::path& value, const std::size_t depth) {
+void project_path(wire::ProjectionEncoder& counter, const std::filesystem::path& value, const std::size_t depth) {
  // Linux generic_string preserves components and trailing separators, reducing
  // each slash run to one slash. Count that spelling without constructing it;
  // removing ASCII slashes cannot change validity of the original UTF-8 bytes.

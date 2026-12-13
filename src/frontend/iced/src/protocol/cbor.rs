@@ -57,6 +57,19 @@ pub(crate) fn decode_graphics_value(bytes: &[u8], maximum: usize) -> Result<Valu
     validate_dynamic_value(&value, maximum, maximum, MAX_INTENT_VALUE_DEPTH)?;
     Ok(value)
 }
+// Successful decode_value allocates each nonempty owned leaf/collection once.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn graphics_value_allocations(value: &Value) -> usize {
+    match value {
+        Value::Text(text) => usize::from(text.capacity() != 0),
+        Value::Bytes(bytes) => usize::from(bytes.capacity() != 0),
+        Value::Array(items) => usize::from(items.capacity() != 0)
+            + items.iter().map(graphics_value_allocations).sum::<usize>(),
+        Value::Object(fields) => usize::from(fields.capacity() != 0)
+            + fields.iter().map(|(key, child)| usize::from(key.capacity() != 0) + graphics_value_allocations(child)).sum::<usize>(),
+        Value::Null | Value::Bool(_) | Value::Signed(_) | Value::Unsigned(_) | Value::Float(_) => 0,
+    }
+}
 pub fn reject_unknown_fields<E>(
     fields: &[(String, Value)],
     mut known: impl FnMut(&str) -> bool,

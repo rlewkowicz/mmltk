@@ -355,6 +355,7 @@ public:
  [[nodiscard]] VisualSourceObservation ObserveSource() const;
  // CLEANUP-IGNORE: Live exposes a sealed image and workspace API; the existing private runtime already supplies shared behavior.
  [[nodiscard]] std::optional<LiveImageMetadata> ImageSnapshot(const VisualFrame&) const;
+ [[nodiscard]] bool VisitImageMetadata(const VisualFrame&, std::function_ref<bool(const LiveImageMetadata&)>) const;
  [[nodiscard]] VisualDocumentRead BorrowDocument(const VisualFrame&) const;
  [[nodiscard]] VisualTrainingDocumentRead BorrowHeldTrainingDocument(const VisualFrame&) const;
  // CLEANUP-IGNORE: Live exposes raw and display reads through its own public API; shared implementation remains private.

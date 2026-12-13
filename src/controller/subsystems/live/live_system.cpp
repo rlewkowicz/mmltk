@@ -73,7 +73,6 @@ std::optional<LiveImageMetadata> project_live_metadata(const VisualFrame& frame,
   metadata.decisions = decisions->candidates;
  }
  for (const auto& region : analysis.regions()) {
-  const auto palette = annotation_class_palette(region.class_catalog ? region.class_catalog->size() : 0U);
   for (std::size_t index = 0; index < region.count; ++index) {
    const auto category = region.class_references[index];
    const auto box = region.Instance(index).box;
@@ -81,7 +80,7 @@ std::optional<LiveImageMetadata> project_live_metadata(const VisualFrame& frame,
    if (region.class_domain == mmltk::backend::data::catalog::ClassReferenceDomain::Foreground && region.class_catalog && category >= 0 &&
        static_cast<std::size_t>(category) < region.class_catalog->size()) {
     label.name = region.class_catalog->names()[category];
-    label.color = palette[category];
+    label.color = annotation_class_color(static_cast<std::size_t>(category), region.class_catalog->size());
     if (region.keypoints_available) {
      label.skeleton.schema = region.class_catalog->keypoints(category);
      const auto count = region.keypoint_counts[index];
@@ -1353,7 +1352,6 @@ private:
     std::erase_if(metadata->labels, [&](const auto& label) { return analysis->decisions() ? !metadata->decisions.at(ordinal++).display : label.confidence < display.confidence; });
     if (analysis->decisions() && analysis->completion()->catalog().catalog) {
      const auto& catalog = *analysis->completion()->catalog().catalog;
-     const auto palette = annotation_class_palette(catalog.size());
      for (const auto& authored : analysis->decisions()->authored) {
       const auto b = authored.mask.bounds;
       if (!authored.mask.mask || !b.valid()) continue;
@@ -1362,7 +1360,7 @@ private:
        {.box = {{float(b.x), float(b.y)}, {float(b.x + b.width), float(b.y + b.height)}},
         .class_reference = authored.class_reference,
         .authored = true,
-        .color = palette[authored.class_reference],
+        .color = annotation_class_color(authored.class_reference, catalog.size()),
         .name = catalog.names()[authored.class_reference]});
      }
     }
@@ -2054,22 +2052,30 @@ VisualSourceObservation LiveSystem::ObserveSource() const {
 }
 // CLEANUP-IGNORE: Live forwards its sealed source API to its own owner and the existing shared renderer.
 std::optional<LiveImageMetadata> LiveSystem::ImageSnapshot(const VisualFrame& frame) const {
+ std::optional<LiveImageMetadata> result;
+ static_cast<void>(VisitImageMetadata(frame, [&](const LiveImageMetadata& metadata) { result.emplace(metadata); return true; }));
+ return result;
+}
+bool LiveSystem::VisitImageMetadata(const VisualFrame& frame, const std::function_ref<bool(const LiveImageMetadata&)> visit) const {
  // CLEANUP-OFF: Image metadata admits a CropPreview; analysis admits only retained inference samples. Only the held lookup and owner lock are shared scaffolding.
- if (!frame.valid()) return {};
+ if (!frame.valid()) return false;
  std::shared_ptr<const LivePublishedSample> sample;
+ std::optional<LiveImageMetadata> preview;
  {
   std::scoped_lock lock(impl_->mutex_);
   if (impl_->held_ && impl_->held_->metadata.frame == frame)
    sample = impl_->held_;
   else {
    // CLEANUP-ON
-   if (impl_->state_.frame != frame) return {};
-   if (impl_->preview_ && impl_->preview_->metadata.frame == frame && impl_->preview_->pixels.valid()) return impl_->preview_->metadata;
-   sample = impl_->committed_;
+   if (impl_->state_.frame != frame) return false;
+   if (impl_->preview_ && impl_->preview_->metadata.frame == frame && impl_->preview_->pixels.valid())
+    preview = impl_->preview_->metadata;
+   else
+    sample = impl_->committed_;
   }
  }
- if (sample && sample->metadata.frame == frame && sample->pixels.valid()) return sample->metadata;
- return {};
+ if (preview) return visit(*preview);
+ return sample && sample->metadata.frame == frame && sample->pixels.valid() && visit(sample->metadata);
 }
 VisualDocumentRead LiveSystem::BorrowDocument(const VisualFrame& frame) const { return ReadAnalysis(frame).TakeDocument(); }
 VisualTrainingDocumentRead LiveSystem::BorrowHeldTrainingDocument(const VisualFrame& frame) const {

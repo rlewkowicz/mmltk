@@ -320,7 +320,8 @@ public:
  void WithdrawDisplay(PresentationSourceIdentity, std::uint64_t, bool retire_arenas) override { if (retire_arenas) pending_.reset(); }
  void Submit(PresentationSubmittedSource submitted, const VisualSourceReader& reader) override {
   auto pixels = reader.borrow();
-  if (!visual_product_matches_frame(submitted.observation.frame, pixels) || !reader.image_metadata(submitted.observation.frame))
+  std::vector<std::byte> bytes;
+  if (!visual_product_matches_frame(submitted.observation.frame, pixels) || !reader.image_metadata(submitted.observation.frame, bytes))
    throw std::runtime_error("Predict materialized reader lost its exact image");
   pending_ = submitted;
  }
@@ -498,9 +499,9 @@ TEST_CASE("Predict compact publication and source observation do not reread reta
   return result;
  };
  auto metadata = std::move(readers[0].image_metadata);
- readers[0].image_metadata = [&, metadata = std::move(metadata)](const VisualFrame& frame) {
+ readers[0].image_metadata = [&, metadata = std::move(metadata)](const VisualFrame& frame, std::vector<std::byte>& bytes) {
   ++metadata_reads;
-  return metadata(frame);
+  return metadata(frame, bytes);
  };
  PresentationSystem presentation{{.device = 0, .maximum_width = 64U, .maximum_height = 64U}, [&] {
   return std::make_unique<PredictReaderWriter>([&] {

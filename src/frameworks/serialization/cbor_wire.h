@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -272,6 +273,7 @@ private:
  std::vector<DecodePathElement> path_;
  friend std::expected<void, DecodeError> validate_raw_item_structural(ByteView bytes, Limits limits, StructuralValidationScratch scratch);
 };
+class ProjectionEncoder;
 class CountingEncoder;
 class Writer {
 public:
@@ -284,6 +286,7 @@ private:
  explicit Writer(std::span<std::byte> destination, Limits limits, RawArrayItems raw_array = {}) noexcept : fixed_destination_(destination), limits_(limits), raw_array_(raw_array) {}
  explicit Writer(Limits limits, RawArrayItems raw_array) noexcept : limits_(limits), raw_array_(raw_array), count_only_(true) {}
  friend std::expected<std::size_t, EncodeError> encode(const Value&, std::span<std::byte>, Limits);
+ friend class ProjectionEncoder;
  friend class CountingEncoder;
  [[nodiscard]] std::size_t destination_size() const noexcept;
  void truncate(std::size_t size) noexcept;
@@ -322,28 +325,56 @@ private:
  std::size_t items_ = 0U;
  bool count_only_ = false;
 };
-class CountingEncoder {
+class ProjectionEncoder {
 public:
- explicit CountingEncoder(Limits limits, RawArrayItems raw_array = {}) noexcept : writer_(limits, raw_array) {}
- [[nodiscard]] std::expected<std::size_t, EncodeError> measure(const Value& value);
- // Typed projections append in wire order without an owned Value graph. A
- // sticky wire error permits the projection to finish its own validation;
- // that validation has precedence over every aggregate encoding failure.
+ explicit ProjectionEncoder(ByteBuffer& destination, Limits limits) noexcept : writer_(destination, limits) {}
+ [[nodiscard]] bool counting() const noexcept { return writer_.count_only_; }
+ template <class F>
+ auto bounded_field(std::size_t max_bytes, std::size_t max_items, std::size_t depth, F&& project) {
+  struct Restore final {
+   DynamicValueLimits& target;
+   DynamicValueLimits saved;
+   ~Restore() { target = saved; }
+  } restore{field_limits_, field_limits_};
+  if (max_bytes) field_limits_.max_bytes = std::min(max_bytes, field_limits_.max_bytes);
+  if (max_items) field_limits_.max_items = std::min(max_items, field_limits_.max_items);
+  if (max_bytes || max_items) field_limits_.max_depth = std::min(field_limits_.max_depth, depth + kMaximumNestingDepth);
+  auto result = project();
+  if (result && field_refused_) {
+   field_refused_ = false;
+   return decltype(result)(std::unexpected(EncodeError{.code = ErrorCode::LimitExceeded}));
+  }
+  return result;
+ }
+ // A sticky wire error permits the reflection traversal to finish validation.
  template <class T>
  void scalar(const T& value, std::size_t depth) {
+  field_refused_ |= depth > field_limits_.max_depth;
+  if constexpr (std::convertible_to<const T&, std::string_view>)
+   field_refused_ |= std::string_view(value).size() > field_limits_.max_bytes;
+  else if constexpr (std::convertible_to<const T&, ByteView>)
+   field_refused_ |= ByteView(value).size() > field_limits_.max_bytes;
   if (!failure_) accept(writer_.write_scalar(value, depth));
  }
  void value(const Value& value, std::size_t depth);
  void array(std::size_t size, std::size_t depth);
  void object(std::size_t size, std::size_t depth);
- void bytes(std::size_t size, std::size_t depth);
- void text(std::string_view spelling, std::size_t size, std::size_t depth);
+ void text(std::string_view spelling, std::size_t normalized_size, std::size_t depth);
  [[nodiscard]] std::expected<std::size_t, EncodeError> finish() const;
 
-private:
+protected:
+ explicit ProjectionEncoder(Limits limits, RawArrayItems raw_array = {}) noexcept : writer_(limits, raw_array) {}
  void accept(std::expected<void, EncodeError> result);
  Writer writer_;
  std::optional<EncodeError> failure_;
+ DynamicValueLimits field_limits_{std::numeric_limits<std::size_t>::max(), std::numeric_limits<std::size_t>::max(), std::numeric_limits<std::size_t>::max()};
+ bool field_refused_ = false;
+};
+class CountingEncoder final : public ProjectionEncoder {
+public:
+ explicit CountingEncoder(Limits limits, RawArrayItems raw_array = {}) noexcept : ProjectionEncoder(limits, raw_array) {}
+ [[nodiscard]] std::expected<std::size_t, EncodeError> measure(const Value& value);
+ void bytes(std::size_t size, std::size_t depth);
 };
 [[nodiscard]] std::expected<Value, DecodeError> decode(ByteSegments bytes, Limits limits);
 [[nodiscard]] std::expected<void, EncodeError> encode(const Value& value, ByteBuffer& destination, Limits limits);

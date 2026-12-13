@@ -25,7 +25,7 @@ struct VisualSourceReader final {
  std::function<mmltk::frameworks::gpu::ImageWorkspaceObservation()> observe_workspace{};
  std::function<mmltk::frameworks::gpu::BorrowedImageWorkspace()> borrow_workspace{};
  std::function<void(VisualWorkspaceRequest)> request_workspace{};
- std::function<std::optional<std::vector<std::byte>>(const VisualFrame&)> image_metadata{};
+ std::function<bool(const VisualFrame&, std::vector<std::byte>&)> image_metadata{};
 };
 enum class PresentationCapabilityCondition : std::uint8_t {
  Unavailable,

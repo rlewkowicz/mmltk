@@ -34,6 +34,25 @@ template <class T>
 [[nodiscard]] std::expected<std::size_t, wire::EncodeError> measure_transport(const T& value, const wire::Limits limits) {
  return implementation::measure<implementation::detail::ObjectLayout::Positional>(value, limits);
 }
+using BorrowedTransportValue = implementation::detail::BorrowedValue;
+template <class T>
+[[nodiscard]] BorrowedTransportValue borrow_transport_value(const wire::Value& field, const T& input, bool* invalid_input = nullptr) {
+ return {&field, &input, [](const void* object, implementation::detail::Projection& encoder, std::size_t depth) {
+  return implementation::detail::project_value<implementation::detail::ObjectLayout::Positional, false>(*static_cast<const T*>(object), &encoder, depth);
+ }, invalid_input};
+}
+// The caller owns unpublished scratch. Failed projections leave it empty.
+template <class T>
+[[nodiscard]] std::expected<void, wire::EncodeError> encode_transport(
+ const T& value, wire::ByteBuffer& destination, wire::Limits limits, std::span<const BorrowedTransportValue> fields = {}) {
+ destination.clear();
+ implementation::detail::Projection writer(destination, limits, fields);
+ const auto projected = implementation::detail::project_value<implementation::detail::ObjectLayout::Positional, false>(value, &writer, 0U);
+ const auto size = writer.finish();
+ if (projected && size) return {};
+ destination.clear();
+ return std::unexpected(projected ? size.error() : projected.error());
+}
 template <class T>
 [[nodiscard]] std::expected<T, wire::DecodeError> decode(const wire::ByteSegments bytes, const wire::Limits limits) {
  // CLEANUP-IGNORE: Public decode forwards once to the implementation that owns allocation policy and validation.
