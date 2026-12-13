@@ -24,13 +24,13 @@ export function mmltkIntegrationDriver(enabled) {
   if (integrationDriver) return;
   const driver = integrationDriver = {integrationFullscreenSettled:false, integrationAnnotationPointerEnd:null,
     pendingSurfaceClick:undefined, readySurface:undefined, completions:undefined};
-  window.mmltkIntegrationWithheld = (operation, encoded) => {
+  window.mmltkIntegrationWithheld = (operation, encoded, collectCopies = false) => {
     if (integrationDriver !== driver) return false;
     if (operation === 'start') {
       if (driver.withheld) throw Error('A withheld source observation is already active');
       // The inspector compartment is destroyed after this call. Its only input
       // is text; parse it here so every retained object lives in the page.
-      driver.withheld = observeWithheldSources(JSON.parse(encoded));
+      driver.withheld = observeWithheldSources(JSON.parse(encoded), collectCopies);
       return true;
     }
     if (!driver.withheld) throw Error('No active withheld source observation');
@@ -120,17 +120,17 @@ export function mmltkIntegrationInitialize(enabled) {
 
 // Hold project control traffic only after an actual write. The source must
 // offer new FD pixels and draw them in a submitted canvas pass during the hold.
-function observeWithheldSources(expected) {
-  if (!Array.isArray(expected) || !expected.length || expected.length > 8 ||
+function observeWithheldSources(expected, collectCopies) {
+  if (!Array.isArray(expected) || (!expected.length && !collectCopies) || expected.length > 8 ||
       !expected.every(item => typeof item.kind === 'string' && typeof item.control === 'string')) {
     throw Error('Invalid expected workspace sources');
   }
   const result = {device_pixel_ratio: window.devicePixelRatio, frames: []};
   const undo = [], completed = new Set();
+  const copies = collectCopies ? new Map() : undefined;
+  let evicted = 0;
   let current, restoreReceiver, held, lastGallery, withdrawal, withdrawalFrame, retirement, timer;
   let stopped = false, replaying = false, overflow = false;
-  const send = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'send');
-  const data = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data');
   const error = reason => { result.instrumentation_error ??= String(reason); };
   function release() {
     clearTimeout(timer);
@@ -177,6 +177,7 @@ function observeWithheldSources(expected) {
     held = {socket: current, start: performance.now(), offers: new Map(), calls: [], bytes: 0};
   }
   function expectWithdrawal() {
+    if (!expected.some(item => item.control === 'explore.gallery.workspace')) return;
     release();
     if (!lastGallery || current?.readyState !== WebSocket.OPEN) {
       error('No submitted Explore gallery or active control socket before Stop');
@@ -215,35 +216,39 @@ function observeWithheldSources(expected) {
       restoreReceiver?.();
       current = restoreReceiver = undefined;
     }
-    return {...result, overflow};
+    return copies ? {...result, overflow, submitted_copies: [...copies.values()], evicted} : {...result, overflow};
   }
   try {
-    Object.defineProperty(MessageEvent.prototype, 'data', {...data, get() {
-      attach(this.currentTarget);
-      return Reflect.apply(data.get, this, []);
-    }});
-    undo.push(() => Object.defineProperty(MessageEvent.prototype, 'data', data));
-    Object.defineProperty(WebSocket.prototype, 'send', {...send, value: function(...args) {
-      attach(this);
-      if (held?.socket === this && !withdrawal) {
-        queue(() => Reflect.apply(send.value, this, args), args[0].byteLength);
-        return;
-      }
-      const returned = Reflect.apply(send.value, this, args);
-      if (!stopped && !replaying && !held && completed.size < expected.length &&
-          current === this && this.readyState === WebSocket.OPEN) {
-        begin();
-        timer = setTimeout(release, 250);
-      }
-      return returned;
-    }});
-    undo.push(() => Object.defineProperty(WebSocket.prototype, 'send', send));
     window.addEventListener('pagehide', finish, true);
     undo.push(() => window.removeEventListener('pagehide', finish, true));
-    window.addEventListener('gpuexternaltexturewithdrawn', withdrawn, true);
-    undo.push(() => window.removeEventListener('gpuexternaltexturewithdrawn', withdrawn, true));
-    window.addEventListener('gpuexternaltextureretiring', retiring, true);
-    undo.push(() => window.removeEventListener('gpuexternaltextureretiring', retiring, true));
+    if (expected.length) {
+      const send = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'send');
+      const data = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data');
+      Object.defineProperty(MessageEvent.prototype, 'data', {...data, get() {
+        attach(this.currentTarget);
+        return Reflect.apply(data.get, this, []);
+      }});
+      undo.push(() => Object.defineProperty(MessageEvent.prototype, 'data', data));
+      Object.defineProperty(WebSocket.prototype, 'send', {...send, value: function(...args) {
+        attach(this);
+        if (held?.socket === this && !withdrawal) {
+          queue(() => Reflect.apply(send.value, this, args), args[0].byteLength);
+          return;
+        }
+        const returned = Reflect.apply(send.value, this, args);
+        if (!stopped && !replaying && !held && completed.size < expected.length &&
+            current === this && this.readyState === WebSocket.OPEN) {
+          begin();
+          timer = setTimeout(release, 250);
+        }
+        return returned;
+      }});
+      undo.push(() => Object.defineProperty(WebSocket.prototype, 'send', send));
+      window.addEventListener('gpuexternaltexturewithdrawn', withdrawn, true);
+      undo.push(() => window.removeEventListener('gpuexternaltexturewithdrawn', withdrawn, true));
+      window.addEventListener('gpuexternaltextureretiring', retiring, true);
+      undo.push(() => window.removeEventListener('gpuexternaltextureretiring', retiring, true));
+    }
     window.mmltkInspector.observeWorkspace(null, undo, result, () => {}, {
       offer(fd) {
         if (!held || !expected.some((entry, index) => entry.kind === fd.kind && !completed.has(index))) return;
@@ -260,7 +265,18 @@ function observeWithheldSources(expected) {
       submitted(frame) {
         if (!frame.submission || !frame.product.fd_verified) return;
         const product = frame.product;
-        if (product.control === 'explore.gallery.workspace') lastGallery = {...product};
+        if (copies) {
+          // The inspector pairs this exact draw and product on the accepted command buffer.
+          const pass = frame.workspace_passes[frame.next_product - 1];
+          const key = product.arena + ':' + product.publication;
+          if (pass?.image_draws && pass.canvas_target?.texture === frame.canvas_texture_at_submit && !copies.has(key)) {
+            if (copies.size === 256) { copies.delete(copies.keys().next().value); ++evicted; }
+            copies.set(key, {product: {...product}, submission: frame.submission, encode_ms: frame.encode_ms,
+              canvas_texture_at_submit: frame.canvas_texture_at_submit,
+              pass_records: [{label: pass.label, image_draws: pass.image_draws, canvas_target: {...pass.canvas_target}}]});
+          }
+        }
+        if (expected.length && product.control === 'explore.gallery.workspace') lastGallery = {...product};
         if (!held || withdrawal) return;
         const index = expected.findIndex((entry, i) => !completed.has(i) && entry.kind === product.kind &&
           (!entry.control || entry.control === product.control));

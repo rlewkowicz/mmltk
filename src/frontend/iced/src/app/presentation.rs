@@ -2322,7 +2322,11 @@ mod tests {
                 drop(app.on_presentation(Message::Surface(Notification::Withdrawn(Withdrawal {
                     source: old.content_session, instance: 1, through: old.content_sequence,
                 }))));
-                assert_eq!(app.presentation.surface().unwrap().frame, Some(frame));
+                let drawable = app.presentation.surface().unwrap();
+                assert_eq!(drawable.frame, Some(frame));
+                draw_surface(drawable);
+                assert_eq!(crate::presentation_surface::drawn_detail(), Some((drawable, drawable.content_region())));
+                assert!(!test_releases().contains(&frame));
                 assert_eq!(metadata::offered::<crate::generated::ValidationImageMetadata>().unwrap().frame, validation.frame);
             }
             assert!(app.model.selected_detail_source().is_none());

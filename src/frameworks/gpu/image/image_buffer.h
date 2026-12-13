@@ -105,6 +105,7 @@ public:
  ImageStream(ImageStream&&) noexcept;
  ImageStream& operator=(ImageStream&&) noexcept;
  void Synchronize();
+ void ClearPlane(const ImagePlaneView&);
  // Enqueue the producer dependency; the caller retains the view until its
  // receiver reads settle, including partial submission and exceptions.
  void Await(const BorrowedImageProductReadView&);

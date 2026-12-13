@@ -599,6 +599,57 @@ auto SurfaceAudit::browser(const nlohmann::json& record) -> void {
   }
   return;
  }
+ if (event == "firefox.workspace.command_allocation" || event == "firefox.workspace.copy_recorded") {
+  auto found = sources.find(textual(record,"source"));
+  if (found == sources.end() || found->second.arena != id) { reject("command resources lack their physical source"); return; }
+  auto& source = found->second;
+  if (event == "firefox.workspace.command_allocation") {
+   const auto fixed = scalar(record,"fixed_commands"), active = scalar(record,"active_commands"), probe = scalar(record,"probe_commands");
+   const auto expected = source.browser_direct_sampling ? 1U : 2U;
+   if (source.command_buffers || fixed != expected || (active && (source.browser_direct_sampling || active != 2U)) ||
+       (probe && probe != expected) || scalar(record,"release_commands") != 1U) reject("unexpected physical command allocation");
+   source.command_buffers = fixed+active+probe+1U;
+   source.active_commands = active;
+   source.probe_commands = probe;
+  } else {
+   const auto handle = textual(record,"command_buffer");
+   const auto prior = source.commands.find(handle);
+   if (source.browser_direct_sampling || handle.empty() || !source.command_buffers || scalar(record,"layer",2) >= 2 ||
+       (prior == source.commands.end() ? scalar(record,"prior_release") != 0 || source.commands.size()+1 >= source.command_buffers :
+        prior->second.layer != scalar(record,"layer") || prior->second.last_release != scalar(record,"prior_release"))) {
+    reject("copy recording exceeds its fixed command inventory or lost the exact prior release"); return;
+   }
+   auto& command = source.commands[std::string(handle)];
+   command.probe = record.value("probe",false);
+   command.layer = scalar(record,"layer");
+   command.width = scalar(record,"copy_width");
+   command.height = scalar(record,"copy_height");
+   ++command.recordings;
+   ++source.copy_recordings;
+  }
+  return;
+ }
+ if (event == "firefox.workspace.padding_pixel") {
+  const auto found = state.receipts.find(scalar(record, "presentation_revision"));
+  if (found == state.receipts.end()) { reject("padding probe lacks its submitted copy"); return; }
+  auto& sample = found->second;
+  const auto index = scalar(record, "sample_index", 3);
+  if (!sample.pixel_probe || sample.direct_sampling || sample.source != textual(record, "source") ||
+      sample.layer != scalar(record,"layer",2) || sample.slot != scalar(record,"slot",2) ||
+      sample.transfer != scalar(record,"transfer_sequence") || index >= 3 ||
+      record.value("completion","") != "Ok(true)" || !record.value("marker_valid",false) ||
+      !record.contains("source_rgba") || !record.contains("sample_rgba") || record.at("source_rgba") != record.at("sample_rgba")) {
+   reject("completed compatibility copy changed an observable texture texel or lost probe custody"); return;
+  }
+  const std::array positions{
+   std::pair{std::min(sample.width,state.browser_width-1),sample.height-1},
+   std::pair{sample.width-1,std::min(sample.height,state.browser_height-1)},
+   std::pair{state.browser_width-1,state.browser_height-1}};
+  if ((sample.padding_samples & (1U << index)) || positions.at(index) != std::pair{scalar(record,"x",UINT64_MAX),scalar(record,"y",UINT64_MAX)})
+   reject("padding observation repeated or missed its active edge or allocation corner");
+  sample.padding_samples |= 1U << index;
+  return;
+ }
  if (event == "firefox.workspace.frame_forwarded" || event == "firefox.workspace.frame_dispatched" || event == "firefox.workspace.copy_completed" || event == "firefox.workspace.read_settled") {
   const auto publication = scalar(record, "presentation_revision");
   const ReceiverReceipt observed{
@@ -614,13 +665,62 @@ auto SurfaceAudit::browser(const nlohmann::json& record) -> void {
    if (receipt.stage != 0U || observed.transfer == 0U || source == sources.end() || !source->second.browser.live() || source->second.arena != id || observed.width > source->second.browser_width ||
        observed.direct_sampling != source->second.browser_direct_sampling || observed.height > source->second.browser_height || !valid_transfer_timeline(record, observed.transfer))
     reject("Firefox forwarding lacks its exact admitted source transfer");
+   if (!failure.empty()) return;
    receipt = observed;
    receipt.stage = 1U;
+   receipt.copy_width = scalar(record,"copy_width",UINT64_MAX);
+   receipt.copy_height = scalar(record,"copy_height",UINT64_MAX);
+   receipt.pixel_probe = record.value("pixel_probe", false);
+   if (scalar(record,"copy_layer",UINT64_MAX) != (observed.direct_sampling ? 0U : observed.slot) || textual(record,"command_buffer").empty())
+    reject("forwarded receipt did not identify its submitted command and physical layer");
+   receipt.command_buffer = textual(record,"command_buffer");
+   receipt.command_buffers = source->second.command_buffers;
+   receipt.recordings = source->second.copy_recordings;
+   if (require_command_trace || receipt.command_buffers) {
+    if (!receipt.command_buffers) reject("submitted workspace image lacks its physical command allocation");
+    if (!observed.direct_sampling) {
+     const auto command = source->second.commands.find(textual(record,"command_buffer"));
+     if (command == source->second.commands.end() || command->second.layer != observed.slot || command->second.probe != receipt.pixel_probe ||
+         command->second.width != receipt.copy_width || command->second.height != receipt.copy_height)
+      reject("submitted copy differs from its recorded Vulkan command");
+     else {
+      command->second.last_release = scalar(record,"timeline_release");
+      receipt.command_submissions = ++command->second.submissions;
+      receipt.command_recordings = command->second.recordings;
+     }
+    }
+   }
+   if (observed.direct_sampling) {
+    if (receipt.copy_width || receipt.copy_height) reject("direct image submitted a compatibility copy");
+   } else {
+    auto& previous = state.copied_padding.at(observed.slot);
+    const auto generation = scalar(record,"padding_generation");
+    canvas_copy_coverage.admitted_copy = true;
+    receipt.padding_generation = generation;
+    const bool same_padding = generation && previous.source == observed.source && previous.generation == generation && previous.width == observed.width && previous.height == observed.height;
+    const bool full = receipt.copy_width == state.browser_width && receipt.copy_height == state.browser_height;
+    const bool active = receipt.copy_width == observed.width && receipt.copy_height == observed.height;
+    const bool fallback = receipt.full_fallback = record.value("full_fallback",false);
+    if ((!full && !(active && same_padding)) || (same_padding && !active && !fallback) || (fallback && !(same_padding && full && !active)))
+     reject("submitted copy extent disagrees with the physical layer's padding or fallback");
+    if (full) {
+     previous = {.source = observed.source, .command = {}, .generation = generation, .seed = publication, .width = observed.width, .height = observed.height};
+    } else if (active && same_padding) {
+     receipt.seed_publication = previous.seed;
+     if (receipt.command_recordings && previous.command == receipt.command_buffer && previous.recording == receipt.command_recordings)
+      receipt.previous_copy = previous.partial;
+     previous.command = receipt.command_buffer;
+     previous.partial = publication;
+     previous.recording = receipt.command_recordings;
+    }
+    receipt.active_commands_allocated = source->second.active_commands != 0;
+    receipt.probe_commands_allocated = source->second.probe_commands != 0;
+   }
   } else {
    const unsigned required = event == "firefox.workspace.frame_dispatched" ? 1U : 2U;
    if (receipt.release_only || receipt.stage != required || receipt.layer != observed.layer || receipt.slot != observed.slot || receipt.session != observed.session ||
        receipt.frame != observed.frame || receipt.width != observed.width || receipt.height != observed.height || receipt.source != observed.source || receipt.transfer != observed.transfer ||
-       receipt.direct_sampling != observed.direct_sampling || (event == "firefox.workspace.copy_completed" && receipt.direct_sampling) ||
+       receipt.direct_sampling != observed.direct_sampling || (event == "firefox.workspace.copy_completed" && (receipt.direct_sampling || (receipt.pixel_probe && receipt.padding_samples != 7U))) ||
        (event == "firefox.workspace.read_settled" && !receipt.direct_sampling))
     reject("receiver dispatch or copy completion is missing, duplicate, reordered, or mismatched");
    else
@@ -957,6 +1057,59 @@ std::uint64_t SurfaceAudit::pin_submitted_draw(std::string_view control) {
  if (found == draws.rend() || !found->submitted) return 0;
  found->pinned = true;
  return found->identity;
+}
+nlohmann::json SurfaceAudit::submitted_image_work(const nlohmann::json& product) {
+ const auto arena = surfaces.find(textual(product,"arena"));
+ if (arena == surfaces.end() || !product.value("fd_verified",false)) return nullptr;
+ const auto publication = scalar(product,"publication");
+ restore_publication(arena->second,publication,0);
+ const auto found = arena->second.receipts.find(publication);
+ if (found == arena->second.receipts.end()) return nullptr;
+ const auto& sample = found->second;
+ if (sample.release_only || sample.stage < 2 || sample.source != textual(product,"backing") ||
+     sample.session != scalar(product,"kind") || sample.frame != scalar(product,"source") || sample.layer != 0 ||
+     sample.slot != scalar(product,"slot",UINT64_MAX)) return nullptr;
+ return {{"direct_sampling",sample.direct_sampling},{"copy_width",sample.copy_width},{"copy_height",sample.copy_height},
+         {"content_width",sample.width},{"content_height",sample.height},{"capacity_width",arena->second.browser_width},
+         {"capacity_height",arena->second.browser_height},{"pixel_probe",sample.pixel_probe},{"command_buffer",sample.command_buffer},
+         {"padding_samples_verified",!sample.direct_sampling && sample.pixel_probe && sample.stage >= 3 && sample.padding_samples == 7U},
+         {"padding_generation",sample.padding_generation},{"seed",sample.seed_publication},{"previous_copy",sample.previous_copy},{"active_commands_allocated",sample.active_commands_allocated},{"probe_commands_allocated",sample.probe_commands_allocated},{"copied_texels",sample.copy_width * sample.copy_height},{"full_fallback",sample.full_fallback},
+         {"command_buffers",sample.command_buffers},{"recordings",sample.recordings},{"command_recordings",sample.command_recordings},
+         {"command_submissions",sample.command_submissions},{"transfer_sequence",sample.transfer}};
+}
+nlohmann::json SurfaceAudit::observe_canvas_copies(const nlohmann::json& frames, bool probed, std::uint64_t evicted) {
+ auto& coverage = canvas_copy_coverage;
+ coverage.evicted += evicted;
+ std::map<std::pair<std::string,std::uint64_t>,const nlohmann::json*> drawn;
+ for (const auto& frame : frames) {
+  if (frame.at("canvas_image_draws") == 0) continue;
+  const auto work = submitted_image_work(frame.at("product"));
+  if (work.is_null()) { ++coverage.unjoined; continue; }
+  if (work.at("direct_sampling") == true) { ++coverage.direct; continue; }
+  ++coverage.copies;
+  if (work.at("padding_generation") != 0) ++coverage.bounded;
+  if (work.at("full_fallback") == true) ++coverage.fallback;
+  if (!work.at(probed ? "probe_commands_allocated" : "active_commands_allocated").get<bool>()) {
+   ++coverage.missing_commands;
+   continue;
+  }
+  if (work.at("seed") == 0 || work.at("pixel_probe") != probed) continue;
+  ++coverage.partial;
+  if (probed && work.at("padding_samples_verified") != true) continue;
+  const auto& product = frame.at("product");
+  const auto arena = product.at("arena").get<std::string>();
+  const auto prior = drawn.find({arena,work.at("previous_copy").get<std::uint64_t>()});
+  if (prior != drawn.end() && coverage.warmed.is_null())
+   coverage.warmed = {{"first_canvas",*prior->second},{"first_physical",submitted_image_work(prior->second->at("product"))},{"physical",work},{"canvas",frame}};
+  drawn.emplace(std::pair{arena,scalar(product,"publication")},&frame);
+ }
+ const char* outcome = !coverage.warmed.is_null() ? "verified" :
+                       coverage.copies && coverage.missing_commands == coverage.copies ? "command_resources_unavailable" :
+                       coverage.admitted_copy ? "missing_warmed_copy" :
+                       coverage.direct ? "copy_route_unavailable" : "missing_submitted_route";
+ return {{"outcome",outcome},{"probe_requested",probed},{"direct",coverage.direct},{"copies",coverage.copies},{"bounded",coverage.bounded},
+         {"partial",coverage.partial},{"full_fallback",coverage.fallback},{"without_requested_commands",coverage.missing_commands},
+         {"unjoined",coverage.unjoined},{"evicted",coverage.evicted},{"warmed",coverage.warmed}};
 }
 auto SurfaceAudit::settled_image(const nlohmann::json& graphics) const -> bool {
  const auto arena = surfaces.find(textual(graphics, "surface"));

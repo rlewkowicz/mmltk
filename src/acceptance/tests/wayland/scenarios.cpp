@@ -10,7 +10,9 @@
 #include "performance_audit.h"
 namespace mmltk::acceptance::wayland {
 void workspace_wayland_retained() {
- WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, "retained"};
+ const bool prefer_copy = GENERATE(false, true);
+ CAPTURE(prefer_copy);
+ WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, "retained", true, false, true, {}, true, nullptr, {}, prefer_copy};
  session.RunScenario("square", false, false, true);
  session.RunScenario("", false);
  session.RunScenario("wide", false);
@@ -30,7 +32,7 @@ void workspace_wayland_workflows() {
   const auto dma_rate = profile == "live-screen-dma" ? GENERATE(SourceRate{60000, 1001}, SourceRate{120, 1}) : SourceRate{};
   CAPTURE(dma_rate.numerator, dma_rate.denominator);
   const auto run = [&](SourceRate rate) {
-   WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, profile, true, profile == "live-screen", true, {}, false, nullptr, rate};
+   WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, profile, true, profile == "live-screen", true, {}, false, nullptr, rate, profile == "workflows"};
    session.RunScenario(profile == "keypoints" || profile == "scratch" || profile.starts_with("live-screen") ? profile : "workflows", true);
   };
   if (profile == "live-screen") {

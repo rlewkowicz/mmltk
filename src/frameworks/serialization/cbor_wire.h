@@ -342,7 +342,7 @@ public:
   auto result = project();
   if (result && field_refused_) {
    field_refused_ = false;
-   return decltype(result)(std::unexpected(EncodeError{.code = ErrorCode::LimitExceeded}));
+   return decltype(result)(std::unexpected(EncodeError{.code = ErrorCode::LimitExceeded, .offset = 0U, .path = {}}));
   }
   return result;
  }

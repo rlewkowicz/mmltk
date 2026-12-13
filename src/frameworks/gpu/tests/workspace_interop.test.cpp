@@ -138,6 +138,20 @@ TEST_CASE("Safe workspace rejection releases candidates and permits a fresh admi
  retry.reset();
  CHECK(runtime.Retire().safe_to_destroy);
 }
+TEST_CASE("Workspace admission settles an unsuccessful capacity clear before releasing its import", "[gpu][workspace][copy]") {
+ using test_support::ImageWorkspaceTestAccess;
+ const auto boundary = GENERATE(FakeImageBackend::FailurePoint::Clear, FakeImageBackend::FailurePoint::SynchronizeStream);
+ const auto backend = test_support::ResetImageBackend();
+ auto rejected = ImageWorkspaceTestAccess::Create(backend, ImageWorkspaceTestAccess::Layout(0));
+ backend->FailAfter(boundary);
+ CHECK_THROWS(rejected->Admit(rejected->identity(), rejected->layout().device_incarnation));
+ CHECK_FALSE(rejected->admitted());
+ CHECK_FALSE(rejected->ReserveWrite());
+ CHECK(test_support::ImportedImageBufferTestAccess::unmaps == 1U);
+ auto replacement = ImageWorkspaceTestAccess::CreateAdmitted(backend, ImageWorkspaceTestAccess::Layout(0));
+ CHECK(replacement->admitted());
+ CHECK(replacement->identity() != rejected->identity());
+}
 struct WorkspaceRuntimeFixture final {
  std::shared_ptr<FakeImageBackend> backend = std::make_shared<FakeImageBackend>();
  DeviceContext display{0, backend};
@@ -166,6 +180,10 @@ public:
   ::munmap(signal_, sizeof(ImageWorkspaceAccessSignal));
  }
  std::uint64_t Access() const { return std::atomic_ref{signal_->access}.load(std::memory_order_acquire); }
+ auto Padding() const {
+  REQUIRE((Access() & kWorkspaceAccessMask) == kWorkspaceAccessReading);
+  return std::tuple{signal_->padding_generation, signal_->bounded_width, signal_->bounded_height};
+ }
  bool Acquire(std::uint64_t access, std::uint64_t generation) {
   if ((access & kWorkspaceAccessMask) != kWorkspaceAccessAvailable || (access & kWorkspaceAccessRevoked) != 0U || std::atomic_ref{signal_->generation}.load(std::memory_order_relaxed) != generation)
    return false;
@@ -195,6 +213,63 @@ private:
  std::shared_ptr<ImageWorkspace> workspace_;
  ImageWorkspaceAccessSignal* signal_ = nullptr;
 };
+TEST_CASE("Acquired display padding follows every physical write including unoffered and failed finalizations", "[gpu][workspace][copy]") {
+ using test_support::ImageWorkspaceTestAccess;
+ auto backend = test_support::ResetImageBackend();
+ SystemImageRuntime product({.device = 0, .backend = backend, .output_layout = ImageProductLayout::CleanAndSemantic});
+ auto workspace = ImageWorkspaceTestAccess::CreateAdmitted(backend, ImageWorkspaceTestAccess::Layout(0));
+ CHECK(backend->plane_clears == 1U);
+ WorkspaceAccessPeer peer{workspace};
+ const auto capacity = workspace->plane(4U, 3U);
+ const auto pixel = [&](unsigned x, unsigned y) {
+  return *(reinterpret_cast<const std::uint8_t*>(capacity.data) + y * capacity.descriptor.pitch_bytes + 4U * x);
+ };
+ CHECK(pixel(3, 2) == 0);
+ const auto write = [&](unsigned w, unsigned h, std::uint8_t color, bool bounded = true, bool fail = false) {
+  product.Publish(w, h, [](auto, auto, auto) {});
+  workspace->Finalize(product.Borrow(), {}, [&](auto, auto, auto dst, auto& coverage, auto) {
+   for (unsigned y = 0; y < dst.descriptor.height; ++y)
+    std::memset(reinterpret_cast<std::byte*>(dst.data) + y * dst.descriptor.pitch_bytes, color, bounded ? dst.descriptor.row_bytes() : dst.descriptor.pitch_bytes);
+   coverage.writes_within_extent = bounded;
+   if (fail) throw std::runtime_error("failed after pixel write");
+  });
+ };
+ const auto observe = [&](unsigned w, unsigned h) {
+  REQUIRE(peer.Acquire(peer.Access(), workspace->revision()));
+  const auto [generation, width, height] = peer.Padding();
+  CHECK(width == w);
+  CHECK(height == h);
+  peer.Release();
+  return generation;
+ };
+ write(4, 3, 10);
+ const auto full = observe(4, 3);
+ write(1, 1, 20);
+ const auto small = observe(1, 1);
+ REQUIRE(small > full);
+ CHECK(pixel(0, 0) == 20);
+ CHECK(pixel(1, 0) == 10);
+ CHECK(pixel(3, 2) == 10);
+ write(1, 1, 30);
+ CHECK(observe(1, 1) == small);
+ write(3, 2, 40);  // Native completed this write without offering it.
+ write(1, 1, 50);
+ const auto after_growth = observe(1, 1);
+ CHECK(after_growth > small);
+ CHECK(pixel(2, 1) == 40);
+ CHECK(pixel(3, 2) == 10);
+ CHECK_THROWS(write(4, 3, 60, true, true));
+ write(1, 1, 70);
+ CHECK(observe(1, 1) > after_growth);
+ CHECK(pixel(3, 2) == 60);
+ write(1, 1, 80, false);
+ CHECK(observe(0, 0) == 0);
+ CHECK(pixel(3, 0) == 80);
+ write(2, 2, 90);
+ CHECK(observe(2, 2) > after_growth);
+ CHECK(pixel(3, 0) == 80);
+ CHECK(pixel(1, 1) == 90);
+}
 TEST_CASE("Shared display custody detaches raw aliases and never overwrites an unread offer", "[gpu][workspace][display]") {
  WorkspaceRuntimeFixture fixture;
  auto [workspace, product] = fixture.PublishWorkspace(0);
@@ -216,6 +291,7 @@ TEST_CASE("Shared display custody detaches raw aliases and never overwrites an u
  CHECK(workspace->revision() == offered_revision);
  CHECK(workspace->product_owner() == 0U);
  REQUIRE(peer.Acquire(peer.Access(), offered_revision));
+ CHECK(std::get<0>(peer.Padding()) == 0U);
  CHECK_FALSE(workspace->ReserveWrite());
  peer.Release();
  REQUIRE(workspace->ReserveDisplayWrite());
@@ -1170,7 +1246,8 @@ TEST_CASE("Cross-device display damage copies cropped planes and matches complet
   target.data = reinterpret_cast<CUdeviceptr>(reference.data());
   target.descriptor.width = width;
   target.descriptor.height = height;
-  finalizer(complete.plane(0U).plane(), semantic ? complete.plane(1U).plane() : ImagePlaneView{}, target, {}, 0U);
+  ImageWorkspaceFinalizeCoverage complete_image{};
+  finalizer(complete.plane(0U).plane(), semantic ? complete.plane(1U).plane() : ImagePlaneView{}, target, complete_image, 0U);
   // Model the unchanged browser delivery boundary: direct reads use the
   // completed source; capability delivery copies its entire retained capacity.
   std::vector<std::uint8_t> sampled;
@@ -1494,12 +1571,13 @@ TEST_CASE("Late workspace admission preserves raw storage then aliases the next 
  REQUIRE(workspace->QueueAllocation(std::move(transferred)));
  workspace->Admit(workspace->identity(), layout.device_incarnation);
  allocation.reset();  // Native backing remains valid after all Vulkan owners retire.
- const auto check_pixels = [](ImagePlaneView plane, DeviceContext context) {
+ const auto check_pixels = [](ImagePlaneView plane, DeviceContext context, std::byte expected = std::byte{37U}) {
   context.Bind();
   std::vector<std::byte> pixels(plane.descriptor.row_bytes() * plane.descriptor.height);
   mmltk::frameworks::gpu::test_support::read_plane(plane, std::as_writable_bytes(std::span(pixels)));
-  CHECK(std::ranges::all_of(pixels, [](auto byte) { return byte == std::byte{37U}; }));
+  CHECK(std::ranges::all_of(pixels, [expected](auto byte) { return byte == expected; }));
  };
+ check_pixels(workspace->plane(layout.width, layout.height), display, std::byte{});
  const auto prepare = [&](const std::shared_ptr<ImageWorkspace>& target) {
   if (!runtime.PrepareDisplay(runtime.OutputFacts().revision, target)) {
    const auto settled = target->Settle();

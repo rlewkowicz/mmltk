@@ -428,6 +428,9 @@ void ImageStream::Synchronize() {
  const auto settled = Settle();
  if (!settled.completion_reached || settled.failure) ThrowExecutionFailure(settled);
 }
+void ImageStream::ClearPlane(const ImagePlaneView& plane) {
+ context_.state_->backend->ClearPlane(context_.state_->owned.handle, stream_, plane);
+}
 ImageCopyBackend::StreamSettlement ImageStream::Settle() noexcept {
  auto settled = context_.state_->backend->SettleStream(context_.state_->owned.handle, stream_);
  if (notification_ && notification_->armed) {
@@ -822,6 +825,9 @@ struct ImageProductBuffer::State final {
   if (unsettled_source_) throw std::runtime_error("image product retains an unsettled source");
   if (generation_sequence_ == std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("image product generation exhausted");
   if (!ReservePhysicalWork()) throw std::runtime_error("image product workspace is acquired");
+  // Raw producer callbacks receive the allocation and pitch. Their writes
+  // need not preserve any previously copied texel outside the logical image.
+  if (raw_workspace_) raw_workspace_->InvalidatePadding();
   if (workspace_) {
    workspace_->InvalidateWrite();
    if (workspace_reserved_ != workspace_) workspace_reserved_->InvalidateWrite();

@@ -41,6 +41,11 @@ struct alignas(64) ImageWorkspaceAccessSignal final {
  // retirement. Revocation forbids another browser read of this token;
  // reserving a subsequent native write clears it and advances the epoch.
  std::uint64_t terminal_read_complete = 0U;
+ // An acquired reader may preserve padding from this physical allocation
+ // across bounded writes of exactly this extent. Zero requires a full copy.
+ std::uint64_t padding_generation = 0U;
+ std::uint32_t bounded_width = 0U;
+ std::uint32_t bounded_height = 0U;
 };
 static_assert(sizeof(ImageWorkspaceAccessSignal) == 64U);
 static_assert(std::atomic_ref<std::uint64_t>::is_always_lock_free);
@@ -73,12 +78,17 @@ struct ImageWorkspaceContent final {
  constexpr bool operator==(const ImageWorkspaceContent&) const noexcept = default;
  [[nodiscard]] constexpr bool valid() const noexcept { return owner != 0U && revision != 0U; }
 };
-struct ImageWorkspaceCoverage final {
+struct ImageWorkspaceCoverage {
  // Partial coverage belongs to this exact physical allocation's contents.
  std::uint64_t allocation_identity = 0U;
  std::span<const ImageWorkspaceRegion> regions{};
  bool full_image = true;
  ImageWorkspaceContent baseline{};
+};
+struct ImageWorkspaceFinalizeCoverage final : ImageWorkspaceCoverage {
+ // Output set by the finalizer only after it submits all its writes. An
+ // unannotated callback may write anywhere in the allocation.
+ bool writes_within_extent = false;
 };
 // Bounded raw-allocation history lets either physical display allocation
 // accumulate all changes since its own completed content. An unknown baseline,
@@ -109,7 +119,7 @@ private:
  ImageWorkspaceContent newest_{};
  Regions accumulated_{};
 };
-using ImageWorkspaceFinalize = std::function<void(ImagePlaneView clean, ImagePlaneView semantic, ImagePlaneView destination, ImageWorkspaceCoverage, std::uintptr_t stream)>;
+using ImageWorkspaceFinalize = std::function<void(ImagePlaneView clean, ImagePlaneView semantic, ImagePlaneView destination, ImageWorkspaceFinalizeCoverage&, std::uintptr_t stream)>;
 // One physical Vulkan opaque-FD allocation, producer-context mappings, and
 // display-device transfer storage when the producer resides on another GPU.
 // Admission precedes writes; raw products and browser imports have their own
@@ -231,6 +241,7 @@ private:
  [[nodiscard]] ImagePlaneView ProducerPlane(const DeviceContext&, std::uint32_t width, std::uint32_t height);
  [[nodiscard]] ImagePlaneView ProducerPlaneLocked(const DeviceContext&, std::uint32_t width, std::uint32_t height);
  void SetAvailabilitySink(std::shared_ptr<const std::function<void()>>) noexcept;
+ void InvalidatePadding() noexcept;
  friend class ImageProductBuffer;
  friend class BorrowedImageWorkspace;
  friend class ImageStream;

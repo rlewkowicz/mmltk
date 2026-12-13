@@ -206,6 +206,12 @@ struct ImageWorkspace::State final {
   revision = 0U;
   std::atomic_ref{access_signal->generation}.store(0U, std::memory_order_relaxed);
  }
+ void InvalidatePadding() noexcept {
+  if (layout.direct_sampling) return;
+  access_signal->padding_generation = 0U;
+  access_signal->bounded_width = 0U;
+  access_signal->bounded_height = 0U;
+ }
  bool ReservePhysicalWrite() {
   auto gate = std::atomic_ref{access_signal->access};
   auto expected = gate.load(std::memory_order_acquire);
@@ -280,6 +286,7 @@ struct ImageWorkspace::State final {
  void FinishPending(const ImageStreamSettlement& settled, bool publish) noexcept {
   if (!pending_source) return;
   if (!settled.completion_reached) {
+   InvalidatePadding();
    pending_source->Quarantine();
    owner->Failed(settled.failure ? settled.failure : workspace_release_failure("workspace completion was not established"));
    return;
@@ -292,6 +299,7 @@ struct ImageWorkspace::State final {
    revision = content.revision;
    std::atomic_ref{access_signal->generation}.store(content.revision, std::memory_order_relaxed);
   } else {
+   InvalidatePadding();
    content = {};
    content_valid = false;
    revision = 0U;
@@ -440,7 +448,13 @@ mmltk::common::io::ScopedFd ImageWorkspace::ExportAccessDescriptor() const {
 }
 ImagePlaneView ImageWorkspace::ProducerPlane(const DeviceContext& context, std::uint32_t width, std::uint32_t height) {
  std::scoped_lock lock(state_->access);
+ state_->InvalidatePadding();
  return ProducerPlaneLocked(context, width, height);
+}
+void ImageWorkspace::InvalidatePadding() noexcept {
+ if (layout().direct_sampling) return;
+ std::scoped_lock lock(state_->access);
+ state_->InvalidatePadding();
 }
 ImagePlaneView ImageWorkspace::ProducerPlaneLocked(const DeviceContext& context, std::uint32_t width, std::uint32_t height) {
  auto result = plane(width, height);
@@ -594,14 +608,29 @@ void ImageWorkspace::Admit(std::uint64_t allocation_identity, std::uint64_t devi
  if (state_->owner->failure_) std::rethrow_exception(state_->owner->failure_);
  if (state_->owner->closed_ || state_->withdrawn.load(std::memory_order_acquire)) throw std::runtime_error("workspace owner is retired");
  if (allocation_identity != identity() || device_incarnation != layout().device_incarnation || state_->admitted) throw std::invalid_argument("workspace admission identity mismatch or duplicate");
+ bool initializing_pixels = false;
  try {
   state_->context->Bind();
   state_->operations.initialize(*state_->allocation, *state_->context, layout(), std::move(state_->pending_memory), identity());
+  // Both direct and copied WebGPU views expose every capacity texel. Initialize
+  // once, before producers receive an alias; pitched byte padding is not a texel.
+  initializing_pixels = true;
+  state_->stream->ClearPlane({state_->allocation->data(), {ImagePlaneKind::Clean, ImageFormat::Rgba8, layout().width, layout().height, layout().pitch_bytes}});
+  state_->stream->Synchronize();
   state_->admitted = true;
  } catch (...) {
   auto failure = std::current_exception();
-  const auto released = state_->operations.release(*state_->allocation);
   state_->withdrawn.store(true, std::memory_order_release);
+  if (initializing_pixels) {
+   const auto settled = state_->stream->Settle();
+   failure = combine_image_failures(failure, settled.failure);
+   if (!settled.completion_reached) {
+    owner_lock.unlock();
+    state_->owner->Failed(failure);
+    std::rethrow_exception(failure);
+   }
+  }
+  const auto released = state_->operations.release(*state_->allocation);
   owner_lock.unlock();
   lock.unlock();
   if (released != cudaSuccess || state_->allocation->release_failure() != cudaSuccess) {
@@ -664,10 +693,20 @@ void ImageWorkspace::Finalize(BorrowedImageProductReadView source, ImageWorkspac
   coverage.full_image = true;
  if (!state_->write_reserved && !state_->ReservePhysicalWrite()) throw std::runtime_error("workspace physical generation is acquired");
  state_->InvalidateContent();
+ const auto& descriptor = clean.descriptor;
+ auto* signal = state_->access_signal;
+ std::uint64_t padding = 0U;
+ if (!layout().direct_sampling) {
+  // Suspend the old proof before any operation can touch this allocation.
+  // Matching bounded work may restore it only under this exclusive write.
+  if (signal->bounded_width == descriptor.width && signal->bounded_height == descriptor.height) padding = signal->padding_generation;
+  state_->InvalidatePadding();
+ }
  ImageStream* execution = &*state_->stream;
  std::uintptr_t completion = state_->completion;
  try {
   auto destination = plane(clean.descriptor.width, clean.descriptor.height);
+  bool bounded_transfer = false;
   const bool aliases_destination = source.plane_count() == 1U && clean.allocation.identity == identity();
   if (source.plane(0U).device() == layout().device) {
    const auto context = source.plane(0U).context();
@@ -687,12 +726,24 @@ void ImageWorkspace::Finalize(BorrowedImageProductReadView source, ImageWorkspac
     transfer = std::move(storage);
    }
    source = transfer->CopyDisplayFrom(*execution, std::move(source), coverage);
+   bounded_transfer = index == 0U;
    state_->context->Bind();
   }
   const auto input = source.plane(0U).plane();
+  ImageWorkspaceFinalizeCoverage finalization{coverage};
   if (!aliases_destination && input.data != destination.data) {
    if (!finalize) throw std::invalid_argument("workspace finalization policy is unavailable");
-   finalize(input, source.plane_count() == 2U ? source.plane(1U).plane() : ImagePlaneView{}, destination, coverage, execution->native_handle());
+   finalize(input, source.plane_count() == 2U ? source.plane(1U).plane() : ImagePlaneView{}, destination, finalization, execution->native_handle());
+  } else {
+   // CopyDisplayFrom writes bounded 2D descriptors. An aliased raw writer
+   // can use the complete pitched allocation.
+   finalization.writes_within_extent = bounded_transfer;
+  }
+  if (!layout().direct_sampling && finalization.writes_within_extent) {
+   const auto gate = std::atomic_ref{signal->access}.load(std::memory_order_relaxed);
+   signal->padding_generation = padding ? padding : (gate & ~(kWorkspaceAccessMask | kWorkspaceAccessRevoked));
+   signal->bounded_width = descriptor.width;
+   signal->bounded_height = descriptor.height;
   }
   state_->pending_source.emplace(std::move(source));
   state_->pending_execution = execution;
@@ -708,6 +759,7 @@ void ImageWorkspace::Finalize(BorrowedImageProductReadView source, ImageWorkspac
   state_->completed_event = completion;
  } catch (...) {
   const auto failure = std::current_exception();
+  state_->InvalidatePadding();
   state_->content = {};
   state_->width = state_->height = 0U;
   const auto settled = execution->Settle();

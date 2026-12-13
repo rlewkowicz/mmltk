@@ -190,7 +190,7 @@ public:
  BrowserHostProcess(const std::filesystem::path& executable, const std::filesystem::path& diagnostics, const std::filesystem::path& runtime_log, const std::filesystem::path& firefox_log,
   const std::filesystem::path& working_directory, const TerminationMode termination, const mmltk::backend::data::testsupport::FixtureSpec& fixture, const std::filesystem::path& compiled_directory,
   const std::string& viewer_scenario, const bool logging = true, const bool high_dpi = false, const bool h2d = true, const bool pixel_probes = false, const std::string& probe_failure = {},
-  const mmltk::backend::data::testsupport::FixtureSpec* square_fixture = nullptr, const std::string& private_bus = {}) {
+  const mmltk::backend::data::testsupport::FixtureSpec* square_fixture = nullptr, const std::string& private_bus = {}, bool prefer_copy = false) {
   std::array<int, 2U> control_pipe{};
   if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, control_pipe.data()) != 0) throw std::runtime_error("failed to create Explore acceptance control channel");
   ScopedFd control_read{control_pipe[0]};
@@ -217,7 +217,7 @@ public:
     *existing = std::move(entry);
   };
   if (!private_bus.empty()) configure("DBUS_SESSION_BUS_ADDRESS", private_bus.c_str());
-  if (viewer_scenario == "performance" || viewer_scenario == "live-screen" || viewer_scenario == "live-screen-masks" || viewer_scenario == "workflows" || viewer_scenario == "status-clipboard") {
+  if (viewer_scenario == "retained" || viewer_scenario == "performance" || viewer_scenario == "live-screen" || viewer_scenario == "live-screen-masks" || viewer_scenario == "workflows" || viewer_scenario == "status-clipboard") {
    ScopedFd reservation{::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)};
    sockaddr_in address{.sin_family = AF_INET, .sin_port = 0, .sin_addr = {.s_addr = htonl(INADDR_LOOPBACK)}, .sin_zero = {}};
    socklen_t size = sizeof(address);
@@ -249,6 +249,8 @@ public:
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_DPI", high_dpi ? "1.5" : "1");
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_VIEWER_SCENARIO", viewer_scenario.c_str());
   configure("MMLTK_GUI_PIXEL_TRACE", logging && pixel_probes ? "1" : "0");
+  prefer_copy_ = prefer_copy || !probe_failure.empty();
+  configure("MMLTK_RUN_WORKSPACE_WAYLAND_PREFER_COPY", prefer_copy_ ? "1" : nullptr);
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_PROBE_FAILURE", probe_failure.c_str());
   if (viewer_scenario == "workflows-oom") configure("MMLTK_TEST_CANVAS_OOM_WIDTH", "1234");
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_PIXEL_FIXTURE", fixture.pixel_evidence && (viewer_scenario == "retained" || viewer_scenario == "dpi") ? "1" : "0");
@@ -300,6 +302,7 @@ public:
  [[nodiscard]] int pidfd() const noexcept { return pidfd_.get(); }
  [[nodiscard]] pid_t pid() const noexcept { return child_; }
  [[nodiscard]] bool active() const noexcept { return child_ > 0 && pidfd_.get() >= 0; }
+ [[nodiscard]] bool prefers_copy() const noexcept { return prefer_copy_; }
  [[nodiscard]] unsigned inspector_port() const noexcept { return inspector_port_; }
  nlohmann::json Inspect(std::vector<std::string> arguments, bool awaiting_start = false, bool report_failure = false) const {
   namespace child = mmltk::frameworks::process;
@@ -468,6 +471,7 @@ public:
 
 private:
  bool performance_observer_{};
+ bool prefer_copy_{};
  unsigned inspector_port_{};
  std::filesystem::path inspector_log_;
  [[nodiscard]] pid_t browser_peer(const std::string_view stage) const {
@@ -562,51 +566,105 @@ public:
   for (const auto& [kind,control]:sources)
    expected_.push_back({{"kind",std::to_string(controller::presentation_source_session(kind))},{"control",control}});
  }
- void Start(const BrowserHostProcess& process,const std::filesystem::path& directory) {
-  if (active_ || expected_.empty()) return;
+ void Start(const BrowserHostProcess& process,const std::filesystem::path& directory,bool collect_copies) {
+  collect_copies_ = collect_copies;
+  if (active_ || (expected_.empty() && !collect_copies_)) return;
   // The inspector serializes inputs; the packaged integration page owns every
   // callback and restored descriptor between this request and Finish.
   const auto setup = inspect_script(process, directory / "withheld-source-offers.js",
-   "return window.mmltkIntegrationWithheld('start'," + nlohmann::json(expected_.dump()).dump() + ");");
-  REQUIRE(setup==true);
+   "return window.mmltkIntegrationWithheld('start'," + nlohmann::json(expected_.dump()).dump() + "," + (collect_copies_ ? "true" : "false") + ");",true);
+  if (auto failure = PerformanceAudit::inspector_failure(setup)) throw *failure;
+  if (setup != true) throw WorkloadIssue{WorkloadIssueKind::inspection_failure,"Invalid workspace observer start reply",setup};
   active_=true;
  }
- void Finish(const BrowserHostProcess& process,const std::filesystem::path& directory) {
-  if (expected_.empty()) return;
+ void Finish(const BrowserHostProcess& process,const std::filesystem::path& directory, SurfaceAudit& surfaces, const std::filesystem::path& log,
+  bool probed, bool require_warmed, auto&& drain) {
+  if (expected_.empty() && !collect_copies_ && !require_warmed) return;
   REQUIRE(active_);
-  const auto progress = inspect_script(process, directory / "withheld-source-progress.js", "return window.mmltkIntegrationWithheld('read');");
-  auto result = inspect_script(process, directory / "withheld-source-results.js", "return window.mmltkIntegrationWithheld('finish');");
-  INFO(result.dump());
-  REQUIRE(progress.at("completed") == expected_.size());
-  REQUIRE_FALSE(PerformanceAudit::inspector_failure(result));
-  REQUIRE(result.at("overflow")==false);
-  PerformanceAudit::finish_workspace_encoder(result,result.at("device_pixel_ratio").get<double>(),{});
-  REQUIRE(result.at("frames").size()==expected_.size());
-  if(std::ranges::any_of(expected_,[](const auto& entry){return entry.at("control")=="explore.gallery.workspace";})) {
-   const auto& closure=result.at("withdrawal");
-   CHECK(std::stoull(closure.at("fd").at("through").get<std::string>()) >= std::stoull(closure.at("prior").at("source").get<std::string>()));
-   CHECK(closure.at("prior").at("kind")==closure.at("fd").at("source"));
-   CHECK(closure.at("retirement").at("arena")==closure.at("prior").at("arena"));
-   CHECK(closure.at("retirement").at("after")>=closure.at("fd").at("after"));
-   CHECK(closure.at("empty").at("submitted_at")>=closure.at("fd").at("after"));
-   CHECK(closure.at("empty").at("submission")>0);
-  }
-  std::set<std::size_t> checked;
-  for(const auto& frame:result.at("frames")) {
-   const auto index=frame.at("expected_index").get<std::size_t>();
-   REQUIRE(index<expected_.size());
-   CHECK(checked.insert(index).second);
-   CHECK(frame.at("canvas_image_draws")>0);
-   CHECK(frame.at("withheld_at")<=frame.at("offered_at"));
-   CHECK(frame.at("offered_at")<=frame.at("submitted_at"));
-   CHECK(frame.at("product").at("fd_verified")==true);
-   CHECK(frame.at("product").at("kind")==expected_.at(index).at("kind"));
-   if(expected_.at(index).at("control")!="") CHECK(frame.at("product").at("control")==expected_.at(index).at("control"));
+  const auto progress = inspect_script(process, directory / "withheld-source-progress.js", "return window.mmltkIntegrationWithheld('read');",true);
+  const auto reply = inspect_script(process, directory / "withheld-source-results.js", "return window.mmltkIntegrationWithheld('finish');",true);
+  active_ = false;
+  if (auto failure = WorkloadIssue::prefer(PerformanceAudit::inspector_failure(progress),PerformanceAudit::inspector_failure(reply))) throw *failure;
+  const auto natural = [](const auto& value) { return value.is_number_integer() && value >= 0; };
+  const auto time = [](const nlohmann::json& value) { return value.is_number() && std::isfinite(value.get<double>()) && value >= 0; };
+  if (!progress.contains("completed") || !natural(progress.at("completed")) || progress.at("completed") > expected_.size() ||
+      !progress.contains("holding") || !progress.at("holding").is_boolean() || !progress.contains("overflow") || !progress.at("overflow").is_boolean())
+   throw WorkloadIssue{WorkloadIssueKind::inspection_failure,"Malformed workspace observer progress",progress};
+  // Drain independent physical traces after taking both page observations.
+  drain();
+  try {
+   auto result = reply;
+   const auto invalid = [&](const char* reason) { throw WorkloadIssue{WorkloadIssueKind::inspection_failure,reason,reply}; };
+   const auto& scale = result.at("device_pixel_ratio");
+   if (!result.at("overflow").is_boolean() || !scale.is_number()) invalid("Malformed workspace observer finish reply");
+   PerformanceAudit::finish_workspace_encoder(result,scale.get<double>(),{});
+   const auto trusted = [&](const nlohmann::json& frame) {
+    if (!frame.at("product").at("fd_verified").is_boolean() || !frame.at("product").at("control").is_string())
+     invalid("Malformed FD workspace product observation");
+    REQUIRE(frame.at("product").at("fd_verified") == true);
+   };
+   INFO(reply.dump());
+   if(std::ranges::any_of(expected_,[](const auto& entry){return entry.at("control")=="explore.gallery.workspace";})) {
+    if (!result.contains("withdrawal")) throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"Missing submitted canvas withdrawal",reply};
+    const auto& closure=result.at("withdrawal");
+    const auto& fd=closure.at("fd"), &prior=closure.at("prior"), &retired=closure.at("retirement"), &empty=closure.at("empty");
+    if (!fd.at("source").is_string() || !fd.at("through").is_string() || !prior.at("source").is_string() || !prior.at("kind").is_string() ||
+        !scalar(fd,"source") || !scalar(fd,"through") || !scalar(prior,"source") || !scalar(prior,"kind") ||
+        !SurfaceAudit::valid_identity(textual(prior,"arena")) || !SurfaceAudit::valid_identity(textual(retired,"arena")) ||
+        !time(retired.at("after")) || !time(fd.at("after")) || !time(empty.at("submitted_at")) || !natural(empty.at("submission")))
+     invalid("Malformed submitted canvas withdrawal");
+    CHECK(scalar(fd,"through") >= scalar(prior,"source"));
+    CHECK(prior.at("kind")==fd.at("source"));
+    CHECK(retired.at("arena")==prior.at("arena"));
+    CHECK(retired.at("after")>=fd.at("after"));
+    CHECK(empty.at("submitted_at")>=fd.at("after"));
+    CHECK(empty.at("submission")>0);
+   }
+   std::set<std::size_t> checked;
+   for(const auto& frame:result.at("frames")) {
+    if (!natural(frame.at("expected_index")) || frame.at("expected_index") >= expected_.size() ||
+        !time(frame.at("withheld_at")) || !time(frame.at("offered_at")) || !time(frame.at("submitted_at")))
+     invalid("Malformed withheld workspace submission");
+    const auto index=frame.at("expected_index").get<std::size_t>();
+    trusted(frame);
+    CHECK(checked.insert(index).second);
+    CHECK(frame.at("canvas_image_draws")>0);
+    CHECK(frame.at("withheld_at")<=frame.at("offered_at"));
+    CHECK(frame.at("offered_at")<=frame.at("submitted_at"));
+    const auto work = surfaces.submitted_image_work(frame.at("product"));
+    const bool unavailable = process.prefers_copy() && !work.is_null() && work.at("direct_sampling") == true;
+    append_acceptance_record(log, {{"event","acceptance.workspace.submitted_copy"},{"frame",frame},{"physical",work},
+     {"copy_preferred",process.prefers_copy()},{"copy_route_unavailable",unavailable},
+     {"direct_route_unavailable",!process.prefers_copy() && !work.is_null() && work.at("direct_sampling") == false}});
+    REQUIRE_FALSE(work.is_null());
+    CHECK(frame.at("product").at("kind")==expected_.at(index).at("kind"));
+    if(expected_.at(index).at("control")!="") CHECK(frame.at("product").at("control")==expected_.at(index).at("control"));
+   }
+   if (collect_copies_) {
+    const auto& copies = result.at("submitted_copies");
+    if (!copies.is_array() || copies.size() > kAcceptanceSnapshotLimit || !natural(result.at("evicted"))) invalid("Malformed submitted copy inventory");
+    nlohmann::json submitted{{"device_pixel_ratio",scale},{"frames",copies}};
+    PerformanceAudit::finish_workspace_encoder(submitted,scale.get<double>(),{});
+    for (const auto& frame : submitted.at("frames")) trusted(frame);
+    auto coverage = surfaces.observe_canvas_copies(submitted.at("frames"),probed,result.at("evicted").get<std::uint64_t>());
+    coverage["event"] = "acceptance.workspace.warmed_copy";
+    append_acceptance_record(log,coverage);
+    INFO(coverage.dump());
+    if (require_warmed) REQUIRE((coverage.at("outcome") == "verified" || coverage.at("outcome") == "copy_route_unavailable"));
+   }
+   REQUIRE(result.at("overflow")==false);
+   REQUIRE(progress.at("completed") == expected_.size());
+   REQUIRE(result.at("frames").size()==expected_.size());
+  } catch (const nlohmann::json::exception& error) {
+   throw WorkloadIssue{WorkloadIssueKind::inspection_failure,error.what(),reply};
+  } catch (const WorkloadIssue& failure) {
+   // Derived copy inventories cover only part of this one original finish reply.
+   throw WorkloadIssue{failure.kind,failure.reason,reply};
   }
  }
 private:
  nlohmann::json expected_=nlohmann::json::array();
- bool active_{};
+ bool active_{}, collect_copies_{};
 };
 nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, const std::filesystem::path& directory, double scale, std::optional<CanvasSubmission> held = {}) {
  auto observation = inspect_script(process, directory / "workspace-encoder.js", R"JS(
@@ -617,7 +675,7 @@ nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, cons
    const result={device_pixel_ratio:devicePixelRatio,gpu_frame_time_ms:null,
     gpu_time_availability:"Packaged Iced device does not request timestamp queries."};
    try {
-    window.mmltkInspector.observeWorkspace(frames,restore,result,()=>{});
+    window.mmltkInspector.observeWorkspace(frames,restore,result,()=>{},true);
     await window.mmltkInspector.layout();
     await new Promise((resolve, reject) => {
      // Finish cleanup before the inspector's sandbox deadline if drawing stalls.
@@ -634,7 +692,7 @@ nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, cons
    result.frames = frames.filter(frame => frame.pass_records.some(pass => pass.image_draws));
    return result;
   })();
- )JS");
+ )JS",true);
  PerformanceAudit::finish_workspace_encoder(observation, scale, held);
  return observation;
 }
@@ -1451,7 +1509,7 @@ const std::filesystem::path& PreparedWaylandInputs::sparse() {
  return sparse_compiled_;
 }
 WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, const TerminationMode terminal, std::string profile, const bool diagnostics_enabled, const bool dpi,
- const bool host_to_device, std::string fault, const bool pixels_enabled, const mmltk::backend::data::testsupport::FixtureSpec* ordinary_fixture, backend::media::capture::SourceRate dma_rate)
+ const bool host_to_device, std::string fault, const bool pixels_enabled, const mmltk::backend::data::testsupport::FixtureSpec* ordinary_fixture, backend::media::capture::SourceRate dma_rate, bool prefer_copy)
     : inputs_(std::move(inputs)),
       ordinary_fixture_(ordinary_fixture         ? *ordinary_fixture
                         : profile == "keypoints" ? inputs_->workflows(true).fixture()
@@ -1468,6 +1526,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
                          : profile_ == "retained" ? working.path() / "compiled"
                                                   : std::filesystem::path{mmltk::backend::data::testsupport::compiled_dir(ordinary_fixture_)}),
       pixel_audit(pixel_probes) {
+ surface_audit.require_command_trace = logging;
  diagnostics = !logging ? quiet_artifacts.path() / "native.jsonl" : configured_path("MMLTK_GUI_TRACE_FILE", latest_wayland_artifact("latest-wayland-test.jsonl"));
  runtime_log = !logging ? quiet_artifacts.path() / "runtime.log" : configured_path("MMLTK_LOG_FILE", latest_wayland_artifact("latest-wayland-test-native.log"));
  firefox_log = !logging ? quiet_artifacts.path() / "firefox.log" : configured_path("MMLTK_FIREFOX_LOG_FILE", latest_wayland_artifact("latest-wayland-test-firefox.log"));
@@ -1604,7 +1663,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
  notifications_ = std::make_unique<ArtifactNotifications>(diagnostics, firefox_log);
  if (performance_) performance_launch_ns_ = common::system::steady_clock_now_ns();
  process_ = std::make_unique<BrowserHostProcess>(MMLTK_TEST_MMLTK_GUI_LAUNCHER, diagnostics, runtime_log, firefox_log, working.path(), termination, ordinary_fixture_, ordinary_compiled_,
-  profile_ == "blocked" || profile_ == "recover" ? "quiet" : profile_, logging, high_dpi, h2d, pixel_probes, probe_failure, &inputs_->square(), screen_ ? screen_->bus_address() : std::string{});
+  profile_ == "blocked" || profile_ == "recover" ? "quiet" : profile_, logging, high_dpi, h2d, pixel_probes, probe_failure, &inputs_->square(), screen_ ? screen_->bus_address() : std::string{}, prefer_copy);
  deadline.reset(::timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK));
  if (deadline.get() < 0) throw std::runtime_error(std::string{"failed to create workspace Wayland acceptance deadline: "} + std::strerror(errno));
  native_cursor_ = std::make_unique<JsonLineCursor>(diagnostics, 0U);
@@ -1815,7 +1874,7 @@ void WaylandSession::RunWorkflows() {
  const auto diagnostics_on_exit = [&] { std::cerr << "\nworkflow native log:\n" << read_tail(runtime_log) << "\nworkflow browser log:\n" << read_tail(firefox_log) << std::flush; };
  for (;;) {
   ConsumeRecords();
-  if (native.active_peer() && browser.phase_progress_revision) withheld.Start(process,working.path());
+  if (native.active_peer() && browser.phase_progress_revision) withheld.Start(process,working.path(),profile_ == "workflows" && process.prefers_copy());
   if(profile_=="workflows-oom" && !before_graphics_failure && native.active_peer()) before_graphics_failure=native.peer_open_count;
   if (browser_failed_ || native.failed_before_termination() || !surface_audit.failure.empty()) {
    diagnostics_on_exit();
@@ -1824,7 +1883,7 @@ void WaylandSession::RunWorkflows() {
    INFO("physical evidence: " << surface_audit.failure << "; draws=" << surface_audit.draws.size() << "/" << surface_audit.draw_limit);
    FAIL("workflow browser reported a product or physical ownership failure");
   }
-  if (frontend_settled_ && surface_audit.evidence_settled()) { withheld.Finish(process,working.path()); break; }
+  if (frontend_settled_ && surface_audit.evidence_settled()) { withheld.Finish(process,working.path(),surface_audit,acceptance_log,pixel_probes,profile_ == "workflows" && process.prefers_copy(),[&] { ConsumeRecords(); }); break; }
   if (browser.phase_progress_revision != progress || (browser.phase_progress_class == "work" && browser.work_progress_revision != work_progress)) {
    progress = browser.phase_progress_revision;
    work_progress = browser.work_progress_revision;
@@ -2858,6 +2917,8 @@ void WaylandSession::RunPerformance() {
  if (!full) {
   const auto filename = screen_ && !monitor_.render_node.empty() ? "performance-held-encoder-dma-" + std::to_string(monitor_.rate.numerator) + "-" + std::to_string(monitor_.rate.denominator) + ".json" : "performance-held-encoder.json";
   mmltk::testsupport::write_text_file(latest_wayland_artifact(filename), held_encoder.dump(2));
+  if (held_encoder.at("all_canvas_draws_inline").is_null())
+   throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"No submitted canvas draw matched the held Live peer, session and revision",held_encoder};
   REQUIRE(held_encoder.at("all_canvas_draws_inline") == true);
  }
  nlohmann::json edit_roundtrip = nlohmann::json::array();
@@ -3238,7 +3299,7 @@ void WaylandSession::RunStatusClipboard() {
  arm_timerfd(deadline.get(), kWaylandShutdownDeadline, "packaged Status shutdown");
  REQUIRE(await_shutdown(process, deadline.get()) == 0);
 }
-void WaylandSession::RunScenario(const std::string& viewer_scenario, const bool last, const bool dark, const bool pending_reconstruction) {
+void WaylandSession::RunScenario(const std::string& viewer_scenario, const bool last, const bool dark, const bool pending_reconstruction) try {
  if (profile_ == "status-clipboard") {
   RunStatusClipboard();
   return;
@@ -3521,7 +3582,7 @@ void WaylandSession::RunScenario(const std::string& viewer_scenario, const bool 
  bool readiness_reached = false;
  for (;;) {
   ConsumeRecords();
-  if (native.active_peer() && browser.phase_progress_revision) withheld.Start(process,working.path());
+  if (native.active_peer() && browser.phase_progress_revision) withheld.Start(process,working.path(),profile_ == "retained" && process.prefers_copy());
   if (!terminal_failure_observed) static_cast<void>(refresh_progress_deadline());
   if (!terminal_failure_observed && frontend_settled_ && !browser_failed_ && !viewer_scenario.empty() && browser.viewer_complete && browser.surface_draws.contains(browser.viewer_presentation) &&
       native.presentation_ready && native.explore_rendered && surface_audit.failure.empty() && pixel_audit.failure.empty() &&
@@ -3757,7 +3818,7 @@ void WaylandSession::RunScenario(const std::string& viewer_scenario, const bool 
  REQUIRE(readiness_reached);
  REQUIRE(frontend_settled_);
  REQUIRE_FALSE(browser_failed_);
- withheld.Finish(process, working.path());
+ withheld.Finish(process,working.path(),surface_audit,acceptance_log,pixel_probes,last && profile_ == "retained" && process.prefers_copy(),[&] { ConsumeRecords(); });
  if (last) {
   if (termination == TerminationMode::SignalInterrupt)
    process.interrupt();
@@ -4138,6 +4199,11 @@ void WaylandSession::RunScenario(const std::string& viewer_scenario, const bool 
  CHECK_FALSE(compiled.class_names().empty());
  CHECK(mmltk::backend::data::read_compiled_header(compiled_path.string()).resize_mode == mmltk::backend::imaging::resample::ImageResizeMode::Letterbox);
  if (!last) AdvanceScenario();
+} catch (const WorkloadIssue& issue) {
+ auto report = issue.report();
+ report.update({{"event","acceptance.workspace.observation_issue"},{"profile",profile_},{"scenario",viewer_scenario}});
+ if (logging) append_acceptance_record(acceptance_log,report);
+ FAIL(report.dump());
 }
 void WaylandSession::AdvanceScenario() {
  REQUIRE(frontend_settled_);

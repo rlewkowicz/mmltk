@@ -2,6 +2,7 @@
 #include "audit_facts.h"
 #include "audit_replay.h"
 #include <nlohmann/json.hpp>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -57,6 +58,12 @@ struct SurfaceAudit final {
   unsigned stage = 0U;
   bool direct_sampling = false;
   bool release_only = false;
+  std::uint64_t copy_width{}, copy_height{};
+  bool pixel_probe{}, full_fallback{}, active_commands_allocated{}, probe_commands_allocated{};
+  std::string command_buffer{};
+  std::uint64_t padding_generation{}, seed_publication{}, previous_copy{};
+  unsigned padding_samples{};
+  std::uint64_t command_buffers{}, recordings{}, command_submissions{}, command_recordings{};
  };
  struct SampleCustody final {
   std::uint64_t selected = 0U;
@@ -94,6 +101,11 @@ struct SurfaceAudit final {
   std::size_t discarded = 0U;
   std::size_t retired = 0U;
   std::optional<Reconstruction> reconstruction;
+  struct LayerCopy {
+   std::string source, command;
+   std::uint64_t generation{}, seed{}, partial{}, recording{}, width{}, height{};
+  };
+  std::array<LayerCopy, 2> copied_padding{};
   std::map<std::uint64_t, SourceRead> reads;
   std::map<std::pair<std::uint64_t, std::uint64_t>, TransferReceipt> transfers;
   std::map<std::uint64_t, ReceiverReceipt> receipts;
@@ -164,6 +176,10 @@ struct SurfaceAudit final {
   std::string arena;
   bool direct_sampling = false;
   bool browser_direct_sampling = false;
+  struct CopyCommand { std::uint64_t layer{}, width{}, height{}, last_release{}, recordings{}, submissions{}; bool probe{}; };
+  std::uint64_t command_buffers{}, copy_recordings{}, active_commands{}, probe_commands{};
+  std::map<std::string, CopyCommand, std::less<>> commands;
+
  };
  std::map<std::string, SourceState, std::less<>> sources;
  void source_transition(const std::string& id, const std::string_view event, const bool browser, const std::uint64_t code = 0U);
@@ -183,6 +199,7 @@ struct SurfaceAudit final {
  std::map<std::string, SurfaceState, std::less<>> surfaces;
  std::vector<Draw> draws;
  bool stream_history = false;
+ bool require_command_trace = false;
  void compact(const std::string&, SurfaceState&);
  void restore_publication(SurfaceState&, std::uint64_t, std::uint64_t);
  void restore_operation(SurfaceState&, std::uint64_t);
@@ -208,6 +225,14 @@ struct SurfaceAudit final {
  [[nodiscard]] std::string joined_surface_failure(const std::string& id, const SurfaceState& state) const;
  [[nodiscard]] bool evidence_settled(std::string* blocker = nullptr) const;
  void SettleScenario();
+ [[nodiscard]] nlohmann::json submitted_image_work(const nlohmann::json& product);
+ struct CanvasCopyCoverage {
+  std::uint64_t direct{}, copies{}, bounded{}, partial{}, fallback{}, missing_commands{}, unjoined{}, evicted{};
+  bool admitted_copy{};
+  nlohmann::json warmed;
+ };
+ CanvasCopyCoverage canvas_copy_coverage;
+ [[nodiscard]] nlohmann::json observe_canvas_copies(const nlohmann::json& frames, bool probed, std::uint64_t evicted);
  [[nodiscard]] bool settled_image(const nlohmann::json& graphics) const;
  [[nodiscard]] const SampleCustody* settled_draw(const Draw& draw) const;
  [[nodiscard]] const Draw* pending_fallback(const std::string& candidate) const;

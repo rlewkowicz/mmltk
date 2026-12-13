@@ -139,7 +139,7 @@ for (const end of ['finish', 'reset', 'setup failure']) {
     if (end === 'setup failure') {
       assert.throws(() => call('start', sources), /unavailable encoder/);
     } else {
-      assert.equal(call('start', sources), true);
+      assert.equal(call('start', sources, end === 'finish'), true);
       const project = new Socket('mmltk?session=fixture'), foreign = new Socket('other');
       const receive = event => messages.push(event.data[0]);
       project.onmessage = foreign.onmessage = receive;
@@ -153,8 +153,11 @@ for (const end of ['finish', 'reset', 'setup failure']) {
       assert.deepEqual(call('read'), {completed: 0, holding: true, overflow: false});
       if (end === 'finish') {
         observer.offer({kind: '1', publication: '17'});
-        observer.submitted({submission: 2, canvas_texture_at_submit: 7, pass_records: [{image_draws: 1, canvas_target: {texture: 7}}],
-          product: {kind: '1', control: gallery, arena: '00000000000000000000000000000001', source: '3', publication: '17', fd_verified: true}});
+        const pass = {label: 'iced_wgpu render pass', image_draws: 1, canvas_target: {texture: 7, view: 1}};
+        const frame = {submission: 2, canvas_texture_at_submit: 7, encode_ms: 1,
+          pass_records: [pass], workspace_passes: [pass], next_product: 1,
+          product: {kind: '1', control: gallery, arena: '00000000000000000000000000000001', source: '3', publication: '17', fd_verified: true}};
+        observer.submitted(frame);
         assert.deepEqual(messages, []);
         f.flushMicrotasks();
         assert.deepEqual(call('read'), {completed: 1, holding: false, overflow: false});
@@ -169,12 +172,30 @@ for (const end of ['finish', 'reset', 'setup failure']) {
         f.input('gpuexternaltextureretiring', {isTrusted: true, detail: priorArena});
         observer.canvas(canvas);
         f.flushMicrotasks();
+        for (let n = 18; n <= 273; ++n) {
+          const successive = {...frame, submission: n, product: {...frame.product, publication: String(n)}};
+          observer.submitted(successive);
+          observer.submitted(successive);
+        }
+        observer.submitted({...frame, product: {...frame.product, publication: '274', fd_verified: false}});
+        observer.submitted({...frame, canvas_texture_at_submit: 8, product: {...frame.product, publication: '275'}});
         const result = call('finish');
         assert.equal(result.frames[0].product.publication, '17');
+        assert.equal(result.evicted, 1);
+        assert.equal(result.submitted_copies.length, 256);
+        assert.equal(result.submitted_copies[0].product.publication, '18');
+        assert.equal(result.submitted_copies.at(-1).product.publication, '273');
+        assert.deepEqual(result.submitted_copies[0].pass_records, [pass]);
         assert.equal(result.withdrawal.fd.through, '3');
         assert.equal(result.withdrawal.fd.arena, route);
         assert.equal(result.withdrawal.retirement.arena, priorArena);
         assert.equal(result.frames[0].blocked_records, 2);
+        assert.equal(call('start', '[]', true), true);
+        assert.equal(Socket.prototype.send, send);
+        assert.equal(Object.getOwnPropertyDescriptor(Incoming.prototype, 'data').get, get);
+        observer.submitted(frame);
+        f.input('pagehide', {});
+        assert.equal(call('finish').submitted_copies.length, 1);
       } else {
         browser.mmltkIntegrationResetScenario();
         assert.equal(call('read'), false);

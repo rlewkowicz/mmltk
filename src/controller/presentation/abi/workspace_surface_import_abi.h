@@ -8,7 +8,7 @@
 // assertion into the build-owned graphics artifact consumed by Firefox.
 // kAbiVersion changes only when layout or opcode meaning changes.
 namespace mmltk::controller::presentation::detail::workspace_surface_import {
-inline constexpr std::uint32_t kAbiVersion = 16U;
+inline constexpr std::uint32_t kAbiVersion = 17U;
 // The underlying type is the wire type: the Rust half of this record declares
 // `u32` fields, and the static assertions below are what keep the two frozen
 // layouts identical, so this may not shrink to fit its value set.

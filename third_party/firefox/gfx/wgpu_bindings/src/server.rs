@@ -2165,6 +2165,8 @@ struct MmltkWorkspacePageSlot {
 struct MmltkWorkspaceMailboxes {
     occupied: [[Option<MmltkWorkspacePageSlot>; MMLTK_WORKSPACE_MAILBOX_SLOTS];
         MMLTK_WORKSPACE_LAYER_COUNT],
+    // Survives page release. Only a successful copy changes the physical layer.
+    copied_padding: [Option<(mmltk_workspace_channel::SurfaceId, u64)>; MMLTK_WORKSPACE_MAILBOX_COUNT],
     next: [usize; MMLTK_WORKSPACE_LAYER_COUNT],
     latest_presented_revision: [u64; MMLTK_WORKSPACE_LAYER_COUNT],
     retry_pending: [Option<MmltkWorkspaceFrameIdentity>; MMLTK_WORKSPACE_LAYER_COUNT],
@@ -2341,14 +2343,15 @@ impl MmltkWorkspaceFrameSignal {
         let result = Self { mapping, access };
         (unsafe { (*access).allocation_identity } == allocation && allocation != 0).then_some(result)
     }
-    fn metadata(&self) -> Option<&[u8]> {
-        let bytes = unsafe { AtomicU32::from_ptr(ptr::addr_of_mut!((*self.mapping).metadata_bytes)).load(Ordering::Acquire) } as usize;
-        if bytes == 0 || bytes > mmltk_workspace_channel::WORKSPACE_METADATA_BYTE_CAPACITY { return None; }
-        // Called only with the physical generation acquired. Native cannot
-        // modify either this header or its payload until that read settles.
-        Some(unsafe { std::slice::from_raw_parts(self.mapping.add(1).cast::<u8>(), bytes) })
+    // The acquired physical gate excludes native writers until this transfer settles.
+    fn padding_generation(&self, active: vk::Extent3D) -> Option<u64> {
+        unsafe {
+            let generation = (*self.access).padding_generation;
+            (generation != 0 && (*self.access).bounded_width == active.width
+                && (*self.access).bounded_height == active.height).then_some(generation)
+        }
     }
-    fn acquire(&self, snapshot: MmltkWorkspaceFrameSnapshot) -> Option<u64> {
+    fn acquire(&self, snapshot: MmltkWorkspaceFrameSnapshot, metadata_bytes: usize) -> Option<u64> {
         use mmltk_workspace_channel::graphics_abi::{
             WORKSPACE_ACCESS_AVAILABLE, WORKSPACE_ACCESS_READING, WORKSPACE_ACCESS_MASK, WORKSPACE_ACCESS_REVOKED,
         };
@@ -2359,7 +2362,7 @@ impl MmltkWorkspaceFrameSignal {
         }
         let generation = unsafe { AtomicU64::from_ptr(ptr::addr_of_mut!((*self.access).generation)).load(Ordering::Acquire) };
         let offered = unsafe { AtomicU64::from_ptr(ptr::addr_of_mut!((*self.mapping).physical_revision)).load(Ordering::SeqCst) };
-        if generation == 0 || generation != offered || self.read() != Some(snapshot) {
+        if generation == 0 || generation != offered || self.read() != Some((snapshot, metadata_bytes)) {
             return None;
         }
         let reading = (expected & !WORKSPACE_ACCESS_MASK) | WORKSPACE_ACCESS_READING;
@@ -2395,7 +2398,7 @@ impl MmltkWorkspaceFrameSignal {
         });
     }
 
-    fn read(&self) -> Option<MmltkWorkspaceFrameSnapshot> {
+    fn read(&self) -> Option<(MmltkWorkspaceFrameSnapshot, usize)> {
         for _ in 0..4 {
             let begin = unsafe { AtomicU64::from_ptr(ptr::addr_of_mut!((*self.mapping).sequence_lock)).load(Ordering::SeqCst) };
             if begin & 1 != 0 {
@@ -2409,12 +2412,13 @@ impl MmltkWorkspaceFrameSignal {
             let presentation_revision = unsafe { AtomicU64::from_ptr(ptr::addr_of_mut!((*self.mapping).presentation_revision)).load(Ordering::SeqCst) };
             let content_width = unsafe { AtomicU32::from_ptr(ptr::addr_of_mut!((*self.mapping).content_width)).load(Ordering::SeqCst) };
             let content_height = unsafe { AtomicU32::from_ptr(ptr::addr_of_mut!((*self.mapping).content_height)).load(Ordering::SeqCst) };
+            let metadata_bytes = unsafe { AtomicU32::from_ptr(ptr::addr_of_mut!((*self.mapping).metadata_bytes)).load(Ordering::SeqCst) } as usize;
             let end = unsafe { AtomicU64::from_ptr(ptr::addr_of_mut!((*self.mapping).sequence_lock)).load(Ordering::SeqCst) };
             if begin == end
                 && end & 1 == 0
                 && end != 0
             {
-                return Some(MmltkWorkspaceFrameSnapshot {
+                return Some((MmltkWorkspaceFrameSnapshot {
                     timeline_ready,
                     transfer_sequence,
                     layer,
@@ -2423,7 +2427,7 @@ impl MmltkWorkspaceFrameSignal {
                     presentation_revision,
                     content_width,
                     content_height,
-                });
+                }, metadata_bytes));
             }
         }
         None
@@ -2566,13 +2570,13 @@ fn trace_mmltk_workspace_release_only(
 }
 
 fn release_mmltk_workspace_transfer(
-    entry: &mut MmltkWorkspaceDispatchEntry, snapshot: MmltkWorkspaceFrameSnapshot,
+    entry: &mut MmltkWorkspaceDispatchEntry, snapshot: MmltkWorkspaceFrameSnapshot, metadata_bytes: usize,
 ) -> Result<bool, vk::Result> {
     if !entry.arena.channel.reserve_acquisition(entry.surface_id, snapshot.content_session,
         snapshot.content_sequence, snapshot.presentation_revision, snapshot.transfer_sequence) {
         return Ok(false);
     }
-    let Some(access) = entry.frame_signal.acquire(snapshot) else {
+    let Some(access) = entry.frame_signal.acquire(snapshot, metadata_bytes) else {
         entry.arena.channel.cancel_acquisition(entry.surface_id);
         return Ok(false);
     };
@@ -2600,10 +2604,10 @@ fn release_mmltk_workspace_transfer(
 fn submit_mmltk_workspace_transfer(
     shared: &MmltkWorkspaceDispatcherShared,
     entry: &mut MmltkWorkspaceDispatchEntry,
-    snapshot: Option<MmltkWorkspaceFrameSnapshot>,
+    snapshot: MmltkWorkspaceFrameSnapshot, metadata_bytes: usize,
 ) -> Result<bool, vk::Result> {
     if entry.physical_read.is_some() { return Ok(false); }
-    let plan = plan_mmltk_workspace_transfer(entry.next_transfer_sequence, snapshot)?;
+    let plan = plan_mmltk_workspace_transfer(entry.next_transfer_sequence, Some(snapshot))?;
     let identity = match plan {
         MmltkWorkspaceTransferPlan::Current { identity, .. } => Some(identity),
         MmltkWorkspaceTransferPlan::ReleaseOnly { allow_preconsumed: true, .. } => {
@@ -2614,16 +2618,17 @@ fn submit_mmltk_workspace_transfer(
             return Err(vk::Result::ERROR_UNKNOWN),
         MmltkWorkspaceTransferPlan::ReleaseOnly { .. } => None,
     };
-    let snapshot = snapshot.ok_or(vk::Result::ERROR_UNKNOWN)?;
     let arena = entry.arena.clone();
     let mut mailboxes = arena.mailboxes.lock().unwrap();
-    if arena.retiring.load(Ordering::Acquire) || arena.closed.load(Ordering::Acquire) || !arena.binding.active.load(Ordering::Acquire) || identity.is_none()
-        || identity.is_some_and(|identity| mailboxes.already_presented(identity))
-        || snapshot.content_width == 0 || snapshot.content_height == 0
-        || snapshot.content_width > entry.blit.extent.width || snapshot.content_height > entry.blit.extent.height
-        || entry.frame_signal.metadata().is_none() {
+    let direct = entry.blit.direct;
+    let active = vk::Extent3D { width: snapshot.content_width, height: snapshot.content_height, depth: 1 };
+    let fits = |capacity: vk::Extent3D| active.width <= capacity.width && active.height <= capacity.height;
+    if arena.retiring.load(Ordering::Acquire) || arena.closed.load(Ordering::Acquire) || !arena.binding.active.load(Ordering::Acquire)
+        || identity.is_none() || identity.is_some_and(|identity| mailboxes.already_presented(identity))
+        || metadata_bytes == 0 || metadata_bytes > mmltk_workspace_channel::WORKSPACE_METADATA_BYTE_CAPACITY
+        || active.width == 0 || active.height == 0 || !fits(entry.blit.extent) || (!direct && !fits(arena.extent)) {
         drop(mailboxes);
-        return release_mmltk_workspace_transfer(entry, snapshot);
+        return release_mmltk_workspace_transfer(entry, snapshot, metadata_bytes);
     }
     let identity = identity.unwrap();
     let Some(slot) = mailboxes.writable_slot(identity) else {
@@ -2631,82 +2636,31 @@ fn submit_mmltk_workspace_transfer(
         return Ok(false);
     };
     let release = snapshot.timeline_ready.checked_add(1).ok_or(vk::Result::ERROR_UNKNOWN)?;
-    let copy_slot = identity.copy_index(slot);
-    let direct = arena.layout.direct_sampling != 0;
-    let mut pixels = if direct && entry.blit.pixels.is_some()
-        && snapshot.content_width != 0 && snapshot.content_height != 0
-        && snapshot.content_width <= entry.blit.extent.width && snapshot.content_height <= entry.blit.extent.height {
-        let receipt = MmltkWorkspacePixelReceipt {
-            snapshot,
-            coordinates: std::array::from_fn(|index| (
-                MmltkWorkspacePixels::coordinate(index % 5, snapshot.content_width),
-                MmltkWorkspacePixels::coordinate(index / 5, snapshot.content_height),
-            )),
-            copy_index: 0,
-            release: 0,
-        };
-        match entry.blit.record_direct_probe(&receipt.coordinates) {
-            Ok(()) => Some(receipt),
-            Err(vk::Result::ERROR_DEVICE_LOST) => return Err(vk::Result::ERROR_DEVICE_LOST),
-            Err(_) => None,
-        }
-    } else if !direct && entry.blit.pixels.is_some() {
-        if let Some(slot) = copy_slot {
-            let extent = entry.blit.extent;
-            if snapshot.content_width == 0 || snapshot.content_height == 0
-                || snapshot.content_width > extent.width || snapshot.content_height > extent.height
-                || !entry.blit.probe_slot_reusable(slot)? {
-                // Only this physical slot misses evidence. Its immutable
-                // product command remains available without resetting probes.
-                None
-            } else {
-                let receipt = MmltkWorkspacePixelReceipt {
-                    snapshot,
-                    coordinates: std::array::from_fn(|index| (
-                        MmltkWorkspacePixels::coordinate(index % 5, snapshot.content_width),
-                        MmltkWorkspacePixels::coordinate(index / 5, snapshot.content_height),
-                    )),
-                    copy_index: slot,
-                    release: 0,
-                };
-                // The exact last submitted even release established completion;
-                // a diagnostic receipt is never needed for resource reuse.
-                let command = entry.blit.pixels.as_ref().unwrap().commands[slot];
-                let preparation = MmltkWorkspacePixels::check_failure(MmltkWorkspaceProbeFailure::Reset)
-                    .and_then(|()| unsafe { entry.blit.device.reset_command_buffer(
-                        command, vk::CommandBufferResetFlags::empty()) })
-                    .map_err(|error| (MmltkWorkspaceProbeFailure::Reset, error))
-                    .and_then(|()| entry.blit.record_copy(command, entry.blit.destination, extent,
-                        slot, Some(&receipt.coordinates)));
-                match preparation {
-                    Ok(()) => Some(receipt),
-                    Err((boundary, error)) => {
-                        if error == vk::Result::ERROR_DEVICE_LOST { return Err(error); }
-                        MmltkWorkspacePixels::report_failure(arena.surface_id, entry.surface_id, boundary, Some((identity, slot, snapshot)));
-                        None
-                    }
-                }
-            }
-        } else { None }
-    } else { None };
-    let command = if direct {
-        pixels.as_ref().map_or(entry.blit.copy_commands[0], |_| entry.blit.pixels.as_ref().unwrap().commands[0])
-    } else {
-        pixels.as_ref().map(|_| entry.blit.pixels.as_ref().unwrap().commands[slot as usize])
-            .unwrap_or(entry.blit.copy_commands[slot as usize])
-    };
+    let index = identity.copy_index(slot).ok_or(vk::Result::ERROR_UNKNOWN)?;
     if !entry.arena.channel.reserve_acquisition(entry.surface_id, identity.session, identity.sequence,
         identity.presentation_revision, snapshot.transfer_sequence) {
         return Ok(false);
     }
-    let Some(access) = entry.frame_signal.acquire(snapshot) else {
+    let Some(access) = entry.frame_signal.acquire(snapshot, metadata_bytes) else {
         entry.arena.channel.cancel_acquisition(entry.surface_id);
         return Ok(false);
+    };
+    let padding = (!direct).then(|| entry.frame_signal.padding_generation(active)).flatten()
+        .map(|generation| (entry.surface_id, generation));
+    let required = if padding.is_some() && mailboxes.copied_padding[index] == padding { active } else { arena.extent };
+    let prepared = entry.blit.prepare_command(&arena, entry.surface_id, identity, index, active, required, snapshot);
+    let (command, copied, mut pixels) = match prepared {
+        Ok(command) => command,
+        Err(error) => {
+            entry.frame_signal.abandon_acquisition();
+            entry.arena.channel.cancel_acquisition(entry.surface_id);
+            return Err(error);
+        }
     };
     entry.blit.trace_binding("acquire_submit_started", &arena, entry.surface_id, &entry.frame_signal,
         Some(snapshot), None, true);
     let submitted = match entry.blit.submission().acquire_completed(snapshot.timeline_ready, command,
-        (!direct).then_some(slot as usize)) {
+        (!direct).then_some(index)) {
         Ok(submitted) => submitted,
         Err(error) => {
             entry.blit.trace_binding("acquire_submit_failed", &arena, entry.surface_id, &entry.frame_signal,
@@ -2721,10 +2675,13 @@ fn submit_mmltk_workspace_transfer(
     if let Some(receipt) = pixels.as_mut() {
         receipt.release = release;
     }
-    if let (false, Some(probe), Some(slot)) = (direct, entry.blit.pixels.as_mut(), copy_slot) {
-        // Track every use, including a copy whose diagnostic receipt was
-        // dropped. A later free-slot admission can recover without polling.
-        probe.submitted_release[slot] = release;
+    if !direct {
+        mailboxes.copied_padding[index] = padding;
+        if pixels.is_some() {
+            entry.blit.pixels.as_mut().unwrap().recordings[index].release = release;
+        } else if entry.blit.active_commands.get(index) == Some(&command) {
+            entry.blit.active_recordings[index].release = release;
+        }
     }
     let receipt = MmltkWorkspaceMailboxReceipt { identity, pixels };
     entry.physical_read = Some(MmltkWorkspacePhysicalReceipt { access, snapshot, mailbox: Some((slot, receipt)) });
@@ -2737,7 +2694,7 @@ fn submit_mmltk_workspace_transfer(
         return Err(vk::Result::ERROR_UNKNOWN);
     }
     settle_mmltk_workspace_cursor(&mut entry.next_transfer_sequence,
-        Some((submitted.ready(), submitted.copied_slot())), (!direct).then_some(slot as usize), false)?;
+        Some((submitted.ready(), submitted.copied_slot())), (!direct).then_some(index), false)?;
     let backing = if direct { entry.surface_id } else { arena.surface_id };
     if !mailboxes.occupy(receipt, slot, backing) {
         return Err(vk::Result::ERROR_UNKNOWN);
@@ -2767,6 +2724,8 @@ fn submit_mmltk_workspace_transfer(
             submitted.ready(),
             submitted.ready() + 1,
             pixels.is_some(), direct)?;
+            write!(line, ",\"copy_width\":{},\"copy_height\":{},\"copy_layer\":{},\"padding_generation\":{},\"full_fallback\":{},\"command_buffer\":\"{command:?}\"",
+                copied.width, copied.height, if direct { 0 } else { index }, padding.map_or(0, |(_, generation)| generation), !direct && copied != required)?;
             if let Some(facts) = &entry.blit.storage.direct_memory {
                 facts.write_fields(line, entry.blit.storage.image, entry.blit.storage.memory)?;
             }
@@ -2794,8 +2753,9 @@ fn submit_mmltk_workspace_transfer(
             arena.extent.width,
             arena.extent.height,
             snapshot.transfer_sequence,
-            entry.frame_signal.metadata().map_or(ptr::null(), |bytes| bytes.as_ptr()),
-            entry.frame_signal.metadata().map_or(0, |bytes| bytes.len()),
+            // The header length and snapshot were revalidated at physical acquisition.
+            entry.frame_signal.mapping.add(1).cast::<u8>(),
+            metadata_bytes,
         )
     };
     Ok(true)
@@ -3100,7 +3060,7 @@ fn service_mmltk_workspace_admissions(
             if entry.blit.direct {
                 probe.report_direct(source, arena.surface_id, frame.identity, slot, pixels, completed, &entry.blit.storage);
             } else {
-                probe.report(source, arena.surface_id, frame.identity, slot, pixels, completed);
+                probe.report(source, arena.surface_id, frame.identity, slot, pixels, completed, entry.blit.extent);
             }
         }
         unsafe { wgpu_parent_external_texture_frame_ready(shared.owner, arena.device_id, arena.binding.generation,
@@ -3274,8 +3234,13 @@ fn run_mmltk_workspace_dispatcher(shared: Arc<MmltkWorkspaceDispatcherShared>) {
                                 || (if blit.direct {
                                     blit.record_acquire().is_err()
                                 } else {
-                                    blit.copy_commands.iter().enumerate().any(|(slot, &command)|
-                                        blit.record_copy(command, arena.destination, arena.extent, slot, None).is_err())
+                                    blit.copy_commands.iter().enumerate().any(|(slot, &command)| {
+                                        let result = blit.record_copy(command, arena.destination, arena.extent, slot, None);
+                                        if result.is_ok() {
+                                            blit.trace_copy_recording(&arena, surface_id, slot, command, arena.extent, arena.extent, false, 0);
+                                        }
+                                        result.is_err()
+                                    })
                                 })
                                 || blit.record_read_release().is_err()
                                 || unsafe {
@@ -3412,8 +3377,8 @@ fn run_mmltk_workspace_dispatcher(shared: Arc<MmltkWorkspaceDispatcherShared>) {
                 service_mmltk_workspace_admissions(&shared, &arenas, &surface_frames, &mut entries);
                 retire_settled_mmltk_workspace_releases(&shared, epoll, &mut surface_frames, &mut entries, &mut retired_entries, &mut completed_retirements);
                 let Some(entry) = entries.get_mut(&fd) else { continue; };
-                let snapshot = entry.frame_signal.read();
                 if mmltk_workspace_acceptance_trace_enabled() {
+                    let snapshot = entry.frame_signal.read().map(|(frame, _)| frame);
                     mmltk_workspace_channel::write_diagnostic(|line| write!(line,
                         "{{\"event\":\"firefox.workspace.source.frame_edge\",\"surface\":\"{}\",\"edges\":{},\"snapshot\":\"{:?}\"}}",
                         entry.surface_id, edges, snapshot
@@ -3458,14 +3423,13 @@ fn run_mmltk_workspace_dispatcher(shared: Arc<MmltkWorkspaceDispatcherShared>) {
         // completed mailboxes retain their own page/encoder custody.
         completed_sources.clear();
         completed_sources.extend(entries.iter().filter_map(|(fd, entry)| {
-            let snapshot = entry.frame_signal.read()?;
-            entry.physical_read.is_none()
-                .then_some((*fd, snapshot))
+            let (snapshot, metadata_bytes) = entry.frame_signal.read()?;
+            entry.physical_read.is_none().then_some((*fd, snapshot, metadata_bytes))
         }));
-        completed_sources.sort_unstable_by_key(|(_, snapshot)| std::cmp::Reverse(snapshot.presentation_revision));
-        for &(fd, snapshot) in &completed_sources {
+        completed_sources.sort_unstable_by_key(|(_, snapshot, _)| std::cmp::Reverse(snapshot.presentation_revision));
+        for &(fd, snapshot, metadata_bytes) in &completed_sources {
             if let Some(entry) = entries.get_mut(&fd) {
-                if submit_mmltk_workspace_transfer(&shared, entry, Some(snapshot)).is_err() {
+                if submit_mmltk_workspace_transfer(&shared, entry, snapshot, metadata_bytes).is_err() {
                     shared.channel.fail();
                     break;
                 }
@@ -3939,12 +3903,13 @@ struct MmltkWorkspacePixels {
     buffer: vk::Buffer,
     memory: vk::DeviceMemory,
     mapped: usize,
-    submitted_release: [u64; MMLTK_WORKSPACE_MAILBOX_COUNT],
+    recordings: [MmltkWorkspaceCopyRecording; MMLTK_WORKSPACE_MAILBOX_COUNT],
 }
 
 impl MmltkWorkspacePixels {
     const SAMPLES: usize = 25;
-    const SLOT_BYTES: usize = (Self::SAMPLES * 2 + 1) * 4;
+    const PADDING_SAMPLES: usize = 3;
+    const SLOT_BYTES: usize = (Self::SAMPLES * 2 + 1 + 2 * Self::PADDING_SAMPLES) * 4;
     const DIRECT_BYTES: usize = (Self::SAMPLES + 1) * 4;
     const COMPLETED_MARKER: u32 = 0x4d4d4c54;
 
@@ -3996,7 +3961,7 @@ impl MmltkWorkspacePixels {
         let mut probe = Self {
             device: device.clone(), buffer: vk::Buffer::null(), memory: vk::DeviceMemory::null(),
             pool: vk::CommandPool::null(), commands: Vec::new(),
-            mapped: 0, submitted_release: [0; MMLTK_WORKSPACE_MAILBOX_COUNT],
+            mapped: 0, recordings: Default::default(),
         };
         probe.pool = unsafe { device.create_command_pool(&vk::CommandPoolCreateInfo::default()
             .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER)
@@ -4026,16 +3991,22 @@ impl MmltkWorkspacePixels {
         [0, 191.min(size - 1), 383.min(size - 1), (size - 1) / 2, size - 1][index]
     }
 
+    #[cfg(test)]
     fn reusable(release: u64, complete: impl FnOnce(u64) -> bool) -> bool {
         release == 0 || complete(release)
     }
 
-    fn record(&self, commands: vk::CommandBuffer, image: vk::Image,
-              layout: vk::ImageLayout, layer: u32, slot: usize, boundary: usize,
-              coordinates: &[(u32, u32); Self::SAMPLES]) {
-        let regions: [vk::BufferImageCopy; Self::SAMPLES] = std::array::from_fn(|index| {
+    fn padding_coordinates(width: u32, height: u32, capacity: vk::Extent3D) -> [(u32, u32); Self::PADDING_SAMPLES] {
+        [(width.min(capacity.width - 1), height - 1), (width - 1, height.min(capacity.height - 1)),
+            (capacity.width - 1, capacity.height - 1)]
+    }
+
+    fn record<const N: usize>(&self, commands: vk::CommandBuffer, image: vk::Image,
+              layout: vk::ImageLayout, layer: u32, slot: usize, word_offset: usize,
+              coordinates: &[(u32, u32); N]) {
+        let regions: [vk::BufferImageCopy; N] = std::array::from_fn(|index| {
             vk::BufferImageCopy::default()
-                .buffer_offset((slot * Self::SLOT_BYTES + (boundary * Self::SAMPLES + index) * 4) as u64)
+                .buffer_offset((slot * Self::SLOT_BYTES + (word_offset + index) * 4) as u64)
                 .image_subresource(vk::ImageSubresourceLayers::default()
                     .aspect_mask(vk::ImageAspectFlags::COLOR).base_array_layer(layer).layer_count(1))
                 .image_offset(vk::Offset3D { x: coordinates[index].0 as i32,
@@ -4047,14 +4018,22 @@ impl MmltkWorkspacePixels {
 
     fn report(&self, source: mmltk_workspace_channel::SurfaceId,
               surface: mmltk_workspace_channel::SurfaceId, identity: MmltkWorkspaceFrameIdentity,
-              slot: u32, receipt: MmltkWorkspacePixelReceipt, completed: Result<bool, vk::Result>) {
+              slot: u32, receipt: MmltkWorkspacePixelReceipt, completed: Result<bool, vk::Result>, capacity: vk::Extent3D) {
         // Caller established completion and still owns this exact mailbox.
         let samples = unsafe { std::slice::from_raw_parts(
-            (self.mapped + receipt.copy_index * Self::SLOT_BYTES) as *const u32, Self::SAMPLES * 2 + 1) };
+            (self.mapped + receipt.copy_index * Self::SLOT_BYTES) as *const u32, Self::SLOT_BYTES / 4) };
         mmltk_workspace_channel::write_diagnostic(|line| write!(line,
             "{{\"event\":\"firefox.workspace.pixel_completion\",\"source\":\"{source}\",\"surface\":\"{surface}\",\"presentation_revision\":{},\"transfer_sequence\":{},\"timeline_release\":{},\"completion\":\"{completed:?}\",\"readback_marker\":{},\"expected_marker\":{}}}",
             identity.presentation_revision, receipt.snapshot.transfer_sequence, receipt.release,
             samples[Self::SAMPLES * 2], Self::COMPLETED_MARKER));
+        let frame = receipt.snapshot;
+        let padding = &samples[Self::SAMPLES * 2 + 1..];
+        for (index, (x, y)) in Self::padding_coordinates(frame.content_width, frame.content_height, capacity).into_iter().enumerate() {
+            mmltk_workspace_channel::write_diagnostic(|line| write!(line,
+                "{{\"event\":\"firefox.workspace.padding_pixel\",\"source\":\"{source}\",\"surface\":\"{surface}\",\"layer\":{},\"slot\":{slot},\"presentation_revision\":{},\"transfer_sequence\":{},\"sample_index\":{index},\"x\":{x},\"y\":{y},\"source_rgba\":{},\"sample_rgba\":{},\"completion\":\"{completed:?}\",\"marker_valid\":{}}}",
+                identity.layer, identity.presentation_revision, frame.transfer_sequence, padding[index],
+                padding[Self::PADDING_SAMPLES + index], samples[Self::SAMPLES * 2] == Self::COMPLETED_MARKER));
+        }
         for (index, rgba) in samples[..Self::SAMPLES * 2].iter().enumerate() {
             mmltk_workspace_channel::write_diagnostic(|line| write!(line,
                 "{{\"event\":\"firefox.workspace.pixel\",\"boundary\":\"{}\",\"surface\":\"{}\",\"layer\":{},\"slot\":{},\"content_session\":{},\"content_sequence\":{},\"presentation_revision\":{},\"content_width\":{},\"content_height\":{},\"transfer_sequence\":{},\"timeline_ready\":{},\"timeline_release\":{},\"sample_index\":{},\"sample_x\":{},\"sample_y\":{},\"sample_rgba\":{}}}",
@@ -4110,6 +4089,14 @@ impl Drop for MmltkWorkspacePixels {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct MmltkWorkspaceCopyRecording {
+    // Images are immutable in this blit. The array index fixes the destination
+    // layer. A diagnostic command additionally embeds the active sample grid.
+    extents: Option<(vk::Extent3D, vk::Extent3D)>,
+    release: u64,
+}
+
 struct MmltkWorkspaceBlit {
     owner: WebGPUParentPtr,
     device_id: id::DeviceId,
@@ -4121,6 +4108,8 @@ struct MmltkWorkspaceBlit {
     queue_gate: Arc<Mutex<()>>,
     pool: vk::CommandPool,
     copy_commands: Box<[vk::CommandBuffer]>,
+    active_commands: Box<[vk::CommandBuffer]>,
+    active_recordings: [MmltkWorkspaceCopyRecording; MMLTK_WORKSPACE_MAILBOX_COUNT],
     release_commands: vk::CommandBuffer,
     /// CUDA completes odd values before acquisition. The browser signals the
     /// next even value after its actual read, independently for each source.
@@ -4191,15 +4180,82 @@ impl MmltkWorkspaceBlit {
             self.device.end_command_buffer(command)
         }
     }
-    fn probe_slot_reusable(&self, slot: usize) -> Result<bool, vk::Result> {
-        let release = self.pixels.as_ref().unwrap().submitted_release[slot];
-        let mut observed = Ok(false);
-        let reusable = MmltkWorkspacePixels::reusable(release, |release| {
-            observed = self.submission().submitted_release_complete(release);
-            observed.unwrap_or(false)
-        });
-        if observed == Err(vk::Result::ERROR_DEVICE_LOST) { return Err(vk::Result::ERROR_DEVICE_LOST); }
-        Ok(reusable)
+    fn prepare_command(&mut self, arena: &MmltkWorkspaceArena, source: mmltk_workspace_channel::SurfaceId,
+        identity: MmltkWorkspaceFrameIdentity, slot: usize, active: vk::Extent3D, required: vk::Extent3D,
+        snapshot: MmltkWorkspaceFrameSnapshot)
+        -> Result<(vk::CommandBuffer, vk::Extent3D, Option<MmltkWorkspacePixelReceipt>), vk::Result> {
+        let physical_slot = if self.direct { 0 } else { slot };
+        if self.pixels.is_some() {
+            let receipt = MmltkWorkspacePixelReceipt { snapshot, coordinates: std::array::from_fn(|index| (
+                MmltkWorkspacePixels::coordinate(index % 5, active.width),
+                MmltkWorkspacePixels::coordinate(index / 5, active.height))),
+                copy_index: physical_slot, release: 0 };
+            if self.direct {
+                match self.record_direct_probe(&receipt.coordinates) {
+                    Ok(()) => return Ok((self.pixels.as_ref().unwrap().commands[0], vk::Extent3D::default(), Some(receipt))),
+                    Err(vk::Result::ERROR_DEVICE_LOST) => return Err(vk::Result::ERROR_DEVICE_LOST),
+                    Err(_) => {}
+                }
+            } else {
+                match self.prepare_copy(slot, active, required, Some(&receipt.coordinates), arena, source) {
+                    Ok(Some(command)) => return Ok((command, required, Some(receipt))),
+                    Ok(None) => {}
+                    Err((_, vk::Result::ERROR_DEVICE_LOST)) => return Err(vk::Result::ERROR_DEVICE_LOST),
+                    Err((boundary, _)) => MmltkWorkspacePixels::report_failure(arena.surface_id, source, boundary, Some((identity, slot, snapshot))),
+                }
+            }
+        }
+        if self.direct { return Ok((self.copy_commands[0], vk::Extent3D::default(), None)); }
+        if required != arena.extent {
+            match self.prepare_copy(slot, required, required, None, arena, source) {
+                Ok(Some(command)) => return Ok((command, required, None)),
+                Err((_, vk::Result::ERROR_DEVICE_LOST)) => return Err(vk::Result::ERROR_DEVICE_LOST),
+                _ => {}
+            }
+        }
+        Ok((self.copy_commands[slot], arena.extent, None))
+    }
+
+    fn prepare_copy(&mut self, slot: usize, active: vk::Extent3D, required: vk::Extent3D,
+        coordinates: Option<&[(u32, u32); MmltkWorkspacePixels::SAMPLES]>, arena: &MmltkWorkspaceArena,
+        source: mmltk_workspace_channel::SurfaceId)
+        -> Result<Option<vk::CommandBuffer>, (MmltkWorkspaceProbeFailure, vk::Result)> {
+        use MmltkWorkspaceProbeFailure::Reset;
+        let (command, recording) = if coordinates.is_some() {
+            let probe = self.pixels.as_ref().unwrap();
+            (probe.commands[slot], probe.recordings[slot])
+        } else {
+            let Some(&command) = self.active_commands.get(slot) else { return Ok(None); };
+            (command, self.active_recordings[slot])
+        };
+        let key = Some((required, active));
+        if recording.extents == key { return Ok(Some(command)); }
+        if recording.release != 0 && !self.submission().submitted_release_complete(recording.release).map_err(|error| (Reset, error))? {
+            return Ok(None);
+        }
+        // Invalidate before reset. Any partial recording can be retried after
+        // this edge without displacing the immutable full-capacity fallback.
+        let recording = if coordinates.is_some() { &mut self.pixels.as_mut().unwrap().recordings[slot] }
+            else { &mut self.active_recordings[slot] };
+        recording.extents = None;
+        if coordinates.is_some() { MmltkWorkspacePixels::check_failure(Reset).map_err(|error| (Reset, error))?; }
+        unsafe { self.device.reset_command_buffer(command, vk::CommandBufferResetFlags::empty()) }.map_err(|error| (Reset, error))?;
+        self.record_copy(command, self.destination, required, slot, coordinates)?;
+        let recording = if coordinates.is_some() { &mut self.pixels.as_mut().unwrap().recordings[slot] }
+            else { &mut self.active_recordings[slot] };
+        recording.extents = key;
+        let prior_release = recording.release;
+        self.trace_copy_recording(arena, source, slot, command, active, required, coordinates.is_some(), prior_release);
+        Ok(Some(command))
+    }
+
+    fn trace_copy_recording(&self, arena: &MmltkWorkspaceArena, source: mmltk_workspace_channel::SurfaceId,
+        layer: usize, command: vk::CommandBuffer, active: vk::Extent3D, copied: vk::Extent3D, probe: bool, prior_release: u64) {
+        if mmltk_workspace_acceptance_trace_enabled() {
+            mmltk_workspace_channel::write_diagnostic(|line| write!(line,
+                "{{\"event\":\"firefox.workspace.copy_recorded\",\"source\":\"{source}\",\"surface\":\"{}\",\"layer\":{layer},\"active_width\":{},\"active_height\":{},\"copy_width\":{},\"copy_height\":{},\"command_buffer\":\"{command:?}\",\"probe\":{probe},\"prior_release\":{prior_release}}}",
+                arena.surface_id, active.width, active.height, copied.width, copied.height));
+        }
     }
 
     fn submission(&self) -> &wgh::vulkan::ExternalTimelineQueueSubmission {
@@ -4208,11 +4264,10 @@ impl MmltkWorkspaceBlit {
             .expect("workspace timeline registration must outlive its blit")
     }
 
-    /// Records the immutable normal command or a separate optional command.
-    /// Only the optional command is reset after its exact slot completes.
+    /// Records one physical image copy with its ownership and visibility barriers.
     ///
     /// The destination returns from WebGPU in `SHADER_READ_ONLY_OPTIMAL`, is
-    /// overwritten completely, then returns to the same layout tracked by
+    /// updated across the required rectangle, then returns to the layout tracked by
     /// WebGPU. The shared linear source stays in `GENERAL` across CUDA and
     /// Vulkan ownership. Queue serialization makes the one recording reusable.
     fn record_copy(
@@ -4280,7 +4335,11 @@ impl MmltkWorkspaceBlit {
                 &region,
             );
             if let (Some(probe), Some(coordinates)) = (&self.pixels, coordinates) {
+                let (last_x, last_y) = coordinates[MmltkWorkspacePixels::SAMPLES - 1];
+                let padding = MmltkWorkspacePixels::padding_coordinates(last_x + 1, last_y + 1, self.extent);
+                let padding_offset = 2 * MmltkWorkspacePixels::SAMPLES + 1;
                 probe.record(commands, self.source, vk::ImageLayout::GENERAL, 0, slot, 0, coordinates);
+                probe.record(commands, self.source, vk::ImageLayout::GENERAL, 0, slot, padding_offset, &padding);
                 let readable = vk::ImageMemoryBarrier::default()
                     .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
                     .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
@@ -4291,7 +4350,9 @@ impl MmltkWorkspaceBlit {
                     .image(destination).subresource_range(destination_subresource);
                 self.device.cmd_pipeline_barrier(commands, vk::PipelineStageFlags::TRANSFER,
                     vk::PipelineStageFlags::TRANSFER, vk::DependencyFlags::empty(), &[], &[], &[readable]);
-                probe.record(commands, destination, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, slot as u32, slot, 1, coordinates);
+                probe.record(commands, destination, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, slot as u32, slot, MmltkWorkspacePixels::SAMPLES, coordinates);
+                probe.record(commands, destination, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, slot as u32, slot,
+                    padding_offset + MmltkWorkspacePixels::PADDING_SAMPLES, &padding);
                 self.device.cmd_fill_buffer(commands, probe.buffer,
                     (slot * MmltkWorkspacePixels::SLOT_BYTES + MmltkWorkspacePixels::SAMPLES * 2 * 4) as u64,
                     4, MmltkWorkspacePixels::COMPLETED_MARKER);
@@ -4577,13 +4638,31 @@ impl Global {
         let instance = hal.shared_instance().raw_instance();
         let format_features = unsafe {
             instance.get_physical_device_format_properties(hal.raw_physical_device(), vk::Format::R8G8B8A8_UNORM)
-        }.linear_tiling_features;
+        };
         let mut supported = None;
-        for direct in [true, false] {
+        let prefer_copy = required_direct.is_none() && mmltk_workspace_acceptance_trace_enabled()
+            && std::env::var("MMLTK_RUN_WORKSPACE_WAYLAND_PREFER_COPY").as_deref() == Ok("1");
+        for direct in [!prefer_copy, prefer_copy] {
             if required_direct.is_some_and(|required| direct != required) { continue; }
-            if direct && !format_features.contains(
+            if direct && !format_features.linear_tiling_features.contains(
                 vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR
             ) { continue; }
+            if !direct && required_direct.is_none() {
+                let filter = vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR;
+                if !format_features.optimal_tiling_features.contains(filter) { continue; }
+                let query = vk::PhysicalDeviceImageFormatInfo2::default().format(vk::Format::R8G8B8A8_UNORM)
+                    .ty(vk::ImageType::TYPE_2D).tiling(vk::ImageTiling::OPTIMAL).usage(Self::mmltk_destination_usage());
+                let mut props = vk::ImageFormatProperties2::default();
+                match unsafe { instance.get_physical_device_image_format_properties2(hal.raw_physical_device(), &query, &mut props) } {
+                    Ok(()) => {}
+                    Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED) => continue,
+                    Err(_) => return Err(MmltkWorkspaceImportError::code(mmltk_workspace_channel::FAILED_IMPORT)),
+                }
+                let limits = props.image_format_properties;
+                if limits.max_array_layers < MMLTK_WORKSPACE_MAILBOX_COUNT as u32 || limits.max_mip_levels < 1
+                    || extent.width > limits.max_extent.width || extent.height > limits.max_extent.height
+                    || !limits.sample_counts.contains(vk::SampleCountFlags::TYPE_1) { continue; }
+            }
             let usage = vk::ImageUsageFlags::TRANSFER_SRC
                 | if direct { vk::ImageUsageFlags::SAMPLED } else { vk::ImageUsageFlags::empty() };
             let mut external = vk::PhysicalDeviceExternalImageFormatInfo::default()
@@ -4593,8 +4672,10 @@ impl Global {
                 .push_next(&mut external);
             let mut external_properties = vk::ExternalImageFormatProperties::default();
             let mut properties = vk::ImageFormatProperties2::default().push_next(&mut external_properties);
-            if unsafe { instance.get_physical_device_image_format_properties2(hal.raw_physical_device(), &query, &mut properties) }.is_err() {
-                continue;
+            match unsafe { instance.get_physical_device_image_format_properties2(hal.raw_physical_device(), &query, &mut properties) } {
+                Ok(()) => {}
+                Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED) => continue,
+                Err(_) => return Err(MmltkWorkspaceImportError::code(mmltk_workspace_channel::FAILED_IMPORT)),
             }
             let format = properties.image_format_properties;
             let external_memory = external_properties.external_memory_properties;
@@ -4614,7 +4695,9 @@ impl Global {
             .tiling(vk::ImageTiling::LINEAR).usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE).initial_layout(vk::ImageLayout::UNDEFINED).push_next(&mut external_image);
         let device = hal.raw_device();
-        let image = unsafe { device.create_image(&info, None) }.map_err(|_| unsupported())?;
+        let image = unsafe { device.create_image(&info, None) }.map_err(|error|
+            if error == vk::Result::ERROR_FORMAT_NOT_SUPPORTED { unsupported() }
+            else { MmltkWorkspaceImportError::code(mmltk_workspace_channel::FAILED_IMPORT) })?;
         let mut dedicated = vk::MemoryDedicatedRequirements::default();
         let mut requirements = vk::MemoryRequirements2::default().push_next(&mut dedicated);
         unsafe { device.get_image_memory_requirements2(&vk::ImageMemoryRequirementsInfo2::default().image(image), &mut requirements) };
@@ -4733,6 +4816,12 @@ impl Global {
             .ok_or_else(|| MmltkWorkspaceImportError::code(mmltk_workspace_channel::FAILED_IMPORT))
     }
 
+    fn mmltk_destination_usage() -> vk::ImageUsageFlags {
+        vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED
+            | if mmltk_workspace_channel::workspace_pixel_probes_enabled() { vk::ImageUsageFlags::TRANSFER_SRC }
+              else { vk::ImageUsageFlags::empty() }
+    }
+
     fn create_mmltk_workspace_destination(
         &self,
         device: &ash::Device,
@@ -4747,10 +4836,7 @@ impl Global {
             .array_layers(MMLTK_WORKSPACE_MAILBOX_COUNT as u32)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED
-                | if mmltk_workspace_channel::workspace_pixel_probes_enabled() {
-                    vk::ImageUsageFlags::TRANSFER_SRC
-                } else { vk::ImageUsageFlags::empty() })
+            .usage(Self::mmltk_destination_usage())
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .initial_layout(vk::ImageLayout::UNDEFINED);
         let image = unsafe { device.create_image(&image_info, None) }.ok()?;
@@ -4800,7 +4886,7 @@ impl Global {
         reservation: MmltkWorkspaceReservation,
     ) -> Option<()> {
         let destination = arena.destination;
-        let extent = arena.extent;
+        let extent = vk::Extent3D { width: allocation.layout.width, height: allocation.layout.height, depth: 1 };
         let device = hal_device.raw_device();
         let source = storage.image;
         let pool_info = vk::CommandPoolCreateInfo::default()
@@ -4858,6 +4944,15 @@ impl Global {
                 .to_vec()
                 .into_boxed_slice();
             let release_commands = allocated[read_commands];
+            let active_commands = if arena.layout.direct_sampling == 0 {
+                // Resource pressure may disable specialization. Every layer has
+                // its immutable safe command independently of this allocation.
+                match unsafe { device.allocate_command_buffers(&allocate_info.command_buffer_count(read_commands as u32)) } {
+                    Ok(commands) => commands.into_boxed_slice(),
+                    Err(vk::Result::ERROR_DEVICE_LOST) => return None,
+                    Err(_) => Box::default(),
+                }
+            } else { Box::default() };
             let pixels = if mmltk_workspace_channel::workspace_pixel_probes_enabled() {
                 let allocation = if arena.layout.direct_sampling != 0 {
                     MmltkWorkspacePixels::allocate(hal_device, 1, MmltkWorkspacePixels::DIRECT_BYTES)
@@ -4875,6 +4970,11 @@ impl Global {
                     }
                 }
             } else { None };
+            if mmltk_workspace_acceptance_trace_enabled() {
+                mmltk_workspace_channel::write_diagnostic(|line| write!(line,
+                    "{{\"event\":\"firefox.workspace.command_allocation\",\"source\":\"{surface_id}\",\"surface\":\"{}\",\"fixed_commands\":{},\"active_commands\":{},\"probe_commands\":{},\"release_commands\":1}}",
+                    arena.surface_id, copy_commands.len(), active_commands.len(), pixels.as_ref().map_or(0, |probe| probe.commands.len())));
+            }
             Some(MmltkWorkspaceBlit {
                 owner: self.owner,
                 device_id: arena.device_id,
@@ -4885,6 +4985,7 @@ impl Global {
                 queue_gate: hal_device.queue_operation_gate(),
                 pool,
                 copy_commands,
+                active_commands, active_recordings: Default::default(),
                 release_commands,
                 timeline,
                 submission: Some(hal_device.register_external_timeline_submission(

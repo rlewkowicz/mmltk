@@ -1600,6 +1600,9 @@ TEST_CASE("Workspace graphics projection derives every native field offset witho
  CHECK(generated.find("pub metadata_bytes: u32") != std::string::npos);
  CHECK(generated.find("WORKSPACE_FRAME_MAPPING_BYTES") != std::string::npos);
  CHECK(generated.find("offset_of!(WorkspaceFrameSignal, content_height) == 60") != std::string::npos);
+ CHECK(generated.find("offset_of!(ImageWorkspaceAccessSignal, padding_generation) == 32") != std::string::npos);
+ CHECK(generated.find("offset_of!(ImageWorkspaceAccessSignal, bounded_width) == 40") != std::string::npos);
+ CHECK(generated.find("offset_of!(ImageWorkspaceAccessSignal, bounded_height) == 44") != std::string::npos);
  CHECK(generated.find("offset_of!(Record, presentation_revision) == 64") != std::string::npos);
  CHECK(generated.find("Atomic") == std::string::npos);
  CHECK(generated.find("cbor") == std::string::npos);

@@ -230,6 +230,9 @@ TEST_CASE("Packaged workspace drawing follows the submitted pass attachment and 
  const Json pass{{"label","iced_wgpu render pass"},{"canvas_target",target},{"image_draws",1}};
  Json frame{{"encoder",1},{"pass_records",Json::array({pass})},{"submission",4},{"canvas_texture_at_submit",7},
             {"canvas_mark",mark},{"start",100.0},{"encode_ms",0.5}};
+ frame["product"] = {{"kind",std::to_string(controller::presentation_source_session(controller::PresentationSourceKind::Live))},
+  {"run",std::to_string(held->session)},{"source",std::to_string(held->revision)},{"publication","15"},{"sequence","12"},
+  {"arena",std::string(32,'1')},{"backing",std::string(32,'2')},{"slot",0U}};
  auto& drawn = frame.at("pass_records").front();
  Json expected = true;
  Json extra_frames = Json::array();
@@ -247,7 +250,7 @@ TEST_CASE("Packaged workspace drawing follows the submitted pass attachment and 
    words[5]=3U+index;
    sample["product"]={{"kind",std::to_string(mmltk::controller::presentation_source_session(mmltk::controller::PresentationSourceKind::Live))},
     {"run",std::to_string(held->session)},{"sequence",std::to_string(index+10U)},{"publication",std::to_string(index+1U)},
-    {"source",std::to_string(held->revision+index)},{"arena","00000000000000000000000000000002"},{"slot",index%2U},{"fd_verified",true}};
+    {"source",std::to_string(held->revision+index)},{"arena","00000000000000000000000000000002"},{"backing",std::string(32,'2')},{"slot",index%2U},{"fd_verified",true}};
    proof["frames"].push_back(std::move(sample));
   }
   PerformanceAudit::finish_control_canvas(proof,*held);
@@ -288,7 +291,56 @@ TEST_CASE("Packaged workspace drawing follows the submitted pass attachment and 
   CHECK(issue->reason=="Canvas redraw timed out");
   CHECK(issue->report().at("inspector")==timed_out);
  }
+ SECTION("malformed required or present observations retain the full unmodified reply") {
+  Json raw{{"device_pixel_ratio",1.0},{"frames",Json::array({frame,frame})}};
+  auto& bad = raw["frames"][1];
+  SECTION("null reply") { raw = nullptr; }
+  SECTION("null frames") { raw["frames"] = nullptr; }
+  SECTION("null pass list") { bad["pass_records"] = nullptr; }
+  SECTION("malformed attachment identity") { bad["pass_records"][0]["canvas_target"]["view"] = "9"; }
+  SECTION("malformed submitted mark") { bad["canvas_mark"][4] = -1; }
+  SECTION("short submitted mark") { bad["canvas_mark"] = {4,5}; }
+  SECTION("malformed submitted product") { bad["product"] = Json::array(); }
+  SECTION("invalid capture storage") { bad["product"]["backing"] = std::string(32,'q'); }
+  SECTION("malformed capture run") { bad["product"]["run"] = "123x"; }
+  SECTION("malformed sample slot") { bad["product"]["slot"] = "0"; }
+  SECTION("unknown source kind") { bad["product"]["kind"] = "700"; }
+  const auto original = raw;
+  try {
+   PerformanceAudit::finish_workspace_encoder(raw,1.0,held);
+   FAIL("Expected malformed inspector reply");
+  } catch (const WorkloadIssue& issue) {
+   CHECK(issue.kind == WorkloadIssueKind::inspection_failure);
+   CHECK(issue.report().at("inspector") == original);
+   CHECK(raw == original);
+  }
+  return;
+ }
  SECTION("matching inline held submission") {}
+ SECTION("older observer has no submitted product") { frame.erase("product"); expected = nullptr; }
+ SECTION("valid unrelated non-live canvas draw") {
+  frame["product"]["kind"] = std::to_string(controller::presentation_source_session(controller::PresentationSourceKind::Explore));
+  frame["product"]["run"] = frame["product"]["sequence"] = "0";
+  expected = nullptr;
+ }
+ SECTION("drawn Live product mismatches its held mark") { frame["product"]["source"] = "3"; expected = nullptr; }
+ SECTION("a matching draw remains observable across another submitted revision") {
+  auto other = frame;
+  other["canvas_mark"][5] = 8U;
+  extra_frames.push_back(other);
+ }
+ SECTION("a submitted buffer without encoding evidence remains an inspector failure") {
+  frame["encode_ms"] = nullptr;
+  Json incomplete{{"device_pixel_ratio",1.0},{"frames",Json::array({frame})}};
+  try {
+   PerformanceAudit::finish_workspace_encoder(incomplete,1.0,held);
+   FAIL("expected typed inspector failure");
+  } catch (const WorkloadIssue& issue) {
+   CHECK(issue.kind == WorkloadIssueKind::inspection_failure);
+   CHECK(issue.inspector->at("frames")[0].at("pass_records") == frame.at("pass_records"));
+  }
+  return;
+ }
  SECTION("resolve into the selected canvas") { drawn["canvas_target"]["attachment"] = "resolve"; }
  SECTION("older dedicated workspace pass") { drawn["label"] = "mmltk presentation pass"; expected = false; }
  SECTION("separate canvas pass remains even with inline drawing") {
@@ -1561,7 +1613,7 @@ TEST_CASE("rendered_probe_audit_rejects_mismatched_identity", "[workspace_waylan
  return {
   {"event", event}, {"draw_identity", current_draw[low]}, {"surface", SurfaceAudit::native_identity(native_surface_record("", name.starts_with("firefox.workspace.source.") ? low + 1000U : low))},
   {"source", SurfaceAudit::native_identity(native_surface_record("", low + 1000U))}, {"arena", SurfaceAudit::native_identity(native_surface_record("", low))}, {"workspace_allocation", low + 2000U},
-  {"direct_sampling", false}, {"layer", 0U}, {"slot", 0U}, {"content_session", 1U}, {"content_sequence", 23U}, {"content_width", 64U}, {"content_height", 32U}, {"transfer_sequence", 1U},
+  {"command_buffer","0x3"},{"copy_width",64U},{"copy_height",32U},{"copy_layer",0U},{"direct_sampling", false}, {"layer", 0U}, {"slot", 0U}, {"content_session", 1U}, {"content_sequence", 23U}, {"content_width", 64U}, {"content_height", 32U}, {"transfer_sequence", 1U},
   {"metadata_bytes", 128U}, {"metadata_fingerprint", "819de48387b34f29"}, {"timeline_ready", 1U}, {"timeline_release", 2U},
   {"requested_surface", SurfaceAudit::native_identity(native_surface_record("", low))}, {"width", 64U}, {"height", 32U}, {"frame_revision", 23U}, {"presentation_revision", 1U}, {"outcome", "claimed"}
  };
@@ -1845,6 +1897,7 @@ void record_unsettled_source_read(SurfaceAudit& audit, const bool direct, const 
   if (event == "firefox.workspace.copy_completed" || (!dispatched && event == "firefox.workspace.frame_dispatched")) continue;
   auto record = browser_surface_record(browser_surface_events[stage]);
   record["direct_sampling"] = direct;
+  if (direct) record["copy_width"] = record["copy_height"] = 0U;
   audit.browser(record);
  }
 }
@@ -2829,7 +2882,7 @@ enum class HandoffSubmission { Submit, Omit, Duplicate, Abandon, Pending };
   record["transfer_sequence"] = publication;
   record["timeline_ready"] = publication * 2U - 1U;
   record["timeline_release"] = publication * 2U;
-  record["slot"] = (publication - 1U) % 2U;
+  record["copy_layer"] = record["slot"] = (publication - 1U) % 2U;
   audit.browser(record);
   if (std::string_view{event} == "iced.surface.sample_draw_selected") {
    record["event"] = "iced.surface.draw_encoded";
@@ -3408,6 +3461,161 @@ TEST_CASE("Source cancellation settles the exact unclaimed admission without a r
   CHECK_FALSE(audit.failure.empty());
  }
 }
+TEST_CASE("Compatibility submissions preserve each physical layer and reuse its recorded extent", "[workspace][audit][copy]") {
+ SurfaceAudit audit;
+ audit.require_command_trace = true;
+ for (std::size_t stage = 0; stage < 9; ++stage) audit.browser(browser_surface_record(browser_surface_events[stage]));
+ const auto arena = SurfaceAudit::native_identity(native_surface_record(""));
+ const auto first = SurfaceAudit::native_identity(native_surface_record("", 1012U));
+ const auto next = SurfaceAudit::native_identity(native_surface_record("", 1013U));
+ auto source = first;
+ const auto allocate = [&](unsigned active = 2) {
+  audit.browser({{"event","firefox.workspace.command_allocation"},{"surface",arena},{"source",source},
+                 {"fixed_commands",2U},{"active_commands",active},{"probe_commands",2U},{"release_commands",1U}});
+ };
+ const auto record = [&](std::string_view command, unsigned slot, unsigned width, unsigned release = 0, bool probe = false) {
+  audit.browser({{"event","firefox.workspace.copy_recorded"},{"surface",arena},{"source",source},{"command_buffer",command},
+                 {"layer",slot},{"copy_width",width},{"copy_height",width/2U},{"prior_release",release},{"probe",probe}});
+ };
+ unsigned publication = 0;
+ auto forward = [&](unsigned slot, unsigned active, unsigned copied, unsigned padding, std::string_view command, bool fallback = false, bool probe = false) {
+  ++publication;
+  auto frame = browser_surface_record("firefox.workspace.frame_forwarded");
+  frame.update({{"source",source},{"presentation_revision",publication},{"slot",slot},{"copy_layer",slot},{"content_width",active},{"content_height",active/2U},
+                {"padding_generation",padding},{"command_buffer",command},{"copy_width",copied},{"copy_height",copied/2U},{"pixel_probe",probe},
+                {"transfer_sequence",publication},{"timeline_ready",publication*2U-1U},{"timeline_release",publication*2U},{"full_fallback",fallback}});
+  audit.browser(frame);
+  frame["event"] = "firefox.workspace.frame_dispatched";
+  audit.browser(frame);
+  return frame;
+ };
+ const auto complete_probe = [&](nlohmann::json frame, bool corrupt) {
+  frame["event"] = "firefox.workspace.padding_pixel";
+  frame["completion"] = "Ok(true)";
+  frame["marker_valid"] = true;
+  const std::array points{std::pair{8U,3U},std::pair{7U,4U},std::pair{63U,31U}};
+  for (unsigned i = 0; i < points.size(); ++i) {
+   frame.update({{"sample_index",i},{"x",points[i].first},{"y",points[i].second},{"source_rgba",9U+i},{"sample_rgba",9U+i+(corrupt && i==2)}});
+   audit.browser(frame);
+  }
+  frame["event"] = "firefox.workspace.copy_completed";
+  audit.browser(frame);
+ };
+ const auto product = [&](unsigned slot) -> nlohmann::json {
+  return {{"fd_verified",true},{"arena",arena},{"backing",source},{"kind",1U},{"source",23U},{"publication",publication},{"slot",slot}};
+ };
+ nlohmann::json canvas = nlohmann::json::array();
+ const auto capture = [&](unsigned slot) { canvas.push_back({{"product",product(slot)},{"canvas_image_draws",1U}}); };
+ SECTION("missing ordinary command allocation is separately reported") {
+  allocate(0);
+  record("full0",0,64);
+  forward(0,8,64,16,"full0");
+  capture(0);
+  const auto coverage = audit.observe_canvas_copies(canvas,false,0);
+  CHECK(coverage.at("outcome") == "command_resources_unavailable");
+  CHECK(coverage.at("without_requested_commands") == 1U);
+  return;
+ }
+ allocate();
+ record("full0",0U,64U);
+ record("full1",1U,64U);
+ forward(0,64,64,8,"full0");
+ SECTION("an all-full submitted stream with unknown write bounds lacks warmed coverage") {
+  for (unsigned i = 0; i < 3; ++i) {
+   forward(0,8,64,0,"full0");
+   capture(0);
+  }
+  CHECK(audit.observe_canvas_copies(canvas,false,0).at("outcome") == "missing_warmed_copy");
+  CHECK(audit.failure.empty());
+  return;
+ }
+ forward(0,8,64,16,"full0");
+ forward(1,8,64,16,"full1");  // Each independently sampled layer needs its own seed.
+ SECTION("probe coverage requires a repeated smaller submission on the recorded probe handle") {
+  record("probe0",0,8,0,true);
+  for (unsigned i = 0; i < 2; ++i) {
+   complete_probe(forward(0,8,8,16,"probe0",false,true),false);
+   capture(0);
+  }
+  const auto coverage = audit.observe_canvas_copies(canvas,true,0);
+  REQUIRE(coverage.at("outcome") == "verified");
+  CHECK(coverage.at("warmed").at("physical").at("pixel_probe") == true);
+  CHECK(coverage.at("warmed").at("first_physical").at("command_recordings") == 1U);
+  CHECK(coverage.at("warmed").at("physical").at("command_recordings") == 1U);
+  CHECK(audit.failure.empty());
+  return;
+ }
+ record("active0",0,8);
+ forward(0,8,8,16,"active0");
+ capture(0);
+ SECTION("a single sub-capacity submission lacks warmed coverage") {
+  CHECK(audit.observe_canvas_copies(canvas,false,0).at("outcome") == "missing_warmed_copy");
+  return;
+ }
+ SECTION("rerecording an unchanged extent on every submission is not a warm recording") {
+  record("active0",0,8,8);
+  forward(0,8,8,16,"active0");
+  capture(0);
+  const auto coverage = audit.observe_canvas_copies(canvas,false,0);
+  CHECK(coverage.at("outcome") == "missing_warmed_copy");
+  CHECK(coverage.at("partial") == 2U);
+  CHECK(audit.failure.empty());
+  return;
+ }
+ forward(0,8,8,16,"active0");
+ capture(0);
+ const auto coverage = audit.observe_canvas_copies(canvas,false,0);
+ CHECK(coverage.at("outcome") == "verified");
+ CHECK(coverage.at("warmed").at("physical").at("previous_copy") == 4U);
+ CHECK(coverage.at("warmed").at("physical").at("seed") == 2U);
+ REQUIRE(audit.failure.empty());
+ const auto warm = audit.submitted_image_work(product(0));
+ REQUIRE_FALSE(warm.is_null());
+ CHECK(warm.at("copied_texels") == 32U);
+ CHECK(warm.at("command_submissions") == 2U);
+ CHECK(warm.at("command_recordings") == 1U);
+ CHECK(warm.at("command_buffers") == 7U);
+ CHECK(audit.submitted_image_work(product(1)).is_null());
+ SECTION("new source sharing this arena must seed the layer even with the same stamp") {
+  source = next;
+  for (std::size_t stage = 6; stage < 9; ++stage) {
+   auto admission = browser_surface_record(browser_surface_events[stage],13U);
+   admission["arena"] = arena;
+   audit.browser(admission);
+  }
+  allocate();
+  record("active0",0,8);
+  forward(0,8,8,16,"active0");
+  CHECK_FALSE(audit.failure.empty());
+ }
+ SECTION("growth changes the proof and rerecord waits for the command's previous release") {
+  forward(0,16,64,24,"full0");
+  record("active0",0,16,10);
+  forward(0,16,16,24,"active0");
+  CHECK(audit.failure.empty());
+  CHECK(audit.submitted_image_work(product(0)).at("command_recordings") == 2U);
+ }
+ SECTION("command pressure preserves the larger recorded copy") {
+  forward(0,8,64,16,"full0",true);
+  CHECK(audit.failure.empty());
+  CHECK(audit.submitted_image_work(product(0)).at("full_fallback") == true);
+ }
+ SECTION("another layer's release cannot authorize resetting the active command") {
+  record("active0",0,16,6);
+  CHECK_FALSE(audit.failure.empty());
+ }
+ SECTION("a command cannot claim fewer texels than it physically copies") {
+  forward(0,8,8,16,"full0");
+  CHECK_FALSE(audit.failure.empty());
+ }
+ SECTION("probe requires matching completed active edges and capacity corner") {
+  const bool corrupt = GENERATE(false,true);
+  record("probe0",0,8,0,true);
+  auto frame = forward(0,8,8,16,"probe0",false,true);
+  complete_probe(frame,corrupt);
+  CHECK(audit.failure.empty() == !corrupt);
+ }
+}
 TEST_CASE("Source publication audit requires exact physical receiver receipts", "[workspace][audit]") {
  for (const std::string_view fault : {"none", "missing", "duplicate", "reordered", "arena", "content", "presentation", "transfer", "source", "allocation", "source-generation", "source-width"}) {
   INFO("physical receipt fault: " << fault);
@@ -3473,6 +3681,7 @@ TEST_CASE("Direct fallback custody requires positive source read settlement with
   const auto browser = [&](const char* event) {
    auto record = browser_surface_record(event);
    record["direct_sampling"] = true;
+   record["copy_width"] = record["copy_height"] = 0U;
    audit.browser(record);
   };
   for (std::size_t stage = 0U; stage < 13U; ++stage) native(native_surface_events[stage]);
@@ -3484,6 +3693,16 @@ TEST_CASE("Direct fallback custody requires positive source read settlement with
   REQUIRE(audit.failure.empty());
   CHECK(audit.evidence_settled());
   CHECK_FALSE(audit.joined_failure().empty());
+  if (fault == "none") {
+   const auto receipt = browser_surface_record("firefox.workspace.frame_dispatched");
+   const nlohmann::json product{{"fd_verified",true},{"arena",receipt.at("arena")},{"backing",receipt.at("source")},
+    {"kind",receipt.at("content_session")},{"source",receipt.at("content_sequence")},{"publication",receipt.at("presentation_revision")},{"slot",receipt.at("slot")}};
+   const auto canvas = nlohmann::json::array({{{"canvas_image_draws",1U},{"product",product}}});
+   CHECK(audit.observe_canvas_copies(nlohmann::json::array(),false,0).at("outcome") == "missing_submitted_route");
+   const auto coverage = audit.observe_canvas_copies(canvas,false,0);
+   CHECK(coverage.at("outcome") == "copy_route_unavailable");
+   CHECK(coverage.at("copies") == 0U);
+  }
   browser("iced.surface.sample_draw_selected");
   browser("iced.surface.draw_encoded");
   browser("iced.surface.draw_submitted");
@@ -3521,6 +3740,7 @@ TEST_CASE("Release-only custody settles exact GPU work without creating a page s
  for (std::size_t stage = 0U; stage < 9U; ++stage) {
   auto record = browser_surface_record(browser_surface_events[stage]);
   record["direct_sampling"] = direct;
+  if (direct) record["copy_width"] = record["copy_height"] = 0U;
   audit.browser(record);
  }
  audit.browser(release_only_record("firefox.workspace.release_only_submitted"));
