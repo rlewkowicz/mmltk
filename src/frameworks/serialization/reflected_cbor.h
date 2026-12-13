@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <variant>
 #include "src/frameworks/serialization/cbor_wire.h"
 #include "src/frameworks/serialization/reflected_cbor_detail.h"
@@ -36,22 +37,30 @@ template <class T>
 }
 using BorrowedTransportValue = implementation::detail::BorrowedValue;
 template <class T>
-[[nodiscard]] BorrowedTransportValue borrow_transport_value(const wire::Value& field, const T& input, bool* invalid_input = nullptr) {
+[[nodiscard]] BorrowedTransportValue borrow_transport_value(const wire::Value& field, const T& input) {
  return {&field, &input, [](const void* object, implementation::detail::Projection& encoder, std::size_t depth) {
   return implementation::detail::project_value<implementation::detail::ObjectLayout::Positional, false>(*static_cast<const T*>(object), &encoder, depth);
- }, invalid_input};
+ }};
 }
-// The caller owns unpublished scratch. Failed projections leave it empty.
+// The caller owns unpublished scratch. An error or exception discards partial bytes and retains capacity.
 template <class T>
 [[nodiscard]] std::expected<void, wire::EncodeError> encode_transport(
  const T& value, wire::ByteBuffer& destination, wire::Limits limits, std::span<const BorrowedTransportValue> fields = {}) {
  destination.clear();
+ struct UnpublishedBytes {
+  wire::ByteBuffer& bytes;
+  bool complete = false;
+  ~UnpublishedBytes() {
+   if (!complete) bytes.clear();
+  }
+ } scratch{destination};
  implementation::detail::Projection writer(destination, limits, fields);
- const auto projected = implementation::detail::project_value<implementation::detail::ObjectLayout::Positional, false>(value, &writer, 0U);
- const auto size = writer.finish();
- if (projected && size) return {};
- destination.clear();
- return std::unexpected(projected ? size.error() : projected.error());
+ auto projected = implementation::detail::project_value<implementation::detail::ObjectLayout::Positional, false>(value, &writer, 0U);
+ if (!projected) return std::unexpected(std::move(projected.error()));
+ auto size = writer.finish();
+ if (!size) return std::unexpected(std::move(size.error()));
+ scratch.complete = true;
+ return {};
 }
 template <class T>
 [[nodiscard]] std::expected<T, wire::DecodeError> decode(const wire::ByteSegments bytes, const wire::Limits limits) {

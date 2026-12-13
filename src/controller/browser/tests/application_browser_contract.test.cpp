@@ -10,6 +10,7 @@
 #include "src/controller/browser/application_event_publisher.h"
 #include "src/controller/browser/tests/annotation_wire_fixture.h"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -33,6 +34,7 @@
 #include <string>
 #include <type_traits>
 #include <variant>
+#include "src/backend/imaging/resample/image_resize.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/controller/contracts/gui_settings_states.h"
 #include "src/controller/contracts/model_selection.h"
@@ -542,6 +544,7 @@ TEST_CASE("derived image envelopes select the exact reflected source system") {
  const auto readers = materialize_visual_source_readers(DerivedVisualComposition{&explore, &validation, &derived, &settings});
  const auto found = std::ranges::find_if(readers, [](const auto& reader) { return reader.source.kind == PresentationSourceKind::Upscale; });
  REQUIRE(found != readers.end());
+ wire::ByteBuffer bytes;
  for (const auto kind : {PresentationSourceKind::Explore, PresentationSourceKind::Validation}) {
   derived.state.input = kind == PresentationSourceKind::Explore ? explore.state.product : validation.state.product;
   const auto snapshot_calls = derived.snapshot_calls;
@@ -556,7 +559,6 @@ TEST_CASE("derived image envelopes select the exact reflected source system") {
   auto source = mmltk::frameworks::serialization::reflected_transport_value(VisualImageMetadata{derived.state.input});
   REQUIRE(source);
   derived.source = std::make_shared<const wire::Value>(*source);
-  wire::ByteBuffer bytes;
   const auto observation = found->observe();
   REQUIRE(found->image_metadata(observation, bytes));
   auto decoded = wire::decode({.first = bytes}, {.max_bytes = 4096U, .max_items = 1024U, .max_depth = wire::kMaximumNestingDepth});
@@ -585,7 +587,39 @@ TEST_CASE("derived image envelopes select the exact reflected source system") {
   CHECK(bytes == reference);
   derived.source.reset();
   CHECK_FALSE(found->image_metadata(observation, bytes));
+  CHECK(bytes.empty());
  }
+ const auto capacity = bytes.capacity();
+ bytes.push_back(std::byte{0xff});
+ const auto read = [&] { return found->image_metadata(found->observe(), bytes); };
+ const auto invalid_resize = static_cast<mmltk::backend::imaging::resample::ImageResizeMode>(255U);
+ derived.state.input = explore.state.product;
+ derived.state.input.resize_mode = invalid_resize;
+ CHECK_THROWS_WITH(read(), "workspace image metadata cannot be projected");
+ CHECK(bytes.empty());
+ derived.source = std::make_shared<const wire::Value>();
+ derived.state.input.source.kind = PresentationSourceKind::Predict;
+ CHECK_THROWS_WITH(read(), "workspace image metadata cannot be projected");
+ derived.state.input.resize_mode.reset();
+ CHECK_FALSE(read());
+ CHECK(bytes.empty());
+ derived.state.input = explore.state.product;
+ derived.state.frame.resize_mode = invalid_resize;
+ CHECK_THROWS_WITH(read(), "workspace image metadata cannot be projected");
+ CHECK(bytes.empty());
+ derived.state.frame.resize_mode.reset();
+ REQUIRE(read());
+ CHECK(bytes.capacity() == capacity);
+
+ WorkspaceImageMetadata envelope{.frame = derived.state.frame};
+ const auto write_with_short_budget = [&] {
+  application_materializer_detail::write_image_metadata(envelope, derived.state, nullptr, bytes, {.max_bytes = 1U, .max_items = 1U});
+ };
+ CHECK_THROWS_WITH(write_with_short_budget(), "workspace image envelope cannot be projected");
+ CHECK(bytes.empty());
+ envelope.product.system_id = 1U;
+ CHECK_THROWS_WITH(write_with_short_budget(), "workspace image metadata exceeds the graphics envelope");
+ CHECK(bytes.empty());
 }
 TEST_CASE("canonical application schema owns endpoint dispatch and stable identities", "[controller][browser][reflection]") {
  using Surface = ApplicationIntentSurface<TestSystems>;

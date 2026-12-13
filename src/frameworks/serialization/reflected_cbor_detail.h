@@ -416,7 +416,6 @@ struct BorrowedValue final {
  const wire::Value* field{};
  const void* input{};
  ProjectedItem (*project)(const void*, Projection&, std::size_t){};
- bool* invalid_input{};
 };
 class Projection final : public wire::ProjectionEncoder {
 public:
@@ -427,6 +426,7 @@ public:
   const auto found = std::ranges::find(fields_, &field, &BorrowedValue::field);
   return found == fields_.end() ? nullptr : std::addressof(*found);
  }
+ [[nodiscard]] const BorrowedValue* borrowed(const std::optional<wire::Value>& field) const noexcept { return field ? borrowed(*field) : nullptr; }
 private:
  std::span<const BorrowedValue> fields_{};
 };
@@ -609,14 +609,10 @@ void append_reflected_object_fields(const T& value, Fields& object, std::optiona
     using MemberType = RemoveCvRef<decltype(value.*member)>;
     if constexpr (Layout == ObjectLayout::Named && kIsOptional<MemberType>) present = (value.*member).has_value();
     if (present) {
-     if constexpr (!Materialize && Layout == ObjectLayout::Positional && std::same_as<MemberType, wire::Value>) {
+     if constexpr (!Materialize && Layout == ObjectLayout::Positional && std::same_as<OptionalValueT<MemberType>, wire::Value>) {
       if (const auto* field = counter->borrowed(value.*member)) {
        constexpr auto policy = serialized_member_policy<Declaration>();
-       auto encoded = counter->bounded_field(policy.maximum_bytes, policy.maximum_items, depth + 1U, [&] {
-        auto item = field->project(field->input, *counter, depth + 1U);
-        if (!item && field->invalid_input) *field->invalid_input = true;
-        return item;
-       });
+       auto encoded = counter->bounded_field(policy.maximum_bytes, policy.maximum_items, depth + 1U, [&] { return field->project(field->input, *counter, depth + 1U); });
        if (!encoded) {
         failure = std::move(encoded.error());
         prepend_path(*failure, fact.member_name);

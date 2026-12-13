@@ -135,6 +135,19 @@ void check_measurement_boundaries(const T& source) {
   for (const auto depth : {0U, 1U, 2U, 3U, 4U}) static_cast<void>(check_measurement_against_encoder(source, test_limits(*size, limits.max_items, depth), transport));
  }
 }
+template <class T>
+bool check_borrowed_transport(const T& record, const T& owned_record, std::span<const mmltk::frameworks::serialization::BorrowedTransportValue> fields,
+ wire::ByteBuffer& streamed, wire::Limits limits) {
+ namespace cbor = mmltk::frameworks::serialization;
+ const auto direct = cbor::encode_transport(record, streamed, limits, fields);
+ const auto owned = cbor::reflected_transport_value(owned_record);
+ wire::ByteBuffer reference;
+ const auto encoded = owned ? wire::encode(*owned, reference, limits) : std::expected<void, wire::EncodeError>{std::unexpected(owned.error())};
+ REQUIRE(direct.has_value() == encoded.has_value());
+ CHECK(streamed == reference);
+ if (!direct) CHECK(direct.error() == encoded.error());
+ return direct.has_value();
+}
 template <std::size_t N>
 void require_structural_error(const std::array<std::byte, N>& bytes, wire::ErrorCode code) {
  std::array<std::uint32_t, N> scratch{};
@@ -839,19 +852,11 @@ TEST_CASE("direct measurement preserves projection validation before aggregate w
 TEST_CASE("borrowed positional values retain individual declaration and combined graphics limits", "[frameworks][serialization][bounds]") {
  namespace cbor = mmltk::frameworks::serialization;
  const auto compare = [](const auto& product, const auto& source, wire::Limits limits) {
-  cbor::test::BorrowedPair record;
+  const cbor::test::BorrowedPair record{};
   const std::array fields{cbor::borrow_transport_value(record.product, product), cbor::borrow_transport_value(record.source, source)};
+  const cbor::test::BorrowedPair owned{.product = cbor::reflected_transport_value(product).value(), .source = cbor::reflected_transport_value(source).value()};
   wire::ByteBuffer streamed;
-  auto direct = cbor::encode_transport(record, streamed, limits, fields);
-  record.product = cbor::reflected_transport_value(product).value();
-  record.source = cbor::reflected_transport_value(source).value();
-  const auto owned = cbor::reflected_transport_value(record);
-  wire::ByteBuffer reference;
-  const auto encoded = owned ? wire::encode(*owned, reference, limits) : std::expected<void, wire::EncodeError>{std::unexpected(owned.error())};
-  REQUIRE(direct.has_value() == encoded.has_value());
-  CHECK(streamed == reference);
-  if (!direct) CHECK(direct.error() == encoded.error());
-  return direct.has_value();
+  return check_borrowed_transport(record, owned, fields, streamed, limits);
  };
  const std::string text(4, 'v');
  const wire::ByteBuffer bytes(4U);
@@ -865,6 +870,54 @@ TEST_CASE("borrowed positional values retain individual declaration and combined
  CHECK_FALSE(compare(std::array{text, text, text}, bytes, test_limits(128U)));
  CHECK_FALSE(compare(text, wire::Value(wire::Value::Object{{"large", wire::Value{}}}), test_limits(128U)));
  CHECK_FALSE(compare(text, wire::Value(wire::Value::Array{wire::Value(text + "x")}), test_limits(1U)));
+}
+TEST_CASE("optional borrowed positions preserve declaration bounds and reusable scratch", "[frameworks][serialization][bounds]") {
+ namespace cbor = mmltk::frameworks::serialization;
+ cbor::test::BoundLeaf record;
+ std::vector<std::string> input{"v"};
+ const auto binding = cbor::borrow_transport_value(record.payload.emplace(), input);
+ std::array fields{binding};
+ wire::ByteBuffer streamed(64U, std::byte{0xff});
+ const auto capacity = streamed.capacity();
+ const auto* allocation = streamed.data();
+ const auto limits = test_limits(capacity);
+ const auto compare = [&](wire::Limits budget) {
+  auto owned = record;
+  owned.payload = cbor::reflected_transport_value(input).value();
+  return check_borrowed_transport(record, owned, fields, streamed, budget);
+ };
+ REQUIRE(compare(limits));
+ const auto accepted = streamed;
+ REQUIRE(compare(test_limits(accepted.size())));
+ CHECK_FALSE(compare(test_limits(accepted.size() - 1U)));
+ input.emplace_back("w");
+ CHECK_FALSE(compare(limits));
+ input = {"vw"};
+ CHECK_FALSE(compare(test_limits(1U)));
+ CHECK(streamed.empty());
+ CHECK(streamed.capacity() == capacity);
+ cbor::test::BoundLeaf other;
+ other.payload.emplace(true);
+ REQUIRE(check_borrowed_transport(other, other, fields, streamed, limits));
+ other.payload.reset();
+ REQUIRE(check_borrowed_transport(other, other, fields, streamed, limits));
+ input = {"v"};
+ struct Interrupted {
+  std::size_t written;
+ };
+ fields.front().project = [](const void*, auto& writer, std::size_t) -> std::expected<std::monostate, wire::EncodeError> { throw Interrupted{writer.finish().value()}; };
+ try {
+  static_cast<void>(cbor::encode_transport(record, streamed, limits, fields));
+  FAIL("the borrowed projection must propagate its exception");
+ } catch (const Interrupted& failure) {
+  CHECK(failure.written > 0U);
+ }
+ CHECK(streamed.empty());
+ CHECK(streamed.capacity() == capacity);
+ fields.front() = binding;
+ REQUIRE(compare(limits));
+ CHECK(streamed == accepted);
+ CHECK(streamed.data() == allocation);
 }
 TEST_CASE("borrowed counting rejects payload and map arithmetic beyond size capacity", "[frameworks][serialization][bounds]") {
  constexpr auto maximum = std::numeric_limits<std::size_t>::max();
