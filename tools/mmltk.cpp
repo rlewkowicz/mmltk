@@ -1,3 +1,4 @@
+#include "src/backend/media/capture/capture_transport.h"
 #include "src/common/system/cpu_affinity.h"
 #include "src/common/system/capture_placement_protocol.h"
 // Native Linux host counterpart of ./mmltk. Container-side shell programs and
@@ -31,6 +32,8 @@ namespace commands = mmltk::container_commands;
 namespace native = mmltk::tools::command;
 namespace package = mmltk::tools::runtime_package;
 using native::Command;
+using mmltk::backend::media::capture::CaptureTransport;
+namespace reflection = mmltk::frameworks::reflection;
 using Args = std::vector<std::string>;
 std::string env(std::string_view name, std::string_view fallback = {}) {
  const auto value = support::env(name);
@@ -309,7 +312,7 @@ class Wrapper {
  bool cleanup_armed = false, trace_enabled = false;
  std::string headless_cidfile;
  bool capture_rt = false;
- std::string capture_usb;
+ std::optional<CaptureTransport> capture_usb;
  std::string capture_node = "-1", local_capture_run;
  unsigned capture_launch_sequence{};
  struct ContainerInstance {std::string id, capture_run;};
@@ -1578,7 +1581,7 @@ class Wrapper {
   }
   execution_args = {"exec", "-i"};
   if (capture_rt) append(execution_args,{"--user","0"});
-  if (!capture_usb.empty()) append(execution_args,{"--env","MMLTK_CAPTURE_TRANSPORT="+capture_usb});
+  if (capture_usb) append(execution_args,{"--env","MMLTK_CAPTURE_TRANSPORT="+std::string(reflection::enum_name(*capture_usb))});
   const bool tty = isatty(0) && isatty(1);
   if (tty) execution_args.push_back("-t");
   append(execution_args, environment);
@@ -2920,8 +2923,8 @@ class Wrapper {
    prefix.push_back("--args");
   }
   if(capture_rt && !capture_output) append(args,{"--env","MMLTK_CAPTURE_RT_COMPARE=1"});
-  if(!capture_usb.empty() && !capture_output) {
-   append(args,{"--env",std::string("MMLTK_CAPTURE_TRANSPORT=")+(usb_baseline?"V4l2":capture_usb),"--env","MMLTK_COMPARE_USB=1"});
+  if(capture_usb && !capture_output) {
+   append(args,{"--env",std::string("MMLTK_CAPTURE_TRANSPORT=")+std::string(reflection::enum_name(usb_baseline ? CaptureTransport::V4l2 : *capture_usb)),"--env","MMLTK_COMPARE_USB=1"});
   }
   auto invocation=commands::workspace_test_command(headless, executable_path, arguments, image_name, validation_image, prefix);
   if (capture_rt && !ordinary_baseline && !capture_output) {
@@ -2975,25 +2978,27 @@ class Wrapper {
   if (baseline_id.empty() || candidate_id.empty()) return stop("unavailable","requested immutable runtime is unavailable",2);
   if (baseline_id != comparison_runtime || (!capture_rt && candidate_id == baseline_id)) return stop("ineligible","two distinct immutable packages are required",3);
   const std::array ids{baseline_id,candidate_id};
-  std::array<std::string, 2> aliases, validations;
+  std::array<std::string, 2> validations;
   for (unsigned variant = 0; variant < 2; ++variant) {
-   image_name = aliases[variant] = image_alias("performance-runtime", ids[variant]);
-   validation_image = validations[variant] = "mmltk-performance-validation:" + ids[variant].substr(7);
+   image_name = ids[variant];
+   validation_image = "mmltk-performance-validation:" + ids[variant].substr(7);
    ensure_validation_image();
+   validations[variant]=image_id(validation_image);
+   verify_label(validations[variant],"runtime-identity",ids[variant]);
   }
   comparison["fixture_sha256"]=get({"sha256sum",cmake+"/"+test_config+"/mmltk_workspace_wayland_integration"}).substr(0,64);
   write();
   std::map<std::string, std::vector<double>> deltas;
+  bool same_usb_images=false;
   for (unsigned pair = 0; pair < 5; ++pair) {
    std::array<support::json, 2> reports;
    for (unsigned order = 0; order < 2; ++order) {
     const auto variant = (pair + order) % 2;
     const auto file = std::to_string(pair + 1) + (variant ? "-candidate.json" : "-baseline.json");
-    image_name = aliases[variant];
+    image_name = ids[variant];
     validation_image = validations[variant];
     comparison["current_run"]={{"pair",pair+1},{"role",variant ? "candidate":"baseline"},{"raw_file",file}};
     write();
-    verify_alias(image_name, ids[variant]);
     const auto previous = test_environment.size();
     test_environment.push_back("MMLTK_WAYLAND_PERFORMANCE_RESULT=" + mounted + "/" + file);
     if (const auto path = test_environment_value("MMLTK_LIVE_CAMERA_PATH"); path && !path->empty()) {
@@ -3003,11 +3008,11 @@ class Wrapper {
       return stop("unavailable","USB diagnostic could not establish live camera capability",2);
      }
     }
-    const auto transcript=capture_usb.empty()?std::string{}:output+"/"+file+".log";
+    const auto transcript=capture_usb?output+"/"+file+".log":std::string{};
     if(!transcript.empty()) {comparison["current_run"]["transcript"]=file+".log";write();}
-    const auto result = workspace_program(executable_path, {"workspace_wayland_performance"},false,variant==0 && capture_usb.empty(),variant==0 && !capture_usb.empty(),transcript);
+    const auto result = workspace_program(executable_path, {"workspace_wayland_performance"},false,variant==0 && !capture_usb,variant==0 && capture_usb,transcript);
     test_environment.resize(previous);
-    if (capture_rt && (variant || !capture_usb.empty()) && result.status==mmltk::common::system::capture_admission_unavailable_exit)
+    if (capture_rt && (variant || capture_usb) && result.status==mmltk::common::system::capture_admission_unavailable_exit)
      return stop("unavailable","the capture supervisor could not admit the requested host reservation; see the fixture transcript",2);
     if (result.status) return stop("failed","packaged fixture exited with status "+std::to_string(result.status),1);
     if (!fs::is_regular_file(output+"/"+file)) return stop("failed","packaged fixture did not write its measurement",1);
@@ -3031,52 +3036,58 @@ class Wrapper {
      if (reports[role].contains("fixture")) comparison["observed_configurations"][role ? "candidate" : "baseline"] = reports[role].at("fixture");
     return stop("ineligible",report.at("reason").get<std::string>(),3);
    }
+   if (capture_usb) {
+    try {
+     same_usb_images=support::capture_rt::compare_usb_treatment(reports,*capture_usb,ids,validations,comparison["usb_reference"]);
+    } catch(const support::ToolError& error) {
+     return stop(error.status==1?"failed":error.status==2?"unavailable":"ineligible",error.what(),error.status);
+    }
+   }
    const auto& baseline=reports[0].at("fixture");
    const auto& candidate=reports[1].at("fixture");
-   auto independent_baseline=baseline, independent_candidate=candidate;
-   if (!capture_usb.empty()) {
-    try {
-     support::capture_rt::compare_usb_treatment(reports[0],reports[1],capture_usb,independent_baseline,independent_candidate);
-    } catch(const support::ToolError& error) {return stop(error.status==2?"unavailable":"ineligible",error.what(),error.status);}
+   if (capture_usb) {
     comparison["usb_treatments"].push_back({{"baseline",baseline.at("clock_policy").at("camera")},{"candidate",candidate.at("clock_policy").at("camera")},
-      {"baseline_workers",reports[0].at("capture_scheduling")},{"candidate_workers",reports[1].at("capture_scheduling")},{"different_packages",baseline_id!=candidate_id}});
-   } else if (capture_rt) {
-    const auto& ordinary=reports[0].at("capture_scheduling");
-    const auto& isolated=reports[1].at("capture_scheduling");
-    if (ordinary.at("mode")!="ordinary-event-driven" || ordinary.at("verified")!=true ||
-        ordinary.at("active_workers")!=reports[0].at("after_analysis").at("capture_scheduling").at("active_workers") ||
-        reports[0].at("after_analysis").at("capture_scheduling").at("verified")!=true ||
-        isolated.at("irq_route_verified")!=true || reports[1].at("after_analysis").at("capture_scheduling").at("irq_route_verified")!=true ||
-        isolated.at("mode")!="isolated-active" || isolated.at("verified")!=true || isolated.at("active_workers").empty())
-     return stop("unavailable","actual ordinary and isolated capture worker observations are required",2);
-    const auto reserved=isolated.at("reserved").get<std::vector<int>>();
-    auto& ordinary_policy=independent_baseline.at("clock_policy");
-    auto& isolated_policy=independent_candidate.at("clock_policy");
-    // The kernel withdraws the reserved logical CPUs from the application
-    // domain. Reconstitute the available set before comparing host eligibility.
-    auto available = [](const support::json& mask) {
-     if (!mask.is_string()) throw std::runtime_error("missing effective CPU eligibility");
-     return mmltk::common::system::parse_cpu_list(mask.get<std::string>());
-    };
-    auto house=available(isolated_policy.at("cpuset_effective"));
-    house.insert(house.end(),reserved.begin(),reserved.end());
-    std::ranges::sort(house);
-    if (house!=available(ordinary_policy.at("cpuset_effective"))) return stop("ineligible","CPU availability differs beyond the reservation",3);
-    isolated_policy["cpuset_effective"]=ordinary_policy.at("cpuset_effective");
-    try {
-     support::capture_rt::compare_capture_policies(isolated.at("host"),ordinary_policy,isolated_policy,
-       reports[0].at("platform").at("gpu_configured_clocks"),reports[1].at("platform").at("gpu_configured_clocks"));
-    } catch(const support::ToolError& error) {return stop(error.status==2?"unavailable":"ineligible",error.what(),error.status);}
-    support::json treatment{{"ordinary",ordinary},{"isolated",isolated},{"different_packages",baseline_id!=candidate_id},
-      {"scope",baseline_id==candidate_id?"same-package scheduling treatment":"scheduling and package differences"}};
-    comparison["scheduling_treatments"].push_back(treatment);
-    if (pair && (comparison.at("scheduling_treatments").front().at("isolated").at("reserved")!=isolated.at("reserved") ||
-        comparison.at("scheduling_treatments").front().at("isolated").at("host")!=isolated.at("host")))
-     return stop("ineligible","isolated reservation or supervised policy changed between pairs",3);
-   }
-   if (independent_baseline != independent_candidate || (pair && comparison.at("fixture") != baseline)) {
-    comparison["observed_configurations"]={{"baseline",baseline},{"candidate",candidate}};
-    return stop("ineligible","observed camera mode, inputs, model, output or clock policy differs",3);
+      {"baseline_workers",reports[0].at("capture_scheduling")},{"candidate_workers",reports[1].at("capture_scheduling")},{"different_packages",!same_usb_images}});
+   } else {
+    auto independent_candidate=candidate;
+    if (capture_rt) {
+     const auto& ordinary=reports[0].at("capture_scheduling");
+     const auto& isolated=reports[1].at("capture_scheduling");
+     if (ordinary.at("mode")!="ordinary-event-driven" || ordinary.at("verified")!=true ||
+         ordinary.at("active_workers")!=reports[0].at("after_analysis").at("capture_scheduling").at("active_workers") ||
+         reports[0].at("after_analysis").at("capture_scheduling").at("verified")!=true ||
+         isolated.at("irq_route_verified")!=true || reports[1].at("after_analysis").at("capture_scheduling").at("irq_route_verified")!=true ||
+         isolated.at("mode")!="isolated-active" || isolated.at("verified")!=true || isolated.at("active_workers").empty())
+      return stop("unavailable","actual ordinary and isolated capture worker observations are required",2);
+     const auto reserved=isolated.at("reserved").get<std::vector<int>>();
+     const auto& ordinary_policy=baseline.at("clock_policy");
+     auto& isolated_policy=independent_candidate.at("clock_policy");
+     // The kernel withdraws the reserved logical CPUs from the application
+     // domain. Reconstitute the available set before comparing host eligibility.
+     auto available = [](const support::json& mask) {
+      if (!mask.is_string()) throw std::runtime_error("missing effective CPU eligibility");
+      return mmltk::common::system::parse_cpu_list(mask.get<std::string>());
+     };
+     auto house=available(isolated_policy.at("cpuset_effective"));
+     house.insert(house.end(),reserved.begin(),reserved.end());
+     std::ranges::sort(house);
+     if (house!=available(ordinary_policy.at("cpuset_effective"))) return stop("ineligible","CPU availability differs beyond the reservation",3);
+     isolated_policy["cpuset_effective"]=ordinary_policy.at("cpuset_effective");
+     try {
+      support::capture_rt::compare_capture_policies(isolated.at("host"),ordinary_policy,isolated_policy,
+        reports[0].at("platform").at("gpu_configured_clocks"),reports[1].at("platform").at("gpu_configured_clocks"));
+     } catch(const support::ToolError& error) {return stop(error.status==2?"unavailable":"ineligible",error.what(),error.status);}
+     support::json treatment{{"ordinary",ordinary},{"isolated",isolated},{"different_packages",baseline_id!=candidate_id},
+       {"scope",baseline_id==candidate_id?"same-package scheduling treatment":"scheduling and package differences"}};
+     comparison["scheduling_treatments"].push_back(treatment);
+     if (pair && (comparison.at("scheduling_treatments").front().at("isolated").at("reserved")!=isolated.at("reserved") ||
+         comparison.at("scheduling_treatments").front().at("isolated").at("host")!=isolated.at("host")))
+      return stop("ineligible","isolated reservation or supervised policy changed between pairs",3);
+    }
+    if (baseline != independent_candidate || (pair && comparison.at("fixture") != baseline)) {
+     comparison["observed_configurations"]={{"baseline",baseline},{"candidate",candidate}};
+     return stop("ineligible","observed camera mode, inputs, model, output or clock policy differs",3);
+    }
    }
    if (!reports[1].at("native_probe_attached").get<bool>()) return stop("failed","candidate native sampler did not attach",1);
    for (unsigned variant = 0; variant < reports.size(); ++variant) {
@@ -3087,10 +3098,10 @@ class Wrapper {
    }
    for (const auto& report : reports) {
     const auto& policy=report.at("fixture").at("clock_policy");
-    if(policy.at("wayland_current_outputs").empty() || !policy.at("gpu").contains("rows")) return stop("unavailable","compositor output or GPU power/driver conditions unavailable",2);
-    if(report.at("after_analysis").at("gpu_configured_clocks")!=report.at("platform").at("gpu_configured_clocks"))
+    if(!policy.contains("wayland_current_outputs") || policy.at("wayland_current_outputs").empty() || !policy.contains("gpu") || !policy.at("gpu").contains("rows")) return stop("unavailable","compositor output or GPU power/driver conditions unavailable",2);
+    if(!capture_usb && report.at("after_analysis").at("gpu_configured_clocks")!=report.at("platform").at("gpu_configured_clocks"))
      return stop("ineligible","configured GPU persistence or clocks changed during active analysis",3);
-    if(report.at("after_analysis").at("clock_policy") != policy) return stop("ineligible","conditions changed during active analysis",3);
+    if(!capture_usb && report.at("after_analysis").at("clock_policy") != policy) return stop("ineligible","conditions changed during active analysis",3);
     bool pressure=false;
     for (const auto& edit : report.at("interaction")) if (edit.contains("within_one_render_period")) pressure=edit.at("within_one_render_period").get<bool>();
     if (!pressure) return stop("ineligible","trusted wheel deliveries did not fit one measured render period",3);
@@ -3122,7 +3133,7 @@ class Wrapper {
     if (stage == "analysis") {
      const auto& native=b.at("native");
      if (!native.is_object()) return stop("failed","no candidate observation in the active window",1);
-     if(!capture_usb.empty()) {
+     if(capture_usb) {
       const auto& prior=a.at("native");
       const auto period=candidate.at("older_than_period").at("threshold_ns").get<std::uint64_t>();
       change[stage]["baseline_v4l2_notification"]=support::capture_rt::capture_notification_distribution(prior,period);
@@ -3148,7 +3159,7 @@ class Wrapper {
        paired(std::string("dequeue_to_acquisition/")+field,prior.at(field),current.at(field));
      }
      for (const auto metric : {"source_timestamp_to_gpu","physical_detector_span","complete_provider_wall"}) {
-      if(!capture_usb.empty() && std::string_view(metric)=="source_timestamp_to_gpu") continue;
+      if(capture_usb && std::string_view(metric)=="source_timestamp_to_gpu") continue;
       const auto& sample=native.at(metric);
       if (!sample.at("count").get<unsigned>()) return stop("unavailable",std::string("empty active native endpoint: ")+metric,2);
       if (sample.at("overflow").get<bool>()) return stop("failed",std::string("active sample capacity exceeded: ")+metric,1);
@@ -3176,7 +3187,7 @@ class Wrapper {
      for (const auto* product : {&pa,&pb}) {
       if (product->at("last_frame_window").is_null()) return stop("failed","active timing card has no rolling window descriptor",1);
       for (const auto& [key,value] : product->at("values").items()) {
-       if(!capture_usb.empty() && (key=="capture_to_gpu_rolling_ms" || key=="source_to_product_rolling_ms")) continue;
+       if(capture_usb && (key=="capture_to_gpu_rolling_ms" || key=="source_to_product_rolling_ms")) continue;
        if (!value.is_number()) return stop("unavailable","active packaged product metric unavailable: "+key,2);
        if (value.get<double>()<0 || (key.ends_with("_fps") && value.get<double>()<=0)) return stop("failed","invalid active packaged product metric: "+key,1);
       }
@@ -3186,7 +3197,7 @@ class Wrapper {
      measured_analysis=true;
     }
     for (const auto& [key,value] : pa.at("values").items()) {
-     if(!capture_usb.empty() && (key=="capture_to_gpu_rolling_ms" || key=="source_to_product_rolling_ms")) continue;
+     if(capture_usb && (key=="capture_to_gpu_rolling_ms" || key=="source_to_product_rolling_ms")) continue;
      if ((key=="arrival_to_display_2s_ms" || key=="product_to_display_2s_ms") && pa.at("display_clock")!=pb.at("display_clock")) continue;
      paired("product/"+key,value,pb.at("values").at(key));
     }
@@ -3235,6 +3246,10 @@ class Wrapper {
   for (auto& [metric, values] : deltas) {
    std::ranges::sort(values);
    comparison["paired_spread"][metric] = {{"count", values.size()}, {"minimum", values.front()}, {"median", values[values.size()/2]}, {"maximum", values.back()}};
+  }
+  if(capture_usb) {
+   comparison["usb_route_qualification_eligible"]=same_usb_images;
+   comparison["usb_comparison_scope"]=same_usb_images?"same-package transport treatment":"transport and package differences";
   }
   comparison.erase("current_run");
   comparison["status"] = "complete";
@@ -3727,9 +3742,11 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    {"--update-gui-lock", &update_gui}, {"--update-firefox-lock", &update_firefox}, {"--tidy", &tidy}, {"--build-tools", &build_tools}, {"--tidy-tools", &tidy_tools}, {"--third_party", &third_party}
   };
   for (const auto& argument : original) {
+   if (argument=="--capture-usb") die("--capture-usb requires a route in the form --capture-usb=ROUTE");
    if (starts(argument,"--capture-usb=")) {
-    capture_usb=argument.substr(std::string_view("--capture-usb=").size());
-    require(matches(capture_usb,"Usb[A-Za-z]+"),"expected a native USB capture transport name");
+    const auto name=std::string_view(argument).substr(std::string_view("--capture-usb=").size());
+    capture_usb=reflection::try_enum_from_name<CaptureTransport>(name);
+    require(capture_usb && *capture_usb!=CaptureTransport::V4l2,"unsupported --capture-usb route: "+std::string(name));
     capture_rt=true;
     continue;
    }

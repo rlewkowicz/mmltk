@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/media/live/live_measurement.h"
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -6,7 +7,6 @@
 #include <string_view>
 #include <utility>
 #include <nlohmann/json.hpp>
-namespace mmltk::backend::media::live::performance { struct LiveMeasurement; struct CaptureNotificationMeasurement; struct UsbCaptureMeasurement; }
 namespace mmltk::acceptance::wayland {
 struct CanvasSubmission {
  std::uint64_t peer{}, session{}, revision{};
@@ -44,6 +44,7 @@ public:
  void arm_control_delay(std::uint64_t begin_ns, std::uint64_t end_ns);
  std::uint64_t finish_control_delay();
  static bool direct_requested();
+ static void observe_usb_mode(nlohmann::json&, const backend::media::live::performance::UsbCaptureMeasurement::Mode&);
  static nlohmann::json v4l2_camera_mode(const char* path);
  nlohmann::json camera_mode(const char* path) const;
  bool restored(const char* path) const;

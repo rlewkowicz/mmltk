@@ -1,5 +1,5 @@
 #include "performance_audit.h"
-#include "src/backend/media/live/live_measurement.h"
+#include "src/backend/media/capture/capture_transport.h"
 #include "src/test_support/sample_quantiles.h"
 #include "src/common/io/scoped_fd.h"
 #include "src/common/system/capture_placement_protocol.h"
@@ -33,6 +33,11 @@
 #include <unistd.h>
 namespace mmltk::acceptance::wayland {
 namespace {
+using backend::media::capture::CaptureTransport;
+CaptureTransport requested_transport() {
+ const auto* name = std::getenv("MMLTK_CAPTURE_TRANSPORT");
+ return name && *name ? frameworks::reflection::enum_from_name<CaptureTransport>(name) : CaptureTransport::V4l2;
+}
 template<class T> std::optional<T> integer(std::string_view text) {
  T value{};
  if (text.empty()) return {};
@@ -203,11 +208,10 @@ nlohmann::json PerformanceAudit::display_evidence(const nlohmann::json& native, 
  return result;
 }
 bool PerformanceAudit::direct_requested() {
- const auto* route=std::getenv("MMLTK_CAPTURE_TRANSPORT");
- return route && *route && std::string_view(route)!="V4l2";
+ return requested_transport() != CaptureTransport::V4l2;
 }
 nlohmann::json PerformanceAudit::v4l2_camera_mode(const char* path) {
- nlohmann::json result{{"path",path},{"rate",nullptr},{"usb_path",nullptr},{"transport","V4l2"}};
+ nlohmann::json result{{"path",path},{"rate",nullptr},{"usb_path",nullptr},{"transport",frameworks::reflection::enum_name(CaptureTransport::V4l2)}};
  const auto missing = [&](const char* operation) {
   const auto error = errno;
   result["unavailable"] = std::string(operation) + ": " + std::generic_category().message(error);
@@ -248,13 +252,24 @@ nlohmann::json PerformanceAudit::v4l2_camera_mode(const char* path) {
  }
  return result;
 }
+void PerformanceAudit::observe_usb_mode(nlohmann::json& record, const backend::media::live::performance::UsbCaptureMeasurement::Mode& m) {
+ record.update({{"transport",frameworks::reflection::enum_name(m.transport)},{"format",m.fourcc},{"width",m.width},{"height",m.height},{"stride",m.stride},
+   {"colorspace",m.colorspace},{"quantization",m.quantization},{"ycbcr_enc",m.encoding},{"xfer_func",m.transfer},{"rate",{m.rate.numerator,m.rate.denominator}},
+   {"usb_mbps",m.speed ? nlohmann::json(m.speed) : nlohmann::json(nullptr)},{"request_bytes",m.request_bytes},{"request_depth",m.depth},{"persistent_dma",m.persistent},{"cuda_registered",m.registered}});
+}
 nlohmann::json PerformanceAudit::camera_mode(const char* path) const {
- if(!direct_requested()) return v4l2_camera_mode(path);
+ const auto requested=requested_transport();
+ if(requested==CaptureTransport::V4l2) {
+  auto camera=v4l2_camera_mode(path);
+  if(std::getenv("MMLTK_COMPARE_USB") && camera.contains("unavailable"))
+   throw WorkloadIssue{"endpoint_missing","V4L2 camera mode observation unavailable"};
+  return camera;
+ }
  const auto count=usb_->published.load(std::memory_order_acquire);
- if(!count || count>usb_->modes.size() || !selected_camera_.contains("identity"))
+ if(!count || count>usb_->modes.size() || !selected_camera_.contains("identity") || !selected_camera_.contains("video_drivers"))
   throw WorkloadIssue{"endpoint_missing","No native USB admission matched the selected camera"};
  const auto& m=usb_->modes[count-1];
- if(m.transport==backend::media::capture::CaptureTransport::V4l2 || selected_camera_.at("usb_path")!=m.port.data())
+ if(m.transport!=requested || selected_camera_.at("usb_path")!=m.port.data())
   throw WorkloadIssue{"mode_changed","Direct USB admission differs from the selected camera"};
  const auto root=std::filesystem::path("/sys/bus/usb/devices")/m.port.data();
  for(const auto& [key,expected]:selected_camera_.at("identity").items()) {
@@ -262,15 +277,19 @@ nlohmann::json PerformanceAudit::camera_mode(const char* path) const {
   if((std::getline(file,now)?nlohmann::json(now):nlohmann::json(nullptr))!=expected)
    throw WorkloadIssue{"capture_loss","Selected physical USB device disappeared or changed"};
  }
+ if(std::getenv("MMLTK_COMPARE_USB") && m.speed>0) {
+  double live_speed{};
+  if(!(std::ifstream(root/"speed")>>live_speed) || !std::isfinite(live_speed) || live_speed<=0)
+   throw WorkloadIssue{"endpoint_missing","Current physical USB link speed unavailable"};
+  if(live_speed!=m.speed) throw WorkloadIssue{"mode_changed","Physical USB link speed differs from capture admission"};
+ }
  auto record=selected_camera_;
  for(auto& [name,driver]:record.at("video_drivers").items()) {
   std::error_code ec;auto active=std::filesystem::canonical(root/name/"driver",ec);
   if(ec || active.filename()!="usbfs") throw WorkloadIssue{"mode_changed","Selected video function is no longer claimed by usbfs"};
   driver="usbfs";
  }
- record.update({{"transport",frameworks::reflection::enum_name(m.transport)},{"format",m.fourcc},{"width",m.width},{"height",m.height},{"stride",m.stride},
-   {"colorspace",m.colorspace},{"quantization",m.quantization},{"ycbcr_enc",m.encoding},{"xfer_func",m.transfer},{"rate",{m.rate.numerator,m.rate.denominator}},
-   {"usb_mbps",m.speed},{"request_bytes",m.request_bytes},{"request_depth",m.depth},{"persistent_dma",m.persistent},{"cuda_registered",m.registered}});
+ observe_usb_mode(record,m);
  return record;
 }
 bool PerformanceAudit::restored(const char* path) const {
@@ -334,6 +353,7 @@ nlohmann::json PerformanceAudit::platform(int host_pid) const {
   std::error_code error;
   const auto canonical=fs::canonical(path,error);
   if(!error) policy["capture_controls"][canonical.string()]=line(canonical);
+  return canonical;
  };
  nlohmann::json controller=nullptr;
  if(observe_controls) {
@@ -344,7 +364,8 @@ nlohmann::json PerformanceAudit::platform(int host_pid) const {
    std::error_code error;
    const auto usb=fs::canonical(fs::path("/sys/bus/usb/devices")/name,error);
    if(!error && !name.empty()) {
-    observe(usb/"power/control");
+    const auto power_control=observe(usb/"power/control");
+    if(std::getenv("MMLTK_COMPARE_USB") && !power_control.empty()) policy["usb_power_control"]=power_control.string();
     for(auto parent=usb;parent!=parent.root_path();parent=parent.parent_path()) {
      if(fs::canonical(parent/"driver",error).filename()!="xhci_hcd" || error) continue;
      std::vector<std::string> irqs;
@@ -373,8 +394,13 @@ nlohmann::json PerformanceAudit::platform(int host_pid) const {
  nlohmann::json scheduling{{"mode","ordinary-event-driven"},{"verified",false},{"all_four_active",false},{"active_workers",nlohmann::json::array()}};
  const char* directory=std::getenv(common::system::capture_evidence_variable);
  if (common::system::capture_partition_requested()) {
-  if (!directory) throw std::runtime_error("isolated run has no supervisor evidence");
+  const bool compare_usb=std::getenv("MMLTK_COMPARE_USB")!=nullptr;
+  if (!directory) {
+   if(compare_usb) throw WorkloadIssue{"endpoint_missing","Isolated run has no supervisor evidence directory"};
+   throw std::runtime_error("isolated run has no supervisor evidence");
+  }
   std::ifstream evidence(fs::path(directory)/"observed.json");
+  if(compare_usb && !evidence) throw WorkloadIssue{"endpoint_missing","Isolated supervisor worker observation unavailable"};
   evidence >> scheduling;
   const fs::path partition=scheduling.at("partition").get<std::string>();
   namespace sys=common::system;
@@ -424,16 +450,22 @@ nlohmann::json PerformanceAudit::platform(int host_pid) const {
   scheduling["verified"]=valid && observed==tids && roles.contains(sys::CaptureWorkerRole::Readiness);
   scheduling["all_four_active"]=scheduling.at("verified")==true && roles.size()==sys::capture_worker_roles.size();
   scheduling["controller_observed"]=controller;
-  scheduling["irq_route_verified"]=controller.is_object() && scheduling.at("host").contains("controller") &&
-    controller.at("pci")==scheduling.at("host").at("controller") && controller.at("usb")==scheduling.at("host").at("usb_device") &&
-    !controller.at("irqs").empty() && controller.at("irqs").size()==scheduling.at("host").at("xhci_irqs").size();
+  const auto& host=scheduling.at("host");
+  if(compare_usb && (!controller.is_object() || controller.at("irqs").empty() ||
+     !host.contains("controller") || !host.contains("usb_device") || !host.contains("xhci_irqs") || host.at("xhci_irqs").empty()))
+   throw WorkloadIssue{"endpoint_missing","Controller or admitted IRQ route observation unavailable"};
+  scheduling["irq_route_verified"]=controller.is_object() && host.contains("controller") &&
+    controller.at("pci")==host.at("controller") && controller.at("usb")==host.at("usb_device") &&
+    !controller.at("irqs").empty() && controller.at("irqs").size()==host.at("xhci_irqs").size();
   scheduling["xhci_interrupts"]=nlohmann::json::object();
-  if (scheduling.at("host").contains("xhci_irqs")) for (const auto& [key,affinity]:scheduling.at("host").at("xhci_irqs").items()) {
+  if (host.contains("xhci_irqs")) for (const auto& [key,affinity]:host.at("xhci_irqs").items()) {
    const auto irq=fs::path("/sys/kernel/irq")/key;
    auto& observation=scheduling["xhci_interrupts"][key];
    observation["actions"]=line(irq/"actions");
    observation["effective_cpus"]=line(fs::path("/proc/irq")/key/"effective_affinity_list");
    const auto& mask=observation.at("effective_cpus");
+   if(compare_usb && (!mask.is_string() || mask=="" || !affinity.is_string() || affinity==""))
+    throw WorkloadIssue{"endpoint_missing","Effective capture IRQ CPU observation unavailable"};
    if(!controller.is_object() || !std::ranges::contains(controller.at("irqs"),key) || !mask.is_string() ||
       !common::system::capture_irq_route_matches(placement.reserved,affinity.get<std::string>(),mask.get<std::string>())) scheduling["irq_route_verified"]=false;
    observation["count"]=nullptr;

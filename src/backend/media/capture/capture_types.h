@@ -1,5 +1,7 @@
 #pragma once
+#include "capture_transport.h"
 #include "source_rate.h"
+#include "src/frameworks/reflection/reflection_metadata.h"
 #include "video_device_link.h"
 #include <cstddef>
 #include <cstdint>
@@ -26,8 +28,6 @@ struct CaptureSessionIdentity {
  [[nodiscard]] bool valid() const noexcept { return session != 0U && generation != 0U; }
  [[nodiscard]] bool operator==(const CaptureSessionIdentity&) const noexcept = default;
 };
-enum class CaptureTransport : std::uint8_t { V4l2, UsbDmaRows, UsbDmaChannels, UsbGdrRows };
-MMLTK_REFLECT_ENUM(CaptureTransport)
 struct CaptureFormatInfo {
  CaptureTransport transport{};
  std::uint32_t usb_request_bytes{}, usb_request_depth{};

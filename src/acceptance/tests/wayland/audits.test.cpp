@@ -14,6 +14,7 @@
 #include <initializer_list>
 #include <iterator>
 #include "src/test_support/filesystem_test_utils.hpp"
+#include "src/test_support/environment_test_utils.hpp"
 #include "src/test_support/subprocess_test_utils.hpp"
 #include <cctype>
 #include "src/controller/contracts/diagnostic_context.h"
@@ -260,6 +261,38 @@ TEST_CASE("Packaged workspace drawing follows the submitted pass attachment and 
  CHECK(raw.at("submission") == frame.at("submission"));
  CHECK(raw.at("canvas_mark") == frame.at("canvas_mark"));
  CHECK(observation.at("gpu_frame_time_ms").is_null());
+}
+TEST_CASE("Camera observations retain the negotiated USB backing and link speed", "[workspace][audit][performance]") {
+ using backend::media::capture::CaptureTransport;
+ const auto route=GENERATE(CaptureTransport::UsbDmaRows,CaptureTransport::UsbDmaChannels,CaptureTransport::UsbGdrRows);
+ const bool registered=GENERATE(false,true);
+ const double mbps=GENERATE(0.0,10000.0);
+ const backend::media::live::performance::UsbCaptureMeasurement::Mode mode{
+  .transport=route,.width=1920,.height=1080,.stride=5760,.fourcc=1,.rate={5000000,20833},
+  .speed=mbps,.request_bytes=32768,.depth=32,.persistent=true,.registered=registered};
+ nlohmann::json camera={{"identity","selected camera"}};
+ PerformanceAudit::observe_usb_mode(camera,mode);
+ CHECK(camera.at("identity")=="selected camera");
+ CHECK(camera.at("transport")==frameworks::reflection::enum_name(route));
+ CHECK(camera.at("rate")==nlohmann::json::array({5000000,20833}));
+ CHECK(camera.at("request_bytes")==32768);
+ CHECK(camera.at("request_depth")==32);
+ CHECK(camera.at("persistent_dma")==true);
+ CHECK(camera.at("cuda_registered")==registered);
+ CHECK(camera.at("usb_mbps")== (mbps ? nlohmann::json(mbps) : nlohmann::json(nullptr)));
+}
+TEST_CASE("Wayland camera selection follows the native transport declaration", "[workspace][audit][performance]") {
+ using backend::media::capture::CaptureTransport;
+ for (const auto entry:frameworks::reflection::enum_entries<CaptureTransport>()) {
+  testsupport::ScopedEnvironmentVariable selected("MMLTK_CAPTURE_TRANSPORT",entry.name);
+  CHECK(PerformanceAudit::direct_requested()==(entry.value!=CaptureTransport::V4l2));
+ }
+ {
+  testsupport::ScopedEnvironmentVariable ordinary("MMLTK_CAPTURE_TRANSPORT");
+  CHECK_FALSE(PerformanceAudit::direct_requested());
+ }
+ testsupport::ScopedEnvironmentVariable unknown("MMLTK_CAPTURE_TRANSPORT","UsbUnknown");
+ CHECK_THROWS(PerformanceAudit::direct_requested());
 }
 TEST_CASE("Measured workload observations distinguish missing progress from capture loss and inspection failure", "[workspace][audit][performance]") {
  const nlohmann::json mark = {0,12,0,23,0,45,1};

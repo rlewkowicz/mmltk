@@ -1,4 +1,6 @@
 module;
+#include "src/backend/media/capture/capture_transport.h"
+#include "src/common/system/capture_worker_role.h"
 #include <nlohmann/json.hpp>
 export module mmltk.tools.capture_comparison;
 import std;
@@ -19,9 +21,15 @@ void normalize(const json& changes,const json& before,json& applied) {
   applied.at(name)=before.at(name);
  }
 }
+std::string gpu_pci_key(const json& host) {
+ observed(host.contains("gpu_pci") && host.at("gpu_pci").is_string(),"selected GPU PCI identity unavailable");
+ auto pci=host.at("gpu_pci").get<std::string>();
+ if(pci.size()==12) pci="0000"+pci;
+ return pci;
+}
 json gpu_policies(const json& measurement) {
  observed(measurement.contains("rows") && measurement.at("rows").is_string(),"configured GPU controls unavailable");
- json result=json::object();
+ std::map<std::string,json> result;
  for(const auto& row:lines(measurement.at("rows").get<std::string>())) {
   if(trim(row).empty()) continue;
   auto fields=split(row,',');
@@ -54,43 +62,217 @@ export void compare_capture_policies(const json& host,const json& original,json&
  }
  matching(before==after,"an independent CPU, IRQ or USB control differs");
  auto baseline=gpu_policies(baseline_gpu),applied=gpu_policies(candidate_gpu);
- observed(host.contains("gpu_pci"),"selected GPU PCI identity unavailable");
- auto pci=host.at("gpu_pci").get<std::string>();
- if(pci.size()==12) pci="0000"+pci;
+ const auto pci=gpu_pci_key(host);
  observed(baseline.contains(pci) && applied.contains(pci),"selected GPU configured controls unavailable");
  if(host.contains("gpu_controls")) normalize(host.at("gpu_controls"),baseline.at(pci),applied.at(pci));
  matching(baseline==applied,"independent configured GPU policy differs");
 }
-// Compare independent controls while retaining both original observations.
-export void compare_usb_treatment(const json& before,const json& after,const std::string& route,json& baseline,json& candidate) {
- for(const auto* run:{&before,&after})
-  observed(run->contains("capture_scheduling") && run->contains("after_analysis") && run->at("after_analysis").contains("capture_scheduling"),
-           "selected package supplied no compatible capture supervision observation");
- const auto& left=before.at("capture_scheduling");
- const auto& right=after.at("capture_scheduling");
- for(const auto* run:{&before,&after}) {
-  const auto& start=run->at("capture_scheduling");
-  const auto& end=run->at("after_analysis").at("capture_scheduling");
-  observed(start.at("verified")==true && start.at("mode")=="isolated-active" && start.at("irq_route_verified")==true &&
-           end.at("verified")==true && end.at("irq_route_verified")==true && start.at("active_workers")==end.at("active_workers"),
-           "verified isolated capture roles unavailable");
+namespace {
+using backend::media::capture::CaptureTransport;
+using common::system::capture_worker_roles;
+bool nonempty_string(const json& value) { return value.is_string() && !value.get_ref<const std::string&>().empty(); }
+bool positive_integer(const json& value) { return value.is_number_integer() && value > 0; }
+
+void same_configuration(const json& expected,const json& actual,const std::string& reason) {
+ if(expected==actual) return;
+ // JSON object member order is independent of the physical configuration.
+ const auto difference=nlohmann::json::diff(expected,actual);
+ if(!difference.empty()) throw ToolError(reason+" at "+difference.front().at("path").get<std::string>(),3);
+}
+
+void require_camera(const json& camera, CaptureTransport route) {
+ for (auto key : {"path","usb_path","transport"})
+  observed(nonempty_string(camera.at(key)),std::string("camera observation unavailable: ")+key);
+ const auto& identity=camera.at("identity");
+ for (auto key : {"idVendor","idProduct","busnum","devnum","bcdDevice"})
+  observed(nonempty_string(identity.at(key)),std::string("camera identity unavailable: ")+key);
+ const auto& drivers=camera.at("video_drivers");
+ observed(drivers.is_object() && !drivers.empty() && std::ranges::all_of(drivers,nonempty_string),"video interface binding unavailable");
+ observed(camera.at("usb_mbps").is_number() && camera.at("usb_mbps")>0,"negotiated USB link speed unavailable");
+ for (auto key : {"format","width","height","stride"})
+  observed(positive_integer(camera.at(key)),std::string("camera layout unavailable: ")+key);
+ for (auto key : {"colorspace","quantization","ycbcr_enc","xfer_func"})
+  observed(camera.at(key).is_number_integer(),std::string("camera color observation unavailable: ")+key);
+ const auto& rate=camera.at("rate");
+ observed(rate.is_array() && rate.size()==2 && std::ranges::all_of(rate,positive_integer),"negotiated rational cadence unavailable");
+ matching(camera.at("transport")==frameworks::reflection::enum_name(route),"observed transport differs from requested route");
+ if (route!=CaptureTransport::V4l2) {
+  for (auto key : {"request_bytes","request_depth"})
+   observed(positive_integer(camera.at(key)),std::string("USB request geometry unavailable: ")+key);
+  for (auto key : {"persistent_dma","cuda_registered"})
+   observed(camera.at(key).is_boolean(),std::string("USB request backing unavailable: ")+key);
  }
- observed(left.at("active_workers").size()==1 && right.at("all_four_active")==true &&
-          after.at("transport_observability").value("restoration_verified",false),"required USB writers or driver restoration unavailable");
- matching(left.at("reserved")==right.at("reserved") && left.at("worker_cpus")==right.at("worker_cpus") &&
-          left.at("controller_observed")==right.at("controller_observed"),"transport treatments used different reservations or controllers");
- auto host_before=left.at("host"), host_after=right.at("host");
- for(auto key:{"uvc_completion","usb_control_interface","usb_stream_interface"}) {host_before.erase(key);host_after.erase(key);}
- matching(host_before==host_after && before.at("platform").at("gpu_configured_clocks")==after.at("platform").at("gpu_configured_clocks"),
-          "supervised host or GPU policies differ");
- auto& original=baseline.at("clock_policy").at("camera");
- auto& direct=candidate.at("clock_policy").at("camera");
- observed(original.at("transport")=="V4l2" && direct.at("transport")==route && original.contains("identity") && direct.contains("identity"),
-          "negotiated physical camera treatment unavailable");
- for(auto key:{"transport","video_drivers","request_bytes","request_depth","persistent_dma","cuda_registered"}) {original.erase(key);direct.erase(key);}
- matching(original==direct,"physical camera, pixel layout, color or negotiated interval differs");
- baseline.at("older_than_period").erase("origin");
- candidate.at("older_than_period").erase("origin");
+}
+
+void require_live_policy(const json& policy,const json& host) {
+ const auto& outputs=policy.at("wayland_current_outputs");
+ observed(outputs.is_array() && !outputs.empty() && std::ranges::all_of(outputs,[](const json& output) {
+  return nonempty_string(output.at("current_mode"));
+ }),"current Wayland output mode unavailable");
+ const auto& rows=policy.at("gpu").at("rows");
+ observed(rows.is_string() && !trim(rows.get_ref<const std::string&>()).empty(),"GPU power/driver conditions unavailable");
+
+ // A setting already at its admitted value produces no transition journal entry.
+ // Read the actual selected device from the same canonical inventory as changed controls.
+ const auto& power=policy.at("usb_power_control");
+ observed(nonempty_string(power),"selected USB power control identity unavailable");
+ const fs::path path=power.get<std::string>();
+ const auto& port=policy.at("camera").at("usb_path");
+ observed(nonempty_string(port),"selected camera USB port unavailable");
+ matching(path.is_absolute() && path.filename()=="control" && path.parent_path().filename()=="power" &&
+          path.parent_path().parent_path().filename().string()==port,
+          "observed USB power control belongs to a different camera");
+ const auto check=[&](const char* setting,const json& live) {
+  const auto& admitted=host.at(setting);
+  observed(nonempty_string(admitted) && nonempty_string(live),std::string("required host policy observation unavailable: ")+setting);
+  matching(admitted==live,std::string("live host policy differs from admission: ")+setting);
+ };
+ check("rt_runtime_us",policy.at("rt_runtime_us"));
+ check("rt_period_us",policy.at("rt_period_us"));
+ check("usb_power",policy.at("capture_controls").at(power.get_ref<const std::string&>()));
+}
+
+// The fixture has independently inspected the live tasks and their effective IRQ route.
+// Index workers by physical role; registration order and process identities belong to one run.
+json usb_placement(const json& platform,CaptureTransport route,json& ids) {
+ const auto& policy=platform.at("clock_policy");
+ const auto& camera=policy.at("camera");
+ const auto& scheduling=platform.at("capture_scheduling");
+ const auto& host=scheduling.at("host");
+ require_camera(camera,route);
+ const auto& assigned=scheduling.at("worker_cpus");
+ const auto& reserved=scheduling.at("reserved");
+ const auto& node=scheduling.at("node");
+ observed(scheduling.at("mode")=="isolated-active" && node.is_number_integer() && assigned.is_array() &&
+          assigned.size()==capture_worker_roles.size() && reserved.is_array() && !reserved.empty(),
+          "isolated physical CPU reservation unavailable");
+ for (const auto& cpu : reserved) {
+  observed(cpu.is_number_integer() && cpu>=0,"reserved CPU identity unavailable");
+  const auto& topology=policy.at("cpus").at("cpu"+std::to_string(cpu.get<unsigned>()));
+  for(auto key:{"core","package","siblings"})
+   observed(nonempty_string(topology.at(key)),std::string("reserved CPU topology unavailable: ")+key);
+ }
+ const bool direct=route!=CaptureTransport::V4l2;
+ const auto expected_roles=direct?capture_worker_roles.size():1U;
+ const auto& active=scheduling.at("active_workers");
+ observed(active.is_array() && active.size()==expected_roles,"required isolated capture workers unavailable");
+ json workers=json::array();
+ for (const auto& worker : active) {
+  const auto role=worker.at("role").get<unsigned>();
+  observed(role<expected_roles && (workers.size()<=role || workers.at(role).is_null()),"invalid or repeated capture worker role");
+  for (auto key : {"pid","tid","cpu","numa_node","scheduler","priority"})
+   observed(worker.at(key).is_number_integer(),std::string("capture worker observation unavailable: ")+key);
+  matching(assigned.at(role)==worker.at("cpu") && worker.at("numa_node")==node &&
+           std::ranges::contains(reserved,worker.at("cpu")),"capture worker placement differs from its reservation");
+  workers[role]={{"role",role},{"cpu",worker.at("cpu")},{"numa_node",node},{"scheduler",worker.at("scheduler")},{"priority",worker.at("priority")}};
+  ids[role]={worker.at("pid"),worker.at("tid")};
+ }
+ observed(scheduling.at("verified")==true && (!direct || scheduling.at("all_four_active")==true),"verified isolated capture roles unavailable");
+
+ const auto& controller=scheduling.at("controller_observed");
+ const auto& irqs=controller.at("irqs");
+ observed(nonempty_string(controller.at("pci")) && nonempty_string(controller.at("usb")) &&
+          irqs.is_array() && !irqs.empty(),"observed capture controller unavailable");
+ matching(controller.at("pci")==host.at("controller") && controller.at("usb")==camera.at("usb_path") &&
+          controller.at("usb")==host.at("usb_device"),"capture controller differs from the admitted camera");
+ const auto& effective=scheduling.at("xhci_interrupts");
+ const auto& admitted=host.at("xhci_irqs");
+ observed(admitted.is_object() && !admitted.empty() && effective.is_object(),"observed IRQ routes unavailable");
+ json routes=json::object();
+ for (const auto& irq : irqs) {
+  const auto key=irq.get<std::string>();
+  const auto& cpus=effective.at(key).at("effective_cpus");
+  observed(nonempty_string(cpus) && nonempty_string(admitted.at(key)),"effective xHCI IRQ CPU route unavailable");
+  matching(cpus==admitted.at(key),"effective xHCI IRQ placement changed");
+  routes[key]=cpus;
+ }
+ matching(routes.size()==admitted.size() && routes.size()==effective.size() && scheduling.at("irq_route_verified").get<bool>(),
+          "effective xHCI IRQ placement differs from admission");
+ const auto& controls=policy.at("capture_controls");
+ observed(controls.is_object() && !controls.empty(),"applied host controls unavailable");
+ for (auto group:{"host_controls","device_controls"}) {
+  if(!host.contains(group) || host.at(group).is_null()) continue;
+  for (const auto& [path,transition]:host.at(group).items()) {
+   observed(nonempty_string(controls.at(path)) && nonempty_string(transition.at("applied")),"applied host control unavailable: "+path);
+   matching(transition.at("applied")==controls.at(path),"applied host control changed: "+path);
+  }
+ }
+ auto gpu=gpu_policies(platform.at("gpu_configured_clocks"));
+ const auto pci=gpu_pci_key(host);
+ observed(gpu.contains(pci),"selected GPU configured controls unavailable");
+ for(auto [setting,field]:{std::pair{"gpu_persistence","persistence"},std::pair{"gpu_application_clocks_mhz","application_clocks"}}) {
+  const auto& value=host.at(setting);
+  // A null supervisor setting means this control was not applied. The independent
+  // configured readback still records the device's value or unsupported status.
+  if(!value.is_null()) {
+   observed(nonempty_string(value),std::string("configured GPU policy unavailable: ")+setting);
+   matching(gpu.at(pci).at(field)==value,std::string("configured GPU policy changed: ")+setting);
+  }
+ }
+ // Previous control values, restoration journals and capability diagnostics
+ // remain in the raw supervisor report. The clock policy records live controls.
+ json applied={{"rt_runtime_us",host.at("rt_runtime_us")},{"rt_period_us",host.at("rt_period_us")},{"usb_power",host.at("usb_power")},
+               {"gpu_pci",pci},{"gpu_persistence",host.at("gpu_persistence")},{"gpu_application_clocks_mhz",host.at("gpu_application_clocks_mhz")}};
+ if(direct) for(auto key:{"usb_control_interface","usb_stream_interface"}) {
+  observed(host.at(key).is_number_integer(),std::string("admitted USB interface unavailable: ")+key);
+  applied[key]=host.at(key);
+ }
+ return {{"node",node},{"reserved",reserved},{"worker_cpus",assigned},{"workers",std::move(workers)},{"controller",controller},
+         {"effective_irq_cpus",std::move(routes)},{"applied_host",std::move(applied)},{"configured_gpu",std::move(gpu)}};
+}
+}
+
+// Commit the reference only after both roles and their common workload have matched.
+export bool compare_usb_treatment(const std::array<json,2>& reports,CaptureTransport candidate_route,
+                                  const std::array<std::string,2>& images,const std::array<std::string,2>& validation_images,json& first) try {
+ const auto& restored=reports[1].at("transport_observability").at("restoration_verified");
+ observed(restored.is_boolean(),"USB restoration observation unavailable");
+ if (!restored.get<bool>()) throw ToolError("USB video driver restoration failed",1);
+ for(const auto& report:reports) {
+  for(auto boundary:{"platform","after_analysis"}) {
+   const auto& sample=report.at(boundary);
+   require_live_policy(sample.at("clock_policy"),sample.at("capture_scheduling").at("host"));
+  }
+ }
+ json pair=json::object();
+ std::array<json,2> common;
+ for (unsigned i=0;i<reports.size();++i) {
+  const auto role=i?"candidate":"baseline";
+  const auto route=i?candidate_route:CaptureTransport::V4l2;
+  const auto& report=reports[i];
+  const auto& start=report.at("platform");
+  const auto& end=report.at("after_analysis");
+  const auto& fixture=report.at("fixture");
+  json start_ids=json::array(),end_ids=json::array();
+  const auto placement=usb_placement(start,route,start_ids);
+  const auto final_placement=usb_placement(end,route,end_ids);
+  matching(report.at("capture_scheduling")==start.at("capture_scheduling") && fixture.at("clock_policy")==start.at("clock_policy"),
+           std::string(role)+" report differs from its starting observation");
+  matching(start_ids==end_ids,std::string(role)+" worker PID/TID changed during analysis");
+  same_configuration(placement,final_placement,std::string(role)+" placement or applied policy changed during analysis");
+  same_configuration(start.at("clock_policy"),end.at("clock_policy"),std::string(role)+" physical conditions changed during analysis");
+  observed(!images[i].empty() && !validation_images[i].empty(),std::string(role)+" immutable image identity unavailable");
+  auto& treatment=pair[role];
+  treatment={{"runtime_image",images[i]},{"validation_image",validation_images[i]},{"fixture",fixture},{"placement",placement}};
+  if(!first.is_null()) same_configuration(first.at(role),treatment,std::string(role)+" observed physical configuration or image changed between pairs");
+
+  // Compare the shared workload and readiness placement, retaining the route-specific
+  // request storage, interface bindings and writer roles in the per-role reference.
+  auto& workload=common[i];
+  workload={{"fixture",fixture},{"placement",placement}};
+  auto& camera=workload.at("fixture").at("clock_policy").at("camera");
+  for (auto& driver:camera.at("video_drivers")) driver=nullptr;
+  for (auto key:{"transport","request_bytes","request_depth","persistent_dma","cuda_registered"}) camera.erase(key);
+  workload.at("fixture").at("older_than_period").erase("origin");
+  auto& scheduling=workload.at("placement");
+  scheduling["workers"]=json::array({placement.at("workers").front()});
+  for (auto key:{"usb_control_interface","usb_stream_interface"}) scheduling.at("applied_host").erase(key);
+ }
+ same_configuration(common[0],common[1],"physical camera, workload, worker reservation, controller or applied policy differs between routes");
+ if(first.is_null()) first=std::move(pair);
+ return images[0]==images[1] && validation_images[0]==validation_images[1];
+} catch (const json::exception& error) {
+ throw ToolError(std::string("required USB comparison observation unavailable: ")+error.what(),2);
 }
 export json usb_overlap(const json& usb) {
  json result;

@@ -1,4 +1,5 @@
 module;
+#include "src/backend/media/capture/capture_transport.h"
 #include "src/common/system/capture_placement_protocol.h"
 #include "src/common/system/cpu_partition.h"
 #include <nlohmann/json.hpp>
@@ -821,27 +822,162 @@ void comparison_evidence() {
  require(sys::capture_irq_route_matches(reserved,"0-3","0-3") && !sys::capture_irq_route_matches(reserved,"0-3","1-3") &&
    !sys::capture_irq_route_matches(reserved,"4","4") && !sys::capture_irq_route_matches(reserved,"",""),
    "endpoint IRQ route must be observed and disjoint",__LINE__);
- const json schedule={{"mode","isolated-active"},{"verified",true},{"irq_route_verified",true},{"active_workers",{10}},
-  {"reserved",{4,5,6,7}},{"worker_cpus",{4,5,6,7}},{"controller_observed","0000:00:14.0"},{"host",{{"gpu_pci","01:00.0"}}}};
- json ordinary={{"capture_scheduling",schedule},{"after_analysis",{{"capture_scheduling",schedule}}},{"platform",{{"gpu_configured_clocks",gpu}}}};
- auto direct=ordinary;
- auto& direct_schedule=direct["capture_scheduling"];
- direct_schedule["active_workers"]={10,11,12,13};direct_schedule["all_four_active"]=true;
- direct_schedule["host"]["usb_control_interface"]=0;direct_schedule["host"]["usb_stream_interface"]=1;
- direct["after_analysis"]["capture_scheduling"]=direct_schedule;
- direct["transport_observability"]["restoration_verified"]=true;
- const json measured={{"clock_policy",{{"camera",{{"width",1920},{"fourcc",1},{"identity","3-4"},{"transport","V4l2"}}}}},
-                      {"older_than_period",{{"origin","G_PARM"}}}};
- const auto usb_compare=[&](std::string_view field,json value){
-  auto a=measured,b=measured;
-  auto& mode=b["clock_policy"]["camera"];mode["transport"]="UsbDmaRows";mode["request_depth"]=32;mode[std::string(field)]=std::move(value);
-  rt::compare_usb_treatment(ordinary,direct,"UsbDmaRows",a,b);
-  require(a==b,"isolated transport comparison retains independent controls",__LINE__);
+ using mmltk::backend::media::capture::CaptureTransport;
+ const std::string power_control="/sys/devices/pci0000:00/0000:00:14.0/usb2/2-4/power/control";
+ const auto usb_run=[&](CaptureTransport route,int launch) {
+  const bool direct=route!=CaptureTransport::V4l2;
+  json camera={{"path","/dev/video0"},{"usb_path","2-4"},{"usb_mbps",10000.0},{"transport",mmltk::frameworks::reflection::enum_name(route)},
+    {"identity",{{"idVendor","0fd9"},{"idProduct","009b"},{"busnum","2"},{"devnum","4"},{"bcdDevice","0100"},{"serial",nullptr}}},
+    {"video_drivers",{{"2-4:1.0",direct?"usbfs":"uvcvideo"}}},{"width",1920},{"height",1080},{"format",1},{"stride",5760},
+    {"colorspace",0},{"quantization",0},{"ycbcr_enc",0},{"xfer_func",0},{"rate",{5000000,20833}}};
+  if(direct) camera.update({{"request_bytes",32768},{"request_depth",32},{"persistent_dma",true},{"cuda_registered",false}});
+  json host={{"xhci_irqs",{{"31","0-3"}}},{"controller","0000:00:14.0"},{"usb_device","2-4"},{"usb_power","on"},
+   {"rt_runtime_us","950000"},{"rt_period_us","1000000"},{"gpu_pci","0000:01:00.0"},{"gpu_persistence","Enabled"},{"gpu_application_clocks_mhz","100,200"},
+   {"prior_gpu_persistence",launch%2?"Enabled":"Disabled"}};
+  if(direct) host.update({{"usb_control_interface",0},{"usb_stream_interface",1}});
+  json workers=json::array();
+  for (unsigned i=0;i<(direct?sys::capture_worker_roles.size():1U);++i) {
+   const auto role=direct && launch%2?sys::capture_worker_roles.size()-1-i:i;
+   workers.push_back({{"role",role},{"pid",1000+launch},{"tid",1000+launch+role},{"cpu",4+role},{"numa_node",0},
+    {"scheduler",sys::capture_worker_scheduling.policy},{"priority",sys::capture_worker_scheduling.priority},{"locked_bytes",4096*(1+launch)}});
+  }
+  const json schedule={{"mode","isolated-active"},{"verified",true},{"irq_route_verified",true},{"all_four_active",direct},{"active_workers",workers},
+   {"node",0},{"reserved",{4,5,6,7}},{"worker_cpus",{4,5,6,7}},{"controller_observed",{{"pci","0000:00:14.0"},{"usb","2-4"},{"irqs",{"31"}}}},
+   {"xhci_interrupts",{{"31",{{"actions","xhci_hcd"},{"effective_cpus","0-3"},{"count",1000+launch}}}}},{"host",host}};
+  json policy={{"camera",camera},{"rt_runtime_us","950000"},{"rt_period_us","1000000"},
+   {"usb_power_control",power_control},{"capture_controls",{{governor,"performance"},{power_control,"on"}}},
+   {"wayland_current_outputs",json::array({{{"name","headless"},{"current_mode","width: 1920 px, height: 1080 px, refresh: 60.000 Hz"}}})},
+   {"gpu",{{"columns","uuid,driver_version,power.limit,clocks.max.graphics,clocks.max.memory"},{"rows","GPU-card, 555.0, 300.0, 2000, 10000\n"}}}};
+  for(int cpu=4;cpu<8;++cpu)
+   policy["cpus"]["cpu"+std::to_string(cpu)]={{"core",std::to_string(cpu)},{"package","0"},{"siblings",std::to_string(cpu)}};
+  const json platform={{"capture_scheduling",schedule},{"clock_policy",policy},{"gpu_configured_clocks",applied}};
+  return json{{"capture_scheduling",schedule},{"platform",platform},{"after_analysis",platform},
+   {"fixture",{{"clock_policy",policy},{"model_sha256","model"},{"older_than_period",{{"origin",direct?"UVC":"G_PARM"}}}}},
+   {"transport_observability",{{"restoration_verified",direct?json(true):json(nullptr)}}}};
  };
- usb_compare("identity","3-4");
- tools::testing::throws([&]{usb_compare("identity","3-5");},"physical camera");
- direct["transport_observability"]["restoration_verified"]=false;
- tools::testing::throws([&]{usb_compare("identity","3-4");},"restoration");
+ constexpr auto usb_route=CaptureTransport::UsbDmaRows;
+ const auto runs=[&](int pair){return std::array{usb_run(CaptureTransport::V4l2,10*pair),usb_run(usb_route,10*pair+pair%2)};};
+ const std::array images{std::string("image A"),std::string("image A")};
+ const std::array validations{std::string("validation A"),std::string("validation A")};
+ json reference;
+ const auto compare_pair=[&](const auto& pair){
+  return rt::compare_usb_treatment(pair,usb_route,images,validations,reference);
+ };
+ for(int pair=1;pair<=5;++pair) require(compare_pair(runs(pair)),"five stable same-image pairs with new PIDs, TIDs and IRQ counts",__LINE__);
+ require(reference.at("candidate").at("fixture").at("clock_policy").at("camera").at("cuda_registered")==false,
+         "observed staged request storage retained",__LINE__);
+ const auto rejected=[&](int status,const auto& operation) {
+  try { operation(); }
+  catch(const tools::ToolError& error) { require(error.status==status,error.what(),__LINE__);return; }
+  require(false,"expected comparison rejection",__LINE__);
+ };
+ const auto reject_live_policy=[&](int status,const auto& edit) {
+  auto pair=runs(1);
+  for(auto& run:pair)
+   for(auto section:{"fixture","platform","after_analysis"}) edit(run.at(section).at("clock_policy"));
+  json first;
+  rejected(status,[&]{rt::compare_usb_treatment(pair,usb_route,images,validations,first);});
+  require(first.is_null(),"unverified applied policy cannot establish either role's reference",__LINE__);
+ };
+ for(auto key:{"rt_runtime_us","rt_period_us"}) {
+  reject_live_policy(2,[&](json& policy){policy.erase(key);});
+  reject_live_policy(2,[&](json& policy){policy[key]=nullptr;});
+  reject_live_policy(3,[&](json& policy){policy[key]="900000";});
+ }
+ reject_live_policy(2,[](json& policy){policy.erase("usb_power_control");});
+ reject_live_policy(2,[&](json& policy){policy.at("capture_controls").erase(power_control);});
+ reject_live_policy(2,[&](json& policy){policy.at("capture_controls")[power_control]=nullptr;});
+ reject_live_policy(3,[&](json& policy){policy.at("capture_controls")[power_control]="auto";});
+ reject_live_policy(3,[](json& policy){
+  const auto other="/sys/devices/pci0000:00/0000:00:14.0/usb2/2-5/power/control";
+  policy["usb_power_control"]=other;
+  policy.at("capture_controls")[other]="on";
+ });
+ for(auto boundary:{"platform","after_analysis"}) {
+  for(auto role:{0U,1U}) {
+   auto pair=runs(2);
+   auto& policy=pair[role].at(boundary).at("clock_policy");
+   const auto original=policy;
+   policy["gpu"]={{"unavailable","query failed"},{"exit",1}};
+   rejected(2,[&]{compare_pair(pair);});
+   policy=original;
+   policy["wayland_current_outputs"]=json::array();
+   rejected(2,[&]{compare_pair(pair);});
+   policy=original;
+   policy["gpu"]["rows"]="GPU-card, 555.0, 250.0, 2000, 10000\n";
+   rejected(3,[&]{compare_pair(pair);});
+   policy=original;
+   policy.at("wayland_current_outputs").at(0)["current_mode"]="width: 1280 px, height: 720 px, refresh: 60.000 Hz";
+   rejected(3,[&]{compare_pair(pair);});
+  }
+ }
+ const auto edit_camera=[](json& run,const auto& edit) {
+  for(auto section:{"fixture","platform","after_analysis"}) edit(run.at(section).at("clock_policy").at("camera"));
+ };
+ auto first_pair=runs(1);
+ json staged;
+ edit_camera(first_pair[1],[](json& camera){camera["persistent_dma"]=false;});
+ require(rt::compare_usb_treatment(first_pair,usb_route,images,validations,staged) &&
+         staged.at("candidate").at("fixture").at("clock_policy").at("camera").at("persistent_dma")==false,
+         "false persistent mapping is an observed treatment",__LINE__);
+ first_pair=runs(1);
+ edit_camera(first_pair[1],[](json& camera){camera["identity"]["devnum"]="9";});
+ json unmatched;
+ rejected(3,[&]{rt::compare_usb_treatment(first_pair,usb_route,images,validations,unmatched);});
+ require(unmatched.is_null(),"unmatched camera cannot become the first accepted configuration",__LINE__);
+ for (auto field:{"cuda_registered","persistent_dma","request_bytes","request_depth","usb_mbps","quantization","rate"}) {
+  auto pair=runs(5);
+  edit_camera(pair[1],[&](json& camera) {
+   auto& value=camera.at(field);
+   if(value.is_boolean()) value=!value.get<bool>();
+   else if(value.is_array()) value={120,1};
+   else if(value.is_number_integer()) value=value.get<unsigned>()+1;
+   else value=value.get<double>()+1;
+  });
+  rejected(3,[&]{compare_pair(pair);});
+ }
+ for(auto field:{"persistent_dma","cuda_registered","request_depth","usb_mbps","identity"}) {
+  auto pair=runs(2);
+  edit_camera(pair[1],[&](json& camera){camera.erase(field);});
+  rejected(2,[&]{compare_pair(pair);});
+ }
+ auto verification=runs(3);
+ verification[1]["after_analysis"]["clock_policy"]["camera"]["cuda_registered"]=true;
+ rejected(3,[&]{compare_pair(verification);});
+ verification=runs(4);
+ verification[0]["after_analysis"]["capture_scheduling"]["active_workers"][0]["tid"]=7;
+ rejected(3,[&]{compare_pair(verification);});
+ verification=runs(5);
+ for(auto& run:verification) {
+  for (auto section:{"platform","after_analysis"}) {
+   auto& schedule=run.at(section).at("capture_scheduling");
+   schedule["host"]["xhci_irqs"]["31"]="1-3";
+   schedule["xhci_interrupts"]["31"]["effective_cpus"]="1-3";
+  }
+  run["capture_scheduling"]=run.at("platform").at("capture_scheduling");
+ }
+ rejected(3,[&]{compare_pair(verification);});
+ verification=runs(2);
+ verification[1]["after_analysis"]["capture_scheduling"]["xhci_interrupts"]["31"]["effective_cpus"]=nullptr;
+ rejected(2,[&]{compare_pair(verification);});
+ verification=runs(2);
+ verification[1]["after_analysis"]["gpu_configured_clocks"]["rows"]="00000000:01:00.0, Enabled, 100, 300";
+ rejected(3,[&]{compare_pair(verification);});
+ verification=runs(2);
+ edit_camera(verification[1],[](json& camera){camera["usb_mbps"]=nullptr;});
+ rejected(2,[&]{compare_pair(verification);});
+ verification=runs(3);
+ verification[1]["transport_observability"]["restoration_verified"]=nullptr;
+ rejected(2,[&]{compare_pair(verification);});
+ verification[1]["transport_observability"]["restoration_verified"]=false;
+ rejected(1,[&]{compare_pair(verification);});
+ auto different=images;
+ different[1]="image B";
+ rejected(3,[&]{rt::compare_usb_treatment(runs(3),usb_route,different,validations,reference);});
+ json packages;
+ require(!rt::compare_usb_treatment(runs(1),usb_route,different,validations,packages) &&
+         !rt::compare_usb_treatment(runs(2),usb_route,different,validations,packages),
+         "stable distinct packages retain comparison evidence separately from route qualification",__LINE__);
  json overlap;
  require(rt::usb_overlap(overlap).is_null(),"absent USB timing is unavailable",__LINE__);
  for(const auto metric:{"write_before_final_request","physical_completion_before_final_request"}) overlap[metric]={{"count",5u},{"positive",0u},{"overflow",false}};

@@ -22,7 +22,7 @@ mmltk_configure_component(
 
 mmltk_register_public_headers(mmltk_backend_media_capture
     BASE_DIRS ${CMAKE_SOURCE_DIR}
-    FILES video_device_link.h video_device_inventory.h capture_types.h status.h live_video_source.h capture_session.h screen_capture_session.h)
+    FILES video_device_link.h video_device_inventory.h capture_transport.h capture_types.h status.h live_video_source.h capture_session.h screen_capture_session.h)
 mmltk_register_ordinary_sources(
     mmltk_backend_media_capture
     video_device_inventory.cpp

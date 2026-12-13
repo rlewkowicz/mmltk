@@ -2434,6 +2434,7 @@ void test_help_documents_grammar_and_native_wrapper_is_executable() {
  const auto test_help = wrapper.invoke({"--test", "help"});
  EQ(test_help.exit_code, 0);
  includes(test_help.out, {"--with-upstream", "--with-upstream=encoder-pretraining", "--with-upstream=quantization", "Ordinary all/rfdetr runs never generate upstream references"});
+ includes(test_help.out,{"--capture-usb=ROUTE","UsbDmaRows, UsbDmaChannels, UsbGdrRows"});
  const auto oracle_help = wrapper.invoke({"--diagnose-rfdetr-upstream", "--help"});
  EQ(oracle_help.exit_code, 0);
  includes(oracle_help.out,
@@ -2758,6 +2759,18 @@ void test_gui_desktop_bus_forwarding() {
 }
 void test_capture_gui_settles_before_disposal() {
  RuntimeFixture f;
+ for (const auto* name:{"UsbUnknown","V4l2","","UsbDmaRowsExtra"}) {
+  const auto invalid=f.invoke({"--gui",std::string("--capture-usb=")+name});
+  EQ(invalid.exit_code,1);
+  HAS(invalid.err,"unsupported --capture-usb route");
+ }
+ for (const auto& arguments:{Strings{"--gui","--capture-rt","--capture-usb"},Strings{"--gui","--capture-rt","--capture-usb","UsbDmaRows"}}) {
+  const auto invalid=f.invoke(arguments);
+  EQ(invalid.exit_code,1);
+  HAS(invalid.err,"--capture-usb requires a route in the form --capture-usb=ROUTE");
+ }
+ FALSE(fs::exists(f.state/"latest-run.args"));
+ FALSE(fs::exists(f.state/"latest-exec.args"));
  f.options.env["MMLTK_DOCKER_CONTAINER"]="invoking-checkout";
  const auto daemon=f.root/"daemon-view";
  fs::create_directory_symlink(f.root,daemon);
@@ -2768,6 +2781,13 @@ void test_capture_gui_settles_before_disposal() {
  const auto run=support::read_json(f.state/"latest-run.args").get<Strings>();
  CHECK(std::ranges::contains(run,"type=bind,source=/sys/fs/cgroup,target=/sys/fs/cgroup"));
  CHECK(fixture_custody_source(run).string().starts_with(daemon.string()+"/"));
+ for (const auto* name:{"UsbDmaChannels","UsbGdrRows"}) {
+  auto selected=f.launch({"--gui",std::string("--capture-usb=")+name});
+  f.wait_ready(selected);
+  EQ(selected.first->wait(),0);
+  const auto exec=support::read_json(f.state/"latest-exec.args").get<Strings>();
+  CHECK(std::ranges::contains(exec,std::string("MMLTK_CAPTURE_TRANSPORT=")+name));
+ }
  f.options.env["TEST_CAPTURE_STOP"]="cancel";
  auto first=f.launch({"--gui","--capture-usb=UsbDmaRows"});
  f.wait_ready(first);
@@ -3649,6 +3669,9 @@ struct NativeToolsFixture : FileFixture {
   fs::create_directories(root / "docker");
   fs::create_directories(root / "third_party/json/include");
   fs::create_directories(root/"src/frameworks");
+  fs::create_directories(root/"src/backend/media/capture");
+  const fs::path transport="src/backend/media/capture/capture_transport.h";
+  fs::copy_file(repository()/transport,root/transport);
   fs::create_directory_symlink(repository()/"src/common",root/"src/common");
   fs::create_directory_symlink(repository()/"src/frameworks/reflection",root/"src/frameworks/reflection");
   fs::create_directory_symlink(support::executable_path().parent_path() / "lib", root / "lib");
@@ -3722,7 +3745,7 @@ void test_bootstrap_atomic_publication_concurrency_and_spaces() {
  HAS(forwarded.out, "lib/gcc-16.2");
  EQ(support::run(command, options).exit_code, 0);
  EQ(support::lines(support::read_text(calls)).size(), 1U);
- support::write_text(root / "tools/input.cpp", "changed\n");
+ support::write_text(root / "src/backend/media/capture/capture_transport.h", "changed transport declaration\n");
  f.require_unavailable_diagnostic();
  EQ(support::lines(support::read_text(calls)).size(), 1U);
  options.env["TEST_BOOTSTRAP_FAILURE"] = "1";
