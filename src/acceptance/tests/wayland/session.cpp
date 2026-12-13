@@ -598,10 +598,15 @@ public:
    const auto& scale = result.at("device_pixel_ratio");
    if (!result.at("overflow").is_boolean() || !scale.is_number()) invalid("Malformed workspace observer finish reply");
    PerformanceAudit::finish_workspace_encoder(result,scale.get<double>(),{});
-   const auto trusted = [&](const nlohmann::json& frame) {
-    if (!frame.at("product").at("fd_verified").is_boolean() || !frame.at("product").at("control").is_string())
+   const auto trusted = [&](const nlohmann::json& frame) -> const nlohmann::json& {
+    if (!frame.contains("selected_draw") && !frame.at("pass_records").empty() && frame.at("pass_records").front().contains("products"))
+     invalid("Missing selected workspace draw");
+    const auto& product = frame.at("canvas_product");
+    if (product.is_null()) throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"No unambiguous submitted workspace draw",reply};
+    if (!product.at("fd_verified").is_boolean() || !product.at("control").is_string())
      invalid("Malformed FD workspace product observation");
-    REQUIRE(frame.at("product").at("fd_verified") == true);
+    REQUIRE(product.at("fd_verified") == true);
+    return product;
    };
    INFO(reply.dump());
    if(std::ranges::any_of(expected_,[](const auto& entry){return entry.at("control")=="explore.gallery.workspace";})) {
@@ -626,19 +631,20 @@ public:
         !time(frame.at("withheld_at")) || !time(frame.at("offered_at")) || !time(frame.at("submitted_at")))
      invalid("Malformed withheld workspace submission");
     const auto index=frame.at("expected_index").get<std::size_t>();
-    trusted(frame);
+    const auto& product = trusted(frame);
     CHECK(checked.insert(index).second);
     CHECK(frame.at("canvas_image_draws")>0);
     CHECK(frame.at("withheld_at")<=frame.at("offered_at"));
     CHECK(frame.at("offered_at")<=frame.at("submitted_at"));
-    const auto work = surfaces.submitted_image_work(frame.at("product"));
-    const bool unavailable = process.prefers_copy() && !work.is_null() && work.at("direct_sampling") == true;
+    const auto work = surfaces.submitted_image_work(product);
+    const auto& routes = surfaces.canvas_copy_coverage;
+    const bool unavailable = process.prefers_copy() && routes.ready_direct && !routes.ready_copy && !work.is_null() && work.at("direct_sampling") == true;
     append_acceptance_record(log, {{"event","acceptance.workspace.submitted_copy"},{"frame",frame},{"physical",work},
      {"copy_preferred",process.prefers_copy()},{"copy_route_unavailable",unavailable},
-     {"direct_route_unavailable",!process.prefers_copy() && !work.is_null() && work.at("direct_sampling") == false}});
+     {"direct_route_unavailable",!process.prefers_copy() && routes.ready_copy && !routes.ready_direct && !work.is_null() && work.at("direct_sampling") == false}});
     REQUIRE_FALSE(work.is_null());
-    CHECK(frame.at("product").at("kind")==expected_.at(index).at("kind"));
-    if(expected_.at(index).at("control")!="") CHECK(frame.at("product").at("control")==expected_.at(index).at("control"));
+    CHECK(product.at("kind")==expected_.at(index).at("kind"));
+    if(expected_.at(index).at("control")!="") CHECK(product.at("control")==expected_.at(index).at("control"));
    }
    if (collect_copies_) {
     const auto& copies = result.at("submitted_copies");
@@ -667,7 +673,7 @@ private:
  bool active_{}, collect_copies_{};
 };
 nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, const std::filesystem::path& directory, double scale, std::optional<CanvasSubmission> held = {}) {
- auto observation = inspect_script(process, directory / "workspace-encoder.js", R"JS(
+ auto observation = inspect_script(process, directory / "workspace-encoder.js", "const physical=" + nlohmann::json(held.has_value()).dump() + R"JS(;
   return (async () => {
    const frames=[],restore=[];
    const deadline=performance.now()+9000;
@@ -675,7 +681,7 @@ nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, cons
    const result={device_pixel_ratio:devicePixelRatio,gpu_frame_time_ms:null,
     gpu_time_availability:"Packaged Iced device does not request timestamp queries."};
    try {
-    window.mmltkInspector.observeWorkspace(frames,restore,result,()=>{},true);
+    window.mmltkInspector.observeWorkspace(frames,restore,result,()=>{},physical);
     await window.mmltkInspector.layout();
     await new Promise((resolve, reject) => {
      // Finish cleanup before the inspector's sandbox deadline if drawing stalls.
@@ -689,7 +695,7 @@ nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, cons
     if (animation !== undefined) cancelAnimationFrame(animation);
     for (const fn of restore.reverse()) fn();
    }
-   result.frames = frames.filter(frame => frame.pass_records.some(pass => pass.image_draws));
+   result.frames = frames;
    return result;
   })();
  )JS",true);
@@ -2816,8 +2822,10 @@ void WaylandSession::RunPerformance() {
   const auto begin_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(begin.time_since_epoch()).count();
   const auto epoch=std::chrono::duration_cast<std::chrono::milliseconds>((std::chrono::system_clock::now()+
     (begin-std::chrono::steady_clock::now())).time_since_epoch()).count();
+  auto& proof=workload["withheld_control"];
   performance_->arm_control_delay(begin_ns,begin_ns+3'000'000'000ULL);
-  auto& proof=workload["withheld_control"]=inspect_script(process,directory/"withheld-control.js","const epoch="+std::to_string(epoch)+R"JS(;
+  try {
+   proof=inspect_script(process,directory/"withheld-control.js","const epoch="+std::to_string(epoch)+R"JS(;
    return (async () => {
     const begin=performance.now()+epoch-Date.now(),end=begin+3000;
     let original, replacement, count=0, bytes=0, blocked=0, overflow=false;
@@ -2881,22 +2889,17 @@ void WaylandSession::RunPerformance() {
     }
     return {...observed,withheld:count,blocked_writes:blocked,bytes,overflow};
    })();
-  )JS",true);
-  const auto validated_frames = performance_->finish_control_delay();
-  if (!proof.is_object()) proof = {{"instrumentation_error","Invalid private browser interval"},{"reply",std::move(proof)}};
-  proof["validated_usb_frames"]=validated_frames;
-  if (auto issue=PerformanceAudit::inspector_failure(proof)) throw *issue;
-  try {
-   PerformanceAudit::finish_control_canvas(proof,capture);
-   if(proof.value("withheld",0u)==0 || proof.value("overflow",true) || proof.value("changed",true) ||
-      proof.value("withheld_advances",0u)<1 || proof.value("disconnected_advances",0u)<1 || proof.value("reconnected_advances",0u)<1 ||
-      proof.value("physical_slots",0u)<2 || !proof.value("reused_slot",false) ||
-      !proof.value("blocked_writes",0u) || proof.value("validated_usb_frames",0u)<3)
-    throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"Native USB frames and submitted canvas draws must advance through blocked writes, disconnection and reconnection",proof};
-   capture=CanvasSubmission::from_words(proof.at("last"));
-  } catch (const nlohmann::json::exception& error) {
-   throw WorkloadIssue{WorkloadIssueKind::inspection_failure,error.what(),proof};
+   )JS",true);
+  } catch (...) {
+   performance_->finish_control_delay();
+   throw;
   }
+  const auto validated_frames = performance_->finish_control_delay();
+  PerformanceAudit::finish_control_canvas(proof,capture);
+  proof["validated_usb_frames"]=validated_frames;
+  if (proof.at("control_progress_verified") != true || validated_frames < 3)
+   throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"Native USB frames and submitted canvas draws must advance through blocked writes, disconnection and reconnection",proof};
+  capture=CanvasSubmission::from_words(proof.at("last"));
  }
  if (admitted_screen) {
   const auto observed = observations();

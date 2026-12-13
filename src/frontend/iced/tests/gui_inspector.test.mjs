@@ -3,8 +3,8 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import test from 'node:test';
 
-function fixture() {
-  const window = {}, timers = new Map();
+function fixture(globals = {}) {
+  const window = globals.window ?? {}, timers = new Map();
   let next = 0;
   const source = readFileSync(new URL('../src/gui_inspector.mjs', import.meta.url), 'utf8')
     .replaceAll('export function ', 'function ');
@@ -16,9 +16,99 @@ function fixture() {
     },
     setTimeout: callback => { timers.set(++next, callback); return next; },
     clearTimeout: id => timers.delete(id),
+    ...globals,
   });
   return {window, api, timers};
 }
+test('submitted workspace products retain their own draws and canvas attachments', async () => {
+  class GPUTexture { createView() { return {}; } }
+  class GPUCanvasContext {
+    texture = new GPUTexture();
+    getCurrentTexture() { return this.texture; }
+    markWorkspaceFrame() {}
+  }
+  class GPURenderPassEncoder {
+    setPipeline() {}
+    draw() {}
+  }
+  class GPUCommandEncoder {
+    beginRenderPass() { return new GPURenderPassEncoder(); }
+    finish() { return {}; }
+  }
+  class GPUDevice { createCommandEncoder() { return new GPUCommandEncoder(); } }
+  class GPUQueue { submit() { return 'submitted'; } }
+  const callbacks = new Map(), context = new GPUCanvasContext(), device = new GPUDevice(), queue = new GPUQueue();
+  let observer;
+  const window = {GPUTexture, GPUCanvasContext, GPURenderPassEncoder, GPUCommandEncoder, GPUDevice, GPUQueue,
+    addEventListener: (name, fn) => callbacks.set(name, fn), removeEventListener: name => callbacks.delete(name)};
+  const document = {getElementById: () => null, querySelector: () => ({getContext: () => context}),
+    dispatchEvent: event => { observer = event.detail; }};
+  const f = fixture({window, document, performance, queueMicrotask, CustomEvent: class {
+    constructor(_, {detail}) { this.detail = detail; }
+  }});
+  f.api.install(() => {});
+  const frames = [], restore = [], marks = [], submitted = [], result = {};
+  const original = GPUQueue.prototype.submit;
+  window.mmltkInspector.observeWorkspace(frames, restore, result, frame => marks.push(frame), {
+    submitted: (frame, product, pass, draw) => submitted.push([frame.submission, product.publication, pass, draw, product.fd_verified])
+  });
+  const view = context.getCurrentTexture().createView();
+  const encoder = () => device.createCommandEncoder({label: 'iced_wgpu encoder'});
+  function render(buffer, attachment, draws) {
+    const pass = buffer.beginRenderPass({label: 'iced_wgpu render pass', colorAttachments: [attachment]});
+    pass.setPipeline({label: 'mmltk presentation pipeline'});
+    for (let i = 0; i < draws; ++i) pass.draw();
+  }
+  function product(publication, trusted) {
+    const fields = {arena: 'aa', backing: 'bb', kind: '1', source: '31', publication, slot: 0};
+    callbacks.get('gpuexternaltextureframe')({isTrusted: trusted, detail: {identity: 'aa:0:0:1:31:' + publication + ':0:0:bb'}});
+    observer.product(fields);
+  }
+  const buffer = encoder();
+  render(buffer, {view: {}, storeOp: 'store'}, 1);
+  render(buffer, {view, storeOp: 'store'}, 2);
+  render(buffer, {view: {}, resolveTarget: view}, 1);
+  render(buffer, {view, storeOp: 'store'}, 0);
+  const unsubmitted = encoder();
+  render(unsubmitted, {view, storeOp: 'store'}, 1);
+  unsubmitted.finish();
+  assert.equal(queue.submit([buffer.finish()]), 'submitted');
+  context.markWorkspaceFrame(1, 2);
+  product('10', true); product('11', true); product('12', false); product('13', true);
+  assert.deepEqual(submitted, [[1, '10', 0, 0, true], [1, '11', 1, 0, true], [1, '12', 1, 1, false], [1, '13', 2, 0, true]]);
+  const passes = marks[0].pass_records;
+  assert.deepEqual(Array.from(passes, pass => Array.from(pass.products, item => item.publication)), [['10'], ['11','12'], ['13'], []]);
+  assert.deepEqual(Array.from(passes, pass => pass.canvas_target?.attachment ?? null), [null, 'color', 'resolve', 'color']);
+  assert.equal(frames[1].submission, null);
+  assert.equal(frames[1].pass_records[0].products.length, 0);
+  queue.submit([]);
+  product('14', true);
+  await Promise.resolve();
+  product('15', true);
+  assert.equal(submitted.length, 4);
+  assert.equal(result.instrumentation_error, undefined);
+  const outerObserver = observer;
+  const plain = [], plainRestore = [];
+  window.mmltkInspector.observeWorkspace(plain, plainRestore, {}, () => {});
+  const plainBuffer = encoder();
+  render(plainBuffer, {view: context.getCurrentTexture().createView(), storeOp: 'store'}, 1);
+  queue.submit([plainBuffer.finish()]);
+  product('16', true);
+  assert.equal(plain[0].pass_records[0].image_draws, 1);
+  assert.equal('products' in plain[0].pass_records[0], false);
+  for (const undo of plainRestore.reverse()) undo();
+  assert.equal(observer, outerObserver);
+  const later = encoder();
+  render(later, {view: context.getCurrentTexture().createView(), storeOp: 'store'}, 1);
+  queue.submit([later.finish()]);
+  product('17', true);
+  assert.deepEqual(submitted.slice(4), [[3, '16', 0, 0, true], [4, '17', 0, 0, true]]);
+  for (const undo of restore.reverse()) undo();
+  assert.equal(GPUQueue.prototype.submit, original);
+  assert.equal(callbacks.size, 0);
+  assert.equal(observer, null);
+  f.api.uninstall();
+});
 test('GUI inspector coalesces pending traversals and converts clipping to CSS pixels', async () => {
   const f = fixture(), requests = [];
   f.api.install(id => requests.push(id));

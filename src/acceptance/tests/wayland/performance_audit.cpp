@@ -300,67 +300,118 @@ bool PerformanceAudit::held_selection(const nlohmann::json& state, CanvasSubmiss
         marks.at("before_layout") != 0 && marks.at("after_layout") != 0 && marks.at("capture_changed") == false &&
         marks.at("revision_changed") == false && first.revision == last.revision;
 }
+namespace {
+constexpr auto live_source = controller::presentation_source_session(controller::PresentationSourceKind::Live);
+bool page_count(const nlohmann::json& value) {
+ // Counters and local identities arrive as JavaScript Numbers. Larger integral
+ // values cannot distinguish adjacent observations on the producer.
+ return value.is_number_integer() && (value.is_number_unsigned() || value.get<std::int64_t>() >= 0) &&
+        value.get<std::uint64_t>() <= (1ULL << 53) - 1;
+}
+bool page_time(const nlohmann::json& value) {
+ return value.is_number() && std::isfinite(value.get<double>()) && value.get<double>() >= 0;
+}
+bool valid_canvas_product(const nlohmann::json& product) {
+ const auto kind = scalar(product,"kind");
+ const auto run = integer<std::uint64_t>(textual(product,"run")), sequence = integer<std::uint64_t>(textual(product,"sequence"));
+ return product.is_object() && std::ranges::any_of(controller::presentation_source_metadata,[&](const auto& source) { return kind && source.session == kind; }) &&
+        product.at("kind").is_string() && product.at("source").is_string() && product.at("publication").is_string() &&
+        scalar(product,"source") && scalar(product,"publication") && run && sequence && (kind != live_source || (*run && *sequence)) &&
+        SurfaceAudit::valid_identity(textual(product,"arena")) && SurfaceAudit::valid_identity(textual(product,"backing")) &&
+        product.at("slot").is_number_integer() && product.at("slot") >= 0 && product.at("slot") <= 1 &&
+        (!product.contains("fd_verified") || product.at("fd_verified").is_boolean()) &&
+        (!product.contains("control") || product.at("control").is_string());
+}
+bool matches_mark(const nlohmann::json& product, CanvasSubmission mark) {
+ return mark.revision && scalar(product,"kind") == live_source && scalar(product,"run") == mark.session && scalar(product,"source") == mark.revision;
+}
+}
 void PerformanceAudit::finish_workspace_encoder(nlohmann::json& observation, double expected_scale, std::optional<CanvasSubmission> held) try {
  if (auto failure = inspector_failure(observation)) throw *failure;
  const auto invalid = [&](const char* reason) { throw WorkloadIssue{WorkloadIssueKind::inspection_failure,reason,observation}; };
  if (!observation.is_object() || !observation.at("frames").is_array()) invalid("Canvas observation requires a frames array");
- if (!std::isfinite(expected_scale) || expected_scale <= 0 || observation.at("device_pixel_ratio") != expected_scale)
+ const auto& scale = observation.at("device_pixel_ratio");
+ if (!scale.is_number() || !std::isfinite(expected_scale) || expected_scale <= 0 || scale != expected_scale)
   invalid("Unexpected canvas observation scale");
  // Publish derived fields only after the entire raw reply has been checked.
  auto annotations = nlohmann::json::array();
  bool observed = false, separate = false;
- const auto identity = [](const nlohmann::json& value) { return value.is_number_integer() && value > 0; };
+ const auto identity = [](const nlohmann::json& value) { return page_count(value) && value != 0; };
  for (const auto& frame : observation.at("frames")) {
   const auto& passes = frame.at("pass_records");
   const auto& submission = frame.at("submission");
   const auto& texture = frame.at("canvas_texture_at_submit");
   if (!passes.is_array() || !(submission.is_null() || identity(submission)) || !(texture.is_null() || identity(texture)))
    invalid("Invalid canvas pass list or submission identity");
+  const auto duration = frame.find("encode_ms"), submitted_at = frame.find("submitted_at");
+  if (duration != frame.end() && !duration->is_null() && !page_time(*duration)) invalid("Invalid canvas encoding interval");
+  if (submitted_at != frame.end() && !(submission.is_null() && submitted_at->is_null()) && !page_time(*submitted_at))
+   invalid("Invalid canvas submission time");
   const bool observed_submit = !submission.is_null() && !texture.is_null();
-  std::uint64_t image_passes = 0, image_draws = 0, inline_draws = 0, canvas_draws = 0;
+  CanvasSubmission mark{};
+  if (const auto words = frame.find("canvas_mark"); words != frame.end() && !words->is_null()) {
+   mark = CanvasSubmission::from_words(*words);
+   if (!mark.revision) invalid("Malformed submitted canvas mark");
+  }
+  const auto selected = frame.find("selected_draw");
+  if (selected != frame.end() && (!selected->is_array() || selected->size() != 2 ||
+      !std::ranges::all_of(*selected,page_count)))
+   invalid("Invalid submitted draw coordinates");
+  const nlohmann::json *marked_product = nullptr, *selected_product = nullptr;
+  const bool per_draw = !passes.empty() && passes.front().contains("products");
+  std::uint64_t image_passes = 0, image_draws = 0, inline_draws = 0, canvas_draws = 0, product_count = 0;
   bool separate_on_canvas = false;
-  for (const auto& pass : passes) {
+  for (std::size_t pass_index = 0; pass_index < passes.size(); ++pass_index) {
+   const auto& pass = passes.at(pass_index);
    const auto& label = pass.at("label"), &count = pass.at("image_draws"), &target = pass.at("canvas_target");
    if (!label.is_string() || !count.is_number_integer() || count < 0 || count > UINT32_MAX ||
        (!target.is_null() && (!identity(target.at("texture")) || !identity(target.at("view")) ||
-        (target.contains("attachment") && target.at("attachment") != "color" && target.at("attachment") != "resolve"))))
+        ((per_draw || target.contains("attachment")) && target.at("attachment") != "color" && target.at("attachment") != "resolve"))))
     invalid("Invalid canvas pass, draw count or attachment");
    const bool dedicated = label == "mmltk presentation pass", inline_pass = label == "iced_wgpu render pass";
    const auto draws = count.get<std::uint32_t>();
    image_passes += dedicated;
    image_draws += draws;
    if (inline_pass) inline_draws += draws;
-   if (!observed_submit || target.is_null() || target.at("texture") != texture) continue;
+   const bool on_canvas = observed_submit && !target.is_null() && target.at("texture") == texture;
+   if (pass.contains("products") != per_draw) invalid("Incomplete per-pass workspace product observation");
+   if (const auto products = pass.find("products"); products != pass.end()) {
+    if (!products->is_array() || products->size() > draws || (submission.is_null() && !products->empty()))
+     invalid("Invalid submitted products for the recorded pass");
+    product_count += products->size();
+    for (std::size_t index = 0; index < products->size(); ++index) {
+     const auto& product = products->at(index);
+     if (!valid_canvas_product(product) || !product.contains("fd_verified") || !product.contains("control"))
+      invalid("Malformed submitted workspace product");
+     if (!on_canvas) continue;
+     if (matches_mark(product,mark)) marked_product = &product;
+     if (selected != frame.end() && selected->at(0) == pass_index && selected->at(1) == index) selected_product = &product;
+    }
+   }
+   if (!on_canvas) continue;
    canvas_draws += draws;
    separate_on_canvas |= dedicated || (draws && !inline_pass);
   }
+  // A buffer outside the synchronous product hook can have zero products.
+  // Once callbacks are observed, each counted workspace draw must have its own.
+  if (product_count && product_count != image_draws) invalid("Incomplete submitted workspace draw associations");
+  if (const auto legacy = frame.find("product"); legacy != frame.end()) {
+   if (per_draw || selected != frame.end() || !valid_canvas_product(*legacy)) invalid("Malformed singular workspace product");
+   // The old observer saved one product from a draw on the submitted canvas.
+   if (canvas_draws == 1) {
+    selected_product = &*legacy;
+    if (matches_mark(*legacy,mark)) marked_product = &*legacy;
+   }
+  }
+  if (selected != frame.end() && !selected_product) invalid("Selected workspace draw has no submitted canvas product");
+  const auto* product = selected_product ? selected_product : marked_product;
   annotations.push_back({{"passes", passes.size()}, {"image_passes", image_passes}, {"image_draws", image_draws}, {"inline_draws", inline_draws},
-                         {"canvas_image_draws", canvas_draws}});
+                         {"canvas_image_draws", canvas_draws},{"canvas_product", product ? *product : nlohmann::json(nullptr)}});
   if (!canvas_draws) continue;
-  const auto& duration = frame.at("encode_ms");
-  if (!duration.is_number() || !std::isfinite(duration.get<double>()) || duration < 0)
+  if (duration == frame.end() || duration->is_null())
    invalid("Submitted canvas command buffer lacks its encoding interval");
-  CanvasSubmission mark{};
-  if (const auto words = frame.find("canvas_mark"); words != frame.end() && !words->is_null()) {
-   mark = CanvasSubmission::from_words(*words);
-   if (!mark.revision) invalid("Malformed submitted canvas mark");
-  }
-  const auto selected = frame.find("product");
-  const auto live = controller::presentation_source_session(controller::PresentationSourceKind::Live);
-  if (selected != frame.end()) {
-   const auto kind = scalar(*selected,"kind");
-   const auto run = integer<std::uint64_t>(textual(*selected,"run")), sequence = integer<std::uint64_t>(textual(*selected,"sequence"));
-   if (!selected->is_object() || !std::ranges::any_of(controller::presentation_source_metadata,[&](const auto& source) { return kind && source.session == kind; }) ||
-       !selected->at("kind").is_string() || !selected->at("source").is_string() || !selected->at("publication").is_string() ||
-       !scalar(*selected,"source") || !scalar(*selected,"publication") || !run || !sequence || (kind == live && (!*run || !*sequence)) ||
-       !SurfaceAudit::valid_identity(textual(*selected,"arena")) || !SurfaceAudit::valid_identity(textual(*selected,"backing")) ||
-       !selected->at("slot").is_number_integer() || selected->at("slot") < 0 || selected->at("slot") > 1 ||
-       (selected->contains("fd_verified") && !selected->at("fd_verified").is_boolean()))
-    invalid("Malformed submitted workspace product");
-  }
   if (held) {
-   const bool matches = mark.same_capture(*held) && mark.revision == held->revision && selected != frame.end() &&
-    scalar(*selected,"kind") == live && scalar(*selected,"run") == held->session && scalar(*selected,"source") == held->revision;
+   const bool matches = marked_product && mark.same_capture(*held) && mark.revision == held->revision;
    annotations.back()["held_sample_matched"] = matches;
    if (!matches) continue;
   }
@@ -373,15 +424,44 @@ void PerformanceAudit::finish_workspace_encoder(nlohmann::json& observation, dou
 } catch (const nlohmann::json::exception& error) {
  throw WorkloadIssue{WorkloadIssueKind::inspection_failure,error.what(),observation};
 }
-void PerformanceAudit::finish_control_canvas(nlohmann::json& observation,CanvasSubmission expected) {
- finish_workspace_encoder(observation,observation.at("device_pixel_ratio").get<double>(),{});
- const auto& peers=observation.at("peer_history");
+void PerformanceAudit::finish_control_canvas(nlohmann::json& raw,CanvasSubmission expected) try {
+ if (auto failure = inspector_failure(raw)) throw *failure;
+ const auto invalid = [&](const char* reason) { throw WorkloadIssue{WorkloadIssueKind::inspection_failure,reason,raw}; };
+ if (!raw.is_object()) invalid("Control interval requires a browser observation object");
+ for (const auto key : {"withheld","blocked_writes","bytes"})
+  if (!page_count(raw.at(key))) invalid("Invalid control interval counter");
+ if (!raw.at("overflow").is_boolean()) invalid("Invalid control interval overflow status");
+ const auto& scale=raw.at("device_pixel_ratio");
+ const auto& close_time=raw.at("closed_at"), &restore_time=raw.at("restored_at");
+ if (!scale.is_number() || !page_time(close_time) || !page_time(restore_time) || restore_time < close_time)
+  invalid("Invalid control interval scale or time boundaries");
+ const auto closed=close_time.get<double>(), restored=restore_time.get<double>();
+ const auto& peers=raw.at("peer_history");
+ if (!peers.is_array() || !std::ranges::all_of(peers,[](const nlohmann::json& peer) {
+  return peer.is_string() && integer<std::uint64_t>(peer.get_ref<const std::string&>()).has_value();
+ })) invalid("Malformed control peer history");
+ const auto& frames = raw.at("frames");
+ if (!frames.is_array()) invalid("Control interval requires submitted frames");
+ std::uint64_t last_serial = 0;
+ double last_submit_time = 0;
+ for (const auto& frame : frames) {
+  if (!frame.contains("canvas_mark") || frame.at("canvas_mark").is_null()) continue;
+  // This observer is called once per marked, accepted command buffer and
+  // collects the entire interval on one queue hook, including offscreen marks.
+  const auto& serial=frame.at("submission"), &time=frame.at("submitted_at");
+  if (!page_count(serial) || serial.get<std::uint64_t>() <= last_serial || !page_time(time) || time.get<double>() < last_submit_time)
+   invalid("Marked control submissions require strictly increasing serials and ordered timestamps");
+  last_serial=serial.get<std::uint64_t>();
+  last_submit_time=time.get<double>();
+ }
+ // Derive from the validated interval and commit only after its encoder
+ // evidence has also passed. Errors always carry the original browser return.
+ auto observation = raw;
+ finish_workspace_encoder(observation,scale.get<double>(),{});
  const auto original=std::to_string(expected.peer);
  bool changed=peers.size()!=3U || peers.at(0)!=original || peers.at(1)!="0" || peers.at(2)==original;
  const auto replacement=changed ? 0U : integer<std::uint64_t>(peers.at(2).get<std::string>()).value_or(0U);
  changed |= !replacement || !expected.peer;
- const auto closed=observation.at("closed_at").get<double>();
- const auto restored=observation.at("restored_at").get<double>();
  std::array<unsigned,3> progress{};
  std::array<std::uint64_t,3> previous_sequence{};
  std::set<std::string> arenas;
@@ -392,7 +472,7 @@ void PerformanceAudit::finish_control_canvas(nlohmann::json& observation,CanvasS
  std::uint64_t revision=0,sequence=0,publication=0;
  observation["first"]=observation["last"]=nullptr;
  for(const auto& frame:observation.at("frames")) {
-  if(frame.at("canvas_image_draws")==0 || frame.at("canvas_mark").is_null()) continue;
+  if(frame.at("canvas_image_draws")==0 || !frame.contains("canvas_mark") || frame.at("canvas_mark").is_null()) continue;
   const auto& words=frame.at("canvas_mark");
   const auto mark=CanvasSubmission::from_words(words);
   const auto at=frame.at("submitted_at").get<double>();
@@ -400,15 +480,15 @@ void PerformanceAudit::finish_control_canvas(nlohmann::json& observation,CanvasS
   changed |= phase<previous_phase || (phase==1U && at<closed) || (phase==2U && (mark.peer!=replacement || at<restored));
   // Closing a WebSocket is asynchronous. A last submission on the old peer
   // during close cannot count as progress during the withheld-before-close interval.
-  const auto& product=frame.at("product");
-  const auto field=[&](const char* name) {return integer<std::uint64_t>(product.at(name).get<std::string>()).value_or(0U);};
-  const auto capture_sequence=field("sequence"), transfer=field("publication");
+  const auto& product=frame.at("canvas_product");
+  if (product.is_null() || !matches_mark(product,mark) || !product.value("fd_verified",false)) {
+   changed = true;
+   continue;
+  }
+  const auto capture_sequence=scalar(product,"sequence"), transfer=scalar(product,"publication");
   const auto arena=product.at("arena").get<std::string>();
   const auto slot=product.at("slot").get<unsigned>();
-  const auto kind=controller::presentation_source_session(controller::PresentationSourceKind::Live);
-  changed |= !mark.revision || mark.session!=expected.session || field("run")!=expected.session ||
-   !capture_sequence || !transfer || field("source")!=mark.revision || field("kind")!=kind || product.at("fd_verified")!=true ||
-   arena.size()!=32U || slot>=2U || mark.revision<revision || capture_sequence<sequence || transfer<publication;
+  changed |= mark.session!=expected.session || mark.revision<revision || capture_sequence<sequence || transfer<publication;
   if(!lifetime) lifetime=words.at(6).get<std::uint64_t>();
   changed |= words.at(6)!=*lifetime;
   if((phase!=0U || at<closed) && (phase!=1U || at<restored)) {
@@ -428,9 +508,13 @@ void PerformanceAudit::finish_control_canvas(nlohmann::json& observation,CanvasS
   observation["last"]=words;
  }
  changed |= arenas.size()>3U;
+ const bool verified = raw.at("withheld") != 0 && raw.at("blocked_writes") != 0 && raw.at("overflow") == false &&
+                       !changed && slots.size() >= 2 && reused && std::ranges::all_of(progress,[](unsigned count) { return count > 0; });
  observation.update({{"marks",marks},{"advances",advances},{"changed",changed},{"physical_slots",slots.size()},{"reused_slot",reused},
-  {"withheld_advances",progress[0]},{"disconnected_advances",progress[1]},{"reconnected_advances",progress[2]}});
-
+  {"withheld_advances",progress[0]},{"disconnected_advances",progress[1]},{"reconnected_advances",progress[2]},{"control_progress_verified",verified}});
+ raw = std::move(observation);
+} catch (const nlohmann::json::exception& error) {
+ throw WorkloadIssue{WorkloadIssueKind::inspection_failure,error.what(),raw};
 }
 std::optional<WorkloadIssue> PerformanceAudit::capture_failure() const {
  using enum backend::media::live::performance::UsbCaptureMeasurement::Failure;

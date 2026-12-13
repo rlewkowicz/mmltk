@@ -178,6 +178,7 @@ struct SurfaceAudit final {
   bool browser_direct_sampling = false;
   struct CopyCommand { std::uint64_t layer{}, width{}, height{}, last_release{}, recordings{}, submissions{}; bool probe{}; };
   std::uint64_t command_buffers{}, copy_recordings{}, active_commands{}, probe_commands{};
+  bool submitted_canvas_copy{};
   std::map<std::string, CopyCommand, std::less<>> commands;
 
  };
@@ -228,7 +229,8 @@ struct SurfaceAudit final {
  [[nodiscard]] nlohmann::json submitted_image_work(const nlohmann::json& product);
  struct CanvasCopyCoverage {
   std::uint64_t direct{}, copies{}, bounded{}, partial{}, fallback{}, missing_commands{}, unjoined{}, evicted{};
-  bool admitted_copy{};
+  std::uint64_t ready_direct{}, ready_copy{}, ready_copy_drawn{}, copy_allocations{}, without_active{}, without_probe{};
+  void observe_ready_allocation(const SourceState&);
   nlohmann::json warmed;
  };
  CanvasCopyCoverage canvas_copy_coverage;

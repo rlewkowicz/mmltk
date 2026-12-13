@@ -77,7 +77,7 @@ export function complete(id, nodes, truncated, scale, revision, products) {
 // Observe the actual Iced encoder only during an explicit local inspection.
 function observeWorkspace(frames,restore,result,marked,physical=false) {
    const encoders=new WeakMap(),passes=new WeakMap(),buffers=new WeakMap(),views=new WeakMap();
-   let currentTexture,textureId=0,viewId=0,submission=0,encoderCount=0,awaitingMark,submitted;
+   let currentTexture,textureId=0,viewId=0,submission=0,encoderCount=0,awaitingMark,submitted,nextPass=0;
    if (physical) {
     const offers=new Map();
     result.peer_history=[];
@@ -96,11 +96,15 @@ function observeWorkspace(frames,restore,result,marked,physical=false) {
      peer:peer=>result.peer_history.push(peer),
      product:product=>{
       if(!submitted) return;
-      const pass=submitted.workspace_passes[submitted.next_product++];
-      if(!pass?.canvas_target || pass.canvas_target.texture!==submitted.canvas_texture_at_submit) return;
+      const passes=submitted.pass_records;
+      while(nextPass<passes.length && passes[nextPass].products.length===passes[nextPass].image_draws) ++nextPass;
+      const pass=passes[nextPass];
+      if(!pass) { result.instrumentation_error="Submitted workspace product has no recorded draw"; return; }
       const fd=offers.get(product.publication);
-      submitted.product={...product,fd_verified:!!fd && Object.entries(fd).every(([k,v])=>product[k]===v)};
-      physical.submitted?.(submitted);
+      const observed={...product,fd_verified:!!fd && Object.entries(fd).every(([k,v])=>product[k]===v)};
+      const draw=pass.products.length;
+      pass.products.push(observed);
+      physical.submitted?.(submitted,observed,nextPass,draw);
      }
     });
     restore.push(()=>watch(null));
@@ -134,7 +138,6 @@ function observeWorkspace(frames,restore,result,marked,physical=false) {
      if (desc?.label !== "iced_wgpu encoder") return;
      const frame = {start:performance.now(), encoder:++encoderCount, pass_records:[], encode_ms:null,
       submission:null, canvas_texture_at_submit:null, canvas_mark:null};
-     if(physical) {frame.workspace_passes=[];frame.next_product=0;}
      frames?.push(frame);
      encoders.set(encoder, frame);
     });
@@ -147,8 +150,9 @@ function observeWorkspace(frames,restore,result,marked,physical=false) {
      const color = attachment?.storeOp === "store" && views.get(attachment.view);
      const canvas_target = resolve ? {...resolve, attachment:"resolve"} : color ? {...color, attachment:"color"} : null;
      const record = {label:desc.label ?? "", canvas_target, image_draws:0};
+     if(physical) record.products=[];
      frame.pass_records.push(record);
-     passes.set(pass, {frame,record,workspace:false});
+     passes.set(pass, {record,workspace:false});
     });
     hook(window.GPURenderPassEncoder.prototype, "setPipeline", (pass, [pipeline]) => {
      const state = passes.get(pass);
@@ -156,10 +160,7 @@ function observeWorkspace(frames,restore,result,marked,physical=false) {
     });
     hook(window.GPURenderPassEncoder.prototype, "draw", pass => {
      const state = passes.get(pass);
-     if (state?.workspace) {
-      ++state.record.image_draws;
-      if(physical) state.frame.workspace_passes.push(state.record);
-     }
+     if (state?.workspace) ++state.record.image_draws;
     });
     hook(window.GPUCommandEncoder.prototype, "finish", (encoder, _, buffer) => {
      const frame = encoders.get(encoder);
@@ -182,6 +183,7 @@ function observeWorkspace(frames,restore,result,marked,physical=false) {
      // An intervening submit or a later task cannot donate its mark.
      awaitingMark = commands.length === 1 ? buffers.get(commands[0]) : undefined;
      submitted=awaitingMark;
+     nextPass=0;
      if (awaitingMark) queueMicrotask(() => { awaitingMark = undefined; submitted = undefined; });
     });
     if (typeof contextProto.markWorkspaceFrame === "function") hook(contextProto, "markWorkspaceFrame", (context, words) => {

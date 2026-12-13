@@ -153,11 +153,20 @@ for (const end of ['finish', 'reset', 'setup failure']) {
       assert.deepEqual(call('read'), {completed: 0, holding: true, overflow: false});
       if (end === 'finish') {
         observer.offer({kind: '1', publication: '17'});
-        const pass = {label: 'iced_wgpu render pass', image_draws: 1, canvas_target: {texture: 7, view: 1}};
+        const product = {kind: '1', control: gallery, arena: '00000000000000000000000000000001', source: '3', publication: '17', fd_verified: true};
+        const pass = {label: 'iced_wgpu render pass', image_draws: 1, canvas_target: {texture: 7, view: 1}, products: [product]};
         const frame = {submission: 2, canvas_texture_at_submit: 7, encode_ms: 1,
-          pass_records: [pass], workspace_passes: [pass], next_product: 1,
-          product: {kind: '1', control: gallery, arena: '00000000000000000000000000000001', source: '3', publication: '17', fd_verified: true}};
-        observer.submitted(frame);
+          pass_records: [pass]};
+        const submit = (buffer, index = 0, draw = 0) => observer.submitted(buffer,buffer.pass_records[index].products[draw],index,draw);
+        const selected = buffer => {
+          const [index, draw] = buffer.selected_draw;
+          return buffer.pass_records[index].products[draw];
+        };
+        const next = (n, fields = {}) => ({...frame, submission: n,
+          pass_records: [{...pass, products: [{...product, publication: String(n), ...fields}]}]});
+        submit({...frame, pass_records: [{...pass, canvas_target: null}, pass]});
+        assert.equal(call('read').completed, 0);
+        submit(frame);
         assert.deepEqual(messages, []);
         f.flushMicrotasks();
         assert.deepEqual(call('read'), {completed: 1, holding: false, overflow: false});
@@ -173,19 +182,19 @@ for (const end of ['finish', 'reset', 'setup failure']) {
         observer.canvas(canvas);
         f.flushMicrotasks();
         for (let n = 18; n <= 273; ++n) {
-          const successive = {...frame, submission: n, product: {...frame.product, publication: String(n)}};
-          observer.submitted(successive);
-          observer.submitted(successive);
+          const successive = next(n);
+          submit(successive);
+          submit(successive);
         }
-        observer.submitted({...frame, product: {...frame.product, publication: '274', fd_verified: false}});
-        observer.submitted({...frame, canvas_texture_at_submit: 8, product: {...frame.product, publication: '275'}});
+        submit(next(274, {fd_verified: false}));
+        submit({...next(275), canvas_texture_at_submit: 8});
         const result = call('finish');
-        assert.equal(result.frames[0].product.publication, '17');
+        assert.equal(selected(result.frames[0]).publication, '17');
         assert.equal(result.evicted, 1);
         assert.equal(result.submitted_copies.length, 256);
-        assert.equal(result.submitted_copies[0].product.publication, '18');
-        assert.equal(result.submitted_copies.at(-1).product.publication, '273');
-        assert.deepEqual(result.submitted_copies[0].pass_records, [pass]);
+        assert.equal(selected(result.submitted_copies[0]).publication, '18');
+        assert.equal(selected(result.submitted_copies.at(-1)).publication, '273');
+        assert.deepEqual(result.submitted_copies[0].pass_records, next(18).pass_records);
         assert.equal(result.withdrawal.fd.through, '3');
         assert.equal(result.withdrawal.fd.arena, route);
         assert.equal(result.withdrawal.retirement.arena, priorArena);
@@ -193,9 +202,14 @@ for (const end of ['finish', 'reset', 'setup failure']) {
         assert.equal(call('start', '[]', true), true);
         assert.equal(Socket.prototype.send, send);
         assert.equal(Object.getOwnPropertyDescriptor(Incoming.prototype, 'data').get, get);
-        observer.submitted(frame);
+        const second = {...product, publication: '19'};
+        const shared = {...frame, pass_records: [{...pass, image_draws: 2, products: [product, second]}]};
+        submit(shared);
+        submit(shared, 0, 1);
         f.input('pagehide', {});
-        assert.equal(call('finish').submitted_copies.length, 1);
+        const submitted = call('finish').submitted_copies;
+        assert.deepEqual(submitted.map(buffer => [buffer.submission, selected(buffer).publication]), [[2, '17'], [2, '19']]);
+        assert.equal(submitted[0].pass_records[0].image_draws, 2);
       } else {
         browser.mmltkIntegrationResetScenario();
         assert.equal(call('read'), false);

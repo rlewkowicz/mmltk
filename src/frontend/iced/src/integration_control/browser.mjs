@@ -262,18 +262,18 @@ function observeWithheldSources(expected, collectCopies) {
         withdrawal = withdrawalFrame = undefined;
         releaseAfterSubmission();
       },
-      submitted(frame) {
-        if (!frame.submission || !frame.product.fd_verified) return;
-        const product = frame.product;
+      submitted(frame, product, passIndex, drawIndex) {
+        const pass = frame.pass_records[passIndex];
+        if (!frame.submission || !product.fd_verified || !pass?.canvas_target ||
+            pass.canvas_target.texture !== frame.canvas_texture_at_submit || pass.products[drawIndex] !== product) return;
+        // Pass metadata is shared across this buffer's callbacks. The coordinates
+        // select this draw after later callbacks finish populating the same passes.
+        const selected_draw = [passIndex, drawIndex];
         if (copies) {
-          // The inspector pairs this exact draw and product on the accepted command buffer.
-          const pass = frame.workspace_passes[frame.next_product - 1];
           const key = product.arena + ':' + product.publication;
-          if (pass?.image_draws && pass.canvas_target?.texture === frame.canvas_texture_at_submit && !copies.has(key)) {
+          if (!copies.has(key)) {
             if (copies.size === 256) { copies.delete(copies.keys().next().value); ++evicted; }
-            copies.set(key, {product: {...product}, submission: frame.submission, encode_ms: frame.encode_ms,
-              canvas_texture_at_submit: frame.canvas_texture_at_submit,
-              pass_records: [{label: pass.label, image_draws: pass.image_draws, canvas_target: {...pass.canvas_target}}]});
+            copies.set(key, {...frame, selected_draw});
           }
         }
         if (expected.length && product.control === 'explore.gallery.workspace') lastGallery = {...product};
@@ -281,9 +281,8 @@ function observeWithheldSources(expected, collectCopies) {
         const index = expected.findIndex((entry, i) => !completed.has(i) && entry.kind === product.kind &&
           (!entry.control || entry.control === product.control));
         const offered = held.offers.get(product.publication);
-        if (index < 0 || offered === undefined || !frame.pass_records.some(pass =>
-          pass.image_draws && pass.canvas_target?.texture === frame.canvas_texture_at_submit)) return;
-        result.frames.push({...frame, product: {...product}, expected_index: index, withheld_at: held.start,
+        if (index < 0 || offered === undefined) return;
+        result.frames.push({...frame, selected_draw, expected_index: index, withheld_at: held.start,
           offered_at: offered, blocked_records: held.calls.length});
         completed.add(index);
         releaseAfterSubmission();
