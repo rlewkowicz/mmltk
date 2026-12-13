@@ -10,6 +10,7 @@
 #include <unordered_map>
 
 #include "WebGPUTypes.h"
+#include "mozilla/AlreadyAddRefed.h"
 #include "mozilla/WeakPtr.h"
 #include "mozilla/ipc/SharedMemoryHandle.h"
 #include "mozilla/webgpu/ExternalTexture.h"
@@ -29,6 +30,7 @@ namespace webgpu {
 
 class SharedTexture;
 class PresentationData;
+class PreparedExternalTextureFrame;
 
 class ErrorBuffer {
   static constexpr unsigned BUFFER_SIZE = 512;
@@ -166,20 +168,15 @@ class WebGPUParent final : public PWebGPUParent, public SupportsWeakPtr {
 
   void DeallocBufferShmem(RawId aBufferId);
   void PreDeviceDrop(RawId aDeviceId);
-  // Thread-safe entry from the native workspace copy dispatcher. The IPDL send
-  // is always queued onto this actor's owning serial event target.
-  void NotifyExternalTextureFrame(RawId aDeviceId, uint64_t aGeneration, uint64_t aSurfaceIdHigh,
-                                  uint64_t aSurfaceIdLow,
-                                  uint64_t aLayer,
-                                  uint32_t aSlot,
-                                  uint64_t aContentSession,
-                                  uint64_t aContentSequence,
-                                  uint64_t aPresentationRevision,
-                                  uint32_t aContentWidth,
-                                  uint32_t aContentHeight, bool aCopyComplete,
-                                  uint64_t aSourceHigh, uint64_t aSourceLow, bool aDirectSampling,
-                                  uint32_t aCapacityWidth, uint32_t aCapacityHeight,
-                                  uint64_t aTransferSequence, const uint8_t* aMetadata, size_t aMetadataBytes);
+  // Capture borrowed metadata while the dispatcher holds the source. A
+  // committed frame is then queued on this actor's owning serial event target.
+  static already_AddRefed<PreparedExternalTextureFrame> PrepareExternalTextureFrame(
+      RawId aDeviceId, uint64_t aGeneration, uint64_t aSurfaceIdHigh, uint64_t aSurfaceIdLow,
+      uint64_t aLayer, uint32_t aSlot, uint64_t aContentSession, uint64_t aContentSequence,
+      uint64_t aPresentationRevision, uint32_t aContentWidth, uint32_t aContentHeight, bool aCopyComplete,
+      uint64_t aSourceHigh, uint64_t aSourceLow, bool aDirectSampling, uint32_t aCapacityWidth,
+      uint32_t aCapacityHeight, uint64_t aTransferSequence, const uint8_t* aMetadata, size_t aMetadataBytes);
+  void DispatchExternalTextureFrame(already_AddRefed<PreparedExternalTextureFrame> aFrame);
   void NotifyWorkspaceSourceRequested(uint64_t aSourceHigh, uint64_t aSourceLow);
   void NotifyWorkspaceRequestReady(RawId aDeviceId, uint64_t aGeneration, uint64_t aHigh,
                                   uint64_t aLow, uint32_t aWidth, uint32_t aHeight);

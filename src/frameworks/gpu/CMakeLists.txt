@@ -27,6 +27,7 @@ mmltk_register_public_headers(mmltk_frameworks_gpu
         image/image_product_retirement.h
         image/image_types.h
         image/image_workspace.h
+        image/image_workspace_access.h
         image/imported_image_buffer.h
         memory/gdr_mapped_buffer.h
         memory/pinned_host_buffer.h

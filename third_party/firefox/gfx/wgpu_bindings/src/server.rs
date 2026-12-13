@@ -1668,8 +1668,7 @@ extern "C" {
     ) -> bool;
     fn wgpu_server_remove_shared_texture(parent: WebGPUParentPtr, id: id::TextureId);
     fn wgpu_parent_is_external_texture_enabled() -> bool;
-    fn wgpu_parent_external_texture_frame_ready(
-        parent: WebGPUParentPtr,
+    fn wgpu_parent_prepare_external_texture_frame(
         device_id: id::DeviceId,
         generation: u64,
         surface_id_high: u64,
@@ -1690,7 +1689,9 @@ extern "C" {
         transfer_sequence: u64,
         metadata: *const u8,
         metadata_bytes: usize,
-    );
+    ) -> *mut core::ffi::c_void;
+    fn wgpu_parent_dispatch_external_texture_frame(parent: WebGPUParentPtr, frame: *mut core::ffi::c_void);
+    fn wgpu_parent_discard_external_texture_frame(frame: *mut core::ffi::c_void);
     fn wgpu_parent_workspace_source_requested(parent: WebGPUParentPtr, source_high: u64, source_low: u64);
     fn wgpu_parent_workspace_request_ready(parent: WebGPUParentPtr, device: id::DeviceId, generation: u64,
         high: u64, low: u64, width: u32, height: u32);
@@ -2103,6 +2104,30 @@ struct MmltkWorkspaceFrameSnapshot {
     content_height: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MmltkWorkspaceFrameOffer {
+    sequence_lock: u64,
+    snapshot: MmltkWorkspaceFrameSnapshot,
+    physical_revision: u64,
+    metadata_bytes: usize,
+}
+
+// Owns one C++ runnable reference until the settled transfer can notify the page.
+struct MmltkPreparedWorkspaceFrame(*mut core::ffi::c_void);
+
+impl MmltkPreparedWorkspaceFrame {
+    fn dispatch(self, parent: WebGPUParentPtr) {
+        let frame = mem::ManuallyDrop::new(self);
+        unsafe { wgpu_parent_dispatch_external_texture_frame(parent, frame.0) };
+    }
+}
+
+impl Drop for MmltkPreparedWorkspaceFrame {
+    fn drop(&mut self) {
+        unsafe { wgpu_parent_discard_external_texture_frame(self.0) };
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MmltkWorkspaceFrameIdentity {
     layer: u32,
@@ -2351,7 +2376,7 @@ impl MmltkWorkspaceFrameSignal {
                 && (*self.access).bounded_height == active.height).then_some(generation)
         }
     }
-    fn acquire(&self, snapshot: MmltkWorkspaceFrameSnapshot, metadata_bytes: usize) -> Option<u64> {
+    fn acquire(&self, offer: MmltkWorkspaceFrameOffer) -> Option<u64> {
         use mmltk_workspace_channel::graphics_abi::{
             WORKSPACE_ACCESS_AVAILABLE, WORKSPACE_ACCESS_READING, WORKSPACE_ACCESS_MASK, WORKSPACE_ACCESS_REVOKED,
         };
@@ -2361,8 +2386,7 @@ impl MmltkWorkspaceFrameSignal {
             return None;
         }
         let generation = unsafe { AtomicU64::from_ptr(ptr::addr_of_mut!((*self.access).generation)).load(Ordering::Acquire) };
-        let offered = unsafe { AtomicU64::from_ptr(ptr::addr_of_mut!((*self.mapping).physical_revision)).load(Ordering::SeqCst) };
-        if generation == 0 || generation != offered || self.read() != Some((snapshot, metadata_bytes)) {
+        if generation == 0 || generation != offer.physical_revision || self.read() != Some(offer) {
             return None;
         }
         let reading = (expected & !WORKSPACE_ACCESS_MASK) | WORKSPACE_ACCESS_READING;
@@ -2398,7 +2422,7 @@ impl MmltkWorkspaceFrameSignal {
         });
     }
 
-    fn read(&self) -> Option<(MmltkWorkspaceFrameSnapshot, usize)> {
+    fn read(&self) -> Option<MmltkWorkspaceFrameOffer> {
         for _ in 0..4 {
             let begin = unsafe { AtomicU64::from_ptr(ptr::addr_of_mut!((*self.mapping).sequence_lock)).load(Ordering::SeqCst) };
             if begin & 1 != 0 {
@@ -2412,22 +2436,28 @@ impl MmltkWorkspaceFrameSignal {
             let presentation_revision = unsafe { AtomicU64::from_ptr(ptr::addr_of_mut!((*self.mapping).presentation_revision)).load(Ordering::SeqCst) };
             let content_width = unsafe { AtomicU32::from_ptr(ptr::addr_of_mut!((*self.mapping).content_width)).load(Ordering::SeqCst) };
             let content_height = unsafe { AtomicU32::from_ptr(ptr::addr_of_mut!((*self.mapping).content_height)).load(Ordering::SeqCst) };
+            let physical_revision = unsafe { AtomicU64::from_ptr(ptr::addr_of_mut!((*self.mapping).physical_revision)).load(Ordering::SeqCst) };
             let metadata_bytes = unsafe { AtomicU32::from_ptr(ptr::addr_of_mut!((*self.mapping).metadata_bytes)).load(Ordering::SeqCst) } as usize;
             let end = unsafe { AtomicU64::from_ptr(ptr::addr_of_mut!((*self.mapping).sequence_lock)).load(Ordering::SeqCst) };
             if begin == end
                 && end & 1 == 0
                 && end != 0
             {
-                return Some((MmltkWorkspaceFrameSnapshot {
-                    timeline_ready,
-                    transfer_sequence,
-                    layer,
-                    content_session,
-                    content_sequence,
-                    presentation_revision,
-                    content_width,
-                    content_height,
-                }, metadata_bytes));
+                return Some(MmltkWorkspaceFrameOffer {
+                    sequence_lock: end,
+                    snapshot: MmltkWorkspaceFrameSnapshot {
+                        timeline_ready,
+                        transfer_sequence,
+                        layer,
+                        content_session,
+                        content_sequence,
+                        presentation_revision,
+                        content_width,
+                        content_height,
+                    },
+                    physical_revision,
+                    metadata_bytes,
+                });
             }
         }
         None
@@ -2546,6 +2576,21 @@ struct MmltkWorkspaceDispatchEntry {
     physical_read: Option<MmltkWorkspacePhysicalReceipt>,
 }
 
+impl MmltkWorkspaceDispatchEntry {
+    fn acquire_offer(&self, offer: MmltkWorkspaceFrameOffer) -> Option<u64> {
+        let snapshot = offer.snapshot;
+        if !self.arena.channel.reserve_acquisition(self.surface_id, snapshot.content_session,
+            snapshot.content_sequence, snapshot.presentation_revision, snapshot.transfer_sequence) {
+            return None;
+        }
+        let access = self.frame_signal.acquire(offer);
+        if access.is_none() {
+            self.arena.channel.cancel_acquisition(self.surface_id);
+        }
+        access
+    }
+}
+
 impl Drop for MmltkWorkspaceDispatchEntry {
     fn drop(&mut self) {
         if let Some(receipt) = self.physical_read.take() {
@@ -2570,16 +2615,10 @@ fn trace_mmltk_workspace_release_only(
 }
 
 fn release_mmltk_workspace_transfer(
-    entry: &mut MmltkWorkspaceDispatchEntry, snapshot: MmltkWorkspaceFrameSnapshot, metadata_bytes: usize,
+    entry: &mut MmltkWorkspaceDispatchEntry, offer: MmltkWorkspaceFrameOffer,
 ) -> Result<bool, vk::Result> {
-    if !entry.arena.channel.reserve_acquisition(entry.surface_id, snapshot.content_session,
-        snapshot.content_sequence, snapshot.presentation_revision, snapshot.transfer_sequence) {
-        return Ok(false);
-    }
-    let Some(access) = entry.frame_signal.acquire(snapshot, metadata_bytes) else {
-        entry.arena.channel.cancel_acquisition(entry.surface_id);
-        return Ok(false);
-    };
+    let Some(access) = entry.acquire_offer(offer) else { return Ok(false); };
+    let snapshot = offer.snapshot;
     let submitted = match entry.blit.submission().release_completed(snapshot.timeline_ready, entry.blit.direct.then_some(entry.blit.copy_commands[0])) {
         Ok(submitted) => submitted,
         Err(error) => {
@@ -2604,9 +2643,10 @@ fn release_mmltk_workspace_transfer(
 fn submit_mmltk_workspace_transfer(
     shared: &MmltkWorkspaceDispatcherShared,
     entry: &mut MmltkWorkspaceDispatchEntry,
-    snapshot: MmltkWorkspaceFrameSnapshot, metadata_bytes: usize,
+    offer: MmltkWorkspaceFrameOffer,
 ) -> Result<bool, vk::Result> {
     if entry.physical_read.is_some() { return Ok(false); }
+    let snapshot = offer.snapshot;
     let plan = plan_mmltk_workspace_transfer(entry.next_transfer_sequence, Some(snapshot))?;
     let identity = match plan {
         MmltkWorkspaceTransferPlan::Current { identity, .. } => Some(identity),
@@ -2625,10 +2665,10 @@ fn submit_mmltk_workspace_transfer(
     let fits = |capacity: vk::Extent3D| active.width <= capacity.width && active.height <= capacity.height;
     if arena.retiring.load(Ordering::Acquire) || arena.closed.load(Ordering::Acquire) || !arena.binding.active.load(Ordering::Acquire)
         || identity.is_none() || identity.is_some_and(|identity| mailboxes.already_presented(identity))
-        || metadata_bytes == 0 || metadata_bytes > mmltk_workspace_channel::WORKSPACE_METADATA_BYTE_CAPACITY
+        || offer.metadata_bytes == 0 || offer.metadata_bytes > mmltk_workspace_channel::WORKSPACE_METADATA_BYTE_CAPACITY
         || active.width == 0 || active.height == 0 || !fits(entry.blit.extent) || (!direct && !fits(arena.extent)) {
         drop(mailboxes);
-        return release_mmltk_workspace_transfer(entry, snapshot, metadata_bytes);
+        return release_mmltk_workspace_transfer(entry, offer);
     }
     let identity = identity.unwrap();
     let Some(slot) = mailboxes.writable_slot(identity) else {
@@ -2637,14 +2677,7 @@ fn submit_mmltk_workspace_transfer(
     };
     let release = snapshot.timeline_ready.checked_add(1).ok_or(vk::Result::ERROR_UNKNOWN)?;
     let index = identity.copy_index(slot).ok_or(vk::Result::ERROR_UNKNOWN)?;
-    if !entry.arena.channel.reserve_acquisition(entry.surface_id, identity.session, identity.sequence,
-        identity.presentation_revision, snapshot.transfer_sequence) {
-        return Ok(false);
-    }
-    let Some(access) = entry.frame_signal.acquire(snapshot, metadata_bytes) else {
-        entry.arena.channel.cancel_acquisition(entry.surface_id);
-        return Ok(false);
-    };
+    let Some(access) = entry.acquire_offer(offer) else { return Ok(false); };
     let padding = (!direct).then(|| entry.frame_signal.padding_generation(active)).flatten()
         .map(|generation| (entry.surface_id, generation));
     let required = if padding.is_some() && mailboxes.copied_padding[index] == padding { active } else { arena.extent };
@@ -2670,11 +2703,13 @@ fn submit_mmltk_workspace_transfer(
             return Err(error);
         }
     };
-    entry.blit.trace_binding("acquire_submitted", &arena, entry.surface_id, &entry.frame_signal,
-        Some(snapshot), None, true);
     if let Some(receipt) = pixels.as_mut() {
         receipt.release = release;
     }
+    let receipt = MmltkWorkspaceMailboxReceipt { identity, pixels };
+    entry.physical_read = Some(MmltkWorkspacePhysicalReceipt { access, snapshot, mailbox: Some((slot, receipt)) });
+    entry.blit.trace_binding("acquire_submitted", &arena, entry.surface_id, &entry.frame_signal,
+        Some(snapshot), None, true);
     if !direct {
         mailboxes.copied_padding[index] = padding;
         if pixels.is_some() {
@@ -2683,12 +2718,43 @@ fn submit_mmltk_workspace_transfer(
             entry.blit.active_recordings[index].release = release;
         }
     }
-    let receipt = MmltkWorkspaceMailboxReceipt { identity, pixels };
-    entry.physical_read = Some(MmltkWorkspacePhysicalReceipt { access, snapshot, mailbox: Some((slot, receipt)) });
     // Acquisition retains CPU custody. Copy submission also contains the
     // final release; direct sampling retains the read until ReleaseSlot.
     if !entry.arena.channel.submit_acquisition(entry.surface_id) {
         return Err(vk::Result::ERROR_UNKNOWN);
+    }
+    // ReleaseSubmitted permits native reuse as soon as the GPU finishes.
+    // The outgoing message must own its bytes before native can write the next offer.
+    let frame = MmltkPreparedWorkspaceFrame(unsafe {
+        wgpu_parent_prepare_external_texture_frame(
+            entry.device_id,
+            arena.binding.generation,
+            arena.surface_id.high,
+            arena.surface_id.low,
+            u64::from(identity.layer),
+            slot,
+            identity.session,
+            identity.sequence,
+            identity.presentation_revision,
+            snapshot.content_width,
+            snapshot.content_height,
+            false,
+            entry.surface_id.high,
+            entry.surface_id.low,
+            direct,
+            arena.extent.width,
+            arena.extent.height,
+            snapshot.transfer_sequence,
+            entry.frame_signal.mapping.add(1).cast::<u8>(),
+            offer.metadata_bytes,
+        )
+    });
+    if mmltk_workspace_acceptance_trace_enabled() {
+        let allocation = unsafe { (*entry.frame_signal.access).allocation_identity };
+        mmltk_workspace_channel::write_diagnostic(|line| write!(line,
+            "{{\"event\":\"firefox.workspace.metadata_prepared\",\"source\":\"{}\",\"surface\":\"{}\",\"workspace_allocation\":{},\"physical_revision\":{},\"transfer_sequence\":{},\"presentation_revision\":{},\"metadata_bytes\":{},\"direct_sampling\":{}}}",
+            entry.surface_id, arena.surface_id, allocation, offer.physical_revision, snapshot.transfer_sequence,
+            snapshot.presentation_revision, offer.metadata_bytes, direct));
     }
     if !direct && !entry.arena.channel.submit_release(entry.surface_id) {
         return Err(vk::Result::ERROR_UNKNOWN);
@@ -2732,32 +2798,7 @@ fn submit_mmltk_workspace_transfer(
             write!(line, "}}")
         });
     }
-    unsafe {
-        wgpu_parent_external_texture_frame_ready(
-            shared.owner,
-            entry.device_id,
-            arena.binding.generation,
-            arena.surface_id.high,
-            arena.surface_id.low,
-            u64::from(identity.layer),
-            slot,
-            identity.session,
-            identity.sequence,
-            identity.presentation_revision,
-            snapshot.content_width,
-            snapshot.content_height,
-            false,
-            entry.surface_id.high,
-            entry.surface_id.low,
-            direct,
-            arena.extent.width,
-            arena.extent.height,
-            snapshot.transfer_sequence,
-            // The header length and snapshot were revalidated at physical acquisition.
-            entry.frame_signal.mapping.add(1).cast::<u8>(),
-            metadata_bytes,
-        )
-    };
+    frame.dispatch(shared.owner);
     Ok(true)
 }
 
@@ -3063,10 +3104,13 @@ fn service_mmltk_workspace_admissions(
                 probe.report(source, arena.surface_id, frame.identity, slot, pixels, completed, entry.blit.extent);
             }
         }
-        unsafe { wgpu_parent_external_texture_frame_ready(shared.owner, arena.device_id, arena.binding.generation,
-            arena.surface_id.high, arena.surface_id.low, 0, slot, session, sequence, revision,
-            snapshot.content_width, snapshot.content_height, true, entry.surface_id.high, entry.surface_id.low, entry.blit.direct,
-            arena.extent.width, arena.extent.height, snapshot.transfer_sequence, ptr::null(), 0) };
+        let notification = MmltkPreparedWorkspaceFrame(unsafe {
+            wgpu_parent_prepare_external_texture_frame(arena.device_id, arena.binding.generation,
+                arena.surface_id.high, arena.surface_id.low, 0, slot, session, sequence, revision,
+                snapshot.content_width, snapshot.content_height, true, entry.surface_id.high, entry.surface_id.low, entry.blit.direct,
+                arena.extent.width, arena.extent.height, snapshot.transfer_sequence, ptr::null(), 0)
+        });
+        notification.dispatch(shared.owner);
         shared.channel.complete_read_settlement(source);
     }
 }
@@ -3378,7 +3422,7 @@ fn run_mmltk_workspace_dispatcher(shared: Arc<MmltkWorkspaceDispatcherShared>) {
                 retire_settled_mmltk_workspace_releases(&shared, epoll, &mut surface_frames, &mut entries, &mut retired_entries, &mut completed_retirements);
                 let Some(entry) = entries.get_mut(&fd) else { continue; };
                 if mmltk_workspace_acceptance_trace_enabled() {
-                    let snapshot = entry.frame_signal.read().map(|(frame, _)| frame);
+                    let snapshot = entry.frame_signal.read().map(|offer| offer.snapshot);
                     mmltk_workspace_channel::write_diagnostic(|line| write!(line,
                         "{{\"event\":\"firefox.workspace.source.frame_edge\",\"surface\":\"{}\",\"edges\":{},\"snapshot\":\"{:?}\"}}",
                         entry.surface_id, edges, snapshot
@@ -3423,13 +3467,13 @@ fn run_mmltk_workspace_dispatcher(shared: Arc<MmltkWorkspaceDispatcherShared>) {
         // completed mailboxes retain their own page/encoder custody.
         completed_sources.clear();
         completed_sources.extend(entries.iter().filter_map(|(fd, entry)| {
-            let (snapshot, metadata_bytes) = entry.frame_signal.read()?;
-            entry.physical_read.is_none().then_some((*fd, snapshot, metadata_bytes))
+            if entry.physical_read.is_some() { return None; }
+            entry.frame_signal.read().map(|offer| (*fd, offer))
         }));
-        completed_sources.sort_unstable_by_key(|(_, snapshot, _)| std::cmp::Reverse(snapshot.presentation_revision));
-        for &(fd, snapshot, metadata_bytes) in &completed_sources {
+        completed_sources.sort_unstable_by_key(|(_, offer)| std::cmp::Reverse(offer.snapshot.presentation_revision));
+        for &(fd, offer) in &completed_sources {
             if let Some(entry) = entries.get_mut(&fd) {
-                if submit_mmltk_workspace_transfer(&shared, entry, snapshot, metadata_bytes).is_err() {
+                if submit_mmltk_workspace_transfer(&shared, entry, offer).is_err() {
                     shared.channel.fail();
                     break;
                 }

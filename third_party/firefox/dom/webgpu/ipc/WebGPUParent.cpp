@@ -32,10 +32,20 @@ namespace mozilla::webgpu {
 
 static mozilla::LazyLogModule sLogger("WebGPU");
 
+// Until dispatch, the graphics worker can discard the message locally. Only a
+// runnable committed to the actor's serial event target takes an actor reference.
+class PreparedExternalTextureFrame : public Runnable {
+ protected:
+  PreparedExternalTextureFrame() : Runnable("WebGPUParent::NotifyExternalTextureFrame") {}
+  RefPtr<WebGPUParent> mParent;
+
+  friend class WebGPUParent;
+};
+
 namespace ffi {
 
-extern void wgpu_parent_external_texture_frame_ready(
-    WGPUWebGPUParentPtr aParent, WGPUDeviceId aDeviceId,
+extern void* wgpu_parent_prepare_external_texture_frame(
+    WGPUDeviceId aDeviceId,
     uint64_t aGeneration, uint64_t aSurfaceIdHigh, uint64_t aSurfaceIdLow, uint64_t aLayer,
     uint32_t aSlot,
     uint64_t aContentSession, uint64_t aContentSequence,
@@ -44,11 +54,20 @@ extern void wgpu_parent_external_texture_frame_ready(
     uint64_t aSourceHigh, uint64_t aSourceLow, bool aDirectSampling,
     uint32_t aCapacityWidth, uint32_t aCapacityHeight, uint64_t aTransferSequence,
     const uint8_t* aMetadata, size_t aMetadataBytes) {
-  static_cast<WebGPUParent*>(aParent)->NotifyExternalTextureFrame(
+  return WebGPUParent::PrepareExternalTextureFrame(
       aDeviceId, aGeneration, aSurfaceIdHigh, aSurfaceIdLow, aLayer, aSlot, aContentSession,
       aContentSequence, aPresentationRevision, aContentWidth, aContentHeight, aCopyComplete,
       aSourceHigh, aSourceLow, aDirectSampling, aCapacityWidth, aCapacityHeight,
-      aTransferSequence, aMetadata, aMetadataBytes);
+      aTransferSequence, aMetadata, aMetadataBytes).take();
+}
+
+extern void wgpu_parent_dispatch_external_texture_frame(WGPUWebGPUParentPtr aParent, void* aFrame) {
+  static_cast<WebGPUParent*>(aParent)->DispatchExternalTextureFrame(
+      dont_AddRef(static_cast<PreparedExternalTextureFrame*>(aFrame)));
+}
+
+extern void wgpu_parent_discard_external_texture_frame(void* aFrame) {
+  static_cast<PreparedExternalTextureFrame*>(aFrame)->Release();
 }
 
 extern void wgpu_parent_workspace_source_requested(WGPUWebGPUParentPtr aParent, uint64_t aHigh, uint64_t aLow) {
@@ -483,7 +502,7 @@ WebGPUParent::WebGPUParent(const dom::ContentParentId& aContentId)
 
 WebGPUParent::~WebGPUParent() = default;
 
-void WebGPUParent::NotifyExternalTextureFrame(
+already_AddRefed<PreparedExternalTextureFrame> WebGPUParent::PrepareExternalTextureFrame(
     const RawId aDeviceId, const uint64_t aGeneration, const uint64_t aSurfaceIdHigh,
     const uint64_t aSurfaceIdLow, const uint64_t aLayer,
     const uint32_t aSlot,
@@ -495,36 +514,51 @@ void WebGPUParent::NotifyExternalTextureFrame(
     const uint8_t* aMetadata, const size_t aMetadataBytes) {
   nsTArray<uint8_t> metadata;
   if (aMetadataBytes) metadata.AppendElements(aMetadata, aMetadataBytes);
-  RefPtr<WebGPUParent> self = this;
-  nsCOMPtr<nsIRunnable> runnable = NS_NewRunnableFunction(
-      "WebGPUParent::NotifyExternalTextureFrame",
-      [self = std::move(self), aDeviceId, aGeneration, aSurfaceIdHigh, aSurfaceIdLow,
-       aLayer, aSlot, aContentSession, aContentSequence,
-       aPresentationRevision, aContentWidth, aContentHeight, aCopyComplete, aSourceHigh, aSourceLow, aDirectSampling,
-       aCapacityWidth, aCapacityHeight, aTransferSequence, metadata = std::move(metadata)]() {
-        if (!self->mContext) return;
-        const bool current = self->CanSend() &&
-            ffi::wgpu_server_workspace_callback_valid(self->mContext.get(),
-                aDeviceId, aGeneration, aCopyComplete);
-        if (current) {
-          if (self->SendExternalTextureFrame(
-                  aDeviceId, aSurfaceIdHigh, aSurfaceIdLow, aLayer, aSlot,
-                  aContentSession, aContentSequence, aPresentationRevision,
-                  aContentWidth, aContentHeight, aCopyComplete, aSourceHigh,
-                  aSourceLow, aDirectSampling, aCapacityWidth, aCapacityHeight,
-                  aTransferSequence, metadata)) return;
-          NS_WARNING("SendExternalTextureFrame failed");
-        }
-        if (!aCopyComplete) {
-          // No page reader accepted this publication. Return its exact slot;
-          // a direct read still owns a physical release obligation.
-          ffi::wgpu_server_external_texture_slot_release(self->mContext.get(),
-              aSurfaceIdHigh, aSurfaceIdLow, aLayer, aSlot, aContentSession,
-              aContentSequence, aPresentationRevision);
-        }
-      });
+  auto deliver = [aDeviceId, aGeneration, aSurfaceIdHigh, aSurfaceIdLow, aLayer,
+                  aSlot, aContentSession, aContentSequence, aPresentationRevision,
+                  aContentWidth, aContentHeight, aCopyComplete, aSourceHigh, aSourceLow,
+                  aDirectSampling, aCapacityWidth, aCapacityHeight, aTransferSequence,
+                  metadata = std::move(metadata)](WebGPUParent& aParent) {
+    if (!aParent.mContext) return;
+    const bool current = aParent.CanSend() &&
+        ffi::wgpu_server_workspace_callback_valid(aParent.mContext.get(),
+            aDeviceId, aGeneration, aCopyComplete);
+    if (current) {
+      if (aParent.SendExternalTextureFrame(
+              aDeviceId, aSurfaceIdHigh, aSurfaceIdLow, aLayer, aSlot,
+              aContentSession, aContentSequence, aPresentationRevision,
+              aContentWidth, aContentHeight, aCopyComplete, aSourceHigh,
+              aSourceLow, aDirectSampling, aCapacityWidth, aCapacityHeight,
+              aTransferSequence, metadata)) return;
+      NS_WARNING("SendExternalTextureFrame failed");
+    }
+    if (!aCopyComplete) {
+      // No page reader accepted this publication. Return its exact slot;
+      // a direct read still owns a physical release obligation.
+      ffi::wgpu_server_external_texture_slot_release(aParent.mContext.get(),
+          aSurfaceIdHigh, aSurfaceIdLow, aLayer, aSlot, aContentSession,
+          aContentSequence, aPresentationRevision);
+    }
+  };
+  class Frame final : public PreparedExternalTextureFrame {
+   public:
+    explicit Frame(decltype(deliver)&& aDeliver) : mDeliver(std::move(aDeliver)) {}
+    NS_IMETHOD Run() override {
+      mDeliver(*mParent);
+      return NS_OK;
+    }
+
+   private:
+    decltype(deliver) mDeliver;
+  };
+  return MakeAndAddRef<Frame>(std::move(deliver));
+}
+
+void WebGPUParent::DispatchExternalTextureFrame(already_AddRefed<PreparedExternalTextureFrame> aFrame) {
+  RefPtr<PreparedExternalTextureFrame> frame = std::move(aFrame);
+  frame->mParent = this;
   MOZ_ALWAYS_SUCCEEDS(mOwningEventTarget->Dispatch(
-      runnable.forget(), nsIThread::DISPATCH_NORMAL));
+      frame.forget(), nsIThread::DISPATCH_NORMAL));
 }
 
 void WebGPUParent::NotifyWorkspaceSourceRequested(const uint64_t aSourceHigh, const uint64_t aSourceLow) {

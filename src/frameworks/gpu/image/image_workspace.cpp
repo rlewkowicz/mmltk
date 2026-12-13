@@ -1,4 +1,5 @@
 #include "src/frameworks/gpu/image/image_workspace.h"
+#include "src/frameworks/gpu/image/image_workspace_access.h"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
