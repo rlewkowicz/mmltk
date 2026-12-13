@@ -1080,6 +1080,104 @@ impl Drop for FrameMailbox {
     }
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+fn receive_frame_offer(
+    pending: &std::cell::RefCell<FrameMailbox>,
+    ready: FrameReady,
+    install: impl FnOnce() -> bool,
+) -> bool {
+    trace_frame("offer_received", ready);
+    // A repeated notification carries no additional read or metadata.
+    if metadata::surface(ready).is_some() {
+        return false;
+    }
+    if install() {
+        // Reuse of drawn storage is local to a slot, even when a newer
+        // publication in another slot already owns the layer mailbox.
+        invalidate_drawn_slot(ready);
+        let displaced = pending.borrow_mut().push(ready);
+        // Release may synchronously reenter the listener.
+        if let Some(displaced) = displaced {
+            release(displaced);
+        }
+    } else {
+        trace_frame("metadata_refused", ready);
+        release(ready);
+        remember_rejection(&mut pending.borrow_mut().rejected_publication, ready);
+    }
+    true
+}
+
+#[cfg(target_arch = "wasm32")]
+fn install_frame_metadata(
+    detail: &wasm_bindgen::JsValue,
+    ready: FrameReady,
+    receive: &mut Vec<u8>,
+) -> bool {
+    let integer = |name: &str| {
+        js_sys::Reflect::get(detail, &name.into())
+            .ok()
+            .and_then(|value| value.as_f64())
+            .filter(|value| {
+                value.is_finite()
+                    && value.fract() == 0.0
+                    && *value > 0.0
+                    && *value <= u32::MAX as f64
+            })
+            .map(|value| value as u32)
+    };
+    let metadata = js_sys::Reflect::get(detail, &"metadata".into())
+        .ok()
+        .and_then(|value| value.dyn_into::<js_sys::Uint8Array>().ok());
+    let transfer = js_sys::Reflect::get(detail, &"transfer".into())
+        .ok()
+        .and_then(|value| value.as_string())
+        .and_then(|value| u64::from_str_radix(&value, 16).ok());
+    integer("capacityWidth")
+        .zip(integer("capacityHeight"))
+        .zip(transfer)
+        .zip(metadata)
+        .is_some_and(|(((width, height), transfer), bytes)| {
+            let length = bytes.length() as usize;
+            let trace = surface_trace_enabled()
+                .then(|| (iced::time::Instant::now(), length > receive.capacity()));
+            let Some(storage) = metadata::receive_storage(receive, length) else {
+                return false;
+            };
+            let copied = bytes.copy_to_uninit(storage);
+            if let Some((start, grew)) = trace {
+                let copy_ns = start.elapsed().as_nanos();
+                emit_surface_trace(&format!(
+                    r#"{{"event":"iced.frame.metadata_receive","metadata_bytes":{length},"receive_ns":{copy_ns},"receive_allocations":{}{}}}"#,
+                    u8::from(grew), frame_trace_fields(Some(ready))
+                ));
+            }
+            match metadata::install(ready, width, height, transfer, copied) {
+                Ok(()) => {
+                    trace_frame("metadata_installed", ready);
+                    true
+                }
+                Err(error) => {
+                    if surface_trace_enabled() {
+                        let detail = js_sys::JSON::stringify(
+                            &wasm_bindgen::JsValue::from_str(&error),
+                        )
+                        .ok()
+                        .and_then(|value| value.as_string())
+                        .unwrap_or_else(|| "\"metadata admission failed\"".into());
+                        emit_surface_trace(&format!(
+                            "{{\"event\":\"iced.frame.metadata_rejected\",\"error\":{detail},\"surface\":\"{:016x}{:016x}\"{}}}",
+                            ready.high,
+                            ready.low,
+                            frame_trace_fields(Some(ready)),
+                        ));
+                    }
+                    false
+                }
+            }
+        })
+}
+
 #[cfg(target_arch = "wasm32")]
 fn frame_stream() -> impl iced::futures::Stream<Item = Notification> {
     use iced::futures::{future::poll_fn, stream::unfold, task::AtomicWaker};
@@ -1188,87 +1286,11 @@ fn frame_stream() -> impl iced::futures::Stream<Item = Notification> {
                 return;
             }
             if !pending.borrow().bound { release(ready); return; }
-            trace_frame("offer_received", ready);
-            // A repeated notification does not own a second physical read.
-            // Keep the accepted immutable receipt and its existing custody.
-            if metadata::surface(ready).is_some() {
-                return;
-            }
-            let integer = |name: &str| {
-                js_sys::Reflect::get(&detail, &name.into())
-                    .ok()
-                    .and_then(|value| value.as_f64())
-                    .filter(|value| {
-                        value.is_finite()
-                            && value.fract() == 0.0
-                            && *value > 0.0
-                            && *value <= u32::MAX as f64
-                    })
-                    .map(|value| value as u32)
-            };
-            let metadata = js_sys::Reflect::get(&detail, &"metadata".into())
-                .ok()
-                .and_then(|value| value.dyn_into::<js_sys::Uint8Array>().ok());
-            let transfer = js_sys::Reflect::get(&detail, &"transfer".into())
-                .ok()
-                .and_then(|value| value.as_string())
-                .and_then(|value| u64::from_str_radix(&value, 16).ok());
-            let decoded = integer("capacityWidth")
-                .zip(integer("capacityHeight"))
-                .zip(transfer)
-                .zip(metadata)
-                .is_some_and(|(((width, height), transfer), bytes)| {
-                    let length = bytes.length() as usize;
-                    let trace = surface_trace_enabled().then(|| (iced::time::Instant::now(), length > receive.capacity()));
-                    let Some(storage) = metadata::receive_storage(&mut receive, length) else {
-                        return false;
-                    };
-                    let copied = bytes.copy_to_uninit(storage);
-                    if let Some((start, grew)) = trace {
-                        let copy_ns = start.elapsed().as_nanos();
-                        emit_surface_trace(&format!(
-                            r#"{{"event":"iced.frame.metadata_receive","metadata_bytes":{length},"receive_ns":{copy_ns},"receive_allocations":{}{}}}"#,
-                            u8::from(grew), frame_trace_fields(Some(ready))
-                        ));
-                    }
-                    match metadata::install(ready, width, height, transfer, copied) {
-                        Ok(()) => {
-                            trace_frame("metadata_installed", ready);
-                            true
-                        }
-                        Err(error) => {
-                            if surface_trace_enabled() {
-                                let detail = js_sys::JSON::stringify(
-                                    &wasm_bindgen::JsValue::from_str(&error),
-                                )
-                                .ok()
-                                .and_then(|value| value.as_string())
-                                .unwrap_or_else(|| "\"metadata admission failed\"".into());
-                                emit_surface_trace(&format!(
-                                    "{{\"event\":\"iced.frame.metadata_rejected\",\"error\":{detail},\"surface\":\"{:016x}{:016x}\"{}}}",
-                                    ready.high,
-                                    ready.low,
-                                    frame_trace_fields(Some(ready)),
-                                ));
-                            }
-                            false
-                        }
-                    }
-                });
-            if !decoded {
-                trace_frame("metadata_refused", ready);
-                release(ready);
-                // Preserve any valid queued offer while reporting the lost handoff.
-                remember_rejection(&mut pending.borrow_mut().rejected_publication, ready);
+            if receive_frame_offer(&pending, ready, || {
+                install_frame_metadata(&detail, ready, &mut receive)
+            }) {
                 notify.wake();
-                return;
             }
-            let displaced = pending.borrow_mut().push(ready);
-            if displaced != Some(ready) { invalidate_drawn_slot(ready); }
-            if let Some(displaced) = displaced {
-                release(displaced);
-            }
-            notify.wake();
         }) as Box<dyn FnMut(web_sys::Event)>);
         for (index, name) in SURFACE_EVENTS.iter().enumerate() {
             if window
@@ -5423,19 +5445,21 @@ mod tests {
 
     use crate::view_model::test_support::physical_frame as frame_ready;
 
-    #[test]
-    fn graphics_metadata_matches_exact_content_and_capacity() {
-        reset_test_releases();
-        let (model, frame) = crate::view_model::test_support::explore_presentation();
+    fn explore_frame_and_bytes() -> (FrameReady, Vec<u8>) {
+        let (_, frame) = crate::view_model::test_support::explore_presentation();
         let snapshot = crate::view_model::test_support::offered_explore();
         let bytes = metadata::encode(
             snapshot.frame.clone(),
-            metadata::encode_product(
-                crate::generated::ApplicationSystem::Explore,
-                snapshot.clone(),
-            ),
+            metadata::encode_product(crate::generated::ApplicationSystem::Explore, snapshot),
             None,
         );
+        (frame, bytes)
+    }
+
+    #[test]
+    fn graphics_metadata_matches_exact_content_and_capacity() {
+        reset_test_releases();
+        let (frame, bytes) = explore_frame_and_bytes();
         for field in 0..4 {
             let mut changed = frame;
             match field {
@@ -5732,35 +5756,120 @@ mod tests {
         assert!(test_releases().is_empty());
     }
 
+    fn receive_graphics_bytes(
+        pending: &std::cell::RefCell<FrameMailbox>,
+        frame: FrameReady,
+        bytes: &[u8],
+    ) -> bool {
+        receive_frame_offer(pending, frame, || {
+            metadata::install(
+                frame,
+                frame.content_width,
+                frame.content_height,
+                frame.presentation_revision,
+                bytes,
+            ).is_ok()
+        })
+    }
+
     #[test]
     fn out_of_order_graphics_metadata_keeps_the_draw_and_retires_its_own_receipt() {
         reset_test_releases();
-        let (_, old) = crate::view_model::test_support::explore_presentation();
-        let current = FrameReady { presentation_revision: old.presentation_revision + 1, ..old };
-        let snapshot = crate::view_model::test_support::offered_explore();
-        let bytes = metadata::encode(snapshot.frame.clone(), metadata::encode_product(crate::generated::ApplicationSystem::Explore, snapshot), None);
+        let (old, bytes) = explore_frame_and_bytes();
+        let current = FrameReady {
+            presentation_revision: old.presentation_revision + 1,
+            ..old
+        };
+        let queued = FrameReady {
+            presentation_revision: current.presentation_revision + 1,
+            slot: 1,
+            ..old
+        };
+        let malformed = FrameReady {
+            presentation_revision: queued.presentation_revision + 1,
+            ..old
+        };
+        let pending = std::cell::RefCell::new(FrameMailbox::default());
+        let offer = |frame, bytes: &[u8]| receive_graphics_bytes(&pending, frame, bytes);
         release(old);
-        let install = |frame| metadata::install(frame, old.content_width, old.content_height, 1, &bytes).unwrap();
-        install(current);
+        assert!(offer(current, &bytes));
+        assert_eq!(pending.borrow_mut().pop(), Some(current));
         metadata::select(current);
         assert!(accept_publication(current));
         let read = SampleRead::acquire(current).unwrap();
         let surface = metadata::surface(current).unwrap();
         record_drawn_detail(surface, surface.content_region());
-        install(old);
-        let mut mailbox = FrameMailbox::default();
-        assert!(mailbox.push(current).is_none());
-        assert_eq!(mailbox.push(old), Some(old));
-        invalidate_drawn_slot(old);
-        release(old);
+        assert!(offer(queued, &bytes));
+        assert!(offer(old, &bytes));
+        for duplicate in [current, queued] {
+            assert!(!receive_frame_offer(&pending, duplicate, || {
+                panic!("decoded an installed receipt")
+            }));
+        }
+        assert_eq!(test_releases(), vec![old]);
+        assert!(offer(malformed, &bytes[..bytes.len() - 1]));
         assert_eq!(drawn_detail().unwrap().0.frame, Some(current));
         assert!(metadata::pending(old).is_none());
-        assert!(metadata::pending(current).is_some());
-        assert_eq!(mailbox.pop(), Some(current));
-        assert_eq!(test_releases(), vec![old]);
+        assert!(metadata::pending(malformed).is_none());
+        assert!(metadata::selected_explore_publication(current).is_some());
+        assert!(has_live_read(current));
+        assert!(matches!(pending.borrow_mut().next_notification(),
+            Some(Notification::Native(frame)) if frame == queued));
+        assert!(matches!(pending.borrow_mut().next_notification(),
+            Some(Notification::SampleRejected(frame)) if frame == malformed));
+        assert!(pending.borrow_mut().next_notification().is_none());
+        assert!(metadata::pending(queued).is_some());
+        assert_eq!(test_releases(), vec![old, malformed]);
         drop(read);
-        assert_eq!(test_releases(), vec![old, current]);
+        release(queued);
+        assert_eq!(test_releases(), vec![old, malformed, current, queued]);
         reset_test_releases();
+    }
+
+    #[test]
+    fn graphics_slot_reuse_invalidates_drawn_detail_in_both_layer_arrival_orders() {
+        for newest_first in [false, true] {
+            reset_test_releases();
+            let (drawn, bytes) = explore_frame_and_bytes();
+            let reused = FrameReady {
+                presentation_revision: drawn.presentation_revision + 1,
+                ..drawn
+            };
+            let newest = FrameReady {
+                presentation_revision: reused.presentation_revision + 1,
+                slot: 1,
+                ..drawn
+            };
+            let pending = std::cell::RefCell::new(FrameMailbox::default());
+            assert!(accept_publication(drawn));
+            let read = SampleRead::acquire(drawn).unwrap();
+            let surface = metadata::surface(drawn).unwrap();
+            record_drawn_detail(surface, surface.content_region());
+
+            let [first, second] = if newest_first {
+                [newest, reused]
+            } else {
+                [reused, newest]
+            };
+            assert!(receive_graphics_bytes(&pending, first, &bytes));
+            assert_eq!(
+                drawn_detail().and_then(|(surface, _)| surface.frame),
+                newest_first.then_some(drawn)
+            );
+            assert!(test_releases().is_empty());
+            assert!(receive_graphics_bytes(&pending, second, &bytes));
+            assert!(drawn_detail().is_none());
+            assert_eq!(pending.borrow_mut().pop(), Some(newest));
+            assert!(pending.borrow_mut().next_notification().is_none());
+            assert!(metadata::pending(reused).is_none());
+            let (_, selected) = metadata::selected_explore_publication(drawn).unwrap();
+            assert_eq!(metadata::paired::<crate::generated::ExploreImageMetadata>(newest), Some(selected));
+            assert!(has_live_read(drawn));
+            assert_eq!(test_releases(), vec![reused]);
+            drop(read);
+            release(newest);
+            assert_eq!(test_releases(), vec![reused, drawn, newest]);
+        }
     }
 
     #[test]

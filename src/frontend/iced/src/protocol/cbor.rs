@@ -54,7 +54,8 @@ pub(crate) fn decode_graphics_value(bytes: &[u8], maximum: usize) -> Result<Valu
     if cursor != bytes.len() {
         return Err(ProtocolError("trailing graphics metadata bytes".into()));
     }
-    validate_dynamic_value(&value, maximum, maximum, MAX_INTENT_VALUE_DEPTH)?;
+    // The admitted packet bounds every leaf and collection. decode_value has
+    // already checked nesting, canonical scalars, UTF-8 and map key uniqueness.
     Ok(value)
 }
 // Successful decode_value allocates each nonempty owned leaf/collection once.
@@ -900,6 +901,47 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn graphics_decode_enforces_wire_bounds_and_canonical_values() {
+        let limit = crate::generated::WORKSPACE_METADATA_BYTE_CAPACITY;
+        let decode = |bytes: &[u8]| decode_graphics_value(bytes, limit);
+        let mut packet = Vec::with_capacity(limit + 1);
+        let payload_len = limit - head_len(limit as u64);
+        head(2, payload_len as u64, &mut packet);
+        let header_len = packet.len();
+        packet.resize(header_len + payload_len, 0x5a);
+        assert_eq!(packet.len(), limit);
+        let Value::Bytes(decoded) = decode(&packet).unwrap() else {
+            panic!("expected the complete graphics byte string");
+        };
+        assert_eq!(decoded.as_slice(), &packet[header_len..]);
+        packet.push(0);
+        assert_eq!(decode(&packet).unwrap_err().0, "invalid graphics metadata extent");
+
+        let mut nested = vec![0x81; MAX_INTENT_VALUE_DEPTH];
+        nested.push(0xf6);
+        assert!(decode(&nested).is_ok());
+        nested[MAX_INTENT_VALUE_DEPTH] = 0x81;
+        nested.push(0xf6);
+        assert_eq!(decode(&nested).unwrap_err().0, "CBOR nesting limit");
+
+        for (bytes, error) in [
+            (&[][..], "invalid graphics metadata extent"),
+            (&[0x81, 0x82, 0xf6], "truncated CBOR array"),
+            (&[0x81, 0xa1, 0x61, b'k'], "truncated CBOR"),
+            (&[0x81, 0x42, 0], "truncated CBOR"),
+            (&[0x81, 0x61, 0xff], "invalid UTF-8 text"),
+            (&[0x81, 0xa2, 0x61, b'x', 0, 0x61, b'x', 0xff], "duplicate CBOR map key"),
+            (&[0x81, 0x18, 0x01], "nonminimal CBOR integer"),
+            (&[0x81, 0xfa, 0x3f, 0x80, 0, 0], "nonminimal CBOR float"),
+            (&[0x81, 0xf9, 0x7c, 0], "non-finite float"),
+            (&[0x81, 0xf9, 0x7e, 0], "non-finite float"),
+            (&[0x81, 0xf6, 0], "trailing graphics metadata bytes"),
+        ] {
+            assert_eq!(decode(bytes).unwrap_err().0, error, "{bytes:x?}");
+        }
     }
 
     #[test]

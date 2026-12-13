@@ -187,12 +187,21 @@ fn valid_validation(snapshot: &generated::ValidationImageMetadata) -> bool {
 // One FnMut graphics listener owns this storage. The initialized slice from
 // Uint8Array::copy_to_uninit is consumed synchronously before the next offer.
 #[cfg(any(target_arch = "wasm32", test))]
-pub(super) fn receive_storage(bytes: &mut Vec<u8>, length: usize) -> Option<&mut [std::mem::MaybeUninit<u8>]> {
-    if length > generated::WORKSPACE_METADATA_BYTE_CAPACITY {
+pub(super) fn receive_storage(
+    bytes: &mut Vec<u8>,
+    length: usize,
+) -> Option<&mut [std::mem::MaybeUninit<u8>]> {
+    let limit = generated::WORKSPACE_METADATA_BYTE_CAPACITY;
+    if length > limit {
         return None;
     }
     bytes.clear();
-    bytes.try_reserve_exact(length).ok()?;
+    if length > bytes.capacity() {
+        let headroom = bytes.capacity().saturating_mul(2).min(limit);
+        if headroom <= length || bytes.try_reserve_exact(headroom).is_err() {
+            bytes.try_reserve_exact(length).ok()?;
+        }
+    }
     Some(&mut bytes.spare_capacity_mut()[..length])
 }
 
@@ -705,16 +714,32 @@ mod tests {
         let first = receive_storage(&mut active, 512).unwrap();
         assert_eq!(first.len(), 512);
         let pointer = first.as_ptr();
+        assert_eq!(active.capacity(), 512);
         let concurrent = receive_storage(&mut other, 512).unwrap();
-        assert_ne!(concurrent.as_ptr(), pointer);
+        let other_pointer = concurrent.as_ptr();
+        assert_ne!(other_pointer, pointer);
         for size in [8, 511, 0, 512] {
             let storage = receive_storage(&mut active, size).unwrap();
             assert_eq!(storage.as_ptr(), pointer);
             assert_eq!(storage.len(), size);
         }
-        assert!(receive_storage(&mut active, generated::WORKSPACE_METADATA_BYTE_CAPACITY + 1).is_none());
-        assert_eq!(receive_storage(&mut active, 512).unwrap().as_ptr(), pointer);
-        assert_eq!(receive_storage(&mut active, 2048).unwrap().len(), 2048);
+        let mut growths = 0;
+        for size in 513..=4096 {
+            growths += usize::from(size > active.capacity());
+            assert_eq!(receive_storage(&mut active, size).unwrap().len(), size);
+        }
+        assert_eq!(growths, 3);
+        let limit = generated::WORKSPACE_METADATA_BYTE_CAPACITY;
+        let large = limit / 2 + 1;
+        assert_eq!(receive_storage(&mut active, large).unwrap().len(), large);
+        assert_eq!(receive_storage(&mut active, large + 1).unwrap().len(), large + 1);
+        assert_eq!(active.capacity(), limit);
+        let full = receive_storage(&mut active, limit).unwrap();
+        assert_eq!(full.len(), limit);
+        let full_pointer = full.as_ptr();
+        assert!(receive_storage(&mut active, limit + 1).is_none());
+        assert_eq!(receive_storage(&mut active, 512).unwrap().as_ptr(), full_pointer);
+        assert_eq!(receive_storage(&mut other, 512).unwrap().as_ptr(), other_pointer);
         use crate::application_codec::Value;
         let projected = Value::Object(vec![("key".into(), Value::Array(vec![Value::Text("value".into()), Value::Bytes(vec![1; 8]), Value::Null]))]);
         assert_eq!(crate::protocol::cbor::graphics_value_allocations(&projected), 5);
