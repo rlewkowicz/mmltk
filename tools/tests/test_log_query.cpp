@@ -3669,9 +3669,10 @@ struct NativeToolsFixture : FileFixture {
   fs::create_directories(root / "docker");
   fs::create_directories(root / "third_party/json/include");
   fs::create_directories(root/"src/frameworks");
-  fs::create_directories(root/"src/backend/media/capture");
-  const fs::path transport="src/backend/media/capture/capture_transport.h";
-  fs::copy_file(repository()/transport,root/transport);
+  for (const fs::path header : {"src/backend/media/capture/capture_transport.h", "src/acceptance/tests/wayland/performance_workload.h"}) {
+   fs::create_directories((root/header).parent_path());
+   fs::copy_file(repository()/header,root/header);
+  }
   fs::create_directory_symlink(repository()/"src/common",root/"src/common");
   fs::create_directory_symlink(repository()/"src/frameworks/reflection",root/"src/frameworks/reflection");
   fs::create_directory_symlink(support::executable_path().parent_path() / "lib", root / "lib");
@@ -3745,6 +3746,11 @@ void test_bootstrap_atomic_publication_concurrency_and_spaces() {
  HAS(forwarded.out, "lib/gcc-16.2");
  EQ(support::run(command, options).exit_code, 0);
  EQ(support::lines(support::read_text(calls)).size(), 1U);
+ const fs::path workload = root / "src/acceptance/tests/wayland/performance_workload.h";
+ const auto original = support::read_text(workload);
+ support::write_text(workload, original + "\n");
+ f.require_unavailable_diagnostic();
+ support::write_text(workload, original);
  support::write_text(root / "src/backend/media/capture/capture_transport.h", "changed transport declaration\n");
  f.require_unavailable_diagnostic();
  EQ(support::lines(support::read_text(calls)).size(), 1U);

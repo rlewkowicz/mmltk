@@ -124,7 +124,8 @@ if(MMLTK_TOOLS_BUILD_DRIVER)
     target_sources(mmltk_tool_dispatch PUBLIC FILE_SET CXX_MODULES FILES driver/tool_dispatch.cpp)
     target_link_libraries(mmltk_tool_dispatch PUBLIC mmltk_tool_modules)
 
-    add_executable(mmltk mmltk.cpp)
+    add_executable(mmltk mmltk.cpp
+        "${MMLTK_TOOLS_REPOSITORY}/src/acceptance/tests/wayland/performance_workload.h")
     mmltk_tools_configure_target(mmltk)
     target_link_libraries(mmltk PRIVATE mmltk_tool_dispatch)
     mmltk_tools_install_runtime(mmltk)

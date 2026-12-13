@@ -1,3 +1,4 @@
+#include "src/acceptance/tests/wayland/performance_workload.h"
 #include "src/backend/media/capture/capture_transport.h"
 #include "src/common/system/cpu_affinity.h"
 #include "src/common/system/capture_placement_protocol.h"
@@ -34,6 +35,7 @@ namespace package = mmltk::tools::runtime_package;
 using native::Command;
 using mmltk::backend::media::capture::CaptureTransport;
 namespace reflection = mmltk::frameworks::reflection;
+namespace wayland = mmltk::acceptance::wayland;
 using Args = std::vector<std::string>;
 std::string env(std::string_view name, std::string_view fallback = {}) {
  const auto value = support::env(name);
@@ -2964,19 +2966,21 @@ class Wrapper {
   require(fs::create_directory(output), "comparison output already exists: " + output);
   support::json comparison{{"requested_baseline_id",comparison_runtime},{"pairs",support::json::array()},{"status","incomplete"}};
   const auto write = [&] { oracle_record(output + "/comparison.json", comparison); };
-  const auto stop = [&](const char* status, const std::string& reason,int code) {
+  using Outcome = wayland::WorkloadOutcome;
+  const auto stop = [&](Outcome outcome, const std::string& reason, std::optional<int> code = {}) {
+   const auto status = reflection::enum_name(outcome);
    comparison["status"]=status; comparison["reason"]=reason; write();
    log("performance comparison " + std::string(status) + ": " + reason + " (" + output + "/comparison.json)");
-   return code;
+   return code.value_or(static_cast<int>(outcome));
   };
   write();
   try {
-  if (!docker_ok({"image","inspect",image_name}) || !docker_ok({"image","inspect",comparison_runtime})) return stop("unavailable","requested local immutable runtime is unavailable",2);
+  if (!docker_ok({"image","inspect",image_name}) || !docker_ok({"image","inspect",comparison_runtime})) return stop(Outcome::unavailable,"requested local immutable runtime is unavailable");
   const auto candidate_id=image_id(image_name), baseline_id=image_id(comparison_runtime);
   comparison["baseline_id"]=baseline_id;
   comparison["candidate_id"]=candidate_id;
-  if (baseline_id.empty() || candidate_id.empty()) return stop("unavailable","requested immutable runtime is unavailable",2);
-  if (baseline_id != comparison_runtime || (!capture_rt && candidate_id == baseline_id)) return stop("ineligible","two distinct immutable packages are required",3);
+  if (baseline_id.empty() || candidate_id.empty()) return stop(Outcome::unavailable,"requested immutable runtime is unavailable");
+  if (baseline_id != comparison_runtime || (!capture_rt && candidate_id == baseline_id)) return stop(Outcome::ineligible,"two distinct immutable packages are required");
   const std::array ids{baseline_id,candidate_id};
   std::array<std::string, 2> validations;
   for (unsigned variant = 0; variant < 2; ++variant) {
@@ -3006,7 +3010,7 @@ class Wrapper {
      const int status = usb_diagnostic({"--video","--device",*path});
      if (status) {
       comparison["camera"]=*path;
-      return stop("unavailable","USB diagnostic could not establish live camera capability",2);
+      return stop(Outcome::unavailable,"USB diagnostic could not establish live camera capability");
      }
     }
     const auto transcript=capture_usb?output+"/"+file+".log":std::string{};
@@ -3016,34 +3020,35 @@ class Wrapper {
     const auto result = workspace_program(executable_path, {"workspace_wayland_performance","--allow-running-no-tests"},false,variant==0 && !capture_usb,variant==0 && capture_usb,transcript);
     test_environment.resize(previous);
     if (capture_rt && (variant || capture_usb) && result.status==mmltk::common::system::capture_admission_unavailable_exit)
-     return stop("unavailable","the capture supervisor could not admit the requested host reservation; see the fixture transcript",2);
-    if (result.status) return stop("failed","packaged fixture exited with status "+std::to_string(result.status),1);
-    if (!fs::is_regular_file(output+"/"+file)) return stop("failed","packaged fixture did not write its measurement",1);
+     return stop(Outcome::unavailable,"the capture supervisor could not admit the requested host reservation; see the fixture transcript");
+    if (result.status) return stop(Outcome::failed,"packaged fixture exited with status "+std::to_string(result.status));
+    if (!fs::is_regular_file(output+"/"+file)) return stop(Outcome::failed,"packaged fixture did not write its measurement");
     reports[variant] = support::json::parse(read_text(output + "/" + file));
     if (reports[variant].contains("unavailable")) {
      comparison["capability"] = reports[variant];
-     return stop("unavailable","fixture reported missing hardware capability",2);
+     return stop(Outcome::unavailable,"fixture reported missing hardware capability");
     }
     if (reports[variant].contains("workload_issue")) {
      const auto& report = reports[variant];
      comparison["workload_observations"][variant ? "candidate" : "baseline"] = report;
      const auto reason = report.at("reason").get<std::string>();
-     const auto& issue = report.at("workload_issue");
-     if (issue == "restoration_failure" || issue == "model_failure" || issue == "capture_loss" || issue == "inspection_failure") return stop("failed",reason,1);
-     if (issue == "endpoint_missing" || issue=="admission_unavailable") return stop("unavailable",reason,2);
-     require(issue == "geometry_unverified" || issue == "mode_changed","unknown workload observation");
+     const auto kind = reflection::try_enum_from_name<wayland::WorkloadIssueKind>(report.at("workload_issue").get<std::string>());
+     require(kind.has_value(),"unknown workload observation");
+     const auto outcome = wayland::classification(*kind).outcome;
+     if (outcome != wayland::WorkloadOutcome::ineligible)
+      return stop(outcome,reason);
     }
    }
    for (const auto& report : reports) if (report.contains("workload_issue")) {
     for (unsigned role = 0; role < 2; ++role)
      if (reports[role].contains("fixture")) comparison["observed_configurations"][role ? "candidate" : "baseline"] = reports[role].at("fixture");
-    return stop("ineligible",report.at("reason").get<std::string>(),3);
+    return stop(Outcome::ineligible,report.at("reason").get<std::string>());
    }
    if (capture_usb) {
     try {
      same_usb_images=support::capture_rt::compare_usb_treatment(reports,*capture_usb,ids,validations,comparison["usb_reference"]);
     } catch(const support::ToolError& error) {
-     return stop(error.status==1?"failed":error.status==2?"unavailable":"ineligible",error.what(),error.status);
+     return stop(static_cast<Outcome>(error.status),error.what());
     }
    }
    const auto& baseline=reports[0].at("fixture");
@@ -3061,7 +3066,7 @@ class Wrapper {
          reports[0].at("after_analysis").at("capture_scheduling").at("verified")!=true ||
          isolated.at("irq_route_verified")!=true || reports[1].at("after_analysis").at("capture_scheduling").at("irq_route_verified")!=true ||
          isolated.at("mode")!="isolated-active" || isolated.at("verified")!=true || isolated.at("active_workers").empty())
-      return stop("unavailable","actual ordinary and isolated capture worker observations are required",2);
+      return stop(Outcome::unavailable,"actual ordinary and isolated capture worker observations are required");
      const auto reserved=isolated.at("reserved").get<std::vector<int>>();
      const auto& ordinary_policy=baseline.at("clock_policy");
      auto& isolated_policy=independent_candidate.at("clock_policy");
@@ -3074,46 +3079,54 @@ class Wrapper {
      auto house=available(isolated_policy.at("cpuset_effective"));
      house.insert(house.end(),reserved.begin(),reserved.end());
      std::ranges::sort(house);
-     if (house!=available(ordinary_policy.at("cpuset_effective"))) return stop("ineligible","CPU availability differs beyond the reservation",3);
+     if (house!=available(ordinary_policy.at("cpuset_effective"))) return stop(Outcome::ineligible,"CPU availability differs beyond the reservation");
      isolated_policy["cpuset_effective"]=ordinary_policy.at("cpuset_effective");
      try {
       support::capture_rt::compare_capture_policies(isolated.at("host"),ordinary_policy,isolated_policy,
         reports[0].at("platform").at("gpu_configured_clocks"),reports[1].at("platform").at("gpu_configured_clocks"));
-     } catch(const support::ToolError& error) {return stop(error.status==2?"unavailable":"ineligible",error.what(),error.status);}
+     } catch(const support::ToolError& error) {return stop(static_cast<Outcome>(error.status),error.what());}
      support::json treatment{{"ordinary",ordinary},{"isolated",isolated},{"different_packages",baseline_id!=candidate_id},
        {"scope",baseline_id==candidate_id?"same-package scheduling treatment":"scheduling and package differences"}};
      comparison["scheduling_treatments"].push_back(treatment);
      if (pair && (comparison.at("scheduling_treatments").front().at("isolated").at("reserved")!=isolated.at("reserved") ||
          comparison.at("scheduling_treatments").front().at("isolated").at("host")!=isolated.at("host")))
-      return stop("ineligible","isolated reservation or supervised policy changed between pairs",3);
+      return stop(Outcome::ineligible,"isolated reservation or supervised policy changed between pairs");
+    }
+    if (test_environment_value("MMLTK_LIVE_CAMERA_PATH").value_or("").empty()) {
+     try {
+      support::capture_rt::compare_screen_admission(baseline,independent_candidate,pair ? &comparison.at("fixture") : nullptr);
+     } catch (const support::ToolError& error) {
+      comparison["observed_configurations"]={{"baseline",baseline},{"candidate",candidate}};
+      return stop(static_cast<Outcome>(error.status),error.what());
+     }
     }
     if (baseline != independent_candidate || (pair && comparison.at("fixture") != baseline)) {
      comparison["observed_configurations"]={{"baseline",baseline},{"candidate",candidate}};
-     return stop("ineligible","observed camera mode, inputs, model, output or clock policy differs",3);
+     return stop(Outcome::ineligible,"observed camera mode, inputs, model, output or clock policy differs");
     }
    }
-   if (!reports[1].at("native_probe_attached").get<bool>()) return stop("failed","candidate native sampler did not attach",1);
+   if (!reports[1].at("native_probe_attached").get<bool>()) return stop(Outcome::failed,"candidate native sampler did not attach");
    for (unsigned variant = 0; variant < reports.size(); ++variant) {
     const auto& inline_draws = reports[variant].at("workload").at("held_encoder").at("all_canvas_draws_inline");
     if (!inline_draws.is_boolean())
-     return stop("unavailable", std::string(variant ? "candidate" : "baseline") + " has no verified held workspace draw on the application canvas", 2);
-    if (variant && inline_draws == false) return stop("failed","candidate retained workspace used a separate pass on the application canvas",1);
+     return stop(Outcome::unavailable, std::string(variant ? "candidate" : "baseline") + " has no verified held workspace draw on the application canvas");
+    if (variant && inline_draws == false) return stop(Outcome::failed,"candidate retained workspace used a separate pass on the application canvas");
    }
    for (const auto& report : reports) {
     const auto& policy=report.at("fixture").at("clock_policy");
-    if(!policy.contains("wayland_current_outputs") || policy.at("wayland_current_outputs").empty() || !policy.contains("gpu") || !policy.at("gpu").contains("rows")) return stop("unavailable","compositor output or GPU power/driver conditions unavailable",2);
+    if(!policy.contains("wayland_current_outputs") || policy.at("wayland_current_outputs").empty() || !policy.contains("gpu") || !policy.at("gpu").contains("rows")) return stop(Outcome::unavailable,"compositor output or GPU power/driver conditions unavailable");
     if(!capture_usb && report.at("after_analysis").at("gpu_configured_clocks")!=report.at("platform").at("gpu_configured_clocks"))
-     return stop("ineligible","configured GPU persistence or clocks changed during active analysis",3);
-    if(!capture_usb && report.at("after_analysis").at("clock_policy") != policy) return stop("ineligible","conditions changed during active analysis",3);
+     return stop(Outcome::ineligible,"configured GPU persistence or clocks changed during active analysis");
+    if(!capture_usb && report.at("after_analysis").at("clock_policy") != policy) return stop(Outcome::ineligible,"conditions changed during active analysis");
     bool pressure=false;
     for (const auto& edit : report.at("interaction")) if (edit.contains("within_one_render_period")) pressure=edit.at("within_one_render_period").get<bool>();
-    if (!pressure) return stop("ineligible","trusted wheel deliveries did not fit one measured render period",3);
+    if (!pressure) return stop(Outcome::ineligible,"trusted wheel deliveries did not fit one measured render period");
    }
    if (!pair) comparison["fixture"]=baseline;
    support::json change;
    const auto& previous = reports[0].at("windows");
    const auto& current = reports[1].at("windows");
-   if (previous.size()!=current.size()) return stop("failed","paired window inventory differs",1);
+   if (previous.size()!=current.size()) return stop(Outcome::failed,"paired window inventory differs");
    for (const auto field : {"inspector_ready_and_navigation_ns","start_to_model_ready_observation_ns"}) {
     const auto cold=reports[1].at(field).get<double>()-reports[0].at(field).get<double>();
     change["cold"][field]=cold;
@@ -3126,6 +3139,9 @@ class Wrapper {
     const auto& b = current.at(j);
     require(a.at("stage") == b.at("stage") && a.at("instrumented") == b.at("instrumented"), "unmatched performance windows");
     const auto stage = a.at("stage").get<std::string>();
+    const auto measured_stage = wayland::parse_workload_stage(stage);
+    require(measured_stage && wayland::requirements(*measured_stage).reported() &&
+            a.at("instrumented")==wayland::requirements(*measured_stage).instrumented(),"invalid reported performance stage");
     auto paired = [&](const std::string& field, const support::json& left, const support::json& right) {
      if (!left.is_number() || !right.is_number()) return;
      const double difference = right.get<double>() - left.get<double>();
@@ -3134,63 +3150,49 @@ class Wrapper {
     };
     const auto& pa=a.at("browser").at("product"), &pb=b.at("browser").at("product");
     if (baseline.at("screen") == true) {
-     if (a.at("screen_source") != b.at("screen_source")) return stop("ineligible","observed private monitor configurations differ at the window boundaries",3);
-     if (stage == "preview" || stage == "analysis" || stage == "analysis-control" || stage == "held") {
-      const auto& source = baseline.at("screen_source");
-      if (a.at("screen_source").at("begin") != source || a.at("screen_source").at("end") != source)
-       return stop("ineligible","active private monitor differs from preview admission",3);
-      if (a.at("instrumented") == true) {
-       const bool dma = source.at("transport") == "dma-buf";
-       const std::string copies = std::string("/copies/") + (dma ? "screen_dma_d2d" : "screen_shm_h2d");
-       const auto& left = a.at("native"), &right = b.at("native");
-       if (stage == "analysis" || stage == "preview") {
-        for (const auto* native : {&left,&right}) {
-         if (!native->is_object()) continue;
-         const auto& work = native->at("copies");
-         const auto& selected = work.at(dma ? "screen_dma_d2d" : "screen_shm_h2d");
-         if (selected.at("rectangles")==0 || selected.at("bytes")==0) return stop("unavailable","active screen transfer has no matched physical copies",2);
-         if (work.at(dma ? "screen_shm_h2d" : "screen_dma_d2d").at("rectangles")!=0)
-          return stop("ineligible","both screen transports copied pixels in the same active window",3);
-         const auto& crop = baseline.at("crop");
-         if (stage == "analysis" && selected.at("mean_active_bytes_per_copy") != 3ULL*crop.at(2).get<unsigned>()*crop.at(3).get<unsigned>())
-          return stop("ineligible","active screen copy does not match the applied crop",3);
-        }
+     std::optional<std::string_view> copy_family;
+     try {
+      copy_family = support::capture_rt::compare_screen_window(*measured_stage,baseline,a,b);
+     } catch (const support::ToolError& error) {
+      return stop(static_cast<Outcome>(error.status),error.what());
+     }
+     if (copy_family) {
+      const std::string copies = "/copies/" + std::string(*copy_family);
+      const auto& left = a.at("native"), &right = b.at("native");
+      for (const auto& path : {copies+"/bytes",copies+"/rectangles",copies+"/mean_active_bytes_per_copy",std::string("/source_timestamp_to_gpu/older_than_period")}) {
+       const support::json::json_pointer key(path);
+       if (left.contains(key) && right.contains(key)) paired(path,left.at(key),right.at(key));
+      }
+      for (const auto metric : {"screen_pack","source_timestamp_to_gpu"}) {
+       const std::string metric_name(metric);
+       auto& evidence = change[stage]["screen_measurements"][metric_name];
+       for (unsigned role = 0; role < 2; ++role) {
+        const auto& native = role ? right : left;
+        const auto it = native.find(metric);
+        evidence[role ? "candidate":"baseline"] = it != native.end() && it->is_object() && it->value("count",0u) && !it->value("overflow",true) ? *it : support::json(nullptr);
        }
-       for (const auto& path : {copies+"/bytes",copies+"/rectangles",copies+"/mean_active_bytes_per_copy",std::string("/source_timestamp_to_gpu/older_than_period")}) {
-        const support::json::json_pointer key(path);
-        if (left.contains(key) && right.contains(key)) paired(path,left.at(key),right.at(key));
-       }
-       for (const auto metric : {"screen_pack","source_timestamp_to_gpu"}) {
-        const std::string metric_name(metric);
-        auto& evidence = change[stage]["screen_measurements"][metric_name];
-        for (unsigned role = 0; role < 2; ++role) {
-         const auto& native = role ? right : left;
-         const auto it = native.find(metric);
-         evidence[role ? "candidate":"baseline"] = it != native.end() && it->is_object() && it->value("count",0u) && !it->value("overflow",true) ? *it : support::json(nullptr);
-        }
-        for (const auto* quantile : {"p50_ns","p95_ns","p99_ns"}) {
-         const auto& prior = evidence.at("baseline"), &next = evidence.at("candidate");
-         if (prior.contains(quantile) && next.contains(quantile)) paired(metric_name+"/"+quantile,prior.at(quantile),next.at(quantile));
-        }
+       for (const auto* quantile : {"p50_ns","p95_ns","p99_ns"}) {
+        const auto& prior = evidence.at("baseline"), &next = evidence.at("candidate");
+        if (prior.contains(quantile) && next.contains(quantile)) paired(metric_name+"/"+quantile,prior.at(quantile),next.at(quantile));
        }
       }
      }
     }
-    if (stage == "analysis") {
+    if (*measured_stage == wayland::WorkloadStage::Analysis) {
      const auto& native=b.at("native");
-     if (!native.is_object()) return stop("failed","no candidate observation in the active window",1);
+     if (!native.is_object()) return stop(Outcome::failed,"no candidate observation in the active window");
      if(capture_usb) {
       const auto& prior=a.at("native");
       const auto period=candidate.at("older_than_period").at("threshold_ns").get<std::uint64_t>();
       change[stage]["baseline_v4l2_notification"]=support::capture_rt::capture_notification_distribution(prior,period);
-      if(!native.contains("usb")) return stop("unavailable","native USB request measurement unavailable",2);
+      if(!native.contains("usb")) return stop(Outcome::unavailable,"native USB request measurement unavailable");
       const auto& usb=native.at("usb");
       for(auto key:{"first_chunk_to_write","write_before_final_request","final_request_to_ready","first_chunk_to_physical_completion","physical_completion_before_final_request"})
        if(!usb.contains(key) || !usb.at(key).value("count",0u) || usb.at(key).value("overflow",true))
-        return stop("unavailable","matched USB request-to-frame timing unavailable",2);
+        return stop(Outcome::unavailable,"matched USB request-to-frame timing unavailable");
       change[stage]["candidate_usb"]=usb;
       const auto overlap=support::capture_rt::usb_overlap(usb);
-      if(overlap.is_null()) return stop("unavailable","USB submission or physical completion matched counts unavailable",2);
+      if(overlap.is_null()) return stop(Outcome::unavailable,"USB submission or physical completion matched counts unavailable");
       change[stage]["subframe_overlap"]=overlap;
       if(overlap.at("physical").at("positive")==0) comparison["candidate_measured_without_physical_overlap"]=true;
      } else if(capture_rt) {
@@ -3199,7 +3201,7 @@ class Wrapper {
       const auto current=support::capture_rt::capture_notification_distribution(native,period);
       change[stage]["notification_observations"]={{"baseline",prior},{"candidate",current}};
       if(current.is_null() || (prior.is_null() && baseline_id==candidate_id))
-       return stop("unavailable","matched capture notification distributions require count, p95, p99, maximum and delivery-period misses",2);
+       return stop(Outcome::unavailable,"matched capture notification distributions require count, p95, p99, maximum and delivery-period misses");
       if(prior.is_null()) change[stage]["notification_comparison"]="unavailable in baseline package";
       else for(auto field:{"count","p95_ns","p99_ns","maximum_observed_ns","deadline_misses"})
        paired(std::string("dequeue_to_acquisition/")+field,prior.at(field),current.at(field));
@@ -3207,39 +3209,39 @@ class Wrapper {
      for (const auto metric : {"source_timestamp_to_gpu","physical_detector_span","complete_provider_wall"}) {
       if(capture_usb && std::string_view(metric)=="source_timestamp_to_gpu") continue;
       const auto& sample=native.at(metric);
-      if (!sample.at("count").get<unsigned>()) return stop("unavailable",std::string("empty active native endpoint: ")+metric,2);
-      if (sample.at("overflow").get<bool>()) return stop("failed",std::string("active sample capacity exceeded: ")+metric,1);
+      if (!sample.at("count").get<unsigned>()) return stop(Outcome::unavailable,std::string("empty active native endpoint: ")+metric);
+      if (sample.at("overflow").get<bool>()) return stop(Outcome::failed,std::string("active sample capacity exceeded: ")+metric);
      }
      for (const auto field : {"invalid_source_clocks","invalid_provider_clocks"})
-      if (native.at(field)!=0) return stop("ineligible",std::string("active clock validation failed: ")+field,3);
-     if (pa.at("last_frame_window")!=pb.at("last_frame_window")) return stop("ineligible","rolling telemetry sample windows differ",3);
+      if (native.at(field)!=0) return stop(Outcome::ineligible,std::string("active clock validation failed: ")+field);
+     if (pa.at("last_frame_window")!=pb.at("last_frame_window")) return stop(Outcome::ineligible,"rolling telemetry sample windows differ");
      display_coverage = {{"baseline",a.at("display_evidence")},{"candidate",b.at("display_evidence")}};
      comparison["current_run"]["paired_display_coverage"] = display_coverage;
      for (const auto& [role,proof] : display_coverage.items()) {
       if (reports[role == "baseline" ? 0 : 1].at("native_probe_attached") != true) continue;
-      if (proof.is_null()) return stop("unavailable",role+" active native display evidence is unavailable",2);
-      if (proof.at("coverage_complete") != true) return stop("ineligible",role+" active display coverage is incomplete (loss reports "+
-       proof.at("overlapping_loss_reports").dump()+", invalid display clocks "+proof.at("invalid_display_clocks").dump()+")",3);
+      if (proof.is_null()) return stop(Outcome::unavailable,role+" active native display evidence is unavailable");
+      if (proof.at("coverage_complete") != true) return stop(Outcome::ineligible,role+" active display coverage is incomplete (loss reports "+
+       proof.at("overlapping_loss_reports").dump()+", invalid display clocks "+proof.at("invalid_display_clocks").dump()+")");
      }
      for (const auto& [role,clock] : {std::pair{"baseline",pa.at("display_clock")},std::pair{"candidate",pb.at("display_clock")}})
-      if (clock != "confirmed" && clock != "estimated") return stop("unavailable",std::string(role)+" packaged display interval has no clock quality",2);
-     if (pa.at("display_clock") != pb.at("display_clock")) return stop("ineligible","active display clock quality differs",3);
+      if (clock != "confirmed" && clock != "estimated") return stop(Outcome::unavailable,std::string(role)+" packaged display interval has no clock quality");
+     if (pa.at("display_clock") != pb.at("display_clock")) return stop(Outcome::ineligible,"active display clock quality differs");
      for (const auto& [role,proof] : display_coverage.items()) {
       if (proof.is_null()) continue;
-      if (proof.at("first_visible_source_overflow") == true) return stop("unavailable",role+" active first-visible-source distribution overflowed",2);
+      if (proof.at("first_visible_source_overflow") == true) return stop(Outcome::unavailable,role+" active first-visible-source distribution overflowed");
       if (proof.at("clock") != pa.at("display_clock") || proof.at("observed") != true)
-       return stop("unavailable",role+" lacks first-visible-source timing and analyzed feedback at the active interval's clock quality",2);
+       return stop(Outcome::unavailable,role+" lacks first-visible-source timing and analyzed feedback at the active interval's clock quality");
      }
      for (const auto* product : {&pa,&pb}) {
-      if (product->at("last_frame_window").is_null()) return stop("failed","active timing card has no rolling window descriptor",1);
+      if (product->at("last_frame_window").is_null()) return stop(Outcome::failed,"active timing card has no rolling window descriptor");
       for (const auto& [key,value] : product->at("values").items()) {
        if(capture_usb && (key=="capture_to_gpu_rolling_ms" || key=="source_to_product_rolling_ms")) continue;
-       if (!value.is_number()) return stop("unavailable","active packaged product metric unavailable: "+key,2);
-       if (value.get<double>()<0 || (key.ends_with("_fps") && value.get<double>()<=0)) return stop("failed","invalid active packaged product metric: "+key,1);
+       if (!value.is_number()) return stop(Outcome::unavailable,"active packaged product metric unavailable: "+key);
+       if (value.get<double>()<0 || (key.ends_with("_fps") && value.get<double>()<=0)) return stop(Outcome::failed,"invalid active packaged product metric: "+key);
       }
      }
      if (baseline.at("screen")==true && (a.at("source_ticks")==0 || b.at("source_ticks")==0 || !a.at("missed_source_ticks").is_number() || !b.at("missed_source_ticks").is_number()))
-      return stop("failed","fixture did not observe the active source interval",1);
+      return stop(Outcome::failed,"fixture did not observe the active source interval");
      measured_analysis=true;
     }
     for (const auto& [key,value] : pa.at("values").items()) {
@@ -3253,14 +3255,14 @@ class Wrapper {
      paired(field,a.at(path),b.at(path));
     }
    }
-   if (!measured_analysis) return stop("failed","active analysis stage missing",1);
+   if (!measured_analysis) return stop(Outcome::failed,"active analysis stage missing");
    const auto& baseline_interactions = reports[0].at("interaction_roundtrip");
    const auto& candidate_interactions = reports[1].at("interaction_roundtrip");
    for (const auto* groups : {&baseline_interactions, &candidate_interactions}) {
     for (const auto required : {"modal_entry_or_exit", "resize", "wheel_burst"}) {
      const auto found = groups->find(required);
      if (found == groups->end() || !found->contains("count") || found->at("count") == 0 || !found->contains("p50_ns") || !found->at("p50_ns").is_number())
-      return stop("failed", std::string("required confirmed interaction endpoint missing: ") + required, 1);
+      return stop(Outcome::failed, std::string("required confirmed interaction endpoint missing: ") + required);
     }
    }
    std::set<std::string> interactions;
@@ -3303,9 +3305,9 @@ class Wrapper {
   log("matched packaged performance reports: " + output + "/comparison.json");
   return 0;
   } catch (const std::exception& e) {
-   return stop("failed",e.what(),1);
+   return stop(Outcome::failed,e.what());
   } catch (const Exit& e) {
-   return stop("failed","wrapper operation failed; see command transcript",e.status);
+   return stop(Outcome::failed,"wrapper operation failed; see command transcript",e.status);
   }
  }
  int headless_tool_tests(const Args& arguments = {}, Command fixture = Command::test_headless_compositor) {

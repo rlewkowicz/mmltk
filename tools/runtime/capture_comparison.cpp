@@ -1,4 +1,5 @@
 module;
+#include "src/acceptance/tests/wayland/performance_workload.h"
 #include "src/backend/media/capture/capture_transport.h"
 #include "src/common/system/capture_worker_role.h"
 #include <nlohmann/json.hpp>
@@ -220,6 +221,86 @@ json usb_placement(const json& platform,CaptureTransport route,json& ids) {
  return {{"node",node},{"reserved",reserved},{"worker_cpus",assigned},{"workers",std::move(workers)},{"controller",controller},
          {"effective_irq_cpus",std::move(routes)},{"applied_host",std::move(applied)},{"configured_gpu",std::move(gpu)}};
 }
+}
+
+namespace {
+void require_screen_mode(const json& mode) {
+ observed(mode.is_object(),"active private monitor configuration unavailable");
+ for (auto key : {"geometry","rate"}) {
+  const auto& pair = mode.at(key);
+  observed(pair.is_array() && pair.size()==2 && std::ranges::all_of(pair,positive_integer),
+           std::string("private monitor observation unavailable: ")+key);
+ }
+ observed(positive_integer(mode.at("spa_video_format")) && positive_integer(mode.at("planes")),
+          "private monitor layout or plane grant unavailable");
+ const auto& transport=mode.at("transport");
+ observed(transport=="shm" || transport=="dma-buf","private monitor transport unavailable");
+ const auto& modifier=mode.at("modifier");
+ const bool numeric=modifier.is_number_unsigned() || (modifier.is_number_integer() && modifier>=0);
+ observed(numeric || (transport=="shm" && modifier.is_null()),"private monitor modifier observation unavailable");
+ matching(transport!="shm" || modifier.is_null(),"private monitor transport and modifier disagree");
+}
+}
+
+export void compare_screen_admission(const json& baseline, const json& candidate, const json* reference) try {
+ for (const auto* fixture : {&baseline,&candidate,reference})
+  if (fixture) require_screen_mode(fixture->at("screen_source"));
+ const auto& admitted=baseline.at("screen_source");
+ same_configuration(admitted,candidate.at("screen_source"),"observed private monitor admissions differ between roles");
+ if (reference) same_configuration(reference->at("screen_source"),admitted,"observed private monitor admission changed between pairs");
+} catch (const json::exception& error) {
+ throw ToolError(std::string("required private monitor admission unavailable: ")+error.what(),2);
+}
+
+export std::optional<std::string_view> compare_screen_window(acceptance::wayland::WorkloadStage stage, const json& fixture,
+                                                             const json& baseline, const json& candidate) try {
+ const auto required=acceptance::wayland::requirements(stage);
+ const auto& first=baseline.at("screen_source");
+ const auto& second=candidate.at("screen_source");
+ if (required.active_capture()) {
+  for (const auto* window : {&first,&second})
+   for (auto boundary : {"begin","end"}) require_screen_mode(window->at(boundary));
+ }
+ matching(first==second,"observed private monitor configurations differ at the window boundaries");
+ if (!required.active_capture()) return {};
+ const auto& admitted=fixture.at("screen_source");
+ matching(first.at("begin")==admitted && first.at("end")==admitted,"active private monitor differs from preview admission");
+ if (!required.instrumented()) return {};
+ const bool dma=fixture.at("screen_source").at("transport")=="dma-buf";
+ const auto selected=dma?"screen_dma_d2d":"screen_shm_h2d";
+ if (required.advancing_product()) {
+  for (const auto* row : {&baseline,&candidate}) {
+   const auto& native=row->at("native");
+   if (row==&baseline && native.is_null()) continue; // The historical package may predate native sampling.
+   if (row==&candidate && stage==acceptance::wayland::WorkloadStage::Analysis && !native.is_object())
+    throw ToolError("no candidate observation in the active window",1);
+   observed(native.is_object(),"active screen transfer has no native copy observation");
+   const auto& copies=native.at("copies");
+   const auto& used=copies.at(selected);
+   const auto& other=copies.at(dma?"screen_shm_h2d":"screen_dma_d2d");
+   const auto& count=used.at("rectangles");
+   const auto& bytes=used.at("bytes");
+   observed(positive_integer(count) && positive_integer(bytes),"active screen transfer has no matched physical copies");
+   observed(other.at("rectangles").is_number_integer() && other.at("bytes").is_number_integer(),
+            "opposite screen transport copy observation unavailable");
+   matching(other.at("rectangles")==0 && other.at("bytes")==0,"both screen transports copied pixels in the same active window");
+   if (stage==acceptance::wayland::WorkloadStage::Analysis) {
+    const auto& crop=fixture.at("crop");
+    observed(crop.is_array() && crop.size()==4 && positive_integer(crop.at(2)) && positive_integer(crop.at(3)),
+             "applied screen crop unavailable");
+    const auto width=crop.at(2).get<std::uint64_t>(), height=crop.at(3).get<std::uint64_t>();
+    observed(width<=std::numeric_limits<std::uint64_t>::max()/3/height,"applied screen crop byte size is unrepresentable");
+    const auto frame_bytes=3*width*height;
+    const auto rectangles=count.get<std::uint64_t>(), total=bytes.get<std::uint64_t>();
+    observed(used.at("mean_active_bytes_per_copy").is_number(),"active screen bytes per copy unavailable");
+    matching(total/rectangles==frame_bytes && total%rectangles==0 && used.at("mean_active_bytes_per_copy")==frame_bytes,
+             "active screen copy does not match the applied crop");
+   }
+  }
+ }
+ return selected;
+} catch (const json::exception& error) {
+ throw ToolError(std::string("required private monitor comparison observation unavailable: ")+error.what(),2);
 }
 
 // Commit the reference only after both roles and their common workload have matched.

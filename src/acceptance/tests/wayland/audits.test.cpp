@@ -89,10 +89,16 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
  const auto path = directory.path() / "measurement";
  PerformanceAudit audit(path);
  constexpr auto end = std::numeric_limits<std::uint64_t>::max();
- audit.arm("analysis", true, end - 3, end - 2);
+ audit.arm(WorkloadStage::Analysis, end - 3, end - 2);
  audit.browser({{"product", {{"display_clock", "confirmed"}}}});
- audit.arm("analysis-control", false, end - 2, end - 1);
- CHECK(audit.report(500).at(0).at("native").is_null());
+ audit.arm(WorkloadStage::AnalysisControl, end - 2, end - 1);
+ audit.arm_control_delay(end - 1, end);
+ audit.finish_control_delay();
+ const auto historical = audit.report(500);
+ REQUIRE(historical.size()==2);
+ CHECK(historical.at(0).at("stage")=="analysis");
+ CHECK(historical.at(1).at("stage")=="analysis-control");
+ CHECK(historical.at(0).at("native").is_null());
 
  // Write the same offsets as an exited v2 package, independently of the current C++ declarations.
  std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
@@ -237,6 +243,19 @@ TEST_CASE("Packaged workspace drawing follows the submitted pass attachment and 
   proof["frames"].back()["canvas_mark"][3]=23U;
   PerformanceAudit::finish_control_canvas(proof,*held);CHECK(proof.at("changed")==true);
  }
+ SECTION("held encoder timeout retains its inspector reply and healthy missing draws remain nullable") {
+  Json no_draw{{"frames",Json::array()},{"device_pixel_ratio",1.0}};
+  CHECK_FALSE(PerformanceAudit::inspector_failure(no_draw));
+  PerformanceAudit::finish_workspace_encoder(no_draw,1.0,held);
+  CHECK(no_draw.at("all_canvas_draws_inline").is_null());
+  Json timed_out=no_draw;
+  timed_out["instrumentation_error"]="Canvas redraw timed out";
+  const auto issue=PerformanceAudit::inspector_failure(timed_out);
+  REQUIRE(issue);
+  CHECK(issue->kind==WorkloadIssueKind::inspection_failure);
+  CHECK(issue->reason=="Canvas redraw timed out");
+  CHECK(issue->report().at("inspector")==timed_out);
+ }
  SECTION("matching inline held submission") {}
  SECTION("resolve into the selected canvas") { drawn["canvas_target"]["attachment"] = "resolve"; }
  SECTION("older dedicated workspace pass") { drawn["label"] = "mmltk presentation pass"; expected = false; }
@@ -352,7 +371,7 @@ TEST_CASE("Screen performance windows retain negotiated transport, pixel format,
   else request.fourth = FourthChannel::Alpha;
   const auto different = PerformanceAudit::screen_issue(request,facts,nullptr);
   REQUIRE(different);
-  CHECK(std::string_view(different->observation)=="mode_changed");
+  CHECK(different->kind == WorkloadIssueKind::mode_changed);
  }
  SECTION("fallback before DMA admission") {
   request.render_node="/dev/dri/renderD128";
@@ -361,7 +380,7 @@ TEST_CASE("Screen performance windows retain negotiated transport, pixel format,
   facts.negotiation.grant(1);
   const auto refusal=PerformanceAudit::screen_issue(request,facts,nullptr);
   REQUIRE(refusal);
-  CHECK(std::string_view(refusal->observation)=="admission_unavailable");
+  CHECK(refusal->kind == WorkloadIssueKind::admission_unavailable);
  }
  SECTION("an idle or withdrawn mode leaves terminal facts available") {
   if (GENERATE(false,true)) facts.producer_streaming=false;
@@ -373,23 +392,23 @@ TEST_CASE("Screen performance windows retain negotiated transport, pixel format,
   REQUIRE_FALSE(PerformanceAudit::screen_issue(request,facts,nullptr,false));
   const auto missing = PerformanceAudit::screen_issue(request,facts,nullptr);
   REQUIRE(missing);
-  CHECK(std::string_view(missing->observation)=="endpoint_missing");
+  CHECK(missing->kind == WorkloadIssueKind::endpoint_missing);
   REQUIRE(issue());
-  CHECK(std::string_view(issue()->observation)=="endpoint_missing");
+  CHECK(issue()->kind == WorkloadIssueKind::endpoint_missing);
  }
  SECTION("a final callback needs a physical plane grant") {
   facts.negotiation.withdraw();
   facts.negotiation.finalize(format);
   const auto missing = PerformanceAudit::screen_issue(request,facts,nullptr);
   REQUIRE(missing);
-  CHECK(std::string_view(missing->observation)=="endpoint_missing");
+  CHECK(missing->kind == WorkloadIssueKind::endpoint_missing);
   CHECK(PerformanceAudit::screen_mode(facts).is_null());
   const auto raw = PerformanceAudit::screen_observation(facts);
   CHECK(raw.at("negotiated").at("planes")==0);
   CHECK(raw.at("last_granted")==mode);
   facts.negotiation.grant(admitted.last_granted->planes);
   REQUIRE(issue());
-  CHECK(std::string_view(issue()->observation)=="mode_changed");
+  CHECK(issue()->kind == WorkloadIssueKind::mode_changed);
  }
  SECTION("sticky producer failure survives missing or apparently healthy mode facts") {
   if (GENERATE(false,true)) facts.negotiation.withdraw();
@@ -400,8 +419,8 @@ TEST_CASE("Screen performance windows retain negotiated transport, pixel format,
   REQUIRE(idle);
   const auto raw = PerformanceAudit::screen_observation(facts);
   facts.producer_error.clear();
-  CHECK(std::string_view(active->observation)=="capture_loss");
-  CHECK(std::string_view(idle->observation)=="capture_loss");
+  CHECK(active->kind == WorkloadIssueKind::capture_loss);
+  CHECK(idle->kind == WorkloadIssueKind::capture_loss);
   CHECK(active->reason=="PipeWire monitor failed to publish buffer");
   CHECK(idle->reason==active->reason);
   CHECK(raw.at("producer_error")==active->reason);
@@ -415,7 +434,7 @@ TEST_CASE("Screen performance windows retain negotiated transport, pixel format,
   facts.negotiation.withdraw();
   const auto failure = PerformanceAudit::screen_issue(request,facts,GENERATE(false,true) ? &admitted : nullptr);
   REQUIRE(failure);
-  CHECK(std::string_view(failure->observation)=="capture_loss");
+  CHECK(failure->kind == WorkloadIssueKind::capture_loss);
   CHECK(failure->reason==facts.producer_error);
   const auto raw = PerformanceAudit::screen_observation(facts);
   CHECK(PerformanceAudit::screen_mode(facts).is_null());
@@ -437,26 +456,107 @@ TEST_CASE("Screen performance windows retain negotiated transport, pixel format,
    case 6: changed.format.modifier = modifier+1; break;
   }
   REQUIRE(issue());
-  CHECK(std::string_view(issue()->observation)=="mode_changed");
+  CHECK(issue()->kind == WorkloadIssueKind::mode_changed);
  }
 }
 TEST_CASE("Measured workload observations distinguish missing progress from capture loss and inspection failure", "[workspace][audit][performance]") {
- const auto active_stage = GENERATE("analysis","preview");
+ const auto active_stage = GENERATE(WorkloadStage::Analysis,WorkloadStage::Preview);
  const nlohmann::json mark = {0,12,0,23,0,45,1};
  const auto capture = CanvasSubmission::from_words(mark);
  nlohmann::json browser{{"workspace_marks",2},{"first_workspace_mark",mark},{"last_workspace_mark",mark},{"capture_session_changed",false},
   {"marks_before_window_start",1},{"marks_after_window_end",1},{"active_workspace_advances",0}};
- for (const auto stage : {"static","held","stopped","stopped-with-meter"}) CHECK_FALSE(PerformanceAudit::window_issue(stage,browser,capture));
- const auto issue = [&](const char* category) {
+ for (const auto stage : {WorkloadStage::Static,WorkloadStage::AnalysisControl,WorkloadStage::Held,WorkloadStage::Stopped,WorkloadStage::StoppedWithMeter}) CHECK_FALSE(PerformanceAudit::window_issue(stage,browser,capture));
+ const auto issue = [&](WorkloadIssueKind category) {
   const auto result = PerformanceAudit::window_issue(active_stage,browser,capture);
   REQUIRE(result);
-  CHECK(std::string_view(result->observation) == category);
+  CHECK(result->kind == category);
  };
- SECTION("retained product while analyzing") { issue("endpoint_missing"); }
- SECTION("missing submission boundary") { browser["marks_after_window_end"] = 0; issue("endpoint_missing"); }
- SECTION("no marks") { browser["marks_before_window_start"] = 0; browser["first_workspace_mark"] = browser["last_workspace_mark"] = nullptr; issue("endpoint_missing"); }
- SECTION("capture replacement") { browser["last_workspace_mark"][3] = 24; issue("capture_loss"); }
- SECTION("instrumentation error") { browser["instrumentation_error"] = "missing hook"; issue("inspection_failure"); }
+ SECTION("persisted stage selection and issue classifications are stable") {
+  struct StageCase { WorkloadStage stage; const char* name; bool active, advancing, instrumented, reported; };
+  for (const auto& entry : {
+       StageCase{WorkloadStage::Static,"static",false,false,true,true},
+       StageCase{WorkloadStage::Preview,"preview",true,true,true,true},
+       StageCase{WorkloadStage::AnalysisControl,"analysis-control",true,false,false,true},
+       StageCase{WorkloadStage::Analysis,"analysis",true,true,true,true},
+       StageCase{WorkloadStage::WithheldControl,"withheld-control",false,false,true,false},
+       StageCase{WorkloadStage::Held,"held",true,false,true,true},
+       StageCase{WorkloadStage::Stopped,"stopped",false,false,true,true},
+       StageCase{WorkloadStage::StoppedWithMeter,"stopped-with-meter",false,false,true,true}}) {
+   CAPTURE(entry.name);
+   const auto required=requirements(entry.stage);
+   CHECK(parse_workload_stage(entry.name)==entry.stage);
+   CHECK(std::string_view(required.name)==entry.name);
+   CHECK(required.active_capture()==entry.active);
+   CHECK(required.advancing_product()==entry.advancing);
+   CHECK(required.instrumented()==entry.instrumented);
+   CHECK(required.reported()==entry.reported);
+  }
+  CHECK_FALSE(parse_workload_stage("analysis_control"));
+  struct OutcomeCase { const char* issue; const char* outcome; unsigned priority; int status; };
+  for (const auto& entry : {
+       OutcomeCase{"endpoint_missing","unavailable",0,2},OutcomeCase{"admission_unavailable","unavailable",1,2},
+       OutcomeCase{"geometry_unverified","ineligible",1,3},OutcomeCase{"mode_changed","ineligible",1,3},
+       OutcomeCase{"inspection_failure","failed",2,1},OutcomeCase{"model_failure","failed",3,1},
+       OutcomeCase{"capture_loss","failed",3,1},OutcomeCase{"restoration_failure","failed",4,1}}) {
+   CAPTURE(entry.issue);
+   const auto kind=frameworks::reflection::try_enum_from_name<WorkloadIssueKind>(entry.issue);
+   REQUIRE(kind);
+   CHECK(WorkloadIssue{*kind,"cause"}.report().at("workload_issue")==entry.issue);
+   const auto category=classification(*kind);
+   CHECK(category.priority==entry.priority);
+   CHECK(frameworks::reflection::enum_name(category.outcome)==entry.outcome);
+   CHECK(static_cast<int>(category.outcome)==entry.status);
+  }
+ }
+ SECTION("retained product while analyzing") { issue(WorkloadIssueKind::endpoint_missing); }
+ SECTION("missing submission boundary") { browser["marks_after_window_end"] = 0; issue(WorkloadIssueKind::endpoint_missing); }
+ SECTION("no marks") { browser["marks_before_window_start"] = 0; browser["first_workspace_mark"] = browser["last_workspace_mark"] = nullptr; issue(WorkloadIssueKind::endpoint_missing); }
+ SECTION("capture replacement") { browser["last_workspace_mark"][3] = 24; issue(WorkloadIssueKind::capture_loss); }
+ SECTION("replaced capture remains observable in an incomplete browser interval") {
+  browser["instrumentation_error"]="hook failed after replacement";
+  browser["last_workspace_mark"][3]=99;
+  browser.erase("marks_after_window_end");
+  issue(WorkloadIssueKind::capture_loss);
+ }
+ SECTION("replacement and return to the first capture precede an inspector error") {
+  browser["capture_session_changed"]=true;
+  browser["instrumentation_error"]="last layout timed out";
+  REQUIRE(browser.at("first_workspace_mark")==browser.at("last_workspace_mark"));
+  issue(WorkloadIssueKind::capture_loss);
+  CHECK(PerformanceAudit::inspector_failure(browser)->report().at("inspector")==browser);
+ }
+ SECTION("malformed timing data stays attached to its workload and yields to observed Live failure") {
+  using Json=nlohmann::json;
+  const auto bad=GENERATE("bogus FPS","4 bananas");
+  Json tree{{"truncated",false},{"nodes",Json::array({
+   {{"id","live.card.ttd"},{"kind","container"},{"parent",nullptr}},
+   {{"id","label"},{"kind","text"},{"text","Producer ready"},{"parent",0}},
+   {{"id","value"},{"kind","text"},{"text",bad},{"parent",0}},
+   {{"id","status"},{"kind","text"},{"text","Model ready"},{"parent",nullptr}}
+  })}};
+  Json state;
+  const auto malformed=PerformanceAudit::observe_layout(tree,true,true,true,state);
+  REQUIRE(malformed);
+  CHECK(malformed->kind==WorkloadIssueKind::inspection_failure);
+  CHECK(malformed->report().at("inspector")==tree);
+  CHECK(malformed->reason.find("Producer ready")!=std::string::npos);
+  const auto missing=PerformanceAudit::observe_layout(nullptr,true,false,true,state);
+  CHECK(WorkloadIssue::prefer(missing,malformed)->report()==malformed->report());
+  CHECK(WorkloadIssue::prefer(malformed,missing)->report()==malformed->report());
+  try {
+   PerformanceAudit::timing_card(tree);
+   FAIL("bad timing card was accepted at a scheduled boundary");
+  } catch (const WorkloadIssue& scheduled) {
+   CHECK(scheduled.report()==malformed->report());
+  }
+  tree.at("nodes").back()["text"]="Model failed";
+  CHECK(PerformanceAudit::observe_layout(tree,true,true,true,state)->kind==WorkloadIssueKind::model_failure);
+  tree.at("nodes").back()["text"]="Stopping Live…";
+  CHECK(PerformanceAudit::observe_layout(tree,true,true,true,state)->kind==WorkloadIssueKind::capture_loss);
+  const auto malformed_page=PerformanceAudit::window_issue(active_stage,Json::object(),capture);
+  CHECK(WorkloadIssue::prefer(missing,malformed_page)->report()==malformed_page->report());
+ }
+ SECTION("instrumentation error") { browser["instrumentation_error"] = "missing hook"; issue(WorkloadIssueKind::inspection_failure); }
  SECTION("a disputed active source preserves the independently observed failure") {
   using namespace backend::media::capture::test_support;
   MonitorPattern request{.render_node="/dev/dri/renderD128"};
@@ -465,44 +565,79 @@ TEST_CASE("Measured workload observations distinguish missing progress from capt
   producer.negotiation.grant(1);
   const auto refusal = PerformanceAudit::screen_issue(request,producer,nullptr);
   REQUIRE(refusal);
-  REQUIRE(std::string_view(refusal->observation)=="admission_unavailable");
+  REQUIRE(refusal->kind == WorkloadIssueKind::admission_unavailable);
   producer.producer_streaming = false;
   const auto missing = PerformanceAudit::screen_issue(request,producer,nullptr);
   REQUIRE(missing);
   const auto limits = WorkloadIssue::prefer(missing,refusal);
-  const bool active = PerformanceAudit::active_window(active_stage);
+  const bool active = requirements(active_stage).active_capture();
   REQUIRE(active);
-  REQUIRE_FALSE(PerformanceAudit::active_window("static"));
-  REQUIRE_FALSE(PerformanceAudit::active_window("stopped"));
+  REQUIRE_FALSE(requirements(WorkloadStage::Static).active_capture());
+  REQUIRE_FALSE(requirements(WorkloadStage::Stopped).active_capture());
   nlohmann::json live{{"truncated",false},{"model","Model ready"},{"stopped",true}};
   CHECK_FALSE(PerformanceAudit::live_issue(live,false));
   const auto terminal = PerformanceAudit::live_issue(live,active);
   const auto stopped = WorkloadIssue::prefer(limits,terminal);
   REQUIRE(stopped);
-  CHECK(std::string_view(stopped->observation)=="capture_loss");
+  CHECK(stopped->kind == WorkloadIssueKind::capture_loss);
   CHECK(stopped->reason=="Live capture stopped during the active workload");
   live["model"] = "Model failed";
   const auto model = WorkloadIssue::prefer(limits,PerformanceAudit::live_issue(live,active));
   REQUIRE(model);
-  CHECK(std::string_view(model->observation)=="model_failure");
+  CHECK(model->kind == WorkloadIssueKind::model_failure);
   CHECK(model->reason=="Live model preparation failed");
   browser["instrumentation_error"] = "workspace hook failed";
   const auto inspection = WorkloadIssue::prefer(PerformanceAudit::window_issue(active_stage,browser,capture),limits);
   REQUIRE(inspection);
-  CHECK(std::string_view(inspection->observation)=="inspection_failure");
+  CHECK(inspection->kind == WorkloadIssueKind::inspection_failure);
   CHECK(inspection->reason=="workspace hook failed");
   const auto failed_exit = WorkloadIssue::prefer(limits,PerformanceAudit::process_issue(17 << 8,false));
   REQUIRE(failed_exit);
-  CHECK(std::string_view(failed_exit->observation)=="capture_loss");
+  CHECK(failed_exit->kind == WorkloadIssueKind::capture_loss);
   CHECK(failed_exit->reason=="Packaged browser host terminated with exit status 17");
   const auto signaled = PerformanceAudit::process_issue(9,true);
   REQUIRE(signaled);
   CHECK(signaled->reason=="Packaged browser host terminated with signal 9");
   CHECK(PerformanceAudit::process_issue(0,false));
   CHECK_FALSE(PerformanceAudit::process_issue(0,true));
-  const auto restored = WorkloadIssue::prefer(signaled,WorkloadIssue{"restoration_failure","video driver unavailable"});
+  const auto restored = WorkloadIssue::prefer(signaled,WorkloadIssue{WorkloadIssueKind::restoration_failure,"video driver unavailable"});
   REQUIRE(restored);
-  CHECK(std::string_view(restored->observation)=="restoration_failure");
+  CHECK(restored->kind == WorkloadIssueKind::restoration_failure);
+ }
+ SECTION("concrete inspector failures survive both layout reductions and competing observations") {
+  const nlohmann::json failure{{"instrumentation_error","inspector could not start"},{"command_status",127},{"setup_stage","exec"},
+                               {"setup_errno",2},{"output","inspector binary missing"}};
+  nlohmann::json state;
+  for (const bool include_rates : {false,true}) {
+   const auto layout = PerformanceAudit::observe_layout(failure,false,include_rates,true,state);
+   REQUIRE(layout);
+   CHECK(state.is_null());
+   CHECK(layout->report().at("inspector")==failure);
+   CHECK(layout->reason.find("inspector could not start")!=std::string::npos);
+   CHECK(layout->reason.find("inspector binary missing")!=std::string::npos);
+   const auto generic = PerformanceAudit::observe_layout(nullptr,true,include_rates,true,state);
+   REQUIRE(generic);
+   CHECK(WorkloadIssue::prefer(generic,layout)->report()==layout->report());
+   CHECK(WorkloadIssue::prefer(layout,generic)->report()==layout->report());
+   const auto malformed=PerformanceAudit::observe_layout({{"nodes",{nlohmann::json::object()}}},true,include_rates,true,state);
+   REQUIRE(malformed);
+   CHECK(WorkloadIssue::prefer(malformed,layout)->report()==layout->report());
+   const auto scheduled = PerformanceAudit::window_issue(active_stage,{{"instrumentation_error","window hook failed"}},capture);
+   REQUIRE(scheduled);
+   CHECK(WorkloadIssue::prefer(scheduled,layout)->reason=="window hook failed");
+   CHECK(WorkloadIssue::prefer(layout,scheduled)->report()==layout->report());
+   CHECK(WorkloadIssue::prefer(layout,PerformanceAudit::process_issue(17<<8,false))->kind==WorkloadIssueKind::capture_loss);
+   auto partial=failure;
+   partial["truncated"]=true;
+   partial["nodes"]=nlohmann::json::array({{{"id","model.status"},{"kind","text"},{"text","Model failed"}}});
+   const auto model=PerformanceAudit::observe_layout(partial,true,include_rates,true,state);
+   REQUIRE(model);
+   CHECK(model->kind==WorkloadIssueKind::model_failure);
+   CHECK(state.at("model")=="Model failed");
+   const auto process=PerformanceAudit::process_issue(17<<8,false);
+   CHECK(WorkloadIssue::prefer(model,process)->kind==WorkloadIssueKind::model_failure);
+   CHECK(WorkloadIssue::prefer(process,model)->kind==WorkloadIssueKind::capture_loss);
+  }
  }
  SECTION("observed progress") {
   browser["active_workspace_advances"] = 1;

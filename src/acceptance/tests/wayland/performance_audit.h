@@ -1,4 +1,5 @@
 #pragma once
+#include "performance_workload.h"
 #include "src/backend/media/live/live_measurement.h"
 #include "src/backend/media/capture/tests/support/screen_capture_fixture.h"
 #include <cstdint>
@@ -8,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 #include <nlohmann/json.hpp>
 namespace mmltk::acceptance::wayland {
 struct CanvasSubmission {
@@ -16,8 +18,10 @@ struct CanvasSubmission {
  bool same_capture(const CanvasSubmission& other) const { return peer && session && peer == other.peer && session == other.session; }
 };
 struct WorkloadIssue {
- const char* observation;
+ WorkloadIssueKind kind;
  std::string reason;
+ std::optional<nlohmann::json> inspector{};
+ nlohmann::json report() const;
  static std::optional<WorkloadIssue> prefer(std::optional<WorkloadIssue> first, std::optional<WorkloadIssue> next);
 };
 class PerformanceAudit final {
@@ -27,21 +31,27 @@ class PerformanceAudit final {
  backend::media::live::performance::UsbCaptureMeasurement* usb_{};
  backend::media::live::performance::ScreenPackMeasurement* screen_pack_{};
  nlohmann::json selected_camera_;
- unsigned index_{};
- nlohmann::json windows_ = nlohmann::json::array();
+ struct Window { WorkloadStage stage; nlohmann::json evidence; };
+ std::vector<Window> windows_;
  std::uint64_t cpu_before_{}, fixture_begin_ns_{};
 public:
  explicit PerformanceAudit(const std::filesystem::path& file);
  ~PerformanceAudit();
  PerformanceAudit(const PerformanceAudit&) = delete;
  PerformanceAudit& operator=(const PerformanceAudit&) = delete;
- static nlohmann::json common(const nlohmann::json& before, const nlohmann::json& after);
+ struct TimingCard {
+  nlohmann::json raw, values, counters;
+  std::string_view display_clock;
+ };
+ static nlohmann::json common(const TimingCard& before, const TimingCard& after);
  static nlohmann::json source_extent(std::string_view label, bool screen);
  static nlohmann::json screen_mode(const backend::media::capture::test_support::ScreenFixtureObservations&);
  static nlohmann::json screen_observation(const backend::media::capture::test_support::ScreenFixtureObservations&);
  static std::optional<WorkloadIssue> screen_issue(const backend::media::capture::test_support::MonitorPattern& requested,
   const backend::media::capture::test_support::ScreenFixtureObservations& observed, const backend::media::capture::test_support::ScreenFixtureNegotiation* admitted, bool require_mode = true);
- static bool active_window(std::string_view stage);
+ static TimingCard timing_card(const nlohmann::json& layout);
+ static std::optional<WorkloadIssue> inspector_failure(const nlohmann::json& observation);
+ static std::optional<WorkloadIssue> observe_layout(const nlohmann::json& tree, bool screen, bool include_rates, bool expect_running, nlohmann::json& state);
  static std::optional<WorkloadIssue> live_issue(const nlohmann::json& state, bool expect_running);
  static std::optional<WorkloadIssue> process_issue(int wait_status, bool requested_shutdown);
  static void unavailable(const nlohmann::json&);
@@ -51,7 +61,7 @@ public:
  static void finish_workspace_encoder(nlohmann::json& observation, double expected_scale, std::optional<CanvasSubmission> held);
  static void finish_control_canvas(nlohmann::json&,CanvasSubmission);
  std::optional<WorkloadIssue> capture_failure() const;
- static std::optional<WorkloadIssue> window_issue(std::string_view stage, const nlohmann::json& browser, CanvasSubmission capture);
+ static std::optional<WorkloadIssue> window_issue(WorkloadStage stage, const nlohmann::json& browser, CanvasSubmission capture);
  static nlohmann::json display_evidence(const nlohmann::json& native, const nlohmann::json& clock, bool arrival = false);
  static nlohmann::json duration_summary_ns(std::span<std::uint64_t> samples, std::uint64_t period_ns = 0);
  static void finish_submission_intervals(nlohmann::json& observation);
@@ -64,13 +74,13 @@ public:
  nlohmann::json camera_mode(const char* path) const;
  bool restored(const char* path) const;
  nlohmann::json platform(int host_pid) const;
- void arm(std::string_view label, bool instrumented, std::uint64_t begin_ns, std::uint64_t end_ns);
+ void arm(WorkloadStage stage, std::uint64_t begin_ns, std::uint64_t end_ns);
  void begin_observation();
  void end(std::optional<std::uint64_t> produced, std::optional<std::uint64_t> allocations, std::optional<std::uint64_t> ticks, std::optional<std::uint64_t> missed);
  void screen_window(const backend::media::capture::test_support::ScreenFixtureObservations& before, const backend::media::capture::test_support::ScreenFixtureObservations& after) {
-  windows_.back()["screen_source"] = {{"begin",screen_mode(before)},{"end",screen_mode(after)}};
+  windows_.back().evidence["screen_source"] = {{"begin",screen_mode(before)},{"end",screen_mode(after)}};
  }
- void browser(nlohmann::json evidence) { windows_.back()["browser"] = std::move(evidence); }
+ void browser(nlohmann::json evidence) { windows_.back().evidence["browser"] = std::move(evidence); }
  nlohmann::json report(std::uint64_t period_ns) const;
 };
 }

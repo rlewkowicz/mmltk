@@ -66,15 +66,31 @@ nlohmann::json negotiated_screen_mode(const backend::media::capture::test_suppor
 }
 }
 std::optional<WorkloadIssue> WorkloadIssue::prefer(std::optional<WorkloadIssue> first, std::optional<WorkloadIssue> next) {
- const auto priority = [](std::string_view kind) {
-  if (kind == "restoration_failure") return 4;
-  if (kind == "model_failure" || kind == "capture_loss") return 3;
-  if (kind == "inspection_failure") return 2;
-  if (kind == "mode_changed" || kind == "geometry_unverified" || kind == "admission_unavailable") return 1;
-  return 0;
+ if (!first) return next;
+ if (!next) return first;
+ const auto rank = [](const WorkloadIssue& issue) {
+  // An inspector's own failure outranks a malformed reply, then an absent layout.
+  const unsigned detail = issue.kind != WorkloadIssueKind::inspection_failure || !issue.inspector ? 0 :
+    issue.inspector->contains("instrumentation_error") ? 2 : 1;
+  return std::pair{classification(issue.kind).priority,detail};
  };
- if (next && (!first || priority(next->observation) > priority(first->observation))) return next;
+ if (rank(*next) > rank(*first)) return next;
  return first;
+}
+nlohmann::json WorkloadIssue::report() const {
+ nlohmann::json result{{"workload_issue",frameworks::reflection::enum_name(kind)},{"reason",reason}};
+ if (inspector) result["inspector"] = *inspector;
+ return result;
+}
+std::optional<WorkloadIssue> PerformanceAudit::inspector_failure(const nlohmann::json& observation) {
+ const auto error = observation.find("instrumentation_error");
+ if (error == observation.end()) return {};
+ std::string reason = error->is_string() ? error->get<std::string>() : error->dump();
+ for (auto field : {"setup_stage","setup_errno","command_status","output"}) {
+  const auto detail = observation.find(field);
+  if (detail != observation.end()) reason += " [" + std::string(field) + "=" + detail->dump() + "]";
+ }
+ return WorkloadIssue{WorkloadIssueKind::inspection_failure,std::move(reason),observation};
 }
 nlohmann::json PerformanceAudit::screen_mode(const backend::media::capture::test_support::ScreenFixtureObservations& facts) {
  const auto* mode = facts.active_mode();
@@ -98,32 +114,129 @@ void PerformanceAudit::unavailable(const nlohmann::json& facts) {
 }
 std::optional<WorkloadIssue> PerformanceAudit::screen_issue(const backend::media::capture::test_support::MonitorPattern& requested,
  const backend::media::capture::test_support::ScreenFixtureObservations& observed, const backend::media::capture::test_support::ScreenFixtureNegotiation* admitted, bool require_mode) {
- if (!observed.producer_error.empty()) return WorkloadIssue{"capture_loss",observed.producer_error};
+ if (!observed.producer_error.empty()) return WorkloadIssue{WorkloadIssueKind::capture_loss,observed.producer_error};
  if (!require_mode) return {};
  const auto* mode = observed.active_mode();
- if (!mode) return WorkloadIssue{"endpoint_missing","No active negotiated private monitor configuration"};
+ if (!mode) return WorkloadIssue{WorkloadIssueKind::endpoint_missing,"No active negotiated private monitor configuration"};
  if (admitted && (admitted->changes != observed.negotiation.changes || admitted->last_granted != *mode))
-  return WorkloadIssue{"mode_changed","Private monitor configuration changed after preview admission"};
+  return WorkloadIssue{WorkloadIssueKind::mode_changed,"Private monitor configuration changed after preview admission"};
  const auto& format = mode->format;
- if (!admitted && !requested.render_node.empty() && !format.modifier) return WorkloadIssue{"admission_unavailable","Private monitor negotiated SHM for the requested DMA-BUF workload"};
+ if (!admitted && !requested.render_node.empty() && !format.modifier) return WorkloadIssue{WorkloadIssueKind::admission_unavailable,"Private monitor negotiated SHM for the requested DMA-BUF workload"};
  if (format.modifier.has_value() != !requested.render_node.empty() || format.spa_format != requested.layout().spa_format ||
      format.rate != requested.rate.normalized_cap() || format.width != requested.width || format.height != requested.height)
-  return WorkloadIssue{"mode_changed","Private monitor transport, pixel layout, rate or dimensions differ from the requested workload"};
+  return WorkloadIssue{WorkloadIssueKind::mode_changed,"Private monitor transport, pixel layout, rate or dimensions differ from the requested workload"};
  return {};
 }
-bool PerformanceAudit::active_window(std::string_view stage) { return stage == "preview" || stage == "analysis" || stage == "analysis-control" || stage == "held"; }
 std::optional<WorkloadIssue> PerformanceAudit::process_issue(int status, bool requested_shutdown) {
  if (requested_shutdown && status == 0) return {};
  const auto reason = WIFEXITED(status) ? "exit status " + std::to_string(WEXITSTATUS(status)) :
                      WIFSIGNALED(status) ? "signal " + std::to_string(WTERMSIG(status)) : "wait status " + std::to_string(status);
- return WorkloadIssue{"capture_loss","Packaged browser host terminated with " + reason};
+ return WorkloadIssue{WorkloadIssueKind::capture_loss,"Packaged browser host terminated with " + reason};
 }
 std::optional<WorkloadIssue> PerformanceAudit::live_issue(const nlohmann::json& state, bool expect_running) {
- if (!state.contains("truncated") || !state.contains("model") || !state.contains("stopped")) return WorkloadIssue{"inspection_failure","Live inspector did not return the workload layout"};
- if (state.at("truncated") == true) return WorkloadIssue{"inspection_failure","Incomplete Live inspector layout"};
- if (state.at("model") == "Model failed") return WorkloadIssue{"model_failure","Live model preparation failed"};
- if (expect_running && (state.at("stopped") == true || state.at("model") == "Stopping Live…")) return WorkloadIssue{"capture_loss","Live capture stopped during the active workload"};
+ if (state.contains("model") && state.at("model") == "Model failed") return WorkloadIssue{WorkloadIssueKind::model_failure,"Live model preparation failed"};
+ if (expect_running && ((state.contains("stopped") && state.at("stopped") == true) || (state.contains("model") && state.at("model") == "Stopping Live…")))
+  return WorkloadIssue{WorkloadIssueKind::capture_loss,"Live capture stopped during the active workload"};
+ if (!state.contains("truncated") || !state.contains("model") || !state.contains("stopped")) return WorkloadIssue{WorkloadIssueKind::inspection_failure,"Live inspector did not return the workload layout"};
+ if (state.at("truncated") == true) return WorkloadIssue{WorkloadIssueKind::inspection_failure,"Incomplete Live inspector layout",state};
  return {};
+}
+PerformanceAudit::TimingCard PerformanceAudit::timing_card(const nlohmann::json& tree) try {
+ if (auto issue = inspector_failure(tree)) throw *issue;
+ nlohmann::json result = {{"observed_ns",common::system::steady_clock_now_ns()},{"last_frame_window",nullptr},{"rows",nlohmann::json::object()}};
+ const auto& nodes = tree.at("nodes").get_ref<const nlohmann::json::array_t&>();
+ for (std::size_t j = 0; j < nodes.size(); ++j) {
+  const auto& label = nodes[j];
+  if (label.at("kind") != "text" || !label.at("text").is_string() || j + 1 == nodes.size()) continue;
+  const auto& amount = nodes[j + 1];
+  if (label.at("text").get<std::string>().starts_with("Last ") && label.at("text").get<std::string>().ends_with(" frames")) result["last_frame_window"]=label.at("text");
+  if (amount.at("kind") != "text" || amount.at("parent") != label.at("parent")) continue;
+  auto parent = label.at("parent");
+  for (std::size_t depth = 0; !parent.is_null(); ++depth) {
+   if (!parent.is_number_unsigned() && (!parent.is_number_integer() || parent < 0)) throw WorkloadIssue{WorkloadIssueKind::inspection_failure,"Invalid timing-card parent index",tree};
+   const auto index = parent.get<std::uint64_t>();
+   if (index >= nodes.size() || depth >= nodes.size()) throw WorkloadIssue{WorkloadIssueKind::inspection_failure,"Invalid timing-card ancestry",tree};
+   const auto& ancestor = nodes[index];
+   if (ancestor.at("id") == "live.card.ttd") break;
+   parent = ancestor.at("parent");
+  }
+  if (!parent.is_null()) result["rows"][label.at("text").get<std::string>()] = amount.at("text");
+ }
+ // These labels and rounded values are the external product interface in both immutable packages.
+ const auto& rows=result.at("rows");
+ const auto number = [&](const char* label,std::string_view unit) -> nlohmann::json {
+  const auto it=rows.find(label);
+  if (it==rows.end() || it->is_null()) return nullptr;
+  auto value=it->get<std::string>();
+  if (value.starts_with("≈ ")) value.erase(0,std::string("≈ ").size());
+  if (value=="—") return nullptr;
+  if (!value.ends_with(unit)) throw WorkloadIssue{WorkloadIssueKind::inspection_failure,std::string("Invalid timing-card unit in ")+label+": "+value,tree};
+  value.resize(value.size()-unit.size());
+  double parsed{};
+  auto [end,error]=std::from_chars(value.data(),value.data()+value.size(),parsed);
+  if (error!=std::errc{} || end!=value.data()+value.size() || !std::isfinite(parsed)) throw WorkloadIssue{WorkloadIssueKind::inspection_failure,std::string("Invalid timing-card number in ")+label+": "+value,tree};
+  return parsed;
+ };
+ auto values=nlohmann::json::object();
+ values["capture_to_gpu_rolling_ms"]=number("Capture → GPU"," ms");
+ values["capture_rolling_fps"]=number("Capture"," FPS");
+ values["initial_decision_rolling_fps"]=number("Initial decision"," FPS");
+ values["product_rolling_fps"]=number("Producer ready"," FPS");
+ values["source_to_product_rolling_ms"]=number("Source → producer ready"," ms");
+ values["arrival_interval_2s_ms"]=number("Time between frames"," ms");
+ values["product_to_display_2s_ms"]=number("Time to screen"," ms");
+ const auto budget=number("Frame budget post display"," ms");
+ const auto& interval=values.at("arrival_interval_2s_ms");
+ values["arrival_to_display_2s_ms"]=interval.is_number() && budget.is_number() ? nlohmann::json(interval.get<double>()-budget.get<double>()) : nlohmann::json(nullptr);
+ const std::string_view display_clock=values.at("arrival_to_display_2s_ms").is_number() ? (rows.at("Frame budget post display").get<std::string>().starts_with("≈") ? "estimated":"confirmed") : "unavailable";
+ auto counters=nlohmann::json::object();
+ for (const auto& [label,key] : {std::pair{"Capture drops","capture_drops"},{"GPU drops","gpu_drops"},{"Model drops","model_drops"},{"Consumer drops","consumer_drops"}}) {
+  counters[key]=number(label,"");
+ }
+ return {std::move(result),std::move(values),std::move(counters),display_clock};
+} catch (const nlohmann::json::exception& error) {
+ throw WorkloadIssue{WorkloadIssueKind::inspection_failure,error.what(),tree};
+}
+std::optional<WorkloadIssue> PerformanceAudit::observe_layout(const nlohmann::json& layout, bool screen, bool include_rates, bool expect_running, nlohmann::json& state) {
+ state = nullptr;
+ auto issue = inspector_failure(layout);
+ if (!layout.contains("nodes") || !layout.at("nodes").is_array()) return WorkloadIssue::prefer(std::move(issue),live_issue(state,expect_running));
+ try {
+  const auto& nodes = layout.at("nodes");
+  const auto has = [&](const char* id, const char* kind = "container") {
+   return std::ranges::any_of(nodes, [&](const auto& n) { return n.at("id") == id && n.at("kind") == kind; });
+  };
+  nlohmann::json result{{"running",has("live.primary.stop")},{"stopped",has("live.primary.start")},{"model",nullptr},
+   {"editing",has("live.crop.apply")},{"processing",has("live.crop.begin")},{"apply_enabled",has("live.crop.apply","focusable")},
+   {"hold_drawn_enabled",has("live.sample.hold","focusable")},{"resume_enabled",has("live.sample.resume","focusable")},{"held",false},{"waiting_for_held_draw",false},{"truncated",layout.at("truncated")},
+   {"source_extent",nullptr},{"source_label",nullptr},{"image_bounds",nullptr},{"selection_bounds",nullptr},
+   {"submissions",layout.value("submissions",nlohmann::json(nullptr))}};
+  for (const auto& node : nodes) {
+   if (node.at("id") == "live.crop.image") result["image_bounds"] = node.at("bounds");
+   if (node.at("id") == "live.crop.rectangle") result["selection_bounds"] = node.at("bounds");
+   if (node.at("kind") != "text" || !node.at("text").is_string()) continue;
+   const auto& label = node.at("text").get_ref<const std::string&>();
+   if (label == "Model ready" || label == "Model failed" || label == "Preparing model…" || label == "Model disabled" || label == "Stopping Live…") result["model"] = label;
+   if (label == "Held") result["held"] = true;
+   if (label == "Waiting for the held frame to be drawn") result["waiting_for_held_draw"] = true;
+   if (label.starts_with("Screen · ") || label.starts_with("Capture resolution · ")) {
+    result["source_label"] = label;
+    result["source_extent"] = PerformanceAudit::source_extent(label, screen);
+   }
+  }
+  state = std::move(result);
+  issue = WorkloadIssue::prefer(std::move(issue),live_issue(state,expect_running));
+  if (include_rates) {
+   const auto card = timing_card(layout);
+   state["initial_decision_fps"] = card.values.at("initial_decision_rolling_fps");
+   state["producer_ready_fps"] = card.values.at("product_rolling_fps");
+  }
+  return issue;
+ } catch (const WorkloadIssue& malformed) {
+  return WorkloadIssue::prefer(std::move(issue),malformed);
+ } catch (const nlohmann::json::exception& error) {
+  return WorkloadIssue::prefer(std::move(issue),WorkloadIssue{WorkloadIssueKind::inspection_failure,error.what(),layout});
+ }
 }
 nlohmann::json PerformanceAudit::source_extent(std::string_view label, bool screen) {
  const std::string_view prefix = screen ? "Screen · " : "Capture resolution · ";
@@ -239,29 +352,34 @@ std::optional<WorkloadIssue> PerformanceAudit::capture_failure() const {
  using enum backend::media::live::performance::UsbCaptureMeasurement::Failure;
  switch(usb_->failure.load(std::memory_order_acquire)) {
   case None:return {};
-  case Unavailable:return WorkloadIssue{"admission_unavailable",usb_->failure_reason.data()};
-  case Capture:return WorkloadIssue{"capture_loss",usb_->failure_reason.data()};
-  case Restoration:return WorkloadIssue{"restoration_failure",usb_->failure_reason.data()};
+  case Unavailable:return WorkloadIssue{WorkloadIssueKind::admission_unavailable,usb_->failure_reason.data()};
+  case Capture:return WorkloadIssue{WorkloadIssueKind::capture_loss,usb_->failure_reason.data()};
+  case Restoration:return WorkloadIssue{WorkloadIssueKind::restoration_failure,usb_->failure_reason.data()};
  }
  return {};
 }
-std::optional<WorkloadIssue> PerformanceAudit::window_issue(std::string_view stage, const nlohmann::json& browser, CanvasSubmission capture) {
- if (!browser.is_object()) return WorkloadIssue{"inspection_failure","Could not observe the scheduled browser interval"};
- if (browser.contains("instrumentation_error")) return WorkloadIssue{"inspection_failure",browser.at("instrumentation_error").is_string() ?
-   browser.at("instrumentation_error").get<std::string>() : "Could not observe the scheduled browser interval"};
- if (stage == "static" || stage == "analysis-control") return {};
- if (!browser.contains("workspace_marks") || !browser.at("workspace_marks").is_number()) return WorkloadIssue{"inspection_failure","Instrumented window has no submission observation"};
+std::optional<WorkloadIssue> PerformanceAudit::window_issue(WorkloadStage stage, const nlohmann::json& browser, CanvasSubmission capture) {
+ if (!browser.is_object()) return WorkloadIssue{WorkloadIssueKind::inspection_failure,"Could not observe the scheduled browser interval",browser};
+ auto inspector = inspector_failure(browser);
+ if (stage == WorkloadStage::Static || !requirements(stage).instrumented()) return inspector;
+ const auto mark = [&](const char* name) {
+  const auto words = browser.find(name);
+  return words == browser.end() ? CanvasSubmission{} : CanvasSubmission::from_words(*words);
+ };
+ const auto first = mark("first_workspace_mark"), last = mark("last_workspace_mark");
+ if ((browser.contains("capture_session_changed") && browser.at("capture_session_changed") == true) ||
+     (first.revision && !first.same_capture(capture)) || (last.revision && !last.same_capture(capture)))
+  return WorkloadIssue{WorkloadIssueKind::capture_loss,"Submission peer or capture session replaced during the measured window"};
+ if (inspector) return inspector;
+ if (!browser.contains("workspace_marks") || !browser.at("workspace_marks").is_number()) return WorkloadIssue{WorkloadIssueKind::inspection_failure,"Instrumented window has no submission observation",browser};
  for (const auto key : {"first_workspace_mark","last_workspace_mark","capture_session_changed","marks_before_window_start","marks_after_window_end","active_workspace_advances"})
-  if (!browser.contains(key)) return WorkloadIssue{"inspection_failure",std::string("Incomplete submission observation: ") + key};
- const auto first = CanvasSubmission::from_words(browser.at("first_workspace_mark")), last = CanvasSubmission::from_words(browser.at("last_workspace_mark"));
- if (browser.at("capture_session_changed") == true || (first.revision && !first.same_capture(capture)) || (last.revision && !last.same_capture(capture)))
-  return WorkloadIssue{"capture_loss","Submission peer or capture session replaced during the measured window"};
+  if (!browser.contains(key)) return WorkloadIssue{WorkloadIssueKind::inspection_failure,std::string("Incomplete submission observation: ") + key,browser};
  if (browser.at("marks_before_window_start") == 0 || browser.at("marks_after_window_end") == 0)
-  return WorkloadIssue{"endpoint_missing","No workspace submission at a measurement boundary"};
- if (!first.revision || !last.revision) return WorkloadIssue{"inspection_failure","Invalid workspace submission identity at a measured boundary"};
- if ((stage == "analysis" || stage == "preview") && (browser.at("active_workspace_advances") == 0 || last.revision <= first.revision))
-  return WorkloadIssue{"endpoint_missing","Canvas product revision did not advance during active capture"};
- if (stage == "held" && first.revision != capture.revision) return WorkloadIssue{"endpoint_missing","Held window did not retain the admitted selection"};
+  return WorkloadIssue{WorkloadIssueKind::endpoint_missing,"No workspace submission at a measurement boundary"};
+ if (!first.revision || !last.revision) return WorkloadIssue{WorkloadIssueKind::inspection_failure,"Invalid workspace submission identity at a measured boundary",browser};
+ if (requirements(stage).advancing_product() && (browser.at("active_workspace_advances") == 0 || last.revision <= first.revision))
+  return WorkloadIssue{WorkloadIssueKind::endpoint_missing,"Canvas product revision did not advance during active capture"};
+ if (stage == WorkloadStage::Held && first.revision != capture.revision) return WorkloadIssue{WorkloadIssueKind::endpoint_missing,"Held window did not retain the admitted selection"};
  return {};
 }
 nlohmann::json PerformanceAudit::display_evidence(const nlohmann::json& native, const nlohmann::json& clock, bool arrival) {
@@ -332,31 +450,31 @@ nlohmann::json PerformanceAudit::camera_mode(const char* path) const {
  if(requested==CaptureTransport::V4l2) {
   auto camera=v4l2_camera_mode(path);
   if(std::getenv("MMLTK_COMPARE_USB") && camera.contains("unavailable"))
-   throw WorkloadIssue{"endpoint_missing","V4L2 camera mode observation unavailable"};
+   throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"V4L2 camera mode observation unavailable"};
   return camera;
  }
  const auto count=usb_->published.load(std::memory_order_acquire);
  if(!count || count>usb_->modes.size() || !selected_camera_.contains("identity") || !selected_camera_.contains("video_drivers"))
-  throw WorkloadIssue{"endpoint_missing","No native USB admission matched the selected camera"};
+  throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"No native USB admission matched the selected camera"};
  const auto& m=usb_->modes[count-1];
  if(m.transport!=requested || selected_camera_.at("usb_path")!=m.port.data())
-  throw WorkloadIssue{"mode_changed","Direct USB admission differs from the selected camera"};
+  throw WorkloadIssue{WorkloadIssueKind::mode_changed,"Direct USB admission differs from the selected camera"};
  const auto root=std::filesystem::path("/sys/bus/usb/devices")/m.port.data();
  for(const auto& [key,expected]:selected_camera_.at("identity").items()) {
   std::string now;std::ifstream file(root/key);
   if((std::getline(file,now)?nlohmann::json(now):nlohmann::json(nullptr))!=expected)
-   throw WorkloadIssue{"capture_loss","Selected physical USB device disappeared or changed"};
+   throw WorkloadIssue{WorkloadIssueKind::capture_loss,"Selected physical USB device disappeared or changed"};
  }
  if(std::getenv("MMLTK_COMPARE_USB") && m.speed>0) {
   double live_speed{};
   if(!(std::ifstream(root/"speed")>>live_speed) || !std::isfinite(live_speed) || live_speed<=0)
-   throw WorkloadIssue{"endpoint_missing","Current physical USB link speed unavailable"};
-  if(live_speed!=m.speed) throw WorkloadIssue{"mode_changed","Physical USB link speed differs from capture admission"};
+   throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"Current physical USB link speed unavailable"};
+  if(live_speed!=m.speed) throw WorkloadIssue{WorkloadIssueKind::mode_changed,"Physical USB link speed differs from capture admission"};
  }
  auto record=selected_camera_;
  for(auto& [name,driver]:record.at("video_drivers").items()) {
   std::error_code ec;auto active=std::filesystem::canonical(root/name/"driver",ec);
-  if(ec || active.filename()!="usbfs") throw WorkloadIssue{"mode_changed","Selected video function is no longer claimed by usbfs"};
+  if(ec || active.filename()!="usbfs") throw WorkloadIssue{WorkloadIssueKind::mode_changed,"Selected video function is no longer claimed by usbfs"};
   driver="usbfs";
  }
  observe_usb_mode(record,m);
@@ -466,11 +584,11 @@ nlohmann::json PerformanceAudit::platform(int host_pid) const {
  if (common::system::capture_partition_requested()) {
   const bool compare_usb=std::getenv("MMLTK_COMPARE_USB")!=nullptr;
   if (!directory) {
-   if(compare_usb) throw WorkloadIssue{"endpoint_missing","Isolated run has no supervisor evidence directory"};
+   if(compare_usb) throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"Isolated run has no supervisor evidence directory"};
    throw std::runtime_error("isolated run has no supervisor evidence");
   }
   std::ifstream evidence(fs::path(directory)/"observed.json");
-  if(compare_usb && !evidence) throw WorkloadIssue{"endpoint_missing","Isolated supervisor worker observation unavailable"};
+  if(compare_usb && !evidence) throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"Isolated supervisor worker observation unavailable"};
   evidence >> scheduling;
   const fs::path partition=scheduling.at("partition").get<std::string>();
   namespace sys=common::system;
@@ -523,7 +641,7 @@ nlohmann::json PerformanceAudit::platform(int host_pid) const {
   const auto& host=scheduling.at("host");
   if(compare_usb && (!controller.is_object() || controller.at("irqs").empty() ||
      !host.contains("controller") || !host.contains("usb_device") || !host.contains("xhci_irqs") || host.at("xhci_irqs").empty()))
-   throw WorkloadIssue{"endpoint_missing","Controller or admitted IRQ route observation unavailable"};
+   throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"Controller or admitted IRQ route observation unavailable"};
   scheduling["irq_route_verified"]=controller.is_object() && host.contains("controller") &&
     controller.at("pci")==host.at("controller") && controller.at("usb")==host.at("usb_device") &&
     !controller.at("irqs").empty() && controller.at("irqs").size()==host.at("xhci_irqs").size();
@@ -535,7 +653,7 @@ nlohmann::json PerformanceAudit::platform(int host_pid) const {
    observation["effective_cpus"]=line(fs::path("/proc/irq")/key/"effective_affinity_list");
    const auto& mask=observation.at("effective_cpus");
    if(compare_usb && (!mask.is_string() || mask=="" || !affinity.is_string() || affinity==""))
-    throw WorkloadIssue{"endpoint_missing","Effective capture IRQ CPU observation unavailable"};
+    throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"Effective capture IRQ CPU observation unavailable"};
    if(!controller.is_object() || !std::ranges::contains(controller.at("irqs"),key) || !mask.is_string() ||
       !common::system::capture_irq_route_matches(placement.reserved,affinity.get<std::string>(),mask.get<std::string>())) scheduling["irq_route_verified"]=false;
    observation["count"]=nullptr;
@@ -605,40 +723,15 @@ nlohmann::json PerformanceAudit::platform(int host_pid) const {
   {"gpu_clock_reasons",gpu("uuid,clocks_event_reasons.active")},{"gpu_configured_clocks",gpu("pci.bus_id,persistence_mode,clocks.applications.memory,clocks.applications.graphics")},{"threads",std::move(workers)},{"ticks_per_second",::sysconf(_SC_CLK_TCK)},
   {"observed_ns",common::system::steady_clock_now_ns()},{"gpu_conditions",gpu("uuid,pstate,clocks.current.graphics,clocks.current.memory,temperature.gpu,power.draw")}};
 }
-nlohmann::json PerformanceAudit::common(const nlohmann::json& before, const nlohmann::json& after) {
- // These labels and rounded values are the external product interface in both immutable packages.
- auto number = [](const nlohmann::json& card,const char* label,std::string_view unit) -> nlohmann::json {
-  const auto it=card.at("rows").find(label);
-  if (it==card.at("rows").end() || !it->is_string()) return nullptr;
-  auto value=it->get<std::string>();
-  if (value.starts_with("≈ ")) value.erase(0,std::string("≈ ").size());
-  if (value=="—") return nullptr;
-  if (!value.ends_with(unit)) throw std::runtime_error(std::string("Invalid timing-card unit in ")+label+": "+value);
-  value.resize(value.size()-unit.size());
-  double parsed{};
-  auto [end,error]=std::from_chars(value.data(),value.data()+value.size(),parsed);
-  if (error!=std::errc{} || end!=value.data()+value.size() || !std::isfinite(parsed)) throw std::runtime_error(std::string("Invalid timing-card number in ")+label+": "+value);
-  return parsed;
- };
- nlohmann::json result={{"card_observed_before_ns",before.at("observed_ns")},{"card_observed_after_ns",after.at("observed_ns")},
-  {"last_frame_window",after.at("last_frame_window")},{"two_second_window_ns",2'000'000'000ULL},
+nlohmann::json PerformanceAudit::common(const TimingCard& before, const TimingCard& after) {
+ nlohmann::json result={{"card_observed_before_ns",before.raw.at("observed_ns")},{"card_observed_after_ns",after.raw.at("observed_ns")},
+  {"last_frame_window",after.raw.at("last_frame_window")},{"two_second_window_ns",2'000'000'000ULL},
   {"counter_coverage","difference of displayed Start counters at boundary reads; active detailed snapshot refreshes each two seconds"},
   {"age_coverage","display and delivery interval are rounded means of the last reported two-second interval; rolling rates and Capture → GPU describe the last frame window"}};
- auto& values=result["values"]=nlohmann::json::object();
- values["capture_to_gpu_rolling_ms"]=number(after,"Capture → GPU"," ms");
- values["capture_rolling_fps"]=number(after,"Capture"," FPS");
- values["initial_decision_rolling_fps"]=number(after,"Initial decision"," FPS");
- values["product_rolling_fps"]=number(after,"Producer ready"," FPS");
- values["source_to_product_rolling_ms"]=number(after,"Source → producer ready"," ms");
- values["arrival_interval_2s_ms"]=number(after,"Time between frames"," ms");
- values["product_to_display_2s_ms"]=number(after,"Time to screen"," ms");
- const auto budget=number(after,"Frame budget post display"," ms");
- const auto& interval=values.at("arrival_interval_2s_ms");
- values["arrival_to_display_2s_ms"]=interval.is_number() && budget.is_number() ? nlohmann::json(interval.get<double>()-budget.get<double>()) : nlohmann::json(nullptr);
- const auto& rows=after.at("rows");
- result["display_clock"]=values.at("arrival_to_display_2s_ms").is_number() ? (rows.at("Frame budget post display").get<std::string>().starts_with("≈") ? "estimated":"confirmed") : "unavailable";
- for (const auto& [label,key] : {std::pair{"Capture drops","capture_drops"},{"GPU drops","gpu_drops"},{"Model drops","model_drops"},{"Consumer drops","consumer_drops"}}) {
-  const auto old=number(before,label,""), current=number(after,label,"");
+ result["display_clock"]=after.display_clock;
+ auto& values=result["values"]=after.values;
+ for (const auto& [key,current] : after.counters.items()) {
+  const auto& old=before.counters.at(key);
   values[key]=old.is_number() && current.is_number() && current.get<double>() >= old.get<double>() ? nlohmann::json(current.get<double>()-old.get<double>()) : nlohmann::json(nullptr);
  }
  return result;
@@ -667,35 +760,36 @@ PerformanceAudit::PerformanceAudit(const std::filesystem::path& path) : shared_(
 PerformanceAudit::~PerformanceAudit() { if(screen_pack_) ::munmap(screen_pack_,sizeof(*screen_pack_)); ::munmap(usb_,sizeof(*usb_)); ::munmap(capture_,sizeof(*capture_)); ::munmap(shared_, sizeof(Measurement)); }
 void PerformanceAudit::arm_control_delay(std::uint64_t begin_ns,std::uint64_t end_ns) {
  if(!usb_) throw std::runtime_error("USB control-delay fixture storage unavailable");
- arm("withheld-control",true,begin_ns,end_ns);
+ arm(WorkloadStage::WithheldControl,begin_ns,end_ns);
 }
 std::uint64_t PerformanceAudit::finish_control_delay() {
  shared_->selected.store(0,std::memory_order_release);
- return usb_->windows.at(index_-1).frames.load(std::memory_order_acquire);
+ return usb_->windows.at(windows_.size()-1).frames.load(std::memory_order_acquire);
 }
 bool PerformanceAudit::attached() const { return shared_->attached.load(std::memory_order_acquire); }
-void PerformanceAudit::arm(std::string_view label, bool instrumented, std::uint64_t begin_ns, std::uint64_t end_ns) {
- if (index_ >= shared_->windows.size()) throw std::logic_error("Live measurement window limit exceeded");
- windows_.push_back({{"stage", label}, {"instrumented", instrumented}});
- auto& window = shared_->windows[index_++];
+void PerformanceAudit::arm(WorkloadStage stage, std::uint64_t begin_ns, std::uint64_t end_ns) {
+ const bool instrumented = requirements(stage).instrumented();
+ if (windows_.size() >= shared_->windows.size()) throw std::logic_error("Live measurement window limit exceeded");
+ auto& window = shared_->windows[windows_.size()];
+ windows_.push_back({stage, nlohmann::json::object()});
  window.begin_ns = begin_ns;
  if (begin_ns >= end_ns || common::system::steady_clock_now_ns() >= begin_ns) throw std::runtime_error("Native fixture missed sampling interval");
  window.end_ns = end_ns;
  window.instrumented = instrumented;
- shared_->published.store(index_, std::memory_order_release);
- if (instrumented) shared_->selected.store(index_, std::memory_order_release);
+ shared_->published.store(windows_.size(), std::memory_order_release);
+ if (instrumented) shared_->selected.store(windows_.size(), std::memory_order_release);
 }
 void PerformanceAudit::begin_observation() {
  cpu_before_ = cgroup_cpu_us();
  fixture_begin_ns_ = common::system::steady_clock_now_ns();
 }
 void PerformanceAudit::end(std::optional<std::uint64_t> produced, std::optional<std::uint64_t> allocations, std::optional<std::uint64_t> ticks, std::optional<std::uint64_t> missed) {
- auto& window = shared_->windows.at(index_ - 1);
+ auto& window = shared_->windows.at(windows_.size() - 1);
  const auto end = common::system::steady_clock_now_ns();
 
  shared_->selected.store(0, std::memory_order_release);
  const auto cpu = cgroup_cpu_us();
- windows_.back().update({{"begin_ns", window.begin_ns}, {"end_ns", window.end_ns}, {"fixture_read_begin_ns",fixture_begin_ns_}, {"fixture_read_end_ns", end}, {"wall_ns", end - fixture_begin_ns_}, {"native_interval_ns",window.end_ns-window.begin_ns},
+ windows_.back().evidence.update({{"begin_ns", window.begin_ns}, {"end_ns", window.end_ns}, {"fixture_read_begin_ns",fixture_begin_ns_}, {"fixture_read_end_ns", end}, {"wall_ns", end - fixture_begin_ns_}, {"native_interval_ns",window.end_ns-window.begin_ns},
   {"producer_fps", produced ? nlohmann::json(double(*produced) * 1e9 / double(end - fixture_begin_ns_)) : nlohmann::json(nullptr)}, {"fixture_cgroup_cpu_cores", cpu_before_ && cpu >= cpu_before_ ? nlohmann::json(double(cpu-cpu_before_)*1000/double(end-fixture_begin_ns_)) : nlohmann::json(nullptr)},
   {"fixture_cgroup_cpu_us", cpu_before_ && cpu >= cpu_before_ ? nlohmann::json(cpu - cpu_before_) : nlohmann::json(nullptr)},
   {"source_ticks", ticks ? nlohmann::json(*ticks) : nlohmann::json(nullptr)}, {"missed_source_ticks", missed ? nlohmann::json(*missed) : nlohmann::json(nullptr)},
@@ -722,13 +816,16 @@ void PerformanceAudit::finish_submission_intervals(nlohmann::json& observation) 
   observation["p" + std::to_string(p) + "_interval_ms"] = value;
 }
 nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
- auto result = windows_;
- for (unsigned i = 0; i < index_; ++i) {
-  auto& row = result.at(i);
-  if(row.at("stage")=="withheld-control") continue;
+ auto result = nlohmann::json::array();
+ for (std::size_t i = 0; i < windows_.size(); ++i) {
+  const auto stage = requirements(windows_[i].stage);
+  if (!stage.reported()) continue;
+  result.push_back(windows_[i].evidence);
+  auto& row = result.back();
+  row.update({{"stage",stage.name},{"instrumented",stage.instrumented()}});
   auto& probe = row["native"];
   row["display_evidence"] = nullptr;
-  if (!attached() || !row.at("instrumented").get<bool>()) { probe = nullptr; continue; }
+  if (!attached() || !stage.instrumented()) { probe = nullptr; continue; }
   const auto& w = shared_->windows[i];
   const auto distribution = [&](const Measurement::Samples& sample, std::uint64_t threshold) -> nlohmann::json {
    const auto count = sample.count.load();
@@ -799,7 +896,6 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
   });
   row["display_evidence"] = display_evidence(probe, row.at("browser").at("product").at("display_clock"),direct_requested() || std::getenv("MMLTK_COMPARE_USB"));
  }
- result.erase(std::remove_if(result.begin(),result.end(),[](const auto& row){return row.at("stage")=="withheld-control";}),result.end());
  return result;
 }
 }

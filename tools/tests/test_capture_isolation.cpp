@@ -1,4 +1,5 @@
 module;
+#include "src/acceptance/tests/wayland/performance_workload.h"
 #include "src/backend/media/capture/capture_transport.h"
 #include "src/common/system/capture_placement_protocol.h"
 #include "src/common/system/cpu_partition.h"
@@ -871,6 +872,82 @@ void comparison_evidence() {
   catch(const tools::ToolError& error) { require(error.status==status,error.what(),__LINE__);return; }
   require(false,"expected comparison rejection",__LINE__);
  };
+ using Stage=mmltk::acceptance::wayland::WorkloadStage;
+ for (const bool dma : {false,true}) {
+  const json mode={{"geometry",{1280,720}},{"rate",dma?json{120,1}:json{60000,1001}},{"transport",dma?"dma-buf":"shm"},
+                   {"spa_video_format",8},{"modifier",dma?json(0u):json(nullptr)},{"planes",1}};
+  const json fixture={{"screen_source",mode},{"crop",{7,9,30,20}}};
+  rt::compare_screen_admission(fixture,fixture,nullptr);
+  rt::compare_screen_admission(fixture,fixture,&fixture);
+  for (const bool baseline_role : {false,true}) {
+   json disputed=fixture;
+   const auto admit=[&]{rt::compare_screen_admission(baseline_role?disputed:fixture,baseline_role?fixture:disputed,&fixture);};
+   disputed.erase("screen_source");
+   rejected(2,admit);
+   disputed=fixture;
+   disputed.at("screen_source").erase("planes");
+   rejected(2,admit);
+   disputed["screen_source"]["planes"]=0;
+   rejected(2,admit);
+   disputed["screen_source"]["planes"]=2;
+   rejected(3,admit);
+   rt::compare_screen_admission(disputed,disputed,nullptr);
+   rejected(3,[&]{rt::compare_screen_admission(disputed,disputed,&fixture);});
+   auto incomplete_reference=fixture;
+   incomplete_reference.at("screen_source").erase("modifier");
+   rejected(2,[&]{rt::compare_screen_admission(fixture,disputed,&incomplete_reference);});
+   disputed["screen_source"]["transport"]="unknown";
+   rejected(2,admit);
+  }
+  const auto used=dma?"screen_dma_d2d":"screen_shm_h2d", other=dma?"screen_shm_h2d":"screen_dma_d2d";
+  const json copies={{used,{{"bytes",5400},{"rectangles",3},{"mean_active_bytes_per_copy",1800}}},
+                     {other,{{"bytes",0},{"rectangles",0},{"mean_active_bytes_per_copy",nullptr}}}};
+  const json window={{"screen_source",{{"begin",mode},{"end",mode}}},{"native",{{"copies",copies}}}};
+  json historical=window;
+  historical["native"]=nullptr;
+  for (const auto stage : {Stage::Preview,Stage::Analysis,Stage::Held}) {
+   const auto family=rt::compare_screen_window(stage,fixture,historical,window);
+   require(family && *family==used && historical.at("native").is_null(),"selected physical family and unavailable historical metrics",__LINE__);
+  }
+  rejected(1,[&]{rt::compare_screen_window(Stage::Analysis,fixture,historical,historical);});
+  rejected(2,[&]{rt::compare_screen_window(Stage::Preview,fixture,historical,historical);});
+  require(!rt::compare_screen_window(Stage::AnalysisControl,fixture,historical,historical),"active control requires mode without native copies",__LINE__);
+  auto idle=historical;
+  idle["screen_source"]={{"begin",nullptr},{"end",nullptr}};
+  require(!rt::compare_screen_window(Stage::Static,fixture,idle,idle),"idle permits two absent modes",__LINE__);
+  for (const auto boundary : {"begin","end"}) {
+   for (const bool first_role : {false,true}) {
+    auto changed=window;
+    const auto compare=[&] { rt::compare_screen_window(Stage::Analysis,fixture,first_role?changed:window,first_role?window:changed); };
+    changed.at("screen_source")[boundary]=nullptr;
+    rejected(2,compare);
+    changed.at("screen_source")[boundary]=mode;
+    changed.at("screen_source").at(boundary).erase("modifier");
+    rejected(2,compare);
+    changed.at("screen_source")[boundary]=mode;
+    changed.at("screen_source").at(boundary)["planes"]=2;
+    rejected(3,compare);
+   }
+  }
+  auto changed=window;
+  const auto compare_analysis=[&] {rt::compare_screen_window(Stage::Analysis,fixture,historical,changed);};
+  changed.at("native").at("copies").at(other)["rectangles"]=1;
+  rejected(3,compare_analysis);
+  changed=window;
+  changed.at("native").at("copies").at(used)["bytes"]=0;
+  rejected(2,compare_analysis);
+  changed=window;
+  changed.at("native").at("copies").at(used)["rectangles"]=0;
+  rejected(2,compare_analysis);
+  changed=window;
+  changed.at("native").at("copies").at(used)["bytes"]=5401;
+  rejected(3,compare_analysis);
+  changed=window;
+  changed.at("native").at("copies").at(used)["mean_active_bytes_per_copy"]=1801;
+  rejected(3,compare_analysis);
+  require(rt::compare_screen_window(Stage::Preview,fixture,historical,changed).has_value(),
+          "preview checks the transfer without applying the analysis crop",__LINE__);
+ }
  const auto reject_live_policy=[&](int status,const auto& edit) {
   auto pair=runs(1);
   for(auto& run:pair)

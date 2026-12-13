@@ -162,6 +162,7 @@ if(BUILD_RFDETR_NATIVE)
         tests/wayland/artifact_cursor.h
         tests/wayland/audit_facts.h
         tests/wayland/surface_audit.h
+        tests/wayland/performance_workload.h
         tests/wayland/performance_audit.h tests/wayland/screen_audit.h
         tests/wayland/pixel_audit.h
         tests/wayland/native_audit.h
