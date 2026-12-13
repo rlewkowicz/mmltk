@@ -1,5 +1,6 @@
 #include "src/backend/media/live/live_sample_collector.h"
 #include "src/backend/media/live/live_display_timing.h"
+#include "src/backend/media/live/live_analysis_measurement.h"
 #include "src/backend/media/live/live_performance_window.h"
 #include "src/common/system/time_utils.h"
 #include "src/common/types/generation.h"
@@ -1476,22 +1477,24 @@ private:
       preview_.reset();
       publication->pixels = std::move(pixels);
       committed_ = std::move(publication);
-      const auto* completion = selected ? nullptr : ProducerCompletion(*committed_, facts);
+      const bool observe_held = selected && live::performance::AnalysisMeasurement::configured() &&
+                                state_.admitted_model && state_.admitted_model->generation == output->model_generation;
+      const auto* completion = !selected || observe_held ? ProducerCompletion(*committed_, facts) : nullptr;
       if (completion) {
        const auto source_sequence = completion->capture_frame().sequence;
-       if (source_sequence > producer_watermark_) {
+       if (!selected && source_sequence > producer_watermark_) {
         producer_watermark_ = source_sequence;
         producer_.add(completion->produced_ns(), common::system::steady_clock_now_ns());
         producer_.merge_producer(state_.performance);
         committed_performance = &event_performance;
        }
-       if (completion->detector().valid()) detector_end = completion->detector().end_ns;
+       if (completion->detector().valid() && (!selected || completion->arrival() == output->arrival)) detector_end = completion->detector().end_ns;
       }
       if (pin) InstallHeld(!held);
      } else {
       preview_.emplace(std::move(pixels), std::move(*metadata));
      }
-     receiver_timing_.committed({output->arrival, frame.revision, product_ns, output->model_generation, output->produced_ns}, detector_end);
+     receiver_timing_.committed({output->arrival, frame.revision, product_ns, output->model_generation, output->produced_ns}, detector_end, !selected);
      receiver_timing_.merge(state_.performance);
      event_performance = state_.performance;
     };

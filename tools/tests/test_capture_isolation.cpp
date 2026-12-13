@@ -898,7 +898,7 @@ void comparison_evidence() {
        {"selected",300},{"operation",rt::selection_role(candidate)},{"ordered",candidate?300:27300},{"key_bytes",candidate?218400:0},
        {"eager_key_bytes",candidate?218400:0},{"captured_key_bytes",0}});
    auto& joined=a["matched_provider_commits"];
-   joined={{"overflow",false},{"observed_commits",25},{"unmatched",1},{"ambiguous",0}};
+   joined={{"scope","distinct_forward"},{"overflow",false},{"observed_commits",25},{"matched",24},{"unmatched",1},{"ambiguous",0}};
    for (auto prefix:{std::string{},std::string{"estimated_"}}) {
     for (auto suffix:{"arrival_to_analyzed_commit","source_timestamp_to_analyzed_commit"}) {
      a[prefix+suffix]={{"count",prefix.empty()?25:0},{"overflow",false}};
@@ -906,7 +906,7 @@ void comparison_evidence() {
      if (prefix.empty()) joined[prefix+suffix]["p50_ns"]=154;
     }
    }
-   return json{{"analysis",a},{"presented_analyzed_products",25},{"estimated_analyzed_products",0}};
+   return json{{"analysis",a},{"presented_analyzed_products",12},{"estimated_analyzed_products",1}};
   };
   const auto stable=role(false), bounded=role(true);
   const auto admit=[&](const json& source,bool candidate){return rt::selection_treatment(source,fixture,browser(candidate),count,candidate);};
@@ -954,12 +954,71 @@ void comparison_evidence() {
   change=bounded; change["analysis"]["matched_provider_commits"]["ambiguous"]=1; rejected(2,[&]{admit(change,true);});
   change=bounded; change["analysis"]["matched_provider_commits"]["overflow"]=true; rejected(2,[&]{admit(change,true);});
   change=bounded; change["analysis"]["arrival_to_analyzed_commit"]["count"]=24; rejected(2,[&]{admit(change,true);});
+  change=bounded; change["analysis"]["matched_provider_commits"]["source_timestamp_to_analyzed_commit"]["count"]=23;
+  rejected(2,[&]{admit(change,true);}); // Every raw arrival has a source, so every matched arrival must too.
   change=bounded; change["analysis"]["missing_source"]=25;
   change["analysis"]["source_timestamp_to_analyzed_commit"]["count"]=0;
   change["analysis"]["matched_provider_commits"]["source_timestamp_to_analyzed_commit"]={{"count",0}};
   require(admit(change,true)==admit(bounded,true),"missing source timestamp preserves arrival evidence",__LINE__);
   const auto available=rt::analyzed_ages(change);
   require(available.at("source_timestamp_to_analyzed_commit").is_null() && available.at("arrival_to_analyzed_commit").at("count")==24,"each origin independently available",__LINE__);
+  change["analysis"]["missing_source"]=10;
+  change["analysis"]["invalid_source"]=15;
+  require(admit(change,true)==admit(bounded,true),"invalid source clocks retain independent arrival coverage",__LINE__);
+  change["analysis"]["invalid_source"]=14; rejected(2,[&]{admit(change,true);});
+  change=bounded; change["analysis"]["matched_provider_commits"]["matched"]=23; rejected(2,[&]{admit(change,true);});
+  change=bounded; change["analysis"]["provider_frames"]=23; rejected(2,[&]{admit(change,true);});
+  const auto unavailable_inventory = [&](const json& report) {
+   rejected(2,[&]{admit(report,true);});
+   const auto ages = rt::analyzed_ages(report);
+   const auto& evidence = report.at("analysis");
+   const auto& coverage = ages.at("coverage");
+   require(coverage.at("provider_frames") == evidence.at("provider_frames") &&
+           coverage.at("observed_commits") == evidence.at("matched_provider_commits").at("observed_commits") &&
+           ages.at("arrival_to_analyzed_commit").is_null() && ages.at("source_timestamp_to_analyzed_commit").is_null(),
+           "contradictory inventory preserves counts without matched ages",__LINE__);
+  };
+  for (const bool providers : {false,true}) {
+   change=bounded;
+   auto& analysis = change["analysis"];
+   for (unsigned total : {2048U,2049U}) {
+    if (providers) analysis["provider_frames"] = total;
+    else {
+     analysis["arrival_to_analyzed_commit"]["count"] = total;
+     analysis["source_timestamp_to_analyzed_commit"]["count"] = total;
+     analysis["matched_provider_commits"]["observed_commits"] = total;
+     analysis["matched_provider_commits"]["unmatched"] = total - 24;
+    }
+    if (total == 2048) {
+     require(admit(change,true)==admit(bounded,true) && rt::analyzed_ages(change).at("arrival_to_analyzed_commit").at("count")==24,
+             "exact analysis inventory capacity remains available",__LINE__);
+    } else unavailable_inventory(change);
+   }
+  }
+  change=bounded;
+  change["analysis"]["matched_provider_commits"]["observed_commits_at_least"]=2049;
+  unavailable_inventory(change);
+  require(rt::analyzed_ages(change).at("coverage").at("observed_commits_at_least")==2049,"retain contradictory lower bound",__LINE__);
+  change=bounded; change["presented_analyzed_products"]="12"; rejected(2,[&]{admit(change,true);});
+  change=bounded;
+  auto& legacy=change["analysis"]["matched_provider_commits"];
+  legacy.erase("scope"); legacy.erase("matched");
+  const auto prior=rt::analyzed_ages(change);
+  require(prior.at("coverage").at("scope")=="first_source" && prior.at("arrival_to_analyzed_commit").at("count")==24,
+          "saved first-source reports preserve historical endpoints",__LINE__);
+  rejected(2,[&]{admit(change,true);});
+  legacy["scope"]="first_source"; rejected(2,[&]{admit(change,true);});
+  legacy["scope"]="unknown"; rejected(2,[&]{admit(change,true);});
+  require(rt::analyzed_ages(change).at("arrival_to_analyzed_commit").is_null(),"unrecognized coverage is unavailable",__LINE__);
+  change=bounded;
+  auto& mixed=change["analysis"];
+  for (const std::string origin : {"arrival_to_analyzed_commit","source_timestamp_to_analyzed_commit"}) {
+   mixed[origin]["count"]=22;
+   mixed["estimated_"+origin]["count"]=3;
+   mixed["matched_provider_commits"][origin]["count"]=21;
+   mixed["matched_provider_commits"]["estimated_"+origin]={{"count",3},{"p50_ns",90}};
+  }
+  require(admit(change,true)==admit(bounded,true),"confirmed and estimated distinct ages coexist independently of v2",__LINE__);
   const auto historical=rt::analyzed_ages(nullptr);
   require(historical.size()==5 && std::ranges::all_of(historical,[](const auto& sample){return sample.is_null();}),"explicit historical endpoint absence",__LINE__);
  }

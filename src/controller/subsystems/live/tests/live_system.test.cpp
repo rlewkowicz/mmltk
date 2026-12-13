@@ -19,6 +19,7 @@
 #include "src/controller/subsystems/live/live_receiver_copy.h"
 #include "src/backend/media/live/tests/support/live_analysis_fixture.h"
 #include "src/backend/media/live/tests/support/live_capture_fixture.h"
+#include "src/backend/media/live/tests/support/live_measurement_fixture.h"
 #include "src/controller/presentation/visual_runtime_owner.h"
 #include "src/test_support/async_test_utils.hpp"
 #include "src/frameworks/gpu/tests/fake_image_backend.h"
@@ -2790,6 +2791,19 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
 }
 TEST_CASE("Native Live follows distinct camera detections while a consumer retains the preceding receiver pixels", "[controller][live][cuda]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ bool measure_held = false;
+ bool ran_child = false;
+ SECTION("The first displayed held revision retains the originating detector end") {
+  if (!media::test_support::in_measurement_child()) {
+   const auto child = media::test_support::run_measurement_child("Native Live follows distinct camera detections*",
+     "The first displayed held revision retains the originating detector end");
+   INFO(child.output_text);
+   REQUIRE(child.exit_code == 0);
+   ran_child = true;
+  } else measure_held = true;
+ }
+ SECTION("Following images under receiver pressure") {}
+ if (ran_child) return;
  REQUIRE(cudaSetDevice(0) == cudaSuccess);
  namespace rfdetr = backend::models::rfdetr;
  testsupport::ScopedTempDir directory("live-native-following");
@@ -2804,7 +2818,7 @@ TEST_CASE("Native Live follows distinct camera detections while a consumer retai
  chosen.enable_model = true;
  chosen.model_source = contracts::ModelSelectionSource::Custom;
  chosen.model_input = contracts::ModelArtifactInputKind::Onnx;
- chosen.engine = GENERATE(rfdetr::InferenceArtifactKind::Onnx, rfdetr::InferenceArtifactKind::TensorRt);
+ chosen.engine = measure_held ? rfdetr::InferenceArtifactKind::Onnx : GENERATE(rfdetr::InferenceArtifactKind::Onnx, rfdetr::InferenceArtifactKind::TensorRt);
  CAPTURE(static_cast<unsigned>(chosen.engine));
  chosen.request.onnx_path = directory.path() / "following.onnx";
  chosen.request.resolution = 8;
@@ -2857,6 +2871,55 @@ TEST_CASE("Native Live follows distinct camera detections while a consumer retai
  }, 60s));
  REQUIRE(live.CancelCropEdit().crop_pending);
  REQUIRE(observed.events.Wait([&] { return live.snapshot().performance.producer_samples == 1; }, 30s));
+ if (measure_held) {
+  const auto original = live.snapshot();
+  auto read = live.ReadAnalysis(original.frame);
+  REQUIRE(read.valid());
+  const auto completion = read.analysis().completion();
+  REQUIRE(completion);
+  REQUIRE(completion->detector().valid());
+  REQUIRE(original.performance.timing.source_session == completion->arrival().session);
+  const auto hold = live.Hold({original.frame});
+  REQUIRE(hold.held_frame == original.frame);
+  const auto request = live.PreviewAssist({original.frame, hold.policy_revision, {media::LiveAssistView::Combined, {}, .6F}});
+  REQUIRE(observed.events.Wait([&] {
+   const auto replacement = live.snapshot();
+   const auto metadata = live.ImageSnapshot(replacement.frame);
+   return replacement.frame != original.frame && metadata && metadata->view == request.view;
+  }, 30s));
+  const auto replacement = live.snapshot();
+  auto composed = live.ReadAnalysis(replacement.frame);
+  REQUIRE(composed.valid());
+  REQUIRE(composed.analysis().completion() == completion);
+  const auto stamp = common::system::steady_clock_now_ns();
+  const auto presented = [&](std::uint64_t peer) {
+   live.ObservePresentation({completion->arrival().session, replacement.frame.revision, stamp, media::LivePresentationStatus::Presented, peer, 7, stamp, stamp, 1});
+  };
+  const auto* analysis = media::performance::AnalysisMeasurement::configured();
+  const auto* base = media::performance::LiveMeasurement::configured();
+  REQUIRE(analysis);
+  REQUIRE(base);
+  const auto& window = analysis->windows.front();
+  presented(2);
+  REQUIRE(window.commit_count == 0);
+  presented(1);
+  presented(1);
+  REQUIRE(window.commit_count == 1);
+  const auto& physical = window.commits.front();
+  CHECK(physical.frame.arrival == completion->arrival());
+  CHECK(physical.frame.model == completion->generation());
+  CHECK(physical.frame.detector_end == completion->detector().end_ns);
+  CHECK(physical.produced == completion->produced_ns());
+  CHECK(physical.stamp == stamp);
+  CHECK(physical.valid());
+  CHECK_FALSE(physical.estimated);
+  CHECK(base->windows[0].counters[media::performance::CounterMetric::presented_analyzed_products] == 0);
+  CHECK(live.snapshot().performance.producer_samples == original.performance.producer_samples);
+  CHECK(live.snapshot().performance.timing.display_frames_behind.has_value());
+  CHECK(live.snapshot().held_frame == replacement.frame);
+  stop_and_wait(live, observed.events);
+  return;
+ }
  const auto pixels = [&](const LiveAnalysisRead& read) {
   std::array<std::array<std::uint8_t, extent.width * extent.height * 4>, 2> result;
   for (std::size_t i = 0; i < result.size(); ++i) {

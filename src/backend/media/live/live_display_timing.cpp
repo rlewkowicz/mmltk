@@ -17,7 +17,7 @@ bool DisplayTiming::retire_peer(std::uint64_t now) noexcept {
  status_ = LivePresentationStatus::Waiting;
  return changed;
 }
-void DisplayTiming::committed(Product product, std::uint64_t detector_end) noexcept {
+void DisplayTiming::committed(Product product, std::uint64_t detector_end, bool following) noexcept {
  auto& commit = products_[product.revision % products_.size()];
  commit = {};
  const auto arrival = product.arrival;
@@ -31,7 +31,7 @@ void DisplayTiming::committed(Product product, std::uint64_t detector_end) noexc
  }
  if (source.arrival != arrival) return;
  commit = {product, generation_, detector_end};
- if (source.post_generation == generation_ || detector_end < arrival.monotonic_ns || detector_end > product.product_ns) return;
+ if (!following || source.post_generation == generation_ || detector_end < arrival.monotonic_ns || detector_end > product.product_ns) return;
  source.post_generation = generation_;
  post_.observe(detector_end, product.product_ns, product.product_ns);
  commit.pending_model_proof = product.model_generation != 0;
@@ -92,17 +92,29 @@ bool DisplayTiming::presented(const LiveTiming& timing, const LivePresentationFe
  }
  const bool estimated = status == LivePresentationStatus::Estimated;
  const bool current_generation = commit.generation == generation_;
- bool sampled = false;
- if (current_generation && source.screen.generation != generation_) {
+ const bool first_screen = current_generation && source.screen.generation != generation_;
+ const bool analyzed = product.model_generation && commit.detector_end;
+ if (current_generation && (first_screen || commit.pending_model_proof || analyzed)) {
   if (auto* probe = LiveMeasurement::configured()) {
    if (auto* window = probe->at(feedback.monotonic_ns)) {
-    window->durations[estimated ? DurationMetric::estimated_arrival_to_visible_commit : DurationMetric::arrival_to_visible_commit].add(feedback.monotonic_ns - product.arrival.monotonic_ns);
-    if (product.produced_ns && product.produced_ns <= product.product_ns)
-     window->durations[estimated ? DurationMetric::estimated_source_timestamp_to_visible_commit : DurationMetric::source_timestamp_to_visible_commit].add(feedback.monotonic_ns - product.produced_ns);
-    else if (!product.produced_ns) ++window->counters[CounterMetric::missing_display_source];
-    else ++window->counters[CounterMetric::invalid_display_clocks];
+    if (first_screen) {
+     window->durations[estimated ? DurationMetric::estimated_arrival_to_visible_commit : DurationMetric::arrival_to_visible_commit].add(feedback.monotonic_ns - product.arrival.monotonic_ns);
+     if (product.produced_ns && product.produced_ns <= product.product_ns)
+      window->durations[estimated ? DurationMetric::estimated_source_timestamp_to_visible_commit : DurationMetric::source_timestamp_to_visible_commit].add(feedback.monotonic_ns - product.produced_ns);
+     else if (!product.produced_ns) ++window->counters[CounterMetric::missing_display_source];
+     else ++window->counters[CounterMetric::invalid_display_clocks];
+    }
+    if (commit.pending_model_proof)
+     ++window->counters[estimated ? CounterMetric::estimated_analyzed_products : CounterMetric::presented_analyzed_products];
+    if (analyzed) {
+     if (auto* analysis = AnalysisMeasurement::at(window))
+      analysis->presented({product.arrival, product.model_generation, commit.detector_end}, product.produced_ns, product.product_ns, feedback.monotonic_ns, estimated);
+    }
    }
   }
+ }
+ bool sampled = false;
+ if (first_screen) {
   source.screen = {
    generation_, static_cast<double>(feedback.monotonic_ns - product.product_ns) / 1'000'000.0, static_cast<double>(feedback.monotonic_ns - product.arrival.monotonic_ns) / 1'000'000.0, estimated
   };
@@ -111,13 +123,6 @@ bool DisplayTiming::presented(const LiveTiming& timing, const LivePresentationFe
   sampled = true;
  }
  if (current_generation && commit.pending_model_proof) {
-  if (auto* probe = LiveMeasurement::configured()) {
-   if (auto* window = probe->at(feedback.monotonic_ns)) {
-    ++window->counters[estimated ? CounterMetric::estimated_analyzed_products : CounterMetric::presented_analyzed_products];
-    if (auto* analysis = AnalysisMeasurement::at(window))
-     analysis->presented({product.arrival,product.model_generation,commit.detector_end},product.produced_ns,product.product_ns,feedback.monotonic_ns,estimated);
-   }
-  }
   const auto epoch = now / kTimingPeriodNs;
   analyzed_windows_[epoch % analyzed_windows_.size()] = {epoch, product.model_generation};
   commit.pending_model_proof = false;

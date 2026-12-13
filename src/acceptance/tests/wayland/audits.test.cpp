@@ -169,6 +169,7 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
   timing.close();
  }
  using Analysis=backend::media::live::performance::AnalysisMeasurement;
+ const auto coverage = measured ? GENERATE(0U, 1U, 9U) : 0U;
  const auto analysis_path=path.string()+".analysis";
  REQUIRE(std::filesystem::file_size(analysis_path) == 2801168);
  static_assert(sizeof(Analysis::Crop) == 344 && alignof(Analysis::Crop) == 8);
@@ -186,13 +187,46 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
   window.observe(treatment,{7,3,70},88,95,true);
   window.observe(treatment,{7,4,200},207,209,true);
   window.observe(treatment,{7,4,200},207,210,true); // Same detector end is ambiguous.
-  window.presented({{7,2,150},3,154},140,160,190,true);
-  window.presented({{7,1,100},3,111},90,120,135,false); // Delayed feedback for first execution.
-  window.presented({{7,1,100},3,131},0,140,149,true);
-  window.presented({{7,3,70},3,80},65,85,99,false); // Only a different later forward was measured.
-  window.presented({{7,3,70},3,88},65,92,98,false); // Matching forward settled after publication.
-  window.presented({{7,4,200},3,207},199,215,216,false);
+  using Commit = Analysis::Window::Commit;
+  const std::array rows{
+   Commit{{{7,2,150},3,154},140,160,190,true},
+   Commit{{{7,1,100},3,111},90,120,135,false},
+   Commit{{{7,1,100},3,131},0,140,149,true},
+   Commit{{{7,3,70},3,80},65,85,99,false}, // Only a different later forward was measured.
+   Commit{{{7,3,70},3,88},65,92,98,false}, // Matching forward settled after publication.
+   Commit{{{7,4,200},3,207},199,215,216,false}};
+  if (coverage == 1) {
+   window.presented(rows[0].frame, 0, 165, 205, false); // A later confirmation arrives before the physical first estimate.
+   window.presented(rows[4].frame, 65, 101, 104, true); // This joinable redraw cannot replace the first unjoinable display.
+   for (auto row : rows) {
+    if (row.frame == rows.back().frame) row.produced = 217;
+    window.presented(row.frame, row.produced, row.product, row.stamp, row.estimated);
+    window.presented(row.frame, row.produced, row.product, row.stamp, row.estimated);
+   }
+  } else {
+   std::ranges::copy(rows, window.commits.begin());
+   window.commit_count = rows.size();
+   window.missing_source = 1;
+  }
   sidecar.seekp(offsetof(Analysis,windows)); sidecar.write(reinterpret_cast<const char*>(&window),sizeof(window));
+  write(sidecar, 9, static_cast<std::uint8_t>(coverage));
+  if (coverage == 0) {
+   // Original producer bytes: the duration count and its payload in each of the four fixed slots.
+   const auto historical_samples = [&](unsigned slot, const auto& samples) {
+    const auto offset = 16 + slot * 16392;
+    write(sidecar, offset, static_cast<std::uint32_t>(samples.size()));
+    write(sidecar, offset + 8, samples);
+   };
+   historical_samples(0, std::array<std::uint64_t,4>{35,29,28,16});
+   historical_samples(1, std::array<std::uint64_t,2>{40,49});
+   historical_samples(2, std::array<std::uint64_t,4>{45,34,33,17});
+   historical_samples(3, std::array<std::uint64_t,1>{50});
+  }
+  for (std::uint32_t slot : {4U, 5U}) {
+   const auto offset = 16 + slot * 16392;
+   write(sidecar, offset, std::uint32_t{1});
+   write(sidecar, offset + 8, std::uint64_t{20 + slot});
+  }
   // Write an original analysis crop at the physical mapping, window, and treatment offsets.
   constexpr std::streamoff crop = 16 + 344480 + 88;
   write(sidecar, crop, std::array<std::uint32_t, 4>{5, 8, 320, 192});
@@ -223,21 +257,46 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
    {"masks", true}, {"keypoints", false}, {"proposals", true}, {"admitted_masks", false}, {"admitted_keypoints", true}, {"measure_detector", true},
    {"artifact_sha256", std::string(64, 'a')}, {"descriptor_sha256", nullptr}, {"companion_sha256", std::string(64, 'c')}};
   CHECK(a.at("crops") == Json::array({expected_crop}));
-  CHECK(a.at("arrival_to_analyzed_commit").at("count")==4);
-  CHECK(a.at("missing_source")==1);
+  CHECK(a.at("readback_submission").at("p50_ns") == 24);
+  CHECK(a.at("readback_physical_settlement").at("p50_ns") == 25);
   const auto& joined=a.at("matched_provider_commits");
-  CHECK(joined.at("observed_commits")==6); CHECK(joined.at("unmatched")==2); CHECK(joined.at("ambiguous")==1);
-  CHECK(joined.at("estimated_arrival_to_analyzed_commit").at("count")==2);
-  CHECK(joined.at("estimated_source_timestamp_to_analyzed_commit").at("count")==1);
-  CHECK(joined.at("arrival_to_analyzed_commit").at("p50_ns")==35);
-  CHECK(joined.at("estimated_source_timestamp_to_analyzed_commit").at("p50_ns")==50);
-  std::fstream overflow(analysis_path,std::ios::in|std::ios::out|std::ios::binary);
-  overflow.exceptions(std::ios::badbit|std::ios::failbit);
-  const std::uint64_t excess=Analysis::Window::capacity+1;
-  overflow.seekp(offsetof(Analysis,windows)+offsetof(Analysis::Window,provider_frames));
-  overflow.write(reinterpret_cast<const char*>(&excess),sizeof(excess)); overflow.close();
-  const auto clipped=audit.report(500).at(0).at("native").at("analysis").at("matched_provider_commits");
-  CHECK(clipped.at("overflow")==true); CHECK_FALSE(clipped.contains("arrival_to_analyzed_commit"));
+  if (coverage == 9) {
+   CHECK(joined.at("scope").is_null());
+   CHECK(a.at("arrival_to_analyzed_commit").is_null());
+   CHECK_FALSE(joined.contains("arrival_to_analyzed_commit"));
+  } else {
+   CHECK(joined.at("scope") == (coverage ? "distinct_forward" : "first_source"));
+   CHECK(joined.at("matched") == 3);
+   CHECK(a.at("arrival_to_analyzed_commit").at("count")==4);
+   CHECK(a.at("estimated_arrival_to_analyzed_commit").at("count")==2);
+   CHECK(a.at("source_timestamp_to_analyzed_commit").at("count") == (coverage ? 3 : 4));
+   CHECK(a.at("invalid_source") == (coverage ? 1 : 0));
+   CHECK(a.at("missing_source")==1);
+   CHECK(joined.at("observed_commits")==6); CHECK(joined.at("unmatched")==2); CHECK(joined.at("ambiguous")==1);
+   CHECK(joined.at("estimated_arrival_to_analyzed_commit").at("count")==2);
+   CHECK(joined.at("estimated_source_timestamp_to_analyzed_commit").at("count")==1);
+   CHECK(joined.at("arrival_to_analyzed_commit").at("p50_ns")==35);
+   CHECK(joined.at("estimated_source_timestamp_to_analyzed_commit").at("p50_ns")==50);
+   std::fstream overflow(analysis_path,std::ios::in|std::ios::out|std::ios::binary);
+   overflow.exceptions(std::ios::badbit|std::ios::failbit);
+   const std::uint64_t excess=Analysis::Window::capacity+1;
+   overflow.seekp(offsetof(Analysis,windows)+offsetof(Analysis::Window,provider_frames));
+   overflow.write(reinterpret_cast<const char*>(&excess),sizeof(excess)); overflow.close();
+   const auto clipped=audit.report(500).at(0).at("native").at("analysis").at("matched_provider_commits");
+   CHECK(clipped.at("overflow")==true); CHECK_FALSE(clipped.contains("arrival_to_analyzed_commit"));
+   CHECK(audit.report(500).at(0).at("native").at("analysis").at("arrival_to_analyzed_commit").at("count") == 4);
+   if (coverage == 1) {
+    std::fstream display_full(analysis_path,std::ios::in|std::ios::out|std::ios::binary);
+    display_full.exceptions(std::ios::badbit|std::ios::failbit);
+    write(display_full, offsetof(Analysis,windows)+offsetof(Analysis::Window,provider_frames), std::uint64_t{6});
+    write(display_full, offsetof(Analysis,windows)+offsetof(Analysis::Window,commit_count), excess);
+    display_full.close();
+    const auto incomplete = audit.report(500).at(0).at("native").at("analysis");
+    CHECK(incomplete.at("arrival_to_analyzed_commit").is_null());
+    CHECK(incomplete.at("matched_provider_commits").at("observed_commits").is_null());
+    CHECK(incomplete.at("matched_provider_commits").at("observed_commits_at_least")==excess);
+   }
+  }
  }
  CHECK(native.at("v4l2_dequeue_to_exact_ingress_acquisition").at("count")==0);
  if (measured) {

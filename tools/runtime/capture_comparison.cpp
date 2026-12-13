@@ -1,6 +1,7 @@
 module;
 #include "src/acceptance/tests/wayland/performance_workload.h"
 #include "src/backend/media/capture/capture_transport.h"
+#include "src/backend/media/live/analysis_duration.h"
 #include "src/backend/ml/runtime/analysis_ranking.h"
 #include "src/backend/models/rfdetr/contract/postprocess_selection.h"
 #include "src/common/system/capture_worker_role.h"
@@ -12,6 +13,7 @@ import mmltk.tools.cpp_support;
 namespace mmltk::tools::capture_rt {
 namespace {
 namespace runtime = backend::ml::runtime;
+namespace perf = backend::media::live::performance;
 // The wire keys come from the receipt. The wrapper reports each group in its established failure order.
 template <class Value, std::meta::info Last = ^^void>
 consteval auto ranking_check_keys() {
@@ -42,6 +44,14 @@ bool region(const json& values,const json& extent) {
 bool digest(const json& value) {
  return value.is_string() && value.get_ref<const std::string&>().size()==64 &&
         std::ranges::all_of(value.get_ref<const std::string&>(),[](char c){return (c>='0' && c<='9') || (c>='a' && c<='f');});
+}
+bool exact_analysis_inventory(const json& analysis, const json& joined) {
+ const auto bounded = [](const json& record, const char* key) {
+  const auto count = record.find(key);
+  return count != record.end() && positive_integer(*count) && *count <= perf::analysis_inventory_capacity;
+ };
+ return joined.contains("overflow") && joined.at("overflow") == false && !joined.contains("observed_commits_at_least") &&
+        bounded(analysis, "provider_frames") && bounded(joined, "observed_commits");
 }
 void normalize(const json& changes,const json& before,json& applied) {
  if(changes.is_null()) return;
@@ -90,16 +100,21 @@ export json analyzed_ages(const json& native) {
  if (found!=native.end() && found->is_object() && found->contains("matched_provider_commits")) {
   const auto& candidate=found->at("matched_provider_commits");
   if (candidate.is_object()) {
-   for (auto key:{"overflow","observed_commits","unmatched","ambiguous"})
+   coverage["scope"] = candidate.contains("scope") ? candidate.at("scope") : json(frameworks::reflection::enum_name(perf::AnalysisCoverage::first_source));
+   for (auto key:{"overflow","observed_commits","observed_commits_at_least","matched","unmatched","ambiguous"})
     if (candidate.contains(key)) coverage[key]=candidate.at(key);
    for (auto key:{"provider_frames","incomplete_frames","missing_source","invalid_source"})
     if (found->contains(key)) coverage[key]=found->at(key);
-   if (candidate.contains("overflow") && candidate.at("overflow")==false) joined=&candidate;
+   const auto& scope = coverage.at("scope");
+   if (scope == frameworks::reflection::enum_name(perf::AnalysisCoverage::first_source)) {
+    if (candidate.contains("overflow") && candidate.at("overflow")==false) joined=&candidate;
+   } else if (scope == frameworks::reflection::enum_name(perf::AnalysisCoverage::distinct_forward) &&
+              exact_analysis_inventory(*found, candidate)) joined=&candidate;
   }
  }
- for (const auto prefix:{"","estimated_"}) {
-  for (const auto suffix:{"arrival_to_analyzed_commit","source_timestamp_to_analyzed_commit"}) {
-   const auto name=std::string(prefix)+suffix;
+ for (const auto quality : perf::analyzed_endpoints) {
+  for (const auto metric : {quality.arrival, quality.source}) {
+   const auto name = metric.name;
    auto& endpoint=available[name];
    if (!joined || !joined->contains(name)) continue;
    const auto& sample=joined->at(name);
@@ -184,19 +199,31 @@ export json selection_treatment(const json& native,const json& fixture,const jso
   normalized.push_back(std::move(crop));
  }
  const auto& joined=a.at("matched_provider_commits");
- observed(joined.at("overflow")==false && natural(joined.at("unmatched")) && natural(joined.at("ambiguous")) && positive_integer(joined.at("observed_commits")) &&
-          joined.at("ambiguous")==0 && joined.at("unmatched")<joined.at("observed_commits"),"unique matched analyzed commits unavailable");
- std::uint64_t committed{}, matched{};
+ observed(joined.at("scope") == frameworks::reflection::enum_name(perf::AnalysisCoverage::distinct_forward) &&
+          exact_analysis_inventory(a, joined) && positive_integer(joined.at("matched")) &&
+          natural(joined.at("unmatched")) && natural(joined.at("ambiguous")) && joined.at("ambiguous")==0, "unique matched analyzed commits unavailable");
+ std::uint64_t committed{}, matched{}, with_source{};
  for (bool estimated : {false,true}) {
-  const auto prefix=std::string(estimated ? "estimated_" : "");
-  const auto arrival=prefix+"arrival_to_analyzed_commit", source=prefix+"source_timestamp_to_analyzed_commit";
-  for (const auto& name:{arrival,source}) observed(a.at(name).at("overflow")==false && natural(a.at(name).at("count")) && natural(joined.at(name).at("count")),"analyzed-commit counts unavailable");
-  const auto& total=native.at(estimated ? "estimated_analyzed_products" : "presented_analyzed_products");
-  observed(natural(total) && total<=UINT32_MAX && total==a.at(arrival).at("count") && a.at(source).at("count")<=total && joined.at(source).at("count")<=joined.at(arrival).at("count") &&
-           joined.at(source).at("count")<=a.at(source).at("count") && joined.at(arrival).at("count")<=total,"analyzed-commit counts disagree");
-  committed+=total.get<std::uint64_t>(); matched+=joined.at(arrival).at("count").get<std::uint64_t>();
+  const auto quality = perf::analyzed_endpoints[estimated];
+  const auto arrival=quality.arrival.name, source=quality.source.name;
+  for (const auto name : {arrival,source})
+   observed(a.at(name).at("overflow")==false && natural(a.at(name).at("count")) && a.at(name).at("count")<=UINT32_MAX &&
+            natural(joined.at(name).at("count")), "analyzed-commit counts unavailable");
+  const auto& first_source=native.at(estimated ? "estimated_analyzed_products" : "presented_analyzed_products");
+  const auto& all_arrivals=a.at(arrival).at("count");
+  observed(natural(first_source) && first_source<=UINT32_MAX && a.at(source).at("count")<=all_arrivals &&
+           joined.at(source).at("count")<=joined.at(arrival).at("count") && joined.at(source).at("count")<=a.at(source).at("count") &&
+           joined.at(arrival).at("count")<=all_arrivals, "analyzed-commit counts disagree");
+  const auto absent = all_arrivals.get<std::uint64_t>() - a.at(source).at("count").get<std::uint64_t>();
+  observed(joined.at(arrival).at("count").get<std::uint64_t>() - joined.at(source).at("count").get<std::uint64_t>() <= absent,
+           "matched analyzed commits exceed missing or invalid source clocks");
+  committed+=all_arrivals.get<std::uint64_t>();
+  with_source+=a.at(source).at("count").get<std::uint64_t>();
+  matched+=joined.at(arrival).at("count").get<std::uint64_t>();
  }
- observed(committed==joined.at("observed_commits") && matched==committed-joined.at("unmatched").get<std::uint64_t>(),"causal analyzed-commit coverage unavailable");
+ observed(committed==joined.at("observed_commits") && matched==joined.at("matched") && matched<=a.at("provider_frames") && committed-matched==joined.at("unmatched") &&
+          a.at("missing_source")<=committed-with_source && committed-with_source-a.at("missing_source").get<std::uint64_t>()==a.at("invalid_source"),
+          "causal analyzed-commit coverage unavailable");
  return {{"sampled",a.at("sampled")},{"source_extent",extent},{"crops",normalized}};
 } catch (const json::exception& error) { throw ToolError(std::string("missing or malformed selector evidence: ")+error.what(),2); }
 export void compare_capture_policies(const json& host,const json& original,json& candidate,const json& baseline_gpu,const json& candidate_gpu) {

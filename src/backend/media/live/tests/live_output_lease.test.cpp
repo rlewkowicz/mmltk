@@ -32,6 +32,7 @@
 #include "src/backend/media/live/detail/live_instance_drawing.h"
 #include "src/backend/media/live/detail/live_raw_frame_cache.h"
 #include "src/backend/media/live/tests/support/live_release_fault.h"
+#include "src/backend/media/live/tests/support/live_measurement_fixture.h"
 #include "src/backend/media/capture/tests/support/observed_screen.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
@@ -1270,12 +1271,14 @@ TEST_CASE("Settled RF-DETR treatment preserves transient changes and confirmed o
  w.presented({{4,1,10},8,14},5,20,29,false);
  w.presented({{4,2,15},8,20},0,25,32,true);
  w.presented({{4,3,20},9,25},36,35,41,false);
- CHECK(w.durations[D::arrival_to_analyzed_commit].count==2);
- CHECK(w.durations[D::source_timestamp_to_analyzed_commit].ns[0]==24);
- CHECK(w.durations[D::estimated_arrival_to_analyzed_commit].ns[0]==17);
- CHECK(w.durations[D::estimated_source_timestamp_to_analyzed_commit].count==0);
- CHECK(w.missing_source==1);
- CHECK(w.invalid_source==1);
+ performance::MetricValues<D,std::vector<std::uint64_t>> ages;
+ REQUIRE(w.commit_count == 3);
+ for (const auto& row : std::span(w.commits).first(w.commit_count))
+  row.visit_ages([&](D metric, auto age){ ages[metric].push_back(age); });
+ CHECK(ages[D::arrival_to_analyzed_commit] == std::vector<std::uint64_t>{19,21});
+ CHECK(ages[D::source_timestamp_to_analyzed_commit] == std::vector<std::uint64_t>{24});
+ CHECK(ages[D::estimated_arrival_to_analyzed_commit] == std::vector<std::uint64_t>{17});
+ CHECK(ages[D::estimated_source_timestamp_to_analyzed_commit].empty());
  CHECK(w.display_changes==1);
 }
 TEST_CASE("TTD backlog follows confirmed source identity through holds, drops, catch-up and replacement", "[live][telemetry]") {
@@ -1369,6 +1372,90 @@ TEST_CASE("TTD preserves delayed distinct sources, physical display order and su
   display.merge(facts);
   return changed;
  };
+ SECTION("Physical forwards retain their earliest displayed product") {
+  if (!test_support::in_measurement_child()) {
+   for (const bool enabled : {false,true}) {
+    const auto child = test_support::run_measurement_child("TTD preserves delayed distinct sources*", "Physical forwards retain their earliest displayed product", enabled);
+    INFO(child.output_text);
+    REQUIRE(child.exit_code == 0);
+   }
+  } else {
+   using Status = LivePresentationStatus;
+   using Counter = performance::CounterMetric;
+   const auto* path = std::getenv("MMLTK_LIVE_MEASUREMENT");
+   auto* probe = performance::LiveMeasurement::configured();
+   REQUIRE(bool(probe) == bool(path && *path));
+   auto* analysis = performance::AnalysisMeasurement::configured();
+   REQUIRE(bool(analysis) == bool(probe));
+   const capture::SourceArrival source{3,9,ms};
+   display.committed({source,1,3*ms});
+   REQUIRE(receive(1,1,4,Status::Presented)); // preview establishes the v2 first screen sample
+   display.committed({source,2,8*ms,4,ms},6*ms);
+   REQUIRE(receive(2,2,0,Status::Discarded));
+   display.committed({source,3,12*ms,4,0},6*ms,false); // selected recomposition, first actual presentation
+   REQUIRE(receive(3,3,25,Status::Estimated));
+   CHECK_FALSE(receive(3,4,27,Status::Estimated));
+   if (probe) probe->selected = 0; // delayed callbacks still belong to the published physical window
+   display.committed({source,4,13*ms,4,2*ms},6*ms,false);
+   CHECK_FALSE(receive(4,2,14,Status::Presented)); // earlier physical presentation replaces quality and clocks together
+   display.committed({source,5,30*ms,4,0},28*ms);
+   REQUIRE(receive(5,5,34,Status::Presented));
+   display.committed({source,6,42*ms,4,44*ms},40*ms);
+   CHECK_FALSE(receive(6,6,45,Status::Presented));
+   CHECK_FALSE(receive(6,7,44,Status::Estimated)); // same forward, earlier estimate behind the displayed image
+   display.committed({source,7,50*ms,4,ms},51*ms);
+   CHECK_FALSE(receive(7,8,56,Status::Presented));
+   CHECK(facts.timing.post.samples == 1);
+   CHECK(facts.timing.screen.samples == 1);
+   CHECK(facts.timing.displayed_model_generation == 0);
+   if (analysis) {
+    const auto& w = analysis->windows.front();
+    REQUIRE(analysis->coverage == performance::AnalysisCoverage::distinct_forward);
+    REQUIRE(w.commit_count == 3);
+    const auto& first = w.commits[0];
+    CHECK(first.frame.arrival == source);
+    CHECK(first.frame.detector_end == 6*ms);
+    CHECK(first.product == 13*ms);
+    CHECK(first.produced == 2*ms);
+    CHECK(first.stamp == 14*ms);
+    CHECK_FALSE(first.estimated);
+    CHECK(w.commits[1].produced == 0);
+    CHECK(w.commits[2].estimated);
+    CHECK(w.commits[2].produced > w.commits[2].product);
+    CHECK(probe->windows[0].counters[Counter::presented_analyzed_products] == 0);
+    CHECK(probe->windows[0].counters[Counter::estimated_analyzed_products] == 0);
+   }
+   REQUIRE(receive(2,2,18,Status::Estimated)); // old flagged revision keeps its independent v2 proof
+   CHECK(facts.timing.displayed_model_generation == 4);
+   if (probe) CHECK(probe->windows[0].counters[Counter::estimated_analyzed_products] == 1);
+   display.reset_processing();
+   CHECK_FALSE(receive(2,3,19,Status::Estimated));
+   REQUIRE(receive(7,9,49,Status::Presented)); // invalid physical clock is loss
+   CHECK(facts.timing.screen_window_incomplete);
+   if (analysis) {
+    CHECK(probe->windows[0].counters[Counter::invalid_display_clocks] == 1);
+    CHECK(probe->windows[0].counters[Counter::overlapping_loss_reports] == 1);
+    CHECK(analysis->windows[0].commit_count == 3);
+   }
+   // Fill the remaining table through real, matched revision slots. A redraw at capacity still fits.
+   constexpr auto capacity = performance::AnalysisMeasurement::Window::capacity;
+   for (unsigned ordinal=10; ordinal<10+capacity-3; ++ordinal) {
+    display.committed({{3,ordinal,ms},ordinal,2*ms,4,ms},2*ms);
+    REQUIRE(receive(ordinal,ordinal,70,Status::Presented));
+   }
+   const auto last = static_cast<unsigned>(10+capacity-4);
+   CHECK_FALSE(receive(last,last,71,Status::Presented));
+   if (analysis) CHECK(analysis->windows[0].commit_count == capacity);
+   display.committed({{3,last+1,ms},last+1,2*ms,4,ms},2*ms);
+   REQUIRE(receive(last+1,last+1,72,Status::Presented));
+   CHECK_FALSE(receive(last,last,69,Status::Estimated));
+   if (analysis) {
+    CHECK(analysis->windows[0].commit_count == capacity+1);
+    CHECK(analysis->windows[0].commits.back().stamp == 69*ms);
+    CHECK(analysis->windows[0].commits.back().estimated);
+   }
+  }
+ }
  SECTION("Distinct late receipts, physical ordering, peer retirement and product revision expiry") {
   display.committed({{3, 8, ms}, 1, 3 * ms});
   display.committed({{3, 9, 2 * ms}, 2, 4 * ms});

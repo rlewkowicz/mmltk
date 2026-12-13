@@ -14,7 +14,7 @@ public:
  };
  void reset_processing() noexcept;
  bool retire_peer(std::uint64_t now) noexcept;
- void committed(Product product, std::uint64_t detector_end = 0) noexcept;
+ void committed(Product product, std::uint64_t detector_end = 0, bool following = true) noexcept;
  bool presented(const LiveTiming&, const LivePresentationFeedback&, std::uint64_t now) noexcept;
  void merge(LivePerformance&) const noexcept;
 

@@ -6,7 +6,7 @@ mmltk_configure_component(mmltk_backend_media_live PUBLIC_DECLARATIONS)
 
 mmltk_register_public_headers(mmltk_backend_media_live
     BASE_DIRS ${CMAKE_SOURCE_DIR}
-    FILES live_sample_collector.h live_training_sample.h live_detection_completion.h live_held_renderer.h live_skeleton_drawing.h live_decision.h live_capture.h live_performance_window.h live_measurement.h live_analysis_measurement.h live_display_timing.h live_types.h live_analysis_product.h manual_overlay_document.h live_session_controller.h)
+    FILES live_sample_collector.h live_training_sample.h live_detection_completion.h live_held_renderer.h live_skeleton_drawing.h live_decision.h live_capture.h live_performance_window.h live_measurement.h analysis_duration.h live_analysis_measurement.h live_display_timing.h live_types.h live_analysis_product.h manual_overlay_document.h live_session_controller.h)
 mmltk_register_ordinary_sources(
     mmltk_backend_media_live
     live_training_sample.cpp
@@ -92,8 +92,9 @@ mmltk_register_header_isolation(mmltk_backend_media_live_capture_fixture)
 add_library(mmltk_backend_media_live_test_support INTERFACE)
 mmltk_register_public_headers(mmltk_backend_media_live_test_support
     BASE_DIRS ${CMAKE_SOURCE_DIR}
-    FILES tests/support/live_analysis_fixture.h)
+    FILES tests/support/live_analysis_fixture.h tests/support/live_measurement_fixture.h)
 target_link_libraries(mmltk_backend_media_live_test_support INTERFACE
+    mmltk_test_support
     mmltk_backend_data_catalog_test_support
     mmltk::backend::media::live)
 

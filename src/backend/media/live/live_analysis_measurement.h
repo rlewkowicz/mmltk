@@ -1,5 +1,6 @@
 #pragma once
 #include "live_measurement.h"
+#include "analysis_duration.h"
 #include "live_capture_geometry.h"
 #include "src/backend/imaging/visual_geometry.h"
 #include "src/backend/media/capture/capture_types.h"
@@ -19,11 +20,6 @@
 #include <utility>
 
 namespace mmltk::backend::media::live::performance {
-enum class AnalysisDuration : std::uint8_t {
- arrival_to_analyzed_commit, estimated_arrival_to_analyzed_commit, source_timestamp_to_analyzed_commit,
- estimated_source_timestamp_to_analyzed_commit, readback_submission, readback_physical_settlement
-};
-MMLTK_REFLECT_ENUM(AnalysisDuration)
 struct AnalysisReadbackTotals {
  // The pending count and each physically transferable native plane have stable, compile-time names.
  static constexpr auto members = [] consteval {
@@ -42,6 +38,8 @@ struct AnalysisMeasurement {
  static constexpr std::uint64_t signature = 0x4d4d4c544b414e02ULL;
  std::uint64_t version = signature;
  std::atomic<bool> attached{};
+ // Producer capability occupies a formerly zero padding byte of the original file.
+ AnalysisCoverage coverage{};
  struct Crop {
   imaging::VisualRegion source{};
   std::array<char,32> operation{}, provider{}, input_scalar{}, score_scalar{}, precision{};
@@ -71,11 +69,28 @@ struct AnalysisMeasurement {
   struct Frame {
    capture::SourceArrival arrival{};
    std::uint64_t model{}, detector_end{};
+   [[nodiscard]] auto key() const noexcept {
+    return std::tuple{arrival.session, arrival.ordinal, arrival.monotonic_ns, model, detector_end};
+   }
+   [[nodiscard]] bool valid() const noexcept {
+    return arrival.session && arrival.ordinal && arrival.monotonic_ns && model && detector_end >= arrival.monotonic_ns;
+   }
    bool operator==(const Frame&) const = default;
   };
   struct Provider { Frame frame; std::uint64_t settled{}; };
-  struct Commit { Frame frame; std::uint64_t produced{},product{},stamp{}; bool estimated{}; };
-  static constexpr auto capacity=std::tuple_size_v<decltype(LiveMeasurement::Samples::ns)>;
+  struct Commit {
+   Frame frame;
+   std::uint64_t produced{}, product{}, stamp{};
+   bool estimated{};
+   [[nodiscard]] bool valid() const noexcept { return frame.valid() && frame.detector_end <= product && product <= stamp; }
+   void visit_ages(auto&& visit) const {
+    const auto& endpoints = analyzed_endpoints[estimated];
+    visit(endpoints.arrival.value, stamp - frame.arrival.monotonic_ns);
+    if (produced && produced <= product) visit(endpoints.source.value, stamp - produced);
+   }
+  };
+  static constexpr auto capacity = analysis_inventory_capacity;
+  static_assert(capacity == std::tuple_size_v<decltype(LiveMeasurement::Samples::ns)>);
   std::array<Provider,capacity> providers{};
   std::array<Commit,capacity> commits{};
   std::uint64_t commit_count{};
@@ -90,6 +105,10 @@ struct AnalysisMeasurement {
  [[nodiscard]] static AnalysisMeasurement* configured() noexcept;
  [[nodiscard]] static Window* at(const LiveMeasurement::Window*) noexcept;
 };
+
+static_assert(sizeof(AnalysisMeasurement) == 2801168 && alignof(AnalysisMeasurement) == 8 &&
+              offsetof(AnalysisMeasurement, version) == 0 && offsetof(AnalysisMeasurement, attached) == 8 &&
+              offsetof(AnalysisMeasurement, coverage) == 9 && offsetof(AnalysisMeasurement, windows) == 16);
 
 // The mmap owns its text and three score extents. Other ranking fields retain the exact native scalar type.
 template <std::meta::info Field>

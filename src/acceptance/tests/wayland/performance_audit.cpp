@@ -992,6 +992,83 @@ void PerformanceAudit::finish_submission_intervals(nlohmann::json& observation) 
  for (const auto& [p, value] : testsupport::sample_quantiles(samples))
   observation["p" + std::to_string(p) + "_interval_ms"] = value;
 }
+namespace {
+namespace perf = backend::media::live::performance;
+
+nlohmann::json distribution(const perf::LiveMeasurement::Samples& sample, std::uint64_t threshold) {
+ const auto count = sample.count.load();
+ if (count > sample.ns.size()) return {{"count",count},{"overflow",true}};
+ std::vector<std::uint64_t> values(sample.ns.begin(), sample.ns.begin() + count);
+ auto summary = PerformanceAudit::duration_summary_ns(values, threshold);
+ summary["overflow"] = false;
+ return summary;
+}
+
+void report_analyzed_presentations(nlohmann::json& evidence, const perf::AnalysisMeasurement::Window& window, perf::AnalysisCoverage coverage, std::uint64_t period) {
+ using D = perf::AnalysisDuration;
+ const bool distinct = coverage == perf::AnalysisCoverage::distinct_forward;
+ const bool known = frameworks::reflection::enum_contains(coverage);
+ const bool display_overflow = window.commit_count > window.commits.size();
+ const bool join_overflow = display_overflow || window.provider_frames > window.providers.size();
+ const auto scope = frameworks::reflection::enum_name(coverage);
+ auto& matched = evidence["matched_provider_commits"];
+ matched = {{"scope", known ? nlohmann::json(scope) : nlohmann::json(nullptr)}, {"overflow", join_overflow},
+            {"observed_commits", window.commit_count}, {"unmatched", nullptr}, {"ambiguous", nullptr}, {"matched", nullptr}};
+ if (distinct && display_overflow) {
+  matched["observed_commits_at_least"] = window.commit_count;
+  matched["observed_commits"] = nullptr;
+ }
+ window.durations.for_each([&](auto metric, const auto& sample) {
+  const auto origin = perf::analysis_clocks[static_cast<std::size_t>(metric.value)].origin;
+  if (origin == perf::AnalysisOrigin::Readback || coverage == perf::AnalysisCoverage::first_source)
+   evidence[metric.name] = distribution(sample, origin == perf::AnalysisOrigin::Source ? period : 0);
+  else evidence[metric.name] = nullptr;
+ });
+ if (!known || (distinct && display_overflow)) evidence["missing_source"] = evidence["invalid_source"] = nullptr;
+ if (!known || display_overflow) return;
+ std::map<decltype(window.providers.front().frame.key()), std::uint64_t> providers;
+ if (!join_overflow) for (const auto& provider : std::span(window.providers).first(window.provider_frames)) {
+  if (!provider.frame.valid() || provider.settled < provider.frame.detector_end) continue;
+  const auto [it, inserted] = providers.emplace(provider.frame.key(), provider.settled);
+  if (!inserted) it->second = 0;  // Two indistinguishable forwards.
+ }
+ perf::MetricValues<D, std::vector<std::uint64_t>> raw, joined;
+ std::uint64_t unmatched{}, ambiguous{}, missing_source{}, invalid_source{};
+ for (const auto& c : std::span(window.commits).first(window.commit_count)) {
+  if (!c.valid()) { ++unmatched; continue; }
+  if (distinct) {
+   c.visit_ages([&](D metric, std::uint64_t age) { raw[metric].push_back(age); });
+   missing_source += !c.produced;
+   invalid_source += c.produced > c.product;
+  }
+  if (join_overflow) continue;
+  const auto provider = providers.find(c.frame.key());
+  if (provider == providers.end() || provider->second > c.product) { ++unmatched; continue; }
+  if (!provider->second) { ++ambiguous; continue; }
+  c.visit_ages([&](D metric, std::uint64_t age) { joined[metric].push_back(age); });
+ }
+ if (distinct) {
+  evidence["missing_source"] = missing_source;
+  evidence["invalid_source"] = invalid_source;
+ }
+ if (!join_overflow) {
+  matched["unmatched"] = unmatched;
+  matched["ambiguous"] = ambiguous;
+  matched["matched"] = window.commit_count - unmatched - ambiguous;
+ }
+ for (const auto quality : perf::analyzed_endpoints) {
+  for (const auto endpoint : {quality.arrival, quality.source}) {
+   const auto threshold = endpoint.value == quality.source.value ? period : 0;
+   if (distinct) {
+    auto& all = evidence[endpoint.name] = PerformanceAudit::duration_summary_ns(raw[endpoint.value], threshold);
+    all["overflow"] = false;
+   }
+   if (!join_overflow) matched[endpoint.name] = PerformanceAudit::duration_summary_ns(joined[endpoint.value], threshold);
+  }
+ }
+}
+} // namespace
+
 nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
  auto result = nlohmann::json::array();
  for (std::size_t i = 0; i < windows_.size(); ++i) {
@@ -1004,14 +1081,6 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
   row["display_evidence"] = nullptr;
   if (!attached() || !stage.instrumented()) { probe = nullptr; continue; }
   const auto& w = shared_->windows[i];
-  const auto distribution = [&](const Measurement::Samples& sample, std::uint64_t threshold) -> nlohmann::json {
-   const auto count = sample.count.load();
-   if (count > sample.ns.size()) return {{"count",count},{"overflow",true}};
-   std::vector<std::uint64_t> values(sample.ns.begin(), sample.ns.begin() + count);
-   auto summary = duration_summary_ns(values,threshold);
-   summary["overflow"] = false;
-   return summary;
-  };
   if (windows_[i].stage==WorkloadStage::Analysis) {
    auto& evidence=probe["analysis"];
    if (analysis_ && analysis_->attached.load(std::memory_order_acquire)) {
@@ -1031,44 +1100,7 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
      backend::ml::runtime::visit_analysis_ranking(c, [&](auto key, const auto& value) { crop[key] = value; });
      evidence["crops"].push_back(std::move(crop));
     }
-    a.durations.for_each([&](auto metric,const auto& sample) {
-     using D=backend::media::live::performance::AnalysisDuration;
-     evidence[metric.name]=distribution(sample,metric.value==D::source_timestamp_to_analyzed_commit || metric.value==D::estimated_source_timestamp_to_analyzed_commit ? period : 0);
-    });
-    auto& matched=evidence["matched_provider_commits"];
-    matched={{"overflow",a.provider_frames>a.providers.size() || a.commit_count>a.commits.size()},{"observed_commits",a.commit_count},{"unmatched",0},{"ambiguous",0}};
-    if (matched.at("overflow")==false) {
-     const auto key=[](const auto& frame) {
-      return std::tuple{frame.arrival.session,frame.arrival.ordinal,frame.arrival.monotonic_ns,frame.model,frame.detector_end};
-     };
-     std::map<decltype(key(a.providers.front().frame)),std::uint64_t> providers;
-     for (const auto& provider:std::span(a.providers).first(a.provider_frames)) {
-      const auto& frame=provider.frame;
-      if (!frame.arrival.session || !frame.arrival.ordinal || !frame.arrival.monotonic_ns || !frame.model ||
-          frame.detector_end<frame.arrival.monotonic_ns || provider.settled<frame.detector_end) continue;
-      const auto [it,inserted]=providers.emplace(key(frame),provider.settled);
-      if (!inserted) it->second=0; // Two indistinguishable forwards cannot identify a commit's producer.
-     }
-     namespace perf=backend::media::live::performance;
-     using D=perf::AnalysisDuration;
-     perf::MetricValues<D,std::vector<std::uint64_t>> values;
-     unsigned unmatched{}, ambiguous{};
-     for (const auto& c:std::span(a.commits).first(a.commit_count)) {
-      const auto provider=providers.find(key(c.frame));
-      if (provider==providers.end() || provider->second>c.product || c.product>c.stamp) {++unmatched;continue;}
-      if (!provider->second) {++ambiguous;continue;}
-      values[c.estimated ? D::estimated_arrival_to_analyzed_commit : D::arrival_to_analyzed_commit].push_back(c.stamp-c.frame.arrival.monotonic_ns);
-      if (c.produced && c.produced<=c.product)
-       values[c.estimated ? D::estimated_source_timestamp_to_analyzed_commit : D::source_timestamp_to_analyzed_commit].push_back(c.stamp-c.produced);
-     }
-     values.for_each([&](auto name,const auto&) {
-      if (name.value==D::readback_submission || name.value==D::readback_physical_settlement) return;
-      const bool source=name.value==D::source_timestamp_to_analyzed_commit || name.value==D::estimated_source_timestamp_to_analyzed_commit;
-      matched[name.name]=duration_summary_ns(values[name.value],source ? period : 0);
-     });
-     matched["unmatched"]=unmatched;
-     matched["ambiguous"]=ambiguous;
-    }
+    report_analyzed_presentations(evidence, a, analysis_->coverage, period);
     using Readback=backend::media::live::performance::AnalysisReadbackTotals;
     template for (constexpr auto m : Readback::members) {
      constexpr auto slot=Readback::slot(m);

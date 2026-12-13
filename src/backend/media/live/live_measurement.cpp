@@ -38,7 +38,10 @@ M* extension_mapping(const char* suffix) noexcept {
 AnalysisMeasurement* AnalysisMeasurement::configured() noexcept {
  static auto* const mapping=[] {
   auto* analysis=extension_mapping<AnalysisMeasurement>(".analysis");
-  if (analysis) analysis->attached.store(true,std::memory_order_release);
+  if (analysis) {
+   analysis->coverage = AnalysisCoverage::distinct_forward;
+   analysis->attached.store(true, std::memory_order_release);
+  }
   return analysis;
  }();
  return mapping;
@@ -80,15 +83,32 @@ void AnalysisMeasurement::Window::observe(const Treatment& next,capture::SourceA
  if (!complete) ++incomplete_frames;
 }
 void AnalysisMeasurement::Window::presented(Frame frame,std::uint64_t produced,std::uint64_t product,std::uint64_t stamp,bool estimated) noexcept {
- if (commit_count<commits.size()) commits[commit_count]={frame,produced,product,stamp,estimated};
+ const Commit next{frame, produced, product, stamp, estimated};
+ if (!next.valid()) return;
+ const auto size = std::min<std::uint64_t>(commit_count, capacity);
+ const auto end = commits.begin() + size;
+ auto position = end;
+ if (size && !(commits[size - 1].frame.key() < frame.key())) {
+  position = commits[size - 1].frame == frame ? end - 1 :
+   std::lower_bound(commits.begin(), end, frame.key(), [](const Commit& candidate, const auto& key) { return candidate.frame.key() < key; });
+  if (position->frame == frame) {
+   // Equal stamps prefer a confirmed observation. All clocks come from the same physical row.
+   if (std::tie(stamp, estimated, product, produced) < std::tie(position->stamp, position->estimated, position->product, position->produced))
+    *position = next;
+   return;
+  }
+ }
+ if (size == capacity) {
+  commit_count = capacity + 1;  // Lower bound; known rows still accept earlier physical feedback.
+  return;
+ }
  ++commit_count;
- const auto session=frame.arrival.session,arrival=frame.arrival.monotonic_ns,model=frame.model;
- if (!display_session) {display_session=session; display_model=model;}
- else if (display_session!=session || display_model!=model) ++display_changes;
- durations[estimated ? AnalysisDuration::estimated_arrival_to_analyzed_commit : AnalysisDuration::arrival_to_analyzed_commit].add(stamp-arrival);
- if (!produced) ++missing_source;
- else if (produced>product) ++invalid_source;
- else durations[estimated ? AnalysisDuration::estimated_source_timestamp_to_analyzed_commit : AnalysisDuration::source_timestamp_to_analyzed_commit].add(stamp-produced);
+ if (position != end) std::move_backward(position, end, end + 1);
+ *position = next;
+ if (!display_session) {
+  display_session = frame.arrival.session;
+  display_model = frame.model;
+ } else if (display_session != frame.arrival.session || display_model != frame.model) ++display_changes;
 }
 CaptureNotificationMeasurement* CaptureNotificationMeasurement::configured() noexcept {
  return extension_mapping<CaptureNotificationMeasurement>(".capture");

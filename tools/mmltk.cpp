@@ -1,5 +1,6 @@
 #include "src/acceptance/tests/wayland/performance_workload.h"
 #include "src/backend/media/capture/capture_transport.h"
+#include "src/backend/media/live/analysis_duration.h"
 #include "src/common/system/cpu_affinity.h"
 #include "src/common/system/capture_placement_protocol.h"
 // Native Linux host counterpart of ./mmltk. Container-side shell programs and
@@ -3253,11 +3254,11 @@ class Wrapper {
        comparison["selection_reference"]=left;
        const auto& before=a.at("native").at("analysis"); const auto& after=native.at("analysis");
        change[stage]["executed_selection"]={{"baseline",before},{"candidate",after}};
-       const std::string clock=pa.at("display_clock")=="estimated" ? "estimated_" : "";
-       const auto arrival=clock+"arrival_to_analyzed_commit";
+       const auto quality = mmltk::backend::media::live::performance::analyzed_endpoints[pa.at("display_clock")=="estimated"];
+       const auto arrival=quality.arrival.name;
        if (left_age.at(arrival).is_null() || right_age.at(arrival).is_null()) return stop(Outcome::unavailable,"matched analyzed arrival age unavailable at actual display clock quality");
-       for (const auto suffix:{"arrival_to_analyzed_commit","source_timestamp_to_analyzed_commit"}) {
-        const auto metric=clock+suffix;
+       for (const auto endpoint : {quality.arrival,quality.source}) {
+        const std::string metric(endpoint.name);
         for (const auto* key:{"p50_ns","p95_ns","p99_ns","maximum_observed_ns"}) {
          const auto& l=left_age.at(metric);const auto& r=right_age.at(metric);
          if (l.contains(key) && r.contains(key)) paired(metric+"/"+key,l.at(key),r.at(key));
