@@ -601,8 +601,20 @@ fn validate_server_fixture() -> Result<(), Box<dyn std::error::Error>> {
             && mmltk_browser_app::generated::application_bootstrap_complete(&bootstrap.snapshots),
         "native Bootstrap did not decode into the generated snapshot",
     )?;
-    let annotation = bootstrap.snapshots.iter().find_map(|snapshot| if let ApplicationSnapshot::Annotation(value) = snapshot { Some(value) } else { None });
-    let validation = bootstrap.snapshots.iter().find_map(|snapshot| if let ApplicationSnapshot::Validation(value) = snapshot { Some(value) } else { None });
+    let annotation = bootstrap.snapshots.iter().find_map(|snapshot| {
+        if let ApplicationSnapshot::Annotation(value) = snapshot {
+            Some(value)
+        } else {
+            None
+        }
+    });
+    let validation = bootstrap.snapshots.iter().find_map(|snapshot| {
+        if let ApplicationSnapshot::Validation(value) = snapshot {
+            Some(value)
+        } else {
+            None
+        }
+    });
     let Some(ServerRecord::IntentReply(reference)) = records.iter().find(
         |record| matches!(record, ServerRecord::IntentReply(reply) if reply.correlation == 19),
     ) else {
@@ -1017,8 +1029,8 @@ fn validate_server_fixture() -> Result<(), Box<dyn std::error::Error>> {
             if std::sync::Arc::ptr_eq(first, next) && first.as_ref() == &sample_image),
         "image product cloning copied or changed the immutable native metadata",
     )?;
-    let validation = validation
-        .ok_or_else(|| io::Error::other("validation bootstrap is missing"))?;
+    let validation =
+        validation.ok_or_else(|| io::Error::other("validation bootstrap is missing"))?;
     require(
         validation.metrics.as_ref().is_some_and(|summary| {
             summary.bbox.areaap == [Some(0.0), None, Some(1.0)] && summary.mask.is_none()
@@ -1046,8 +1058,17 @@ fn validate_server_fixture() -> Result<(), Box<dyn std::error::Error>> {
         let Some(ServerRecord::IntentReply(reply)) = records.iter().find(|r| matches!(r, ServerRecord::IntentReply(reply) if reply.correlation == 1700 + session)) else {
             return Err(io::Error::other("native graphics frame fixture missing").into());
         };
-        let frame = generated::VisualFrame::from_application_transport_value(reply.result.clone().map_err(|_| io::Error::other("native graphics frame unavailable"))?).map_err(io::Error::other)?;
-        require(frame.source == source && frame.revision == 7 + session, "native graphics identity differs from source registration")?;
+        let frame = generated::VisualFrame::from_application_transport_value(
+            reply
+                .result
+                .clone()
+                .map_err(|_| io::Error::other("native graphics frame unavailable"))?,
+        )
+        .map_err(io::Error::other)?;
+        require(
+            frame.source == source && frame.revision == 7 + session,
+            "native graphics identity differs from source registration",
+        )?;
         let clean = generated::visual_clean_content_identity(&frame);
         require(
             clean.revision == 43 && clean.content.x == 1 && clean.extent.width == 32,

@@ -484,7 +484,8 @@ TEST_CASE("Refine preserves receiver pixels and journal through input and first-
  AnnotationRenderHold render;
  EventGate events;
  std::mutex observations;
- std::optional<AnnotationSnapshot> promoted;
+ std::optional<control::AnnotationSnapshot> promoted;
+ VisualFrame promoted_frame{};
  const auto borrow_exact = [&](const VisualFrame& f) -> VisualDocumentRead {
   if (f != frame()) return {};
   auto read = live.BorrowExact(live.frame());
@@ -514,7 +515,10 @@ TEST_CASE("Refine preserves receiver pixels and journal through input and first-
  }, [&](AnnotationSystem::event_type event) {
   if (auto* changed = std::get_if<AnnotationChanged>(&event); changed && changed->snapshot.input_document_epoch == 2) {
    std::scoped_lock lock(observations);
-   if (!promoted) promoted = std::move(changed->snapshot);
+   if (!promoted) {
+    promoted = std::move(changed->snapshot);
+    promoted_frame = editor.ObserveSource().frame;
+   }
   }
   events.Advance();
  }, testsupport::annotation_render_evidence()};
@@ -587,7 +591,8 @@ TEST_CASE("Refine preserves receiver pixels and journal through input and first-
   REQUIRE(promoted->ui.scene.categories.size() == 1);
   CHECK(promoted->ui.scene.categories.front().value == "object");
   CHECK(promoted->ui.document_revision == promoted->review_target.revision);
-  CHECK(promoted->frame.clean_revision == promoted->frame.revision);
+  REQUIRE(promoted_frame.valid());
+  CHECK(promoted_frame.clean_revision == promoted_frame.revision);
   CHECK(promoted->revision > admitted_revision);
  }
  if (promotion == Promotion::QueuedEdit) CHECK(editor.snapshot().ui.scene.categories.size() == 2);

@@ -18,7 +18,6 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
-
 namespace mmltk::backend::media::live::performance {
 struct AnalysisReadbackTotals {
  // The pending count and each physically transferable native plane have stable, compile-time names.
@@ -28,11 +27,19 @@ struct AnalysisReadbackTotals {
   return slots;
  }();
  static consteval std::size_t slot(std::meta::info member) {
-  for (std::size_t i=0;i<members.size();++i) if (members[i]==member) return i;
+  for (std::size_t i = 0; i < members.size(); ++i)
+   if (members[i] == member) return i;
   throw "unregistered compact readback member";
  }
- std::array<LiveMeasurement::Rectangles,members.size()> attempted{}, submitted{};
- std::array<std::atomic<std::uint64_t>,members.size()> submit_ns{};
+ std::array<LiveMeasurement::Rectangles, members.size()> attempted{}, submitted{};
+ std::array<std::atomic<std::uint64_t>, members.size()> submit_ns{};
+ template <class Visitor>
+ void for_each(Visitor&& visit) const {
+  template for (constexpr auto member : members) {
+   constexpr auto index = slot(member);
+   visit(std::meta::identifier_of(member), attempted[index], submitted[index], submit_ns[index]);
+  }
+ }
 };
 struct AnalysisMeasurement {
  static constexpr std::uint64_t signature = 0x4d4d4c544b414e02ULL;
@@ -42,12 +49,12 @@ struct AnalysisMeasurement {
  AnalysisCoverage coverage{};
  struct Crop {
   imaging::VisualRegion source{};
-  std::array<char,32> operation{}, provider{}, input_scalar{}, score_scalar{}, precision{};
+  std::array<char, 32> operation{}, provider{}, input_scalar{}, score_scalar{}, precision{};
   std::uint32_t input_resolution{};
-  std::array<std::uint32_t,3> scores{};
+  std::array<std::uint32_t, 3> scores{};
   std::uint32_t selected{}, ordered{};
-  std::uint64_t key_bytes{},eager_key_bytes{},captured_key_bytes{},provider_generation{};
-  bool masks{},keypoints{},proposals{},admitted_masks{},admitted_keypoints{},measure_detector{},file_present{},descriptor_present{},companion_present{};
+  std::uint64_t key_bytes{}, eager_key_bytes{}, captured_key_bytes{}, provider_generation{};
+  bool masks{}, keypoints{}, proposals{}, admitted_masks{}, admitted_keypoints{}, measure_detector{}, file_present{}, descriptor_present{}, companion_present{};
   common::io::Sha256Digest file{}, descriptor{}, companion{};
   [[nodiscard]] bool record_ranking(const ml::runtime::AnalysisRankingWork&) noexcept;
   bool operator==(const Crop&) const = default;
@@ -59,25 +66,24 @@ struct AnalysisMeasurement {
   imaging::VisualExtent extent{};
   imaging::VisualRegion sampled{};
   std::uint32_t count{};
-  std::array<Crop,ml::runtime::kMaximumAnalysisRegions> crops{};
+  std::array<Crop, ml::runtime::kMaximumAnalysisRegions> crops{};
   bool operator==(const Treatment&) const = default;
  };
  struct Window {
-  MetricValues<AnalysisDuration,LiveMeasurement::Samples> durations;
+  MetricValues<AnalysisDuration, LiveMeasurement::Samples> durations;
   AnalysisReadbackTotals readback;
   // One writer per group. The fixture reads only after process exit.
   struct Frame {
    capture::SourceArrival arrival{};
    std::uint64_t model{}, detector_end{};
-   [[nodiscard]] auto key() const noexcept {
-    return std::tuple{arrival.session, arrival.ordinal, arrival.monotonic_ns, model, detector_end};
-   }
-   [[nodiscard]] bool valid() const noexcept {
-    return arrival.session && arrival.ordinal && arrival.monotonic_ns && model && detector_end >= arrival.monotonic_ns;
-   }
+   [[nodiscard]] auto key() const noexcept { return std::tuple{arrival.session, arrival.ordinal, arrival.monotonic_ns, model, detector_end}; }
+   [[nodiscard]] bool valid() const noexcept { return arrival.session && arrival.ordinal && arrival.monotonic_ns && model && detector_end >= arrival.monotonic_ns; }
    bool operator==(const Frame&) const = default;
   };
-  struct Provider { Frame frame; std::uint64_t settled{}; };
+  struct Provider {
+   Frame frame;
+   std::uint64_t settled{};
+  };
   struct Commit {
    Frame frame;
    std::uint64_t produced{}, product{}, stamp{};
@@ -91,25 +97,22 @@ struct AnalysisMeasurement {
   };
   static constexpr auto capacity = analysis_inventory_capacity;
   static_assert(capacity == std::tuple_size_v<decltype(LiveMeasurement::Samples::ns)>);
-  std::array<Provider,capacity> providers{};
-  std::array<Commit,capacity> commits{};
+  std::array<Provider, capacity> providers{};
+  std::array<Commit, capacity> commits{};
   std::uint64_t commit_count{};
   Treatment treatment{};
   std::uint64_t provider_frames{}, incomplete_frames{}, mismatched_frames{};
   std::uint64_t display_session{}, display_model{}, display_changes{}, missing_source{}, invalid_source{};
   std::uint64_t readback_failures{};
   void observe(const Treatment& next, capture::SourceArrival arrival, std::uint64_t detector_end, std::uint64_t settled, bool complete) noexcept;
-  void presented(Frame frame,std::uint64_t produced,std::uint64_t product,std::uint64_t stamp,bool estimated) noexcept;
+  void presented(Frame frame, std::uint64_t produced, std::uint64_t product, std::uint64_t stamp, bool estimated) noexcept;
  };
  std::array<Window, std::tuple_size_v<decltype(LiveMeasurement::windows)>> windows{};
  [[nodiscard]] static AnalysisMeasurement* configured() noexcept;
  [[nodiscard]] static Window* at(const LiveMeasurement::Window*) noexcept;
 };
-
-static_assert(sizeof(AnalysisMeasurement) == 2801168 && alignof(AnalysisMeasurement) == 8 &&
-              offsetof(AnalysisMeasurement, version) == 0 && offsetof(AnalysisMeasurement, attached) == 8 &&
+static_assert(sizeof(AnalysisMeasurement) == 2801168 && alignof(AnalysisMeasurement) == 8 && offsetof(AnalysisMeasurement, version) == 0 && offsetof(AnalysisMeasurement, attached) == 8 &&
               offsetof(AnalysisMeasurement, coverage) == 9 && offsetof(AnalysisMeasurement, windows) == 16);
-
 // The mmap owns its text and three score extents. Other ranking fields retain the exact native scalar type.
 template <std::meta::info Field>
 [[nodiscard]] consteval std::meta::info ranking_crop_member() {
@@ -126,7 +129,6 @@ template <std::meta::info Field>
   throw "missing mapped analysis ranking field";
  });
 }
-
 template <std::meta::info Field>
 [[nodiscard]] constexpr decltype(auto) ranking_report_value(const AnalysisMeasurement::Crop& crop) noexcept {
  constexpr auto member = ranking_crop_member<Field>();

@@ -2177,10 +2177,9 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
                                    settings_show_fps.y + settings_show_fps.height <= settings_appearance.y + settings_appearance.height + 1.0 && settings_typography.y < settings_environment.y &&
                                    settings_modal.contains(settings_preferences) && settings_modal.contains(settings_footer) &&
                                    settings_preferences.y + settings_preferences.height <= settings_footer.y && settings_preferences.contains_horizontally(settings_appearance) &&
-                                   settings_preferences.contains_horizontally(settings_typography) && settings_preferences.contains_horizontally(settings_environment) &&
-                                   settings_reset.valid() && settings_close.valid() && settings_reset.x < settings_close.x &&
-                                   settings_reset.y >= settings_footer.y - 1.0 && settings_close.y >= settings_footer.y - 1.0 && settings_footer.contains_horizontally(settings_reset) &&
-                                   settings_footer.contains_horizontally(settings_close);
+                                   settings_preferences.contains_horizontally(settings_typography) && settings_preferences.contains_horizontally(settings_environment) && settings_reset.valid() &&
+                                   settings_close.valid() && settings_reset.x < settings_close.x && settings_reset.y >= settings_footer.y - 1.0 && settings_close.y >= settings_footer.y - 1.0 &&
+                                   settings_footer.contains_horizontally(settings_reset) && settings_footer.contains_horizontally(settings_close);
  const bool settings_numeric_alignment = [&] {
   const Bounds& reference_label = settings_numeric_labels.front();
   const Bounds& reference_value = settings_numeric_values.front();

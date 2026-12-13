@@ -117,7 +117,9 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch([
         app.settings.state().subscription().map(Message::Settings),
         if app.workspace.active() == FeatureId::Live {
-            app.workspace.live().subscription()
+            app.workspace
+                .live()
+                .subscription()
                 .map(crate::view::router::Message::Live)
                 .map(Message::Workspace)
         } else {
@@ -1855,7 +1857,12 @@ mod tests {
                     assert!(!app.settings.state().update_in_flight());
                 }
                 3 => {
-                    app.select_presentation(crate::generated::registered_presentation_source(PresentationSourceKind::Explore).unwrap());
+                    app.select_presentation(
+                        crate::generated::registered_presentation_source(
+                            PresentationSourceKind::Explore,
+                        )
+                        .unwrap(),
+                    );
                     assert_eq!(
                         app.model.pending_endpoint(1),
                         Some(crate::generated::ENDPOINT_Presentation_Select)

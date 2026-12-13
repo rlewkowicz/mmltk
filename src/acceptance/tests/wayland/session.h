@@ -68,7 +68,8 @@ private:
 class WaylandSession final {
 public:
  WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, TerminationMode terminal, std::string profile, bool diagnostics_enabled = true, bool dpi = false, bool host_to_device = true,
-  std::string fault = {}, bool pixels_enabled = true, const mmltk::backend::data::testsupport::FixtureSpec* ordinary_fixture = nullptr, backend::media::capture::SourceRate dma_rate = {60000, 1001}, bool prefer_copy = false);
+  std::string fault = {}, bool pixels_enabled = true, const mmltk::backend::data::testsupport::FixtureSpec* ordinary_fixture = nullptr, backend::media::capture::SourceRate dma_rate = {60000, 1001},
+  bool prefer_copy = false);
  ~WaylandSession();
  void RunPerformance();
  void RunScenario(const std::string& viewer_scenario, bool last, bool dark = false, bool pending_reconstruction = false);

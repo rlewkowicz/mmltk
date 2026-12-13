@@ -8,7 +8,6 @@
 #include <optional>
 #include <span>
 #include <utility>
-
 namespace mmltk::backend::media::capture::capture_internal {
 std::uint64_t NowNs();
 enum class CaptureSlotPhase : std::uint8_t {
@@ -22,7 +21,6 @@ enum class CaptureSlotPhase : std::uint8_t {
  kQuarantined,
 };
 inline std::uint32_t CaptureSlotPhaseValue(const CaptureSlotPhase state) { return static_cast<std::uint32_t>(state); }
-
 // The sole capture producer assigns order before rate or storage admission.
 // A DMA completion may publish later. SourceArrival observes that original order.
 class CaptureSlotPool final {
@@ -58,7 +56,6 @@ public:
   Publication outcome;
   Status status{};
  };
-
  // Configure and clear under the session's filled mutex. Storage is admitted by its transport.
  void configure(std::uint32_t count, Layout layout) {
   auto records = count ? std::make_unique<Slot[]>(count) : nullptr;
@@ -83,7 +80,6 @@ public:
   const auto phase = records_[i].phase.load(std::memory_order_acquire);
   return phase == CaptureSlotPhaseValue(CaptureSlotPhase::kHardwareQueued) || phase == CaptureSlotPhaseValue(CaptureSlotPhase::kRequeuePending);
  }
-
  // Publication, withdrawal, checkout and return share the session's filled mutex.
  // A displaced slot is withdrawn before the transport releases the lock for QBUF.
  std::optional<std::uint32_t> withdraw() noexcept {
@@ -115,12 +111,11 @@ public:
   if (!filled_) return {StatusCode::kNotReady, "no filled capture slot"};
   auto& slot = records_[*filled_];
   auto expected = CaptureSlotPhaseValue(CaptureSlotPhase::kReplaceableFilled);
-  if (!slot.phase.compare_exchange_strong(expected, CaptureSlotPhaseValue(CaptureSlotPhase::kH2dActive), std::memory_order_acq_rel))
-   return {StatusCode::kNotReady, "filled capture slot was replaced"};
+  if (!slot.phase.compare_exchange_strong(expected, CaptureSlotPhaseValue(CaptureSlotPhase::kH2dActive), std::memory_order_acq_rel)) return {StatusCode::kNotReady, "filled capture slot was replaced"};
   filled_.reset();
   ++checked_out_;
-  output = FilledCaptureSlotLeaseAuthority::Create(layout_.identity, slot.slot_index, slot.publication, slot.pixels, layout_.bytes, layout_.stride,
-      layout_.format, layout_.region, slot.source.received_ns, slot.short_frame, slot.produced_ns, slot.source.arrival(layout_.identity), layout_.transport);
+  output = FilledCaptureSlotLeaseAuthority::Create(layout_.identity, slot.slot_index, slot.publication, slot.pixels, layout_.bytes, layout_.stride, layout_.format, layout_.region,
+   slot.source.received_ns, slot.short_frame, slot.produced_ns, slot.source.arrival(layout_.identity), layout_.transport);
   return {};
  }
  void finish_read(Slot& slot, CaptureSlotPhase next = CaptureSlotPhase::kRequeuePending) noexcept {
@@ -135,4 +130,4 @@ private:
  std::optional<std::uint32_t> filled_;
  std::uint64_t source_order_{}, last_published_order_{}, publication_sequence_{};
 };
-}
+}  // namespace mmltk::backend::media::capture::capture_internal

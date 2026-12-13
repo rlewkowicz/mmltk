@@ -80,7 +80,9 @@ class FixtureExploreSystem final {
 public:
  using event_type = std::variant<mmltk::controller::ExploreChanged>;
  [[= mmltk::controller::contracts::reflection::direct::InteractionEndpoint{}]] void UpdateViewport(mmltk::controller::ExploreViewportUpdate request) { latest = request.viewport; }
- [[= mmltk::controller::contracts::reflection::Snapshot{64U * 1024U}]] [[nodiscard]] mmltk::controller::ExploreSnapshot snapshot() const { return {.viewport = latest}; }
+ [[= mmltk::controller::contracts::reflection::Snapshot{64U * 1024U}]] [[nodiscard]] mmltk::controller::ExploreSnapshot snapshot() const {
+  return {mmltk::controller::control::ExploreSnapshot{.viewport = latest}};
+ }
  mmltk::controller::ExploreViewport latest{};
 };
 class FixtureAnnotationSystem final {

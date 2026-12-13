@@ -166,7 +166,10 @@ int main(const int argument_count, char* const* const arguments) {
   frame.content = {1U, 2U, 20U, 16U};
   frame.clean_revision = 43U;
   const auto encoded = mmltk::frameworks::serialization::reflected_transport_value(frame);
-  if (!encoded || visual_clean_content_identity(frame).revision != 43U) { snapshots_valid = false; return; }
+  if (!encoded || visual_clean_content_identity(frame).revision != 43U) {
+   snapshots_valid = false;
+   return;
+  }
   records.emplace_back(IntentReply{.correlation = 1700U + session, .result = *encoded, .error = {}});
  });
  if (!snapshots_valid) return EXIT_FAILURE;

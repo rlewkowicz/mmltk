@@ -373,9 +373,7 @@ private:
     const auto& frame = observation.frame;
     const bool current = in_flight_->selection_generation == selection_generation_ && state_.selected == frame.source;
     in_flight_.reset();
-    if (!in_flight_withdrawn_) {
-     published_source_ = observation;
-    }
+    if (!in_flight_withdrawn_) { published_source_ = observation; }
     if (current && !in_flight_withdrawn_) {
      completed = state_;
      completed.completed = frame;

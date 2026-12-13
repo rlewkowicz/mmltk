@@ -15,8 +15,10 @@ pub fn allocation_id(id: &str) -> Option<(u64, u64)> {
     if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
-    let allocation = (u64::from_str_radix(&id[..16], 16).ok()?,
-        u64::from_str_radix(&id[16..], 16).ok()?);
+    let allocation = (
+        u64::from_str_radix(&id[..16], 16).ok()?,
+        u64::from_str_radix(&id[16..], 16).ok()?,
+    );
     (allocation != (0, 0)).then_some(allocation)
 }
 
@@ -32,8 +34,17 @@ pub struct TextureClaim {
 
 impl fmt::Display for TextureClaim {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(out, "{PREFIX}{:016x}{:016x}:{}:{}:{}:{}:{}", self.allocation.0,
-            self.allocation.1, self.layer, self.slot, self.session, self.sequence, self.publication)
+        write!(
+            out,
+            "{PREFIX}{:016x}{:016x}:{}:{}:{}:{}:{}",
+            self.allocation.0,
+            self.allocation.1,
+            self.layer,
+            self.slot,
+            self.session,
+            self.sequence,
+            self.publication
+        )
     }
 }
 
@@ -45,17 +56,25 @@ impl FromStr for TextureClaim {
         let allocation = allocation_id(fields.next().ok_or(())?).ok_or(())?;
         let mut number = || {
             let value = fields.next().ok_or(())?;
-            if !value.bytes().all(|byte| byte.is_ascii_digit()) { return Err(()); }
+            if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(());
+            }
             value.parse::<u64>().map_err(|_| ())
         };
         let claim = Self {
             allocation,
             layer: number()?.try_into().map_err(|_| ())?,
             slot: number()?.try_into().map_err(|_| ())?,
-            session: number()?, sequence: number()?, publication: number()?,
+            session: number()?,
+            sequence: number()?,
+            publication: number()?,
         };
-        if fields.next().is_some() || claim.layer >= LAYERS || claim.slot >= SLOTS ||
-            (claim.session == 0 && claim.sequence == 0) || claim.publication == 0 {
+        if fields.next().is_some()
+            || claim.layer >= LAYERS
+            || claim.slot >= SLOTS
+            || (claim.session == 0 && claim.sequence == 0)
+            || claim.publication == 0
+        {
             return Err(());
         }
         Ok(claim)
@@ -84,8 +103,18 @@ pub enum PageSlotClaim {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl PageSlotClaim {
-    pub fn reserve(&mut self, requested: TextureClaim, occupant: TextureClaim, destination_claimed: bool, closed: bool) -> bool {
-        if !requested.admits_first(*self != Self::Available || destination_claimed, closed, Some(occupant)) {
+    pub fn reserve(
+        &mut self,
+        requested: TextureClaim,
+        occupant: TextureClaim,
+        destination_claimed: bool,
+        closed: bool,
+    ) -> bool {
+        if !requested.admits_first(
+            *self != Self::Available || destination_claimed,
+            closed,
+            Some(occupant),
+        ) {
             return false;
         }
         *self = Self::Imported;
@@ -97,6 +126,8 @@ impl PageSlotClaim {
     }
 
     pub fn cancel_import(&mut self) {
-        if *self == Self::Imported { *self = Self::Available; }
+        if *self == Self::Imported {
+            *self = Self::Available;
+        }
     }
 }

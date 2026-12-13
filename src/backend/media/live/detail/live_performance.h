@@ -65,9 +65,12 @@ public:
   std::lock_guard lock(mutex_);
   if (probe_) {
    if (auto* window = probe_->at(ready)) {
-    if (produced && ready >= produced) window->durations[performance::DurationMetric::source_timestamp_to_gpu].add(ready - produced);
-    else if (!produced) ++window->counters[performance::CounterMetric::unavailable_source_timestamps];
-    else ++window->counters[performance::CounterMetric::invalid_source_clocks];
+    if (produced && ready >= produced)
+     window->durations[performance::DurationMetric::source_timestamp_to_gpu].add(ready - produced);
+    else if (!produced)
+     ++window->counters[performance::CounterMetric::unavailable_source_timestamps];
+    else
+     ++window->counters[performance::CounterMetric::invalid_source_clocks];
    }
   }
   capture_.add(performance::elapsed(produced, ready));
@@ -79,8 +82,10 @@ public:
   std::lock_guard lock(mutex_);
   if (probe_) {
    if (auto* window = probe_->at(finished)) {
-    if (started && finished >= started) window->durations[performance::DurationMetric::complete_provider_wall].add(finished - started);
-    else ++window->counters[performance::CounterMetric::invalid_provider_clocks];
+    if (started && finished >= started)
+     window->durations[performance::DurationMetric::complete_provider_wall].add(finished - started);
+    else
+     ++window->counters[performance::CounterMetric::invalid_provider_clocks];
    }
   }
   inference_.add(performance::elapsed(started, finished));

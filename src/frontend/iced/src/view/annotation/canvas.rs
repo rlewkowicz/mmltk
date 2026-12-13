@@ -7,11 +7,7 @@ impl Component {
     pub fn set_connection(&self, connection: Option<crate::transport_connection::Connection>) {
         self.input.set_connection(connection);
     }
-    pub fn binding(
-        &self,
-        radius: u16,
-        review: bool,
-    ) -> crate::workspace_input::Binding {
+    pub fn binding(&self, radius: u16, review: bool) -> crate::workspace_input::Binding {
         if review {
             return self.input.clone();
         }
@@ -22,8 +18,14 @@ impl Component {
         )
     }
     pub fn cancel(&self) {
-        self.input.for_source(crate::generated::PresentationSourceKind::Annotation, 0, None)
-            .for_drawn_annotation(crate::presentation_surface::annotation_input_epoch(None)).cancel();
+        self.input
+            .for_source(
+                crate::generated::PresentationSourceKind::Annotation,
+                0,
+                None,
+            )
+            .for_drawn_annotation(crate::presentation_surface::annotation_input_epoch(None))
+            .cancel();
     }
 }
 
@@ -98,8 +100,9 @@ mod tests {
         let (connection, mut records) = crate::transport_connection::Connection::test_channel();
         component.set_connection(Some(connection));
         for epoch in [None, Some(12)] {
-            component.binding(5, true).for_drawn_annotation(epoch)
-                .send(crate::workspace_input::record(crate::generated::WorkspaceMouseKind::Motion, None));
+            component.binding(5, true).for_drawn_annotation(epoch).send(
+                crate::workspace_input::record(crate::generated::WorkspaceMouseKind::Motion, None),
+            );
         }
         assert!(records.try_recv().is_err());
     }

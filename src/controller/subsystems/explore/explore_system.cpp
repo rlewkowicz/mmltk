@@ -141,7 +141,7 @@ public:
        settings_(settings),
        events_(std::move(events)),
        diagnostics_(diagnostics),
-       state_{.nproc = nproc, .maximum_atlas_extent = {settings.maximum_width, settings.maximum_height}},
+       state_{control::ExploreSnapshot{.nproc = nproc, .maximum_atlas_extent = {settings.maximum_width, settings.maximum_height}}},
        gallery_wake_(std::make_shared<GalleryWakeGate>([this] { SubmitGalleryContinuation(); })),
        worker_(bind_explore_demand(std::move(factory), ExploreDemandCheck{latest_generation_}), [this](const std::exception_ptr failure) { Failed(failure); },
         diagnostics_.valid() ? detail::VisualRuntimeOwner::ActivityObservation{[diagnostics](const detail::VisualRuntimeOwner::ActivityStage stage, const std::uint64_t value) noexcept {
@@ -1627,14 +1627,14 @@ private:
   return ChangedNotification(state_);
  }
  [[nodiscard]] ExploreSnapshot UnavailableSnapshotLocked() const {
-  return {
-   .dataset_export = state_.dataset_export,
-   .revision = mmltk::common::types::advance_monotonic_identity(state_.revision),
-   .busy = closing_,
-   .cancellation_requested = closing_,
-   .nproc = state_.nproc,
-   .maximum_atlas_extent = state_.maximum_atlas_extent,
-  };
+  ExploreSnapshot unavailable{};
+  unavailable.dataset_export = state_.dataset_export;
+  unavailable.revision = mmltk::common::types::advance_monotonic_identity(state_.revision);
+  unavailable.busy = closing_;
+  unavailable.cancellation_requested = closing_;
+  unavailable.nproc = state_.nproc;
+  unavailable.maximum_atlas_extent = state_.maximum_atlas_extent;
+  return unavailable;
  }
  static void RollbackOutput(ExploreAlgorithm& algorithm) {
   if (!algorithm.RollbackOutputPublication()) {

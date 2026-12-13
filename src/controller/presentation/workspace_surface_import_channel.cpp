@@ -276,7 +276,11 @@ struct WorkspaceSurfaceImportChannel::Impl {
  std::vector<WorkspaceSurfaceImportId> committed;
  std::vector<WorkspaceSurfaceImportId> withdrawn;
  std::vector<RetirementRecord> retired;
- struct PendingWithdrawal { WorkspaceSurfaceImportId id; std::uint64_t generation; Record record; };
+ struct PendingWithdrawal {
+  WorkspaceSurfaceImportId id;
+  std::uint64_t generation;
+  Record record;
+ };
  std::vector<PendingWithdrawal> pending_withdrawals;
  std::vector<WorkspaceSurfaceImportId> replied;
  std::optional<std::string> terminal;
@@ -424,7 +428,7 @@ struct WorkspaceSurfaceImportChannel::Impl {
   withdrawn.push_back(id);
  }
  [[nodiscard]] bool pending_drop(WorkspaceSurfaceImportId id) const {
-  return std::ranges::any_of(pending_withdrawals, [id](const auto& pending) { return pending.id == id && pending.record.opcode == Opcode::Drop; });
+  return std::ranges::any_of(pending_withdrawals, [id](const auto& withdrawal) { return withdrawal.id == id && withdrawal.record.opcode == Opcode::Drop; });
  }
  WorkspaceSurfaceWithdrawalProgress enqueue_withdrawal(WorkspaceSurfaceImportId id, std::uint64_t generation, Record record) {
   if (pending_withdrawals.empty() && send(record, {})) {
@@ -694,8 +698,7 @@ int WorkspaceSurfaceImportChannel::poll_fd() const noexcept { return impl_->peer
 bool WorkspaceSurfaceImportChannel::connected() const noexcept { return impl_->peer_epoch == Impl::PeerEpochState::Connected && impl_->peer.get() >= 0 && !impl_->terminal.has_value(); }
 bool WorkspaceSurfaceImportChannel::wants_write() const noexcept { return connected() && (!impl_->pending.empty() || !impl_->pending_withdrawals.empty()); }
 bool WorkspaceSurfaceImportChannel::claimable(const WorkspaceSurfaceImportId id) const noexcept {
- return connected() && Impl::contains(impl_->committed, id) && !Impl::contains(impl_->withdrawn, id) &&
-        !impl_->pending_drop(id);
+ return connected() && Impl::contains(impl_->committed, id) && !Impl::contains(impl_->withdrawn, id) && !impl_->pending_drop(id);
 }
 bool WorkspaceSurfaceImportChannel::consume_peer_loss() noexcept {
  if (impl_->peer_epoch != Impl::PeerEpochState::ClosedPendingObservation) return false;
@@ -728,7 +731,8 @@ void WorkspaceSurfaceImportChannel::reset_peer() noexcept {
 }
 bool WorkspaceSurfaceImportChannel::admit_arena(const WorkspaceSurfaceImportId id, const std::uint64_t generation, const std::uint32_t width, const std::uint32_t height,
  const std::uint64_t selection_generation, const std::uint64_t frame_revision) {
- if (!connected() || !impl_->admit(Record{.opcode = Opcode::Arena, .id_high = id.high, .id_low = id.low, .width = width, .height = height}, generation, {}, selection_generation, frame_revision)) return false;
+ if (!connected() || !impl_->admit(Record{.opcode = Opcode::Arena, .id_high = id.high, .id_low = id.low, .width = width, .height = height}, generation, {}, selection_generation, frame_revision))
+  return false;
  impl_->binding_route = id;
  return true;
 }
@@ -759,16 +763,24 @@ bool WorkspaceSurfaceImportChannel::read_settled(const WorkspaceSurfaceImportId 
 }
 bool WorkspaceSurfaceImportChannel::withdraw_visible(PresentationSourceIdentity source, std::uint64_t withdrawn_product_revision) {
  const auto route = impl_->binding_route;
- const Record record{.opcode = Opcode::WithdrawVisible, .id_high = route.high, .id_low = route.low, .stride = presentation_source_session(source.kind),
-                     .code = source.instance, .withdrawn_product_revision = withdrawn_product_revision};
+ const Record record{
+  .opcode = Opcode::WithdrawVisible,
+  .id_high = route.high,
+  .id_low = route.low,
+  .stride = presentation_source_session(source.kind),
+  .code = source.instance,
+  .withdrawn_product_revision = withdrawn_product_revision
+ };
  if (!source.valid() || !workspace_surface_import::valid(record)) return false;
  const auto coalesce = [&](Record& prior) {
   if (prior.opcode != Opcode::WithdrawVisible || prior.stride != record.stride || prior.code != record.code) return false;
   prior.withdrawn_product_revision = std::max(prior.withdrawn_product_revision, withdrawn_product_revision);
   return true;
  };
- for (auto& waiting : impl_->pending_withdrawals) if (coalesce(waiting.record)) return true;
- for (auto& waiting : impl_->pending) if (coalesce(waiting.record)) return true;
+ for (auto& waiting : impl_->pending_withdrawals)
+  if (coalesce(waiting.record)) return true;
+ for (auto& waiting : impl_->pending)
+  if (coalesce(waiting.record)) return true;
  if (!connected()) {
   // An arriving graphics peer receives the cutoff before its first offer.
   if (impl_->peer_epoch != Impl::PeerEpochState::Accepting) return !impl_->terminal;

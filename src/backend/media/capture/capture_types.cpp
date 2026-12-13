@@ -28,7 +28,8 @@ FilledCaptureSlotLease::FilledCaptureSlotLease(const CaptureSessionIdentity iden
       capture_ns_(capture_ns_in),
       produced_ns_(produced_ns),
       arrival_(arrival),
-      short_frame_(short_frame_in), transport_(transport) {}
+      short_frame_(short_frame_in),
+      transport_(transport) {}
 FilledCaptureSlotLease::~FilledCaptureSlotLease() noexcept {
  if (valid()) std::terminate();
 }

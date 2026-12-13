@@ -2243,8 +2243,7 @@ impl Controller {
             self.pixel_checks.cancel_workspace_fps(&mut self.driver);
         }
         self.driver.input_scale = applied_scale;
-        self.probes
-            .observe_presentation(&mut self.driver, model, frame);
+        self.probes.observe_presentation(&mut self.driver, frame);
         self.driver
             .reporting
             .observe(|reporting| reporting.explore_snapshot(model, settings));
@@ -2749,7 +2748,10 @@ impl Controller {
                 value.renderpending,
                 value.mode,
                 value.selectedimage,
-                &value.frame,
+                crate::presentation_surface::metadata::offered::<
+                    crate::generated::ExploreImageMetadata,
+                >()
+                .map(|image| image.frame.clone()),
             )),
             model.explore.requested_selection,
             model.explore.desired_selection,

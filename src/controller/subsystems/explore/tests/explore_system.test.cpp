@@ -1267,7 +1267,7 @@ TEST_CASE("Explore failed staged runtime construction resumes the incumbent unfi
   auto rejected = replacement_factory(std::move(revisions));
   throw std::runtime_error("deterministic staged Explore construction failure");
  }, [&](ExploreSystem::event_type event) {
-  if (const auto* value = std::get_if<ExploreFailed>(&event)) {
+  if (std::holds_alternative<ExploreFailed>(event)) {
    exact_incumbent_borrow = visual_product_matches_frame(active->ObserveSource().frame, active->BorrowFrame());
    // Remove the rejected execution request before the next normal
    // completion rechecks settings. No new Explore demand is sent.
@@ -1468,13 +1468,14 @@ TEST_CASE("Explore lane read and callback gates preserve the accepted atlas thro
  }
  const auto submitted_image = explore.ImageSnapshot(submitted_source.frame);
  REQUIRE(submitted_image);
- REQUIRE(explore.VisitImageMetadata(submitted_source, [&](const ExploreImageMetadata& pinned) {
+ const bool visited_submitted = explore.VisitImageMetadata(submitted_source, [&](const ExploreImageMetadata& pinned) {
   probe->CompleteCallbacks();
   REQUIRE(events.Wait([&] { return explore.snapshot().gallery.slots == std::vector<bool>{true}; }));
   CHECK(pinned.frame == submitted_source.frame);
   CHECK(pinned.gallery.slots == std::vector<bool>{false});
   return true;
- }));
+ });
+ REQUIRE(visited_submitted);
  CHECK(explore.snapshot().frame.revision == submitted_revision);
  const auto completed_source = explore.ObserveSource();
  CHECK(completed_source.frame == submitted_source.frame);
@@ -1791,12 +1792,13 @@ TEST_CASE("Explore original-content sampling preserves the full native detail pr
  const auto raw_data = raw.plane(0U).plane().data;
  for (const bool original : {true, false}) {
   const auto prior_source = explore.ObserveSource();
-  REQUIRE(explore.VisitImageMetadata(prior_source, [&](const ExploreImageMetadata& pinned) {
+  const bool visited_prior = explore.VisitImageMetadata(prior_source, [&](const ExploreImageMetadata& pinned) {
    admitted = explore.UpdateDetail({.show_original_dimensions = original});
    CHECK(pinned.frame == full_frame);
    CHECK(pinned.detail.show_original_dimensions == !original);
    return true;
-  }));
+  });
+  REQUIRE(visited_prior);
   CHECK(admitted.detail.show_original_dimensions == original);
   CHECK(explore.snapshot().frame == full_frame);
   const auto updated_source = explore.ObserveSource();

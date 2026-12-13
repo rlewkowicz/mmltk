@@ -304,7 +304,7 @@ struct SyntheticVisualOperation final {
 struct SyntheticVisualSnapshot final {
  SyntheticVisualOperation operation{};
  VisualFrame product{};
- MMLTK_MAX_BYTES(4096U) std::string detail{};
+ MMLTK_MAX_BYTES(4096U) std::string detail {};
 };
 struct UnreflectedVisualOperation final {
  std::uint64_t revision = 0U;
@@ -610,11 +610,8 @@ TEST_CASE("derived image envelopes select the exact reflected source system") {
  derived.state.frame.resize_mode.reset();
  REQUIRE(read());
  CHECK(bytes.capacity() == capacity);
-
  WorkspaceImageMetadata envelope{.frame = derived.state.frame};
- const auto write_with_short_budget = [&] {
-  application_materializer_detail::write_image_metadata(envelope, derived.state, nullptr, bytes, {.max_bytes = 1U, .max_items = 1U});
- };
+ const auto write_with_short_budget = [&] { application_materializer_detail::write_image_metadata(envelope, derived.state, nullptr, bytes, {.max_bytes = 1U, .max_items = 1U}); };
  CHECK_THROWS_WITH(write_with_short_budget(), "workspace image envelope cannot be projected");
  CHECK(bytes.empty());
  envelope.product.system_id = 1U;
@@ -1720,14 +1717,20 @@ void compare_graphics_envelope(std::string_view name, const Product& product, co
    return std::pair{native_gallery_allocations::count, profile ? std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count() : 0};
   };
   std::pair<std::size_t, std::int64_t> original, current;
-  if (sample % 2U == 0U) { original = observe(write_reference); current = observe(write_direct); }
-  else { current = observe(write_direct); original = observe(write_reference); }
+  if (sample % 2U == 0U) {
+   original = observe(write_reference);
+   current = observe(write_direct);
+  } else {
+   current = observe(write_direct);
+   original = observe(write_reference);
+  }
   CAPTURE(name, sample);
   CHECK(streamed == reference);
   CHECK(streamed.data() == allocation);
   CHECK(current.first < original.first);
-  if (profile) std::fprintf(stderr, "graphics_metadata product=%.*s sample=%u bytes=%zu reference_allocations=%zu streamed_allocations=%zu reference_ns=%lld streamed_ns=%lld\n",
-   static_cast<int>(name.size()), name.data(), sample, streamed.size(), original.first, current.first, static_cast<long long>(original.second), static_cast<long long>(current.second));
+  if (profile)
+   std::fprintf(stderr, "graphics_metadata product=%.*s sample=%u bytes=%zu reference_allocations=%zu streamed_allocations=%zu reference_ns=%lld streamed_ns=%lld\n", static_cast<int>(name.size()),
+    name.data(), sample, streamed.size(), original.first, current.first, static_cast<long long>(original.second), static_cast<long long>(current.second));
  }
 }
 }  // namespace

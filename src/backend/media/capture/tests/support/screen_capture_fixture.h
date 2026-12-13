@@ -111,13 +111,13 @@ struct ScreenProductionWindow final {
  }
 };
 struct ScreenFixtureObservations final {
- ScreenFixtureNegotiation negotiation;
+ ScreenFixtureNegotiation negotiation{};
  std::array<unsigned, 4> calls{};
  unsigned request_closes{}, session_closes{}, monitor_selections{};
  std::uint64_t published{}, recycled{}, source_ticks{}, served_ticks{}, missed_ticks{};
  bool targeted_by_serial{}, producer_registered{};
  bool producer_streaming{};
- std::string producer_error;
+ std::string producer_error{};
  std::uint64_t allocations{};
  unsigned format_offers{};
  const ScreenFixtureMode* active_mode() const {

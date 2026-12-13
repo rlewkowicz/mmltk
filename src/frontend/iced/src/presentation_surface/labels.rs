@@ -832,8 +832,10 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Labelled<'_, Message> {
         // Input, offers, layout and exposure already wake the window. Only a
         // visible ongoing presentation or a drawable meter needs its next frame.
         // The gallery's empty panel completely covers its still-mounted atlas.
-        if matches!(event, Event::Window(iced::window::Event::RedrawRequested(_)))
-            && !matches!(&self.source, Source::Gallery(content, _) if content.is_empty())
+        if matches!(
+            event,
+            Event::Window(iced::window::Event::RedrawRequested(_))
+        ) && !matches!(&self.source, Source::Gallery(content, _) if content.is_empty())
             && layout.bounds().intersection(viewport).is_some_and(|clip| {
                 clip.width > 0.0
                     && clip.height > 0.0
@@ -1417,7 +1419,14 @@ mod tests {
         let narrow = Rectangle::with_size(Size::new(79.0, 28.0));
         let mut tree = widget::Tree::empty();
         for (source, surface, repaint, fps, clip, next) in [
-            (Source::Hidden, Surface::empty(), false, false, canvas, false),
+            (
+                Source::Hidden,
+                Surface::empty(),
+                false,
+                false,
+                canvas,
+                false,
+            ),
             (Source::Hidden, Surface::empty(), true, false, canvas, true),
             (prediction.clone(), offered, true, false, canvas, true),
             (regions.clone(), offered, true, false, clipped, false),
@@ -1426,11 +1435,20 @@ mod tests {
             (prediction.clone(), offered, false, true, narrow, false),
             (prediction.clone(), offered, false, true, canvas, true),
             (prediction.clone(), offered, false, false, canvas, false),
-            (Source::Hidden, Surface::empty(), false, false, canvas, false),
+            (
+                Source::Hidden,
+                Surface::empty(),
+                false,
+                false,
+                canvas,
+                false,
+            ),
         ] {
             let mut element = element_for(source, surface, repaint, fps);
             tree.diff(element.as_widget_mut());
-            let node = element.as_widget_mut().layout(&mut tree, &renderer, &limits);
+            let node = element
+                .as_widget_mut()
+                .layout(&mut tree, &renderer, &limits);
             // Keep one tree through the first frame of each transition and
             // through subsequent browser/compositor-initiated exposures.
             for _ in 0..4 {
@@ -1442,7 +1460,9 @@ mod tests {
                 );
                 element.as_widget_mut().update(
                     &mut tree,
-                    &Event::Window(iced::window::Event::RedrawRequested(iced::time::Instant::now())),
+                    &Event::Window(iced::window::Event::RedrawRequested(
+                        iced::time::Instant::now(),
+                    )),
                     Layout::new(&node),
                     mouse::Cursor::Unavailable,
                     &renderer,
@@ -1553,9 +1573,8 @@ mod tests {
             width: 8,
             height: 4,
         });
-        let paired = |image| {
-            Source::Prediction(Arc::new(PredictionContent::from_live(Arc::new(image))))
-        };
+        let paired =
+            |image| Source::Prediction(Arc::new(PredictionContent::from_live(Arc::new(image))));
         let narrow_text = draw(paired(image.clone()), offered, canvas, 1.0, 2);
         assert_eq!(rgb(&narrow_text, 9, 13), [255, 0, 0]);
         let mut wide = image.clone();
@@ -1783,7 +1802,8 @@ mod tests {
 
     #[test]
     fn explore_captions_keep_the_original_single_render_layer() {
-        let explore = std::sync::Arc::new(crate::generated::fixture_exploreimagemetadata().unwrap());
+        let explore =
+            std::sync::Arc::new(crate::generated::fixture_exploreimagemetadata().unwrap());
         for visible in [false, true] {
             let layers = Source::Gallery(
                 std::sync::Arc::new(GalleryContent::new(explore.clone())),
@@ -1809,9 +1829,8 @@ mod tests {
     #[test]
     fn explore_prepared_captions_follow_the_exact_paired_scene_and_unicode_width() {
         use std::sync::Arc;
-        let (model, _) = crate::view_model::test_support::explore_presentation();
-        let mut native =
-            crate::view_model::test_support::offered_explore();
+        let (_model, _) = crate::view_model::test_support::explore_presentation();
+        let mut native = crate::view_model::test_support::offered_explore();
         native.scene.categories = vec![crate::generated::ClassName {
             value: "source".into(),
         }];
@@ -1939,8 +1958,7 @@ mod tests {
     fn explore_prepares_only_referenced_categories_and_preserves_visit_order() {
         use crate::generated::*;
         use std::sync::Arc;
-        let mut native =
-            crate::generated::fixture_exploreimagemetadata().unwrap();
+        let mut native = crate::generated::fixture_exploreimagemetadata().unwrap();
         native.dataset.classnames = (0..256)
             .map(|category| ClassName {
                 value: format!("class {category}"),
@@ -2059,7 +2077,7 @@ mod tests {
 
     #[test]
     fn prediction_labels_cache_exact_text_and_keep_source_products_distinct() {
-        let model = crate::view_model::test_support::bootstrapped();
+        let _model = crate::view_model::test_support::bootstrapped();
         let mut snapshot = crate::generated::fixture_predictimagemetadata().unwrap();
         snapshot.frame.extent.width = 4112;
         snapshot.frame.extent.height = 32;
@@ -2106,9 +2124,7 @@ mod tests {
                 },
             })
             .collect();
-        let retained = Arc::new(PredictionContent::new(
-            snapshot.clone(),
-        ));
+        let retained = Arc::new(PredictionContent::new(snapshot.clone()));
         let canvas = Rectangle::with_size(Size::new(4112.0, 32.0));
         let view = caption_view(canvas, [0, 0, 4112, 32]);
         let mut layout = CaptionLayout::default();
@@ -2141,9 +2157,7 @@ mod tests {
         }
         snapshot.contentidentity += 1;
         snapshot.labels[0].name = "changed".into();
-        let replacement = Arc::new(PredictionContent::new(
-            snapshot.clone(),
-        ));
+        let replacement = Arc::new(PredictionContent::new(snapshot.clone()));
         layout.prepare(&replacement, view);
         assert_eq!(layout.preparations, 2);
         assert_eq!(
@@ -2240,7 +2254,7 @@ mod tests {
     fn labelled_workspace_retains_the_actual_shader_pan_zoom_and_fps_state() {
         use iced::advanced::renderer::Headless;
         super::super::reset_test_releases();
-        let (mut model, frame) = crate::view_model::test_support::explore_presentation();
+        let (_model, frame) = crate::view_model::test_support::explore_presentation();
         let snapshot = &mut crate::view_model::test_support::offered_explore();
         snapshot.scene.categories = vec![crate::generated::ClassName {
             value: "person".into(),
@@ -2270,10 +2284,7 @@ mod tests {
         super::super::complete_sample(frame);
         let surface = crate::view_model::test_support::physical_surface(frame);
         let source = Source::Detail(
-            super::super::DetailContent::new(
-                std::sync::Arc::new(snapshot.clone()),
-                None,
-            ),
+            super::super::DetailContent::new(std::sync::Arc::new(snapshot.clone()), None),
             true,
         );
         let program = |show_fps| Program::<()> {
@@ -2524,18 +2535,13 @@ mod tests {
             snapshot.scene = scene.clone();
             snapshot.overlay = overlay.clone();
             Source::Detail(
-                super::super::DetailContent::new(
-                    std::sync::Arc::new(snapshot.clone()),
-                    None,
-                ),
+                super::super::DetailContent::new(std::sync::Arc::new(snapshot.clone()), None),
                 overlay.showlabels,
             )
         };
         assert!(
             collect(Source::Gallery(
-                std::sync::Arc::new(GalleryContent::new(std::sync::Arc::new(
-                    snapshot.clone()
-                ))),
+                std::sync::Arc::new(GalleryContent::new(std::sync::Arc::new(snapshot.clone()))),
                 snapshot.overlay.showlabels
             ))
             .is_empty()

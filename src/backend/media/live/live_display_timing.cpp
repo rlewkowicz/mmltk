@@ -60,12 +60,15 @@ bool DisplayTiming::presented(const LiveTiming& timing, const LivePresentationFe
    if (status == LivePresentationStatus::Lost || status == LivePresentationStatus::Unmatched) probe->lost(feedback.first_observed_ns, feedback.last_observed_ns);
    if (auto* window = probe->at(timed ? feedback.monotonic_ns : now)) {
     if (!timed) ++window->counters[CounterMetric::untimed_feedback_at_notice];
-    if ((status == LivePresentationStatus::Lost || status == LivePresentationStatus::Unmatched) &&
-        (!feedback.first_observed_ns || feedback.first_observed_ns > feedback.last_observed_ns)) ++window->counters[CounterMetric::overlapping_loss_reports];
+    if ((status == LivePresentationStatus::Lost || status == LivePresentationStatus::Unmatched) && (!feedback.first_observed_ns || feedback.first_observed_ns > feedback.last_observed_ns))
+     ++window->counters[CounterMetric::overlapping_loss_reports];
     if (confirmed && matched && (feedback.monotonic_ns < product.product_ns || feedback.monotonic_ns > now)) ++window->counters[CounterMetric::invalid_display_clocks];
-    if (status == LivePresentationStatus::Discarded) ++window->counters[CounterMetric::discarded];
-    else if (status == LivePresentationStatus::Hidden) ++window->counters[CounterMetric::hidden];
-    else ++window->counters[CounterMetric::unavailable_feedback];
+    if (status == LivePresentationStatus::Discarded)
+     ++window->counters[CounterMetric::discarded];
+    else if (status == LivePresentationStatus::Hidden)
+     ++window->counters[CounterMetric::hidden];
+    else
+     ++window->counters[CounterMetric::unavailable_feedback];
    }
   }
   const bool lost = status == LivePresentationStatus::Lost || status == LivePresentationStatus::Unmatched;
@@ -101,11 +104,12 @@ bool DisplayTiming::presented(const LiveTiming& timing, const LivePresentationFe
      window->durations[estimated ? DurationMetric::estimated_arrival_to_visible_commit : DurationMetric::arrival_to_visible_commit].add(feedback.monotonic_ns - product.arrival.monotonic_ns);
      if (product.produced_ns && product.produced_ns <= product.product_ns)
       window->durations[estimated ? DurationMetric::estimated_source_timestamp_to_visible_commit : DurationMetric::source_timestamp_to_visible_commit].add(feedback.monotonic_ns - product.produced_ns);
-     else if (!product.produced_ns) ++window->counters[CounterMetric::missing_display_source];
-     else ++window->counters[CounterMetric::invalid_display_clocks];
+     else if (!product.produced_ns)
+      ++window->counters[CounterMetric::missing_display_source];
+     else
+      ++window->counters[CounterMetric::invalid_display_clocks];
     }
-    if (commit.pending_model_proof)
-     ++window->counters[estimated ? CounterMetric::estimated_analyzed_products : CounterMetric::presented_analyzed_products];
+    if (commit.pending_model_proof) ++window->counters[estimated ? CounterMetric::estimated_analyzed_products : CounterMetric::presented_analyzed_products];
     if (analyzed) {
      if (auto* analysis = AnalysisMeasurement::at(window))
       analysis->presented({product.arrival, product.model_generation, commit.detector_end}, product.produced_ns, product.product_ns, feedback.monotonic_ns, estimated);

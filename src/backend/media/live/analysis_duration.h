@@ -4,12 +4,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
-
 namespace mmltk::backend::media::live::performance {
 enum class AnalysisCoverage : std::uint8_t { first_source, distinct_forward };
 MMLTK_REFLECT_ENUM(AnalysisCoverage)
 inline constexpr std::size_t analysis_inventory_capacity = 2048;
-
 enum class AnalysisOrigin : std::uint8_t { Arrival, Source, Readback };
 struct AnalysisClock {
  AnalysisOrigin origin;
@@ -17,15 +15,14 @@ struct AnalysisClock {
 };
 // These six ordinals are fixed slots in the analysis mapping.
 enum class AnalysisDuration : std::uint8_t {
- arrival_to_analyzed_commit [[= AnalysisClock{AnalysisOrigin::Arrival}]] = 0,
- estimated_arrival_to_analyzed_commit [[= AnalysisClock{AnalysisOrigin::Arrival, true}]] = 1,
- source_timestamp_to_analyzed_commit [[= AnalysisClock{AnalysisOrigin::Source}]] = 2,
- estimated_source_timestamp_to_analyzed_commit [[= AnalysisClock{AnalysisOrigin::Source, true}]] = 3,
- readback_submission [[= AnalysisClock{AnalysisOrigin::Readback}]] = 4,
- readback_physical_settlement [[= AnalysisClock{AnalysisOrigin::Readback}]] = 5
+ arrival_to_analyzed_commit[[= AnalysisClock{AnalysisOrigin::Arrival}]] = 0,
+ estimated_arrival_to_analyzed_commit[[= AnalysisClock{AnalysisOrigin::Arrival, true}]] = 1,
+ source_timestamp_to_analyzed_commit[[= AnalysisClock{AnalysisOrigin::Source}]] = 2,
+ estimated_source_timestamp_to_analyzed_commit[[= AnalysisClock{AnalysisOrigin::Source, true}]] = 3,
+ readback_submission[[= AnalysisClock{AnalysisOrigin::Readback}]] = 4,
+ readback_physical_settlement[[= AnalysisClock{AnalysisOrigin::Readback}]] = 5
 };
 MMLTK_REFLECT_ENUM(AnalysisDuration)
-
 inline constexpr auto analysis_clocks = frameworks::reflection::materialize<AnalysisDuration>([]<class, class Input>() consteval {
  std::array<AnalysisClock, Input::enumerators.size()> clocks{};
  std::size_t index{};
@@ -52,4 +49,4 @@ inline constexpr auto analyzed_endpoints = [] consteval {
   if (quality.arrival.name.empty() || quality.source.name.empty()) throw "missing analyzed origin or clock";
  return endpoints;
 }();
-} // namespace mmltk::backend::media::live::performance
+}  // namespace mmltk::backend::media::live::performance

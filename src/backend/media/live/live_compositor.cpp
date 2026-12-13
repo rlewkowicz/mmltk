@@ -186,7 +186,8 @@ bool LiveCompositor::process(LiveAnalyzedInput input, std::size_t* semantic_clea
    return false;
   }
  }
- cudaError_t status = scope.Record(slot->drawing.Enqueue(slot->input(), slot->rgba, slot->rgba_pitch, slot->overlay, slot->overlay_pitch, slot->stream, &slot->transparent_extent, semantic_clear_bytes));
+ cudaError_t status =
+  scope.Record(slot->drawing.Enqueue(slot->input(), slot->rgba, slot->rgba_pitch, slot->overlay, slot->overlay_pitch, slot->stream, &slot->transparent_extent, semantic_clear_bytes));
  if (manual_overlay.has_content) slot->transparent_extent = {};
  if (status == cudaSuccess) status = scope.Record(LiveInstanceDrawing::DrawManual(source, manual_overlay, slot->overlay, slot->overlay_pitch, slot->stream));
  if (status == cudaSuccess) {

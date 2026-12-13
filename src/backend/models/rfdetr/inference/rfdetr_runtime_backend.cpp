@@ -396,16 +396,15 @@ runtime::RuntimeSubmission RfdetrRuntimeBackend::Submit(const runtime::RuntimeTe
      if (const auto resolved = roles.index<Role>()) tensor = state.outputs.tensors[*resolved].narrow(0, static_cast<std::int64_t>(index), 1);
     });
     tensors.keypoints_per_class = state.output_contract.keypoints_per_class;
-    auto selected =
-     select_output_batch_fixed_size(tensors, region.height, region.width, static_cast<std::int64_t>(limit), bound_call.include_masks, state.postprocess.get(), annotation.proposals_xyxy.address != 0,
-      annotation.ranking ? &*annotation.ranking : nullptr);
+    auto selected = select_output_batch_fixed_size(tensors, region.height, region.width, static_cast<std::int64_t>(limit), bound_call.include_masks, state.postprocess.get(),
+     annotation.proposals_xyxy.address != 0, annotation.ranking ? &*annotation.ranking : nullptr);
     if (annotation.ranking) {
-     if (const auto& recipe=bound_owner.deployment()) annotation.ranking->precision=frameworks::reflection::enum_name(recipe->precision);
-     annotation.ranking->admitted_masks=bound_owner.has_masks();
-     annotation.ranking->admitted_keypoints=state.resolved_roles.index<RfdetrOutputRole::Keypoints>().has_value();
-     annotation.ranking->provider=bound_owner.backend_name();
-     annotation.ranking->input_scalar=c10::toString(torch_type(bound_owner.input_element_type()));
-     annotation.ranking->input_resolution=bound_owner.static_resolution();
+     if (const auto& recipe = bound_owner.deployment()) annotation.ranking->precision = frameworks::reflection::enum_name(recipe->precision);
+     annotation.ranking->admitted_masks = bound_owner.has_masks();
+     annotation.ranking->admitted_keypoints = state.resolved_roles.index<RfdetrOutputRole::Keypoints>().has_value();
+     annotation.ranking->provider = bound_owner.backend_name();
+     annotation.ranking->input_scalar = c10::toString(torch_type(bound_owner.input_element_type()));
+     annotation.ranking->input_resolution = bound_owner.static_resolution();
     }
     deliver_analysis_output(selected, *state.layout, annotation, bound_stream, *state.outputs.counts, index, defer_masks, bound_call.confidence_threshold);
     if (defer_masks) {

@@ -236,13 +236,13 @@ TEST_CASE("Screen consumers wait for the producer to select its DMA modifier") {
  CHECK(facts.monitor_selections == 1);
 }
 TEST_CASE("PipeWire producer mode follows the final format and its physical plane grant") {
- const MonitorPattern pattern{.width=15,.height=11,.rate={120000,2002}};
- ScreenCaptureFixture fixture({.pattern=pattern});
+ const MonitorPattern pattern{.width = 15, .height = 11, .rate = {120000, 2002}};
+ ScreenCaptureFixture fixture({.pattern = pattern});
  ObservedScreen source(fixture);
  auto first = source.frame();
  const auto start = fixture.observations();
  REQUIRE(start.active_mode());
- const ScreenFixtureMode expected{{SPA_VIDEO_FORMAT_BGRx,15,11,std::nullopt,{60000,1001}},1};
+ const ScreenFixtureMode expected{{SPA_VIDEO_FORMAT_BGRx, 15, 11, std::nullopt, {60000, 1001}}, 1};
  REQUIRE(*start.active_mode() == expected);
  CHECK(first.frame().plane_count == expected.planes);
  const auto changes = start.negotiation.changes;
@@ -257,7 +257,7 @@ TEST_CASE("PipeWire producer mode follows the final format and its physical plan
   callbacks.grant(expected.planes);
   CHECK_FALSE(callbacks.format_current);
   CHECK(callbacks.last_granted == expected);
-  CHECK(callbacks.changes == changes+1);
+  CHECK(callbacks.changes == changes + 1);
   callbacks.finalize(expected.format);
   callbacks.finalize(expected.format);
   REQUIRE(callbacks.format_current);
@@ -265,7 +265,7 @@ TEST_CASE("PipeWire producer mode follows the final format and its physical plan
   CHECK(callbacks.last_format->planes == 0);
   callbacks.grant(expected.planes);
   CHECK(callbacks.last_format == expected);
-  CHECK(callbacks.changes == changes+2);
+  CHECK(callbacks.changes == changes + 2);
  }
  SECTION("relinking the same format retains borrowed storage and records the withdrawal") {
   const auto fd = first.frame().planes[0].fd;
@@ -278,9 +278,9 @@ TEST_CASE("PipeWire producer mode follows the final format and its physical plan
   const auto restored = fixture.observations();
   REQUIRE(restored.active_mode());
   CHECK(*restored.active_mode() == expected);
-  CHECK(restored.negotiation.changes >= changes+2);
+  CHECK(restored.negotiation.changes >= changes + 2);
   CHECK(fixture.submissions(fd) == submissions);
-  CHECK(first.frame().planes[0].first_row[4] == MonitorPattern::bgr(1,0)[0]);
+  CHECK(first.frame().planes[0].first_row[4] == MonitorPattern::bgr(1, 0)[0]);
   fixture.remove_source();
   const auto terminal = fixture.observations();
   CHECK_FALSE(terminal.active_mode());

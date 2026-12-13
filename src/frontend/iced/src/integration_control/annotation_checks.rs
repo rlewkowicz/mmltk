@@ -265,7 +265,10 @@ impl State {
                 value.ui.scene.objects.len(),
                 value.ui.canundo,
                 value.ui.editor.tool,
-                crate::presentation_surface::metadata::offered::<crate::generated::AnnotationImageMetadata>().map_or(0, |image| image.frame.revision)
+                crate::presentation_surface::metadata::offered::<
+                    crate::generated::AnnotationImageMetadata,
+                >()
+                .map_or(0, |image| image.frame.revision)
             ))
         )
     }
@@ -327,7 +330,11 @@ impl State {
                 )
             }
             Phase::CopyAwaitRedo { index, mask: _ } => {
-                let Some(offered) = crate::presentation_surface::metadata::offered::<crate::generated::AnnotationImageMetadata>() else { return Task::none(); };
+                let Some(offered) = crate::presentation_surface::metadata::offered::<
+                    crate::generated::AnnotationImageMetadata,
+                >() else {
+                    return Task::none();
+                };
                 let Some(snapshot) = model.annotation.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -712,7 +719,11 @@ impl State {
                 }
             }
             Phase::CopyProductStart => {
-                let Some(offered) = crate::presentation_surface::metadata::offered::<crate::generated::AnnotationImageMetadata>() else { return Task::none(); };
+                let Some(offered) = crate::presentation_surface::metadata::offered::<
+                    crate::generated::AnnotationImageMetadata,
+                >() else {
+                    return Task::none();
+                };
                 let Some(snapshot) = model.annotation.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -820,7 +831,11 @@ impl State {
                 Task::none()
             }
             Phase::AwaitAnnotation => {
-                let Some(offered) = crate::presentation_surface::metadata::offered::<crate::generated::AnnotationImageMetadata>() else { return Task::none(); };
+                let Some(offered) = crate::presentation_surface::metadata::offered::<
+                    crate::generated::AnnotationImageMetadata,
+                >() else {
+                    return Task::none();
+                };
                 let Some(snapshot) = model.annotation.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -951,7 +966,11 @@ impl State {
                 self.annotation_arm_tool(widgets, driver, probes, revision, tool)
             }
             Phase::AwaitTool { revision, tool } => {
-                let Some(offered) = crate::presentation_surface::metadata::offered::<crate::generated::AnnotationImageMetadata>() else { return Task::none(); };
+                let Some(offered) = crate::presentation_surface::metadata::offered::<
+                    crate::generated::AnnotationImageMetadata,
+                >() else {
+                    return Task::none();
+                };
                 let Some(snapshot) = model.annotation.snapshot.as_ref() else {
                     return Task::none();
                 };
@@ -1025,8 +1044,12 @@ impl State {
                 self.annotation_arm_surface(widgets, driver, probes, revision)
             }
             Phase::AwaitAnnotationFrame(revision) => {
-                let Some(offered) = crate::presentation_surface::metadata::offered::<crate::generated::AnnotationImageMetadata>() else { return Task::none(); };
-                let Some(snapshot) = model.annotation.snapshot.as_ref() else {
+                let Some(offered) = crate::presentation_surface::metadata::offered::<
+                    crate::generated::AnnotationImageMetadata,
+                >() else {
+                    return Task::none();
+                };
+                let Some(_) = model.annotation.snapshot.as_ref() else {
                     return Task::none();
                 };
                 if !probes
@@ -1044,7 +1067,11 @@ impl State {
                 self.annotation_arm(widgets, driver, probes, ANNOTATION_SURFACE)
             }
             Phase::AwaitPointer(_) | Phase::CopyProductWait => {
-                let Some(offered) = crate::presentation_surface::metadata::offered::<crate::generated::AnnotationImageMetadata>() else { return Task::none(); };
+                let Some(offered) = crate::presentation_surface::metadata::offered::<
+                    crate::generated::AnnotationImageMetadata,
+                >() else {
+                    return Task::none();
+                };
                 let revision = if let Phase::AwaitPointer(revision) = driver.phase {
                     revision
                 } else {
@@ -1629,7 +1656,10 @@ impl State {
                 snapshot.uirevision > self.copy_product_ui_revision
             }
             annotation_product::Settlement::RenderedFrame => {
-                crate::presentation_surface::metadata::offered::<crate::generated::AnnotationImageMetadata>().is_some_and(|image| image.frame.revision > self.copy_product_frame)
+                crate::presentation_surface::metadata::offered::<
+                    crate::generated::AnnotationImageMetadata,
+                >()
+                .is_some_and(|image| image.frame.revision > self.copy_product_frame)
             }
         }
     }

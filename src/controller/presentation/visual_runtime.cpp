@@ -22,11 +22,12 @@ std::unique_ptr<mmltk::frameworks::gpu::SystemImageRuntime> make_visual_runtime(
   const auto submit = [&] { mmltk::frameworks::gpu::ensure_cuda_ok(static_cast<cudaError_t>(raster::finalize_rgba(work)), "workspace raster finalization"); };
   if (coverage.full_image) {
    submit();
-  } else for (const auto region : coverage.regions) {
-   const raster::IntRect rectangle{region.x1, region.y1, region.x2, region.y2};
-   work.regions = {&rectangle, 1U};
-   submit();
-  }
+  } else
+   for (const auto region : coverage.regions) {
+    const raster::IntRect rectangle{region.x1, region.y1, region.x2, region.y2};
+    work.regions = {&rectangle, 1U};
+    submit();
+   }
   coverage.writes_within_extent = true;
  };
  return std::make_unique<mmltk::frameworks::gpu::SystemImageRuntime>(std::move(config));

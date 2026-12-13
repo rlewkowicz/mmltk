@@ -192,7 +192,8 @@ TEST_CASE("Predict observes receiver retirement discovered while releasing a rep
   return std::make_unique<ReleasingRuntime>();
  }, [&](const PredictSystem::event_type& event) {
   std::visit([&](const auto& value) {
-   if constexpr (requires { value.snapshot.operation; }) if (!value.snapshot.operation.active && value.snapshot.operation.generation_frontier) mmltk::testsupport::release_test_promise(settled.at(value.snapshot.operation.generation_frontier - 1U));
+   if constexpr (requires { value.snapshot.operation; })
+    if (!value.snapshot.operation.active && value.snapshot.operation.generation_frontier) mmltk::testsupport::release_test_promise(settled.at(value.snapshot.operation.generation_frontier - 1U));
   }, event);
  }, [](int device, int numa) { return DirectComputeConfiguration{.numa_node = device + numa}; }};
  static_cast<void>(prediction.Start({}));
@@ -461,11 +462,14 @@ TEST_CASE("late receiver custody seals Predict admission while optional visual f
   }, [&](PredictSystem::event_type event) {
    if (const auto* changed = std::get_if<PredictChanged>(&event)) {
     const auto& state = changed->snapshot;
-    if (state.frame.valid() && state.operation.generation_frontier == 1U) mmltk::testsupport::release_test_promise(first_frame);
     if (!state.operation.active) {
      if (state.operation.generation_frontier == 1U) mmltk::testsupport::release_test_promise(first_done);
      if (state.operation.generation_frontier == 2U) mmltk::testsupport::release_test_promise(second_done);
     }
+   }
+   if (std::holds_alternative<VisualSourceChanged>(event)) {
+    const auto state = prediction.snapshot();
+    if (state.frame.valid() && state.operation.generation_frontier == 1U) mmltk::testsupport::release_test_promise(first_frame);
     if (state.operation.generation_frontier == 3U && state.frame.revision > 1U) mmltk::testsupport::release_test_promise(recovered);
    }
    if (std::holds_alternative<PredictFailed>(event)) mmltk::testsupport::release_test_promise(visual_failure);

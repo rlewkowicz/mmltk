@@ -649,9 +649,14 @@ mod tests {
         explore.selectedimage = Some(0);
         explore.ready = true;
         explore.dataset.identity = 1;
-        let image = crate::generated::ExploreImageMetadata::fixture(&explore, visual_frame(PresentationSourceKind::Explore, 1));
+        let image = crate::generated::ExploreImageMetadata::fixture(
+            &explore,
+            visual_frame(PresentationSourceKind::Explore, 1),
+        );
         crate::presentation_surface::reset_test_releases();
-        super::super::test_support::draw_surface(super::super::test_support::offer_explore(&image, 1));
+        super::super::test_support::draw_surface(super::super::test_support::offer_explore(
+            &image, 1,
+        ));
         let first = crate::generated::UpscaleRequest {
             source: image.frame.clone(),
             document: image.document.clone(),

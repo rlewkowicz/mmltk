@@ -176,11 +176,13 @@ struct SurfaceAudit final {
   std::string arena;
   bool direct_sampling = false;
   bool browser_direct_sampling = false;
-  struct CopyCommand { std::uint64_t layer{}, width{}, height{}, last_release{}, recordings{}, submissions{}; bool probe{}; };
+  struct CopyCommand {
+   std::uint64_t layer{}, width{}, height{}, last_release{}, recordings{}, submissions{};
+   bool probe{};
+  };
   std::uint64_t command_buffers{}, copy_recordings{}, active_commands{}, probe_commands{};
   bool submitted_canvas_copy{};
   std::map<std::string, CopyCommand, std::less<>> commands;
-
  };
  std::map<std::string, SourceState, std::less<>> sources;
  void source_transition(const std::string& id, const std::string_view event, const bool browser, const std::uint64_t code = 0U);

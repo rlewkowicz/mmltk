@@ -87,10 +87,12 @@ TEST_CASE("Predict publishes full custom schemas and refuses aggregate excess be
  }, [&](PredictSystem::event_type event) {
   if (trace) {
    const auto state = prediction.snapshot();
-   nlohmann::json record{{"event","test.prediction_publication"},{"generation",state.operation.generation_frontier},{"active",state.operation.active},
-    {"frame_valid",state.frame.valid()},{"labels",state.labels.size()}};
-   if (const auto* failed=std::get_if<PredictFailed>(&event)) record["detail"]=failed->detail;
-   std::fprintf(stderr,"%s\n",record.dump().c_str());
+   nlohmann::json record{
+    {"event", "test.prediction_publication"}, {"generation", state.operation.generation_frontier}, {"active", state.operation.active}, {"frame_valid", state.frame.valid()},
+    {"labels", state.labels.size()}
+   };
+   if (const auto* failed = std::get_if<PredictFailed>(&event)) record["detail"] = failed->detail;
+   std::fprintf(stderr, "%s\n", record.dump().c_str());
   }
   if (std::holds_alternative<VisualSourceChanged>(event)) {
    const auto snapshot = prediction.snapshot();

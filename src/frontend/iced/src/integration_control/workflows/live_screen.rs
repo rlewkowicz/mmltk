@@ -534,7 +534,8 @@ impl State {
                         return Task::none();
                     };
                     if snapshot.inputdocumentepoch <= *baseline
-                        || surface::metadata::offered::<crate::generated::AnnotationImageMetadata>().is_none_or(|offered| offered.frame != image.metadata.frame)
+                        || surface::metadata::offered::<crate::generated::AnnotationImageMetadata>()
+                            .is_none_or(|offered| offered.frame != image.metadata.frame)
                         || drawn.frame != Some(draw)
                     {
                         return Task::none();
@@ -745,7 +746,7 @@ impl State {
                             return Task::none();
                         }
                         if check == Check::Upscale {
-                            let Some(derived) = model
+                            let Some(_) = model
                                 .upscale_snapshot
                                 .as_ref()
                                 .filter(|s| s.ready && !s.busy)
@@ -755,6 +756,11 @@ impl State {
                             if content.frame().source.kind != PresentationSourceKind::Upscale {
                                 return Task::none();
                             }
+                            let Some(derived) = surface::metadata::offered_for::<
+                                UpscaleImageMetadata,
+                            >(content.frame()) else {
+                                return Task::none();
+                            };
                             if Some(&derived.input) != self.live_frame.as_ref()
                                 || derived.input != image.frame
                                 || derived.frame != *content.frame()
@@ -1144,7 +1150,9 @@ impl State {
             ),
             Stage::Receiver(check) if active == FeatureId::Live => {
                 if check == Check::Upscale {
-                    if model.viewer_base_source().as_ref().map(|(f, _)| f) != self.live_frame.as_ref() {
+                    if model.viewer_base_source().as_ref().map(|(f, _)| f)
+                        != self.live_frame.as_ref()
+                    {
                         return Task::none();
                     }
                     control(widgets, driver, "live.upscale.basic")

@@ -1,6 +1,5 @@
 #[path = "../../../../../third_party/firefox/gfx/wgpu_bindings/src/mmltk_workspace_texture_claim.rs"]
 mod texture_claim;
-use texture_claim::TextureClaim;
 use super::geometry::*;
 #[cfg(test)]
 use super::surface_for_content_session;
@@ -13,6 +12,7 @@ use iced::{Event, Point, mouse};
 use iced::{Rectangle, wgpu};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use texture_claim::TextureClaim;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
 #[cfg(target_arch = "wasm32")]
@@ -179,7 +179,11 @@ fn trace_image(
     };
     let geometry = geometry.map_or_else(String::new, |(bounds, visible)| {
         let visible = visible.map_or_else(String::new, |(image, clip)| {
-            format!(",\"image\":{},\"clip\":{}", trace_rectangle(image), trace_rectangle(clip))
+            format!(
+                ",\"image\":{},\"clip\":{}",
+                trace_rectangle(image),
+                trace_rectangle(clip)
+            )
         });
         format!(",\"bounds\":{}{visible}", trace_rectangle(bounds))
     });
@@ -607,10 +611,6 @@ pub(crate) fn clear_drawn_detail() {
     LAST_DRAW.with_borrow_mut(|drawn| *drawn = LastDraw::default());
 }
 
-pub(crate) fn clear_drawn_preview() {
-    LAST_DRAW.with_borrow_mut(|drawn| drawn.preview = None);
-}
-
 pub(crate) fn matches_drawn_preview(
     surface: Surface,
     image: &crate::generated::LiveImageMetadata,
@@ -661,8 +661,11 @@ fn record_drawn_image(surface: Surface, crop: [u32; 4], placement: Placement, ro
                     == crate::generated::presentation_source_session(
                         crate::generated::PresentationSourceKind::Annotation,
                     ))
-            .then(|| metadata::paired::<crate::generated::AnnotationImageMetadata>(frame)
-                .map(|image| (surface, image.inputdocumentepoch))).flatten();
+            .then(|| {
+                metadata::paired::<crate::generated::AnnotationImageMetadata>(frame)
+                    .map(|image| (surface, image.inputdocumentepoch))
+            })
+            .flatten();
             drawn.live_geometry = live_geometry;
         }
         changed
@@ -700,7 +703,9 @@ fn drawn_product() -> Option<(Surface, crate::generated::VisualFrame, PendingIma
     Some((surface, product, paired))
 }
 
-pub(crate) fn drawn_annotation(assist_revision: Option<u64>) -> Option<crate::generated::VisualFrame> {
+pub(crate) fn drawn_annotation(
+    assist_revision: Option<u64>,
+) -> Option<crate::generated::VisualFrame> {
     let (surface, product, paired) = drawn_product()?;
     // Native Annotation uses the full editable canvas with an omitted content rectangle.
     let implicit_canvas = matches!(
@@ -721,12 +726,15 @@ pub(crate) fn drawn_annotation(assist_revision: Option<u64>) -> Option<crate::ge
         && surface.frame.is_some_and(has_live_read)
         && paired.content.annotation().is_some_and(|image| {
             image.metadata.frame == product
-                && assist_revision
-                    .is_none_or(|revision| image.metadata.assistrevision == revision)
-        })).then_some(product)
+                && assist_revision.is_none_or(|revision| image.metadata.assistrevision == revision)
+        }))
+    .then_some(product)
 }
 
-pub(crate) fn annotation_draw_matches(frame: &crate::generated::VisualFrame, assist_revision: Option<u64>) -> bool {
+pub(crate) fn annotation_draw_matches(
+    frame: &crate::generated::VisualFrame,
+    assist_revision: Option<u64>,
+) -> bool {
     drawn_annotation(assist_revision).as_ref() == Some(frame)
 }
 
@@ -769,13 +777,18 @@ pub(crate) fn drawn_live() -> Option<(
     .then(|| (surface, product, input.clone()))
 }
 
-pub(crate) fn drawn_viewer_source() -> Option<(crate::generated::VisualFrame, crate::generated::VisualDocumentFacts)> {
+pub(crate) fn drawn_viewer_source() -> Option<(
+    crate::generated::VisualFrame,
+    crate::generated::VisualDocumentFacts,
+)> {
     let (_, _, content) = drawn_viewer()?;
     let (frame, document) = content.viewer_source()?;
     Some((frame.clone(), document.clone()))
 }
 
-pub(crate) fn explore_annotation_request(image: &crate::generated::ExploreImageMetadata) -> crate::generated::AnnotationOpen {
+pub(crate) fn explore_annotation_request(
+    image: &crate::generated::ExploreImageMetadata,
+) -> crate::generated::AnnotationOpen {
     let frame = &image.frame;
     let mut surface = Surface::empty();
     surface.width = frame.extent.width;
@@ -801,7 +814,10 @@ pub(crate) fn invalidate_drawn_slot(frame: FrameReady) {
         if drawn
             .detail
             .and_then(|(surface, _)| surface.frame)
-            .is_some_and(|previous| same_mailbox_slot(previous, frame) && previous.presentation_revision < frame.presentation_revision)
+            .is_some_and(|previous| {
+                same_mailbox_slot(previous, frame)
+                    && previous.presentation_revision < frame.presentation_revision
+            })
         {
             drawn.detail = None;
         }
@@ -820,7 +836,14 @@ const WITHDRAW_EVENT: &str = "gpuexternaltexturewithdrawn";
 #[cfg(target_arch = "wasm32")]
 const RETIRE_EVENT: &str = "gpuexternaltextureretiring";
 #[cfg(target_arch = "wasm32")]
-const SURFACE_EVENTS: [&str; 6] = [FRAME_EVENT, COPY_EVENT, IMPORT_EVENT, SETTLED_EVENT, WITHDRAW_EVENT, RETIRE_EVENT];
+const SURFACE_EVENTS: [&str; 6] = [
+    FRAME_EVENT,
+    COPY_EVENT,
+    IMPORT_EVENT,
+    SETTLED_EVENT,
+    WITHDRAW_EVENT,
+    RETIRE_EVENT,
+];
 #[cfg(target_arch = "wasm32")]
 const RELEASE_EVENT: &str = "gpuexternaltextureslotrelease";
 
@@ -842,9 +865,19 @@ pub struct FrameReady {
 
 impl FrameReady {
     fn texture_claim(self) -> TextureClaim {
-        let allocation = if self.direct_sampling { (self.source_high, self.source_low) } else { (self.high, self.low) };
-        TextureClaim { allocation, layer: self.layer, slot: self.slot, session: self.content_session,
-            sequence: self.content_sequence, publication: self.presentation_revision }
+        let allocation = if self.direct_sampling {
+            (self.source_high, self.source_low)
+        } else {
+            (self.high, self.low)
+        };
+        TextureClaim {
+            allocation,
+            layer: self.layer,
+            slot: self.slot,
+            session: self.content_session,
+            sequence: self.content_sequence,
+            publication: self.presentation_revision,
+        }
     }
 
     pub(crate) fn matches_content(self, frame: &crate::generated::VisualFrame) -> bool {
@@ -939,7 +972,8 @@ pub struct Withdrawal {
 impl Withdrawal {
     pub(crate) fn covers(self, product: &crate::generated::VisualFrame) -> bool {
         crate::generated::presentation_source_session(product.source.kind) == self.source
-            && product.source.instance == self.instance && product.revision <= self.through
+            && product.source.instance == self.instance
+            && product.revision <= self.through
     }
 
     pub(crate) fn matches(self, frame: FrameReady) -> bool {
@@ -969,7 +1003,11 @@ fn notify_surface(notification: Notification) {
                     trace_frame("sample_rejection_enqueued", frame);
                 }
                 Notification::Drawn => mailbox.drawn = true,
-                Notification::BindingChanged | Notification::Native(_) | Notification::Copied(_) | Notification::Withdrawn(_) | Notification::ArenaRetiring(_) => {
+                Notification::BindingChanged
+                | Notification::Native(_)
+                | Notification::Copied(_)
+                | Notification::Withdrawn(_)
+                | Notification::ArenaRetiring(_) => {
                     unreachable!("native frames arrive through their mailbox")
                 }
             }
@@ -1031,9 +1069,15 @@ impl FrameMailbox {
         remember_frame(&mut self.copied, frame);
     }
     fn next_notification(&mut self) -> Option<Notification> {
-        if std::mem::take(&mut self.binding_changed) { return Some(Notification::BindingChanged); }
-        if let Some(withdrawal) = self.withdrawn.pop() { return Some(Notification::Withdrawn(withdrawal)); }
-        if let Some(arena) = self.retiring.pop() { return Some(Notification::ArenaRetiring(arena)); }
+        if std::mem::take(&mut self.binding_changed) {
+            return Some(Notification::BindingChanged);
+        }
+        if let Some(withdrawal) = self.withdrawn.pop() {
+            return Some(Notification::Withdrawn(withdrawal));
+        }
+        if let Some(arena) = self.retiring.pop() {
+            return Some(Notification::ArenaRetiring(arena));
+        }
         self.copied
             .iter_mut()
             .find_map(Option::take)
@@ -1199,46 +1243,110 @@ fn frame_stream() -> impl iced::futures::Stream<Item = Notification> {
                 return;
             }
             if event.type_() == RETIRE_EVENT {
-                let Some(arena) = event.detail().as_string().and_then(|id| texture_claim::allocation_id(&id)) else { return; };
+                let Some(arena) = event
+                    .detail()
+                    .as_string()
+                    .and_then(|id| texture_claim::allocation_id(&id))
+                else {
+                    return;
+                };
                 let mut inbox = pending.borrow_mut();
                 // A live page destination or offer holds physical retirement
                 // open. Ignore arenas never claimed or offered to this page.
-                let owned = BORROWS.with(|borrows| borrows.get().iter().flatten().any(|frame| (frame.high, frame.low) == arena))
-                    || RENDERER.with_borrow(|renderer| renderer.as_ref().is_some_and(|owner| owner.has_destination(arena)));
+                let owned = BORROWS.with(|borrows| {
+                    borrows
+                        .get()
+                        .iter()
+                        .flatten()
+                        .any(|frame| (frame.high, frame.low) == arena)
+                }) || RENDERER.with_borrow(|renderer| {
+                    renderer
+                        .as_ref()
+                        .is_some_and(|owner| owner.has_destination(arena))
+                });
                 let affected = owned || metadata::has_arena(arena);
-                if owned && !inbox.retiring.contains(&arena) { inbox.retiring.push(arena); }
+                if owned && !inbox.retiring.contains(&arena) {
+                    inbox.retiring.push(arena);
+                }
                 inbox.drawn |= affected;
                 let unused = inbox.frames[0].filter(|frame| (frame.high, frame.low) == arena);
-                if unused.is_some() { inbox.frames[0] = None; }
+                if unused.is_some() {
+                    inbox.frames[0] = None;
+                }
                 drop(inbox);
                 // An Iced Native message may already have left this inbox.
                 // Invalidate its unacquired offer at the trusted physical edge.
-                if affected { metadata::release_unacquired(arena); }
-                if let Some(frame) = unused { release(frame); }
-                if affected { notify.wake(); }
+                if affected {
+                    metadata::release_unacquired(arena);
+                }
+                if let Some(frame) = unused {
+                    release(frame);
+                }
+                if affected {
+                    notify.wake();
+                }
                 return;
             }
             if event.type_() == WITHDRAW_EVENT {
-                if !pending.borrow().bound { return; }
-                let Some(identity) = event.detail().as_string() else { return; };
+                if !pending.borrow().bound {
+                    return;
+                }
+                let Some(identity) = event.detail().as_string() else {
+                    return;
+                };
                 let mut fields = identity.split(':');
-                let Some(route) = fields.next() else { return; };
-                if route != "00000000000000000000000000000000" && texture_claim::allocation_id(route).is_none() { return; }
-                let Some(source) = fields.next().and_then(|value| value.parse().ok()) else { return; };
-                let Some(instance) = fields.next().and_then(|value| value.parse().ok()) else { return; };
-                let Some(through) = fields.next().and_then(|value| value.parse().ok()) else { return; };
-                if fields.next().is_some() || source == 0 || through == 0 { return; }
-                let withdrawal = Withdrawal { source, instance, through };
-                if !crate::generated::PRESENTATION_SOURCE_KIND_VALUES.iter().any(|kind| crate::generated::presentation_source_session(*kind) == source && crate::generated::registered_presentation_source(*kind).is_some_and(|identity| identity.instance == instance)) { return; }
+                let Some(route) = fields.next() else {
+                    return;
+                };
+                if route != "00000000000000000000000000000000"
+                    && texture_claim::allocation_id(route).is_none()
+                {
+                    return;
+                }
+                let Some(source) = fields.next().and_then(|value| value.parse().ok()) else {
+                    return;
+                };
+                let Some(instance) = fields.next().and_then(|value| value.parse().ok()) else {
+                    return;
+                };
+                let Some(through) = fields.next().and_then(|value| value.parse().ok()) else {
+                    return;
+                };
+                if fields.next().is_some() || source == 0 || through == 0 {
+                    return;
+                }
+                let withdrawal = Withdrawal {
+                    source,
+                    instance,
+                    through,
+                };
+                if !crate::generated::PRESENTATION_SOURCE_KIND_VALUES
+                    .iter()
+                    .any(|kind| {
+                        crate::generated::presentation_source_session(*kind) == source
+                            && crate::generated::registered_presentation_source(*kind)
+                                .is_some_and(|identity| identity.instance == instance)
+                    })
+                {
+                    return;
+                }
                 let mut inbox = pending.borrow_mut();
                 let unused = inbox.frames[0].filter(|frame| withdrawal.matches(*frame));
-                if unused.is_some() { inbox.frames[0] = None; }
-                if !inbox.withdrawn.iter().any(|prior| prior.source == source && prior.instance == instance && prior.through >= through) {
-                    inbox.withdrawn.retain(|prior| prior.source != source || prior.instance != instance);
+                if unused.is_some() {
+                    inbox.frames[0] = None;
+                }
+                if !inbox.withdrawn.iter().any(|prior| {
+                    prior.source == source && prior.instance == instance && prior.through >= through
+                }) {
+                    inbox
+                        .withdrawn
+                        .retain(|prior| prior.source != source || prior.instance != instance);
                     inbox.withdrawn.push(withdrawal);
                 }
                 drop(inbox);
-                if let Some(frame) = unused { release(frame); }
+                if let Some(frame) = unused {
+                    release(frame);
+                }
                 notify.wake();
                 return;
             }
@@ -1285,7 +1393,10 @@ fn frame_stream() -> impl iced::futures::Stream<Item = Notification> {
                 notify.wake();
                 return;
             }
-            if !pending.borrow().bound { release(ready); return; }
+            if !pending.borrow().bound {
+                release(ready);
+                return;
+            }
             if receive_frame_offer(&pending, ready, || {
                 install_frame_metadata(&detail, ready, &mut receive)
             }) {
@@ -1331,7 +1442,10 @@ fn frame_stream() -> impl iced::futures::Stream<Item = Notification> {
             metadata::binding_changed();
             notify.wake();
         });
-        let stop_binding = bind_workspace(observe_submissions.as_ref().unchecked_ref(), binding.as_ref().unchecked_ref());
+        let stop_binding = bind_workspace(
+            observe_submissions.as_ref().unchecked_ref(),
+            binding.as_ref().unchecked_ref(),
+        );
         Some(FrameListener {
             window,
             callback,
@@ -1376,8 +1490,19 @@ extern "C" {
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = bindWorkspace)]
     fn bind_workspace(arm: &js_sys::Function, binding: &js_sys::Function) -> js_sys::Function;
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = observedWorkspaceProduct)]
-    fn observed_workspace_product(control: &str, arena_high: u64, arena_low: u64, slot: u32, source_high: u64, source_low: u64,
-        kind: u64, source: u64, publication: u64, run: u64, sequence: u64);
+    fn observed_workspace_product(
+        control: &str,
+        arena_high: u64,
+        arena_low: u64,
+        slot: u32,
+        source_high: u64,
+        source_low: u64,
+        kind: u64,
+        source: u64,
+        publication: u64,
+        run: u64,
+        sequence: u64,
+    );
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = setWorkspaceReceiptPeer)]
     pub(crate) fn set_workspace_receipt_peer(previous: u64, next: u64);
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = markWorkspaceFrame)]
@@ -1455,7 +1580,8 @@ impl shader::Primitive for Primitive {
                 viewport.scale_factor(),
                 transform,
             );
-            self.prepared_slot.store(slot.unwrap_or(Self::UNPREPARED), Ordering::Relaxed);
+            self.prepared_slot
+                .store(slot.unwrap_or(Self::UNPREPARED), Ordering::Relaxed);
         });
     }
 
@@ -1505,19 +1631,35 @@ pub(crate) fn reset_reconstruction_probe() {
 }
 
 pub(crate) fn withdraw_samples(withdrawal: Withdrawal) {
-    if DRAW_AUTHORIZATION.with_borrow(|auth| auth.draw.is_some_and(|frame| withdrawal.matches(frame))) {
+    if DRAW_AUTHORIZATION
+        .with_borrow(|auth| auth.draw.is_some_and(|frame| withdrawal.matches(frame)))
+    {
         authorize_draw(None);
     }
-    if drawn_detail().is_some_and(|(surface, _)| withdrawal.owns(surface)) { clear_drawn_detail(); }
+    if drawn_detail().is_some_and(|(surface, _)| withdrawal.owns(surface)) {
+        clear_drawn_detail();
+    }
     let removed = RENDERER.with_borrow_mut(|renderer| {
         let owner = renderer.as_mut()?;
-        let draws: Vec<_> = owner.draws.slots.iter_mut().filter_map(|slot| {
-            slot.as_ref().is_some_and(|draw| withdrawal.owns(draw.surface)).then(|| slot.take()).flatten()
-        }).collect();
+        let draws: Vec<_> = owner
+            .draws
+            .slots
+            .iter_mut()
+            .filter_map(|slot| {
+                slot.as_ref()
+                    .is_some_and(|draw| withdrawal.owns(draw.surface))
+                    .then(|| slot.take())
+                    .flatten()
+            })
+            .collect();
         let retire = |slot: &mut Option<Imported>| {
             let image = &mut slot.as_mut()?.image;
-            let pending = image.pending_sample.as_ref().is_some_and(|p| withdrawal.owns(p.surface))
-                .then(|| image.pending_sample.take()).flatten();
+            let pending = image
+                .pending_sample
+                .as_ref()
+                .is_some_and(|p| withdrawal.owns(p.surface))
+                .then(|| image.pending_sample.take())
+                .flatten();
             let remove_visible = withdrawal.owns(image.surface);
             let retained = if remove_visible {
                 image.completed = None;
@@ -1549,12 +1691,19 @@ pub(crate) fn retire_destination(arena: (u64, u64)) {
     // encoder reads may still render their acquired slot until final settlement.
     let guards = RENDERER.with_borrow_mut(|state| {
         let renderer = state.as_mut()?;
-        let destination = renderer.copy_destinations.iter_mut().find(|slot|
-            slot.as_ref().is_some_and(|owner| (owner.surface.high, owner.surface.low) == arena))
+        let destination = renderer
+            .copy_destinations
+            .iter_mut()
+            .find(|slot| {
+                slot.as_ref()
+                    .is_some_and(|owner| (owner.surface.high, owner.surface.low) == arena)
+            })
             .and_then(Option::take);
         let retire = |slot: &mut Option<Imported>| {
             let entry = slot.as_mut()?;
-            if (entry.image.surface.high, entry.image.surface.low) != arena { return None; }
+            if (entry.image.surface.high, entry.image.surface.low) != arena {
+                return None;
+            }
             entry.retiring = true;
             let direct = std::mem::take(&mut entry._arena);
             Some((direct, Imported::take_idle(slot)))
@@ -1611,7 +1760,9 @@ pub(super) fn drawing_fallback(requested: Surface, placement: Placement) -> bool
         return false;
     };
     RENDERER.with_borrow(|renderer| {
-        let Some(renderer) = renderer else { return false };
+        let Some(renderer) = renderer else {
+            return false;
+        };
         SurfaceRenderer::drawable(&renderer.pending, &renderer.imported, requested, placement)
             .is_some_and(|(_, shown, _)| shown.frame != Some(target))
     })
@@ -1702,12 +1853,21 @@ pub(crate) fn explore_display(requested: Option<Surface>) -> Option<ExploreDispl
 }
 
 pub(crate) fn annotation_input_epoch(surface: Option<Surface>) -> Option<u64> {
-    LAST_DRAW.with_borrow(|drawn| drawn.annotation_geometry.filter(|(drawn, epoch)| {
-        *epoch != 0 && surface.is_none_or(|surface| drawn.frame == surface.frame && same_allocation(*drawn, surface))
-    }).map(|(_, epoch)| epoch))
+    LAST_DRAW.with_borrow(|drawn| {
+        drawn
+            .annotation_geometry
+            .filter(|(drawn, epoch)| {
+                *epoch != 0
+                    && surface.is_none_or(|surface| {
+                        drawn.frame == surface.frame && same_allocation(*drawn, surface)
+                    })
+            })
+            .map(|(_, epoch)| epoch)
+    })
 }
 pub(super) fn annotation_viewport(requested: Surface) -> Surface {
-    let drawn = LAST_DRAW.with_borrow(|drawn| drawn.annotation_geometry.map(|(surface, _)| surface));
+    let drawn =
+        LAST_DRAW.with_borrow(|drawn| drawn.annotation_geometry.map(|(surface, _)| surface));
     let surface = drawn
         .filter(|shown| {
             requested.valid()
@@ -2007,7 +2167,9 @@ impl DrawBindings {
         });
         write_content_geometry(queue, &uniform, key);
         Self {
-            groups: std::array::from_fn(|index| bind_group(device, layout, sampler, &uniform, &views[index])),
+            groups: std::array::from_fn(|index| {
+                bind_group(device, layout, sampler, &uniform, &views[index])
+            }),
             views: views.clone(),
             uniform,
             uniform_read: std::sync::Arc::new(()),
@@ -2279,14 +2441,25 @@ impl SurfaceRenderer {
                 None
             }
         });
-        if result.iter().any(Option::is_some) { self.prune_draws(); }
+        if result.iter().any(Option::is_some) {
+            self.prune_draws();
+        }
         result
     }
 
     fn has_destination(&self, arena: (u64, u64)) -> bool {
-        self.copy_destinations.iter().flatten().any(|owner| (owner.surface.high, owner.surface.low) == arena)
-            || self.imported.iter().chain(self.pending.iter()).any(|import|
-                (import.image.surface.high, import.image.surface.low) == arena && !import.retiring)
+        self.copy_destinations
+            .iter()
+            .flatten()
+            .any(|owner| (owner.surface.high, owner.surface.low) == arena)
+            || self
+                .imported
+                .iter()
+                .chain(self.pending.iter())
+                .any(|import| {
+                    (import.image.surface.high, import.image.surface.low) == arena
+                        && !import.retiring
+                })
     }
 
     fn prepare_source(
@@ -2300,7 +2473,9 @@ impl SurfaceRenderer {
             .iter_mut()
             .chain(self.pending.iter_mut())
             .find(|candidate| same_allocation(candidate.image.surface, surface))?;
-        if imported.retiring { return Some((imported, None)); }
+        if imported.retiring {
+            return Some((imported, None));
+        }
         let mut change = imported.ensure_source(device, queue, surface);
         let acquired = change.acquired.take();
         Self::propagate_source_views(
@@ -2330,7 +2505,8 @@ impl SurfaceRenderer {
                 .flatten()
                 .filter(|draw| same_allocation(draw.surface, imported.image.surface))
             {
-                draw.bindings.refresh_views(device, layout, sampler, &imported.views);
+                draw.bindings
+                    .refresh_views(device, layout, sampler, &imported.views);
             }
         }
         drop(change.retired);
@@ -2415,7 +2591,12 @@ impl SurfaceRenderer {
             bindings
         } else {
             DrawBindings::new(
-                &self.device, &self.queue, &self.layout, &self.sampler, &imported.views, key,
+                &self.device,
+                &self.queue,
+                &self.layout,
+                &self.sampler,
+                &imported.views,
+                key,
             )
         };
         *slot = Some(PreparedDraw {
@@ -2424,7 +2605,9 @@ impl SurfaceRenderer {
             bounds,
             scale_factor,
             placement,
-            gallery: gallery.filter(|_| matches!(placement, Placement::GalleryGrid { .. })).cloned(),
+            gallery: gallery
+                .filter(|_| matches!(placement, Placement::GalleryGrid { .. }))
+                .cloned(),
             bindings,
         });
         Some(index)
@@ -2471,30 +2654,61 @@ impl SurfaceRenderer {
         };
         // A new import requires an unconsumed publication. An encoder's
         // surviving read on a retired destination cannot authorize another claim.
-        if metadata::surface(frame).is_none() { return; }
-        let Some(first_read) = SampleRead::acquire(frame) else { return; };
+        if metadata::surface(frame).is_none() {
+            return;
+        }
+        let Some(first_read) = SampleRead::acquire(frame) else {
+            return;
+        };
         let mut textures = [None, None];
-        let texture_index = if frame.direct_sampling { frame.slot as usize } else { 0 };
-        let existing = self.copy_destinations.iter().flatten().find(|owner| same_allocation(owner.surface, surface));
+        let texture_index = if frame.direct_sampling {
+            frame.slot as usize
+        } else {
+            0
+        };
+        let existing = self
+            .copy_destinations
+            .iter()
+            .flatten()
+            .find(|owner| same_allocation(owner.surface, surface));
         let texture = if let Some(destination) = existing.filter(|_| !frame.direct_sampling) {
-            destination.texture.as_ref().expect("live copy destination").clone()
+            destination
+                .texture
+                .as_ref()
+                .expect("live copy destination")
+                .clone()
         } else {
             trace_surface("texture_create", surface);
             let label = first_read.0.texture_claim().to_string();
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(&label),
-                size: wgpu::Extent3d { width: surface.width, height: surface.height,
-                    depth_or_array_layers: if frame.direct_sampling { 1 } else { 2 } },
-                mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
+                size: wgpu::Extent3d {
+                    width: surface.width,
+                    height: surface.height,
+                    depth_or_array_layers: if frame.direct_sampling { 1 } else { 2 },
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
             });
-            let owner = ArenaTexture { surface, texture: Some(texture.clone()),
-                lifetime: surface_trace_enabled().then(|| std::sync::Arc::new(ImportedTextureLifetime(surface))) };
+            let owner = ArenaTexture {
+                surface,
+                texture: Some(texture.clone()),
+                lifetime: surface_trace_enabled()
+                    .then(|| std::sync::Arc::new(ImportedTextureLifetime(surface))),
+            };
             if frame.direct_sampling {
                 trace_source_texture("source_texture_create", surface);
                 textures[texture_index] = Some(std::sync::Arc::new(owner));
             } else {
-                let slot = self.copy_destinations.iter_mut().find(|slot| slot.is_none()).expect("Firefox bounds live compatibility destinations");
+                let slot = self
+                    .copy_destinations
+                    .iter_mut()
+                    .find(|slot| slot.is_none())
+                    .expect("Firefox bounds live compatibility destinations");
                 *slot = Some(owner);
             }
             texture
@@ -2551,7 +2765,9 @@ impl SurfaceRenderer {
     }
 
     fn discard_pending(&mut self) {
-        let Some(pending) = self.pending.take() else { return };
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
         self.prune_draws();
         trace_surface(
             if pending.image.pending_sample.is_some() {
@@ -2642,10 +2858,23 @@ impl SurfaceRenderer {
         #[cfg(target_arch = "wasm32")]
         if OBSERVE_SUBMISSIONS.with(std::cell::Cell::get) {
             let (run, sequence) = metadata::paired::<crate::generated::LiveImageMetadata>(frame)
-                .map_or((0, 0), |image| (image.captureframe.session, image.captureframe.sequence));
+                .map_or((0, 0), |image| {
+                    (image.captureframe.session, image.captureframe.sequence)
+                });
             resources.observe_submission(std::sync::Arc::new(move || {
-                observed_workspace_product(control_id, frame.high, frame.low, frame.slot, frame.source_high, frame.source_low,
-                    frame.content_session, frame.content_sequence, frame.presentation_revision, run, sequence);
+                observed_workspace_product(
+                    control_id,
+                    frame.high,
+                    frame.low,
+                    frame.slot,
+                    frame.source_high,
+                    frame.source_low,
+                    frame.content_session,
+                    frame.content_sequence,
+                    frame.presentation_revision,
+                    run,
+                    sequence,
+                );
             }));
         }
         if let Some(observer) = &primitive.submission {
@@ -2823,7 +3052,8 @@ pub(crate) fn discard_sample(frame: FrameReady) {
     let released = RENDERER.with_borrow_mut(|renderer| {
         let renderer = renderer.as_mut()?;
         let samples = [&mut renderer.imported, &mut renderer.pending].map(|slot| {
-            slot.as_mut().and_then(|imported| imported.image.discard(frame))
+            slot.as_mut()
+                .and_then(|imported| imported.image.discard(frame))
         });
         Some((samples, renderer.take_idle_retiring()))
     });
@@ -3039,8 +3269,16 @@ impl Imported {
         // A stale widget can request an old direct source while another
         // occurrence still draws the publication occupying this mailbox slot.
         // Only a different physical slot can admit a second live read.
-        if self.image.retained_read.iter()
-            .chain(self.image.pending_sample.as_ref().and_then(|pending| pending.read.as_ref()))
+        if self
+            .image
+            .retained_read
+            .iter()
+            .chain(
+                self.image
+                    .pending_sample
+                    .as_ref()
+                    .and_then(|pending| pending.read.as_ref()),
+            )
             .any(|read| same_mailbox_slot(read.0, frame) && read.0 != frame)
         {
             return SourceViewChange::default();
@@ -3059,7 +3297,9 @@ impl Imported {
                 acquired: None,
             };
         }
-        let Some(read) = SampleRead::acquire(frame) else { return SourceViewChange::default(); };
+        let Some(read) = SampleRead::acquire(frame) else {
+            return SourceViewChange::default();
+        };
         let label = read.0.texture_claim().to_string();
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(&label),
@@ -3104,7 +3344,12 @@ impl Imported {
         }
     }
 
-    fn reconcile_sample(&mut self, surface: Surface, placement: Placement, acquired: Option<std::sync::Arc<SampleRead>>) {
+    fn reconcile_sample(
+        &mut self,
+        surface: Surface,
+        placement: Placement,
+        acquired: Option<std::sync::Arc<SampleRead>>,
+    ) {
         let retained_surface = self.image.surface;
         let retained_content = self.image.content.clone();
         let retained_placement = self.image.placement;
@@ -3120,7 +3365,12 @@ impl Imported {
         self.image.placement = retained_placement;
     }
 
-    fn prepare(&mut self, surface: Surface, placement: Placement, acquired: Option<std::sync::Arc<SampleRead>>) {
+    fn prepare(
+        &mut self,
+        surface: Surface,
+        placement: Placement,
+        acquired: Option<std::sync::Arc<SampleRead>>,
+    ) {
         let retained = self.image.surface;
         let retained_content = self.image.content.clone();
         let retained_placement = self.image.placement;
@@ -3537,7 +3787,13 @@ mod tests {
         let element: crate::fluent_theme::Element<'_, Message> =
             iced::widget::shader(program).into();
         renderer.reset(bounds);
-        paint_widget(renderer, &element, tree, &layout::Node::new(bounds.size()), &bounds);
+        paint_widget(
+            renderer,
+            &element,
+            tree,
+            &layout::Node::new(bounds.size()),
+            &bounds,
+        );
         let _ = renderer.screenshot(&fixture_viewport(bounds, 1.0), iced::Color::WHITE);
     }
 
@@ -3551,26 +3807,32 @@ mod tests {
         viewport: &Viewport,
     ) {
         const FRAMES: u32 = 8;
-        let target = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("workspace measurement target"),
-            size: wgpu::Extent3d {
-                width: viewport.physical_width(),
-                height: viewport.physical_height(),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        }).create_view(&Default::default());
-        let timestamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
-            .then(|| device.create_query_set(&wgpu::QuerySetDescriptor {
-                label: Some("workspace encoder timestamps"),
-                ty: wgpu::QueryType::Timestamp,
-                count: FRAMES * 2,
-            }));
+        let target = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("workspace measurement target"),
+                size: wgpu::Extent3d {
+                    width: viewport.physical_width(),
+                    height: viewport.physical_height(),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let timestamps = device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+            .then(|| {
+                device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some("workspace encoder timestamps"),
+                    ty: wgpu::QueryType::Timestamp,
+                    count: FRAMES * 2,
+                })
+            });
         let mut cpu_ns = Vec::new();
         for frame in 0..FRAMES {
             let start = timestamps.as_ref().map(|timestamps| {
@@ -3579,7 +3841,8 @@ mod tests {
                 prefix.finish()
             });
             let clock = std::time::Instant::now();
-            let (mut encoder, submissions) = renderer.draw(Some(iced::Color::WHITE), &target, viewport);
+            let (mut encoder, submissions) =
+                renderer.draw(Some(iced::Color::WHITE), &target, viewport);
             cpu_ns.push(clock.elapsed().as_nanos());
             if let Some(timestamps) = &timestamps {
                 encoder.write_timestamp(timestamps, frame * 2 + 1);
@@ -3590,12 +3853,14 @@ mod tests {
             renderer.recall();
         }
         let gpu_ns = timestamps.map(|timestamps| {
-            let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("workspace encoder timestamp results"),
-                size: u64::from(FRAMES * 2) * 8,
-                usage,
-                mapped_at_creation: false,
-            });
+            let buffer = |usage| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("workspace encoder timestamp results"),
+                    size: u64::from(FRAMES * 2) * 8,
+                    usage,
+                    mapped_at_creation: false,
+                })
+            };
             let resolved = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
             let staging = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
             let mut encoder = device.create_command_encoder(&Default::default());
@@ -3603,25 +3868,35 @@ mod tests {
             encoder.copy_buffer_to_buffer(&resolved, 0, &staging, 0, staging.size());
             let submission = queue.submit([encoder.finish()]);
             let slice = staging.slice(..);
-            slice.map_async(wgpu::MapMode::Read, |result| result.expect("map device timestamps"));
-            device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None })
+            slice.map_async(wgpu::MapMode::Read, |result| {
+                result.expect("map device timestamps")
+            });
+            device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: Some(submission),
+                    timeout: None,
+                })
                 .expect("read device timestamps");
-            slice.get_mapped_range().chunks_exact(16).map(|pair| {
-                let start = u64::from_ne_bytes(pair[..8].try_into().unwrap());
-                let end = u64::from_ne_bytes(pair[8..].try_into().unwrap());
-                end.checked_sub(start).expect("ordered device timestamps") as f64 * f64::from(queue.get_timestamp_period())
-            }).collect::<Vec<_>>()
+            slice
+                .get_mapped_range()
+                .chunks_exact(16)
+                .map(|pair| {
+                    let start = u64::from_ne_bytes(pair[..8].try_into().unwrap());
+                    let end = u64::from_ne_bytes(pair[8..].try_into().unwrap());
+                    end.checked_sub(start).expect("ordered device timestamps") as f64
+                        * f64::from(queue.get_timestamp_period())
+                })
+                .collect::<Vec<_>>()
         });
-        eprintln!("headless retained workspace scale={} iced_draw_cpu_ns={cpu_ns:?} gpu_encoder_span_ns={gpu_ns:?}", viewport.scale_factor());
+        eprintln!(
+            "headless retained workspace scale={} iced_draw_cpu_ns={cpu_ns:?} gpu_encoder_span_ns={gpu_ns:?}",
+            viewport.scale_factor()
+        );
     }
 
     #[test]
     fn workspace_fps_observes_real_iced_gpu_submissions_and_retained_pixels() {
-        use iced::advanced::{
-            layout,
-            renderer::Renderer as _,
-            widget,
-        };
+        use iced::advanced::{layout, renderer::Renderer as _, widget};
         reset_test_releases();
         initialize_diagnostics(false, false);
         crate::integration_control::initialize_reporting(false, false);
@@ -3666,7 +3941,8 @@ mod tests {
         assert!(viewer_annotation_request().is_none());
         let node = layout::Node::new(bounds.size());
         let left = layout::Node::new(iced::Size::new(40.0, 30.0)).move_to(Point::new(5.25, 8.25));
-        let right = layout::Node::new(iced::Size::new(48.0, 48.0)).move_to(Point::new(68.25, 40.25));
+        let right =
+            layout::Node::new(iced::Size::new(48.0, 48.0)).move_to(Point::new(68.25, 40.25));
         let clipped = layout::Node::new(bounds.size()).move_to(Point::new(300.0, 300.0));
         let grid: crate::fluent_theme::Element<'_, ()> = iced::widget::shader(atlas.clone()).into();
         let start = iced::time::Instant::now();
@@ -3724,10 +4000,19 @@ mod tests {
             view_formats: &[],
         });
         let target = texture.create_view(&Default::default());
-        let warmed_bindings = || RENDERER.with_borrow(|owner| {
-            owner.as_ref().unwrap().draws.slots.iter().flatten()
-                .map(|draw| draw.bindings.groups.clone()).collect::<Vec<_>>()
-        });
+        let warmed_bindings = || {
+            RENDERER.with_borrow(|owner| {
+                owner
+                    .as_ref()
+                    .unwrap()
+                    .draws
+                    .slots
+                    .iter()
+                    .flatten()
+                    .map(|draw| draw.bindings.groups.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
         let original_bindings = warmed_bindings();
         assert_eq!(original_bindings.len(), 3);
         let _ = renderer.present(Some(iced::Color::WHITE), format, &target, &viewport);
@@ -3735,7 +4020,9 @@ mod tests {
         assert_eq!(sample(&mut tree, 1000), 1);
         // Encoding the retained image and then abandoning the exact encoder
         // exercises physical custody without counting a queue submission.
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("settle submitted encoders");
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("settle submitted encoders");
         let read = RENDERER.with_borrow(|owner| {
             let image = &owner.as_ref().unwrap().imported.as_ref().unwrap().image;
             std::sync::Arc::downgrade(image.retained_read.as_ref().unwrap())
@@ -3788,9 +4075,13 @@ mod tests {
         assert_eq!(read.strong_count(), installed_reads + 2);
         renderer.reset(bounds);
         let rejected: crate::fluent_theme::Element<'_, ()> = iced::widget::shader(Program {
-            placement: Placement::FixedGrid { columns: 3, rows: 3 },
+            placement: Placement::FixedGrid {
+                columns: 3,
+                rows: 3,
+            },
             ..atlas.clone()
-        }).into();
+        })
+        .into();
         // The first occurrence now needs a different uniform while its previous
         // grid is still encoded and unsubmitted. Reject the second (640 % 3).
         paint_widget(&mut renderer, &element, &tree, &left, &bounds);
@@ -3818,19 +4109,32 @@ mod tests {
                 buffer: &staging,
                 layout: Default::default(),
             },
-            wgpu::Extent3d { width: viewport.physical_width(), height: 1, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: viewport.physical_width(),
+                height: 1,
+                depth_or_array_layers: 1,
+            },
         );
         renderer.finish();
         let submission = queue.submit([delayed.finish()]);
         observers.submitted();
         renderer.recall();
         let row = staging.slice(..);
-        row.map_async(wgpu::MapMode::Read, |result| result.expect("map deferred workspace row"));
-        device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None })
+        row.map_async(wgpu::MapMode::Read, |result| {
+            result.expect("map deferred workspace row")
+        });
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: None,
+            })
             .expect("settle deferred workspace encoder");
         let mapped = row.get_mapped_range();
         let start_byte = 14 * row_bytes as usize;
-        for (actual, original) in mapped.chunks_exact(4).zip(pixels[start_byte..].chunks_exact(4)) {
+        for (actual, original) in mapped
+            .chunks_exact(4)
+            .zip(pixels[start_byte..].chunks_exact(4))
+        {
             assert_eq!(actual[..3], original[..3]);
         }
         drop(mapped);
@@ -3856,7 +4160,8 @@ mod tests {
         // Exercise both painter orders in one primitive batch with the real MSAA plot.
         let lower = iced_plot::HLine::new(-0.75);
         let upper = iced_plot::HLine::new(0.75);
-        let fill = iced_plot::Fill::new(lower.id, upper.id).with_color(iced::Color::from_rgb(1.0, 0.0, 0.0));
+        let fill = iced_plot::Fill::new(lower.id, upper.id)
+            .with_color(iced::Color::from_rgb(1.0, 0.0, 0.0));
         let chart = iced_plot::PlotWidgetBuilder::new()
             .with_x_lim(-1.0, 1.0)
             .with_y_lim(-1.0, 1.0)
@@ -3869,11 +4174,14 @@ mod tests {
         let plot: crate::fluent_theme::Element<'_, iced_plot::PlotUiMessage> =
             iced::widget::shader(&chart).into();
         let mut plot_tree = widget::Tree::new(&plot);
-        let plot_node = layout::Node::new(iced::Size::new(84.0, 64.0)).move_to(Point::new(20.0, 15.0));
+        let plot_node =
+            layout::Node::new(iced::Size::new(84.0, 64.0)).move_to(Point::new(20.0, 15.0));
         let _ = shader::Program::update(
             &chart,
             plot_tree.state.downcast_mut(),
-            &Event::Window(iced::window::Event::RedrawRequested(iced::time::Instant::now())),
+            &Event::Window(iced::window::Event::RedrawRequested(
+                iced::time::Instant::now(),
+            )),
             plot_node.bounds(),
             mouse::Cursor::Unavailable,
         );
@@ -3898,7 +4206,11 @@ mod tests {
         draw_plot(&mut renderer);
         let plot_pixels = renderer.screenshot(&viewport, iced::Color::WHITE);
         assert_eq!(&plot_pixels[interior..interior + 4], &[255, 0, 0, 255]);
-        for (i, (before, after)) in workspace_pixels.chunks_exact(4).zip(plot_pixels.chunks_exact(4)).enumerate() {
+        for (i, (before, after)) in workspace_pixels
+            .chunks_exact(4)
+            .zip(plot_pixels.chunks_exact(4))
+            .enumerate()
+        {
             let point = Point::new((i % 128) as f32 + 0.5, (i / 128) as f32 + 0.5);
             if !plot_node.bounds().contains(point) {
                 assert_eq!(before, after);
@@ -3915,8 +4227,13 @@ mod tests {
             paint_widget(renderer, &element, &tree, &square, &bounds);
         });
         renderer.with_layer(bounds, |renderer| {
-            renderer.fill_quad(iced::advanced::renderer::Quad { bounds: overlay, ..Default::default() },
-                iced::Color::from_rgb(1.0, 0.0, 0.0));
+            renderer.fill_quad(
+                iced::advanced::renderer::Quad {
+                    bounds: overlay,
+                    ..Default::default()
+                },
+                iced::Color::from_rgb(1.0, 0.0, 0.0),
+            );
         });
         for scale in [1.0, 1.5] {
             let viewport = fixture_viewport(bounds, scale);
@@ -3924,7 +4241,8 @@ mod tests {
             let scissor = Rectangle::from((clip * scale).snap().unwrap());
             for (index, rgba) in pixels.chunks_exact(4).enumerate() {
                 let width = viewport.physical_width() as usize;
-                let physical = Point::new((index % width) as f32 + 0.5, (index / width) as f32 + 0.5);
+                let physical =
+                    Point::new((index % width) as f32 + 0.5, (index / width) as f32 + 0.5);
                 let logical = Point::new(physical.x / scale, physical.y / scale);
                 let expected = if overlay.contains(logical) {
                     [255, 0, 0]
@@ -3936,7 +4254,15 @@ mod tests {
                 assert_eq!(rgba[..3], expected, "scale {scale} pixel {physical:?}");
             }
             let input = &tree.state.downcast_ref::<WorkspaceViewport>().viewport;
-            let sample_at = |x, y| input.sample(square.bounds(), mouse::Cursor::Available(Point::new(x, y)), surface, Placement::Contain, false);
+            let sample_at = |x, y| {
+                input.sample(
+                    square.bounds(),
+                    mouse::Cursor::Available(Point::new(x, y)),
+                    surface,
+                    Placement::Contain,
+                    false,
+                )
+            };
             let hit = sample_at(35.25, 36.25).unwrap();
             assert_eq!((hit.content_x, hit.content_y), (240.0, 160.0));
             assert!(sample_at(35.25, 15.25).is_none());
@@ -3945,7 +4271,9 @@ mod tests {
         assert!(sample(&mut tree, 3500) > 0);
         renderer.reset(bounds);
         let letterbox = Rectangle::new(Point::new(10.0, 8.0), iced::Size::new(32.0, 6.0));
-        renderer.with_layer(letterbox, |renderer| paint_widget(renderer, &element, &tree, &square, &bounds));
+        renderer.with_layer(letterbox, |renderer| {
+            paint_widget(renderer, &element, &tree, &square, &bounds)
+        });
         let empty = renderer.screenshot(&viewport, iced::Color::WHITE);
         assert!(empty.chunks_exact(4).all(|rgba| rgba[..3] == [255; 3]));
         assert_eq!(sample(&mut tree, 4000), 0);
@@ -3955,16 +4283,28 @@ mod tests {
         // next real encoder still clears the visible workspace normally.
         retire_samples();
         let pixels = renderer.screenshot(&viewport, iced::Color::WHITE);
-        assert_eq!(&pixels[(40 * 128 + 34) * 4..(40 * 128 + 34) * 4 + 3], &[255; 3]);
+        assert_eq!(
+            &pixels[(40 * 128 + 34) * 4..(40 * 128 + 34) * 4 + 3],
+            &[255; 3]
+        );
         assert_eq!(sample(&mut tree, 4500), 0);
         assert_eq!(read.strong_count(), 0);
         assert_eq!(test_releases(), [frame]);
 
-        let snapshot = &mut crate::generated::ExploreImageMetadata::fixture(model.explore.snapshot.as_ref().unwrap(), crate::view_model::test_support::visual_frame(crate::generated::PresentationSourceKind::Explore, frame.content_sequence));
+        let snapshot = &mut crate::generated::ExploreImageMetadata::fixture(
+            model.explore.snapshot.as_ref().unwrap(),
+            crate::view_model::test_support::visual_frame(
+                crate::generated::PresentationSourceKind::Explore,
+                frame.content_sequence,
+            ),
+        );
         snapshot.mode = crate::generated::ExploreMode::Gallery;
         snapshot.frame.revision += 1;
         snapshot.viewport = crate::generated::ExploreViewport {
-            columns: 4, rowcount: 2, firstrow: 2, extent: snapshot.frame.extent.clone(),
+            columns: 4,
+            rowcount: 2,
+            firstrow: 2,
+            extent: snapshot.frame.extent.clone(),
         };
         crate::view_model::test_support::gallery_image_layout(snapshot);
         snapshot.gallery.layout.roworigin = 2;
@@ -3983,57 +4323,97 @@ mod tests {
         // Keep the ordinary prepared binding, shader, geometry and input path.
         use wgpu::util::DeviceExt as _;
         let source = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]
-            .into_iter().flat_map(|color| std::iter::repeat_n(color, 640 * 160)).flatten().collect::<Vec<u8>>();
+            .into_iter()
+            .flat_map(|color| std::iter::repeat_n(color, 640 * 160))
+            .flatten()
+            .collect::<Vec<u8>>();
         let row_texture = wgpu::TextureDescriptor {
             label: Some("physical circular gallery rows"),
-            size: wgpu::Extent3d { width: 640, height: 480, depth_or_array_layers: 1 },
-            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            size: wgpu::Extent3d {
+                width: 640,
+                height: 480,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         };
-        let texture = device.create_texture_with_data(&queue, &row_texture, Default::default(), &source);
-        let destination = |label| device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d { depth_or_array_layers: MAILBOX_SLOTS, ..row_texture.size },
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            ..row_texture.clone()
-        });
+        let texture =
+            device.create_texture_with_data(&queue, &row_texture, Default::default(), &source);
+        let destination = |label| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    depth_or_array_layers: MAILBOX_SLOTS,
+                    ..row_texture.size
+                },
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                ..row_texture.clone()
+            })
+        };
         let populate = |destination: &wgpu::Texture, slot| {
             let mut copy = device.create_command_encoder(&Default::default());
-            copy.copy_texture_to_texture(texture.as_image_copy(), wgpu::TexelCopyTextureInfo {
-                origin: wgpu::Origin3d { z: slot, ..Default::default() },
-                ..destination.as_image_copy()
-            }, texture.size());
+            copy.copy_texture_to_texture(
+                texture.as_image_copy(),
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d {
+                        z: slot,
+                        ..Default::default()
+                    },
+                    ..destination.as_image_copy()
+                },
+                texture.size(),
+            );
             queue.submit([copy.finish()]);
         };
         // The headless device uses ordinary GPU textures with the same two
         // physical layers as Firefox's compatibility import. Install them in
         // the production destination owner before drawing their first pixels.
-        let install_destination = |surface: Surface, texture: &wgpu::Texture| RENDERER.with_borrow_mut(|owner| {
-            let owner = owner.as_mut().unwrap();
-            let arena = owner.copy_destinations.iter_mut().flatten().find(|arena| same_allocation(arena.surface, surface)).unwrap();
-            let former = arena.texture.replace(texture.clone()).unwrap();
-            let lifetime = std::sync::Arc::new(ImportedTextureLifetime(surface));
-            let observed = std::sync::Arc::downgrade(&lifetime);
-            arena.lifetime = Some(lifetime);
-            let installed = owner.imported.iter_mut().chain(owner.pending.iter_mut())
-                .find(|entry| same_allocation(entry.image.surface, surface)).unwrap();
-            assert!(installed.pixel_trace.iter().all(Option::is_none));
-            installed.views = std::array::from_fn(|slot| texture.create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: slot as u32,
-                array_layer_count: Some(1), ..Default::default()
-            }));
-            former.destroy();
-            observed
-        });
+        let install_destination = |surface: Surface, texture: &wgpu::Texture| {
+            RENDERER.with_borrow_mut(|owner| {
+                let owner = owner.as_mut().unwrap();
+                let arena = owner
+                    .copy_destinations
+                    .iter_mut()
+                    .flatten()
+                    .find(|arena| same_allocation(arena.surface, surface))
+                    .unwrap();
+                let former = arena.texture.replace(texture.clone()).unwrap();
+                let lifetime = std::sync::Arc::new(ImportedTextureLifetime(surface));
+                let observed = std::sync::Arc::downgrade(&lifetime);
+                arena.lifetime = Some(lifetime);
+                let installed = owner
+                    .imported
+                    .iter_mut()
+                    .chain(owner.pending.iter_mut())
+                    .find(|entry| same_allocation(entry.image.surface, surface))
+                    .unwrap();
+                assert!(installed.pixel_trace.iter().all(Option::is_none));
+                installed.views = std::array::from_fn(|slot| {
+                    texture.create_view(&wgpu::TextureViewDescriptor {
+                        dimension: Some(wgpu::TextureViewDimension::D2),
+                        base_array_layer: slot as u32,
+                        array_layer_count: Some(1),
+                        ..Default::default()
+                    })
+                });
+                former.destroy();
+                observed
+            })
+        };
         let original = destination("retained gallery and successor");
         populate(&original, next.slot);
         let original_lifetime = install_destination(surface, &original);
         let placement = gallery::placement(&gallery::matching(Some(next)).unwrap().metadata);
         let gallery: crate::fluent_theme::Element<'_, ()> = iced::widget::shader(Program {
-            surface, placement, ..atlas.clone()
-        }).into();
+            surface,
+            placement,
+            ..atlas.clone()
+        })
+        .into();
         renderer.reset(bounds);
         renderer.with_layer(clip, |renderer| {
             paint_widget(renderer, &gallery, &tree, &square, &bounds);
@@ -4043,16 +4423,33 @@ mod tests {
             let pixels = renderer.screenshot(&viewport, iced::Color::WHITE);
             for (y, source_y, color) in [(16.25, 80.0, [0, 0, 255]), (36.25, 240.0, [255, 0, 0])] {
                 let point = Point::new(35.25, y);
-                let index = ((point.y * scale) as usize * viewport.physical_width() as usize + (point.x * scale) as usize) * 4;
-                assert_eq!(&pixels[index..index+3], &color);
-                let hit = tree.state.downcast_ref::<WorkspaceViewport>().viewport.sample(
-                    square.bounds(), mouse::Cursor::Available(point), surface, placement, false,
-                ).unwrap();
+                let index = ((point.y * scale) as usize * viewport.physical_width() as usize
+                    + (point.x * scale) as usize)
+                    * 4;
+                assert_eq!(&pixels[index..index + 3], &color);
+                let hit = tree
+                    .state
+                    .downcast_ref::<WorkspaceViewport>()
+                    .viewport
+                    .sample(
+                        square.bounds(),
+                        mouse::Cursor::Available(point),
+                        surface,
+                        placement,
+                        false,
+                    )
+                    .unwrap();
                 assert_eq!((hit.content_x, hit.content_y), (240.0, source_y));
             }
         }
 
-        let snapshot = &mut crate::generated::ExploreImageMetadata::fixture(model.explore.snapshot.as_ref().unwrap(), crate::view_model::test_support::visual_frame(crate::generated::PresentationSourceKind::Explore, frame.content_sequence));
+        let snapshot = &mut crate::generated::ExploreImageMetadata::fixture(
+            model.explore.snapshot.as_ref().unwrap(),
+            crate::view_model::test_support::visual_frame(
+                crate::generated::PresentationSourceKind::Explore,
+                frame.content_sequence,
+            ),
+        );
         snapshot.mode = crate::generated::ExploreMode::Detail;
         snapshot.frame.revision += 1;
         let detail_frame = FrameReady {
@@ -4068,12 +4465,17 @@ mod tests {
                 placement,
                 role: Role::Viewer,
                 ..atlas.clone()
-            }).into()
+            })
+            .into()
         };
         // The router has acquired an independently allocated candidate B. Its
         // copy is submitted but not completed; the colored gallery A is still
         // the installed fallback. Each widget occurrence uses the same label.
-        let candidate = FrameReady { low: next.low + 1, slot: 1, ..detail_frame };
+        let candidate = FrameReady {
+            low: next.low + 1,
+            slot: 1,
+            ..detail_frame
+        };
         let copied = destination("submitted replacement detail");
         populate(&copied, candidate.slot);
         metadata::install_explore(candidate, snapshot);
@@ -4096,10 +4498,23 @@ mod tests {
             )
         });
         let candidate_widget = detail_widget(requested, Placement::Contain);
-        let rejected_gallery = detail_widget(surface, Placement::FixedGrid { columns: 3, rows: 3 });
-        let stale_frame = FrameReady { low: candidate.low + 1, ..candidate };
+        let rejected_gallery = detail_widget(
+            surface,
+            Placement::FixedGrid {
+                columns: 3,
+                rows: 3,
+            },
+        );
+        let stale_frame = FrameReady {
+            low: candidate.low + 1,
+            ..candidate
+        };
         let stale_widget = detail_widget(
-            Surface { low: stale_frame.low, frame: Some(stale_frame), ..requested },
+            Surface {
+                low: stale_frame.low,
+                frame: Some(stale_frame),
+                ..requested
+            },
             Placement::Contain,
         );
         let mut first_encoder = None;
@@ -4119,17 +4534,28 @@ mod tests {
                 paint_widget(&mut renderer, widget, &tree, node, &bounds);
             }
             let pixels = renderer.screenshot(&viewport, iced::Color::WHITE);
-            expect_rgb(&pixels, 11, 13, if draws_gallery { [0, 0, 255] } else { [255; 3] });
+            expect_rgb(
+                &pixels,
+                11,
+                13,
+                if draws_gallery { [0, 0, 255] } else { [255; 3] },
+            );
             expect_rgb(&pixels, 70, 46, [255, 0, 0]);
             let before = (gallery_read.strong_count(), candidate_read.strong_count());
             let encoded = renderer.draw(Some(iced::Color::WHITE), &target, &viewport);
-            assert_eq!(gallery_read.strong_count(), before.0 + usize::from(draws_gallery));
+            assert_eq!(
+                gallery_read.strong_count(),
+                before.0 + usize::from(draws_gallery)
+            );
             assert_eq!(candidate_read.strong_count(), before.1 + 1);
             if first_encoder.is_none() {
                 first_encoder = Some(encoded);
             } else {
                 drop(encoded);
-                assert_eq!((gallery_read.strong_count(), candidate_read.strong_count()), before);
+                assert_eq!(
+                    (gallery_read.strong_count(), candidate_read.strong_count()),
+                    before
+                );
             }
         }
         // B is still acquired. Its true physical Drop relinquishes the
@@ -4141,7 +4567,19 @@ mod tests {
         // parent after its retirement edge. Check the parent's decision with
         // the observed physical receipt, including stale and second claims.
         let label = RENDERER.with_borrow(|state| {
-            let read = state.as_ref().unwrap().pending.as_ref().unwrap().image.pending_sample.as_ref().unwrap().read.as_ref().unwrap();
+            let read = state
+                .as_ref()
+                .unwrap()
+                .pending
+                .as_ref()
+                .unwrap()
+                .image
+                .pending_sample
+                .as_ref()
+                .unwrap()
+                .read
+                .as_ref()
+                .unwrap();
             read.0.texture_claim().to_string()
         });
         let claim: TextureClaim = label.parse().unwrap();
@@ -4150,19 +4588,50 @@ mod tests {
         assert!(!claim.admits_first(false, true, Some(candidate_claim)));
         assert!(!claim.admits_first(false, false, None));
         for wrong in [
-            TextureClaim { allocation: (claim.allocation.0, claim.allocation.1 + 1), ..claim },
-            TextureClaim { slot: 1 - claim.slot, ..claim },
-            TextureClaim { publication: claim.publication + 1, ..claim },
-            TextureClaim { sequence: claim.sequence + 1, ..claim },
-            TextureClaim { session: claim.session + 1, ..claim },
+            TextureClaim {
+                allocation: (claim.allocation.0, claim.allocation.1 + 1),
+                ..claim
+            },
+            TextureClaim {
+                slot: 1 - claim.slot,
+                ..claim
+            },
+            TextureClaim {
+                publication: claim.publication + 1,
+                ..claim
+            },
+            TextureClaim {
+                sequence: claim.sequence + 1,
+                ..claim
+            },
+            TextureClaim {
+                session: claim.session + 1,
+                ..claim
+            },
         ] {
             assert!(!wrong.admits_first(false, false, Some(candidate_claim)));
         }
-        for malformed in [format!("{label}:1"), TextureClaim { slot: MAILBOX_SLOTS, ..claim }.to_string(),
-            TextureClaim { layer: texture_claim::LAYERS, ..claim }.to_string()] {
+        for malformed in [
+            format!("{label}:1"),
+            TextureClaim {
+                slot: MAILBOX_SLOTS,
+                ..claim
+            }
+            .to_string(),
+            TextureClaim {
+                layer: texture_claim::LAYERS,
+                ..claim
+            }
+            .to_string(),
+        ] {
             assert!(malformed.parse::<TextureClaim>().is_err());
         }
-        assert!(RENDERER.with_borrow(|owner| !owner.as_ref().unwrap().has_destination((candidate.high, candidate.low))));
+        assert!(RENDERER.with_borrow(|owner| {
+            !owner
+                .as_ref()
+                .unwrap()
+                .has_destination((candidate.high, candidate.low))
+        }));
         renderer.reset(bounds);
         paint_widget(&mut renderer, &gallery, &tree, &left, &bounds);
         paint_widget(&mut renderer, &candidate_widget, &tree, &right, &bounds);
@@ -4179,17 +4648,34 @@ mod tests {
         let withdrawn = renderer.screenshot(&viewport, iced::Color::WHITE);
         expect_rgb(&withdrawn, 11, 13, [0, 0, 255]);
         expect_rgb(&withdrawn, 70, 46, [255; 3]);
-        assert_eq!((gallery_read.strong_count(), candidate_read.strong_count()), (2, 1));
-        let backing_awaits_read = || RETIRED_TEXTURES.with_borrow(|retired| {
-            retired.iter().flatten().any(|entry| entry.surface == requested && entry.texture == copied)
-        });
+        assert_eq!(
+            (gallery_read.strong_count(), candidate_read.strong_count()),
+            (2, 1)
+        );
+        let backing_awaits_read = || {
+            RETIRED_TEXTURES.with_borrow(|retired| {
+                retired
+                    .iter()
+                    .flatten()
+                    .any(|entry| entry.surface == requested && entry.texture == copied)
+            })
+        };
         assert!(backing_awaits_read());
         drop(first_encoder.unwrap());
         assert!(!backing_awaits_read());
         assert!(!metadata::has_arena((candidate.high, candidate.low)));
         assert!(candidate_lifetime.upgrade().is_none());
-        assert_eq!((gallery_read.strong_count(), candidate_read.strong_count()), (1, 0));
-        assert_eq!(test_releases().iter().filter(|frame| **frame == candidate).count(), 1);
+        assert_eq!(
+            (gallery_read.strong_count(), candidate_read.strong_count()),
+            (1, 0)
+        );
+        assert_eq!(
+            test_releases()
+                .iter()
+                .filter(|frame| **frame == candidate)
+                .count(),
+            1
+        );
         assert!(!test_releases().contains(&next));
 
         // Paint the retained gallery and the next submitted detail from separate
@@ -4220,10 +4706,22 @@ mod tests {
         expect_rgb(&empty, 70, 46, [255; 3]);
         drop(pair);
         assert!(!has_live_read(next) && !has_live_read(detail_frame));
-        let original_is_owned = || RENDERER.with_borrow(|owner| {
-            owner.as_ref().unwrap().copy_destinations.iter().flatten().filter(|arena|
-                same_allocation(arena.surface, surface) && arena.texture.as_ref() == Some(&original)).count() == 1
-        });
+        let original_is_owned = || {
+            RENDERER.with_borrow(|owner| {
+                owner
+                    .as_ref()
+                    .unwrap()
+                    .copy_destinations
+                    .iter()
+                    .flatten()
+                    .filter(|arena| {
+                        same_allocation(arena.surface, surface)
+                            && arena.texture.as_ref() == Some(&original)
+                    })
+                    .count()
+                    == 1
+            })
+        };
         assert!(original_is_owned() && original_lifetime.upgrade().is_some());
         assert!(RENDERER.with_borrow(|owner| {
             let owner = owner.as_ref().unwrap();
@@ -4233,8 +4731,11 @@ mod tests {
         // No publication owned the pixels during the empty draw. Populate
         // the next exact slot on the original destination after that interval.
         snapshot.frame.revision += 1;
-        let successor = FrameReady { content_sequence: snapshot.frame.revision,
-            presentation_revision: detail_frame.presentation_revision + 1, ..detail_frame };
+        let successor = FrameReady {
+            content_sequence: snapshot.frame.revision,
+            presentation_revision: detail_frame.presentation_revision + 1,
+            ..detail_frame
+        };
         populate(&original, successor.slot);
         metadata::install_explore(successor, snapshot);
         assert!(accept_publication(successor));
@@ -4248,16 +4749,41 @@ mod tests {
         expect_rgb(&pixels, 11, 13, [255; 3]);
         expect_rgb(&pixels, 70, 46, [255, 0, 0]);
         assert!(original_is_owned());
-        assert_eq!(retained_surface().and_then(|surface| surface.frame), Some(successor));
+        assert_eq!(
+            retained_surface().and_then(|surface| surface.frame),
+            Some(successor)
+        );
         let encoded = renderer.draw(Some(iced::Color::WHITE), &target, &viewport);
         // An unrelated receiver is now drawable while the previous Explore
         // sample remains physically owned by the encoder above.
-        let mut annotation = crate::generated::AnnotationImageMetadata::fixture(model.annotation.snapshot.as_ref().unwrap(), snapshot.frame.clone());
+        let mut annotation = crate::generated::AnnotationImageMetadata::fixture(
+            model.annotation.snapshot.as_ref().unwrap(),
+            snapshot.frame.clone(),
+        );
         annotation.frame.source.kind = crate::generated::PresentationSourceKind::Annotation;
-        let other = FrameReady { low: successor.low + 12, content_session: crate::generated::presentation_source_session(annotation.frame.source.kind),
-            presentation_revision: successor.presentation_revision + 1, ..successor };
-        metadata::install(other, other.content_width, other.content_height, other.presentation_revision, &metadata::encode(annotation.frame.clone(),
-            metadata::encode_product(crate::generated::ApplicationSystem::Annotation, annotation), None)).unwrap();
+        let other = FrameReady {
+            low: successor.low + 12,
+            content_session: crate::generated::presentation_source_session(
+                annotation.frame.source.kind,
+            ),
+            presentation_revision: successor.presentation_revision + 1,
+            ..successor
+        };
+        metadata::install(
+            other,
+            other.content_width,
+            other.content_height,
+            other.presentation_revision,
+            &metadata::encode(
+                annotation.frame.clone(),
+                metadata::encode_product(
+                    crate::generated::ApplicationSystem::Annotation,
+                    annotation,
+                ),
+                None,
+            ),
+        )
+        .unwrap();
         assert!(accept_publication(other));
         complete_sample(other);
         let other_surface = metadata::surface(other).unwrap();
@@ -4266,8 +4792,11 @@ mod tests {
         populate(&other_texture, other.slot);
         install_destination(other_surface, &other_texture);
         let other_widget = detail_widget(other_surface, Placement::Contain);
-        withdraw_samples(Withdrawal { instance: 1, source: successor.content_session,
-            through: successor.content_sequence });
+        withdraw_samples(Withdrawal {
+            instance: 1,
+            source: successor.content_session,
+            through: successor.content_sequence,
+        });
         retire_destination((fresh.high, fresh.low));
         assert!(!original_is_owned() && has_live_read(successor));
         assert!(original_lifetime.upgrade().is_some());
@@ -4280,25 +4809,46 @@ mod tests {
         let unaffected = renderer.screenshot(&viewport, iced::Color::WHITE);
         expect_rgb(&unaffected, 70, 46, [255, 0, 0]);
         let unaffected_encoder = renderer.draw(Some(iced::Color::WHITE), &target, &viewport);
-        assert_eq!(retained_surface().and_then(|surface| surface.frame), Some(other));
+        assert_eq!(
+            retained_surface().and_then(|surface| surface.frame),
+            Some(other)
+        );
         assert!(has_live_read(other) && has_live_read(successor));
         drop(unaffected_encoder);
         retire_samples();
         retire_destination((other.high, other.low));
-        assert_eq!(test_releases().iter().filter(|frame| **frame == other).count(), 1);
+        assert_eq!(
+            test_releases()
+                .iter()
+                .filter(|frame| **frame == other)
+                .count(),
+            1
+        );
         drop(encoded);
         assert!(!has_live_read(successor));
         assert!(original_lifetime.upgrade().is_none());
-        assert_eq!(test_releases().iter().filter(|frame| **frame == successor).count(), 1);
+        assert_eq!(
+            test_releases()
+                .iter()
+                .filter(|frame| **frame == successor)
+                .count(),
+            1
+        );
         // The GPU parent may receive a queued direct texture create before
         // release, after release but before native settlement, or after Drop
         // while the encoded page read still owns its exact source and slot.
         for (index, slot) in [0, 1, 0].into_iter().enumerate() {
             snapshot.frame.revision += 1;
             let physical = FrameReady {
-                high: fresh.high + 1, low: fresh.low + 1, source_high: 91, source_low: 13,
-                direct_sampling: true, slot, content_sequence: snapshot.frame.revision,
-                presentation_revision: successor.presentation_revision + index as u64 + 1, ..successor
+                high: fresh.high + 1,
+                low: fresh.low + 1,
+                source_high: 91,
+                source_low: 13,
+                direct_sampling: true,
+                slot,
+                content_sequence: snapshot.frame.revision,
+                presentation_revision: successor.presentation_revision + index as u64 + 1,
+                ..successor
             };
             metadata::install_explore(physical, snapshot);
             assert!(accept_publication(physical));
@@ -4315,16 +4865,30 @@ mod tests {
                 let read = imported.image.retained_read.as_ref().unwrap();
                 let backing = imported._arena[slot as usize].as_ref().unwrap();
                 assert_eq!(backing.surface.frame, Some(physical));
-                (read.0.texture_claim(), backing.surface.frame.unwrap().texture_claim())
+                (
+                    read.0.texture_claim(),
+                    backing.surface.frame.unwrap().texture_claim(),
+                )
             });
             let mut page = texture_claim::PageSlotClaim::Available;
             if index == 2 {
                 retire_destination((physical.high, physical.low));
                 assert!(has_live_read(physical));
             }
-            for stale in [TextureClaim { allocation: (physical.high, physical.low), ..request },
-                TextureClaim { slot: 1 - slot, ..request },
-                TextureClaim { publication: request.publication - 1, ..request }] {
+            for stale in [
+                TextureClaim {
+                    allocation: (physical.high, physical.low),
+                    ..request
+                },
+                TextureClaim {
+                    slot: 1 - slot,
+                    ..request
+                },
+                TextureClaim {
+                    publication: request.publication - 1,
+                    ..request
+                },
+            ] {
                 assert!(!page.reserve(stale, physical_receipt, false, false));
             }
             assert!(!page.reserve(request, physical_receipt, false, true));
@@ -4336,12 +4900,21 @@ mod tests {
                 }
                 assert!(!page.reserve(request, physical_receipt, false, false));
             }
-            withdraw_samples(Withdrawal { instance: 1,
-                source: physical.content_session, through: physical.content_sequence });
+            withdraw_samples(Withdrawal {
+                instance: 1,
+                source: physical.content_session,
+                through: physical.content_sequence,
+            });
             assert!(has_live_read(physical));
             assert!(!test_releases().contains(&physical));
             drop(encoder);
-            assert_eq!(test_releases().iter().filter(|frame| **frame == physical).count(), 1);
+            assert_eq!(
+                test_releases()
+                    .iter()
+                    .filter(|frame| **frame == physical)
+                    .count(),
+                1
+            );
             assert!(page.release());
             assert!(!page.release());
             // A delayed import failure or an unchanged native receipt cannot
@@ -4425,7 +4998,8 @@ mod tests {
             assert_eq!(bindings.views[0], bindings.views[1]);
             let before_geometry = bindings.groups.clone();
             draw.bounds.width *= 2.0;
-            let resized = geometry_key(surface, draw.bounds, Placement::Contain, ViewTransform::FIT).unwrap();
+            let resized =
+                geometry_key(surface, draw.bounds, Placement::Contain, ViewTransform::FIT).unwrap();
             bindings.update_geometry(&owner.queue, resized);
             bindings.refresh_views(device, &owner.layout, &owner.sampler, &aliased);
             assert_eq!(bindings.groups, before_geometry);
@@ -4506,7 +5080,12 @@ mod tests {
                 &imported,
                 inserted,
             );
-            assert!(draws.iter().flatten().all(|draw| draw.bindings.views == imported.views));
+            assert!(
+                draws
+                    .iter()
+                    .flatten()
+                    .all(|draw| draw.bindings.views == imported.views)
+            );
             let predecessor = std::sync::Arc::downgrade(imported._arena[1].as_ref().unwrap());
             incoming.frame.as_mut().unwrap().source_high = direct.frame.unwrap().source_high;
             let alias = imported.ensure_source(device, &owner.queue, incoming);
@@ -4520,7 +5099,12 @@ mod tests {
                 &imported,
                 alias,
             );
-            assert!(draws.iter().flatten().all(|draw| draw.bindings.views == imported.views));
+            assert!(
+                draws
+                    .iter()
+                    .flatten()
+                    .all(|draw| draw.bindings.views == imported.views)
+            );
             assert_eq!(imported.views[0], imported.views[1]);
             assert!(predecessor.upgrade().is_none());
             let repeated = imported.ensure_source(device, &owner.queue, incoming);
@@ -4538,7 +5122,12 @@ mod tests {
                 &imported,
                 replaced,
             );
-            assert!(draws.iter().flatten().all(|draw| draw.bindings.views == imported.views));
+            assert!(
+                draws
+                    .iter()
+                    .flatten()
+                    .all(|draw| draw.bindings.views == imported.views)
+            );
             // Comparison views and bindings drop before their imported backing.
             drop(draws);
             drop(imported);
@@ -4589,7 +5178,9 @@ mod tests {
                 control.order = empty.order.clone();
                 control.gallery = empty.gallery.clone();
                 control.viewport = empty.viewport.clone();
-                if logical_first { model.explore.snapshot = Some(control.clone()); }
+                if logical_first {
+                    model.explore.snapshot = Some(control.clone());
+                }
                 assert!(matches!(
                     image.explore_display(image.surface),
                     Some(ExploreDisplay::Detail(..))
@@ -4636,7 +5227,7 @@ mod tests {
         for upscale in [false, true] {
             for invalid in 0..(if upscale { 10 } else { 8 }) {
                 reset_test_releases();
-                let (model, old) = crate::view_model::test_support::explore_presentation();
+                let (_model, old) = crate::view_model::test_support::explore_presentation();
                 assert!(accept_publication(old));
                 let initial = metadata::pending(old).unwrap();
                 let image = ImagePublication {
@@ -4737,12 +5328,14 @@ mod tests {
     fn detail_crop_choice_survives_independent_acknowledgements_and_retained_upscale() {
         for logical_first in [false, true] {
             reset_test_releases();
-            let (model, frame) = crate::view_model::test_support::explore_presentation();
+            let (model, physical) = crate::view_model::test_support::explore_presentation();
             let frame = crate::view_model::test_support::offered_explore().frame;
             let mut logical = model.explore.snapshot.unwrap();
             logical.detail.showoriginaldimensions = false;
-            let captured =
-                std::sync::Arc::new(crate::generated::ExploreImageMetadata::fixture(&logical, frame.clone()));
+            let captured = std::sync::Arc::new(crate::generated::ExploreImageMetadata::fixture(
+                &logical,
+                frame.clone(),
+            ));
             let old = DetailContent::new(captured.clone(), None);
             let mut state = crate::view::explore::state::State::default();
             assert!(!state.detail_original(&old));
@@ -4752,7 +5345,10 @@ mod tests {
             state.settle_detail(true);
             logical.detail.showoriginaldimensions = true;
             let paired = DetailContent::new(
-                std::sync::Arc::new(crate::generated::ExploreImageMetadata::fixture(&logical, frame.clone())),
+                std::sync::Arc::new(crate::generated::ExploreImageMetadata::fixture(
+                    &logical,
+                    frame.clone(),
+                )),
                 None,
             );
             if logical_first {
@@ -4808,7 +5404,7 @@ mod tests {
             state.rebase(None, true);
             state.rebase(Some(&restored), true); // Native commit survived a lost reply.
             assert!(!state.detail_original(&replacement));
-            assert!(metadata::pending(frame).is_some());
+            assert!(metadata::pending(physical).is_some());
         }
     }
 
@@ -4905,47 +5501,55 @@ mod tests {
         let element: crate::fluent_theme::Element<'_, SurfaceGesture> =
             iced::widget::shader(program.clone()).into();
         let mut tree = widget::Tree::new(&element);
-        let motion =
-            |program: &Program<SurfaceGesture>, tree: &mut widget::Tree, bounds, position, x, y, epoch: Option<u64>| {
-                connection.flush(|| 4, |_| Ok(())).unwrap();
-                let gesture = program
-                    .update(
-                        tree.state.downcast_mut(),
-                        &Event::Mouse(mouse::Event::CursorMoved { position }),
-                        bounds,
-                        mouse::Cursor::Available(position),
-                    )
+        let motion = |program: &Program<SurfaceGesture>,
+                      tree: &mut widget::Tree,
+                      bounds,
+                      position,
+                      x,
+                      y,
+                      epoch: Option<u64>| {
+            connection.flush(|| 4, |_| Ok(())).unwrap();
+            let gesture = program
+                .update(
+                    tree.state.downcast_mut(),
+                    &Event::Mouse(mouse::Event::CursorMoved { position }),
+                    bounds,
+                    mouse::Cursor::Available(position),
+                )
+                .unwrap()
+                .into_inner()
+                .0
+                .unwrap();
+            assert_eq!((gesture.sample.content_x, gesture.sample.content_y), (x, y));
+            let mut native = crate::workspace_input::record(
+                WorkspaceMouseKind::Motion,
+                Some(WorkspacePoint { x, y }),
+            );
+            native.source = PresentationSourceKind::Annotation;
+            native.documentepoch = epoch.unwrap_or(0);
+            native.peerepoch = 1;
+            let mut last = Vec::new();
+            connection
+                .flush(
+                    || 4,
+                    |bytes| {
+                        last = bytes.to_vec();
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            if epoch.is_none() {
+                assert!(last.is_empty());
+                return;
+            }
+            assert_eq!(
+                last,
+                crate::generated::encode_workspace_mouse(native)
                     .unwrap()
-                    .into_inner()
-                    .0
-                    .unwrap();
-                assert_eq!((gesture.sample.content_x, gesture.sample.content_y), (x, y));
-                let mut native = crate::workspace_input::record(
-                    WorkspaceMouseKind::Motion,
-                    Some(WorkspacePoint { x, y }),
-                );
-                native.source = PresentationSourceKind::Annotation;
-                native.documentepoch = epoch.unwrap_or(0);
-                native.peerepoch = 1;
-                let mut last = Vec::new();
-                connection
-                    .flush(
-                        || 4,
-                        |bytes| {
-                            last = bytes.to_vec();
-                            Ok(())
-                        },
-                    )
-                    .unwrap();
-                if epoch.is_none() { assert!(last.is_empty()); return; }
-                assert_eq!(
-                    last,
-                    crate::generated::encode_workspace_mouse(native)
-                        .unwrap()
-                        .encode()
-                        .unwrap()
-                );
-            };
+                    .encode()
+                    .unwrap()
+            );
+        };
         let initial = Rectangle::with_size(iced::Size::new(100.0, 100.0));
         motion(
             &program,
@@ -4953,7 +5557,8 @@ mod tests {
             initial,
             Point::new(75.0, 50.0),
             120.0,
-            40.0, None,
+            40.0,
+            None,
         );
         assert!(!annotation_draw_matches(&a, None));
         authorize_draw(incumbent.frame);
@@ -5056,9 +5661,25 @@ mod tests {
                 });
                 assert!(drawn_detail().is_none());
             }
-            motion(&program, &mut tree, resized, position, before.0, before.1, Some(shown.revision + 10));
+            motion(
+                &program,
+                &mut tree,
+                resized,
+                position,
+                before.0,
+                before.1,
+                Some(shown.revision + 10),
+            );
             draw_shader(&mut renderer, &program, &tree, resized);
-            motion(&program, &mut tree, resized, position, after.0, after.1, Some(next.revision + 10));
+            motion(
+                &program,
+                &mut tree,
+                resized,
+                position,
+                after.0,
+                after.1,
+                Some(next.revision + 10),
+            );
             assert!(annotation_draw_matches(&next, Some(9)));
             assert!(!annotation_draw_matches(&shown, None));
             drop(independent);
@@ -5107,7 +5728,7 @@ mod tests {
         for upscale in [false, true] {
             for original in [false, true] {
                 reset_test_releases();
-                let (model, old) = crate::view_model::test_support::explore_presentation();
+                let (_model, old) = crate::view_model::test_support::explore_presentation();
                 let mut source = crate::view_model::test_support::offered_explore();
                 source.detail.showoriginaldimensions = !original;
                 source.frame.content = crate::generated::VisualRegion {
@@ -5370,9 +5991,8 @@ mod tests {
     #[test]
     fn upscale_detail_crop_and_identity_follow_its_retained_source_projection() {
         reset_test_releases();
-        let (model, frame) = crate::view_model::test_support::explore_presentation();
-        let mut source =
-            crate::view_model::test_support::offered_explore();
+        let (_model, frame) = crate::view_model::test_support::explore_presentation();
+        let mut source = crate::view_model::test_support::offered_explore();
         source.frame.content = crate::generated::VisualRegion {
             x: 2,
             y: 1,
@@ -5768,7 +6388,8 @@ mod tests {
                 frame.content_height,
                 frame.presentation_revision,
                 bytes,
-            ).is_ok()
+            )
+            .is_ok()
         })
     }
 
@@ -5863,7 +6484,10 @@ mod tests {
             assert!(pending.borrow_mut().next_notification().is_none());
             assert!(metadata::pending(reused).is_none());
             let (_, selected) = metadata::selected_explore_publication(drawn).unwrap();
-            assert_eq!(metadata::paired::<crate::generated::ExploreImageMetadata>(newest), Some(selected));
+            assert_eq!(
+                metadata::paired::<crate::generated::ExploreImageMetadata>(newest),
+                Some(selected)
+            );
             assert!(has_live_read(drawn));
             assert_eq!(test_releases(), vec![reused]);
             drop(read);

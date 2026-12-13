@@ -142,7 +142,9 @@ public:
        revisions_(std::make_shared<mmltk::frameworks::gpu::ImageProductRevisionSequence>()),
        source_(std::make_unique<mmltk::frameworks::gpu::SystemImageRuntime>(
         mmltk::frameworks::gpu::SystemImageRuntimeConfig{.device = 0, .backend = backend_, .output_buffer_count = buffers, .product_revisions = revisions_})),
-       identity_{kind, 1U}, input_source_(input.source), input_revision_(input.revision),
+       identity_{kind, 1U},
+       input_source_(input.source),
+       input_revision_(input.revision),
        sources_{VisualSourceReader{
         .source = identity_,
         .observe =
@@ -1345,7 +1347,8 @@ TEST_CASE("An authoritative source withdrawal clears the retained view while its
   CHECK(writer->submissions == 1U);
   derived.Derive(replacement);
   presentation.SourceChanged(derived.identity());
- } else presentation.SourceChanged(source.identity());
+ } else
+  presentation.SourceChanged(source.identity());
  const auto successor = await_completed_presentation(presentation, events, 2U);
  const auto exact = (derived_view ? derived : source).sources().front().observe();
  CHECK(successor.completed == exact.frame);
@@ -1395,8 +1398,10 @@ TEST_CASE("An Explore withdrawal scopes an in-flight derived transfer to its act
   source.CommitReopened();
  }
  derived.Derive(source.sources().front().observe().frame);
- if (unrelated_incumbent) static_cast<void>(presentation.Select(derived.identity()));
- else presentation.SourceChanged(derived.identity());
+ if (unrelated_incumbent)
+  static_cast<void>(presentation.Select(derived.identity()));
+ else
+  presentation.SourceChanged(derived.identity());
  mmltk::testsupport::await_test_promise(writer->second_submission, "submitted derived replacement", 2s);
  if (!healthy_transfer) source.Close();
  const auto pumped = writer->PumpCount();
@@ -1404,8 +1409,10 @@ TEST_CASE("An Explore withdrawal scopes an in-flight derived transfer to its act
  REQUIRE(writer->WaitForPumpAfter(pumped));
  REQUIRE(events.Wait([&] { return writer->source_withdrawal.load(); }));
  CHECK(writer->withdrawn_product_revision == original.revision);
- if (unrelated_incumbent) CHECK(presentation.snapshot().completed == other.sources().front().observe().frame);
- else CHECK_FALSE(presentation.snapshot().completed.valid());
+ if (unrelated_incumbent)
+  CHECK(presentation.snapshot().completed == other.sources().front().observe().frame);
+ else
+  CHECK_FALSE(presentation.snapshot().completed.valid());
  if (healthy_transfer) {
   writer->AllowPublication();
   const auto successor = await_completed_presentation(presentation, events, 2U);
@@ -1415,8 +1422,10 @@ TEST_CASE("An Explore withdrawal scopes an in-flight derived transfer to its act
   const auto settled = writer->PumpCount();
   writer->AllowPublication();
   REQUIRE(writer->WaitForPumpAfter(settled));
-  if (unrelated_incumbent) CHECK(presentation.snapshot().completed == prior.completed);
-  else CHECK_FALSE(presentation.snapshot().completed.valid());
+  if (unrelated_incumbent)
+   CHECK(presentation.snapshot().completed == prior.completed);
+  else
+   CHECK_FALSE(presentation.snapshot().completed.valid());
   CHECK(writer->submissions == 2U);
  }
 }
@@ -1451,8 +1460,9 @@ TEST_CASE("Native display reservations pair Explore metadata across a pending ph
  using Access = test_support::NativePresentationWriterTestAccess;
  auto backend = gpu::test_support::ResetImageBackend();
  LoadedSettings settings;
- ExploreScenario scenario{settings, 2U, RuntimeFactory(0, backend, gpu::ImageProductLayout::CleanAndSemantic,
-  [] { return std::make_unique<TestExploreAlgorithm>(std::make_shared<std::atomic<std::size_t>>(0U)); }, 3U, gpu::test_support::FakeWorkspaceFinalizer(backend))};
+ ExploreScenario scenario{settings, 2U, RuntimeFactory(0, backend, gpu::ImageProductLayout::CleanAndSemantic, [] {
+  return std::make_unique<TestExploreAlgorithm>(std::make_shared<std::atomic<std::size_t>>(0U));
+ }, 3U, gpu::test_support::FakeWorkspaceFinalizer(backend))};
  auto& explore = scenario.system();
  scenario.OpenAndWait({.extent = {16U, 16U}, .row_count = 1U, .columns = 1U});
  const auto visible = explore.snapshot().order.visible_indices;
@@ -1567,7 +1577,8 @@ TEST_CASE("Native display reservations pair Explore metadata across a pending ph
    const auto product = serial::reflected_transport_value(image);
    REQUIRE(product);
    const auto expected = serial::reflected_transport_value(browser::WorkspaceImageMetadata{
-    .schema_fingerprint = browser::application_schema_fingerprint<ExplorePresentationSources>().words, .frame = image.frame,
+    .schema_fingerprint = browser::application_schema_fingerprint<ExplorePresentationSources>().words,
+    .frame = image.frame,
     .product = {.system_id = browser::application_system_stable_id<&ExplorePresentationSources::explore>(), .value = *product}
    });
    REQUIRE(expected);

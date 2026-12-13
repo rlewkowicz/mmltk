@@ -308,9 +308,9 @@ struct BrowserServer::Impl final : std::enable_shared_from_this<Impl> {
   const bool owner = on_owner_thread();
   std::unique_lock lock(lifecycle_mutex);
   if (expected_generation) {
-   if (!owner) output_opened.wait(lock, [&] {
-    return output_epoch.generation != expected_generation || output_epoch.phase != detail::BrowserOutputPhase::Opening || stop_requested.load(std::memory_order_acquire);
-   });
+   if (!owner)
+    output_opened.wait(
+     lock, [&] { return output_epoch.generation != expected_generation || output_epoch.phase != detail::BrowserOutputPhase::Opening || stop_requested.load(std::memory_order_acquire); });
    if (output_epoch.generation != expected_generation || output_epoch.phase == detail::BrowserOutputPhase::Closed) return BrowserRecordPush::Dropped;
   }
   if (!accepting_wakes || wake_loop == nullptr || !output_epoch.admits(owner) || stop_requested.load(std::memory_order_acquire) || close_requested.load(std::memory_order_acquire))

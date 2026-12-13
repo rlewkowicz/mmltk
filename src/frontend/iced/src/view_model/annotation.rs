@@ -140,8 +140,6 @@ impl AnnotationModel {
                 && terminal.status == crate::generated::AnnotationSaveStatus::Failed
         })
     }
-
-
 }
 
 use super::{ApplicationEvent, ApplicationModel, ApplicationReply, Observation};
@@ -342,10 +340,12 @@ mod tests {
         current.revision += 2;
         current.uirevision = current.revision;
         model.install_snapshot(current.clone()).unwrap();
-        assert_eq!(model.install_snapshot(previous).unwrap(), Observation::Stale);
+        assert_eq!(
+            model.install_snapshot(previous).unwrap(),
+            Observation::Stale
+        );
         assert_eq!(model.snapshot.as_ref(), Some(&current));
     }
-
 }
 
 impl ApplicationModel {

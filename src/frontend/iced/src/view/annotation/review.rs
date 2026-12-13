@@ -62,7 +62,8 @@ impl Command {
             }
             Cancel | UndoSeed | RedoSeed => {
                 self.request.target = s.reviewtarget.clone();
-                self.request.drawn = crate::generated::default_request_annotationAssistdrawn().expect("native assist frame default");
+                self.request.drawn = crate::generated::default_request_annotationAssistdrawn()
+                    .expect("native assist frame default");
             }
             _ => {} // Physical clicks and Apply keep their original drawn target.
         }
@@ -101,7 +102,10 @@ fn request(
 ) -> AnnotationAssistRequest {
     AnnotationAssistRequest {
         target: s.reviewtarget.clone(),
-        drawn: crate::presentation_surface::drawn_annotation(None).unwrap_or_else(|| crate::generated::default_request_annotationAssistdrawn().expect("native assist frame default")),
+        drawn: crate::presentation_surface::drawn_annotation(None).unwrap_or_else(|| {
+            crate::generated::default_request_annotationAssistdrawn()
+                .expect("native assist frame default")
+        }),
         operation,
         application: default_request_annotationAssistapplication()
             .expect("native mask application"),
@@ -649,6 +653,7 @@ mod tests {
     use super::*;
     fn held_source() -> AnnotationSnapshot {
         let mut model = crate::view_model::test_support::bootstrapped();
+        let live = model.live_snapshot.take().unwrap();
         let mut s = model.annotation.snapshot.take().unwrap();
         s.busy = false;
         s.trainingsource = Some(VisualTrainingSource {

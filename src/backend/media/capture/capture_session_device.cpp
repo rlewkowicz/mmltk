@@ -113,7 +113,7 @@ Status CaptureSession::Impl::ConfigureCaptureFormat() {
  if (!size_image_) return MakeStatus(StatusCode::kUnsupported, "camera returned an empty capture buffer capacity");
  SourceRate maximum{};
  if (auto status = ReadMaximumRate(format, &maximum); !status.ok()) return status;
- source_rate_enumerated_=maximum.numerator!=0;
+ source_rate_enumerated_ = maximum.numerator != 0;
  source_rate_.store(maximum);
  published_width_.store(capture_width, std::memory_order_release);
  published_height_.store(capture_height, std::memory_order_release);
@@ -207,12 +207,13 @@ Status CaptureSession::Impl::StopStreaming() {
 Status CaptureSession::Impl::PrepareSlots() {
  {
   std::lock_guard lock(filled_mutex_);
-  slots_.configure(actual_v4l2_buffer_count_, {active_identity(), size_image_, bytes_per_line_, published_pixel_format_.load(),
-     {.width = published_width_.load(), .height = published_height_.load()}, transport_});
+  slots_.configure(
+   actual_v4l2_buffer_count_, {active_identity(), size_image_, bytes_per_line_, published_pixel_format_.load(), {.width = published_width_.load(), .height = published_height_.load()}, transport_});
  }
  if (transport_ == CaptureTransport::V4l2) {
-  try { frame_pages_.allocate(transport_, false, slots_.size(), size_image_); }
-  catch (const std::exception& e) { return MakeStatus(StatusCode::kInternalError, e.what()); }
+  try {
+   frame_pages_.allocate(transport_, false, slots_.size(), size_image_);
+  } catch (const std::exception& e) { return MakeStatus(StatusCode::kInternalError, e.what()); }
  }
  return {};
 }
@@ -225,12 +226,8 @@ void capture_internal::CaptureFramePages::allocate(CaptureTransport route, bool 
   pages_.push_back({std::move(pages)});
  }
 }
-std::uint8_t* capture_internal::CaptureFramePages::data(std::uint32_t slot) const noexcept {
- return static_cast<std::uint8_t*>(pages_[slot].storage->data());
-}
-std::size_t capture_internal::CaptureFramePages::registered_bytes_per_slot() const noexcept {
- return pages_.empty() ? 0 : pages_.front().storage->capacity_bytes();
-}
+std::uint8_t* capture_internal::CaptureFramePages::data(std::uint32_t slot) const noexcept { return static_cast<std::uint8_t*>(pages_[slot].storage->data()); }
+std::size_t capture_internal::CaptureFramePages::registered_bytes_per_slot() const noexcept { return pages_.empty() ? 0 : pages_.front().storage->capacity_bytes(); }
 std::uint64_t capture_internal::CaptureFramePages::lock_resident() {
  std::uint64_t bytes = 0;
  for (auto& page : pages_) {
@@ -254,8 +251,10 @@ Status capture_internal::CaptureFramePages::release(const CaptureDeviceApi& devi
  for (std::uint32_t i = 0; i < pages_.size(); ++i) {
   if (pages_[i].quarantined) continue;
   const auto released = pages_[i].storage->ReleaseSettled();
-  if (released != CUDA_SUCCESS) RetainFirstError(status, MakeCudaStatus(static_cast<cudaError_t>(released), "release capture local registered storage"));
-  else if (device.host_storage_released) device.host_storage_released(device.context, i);
+  if (released != CUDA_SUCCESS)
+   RetainFirstError(status, MakeCudaStatus(static_cast<cudaError_t>(released), "release capture local registered storage"));
+  else if (device.host_storage_released)
+   device.host_storage_released(device.context, i);
  }
  pages_.clear();
  return status;
@@ -284,7 +283,7 @@ int CaptureSession::Impl::TryQueueV4l2Buffer(const std::uint32_t slot_index) noe
  if (capture_buffer_bytes > std::numeric_limits<decltype(buf.length)>::max()) { return EOVERFLOW; }
  buf.length = static_cast<decltype(buf.length)>(capture_buffer_bytes);
  if (DeviceIoctl(VIDIOC_QBUF, &buf) == -1) { return errno != 0 ? errno : EIO; }
- userptr_submitted_=true;
+ userptr_submitted_ = true;
  queued_v4l2_buffers_.fetch_add(1, std::memory_order_relaxed);
  return 0;
 }

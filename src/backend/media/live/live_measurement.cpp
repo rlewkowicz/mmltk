@@ -10,7 +10,8 @@
 #include <unistd.h>
 namespace mmltk::backend::media::live::performance {
 namespace {
-template<class M> struct Mapping {
+template <class M>
+struct Mapping {
  M* samples{};
  Mapping(const std::string& path) {
   common::io::ScopedFd file{::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW)};
@@ -19,25 +20,29 @@ template<class M> struct Mapping {
   auto* data = ::mmap(nullptr, sizeof(M), PROT_READ | PROT_WRITE, MAP_SHARED, file.get(), 0);
   if (data == MAP_FAILED) return;
   auto* mapped = static_cast<M*>(data);
-  if (mapped->version == M::signature) samples = mapped;
-  else ::munmap(mapped, sizeof(M));
+  if (mapped->version == M::signature)
+   samples = mapped;
+  else
+   ::munmap(mapped, sizeof(M));
  }
- ~Mapping() { if (samples) ::munmap(samples, sizeof(M)); }
+ ~Mapping() {
+  if (samples) ::munmap(samples, sizeof(M));
+ }
 };
 template <class M>
 M* extension_mapping(const char* suffix) noexcept {
- static auto* const instance=[suffix]()->M* {
-  const auto* path=std::getenv("MMLTK_LIVE_MEASUREMENT");
+ static auto* const instance = [suffix]() -> M* {
+  const auto* path = std::getenv("MMLTK_LIVE_MEASUREMENT");
   if (!path || !*path || !LiveMeasurement::configured()) return nullptr;
-  static const Mapping<M> mapping(std::string(path)+suffix);
+  static const Mapping<M> mapping(std::string(path) + suffix);
   return mapping.samples;
  }();
  return instance;
 }
-}
+}  // namespace
 AnalysisMeasurement* AnalysisMeasurement::configured() noexcept {
- static auto* const mapping=[] {
-  auto* analysis=extension_mapping<AnalysisMeasurement>(".analysis");
+ static auto* const mapping = [] {
+  auto* analysis = extension_mapping<AnalysisMeasurement>(".analysis");
   if (analysis) {
    analysis->coverage = AnalysisCoverage::distinct_forward;
    analysis->attached.store(true, std::memory_order_release);
@@ -47,54 +52,56 @@ AnalysisMeasurement* AnalysisMeasurement::configured() noexcept {
  return mapping;
 }
 AnalysisMeasurement::Window* AnalysisMeasurement::at(const LiveMeasurement::Window* window) noexcept {
- auto* mapping=window ? configured() : nullptr;
- return mapping ? &mapping->windows[window-LiveMeasurement::configured()->windows.data()] : nullptr;
+ auto* mapping = window ? configured() : nullptr;
+ return mapping ? &mapping->windows[window - LiveMeasurement::configured()->windows.data()] : nullptr;
 }
 bool AnalysisMeasurement::Crop::record_ranking(const ml::runtime::AnalysisRankingWork& work) noexcept {
- bool complete = work.scores.rank == scores.size() && work.input_resolution != 0;
- bool required_names = true;
- template for (constexpr auto field : ml::runtime::kAnalysisRankingMembers) {
-  constexpr auto member = ranking_crop_member<field>();
-  auto& target = this->[:member:];
-  const auto& value = ml::runtime::ranking_report_value<field>(work);
-  if constexpr (std::is_same_v<typename[:std::meta::type_of(field):], std::string_view>) {
-   target = {};
-   const auto copy_name = [&] {
-    if (value.empty() || value.size() >= target.size()) return false;
-    std::ranges::copy(value, target.begin());
-    return true;
-   };
-   if constexpr (field == ^^ml::runtime::AnalysisRankingWork::precision) {
-    if (!value.empty()) complete &= copy_name();
+ return [this]<class Work>(const Work& ranking) {
+  bool complete = ranking.scores.rank == scores.size() && ranking.input_resolution != 0;
+  bool required_names = true;
+  const auto copy_name = [](std::string_view name, auto& destination) {
+   if (name.empty() || name.size() >= destination.size()) return false;
+   std::ranges::copy(name, destination.begin());
+   return true;
+  };
+  template for (constexpr auto field : ml::runtime::kAnalysisRankingMembers) {
+   constexpr auto member = ranking_crop_member<field>();
+   auto& target = this->[:member:];
+   const auto& value = ml::runtime::ranking_report_value<field>(ranking);
+   if constexpr (std::is_same_v<typename[:std::meta::type_of(field):], std::string_view>) {
+    target = {};
+    if constexpr (field == ^^ml::runtime::AnalysisRankingWork::precision) {
+     if (!value.empty()) complete &= copy_name(value, target);
+    } else {
+     required_names = required_names && copy_name(value, target);
+    }
    } else {
-    required_names = required_names && copy_name();
+    target = value;
    }
-  } else {
-   target = value;
   }
- }
- return required_names && complete;
+  return required_names && complete;
+ }(work);
 }
-void AnalysisMeasurement::Window::observe(const Treatment& next,capture::SourceArrival arrival,std::uint64_t detector_end,std::uint64_t settled,bool complete) noexcept {
- if (!provider_frames) treatment=next;
- else if (treatment!=next) ++mismatched_frames;
- if (provider_frames<providers.size()) providers[provider_frames]={{arrival,next.model,detector_end},settled};
+void AnalysisMeasurement::Window::observe(const Treatment& next, capture::SourceArrival arrival, std::uint64_t detector_end, std::uint64_t settled, bool complete) noexcept {
+ if (!provider_frames)
+  treatment = next;
+ else if (treatment != next)
+  ++mismatched_frames;
+ if (provider_frames < providers.size()) providers[provider_frames] = {{arrival, next.model, detector_end}, settled};
  ++provider_frames;
  if (!complete) ++incomplete_frames;
 }
-void AnalysisMeasurement::Window::presented(Frame frame,std::uint64_t produced,std::uint64_t product,std::uint64_t stamp,bool estimated) noexcept {
+void AnalysisMeasurement::Window::presented(Frame frame, std::uint64_t produced, std::uint64_t product, std::uint64_t stamp, bool estimated) noexcept {
  const Commit next{frame, produced, product, stamp, estimated};
  if (!next.valid()) return;
  const auto size = std::min<std::uint64_t>(commit_count, capacity);
  const auto end = commits.begin() + size;
  auto position = end;
  if (size && !(commits[size - 1].frame.key() < frame.key())) {
-  position = commits[size - 1].frame == frame ? end - 1 :
-   std::lower_bound(commits.begin(), end, frame.key(), [](const Commit& candidate, const auto& key) { return candidate.frame.key() < key; });
+  position = commits[size - 1].frame == frame ? end - 1 : std::lower_bound(commits.begin(), end, frame.key(), [](const Commit& candidate, const auto& key) { return candidate.frame.key() < key; });
   if (position->frame == frame) {
    // Equal stamps prefer a confirmed observation. All clocks come from the same physical row.
-   if (std::tie(stamp, estimated, product, produced) < std::tie(position->stamp, position->estimated, position->product, position->produced))
-    *position = next;
+   if (std::tie(stamp, estimated, product, produced) < std::tie(position->stamp, position->estimated, position->product, position->produced)) *position = next;
    return;
   }
  }
@@ -108,14 +115,11 @@ void AnalysisMeasurement::Window::presented(Frame frame,std::uint64_t produced,s
  if (!display_session) {
   display_session = frame.arrival.session;
   display_model = frame.model;
- } else if (display_session != frame.arrival.session || display_model != frame.model) ++display_changes;
+ } else if (display_session != frame.arrival.session || display_model != frame.model)
+  ++display_changes;
 }
-CaptureNotificationMeasurement* CaptureNotificationMeasurement::configured() noexcept {
- return extension_mapping<CaptureNotificationMeasurement>(".capture");
-}
-UsbCaptureMeasurement* UsbCaptureMeasurement::configured() noexcept {
- return extension_mapping<UsbCaptureMeasurement>(".usb");
-}
+CaptureNotificationMeasurement* CaptureNotificationMeasurement::configured() noexcept { return extension_mapping<CaptureNotificationMeasurement>(".capture"); }
+UsbCaptureMeasurement* UsbCaptureMeasurement::configured() noexcept { return extension_mapping<UsbCaptureMeasurement>(".usb"); }
 LiveMeasurement::Samples* ScreenPackMeasurement::active() noexcept {
  auto* mapping = extension_mapping<ScreenPackMeasurement>(".screen");
  if (!mapping) return nullptr;
@@ -123,62 +127,88 @@ LiveMeasurement::Samples* ScreenPackMeasurement::active() noexcept {
  return window ? &mapping->windows[window - LiveMeasurement::configured()->windows.data()] : nullptr;
 }
 void UsbCaptureMeasurement::admit(const capture::CaptureFormatInfo& f) noexcept {
- auto i=published.load(std::memory_order_relaxed);
- if(i>=modes.size() || f.link.usb_path.size()>=modes.front().port.size()) {
-  published.store(static_cast<unsigned>(modes.size()+1),std::memory_order_release);return;
+ auto i = published.load(std::memory_order_relaxed);
+ if (i >= modes.size() || f.link.usb_path.size() >= modes.front().port.size()) {
+  published.store(static_cast<unsigned>(modes.size() + 1), std::memory_order_release);
+  return;
  }
- auto& m=modes[i];
- m={.transport=f.transport,.width=f.width,.height=f.height,.stride=f.bytes_per_line,.fourcc=f.pixel_format,.colorspace=f.colorspace,
-    .quantization=f.quantization,.encoding=f.ycbcr_encoding,.transfer=f.transfer_function,.rate=f.cadence.negotiated,
-    .speed=f.link.speed_mbps.value_or(0),.request_bytes=f.usb_request_bytes,.depth=f.usb_request_depth,.persistent=f.usb_dma_mapping,.registered=f.usb_cuda_registered};
- f.link.usb_path.copy(m.port.data(),m.port.size()-1);
- published.store(i+1,std::memory_order_release);
+ auto& m = modes[i];
+ m = {
+  .transport = f.transport,
+  .width = f.width,
+  .height = f.height,
+  .stride = f.bytes_per_line,
+  .fourcc = f.pixel_format,
+  .colorspace = f.colorspace,
+  .quantization = f.quantization,
+  .encoding = f.ycbcr_encoding,
+  .transfer = f.transfer_function,
+  .rate = f.cadence.negotiated,
+  .speed = f.link.speed_mbps.value_or(0),
+  .request_bytes = f.usb_request_bytes,
+  .depth = f.usb_request_depth,
+  .persistent = f.usb_dma_mapping,
+  .registered = f.usb_cuda_registered
+ };
+ f.link.usb_path.copy(m.port.data(), m.port.size() - 1);
+ published.store(i + 1, std::memory_order_release);
 }
-void UsbCaptureMeasurement::failed(const capture::Status& status,bool admitted,bool restored) noexcept {
- if(status.ok() || failure.load(std::memory_order_acquire)!=Failure::None) return;
- const bool unavailable=status.code==capture::StatusCode::kUnsupported || status.code==capture::StatusCode::kPermissionDenied ||
-                        status.code==capture::StatusCode::kCapacityRefused || status.code==capture::StatusCode::kNoDevice;
- status.message.copy(failure_reason.data(),failure_reason.size()-1);
- failure.store(!restored?Failure::Restoration:!admitted && unavailable?Failure::Unavailable:Failure::Capture,std::memory_order_release);
+void UsbCaptureMeasurement::failed(const capture::Status& status, bool admitted, bool restored) noexcept {
+ if (status.ok() || failure.load(std::memory_order_acquire) != Failure::None) return;
+ const bool unavailable = status.code == capture::StatusCode::kUnsupported || status.code == capture::StatusCode::kPermissionDenied || status.code == capture::StatusCode::kCapacityRefused ||
+                          status.code == capture::StatusCode::kNoDevice;
+ status.message.copy(failure_reason.data(), failure_reason.size() - 1);
+ failure.store(!restored ? Failure::Restoration : !admitted && unavailable ? Failure::Unavailable : Failure::Capture, std::memory_order_release);
 }
-void UsbCaptureMeasurement::work(capture::UsbWork kind,std::uint64_t stamp,std::size_t bytes,unsigned unreaped) noexcept {
- auto* probe=LiveMeasurement::configured();
- if(!probe) return;
- if(auto* window=probe->at(stamp)) {
-  auto& record=windows[window-probe->windows.data()];
-  record.work[kind].add(bytes,1);
-  if(kind==capture::UsbWork::Reaped) {
-   record.minimum_unreaped.fetch_min(unreaped,std::memory_order_relaxed);
-   record.maximum_unreaped.fetch_max(unreaped,std::memory_order_relaxed);
+void UsbCaptureMeasurement::work(capture::UsbWork kind, std::uint64_t stamp, std::size_t bytes, unsigned unreaped) noexcept {
+ auto* probe = LiveMeasurement::configured();
+ if (!probe) return;
+ if (auto* window = probe->at(stamp)) {
+  auto& record = windows[window - probe->windows.data()];
+  record.work[kind].add(bytes, 1);
+  if (kind == capture::UsbWork::Reaped) {
+   record.minimum_unreaped.fetch_min(unreaped, std::memory_order_relaxed);
+   record.maximum_unreaped.fetch_max(unreaped, std::memory_order_relaxed);
   }
  }
 }
 void UsbCaptureMeasurement::observe(const capture::UsbFrameObservation& observation) noexcept {
- auto* probe=LiveMeasurement::configured();
- if(!probe || !probe->selected_window()) return;
- const auto& o=observation;
- auto* w=probe->at(o.ready_ns?o.ready_ns:o.last_request_ns);
- if(!w || o.last_request_ns<w->begin_ns) return;
- windows[w-probe->windows.data()].record(o,w->begin_ns);
+ auto* probe = LiveMeasurement::configured();
+ if (!probe || !probe->selected_window()) return;
+ const auto& o = observation;
+ auto* w = probe->at(o.ready_ns ? o.ready_ns : o.last_request_ns);
+ if (!w || o.last_request_ns < w->begin_ns) return;
+ windows[w - probe->windows.data()].record(o, w->begin_ns);
 }
-void UsbCaptureMeasurement::Window::record(const capture::UsbFrameObservation& o,std::uint64_t window_begin) noexcept {
- if(o.corrupt) ++corrupt;
- if(o.dropped) {++drops;return;}
- if(o.device_pts) {++pts_frames;last_pts.store(*o.device_pts);}
- if(o.device_scr) {++scr_frames;last_scr.store(*o.device_scr);last_sof.store(o.device_sof);}
- ++frames;bytes.fetch_add(o.dispatched_bytes,std::memory_order_relaxed);
- if(o.first_chunk_ns<window_begin || !o.first_write_ns || o.first_write_ns<o.first_chunk_ns || o.ready_ns<o.last_request_ns) return;
- if(o.first_mapped_store_begin_ns && o.first_mapped_store_begin_ns>=o.first_chunk_ns && o.first_mapped_store_begin_ns<=o.first_write_ns)
-  timing[UsbDuration::first_mapped_store_wall].add(o.first_write_ns-o.first_mapped_store_begin_ns);
- timing[UsbDuration::first_chunk_to_write].add(o.first_write_ns-o.first_chunk_ns);
- if(o.first_write_ns<o.last_request_ns) ++early_submissions;
- timing[UsbDuration::write_before_final_request].add(o.first_write_ns<o.last_request_ns?o.last_request_ns-o.first_write_ns:0);
- if(o.first_settled_ns>=o.first_write_ns && o.first_settled_ns<=o.ready_ns) {
-  timing[UsbDuration::first_chunk_to_physical_completion].add(o.first_settled_ns-o.first_chunk_ns);
-  if(o.first_settled_ns<o.last_request_ns) ++early_completions;
-  timing[UsbDuration::physical_completion_before_final_request].add(o.first_settled_ns<o.last_request_ns?o.last_request_ns-o.first_settled_ns:0);
+void UsbCaptureMeasurement::Window::record(const capture::UsbFrameObservation& o, std::uint64_t window_begin) noexcept {
+ if (o.corrupt) ++corrupt;
+ if (o.dropped) {
+  ++drops;
+  return;
  }
- timing[UsbDuration::final_request_to_ready].add(o.ready_ns-o.last_request_ns);
+ if (o.device_pts) {
+  ++pts_frames;
+  last_pts.store(*o.device_pts);
+ }
+ if (o.device_scr) {
+  ++scr_frames;
+  last_scr.store(*o.device_scr);
+  last_sof.store(o.device_sof);
+ }
+ ++frames;
+ bytes.fetch_add(o.dispatched_bytes, std::memory_order_relaxed);
+ if (o.first_chunk_ns < window_begin || !o.first_write_ns || o.first_write_ns < o.first_chunk_ns || o.ready_ns < o.last_request_ns) return;
+ if (o.first_mapped_store_begin_ns && o.first_mapped_store_begin_ns >= o.first_chunk_ns && o.first_mapped_store_begin_ns <= o.first_write_ns)
+  timing[UsbDuration::first_mapped_store_wall].add(o.first_write_ns - o.first_mapped_store_begin_ns);
+ timing[UsbDuration::first_chunk_to_write].add(o.first_write_ns - o.first_chunk_ns);
+ if (o.first_write_ns < o.last_request_ns) ++early_submissions;
+ timing[UsbDuration::write_before_final_request].add(o.first_write_ns < o.last_request_ns ? o.last_request_ns - o.first_write_ns : 0);
+ if (o.first_settled_ns >= o.first_write_ns && o.first_settled_ns <= o.ready_ns) {
+  timing[UsbDuration::first_chunk_to_physical_completion].add(o.first_settled_ns - o.first_chunk_ns);
+  if (o.first_settled_ns < o.last_request_ns) ++early_completions;
+  timing[UsbDuration::physical_completion_before_final_request].add(o.first_settled_ns < o.last_request_ns ? o.last_request_ns - o.first_settled_ns : 0);
+ }
+ timing[UsbDuration::final_request_to_ready].add(o.ready_ns - o.last_request_ns);
 }
 void CaptureNotificationMeasurement::observe(std::uint64_t dequeue_ns) noexcept {
  auto* measurement = LiveMeasurement::configured();
@@ -186,7 +216,7 @@ void CaptureNotificationMeasurement::observe(std::uint64_t dequeue_ns) noexcept 
  const auto now = common::system::steady_clock_now_ns();
  auto* window = measurement->at(now);
  if (!window || dequeue_ns < window->begin_ns || dequeue_ns > now) return;
- windows[window-measurement->windows.data()].add(now-dequeue_ns);
+ windows[window - measurement->windows.data()].add(now - dequeue_ns);
 }
 LiveMeasurement::Window* LiveMeasurement::active() noexcept {
  auto* probe = configured();
@@ -201,10 +231,12 @@ LiveMeasurement* LiveMeasurement::configured() noexcept {
   const char* path = std::getenv("MMLTK_LIVE_MEASUREMENT");
   if (!path || !*path) return nullptr;
   static const Mapping<LiveMeasurement> mapping(path);
-  if (mapping.samples) mapping.samples->attached.store(true, std::memory_order_release);
-  else std::fputs("Live measurement mapping unavailable\n", stderr);
+  if (mapping.samples)
+   mapping.samples->attached.store(true, std::memory_order_release);
+  else
+   std::fputs("Live measurement mapping unavailable\n", stderr);
   return mapping.samples;
  }();
  return samples;
 }
-} // namespace mmltk::backend::media::live::performance
+}  // namespace mmltk::backend::media::live::performance

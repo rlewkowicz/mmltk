@@ -647,8 +647,9 @@ void ScreenProducer::begin_measurement() {
   std::lock_guard observed(impl_->mutex);
   if (!impl_->error.empty()) throw std::runtime_error(impl_->error);
  }
- check(!impl_->window && impl_->stream && pw_stream_get_state(impl_->stream, nullptr) == PW_STREAM_STATE_STREAMING && impl_->negotiation.format_current && mode && mode->planes && mode->format.rate.numerator,
-       "measurement requires a streaming, granted fixed-rate source");
+ check(!impl_->window && impl_->stream && pw_stream_get_state(impl_->stream, nullptr) == PW_STREAM_STATE_STREAMING && impl_->negotiation.format_current && mode && mode->planes &&
+        mode->format.rate.numerator,
+  "measurement requires a streaming, granted fixed-rate source");
  auto& interval = impl_->window.emplace();
  interval.mode = *mode;
  interval.mode_changes_before = impl_->negotiation.changes;

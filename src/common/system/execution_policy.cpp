@@ -80,8 +80,12 @@ LockedWorkerStack::LockedWorkerStack(int numa_node) {
  ::pthread_attr_destroy(&attributes);
  if (error) throw std::system_error(error, std::generic_category(), "locate capture worker stack");
  if (::mlock(base_, bytes_) != 0) throw std::system_error(errno, std::generic_category(), "prefault and lock capture worker stack");
- try { verify_locked_numa_pages(base_,bytes_,numa_node); }
- catch (...) { ::munlock(base_,bytes_); throw; }
+ try {
+  verify_locked_numa_pages(base_, bytes_, numa_node);
+ } catch (...) {
+  ::munlock(base_, bytes_);
+  throw;
+ }
 }
 LockedWorkerStack::~LockedWorkerStack() {
  if (::munlock(base_, bytes_) != 0) std::fprintf(stderr, "capture worker stack unlock failed (errno %d)\n", errno);

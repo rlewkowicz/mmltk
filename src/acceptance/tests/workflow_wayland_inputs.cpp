@@ -117,28 +117,32 @@ nlohmann::json WorkflowWaylandInputs::ConfigureSelection(contracts::GuiSettingsS
  const auto digest = [](const auto& value) -> nlohmann::json { return value ? nlohmann::json(common::io::sha256_hex(*value)) : nlohmann::json(nullptr); };
  const rfdetr::RfdetrRuntimeLaneOptions lane;
  const auto precision = rfdetr::resolve_cuda_precision(lane.native_precision, live.request.device_id);
- const auto limit = rfdetr::PredictionCapacity::Resolve(lane.maximum_detections,1,config.num_queries,config.num_classes,config.resolution,config.resolution,false,
-                                                       rfdetr::ResolvedClassLayout(admitted.artifacts.class_layout).eligible_count()).candidates;
- return {{"precision",frameworks::reflection::enum_name(lane.native_precision)}, {"score_scalar",c10::toString(precision)},
-         {"input_scalar",c10::toString(precision == at::kHalf ? at::kHalf : at::kFloat)}, {"selected",limit}, {"preset", config.preset_name}, {"resolution", config.resolution}, {"queries", config.num_queries}, {"classes", config.num_classes},
-         {"masks", config.has_masks()}, {"keypoints", config.has_keypoints()}, {"provider", rfdetr::inference_backend_spelling(live.engine)},
-         {"artifact_sha256", common::io::sha256_hex(proof.file()->sha256)}, {"descriptor_sha256", digest(proof.descriptor_digest())}, {"companion_sha256", digest(proof.companion_digest())}};
+ const auto limit = rfdetr::PredictionCapacity::Resolve(
+  lane.maximum_detections, 1, config.num_queries, config.num_classes, config.resolution, config.resolution, false, rfdetr::ResolvedClassLayout(admitted.artifacts.class_layout).eligible_count())
+                     .candidates;
+ return {
+  {"precision", frameworks::reflection::enum_name(lane.native_precision)}, {"score_scalar", c10::toString(precision)}, {"input_scalar", c10::toString(precision == at::kHalf ? at::kHalf : at::kFloat)},
+  {"selected", limit}, {"preset", config.preset_name}, {"resolution", config.resolution}, {"queries", config.num_queries}, {"classes", config.num_classes}, {"masks", config.has_masks()},
+  {"keypoints", config.has_keypoints()}, {"provider", rfdetr::inference_backend_spelling(live.engine)}, {"artifact_sha256", common::io::sha256_hex(proof.file()->sha256)},
+  {"descriptor_sha256", digest(proof.descriptor_digest())}, {"companion_sha256", digest(proof.companion_digest())}
+ };
 }
 void WorkflowWaylandInputs::WriteSelectionCheckpoint(const std::filesystem::path& path) {
  std::vector<std::string> names;
- for (unsigned i=0;i<90;++i) names.push_back("category-"+std::to_string(i));
+ for (unsigned i = 0; i < 90; ++i) names.push_back("category-" + std::to_string(i));
  const data::catalog::ClassCatalog catalog{std::move(names)};
- auto config=rfdetr::native_config_from_preset(rfdetr::model_presets().front());
- config.num_classes=static_cast<int>(catalog.size())+1;
- config.num_queries=300; config.num_select=300;
- config.task=rfdetr::ModelTask::Detection;
- rfdetr::NativeRfDetrModel model{config,rfdetr::native_training_class_layout(catalog)};
+ auto config = rfdetr::native_config_from_preset(rfdetr::model_presets().front());
+ config.num_classes = static_cast<int>(catalog.size()) + 1;
+ config.num_queries = 300;
+ config.num_select = 300;
+ config.task = rfdetr::ModelTask::Detection;
+ rfdetr::NativeRfDetrModel model{config, rfdetr::native_training_class_layout(catalog)};
  const torch::NoGradGuard no_grad;
  model.named_parameters()["class_embed.bias"][0].fill_(4.0);
  rfdetr::DecodedNativeModelState checkpoint;
- checkpoint.metadata=rfdetr::testsupport::model_checkpoint_metadata(model,"wayland-selection-fixture",path.string());
+ checkpoint.metadata = rfdetr::testsupport::model_checkpoint_metadata(model, "wayland-selection-fixture", path.string());
  checkpoint.replace_entries(rfdetr::testsupport::clone_normalized_model_state(model));
- rfdetr::save_native_checkpoint(path,checkpoint);
+ rfdetr::save_native_checkpoint(path, checkpoint);
 }
 WorkflowWaylandInputs::WorkflowWaylandInputs(const std::filesystem::path& root, bool keypoints)
     // Keep real work outstanding across the trainer's one-second live-progress

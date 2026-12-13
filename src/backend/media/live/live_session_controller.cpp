@@ -493,8 +493,9 @@ void LiveMediaDataPlane::Impl::run(const std::stop_token stop) noexcept {
  try {
   const auto& placement = config_.capture.execution->placement;
   const bool camera = config_.source == LiveSource::VideoDevice;
-  policy.emplace(
-   mmltk::common::system::ExecutionPolicyRequest{!config_.capture.ordinary_pipeline_cpus.empty() ? config_.capture.ordinary_pipeline_cpus : placement.cpus, "live-ingress", camera ? 1U : 0U, placement.numa_node, -10, false, camera ? 10 : 0});
+  policy.emplace(mmltk::common::system::ExecutionPolicyRequest{
+   !config_.capture.ordinary_pipeline_cpus.empty() ? config_.capture.ordinary_pipeline_cpus : placement.cpus, "live-ingress", camera ? 1U : 0U, placement.numa_node, -10, false, camera ? 10 : 0
+  });
   resources_.emplace(*this, config_);
   LiveAnalysisProviderFactory provider_factory;
   {

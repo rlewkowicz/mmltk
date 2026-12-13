@@ -493,9 +493,10 @@ Arguments tidy_arguments(const Options& options, const Selection& selection, con
   arguments.insert(
    arguments.end(), {"--extra-arg-before=--gcc-toolchain=/opt/gcc-16.2", "--extra-arg=--cuda-path=" + cuda_home, "--extra-arg=--cuda-gpu-arch=sm_86", "--extra-arg=-Wno-unknown-cuda-version"});
  } else {
-  arguments.insert(arguments.end(), {"--removed-arg=-fhardened", "--removed-arg=-Werror=hardened", "--removed-arg=-std=c++26", "--extra-arg-before=--gcc-toolchain=/opt/gcc-16.2",
-                                     "--extra-arg=-std=c++23", "--extra-arg=-D_FORTIFY_SOURCE=3", "--extra-arg=-D_GLIBCXX_ASSERTIONS", "--extra-arg=-ftrivial-auto-var-init=zero",
-                                     "--extra-arg=-fstack-protector-strong", "--extra-arg=-fstack-clash-protection", "--extra-arg=-fcf-protection=full"});
+  arguments.insert(arguments.end(),
+   {"--removed-arg=-fhardened", "--removed-arg=-Werror=hardened", "--extra-arg-before=--gcc-toolchain=/opt/gcc-16.2", "--extra-arg=-D_FORTIFY_SOURCE=3", "--extra-arg=-D_GLIBCXX_ASSERTIONS",
+    "--extra-arg=-ftrivial-auto-var-init=zero", "--extra-arg=-fstack-protector-strong", "--extra-arg=-fstack-clash-protection", "--extra-arg=-fcf-protection=full"});
+  if (!file.ends_with(".c")) arguments.insert(arguments.end(), {"--removed-arg=-std=c++26", "--extra-arg=-std=c++23"});
  }
  arguments.emplace_back("--quiet");
  return arguments;

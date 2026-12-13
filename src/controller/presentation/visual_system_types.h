@@ -34,9 +34,7 @@ struct VisualSourceObservation final {
  std::uint64_t withdrawn_through = 0U;
  VisualFrame input{};
  [[nodiscard]] bool affected_by(PresentationSourceIdentity source, std::uint64_t through) const noexcept {
-  const auto retired = [&](const VisualFrame& product) {
-   return product.source == source && product.revision != 0U && product.revision <= through;
-  };
+  const auto retired = [&](const VisualFrame& product) { return product.source == source && product.revision != 0U && product.revision <= through; };
   return retired(frame) || retired(input);
  }
  bool operator==(const VisualSourceObservation&) const = default;

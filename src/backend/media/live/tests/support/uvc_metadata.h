@@ -52,14 +52,24 @@ class UvcMetadata final {
    const std::size_t payload_size = 2U + 4U * pts + 6U * scr;
    if (block.length < payload_size || prefix + payload_size > bytes.size()) throw std::runtime_error("Invalid UVCH block length");
    const auto* p = bytes.data() + sizeof(block);
-   nlohmann::json row{{"advertised_header_bytes",static_cast<unsigned>(block.length)}, {"stored_header_bytes",payload_size}, {"driver_payload_ns", static_cast<std::uint64_t>(block.ns)}, {"host_sof", static_cast<unsigned>(block.sof)}, {"flags", static_cast<unsigned>(block.flags)}};
-   if (pts) { row["pts_device_ticks"] = le32(p); p += 4; }
-   if (scr) { row["scr_device_ticks"] = le32(p); row["scr_sof"] = (p[4] | (unsigned(p[5]) << 8)) & 0x7ffU; }
+   nlohmann::json row{
+    {"advertised_header_bytes", static_cast<unsigned>(block.length)}, {"stored_header_bytes", payload_size}, {"driver_payload_ns", static_cast<std::uint64_t>(block.ns)},
+    {"host_sof", static_cast<unsigned>(block.sof)}, {"flags", static_cast<unsigned>(block.flags)}
+   };
+   if (pts) {
+    row["pts_device_ticks"] = le32(p);
+    p += 4;
+   }
+   if (scr) {
+    row["scr_device_ticks"] = le32(p);
+    row["scr_sof"] = (p[4] | (unsigned(p[5]) << 8)) & 0x7ffU;
+   }
    result.push_back(std::move(row));
    bytes = bytes.subspan(prefix + payload_size);
   }
   return result;
  }
+
 public:
  struct CaptureRecord {
   std::uint32_t sequence{}, flags{}, bytes{};
@@ -68,8 +78,10 @@ public:
   CaptureRecord() = default;
   explicit CaptureRecord(const v4l2_buffer& b) : sequence(b.sequence), flags(b.flags), bytes(b.bytesused), timestamp(b.timestamp), reap_ns(common::system::steady_clock_now_ns()) {}
   nlohmann::json json() const {
-   return {{"device_sequence", sequence}, {"flags", flags}, {"bytesused", bytes}, {"timestamp_sec", timestamp.tv_sec}, {"timestamp_usec", timestamp.tv_usec},
-           {"timestamp_clock_flags", flags & V4L2_BUF_FLAG_TIMESTAMP_MASK}, {"timestamp_source_flags", flags & V4L2_BUF_FLAG_TSTAMP_SRC_MASK}, {"host_reap_ns", reap_ns}};
+   return {
+    {"device_sequence", sequence}, {"flags", flags}, {"bytesused", bytes}, {"timestamp_sec", timestamp.tv_sec}, {"timestamp_usec", timestamp.tv_usec},
+    {"timestamp_clock_flags", flags & V4L2_BUF_FLAG_TIMESTAMP_MASK}, {"timestamp_source_flags", flags & V4L2_BUF_FLAG_TSTAMP_SRC_MASK}, {"host_reap_ns", reap_ns}
+   };
   }
  };
  static void correlate(nlohmann::json& evidence, std::span<const CaptureRecord> video, std::size_t overflow, unsigned run) {
@@ -99,20 +111,28 @@ public:
   for (const auto& [sequence, indices] : metadata_indices) {
    if (indices.size() > 1) duplicate_metadata += indices.size();
    auto found = video_indices.find(sequence);
-   if (found == video_indices.end()) { no_video += indices.size(); continue; }
+   if (found == video_indices.end()) {
+    no_video += indices.size();
+    continue;
+   }
    if (overflow || indices.size() != 1 || found->second.size() != 1) continue;
    auto& row = metadata[indices.front()];
    const auto& frame = video[found->second.front()];
-   if (!frame.bytes || (frame.flags & V4L2_BUF_FLAG_ERROR) || (row.at("flags").get<unsigned>() & V4L2_BUF_FLAG_ERROR) ||
-       row.contains("parse_error") || row.at("blocks").empty() ||
-       std::ranges::any_of(row.at("blocks"), [](const auto& block) { return (block.at("flags").template get<unsigned>() & UVC_STREAM_ERR) != 0; })) { ++invalid; continue; }
+   if (!frame.bytes || (frame.flags & V4L2_BUF_FLAG_ERROR) || (row.at("flags").get<unsigned>() & V4L2_BUF_FLAG_ERROR) || row.contains("parse_error") || row.at("blocks").empty() ||
+       std::ranges::any_of(row.at("blocks"), [](const auto& block) { return (block.at("flags").template get<unsigned>() & UVC_STREAM_ERR) != 0; })) {
+    ++invalid;
+    continue;
+   }
    row["matched_video_index"] = found->second.front();
    ++matched;
   }
-  evidence.update({{"run",run},{"video_records",video.size()},{"video_overflow",overflow},{"duplicate_video_records",duplicate_video},
-                   {"duplicate_metadata_records",duplicate_metadata},{"video_without_metadata",no_metadata},{"metadata_without_video",no_video},
-                   {"empty_video",empty_video},{"error_video",error_video},{"empty_metadata",empty_metadata},{"error_metadata",error_metadata},{"malformed_metadata",malformed_metadata},{"invalid_unique_pairs",invalid},{"usable_sequence_pairs",matched},{"console_frame_identity",nullptr},{"kernel_buffer_done_ns",nullptr}});
-  if (!matched && !evidence.contains("unavailable")) evidence["unavailable"] = overflow ? "video record capacity exceeded; sequence uniqueness unknown" : "no usable unique video and metadata sequence pair in this restart";
+  evidence.update(
+   {{"run", run}, {"video_records", video.size()}, {"video_overflow", overflow}, {"duplicate_video_records", duplicate_video}, {"duplicate_metadata_records", duplicate_metadata},
+    {"video_without_metadata", no_metadata}, {"metadata_without_video", no_video}, {"empty_video", empty_video}, {"error_video", error_video}, {"empty_metadata", empty_metadata},
+    {"error_metadata", error_metadata}, {"malformed_metadata", malformed_metadata}, {"invalid_unique_pairs", invalid}, {"usable_sequence_pairs", matched}, {"console_frame_identity", nullptr},
+    {"kernel_buffer_done_ns", nullptr}});
+  if (!matched && !evidence.contains("unavailable"))
+   evidence["unavailable"] = overflow ? "video record capacity exceeded; sequence uniqueness unknown" : "no usable unique video and metadata sequence pair in this restart";
  }
  UvcMetadata() = default;
  UvcMetadata(const UvcMetadata&) = delete;
@@ -120,7 +140,8 @@ public:
  ~UvcMetadata() {
   auto type = V4L2_BUF_TYPE_META_CAPTURE;
   if (streaming_) call(VIDIOC_STREAMOFF, &type);
-  for (auto mapped : buffers_) if (mapped.bytes) ::munmap(mapped.bytes, mapped.size);
+  for (auto mapped : buffers_)
+   if (mapped.bytes) ::munmap(mapped.bytes, mapped.size);
  }
  std::string start(const std::filesystem::path& video) {
   namespace fs = std::filesystem;
@@ -142,12 +163,16 @@ public:
   }
   if (node_.get() < 0) return "no accessible sibling UVCH stream";
   v4l2_requestbuffers pool{};
-  pool.count = buffers_.size(); pool.type = V4L2_BUF_TYPE_META_CAPTURE; pool.memory = V4L2_MEMORY_MMAP;
+  pool.count = static_cast<__u32>(buffers_.size());
+  pool.type = V4L2_BUF_TYPE_META_CAPTURE;
+  pool.memory = V4L2_MEMORY_MMAP;
   if (call(VIDIOC_REQBUFS, &pool) < 0) return std::generic_category().message(errno);
   if (!pool.count || pool.count > buffers_.size()) return "unsupported metadata queue capacity";
   for (unsigned i = 0; i < pool.count; ++i) {
    v4l2_buffer buffer{};
-   buffer.type = pool.type; buffer.memory = pool.memory; buffer.index = i;
+   buffer.type = pool.type;
+   buffer.memory = pool.memory;
+   buffer.index = i;
    if (call(VIDIOC_QUERYBUF, &buffer) < 0) return std::generic_category().message(errno);
    auto* mapped = ::mmap(nullptr, buffer.length, PROT_READ | PROT_WRITE, MAP_SHARED, node_.get(), buffer.m.offset);
    if (mapped == MAP_FAILED) return std::generic_category().message(errno);
@@ -172,7 +197,8 @@ public:
    if (!rc) break;
    if (rc < 0 || !(wait.revents & POLLIN)) throw std::runtime_error("UVCH metadata stream poll failed");
    v4l2_buffer buffer{};
-   buffer.type = V4L2_BUF_TYPE_META_CAPTURE; buffer.memory = V4L2_MEMORY_MMAP;
+   buffer.type = V4L2_BUF_TYPE_META_CAPTURE;
+   buffer.memory = V4L2_MEMORY_MMAP;
    if (call(VIDIOC_DQBUF, &buffer) < 0) {
     if (errno == EAGAIN) continue;
     throw std::system_error(errno, std::generic_category(), "UVCH dequeue");
@@ -196,4 +222,4 @@ public:
   return result;
  }
 };
-}
+}  // namespace mmltk::backend::media::live::test_support

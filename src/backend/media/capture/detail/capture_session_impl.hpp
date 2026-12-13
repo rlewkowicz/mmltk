@@ -80,7 +80,7 @@ struct CaptureSession::Impl {
  std::uint64_t consumer_drops() const noexcept { return replaced_filled_frames_.load(std::memory_order_relaxed) + active_occupancy_drops_.load(std::memory_order_relaxed); }
  void set_rate_cap(SourceRate);
  Status try_take_filled(FilledCaptureSlotLease* out_lease);
- cudaError_t wait_for_pixels(const FilledCaptureSlotLease&,cudaStream_t) const noexcept;
+ cudaError_t wait_for_pixels(const FilledCaptureSlotLease&, cudaStream_t) const noexcept;
  Status mark_h2d_completion_pending(const FilledCaptureSlotLease& lease);
  Status return_after_h2d(FilledCaptureSlotLease&& lease) noexcept;
  [[nodiscard]] Status retire_unconfirmed_h2d(FilledCaptureSlotLease&&, cudaError_t) noexcept;
@@ -95,7 +95,7 @@ private:
  void ResetRuntimeState();
  CaptureRegion NormalizeRegion(CaptureRegion region) const;
  Status EnsureEventFds();
- Status TeardownSession(CaptureTeardownDisposition teardown,bool last_close_owned);
+ Status TeardownSession(CaptureTeardownDisposition teardown, bool last_close_owned);
  void PublishStopTerminal(CaptureLoopResult result);
  void CloseFilledAdmission() noexcept;
  void ReportCameraFault(const std::string& message);
@@ -141,8 +141,8 @@ private:
  [[nodiscard]] Status FirstFailure() const;
  Status RequeueCompletedSlots(CaptureTeardownDisposition* teardown);
  Status SettleSlotsBeforeTeardown(CaptureTeardownDisposition* teardown);
- std::optional<CaptureLoopResult> DrainV4l2(std::uint64_t poll_return_ns,bool& published);
- Status HandleDequeuedBuffer(const v4l2_buffer& buf, std::uint64_t received_ns, std::uint64_t poll_return_ns,bool& published);
+ std::optional<CaptureLoopResult> DrainV4l2(std::uint64_t poll_return_ns, bool& published);
+ Status HandleDequeuedBuffer(const v4l2_buffer& buf, std::uint64_t received_ns, std::uint64_t poll_return_ns, bool& published);
  [[nodiscard]] SlotPool::Slot* FindLeaseSlot(const FilledCaptureSlotLease&) const noexcept;  // Requires filled_mutex_.
  void NotifyFilledFramePublished();
  void ResetStats();

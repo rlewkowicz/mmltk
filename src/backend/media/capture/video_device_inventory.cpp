@@ -27,8 +27,7 @@ VideoDeviceLink device_link(int fd) {
  struct stat info{};
  if (::fstat(fd, &info) != 0 || !S_ISCHR(info.st_mode)) return {};
  std::error_code error;
- auto parent = std::filesystem::canonical(std::filesystem::path{"/sys/dev/char"} /
-                                          (std::to_string(major(info.st_rdev)) + ":" + std::to_string(minor(info.st_rdev))) / "device", error);
+ auto parent = std::filesystem::canonical(std::filesystem::path{"/sys/dev/char"} / (std::to_string(major(info.st_rdev)) + ":" + std::to_string(minor(info.st_rdev))) / "device", error);
  if (error) return {};
  for (; !parent.empty() && parent != parent.root_path(); parent = parent.parent_path()) {
   if (!std::filesystem::exists(parent / "idVendor", error) || error) continue;

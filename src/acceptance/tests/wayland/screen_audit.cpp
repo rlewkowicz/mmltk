@@ -376,12 +376,11 @@ Json ScreenAudit::latency_evidence(std::size_t index) const {
  return {
   {"rate", {rate.numerator, rate.denominator}}, {"nominal_period_ns", period ? Json(period) : Json(nullptr)}, {"first_sequence", ticks.front().sequence}, {"last_sequence", ticks.back().sequence},
   {"source_periods", ticks.size() - 1}, {"allocations_before", window.production.allocations_before}, {"allocations_after", window.production.allocations_after},
-  {"source_extent", {format.width, format.height}}, {"successful", success}, {"late", late}, {"dropped", dropped}, {"superseded", superseded},
-  {"missed_source_ticks", missed_ticks}, {"stale_at_tick", stale}, {"no_usable_at_tick", unavailable}, {"invalid", invalid}, {"admitted", admitted}, {"slots", slots}, {"slot_counts", slot_counts},
-  {"model_generations", generations}, {"model_installations", installations}, {"model_started", window.model_outcomes.size()}, {"model_completed", model_completed},
-  {"model_cancelled", model_cancelled}, {"model_refused", model_refused}, {"model_failed", model_failed}, {"model_unobserved", model_unobserved}, {"model_unpublished", model_unpublished},
-  {"durations_ns", distributions}, {"endpoint", "live_slot_publication"}, {"maximum_publication", maximum_publication}, {"maximum_age_at_tick", maximum_age_at_tick}, {"violations", violations},
-  {"model_calls", calls}
+  {"source_extent", {format.width, format.height}}, {"successful", success}, {"late", late}, {"dropped", dropped}, {"superseded", superseded}, {"missed_source_ticks", missed_ticks},
+  {"stale_at_tick", stale}, {"no_usable_at_tick", unavailable}, {"invalid", invalid}, {"admitted", admitted}, {"slots", slots}, {"slot_counts", slot_counts}, {"model_generations", generations},
+  {"model_installations", installations}, {"model_started", window.model_outcomes.size()}, {"model_completed", model_completed}, {"model_cancelled", model_cancelled}, {"model_refused", model_refused},
+  {"model_failed", model_failed}, {"model_unobserved", model_unobserved}, {"model_unpublished", model_unpublished}, {"durations_ns", distributions}, {"endpoint", "live_slot_publication"},
+  {"maximum_publication", maximum_publication}, {"maximum_age_at_tick", maximum_age_at_tick}, {"violations", violations}, {"model_calls", calls}
  };
 }
 void ScreenAudit::native(const Json& record) {

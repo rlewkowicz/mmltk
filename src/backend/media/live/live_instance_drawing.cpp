@@ -211,10 +211,11 @@ cudaError_t LiveInstanceDrawing::Enqueue(const LiveAnalyzedInput& input, CUdevic
   status = cudaMemset2DAsync(reinterpret_cast<void*>(semantic), semantic_pitch, 0, row_bytes, source.height, stream);
   if (status == cudaSuccess && semantic_clear_bytes) *semantic_clear_bytes = row_bytes * source.height;
  }
- if (status == cudaSuccess) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
-  log.trace(R"({{"event":"live.semantic.clear","session":{},"frame":{},"width":{},"height":{},"bytes":{}}})",source.frame.session,source.frame.sequence,source.width,source.height,
-   already_clear ? 0ULL : static_cast<unsigned long long>(source.width)*source.height*4U);
- });
+ if (status == cudaSuccess)
+  common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+   log.trace(R"({{"event":"live.semantic.clear","session":{},"frame":{},"width":{},"height":{},"bytes":{}}})", source.frame.session, source.frame.sequence, source.width, source.height,
+    already_clear ? 0ULL : static_cast<unsigned long long>(source.width) * source.height * 4U);
+  });
  auto* owners = stacked_ ? reinterpret_cast<std::uint32_t*>(static_cast<std::byte*>(indices_.active()) + upload_bytes_) : nullptr;
  if (status == cudaSuccess && owners) status = cudaMemsetAsync(owners, 0, std::size_t(source.width) * source.height * sizeof(std::uint32_t), stream);
  if (status == cudaSuccess && draws_instances(input)) {

@@ -172,8 +172,7 @@ private:
  media::LiveAnalysisProviderFactory ProviderFactory() const {
   if (!analysis_) return {};
   std::optional<backend::models::rfdetr::PostprocessSelectionMethod> selection;
-  if (const char* method = std::getenv("MMLTK_RFDETR_SELECTION_METHOD"))
-   selection = frameworks::reflection::enum_from_name<backend::models::rfdetr::PostprocessSelectionMethod>(method);
+  if (const char* method = std::getenv("MMLTK_RFDETR_SELECTION_METHOD")) selection = frameworks::reflection::enum_from_name<backend::models::rfdetr::PostprocessSelectionMethod>(method);
   return [analysis = analysis_, device = settings_.device, selection](mmltk::backend::ml::runtime::BorrowedCommandStream stream, std::stop_token stop) {
    auto selected = analysis->prepare(stream, stop);
    return backend::models::rfdetr::MakeRfdetrAnalysisProvider(

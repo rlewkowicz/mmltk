@@ -428,9 +428,7 @@ void ImageStream::Synchronize() {
  const auto settled = Settle();
  if (!settled.completion_reached || settled.failure) ThrowExecutionFailure(settled);
 }
-void ImageStream::ClearPlane(const ImagePlaneView& plane) {
- context_.state_->backend->ClearPlane(context_.state_->owned.handle, stream_, plane);
-}
+void ImageStream::ClearPlane(const ImagePlaneView& plane) { context_.state_->backend->ClearPlane(context_.state_->owned.handle, stream_, plane); }
 ImageCopyBackend::StreamSettlement ImageStream::Settle() noexcept {
  auto settled = context_.state_->backend->SettleStream(context_.state_->owned.handle, stream_);
  if (notification_ && notification_->armed) {

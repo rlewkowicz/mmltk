@@ -378,12 +378,25 @@ fn each_visible_workspace_owns_its_redraw_demand() {
     let _renderer_cleanup = surface::TestRendererCleanup;
     surface::reset_test_releases();
     let (mut app, mut shell, _records) = fixture(FeatureId::Export);
-    app.settings.state_mut().draft.as_mut().unwrap().ui.showworkspaceperformance = false;
+    app.settings
+        .state_mut()
+        .draft
+        .as_mut()
+        .unwrap()
+        .ui
+        .showworkspaceperformance = false;
     let next_frame = |app: &App, shell: &mut Shell, expected| {
         SELF_REQUESTS.set(0);
-        let event = Event::Window(iced::window::Event::RedrawRequested(iced::time::Instant::now()));
+        let event = Event::Window(iced::window::Event::RedrawRequested(
+            iced::time::Instant::now(),
+        ));
         shell.widget_input(app, &[(event, mouse::Cursor::Unavailable)]);
-        assert_eq!(SELF_REQUESTS.get(), expected, "{:?}", app.workspace.active());
+        assert_eq!(
+            SELF_REQUESTS.get(),
+            expected,
+            "{:?}",
+            app.workspace.active()
+        );
     };
     let present = |app: &App, shell: &mut Shell, offered: Surface| {
         shell.surface = Some(offered);
@@ -392,7 +405,12 @@ fn each_visible_workspace_owns_its_redraw_demand() {
         surface::reconcile_completed(offered, &app.model);
         let size = Size::new(shell.width as u32, shell.height as u32);
         shell.ui(app, |ui, renderer| {
-            ui.draw(renderer, &theme(app), &Default::default(), mouse::Cursor::Unavailable);
+            ui.draw(
+                renderer,
+                &theme(app),
+                &Default::default(),
+                mouse::Cursor::Unavailable,
+            );
             let _ = renderer.screenshot(
                 &iced::widget::shader::Viewport::with_physical_size(size, 1.0),
                 iced::Color::BLACK,
@@ -423,9 +441,21 @@ fn each_visible_workspace_owns_its_redraw_demand() {
     next_frame(&app, &mut shell, 0);
     app.model.live_snapshot.as_mut().unwrap().running = false;
     next_frame(&app, &mut shell, 0);
-    app.settings.state_mut().draft.as_mut().unwrap().ui.showworkspaceperformance = true;
+    app.settings
+        .state_mut()
+        .draft
+        .as_mut()
+        .unwrap()
+        .ui
+        .showworkspaceperformance = true;
     next_frame(&app, &mut shell, 1);
-    app.settings.state_mut().draft.as_mut().unwrap().ui.showworkspaceperformance = false;
+    app.settings
+        .state_mut()
+        .draft
+        .as_mut()
+        .unwrap()
+        .ui
+        .showworkspaceperformance = false;
     next_frame(&app, &mut shell, 0);
 
     let state = app.model.live_snapshot.as_mut().unwrap();
@@ -496,7 +526,10 @@ fn each_visible_workspace_owns_its_redraw_demand() {
         snapshot.order.visibleindices = (0..count).collect();
         snapshot.gallery.slots = vec![true; count as usize];
         snapshot.dataset.imagecount = 1;
-        let source = crate::view_model::test_support::visual_frame(crate::generated::PresentationSourceKind::Explore, sequence);
+        let source = crate::view_model::test_support::visual_frame(
+            crate::generated::PresentationSourceKind::Explore,
+            sequence,
+        );
         snapshot.viewport.extent = source.extent.clone();
         snapshot.viewport.columns = 4;
         snapshot.viewport.rowcount = 3;
@@ -732,8 +765,10 @@ fn confirmed_reset_surfaces_local_refusals_and_settles_a_successful_retry() {
     let saved = app.model.settings_snapshot.clone().unwrap();
     shell.click(&mut app, settings::RESET_ID);
     let changed = !saved.settingsstate.ui.showworkspaceperformance;
-    let Some(settings::Outcome::SettingsEdited(EditSchedule::Debounce(generation))) =
-        app.settings.update(settings::Message::PerformanceChanged(changed)).unwrap()
+    let Some(settings::Outcome::SettingsEdited(EditSchedule::Debounce(generation))) = app
+        .settings
+        .update(settings::Message::PerformanceChanged(changed))
+        .unwrap()
     else {
         panic!("expected the independent edit to arm its deadline");
     };
@@ -2237,9 +2272,7 @@ fn keyboard_assist_preview_waits_for_explicit_apply_or_discard() {
 
 #[test]
 fn annotation_source_and_output_actions_activate_by_keyboard() {
-    use crate::generated::{
-        ExploreMode, PresentationSourceKind, constraint_workflowsannotateoutputdir,
-    };
+    use crate::generated::{ExploreMode, constraint_workflowsannotateoutputdir};
     use crate::view::{annotation, router};
     let (mut app, mut shell, _) = fixture(FeatureId::Annotate);
     let explore = app.model.explore.snapshot.as_mut().unwrap();
@@ -2572,7 +2605,6 @@ pub(super) fn annotation_pointer(app: &mut App, pressed: bool) {
 
 #[test]
 fn unavailable_and_non_pointer_workspace_gestures_remain_local() {
-    use crate::generated::PresentationSourceKind;
     use crate::view_model::ApplicationIntentEndpoint;
     for configuration in 0..5 {
         let (mut app, mut shell, _records) = fixture(FeatureId::Annotate);

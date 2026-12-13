@@ -23,14 +23,14 @@ void verify_pages(void* data, std::size_t bytes, int node, NumaMemory::Lock lock
  std::array<void*, 256> pages{};
  std::array<int, 256> status{};
  const auto page = host_page_size();
- if(!bytes) return;
- const auto begin=reinterpret_cast<std::uintptr_t>(data);
- if(!data || bytes-1>std::numeric_limits<std::uintptr_t>::max()-begin) throw std::invalid_argument("invalid NUMA page extent");
- const auto first=begin/page;
- const auto last=(begin+bytes-1)/page;
- for(std::uintptr_t index=first;index<=last;) {
-  const auto count=std::min<std::size_t>(pages.size(),last-index+1);
-  for(std::size_t i=0;i<count;++i) pages[i]=reinterpret_cast<void*>((index+i)*page);
+ if (!bytes) return;
+ const auto begin = reinterpret_cast<std::uintptr_t>(data);
+ if (!data || bytes - 1 > std::numeric_limits<std::uintptr_t>::max() - begin) throw std::invalid_argument("invalid NUMA page extent");
+ const auto first = begin / page;
+ const auto last = (begin + bytes - 1) / page;
+ for (std::uintptr_t index = first; index <= last;) {
+  const auto count = std::min<std::size_t>(pages.size(), last - index + 1);
+  for (std::size_t i = 0; i < count; ++i) pages[i] = reinterpret_cast<void*>((index + i) * page);
   checked(::move_pages(0, count, pages.data(), nullptr, status.data(), 0), "verify host page NUMA placement");
   for (std::size_t i = 0; i < count; ++i) {
    // mlock prevents eviction, but Linux may still migrate a resident page.
@@ -39,11 +39,11 @@ void verify_pages(void* data, std::size_t bytes, int node, NumaMemory::Lock lock
    // this still verifies actual placement and does not retry other failures.
    if (status[i] == -ENOENT && lock == NumaMemory::Lock::Pages) checked(::get_mempolicy(&status[i], nullptr, 0, pages[i], MPOL_F_NODE | MPOL_F_ADDR), "resolve locked host page NUMA placement");
    if (status[i] == node) continue;
-   const auto operation = "verify host page at byte " + std::to_string((index-first+i)*page) + " of " + std::to_string(bytes) + " on NUMA node " + std::to_string(node);
+   const auto operation = "verify host page at byte " + std::to_string((index - first + i) * page) + " of " + std::to_string(bytes) + " on NUMA node " + std::to_string(node);
    if (status[i] < 0) throw std::system_error(-status[i], std::generic_category(), operation);
    throw std::runtime_error(operation + ": resident on NUMA node " + std::to_string(status[i]));
   }
-  index+=count;
+  index += count;
  }
 }
 void* allocate_pages(std::size_t bytes, std::size_t alignment, int node, NumaMemory::Lock lock = NumaMemory::Lock::None) {
@@ -166,7 +166,7 @@ void NumaMemory::reset() noexcept {
  data_ = nullptr;
  bytes_ = 0;
 }
-void verify_locked_numa_pages(void* address, std::size_t bytes, int node) { verify_pages(address,bytes,node,NumaMemory::Lock::Pages); }
+void verify_locked_numa_pages(void* address, std::size_t bytes, int node) { verify_pages(address, bytes, node, NumaMemory::Lock::Pages); }
 void NumaMemory::lock_pages() {
  if (!data_) throw std::logic_error("cannot lock empty NUMA working storage");
  if (lock_ != Lock::Pages) {

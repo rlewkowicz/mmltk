@@ -21,7 +21,9 @@ enum Prepared {
     Validation(Arc<super::labels::ValidationContent>),
 }
 impl Content {
-    pub(super) fn viewer_source(&self) -> Option<(&generated::VisualFrame, &generated::VisualDocumentFacts)> {
+    pub(super) fn viewer_source(
+        &self,
+    ) -> Option<(&generated::VisualFrame, &generated::VisualDocumentFacts)> {
         match &self.prepared {
             Prepared::Prediction(image) => Some((image.input_frame(), image.input_document())),
             Prepared::Validation(image) => Some((&image.metadata.frame, &image.metadata.document)),
@@ -82,7 +84,10 @@ impl Content {
                 Some(upscale) => WorkspaceImageProduct::Upscale(upscale.clone()),
                 None => WorkspaceImageProduct::Explore(value.explore.clone()),
             }),
-            source: value.upscale.as_ref().map(|_| WorkspaceImageProduct::Explore(value.explore.clone())),
+            source: value
+                .upscale
+                .as_ref()
+                .map(|_| WorkspaceImageProduct::Explore(value.explore.clone())),
             prepared: Prepared::Detail(value),
         }
     }
@@ -103,8 +108,12 @@ struct Image {
 
 impl Image {
     fn withdrawn(&self, cutoff: super::Withdrawal) -> bool {
-        cutoff.covers(&self.product) || self.pending.content.metadata::<generated::UpscaleImageMetadata>()
-            .is_some_and(|output| cutoff.covers(&output.input))
+        cutoff.covers(&self.product)
+            || self
+                .pending
+                .content
+                .metadata::<generated::UpscaleImageMetadata>()
+                .is_some_and(|output| cutoff.covers(&output.input))
     }
 }
 
@@ -247,7 +256,8 @@ pub(crate) fn install(
         let projection_ns = start.elapsed().as_nanos();
         super::renderer::emit_surface_trace(&format!(
             r#"{{"event":"iced.frame.metadata_decode","metadata_bytes":{},"value_decode_ns":{decode_ns},"value_allocations":{allocations},"typed_projection_ns":{projection_ns}{}}}"#,
-            bytes.len(), super::renderer::frame_trace_fields(Some(frame))
+            bytes.len(),
+            super::renderer::frame_trace_fields(Some(frame))
         ));
     }
     if source.is_some() && !matches!(&product, WorkspaceImageProduct::Upscale(_)) {
@@ -449,7 +459,9 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 
 impl Content {
     fn metadata<T: generated::WorkspaceProductMetadata>(&self) -> Option<&Arc<T>> {
-        self.product.as_ref().and_then(T::from_product)
+        self.product
+            .as_ref()
+            .and_then(T::from_product)
             .or_else(|| self.source.as_ref().and_then(T::from_product))
     }
 }
@@ -457,15 +469,22 @@ impl Content {
 /// Install the selection only after the controller has accepted its physical publication.
 pub(crate) fn select(frame: FrameReady) {
     IMAGES.with_borrow(|images| {
-        let Some(image) = images.iter().find(|image| image.frame == frame) else { return; };
+        let Some(image) = images.iter().find(|image| image.frame == frame) else {
+            return;
+        };
         let content = &image.pending.content;
-        let explore = content.metadata::<generated::ExploreImageMetadata>()
+        let explore = content
+            .metadata::<generated::ExploreImageMetadata>()
             .map(|image| (image.dataset.identity, image.mode));
         SELECTED.with_borrow_mut(|selected| {
-            let mut choose = |product: &generated::VisualFrame, direct: bool, input: Option<&generated::VisualFrame>| {
+            let mut choose = |product: &generated::VisualFrame,
+                              direct: bool,
+                              input: Option<&generated::VisualFrame>| {
                 let slot = &mut selected[product.source.kind as usize];
                 if let Some(prior) = slot {
-                    if !direct && prior.direct.is_some() && prior.product != *product { return; }
+                    if !direct && prior.direct.is_some() && prior.product != *product {
+                        return;
+                    }
                     if prior.product == *product {
                         if direct {
                             prior.direct = Some(frame);
@@ -473,30 +492,53 @@ pub(crate) fn select(frame: FrameReady) {
                         } else {
                             prior.embedded = Some(frame);
                         }
-                        if direct || prior.direct.is_none() { prior.explore = explore; }
+                        if direct || prior.direct.is_none() {
+                            prior.explore = explore;
+                        }
                         return;
                     }
                 }
-                *slot = Some(Selection { product: product.clone(), input: input.cloned(), direct: direct.then_some(frame),
-                    embedded: (!direct).then_some(frame), explore });
+                *slot = Some(Selection {
+                    product: product.clone(),
+                    input: input.cloned(),
+                    direct: direct.then_some(frame),
+                    embedded: (!direct).then_some(frame),
+                    explore,
+                });
             };
-            let input = content.metadata::<generated::UpscaleImageMetadata>().map(|derived| &derived.input);
+            let input = content
+                .metadata::<generated::UpscaleImageMetadata>()
+                .map(|derived| &derived.input);
             choose(&image.product, true, input);
-            if let Some(input) = input { choose(input, false, None); }
+            if let Some(input) = input {
+                choose(input, false, None);
+            }
         });
     });
 }
 
-pub(crate) fn admits_derived(frame: FrameReady, output: &generated::UpscaleImageMetadata, request: Option<&generated::UpscaleRequest>) -> bool {
+pub(crate) fn admits_derived(
+    frame: FrameReady,
+    output: &generated::UpscaleImageMetadata,
+    request: Option<&generated::UpscaleRequest>,
+) -> bool {
     if let Some(request) = request {
         // A viewer can request the still-drawn input after the direct producer selected its successor.
-        return request.kernel == output.kernel && request.source == output.input
-            && IMAGES.with_borrow(|images| images.iter().find(|image| image.frame == frame)
-                .and_then(|image| image.pending.content.viewer_source())
-                .is_some_and(|(_, document)| *document == request.document));
+        return request.kernel == output.kernel
+            && request.source == output.input
+            && IMAGES.with_borrow(|images| {
+                images
+                    .iter()
+                    .find(|image| image.frame == frame)
+                    .and_then(|image| image.pending.content.viewer_source())
+                    .is_some_and(|(_, document)| *document == request.document)
+            });
     }
-    SELECTED.with_borrow(|selected| selected[output.input.source.kind as usize].as_ref()
-        .is_none_or(|prior| prior.direct.is_none() || prior.product == output.input))
+    SELECTED.with_borrow(|selected| {
+        selected[output.input.source.kind as usize]
+            .as_ref()
+            .is_none_or(|prior| prior.direct.is_none() || prior.product == output.input)
+    })
 }
 
 pub(crate) fn explore_selection() -> Option<(u64, generated::ExploreMode, generated::VisualFrame)> {
@@ -507,16 +549,27 @@ pub(crate) fn explore_selection() -> Option<(u64, generated::ExploreMode, genera
     })
 }
 
-pub(crate) fn selected_explore_publication(frame: FrameReady) -> Option<(generated::VisualFrame, Arc<generated::ExploreImageMetadata>)> {
+pub(crate) fn selected_explore_publication(
+    frame: FrameReady,
+) -> Option<(generated::VisualFrame, Arc<generated::ExploreImageMetadata>)> {
     let owner = SELECTED.with_borrow(|selected| {
         let selection = selected[generated::PresentationSourceKind::Explore as usize].as_ref()?;
         selection.direct.or(selection.embedded)
     });
     // A direct receipt owns its mapping even after its physical read retires.
-    if owner != Some(frame) { return None; }
+    if owner != Some(frame) {
+        return None;
+    }
     IMAGES.with_borrow(|images| {
         let image = images.iter().find(|image| image.frame == frame)?;
-        Some((image.product.clone(), image.pending.content.metadata()?.clone()))
+        Some((
+            image.product.clone(),
+            image
+                .pending
+                .content
+                .metadata::<generated::ExploreImageMetadata>()?
+                .clone(),
+        ))
     })
 }
 
@@ -526,36 +579,58 @@ pub(crate) fn offered<T: generated::WorkspaceProductMetadata>() -> Option<Arc<T>
     SELECTED.with_borrow(|selected| selected[T::KIND as usize].as_ref()?.metadata())
 }
 
-pub(crate) fn offered_for<T: generated::WorkspaceProductMetadata>(input: &generated::VisualFrame) -> Option<Arc<T>> {
+pub(crate) fn offered_for<T: generated::WorkspaceProductMetadata>(
+    input: &generated::VisualFrame,
+) -> Option<Arc<T>> {
     SELECTED.with_borrow(|selected| {
-        if input.source.kind != T::KIND { return None; }
+        if input.source.kind != T::KIND {
+            return None;
+        }
         let current = selected[T::KIND as usize].as_ref();
-        if let Some(exact) = current.filter(|choice| choice.product == *input).and_then(Selection::metadata::<T>) {
+        if let Some(exact) = current
+            .filter(|choice| choice.product == *input)
+            .and_then(Selection::metadata::<T>)
+        {
             return Some(exact);
         }
         // A completed method can still own this request's input after the
         // direct source selected another product. Only the selected method's
         // exact physical pair may answer that lifecycle inquiry.
         let output = selected[generated::PresentationSourceKind::Upscale as usize].as_ref()?;
-        if output.input.as_ref() != Some(input) { return None; }
+        if output.input.as_ref() != Some(input) {
+            return None;
+        }
         paired::<T>(output.direct?)
     })
 }
 
 impl Selection {
     fn metadata<T: generated::WorkspaceProductMetadata>(&self) -> Option<Arc<T>> {
-        self.direct.and_then(paired::<T>).or_else(|| self.embedded.and_then(paired::<T>))
+        self.direct
+            .and_then(paired::<T>)
+            .or_else(|| self.embedded.and_then(paired::<T>))
     }
 }
 
 pub(super) fn withdrawn(frame: FrameReady, cutoff: super::Withdrawal) -> bool {
-    IMAGES.with_borrow(|images| images.iter().find(|image| image.frame == frame)
-        .is_some_and(|image| image.withdrawn(cutoff)))
+    IMAGES.with_borrow(|images| {
+        images
+            .iter()
+            .find(|image| image.frame == frame)
+            .is_some_and(|image| image.withdrawn(cutoff))
+    })
 }
 
 pub(crate) fn paired<T: generated::WorkspaceProductMetadata>(frame: FrameReady) -> Option<Arc<T>> {
-    IMAGES.with_borrow(|images| images.iter().find(|image| image.frame == frame)?
-        .pending.content.metadata::<T>().cloned())
+    IMAGES.with_borrow(|images| {
+        images
+            .iter()
+            .find(|image| image.frame == frame)?
+            .pending
+            .content
+            .metadata::<T>()
+            .cloned()
+    })
 }
 
 pub(crate) fn surface(frame: FrameReady) -> Option<Surface> {
@@ -607,8 +682,15 @@ pub(super) fn trace_fields(frame: FrameReady) -> String {
 pub(super) fn withdraw(withdrawal: super::Withdrawal) {
     SELECTED.with_borrow_mut(|selected| {
         for slot in selected {
-            if slot.as_ref().is_some_and(|choice| withdrawal.covers(&choice.product) ||
-                choice.input.as_ref().is_some_and(|input| withdrawal.covers(input))) { *slot = None; }
+            if slot.as_ref().is_some_and(|choice| {
+                withdrawal.covers(&choice.product)
+                    || choice
+                        .input
+                        .as_ref()
+                        .is_some_and(|input| withdrawal.covers(input))
+            }) {
+                *slot = None;
+            }
         }
     });
     IMAGES.with_borrow_mut(|images| images.retain(|image| !image.withdrawn(withdrawal)));
@@ -620,24 +702,32 @@ pub(crate) fn binding_changed() {
     // No future publication may claim an old-binding offer. Encoder tokens retain
     // their own physical release even once the metadata has left this owner.
     let images = IMAGES.with_borrow_mut(std::mem::take);
-    for image in images { super::release(image.frame); }
+    for image in images {
+        super::release(image.frame);
+    }
 }
 
 pub(super) fn has_arena(arena: (u64, u64)) -> bool {
-    IMAGES.with_borrow(|images| images.iter().any(|image| (image.frame.high, image.frame.low) == arena))
+    IMAGES.with_borrow(|images| {
+        images
+            .iter()
+            .any(|image| (image.frame.high, image.frame.low) == arena)
+    })
 }
 
 pub(super) fn release_unacquired(arena: (u64, u64)) {
     // Release dispatch may synchronously retire metadata or settle another read.
     let mut frames = Vec::new();
-    IMAGES.with_borrow_mut(|images| images.retain(|image| {
-        let frame = image.frame;
-        if (frame.high, frame.low) != arena || super::has_live_read(frame) {
-            return true;
-        }
-        frames.push(frame);
-        false
-    }));
+    IMAGES.with_borrow_mut(|images| {
+        images.retain(|image| {
+            let frame = image.frame;
+            if (frame.high, frame.low) != arena || super::has_live_read(frame) {
+                return true;
+            }
+            frames.push(frame);
+            false
+        })
+    });
     for frame in frames {
         super::release(frame);
     }
@@ -693,10 +783,7 @@ pub(crate) fn install_explore(frame: FrameReady, snapshot: &generated::ExploreIm
         frame.presentation_revision,
         &encode(
             snapshot.frame.clone(),
-            encode_product(
-                generated::ApplicationSystem::Explore,
-                snapshot.clone(),
-            ),
+            encode_product(generated::ApplicationSystem::Explore, snapshot.clone()),
             None,
         ),
     )
@@ -732,17 +819,36 @@ mod tests {
         let limit = generated::WORKSPACE_METADATA_BYTE_CAPACITY;
         let large = limit / 2 + 1;
         assert_eq!(receive_storage(&mut active, large).unwrap().len(), large);
-        assert_eq!(receive_storage(&mut active, large + 1).unwrap().len(), large + 1);
+        assert_eq!(
+            receive_storage(&mut active, large + 1).unwrap().len(),
+            large + 1
+        );
         assert_eq!(active.capacity(), limit);
         let full = receive_storage(&mut active, limit).unwrap();
         assert_eq!(full.len(), limit);
         let full_pointer = full.as_ptr();
         assert!(receive_storage(&mut active, limit + 1).is_none());
-        assert_eq!(receive_storage(&mut active, 512).unwrap().as_ptr(), full_pointer);
-        assert_eq!(receive_storage(&mut other, 512).unwrap().as_ptr(), other_pointer);
+        assert_eq!(
+            receive_storage(&mut active, 512).unwrap().as_ptr(),
+            full_pointer
+        );
+        assert_eq!(
+            receive_storage(&mut other, 512).unwrap().as_ptr(),
+            other_pointer
+        );
         use crate::application_codec::Value;
-        let projected = Value::Object(vec![("key".into(), Value::Array(vec![Value::Text("value".into()), Value::Bytes(vec![1; 8]), Value::Null]))]);
-        assert_eq!(crate::protocol::cbor::graphics_value_allocations(&projected), 5);
+        let projected = Value::Object(vec![(
+            "key".into(),
+            Value::Array(vec![
+                Value::Text("value".into()),
+                Value::Bytes(vec![1; 8]),
+                Value::Null,
+            ]),
+        )]);
+        assert_eq!(
+            crate::protocol::cbor::graphics_value_allocations(&projected),
+            5
+        );
     }
 
     #[test]
@@ -811,9 +917,8 @@ mod tests {
 
     #[test]
     fn paired_geometry_accepts_missing_source_and_rejects_inconsistent_samples() {
-        let (model, _) = crate::view_model::test_support::explore_presentation();
-        let mut detail =
-            crate::view_model::test_support::offered_explore();
+        let (_model, _) = crate::view_model::test_support::explore_presentation();
+        let mut detail = crate::view_model::test_support::offered_explore();
         for region in [
             generated::VisualRegion {
                 x: 0,
@@ -992,39 +1097,108 @@ mod tests {
         install(physical, 1600, 800, 1, &bytes).unwrap();
         assert!(offered::<generated::ValidationImageMetadata>().is_none());
         select(physical);
-        assert_eq!(offered::<generated::ValidationImageMetadata>().unwrap().frame, source.frame);
-        let missing = encode(derived_frame.clone(), encode_product(generated::ApplicationSystem::Upscale, derived.clone()), None);
-        let later = FrameReady { presentation_revision: physical.presentation_revision + 1, ..physical };
+        assert_eq!(
+            offered::<generated::ValidationImageMetadata>()
+                .unwrap()
+                .frame,
+            source.frame
+        );
+        let missing = encode(
+            derived_frame.clone(),
+            encode_product(generated::ApplicationSystem::Upscale, derived.clone()),
+            None,
+        );
+        let later = FrameReady {
+            presentation_revision: physical.presentation_revision + 1,
+            ..physical
+        };
         assert!(install(later, 1600, 800, 2, &missing).is_err());
         assert!(pending(later).is_none());
         assert!(pending(physical).is_some());
-        assert_eq!(offered::<generated::ValidationImageMetadata>().unwrap().frame, source.frame);
+        assert_eq!(
+            offered::<generated::ValidationImageMetadata>()
+                .unwrap()
+                .frame,
+            source.frame
+        );
         for wrong_outer in [false, true] {
             let mut incoming = derived.clone();
             let mut nested = source.clone();
-            if wrong_outer { incoming.frame.source.instance += 1; }
-            else { nested.frame.source.instance += 1; incoming.input = nested.frame.clone(); }
-            let malformed = encode(incoming.frame.clone(), encode_product(generated::ApplicationSystem::Upscale, incoming),
-                Some(encode_product(generated::ApplicationSystem::Validation, nested)));
-            let later = FrameReady { presentation_revision: physical.presentation_revision + 1, ..physical };
-            assert_eq!(install(later, 1600, 800, 2, &malformed).unwrap_err(), "workspace image product source mismatch");
-            assert_eq!(offered::<generated::UpscaleImageMetadata>().unwrap().frame, derived_frame);
-            assert_eq!(offered::<generated::ValidationImageMetadata>().unwrap().frame, source.frame);
+            if wrong_outer {
+                incoming.frame.source.instance += 1;
+            } else {
+                nested.frame.source.instance += 1;
+                incoming.input = nested.frame.clone();
+            }
+            let malformed = encode(
+                incoming.frame.clone(),
+                encode_product(generated::ApplicationSystem::Upscale, incoming),
+                Some(encode_product(
+                    generated::ApplicationSystem::Validation,
+                    nested,
+                )),
+            );
+            let later = FrameReady {
+                presentation_revision: physical.presentation_revision + 1,
+                ..physical
+            };
+            assert_eq!(
+                install(later, 1600, 800, 2, &malformed).unwrap_err(),
+                "workspace image product source mismatch"
+            );
+            assert_eq!(
+                offered::<generated::UpscaleImageMetadata>().unwrap().frame,
+                derived_frame
+            );
+            assert_eq!(
+                offered::<generated::ValidationImageMetadata>()
+                    .unwrap()
+                    .frame,
+                source.frame
+            );
         }
         let mut next = source.clone();
         next.frame.revision += 1;
         let next_offer = crate::view_model::test_support::product_surface(
-            &next.frame, encode_product(generated::ApplicationSystem::Validation, next.clone()), None, 2,
-        ).frame.unwrap();
-        let later_derived_offer = FrameReady { presentation_revision: next_offer.presentation_revision + 1, ..physical };
+            &next.frame,
+            encode_product(generated::ApplicationSystem::Validation, next.clone()),
+            None,
+            2,
+        )
+        .frame
+        .unwrap();
+        let later_derived_offer = FrameReady {
+            presentation_revision: next_offer.presentation_revision + 1,
+            ..physical
+        };
         install(later_derived_offer, 1600, 800, 3, &bytes).unwrap();
         select(later_derived_offer);
-        assert_eq!(paired::<generated::ValidationImageMetadata>(later_derived_offer).unwrap().frame, source.frame);
-        assert_eq!(offered::<generated::ValidationImageMetadata>().unwrap().frame, next.frame);
+        assert_eq!(
+            paired::<generated::ValidationImageMetadata>(later_derived_offer)
+                .unwrap()
+                .frame,
+            source.frame
+        );
+        assert_eq!(
+            offered::<generated::ValidationImageMetadata>()
+                .unwrap()
+                .frame,
+            next.frame
+        );
         retire(next_offer);
         assert!(offered::<generated::ValidationImageMetadata>().is_none());
-        assert_eq!(offered_for::<generated::ValidationImageMetadata>(&source.frame).unwrap().frame, source.frame);
-        assert_eq!(paired::<generated::ValidationImageMetadata>(later_derived_offer).unwrap().frame, source.frame);
+        assert_eq!(
+            offered_for::<generated::ValidationImageMetadata>(&source.frame)
+                .unwrap()
+                .frame,
+            source.frame
+        );
+        assert_eq!(
+            paired::<generated::ValidationImageMetadata>(later_derived_offer)
+                .unwrap()
+                .frame,
+            source.frame
+        );
         retire(later_derived_offer);
         retire(physical);
         for invalid in 0..5 {

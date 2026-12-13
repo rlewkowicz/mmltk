@@ -11,7 +11,9 @@
 #include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
-namespace mmltk::backend::media::live::performance { struct AnalysisMeasurement; }
+namespace mmltk::backend::media::live::performance {
+struct AnalysisMeasurement;
+}
 namespace mmltk::acceptance::wayland {
 struct CanvasSubmission {
  std::uint64_t peer{}, session{}, revision{};
@@ -33,9 +35,13 @@ class PerformanceAudit final {
  backend::media::live::performance::UsbCaptureMeasurement* usb_{};
  backend::media::live::performance::ScreenPackMeasurement* screen_pack_{};
  nlohmann::json selected_camera_;
- struct Window { WorkloadStage stage; nlohmann::json evidence; };
+ struct Window {
+  WorkloadStage stage;
+  nlohmann::json evidence;
+ };
  std::vector<Window> windows_;
  std::uint64_t cpu_before_{}, fixture_begin_ns_{};
+
 public:
  explicit PerformanceAudit(const std::filesystem::path& file);
  ~PerformanceAudit();
@@ -61,7 +67,7 @@ public:
  static bool advancing_analysis(const nlohmann::json& previous, const nlohmann::json& current);
  static bool held_selection(const nlohmann::json& state, CanvasSubmission capture);
  static void finish_workspace_encoder(nlohmann::json& observation, double expected_scale, std::optional<CanvasSubmission> held);
- static void finish_control_canvas(nlohmann::json&,CanvasSubmission);
+ static void finish_control_canvas(nlohmann::json&, CanvasSubmission);
  std::optional<WorkloadIssue> capture_failure() const;
  static std::optional<WorkloadIssue> window_issue(WorkloadStage stage, const nlohmann::json& browser, CanvasSubmission capture);
  static nlohmann::json display_evidence(const nlohmann::json& native, const nlohmann::json& clock, bool arrival = false);
@@ -80,9 +86,9 @@ public:
  void begin_observation();
  void end(std::optional<std::uint64_t> produced, std::optional<std::uint64_t> allocations, std::optional<std::uint64_t> ticks, std::optional<std::uint64_t> missed);
  void screen_window(const backend::media::capture::test_support::ScreenFixtureObservations& before, const backend::media::capture::test_support::ScreenFixtureObservations& after) {
-  windows_.back().evidence["screen_source"] = {{"begin",screen_mode(before)},{"end",screen_mode(after)}};
+  windows_.back().evidence["screen_source"] = {{"begin", screen_mode(before)}, {"end", screen_mode(after)}};
  }
  void browser(nlohmann::json evidence) { windows_.back().evidence["browser"] = std::move(evidence); }
  nlohmann::json report(std::uint64_t period_ns) const;
 };
-}
+}  // namespace mmltk::acceptance::wayland

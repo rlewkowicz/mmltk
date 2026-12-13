@@ -4,6 +4,7 @@ use crate::presentation_surface::{self, Surface};
 use crate::view::shared::controls::button;
 use crate::view::shared::status_text;
 use crate::view::workflow::overlay_controls;
+use crate::view_model::ApplicationModel;
 use iced::widget::{checkbox, column, container, row};
 use iced::{Center, Fill};
 
@@ -285,7 +286,9 @@ impl Component {
         model: &ApplicationModel,
     ) -> Element<'a, Message> {
         let show_fps = crate::workspace_fps::enabled(settings)
-            && !paired.as_ref().is_some_and(|(_, content)| content.metadata.detail);
+            && !paired
+                .as_ref()
+                .is_some_and(|(_, content)| content.metadata.detail);
         let (surface, labels, local) = match paired.filter(|(_, content)| !content.metadata.detail)
         {
             Some((surface, content)) => {
@@ -352,7 +355,12 @@ impl Component {
                 control_id: ATLAS_ID,
             },
             labels,
-            surface.frame.is_some() && model.workflow.validation.as_ref().is_some_and(|s| s.operation.active),
+            surface.frame.is_some()
+                && model
+                    .workflow
+                    .validation
+                    .as_ref()
+                    .is_some_and(|s| s.operation.active),
         ))
         .id(ATLAS_ID)
         .width(Fill)

@@ -11,7 +11,6 @@
 #include "src/common/io/scoped_fd.h"
 #include "src/common/system/capture_worker_role.h"
 #include "src/common/system/numa_topology.h"
-
 namespace mmltk::common::system {
 struct CaptureCorePlacement final {
  int node = -1;
@@ -22,13 +21,11 @@ struct CaptureCorePlacement final {
 // remaining node-local CPUs service CUDA, kernel completions and housekeeping.
 [[nodiscard]] CaptureCorePlacement select_capture_cores(const NumaTopology&, const ExecutionPlacement&);
 void verify_online_capture_siblings(const CaptureCorePlacement&);
-
-[[nodiscard]] bool capture_irq_route_matches(std::span<const int> reserved,std::string_view admitted,std::string_view observed);
+[[nodiscard]] bool capture_irq_route_matches(std::span<const int> reserved, std::string_view admitted, std::string_view observed);
 [[nodiscard]] std::filesystem::path unified_cgroup(int tid);
 [[nodiscard]] std::filesystem::path unified_cgroup(const std::filesystem::path& proc_task);
 [[nodiscard]] std::string read_kernel_value(const std::filesystem::path&);
 void write_kernel_value(const std::filesystem::path&, const std::string&);
-
 // Owns only the host controls changed by this invocation. Each restoration
 // compares its observed value before writing, including during partial setup.
 class CaptureHostSettings final {
@@ -38,16 +35,22 @@ public:
  CaptureHostSettings(const CaptureHostSettings&) = delete;
  CaptureHostSettings& operator=(const CaptureHostSettings&) = delete;
  // A change returns its journaled prior value, borrowed until the next set or restore.
- const std::string* set(const std::filesystem::path&, std::string desired,const std::function<void()>& verify_identity={});
+ const std::string* set(const std::filesystem::path&, std::string desired, const std::function<void()>& verify_identity = {});
  void restore();
+
 private:
  friend class CpuPartition;
- struct Entry { std::filesystem::path path; io::ScopedFd identity; std::string previous, desired; };
+ struct Entry {
+  std::filesystem::path path;
+  io::ScopedFd identity;
+  std::string previous, desired;
+ };
  std::vector<Entry> entries_;
 };
-
-class CaptureRestorationError final : public std::runtime_error { public: using std::runtime_error::runtime_error; };
-
+class CaptureRestorationError final : public std::runtime_error {
+public:
+ using std::runtime_error::runtime_error;
+};
 class CpuPartition final {
 public:
  CpuPartition(const std::filesystem::path& domain, const CaptureCorePlacement&);
@@ -57,15 +60,16 @@ public:
  void inspect() const;
  [[nodiscard]] std::filesystem::path membership(const std::filesystem::path& task) const;
  static void inspect(const std::filesystem::path& leaf, const CaptureCorePlacement&);
- [[nodiscard]] std::array<io::ScopedFd,2> migration_files(const std::filesystem::path& proc_task) const;
+ [[nodiscard]] std::array<io::ScopedFd, 2> migration_files(const std::filesystem::path& proc_task) const;
  void restore();
  [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
+
 private:
  std::filesystem::path domain_, path_;
  CaptureCorePlacement placement_;
  CaptureHostSettings ancestors_;
  io::ScopedFd leaf_identity_;
- std::vector<std::pair<std::string,std::string>> leaf_settings_;
+ std::vector<std::pair<std::string, std::string>> leaf_settings_;
  bool enabled_controllers_ = false, created_ = false;
 };
 }  // namespace mmltk::common::system

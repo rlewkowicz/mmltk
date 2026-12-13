@@ -149,6 +149,7 @@ class PackDrawTimer final {
  GLuint query_{};
  bool probed_{};
  performance::LiveMeasurement::Samples* previous_{};
+
 public:
  bool begin() {
   if (!probed_) {
@@ -581,8 +582,10 @@ struct ScreenFrameTransfer::Impl {
     continue;
    }
    if (frame.bytes_per_pixel == 4 && dx == 4 && crop.width == target.width && crop.height == target.height) {
-    if (frame.bgr) pack_four_byte_row<true>(line, output, target.width);
-    else pack_four_byte_row<false>(line, output, target.width);
+    if (frame.bgr)
+     pack_four_byte_row<true>(line, output, target.width);
+    else
+     pack_four_byte_row<false>(line, output, target.width);
     continue;
    }
    for (unsigned x = 0; x < target.width; ++x) {
@@ -673,8 +676,7 @@ struct ScreenFrameTransfer::Impl {
   drew = true;
   const auto draw_error = glGetError();
   if (measuring) pack_timer.end(draw_error == GL_NO_ERROR ? pack_samples : nullptr);
-  if (const auto error = setup_error != GL_NO_ERROR ? setup_error : draw_error; error != GL_NO_ERROR)
-   return graphics_error("draw sampled screen to output framebuffer", error);
+  if (const auto error = setup_error != GL_NO_ERROR ? setup_error : draw_error; error != GL_NO_ERROR) return graphics_error("draw sampled screen to output framebuffer", error);
   // The producer and EGL use implicit DMA-BUF fences. CUDA mapping orders the
   // consuming stream after the GL draw. No explicit-sync metadata is negotiated.
   if (timing) {

@@ -557,7 +557,10 @@ impl App {
         }
         if submitted {
             if let Some(integration) = self.integration.as_mut() {
-                let baseline = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>().map(|image| image.frame.clone());
+                let baseline = crate::presentation_surface::metadata::offered::<
+                    crate::generated::ExploreImageMetadata,
+                >()
+                .map(|image| image.frame.clone());
                 integration.observe_explore_open(baseline);
             }
             self.model.explore.desired_open = false;

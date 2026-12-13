@@ -197,7 +197,8 @@ fn success(value: &ComputeUiState) -> bool {
     !value.active && value.terminal.outcome == ComputeOperationOutcome::Succeeded
 }
 fn annotation_current(metadata: &AnnotationImageMetadata, snapshot: &AnnotationSnapshot) -> bool {
-    crate::presentation_surface::metadata::offered::<AnnotationImageMetadata>().is_some_and(|offered| offered.frame == metadata.frame)
+    crate::presentation_surface::metadata::offered::<AnnotationImageMetadata>()
+        .is_some_and(|offered| offered.frame == metadata.frame)
         && metadata.diagnostics.as_ref().is_some_and(|rendered| {
             rendered.documentepoch == snapshot.inputdocumentepoch
                 && rendered.scenerevision == snapshot.ui.scenerevision
@@ -1021,7 +1022,12 @@ impl State {
                 if content.frame().source.kind != PresentationSourceKind::Upscale {
                     return Task::none();
                 }
-                let Some(derived) = requested.and_then(|surface| surface.frame).and_then(surface::metadata::paired::<crate::generated::UpscaleImageMetadata>) else { return Task::none(); };
+                let Some(derived) = requested
+                    .and_then(|surface| surface.frame)
+                    .and_then(surface::metadata::paired::<crate::generated::UpscaleImageMetadata>)
+                else {
+                    return Task::none();
+                };
                 if !schema_scene(&derived.scene) || derived.input != *content.input_frame() {
                     driver.fail("Upscale lost paired skeleton source geometry");
                     return Task::none();
@@ -1202,7 +1208,11 @@ impl State {
                 let Some((_, content)) = requested.and_then(surface::drawable_prediction) else {
                     return Task::none();
                 };
-                let Some(offered) = surface::metadata::offered::<crate::generated::LiveImageMetadata>() else { return Task::none(); };
+                let Some(offered) =
+                    surface::metadata::offered::<crate::generated::LiveImageMetadata>()
+                else {
+                    return Task::none();
+                };
                 if content.frame() != &offered.frame {
                     return Task::none();
                 }
@@ -1426,7 +1436,8 @@ impl State {
                     .and_then(surface::drawable_prediction)
                     .is_some_and(|(_, content)| {
                         content.analyzed() == Some(false)
-                            && surface::metadata::offered::<crate::generated::LiveImageMetadata>().is_some_and(|image| content.frame() == &image.frame)
+                            && surface::metadata::offered::<crate::generated::LiveImageMetadata>()
+                                .is_some_and(|image| content.frame() == &image.frame)
                     }) =>
             {
                 completed(
@@ -1462,7 +1473,12 @@ impl State {
                 let Some((_, content)) = requested.and_then(surface::drawable_prediction) else {
                     return Task::none();
                 };
-                let Some(derived) = requested.and_then(|surface| surface.frame).and_then(surface::metadata::paired::<crate::generated::UpscaleImageMetadata>) else { return Task::none(); };
+                let Some(derived) = requested
+                    .and_then(|surface| surface.frame)
+                    .and_then(surface::metadata::paired::<crate::generated::UpscaleImageMetadata>)
+                else {
+                    return Task::none();
+                };
                 if content.frame().source.kind != PresentationSourceKind::Upscale {
                     return Task::none();
                 }
@@ -1641,7 +1657,9 @@ impl State {
                     .predict_snapshot
                     .as_ref()
                     .map_or(0, |value| value.operation.generationfrontier);
-                self.catalog_frame = surface::metadata::offered::<crate::generated::PredictImageMetadata>().map(|image| image.frame.clone());
+                self.catalog_frame =
+                    surface::metadata::offered::<crate::generated::PredictImageMetadata>()
+                        .map(|image| image.frame.clone());
                 control(widgets, driver, primary(FeatureId::Predict))
             }
             Stage::PeRunning
@@ -1651,7 +1669,11 @@ impl State {
                 }) =>
             {
                 let value = model.predict_snapshot.as_ref().unwrap();
-                let Some(offered) = surface::metadata::offered::<crate::generated::PredictImageMetadata>() else { return Task::none(); };
+                let Some(offered) =
+                    surface::metadata::offered::<crate::generated::PredictImageMetadata>()
+                else {
+                    return Task::none();
+                };
                 if !self.catalog_selection_current(model)
                     || value.execution.operationgeneration != value.operation.generationfrontier
                     || value.execution.admittedcapacity == 0
@@ -1670,7 +1692,8 @@ impl State {
                 else {
                     return Task::none();
                 };
-                if surface::metadata::offered::<crate::generated::PredictImageMetadata>().is_none_or(|image| image.frame != *content.frame())
+                if surface::metadata::offered::<crate::generated::PredictImageMetadata>()
+                    .is_none_or(|image| image.frame != *content.frame())
                 {
                     return Task::none();
                 }

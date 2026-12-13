@@ -22,8 +22,8 @@ struct CaptureConfig final : LiveVideoSourceOptions {
  std::vector<int> ordinary_pipeline_cpus;
  SourceArrivalListener arrival;
  std::function<void(const CaptureFormatInfo&)> observe_admission;
- std::function<void(const Status&,bool admitted,bool restored)> observe_failure;
- std::function<void(UsbWork,std::uint64_t,std::size_t,unsigned)> observe_usb_work;
+ std::function<void(const Status&, bool admitted, bool restored)> observe_failure;
+ std::function<void(UsbWork, std::uint64_t, std::size_t, unsigned)> observe_usb_work;
  bool (*usb_observing)() noexcept = nullptr;
  std::function<void(const UsbFrameObservation&)> observe_usb;
 };
@@ -101,7 +101,7 @@ public:
  [[nodiscard]] std::uint64_t consumer_drops() const noexcept;
  void set_rate_cap(SourceRate);
  [[nodiscard]] Status try_take_filled(FilledCaptureSlotLease* out_lease);
- [[nodiscard]] cudaError_t wait_for_pixels(const FilledCaptureSlotLease&,cudaStream_t) const noexcept;
+ [[nodiscard]] cudaError_t wait_for_pixels(const FilledCaptureSlotLease&, cudaStream_t) const noexcept;
  [[nodiscard]] Status mark_h2d_completion_pending(const FilledCaptureSlotLease& lease);
  [[nodiscard]] Status return_after_h2d(FilledCaptureSlotLease&& lease) noexcept;
  [[nodiscard]] Status retire_unconfirmed_h2d(FilledCaptureSlotLease&&, cudaError_t) noexcept;

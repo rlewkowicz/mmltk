@@ -201,7 +201,8 @@ protected:
 
 private:
  static void ClearRanking(std::span<AnalysisAnnotationStorage> annotations) noexcept {
-  for (auto& output : annotations) if (output.ranking) output.ranking.emplace();
+  for (auto& output : annotations)
+   if (output.ranking) output.ranking.emplace();
  }
  enum class ProviderState : std::uint8_t {
   Idle,

@@ -11,7 +11,9 @@
 #include <span>
 #include <cuda_runtime_api.h>
 namespace mmltk::backend::media::live {
-namespace performance { struct AnalysisReadbackTotals; }
+namespace performance {
+struct AnalysisReadbackTotals;
+}
 struct LiveFrameDecisions;
 struct LiveAnalyzedInput;
 class LiveDetectionCompletion;

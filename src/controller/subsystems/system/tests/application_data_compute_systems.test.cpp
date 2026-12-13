@@ -317,7 +317,9 @@ struct PredictReaderComposition final {
 class PredictReaderWriter final : public PresentationNativeWriter {
 public:
  explicit PredictReaderWriter(std::function<void()> pumped = {}) : pumped_(std::move(pumped)) {}
- void WithdrawDisplay(PresentationSourceIdentity, std::uint64_t, bool retire_arenas) override { if (retire_arenas) pending_.reset(); }
+ void WithdrawDisplay(PresentationSourceIdentity, std::uint64_t, bool retire_arenas) override {
+  if (retire_arenas) pending_.reset();
+ }
  void Submit(PresentationSubmittedSource submitted, const VisualSourceReader& reader) override {
   auto pixels = reader.borrow();
   std::vector<std::byte> bytes;
@@ -390,11 +392,12 @@ TEST_CASE("Predict materialized routing keeps one producer across input changes 
  }, [&](PredictSystem::event_type event) {
   if (auto* presentation = route.load()) presentation->SourceChanged({PresentationSourceKind::Predict, 1U});
   std::visit([&](const auto& value) {
-   if constexpr (requires { value.snapshot.operation; }) if (!value.snapshot.operation.active) {
-    std::scoped_lock lock(mutex);
-    terminal_generation = std::max(terminal_generation, value.snapshot.operation.generation_frontier);
-    changed.notify_all();
-   }
+   if constexpr (requires { value.snapshot.operation; })
+    if (!value.snapshot.operation.active) {
+     std::scoped_lock lock(mutex);
+     terminal_generation = std::max(terminal_generation, value.snapshot.operation.generation_frontier);
+     changed.notify_all();
+    }
   }, event);
  }, [](int, int) { return DirectComputeConfiguration{}; }};
  const auto readers = browser::materialize_visual_source_readers(PredictReaderComposition{&settings, &prediction});
@@ -563,7 +566,12 @@ TEST_CASE("export and predict wrappers share Busy Stop and failure isolation", "
   return std::make_unique<FakePredictRuntime>(PredictionScenario{.compute = {.gate = predict_gate, .fail = fail}, .predictions = predictions});
  }, [&](PredictSystem::event_type event) {
   if (std::holds_alternative<VisualSourceChanged>(event) && predict.ObserveSource().valid() && !frame_seen.exchange(true)) prediction_frame.set_value();
-  const auto terminal = std::visit([](const auto& value) { if constexpr (requires { value.snapshot.operation; }) return value.snapshot.operation.terminal.outcome; else return contracts::ComputeOperationOutcome{}; }, event);
+  const auto terminal = std::visit([](const auto& value) {
+   if constexpr (requires { value.snapshot.operation; })
+    return value.snapshot.operation.terminal.outcome;
+   else
+    return contracts::ComputeOperationOutcome{};
+  }, event);
   if (std::holds_alternative<PredictFailed>(event))
    predict_failed.set_value(std::move(event));
   else if (terminal == contracts::ComputeOperationOutcome::Succeeded && predict_terminals.fetch_add(1U) == 0U)

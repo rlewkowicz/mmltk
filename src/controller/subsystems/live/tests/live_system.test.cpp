@@ -122,7 +122,16 @@ struct LiveReceiverCopyProbe final {
  static media::LiveCompositeOutputLease Lease(media::LiveAnalysisProduct* product = nullptr, bool preview = false, bool transparent = false, VisualExtent extent = {4, 4}) {
   static int owner = 0;
   return media::LiveCompositeOutputLease::Create(&owner, &Complete, &Abandon,
-   {.clean = 2, .clean_pitch_bytes = extent.width * 4ULL, .semantic = 5, .semantic_pitch_bytes = extent.width * 4ULL, .semantic_transparent = transparent, .width = extent.width, .height = extent.height, .ready_event = 3, .capture = {.preview = preview}, .analysis = product},
+   {.clean = 2,
+    .clean_pitch_bytes = extent.width * 4ULL,
+    .semantic = 5,
+    .semantic_pitch_bytes = extent.width * 4ULL,
+    .semantic_transparent = transparent,
+    .width = extent.width,
+    .height = extent.height,
+    .ready_event = 3,
+    .capture = {.preview = preview},
+    .analysis = product},
    {.revision = 1, .frame = {1, 1}, .slot = 0, .ready_event = 3});
  }
  static void Reset() noexcept {
@@ -144,8 +153,8 @@ struct LiveReceiverCopyProbe final {
   if (copies == fail_copy && copy_status != cudaSuccess) return copy_status;
   (plane.descriptor.kind == frameworks::gpu::ImagePlaneKind::Semantic ? semantic_bytes : clean_bytes) += plane.descriptor.row_bytes() * plane.descriptor.height;
   for (std::uint32_t row = 0; row < plane.descriptor.height; ++row)
-   std::memset(reinterpret_cast<void*>(plane.data + row * plane.descriptor.pitch_bytes), plane.descriptor.kind == frameworks::gpu::ImagePlaneKind::Semantic ? semantic_value : 31,
-    plane.descriptor.row_bytes());
+   std::memset(
+    reinterpret_cast<void*>(plane.data + row * plane.descriptor.pitch_bytes), plane.descriptor.kind == frameworks::gpu::ImagePlaneKind::Semantic ? semantic_value : 31, plane.descriptor.row_bytes());
   return cudaSuccess;
  }
 };
@@ -234,8 +243,7 @@ TEST_CASE("Live receiver reuses only a settled transparent physical extent") {
   const auto semantic = image.plane(1).plane();
   for (std::uint32_t row = 0; row < extent.height; ++row) {
    const auto* bytes = reinterpret_cast<const std::uint8_t*>(semantic.data + row * semantic.descriptor.pitch_bytes);
-   for (std::size_t x = 0; x < semantic.descriptor.row_bytes(); ++x)
-    REQUIRE(bytes[x] == (skeleton && row == 0 && x == 0 ? 127 : LiveReceiverCopyProbe::semantic_value));
+   for (std::size_t x = 0; x < semantic.descriptor.row_bytes(); ++x) REQUIRE(bytes[x] == (skeleton && row == 0 && x == 0 ? 127 : LiveReceiverCopyProbe::semantic_value));
   }
  };
  for (unsigned slot = 0; slot < 2; ++slot) receive({4, 4}, true, false, 2);
@@ -718,8 +726,7 @@ void exercise_live_selection(SelectionCase selection_case) {
    };
    if (const auto* change = std::get_if<LiveChanged>(&event)) {
     const auto& observed = change->snapshot;
-    if (!first_capture_change && observed.capture.cadence.negotiated == backend::media::capture::SourceRate{60, 1})
-     first_capture_change = CaptureChange{observed, live.snapshot().output()};
+    if (!first_capture_change && observed.capture.cadence.negotiated == backend::media::capture::SourceRate{60, 1}) first_capture_change = CaptureChange{observed, live.snapshot().output()};
     // Geometry publishes its own lifecycle copies independently of the capture worker.
     if (observed.running && std::this_thread::get_id() == capture_worker) {
      if (!ready_event && observed.admitted_model && observed.admitted_model->generation == 4 && observed.completed_frames == 1) ready_event = observed.revision;
@@ -2746,15 +2753,15 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
   const auto plane = borrowed_plane.plane();
   const auto row = plane.descriptor.row_bytes();
   std::vector<std::uint8_t> bytes(row * plane.descriptor.height);
-  int previous{};
-  REQUIRE(cudaGetDevice(&previous)==cudaSuccess);
-  REQUIRE(cudaSetDevice(borrowed_plane.device())==cudaSuccess);
-  const mmltk::testsupport::ScopedTestCleanup restore([previous]{static_cast<void>(cudaSetDevice(previous));});
-  REQUIRE(cudaMemcpy2D(bytes.data(),row,reinterpret_cast<const void*>(plane.data),plane.descriptor.pitch_bytes,row,plane.descriptor.height,cudaMemcpyDeviceToHost)==cudaSuccess);
+  int previous_device{};
+  REQUIRE(cudaGetDevice(&previous_device) == cudaSuccess);
+  REQUIRE(cudaSetDevice(borrowed_plane.device()) == cudaSuccess);
+  const mmltk::testsupport::ScopedTestCleanup restore([previous_device] { static_cast<void>(cudaSetDevice(previous_device)); });
+  REQUIRE(cudaMemcpy2D(bytes.data(), row, reinterpret_cast<const void*>(plane.data), plane.descriptor.pitch_bytes, row, plane.descriptor.height, cudaMemcpyDeviceToHost) == cudaSuccess);
   return bytes;
  };
- const auto held_clean=read_image(borrowed.pixels.plane(0));
- const auto held_semantic=read_image(borrowed.pixels.plane(1));
+ const auto held_clean = read_image(borrowed.pixels.plane(0));
+ const auto held_semantic = read_image(borrowed.pixels.plane(1));
  const auto destination = devices.size() > 1 ? devices[1].ordinal : devices.front().ordinal;
  contracts::SettingsUpdateRequest switch_device;
  switch_device.updates.push_back({"workflows.live.request.device_id", std::int64_t{destination}});
@@ -2776,10 +2783,11 @@ TEST_CASE("Held Live previews and connected clicks keep their exact source and o
  CHECK(exact.frame().extent == VisualExtent{8, 4});
  CHECK(exact.image().plane(0).device() == destination);
  CHECK(borrowed.pixels.plane(0).device() == 0);
- const auto migrated_clean=read_image(exact.image().plane(0));
- REQUIRE(migrated_clean.size()==held_clean.size());
- for(std::size_t offset=0;offset<held_clean.size();++offset) if(offset%4U!=3U) REQUIRE(migrated_clean[offset]==held_clean[offset]);
- CHECK(read_image(borrowed.pixels.plane(1))==held_semantic);
+ const auto migrated_clean = read_image(exact.image().plane(0));
+ REQUIRE(migrated_clean.size() == held_clean.size());
+ for (std::size_t offset = 0; offset < held_clean.size(); ++offset)
+  if (offset % 4U != 3U) REQUIRE(migrated_clean[offset] == held_clean[offset]);
+ CHECK(read_image(borrowed.pixels.plane(1)) == held_semantic);
  CHECK(exact.analysis().decisions()->view == newer.view);
  (void)live.Resume();
  stop_and_wait(live, events);
@@ -2795,12 +2803,12 @@ TEST_CASE("Native Live follows distinct camera detections while a consumer retai
  bool ran_child = false;
  SECTION("The first displayed held revision retains the originating detector end") {
   if (!media::test_support::in_measurement_child()) {
-   const auto child = media::test_support::run_measurement_child("Native Live follows distinct camera detections*",
-     "The first displayed held revision retains the originating detector end");
+   const auto child = media::test_support::run_measurement_child("Native Live follows distinct camera detections*", "The first displayed held revision retains the originating detector end");
    INFO(child.output_text);
    REQUIRE(child.exit_code == 0);
    ran_child = true;
-  } else measure_held = true;
+  } else
+   measure_held = true;
  }
  SECTION("Following images under receiver pressure") {}
  if (ran_child) return;

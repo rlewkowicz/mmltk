@@ -89,14 +89,14 @@ TEST_CASE("workspace_wayland_screen_portal", "[.][interactive][screen_portal]") 
 TEST_CASE("workspace_wayland_performance", "[workspace_hardware][workspace_wayland_integration][performance]") {
  const char* path = std::getenv("MMLTK_LIVE_CAMERA_PATH");
  const bool camera = path && *path;
- if (camera && (PerformanceAudit::direct_requested() ? !PerformanceAudit::v4l2_camera_mode(path).contains("identity") : ::access(path, R_OK | W_OK)!=0)) {
-  const std::string reason = PerformanceAudit::direct_requested()?"selected V4L2 camera has no observable physical USB identity before direct admission":std::generic_category().message(errno);
-  PerformanceAudit::unavailable({{"unavailable",reason},{"camera",path}});
+ if (camera && (PerformanceAudit::direct_requested() ? !PerformanceAudit::v4l2_camera_mode(path).contains("identity") : ::access(path, R_OK | W_OK) != 0)) {
+  const std::string reason = PerformanceAudit::direct_requested() ? "selected V4L2 camera has no observable physical USB identity before direct admission" : std::generic_category().message(errno);
+  PerformanceAudit::unavailable({{"unavailable", reason}, {"camera", path}});
   SKIP("Camera unavailable: " << path << " (" << reason << ")");
  }
  using backend::media::capture::SourceRate;
  const auto run = [&](SourceRate rate) {
-  CAPTURE(rate.numerator,rate.denominator);
+  CAPTURE(rate.numerator, rate.denominator);
   WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, "performance", false, false, true, {}, false, nullptr, rate};
   session.RunPerformance();
  };
@@ -104,13 +104,13 @@ TEST_CASE("workspace_wayland_performance", "[workspace_hardware][workspace_wayla
   REQUIRE_FALSE(camera);
   const std::string_view value(rate);
   REQUIRE((value == "60000/1001" || value == "120/1"));
-  run(value == "120/1" ? SourceRate{120,1} : SourceRate{60000,1001});
+  run(value == "120/1" ? SourceRate{120, 1} : SourceRate{60000, 1001});
  } else if (camera || std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT")) {
   run({});
  } else {
   SECTION("shared-memory") { run({}); }
-  SECTION("dma-buf 60000/1001") { run({60000,1001}); }
-  SECTION("dma-buf 120/1") { run({120,1}); }
+  SECTION("dma-buf 60000/1001") { run({60000, 1001}); }
+  SECTION("dma-buf 120/1") { run({120, 1}); }
  }
 }
 TEST_CASE("workspace_wayland_dpi", "[workspace_hardware][workspace_wayland_integration][dpi]") { workspace_wayland_dpi(); }

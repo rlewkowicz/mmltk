@@ -654,92 +654,91 @@ TEST_CASE("Independent GDR handles copy while another isolated owner registers a
  CHECK_NOTHROW(mmltk::testsupport::await_test_future(registrations, "hardware GDR registration worker", std::chrono::seconds{120}));
 }
 }  // namespace
-
-TEST_CASE("Disjoint GDR writers fence independent regions and query the last physical reader","[gdr]") {
- auto api=std::make_shared<FakeGdrBackend>();
- api->dmabuf=false;
- GdrMappedBuffer buffer(owner_context,2,api);
+TEST_CASE("Disjoint GDR writers fence independent regions and query the last physical reader", "[gdr]") {
+ auto api = std::make_shared<FakeGdrBackend>();
+ api->dmabuf = false;
+ GdrMappedBuffer buffer(owner_context, 2, api);
  buffer.ensure_bytes(128);
- const std::array<GdrMappedBuffer::WriteRange,3> bands{{{0,19},{19,75},{94,34}}};
- std::array<GdrMappedBuffer::WriteLease,3> writers, contenders;
+ const std::array<GdrMappedBuffer::WriteRange, 3> bands{{{0, 19}, {19, 75}, {94, 34}}};
+ std::array<GdrMappedBuffer::WriteLease, 3> writers, contenders;
  REQUIRE(buffer.try_writers(bands, writers));
  CHECK_FALSE(buffer.try_writers(bands, contenders));
- CHECK_THROWS_AS(buffer.try_writers(bands, writers),std::invalid_argument);
- CHECK_THROWS_AS(buffer.borrow(),std::logic_error);
- std::array<std::byte,128> expected;
- for(std::size_t i=0;i<expected.size();++i) expected[i]=static_cast<std::byte>(i);
- for(unsigned i=0;i<bands.size();++i) {
-  auto bytes=std::span(expected).subspan(bands[i].offset,bands[i].bytes);
-  CHECK_NOTHROW(writers[i].write(bands[i].offset,bytes));
-  CHECK_THROWS_AS(writers[i].write(bands[i].offset+1,bytes),std::out_of_range);
+ CHECK_THROWS_AS(buffer.try_writers(bands, writers), std::invalid_argument);
+ CHECK_THROWS_AS(buffer.borrow(), std::logic_error);
+ std::array<std::byte, 128> expected;
+ for (std::size_t i = 0; i < expected.size(); ++i) expected[i] = static_cast<std::byte>(i);
+ for (unsigned i = 0; i < bands.size(); ++i) {
+  auto bytes = std::span(expected).subspan(bands[i].offset, bands[i].bytes);
+  CHECK_NOTHROW(writers[i].write(bands[i].offset, bytes));
+  CHECK_THROWS_AS(writers[i].write(bands[i].offset + 1, bytes), std::out_of_range);
  }
- writers[0]={};
- CHECK_THROWS_AS(buffer.borrow(),std::logic_error);
+ writers[0] = {};
+ CHECK_THROWS_AS(buffer.borrow(), std::logic_error);
  writers = {};
- auto read=buffer.borrow();
- CHECK(std::memcmp(reinterpret_cast<void*>(read.device_data()),expected.data(),expected.size())==0);
+ auto read = buffer.borrow();
+ CHECK(std::memcmp(reinterpret_cast<void*>(read.device_data()), expected.data(), expected.size()) == 0);
  read.record_consumed(first_stream);
  read.record_consumed(second_stream);
- read={};
+ read = {};
  CHECK_FALSE(buffer.try_writers(bands, contenders));
- CHECK(api->waits==0);
- api->events.begin()->second=false;
+ CHECK(api->waits == 0);
+ api->events.begin()->second = false;
  CHECK_FALSE(buffer.try_writers(bands, contenders));
  for (auto& event : api->events) event.second = false;
  REQUIRE(buffer.try_writers(bands, contenders));
  contenders = {};
- CHECK(api->context_waits==0);
- const std::array<GdrMappedBuffer::WriteRange,2> overlap{{{0,20},{19,1}}};
- std::array<GdrMappedBuffer::WriteLease,2> pair;
- CHECK_THROWS_AS(buffer.try_writers(overlap,pair),std::out_of_range);
- CHECK_THROWS_AS(buffer.try_writers(bands,pair),std::invalid_argument);
+ CHECK(api->context_waits == 0);
+ const std::array<GdrMappedBuffer::WriteRange, 2> overlap{{{0, 20}, {19, 1}}};
+ std::array<GdrMappedBuffer::WriteLease, 2> pair;
+ CHECK_THROWS_AS(buffer.try_writers(overlap, pair), std::out_of_range);
+ CHECK_THROWS_AS(buffer.try_writers(bands, pair), std::invalid_argument);
  auto outside = overlap;
- outside[1] = {buffer.capacity_bytes(),1};
- CHECK_THROWS_AS(buffer.try_writers(outside,pair),std::out_of_range);
- CHECK(buffer.try_writers({},{}));
- const std::array<GdrMappedBuffer::WriteRange,2> separate{{{5,4},{99,0}}};
- REQUIRE(buffer.try_writers(separate,pair));
- CHECK_NOTHROW(pair[1].write(99,{}));
+ outside[1] = {buffer.capacity_bytes(), 1};
+ CHECK_THROWS_AS(buffer.try_writers(outside, pair), std::out_of_range);
+ CHECK(buffer.try_writers({}, {}));
+ const std::array<GdrMappedBuffer::WriteRange, 2> separate{{{5, 4}, {99, 0}}};
+ REQUIRE(buffer.try_writers(separate, pair));
+ CHECK_NOTHROW(pair[1].write(99, {}));
  // A nonempty destination at the end of a new set must leave earlier leases empty.
  contenders[2] = std::move(pair[0]);
- CHECK_THROWS_AS(buffer.try_writers(bands,contenders),std::invalid_argument);
- CHECK_THROWS_AS(contenders[0].write(0,{}),std::out_of_range);
+ CHECK_THROWS_AS(buffer.try_writers(bands, contenders), std::invalid_argument);
+ CHECK_THROWS_AS(contenders[0].write(0, {}), std::out_of_range);
  contenders = {};
  pair = {};
- REQUIRE(buffer.try_writers(std::span(separate).first(1),std::span(pair).first(1)));
+ REQUIRE(buffer.try_writers(std::span(separate).first(1), std::span(pair).first(1)));
  pair = {};
  buffer.close();
 }
-TEST_CASE("Three mapped GDR writers publish exact bytes to a real downstream CUDA consumer","[frameworks][gpu][gdr][hardware]") {
+TEST_CASE("Three mapped GDR writers publish exact bytes to a real downstream CUDA consumer", "[frameworks][gpu][gdr][hardware]") {
  HardwareGdrContext owner(hardware_device());
  require_hardware_backend();
  GdrMappedBuffer buffer(owner.context);
  buffer.ensure_bytes(128);
- if(buffer.uses_dmabuf()) SKIP("GDR disjoint writers require the gdrdrv mapping");
- const std::array<GdrMappedBuffer::WriteRange,3> ranges{{{0,31},{31,54},{85,43}}};
- std::array<GdrMappedBuffer::WriteLease,3> leases;
- REQUIRE(buffer.try_writers(ranges,leases));
- std::array<std::byte,128> expected;
- for(std::size_t i=0;i<expected.size();++i) expected[i]=static_cast<std::byte>(3*i+11);
- std::array<std::future<void>,3> writing;
- for(unsigned lane=0;lane<ranges.size();++lane) {
-  writing[lane]=std::async(std::launch::async,[&,lane,lease=std::move(leases[lane])]() mutable {
-   const auto range=ranges[lane];
-   lease.write(range.offset,std::span(expected).subspan(range.offset,range.bytes));
-   lease={};
+ if (buffer.uses_dmabuf()) SKIP("GDR disjoint writers require the gdrdrv mapping");
+ const std::array<GdrMappedBuffer::WriteRange, 3> ranges{{{0, 31}, {31, 54}, {85, 43}}};
+ std::array<GdrMappedBuffer::WriteLease, 3> leases;
+ REQUIRE(buffer.try_writers(ranges, leases));
+ std::array<std::byte, 128> expected;
+ for (std::size_t i = 0; i < expected.size(); ++i) expected[i] = static_cast<std::byte>(3 * i + 11);
+ std::array<std::future<void>, 3> writing;
+ for (unsigned lane = 0; lane < ranges.size(); ++lane) {
+  writing[lane] = std::async(std::launch::async, [&, lane, lease = std::move(leases[lane])]() mutable {
+   const auto range = ranges[lane];
+   lease.write(range.offset, std::span(expected).subspan(range.offset, range.bytes));
+   lease = {};
   });
  }
- for(auto& completion:writing) mmltk::testsupport::await_test_future(completion,"physical disjoint GDR store");
+ for (auto& completion : writing) mmltk::testsupport::await_test_future(completion, "physical disjoint GDR store");
  HardwareConsumer consumer;
- auto source=buffer.borrow();
- consumer.submit(source.device_data(),expected.size());
+ auto source = buffer.borrow();
+ consumer.submit(source.device_data(), expected.size());
  source.record_consumed(consumer.stream);
- source={};
- REQUIRE(cuStreamSynchronize(consumer.stream)==CUDA_SUCCESS);
- std::array<unsigned char,128> result{};
- REQUIRE(cuMemcpyDtoH(result.data(),consumer.output,result.size())==CUDA_SUCCESS);
- check_consumed_values(expected,result);
- CHECK(buffer.try_writers(ranges,leases));
+ source = {};
+ REQUIRE(cuStreamSynchronize(consumer.stream) == CUDA_SUCCESS);
+ std::array<unsigned char, 128> result{};
+ REQUIRE(cuMemcpyDtoH(result.data(), consumer.output, result.size()) == CUDA_SUCCESS);
+ check_consumed_values(expected, result);
+ CHECK(buffer.try_writers(ranges, leases));
  leases = {};
  buffer.close();
 }

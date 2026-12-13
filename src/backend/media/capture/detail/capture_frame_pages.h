@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <memory>
 #include <vector>
-
 namespace mmltk::backend::media::capture {
 struct CaptureDeviceApi;
 namespace capture_internal {
@@ -30,5 +29,5 @@ private:
  };
  std::vector<Page> pages_;
 };
-}
-}
+}  // namespace capture_internal
+}  // namespace mmltk::backend::media::capture

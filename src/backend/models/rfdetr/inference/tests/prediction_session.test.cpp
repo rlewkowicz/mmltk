@@ -4741,7 +4741,7 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
  const bool empty = GENERATE(false, true);
  const mmltk::testsupport::ScopedTempDir root("provider-mask-delivery");
  auto config = small_native_config(true);
- config.num_classes = empty ? 2 : 2049; // Two queries exercise bounded selection while retaining the original two survivors.
+ config.num_classes = empty ? 2 : 2049;  // Two queries exercise bounded selection while retaining the original two survivors.
  config.num_queries = config.num_select = 2;
  auto layout = rfdetr::native_training_class_layout(empty ? catalog::ClassCatalog{} : catalog::ClassCatalog({"object"}));
  layout.slots.resize(config.num_classes, {rfdetr::ClassSlotRole::Unused, {}});
@@ -4805,7 +4805,7 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
   REQUIRE(ready.catalog);
   CHECK(ready.catalog->record() == layout.foreground);
   CHECK(ready.domain == catalog::ClassReferenceDomain::Foreground);
-  CHECK(ready.output_slots == config.num_classes);
+  CHECK(std::cmp_equal(ready.output_slots, config.num_classes));
   REQUIRE(ready.artifact);
   CHECK(ready.artifact->path == artifact.path);
   REQUIRE(ready.artifact->file);
@@ -4917,43 +4917,44 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
   }
   if (empty) continue;
   std::vector<torch::Tensor> reference;
-  for (const auto method:{rfdetr::PostprocessSelectionMethod::StableSort,rfdetr::PostprocessSelectionMethod::Bounded}) {
-   auto treatment=options;
-   treatment.lane.selection_method=method;
-   auto compared=rfdetr::MakeRfdetrAnalysisProvider(treatment);
-   frame.Reserve(region,admitted);
+  for (const auto method : {rfdetr::PostprocessSelectionMethod::StableSort, rfdetr::PostprocessSelectionMethod::Bounded}) {
+   auto treatment = options;
+   treatment.lane.selection_method = method;
+   auto compared = rfdetr::MakeRfdetrAnalysisProvider(treatment);
+   frame.Reserve(region, admitted);
    frame.output.ranking.emplace();
-   auto result=frame.Submit(*compared);
-   REQUIRE(result.terminal()==runtime::AnalysisTerminal::Completed);
-   const auto active=*frame.output.ranking;
-   REQUIRE(frame.Submit(*compared).terminal()==runtime::AnalysisTerminal::Refused);
-   CHECK(*frame.output.ranking==active);
+   auto result = frame.Submit(*compared);
+   REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
+   const auto active = *frame.output.ranking;
+   REQUIRE(frame.Submit(*compared).terminal() == runtime::AnalysisTerminal::Refused);
+   CHECK(*frame.output.ranking == active);
    REQUIRE(compared->ReleaseAfterCompletion(std::move(result)));
-   REQUIRE(frame.output.count.value()==2);
-   const auto& work=*frame.output.ranking;
-   CHECK(work.operation==mmltk::frameworks::reflection::enum_name(method));
-   CHECK(work.provider==artifact.backend_name());
-   CHECK(work.ordered_per_row==(method==rfdetr::PostprocessSelectionMethod::Bounded ? 2 : 2*config.num_classes));
-   if (reference.empty()) for (const auto& plane:frame.planes) reference.push_back(plane.cpu().clone());
+   REQUIRE(frame.output.count.value() == 2);
+   const auto& work = *frame.output.ranking;
+   CHECK(work.operation == mmltk::frameworks::reflection::enum_name(method));
+   CHECK(work.provider == artifact.backend_name());
+   CHECK(std::cmp_equal(work.ordered_per_row, method == rfdetr::PostprocessSelectionMethod::Bounded ? 2 : 2 * config.num_classes));
+   if (reference.empty())
+    for (const auto& plane : frame.planes) reference.push_back(plane.cpu().clone());
    else {
-    REQUIRE(frame.planes.size()==reference.size());
-    for (unsigned i=0;i<reference.size();++i) CHECK(torch::equal(frame.planes[i].cpu(),reference[i]));
+    REQUIRE(frame.planes.size() == reference.size());
+    for (unsigned i = 0; i < reference.size(); ++i) CHECK(torch::equal(frame.planes[i].cpu(), reference[i]));
    }
    frame.output.count.Reset();
-   auto malformed=frame.output.source_region;
-   malformed.width=0;
-   CHECK(frame.Submit(*compared,{&malformed,1},{&frame.output,1}).terminal()==runtime::AnalysisTerminal::InvalidInput);
+   auto malformed = frame.output.source_region;
+   malformed.width = 0;
+   CHECK(frame.Submit(*compared, {&malformed, 1}, {&frame.output, 1}).terminal() == runtime::AnalysisTerminal::InvalidInput);
    CHECK(frame.output.ranking->operation.empty());
-   auto last=frame.Submit(*compared);
+   auto last = frame.Submit(*compared);
    REQUIRE(compared->ReleaseAfterCompletion(std::move(last)));
    REQUIRE_FALSE(frame.output.ranking->operation.empty());
    REQUIRE(compared->Shutdown());
-   CHECK(frame.Submit(*compared).terminal()==runtime::AnalysisTerminal::Refused);
+   CHECK(frame.Submit(*compared).terminal() == runtime::AnalysisTerminal::Refused);
    CHECK(frame.output.ranking->operation.empty());
   }
   // Resume the original boxes-only confidence refusal treatment.
-  frame.Reserve(region,boxes_only);
-  frame.output.proposals_xyxy={};
+  frame.Reserve(region, boxes_only);
+  frame.output.proposals_xyxy = {};
   auto reject_scores = rfdetr::MakeRfdetrAnalysisProvider(options, 1.F);
   frame.output.count.Reset();
   run(*reject_scores);
@@ -4995,25 +4996,27 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
     const std::array sources{torch::zeros_like(pixels), torch::ones_like(pixels)};
     std::vector<torch::Tensor> bindings;
     std::vector<std::shared_ptr<rfdetr::RfdetrRuntimeBackend>> lanes;
-    for (unsigned i=0; i<count; ++i) {
+    for (unsigned i = 0; i < count; ++i) {
      bindings.push_back(torch::empty_like(pixels));
-     if (!i) lanes.push_back(rfdetr::make_rfdetr_runtime_backend(options));
+     if (!i)
+      lanes.push_back(rfdetr::make_rfdetr_runtime_backend(options));
      else {
-      const auto worker=c10::cuda::getStreamFromPool(false,pixels.get_device());
-      lanes.push_back(lanes.front()->MakeLane({reinterpret_cast<std::uintptr_t>(worker.stream()),true}));
+      const auto worker = c10::cuda::getStreamFromPool(false, pixels.get_device());
+      lanes.push_back(lanes.front()->MakeLane({reinterpret_cast<std::uintptr_t>(worker.stream()), true}));
      }
     }
-    for (unsigned source : {0U,1U,0U}) {
+    for (unsigned source : {0U, 1U, 0U}) {
      for (auto& binding : bindings) binding.copy_(sources[source]);
      c10::cuda::getCurrentCUDAStream().synchronize();
      std::vector<runtime::RuntimeSubmission> pending;
-     for (unsigned i=0;i<count;++i)
-      pending.push_back(lanes[i]->Prime({bindings[i].data_ptr(),bindings[i].nbytes(),shape,runtime::RuntimeElementType::Float32}));
-     for (unsigned i=0;i<count;++i) lanes[i]->ReleaseAfterCompletion(std::move(pending[i]));
+     for (unsigned i = 0; i < count; ++i) pending.push_back(lanes[i]->Prime({bindings[i].data_ptr(), bindings[i].nbytes(), shape, runtime::RuntimeElementType::Float32}));
+     for (unsigned i = 0; i < count; ++i) lanes[i]->ReleaseAfterCompletion(std::move(pending[i]));
     }
-    CHECK(replay.begins==count); CHECK(replay.launches==2*count); CHECK(replay.destroys==0);
-    for (auto& lane : lanes) REQUIRE(lane->Close()==cudaSuccess);
-    CHECK(replay.destroys==count);
+    CHECK(replay.begins == count);
+    CHECK(replay.launches == 2 * count);
+    CHECK(replay.destroys == 0);
+    for (auto& lane : lanes) REQUIRE(lane->Close() == cudaSuccess);
+    CHECK(replay.destroys == count);
    }
    {
     TensorRtGraphObservation ordinary;

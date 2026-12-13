@@ -420,13 +420,13 @@ struct BorrowedValue final {
 class Projection final : public wire::ProjectionEncoder {
 public:
  explicit Projection(wire::Limits limits) : ProjectionEncoder(limits) {}
- Projection(wire::ByteBuffer& bytes, wire::Limits limits, std::span<const BorrowedValue> fields)
-     : ProjectionEncoder(bytes, limits), fields_(fields) {}
+ Projection(wire::ByteBuffer& bytes, wire::Limits limits, std::span<const BorrowedValue> fields) : ProjectionEncoder(bytes, limits), fields_(fields) {}
  [[nodiscard]] const BorrowedValue* borrowed(const wire::Value& field) const noexcept {
   const auto found = std::ranges::find(fields_, &field, &BorrowedValue::field);
   return found == fields_.end() ? nullptr : std::addressof(*found);
  }
  [[nodiscard]] const BorrowedValue* borrowed(const std::optional<wire::Value>& field) const noexcept { return field ? borrowed(*field) : nullptr; }
+
 private:
  std::span<const BorrowedValue> fields_{};
 };

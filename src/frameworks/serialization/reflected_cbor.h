@@ -44,8 +44,7 @@ template <class T>
 }
 // The caller owns unpublished scratch. An error or exception discards partial bytes and retains capacity.
 template <class T>
-[[nodiscard]] std::expected<void, wire::EncodeError> encode_transport(
- const T& value, wire::ByteBuffer& destination, wire::Limits limits, std::span<const BorrowedTransportValue> fields = {}) {
+[[nodiscard]] std::expected<void, wire::EncodeError> encode_transport(const T& value, wire::ByteBuffer& destination, wire::Limits limits, std::span<const BorrowedTransportValue> fields = {}) {
  destination.clear();
  struct UnpublishedBytes {
   wire::ByteBuffer& bytes;

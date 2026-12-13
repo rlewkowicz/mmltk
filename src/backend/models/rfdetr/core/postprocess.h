@@ -16,7 +16,9 @@
 #include "src/backend/models/rfdetr/core/keypoint_layout.h"
 #include "src/backend/models/rfdetr/core/detection_types.h"
 #include <torch/types.h>
-namespace mmltk::backend::ml::runtime { struct AnalysisRankingWork; }
+namespace mmltk::backend::ml::runtime {
+struct AnalysisRankingWork;
+}
 namespace mmltk::backend::models::rfdetr {
 // Coordinate clipping is independent of corner ordering. Bounds are image content in canvas pixels.
 // Packet precision P = L L^T transforms with the inverse coordinate Jacobian.
@@ -40,8 +42,9 @@ private:
 }  // namespace detail
 class PostprocessLane final {
 public:
- explicit PostprocessLane(std::shared_ptr<const ResolvedClassLayout> layout, std::optional<PostprocessSelectionMethod> method = {})
-     : layout_(std::move(layout)), method_(method) { layout_->require_execution(); }
+ explicit PostprocessLane(std::shared_ptr<const ResolvedClassLayout> layout, std::optional<PostprocessSelectionMethod> method = {}) : layout_(std::move(layout)), method_(method) {
+  layout_->require_execution();
+ }
  [[nodiscard]] torch::Tensor Rank(const torch::Tensor& probabilities, std::int64_t k, ml::runtime::AnalysisRankingWork* observation);
  [[nodiscard]] std::size_t RetainedRankingBytes() const { return keys_.defined() ? keys_.storage().nbytes() : 0; }
  void Prepare(const torch::Device& device);
@@ -81,9 +84,8 @@ struct PostprocessedSelection {
  torch::Tensor keypoint_counts{};
  torch::Tensor proposals{};
 };
-PostprocessedSelection select_output_batch_fixed_size(
- const OutputTensors&, int64_t height, int64_t width, int64_t count, bool require_masks = false, PostprocessLane* lane = nullptr, bool retain_proposals = false,
- ml::runtime::AnalysisRankingWork* observation = nullptr);
+PostprocessedSelection select_output_batch_fixed_size(const OutputTensors&, int64_t height, int64_t width, int64_t count, bool require_masks = false, PostprocessLane* lane = nullptr,
+ bool retain_proposals = false, ml::runtime::AnalysisRankingWork* observation = nullptr);
 // Complete concurrently live scratch: gathered logits, expanded logits, device
 // bools, and host bools. Dense preview storage and encoded records are separate.
 struct SelectedMaskCapacity final {

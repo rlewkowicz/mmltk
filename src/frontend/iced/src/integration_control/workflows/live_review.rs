@@ -438,8 +438,7 @@ impl State {
         let image = surface::drawn_live().and_then(|(_, product, img)| {
             (img.frame == product
                 && img.analyzed
-                && (s.hold == LiveHoldPhase::Following
-                    || s.heldframe.as_ref() == Some(&product))
+                && (s.hold == LiveHoldPhase::Following || s.heldframe.as_ref() == Some(&product))
                 && img.view == s.view)
                 .then_some(img)
         });
@@ -1496,8 +1495,7 @@ impl State {
             }
             ReviewBaseline
                 if annotation.is_some_and(|a| {
-                    a.reviewtarget.category.is_some()
-                        && surface::drawn_annotation(None).is_some()
+                    a.reviewtarget.category.is_some() && surface::drawn_annotation(None).is_some()
                 }) =>
             {
                 return self.pixels(widgets, driver, Pixel::AnnotationBase);
@@ -1516,7 +1514,7 @@ impl State {
                 (format!("{review}.pick"), ReviewPickPoint)
             }
             ReviewPickPoint
-                if annotation.is_some_and(|a| surface::drawn_annotation(None).is_some()) =>
+                if annotation.is_some() && surface::drawn_annotation(None).is_some() =>
             {
                 self.gesture = Some([principal; 2]);
                 (workspace.into(), ReviewColor)
@@ -1572,9 +1570,7 @@ impl State {
             {
                 (format!("{review}.seed.Add"), ReviewPoint)
             }
-            ReviewPoint
-                if annotation.is_some_and(|a| surface::drawn_annotation(None).is_some()) =>
-            {
+            ReviewPoint if annotation.is_some() && surface::drawn_annotation(None).is_some() => {
                 self.gesture = Some([principal; 2]);
                 (workspace.into(), Create)
             }
@@ -2064,7 +2060,11 @@ impl State {
                 self.expected = s
                     .heldframe
                     .as_ref()
-                    .filter(|frame| surface::drawn_live().is_some_and(|(_, product, source)| product == **frame && source.frame == product))
+                    .filter(|frame| {
+                        surface::drawn_live().is_some_and(|(_, product, source)| {
+                            product == **frame && source.frame == product
+                        })
+                    })
                     .cloned();
                 if self.expected.is_none() {
                     return Task::none();

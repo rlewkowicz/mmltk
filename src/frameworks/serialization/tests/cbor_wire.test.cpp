@@ -102,7 +102,8 @@ std::expected<std::size_t, wire::EncodeError> check_measurement_against_encoder(
   wire::ByteBuffer direct;
   const auto written = cbor::encode_transport(source, direct, limits);
   REQUIRE(written.has_value() == encoded.has_value());
-  if (written) CHECK(direct == bytes);
+  if (written)
+   CHECK(direct == bytes);
   else {
    CHECK(written.error() == encoded.error());
    CHECK(direct.empty());
@@ -136,8 +137,8 @@ void check_measurement_boundaries(const T& source) {
  }
 }
 template <class T>
-bool check_borrowed_transport(const T& record, const T& owned_record, std::span<const mmltk::frameworks::serialization::BorrowedTransportValue> fields,
- wire::ByteBuffer& streamed, wire::Limits limits) {
+bool check_borrowed_transport(
+ const T& record, const T& owned_record, std::span<const mmltk::frameworks::serialization::BorrowedTransportValue> fields, wire::ByteBuffer& streamed, wire::Limits limits) {
  namespace cbor = mmltk::frameworks::serialization;
  const auto direct = cbor::encode_transport(record, streamed, limits, fields);
  const auto owned = cbor::reflected_transport_value(owned_record);
@@ -909,9 +910,7 @@ TEST_CASE("optional borrowed positions preserve declaration bounds and reusable 
  try {
   static_cast<void>(cbor::encode_transport(record, streamed, limits, fields));
   FAIL("the borrowed projection must propagate its exception");
- } catch (const Interrupted& failure) {
-  CHECK(failure.written > 0U);
- }
+ } catch (const Interrupted& failure) { CHECK(failure.written > 0U); }
  CHECK(streamed.empty());
  CHECK(streamed.capacity() == capacity);
  fields.front() = binding;

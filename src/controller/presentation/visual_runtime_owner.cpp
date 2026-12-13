@@ -432,7 +432,8 @@ void VisualRuntimeOwner::ServiceWorkspace() {
    workspace_retry_.store(true, std::memory_order_release);
    bool prepared = false;
    bool retry = true;
-   if (request->detach_only) prepared = runtime_->DetachDisplay(destination);
+   if (request->detach_only)
+    prepared = runtime_->DetachDisplay(destination);
    else {
     using enum mmltk::frameworks::gpu::ImageWorkspace::DisplayWriteState;
     switch (destination->DisplayWriteFor({request->product_owner, request->product_revision})) {

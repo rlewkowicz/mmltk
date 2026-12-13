@@ -349,9 +349,13 @@ impl Component {
         ]
         .spacing(crate::view::workflow::SECTION_SPACING)
         .into();
-        let assist_selected = model.annotation.snapshot.as_ref().is_some_and(|s| s.trainingsource.is_some()
-            && self.review.tool != crate::view::shared::image_assist::ClickTool::Navigate);
-        let review_frame = assist_selected.then(|| crate::presentation_surface::drawn_annotation(None)).flatten();
+        let assist_selected = model.annotation.snapshot.as_ref().is_some_and(|s| {
+            s.trainingsource.is_some()
+                && self.review.tool != crate::view::shared::image_assist::ClickTool::Navigate
+        });
+        let review_frame = assist_selected
+            .then(|| crate::presentation_surface::drawn_annotation(None))
+            .flatten();
         let workspace: Element<'a, Message> = canvas::view(
             surface,
             self.canvas.binding(

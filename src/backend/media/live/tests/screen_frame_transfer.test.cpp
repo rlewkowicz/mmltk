@@ -112,12 +112,10 @@ struct MonitorLayoutCase {
  unsigned bytes;
 };
 MonitorLayoutCase monitor_layout_case() {
- return GENERATE(MonitorLayoutCase{false,FourthChannel::Padding,SPA_VIDEO_FORMAT_BGRx,DRM_FORMAT_XRGB8888,4},
-                 MonitorLayoutCase{true,FourthChannel::Padding,SPA_VIDEO_FORMAT_RGBx,DRM_FORMAT_XBGR8888,4},
-                 MonitorLayoutCase{false,FourthChannel::Alpha,SPA_VIDEO_FORMAT_BGRA,DRM_FORMAT_ARGB8888,4},
-                 MonitorLayoutCase{true,FourthChannel::Alpha,SPA_VIDEO_FORMAT_RGBA,DRM_FORMAT_ABGR8888,4},
-                 MonitorLayoutCase{false,FourthChannel::Absent,SPA_VIDEO_FORMAT_BGR,DRM_FORMAT_RGB888,3},
-                 MonitorLayoutCase{true,FourthChannel::Absent,SPA_VIDEO_FORMAT_RGB,DRM_FORMAT_BGR888,3});
+ return GENERATE(MonitorLayoutCase{false, FourthChannel::Padding, SPA_VIDEO_FORMAT_BGRx, DRM_FORMAT_XRGB8888, 4},
+  MonitorLayoutCase{true, FourthChannel::Padding, SPA_VIDEO_FORMAT_RGBx, DRM_FORMAT_XBGR8888, 4}, MonitorLayoutCase{false, FourthChannel::Alpha, SPA_VIDEO_FORMAT_BGRA, DRM_FORMAT_ARGB8888, 4},
+  MonitorLayoutCase{true, FourthChannel::Alpha, SPA_VIDEO_FORMAT_RGBA, DRM_FORMAT_ABGR8888, 4}, MonitorLayoutCase{false, FourthChannel::Absent, SPA_VIDEO_FORMAT_BGR, DRM_FORMAT_RGB888, 3},
+  MonitorLayoutCase{true, FourthChannel::Absent, SPA_VIDEO_FORMAT_RGB, DRM_FORMAT_BGR888, 3});
 }
 void verify_negotiation(const ScreenFixtureObservations& facts, const capture::ScreenFrame& frame, const MonitorLayoutCase& expected, capture::SourceRate rate) {
  REQUIRE(facts.active_mode());
@@ -184,7 +182,7 @@ void verify(
    const auto& expected = oriented[sy * rotated_width + sx];
    REQUIRE(std::equal(expected.begin(), expected.end(), readback.begin() + y * pitch + 3 * x));
   }
-  REQUIRE(std::all_of(readback.begin() + y*pitch + width*3, readback.begin() + (y+1)*pitch, [](auto byte) { return byte == 0xaa; }));
+  REQUIRE(std::all_of(readback.begin() + y * pitch + width * 3, readback.begin() + (y + 1) * pitch, [](auto byte) { return byte == 0xaa; }));
  }
 }
 std::string render_node(int device) {
@@ -206,12 +204,12 @@ TEST_CASE("Pinned screen transfer samples exact pitched BGR crops and previews f
  ObservedScreen source(fixture, transfer.dma_formats());
  auto first = source.frame();
  REQUIRE(first.frame().storage == capture::ScreenStorage::SharedMemory);
- verify_negotiation(fixture.observations(),first.frame(),layout,pattern.rate);
+ verify_negotiation(fixture.observations(), first.frame(), layout, pattern.rate);
  const auto& plane = first.frame().planes[0];
  REQUIRE(plane.first_row);
  REQUIRE((plane.stride < 0) == bottom_up);
  const auto* pixel = plane.first_row + plane.stride + 2 * layout.bytes;
- const auto expected = MonitorPattern::bgr(2,1);
+ const auto expected = MonitorPattern::bgr(2, 1);
  CHECK(pixel[0] == expected[layout.rgb ? 2 : 0]);
  CHECK(pixel[1] == expected[1]);
  CHECK(pixel[2] == expected[layout.rgb ? 0 : 2]);
@@ -220,8 +218,7 @@ TEST_CASE("Pinned screen transfer samples exact pitched BGR crops and previews f
  const auto slot = make_slot(transfer);
  verify(transfer, slot, std::move(first), pattern, {2, 3, 7, 5}, 7, 5);
  verify(transfer, slot, source.source.acquire(), pattern, {0, 0, geometry.width(), geometry.height()}, 6, 4);
- for (unsigned width = 4; width <= 6; ++width)
-  verify(transfer, slot, source.source.acquire(), pattern, {geometry.width() - width, 0, width, 2}, width, 2);
+ for (unsigned width = 4; width <= 6; ++width) verify(transfer, slot, source.source.acquire(), pattern, {geometry.width() - width, 0, width, 2}, width, 2);
 }
 TEST_CASE("Header GAP and empty chunks publish black crop and preview over a nonblack retained monitor") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA device unavailable for neutral screen transfer");
@@ -427,8 +424,7 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
   {"maximum_settlement", maximum_sample}, {"violations", violations}, {"periods", periods.size()}, {"missed", missed}, {"late", late}, {"stale_at_tick", stalled}, {"missed_source_ticks", skipped},
   {"invalid", invalid}, {"modifier", *window.mode.format.modifier}, {"planes", window.mode.planes}, {"imports", dma_imports.load() - imports_before}, {"producer_allocations", window.allocations_after}
  };
- for (const auto& [p, value] : testsupport::sample_quantiles(ages))
-  evidence["usable_input_age"]["p" + std::to_string(p) + "_ns"] = value;
+ for (const auto& [p, value] : testsupport::sample_quantiles(ages)) evidence["usable_input_age"]["p" + std::to_string(p) + "_ns"] = value;
  evidence["usable_input_age"]["count"] = ages.size();
  evidence["usable_input_age"]["older_than_period"] = late;
  std::cout << evidence.dump() << std::endl;
@@ -450,33 +446,42 @@ TEST_CASE("DMA packing preserves oriented source channels and the last partial t
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for screen packing");
  ScreenTransferFixture graphics;
  const auto layout = monitor_layout_case();
- const bool non_linear = layout.fourcc == DRM_FORMAT_XRGB8888 ? GENERATE(false,true) : false;
- MonitorPattern pattern{.width=17,.height=15,.rgb=layout.rgb,.fourth=layout.fourth,.stationary=true,.inset=1,.select_modifier=true,.require_non_linear_modifier=non_linear,.render_node=render_node(0)};
- CAPTURE(layout.spa_format,non_linear);
+ const bool non_linear = layout.fourcc == DRM_FORMAT_XRGB8888 ? GENERATE(false, true) : false;
+ MonitorPattern pattern{
+  .width = 17,
+  .height = 15,
+  .rgb = layout.rgb,
+  .fourth = layout.fourth,
+  .stationary = true,
+  .inset = 1,
+  .select_modifier = true,
+  .require_non_linear_modifier = non_linear,
+  .render_node = render_node(0)
+ };
+ CAPTURE(layout.spa_format, non_linear);
  if (pattern.render_node.empty()) SKIP("CUDA device has no matching DRM render node");
- if (std::ranges::find(graphics.transfer.dma_formats(),layout.fourcc,&capture::ScreenDmaFormat::fourcc)==graphics.transfer.dma_formats().end())
+ if (std::ranges::find(graphics.transfer.dma_formats(), layout.fourcc, &capture::ScreenDmaFormat::fourcc) == graphics.transfer.dma_formats().end())
   SKIP("EGL/CUDA has no sampled modifiers for the requested channel layout");
  auto fixture = dma_fixture(pattern);
- ObservedScreen source(*fixture,graphics.transfer.dma_formats());
+ ObservedScreen source(*fixture, graphics.transfer.dma_formats());
  const auto slot = make_slot(graphics.transfer);
  std::uint64_t generation{};
- for (unsigned transform=0;transform<8;++transform) {
+ for (unsigned transform = 0; transform < 8; ++transform) {
   CAPTURE(transform);
   if (transform) {
-   pattern.transform=transform;
+   pattern.transform = transform;
    fixture->change(pattern);
   }
   auto input = source.frame(generation);
   if (!transform && input.frame().storage != capture::ScreenStorage::DmaBuf) SKIP("No common DMA-BUF modifier for this channel layout");
   REQUIRE(input.frame().storage == capture::ScreenStorage::DmaBuf);
-  verify_negotiation(fixture->observations(),input.frame(),layout,pattern.rate);
+  verify_negotiation(fixture->observations(), input.frame(), layout, pattern.rate);
   if (non_linear) REQUIRE((input.frame().format.modifier != DRM_FORMAT_MOD_LINEAR && input.frame().format.modifier != DRM_FORMAT_MOD_INVALID));
   REQUIRE(input.frame().geometry.transform == transform);
-  generation=input.frame().geometry.identity.generation;
+  generation = input.frame().geometry.identity.generation;
   // Four widths exercise each output-byte remainder; resizing requests
   // neighboring output pixels which can map to the same or distant source texels.
-  for (unsigned width=5;width<=8;++width)
-   verify(graphics.transfer,slot,width == 5 ? std::move(input) : source.source.acquire(),pattern,{2,1,7,6},width,5);
+  for (unsigned width = 5; width <= 8; ++width) verify(graphics.transfer, slot, width == 5 ? std::move(input) : source.source.acquire(), pattern, {2, 1, 7, 6}, width, 5);
  }
 }
 TEST_CASE("Device-compatible modifier-backed DMA-BUF traverses EGL and CUDA then renegotiates SHM on its existing remote") {

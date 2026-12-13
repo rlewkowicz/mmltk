@@ -1027,90 +1027,100 @@ TEST_CASE("Physical ranking precedes slot filtering and keeps stable query mask 
  CHECK_THROWS(r::select_output_batch_fixed_size(outputs, 10, 20, 500, false, &empty));
 }
 TEST_CASE("RF-DETR bounded selection agrees bitwise with the stable post-sigmoid physical order", "[model][rfdetr][native_ops][gpu]") {
- namespace r=mmltk::backend::models::rfdetr;
- namespace rt=mmltk::backend::ml::runtime;
- constexpr std::int64_t q=513,c=9,n=q*c;
- const auto head=GENERATE(0,1,2); // boxes, masks, joints
- const auto sparse=GENERATE(false,true);
- const auto scalar=GENERATE(torch::kFloat32,torch::kFloat16,torch::kBFloat16);
- auto layout=r::unresolved_class_layout(c);
+ namespace r = mmltk::backend::models::rfdetr;
+ namespace rt = mmltk::backend::ml::runtime;
+ constexpr std::int64_t q = 513, c = 9, n = q * c;
+ const auto head = GENERATE(0, 1, 2);  // boxes, masks, joints
+ const auto sparse = GENERATE(false, true);
+ const auto scalar = GENERATE(torch::kFloat32, torch::kFloat16, torch::kBFloat16);
+ auto layout = r::unresolved_class_layout(c);
  if (sparse) {
-  layout=r::native_training_class_layout(mmltk::backend::data::catalog::ClassCatalog({"first","second"}));
-  layout.slots.resize(c,{r::ClassSlotRole::Unused,{}});
-  std::swap(layout.slots.front(),layout.slots.back());
+  layout = r::native_training_class_layout(mmltk::backend::data::catalog::ClassCatalog({"first", "second"}));
+  layout.slots.resize(c, {r::ClassSlotRole::Unused, {}});
+  std::swap(layout.slots.front(), layout.slots.back());
  }
- auto admitted=std::make_shared<const r::ResolvedClassLayout>(layout);
- for (const auto device:mmltk::backend::ml::testsupport::available_devices()) {
-  const auto options=torch::TensorOptions().device(device).dtype(torch::kFloat32);
-  auto logits=torch::zeros({3,q,c},options);
-  auto flat=logits.flatten(1);
-  const std::array leading{std::bit_cast<float>(0x7fc00001U),std::bit_cast<float>(0xffc02468U),INFINITY,-INFINITY,96.F,100.F,65.F,-150.F,0.F};
-  flat[0].narrow(0,0,leading.size()).copy_(torch::tensor(at::ArrayRef<float>(leading),options));
-  flat[0][n-1]=std::bit_cast<float>(0x7fc00099U);
+ auto admitted = std::make_shared<const r::ResolvedClassLayout>(layout);
+ for (const auto device : mmltk::backend::ml::testsupport::available_devices()) {
+  const auto options = torch::TensorOptions().device(device).dtype(torch::kFloat32);
+  auto logits = torch::zeros({3, q, c}, options);
+  auto flat = logits.flatten(1);
+  const std::array leading{std::bit_cast<float>(0x7fc00001U), std::bit_cast<float>(0xffc02468U), INFINITY, -INFINITY, 96.F, 100.F, 65.F, -150.F, 0.F};
+  flat[0].narrow(0, 0, leading.size()).copy_(torch::tensor(at::ArrayRef<float>(leading), options));
+  flat[0][n - 1] = std::bit_cast<float>(0x7fc00099U);
   flat[2].fill_(std::bit_cast<float>(0xffc00032U));
-  flat[2].slice(0,1,n,2).fill_(std::bit_cast<float>(0xffc00091U));
-  r::OutputTensors tensors{.pred_logits=logits.to(scalar),.pred_boxes=torch::arange(3*q*4,options).reshape({3,q,4}).div_(q)};
-  if (head==1) tensors.pred_masks=torch::arange(3*q*4,options).reshape({3,q,2,2});
-  std::array<std::uint16_t,c> joints{};
-  if (head==2) {
-   joints.fill(1); joints[1]=0;
-   tensors.keypoints_per_class=joints;
-   tensors.pred_keypoints=torch::zeros({3,q,c,r::KeypointPredictionPacket::size},options);
+  flat[2].slice(0, 1, n, 2).fill_(std::bit_cast<float>(0xffc00091U));
+  r::OutputTensors tensors{.pred_logits = logits.to(scalar), .pred_boxes = torch::arange(3 * q * 4, options).reshape({3, q, 4}).div_(q)};
+  if (head == 1) tensors.pred_masks = torch::arange(3 * q * 4, options).reshape({3, q, 2, 2});
+  std::array<std::uint16_t, c> joints{};
+  if (head == 2) {
+   joints.fill(1);
+   joints[1] = 0;
+   tensors.keypoints_per_class = joints;
+   tensors.pred_keypoints = torch::zeros({3, q, c, r::KeypointPredictionPacket::size}, options);
   }
-  r::PostprocessLane stable(admitted),candidate(admitted,r::PostprocessSelectionMethod::Bounded);
-  stable.Prepare(device); candidate.Prepare(device);
-  const auto probabilities=tensors.pred_logits.to(torch::kFloat32).flatten(1).sigmoid();
-  const auto reference=at::argsort(probabilities,true,1,true);
+  r::PostprocessLane stable(admitted), candidate(admitted, r::PostprocessSelectionMethod::Bounded);
+  stable.Prepare(device);
+  candidate.Prepare(device);
+  const auto probabilities = tensors.pred_logits.to(torch::kFloat32).flatten(1).sigmoid();
+  const auto reference = at::argsort(probabilities, true, 1, true);
   rt::AnalysisRankingWork empty;
-  const auto no_rows=candidate.Rank(probabilities.narrow(0,0,0),3,&empty);
-  CHECK(no_rows.size(0)==0); CHECK(no_rows.size(1)==3);
-  CHECK(empty.operation.empty()); CHECK(empty.ordered_per_row==0);
-  r::OutputTensors empty_heads{.pred_logits=tensors.pred_logits.narrow(0,0,0),.pred_boxes=tensors.pred_boxes.narrow(0,0,0)};
-  const auto empty_batch=r::select_output_batch_fixed_size(empty_heads,5,7,3,false,&candidate,true,&empty);
-  CHECK(empty_batch.query_indices.size(0)==0); CHECK(empty_batch.query_indices.size(1)==3);
-  CHECK(empty_batch.counts.numel()==0); CHECK(empty.operation.empty()); CHECK(empty.ordered_per_row==0);
-  for (const auto k:{std::int64_t{0},std::int64_t{1},std::int64_t{19},n-1,n,n+9}) {
-   CAPTURE(k,head,sparse,static_cast<int>(scalar));
+  const auto no_rows = candidate.Rank(probabilities.narrow(0, 0, 0), 3, &empty);
+  CHECK(no_rows.size(0) == 0);
+  CHECK(no_rows.size(1) == 3);
+  CHECK(empty.operation.empty());
+  CHECK(empty.ordered_per_row == 0);
+  r::OutputTensors empty_heads{.pred_logits = tensors.pred_logits.narrow(0, 0, 0), .pred_boxes = tensors.pred_boxes.narrow(0, 0, 0)};
+  const auto empty_batch = r::select_output_batch_fixed_size(empty_heads, 5, 7, 3, false, &candidate, true, &empty);
+  CHECK(empty_batch.query_indices.size(0) == 0);
+  CHECK(empty_batch.query_indices.size(1) == 3);
+  CHECK(empty_batch.counts.numel() == 0);
+  CHECK(empty.operation.empty());
+  CHECK(empty.ordered_per_row == 0);
+  for (const auto k : {std::int64_t{0}, std::int64_t{1}, std::int64_t{19}, n - 1, n, n + 9}) {
+   CAPTURE(k, head, sparse, static_cast<int>(scalar));
    rt::AnalysisRankingWork work;
-   const auto baseline=r::select_output_batch_fixed_size(tensors,5,7,k,head==1,&stable,true);
-   const auto actual=r::select_output_batch_fixed_size(tensors,5,7,k,head==1,&candidate,true,&work);
-   CHECK(torch::equal(actual.query_indices,baseline.query_indices));
-   CHECK(torch::equal(actual.labels,baseline.labels));
-   CHECK(torch::equal(actual.scores.contiguous().view(torch::kInt32),baseline.scores.contiguous().view(torch::kInt32)));
-   CHECK(torch::equal(actual.counts,baseline.counts));
-   CHECK(torch::equal(actual.boxes,baseline.boxes));
-   CHECK(torch::equal(actual.proposals,baseline.proposals));
-   if (!sparse && head!=2) {
-    const auto ordinals=reference.narrow(1,0,std::min(k,n));
-    CHECK(torch::equal(actual.query_indices*c+actual.labels,ordinals));
-    CHECK(torch::equal(actual.scores.contiguous().view(torch::kInt32),probabilities.gather(1,ordinals).contiguous().view(torch::kInt32)));
+   const auto baseline = r::select_output_batch_fixed_size(tensors, 5, 7, k, head == 1, &stable, true);
+   const auto actual = r::select_output_batch_fixed_size(tensors, 5, 7, k, head == 1, &candidate, true, &work);
+   CHECK(torch::equal(actual.query_indices, baseline.query_indices));
+   CHECK(torch::equal(actual.labels, baseline.labels));
+   CHECK(torch::equal(actual.scores.contiguous().view(torch::kInt32), baseline.scores.contiguous().view(torch::kInt32)));
+   CHECK(torch::equal(actual.counts, baseline.counts));
+   CHECK(torch::equal(actual.boxes, baseline.boxes));
+   CHECK(torch::equal(actual.proposals, baseline.proposals));
+   if (!sparse && head != 2) {
+    const auto ordinals = reference.narrow(1, 0, std::min(k, n));
+    CHECK(torch::equal(actual.query_indices * c + actual.labels, ordinals));
+    CHECK(torch::equal(actual.scores.contiguous().view(torch::kInt32), probabilities.gather(1, ordinals).contiguous().view(torch::kInt32)));
    }
-   if (head==1) {
-    REQUIRE(actual.mask_logits); REQUIRE(baseline.mask_logits);
-    CHECK(torch::equal(*actual.mask_logits,*baseline.mask_logits));
-    if (k) CHECK(torch::equal(r::materialize_selected_masks(*actual.mask_logits,actual.query_indices,5,7),
-                             r::materialize_selected_masks(*baseline.mask_logits,baseline.query_indices,5,7)));
+   if (head == 1) {
+    REQUIRE(actual.mask_logits);
+    REQUIRE(baseline.mask_logits);
+    CHECK(torch::equal(*actual.mask_logits, *baseline.mask_logits));
+    if (k) CHECK(torch::equal(r::materialize_selected_masks(*actual.mask_logits, actual.query_indices, 5, 7), r::materialize_selected_masks(*baseline.mask_logits, baseline.query_indices, 5, 7)));
    }
-   if (head==2) {
-    REQUIRE(actual.keypoints); REQUIRE(baseline.keypoints);
-    CHECK(torch::equal(actual.keypoints->contiguous().view(torch::kInt32),baseline.keypoints->contiguous().view(torch::kInt32)));
-    CHECK(torch::equal(actual.keypoint_counts,baseline.keypoint_counts));
+   if (head == 2) {
+    REQUIRE(actual.keypoints);
+    REQUIRE(baseline.keypoints);
+    CHECK(torch::equal(actual.keypoints->contiguous().view(torch::kInt32), baseline.keypoints->contiguous().view(torch::kInt32)));
+    CHECK(torch::equal(actual.keypoint_counts, baseline.keypoint_counts));
    }
-   if (!k) CHECK(work.operation.empty());
+   if (!k)
+    CHECK(work.operation.empty());
    else {
-    const bool bounded=device.is_cuda() && k<=n/4;
-    CHECK(work.operation==mmltk::frameworks::reflection::enum_name(bounded ? r::PostprocessSelectionMethod::Bounded : r::PostprocessSelectionMethod::StableSort));
-    CHECK(work.ordered_per_row==(bounded ? k : n));
-    CHECK(work.key_storage_bytes==(bounded ? probabilities.numel()*sizeof(std::int64_t) : 0));
-    CHECK(work.eager_key_bytes==(device.is_cuda() ? probabilities.numel()*sizeof(std::int64_t) : 0));
-    CHECK(work.captured_key_bytes==0);
+    const bool bounded = device.is_cuda() && k <= n / 4;
+    CHECK(work.operation == mmltk::frameworks::reflection::enum_name(bounded ? r::PostprocessSelectionMethod::Bounded : r::PostprocessSelectionMethod::StableSort));
+    CHECK(work.ordered_per_row == (bounded ? k : n));
+    CHECK(work.key_storage_bytes == (bounded ? probabilities.numel() * sizeof(std::int64_t) : 0));
+    CHECK(work.eager_key_bytes == (device.is_cuda() ? probabilities.numel() * sizeof(std::int64_t) : 0));
+    CHECK(work.captured_key_bytes == 0);
    }
   }
-  const auto small=probabilities.narrow(1,0,4).contiguous();
+  const auto small = probabilities.narrow(1, 0, 4).contiguous();
   rt::AnalysisRankingWork retained;
-  CHECK(torch::equal(candidate.Rank(small,1,&retained),at::argsort(small,true,1,true).narrow(1,0,1)));
-  CHECK(retained.key_storage_bytes==0); CHECK(retained.captured_key_bytes==0);
-  CHECK(retained.eager_key_bytes==(device.is_cuda() ? probabilities.numel()*sizeof(std::int64_t) : 0));
+  CHECK(torch::equal(candidate.Rank(small, 1, &retained), at::argsort(small, true, 1, true).narrow(1, 0, 1)));
+  CHECK(retained.key_storage_bytes == 0);
+  CHECK(retained.captured_key_bytes == 0);
+  CHECK(retained.eager_key_bytes == (device.is_cuda() ? probabilities.numel() * sizeof(std::int64_t) : 0));
  }
 }
 TEST_CASE("Postprocess lanes retain physical ties, permutation, sparse COCO and independent final results", "[model][rfdetr][layout]") {

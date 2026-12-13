@@ -16,7 +16,6 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
-
 namespace mmltk::backend::media::capture::capture_internal {
 // Each output owns either the H2D destination and its producer events, or a
 // mapped GDR allocation and its write/read leases. Live retains the checked-out
@@ -28,12 +27,10 @@ struct UsbFrameStorage final {
  frameworks::gpu::GdrMappedBuffer::ReadLease read;
  std::array<cudaEvent_t, USB_WRITER_COUNT> finished{};
  bool writer_unsettled{};
-
  void allocate(CUcontext, int device, std::size_t bytes, bool use_gdr);
  cudaError_t wait_for_pixels(cudaStream_t downstream) const noexcept;
  Status release(cudaError_t& first_cuda_failure);
 };
-
 // Readiness joins all CPU readers before releasing the physical storage. Only
 // registered request pages can remain GPU sources after the writers have joined.
 class UsbCaptureStorage final {
@@ -56,7 +53,6 @@ public:
  bool registered{}, kernel_settled{};
  std::unique_ptr<UsbFrameStorage[]> frames;
  std::array<Lane, USB_WRITER_COUNT> lanes{};
-
  void upload(unsigned index, unsigned entry, const usb_pixel_work& work, CaptureFramePages& staging, auto observe) {
   auto& lane = lanes[index];
   auto& group = lane.groups[entry];
@@ -78,8 +74,7 @@ public:
  Status settle_writers(CaptureFramePages&);
  // Consumes the owner's reference. Failed physical retirement installs the
  // remaining backing and handles into terminal CUDA custody.
- static Status retire(std::shared_ptr<UsbCaptureStorage>&, usb_file, common::system::CaptureUsbFunction,
-                      bool last_close_owned, const CaptureSlotPool&);
+ static Status retire(std::shared_ptr<UsbCaptureStorage>&, usb_file, common::system::CaptureUsbFunction, bool last_close_owned, const CaptureSlotPool&);
  frameworks::gpu::TerminalCudaRetirementFact retirement() const noexcept { return terminal_.fact(); }
 
 private:
@@ -90,4 +85,4 @@ private:
  frameworks::gpu::TerminalCudaRetirementOwner terminal_{1};
  frameworks::gpu::TerminalCudaRetirementLease quarantine_ = frameworks::gpu::ReserveTerminalCudaLease(terminal_);
 };
-}
+}  // namespace mmltk::backend::media::capture::capture_internal

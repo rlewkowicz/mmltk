@@ -2,19 +2,17 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-
 #ifdef __cplusplus
 extern "C" {
 #endif
-
 /* All transport functions run on one readiness owner. A range names bytes in
  * a reaped request. The consumer releases that request after its final read. */
 enum { USB_CAPTURE_DEPTH = 32, USB_CAPTURE_REQUEST_BYTES = 65536 };
 struct usb_capture;
 struct usb_file {
  int fd;
- void *context;
- int (*ioctl)(void *, int, unsigned long, void *);
+ void* context;
+ int (*ioctl)(void*, int, unsigned long, void*);
 };
 struct usb_frame_decoder;
 struct usb_frame_clock {
@@ -23,18 +21,17 @@ struct usb_frame_clock {
  bool has_pts, has_scr;
 };
 struct usb_frame_sink {
- void *context;
+ void* context;
  /* Select optional device-clock evidence for this frame. Header and PTS consistency checks always run. */
- bool (*begin)(void *);
- void (*pixels)(void *, unsigned request, size_t offset, const uint8_t *, size_t);
- void (*end)(void *, bool complete, const struct usb_frame_clock *);
- uint64_t (*reaped)(void *, size_t completed_bytes, unsigned submitted_unreaped, bool successful, bool kernel_reap_copy);
- void (*deliver)(void *, uint64_t reap_ns);
+ bool (*begin)(void*);
+ void (*pixels)(void*, unsigned request, size_t offset, const uint8_t*, size_t);
+ void (*end)(void*, bool complete, const struct usb_frame_clock*);
+ uint64_t (*reaped)(void*, size_t completed_bytes, unsigned submitted_unreaped, bool successful, bool kernel_reap_copy);
+ void (*deliver)(void*, uint64_t reap_ns);
 };
-struct usb_frame_decoder *usb_frame_decoder_create(size_t frame_bytes, size_t max_payload, struct usb_frame_sink);
-void usb_frame_decoder_feed(struct usb_frame_decoder *, unsigned request, const uint8_t *, size_t completed, size_t submitted);
-void usb_frame_decoder_destroy(struct usb_frame_decoder *);
-
+struct usb_frame_decoder* usb_frame_decoder_create(size_t frame_bytes, size_t max_payload, struct usb_frame_sink);
+void usb_frame_decoder_feed(struct usb_frame_decoder*, unsigned request, const uint8_t*, size_t completed, size_t submitted);
+void usb_frame_decoder_destroy(struct usb_frame_decoder*);
 struct usb_video_mode {
  uint32_t width, height, fourcc, interval, frame_bytes;
  uint32_t payload_bytes;
@@ -48,27 +45,27 @@ struct usb_video_mode {
 };
 /* Only the selected active configuration, exact mode and one VC/VS bulk
  * function are admitted. USB class interface and endpoint numbers are discovered. */
-int usb_video_describe(const uint8_t *, size_t, unsigned configuration, struct usb_video_mode *);
-uint32_t usb_video_interval(const struct usb_video_mode *, uint32_t rate_numerator, uint32_t rate_denominator);
-int usb_video_inspect(struct usb_file file, struct usb_video_mode *);
-int usb_video_commit(struct usb_file file, struct usb_video_mode *);
-int usb_capture_create(struct usb_file file, const struct usb_video_mode *, struct usb_frame_sink, struct usb_capture **);
-size_t usb_capture_locked_bytes(const struct usb_capture *);
-size_t usb_capture_storage(const struct usb_capture *, void **base, bool *persistent);
-int usb_capture_start(struct usb_capture *, size_t negotiated_payload);
+int usb_video_describe(const uint8_t*, size_t, unsigned configuration, struct usb_video_mode*);
+uint32_t usb_video_interval(const struct usb_video_mode*, uint32_t rate_numerator, uint32_t rate_denominator);
+int usb_video_inspect(struct usb_file file, struct usb_video_mode*);
+int usb_video_commit(struct usb_file file, struct usb_video_mode*);
+int usb_capture_create(struct usb_file file, const struct usb_video_mode*, struct usb_frame_sink, struct usb_capture**);
+size_t usb_capture_locked_bytes(const struct usb_capture*);
+size_t usb_capture_storage(const struct usb_capture*, void** base, bool* persistent);
+int usb_capture_start(struct usb_capture*, size_t negotiated_payload);
 /* Returns EAGAIN when there is no completed request. One successful call
  * transfers custody of the indicated request, even for a zero-length completion. */
-int usb_capture_reap(struct usb_capture *, unsigned *request);
-int usb_capture_rearm(struct usb_capture *);
-int usb_capture_resubmit(struct usb_capture *, unsigned request);
-int usb_capture_cancel(struct usb_capture *);
+int usb_capture_reap(struct usb_capture*, unsigned* request);
+int usb_capture_rearm(struct usb_capture*);
+int usb_capture_resubmit(struct usb_capture*, unsigned request);
+int usb_capture_cancel(struct usb_capture*);
 /* Successful release synchronously kills URBs belonging to this interface. */
 int usb_video_release_interface(struct usb_file, unsigned interface_number);
-int usb_capture_release_stream(struct usb_capture *, unsigned interface_number);
+int usb_capture_release_stream(struct usb_capture*, unsigned interface_number);
 /* After the final reap and interface release, discard the parser and borrowed
  * callbacks even when the request records and backing must stay in custody. */
-void usb_capture_finish_input(struct usb_capture *);
-void usb_capture_destroy(struct usb_capture *);
+void usb_capture_finish_input(struct usb_capture*);
+void usb_capture_destroy(struct usb_capture*);
 #ifdef __cplusplus
 }
 #endif

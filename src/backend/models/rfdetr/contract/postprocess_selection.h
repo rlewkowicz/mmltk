@@ -4,4 +4,4 @@
 namespace mmltk::backend::models::rfdetr {
 enum class PostprocessSelectionMethod : std::uint8_t { StableSort, Bounded };
 MMLTK_REFLECT_ENUM(PostprocessSelectionMethod)
-}
+}  // namespace mmltk::backend::models::rfdetr

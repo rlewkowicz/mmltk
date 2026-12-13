@@ -6,23 +6,18 @@
 #include <meta>
 #include <optional>
 #include <string_view>
-
 namespace mmltk::acceptance::wayland {
 enum class ProductObservation : std::uint8_t { Idle, Advancing, ActiveControl, Held, PrivateControl };
 struct StageRequirements {
  const char* name;
  ProductObservation product;
  constexpr StageRequirements() = default;
- consteval StageRequirements(std::string_view spelling, ProductObservation expected)
-     : name(std::define_static_string(spelling)), product(expected) {}
- constexpr bool active_capture() const {
-  return product == ProductObservation::Advancing || product == ProductObservation::ActiveControl || product == ProductObservation::Held;
- }
+ consteval StageRequirements(std::string_view spelling, ProductObservation expected) : name(std::define_static_string(spelling)), product(expected) {}
+ constexpr bool active_capture() const { return product == ProductObservation::Advancing || product == ProductObservation::ActiveControl || product == ProductObservation::Held; }
  constexpr bool advancing_product() const { return product == ProductObservation::Advancing; }
  constexpr bool instrumented() const { return product != ProductObservation::ActiveControl; }
  constexpr bool reported() const { return product != ProductObservation::PrivateControl; }
 };
-
 enum class WorkloadStage : std::uint8_t {
  Static[[= StageRequirements{"static", ProductObservation::Idle}]],
  Preview[[= StageRequirements{"preview", ProductObservation::Advancing}]],
@@ -33,7 +28,6 @@ enum class WorkloadStage : std::uint8_t {
  Stopped[[= StageRequirements{"stopped", ProductObservation::Idle}]],
  StoppedWithMeter[[= StageRequirements{"stopped-with-meter", ProductObservation::Idle}]],
 };
-
 enum class WorkloadOutcome : std::uint8_t { failed = 1, unavailable = 2, ineligible = 3 };
 MMLTK_REFLECT_ENUM(WorkloadOutcome)
 struct IssueClassification {
@@ -51,11 +45,10 @@ enum class WorkloadIssueKind : std::uint8_t {
  restoration_failure[[= IssueClassification{WorkloadOutcome::failed, 4}]],
 };
 MMLTK_REFLECT_ENUM(WorkloadIssueKind)
-
 namespace detail {
-template<class Facts>
+template <class Facts>
 struct WorkloadPolicies {
- template<class Enum, class Input>
+ template <class Enum, class Input>
  consteval auto operator()() const {
   std::array<Facts, Input::enumerators.size()> policies{};
   std::size_t index = 0;
@@ -66,7 +59,7 @@ struct WorkloadPolicies {
   return policies;
  }
 };
-}
+}  // namespace detail
 inline constexpr auto workload_stages = frameworks::reflection::materialize<WorkloadStage>(detail::WorkloadPolicies<StageRequirements>{});
 inline constexpr auto workload_issues = frameworks::reflection::materialize<WorkloadIssueKind>(detail::WorkloadPolicies<IssueClassification>{});
 constexpr StageRequirements requirements(WorkloadStage stage) { return workload_stages.at(static_cast<std::size_t>(stage)); }

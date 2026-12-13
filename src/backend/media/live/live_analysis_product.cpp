@@ -268,13 +268,13 @@ LiveCandidateProduct::CopySubmission LiveCandidateProduct::EnqueueDeviceCopy(std
  for (const auto& transfer : impl_->plans)
   if (transfer.bytes) {
    *impl_->settled = false;
-   const auto start=observation ? common::system::steady_clock_now_ns() : 0;
+   const auto start = observation ? common::system::steady_clock_now_ns() : 0;
    const auto status = copy(static_cast<std::byte*>(impl_->pages.get()) + transfer.offset, transfer.source, transfer.bytes, stream);
    if (observation) {
-    const auto end=common::system::steady_clock_now_ns();
-    if (end>=start) observation->submit_ns[transfer.slot].fetch_add(end-start,std::memory_order_relaxed);
-    observation->attempted[transfer.slot].add(transfer.bytes,1);
-    if (status==cudaSuccess) observation->submitted[transfer.slot].add(transfer.bytes,1);
+    const auto end = common::system::steady_clock_now_ns();
+    if (end >= start) observation->submit_ns[transfer.slot].fetch_add(end - start, std::memory_order_relaxed);
+    observation->attempted[transfer.slot].add(transfer.bytes, 1);
+    if (status == cudaSuccess) observation->submitted[transfer.slot].add(transfer.bytes, 1);
    }
    if (status != cudaSuccess) return {status, true};
   }

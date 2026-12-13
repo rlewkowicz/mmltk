@@ -1503,8 +1503,8 @@ private:
   Schema::VisitVisualSources([&]<class Cell, std::meta::info, class Projection>() {
    output_ << "impl WorkspaceProductMetadata for " << rust_type<typename Projection::image_type>()
            << " { const KIND: PresentationSourceKind = PresentationSourceKind::" << rust_identifier(reflect::enum_name(Projection::kind), true)
-           << "; fn from_product(product: &WorkspaceImageProduct) -> Option<&std::sync::Arc<Self>> { match product { WorkspaceImageProduct::"
-           << rust_identifier(Cell::name, true) << "(value) => Some(value), _ => None } } }\n";
+           << "; fn from_product(product: &WorkspaceImageProduct) -> Option<&std::sync::Arc<Self>> { match product { WorkspaceImageProduct::" << rust_identifier(Cell::name, true)
+           << "(value) => Some(value), _ => None } } }\n";
   });
   output_ << "pub fn decode_workspace_image_product(system_id: u64, value: Value) -> Result<WorkspaceImageProduct, String> { match system_id {\n";
   Schema::VisitVisualSources([&]<class Cell, std::meta::info, class Projection>() {

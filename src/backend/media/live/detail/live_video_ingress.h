@@ -19,7 +19,9 @@
 #include "live_state_signal.h"
 #include "src/backend/media/video/video_frame_convert.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
-namespace mmltk::backend::media::live::performance { struct CaptureNotificationMeasurement; }
+namespace mmltk::backend::media::live::performance {
+struct CaptureNotificationMeasurement;
+}
 namespace mmltk::backend::media::live {
 namespace capture = mmltk::backend::media::capture;
 class LiveVideoIngress final {

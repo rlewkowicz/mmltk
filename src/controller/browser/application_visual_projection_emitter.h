@@ -48,8 +48,7 @@ void emit_application_visual_projection(Writer& writer) {
    output << "impl " << type << " { pub const OUTPUT_SCALE: u32 = " << Image::output_scale << "; }\n";
   }
  });
- for (const auto symbol : {"registered_presentation_source", "presentation_source_session", "visual_clean_content_identity"})
-  writer.reserve("module", symbol, "canonical visual source projections");
+ for (const auto symbol : {"registered_presentation_source", "presentation_source_session", "visual_clean_content_identity"}) writer.reserve("module", symbol, "canonical visual source projections");
  const auto kind_type = writer.template rust_type<PresentationSourceKind>();
  output << "pub const fn presentation_source_session(kind: " << kind_type << ") -> u64 { match kind {\n";
  for (const auto source : presentation_source_metadata)
@@ -58,8 +57,8 @@ void emit_application_visual_projection(Writer& writer) {
  const auto identity_type = writer.template rust_type<PresentationSourceIdentity>();
  output << "pub fn registered_presentation_source(kind: " << kind_type << ") -> Option<" << identity_type << "> { match kind {\n";
  Schema::VisitVisualSources([&]<class, std::meta::info, class Projection>() {
-  output << kind_type << "::" << writer.identifier(mmltk::frameworks::reflection::enum_name(Projection::kind), true)
-         << " => Some(" << identity_type << " { kind, instance: " << Projection::identity.instance << " }),\n";
+  output << kind_type << "::" << writer.identifier(mmltk::frameworks::reflection::enum_name(Projection::kind), true) << " => Some(" << identity_type
+         << " { kind, instance: " << Projection::identity.instance << " }),\n";
  });
  output << "_ => None, } }\n";
  // This is a structural relation with an explicit zero fallback, not native function translation.

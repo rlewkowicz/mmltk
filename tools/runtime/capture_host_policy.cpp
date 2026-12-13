@@ -18,7 +18,6 @@ export module mmltk.tools.capture_host_policy;
 import std;
 import mmltk.tools.cpp_support;
 import mmltk.tools.capture_run;
-
 namespace mmltk::tools::capture_rt {
 namespace fs = std::filesystem;
 namespace sys = common::system;
@@ -31,16 +30,18 @@ std::vector<int> policy_cpus(const fs::path& control) {
 }
 std::string number_pair(const std::string& text) {
  std::istringstream fields(text);
- unsigned memory{}, graphics{}; char comma{};
+ unsigned memory{}, graphics{};
+ char comma{};
  if (!(fields >> memory >> comma >> graphics) || comma != ',' || !memory || !graphics || !(fields >> std::ws).eof()) return {};
  return std::to_string(memory) + "," + std::to_string(graphics);
 }
 }  // namespace
 // File-size limits and disconnected pipes can signal the writing thread.
 // Limit the mask to these optional writes and leave any prior signal pending.
-export int write_capture_observation(int fd,std::initializer_list<std::string_view> parts) noexcept {
- return capture_output_write([&]{
-  for(const auto part:parts) if(int error=try_write_all(fd,part)) return error;
+export int write_capture_observation(int fd, std::initializer_list<std::string_view> parts) noexcept {
+ return capture_output_write([&] {
+  for (const auto part : parts)
+   if (int error = try_write_all(fd, part)) return error;
   return 0;
  });
 }
@@ -50,184 +51,200 @@ export class CaptureHostControls final {
 public:
  enum class Scope { Run, Device };
  void observe(bool available) noexcept {
-  observing_=available;
-  run_.facts=nullptr;device_.facts=nullptr;
+  observing_ = available;
+  run_.facts = nullptr;
+  device_.facts = nullptr;
  }
- template<class Collect>
- void collect(Scope scope,Collect collect_facts) noexcept {
-  if(!observing_) return;
-  try {collect_facts(group(scope).facts);}
-  catch(const std::exception& error) {withdraw(error);}
+ template <class Collect>
+ void collect(Scope scope, Collect collect_facts) noexcept {
+  if (!observing_) return;
+  try {
+   collect_facts(group(scope).facts);
+  } catch (const std::exception& error) { withdraw(error); }
  }
- void set(Scope scope,const fs::path& control,const std::string& desired,const std::function<void()>& identity={}) {
-  const char* key=scope==Scope::Run?"host_controls":"device_controls";
+ void set(Scope scope, const fs::path& control, const std::string& desired, const std::function<void()>& identity = {}) {
+  const char* key = scope == Scope::Run ? "host_controls" : "device_controls";
   fs::path path;
-  collect(scope,[&](json& facts){
-   path=fs::canonical(control);
+  collect(scope, [&](json& facts) {
+   path = fs::canonical(control);
    static_cast<void>(facts[key]);
   });
-  if(auto previous=group(scope).settings.set(control,desired,identity))
-   collect(scope,[&](json& facts){facts[key][path.string()]={{"before",*previous},{"applied",desired}};});
+  if (auto previous = group(scope).settings.set(control, desired, identity)) collect(scope, [&](json& facts) { facts[key][path.string()] = {{"before", *previous}, {"applied", desired}}; });
  }
  void restore(Scope scope) {
-  auto& controls=group(scope);
-  if(scope==Scope::Device) controls.facts=nullptr;
+  auto& controls = group(scope);
+  if (scope == Scope::Device) controls.facts = nullptr;
   controls.settings.restore();
  }
- template<class Write>
+ template <class Write>
  bool publish(Write write) noexcept {
-  if(!observing_) return false;
+  if (!observing_) return false;
   try {
-   json host=run_.facts.is_null()?json::object():run_.facts;
-   if(!device_.facts.is_null()) host.update(device_.facts);
+   json host = run_.facts.is_null() ? json::object() : run_.facts;
+   if (!device_.facts.is_null()) host.update(device_.facts);
    write(std::move(host));
-  } catch(const std::exception& error) {withdraw(error);}
+  } catch (const std::exception& error) { withdraw(error); }
   return observing_;
  }
+
 private:
  void withdraw(const std::exception& error) noexcept {
   observe(false);
-  write_capture_observation(STDERR_FILENO,{"capture observation unavailable: ",error.what(),"\n"});
+  write_capture_observation(STDERR_FILENO, {"capture observation unavailable: ", error.what(), "\n"});
  }
- struct Group {sys::CaptureHostSettings settings;json facts;};
- Group& group(Scope scope) noexcept {return scope==Scope::Run?run_:device_;}
- Group run_,device_;
- bool observing_=false;
+ struct Group {
+  sys::CaptureHostSettings settings;
+  json facts;
+ };
+ Group& group(Scope scope) noexcept { return scope == Scope::Run ? run_ : device_; }
+ Group run_, device_;
+ bool observing_ = false;
 };
 // The surviving supervisor owns the binding snapshot before the first
 // disconnect. VC detach can unbind VS as a side effect of driver teardown.
 export class CaptureVideoDriverCustody final {
 public:
- void prepare(const std::array<fs::path,2>& interfaces) {
-  for(const auto& intf:interfaces) {
-   if(!fs::exists(intf/"driver") || fs::canonical(intf/"driver").filename()!="uvcvideo")
-    throw ToolError("direct admission requires the old UVC control and streaming bindings");
+ void prepare(const std::array<fs::path, 2>& interfaces) {
+  for (const auto& intf : interfaces) {
+   if (!fs::exists(intf / "driver") || fs::canonical(intf / "driver").filename() != "uvcvideo") throw ToolError("direct admission requires the old UVC control and streaming bindings");
   }
-  interfaces_=interfaces;
+  interfaces_ = interfaces;
  }
- static void check_open_nodes(const fs::path& proc,std::span<const dev_t> nodes) {
+ static void check_open_nodes(const fs::path& proc, std::span<const dev_t> nodes) {
   // Admission preflight after both owners dropped their selection/queue
   // files. The kernel claim remains authoritative for raced or hidden fds.
-  for(const auto& process:fs::directory_iterator(proc)) {
-   const auto pid=process.path().filename().string();
-   if(pid.empty() || pid.find_first_not_of("0123456789")!=std::string::npos) continue;
+  for (const auto& process : fs::directory_iterator(proc)) {
+   const auto pid = process.path().filename().string();
+   if (pid.empty() || pid.find_first_not_of("0123456789") != std::string::npos) continue;
    std::error_code error;
-   fs::directory_iterator fd(process.path()/"fd",error),end;
-   while(!error && fd!=end) {
+   fs::directory_iterator fd(process.path() / "fd", error), end;
+   while (!error && fd != end) {
     struct stat node{};
-    if(::stat(fd->path().c_str(),&node)==0 && S_ISCHR(node.st_mode) && std::ranges::contains(nodes,node.st_rdev))
-     throw std::system_error(EBUSY,std::generic_category(),"selected UVC video or metadata node still open by process "+pid);
+    if (::stat(fd->path().c_str(), &node) == 0 && S_ISCHR(node.st_mode) && std::ranges::contains(nodes, node.st_rdev))
+     throw std::system_error(EBUSY, std::generic_category(), "selected UVC video or metadata node still open by process " + pid);
     fd.increment(error);
    }
   }
  }
- template<class Control,class Stream,class StillRegistered>
- void detach(Control control,Stream stream,StillRegistered old_video_still_registered) {
-  if(interfaces_[0].empty() || pending()) throw ToolError("video driver custody unavailable");
-  original_=interfaces_;
-  await_old_stream_=true;
-  try {control();} catch(...) {
+ template <class Control, class Stream, class StillRegistered>
+ void detach(Control control, Stream stream, StillRegistered old_video_still_registered) {
+  if (interfaces_[0].empty() || pending()) throw ToolError("video driver custody unavailable");
+  original_ = interfaces_;
+  await_old_stream_ = true;
+  try {
+   control();
+  } catch (...) {
    // DISCONNECT_CLAIM can fail after disconnecting the original driver.
-   if(old_video_still_registered()) {original_={};await_old_stream_=false;}
+   if (old_video_still_registered()) {
+    original_ = {};
+    await_old_stream_ = false;
+   }
    throw;
   }
-  claimed_[0]=true;
+  claimed_[0] = true;
   stream();
-  claimed_[1]=true;
-  await_old_stream_=false;
+  claimed_[1] = true;
+  await_old_stream_ = false;
  }
- template<class Claim>
+ template <class Claim>
  void settle_old(Claim acquire_released_stream) {
-  if(!await_old_stream_) return;
+  if (!await_old_stream_) return;
   acquire_released_stream();
-  await_old_stream_=false;
+  await_old_stream_ = false;
  }
- template<class Release>
+ template <class Release>
  void release(Release release_one) {
-  for(const auto i:{1u,0u}) {
-   if(claimed_[i]) release_one(i);
-   claimed_[i]=false;
+  for (const auto i : {1u, 0u}) {
+   if (claimed_[i]) release_one(i);
+   claimed_[i] = false;
   }
  }
- template<class Bind>
- void restore(const fs::path& physical,Bind bind) {
+ template <class Bind>
+ void restore(const fs::path& physical, Bind bind) {
   std::string errors;
-  for(unsigned i=0;i<original_.size();++i) {
-   auto& intf=original_[i];
-   if(intf.empty()) continue;
+  for (unsigned i = 0; i < original_.size(); ++i) {
+   auto& intf = original_[i];
+   if (intf.empty()) continue;
    try {
-    if(!fs::exists(intf) || !fs::equivalent(intf.parent_path(),physical))
-     throw ToolError("capture device disconnected before video driver restoration");
-    const auto driver=intf/"driver";
-    if(await_old_stream_) throw ToolError("old UVC video or metadata instance still owns the streaming interface");
-    if(!fs::exists(driver)) bind(intf);
-    if(!fs::exists(driver) || fs::canonical(driver).filename()!="uvcvideo")
-     throw ToolError("capture video driver restoration failed for "+intf.filename().string());
+    if (!fs::exists(intf) || !fs::equivalent(intf.parent_path(), physical)) throw ToolError("capture device disconnected before video driver restoration");
+    const auto driver = intf / "driver";
+    if (await_old_stream_) throw ToolError("old UVC video or metadata instance still owns the streaming interface");
+    if (!fs::exists(driver)) bind(intf);
+    if (!fs::exists(driver) || fs::canonical(driver).filename() != "uvcvideo") throw ToolError("capture video driver restoration failed for " + intf.filename().string());
     intf.clear();
-   } catch(const std::exception& error) {errors+=std::string(error.what())+'\n';}
+   } catch (const std::exception& error) { errors += std::string(error.what()) + '\n'; }
   }
-  if(!errors.empty()) throw sys::CaptureRestorationError(errors);
-  interfaces_={};
+  if (!errors.empty()) throw sys::CaptureRestorationError(errors);
+  interfaces_ = {};
  }
- bool pending() const {return !original_[0].empty() || !original_[1].empty();}
+ bool pending() const { return !original_[0].empty() || !original_[1].empty(); }
+
 private:
- std::array<fs::path,2> interfaces_{},original_{};
- std::array<bool,2> claimed_{};
+ std::array<fs::path, 2> interfaces_{}, original_{};
+ std::array<bool, 2> claimed_{};
  bool await_old_stream_{};
 };
 export class CaptureHostPolicy final {
  using enum CaptureHostControls::Scope;
+
 public:
- CaptureHostPolicy(const sys::CaptureCorePlacement& placement,CaptureRun& custody) : placement_(placement),custody_(custody) {}
+ CaptureHostPolicy(const sys::CaptureCorePlacement& placement, CaptureRun& custody) : placement_(placement), custody_(custody) {}
  CaptureHostPolicy(const CaptureHostPolicy&) = delete;
  CaptureHostPolicy& operator=(const CaptureHostPolicy&) = delete;
- ~CaptureHostPolicy() { try { restore(); } catch (const std::exception& error) { std::cerr << "capture host policy restoration: " << error.what() << '\n'; } }
- bool publish(auto write) noexcept {return controls.publish(write);}
+ ~CaptureHostPolicy() {
+  try {
+   restore();
+  } catch (const std::exception& error) { std::cerr << "capture host policy restoration: " << error.what() << '\n'; }
+ }
+ bool publish(auto write) noexcept { return controls.publish(write); }
  void apply(bool observe) {
   controls.observe(observe);
   const fs::path cpu_root("/sys/devices/system/cpu");
   std::set<fs::path> domains;
   for (int cpu : placement_.reserved) {
    const auto dir = cpu_root / ("cpu" + std::to_string(cpu));
-   if (fs::exists(dir / "cpufreq")) domains.insert(fs::canonical(dir / "cpufreq"));
-   else controls.collect(Run,[&](json& facts){facts["frequency_unavailable"].push_back(cpu);});
+   if (fs::exists(dir / "cpufreq"))
+    domains.insert(fs::canonical(dir / "cpufreq"));
+   else
+    controls.collect(Run, [&](json& facts) { facts["frequency_unavailable"].push_back(cpu); });
    const auto idle = dir / "cpuidle";
    if (!fs::exists(idle)) {
-    controls.collect(Run,[&](json& facts){facts["idle_unavailable"].push_back(cpu);});
+    controls.collect(Run, [&](json& facts) { facts["idle_unavailable"].push_back(cpu); });
     continue;
    }
    for (const auto& state : fs::directory_iterator(idle)) {
     if (state.path().filename() == "state0" || !fs::exists(state.path() / "disable")) continue;
-    controls.set(Run,state.path()/"disable","1");
+    controls.set(Run, state.path() / "disable", "1");
    }
   }
   for (const auto& dir : domains) {
    const auto cpus = policy_cpus(dir / "related_cpus");
-   if (!std::ranges::all_of(cpus, [&](int cpu) { return std::ranges::contains(placement_.reserved,cpu); })) {
-    controls.collect(Run,[&](json& facts){facts["shared_frequency_domains"].push_back(dir.string());});
+   if (!std::ranges::all_of(cpus, [&](int cpu) { return std::ranges::contains(placement_.reserved, cpu); })) {
+    controls.collect(Run, [&](json& facts) { facts["shared_frequency_domains"].push_back(dir.string()); });
     continue;
    }
    auto available = read_kernel_value(dir / "scaling_available_governors");
-   std::istringstream values(available); std::string value;
+   std::istringstream values(available);
+   std::string value;
    bool supported = false;
    while (values >> value) supported |= value == "performance";
-   const auto preference=dir/"energy_performance_preference";
-   const auto choices=dir/"energy_performance_available_preferences";
+   const auto preference = dir / "energy_performance_preference";
+   const auto choices = dir / "energy_performance_available_preferences";
    if (fs::exists(preference) && fs::exists(choices)) {
     std::istringstream values(read_kernel_value(choices));
     std::string option;
-    while (values>>option) if (option=="performance") { controls.set(Run,preference,option); break; }
+    while (values >> option)
+     if (option == "performance") {
+      controls.set(Run, preference, option);
+      break;
+     }
    }
-   controls.collect(Run,[&](json& facts){
-    if(!fs::exists(preference) || !fs::exists(choices)) facts["epp_unavailable"].push_back(dir.string());
-    if(!supported) facts["performance_governor_unavailable"].push_back(dir.string());
+   controls.collect(Run, [&](json& facts) {
+    if (!fs::exists(preference) || !fs::exists(choices)) facts["epp_unavailable"].push_back(dir.string());
+    if (!supported) facts["performance_governor_unavailable"].push_back(dir.string());
    });
-   if (supported && read_kernel_value(dir/"scaling_governor")!="performance") {
-    controls.set(Run,dir/"scaling_governor","performance");
-   }
-   controls.collect(Run,[&](json& facts){
-    facts["frequency_domains"][dir.filename().string()]=read_kernel_value(dir/"scaling_governor");
-   });
+   if (supported && read_kernel_value(dir / "scaling_governor") != "performance") { controls.set(Run, dir / "scaling_governor", "performance"); }
+   controls.collect(Run, [&](json& facts) { facts["frequency_domains"][dir.filename().string()] = read_kernel_value(dir / "scaling_governor"); });
   }
   const fs::path interrupts("/proc/irq");
   const auto housekeeping = sys::allowed_cpu_set();
@@ -236,259 +253,289 @@ public:
    if (!fs::exists(control)) continue;
    const auto previous = sys::parse_cpu_list(read_kernel_value(control));
    auto cpus = previous;
-   std::erase_if(cpus, [&](int cpu) { return std::ranges::contains(placement_.reserved,cpu); });
+   std::erase_if(cpus, [&](int cpu) { return std::ranges::contains(placement_.reserved, cpu); });
    if (cpus == previous) continue;
    if (cpus.empty()) cpus = housekeeping;
-   try { controls.set(Run,control,sys::format_cpu_list(cpus)); }
-   catch (const std::system_error& error) {
-    if (error.code().value()!=EIO && error.code().value()!=EINVAL && error.code().value()!=EPERM && error.code().value()!=EROFS && error.code().value()!=EACCES) throw;
-    controls.collect(Run,[&](json& facts){facts["unmovable_irqs"][item.path().filename().string()]=error.what();});
+   try {
+    controls.set(Run, control, sys::format_cpu_list(cpus));
+   } catch (const std::system_error& error) {
+    if (error.code().value() != EIO && error.code().value() != EINVAL && error.code().value() != EPERM && error.code().value() != EROFS && error.code().value() != EACCES) throw;
+    controls.collect(Run, [&](json& facts) { facts["unmovable_irqs"][item.path().filename().string()] = error.what(); });
    }
   }
   const auto runtime = read_kernel_value("/proc/sys/kernel/sched_rt_runtime_us");
   const auto period = read_kernel_value("/proc/sys/kernel/sched_rt_period_us");
   if (std::stoll(runtime) == 0 || std::stoll(period) <= 0) throw ToolError("kernel has no admitted RT bandwidth");
-  controls.collect(Run,[&](json& facts){
-   facts["rt_runtime_us"]=runtime;facts["rt_period_us"]=period;
-   facts["preempt_rt"]=fs::exists("/sys/kernel/realtime")?json(read_kernel_value("/sys/kernel/realtime")):json(nullptr);
-   facts["firmware_and_per_cpu_interruptions"]="not bounded by CPU partition";
+  controls.collect(Run, [&](json& facts) {
+   facts["rt_runtime_us"] = runtime;
+   facts["rt_period_us"] = period;
+   facts["preempt_rt"] = fs::exists("/sys/kernel/realtime") ? json(read_kernel_value("/sys/kernel/realtime")) : json(nullptr);
+   facts["firmware_and_per_cpu_interruptions"] = "not bounded by CPU partition";
   });
  }
- void admit_device(const sys::CapturePlacementRequest& request,int thread) {
+ void admit_device(const sys::CapturePlacementRequest& request, int thread) {
   // No queued packet can retain the streaming file. The monitor serializes
   // this scoped duplicate with admission sealing and the retirement reply.
-  FileDescriptor transferred(static_cast<int>(::syscall(SYS_pidfd_getfd,thread,request.camera_fd,0)));
-  const int opened=transferred.get();
-  if (opened<0) throw std::system_error(errno,std::generic_category(),"obtain authenticated capture descriptor");
+  FileDescriptor transferred(static_cast<int>(::syscall(SYS_pidfd_getfd, thread, request.camera_fd, 0)));
+  const int opened = transferred.get();
+  if (opened < 0) throw std::system_error(errno, std::generic_category(), "obtain authenticated capture descriptor");
   struct stat device{};
-  if (::fstat(opened,&device)<0 || !S_ISCHR(device.st_mode)) throw ToolError("worker did not transfer an opened character device");
-  const auto number=fs::path("/sys/dev/char")/(std::to_string(::major(device.st_rdev))+":"+std::to_string(::minor(device.st_rdev)));
-  const auto camera=fs::canonical(number);
-  FileDescriptor video_identity(::open(camera.c_str(),O_PATH|O_DIRECTORY|O_CLOEXEC));
-  const bool direct=request.usb.direct();
-  if (fs::canonical(camera/"subsystem").filename() != (direct ? "usb" : "video4linux"))
-   throw ToolError("capture file subsystem differs from selected transport");
+  if (::fstat(opened, &device) < 0 || !S_ISCHR(device.st_mode)) throw ToolError("worker did not transfer an opened character device");
+  const auto number = fs::path("/sys/dev/char") / (std::to_string(::major(device.st_rdev)) + ":" + std::to_string(::minor(device.st_rdev)));
+  const auto camera = fs::canonical(number);
+  FileDescriptor video_identity(::open(camera.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC));
+  const bool direct = request.usb.direct();
+  if (fs::canonical(camera / "subsystem").filename() != (direct ? "usb" : "video4linux")) throw ToolError("capture file subsystem differs from selected transport");
   auto usb = camera;
   while (usb != usb.root_path() && !fs::exists(usb / "idVendor")) usb = usb.parent_path();
   if (usb == usb.root_path()) throw ToolError("capture device has no identifiable USB transport");
   auto pci = usb;
-  while (pci != pci.root_path() && !(fs::exists(pci / "driver") && fs::canonical(pci/"driver").filename()=="xhci_hcd")) pci = pci.parent_path();
+  while (pci != pci.root_path() && !(fs::exists(pci / "driver") && fs::canonical(pci / "driver").filename() == "xhci_hcd")) pci = pci.parent_path();
   if (pci == pci.root_path()) throw ToolError("capture device has no identifiable xHCI controller");
   std::string gpu(request.gpu_pci.data(), strnlen(request.gpu_pci.data(), request.gpu_pci.size()));
-  std::ranges::transform(gpu, gpu.begin(), [](unsigned char ch){ return static_cast<char>(std::tolower(ch)); });
+  std::ranges::transform(gpu, gpu.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
   if (!std::regex_match(gpu, std::regex("[0-9a-f]{4,8}:[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]"))) throw ToolError("invalid selected GPU PCI identity");
-  FileDescriptor usb_identity(::open(usb.c_str(),O_PATH|O_DIRECTORY|O_CLOEXEC));
-  const auto pin=[](int fd){return fs::path("/proc/self/fd")/std::to_string(fd);};
+  FileDescriptor usb_identity(::open(usb.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC));
+  const auto pin = [](int fd) { return fs::path("/proc/self/fd") / std::to_string(fd); };
   v4l2_capability capability{};
   // A disconnected open file cannot answer the live UVC QUERYCAP. Pin the
   // sysfs inode on both sides of that check before authorizing a control.
   usbdevfs_connectinfo connection{};
   const auto connected = [&] {
-   return direct ? ::ioctl(opened, USBDEVFS_CONNECTINFO, &connection) == 0 && connection.devnum == std::stoul(read_kernel_value(usb / "devnum"))
-                 : ::ioctl(opened, VIDIOC_QUERYCAP, &capability) == 0;
+   return direct ? ::ioctl(opened, USBDEVFS_CONNECTINFO, &connection) == 0 && connection.devnum == std::stoul(read_kernel_value(usb / "devnum")) : ::ioctl(opened, VIDIOC_QUERYCAP, &capability) == 0;
   };
-  if (video_identity.get()<0 || usb_identity.get()<0 || !connected() ||
-      !fs::equivalent(number,pin(video_identity.get())) || !fs::equivalent(usb,pin(usb_identity.get())))
+  if (video_identity.get() < 0 || usb_identity.get() < 0 || !connected() || !fs::equivalent(number, pin(video_identity.get())) || !fs::equivalent(usb, pin(usb_identity.get())))
    throw ToolError("opened capture interface disappeared or was replaced");
   if (!gpu_.empty()) {
    if (direct != direct_ || (direct && (function_.control != request.usb.control || function_.stream != request.usb.stream)) ||
-       ::syscall(SYS_kcmp,::getpid(),::getpid(),KCMP_FILE,static_cast<unsigned long>(opened),static_cast<unsigned long>(camera_.get()))!=0 ||
-       gpu_!=gpu || !fs::equivalent(pin(usb_identity_.get()),pin(usb_identity.get())) ||
-       !fs::equivalent(pin(video_identity_.get()),pin(video_identity.get()))) throw ToolError("capture worker device ownership differs");
+       ::syscall(SYS_kcmp, ::getpid(), ::getpid(), KCMP_FILE, static_cast<unsigned long>(opened), static_cast<unsigned long>(camera_.get())) != 0 || gpu_ != gpu ||
+       !fs::equivalent(pin(usb_identity_.get()), pin(usb_identity.get())) || !fs::equivalent(pin(video_identity_.get()), pin(video_identity.get())))
+    throw ToolError("capture worker device ownership differs");
    return;
   }
   std::set<int> irqs;
-  if (fs::is_directory(pci/"msi_irqs")) for (const auto& item : fs::directory_iterator(pci/"msi_irqs")) irqs.insert(std::stoi(item.path().filename().string()));
-  else if (fs::exists(pci/"irq")) irqs.insert(std::stoi(read_kernel_value(pci/"irq")));
+  if (fs::is_directory(pci / "msi_irqs"))
+   for (const auto& item : fs::directory_iterator(pci / "msi_irqs")) irqs.insert(std::stoi(item.path().filename().string()));
+  else if (fs::exists(pci / "irq"))
+   irqs.insert(std::stoi(read_kernel_value(pci / "irq")));
   if (irqs.empty() || *irqs.begin() <= 0) throw ToolError("xHCI interrupt identity unavailable");
   for (int irq : irqs) {
-   const auto effective = read_kernel_value(fs::path("/proc/irq")/std::to_string(irq)/"effective_affinity_list");
-   if (!sys::capture_irq_route_matches(placement_.reserved,effective,effective))
-    throw ToolError("xHCI interrupt execution overlaps the capture reservation");
-   controls.collect(Device,[&](json& facts){facts["xhci_irqs"][std::to_string(irq)]=effective;});
+   const auto effective = read_kernel_value(fs::path("/proc/irq") / std::to_string(irq) / "effective_affinity_list");
+   if (!sys::capture_irq_route_matches(placement_.reserved, effective, effective)) throw ToolError("xHCI interrupt execution overlaps the capture reservation");
+   controls.collect(Device, [&](json& facts) { facts["xhci_irqs"][std::to_string(irq)] = effective; });
   }
-  camera_=std::move(transferred);
-  usb_identity_=std::move(usb_identity); video_identity_=std::move(video_identity); gpu_ = gpu;
+  camera_ = std::move(transferred);
+  usb_identity_ = std::move(usb_identity);
+  video_identity_ = std::move(video_identity);
+  gpu_ = gpu;
   direct_ = direct;
   if (direct) prepare_video(request, thread, usb);
-  controls.collect(Device,[&](json& facts){
+  controls.collect(Device, [&](json& facts) {
    if (direct) {
     facts["usb_control_interface"] = function_.control;
     facts["usb_stream_interface"] = function_.stream;
    }
-   facts["controller"]=pci.filename().string();
-   facts["uvc_completion"]=direct ? "usbfs bulk request reaped by readiness worker" : "kernel uvcvideo deferred work; individual workqueue execution CPU unavailable";
-   facts["gpu_pci"]=gpu;
-   facts["usb_device"]=usb.filename().string();
-   facts["gpu_application_clocks_mhz"]=nullptr;
+   facts["controller"] = pci.filename().string();
+   facts["uvc_completion"] = direct ? "usbfs bulk request reaped by readiness worker" : "kernel uvcvideo deferred work; individual workqueue execution CPU unavailable";
+   facts["gpu_pci"] = gpu;
+   facts["usb_device"] = usb.filename().string();
+   facts["gpu_application_clocks_mhz"] = nullptr;
   });
-  controls.set(Device,pin(usb_identity_.get())/"power/control","on",[&]{
-   if(!connected() || !fs::equivalent(number,pin(video_identity_.get())))
-    throw ToolError("opened capture device lost during power admission");
+  controls.set(Device, pin(usb_identity_.get()) / "power/control", "on", [&] {
+   if (!connected() || !fs::equivalent(number, pin(video_identity_.get()))) throw ToolError("opened capture device lost during power admission");
   });
-  controls.collect(Device,[&](json& facts){facts["usb_power"]=read_kernel_value(usb/"power/control");});
-  gpu_uuid_=query("uuid");
-  if(!gpu_uuid_.starts_with("GPU-")) {
-   controls.collect(Device,[](json& facts){facts["gpu_controls_unavailable"]="selected GPU UUID unavailable";});
-   gpu_uuid_.clear();return;
+  controls.collect(Device, [&](json& facts) { facts["usb_power"] = read_kernel_value(usb / "power/control"); });
+  gpu_uuid_ = query("uuid");
+  if (!gpu_uuid_.starts_with("GPU-")) {
+   controls.collect(Device, [](json& facts) { facts["gpu_controls_unavailable"] = "selected GPU UUID unavailable"; });
+   gpu_uuid_.clear();
+   return;
   }
   const auto previous = query("persistence_mode");
-  controls.collect(Device,[&](json& facts){facts["prior_gpu_persistence"]=previous;});
-  if (previous=="Enabled" || previous=="Disabled") {
-   if (previous == "Disabled") apply_gpu({"-pm","1"},persistence_changed_,[&]{return query("persistence_mode");},previous,"Enabled");
-   if (query("persistence_mode")!="Enabled") throw ToolError("GPU persistence mode readback failed");
-   controls.collect(Device,[&](json& facts){
-    facts["gpu_persistence"]="Enabled";
-    if(persistence_changed_) facts["gpu_controls"]["persistence"]={{"before",previous},{"applied","Enabled"}};
+  controls.collect(Device, [&](json& facts) { facts["prior_gpu_persistence"] = previous; });
+  if (previous == "Enabled" || previous == "Disabled") {
+   if (previous == "Disabled") apply_gpu({"-pm", "1"}, persistence_changed_, [&] { return query("persistence_mode"); }, previous, "Enabled");
+   if (query("persistence_mode") != "Enabled") throw ToolError("GPU persistence mode readback failed");
+   controls.collect(Device, [&](json& facts) {
+    facts["gpu_persistence"] = "Enabled";
+    if (persistence_changed_) facts["gpu_controls"]["persistence"] = {{"before", previous}, {"applied", "Enabled"}};
    });
-  } else controls.collect(Device,[](json& facts){facts["gpu_persistence"]=nullptr;});
+  } else
+   controls.collect(Device, [](json& facts) { facts["gpu_persistence"] = nullptr; });
   prior_clocks_ = number_pair(query("clocks.applications.memory,clocks.applications.graphics"));
-  controls.collect(Device,[&](json& facts){facts["prior_gpu_application_clocks_mhz"]=prior_clocks_;});
+  controls.collect(Device, [&](json& facts) { facts["prior_gpu_application_clocks_mhz"] = prior_clocks_; });
   if (!prior_clocks_.empty()) {
-   const auto result=smi({"--query-supported-clocks=memory,graphics","--format=csv,noheader,nounits"});
+   const auto result = smi({"--query-supported-clocks=memory,graphics", "--format=csv,noheader,nounits"});
    std::istringstream lines(result.out);
-   std::pair<unsigned,unsigned> maximum{};
-   for (std::string row; result.exit_code==0 && std::getline(lines,row);) {
-    const auto value=number_pair(row);
-    if (!value.empty()) maximum=std::max(maximum,std::pair{static_cast<unsigned>(std::stoul(value)),static_cast<unsigned>(std::stoul(value.substr(value.find(',')+1)))});
+   std::pair<unsigned, unsigned> maximum{};
+   for (std::string row; result.exit_code == 0 && std::getline(lines, row);) {
+    const auto value = number_pair(row);
+    if (!value.empty()) maximum = std::max(maximum, std::pair{static_cast<unsigned>(std::stoul(value)), static_cast<unsigned>(std::stoul(value.substr(value.find(',') + 1)))});
    }
    if (maximum.first) {
-    desired_clocks_=std::to_string(maximum.first)+","+std::to_string(maximum.second);
-    if (desired_clocks_ != prior_clocks_) apply_gpu({"-ac",desired_clocks_},clocks_changed_,[&]{return number_pair(query("clocks.applications.memory,clocks.applications.graphics"));},prior_clocks_,desired_clocks_);
-    if (number_pair(query("clocks.applications.memory,clocks.applications.graphics"))!=desired_clocks_) throw ToolError("GPU applications clock readback failed");
-    controls.collect(Device,[&](json& facts){
-     facts["gpu_application_clocks_mhz"]=desired_clocks_;
-     if(clocks_changed_) facts["gpu_controls"]["application_clocks"]={{"before",prior_clocks_},{"applied",desired_clocks_}};
+    desired_clocks_ = std::to_string(maximum.first) + "," + std::to_string(maximum.second);
+    if (desired_clocks_ != prior_clocks_)
+     apply_gpu({"-ac", desired_clocks_}, clocks_changed_, [&] { return number_pair(query("clocks.applications.memory,clocks.applications.graphics")); }, prior_clocks_, desired_clocks_);
+    if (number_pair(query("clocks.applications.memory,clocks.applications.graphics")) != desired_clocks_) throw ToolError("GPU applications clock readback failed");
+    controls.collect(Device, [&](json& facts) {
+     facts["gpu_application_clocks_mhz"] = desired_clocks_;
+     if (clocks_changed_) facts["gpu_controls"]["application_clocks"] = {{"before", prior_clocks_}, {"applied", desired_clocks_}};
     });
    }
   }
-  controls.collect(Device,[](json& facts){facts["gpu_locked_clock_range"]="no restorable configured range readback";});
+  controls.collect(Device, [](json& facts) { facts["gpu_locked_clock_range"] = "no restorable configured range readback"; });
  }
  void ready_device(const sys::CapturePlacementRequest& request) {
-  if(!direct_ || request.role!=sys::CaptureWorkerRole::Readiness) return;
+  if (!direct_ || request.role != sys::CaptureWorkerRole::Readiness) return;
   // Client closed its original V4L2 fd between Enter and Ready. Drop every
   // supervisor queue/selection reference before disconnecting the control.
   old_video_.clear();
-  video_drivers_.check_open_nodes("/host/proc",old_nodes_);
-  recovery_.reset(::open((fs::path("/proc/self/fd")/std::to_string(camera_.get())).c_str(),O_RDWR|O_CLOEXEC));
-  if(recovery_.get()<0) throw std::system_error(errno,std::generic_category(),"open independent USB recovery description");
+  video_drivers_.check_open_nodes("/host/proc", old_nodes_);
+  recovery_.reset(::open((fs::path("/proc/self/fd") / std::to_string(camera_.get())).c_str(), O_RDWR | O_CLOEXEC));
+  if (recovery_.get() < 0) throw std::system_error(errno, std::generic_category(), "open independent USB recovery description");
   custody_.video_binding(binding_record_);
-  video_drivers_.detach([&]{
-   usbdevfs_disconnect_claim ctrl{.interface=function_.control,.flags=USBDEVFS_DISCONNECT_CLAIM_IF_DRIVER,.driver="uvcvideo"};
-   if(::ioctl(camera_.get(),USBDEVFS_DISCONNECT_CLAIM,&ctrl)<0) throw std::system_error(errno,std::generic_category(),"claim USB video control");
-  },[&]{claim_stream(camera_.get());},[&]{return selected_live(true);});
+  video_drivers_.detach([&] {
+   usbdevfs_disconnect_claim ctrl{.interface = function_.control, .flags = USBDEVFS_DISCONNECT_CLAIM_IF_DRIVER, .driver = "uvcvideo"};
+   if (::ioctl(camera_.get(), USBDEVFS_DISCONNECT_CLAIM, &ctrl) < 0) throw std::system_error(errno, std::generic_category(), "claim USB video control");
+  }, [&] { claim_stream(camera_.get()); }, [&] { return selected_live(true); });
  }
- void retire_stream() noexcept {old_video_.clear();camera_.reset();}
+ void retire_stream() noexcept {
+  old_video_.clear();
+  camera_.reset();
+ }
  void release_device() {
   std::string errors;
   auto restore_one = [&](auto action) {
-   try { action(); } catch (const std::exception& error) { errors += error.what(); errors += '\n'; }
+   try {
+    action();
+   } catch (const std::exception& error) {
+    errors += error.what();
+    errors += '\n';
+   }
   };
-  if (clocks_changed_) restore_one([&] {
-   const auto observed=number_pair(query("clocks.applications.memory,clocks.applications.graphics"));
-   if (observed == prior_clocks_) return;
-   if (observed != desired_clocks_) throw ToolError("GPU application clocks ownership conflict");
-   change({"-ac",prior_clocks_});
-   if (number_pair(query("clocks.applications.memory,clocks.applications.graphics"))!=prior_clocks_) throw ToolError("GPU applications clocks restore failed");
-  });
-  if (persistence_changed_) restore_one([&] {
-   const auto current=query("persistence_mode");
-   if (current == "Disabled") return;
-   if (current != "Enabled") throw ToolError("GPU persistence ownership conflict");
-   change({"-pm","0"});
-   if (query("persistence_mode")!="Disabled") throw ToolError("GPU persistence restore failed");
-  });
-  video_drivers_.release([&](unsigned i){
-   if(camera_.get()<0) return;
-   unsigned number=i?function_.stream:function_.control;
-   if(::ioctl(camera_.get(),USBDEVFS_RELEASEINTERFACE,&number)<0 && errno!=ENODEV && errno!=EINVAL)
-    errors+="release USB video interface: "+std::generic_category().message(errno)+"\n";
+  if (clocks_changed_)
+   restore_one([&] {
+    const auto observed = number_pair(query("clocks.applications.memory,clocks.applications.graphics"));
+    if (observed == prior_clocks_) return;
+    if (observed != desired_clocks_) throw ToolError("GPU application clocks ownership conflict");
+    change({"-ac", prior_clocks_});
+    if (number_pair(query("clocks.applications.memory,clocks.applications.graphics")) != prior_clocks_) throw ToolError("GPU applications clocks restore failed");
+   });
+  if (persistence_changed_)
+   restore_one([&] {
+    const auto current = query("persistence_mode");
+    if (current == "Disabled") return;
+    if (current != "Enabled") throw ToolError("GPU persistence ownership conflict");
+    change({"-pm", "0"});
+    if (query("persistence_mode") != "Disabled") throw ToolError("GPU persistence restore failed");
+   });
+  video_drivers_.release([&](unsigned i) {
+   if (camera_.get() < 0) return;
+   unsigned number = i ? function_.stream : function_.control;
+   if (::ioctl(camera_.get(), USBDEVFS_RELEASEINTERFACE, &number) < 0 && errno != ENODEV && errno != EINVAL) errors += "release USB video interface: " + std::generic_category().message(errno) + "\n";
   });
   retire_stream();
-  restore_one([&]{
-   video_drivers_.settle_old([&]{
-    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
-    for(;;) {
-     try {claim_stream(recovery_.get());break;}
-     catch(const std::system_error& e) {
-      if(e.code().value()!=EBUSY || std::chrono::steady_clock::now()>=until) throw;
+  restore_one([&] {
+   video_drivers_.settle_old([&] {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    for (;;) {
+     try {
+      claim_stream(recovery_.get());
+      break;
+     } catch (const std::system_error& e) {
+      if (e.code().value() != EBUSY || std::chrono::steady_clock::now() >= until) throw;
       // A foreign video or metadata handle can outlive the initial refusal.
       // Only a subsequent successful kernel claim authorizes a new UVC probe.
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
      }
     }
-    unsigned stream=function_.stream;
-    if(::ioctl(recovery_.get(),USBDEVFS_RELEASEINTERFACE,&stream)<0) throw std::system_error(errno,std::generic_category(),"release recovery claim on old UVC streaming interface");
+    unsigned stream = function_.stream;
+    if (::ioctl(recovery_.get(), USBDEVFS_RELEASEINTERFACE, &stream) < 0) throw std::system_error(errno, std::generic_category(), "release recovery claim on old UVC streaming interface");
    });
-   video_drivers_.restore(fs::path("/proc/self/fd")/std::to_string(usb_identity_.get()),[](const fs::path& intf){
-    sys::write_kernel_value("/sys/bus/usb/drivers/uvcvideo/bind",intf.filename().string());
-   });
-   if(recovery_.get()>=0) {
-    if(!selected_live(false)) throw ToolError("selected V4L2 source unavailable after UVC restoration");
+   video_drivers_.restore(
+    fs::path("/proc/self/fd") / std::to_string(usb_identity_.get()), [](const fs::path& intf) { sys::write_kernel_value("/sys/bus/usb/drivers/uvcvideo/bind", intf.filename().string()); });
+   if (recovery_.get() >= 0) {
+    if (!selected_live(false)) throw ToolError("selected V4L2 source unavailable after UVC restoration");
     custody_.video_binding({});
    }
    binding_record_.clear();
    recovery_.reset();
   });
-  restore_one([&]{controls.restore(Device);});
-  clocks_changed_=false; persistence_changed_=false; gpu_uuid_.clear(); gpu_.clear(); prior_clocks_.clear(); desired_clocks_.clear();
-  if (video_drivers_.pending() || recovery_.get()>=0) throw sys::CaptureRestorationError(errors);
-  usb_identity_.reset();video_identity_.reset();selected_instance_.reset();old_nodes_.clear();direct_=false;
+  restore_one([&] { controls.restore(Device); });
+  clocks_changed_ = false;
+  persistence_changed_ = false;
+  gpu_uuid_.clear();
+  gpu_.clear();
+  prior_clocks_.clear();
+  desired_clocks_.clear();
+  if (video_drivers_.pending() || recovery_.get() >= 0) throw sys::CaptureRestorationError(errors);
+  usb_identity_.reset();
+  video_identity_.reset();
+  selected_instance_.reset();
+  old_nodes_.clear();
+  direct_ = false;
   if (!errors.empty()) throw sys::CaptureRestorationError(errors);
  }
  void restore() {
   std::string failures;
-  try {release_device();} catch(const std::exception& error) {failures=error.what();}
-  try {controls.restore(Run);} catch(const std::exception& error) {failures+=std::string("\n")+error.what();}
-  if(!failures.empty()) throw sys::CaptureRestorationError(failures);
+  try {
+   release_device();
+  } catch (const std::exception& error) { failures = error.what(); }
+  try {
+   controls.restore(Run);
+  } catch (const std::exception& error) { failures += std::string("\n") + error.what(); }
+  if (!failures.empty()) throw sys::CaptureRestorationError(failures);
  }
+
 private:
  // Restoration is armed for every previously bound video interface before
  // the first disconnect, since disconnecting the VC can also unbind the VS.
  void prepare_video(const sys::CapturePlacementRequest& request, int thread, const fs::path& usb) {
-  if (read_kernel_value(usb/"idVendor")!="0fd9" || read_kernel_value(usb/"idProduct")!="009b" ||
-      request.usb.control==request.usb.stream) throw ToolError("unsupported direct video function");
+  if (read_kernel_value(usb / "idVendor") != "0fd9" || read_kernel_value(usb / "idProduct") != "009b" || request.usb.control == request.usb.stream)
+   throw ToolError("unsupported direct video function");
   FileDescriptor selected(static_cast<int>(::syscall(SYS_pidfd_getfd, thread, request.usb.selected_video_fd, 0)));
   struct stat info{};
   v4l2_capability capability{};
-  if (selected.get()<0 || ::fstat(selected.get(),&info)<0 || !S_ISCHR(info.st_mode) ||
-      ::ioctl(selected.get(),VIDIOC_QUERYCAP,&capability)<0) throw ToolError("selected V4L2 file is no longer available");
-  const auto video=fs::canonical(fs::path("/sys/dev/char")/(std::to_string(major(info.st_rdev))+":"+std::to_string(minor(info.st_rdev))));
-  const auto cfg=read_kernel_value(usb/"bConfigurationValue");
-  const std::array<unsigned,2> numbers{request.usb.control,request.usb.stream};
-  std::array<fs::path,2> interfaces;
-  for (std::size_t i=0;i<numbers.size();++i) {
-   auto intf=usb/(usb.filename().string()+":"+cfg+"."+std::to_string(numbers[i]));
-   if (fs::canonical(intf).parent_path()!=usb || read_kernel_value(intf/"bInterfaceClass")!="0e" ||
-       read_kernel_value(intf/"bInterfaceSubClass")!=(i ? "02" : "01")) throw ToolError("selected USB video interfaces are not exclusively uvcvideo");
-   interfaces[i]=intf;
+  if (selected.get() < 0 || ::fstat(selected.get(), &info) < 0 || !S_ISCHR(info.st_mode) || ::ioctl(selected.get(), VIDIOC_QUERYCAP, &capability) < 0)
+   throw ToolError("selected V4L2 file is no longer available");
+  const auto video = fs::canonical(fs::path("/sys/dev/char") / (std::to_string(major(info.st_rdev)) + ":" + std::to_string(minor(info.st_rdev))));
+  const auto cfg = read_kernel_value(usb / "bConfigurationValue");
+  const std::array<unsigned, 2> numbers{request.usb.control, request.usb.stream};
+  std::array<fs::path, 2> interfaces;
+  for (std::size_t i = 0; i < numbers.size(); ++i) {
+   auto intf = usb / (usb.filename().string() + ":" + cfg + "." + std::to_string(numbers[i]));
+   if (fs::canonical(intf).parent_path() != usb || read_kernel_value(intf / "bInterfaceClass") != "0e" || read_kernel_value(intf / "bInterfaceSubClass") != (i ? "02" : "01"))
+    throw ToolError("selected USB video interfaces are not exclusively uvcvideo");
+   interfaces[i] = intf;
   }
-  if (fs::canonical(video/"device")!=interfaces[0] && fs::canonical(video/"device")!=interfaces[1])
-   throw ToolError("selected V4L2 file and USB video function differ");
-  selected_name_=video.filename();
-  selected_instance_.reset(::open(video.c_str(),O_PATH|O_DIRECTORY|O_CLOEXEC));
-  if(selected_instance_.get()<0) throw std::system_error(errno,std::generic_category(),"pin selected V4L2 instance before takeover");
-  old_nodes_={info.st_rdev};
-  function_=request.usb;
+  if (fs::canonical(video / "device") != interfaces[0] && fs::canonical(video / "device") != interfaces[1]) throw ToolError("selected V4L2 file and USB video function differ");
+  selected_name_ = video.filename();
+  selected_instance_.reset(::open(video.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC));
+  if (selected_instance_.get() < 0) throw std::system_error(errno, std::generic_category(), "pin selected V4L2 instance before takeover");
+  old_nodes_ = {info.st_rdev};
+  function_ = request.usb;
   video_drivers_.prepare(interfaces);
-  binding_record_=usb.string()+" devnum="+read_kernel_value(usb/"devnum")+" uvcvideo "+interfaces[0].filename().string()+" "+interfaces[1].filename().string();
+  binding_record_ = usb.string() + " devnum=" + read_kernel_value(usb / "devnum") + " uvcvideo " + interfaces[0].filename().string() + " " + interfaces[1].filename().string();
   // Reserve independent metadata queues on this function before changing any
   // binding. The later plain VS claim also detects passive or raced opens.
-  for(const auto& entry:fs::directory_iterator("/sys/class/video4linux")) {
-   const auto sibling=fs::canonical(entry.path());
-   if(sibling==video) continue;
-   auto parent=fs::canonical(sibling/"device");
-   if(parent!=interfaces[0] && parent!=interfaces[1]) continue;
-   const auto path=fs::path("/dev")/entry.path().filename();
-   FileDescriptor meta(::open(path.c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC));
+  for (const auto& entry : fs::directory_iterator("/sys/class/video4linux")) {
+   const auto sibling = fs::canonical(entry.path());
+   if (sibling == video) continue;
+   auto parent = fs::canonical(sibling / "device");
+   if (parent != interfaces[0] && parent != interfaces[1]) continue;
+   const auto path = fs::path("/dev") / entry.path().filename();
+   FileDescriptor meta(::open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC));
    struct stat node{};
    v4l2_capability caps{};
-   if(meta.get()<0 || ::fstat(meta.get(),&node)<0 || !S_ISCHR(node.st_mode) ||
-      fs::canonical(fs::path("/sys/dev/char")/(std::to_string(major(node.st_rdev))+":"+std::to_string(minor(node.st_rdev))))!=sibling ||
-      ::ioctl(meta.get(),VIDIOC_QUERYCAP,&caps)<0 || !(caps.device_caps&V4L2_CAP_META_CAPTURE))
+   if (meta.get() < 0 || ::fstat(meta.get(), &node) < 0 || !S_ISCHR(node.st_mode) ||
+       fs::canonical(fs::path("/sys/dev/char") / (std::to_string(major(node.st_rdev)) + ":" + std::to_string(minor(node.st_rdev)))) != sibling || ::ioctl(meta.get(), VIDIOC_QUERYCAP, &caps) < 0 ||
+       !(caps.device_caps & V4L2_CAP_META_CAPTURE))
     throw ToolError("cannot exclusively admit selected UVC metadata node");
-   v4l2_requestbuffers buffers{.count=1,.type=V4L2_BUF_TYPE_META_CAPTURE,.memory=V4L2_MEMORY_MMAP};
-   if(::ioctl(meta.get(),VIDIOC_REQBUFS,&buffers)<0) throw std::system_error(errno,std::generic_category(),"reserve selected camera metadata queue");
+   v4l2_requestbuffers buffers{};
+   buffers.count = 1;
+   buffers.type = V4L2_BUF_TYPE_META_CAPTURE;
+   buffers.memory = V4L2_MEMORY_MMAP;
+   if (::ioctl(meta.get(), VIDIOC_REQBUFS, &buffers) < 0) throw std::system_error(errno, std::generic_category(), "reserve selected camera metadata queue");
    old_nodes_.push_back(node.st_rdev);
    old_video_.push_back(std::move(meta));
   }
@@ -496,23 +543,21 @@ private:
  }
  bool selected_live(bool original) const {
   std::error_code error;
-  const auto sys=fs::path("/sys/class/video4linux")/selected_name_;
-  const auto pinned=[](int fd){return fs::path("/proc/self/fd")/std::to_string(fd);};
-  if(original && !fs::equivalent(sys,pinned(selected_instance_.get()),error)) return false;
-  FileDescriptor fd(::open((fs::path("/dev")/selected_name_).c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC));
+  const auto sys = fs::path("/sys/class/video4linux") / selected_name_;
+  const auto pinned = [](int fd) { return fs::path("/proc/self/fd") / std::to_string(fd); };
+  if (original && !fs::equivalent(sys, pinned(selected_instance_.get()), error)) return false;
+  FileDescriptor fd(::open((fs::path("/dev") / selected_name_).c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC));
   struct stat info{};
   v4l2_capability caps{};
-  if(fd.get()<0 || ::fstat(fd.get(),&info)<0 || info.st_rdev!=old_nodes_.front() || ::ioctl(fd.get(),VIDIOC_QUERYCAP,&caps)<0 ||
-     !(caps.device_caps&V4L2_CAP_VIDEO_CAPTURE)) return false;
-  const auto number=fs::path("/sys/dev/char")/(std::to_string(major(info.st_rdev))+":"+std::to_string(minor(info.st_rdev)));
-  const auto intf=fs::canonical(sys/"device",error);
-  return !error && fs::equivalent(number,sys,error) && fs::equivalent(intf.parent_path(),pinned(usb_identity_.get()),error) &&
-         (!original || fs::equivalent(sys,pinned(selected_instance_.get()),error));
+  if (fd.get() < 0 || ::fstat(fd.get(), &info) < 0 || info.st_rdev != old_nodes_.front() || ::ioctl(fd.get(), VIDIOC_QUERYCAP, &caps) < 0 || !(caps.device_caps & V4L2_CAP_VIDEO_CAPTURE)) return false;
+  const auto number = fs::path("/sys/dev/char") / (std::to_string(major(info.st_rdev)) + ":" + std::to_string(minor(info.st_rdev)));
+  const auto intf = fs::canonical(sys / "device", error);
+  return !error && fs::equivalent(number, sys, error) && fs::equivalent(intf.parent_path(), pinned(usb_identity_.get()), error) &&
+         (!original || fs::equivalent(sys, pinned(selected_instance_.get()), error));
  }
  void claim_stream(int fd) {
-  unsigned number=function_.stream;
-  if(::ioctl(fd,USBDEVFS_CLAIMINTERFACE,&number)<0)
-   throw std::system_error(errno,std::generic_category(),"claim streaming interface released by last old UVC video/metadata owner");
+  unsigned number = function_.stream;
+  if (::ioctl(fd, USBDEVFS_CLAIMINTERFACE, &number) < 0) throw std::system_error(errno, std::generic_category(), "claim streaming interface released by last old UVC video/metadata owner");
  }
  fs::path selected_name_;
  FileDescriptor selected_instance_;
@@ -524,36 +569,38 @@ private:
  bool direct_{};
  CaptureHostControls controls;
  ProcessResult smi(std::vector<std::string> arguments) const {
-  arguments.insert(arguments.begin(),{"/usr/bin/nvidia-smi","-i",gpu_uuid_.empty()?gpu_:gpu_uuid_});
-  return tools::capture(arguments,{.timeout=std::chrono::seconds(5)});
+  arguments.insert(arguments.begin(), {"/usr/bin/nvidia-smi", "-i", gpu_uuid_.empty() ? gpu_ : gpu_uuid_});
+  RunOptions options{};
+  options.timeout = std::chrono::seconds(5);
+  return tools::capture(arguments, options);
  }
  std::string query(const std::string& fields) const {
-  const auto result=smi({"--query-gpu="+fields,"--format=csv,noheader,nounits"});
+  const auto result = smi({"--query-gpu=" + fields, "--format=csv,noheader,nounits"});
   return result.exit_code ? std::string{} : trim(result.out);
  }
- template<class Observe>
- void apply_gpu(const std::vector<std::string>& arguments,bool& owned,Observe observe,const std::string& previous,const std::string& desired) {
-  const auto result=smi(arguments);
+ template <class Observe>
+ void apply_gpu(const std::vector<std::string>& arguments, bool& owned, Observe observe, const std::string& previous, const std::string& desired) {
+  const auto result = smi(arguments);
   // NVIDIA reports unsupported operations, bad arguments and permission
   // refusals synchronously. Interrupted commands may already have applied.
-  owned=result.exit_code==0 || result.timed_out || result.signal!=0 || result.cancelled || result.exit_code==255;
-  if(result.exec_errno) owned=false;
-  if(owned) {
-   const auto current=observe();
-   if(current==previous) owned=false;
-   if(result.exit_code==0 && current!=desired) throw ToolError("capture GPU control readback failed");
+  owned = result.exit_code == 0 || result.timed_out || result.signal != 0 || result.cancelled || result.exit_code == 255;
+  if (result.exec_errno) owned = false;
+  if (owned) {
+   const auto current = observe();
+   if (current == previous) owned = false;
+   if (result.exit_code == 0 && current != desired) throw ToolError("capture GPU control readback failed");
   }
-  if(result.exit_code) throw ToolError("capture GPU control failed: "+trim(result.err+result.out));
+  if (result.exit_code) throw ToolError("capture GPU control failed: " + trim(result.err + result.out));
  }
  void change(const std::vector<std::string>& arguments) const {
-  const auto result=smi(arguments);
-  if (result.exit_code) throw ToolError("capture GPU control failed: "+trim(result.err+result.out));
+  const auto result = smi(arguments);
+  if (result.exit_code) throw ToolError("capture GPU control failed: " + trim(result.err + result.out));
  }
  sys::CaptureCorePlacement placement_;
  CaptureRun& custody_;
  std::string binding_record_;
- std::string gpu_,gpu_uuid_, prior_clocks_, desired_clocks_;
- FileDescriptor camera_,usb_identity_,video_identity_;
- bool persistence_changed_=false,clocks_changed_=false;
+ std::string gpu_, gpu_uuid_, prior_clocks_, desired_clocks_;
+ FileDescriptor camera_, usb_identity_, video_identity_;
+ bool persistence_changed_ = false, clocks_changed_ = false;
 };
 }  // namespace mmltk::tools::capture_rt

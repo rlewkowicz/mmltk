@@ -91,8 +91,8 @@ LiveVideoIngress::CameraTransfers::CameraTransfers(capture::CaptureSession& sour
   allocate_pitched(scope, handles, credit.pitch, format.bytes_per_line, rows);
  }
  common::logging::observe("live", spdlog::level::debug, [&](auto& log) {
-  log.debug(R"({{"event":"live.camera.negotiated","width":{},"height":{},"pixel_format":{},"fps_numerator":{},"fps_denominator":{},"usb_path":"{}","usb_mbps":{}}})",
-   format.width, format.height, format.pixel_format, format.cadence.negotiated.numerator, format.cadence.negotiated.denominator, format.link.usb_path, format.link.speed_mbps.value_or(0));
+  log.debug(R"({{"event":"live.camera.negotiated","width":{},"height":{},"pixel_format":{},"fps_numerator":{},"fps_denominator":{},"usb_path":"{}","usb_mbps":{}}})", format.width, format.height,
+   format.pixel_format, format.cadence.negotiated.numerator, format.cadence.negotiated.denominator, format.link.usb_path, format.link.speed_mbps.value_or(0));
   std::size_t transfer_bytes = 0;
   for (const auto& credit : std::span(credits.get(), staging_depth)) transfer_bytes += credit.pitch * rows;
   log.debug(R"({{"event":"live.camera.storage","device":{},"host_slots":{},"size_image":{},"registered_bytes":{},"transfer_depth":{},"staging_depth":{},"transfer_bytes":{}}})", cuda.device(),
@@ -113,7 +113,7 @@ LiveVideoIngress::CameraTransfers::~CameraTransfers() {
 LiveVideoIngress::LiveVideoIngress(
  CameraTransfers* camera, VisualExtent capacity, const std::uint32_t count, LivePhysicalCudaContext cuda, ScreenFrameTransfer* screen_transfer, LivePerformanceTracker* performance)
     : capacity_(capacity), cuda_(std::move(cuda)), camera_(camera), performance_(performance), slots_(count ? std::make_shared_for_overwrite<DeviceSlot[]>(count) : nullptr), slot_count_(count) {
- if (camera) notification_measurement_=performance::CaptureNotificationMeasurement::configured();
+ if (camera) notification_measurement_ = performance::CaptureNotificationMeasurement::configured();
  if (count == 0U || !cuda_.valid() || bool(camera) == bool(screen_transfer)) throw std::invalid_argument("Live ingress requires fixed slots and a CUDA owner");
  try {
   auto scope = cuda_.scope();
@@ -212,7 +212,8 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output, std::uint64_t in
  const bool direct = lease.transport() != capture::CaptureTransport::V4l2;
  if (!direct && notification_measurement_) notification_measurement_->observe(lease.capture_ns());
  common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
-  log.trace(R"({{"event":"live.camera.ingress_acquired","session":{},"frame":{},"wait_return_ns":{},"acquired_ns":{}}})", lease.identity().session, lease.sequence(), ingress_wake_ns, system::steady_clock_now_ns());
+  log.trace(R"({{"event":"live.camera.ingress_acquired","session":{},"frame":{},"wait_return_ns":{},"acquired_ns":{}}})", lease.identity().session, lease.sequence(), ingress_wake_ns,
+   system::steady_clock_now_ns());
  });
  const auto region = output.capture.sampled;
  const auto& format = camera_->format;
@@ -265,17 +266,20 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output, std::uint64_t in
   const auto copied = scope.Record(cudaMemcpy2DAsync(dst, pitch, credit.host.data() + offset, source_pitch, bytes, rows, direct ? cudaMemcpyDeviceToDevice : cudaMemcpyHostToDevice, upload));
   common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
    log.trace(R"({{"event":"{}","session":{},"frame":{},"submit_return_ns":{},"offset":{},"row_bytes":{},"rows":{},"source_pitch":{},"destination_pitch":{},"cuda_status":{}}})",
-    direct ? "live.camera.d2d_submission" : "live.camera.h2d_submission", slot->metadata.frame.session, slot->metadata.frame.sequence, system::steady_clock_now_ns(), offset, bytes, rows, source_pitch, pitch, static_cast<int>(copied));
+    direct ? "live.camera.d2d_submission" : "live.camera.h2d_submission", slot->metadata.frame.session, slot->metadata.frame.sequence, system::steady_clock_now_ns(), offset, bytes, rows, source_pitch,
+    pitch, static_cast<int>(copied));
   });
   if (copied == cudaSuccess) {
-   if(auto* window=performance::LiveMeasurement::active()) {
-    if(!direct) window->copies[performance::CopyMetric::camera_h2d].add(bytes,rows);
-    else if(auto* usb=performance::UsbCaptureMeasurement::configured()) usb->work(capture::UsbWork::DeviceCopy,system::steady_clock_now_ns(),bytes*rows);
+   if (auto* window = performance::LiveMeasurement::active()) {
+    if (!direct)
+     window->copies[performance::CopyMetric::camera_h2d].add(bytes, rows);
+    else if (auto* usb = performance::UsbCaptureMeasurement::configured())
+     usb->work(capture::UsbWork::DeviceCopy, system::steady_clock_now_ns(), bytes * rows);
    }
   }
   return copied;
  };
- cudaError_t failure = direct ? scope.Record(camera.wait_for_pixels(credit.host,upload)) : cudaSuccess;
+ cudaError_t failure = direct ? scope.Record(camera.wait_for_pixels(credit.host, upload)) : cudaSuccess;
  if (failure != cudaSuccess) {
   publish_failure(camera.return_after_h2d(std::move(credit.host)));
   retire_output(credit);
@@ -470,7 +474,8 @@ void LiveVideoIngress::complete_camera(bool finish_outputs) {
 }
 void LiveVideoIngress::publish_ready(DeviceSlot& slot, const ScreenTransferTiming* timing) noexcept {
  if (auto* window = performance::LiveMeasurement::active()) {
-  const auto occupied = std::ranges::count_if(std::span(slots_.get(), slot_count_), [](const auto& item) { return !slot_state_is(item.state, SlotState::Free) && !(slot_state_is(item.state, SlotState::Acquired) && item.published.use_count() == 1); });
+  const auto occupied = std::ranges::count_if(std::span(slots_.get(), slot_count_),
+   [](const auto& item) { return !slot_state_is(item.state, SlotState::Free) && !(slot_state_is(item.state, SlotState::Acquired) && item.published.use_count() == 1); });
   window->counters[performance::CounterMetric::ingress_occupancy_peak_at_publication].fetch_max(occupied, std::memory_order_relaxed);
  }
  std::uint64_t published_ns{};

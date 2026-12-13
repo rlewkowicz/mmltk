@@ -49,9 +49,9 @@ enum class UsbWork : std::uint8_t { Reaped, Staged, Uploaded, MappedStore, Devic
 MMLTK_REFLECT_ENUM(UsbWork)
 struct UsbFrameObservation {
  std::uint64_t first_chunk_ns{}, first_write_ns{}, last_request_ns{}, ready_ns{};
- std::uint64_t dispatched_bytes{},first_settled_ns{};
+ std::uint64_t dispatched_bytes{}, first_settled_ns{};
  bool corrupt{}, dropped{};
- std::optional<std::uint32_t> device_pts,device_scr;
+ std::optional<std::uint32_t> device_pts{}, device_scr{};
  std::uint16_t device_sof{};
  std::uint64_t first_mapped_store_begin_ns{};
 };
@@ -102,7 +102,8 @@ private:
 class FilledCaptureSlotLeaseAuthority final {
 public:
  [[nodiscard]] static FilledCaptureSlotLease Create(CaptureSessionIdentity identity, std::uint32_t slot, std::uint64_t sequence, const std::uint8_t* data, std::size_t bytes, std::size_t stride_bytes,
-  std::uint32_t pixel_format, CaptureRegion region, std::uint64_t capture_ns, bool short_frame, std::uint64_t produced_ns = 0, SourceArrival arrival = {}, CaptureTransport transport = CaptureTransport::V4l2) noexcept;
+  std::uint32_t pixel_format, CaptureRegion region, std::uint64_t capture_ns, bool short_frame, std::uint64_t produced_ns = 0, SourceArrival arrival = {},
+  CaptureTransport transport = CaptureTransport::V4l2) noexcept;
  static void Consume(FilledCaptureSlotLease& lease) noexcept;
 };
 struct CaptureStats {

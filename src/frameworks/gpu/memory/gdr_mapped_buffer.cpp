@@ -250,11 +250,10 @@ bool GdrMappedBuffer::try_writers(std::span<const WriteRange> ranges, std::span<
  std::unique_lock lock(storage_->mutex, std::try_to_lock);
  if (!lock || storage_->readers || storage_->writers) return false;
  auto& p = *storage_->physical;
- if(p.dmabuf) throw GdrTransportUnavailable("disjoint writers require a GDR driver mapping");
+ if (p.dmabuf) throw GdrTransportUnavailable("disjoint writers require a GDR driver mapping");
  std::size_t end = 0;
  for (const auto range : ranges) {
-  if (range.offset < end || range.offset > p.capacity || range.bytes > p.capacity - range.offset)
-   throw std::out_of_range("GDR writer intervals overlap or exceed capacity");
+  if (range.offset < end || range.offset > p.capacity || range.bytes > p.capacity - range.offset) throw std::out_of_range("GDR writer intervals overlap or exceed capacity");
   end = range.offset + range.bytes;
  }
  if (p.unrecorded) return false;
@@ -287,7 +286,10 @@ GdrMappedBuffer::WriteLease& GdrMappedBuffer::WriteLease::operator=(WriteLease&&
 }
 void GdrMappedBuffer::WriteLease::reset() noexcept {
  if (!storage_) return;
- { std::lock_guard lock(storage_->mutex); --storage_->writers; }
+ {
+  std::lock_guard lock(storage_->mutex);
+  --storage_->writers;
+ }
  storage_.reset();
 }
 void GdrMappedBuffer::WriteLease::write(std::size_t offset, std::span<const std::byte> bytes) const {

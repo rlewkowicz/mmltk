@@ -297,8 +297,8 @@ bool LiveAlgorithm::Capture(frameworks::gpu::SystemImageRuntime& runtime, framew
  frameworks::gpu::ImagePlaneView transparent{};
  try {
   runtime.PublishRetained(candidate, output.extent.width, output.extent.height, [&](auto target, auto semantic, auto stream) {
-   const bool already_transparent = previous.valid() && previous.allocation == semantic.allocation && previous.descriptor.width >= semantic.descriptor.width &&
-                                    previous.descriptor.height >= semantic.descriptor.height;
+   const bool already_transparent =
+    previous.valid() && previous.allocation == semantic.allocation && previous.descriptor.width >= semantic.descriptor.width && previous.descriptor.height >= semantic.descriptor.height;
    captured = EnqueueCapture(target, semantic, stream, read, analysis, stop, already_transparent);
    if (captured && read && read.view().semantic_transparent) transparent = semantic;
    if (captured && !output.capture.preview) {
@@ -1443,7 +1443,8 @@ private:
       if (pin) SetHeldFacts(*next, *publication, !held, model_changed ? latest_model.catalog : catalog_, catalog_revision, view_sequence);
       AdvanceRevision(*next, true);
       frame_change_ = LiveChanged{*next};
-     } else frame_change_.reset();
+     } else
+      frame_change_.reset();
      frame_output_ = next ? next->output() : observed;
      auto& event_performance = frame_output_.performance;
      publish_frame = [this, ready = std::move(ready)]() mutable {
@@ -1455,7 +1456,8 @@ private:
        frame_change_->snapshot.performance = frame_output_.performance;
        Publish(std::move(*frame_change_));
        frame_change_.reset();
-      } else PublishTelemetry(frame_output_);
+      } else
+       PublishTelemetry(frame_output_);
      };
      // Publication is now fully prepared. Move its pixels, logical state and selection together.
      static_assert(std::is_nothrow_move_assignable_v<LiveSnapshot> && std::is_nothrow_move_constructible_v<CropPreview>);
@@ -1477,8 +1479,7 @@ private:
       preview_.reset();
       publication->pixels = std::move(pixels);
       committed_ = std::move(publication);
-      const bool observe_held = selected && live::performance::AnalysisMeasurement::configured() &&
-                                state_.admitted_model && state_.admitted_model->generation == output->model_generation;
+      const bool observe_held = selected && live::performance::AnalysisMeasurement::configured() && state_.admitted_model && state_.admitted_model->generation == output->model_generation;
       const auto* completion = !selected || observe_held ? ProducerCompletion(*committed_, facts) : nullptr;
       if (completion) {
        const auto source_sequence = completion->capture_frame().sequence;
@@ -2056,7 +2057,10 @@ VisualSourceObservation LiveSystem::ObserveSource() const {
 // CLEANUP-IGNORE: Live forwards its sealed source API to its own owner and the existing shared renderer.
 std::optional<LiveImageMetadata> LiveSystem::ImageSnapshot(const VisualFrame& frame) const {
  std::optional<LiveImageMetadata> result;
- static_cast<void>(VisitImageMetadata(frame, [&](const LiveImageMetadata& metadata) { result.emplace(metadata); return true; }));
+ static_cast<void>(VisitImageMetadata(frame, [&](const LiveImageMetadata& metadata) {
+  result.emplace(metadata);
+  return true;
+ }));
  return result;
 }
 bool LiveSystem::VisitImageMetadata(const VisualFrame& frame, const std::function_ref<bool(const LiveImageMetadata&)> visit) const {

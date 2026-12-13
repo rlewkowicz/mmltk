@@ -1162,7 +1162,11 @@ mod tests {
         let opacity = Action::Editor(image_assist::Message::Edit(image_assist::Change::Opacity(
             0.35,
         )));
-        assert!(editor.update(&model, &authored, Some(l.id.value), opacity).is_none());
+        assert!(
+            editor
+                .update(&model, &authored, Some(l.id.value), opacity)
+                .is_none()
+        );
         assert_eq!(editor.debounce.pending(), Some((1, 100)));
         assert!(!editor.debounce.expire(0));
         assert!(editor.debounce.pending().is_some());
@@ -1182,12 +1186,18 @@ mod tests {
         ));
         assert_eq!(editor.preview.as_ref().unwrap().view, LiveAssistView::Edges);
         editor.reset();
-        assert!(editor.update(
-            &model,
-            &authored,
-            Some(l.id.value),
-            Action::Editor(image_assist::Message::Edit(image_assist::Change::Opacity(0.7))),
-        ).is_none());
+        assert!(
+            editor
+                .update(
+                    &model,
+                    &authored,
+                    Some(l.id.value),
+                    Action::Editor(image_assist::Message::Edit(image_assist::Change::Opacity(
+                        0.7
+                    ))),
+                )
+                .is_none()
+        );
         assert_eq!(editor.debounce.pending(), Some((2, 100)));
         assert!(!editor.debounce.expire(1));
         assert!(editor.debounce.expire(2));

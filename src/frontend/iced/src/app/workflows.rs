@@ -1978,7 +1978,10 @@ mod tests {
             state.capture.mode = LiveCaptureMode::Processing;
             let previous = if origin == FeatureId::Predict {
                 let predict = app.model.predict_snapshot.as_mut().unwrap();
-                let mut image = PredictImageMetadata::fixture(predict, visual_frame(PresentationSourceKind::Predict, 10));
+                let mut image = PredictImageMetadata::fixture(
+                    predict,
+                    visual_frame(PresentationSourceKind::Predict, 10),
+                );
                 image.contentidentity = 73;
                 product_surface(
                     &image.frame,
@@ -2084,7 +2087,9 @@ mod tests {
                         input: input.frame.clone(),
                         preparedextent: input.frame.extent.clone(),
                         preparedcontent: input.frame.content.clone(),
-                        scene: crate::generated::fixture_upscaleimagemetadata().unwrap().scene,
+                        scene: crate::generated::fixture_upscaleimagemetadata()
+                            .unwrap()
+                            .scene,
                     };
                     let display = product_surface(
                         &output,
@@ -2674,7 +2679,7 @@ mod tests {
         crate::presentation_surface::reset_test_releases();
         let (mut app, mut old_capture) = start_app();
         app.rebase_page(FeatureId::Live);
-        let mut state = screen_editing();
+        let state = screen_editing();
         let preview = live_image(&state, 6, true);
 
         receive_live_state(&mut app, &state);
@@ -3650,7 +3655,10 @@ mod tests {
         let EditSchedule::Debounce(generation) = schedule else {
             panic!("expected pending training edit");
         };
-        assert_eq!(app.settings.state().debounce.pending(), Some((generation, 450)));
+        assert_eq!(
+            app.settings.state().debounce.pending(),
+            Some((generation, 450))
+        );
         let mut saved = app.model.settings_snapshot.clone().unwrap();
         saved.revision += 1;
         saved.settingsstate = app.settings.draft().unwrap().clone();

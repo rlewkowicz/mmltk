@@ -91,7 +91,9 @@ struct ApplicationSettingsDefaultFact final {
  std::uint64_t stable_id = 0U;
 };
 template <class T, class = void>
-struct ApplicationLogicalResult { using type = T; };
+struct ApplicationLogicalResult {
+ using type = T;
+};
 template <class T>
 struct ApplicationLogicalResult<T, std::void_t<typename T::control_type>> {
  using type = typename T::control_type;

@@ -13,10 +13,10 @@ __global__ void pack(const float* probabilities, std::int64_t* keys, std::int64_
  const auto ordinal = static_cast<std::uint32_t>(index) % width;
  keys[index] = static_cast<std::int64_t>((std::uint64_t{high} << 32U) | ~ordinal);
 }
-}
+}  // namespace
 void pack_selection_keys(const float* probabilities, std::int64_t* keys, std::int64_t elements, std::uint32_t row_width, cudaStream_t stream) {
  constexpr int threads = 256;
  pack<<<static_cast<unsigned>((elements + threads - 1) / threads), threads, 0, stream>>>(probabilities, keys, elements, row_width);
  C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
-}
+}  // namespace mmltk::backend::models::rfdetr::detail

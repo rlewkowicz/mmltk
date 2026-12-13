@@ -7,11 +7,9 @@ module;
 export module mmltk.tools.diagnose_usb;
 import std;
 import mmltk.tools.cpp_support;
-
 namespace {
 namespace fs = std::filesystem;
 const fs::path sys{"/host-sys"};
-
 std::string read(const fs::path& path) {
  std::ifstream input(path);
  std::array<char, 512> bytes{};
@@ -81,8 +79,7 @@ void capabilities(const fs::path& path) {
      const auto direction = (attribute >> 7) & 1;
      maximum[direction] = std::max(maximum[direction], ((attribute >> 16) & 255) * units[(attribute >> 4) & 3]);
     }
-    std::cout << "  BOS maximum advertised rate per lane: RX " << maximum[0] << ", TX " << maximum[1]
-              << " Mb/s (not a per-outlet or aggregate-lane rating)\n";
+    std::cout << "  BOS maximum advertised rate per lane: RX " << maximum[0] << ", TX " << maximum[1] << " Mb/s (not a per-outlet or aggregate-lane rating)\n";
     found = true;
    }
   }
@@ -93,24 +90,19 @@ void capabilities(const fs::path& path) {
 void port_details(const fs::path& port) {
  const auto peer = resolved(port / "peer");
  const auto connected = resolved(port / "device");
- std::cout << "    " << port.filename().string() << "  type=" << shown(read(port / "connect_type"))
-           << "  peer=" << (peer.empty() ? "none reported" : peer.filename().string())
+ std::cout << "    " << port.filename().string() << "  type=" << shown(read(port / "connect_type")) << "  peer=" << (peer.empty() ? "none reported" : peer.filename().string())
            << "  outlet max=not exposed\n";
- if (!connected.empty())
-  std::cout << "      connected: " << connected.filename().string() << "  " << shown(read(connected / "product"))
-            << "  " << shown(read(connected / "speed")) << " Mb/s\n";
+ if (!connected.empty()) std::cout << "      connected: " << connected.filename().string() << "  " << shown(read(connected / "product")) << "  " << shown(read(connected / "speed")) << " Mb/s\n";
  const auto disabled = read(port / "disable");
  const auto state = read(port / "state");
  const auto location = read(port / "location");
  const auto connector = resolved(port / "connector");
  if (!disabled.empty() || !state.empty() || !location.empty() || !connector.empty())
-  std::cout << "      disabled=" << shown(disabled) << " state=" << shown(state) << " firmware location=" << shown(location)
-            << " connector=" << shown(connector.filename().string()) << '\n';
+  std::cout << "      disabled=" << shown(disabled) << " state=" << shown(state) << " firmware location=" << shown(location) << " connector=" << shown(connector.filename().string()) << '\n';
 }
 void hub_ports(const std::string& id, const fs::path& path) {
  std::cout << "\n  Hub " << id << "  " << shown(read(path / "product")) << "  ports=" << shown(read(path / "maxchild")) << '\n'
-           << (id.starts_with("usb") ? "  Root bus reported maximum: " : "  Current hub uplink: ")
-           << shown(read(path / "speed")) << " Mb/s\n";
+           << (id.starts_with("usb") ? "  Root bus reported maximum: " : "  Current hub uplink: ") << shown(read(path / "speed")) << " Mb/s\n";
  capabilities(path);
  std::size_t count = 0;
  for (const auto& interface : entries(path)) {
@@ -141,15 +133,13 @@ void controller_ownership(const fs::path& controller, const std::map<std::string
  }
  std::cout << "  Controller IOMMU group: " << shown(group.filename().string()) << '\n';
  if (!group.empty()) {
-  for (const auto& member : entries(group / "devices"))
-   std::cout << "    " << member.filename().string() << " class=" << shown(read(member / "class")) << " driver=" << shown(driver(member)) << '\n';
+  for (const auto& member : entries(group / "devices")) std::cout << "    " << member.filename().string() << " class=" << shown(read(member / "class")) << " driver=" << shown(driver(member)) << '\n';
  }
  std::cout << "  USB devices sharing this PCI controller (including companion root buses):\n";
  const auto prefix = controller.string() + '/';
  for (const auto& [id, device] : devices) {
   if (!resolved(device.path).string().starts_with(prefix)) continue;
-  std::cout << "    " << id << "  " << shown(read(device.path / "product")) << "  [" << shown(read(device.path / "idVendor")) << ':'
-            << shown(read(device.path / "idProduct")) << "]\n";
+  std::cout << "    " << id << "  " << shown(read(device.path / "product")) << "  [" << shown(read(device.path / "idVendor")) << ':' << shown(read(device.path / "idProduct")) << "]\n";
  }
  std::cout << "  VFIO would take this controller and all its USB ports from Linux; group visibility alone does not establish safe takeover.\n";
 }
@@ -164,8 +154,8 @@ std::string fourcc(std::uint32_t value) {
 void video_interfaces(const fs::path& path) {
  for (const auto& interface : entries(path)) {
   if (read(interface / "bInterfaceClass") != "0e") continue;
-  std::cout << "  Video interface " << interface.filename().string() << " subclass=" << shown(read(interface / "bInterfaceSubClass"))
-            << " alternate=" << shown(read(interface / "bAlternateSetting")) << '\n';
+  std::cout << "  Video interface " << interface.filename().string() << " subclass=" << shown(read(interface / "bInterfaceSubClass")) << " alternate=" << shown(read(interface / "bAlternateSetting"))
+            << '\n';
   for (const auto& endpoint : entries(interface)) {
    if (!endpoint.filename().string().starts_with("ep_")) continue;
    std::cout << "    " << endpoint.filename().string() << " " << shown(read(endpoint / "direction")) << " " << shown(read(endpoint / "type"))
@@ -184,27 +174,27 @@ void video_state(const std::string& node) {
  v4l2_format format{};
  format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
  if (::ioctl(fd, VIDIOC_G_FMT, &format) == 0) {
-  std::cout << "  " << node << " current capture: " << fourcc(format.fmt.pix.pixelformat) << "  " << format.fmt.pix.width << 'x' << format.fmt.pix.height
-            << " stride=" << format.fmt.pix.bytesperline << " bytes=" << format.fmt.pix.sizeimage << '\n';
+  std::cout << "  " << node << " current capture: " << fourcc(format.fmt.pix.pixelformat) << "  " << format.fmt.pix.width << 'x' << format.fmt.pix.height << " stride=" << format.fmt.pix.bytesperline
+            << " bytes=" << format.fmt.pix.sizeimage << '\n';
   v4l2_streamparm parameters{};
   parameters.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
   if (::ioctl(fd, VIDIOC_G_PARM, &parameters) == 0 && parameters.parm.capture.timeperframe.numerator && parameters.parm.capture.timeperframe.denominator) {
    const auto rate = parameters.parm.capture.timeperframe;
-   std::cout << "    Negotiated capture delivery: " << rate.denominator << '/' << rate.numerator << " FPS ("
-             << static_cast<double>(rate.denominator) / rate.numerator << " FPS, " << 1000.0 * rate.numerator / rate.denominator << " ms)\n";
-  } else std::cout << "    Negotiated capture delivery rate: unavailable\n";
+   std::cout << "    Negotiated capture delivery: " << rate.denominator << '/' << rate.numerator << " FPS (" << static_cast<double>(rate.denominator) / rate.numerator << " FPS, "
+             << 1000.0 * rate.numerator / rate.denominator << " ms)\n";
+  } else
+   std::cout << "    Negotiated capture delivery rate: unavailable\n";
   v4l2_dv_timings timing{};
   if (::ioctl(fd, VIDIOC_QUERY_DV_TIMINGS, &timing) < 0) {
    std::cout << "    Input signal timing: unavailable (" << std::generic_category().message(errno) << ")\n";
   } else if (timing.type == V4L2_DV_BT_656_1120) {
    const auto& bt = timing.bt;
-   std::cout << "    Input signal: " << bt.width << 'x' << bt.height << (bt.interlaced ? " interlaced" : " progressive")
-             << " pixel clock=" << bt.pixelclock << " Hz\n";
+   std::cout << "    Input signal: " << bt.width << 'x' << bt.height << (bt.interlaced ? " interlaced" : " progressive") << " pixel clock=" << bt.pixelclock << " Hz\n";
    const double columns = static_cast<double>(bt.width) + bt.hfrontporch + bt.hsync + bt.hbackporch;
    const double rows = static_cast<double>(bt.height) + bt.vfrontporch + bt.vsync + bt.vbackporch;
-   if (!bt.interlaced && columns > 0 && rows > 0 && bt.pixelclock > 0)
-    std::cout << "    Input signal refresh: " << static_cast<double>(bt.pixelclock) / (columns * rows) << " Hz\n";
-  } else std::cout << "    Input signal timing: unrecognized type " << timing.type << '\n';
+   if (!bt.interlaced && columns > 0 && rows > 0 && bt.pixelclock > 0) std::cout << "    Input signal refresh: " << static_cast<double>(bt.pixelclock) / (columns * rows) << " Hz\n";
+  } else
+   std::cout << "    Input signal timing: unrecognized type " << timing.type << '\n';
   std::cout << "    Capture delivery and input signal refresh do not establish distinct console-rendered frames.\n";
  } else {
   const auto capture_error = errno;
@@ -212,25 +202,28 @@ void video_state(const std::string& node) {
   format.type = V4L2_BUF_TYPE_META_CAPTURE;
   if (::ioctl(fd, VIDIOC_G_FMT, &format) == 0)
    std::cout << "  " << node << " metadata: " << fourcc(format.fmt.meta.dataformat) << " buffer bytes=" << format.fmt.meta.buffersize << " (not streamed)\n";
-  else std::cout << "  " << node << " current capture format: unavailable (" << std::generic_category().message(capture_error) << ")\n";
+  else
+   std::cout << "  " << node << " current capture format: unavailable (" << std::generic_category().message(capture_error) << ")\n";
  }
 }
 void describe(const std::string& id, const Device& device, const std::map<std::string, Device>& devices) {
  const auto& path = device.path;
  const auto rate = speed(path);
- std::cout << "\n" << id << "  " << shown(read(path / "manufacturer")) << " / " << shown(read(path / "product"))
-           << "  [" << shown(read(path / "idVendor")) << ':' << shown(read(path / "idProduct")) << "]\n"
+ std::cout << "\n"
+           << id << "  " << shown(read(path / "manufacturer")) << " / " << shown(read(path / "product")) << "  [" << shown(read(path / "idVendor")) << ':' << shown(read(path / "idProduct")) << "]\n"
            << "  Negotiated link: " << shown(read(path / "speed")) << " Mb/s";
- if (rate >= 10000) std::cout << "  PASS: at least 10 Gbps";
- else if (rate > 0) std::cout << "  BELOW 10 Gbps";
+ if (rate >= 10000)
+  std::cout << "  PASS: at least 10 Gbps";
+ else if (rate > 0)
+  std::cout << "  BELOW 10 Gbps";
  std::cout << "\n  USB descriptor revision: " << shown(read(path / "version")) << " (not a maximum-speed guarantee)\n  Video nodes:";
  for (const auto& video : device.video) std::cout << ' ' << video;
  if (device.video.empty()) std::cout << " none";
  std::cout << "\n  Interface drivers:";
  for (const auto& name : device.drivers) std::cout << ' ' << name;
  if (device.drivers.empty()) std::cout << " none observed";
- std::cout << "\n  Authorized: " << shown(read(path / "authorized")) << "; power control: " << shown(read(path / "power/control"))
-           << "; runtime state: " << shown(read(path / "power/runtime_status")) << '\n';
+ std::cout << "\n  Authorized: " << shown(read(path / "authorized")) << "; power control: " << shown(read(path / "power/control")) << "; runtime state: " << shown(read(path / "power/runtime_status"))
+           << '\n';
  const auto port = resolved(path / "port");
  if (!port.empty()) {
   std::cout << "  Attached port:\n";
@@ -253,22 +246,23 @@ void describe(const std::string& id, const Device& device, const std::map<std::s
   }
  }
  if (!controller.empty()) {
-  std::cout << "  Host controller: " << controller.filename().string() << " driver=" << shown(driver(controller))
-            << " enable=" << shown(read(controller / "enable")) << '\n';
+  std::cout << "  Host controller: " << controller.filename().string() << " driver=" << shown(driver(controller)) << " enable=" << shown(read(controller / "enable")) << '\n';
   const auto pci_rate = read(controller / "current_link_speed");
   if (!pci_rate.empty()) std::cout << "  Controller PCIe uplink: " << pci_rate << " x" << shown(read(controller / "current_link_width")) << " (separate from USB link)\n";
   controller_ownership(controller, devices);
- } else std::cout << "  Host controller: unavailable\n";
+ } else
+  std::cout << "  Host controller: unavailable\n";
  if (read(path / "authorized") == "0") std::cout << "  CHECK: Linux has not authorized this device.\n";
  if (device.capture && !device.video_driver) std::cout << "  CHECK: USB video interface has no bound video driver; an audio driver alone does not provide video.\n";
  if (rate > 0 && rate < 10000) {
-  if (slow_hub) std::cout << "  CHECK: an upstream hub/root is below 10 Gbps; this current route does not establish a 10 Gbps path.\n";
-  else std::cout << "  CHECK: no slower upstream link observed. Card capability, cable, adapter, physical port or negotiation can still limit this link.\n";
+  if (slow_hub)
+   std::cout << "  CHECK: an upstream hub/root is below 10 Gbps; this current route does not establish a 10 Gbps path.\n";
+  else
+   std::cout << "  CHECK: no slower upstream link observed. Card capability, cable, adapter, physical port or negotiation can still limit this link.\n";
   if (rate <= 480) std::cout << "  USB 2 connection: check the cable's SuperSpeed wiring and avoid USB 2 hubs/adapters.\n";
  }
 }
 }  // namespace
-
 export int mmltk_tool_diagnose_usb(int argc, char** argv) {
  try {
   bool all = false;
@@ -288,11 +282,16 @@ export int mmltk_tool_diagnose_usb(int argc, char** argv) {
                  "No stream, reset, BIOS write, throughput benchmark or GUI restart.\n";
     return 0;
    }
-   if (arg == "--all") all = true;
-   else if (arg == "--ports") ports = true;
-   else if (arg == "--video") video = true;
-   else if (arg == "--device" && i + 1 < argc) selected = argv[++i];
-   else throw std::runtime_error("unknown or incomplete option: " + arg);
+   if (arg == "--all")
+    all = true;
+   else if (arg == "--ports")
+    ports = true;
+   else if (arg == "--video")
+    video = true;
+   else if (arg == "--device" && i + 1 < argc)
+    selected = argv[++i];
+   else
+    throw std::runtime_error("unknown or incomplete option: " + arg);
   }
   const auto usb_entries = entries(sys / "bus/usb/devices");
   if (usb_entries.empty()) throw std::runtime_error("USB sysfs unavailable or no USB devices enumerated");
@@ -325,25 +324,23 @@ export int mmltk_tool_diagnose_usb(int argc, char** argv) {
   }
   std::cout << "USB link diagnostic — target 10000 Mb/s (10 Gbps)\n"
                "USB 3.2 branding alone does not guarantee 10 Gbps. Values below are negotiated links, not video throughput.\n"
-            << "Board: " << shown(read(sys / "class/dmi/id/board_vendor")) << " / " << shown(read(sys / "class/dmi/id/board_name"))
-            << "\nBIOS: " << shown(read(sys / "class/dmi/id/bios_vendor")) << " / " << shown(read(sys / "class/dmi/id/bios_version")) << " / "
-            << shown(read(sys / "class/dmi/id/bios_date"))
-            << "\nKernel PREEMPT_RT marker: " << shown(read(sys / "kernel/realtime")) << " (1 means enabled; unavailable is not a negative result)"
-            << "\nKernel isolated CPUs: " << shown(read(sys / "devices/system/cpu/isolated"))
-            << "; nohz_full CPUs: " << shown(read(sys / "devices/system/cpu/nohz_full"))
+            << "Board: " << shown(read(sys / "class/dmi/id/board_vendor")) << " / " << shown(read(sys / "class/dmi/id/board_name")) << "\nBIOS: " << shown(read(sys / "class/dmi/id/bios_vendor"))
+            << " / " << shown(read(sys / "class/dmi/id/bios_version")) << " / " << shown(read(sys / "class/dmi/id/bios_date")) << "\nKernel PREEMPT_RT marker: " << shown(read(sys / "kernel/realtime"))
+            << " (1 means enabled; unavailable is not a negative result)"
+            << "\nKernel isolated CPUs: " << shown(read(sys / "devices/system/cpu/isolated")) << "; nohz_full CPUs: " << shown(read(sys / "devices/system/cpu/nohz_full"))
             << "\nThese markers do not verify worker affinity, scheduling policy, cpusets or IRQ placement."
             << "\nUSB root buses (controller capability, not proof of an individual port/cable):\n";
   for (const auto& [id, device] : devices)
    if (id.starts_with("usb")) std::cout << "  " << id << "  " << shown(read(device.path / "product")) << "  " << shown(read(device.path / "speed")) << " Mb/s\n";
   if (video) {
-   std::cout << "Kernel release: " << shown(read("/proc/sys/kernel/osrelease"))
-             << " RT runtime/period (us): " << shown(read("/proc/sys/kernel/sched_rt_runtime_us")) << "/" << shown(read("/proc/sys/kernel/sched_rt_period_us")) << '\n';
+   std::cout << "Kernel release: " << shown(read("/proc/sys/kernel/osrelease")) << " RT runtime/period (us): " << shown(read("/proc/sys/kernel/sched_rt_runtime_us")) << "/"
+             << shown(read("/proc/sys/kernel/sched_rt_period_us")) << '\n';
    for (const auto& cpu : entries(sys / "devices/system/cpu")) {
     const auto label = cpu.filename().string();
     if (label.size() < 4 || !label.starts_with("cpu") || label.find_first_not_of("0123456789", 3) != std::string::npos) continue;
     const auto topo = cpu / "topology";
-    std::cout << "  " << label << " package=" << shown(read(topo / "physical_package_id")) << " core=" << shown(read(topo / "core_id"))
-              << " siblings=" << shown(read(topo / "thread_siblings_list")) << " governor=" << shown(read(cpu / "cpufreq/scaling_governor")) << '\n';
+    std::cout << "  " << label << " package=" << shown(read(topo / "physical_package_id")) << " core=" << shown(read(topo / "core_id")) << " siblings=" << shown(read(topo / "thread_siblings_list"))
+              << " governor=" << shown(read(cpu / "cpufreq/scaling_governor")) << '\n';
    }
    std::cout << "Performance-core CPU mask: " << shown(read(sys / "bus/event_source/devices/cpu_core/cpus")) << '\n';
   }

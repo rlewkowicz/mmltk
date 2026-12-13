@@ -9,6 +9,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <fcntl.h>
+#include <nlohmann/json.hpp>
 #include <poll.h>
 #include <pwd.h>
 #include <sys/file.h>
@@ -33,8 +34,8 @@ namespace support = mmltk::tools;
 namespace commands = mmltk::container_commands;
 namespace native = mmltk::tools::command;
 namespace package = mmltk::tools::runtime_package;
-using native::Command;
 using mmltk::backend::media::capture::CaptureTransport;
+using native::Command;
 namespace reflection = mmltk::frameworks::reflection;
 namespace wayland = mmltk::acceptance::wayland;
 using Args = std::vector<std::string>;
@@ -319,9 +320,11 @@ class Wrapper {
  std::optional<CaptureTransport> capture_usb;
  std::string capture_node = "-1", local_capture_run;
  unsigned capture_launch_sequence{};
- struct ContainerInstance {std::string id, capture_run;};
+ struct ContainerInstance {
+  std::string id, capture_run;
+ };
  ContainerInstance runtime_instance;
- static constexpr const char* instance_format="{{.ID}} {{.Label \"com.mmltk.capture-run\"}}";
+ static constexpr const char* instance_format = "{{.ID}} {{.Label \"com.mmltk.capture-run\"}}";
  bool gui = false, build = false, build_gui = false, protocol = false, bindings = false, export_shiftlut = false, update_gui = false, update_firefox = false;
  bool build_tools = false, tidy_tools = false;
  bool tidy = false, third_party = false, prepare_gui = false, test = false, declaration = false, cleanup_report = false, diagnose_io = false, diagnose_nvidia = false, diagnose_gpu = false;
@@ -609,15 +612,17 @@ class Wrapper {
   owners.insert(owners.end(), build_children.begin(), build_children.end());
   for (const auto& owner : owners) {
    if (owner.start.empty() || (owner.pid == wrapper_pid && active_container_names.empty())) continue;
-   Args args{"docker", "ps", "-a", "--no-trunc", "--format",instance_format, "--filter", "label=com.mmltk.owner-pid=" + std::to_string(owner.pid), "--filter", "label=com.mmltk.owner-start=" + owner.start};
+   Args args{
+    "docker", "ps", "-a", "--no-trunc", "--format", instance_format, "--filter", "label=com.mmltk.owner-pid=" + std::to_string(owner.pid), "--filter", "label=com.mmltk.owner-start=" + owner.start
+   };
    if (owner.pid == wrapper_pid)
     for (const auto& name : active_container_names) append(args, {"--filter", "name=^/" + name + "$"});
    const auto ids = run(timeout(args, 5, false), {.capture = true, .stderr_quiet = true});
    for (const auto& line : support::lines(ids.out)) {
-    const auto fields=words(line);
-    if(fields.empty()) continue;
-    if(fields.size()>1) settle_capture(fields[1]);
-    run(timeout({"docker","rm","-f",fields[0]},5,false),{.quiet=true});
+    const auto fields = words(line);
+    if (fields.empty()) continue;
+    if (fields.size() > 1) settle_capture(fields[1]);
+    run(timeout({"docker", "rm", "-f", fields[0]}, 5, false), {.quiet = true});
    }
   }
   for (const auto& child : build_children) { reap(child.pid); }
@@ -804,14 +809,15 @@ class Wrapper {
   Args registrations;
   std::map<pid_t, std::string> owners;
   for (const auto& old_mode : modes) {
-   auto result = capture(timeout({"docker", "ps", "-a", "--no-trunc", "--filter", "label=com.mmltk.wrapper=1", "--filter", "label=com.mmltk.repo=" + repo, "--filter", "label=com.mmltk.mode=" + old_mode, "--format",
-                                  "{{.ID}} {{.Label \"com.mmltk.owner-pid\"}} {{.Label \"com.mmltk.owner-start\"}} {{.Label \"com.mmltk.capture-run\"}}"},
-    15));
+   auto result =
+    capture(timeout({"docker", "ps", "-a", "--no-trunc", "--filter", "label=com.mmltk.wrapper=1", "--filter", "label=com.mmltk.repo=" + repo, "--filter", "label=com.mmltk.mode=" + old_mode,
+                     "--format", "{{.ID}} {{.Label \"com.mmltk.owner-pid\"}} {{.Label \"com.mmltk.owner-start\"}} {{.Label \"com.mmltk.capture-run\"}}"},
+     15));
    require(!result.status, "could not enumerate previous " + kind + " containers");
    for (const auto& line : support::lines(result.out)) {
     const auto fields = words(line);
     if (fields.empty() || (fields.size() > 1 && fields[1] == std::to_string(wrapper_pid))) continue;
-    containers.push_back({fields[0],fields.size()>3?fields[3]:""});
+    containers.push_back({fields[0], fields.size() > 3 ? fields[3] : ""});
     if (fields.size() >= 3 && matches(fields[1], "[1-9][0-9]*") && matches(fields[2], "[0-9]+")) owners[static_cast<pid_t>(std::stol(fields[1]))] = fields[2];
    }
   }
@@ -823,9 +829,9 @@ class Wrapper {
     if (!entry.is_regular_file() || !starts(name, kind + "-run-") || !name.ends_with(".owner")) continue;
     registrations.push_back(entry.path().string());
     const auto fields = words(read_optional(entry.path().string()));
-    if (fields.size()>=2 && matches(fields[0],"[1-9][0-9]*") && matches(fields[1],"[0-9]+") && fields[0]!=std::to_string(wrapper_pid)) {
-     owners[static_cast<pid_t>(std::stol(fields[0]))]=fields[1];
-     if(fields.size()==3 && fields[2].starts_with("capture-"+fields[0]+"-"+fields[1]+"-")) pending_runs.push_back(fields[2]);
+    if (fields.size() >= 2 && matches(fields[0], "[1-9][0-9]*") && matches(fields[1], "[0-9]+") && fields[0] != std::to_string(wrapper_pid)) {
+     owners[static_cast<pid_t>(std::stol(fields[0]))] = fields[1];
+     if (fields.size() == 3 && fields[2].starts_with("capture-" + fields[0] + "-" + fields[1] + "-")) pending_runs.push_back(fields[2]);
     }
    }
   if (kind == "runtime")
@@ -838,11 +844,14 @@ class Wrapper {
     if (kind == "test" || !quiet_gui) log("stopping previous " + kind + " run pid=" + std::to_string(pid));
     kill(pid, SIGTERM);
    }
-  for(const auto& token:pending_runs) settle_capture(token);
+  for (const auto& token : pending_runs) settle_capture(token);
   if (kind == "runtime")
    for (const auto& [pid, expected] : owners)
     if (start_ticks(pid) == expected) wait_pid(pid, 15000);
-  for (const auto& instance : containers) { settle_capture(instance.capture_run); run(timeout({"docker", "stop", "--time", "22", instance.id}, 25), {.quiet = true}); }
+  for (const auto& instance : containers) {
+   settle_capture(instance.capture_run);
+   run(timeout({"docker", "stop", "--time", "22", instance.id}, 25), {.quiet = true});
+  }
   for (const auto& [pid, expected] : owners)
    if (start_ticks(pid) == expected && !wait_pid(pid, 5000)) {
     if (kind == "test" || !quiet_gui) log("forcing previous " + kind + " run to stop pid=" + std::to_string(pid));
@@ -893,18 +902,19 @@ class Wrapper {
  void stale_cleanup() {
   if (stale_cleaned) return;
   stale_cleaned = true;
-  const auto ids = docker({"ps", "-a","--no-trunc","--format",instance_format, "--filter", "label=com.mmltk.wrapper=1", "--filter", "label=com.mmltk.repo=" + repo}, {.capture = true, .stderr_quiet = true});
+  const auto ids =
+   docker({"ps", "-a", "--no-trunc", "--format", instance_format, "--filter", "label=com.mmltk.wrapper=1", "--filter", "label=com.mmltk.repo=" + repo}, {.capture = true, .stderr_quiet = true});
   for (const auto& line : support::lines(ids.out)) {
-   const auto fields=words(line);
-   if(fields.empty()) continue;
-   const auto& id=fields[0];
+   const auto fields = words(line);
+   if (fields.empty()) continue;
+   const auto& id = fields[0];
    auto owner = docker({"inspect", "--format", "{{ index .Config.Labels \"com.mmltk.owner-pid\" }}", id}, {.capture = true, .stderr_quiet = true});
    auto identity = docker({"inspect", "--format", "{{ index .Config.Labels \"com.mmltk.owner-start\" }}", id}, {.capture = true, .stderr_quiet = true});
    const auto owner_pid = trim(owner.out);
    const auto expected = trim(identity.out);
    if (matches(owner_pid, "[1-9][0-9]*") && !expected.empty() && start_ticks(static_cast<pid_t>(std::stol(owner_pid))) == expected) continue;
    quiet_log("removing orphaned wrapper container " + id);
-   if(fields.size()>1) settle_capture(fields[1]);
+   if (fields.size() > 1) settle_capture(fields[1]);
    docker({"rm", "-f", id}, {.quiet = true});
   }
  }
@@ -1285,54 +1295,54 @@ class Wrapper {
   if (!stat("/dev/gdrdrv", &info) && S_ISCHR(info.st_mode)) append(args, {"--device", "/dev/gdrdrv"});
  }
  void settle_capture(const std::string& token) {
-  if(token.empty()) return;
-  require(matches(token,R"(capture-[0-9]+-[0-9]+-[0-9]+\.lease)"),"invalid capture run identity");
-  support::capture_rt::CaptureRun::settle(fs::path(repository_cache)/"locks"/token);
+  if (token.empty()) return;
+  require(matches(token, R"(capture-[0-9]+-[0-9]+-[0-9]+\.lease)"), "invalid capture run identity");
+  support::capture_rt::CaptureRun::settle(fs::path(repository_cache) / "locks" / token);
  }
  void settle_local_capture() {
-  if(local_capture_run.empty()) return;
+  if (local_capture_run.empty()) return;
   settle_capture(local_capture_run);
   local_capture_run.clear();
  }
- ContainerInstance selected_container(const std::string& name,bool owned=false) {
-  Args args{"docker","ps","-a","--no-trunc","--filter","name=^/"+name+"$","--format",instance_format};
-  if(owned) append(args,{"--filter","label=com.mmltk.owner-pid="+std::to_string(wrapper_pid),"--filter","label=com.mmltk.owner-start="+wrapper_start});
-  const auto result=run(timeout(args,5,false),{.capture=true,.stderr_quiet=true});
-  auto fields=words(result.out);
-  if(result.status || fields.empty()) return {};
-  return {fields[0],fields.size()>1?fields[1]:""};
+ ContainerInstance selected_container(const std::string& name, bool owned = false) {
+  Args args{"docker", "ps", "-a", "--no-trunc", "--filter", "name=^/" + name + "$", "--format", instance_format};
+  if (owned) append(args, {"--filter", "label=com.mmltk.owner-pid=" + std::to_string(wrapper_pid), "--filter", "label=com.mmltk.owner-start=" + wrapper_start});
+  const auto result = run(timeout(args, 5, false), {.capture = true, .stderr_quiet = true});
+  auto fields = words(result.out);
+  if (result.status || fields.empty()) return {};
+  return {fields[0], fields.size() > 1 ? fields[1] : ""};
  }
  void remove_selected(const std::string& name) {
-  const auto old=selected_container(name);
-  if(old.id.empty()) return;
+  const auto old = selected_container(name);
+  if (old.id.empty()) return;
   settle_capture(old.capture_run);
-  docker({"rm","-f",old.id},{.quiet=true});
+  docker({"rm", "-f", old.id}, {.quiet = true});
  }
  void capture_mounts(Args& args) {
-  require(local_capture_run.empty(),"previous capture run still holds wrapper custody");
-  const auto token="capture-"+std::to_string(wrapper_pid)+"-"+wrapper_start+"-"+std::to_string(++capture_launch_sequence)+".lease";
-  const auto path=repository_cache+"/locks/"+token;
+  require(local_capture_run.empty(), "previous capture run still holds wrapper custody");
+  const auto token = "capture-" + std::to_string(wrapper_pid) + "-" + wrapper_start + "-" + std::to_string(++capture_launch_sequence) + ".lease";
+  const auto path = repository_cache + "/locks/" + token;
   support::capture_rt::CaptureRun::create(path);
-  local_capture_run=token;
-  const auto& registration=test_registration.empty()?runtime_registration:test_registration;
-  require(!registration.empty(),"capture run has no wrapper owner registration");
+  local_capture_run = token;
+  const auto& registration = test_registration.empty() ? runtime_registration : test_registration;
+  require(!registration.empty(), "capture run has no wrapper owner registration");
   // Publish the lease before submitting docker run. Replacement can seal
   // it even when the daemon has not yet published a container ID.
-  const auto next=registration+".next";
-  write_text(next,std::to_string(wrapper_pid)+" "+wrapper_start+" "+token+"\n");
-  fs::rename(next,registration);
+  const auto next = registration + ".next";
+  write_text(next, std::to_string(wrapper_pid) + " " + wrapper_start + " " + token + "\n");
+  fs::rename(next, registration);
   resolve_daemon_mounts();
-  auto source="source="+daemon_path(path);
-  if(source.find_first_of(",\"")!=std::string::npos) source="\""+replace(source,"\"","\"\"")+"\"";
-  append(args,{"--label","com.mmltk.capture-run="+local_capture_run,"--cgroupns","host","--mount","type=bind,source=/sys/fs/cgroup,target=/sys/fs/cgroup",
-               "--mount","type=bind,"+source+",target="+support::capture_rt::CaptureRun::mounted_path});
+  auto source = "source=" + daemon_path(path);
+  if (source.find_first_of(",\"") != std::string::npos) source = "\"" + replace(source, "\"", "\"\"") + "\"";
+  append(args, {"--label", "com.mmltk.capture-run=" + local_capture_run, "--cgroupns", "host", "--mount", "type=bind,source=/sys/fs/cgroup,target=/sys/fs/cgroup", "--mount",
+                "type=bind," + source + ",target=" + support::capture_rt::CaptureRun::mounted_path});
  }
  Args supervised(Args program) const {
   Args supplementary{std::to_string(gid)};
-  for (std::size_t i=1;i<groups.size();i+=2) supplementary.push_back(groups[i]);
-  Args arguments{std::to_string(uid),std::to_string(gid),joined(supplementary,","),capture_node,"--"};
-  append(arguments,program);
-  return tool_arguments(Command::capture_isolation,arguments,"/opt/mmltk-tools/mmltk");
+  for (std::size_t i = 1; i < groups.size(); i += 2) supplementary.push_back(groups[i]);
+  Args arguments{std::to_string(uid), std::to_string(gid), joined(supplementary, ","), capture_node, "--"};
+  append(arguments, program);
+  return tool_arguments(Command::capture_isolation, arguments, "/opt/mmltk-tools/mmltk");
  }
  void native_environment(Args& args) {
   for (const auto* name : {"GDRCOPY_USE_DMABUF_MMAP", "GDRCOPY_ENABLE_LOGGING", "GDRCOPY_LOG_LEVEL", "MMLTK_ANNOTATION_DIAGNOSTICS", "MMLTK_UPSCALE_ONNX_REFERENCE"})
@@ -1540,31 +1550,34 @@ class Wrapper {
   for (const auto& mount : mounts) specs.push_back("mount=" + mount);
   if (capture_rt) specs.push_back("capture-rt=1");
   runtime_label = joined(specs, "|");
-  runtime_instance=selected_container(container_name);
-  auto discard=[&] {
+  runtime_instance = selected_container(container_name);
+  auto discard = [&] {
    settle_capture(runtime_instance.capture_run);
-   docker({"rm","-f",runtime_instance.id},{.quiet=true});
-   runtime_instance={};
+   docker({"rm", "-f", runtime_instance.id}, {.quiet = true});
+   runtime_instance = {};
   };
-  if(!runtime_instance.id.empty() && (capture_rt || trim(docker({"inspect","--format","{{ index .Config.Labels \"com.mmltk.runtime\" }}",runtime_instance.id},{.capture=true,.stderr_quiet=true}).out)!=runtime_label)) {
-   quiet_log("recreating "+container_name+" for updated runtime configuration");
+  if (!runtime_instance.id.empty() &&
+      (capture_rt || trim(docker({"inspect", "--format", "{{ index .Config.Labels \"com.mmltk.runtime\" }}", runtime_instance.id}, {.capture = true, .stderr_quiet = true}).out) != runtime_label)) {
+   quiet_log("recreating " + container_name + " for updated runtime configuration");
    discard();
   }
-  if(!runtime_instance.id.empty()) {
-   auto running=[&]{return trim(docker({"inspect","--format","{{.State.Running}}",runtime_instance.id},{.capture=true,.stderr_quiet=true}).out)=="true";};
-   if(!running()) docker({"start",runtime_instance.id},{.capture=true});
-   if(!running()) discard();
+  if (!runtime_instance.id.empty()) {
+   auto running = [&] { return trim(docker({"inspect", "--format", "{{.State.Running}}", runtime_instance.id}, {.capture = true, .stderr_quiet = true}).out) == "true"; };
+   if (!running()) docker({"start", runtime_instance.id}, {.capture = true});
+   if (!running()) discard();
   }
-  if(runtime_instance.id.empty()) {
-   auto args=runtime_args();
-   const auto started=docker(std::move(args),{.capture=true});
-   if(started.status) throw Exit{started.status};
-   runtime_instance={trim(started.out),local_capture_run};
-   require(!runtime_instance.id.empty(),"Docker did not return the new container ID");
+  if (runtime_instance.id.empty()) {
+   auto args = runtime_args();
+   const auto started = docker(std::move(args), {.capture = true});
+   if (started.status) throw Exit{started.status};
+   runtime_instance = {trim(started.out), local_capture_run};
+   require(!runtime_instance.id.empty(), "Docker did not return the new container ID");
    return;
   }
-  if(gui) docker_must({"exec","-u","0",runtime_instance.id,"/bin/sh","-lc",
-    "mkdir -p "+shell_quote(gui_runtime)+" && chown "+shell_quote(user())+" "+shell_quote(gui_runtime)+" && chmod 700 "+shell_quote(gui_runtime)},{.capture=true});
+  if (gui)
+   docker_must({"exec", "-u", "0", runtime_instance.id, "/bin/sh", "-lc",
+                "mkdir -p " + shell_quote(gui_runtime) + " && chown " + shell_quote(user()) + " " + shell_quote(gui_runtime) + " && chmod 700 " + shell_quote(gui_runtime)},
+    {.capture = true});
  }
  void prepare_invocation() {
   cleanup_armed = true;
@@ -1584,8 +1597,8 @@ class Wrapper {
     "the packaged GUI browser bundle contract is invalid or incompatible with the native host; rebuild with ./mmltk --build");
   }
   execution_args = {"exec", "-i"};
-  if (capture_rt) append(execution_args,{"--user","0"});
-  if (capture_usb) append(execution_args,{"--env","MMLTK_CAPTURE_TRANSPORT="+std::string(reflection::enum_name(*capture_usb))});
+  if (capture_rt) append(execution_args, {"--user", "0"});
+  if (capture_usb) append(execution_args, {"--env", "MMLTK_CAPTURE_TRANSPORT=" + std::string(reflection::enum_name(*capture_usb))});
   const bool tty = isatty(0) && isatty(1);
   if (tty) execution_args.push_back("-t");
   append(execution_args, environment);
@@ -1593,7 +1606,7 @@ class Wrapper {
   container_command = tty ? Args{} : Args{"stdbuf", "-oL", "-eL"};
   container_command.push_back(runtime_program.empty() ? (gui ? "/opt/mmltk/bin/mmltk-browser-host" : "/opt/mmltk/bin/mmltk") : runtime_program);
   append(container_command, rewritten);
-  if (capture_rt) container_command=supervised(std::move(container_command));
+  if (capture_rt) container_command = supervised(std::move(container_command));
   if (gui) quiet_log("using packaged browser host and GUI bundle");
  }
  Result toolchain_command(const std::string& command, const std::string& owned_name = {}, const std::string& capabilities = {}, Run options = {}) {
@@ -2116,8 +2129,8 @@ class Wrapper {
   const auto id = existing_diagnostic_image(build_image, "docker daemon is unavailable; USB diagnostic did not start");
   const auto name = container_name + "-usb";
   Args args{
-   "run", "--rm", "--init", "--pull", "never", "--name", name, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--network", "none", "--user", user(),
-   "--volume", "/sys:/host-sys:ro", "--entrypoint", "/opt/mmltk-tools/mmltk"
+   "run", "--rm", "--init", "--pull", "never", "--name", name, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--network", "none", "--user", user(), "--volume",
+   "/sys:/host-sys:ro", "--entrypoint", "/opt/mmltk-tools/mmltk"
   };
   labels(args, "diagnose-usb");
   if (std::ranges::find(arguments, std::string{"--video"}) != arguments.end()) {
@@ -2899,7 +2912,8 @@ class Wrapper {
   append(args, arguments);
   return owned_docker(test_run_container, args).status;
  }
- Result workspace_program(const std::string& executable_path, const Args& arguments, bool capture_output = false, bool ordinary_baseline = false, bool usb_baseline = false, const std::string& transcript={}) {
+ Result workspace_program(
+  const std::string& executable_path, const Args& arguments, bool capture_output = false, bool ordinary_baseline = false, bool usb_baseline = false, const std::string& transcript = {}) {
   require(docker_ok({"image", "inspect", image_name}), "workspace-wayland requires the packaged runtime image; run ./mmltk --build first");
   owned_dirs({cache + "/container-home", cache + "/tests/rfdetr", repo + "/build/validation"});
   prepare_mounts(true);
@@ -2926,424 +2940,441 @@ class Wrapper {
    if (debugger_commands.empty()) append(prefix, {"-ex", "run", "-ex", "bt"});
    prefix.push_back("--args");
   }
-  if(capture_rt && !capture_output) append(args,{"--env","MMLTK_CAPTURE_RT_COMPARE=1"});
-  if(capture_usb && !capture_output) {
-   append(args,{"--env",std::string("MMLTK_CAPTURE_TRANSPORT=")+std::string(reflection::enum_name(usb_baseline ? CaptureTransport::V4l2 : *capture_usb)),"--env","MMLTK_COMPARE_USB=1"});
+  if (capture_rt && !capture_output) append(args, {"--env", "MMLTK_CAPTURE_RT_COMPARE=1"});
+  if (capture_usb && !capture_output) {
+   append(args, {"--env", std::string("MMLTK_CAPTURE_TRANSPORT=") + std::string(reflection::enum_name(usb_baseline ? CaptureTransport::V4l2 : *capture_usb)), "--env", "MMLTK_COMPARE_USB=1"});
   }
-  auto invocation=commands::workspace_test_command(headless, executable_path, arguments, image_name, validation_image, prefix);
+  auto invocation = commands::workspace_test_command(headless, executable_path, arguments, image_name, validation_image, prefix);
   if (capture_rt && !ordinary_baseline && !capture_output) {
-   append(args,{"--env","MMLTK_CAPTURE_RT_OBSERVE=1"});
+   append(args, {"--env", "MMLTK_CAPTURE_RT_OBSERVE=1"});
    diagnostic_tools(args);
-   append(args,{"--user","0"});
-   const auto entry=std::ranges::find(invocation,"--entrypoint");
-   require(entry!=invocation.end() && invocation.end()-entry>=3,"workspace capture supervisor requires an executable and image");
+   append(args, {"--user", "0"});
+   const auto entry = std::ranges::find(invocation, std::string{"--entrypoint"});
+   require(entry != invocation.end() && invocation.end() - entry >= 3, "workspace capture supervisor requires an executable and image");
    Args workload{entry[1]};
-   workload.insert(workload.end(),entry+3,invocation.end());
-   const auto image=entry[2];
-   invocation.erase(entry,invocation.end());
-   auto wrapped=supervised(std::move(workload));
-   append(invocation,{"--entrypoint",wrapped.front(),image});
-   append(invocation,tail(wrapped));
+   workload.insert(workload.end(), entry + 3, invocation.end());
+   const auto image = entry[2];
+   invocation.erase(entry, invocation.end());
+   auto wrapped = supervised(std::move(workload));
+   append(invocation, {"--entrypoint", wrapped.front(), image});
+   append(invocation, tail(wrapped));
   }
-  append(args,invocation);
-  const auto result=owned_container(test_run_container,[&] {
-   if(headless) {
-    headless_cidfile=repository_cache+"/locks/headless-"+std::to_string(wrapper_pid)+"-"+wrapper_start+".cid";
-    args.insert(args.begin()+1,{"--cidfile",headless_cidfile});
+  append(args, invocation);
+  const auto result = owned_container(test_run_container, [&] {
+   if (headless) {
+    headless_cidfile = repository_cache + "/locks/headless-" + std::to_string(wrapper_pid) + "-" + wrapper_start + ".cid";
+    args.insert(args.begin() + 1, {"--cidfile", headless_cidfile});
    }
    if (capture_rt && !ordinary_baseline && !capture_output) {
-    Args custody; capture_mounts(custody);
-    args.insert(args.begin()+1,custody.begin(),custody.end());
+    Args custody;
+    capture_mounts(custody);
+    args.insert(args.begin() + 1, custody.begin(), custody.end());
    }
-   return docker(std::move(args),{.capture=capture_output || !transcript.empty(),.merge=!transcript.empty()});
+   return docker(std::move(args), {.capture = capture_output || !transcript.empty(), .merge = !transcript.empty()});
   });
-  if(!transcript.empty()) write_text(transcript,result.out);
+  if (!transcript.empty()) write_text(transcript, result.out);
   settle_local_capture();
-  if(!headless_cidfile.empty()) {fs::remove(headless_cidfile);headless_cidfile.clear();}
+  if (!headless_cidfile.empty()) {
+   fs::remove(headless_cidfile);
+   headless_cidfile.clear();
+  }
   return result;
  }
  int compare_wayland_runtime(const std::string& executable_path) {
   const auto base = "build/validation/capture-performance-" + std::to_string(wrapper_pid);
   const auto output = repo + "/" + base, mounted = "/workspace/" + base;
   require(fs::create_directory(output), "comparison output already exists: " + output);
-  support::json comparison{{"requested_baseline_id",comparison_runtime},{"pairs",support::json::array()},{"status","incomplete"}};
+  support::json comparison{{"requested_baseline_id", comparison_runtime}, {"pairs", support::json::array()}, {"status", "incomplete"}};
   const auto write = [&] { oracle_record(output + "/comparison.json", comparison); };
   using Outcome = wayland::WorkloadOutcome;
   const auto stop = [&](Outcome outcome, const std::string& reason, std::optional<int> code = {}) {
    const auto status = reflection::enum_name(outcome);
-   comparison["status"]=status; comparison["reason"]=reason; write();
+   comparison["status"] = status;
+   comparison["reason"] = reason;
+   write();
    log("performance comparison " + std::string(status) + ": " + reason + " (" + output + "/comparison.json)");
    return code.value_or(static_cast<int>(outcome));
   };
   write();
   try {
-  if (!docker_ok({"image","inspect",image_name}) || !docker_ok({"image","inspect",comparison_runtime})) return stop(Outcome::unavailable,"requested local immutable runtime is unavailable");
-  const auto candidate_id=image_id(image_name), baseline_id=image_id(comparison_runtime);
-  comparison["baseline_id"]=baseline_id;
-  comparison["candidate_id"]=candidate_id;
-  if (baseline_id.empty() || candidate_id.empty()) return stop(Outcome::unavailable,"requested immutable runtime is unavailable");
-  if (baseline_id != comparison_runtime || (!capture_rt && !selection_crops && candidate_id == baseline_id)) return stop(Outcome::ineligible,"two distinct immutable packages are required");
-  const std::array ids{baseline_id,candidate_id};
-  std::array<std::string, 2> validations;
-  for (unsigned variant = 0; variant < 2; ++variant) {
-   image_name = ids[variant];
-   validation_image = "mmltk-performance-validation:" + ids[variant].substr(7);
-   ensure_validation_image();
-   validations[variant]=image_id(validation_image);
-   verify_label(validations[variant],"runtime-identity",ids[variant]);
-  }
-  comparison["validation_images"]={{"baseline",validations[0]},{"candidate",validations[1]}};
-  comparison["fixture_sha256"]=get({"sha256sum",cmake+"/"+test_config+"/mmltk_workspace_wayland_integration"}).substr(0,64);
-  write();
-  std::map<std::string, std::vector<double>> deltas;
-  bool same_usb_images=false;
-  for (unsigned pair = 0; pair < 5; ++pair) {
-   std::array<support::json, 2> reports;
-   for (unsigned order = 0; order < 2; ++order) {
-    const auto variant = (pair + order) % 2;
-    const auto file = std::to_string(pair + 1) + (variant ? "-candidate.json" : "-baseline.json");
+   if (!docker_ok({"image", "inspect", image_name}) || !docker_ok({"image", "inspect", comparison_runtime})) return stop(Outcome::unavailable, "requested local immutable runtime is unavailable");
+   const auto candidate_id = image_id(image_name), baseline_id = image_id(comparison_runtime);
+   comparison["baseline_id"] = baseline_id;
+   comparison["candidate_id"] = candidate_id;
+   if (baseline_id.empty() || candidate_id.empty()) return stop(Outcome::unavailable, "requested immutable runtime is unavailable");
+   if (baseline_id != comparison_runtime || (!capture_rt && !selection_crops && candidate_id == baseline_id)) return stop(Outcome::ineligible, "two distinct immutable packages are required");
+   const std::array ids{baseline_id, candidate_id};
+   std::array<std::string, 2> validations;
+   for (unsigned variant = 0; variant < 2; ++variant) {
     image_name = ids[variant];
-    validation_image = validations[variant];
-    comparison["current_run"]={{"pair",pair+1},{"role",variant ? "candidate":"baseline"},{"raw_file",file},{"runtime_id",ids[variant]},{"validation_id",validations[variant]}};
-    write();
-    const auto previous = test_environment.size();
-    if (selection_crops) {
-     test_environment.push_back("MMLTK_WAYLAND_SELECTION_CROPS="+std::to_string(selection_crops));
-     test_environment.push_back("MMLTK_RFDETR_SELECTION_METHOD="+std::string(support::capture_rt::selection_role(variant!=0)));
-    }
-    test_environment.push_back("MMLTK_WAYLAND_PERFORMANCE_RESULT=" + mounted + "/" + file);
-    if (const auto path = test_environment_value("MMLTK_LIVE_CAMERA_PATH"); path && !path->empty()) {
-     const int status = usb_diagnostic({"--video","--device",*path});
-     if (status) {
-      comparison["camera"]=*path;
-      return stop(Outcome::unavailable,"USB diagnostic could not establish live camera capability");
-     }
-    }
-    const auto transcript=capture_usb?output+"/"+file+".log":std::string{};
-    if(!transcript.empty()) {comparison["current_run"]["transcript"]=file+".log";write();}
-    // A single skipped Catch case can publish an explicit capability report.
-    // The required per-run file below still rejects an empty or unmatched run.
-    const auto result = workspace_program(executable_path, {"workspace_wayland_performance","--allow-running-no-tests"},false,variant==0 && !capture_usb,variant==0 && capture_usb,transcript);
-    test_environment.resize(previous);
-    if (capture_rt && (variant || capture_usb) && result.status==mmltk::common::system::capture_admission_unavailable_exit)
-     return stop(Outcome::unavailable,"the capture supervisor could not admit the requested host reservation; see the fixture transcript");
-    if (result.status) return stop(Outcome::failed,"packaged fixture exited with status "+std::to_string(result.status));
-    if (!fs::is_regular_file(output+"/"+file)) return stop(Outcome::failed,"packaged fixture did not write its measurement");
-    reports[variant] = support::json::parse(read_text(output + "/" + file));
-    if (reports[variant].contains("unavailable")) {
-     comparison["capability"] = reports[variant];
-     return stop(Outcome::unavailable,"fixture reported missing hardware capability");
-    }
-    if (reports[variant].contains("workload_issue")) {
-     const auto& report = reports[variant];
-     comparison["workload_observations"][variant ? "candidate" : "baseline"] = report;
-     const auto reason = report.at("reason").get<std::string>();
-     const auto kind = reflection::try_enum_from_name<wayland::WorkloadIssueKind>(report.at("workload_issue").get<std::string>());
-     require(kind.has_value(),"unknown workload observation");
-     const auto outcome = wayland::classification(*kind).outcome;
-     if (outcome != wayland::WorkloadOutcome::ineligible)
-      return stop(outcome,reason);
-    }
+    validation_image = "mmltk-performance-validation:" + ids[variant].substr(7);
+    ensure_validation_image();
+    validations[variant] = image_id(validation_image);
+    verify_label(validations[variant], "runtime-identity", ids[variant]);
    }
-   for (const auto& report : reports) if (report.contains("workload_issue")) {
-    for (unsigned role = 0; role < 2; ++role)
-     if (reports[role].contains("fixture")) comparison["observed_configurations"][role ? "candidate" : "baseline"] = reports[role].at("fixture");
-    return stop(Outcome::ineligible,report.at("reason").get<std::string>());
-   }
-   if (capture_usb) {
-    try {
-     same_usb_images=support::capture_rt::compare_usb_treatment(reports,*capture_usb,ids,validations,comparison["usb_reference"]);
-    } catch(const support::ToolError& error) {
-     return stop(static_cast<Outcome>(error.status),error.what());
-    }
-   }
-   const auto& baseline=reports[0].at("fixture");
-   const auto& candidate=reports[1].at("fixture");
-   if (capture_usb) {
-    comparison["usb_treatments"].push_back({{"baseline",baseline.at("clock_policy").at("camera")},{"candidate",candidate.at("clock_policy").at("camera")},
-      {"baseline_workers",reports[0].at("capture_scheduling")},{"candidate_workers",reports[1].at("capture_scheduling")},{"different_packages",!same_usb_images}});
-   } else {
-    auto independent_candidate=candidate;
-    if (capture_rt) {
-     const auto& ordinary=reports[0].at("capture_scheduling");
-     const auto& isolated=reports[1].at("capture_scheduling");
-     if (ordinary.at("mode")!="ordinary-event-driven" || ordinary.at("verified")!=true ||
-         ordinary.at("active_workers")!=reports[0].at("after_analysis").at("capture_scheduling").at("active_workers") ||
-         reports[0].at("after_analysis").at("capture_scheduling").at("verified")!=true ||
-         isolated.at("irq_route_verified")!=true || reports[1].at("after_analysis").at("capture_scheduling").at("irq_route_verified")!=true ||
-         isolated.at("mode")!="isolated-active" || isolated.at("verified")!=true || isolated.at("active_workers").empty())
-      return stop(Outcome::unavailable,"actual ordinary and isolated capture worker observations are required");
-     const auto reserved=isolated.at("reserved").get<std::vector<int>>();
-     const auto& ordinary_policy=baseline.at("clock_policy");
-     auto& isolated_policy=independent_candidate.at("clock_policy");
-     // The kernel withdraws the reserved logical CPUs from the application
-     // domain. Reconstitute the available set before comparing host eligibility.
-     auto available = [](const support::json& mask) {
-      if (!mask.is_string()) throw std::runtime_error("missing effective CPU eligibility");
-      return mmltk::common::system::parse_cpu_list(mask.get<std::string>());
-     };
-     auto house=available(isolated_policy.at("cpuset_effective"));
-     house.insert(house.end(),reserved.begin(),reserved.end());
-     std::ranges::sort(house);
-     if (house!=available(ordinary_policy.at("cpuset_effective"))) return stop(Outcome::ineligible,"CPU availability differs beyond the reservation");
-     isolated_policy["cpuset_effective"]=ordinary_policy.at("cpuset_effective");
-     try {
-      support::capture_rt::compare_capture_policies(isolated.at("host"),ordinary_policy,isolated_policy,
-        reports[0].at("platform").at("gpu_configured_clocks"),reports[1].at("platform").at("gpu_configured_clocks"));
-     } catch(const support::ToolError& error) {return stop(static_cast<Outcome>(error.status),error.what());}
-     support::json treatment{{"ordinary",ordinary},{"isolated",isolated},{"different_packages",baseline_id!=candidate_id},
-       {"scope",baseline_id==candidate_id?"same-package scheduling treatment":"scheduling and package differences"}};
-     comparison["scheduling_treatments"].push_back(treatment);
-     if (pair && (comparison.at("scheduling_treatments").front().at("isolated").at("reserved")!=isolated.at("reserved") ||
-         comparison.at("scheduling_treatments").front().at("isolated").at("host")!=isolated.at("host")))
-      return stop(Outcome::ineligible,"isolated reservation or supervised policy changed between pairs");
-    }
-    if (test_environment_value("MMLTK_LIVE_CAMERA_PATH").value_or("").empty()) {
-     try {
-      support::capture_rt::compare_screen_admission(baseline,independent_candidate,pair ? &comparison.at("fixture") : nullptr);
-     } catch (const support::ToolError& error) {
-      comparison["observed_configurations"]={{"baseline",baseline},{"candidate",candidate}};
-      return stop(static_cast<Outcome>(error.status),error.what());
-     }
-    }
-    if (baseline != independent_candidate || (pair && comparison.at("fixture") != baseline)) {
-     comparison["observed_configurations"]={{"baseline",baseline},{"candidate",candidate}};
-     return stop(Outcome::ineligible,"observed camera mode, inputs, model, output or clock policy differs");
-    }
-   }
-   if (!reports[1].at("native_probe_attached").get<bool>()) return stop(Outcome::failed,"candidate native sampler did not attach");
-   for (unsigned variant = 0; variant < reports.size(); ++variant) {
-    const auto& inline_draws = reports[variant].at("workload").at("held_encoder").at("all_canvas_draws_inline");
-    if (!inline_draws.is_boolean())
-     return stop(Outcome::unavailable, std::string(variant ? "candidate" : "baseline") + " has no verified held workspace draw on the application canvas");
-    if (variant && inline_draws == false) return stop(Outcome::failed,"candidate retained workspace used a separate pass on the application canvas");
-   }
-   for (const auto& report : reports) {
-    const auto& policy=report.at("fixture").at("clock_policy");
-    if(!policy.contains("wayland_current_outputs") || policy.at("wayland_current_outputs").empty() || !policy.contains("gpu") || !policy.at("gpu").contains("rows")) return stop(Outcome::unavailable,"compositor output or GPU power/driver conditions unavailable");
-    if(!capture_usb && report.at("after_analysis").at("gpu_configured_clocks")!=report.at("platform").at("gpu_configured_clocks"))
-     return stop(Outcome::ineligible,"configured GPU persistence or clocks changed during active analysis");
-    if(!capture_usb && report.at("after_analysis").at("clock_policy") != policy) return stop(Outcome::ineligible,"conditions changed during active analysis");
-    bool pressure=false;
-    for (const auto& edit : report.at("interaction")) if (edit.contains("within_one_render_period")) pressure=edit.at("within_one_render_period").get<bool>();
-    if (!pressure) return stop(Outcome::ineligible,"trusted wheel deliveries did not fit one measured render period");
-   }
-   if (!pair) comparison["fixture"]=baseline;
-   support::json change;
-   const auto& previous = reports[0].at("windows");
-   const auto& current = reports[1].at("windows");
-   if (previous.size()!=current.size()) return stop(Outcome::failed,"paired window inventory differs");
-   for (const auto field : {"inspector_ready_and_navigation_ns","start_to_model_ready_observation_ns"}) {
-    const auto cold=reports[1].at(field).get<double>()-reports[0].at(field).get<double>();
-    change["cold"][field]=cold;
-    deltas[std::string("cold/")+field].push_back(cold);
-   }
-   bool measured_analysis=false;
-   support::json display_coverage;
-   for (std::size_t j = 0; j < previous.size(); ++j) {
-    const auto& a = previous.at(j);
-    const auto& b = current.at(j);
-    require(a.at("stage") == b.at("stage") && a.at("instrumented") == b.at("instrumented"), "unmatched performance windows");
-    const auto stage = a.at("stage").get<std::string>();
-    const auto measured_stage = wayland::parse_workload_stage(stage);
-    require(measured_stage && wayland::requirements(*measured_stage).reported() &&
-            a.at("instrumented")==wayland::requirements(*measured_stage).instrumented(),"invalid reported performance stage");
-    auto paired = [&](const std::string& field, const support::json& left, const support::json& right) {
-     if (!left.is_number() || !right.is_number()) return;
-     const double difference = right.get<double>() - left.get<double>();
-     change[stage][field] = difference;
-     deltas[stage + "/" + field].push_back(difference);
-    };
-    const auto& pa=a.at("browser").at("product"), &pb=b.at("browser").at("product");
-    if (baseline.at("screen") == true) {
-     std::optional<std::string_view> copy_family;
-     try {
-      copy_family = support::capture_rt::compare_screen_window(*measured_stage,baseline,a,b);
-     } catch (const support::ToolError& error) {
-      return stop(static_cast<Outcome>(error.status),error.what());
-     }
-     if (copy_family) {
-      const std::string copies = "/copies/" + std::string(*copy_family);
-      const auto& left = a.at("native"), &right = b.at("native");
-      for (const auto& path : {copies+"/bytes",copies+"/rectangles",copies+"/mean_active_bytes_per_copy",std::string("/source_timestamp_to_gpu/older_than_period")}) {
-       const support::json::json_pointer key(path);
-       if (left.contains(key) && right.contains(key)) paired(path,left.at(key),right.at(key));
-      }
-      for (const auto metric : {"screen_pack","source_timestamp_to_gpu"}) {
-       const std::string metric_name(metric);
-       auto& evidence = change[stage]["screen_measurements"][metric_name];
-       for (unsigned role = 0; role < 2; ++role) {
-        const auto& native = role ? right : left;
-        const auto it = native.find(metric);
-        evidence[role ? "candidate":"baseline"] = it != native.end() && it->is_object() && it->value("count",0u) && !it->value("overflow",true) ? *it : support::json(nullptr);
-       }
-       for (const auto* quantile : {"p50_ns","p95_ns","p99_ns"}) {
-        const auto& prior = evidence.at("baseline"), &next = evidence.at("candidate");
-        if (prior.contains(quantile) && next.contains(quantile)) paired(metric_name+"/"+quantile,prior.at(quantile),next.at(quantile));
-       }
-      }
-     }
-    }
-    if (*measured_stage == wayland::WorkloadStage::Analysis) {
-     const auto& native=b.at("native");
-     const auto left_age=support::capture_rt::analyzed_ages(a.at("native"));
-     const auto right_age=support::capture_rt::analyzed_ages(native);
-     change[stage]["matched_analyzed_ages"]={{"baseline",left_age},{"candidate",right_age}};
-     comparison["current_run"]["matched_analyzed_ages"]=change[stage]["matched_analyzed_ages"];
-     if (!native.is_object()) return stop(Outcome::failed,"no candidate observation in the active window");
-     if(capture_usb) {
-      const auto& prior=a.at("native");
-      const auto period=candidate.at("older_than_period").at("threshold_ns").get<std::uint64_t>();
-      change[stage]["baseline_v4l2_notification"]=support::capture_rt::capture_notification_distribution(prior,period);
-      if(!native.contains("usb")) return stop(Outcome::unavailable,"native USB request measurement unavailable");
-      const auto& usb=native.at("usb");
-      for(auto key:{"first_chunk_to_write","write_before_final_request","final_request_to_ready","first_chunk_to_physical_completion","physical_completion_before_final_request"})
-       if(!usb.contains(key) || !usb.at(key).value("count",0u) || usb.at(key).value("overflow",true))
-        return stop(Outcome::unavailable,"matched USB request-to-frame timing unavailable");
-      change[stage]["candidate_usb"]=usb;
-      const auto overlap=support::capture_rt::usb_overlap(usb);
-      if(overlap.is_null()) return stop(Outcome::unavailable,"USB submission or physical completion matched counts unavailable");
-      change[stage]["subframe_overlap"]=overlap;
-      if(overlap.at("physical").at("positive")==0) comparison["candidate_measured_without_physical_overlap"]=true;
-     } else if(capture_rt) {
-      const auto period=candidate.at("older_than_period").at("threshold_ns").get<std::uint64_t>();
-      const auto prior=support::capture_rt::capture_notification_distribution(a.at("native"),period);
-      const auto current=support::capture_rt::capture_notification_distribution(native,period);
-      change[stage]["notification_observations"]={{"baseline",prior},{"candidate",current}};
-      if(current.is_null() || (prior.is_null() && baseline_id==candidate_id))
-       return stop(Outcome::unavailable,"matched capture notification distributions require count, p95, p99, maximum and delivery-period misses");
-      if(prior.is_null()) change[stage]["notification_comparison"]="unavailable in baseline package";
-      else for(auto field:{"count","p95_ns","p99_ns","maximum_observed_ns","deadline_misses"})
-       paired(std::string("dequeue_to_acquisition/")+field,prior.at(field),current.at(field));
-     }
-     const auto source_unavailable=[&](const support::json& probe) {
-      return selection_crops && probe.is_object() && probe.value("unavailable_source_timestamps",0ULL)>0 &&
-             probe.at("invalid_source_clocks")==0 && probe.at("source_timestamp_to_gpu").at("count")==0;
-     };
-     for (const auto metric : {"source_timestamp_to_gpu","physical_detector_span","complete_provider_wall"}) {
-      if((capture_usb || source_unavailable(native)) && std::string_view(metric)=="source_timestamp_to_gpu") continue;
-      const auto& sample=native.at(metric);
-      if (!sample.at("count").get<unsigned>()) return stop(Outcome::unavailable,std::string("empty active native endpoint: ")+metric);
-      if (sample.at("overflow").get<bool>()) return stop(Outcome::failed,std::string("active sample capacity exceeded: ")+metric);
-     }
-     for (const auto field : {"invalid_source_clocks","invalid_provider_clocks"})
-      if (native.at(field)!=0) return stop(Outcome::ineligible,std::string("active clock validation failed: ")+field);
-     if (pa.at("last_frame_window")!=pb.at("last_frame_window")) return stop(Outcome::ineligible,"rolling telemetry sample windows differ");
-     display_coverage = {{"baseline",a.at("display_evidence")},{"candidate",b.at("display_evidence")}};
-     comparison["current_run"]["paired_display_coverage"] = display_coverage;
-     for (const auto& [role,proof] : display_coverage.items()) {
-      if (reports[role == "baseline" ? 0 : 1].at("native_probe_attached") != true) continue;
-      if (proof.is_null()) return stop(Outcome::unavailable,role+" active native display evidence is unavailable");
-      if (proof.at("coverage_complete") != true) return stop(Outcome::ineligible,role+" active display coverage is incomplete (loss reports "+
-       proof.at("overlapping_loss_reports").dump()+", invalid display clocks "+proof.at("invalid_display_clocks").dump()+")");
-     }
-     for (const auto& [role,clock] : {std::pair{"baseline",pa.at("display_clock")},std::pair{"candidate",pb.at("display_clock")}})
-      if (clock != "confirmed" && clock != "estimated") return stop(Outcome::unavailable,std::string(role)+" packaged display interval has no clock quality");
-     if (pa.at("display_clock") != pb.at("display_clock")) return stop(Outcome::ineligible,"active display clock quality differs");
-     for (const auto& [role,proof] : display_coverage.items()) {
-      if (proof.is_null()) continue;
-      if (proof.at("first_visible_source_overflow") == true) return stop(Outcome::unavailable,role+" active first-visible-source distribution overflowed");
-      if (proof.at("clock") != pa.at("display_clock") || proof.at("observed") != true)
-       return stop(Outcome::unavailable,role+" lacks first-visible-source timing and analyzed feedback at the active interval's clock quality");
-     }
+   comparison["validation_images"] = {{"baseline", validations[0]}, {"candidate", validations[1]}};
+   comparison["fixture_sha256"] = get({"sha256sum", cmake + "/" + test_config + "/mmltk_workspace_wayland_integration"}).substr(0, 64);
+   write();
+   std::map<std::string, std::vector<double>> deltas;
+   bool same_usb_images = false;
+   for (unsigned pair = 0; pair < 5; ++pair) {
+    std::array<support::json, 2> reports;
+    for (unsigned order = 0; order < 2; ++order) {
+     const auto variant = (pair + order) % 2;
+     const auto file = std::to_string(pair + 1) + (variant ? "-candidate.json" : "-baseline.json");
+     image_name = ids[variant];
+     validation_image = validations[variant];
+     comparison["current_run"] = {{"pair", pair + 1}, {"role", variant ? "candidate" : "baseline"}, {"raw_file", file}, {"runtime_id", ids[variant]}, {"validation_id", validations[variant]}};
+     write();
+     const auto previous = test_environment.size();
      if (selection_crops) {
+      test_environment.push_back("MMLTK_WAYLAND_SELECTION_CROPS=" + std::to_string(selection_crops));
+      test_environment.push_back("MMLTK_RFDETR_SELECTION_METHOD=" + std::string(support::capture_rt::selection_role(variant != 0)));
+     }
+     test_environment.push_back("MMLTK_WAYLAND_PERFORMANCE_RESULT=" + mounted + "/" + file);
+     if (const auto path = test_environment_value("MMLTK_LIVE_CAMERA_PATH"); path && !path->empty()) {
+      const int status = usb_diagnostic({"--video", "--device", *path});
+      if (status) {
+       comparison["camera"] = *path;
+       return stop(Outcome::unavailable, "USB diagnostic could not establish live camera capability");
+      }
+     }
+     const auto transcript = capture_usb ? output + "/" + file + ".log" : std::string{};
+     if (!transcript.empty()) {
+      comparison["current_run"]["transcript"] = file + ".log";
+      write();
+     }
+     // A single skipped Catch case can publish an explicit capability report.
+     // The required per-run file below still rejects an empty or unmatched run.
+     const auto result =
+      workspace_program(executable_path, {"workspace_wayland_performance", "--allow-running-no-tests"}, false, variant == 0 && !capture_usb, variant == 0 && capture_usb, transcript);
+     test_environment.resize(previous);
+     if (capture_rt && (variant || capture_usb) && result.status == mmltk::common::system::capture_admission_unavailable_exit)
+      return stop(Outcome::unavailable, "the capture supervisor could not admit the requested host reservation; see the fixture transcript");
+     if (result.status) return stop(Outcome::failed, "packaged fixture exited with status " + std::to_string(result.status));
+     if (!fs::is_regular_file(output + "/" + file)) return stop(Outcome::failed, "packaged fixture did not write its measurement");
+     reports[variant] = support::json::parse(read_text(output + "/" + file));
+     if (reports[variant].contains("unavailable")) {
+      comparison["capability"] = reports[variant];
+      return stop(Outcome::unavailable, "fixture reported missing hardware capability");
+     }
+     if (reports[variant].contains("workload_issue")) {
+      const auto& report = reports[variant];
+      comparison["workload_observations"][variant ? "candidate" : "baseline"] = report;
+      const auto reason = report.at("reason").get<std::string>();
+      const auto kind = reflection::try_enum_from_name<wayland::WorkloadIssueKind>(report.at("workload_issue").get<std::string>());
+      require(kind.has_value(), "unknown workload observation");
+      const auto outcome = wayland::classification(*kind).outcome;
+      if (outcome != wayland::WorkloadOutcome::ineligible) return stop(outcome, reason);
+     }
+    }
+    for (const auto& report : reports)
+     if (report.contains("workload_issue")) {
+      for (unsigned role = 0; role < 2; ++role)
+       if (reports[role].contains("fixture")) comparison["observed_configurations"][role ? "candidate" : "baseline"] = reports[role].at("fixture");
+      return stop(Outcome::ineligible, report.at("reason").get<std::string>());
+     }
+    if (capture_usb) {
+     try {
+      same_usb_images = support::capture_rt::compare_usb_treatment(reports, *capture_usb, ids, validations, comparison["usb_reference"]);
+     } catch (const support::ToolError& error) { return stop(static_cast<Outcome>(error.status), error.what()); }
+    }
+    const auto& baseline = reports[0].at("fixture");
+    const auto& candidate = reports[1].at("fixture");
+    if (capture_usb) {
+     comparison["usb_treatments"].push_back(
+      {{"baseline", baseline.at("clock_policy").at("camera")}, {"candidate", candidate.at("clock_policy").at("camera")}, {"baseline_workers", reports[0].at("capture_scheduling")},
+       {"candidate_workers", reports[1].at("capture_scheduling")}, {"different_packages", !same_usb_images}});
+    } else {
+     auto independent_candidate = candidate;
+     if (capture_rt) {
+      const auto& ordinary = reports[0].at("capture_scheduling");
+      const auto& isolated = reports[1].at("capture_scheduling");
+      if (ordinary.at("mode") != "ordinary-event-driven" || ordinary.at("verified") != true ||
+          ordinary.at("active_workers") != reports[0].at("after_analysis").at("capture_scheduling").at("active_workers") ||
+          reports[0].at("after_analysis").at("capture_scheduling").at("verified") != true || isolated.at("irq_route_verified") != true ||
+          reports[1].at("after_analysis").at("capture_scheduling").at("irq_route_verified") != true || isolated.at("mode") != "isolated-active" || isolated.at("verified") != true ||
+          isolated.at("active_workers").empty())
+       return stop(Outcome::unavailable, "actual ordinary and isolated capture worker observations are required");
+      const auto reserved = isolated.at("reserved").get<std::vector<int>>();
+      const auto& ordinary_policy = baseline.at("clock_policy");
+      auto& isolated_policy = independent_candidate.at("clock_policy");
+      // The kernel withdraws the reserved logical CPUs from the application
+      // domain. Reconstitute the available set before comparing host eligibility.
+      auto available = [](const support::json& mask) {
+       if (!mask.is_string()) throw std::runtime_error("missing effective CPU eligibility");
+       return mmltk::common::system::parse_cpu_list(mask.get<std::string>());
+      };
+      auto house = available(isolated_policy.at("cpuset_effective"));
+      house.insert(house.end(), reserved.begin(), reserved.end());
+      std::ranges::sort(house);
+      if (house != available(ordinary_policy.at("cpuset_effective"))) return stop(Outcome::ineligible, "CPU availability differs beyond the reservation");
+      isolated_policy["cpuset_effective"] = ordinary_policy.at("cpuset_effective");
       try {
-       const auto left=support::capture_rt::selection_treatment(a.at("native"),baseline,a.at("browser"),selection_crops,false);
-       const auto right=support::capture_rt::selection_treatment(native,candidate,b.at("browser"),selection_crops,true);
-       if (left!=right || (pair && comparison.at("selection_reference")!=left)) return stop(Outcome::ineligible,"physical RF-DETR provider treatments differ");
-       comparison["selection_reference"]=left;
-       const auto& before=a.at("native").at("analysis"); const auto& after=native.at("analysis");
-       change[stage]["executed_selection"]={{"baseline",before},{"candidate",after}};
-       const auto quality = mmltk::backend::media::live::performance::analyzed_endpoints[pa.at("display_clock")=="estimated"];
-       const auto arrival=quality.arrival.name;
-       if (left_age.at(arrival).is_null() || right_age.at(arrival).is_null()) return stop(Outcome::unavailable,"matched analyzed arrival age unavailable at actual display clock quality");
-       for (const auto endpoint : {quality.arrival,quality.source}) {
-        const std::string metric(endpoint.name);
-        for (const auto* key:{"p50_ns","p95_ns","p99_ns","maximum_observed_ns"}) {
-         const auto& l=left_age.at(metric);const auto& r=right_age.at(metric);
-         if (l.contains(key) && r.contains(key)) paired(metric+"/"+key,l.at(key),r.at(key));
+       support::capture_rt::compare_capture_policies(
+        isolated.at("host"), ordinary_policy, isolated_policy, reports[0].at("platform").at("gpu_configured_clocks"), reports[1].at("platform").at("gpu_configured_clocks"));
+      } catch (const support::ToolError& error) { return stop(static_cast<Outcome>(error.status), error.what()); }
+      support::json treatment{
+       {"ordinary", ordinary}, {"isolated", isolated}, {"different_packages", baseline_id != candidate_id},
+       {"scope", baseline_id == candidate_id ? "same-package scheduling treatment" : "scheduling and package differences"}
+      };
+      comparison["scheduling_treatments"].push_back(treatment);
+      if (pair && (comparison.at("scheduling_treatments").front().at("isolated").at("reserved") != isolated.at("reserved") ||
+                   comparison.at("scheduling_treatments").front().at("isolated").at("host") != isolated.at("host")))
+       return stop(Outcome::ineligible, "isolated reservation or supervised policy changed between pairs");
+     }
+     if (test_environment_value("MMLTK_LIVE_CAMERA_PATH").value_or("").empty()) {
+      try {
+       support::capture_rt::compare_screen_admission(baseline, independent_candidate, pair ? &comparison.at("fixture") : nullptr);
+      } catch (const support::ToolError& error) {
+       comparison["observed_configurations"] = {{"baseline", baseline}, {"candidate", candidate}};
+       return stop(static_cast<Outcome>(error.status), error.what());
+      }
+     }
+     if (baseline != independent_candidate || (pair && comparison.at("fixture") != baseline)) {
+      comparison["observed_configurations"] = {{"baseline", baseline}, {"candidate", candidate}};
+      return stop(Outcome::ineligible, "observed camera mode, inputs, model, output or clock policy differs");
+     }
+    }
+    if (!reports[1].at("native_probe_attached").get<bool>()) return stop(Outcome::failed, "candidate native sampler did not attach");
+    for (unsigned variant = 0; variant < reports.size(); ++variant) {
+     const auto& inline_draws = reports[variant].at("workload").at("held_encoder").at("all_canvas_draws_inline");
+     if (!inline_draws.is_boolean()) return stop(Outcome::unavailable, std::string(variant ? "candidate" : "baseline") + " has no verified held workspace draw on the application canvas");
+     if (variant && inline_draws == false) return stop(Outcome::failed, "candidate retained workspace used a separate pass on the application canvas");
+    }
+    for (const auto& report : reports) {
+     const auto& policy = report.at("fixture").at("clock_policy");
+     if (!policy.contains("wayland_current_outputs") || policy.at("wayland_current_outputs").empty() || !policy.contains("gpu") || !policy.at("gpu").contains("rows"))
+      return stop(Outcome::unavailable, "compositor output or GPU power/driver conditions unavailable");
+     if (!capture_usb && report.at("after_analysis").at("gpu_configured_clocks") != report.at("platform").at("gpu_configured_clocks"))
+      return stop(Outcome::ineligible, "configured GPU persistence or clocks changed during active analysis");
+     if (!capture_usb && report.at("after_analysis").at("clock_policy") != policy) return stop(Outcome::ineligible, "conditions changed during active analysis");
+     bool pressure = false;
+     for (const auto& edit : report.at("interaction"))
+      if (edit.contains("within_one_render_period")) pressure = edit.at("within_one_render_period").get<bool>();
+     if (!pressure) return stop(Outcome::ineligible, "trusted wheel deliveries did not fit one measured render period");
+    }
+    if (!pair) comparison["fixture"] = baseline;
+    support::json change;
+    const auto& previous = reports[0].at("windows");
+    const auto& current = reports[1].at("windows");
+    if (previous.size() != current.size()) return stop(Outcome::failed, "paired window inventory differs");
+    for (const auto field : {"inspector_ready_and_navigation_ns", "start_to_model_ready_observation_ns"}) {
+     const auto cold = reports[1].at(field).get<double>() - reports[0].at(field).get<double>();
+     change["cold"][field] = cold;
+     deltas[std::string("cold/") + field].push_back(cold);
+    }
+    bool measured_analysis = false;
+    support::json display_coverage;
+    for (std::size_t j = 0; j < previous.size(); ++j) {
+     const auto& a = previous.at(j);
+     const auto& b = current.at(j);
+     require(a.at("stage") == b.at("stage") && a.at("instrumented") == b.at("instrumented"), "unmatched performance windows");
+     const auto stage = a.at("stage").get<std::string>();
+     const auto measured_stage = wayland::parse_workload_stage(stage);
+     require(
+      measured_stage && wayland::requirements(*measured_stage).reported() && a.at("instrumented") == wayland::requirements(*measured_stage).instrumented(), "invalid reported performance stage");
+     auto paired = [&](const std::string& field, const support::json& left, const support::json& right) {
+      if (!left.is_number() || !right.is_number()) return;
+      const double difference = right.get<double>() - left.get<double>();
+      change[stage][field] = difference;
+      deltas[stage + "/" + field].push_back(difference);
+     };
+     const auto &pa = a.at("browser").at("product"), &pb = b.at("browser").at("product");
+     if (baseline.at("screen") == true) {
+      std::optional<std::string_view> copy_family;
+      try {
+       copy_family = support::capture_rt::compare_screen_window(*measured_stage, baseline, a, b);
+      } catch (const support::ToolError& error) { return stop(static_cast<Outcome>(error.status), error.what()); }
+      if (copy_family) {
+       const std::string copies = "/copies/" + std::string(*copy_family);
+       const auto &left = a.at("native"), &right = b.at("native");
+       for (const auto& path : {copies + "/bytes", copies + "/rectangles", copies + "/mean_active_bytes_per_copy", std::string("/source_timestamp_to_gpu/older_than_period")}) {
+        const support::json::json_pointer key(path);
+        if (left.contains(key) && right.contains(key)) paired(path, left.at(key), right.at(key));
+       }
+       for (const auto metric : {"screen_pack", "source_timestamp_to_gpu"}) {
+        const std::string metric_name(metric);
+        auto& evidence = change[stage]["screen_measurements"][metric_name];
+        for (unsigned role = 0; role < 2; ++role) {
+         const auto& native = role ? right : left;
+         const auto it = native.find(metric);
+         evidence[role ? "candidate" : "baseline"] = it != native.end() && it->is_object() && it->value("count", 0u) && !it->value("overflow", true) ? *it : support::json(nullptr);
+        }
+        for (const auto* quantile : {"p50_ns", "p95_ns", "p99_ns"}) {
+         const auto &prior = evidence.at("baseline"), &next = evidence.at("candidate");
+         if (prior.contains(quantile) && next.contains(quantile)) paired(metric_name + "/" + quantile, prior.at(quantile), next.at(quantile));
         }
        }
-      } catch(const support::ToolError& error) {return stop(static_cast<Outcome>(error.status),error.what());}
-     }
-     for (const auto* product : {&pa,&pb}) {
-      if (product->at("last_frame_window").is_null()) return stop(Outcome::failed,"active timing card has no rolling window descriptor");
-      for (const auto& [key,value] : product->at("values").items()) {
-       if ((capture_usb || (value.is_null() && source_unavailable(product==&pa ? a.at("native") : native))) &&
-           (key=="capture_to_gpu_rolling_ms" || key=="source_to_product_rolling_ms")) continue;
-       if (!value.is_number()) return stop(Outcome::unavailable,"active packaged product metric unavailable: "+key);
-       if (value.get<double>()<0 || (key.ends_with("_fps") && value.get<double>()<=0)) return stop(Outcome::failed,"invalid active packaged product metric: "+key);
       }
      }
-     if (baseline.at("screen")==true && (a.at("source_ticks")==0 || b.at("source_ticks")==0 || !a.at("missed_source_ticks").is_number() || !b.at("missed_source_ticks").is_number()))
-      return stop(Outcome::failed,"fixture did not observe the active source interval");
-     measured_analysis=true;
+     if (*measured_stage == wayland::WorkloadStage::Analysis) {
+      const auto& native = b.at("native");
+      const auto left_age = support::capture_rt::analyzed_ages(a.at("native"));
+      const auto right_age = support::capture_rt::analyzed_ages(native);
+      change[stage]["matched_analyzed_ages"] = {{"baseline", left_age}, {"candidate", right_age}};
+      comparison["current_run"]["matched_analyzed_ages"] = change[stage]["matched_analyzed_ages"];
+      if (!native.is_object()) return stop(Outcome::failed, "no candidate observation in the active window");
+      if (capture_usb) {
+       const auto& prior = a.at("native");
+       const auto period = candidate.at("older_than_period").at("threshold_ns").get<std::uint64_t>();
+       change[stage]["baseline_v4l2_notification"] = support::capture_rt::capture_notification_distribution(prior, period);
+       if (!native.contains("usb")) return stop(Outcome::unavailable, "native USB request measurement unavailable");
+       const auto& usb = native.at("usb");
+       for (auto key : {"first_chunk_to_write", "write_before_final_request", "final_request_to_ready", "first_chunk_to_physical_completion", "physical_completion_before_final_request"})
+        if (!usb.contains(key) || !usb.at(key).value("count", 0u) || usb.at(key).value("overflow", true)) return stop(Outcome::unavailable, "matched USB request-to-frame timing unavailable");
+       change[stage]["candidate_usb"] = usb;
+       const auto overlap = support::capture_rt::usb_overlap(usb);
+       if (overlap.is_null()) return stop(Outcome::unavailable, "USB submission or physical completion matched counts unavailable");
+       change[stage]["subframe_overlap"] = overlap;
+       if (overlap.at("physical").at("positive") == 0) comparison["candidate_measured_without_physical_overlap"] = true;
+      } else if (capture_rt) {
+       const auto period = candidate.at("older_than_period").at("threshold_ns").get<std::uint64_t>();
+       const auto prior = support::capture_rt::capture_notification_distribution(a.at("native"), period);
+       const auto current = support::capture_rt::capture_notification_distribution(native, period);
+       change[stage]["notification_observations"] = {{"baseline", prior}, {"candidate", current}};
+       if (current.is_null() || (prior.is_null() && baseline_id == candidate_id))
+        return stop(Outcome::unavailable, "matched capture notification distributions require count, p95, p99, maximum and delivery-period misses");
+       if (prior.is_null())
+        change[stage]["notification_comparison"] = "unavailable in baseline package";
+       else
+        for (auto field : {"count", "p95_ns", "p99_ns", "maximum_observed_ns", "deadline_misses"}) paired(std::string("dequeue_to_acquisition/") + field, prior.at(field), current.at(field));
+      }
+      const auto source_unavailable = [&](const support::json& probe) {
+       return selection_crops && probe.is_object() && probe.value("unavailable_source_timestamps", 0ULL) > 0 && probe.at("invalid_source_clocks") == 0 &&
+              probe.at("source_timestamp_to_gpu").at("count") == 0;
+      };
+      for (const auto metric : {"source_timestamp_to_gpu", "physical_detector_span", "complete_provider_wall"}) {
+       if ((capture_usb || source_unavailable(native)) && std::string_view(metric) == "source_timestamp_to_gpu") continue;
+       const auto& sample = native.at(metric);
+       if (!sample.at("count").get<unsigned>()) return stop(Outcome::unavailable, std::string("empty active native endpoint: ") + metric);
+       if (sample.at("overflow").get<bool>()) return stop(Outcome::failed, std::string("active sample capacity exceeded: ") + metric);
+      }
+      for (const auto field : {"invalid_source_clocks", "invalid_provider_clocks"})
+       if (native.at(field) != 0) return stop(Outcome::ineligible, std::string("active clock validation failed: ") + field);
+      if (pa.at("last_frame_window") != pb.at("last_frame_window")) return stop(Outcome::ineligible, "rolling telemetry sample windows differ");
+      display_coverage = {{"baseline", a.at("display_evidence")}, {"candidate", b.at("display_evidence")}};
+      comparison["current_run"]["paired_display_coverage"] = display_coverage;
+      for (const auto& [role, proof] : display_coverage.items()) {
+       if (reports[role == "baseline" ? 0 : 1].at("native_probe_attached") != true) continue;
+       if (proof.is_null()) return stop(Outcome::unavailable, role + " active native display evidence is unavailable");
+       if (proof.at("coverage_complete") != true)
+        return stop(Outcome::ineligible,
+         role + " active display coverage is incomplete (loss reports " + proof.at("overlapping_loss_reports").dump() + ", invalid display clocks " + proof.at("invalid_display_clocks").dump() + ")");
+      }
+      for (const auto& [role, clock] : {std::pair{"baseline", pa.at("display_clock")}, std::pair{"candidate", pb.at("display_clock")}})
+       if (clock != "confirmed" && clock != "estimated") return stop(Outcome::unavailable, std::string(role) + " packaged display interval has no clock quality");
+      if (pa.at("display_clock") != pb.at("display_clock")) return stop(Outcome::ineligible, "active display clock quality differs");
+      for (const auto& [role, proof] : display_coverage.items()) {
+       if (proof.is_null()) continue;
+       if (proof.at("first_visible_source_overflow") == true) return stop(Outcome::unavailable, role + " active first-visible-source distribution overflowed");
+       if (proof.at("clock") != pa.at("display_clock") || proof.at("observed") != true)
+        return stop(Outcome::unavailable, role + " lacks first-visible-source timing and analyzed feedback at the active interval's clock quality");
+      }
+      if (selection_crops) {
+       try {
+        const auto left = support::capture_rt::selection_treatment(a.at("native"), baseline, a.at("browser"), selection_crops, false);
+        const auto right = support::capture_rt::selection_treatment(native, candidate, b.at("browser"), selection_crops, true);
+        if (left != right || (pair && comparison.at("selection_reference") != left)) return stop(Outcome::ineligible, "physical RF-DETR provider treatments differ");
+        comparison["selection_reference"] = left;
+        const auto& before = a.at("native").at("analysis");
+        const auto& after = native.at("analysis");
+        change[stage]["executed_selection"] = {{"baseline", before}, {"candidate", after}};
+        const auto quality = mmltk::backend::media::live::performance::analyzed_endpoints[pa.at("display_clock") == "estimated"];
+        const auto arrival = quality.arrival.name;
+        if (left_age.at(arrival).is_null() || right_age.at(arrival).is_null()) return stop(Outcome::unavailable, "matched analyzed arrival age unavailable at actual display clock quality");
+        for (const auto endpoint : {quality.arrival, quality.source}) {
+         const std::string metric(endpoint.name);
+         for (const auto* key : {"p50_ns", "p95_ns", "p99_ns", "maximum_observed_ns"}) {
+          const auto& l = left_age.at(metric);
+          const auto& r = right_age.at(metric);
+          if (l.contains(key) && r.contains(key)) paired(metric + "/" + key, l.at(key), r.at(key));
+         }
+        }
+       } catch (const support::ToolError& error) { return stop(static_cast<Outcome>(error.status), error.what()); }
+      }
+      for (const auto* product : {&pa, &pb}) {
+       if (product->at("last_frame_window").is_null()) return stop(Outcome::failed, "active timing card has no rolling window descriptor");
+       for (const auto& [key, value] : product->at("values").items()) {
+        if ((capture_usb || (value.is_null() && source_unavailable(product == &pa ? a.at("native") : native))) && (key == "capture_to_gpu_rolling_ms" || key == "source_to_product_rolling_ms"))
+         continue;
+        if (!value.is_number()) return stop(Outcome::unavailable, "active packaged product metric unavailable: " + key);
+        if (value.get<double>() < 0 || (key.ends_with("_fps") && value.get<double>() <= 0)) return stop(Outcome::failed, "invalid active packaged product metric: " + key);
+       }
+      }
+      if (baseline.at("screen") == true && (a.at("source_ticks") == 0 || b.at("source_ticks") == 0 || !a.at("missed_source_ticks").is_number() || !b.at("missed_source_ticks").is_number()))
+       return stop(Outcome::failed, "fixture did not observe the active source interval");
+      measured_analysis = true;
+     }
+     for (const auto& [key, value] : pa.at("values").items()) {
+      if (capture_usb && (key == "capture_to_gpu_rolling_ms" || key == "source_to_product_rolling_ms")) continue;
+      if ((key == "arrival_to_display_2s_ms" || key == "product_to_display_2s_ms") && pa.at("display_clock") != pb.at("display_clock")) continue;
+      paired("product/" + key, value, pb.at("values").at(key));
+     }
+     for (const auto field :
+      {"/source_ticks", "/served_source_ticks", "/missed_source_ticks", "/browser/canvas_frames", "/browser/workspace_changes", "/browser/longest_canvas_gap_ms", "/fixture_cgroup_cpu_cores",
+       "/producer_fps", "/fixture_cgroup_cpu_us", "/producer_frames", "/producer_allocations", "/browser/submit_count", "/browser/render_passes", "/browser/p50_interval_ms",
+       "/browser/p95_interval_ms", "/browser/p99_interval_ms"}) {
+      const support::json::json_pointer path(field);
+      paired(field, a.at(path), b.at(path));
+     }
     }
-    for (const auto& [key,value] : pa.at("values").items()) {
-     if(capture_usb && (key=="capture_to_gpu_rolling_ms" || key=="source_to_product_rolling_ms")) continue;
-     if ((key=="arrival_to_display_2s_ms" || key=="product_to_display_2s_ms") && pa.at("display_clock")!=pb.at("display_clock")) continue;
-     paired("product/"+key,value,pb.at("values").at(key));
+    if (!measured_analysis) return stop(Outcome::failed, "active analysis stage missing");
+    const auto& baseline_interactions = reports[0].at("interaction_roundtrip");
+    const auto& candidate_interactions = reports[1].at("interaction_roundtrip");
+    for (const auto* groups : {&baseline_interactions, &candidate_interactions}) {
+     for (const auto required : {"modal_entry_or_exit", "resize", "wheel_burst"}) {
+      const auto found = groups->find(required);
+      if (found == groups->end() || !found->contains("count") || found->at("count") == 0 || !found->contains("p50_ns") || !found->at("p50_ns").is_number())
+       return stop(Outcome::failed, std::string("required confirmed interaction endpoint missing: ") + required);
+     }
     }
-    for (const auto field : {"/source_ticks","/served_source_ticks","/missed_source_ticks","/browser/canvas_frames","/browser/workspace_changes","/browser/longest_canvas_gap_ms","/fixture_cgroup_cpu_cores", "/producer_fps", "/fixture_cgroup_cpu_us", "/producer_frames", "/producer_allocations", "/browser/submit_count", "/browser/render_passes",
-                              "/browser/p50_interval_ms", "/browser/p95_interval_ms", "/browser/p99_interval_ms"}) {
-     const support::json::json_pointer path(field);
-     paired(field,a.at(path),b.at(path));
+    std::set<std::string> interactions;
+    for (const auto* groups : {&baseline_interactions, &candidate_interactions})
+     for (const auto& [name, summary] : groups->items()) interactions.insert(name);
+    support::json interaction_coverage = support::json::object();
+    for (const auto& interaction : interactions) {
+     const auto left = baseline_interactions.find(interaction), right = candidate_interactions.find(interaction);
+     const bool have_left = left != baseline_interactions.end(), have_right = right != candidate_interactions.end();
+     interaction_coverage[interaction] = {
+      {"baseline_count", have_left ? left->at("count") : support::json(0)}, {"candidate_count", have_right ? right->at("count") : support::json(0)},
+      {"availability", have_left && have_right ? "both observed"
+                       : have_left             ? "candidate unobserved"
+                                               : "baseline unobserved"}
+     };
+     // Optional browser event observations are thresholded; absence is not a zero-duration sample.
+     if (!have_left || !have_right) continue;
+     const auto& summary = *left;
+     const auto& other = *right;
+     for (const auto field : {"p50_ns", "p95_ns", "p99_ns"}) {
+      if (!summary.contains(field) || !other.contains(field)) continue;
+      const auto metric = interaction + "/" + field;
+      const double difference = other.at(field).get<double>() - summary.at(field).get<double>();
+      change["interaction"][metric] = difference;
+      deltas["interaction/" + metric].push_back(difference);
+     }
     }
+    comparison["pairs"].push_back(
+     {{"pair", pair + 1}, {"first", pair % 2 ? "candidate" : "baseline"}, {"candidate_minus_baseline", change}, {"display_coverage", display_coverage},
+      {"interaction_coverage", interaction_coverage}});
+    write();
    }
-   if (!measured_analysis) return stop(Outcome::failed,"active analysis stage missing");
-   const auto& baseline_interactions = reports[0].at("interaction_roundtrip");
-   const auto& candidate_interactions = reports[1].at("interaction_roundtrip");
-   for (const auto* groups : {&baseline_interactions, &candidate_interactions}) {
-    for (const auto required : {"modal_entry_or_exit", "resize", "wheel_burst"}) {
-     const auto found = groups->find(required);
-     if (found == groups->end() || !found->contains("count") || found->at("count") == 0 || !found->contains("p50_ns") || !found->at("p50_ns").is_number())
-      return stop(Outcome::failed, std::string("required confirmed interaction endpoint missing: ") + required);
-    }
+   for (auto& [metric, values] : deltas) {
+    std::ranges::sort(values);
+    comparison["paired_spread"][metric] = {{"count", values.size()}, {"minimum", values.front()}, {"median", values[values.size() / 2]}, {"maximum", values.back()}};
    }
-   std::set<std::string> interactions;
-   for (const auto* groups : {&baseline_interactions, &candidate_interactions})
-    for (const auto& [name, summary] : groups->items()) interactions.insert(name);
-   support::json interaction_coverage = support::json::object();
-   for (const auto& interaction : interactions) {
-    const auto left = baseline_interactions.find(interaction), right = candidate_interactions.find(interaction);
-    const bool have_left = left != baseline_interactions.end(), have_right = right != candidate_interactions.end();
-    interaction_coverage[interaction] = {
-     {"baseline_count", have_left ? left->at("count") : support::json(0)}, {"candidate_count", have_right ? right->at("count") : support::json(0)},
-     {"availability", have_left && have_right ? "both observed" : have_left ? "candidate unobserved" : "baseline unobserved"}
-    };
-    // Optional browser event observations are thresholded; absence is not a zero-duration sample.
-    if (!have_left || !have_right) continue;
-    const auto& summary = *left;
-    const auto& other = *right;
-    for (const auto field : {"p50_ns","p95_ns","p99_ns"}) {
-     if (!summary.contains(field) || !other.contains(field)) continue;
-     const auto metric = interaction + "/" + field;
-     const double difference = other.at(field).get<double>() - summary.at(field).get<double>();
-     change["interaction"][metric] = difference;
-     deltas["interaction/" + metric].push_back(difference);
-    }
+   if (capture_usb) {
+    comparison["usb_route_qualification_eligible"] = same_usb_images;
+    comparison["usb_comparison_scope"] = same_usb_images ? "same-package transport treatment" : "transport and package differences";
    }
-   comparison["pairs"].push_back({{"pair", pair + 1}, {"first", pair % 2 ? "candidate" : "baseline"}, {"candidate_minus_baseline", change}, {"display_coverage",display_coverage},{"interaction_coverage", interaction_coverage}});
+   if (selection_crops) comparison["selection_scope"] = baseline_id == candidate_id ? "same-package stable and bounded selection" : "selection and package differences";
+   comparison.erase("current_run");
+   comparison["status"] = "complete";
    write();
-  }
-  for (auto& [metric, values] : deltas) {
-   std::ranges::sort(values);
-   comparison["paired_spread"][metric] = {{"count", values.size()}, {"minimum", values.front()}, {"median", values[values.size()/2]}, {"maximum", values.back()}};
-  }
-  if(capture_usb) {
-   comparison["usb_route_qualification_eligible"]=same_usb_images;
-   comparison["usb_comparison_scope"]=same_usb_images?"same-package transport treatment":"transport and package differences";
-  }
-  if (selection_crops) comparison["selection_scope"]=baseline_id==candidate_id ? "same-package stable and bounded selection" : "selection and package differences";
-  comparison.erase("current_run");
-  comparison["status"] = "complete";
-  write();
-  log("matched packaged performance reports: " + output + "/comparison.json");
-  return 0;
-  } catch (const std::exception& e) {
-   return stop(Outcome::failed,e.what());
-  } catch (const Exit& e) {
-   return stop(Outcome::failed,"wrapper operation failed; see command transcript",e.status);
+   log("matched packaged performance reports: " + output + "/comparison.json");
+   return 0;
+  } catch (const std::exception& e) { return stop(Outcome::failed, e.what()); } catch (const Exit& e) {
+   return stop(Outcome::failed, "wrapper operation failed; see command transcript", e.status);
   }
  }
  int headless_tool_tests(const Args& arguments = {}, Command fixture = Command::test_headless_compositor) {
@@ -3528,7 +3559,7 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
   return suites;
  }
  int run_tests(const std::string& selected, Args arguments) {
-  require(!capture_rt || selected=="workspace-wayland" || selected=="headless-compositor","--capture-rt tests use the packaged workspace-wayland suite");
+  require(!capture_rt || selected == "workspace-wayland" || selected == "headless-compositor", "--capture-rt tests use the packaged workspace-wayland suite");
   require(!headless || selected == "workspace-wayland", "--headless-compositor is only valid with --test workspace-wayland");
   require(!(upstream_tests || encoder_pretraining_tests || quantization_tests) || selected == "rfdetr" || selected == "all", "--with-upstream is only valid with --test rfdetr or all");
   if (selected == "list" || selected == "help" || selected == "-h" || selected == "--help") {
@@ -3544,10 +3575,10 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    require(test_environment.empty(), "--test " + selected + " does not accept --env");
    begin_test(selected);
    if (selected == "headless-compositor-tool") {
-    const auto compositor=headless_tool_tests(arguments);
-    if(compositor && compositor!=2) return compositor;
-    const auto isolation=headless_tool_tests(arguments,Command::test_capture_isolation);
-    return isolation==2 && compositor==0 ? 0 : isolation;
+    const auto compositor = headless_tool_tests(arguments);
+    if (compositor && compositor != 2) return compositor;
+    const auto isolation = headless_tool_tests(arguments, Command::test_capture_isolation);
+    return isolation == 2 && compositor == 0 ? 0 : isolation;
    }
    if (selected == "cleanup-tool") return cleanup_tool_tests(arguments);
    if (selected == "log-query-tool") {
@@ -3599,7 +3630,8 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    }
   }
   const bool workspace = selected == "workspace-wayland", cuda_vulkan = selected == "cuda-vulkan";
-  require(comparison_runtime.empty() || (workspace && headless && arguments.empty() && !debugger), "--compare-runtime requires workspace-wayland --headless-compositor without a case filter or debugger");
+  require(
+   comparison_runtime.empty() || (workspace && headless && arguments.empty() && !debugger), "--compare-runtime requires workspace-wayland --headless-compositor without a case filter or debugger");
   if (workspace) {
    require(test_config == "release", "workspace-wayland requires the packaged release graph");
    require(!debugger || headless, "workspace-wayland debugging requires --headless-compositor");
@@ -3749,7 +3781,7 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    int compositor_status = 0;
    try {
     compositor_status = headless_tool_tests();
-    if (!compositor_status) compositor_status=headless_tool_tests({},Command::test_capture_isolation);
+    if (!compositor_status) compositor_status = headless_tool_tests({}, Command::test_capture_isolation);
    } catch (const Exit& error) { compositor_status = error.status; }
    if (!first_failure) first_failure = compositor_status;
   }
@@ -3773,8 +3805,8 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
     continue;
    }
    if (argument.starts_with("--compare-rfdetr-selection")) {
-    require(!selection_crops && (argument=="--compare-rfdetr-selection=1" || argument=="--compare-rfdetr-selection=3"),"use --compare-rfdetr-selection=1|3 once");
-    selection_crops=argument.back()-'0';
+    require(!selection_crops && (argument == "--compare-rfdetr-selection=1" || argument == "--compare-rfdetr-selection=3"), "use --compare-rfdetr-selection=1|3 once");
+    selection_crops = argument.back() - '0';
     continue;
    }
    if (argument == "--compare-runtime") {
@@ -3824,10 +3856,10 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
   }
   require(test_config == "release" || test_config == "dev", "--config must be release or dev");
   if (selection_crops) {
-   require(suite=="workspace-wayland" && headless && !comparison_runtime.empty() && !debugger && test_args.empty() && test_executable.empty() && !capture_rt,
-           "--compare-rfdetr-selection requires workspace-wayland --headless-compositor --compare-runtime ID alone");
-   for (const auto* reserved:{"MMLTK_RFDETR_SELECTION_METHOD","MMLTK_WAYLAND_SELECTION_CROPS","MMLTK_WAYLAND_PERFORMANCE_RESULT"})
-    require(!test_environment_value(reserved).has_value(),std::string("selector comparison owns --env ")+reserved);
+   require(suite == "workspace-wayland" && headless && !comparison_runtime.empty() && !debugger && test_args.empty() && test_executable.empty() && !capture_rt,
+    "--compare-rfdetr-selection requires workspace-wayland --headless-compositor --compare-runtime ID alone");
+   for (const auto* reserved : {"MMLTK_RFDETR_SELECTION_METHOD", "MMLTK_WAYLAND_SELECTION_CROPS", "MMLTK_WAYLAND_PERFORMANCE_RESULT"})
+    require(!test_environment_value(reserved).has_value(), std::string("selector comparison owns --env ") + reserved);
   }
   if (suite == "tsan") jobs = std::min(jobs, 8L);
  }
@@ -3837,19 +3869,19 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
    {"--update-gui-lock", &update_gui}, {"--update-firefox-lock", &update_firefox}, {"--tidy", &tidy}, {"--build-tools", &build_tools}, {"--tidy-tools", &tidy_tools}, {"--third_party", &third_party}
   };
   for (const auto& argument : original) {
-   if (argument=="--capture-usb") die("--capture-usb requires a route in the form --capture-usb=ROUTE");
-   if (starts(argument,"--capture-usb=")) {
-    const auto name=std::string_view(argument).substr(std::string_view("--capture-usb=").size());
-    capture_usb=reflection::try_enum_from_name<CaptureTransport>(name);
-    require(capture_usb && *capture_usb!=CaptureTransport::V4l2,"unsupported --capture-usb route: "+std::string(name));
-    capture_rt=true;
+   if (argument == "--capture-usb") die("--capture-usb requires a route in the form --capture-usb=ROUTE");
+   if (starts(argument, "--capture-usb=")) {
+    const auto name = std::string_view(argument).substr(std::string_view("--capture-usb=").size());
+    capture_usb = reflection::try_enum_from_name<CaptureTransport>(name);
+    require(capture_usb && *capture_usb != CaptureTransport::V4l2, "unsupported --capture-usb route: " + std::string(name));
+    capture_rt = true;
     continue;
    }
-   if (argument=="--capture-rt" || starts(argument,"--capture-rt=")) {
-    capture_rt=true;
-    if (argument!="--capture-rt") {
-     capture_node=argument.substr(13);
-     require(matches(capture_node,"[0-9]+"),"--capture-rt=NODE requires a nonnegative NUMA node");
+   if (argument == "--capture-rt" || starts(argument, "--capture-rt=")) {
+    capture_rt = true;
+    if (argument != "--capture-rt") {
+     capture_node = argument.substr(13);
+     require(matches(capture_node, "[0-9]+"), "--capture-rt=NODE requires a nonnegative NUMA node");
     }
     continue;
    }
@@ -4148,7 +4180,7 @@ public:
    gui_build();
    if (!gui) return 0;
   }
-  require(!capture_rt || gui,"capture RT launch requires --gui or --test workspace-wayland");
+  require(!capture_rt || gui, "capture RT launch requires --gui or --test workspace-wayland");
   mode = gui ? "gui" : "raw";
   acquire_runtime();
   prepare_invocation();
@@ -4169,9 +4201,9 @@ public:
        "; cancelling " + mode + " with status 143");
   try {
    settle_local_capture();
-   if(!headless_cidfile.empty()) {
-    const auto id=trim(read_optional(headless_cidfile));
-    if(!id.empty()) run(timeout({"docker","stop","--time","22",id},25),{.quiet=true});
+   if (!headless_cidfile.empty()) {
+    const auto id = trim(read_optional(headless_cidfile));
+    if (!id.empty()) run(timeout({"docker", "stop", "--time", "22", id}, 25), {.quiet = true});
    }
    if (gui && cleanup_armed && !capture_rt && !runtime_instance.id.empty())
     run(timeout({"docker", "exec", "-u", "0", runtime_instance.id, "/bin/sh", "-lc", std::string(commands::shutdown), "mmltk-gui-shutdown", signal_number == SIGINT ? "INT" : "TERM", "100"}, 15),
@@ -4204,15 +4236,15 @@ public:
    settle_local_capture();
    terminate_builds();
    if (cleanup_armed) {
-    cleanup_armed=false;
-    const bool discover=runtime_instance.id.empty();
-    if(discover) runtime_instance=selected_container(container_name,true);
-    if(!runtime_instance.id.empty()) {
-     const auto& id=runtime_instance.id;
+    cleanup_armed = false;
+    const bool discover = runtime_instance.id.empty();
+    if (discover) runtime_instance = selected_container(container_name, true);
+    if (!runtime_instance.id.empty()) {
+     const auto& id = runtime_instance.id;
      settle_capture(runtime_instance.capture_run);
-     if(run(timeout({"docker","rm","-f",id},discover?10:15),{.quiet=true}).status) run(timeout({"docker","rm","-f",id},5),{.quiet=true});
-     const auto result=run(timeout({"docker","container","ls","-a","--filter","id="+id,"--format","{{.ID}}"},5),{.capture=true,.stderr_quiet=true});
-     if(result.status || !trim(result.out).empty()) {
+     if (run(timeout({"docker", "rm", "-f", id}, discover ? 10 : 15), {.quiet = true}).status) run(timeout({"docker", "rm", "-f", id}, 5), {.quiet = true});
+     const auto result = run(timeout({"docker", "container", "ls", "-a", "--filter", "id=" + id, "--format", "{{.ID}}"}, 5), {.capture = true, .stderr_quiet = true});
+     if (result.status || !trim(result.out).empty()) {
       log("container cleanup did not complete within its bounded deadline");
       cleanup_failure();
      }
@@ -4222,7 +4254,10 @@ public:
    log("container cleanup failed: " + std::string(error.what()));
    cleanup_failure();
   } catch (const Exit&) { cleanup_failure(); }
-  if(!headless_cidfile.empty()) {std::error_code ignored;fs::remove(headless_cidfile,ignored);}
+  if (!headless_cidfile.empty()) {
+   std::error_code ignored;
+   fs::remove(headless_cidfile, ignored);
+  }
   if (!log_pids.empty()) {
    std::cout.flush();
    std::cerr.flush();

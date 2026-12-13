@@ -429,8 +429,12 @@ pub(super) fn upscale_settlement(
             return;
         };
         let native = model.upscale_snapshot.as_ref();
-        let derived = crate::presentation_surface::metadata::offered::<crate::generated::UpscaleImageMetadata>();
-        let input = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>();
+        let derived = crate::presentation_surface::metadata::offered::<
+            crate::generated::UpscaleImageMetadata,
+        >();
+        let input = crate::presentation_surface::metadata::offered::<
+            crate::generated::ExploreImageMetadata,
+        >();
         let observed = retained.upscale_observation();
         // Read only real frontiers here. The controller reports the branch that
         // blocked; reporting neither repeats its predicates nor settles work.
@@ -997,23 +1001,25 @@ impl State {
                     f64::from(crate::view::aspect_ratio::height_factor(aspect)),
                 ],
             );
-            let image = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>();
+            let image = crate::presentation_surface::metadata::offered::<
+                crate::generated::ExploreImageMetadata,
+            >();
             if let Some(image) = &image {
-            SINK.record(
-                "integration.explore_frame",
-                explore::DETAIL_WORKSPACE_ID,
-                if snapshot.detail.showoriginaldimensions {
-                    "original"
-                } else {
-                    "padded"
-                },
-                [
-                    image.frame.revision as f64,
-                    image.frame.extent.width as f64,
-                    image.frame.extent.height as f64,
-                    image.selectedimage.map_or(-1.0, f64::from),
-                ],
-            );
+                SINK.record(
+                    "integration.explore_frame",
+                    explore::DETAIL_WORKSPACE_ID,
+                    if snapshot.detail.showoriginaldimensions {
+                        "original"
+                    } else {
+                        "padded"
+                    },
+                    [
+                        image.frame.revision as f64,
+                        image.frame.extent.width as f64,
+                        image.frame.extent.height as f64,
+                        image.selectedimage.map_or(-1.0, f64::from),
+                    ],
+                );
             }
             if snapshot.mode == crate::generated::ExploreMode::Gallery {
                 for (slot, compiled_index) in
@@ -1156,7 +1162,10 @@ impl State {
                 "newest-without-wait-all",
                 [
                     snapshot.revision as f64,
-                    crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>().map_or(0, |image| image.frame.revision) as f64,
+                    crate::presentation_surface::metadata::offered::<
+                        crate::generated::ExploreImageMetadata,
+                    >()
+                    .map_or(0, |image| image.frame.revision) as f64,
                     snapshot.viewport.firstrow as f64,
                     snapshot.order.visibleindices.len() as f64,
                 ],
@@ -1172,7 +1181,10 @@ impl State {
         selection_grid_present: bool,
         gallery_drawn: Option<(u64, u64)>,
     ) {
-        let offered_revision = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>().map_or(0, |image| image.frame.revision);
+        let offered_revision = crate::presentation_surface::metadata::offered::<
+            crate::generated::ExploreImageMetadata,
+        >()
+        .map_or(0, |image| image.frame.revision);
         if snapshot.revision > self.reopen_wait_revision {
             let sampleable = sampleable_presentation(
                 frame,
@@ -1342,11 +1354,6 @@ mod tests {
                 incoming.busy = !incoming.busy;
                 incoming.selectedimage = Some(7);
                 incoming.order.visibleindices.push(7);
-                incoming.labels.push(crate::generated::ExploreLabel {
-                    box_: crate::view_model::test_support::annotation_object(2).box_,
-                    category: 2,
-                    compiledindex: 7,
-                });
             }
             model.reduce_event(crate::generated::ApplicationEvent::ExploreExploreChanged(
                 crate::generated::ExploreChanged {
@@ -1364,7 +1371,7 @@ mod tests {
                     "integration.snapshot_conflict".into(),
                     "Explore".into(),
                     if multiple_fields {
-                        "busy,renderpending,order,selectedimage,labels"
+                        "busy,renderpending,order,selectedimage"
                     } else {
                         "renderpending"
                     }

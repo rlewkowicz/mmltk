@@ -256,16 +256,17 @@ Test options:
   --config <release|dev>      Select the containerized CMake graph
   --env <NAME[=VALUE]>        Forward an additional environment variable
   --headless-compositor      Run workspace-wayland in a private NVIDIA GL Weston session
-  --capture-usb=ROUTE        Supervise )MMLTK" + [] {
-   using backend::media::capture::CaptureTransport;
-   std::string routes;
-   for (const auto entry : frameworks::reflection::enum_entries<CaptureTransport>()) {
-    if (entry.value == CaptureTransport::V4l2) continue;
-    if (!routes.empty()) routes += ", ";
-    routes += entry.name;
-   }
-   return routes;
-  }() + R"MMLTK(. Comparisons use isolated V4L2 as baseline.
+  --capture-usb=ROUTE        Supervise )MMLTK" +
+                                      [] {
+  using backend::media::capture::CaptureTransport;
+  std::string routes;
+  for (const auto entry : frameworks::reflection::enum_entries<CaptureTransport>()) {
+   if (entry.value == CaptureTransport::V4l2) continue;
+   if (!routes.empty()) routes += ", ";
+   routes += entry.name;
+  }
+  return routes;
+ }() + R"MMLTK(. Comparisons use isolated V4L2 as baseline.
   --capture-rt[=NUMA_NODE]   Supervise isolated active camera readiness (--gui or workspace-wayland)
   --compare-rfdetr-selection=1|3  Compare stable and bounded selection on one or three crops with --compare-runtime ID (same image allowed)
   --compare-runtime ID       Five interleaved packaged performance pairs with the local sha256 baseline (requires headless)

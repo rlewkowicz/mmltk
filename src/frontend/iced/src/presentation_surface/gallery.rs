@@ -214,18 +214,8 @@ mod tests {
             row_origin: 0,
             first_row: 2,
         };
-        assert_eq!(
-            row_offset(newer, &retained, 600.0),
-            -150.0
-        );
-        assert_eq!(
-            row_offset(
-                placement(&retained),
-                &retained,
-                600.0
-            ),
-            0.0
-        );
+        assert_eq!(row_offset(newer, &retained, 600.0), -150.0);
+        assert_eq!(row_offset(placement(&retained), &retained, 600.0), 0.0);
         retained.viewport.rowcount = 5;
         retained.viewport.extent.height = 500;
         retained.viewport.firstrow = 10;
@@ -238,10 +228,7 @@ mod tests {
             row_origin: 0,
             first_row: 2,
         };
-        assert_eq!(
-            row_offset(earlier, &retained, 600.0),
-            1200.0
-        );
+        assert_eq!(row_offset(earlier, &retained, 600.0), 1200.0);
     }
 
     #[test]

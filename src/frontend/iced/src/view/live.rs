@@ -893,8 +893,13 @@ impl Component {
         });
         let picker =
             preview.and_then(|(surface, capture)| Some((surface, capture, self.editor.as_ref()?)));
-        let picker_workspace = paired.as_ref().and_then(|(_, content)| content.live_metadata())
-            .map_or_else(|| model.live_picker_workspace(), |image| image.capture.preview);
+        let picker_workspace = paired
+            .as_ref()
+            .and_then(|(_, content)| content.live_metadata())
+            .map_or_else(
+                || model.live_picker_workspace(),
+                |image| image.capture.preview,
+            );
         let draw = model.live_draw();
         let controls = model.live_controls();
         let native_binding = if self.panel == Panel::Regions {
@@ -946,7 +951,10 @@ impl Component {
             let stroke_binding = self.regions.stroke_binding();
             let panel = self.panel;
             let repaint = model.live_processing_repaint(
-                paired.as_ref().and_then(|(_, content)| content.live_metadata()).map(AsRef::as_ref),
+                paired
+                    .as_ref()
+                    .and_then(|(_, content)| content.live_metadata())
+                    .map(AsRef::as_ref),
             ) || (surface.is_some_and(|surface| surface.frame.is_some())
                 && model.viewer_upscale_busy());
             let labels = paired.map_or(
@@ -2063,9 +2071,9 @@ mod tests {
     fn interleaved_sliders_rearm_only_their_own_trailing_timer() {
         use crate::generated::{LiveEditDelivery, default_liveclassoverride};
         use crate::message::Message as AppMessage;
-        use crate::view::{router, settings};
         use crate::view::settings::SettingsModel;
         use crate::view::shared::image_assist::{Change, Message as Input};
+        use crate::view::{router, settings};
         use iced::advanced::subscription::into_recipes;
         use iced::futures::FutureExt;
 
@@ -2075,20 +2083,24 @@ mod tests {
         let mut tracker = iced_runtime::futures::subscription::Tracker::new();
         let (sender, mut received) = iced::futures::channel::mpsc::channel(8);
         let mut workers = Vec::new();
-        let mut reconcile = |ui: &Component, draft: &SettingsModel, started: usize, active: usize| {
-            let subscriptions = iced::Subscription::batch([
-                ui.subscription()
-                    .map(router::Message::Live)
-                    .map(AppMessage::Workspace),
-                draft.subscription().map(AppMessage::Settings),
-            ]);
-            let new = tracker.update(into_recipes(subscriptions).into_iter(), sender.clone());
-            assert_eq!(new.len(), started);
-            workers.extend(new);
-            workers.retain_mut(|worker| worker.as_mut().now_or_never().is_none());
-            assert_eq!(workers.len(), active);
-            assert!(received.try_recv().is_err(), "cancelled timers must not deliver");
-        };
+        let mut reconcile =
+            |ui: &Component, draft: &SettingsModel, started: usize, active: usize| {
+                let subscriptions = iced::Subscription::batch([
+                    ui.subscription()
+                        .map(router::Message::Live)
+                        .map(AppMessage::Workspace),
+                    draft.subscription().map(AppMessage::Settings),
+                ]);
+                let new = tracker.update(into_recipes(subscriptions).into_iter(), sender.clone());
+                assert_eq!(new.len(), started);
+                workers.extend(new);
+                workers.retain_mut(|worker| worker.as_mut().now_or_never().is_none());
+                assert_eq!(workers.len(), active);
+                assert!(
+                    received.try_recv().is_err(),
+                    "cancelled timers must not deliver"
+                );
+            };
         let preference = |settings: &mut SettingsModel| {
             let message = settings::Message::DarkModeChanged(true);
             let Some(settings::Outcome::SettingsEdited(EditSchedule::Debounce(generation))) =
@@ -2147,17 +2159,39 @@ mod tests {
         }
         reconcile(&editor, &settings, 0, 3);
         assert!(matches!(
-            input(&mut editor, &mut settings, Message::PreviewDebounceElapsed(3)),
+            input(
+                &mut editor,
+                &mut settings,
+                Message::PreviewDebounceElapsed(3)
+            ),
             Some(Outcome::PreviewQueued)
         ));
         reconcile(&editor, &settings, 0, 2);
         assert!(matches!(
-            input(&mut editor, &mut settings, Message::PolicyDebounceElapsed(3)),
+            input(
+                &mut editor,
+                &mut settings,
+                Message::PolicyDebounceElapsed(3)
+            ),
             Some(Outcome::PolicyQueued)
         ));
         reconcile(&editor, &settings, 0, 1);
-        let live = &model.settings_snapshot.as_ref().unwrap().settingsstate.workflows.live;
-        assert_eq!(editor.displayed_policy(live).classes.last().unwrap().threshold, 0.75);
+        let live = &model
+            .settings_snapshot
+            .as_ref()
+            .unwrap()
+            .settingsstate
+            .workflows
+            .live;
+        assert_eq!(
+            editor
+                .displayed_policy(live)
+                .classes
+                .last()
+                .unwrap()
+                .threshold,
+            0.75
+        );
         settings.settle_failure(None);
         reconcile(&editor, &settings, 0, 0);
         settings.install(model.settings_snapshot.as_ref().unwrap());
@@ -3853,7 +3887,12 @@ mod tests {
             Some(0.7),
             LiveEditDelivery::Preview,
         ));
-        assert!(component.update(&model, &mut settings, drag).unwrap().is_none());
+        assert!(
+            component
+                .update(&model, &mut settings, drag)
+                .unwrap()
+                .is_none()
+        );
         assert!(component.policy.debounce.pending().is_some());
         assert!(matches!(
             component.update(&model, &mut settings, open).unwrap(),
@@ -3992,7 +4031,12 @@ mod tests {
         let [change] = inputs.as_slice() else {
             panic!("one slider edit")
         };
-        assert!(editor.update(&model, &mut settings, change.clone()).unwrap().is_none());
+        assert!(
+            editor
+                .update(&model, &mut settings, change.clone())
+                .unwrap()
+                .is_none()
+        );
         assert!(editor.policy.debounce.pending().is_some());
         let installed = &model
             .settings_snapshot

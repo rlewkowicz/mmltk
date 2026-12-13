@@ -213,42 +213,42 @@ template <class Composition>
    .borrow_workspace = [system] { return system->BorrowWorkspace(); },
    .request_workspace = [system](VisualWorkspaceRequest request) { system->RequestWorkspace(std::move(request)); },
    .image_metadata = [system](const VisualSourceObservation& observation, wire::ByteBuffer& bytes) {
-    using ProductSnapshot = typename Projection::image_type;
-    bytes.clear();
-    if (!observation.valid()) return false;
-    const auto& frame = observation.frame;
-    const auto write = [&](const ProductSnapshot& product, const std::shared_ptr<const wire::Value>& source = {}) {
-     if (product.frame != frame) return false;
-     WorkspaceImageMetadata metadata{.schema_fingerprint = application_schema_fingerprint<Composition>().words, .frame = frame, .product = {.system_id = Cell::stable_id}};
-     if constexpr (Projection::kind == PresentationSourceKind::Upscale) {
-      if (source) {
-       Schema::VisitVisualSources([&]<class SourceCell, std::meta::info, class SourceProjection>() {
-        if (SourceProjection::kind == product.input.source.kind) metadata.source = SystemSnapshot{.system_id = SourceCell::stable_id};
-       });
-      }
-      if (!metadata.source) {
-       application_materializer_detail::require_projectable_image_product(product);
-       return false;
-      }
+   using ProductSnapshot = typename Projection::image_type;
+   bytes.clear();
+   if (!observation.valid()) return false;
+   const auto& frame = observation.frame;
+   const auto write = [&](const ProductSnapshot& product, const std::shared_ptr<const wire::Value>& source = {}) {
+    if (product.frame != frame) return false;
+    WorkspaceImageMetadata metadata{.schema_fingerprint = application_schema_fingerprint<Composition>().words, .frame = frame, .product = {.system_id = Cell::stable_id}};
+    if constexpr (Projection::kind == PresentationSourceKind::Upscale) {
+     if (source) {
+      Schema::VisitVisualSources([&]<class SourceCell, std::meta::info, class SourceProjection>() {
+       if (SourceProjection::kind == product.input.source.kind) metadata.source = SystemSnapshot{.system_id = SourceCell::stable_id};
+      });
      }
-     application_materializer_detail::write_image_metadata(metadata, product, source.get(), bytes);
-     return true;
-    };
-    if constexpr (requires { system->VisitImageMetadata(observation, write); }) {
-     return system->VisitImageMetadata(observation, write);
-    } else if constexpr (requires { system->VisitImageMetadata(frame, write); } || requires { system->ImageSnapshot(frame); }) {
-     if (std::as_const(*system).ObserveSource() != observation) return false;
-     if constexpr (requires { system->VisitImageMetadata(frame, write); }) {
-      return system->VisitImageMetadata(frame, write);
-     } else {
-      const auto retained = system->ImageSnapshot(frame);
-      return retained && write(*retained);
+     if (!metadata.source) {
+      application_materializer_detail::require_projectable_image_product(product);
+      return false;
      }
-    } else {
-     const auto snapshot = std::invoke(&[:Snapshot:], *system);
-     return Projection::Observe(snapshot) == observation && write(Projection::ImageOf(snapshot));
     }
-   },
+    application_materializer_detail::write_image_metadata(metadata, product, source.get(), bytes);
+    return true;
+   };
+   if constexpr (requires { system->VisitImageMetadata(observation, write); }) {
+    return system->VisitImageMetadata(observation, write);
+   } else if constexpr (requires { system->VisitImageMetadata(frame, write); } || requires { system->ImageSnapshot(frame); }) {
+    if (std::as_const(*system).ObserveSource() != observation) return false;
+    if constexpr (requires { system->VisitImageMetadata(frame, write); }) {
+     return system->VisitImageMetadata(frame, write);
+    } else {
+     const auto retained = system->ImageSnapshot(frame);
+     return retained && write(*retained);
+    }
+   } else {
+    const auto snapshot = std::invoke(&[:Snapshot:], *system);
+    return Projection::Observe(snapshot) == observation && write(Projection::ImageOf(snapshot));
+   }
+  },
   };
  });
  return readers;

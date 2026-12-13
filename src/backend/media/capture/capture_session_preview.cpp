@@ -95,9 +95,7 @@ void CaptureSession::Impl::UpdateSequenceStats(const std::uint32_t sequence) {
  last_sequence_ = sequence;
 }
 std::optional<std::uint32_t> CaptureSession::Impl::ResolveHostSlotIndex(const v4l2_buffer& buffer) const {
- const auto matches = [&](std::uint32_t index) {
-  return reinterpret_cast<unsigned long>(frame_pages_.data(index)) == buffer.m.userptr && frame_pages_.registered_bytes_per_slot() == buffer.length;
- };
+ const auto matches = [&](std::uint32_t index) { return reinterpret_cast<unsigned long>(frame_pages_.data(index)) == buffer.m.userptr && frame_pages_.registered_bytes_per_slot() == buffer.length; };
  if (buffer.index < slots_.size() && matches(buffer.index)) return buffer.index;
  for (std::uint32_t index = 0; index < slots_.size(); ++index)
   if (matches(index)) return index;
@@ -124,34 +122,34 @@ CaptureSession::Impl::CaptureLoopResult CaptureSession::Impl::CaptureLoop() {
   if (ready == CaptureReadyResult::kCameraError)
    return {.kind = CaptureStopKind::kCameraError, .status = MakeStatus(StatusCode::kInternalError, last_error()), .teardown = CaptureTeardownDisposition::kNoStreamOrDeviceLost};
   const auto poll_return_ns = common::logging::enabled(spdlog::level::trace) ? NowNs() : 0;
-  bool published=false;
-  const auto terminal=DrainV4l2(poll_return_ns,published);
-  if(published) NotifyFilledFramePublished();
-  if(terminal) return *terminal;
+  bool published = false;
+  const auto terminal = DrainV4l2(poll_return_ns, published);
+  if (published) NotifyFilledFramePublished();
+  if (terminal) return *terminal;
  }
 }
-std::optional<CaptureSession::Impl::CaptureLoopResult> CaptureSession::Impl::DrainV4l2(std::uint64_t poll_return_ns,bool& published) {
-  for (std::size_t index = 0; index < slots_.size(); ++index) {
-   if (stop_requested_.load(std::memory_order_acquire)) return StopRequestedResult();
-   if (returns_pending_.load(std::memory_order_acquire) || requested_rate_.load() != applied_rate_) break;
-   v4l2_buffer buffer{};
-   Status error = Status::Ok();
-   std::uint64_t received_ns{};
-   const DequeueResult dequeued = TryDequeueBuffer(&buffer, &error, received_ns);
-   if (dequeued == DequeueResult::kNotReady) break;
-   if (dequeued == DequeueResult::kCameraError) return CaptureLoopResult{.kind = CaptureStopKind::kCameraError, .status = std::move(error), .teardown = CaptureTeardownDisposition::kNoStreamOrDeviceLost};
-   const Status handled = HandleDequeuedBuffer(buffer, received_ns, poll_return_ns,published);
-   if (!handled.ok())
-    return CaptureLoopResult{
-     .kind = camera_fault_.load(std::memory_order_acquire) ? CaptureStopKind::kCameraError : CaptureStopKind::kOwnerFailure,
-     .status = handled,
-     .teardown = camera_fault_.load(std::memory_order_acquire) ? CaptureTeardownDisposition::kNoStreamOrDeviceLost : CaptureTeardownDisposition::kOwnerRetainThenStreamOff
-    };
-  }
+std::optional<CaptureSession::Impl::CaptureLoopResult> CaptureSession::Impl::DrainV4l2(std::uint64_t poll_return_ns, bool& published) {
+ for (std::size_t index = 0; index < slots_.size(); ++index) {
+  if (stop_requested_.load(std::memory_order_acquire)) return StopRequestedResult();
+  if (returns_pending_.load(std::memory_order_acquire) || requested_rate_.load() != applied_rate_) break;
+  v4l2_buffer buffer{};
+  Status error = Status::Ok();
+  std::uint64_t received_ns{};
+  const DequeueResult dequeued = TryDequeueBuffer(&buffer, &error, received_ns);
+  if (dequeued == DequeueResult::kNotReady) break;
+  if (dequeued == DequeueResult::kCameraError)
+   return CaptureLoopResult{.kind = CaptureStopKind::kCameraError, .status = std::move(error), .teardown = CaptureTeardownDisposition::kNoStreamOrDeviceLost};
+  const Status handled = HandleDequeuedBuffer(buffer, received_ns, poll_return_ns, published);
+  if (!handled.ok())
+   return CaptureLoopResult{
+    .kind = camera_fault_.load(std::memory_order_acquire) ? CaptureStopKind::kCameraError : CaptureStopKind::kOwnerFailure,
+    .status = handled,
+    .teardown = camera_fault_.load(std::memory_order_acquire) ? CaptureTeardownDisposition::kNoStreamOrDeviceLost : CaptureTeardownDisposition::kOwnerRetainThenStreamOff
+   };
+ }
  return {};
 }
-
-Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer, const std::uint64_t received_ns, const std::uint64_t poll_return_ns,bool& published) {
+Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer, const std::uint64_t received_ns, const std::uint64_t poll_return_ns, bool& published) {
  const auto index = ResolveHostSlotIndex(buffer);
  if (!index.has_value()) {
   const Status failure = MakeStatus(StatusCode::kInternalError, "unable to match dequeued USERPTR buffer");
@@ -214,8 +212,10 @@ Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer, con
  if (result.outcome == Failed) return result.status;
  if (result.outcome == Occupied || result.outcome == Stale) {
   lock.unlock();
-  if (result.outcome == Occupied) ++active_occupancy_drops_;
-  else ++replaced_filled_frames_;
+  if (result.outcome == Occupied)
+   ++active_occupancy_drops_;
+  else
+   ++replaced_filled_frames_;
   ++frames_dropped_;
   return QueueV4l2Buffer(*index, true);
  }
@@ -224,11 +224,12 @@ Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer, con
   ++frames_dropped_;
  }
  common::logging::observe("capture", spdlog::level::trace, [&](auto& log) {
-  log.trace(R"({{"event":"live.camera.published","session":{},"frame":{},"device_sequence":{},"poll_return_ns":{},"dequeued_ns":{},"published_ns":{},"v4l2_timestamp_ns":{},"timestamp_flags":{},"active_host_reads":{},"slot":{},"captured_bytes":{}}})",
+  log.trace(
+   R"({{"event":"live.camera.published","session":{},"frame":{},"device_sequence":{},"poll_return_ns":{},"dequeued_ns":{},"published_ns":{},"v4l2_timestamp_ns":{},"timestamp_flags":{},"active_host_reads":{},"slot":{},"captured_bytes":{}}})",
    active_identity().session, slot.sequence(), buffer.sequence, poll_return_ns, received_ns, NowNs(), produced_ns, buffer.flags, slots_.checked_out(), *index, valid);
  });
  filled_frames_published_.fetch_add(1U, std::memory_order_relaxed);
- published=true;
+ published = true;
  return Status::Ok();
 }
 Status CaptureSession::Impl::RequeueCompletedSlots(CaptureTeardownDisposition* const teardown) {
@@ -281,7 +282,7 @@ Status CaptureSession::Impl::try_take_filled(FilledCaptureSlotLease* const outpu
  std::lock_guard lock(filled_mutex_);
  if (shutdown_.load(std::memory_order_acquire)) return {StatusCode::kNotReady, "capture admission is closed"};
  auto status = slots_.take(*output);
- if(status.ok()) h2d_frames_admitted_.fetch_add(1,std::memory_order_relaxed);
+ if (status.ok()) h2d_frames_admitted_.fetch_add(1, std::memory_order_relaxed);
  return status;
 }
 CaptureSession::Impl::SlotPool::Slot* CaptureSession::Impl::FindLeaseSlot(const FilledCaptureSlotLease& lease) const noexcept {

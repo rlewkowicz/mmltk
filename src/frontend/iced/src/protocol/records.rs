@@ -377,7 +377,8 @@ mod tests {
     fn server_decode_errors_identify_the_record_object_and_fixed_text_boundary() {
         for size in [0, 97] {
             let mut snapshot = crate::view_model::test_support::bootstrapped()
-                .annotation.snapshot
+                .annotation
+                .snapshot
                 .unwrap();
             let annotation = crate::view_model::test_support::annotation_object(0);
             snapshot.ui.scene.objects = vec![annotation.clone(), annotation];
@@ -434,12 +435,16 @@ mod tests {
     #[test]
     fn full_scene_output_reaches_typed_server_decode_without_relaxing_input() {
         use crate::application_codec::IntoApplicationValue as _;
-        let mut snapshot = crate::view_model::test_support::bootstrapped().annotation.snapshot.unwrap();
+        let mut snapshot = crate::view_model::test_support::bootstrapped()
+            .annotation
+            .snapshot
+            .unwrap();
         snapshot.ready = true;
         snapshot.revision = 1;
         snapshot.ui.scene.framewidth = 640;
         snapshot.ui.scene.frameheight = 480;
-        snapshot.ui.scene.objects = vec![crate::view_model::test_support::annotation_object(0); 4096];
+        snapshot.ui.scene.objects =
+            vec![crate::view_model::test_support::annotation_object(0); 4096];
         snapshot.ui.scene.categories = vec![crate::generated::ClassName {
             value: "person".into(),
         }];

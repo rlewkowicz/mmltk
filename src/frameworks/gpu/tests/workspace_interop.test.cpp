@@ -222,9 +222,7 @@ TEST_CASE("Acquired display padding follows every physical write including unoff
  CHECK(backend->plane_clears == 1U);
  WorkspaceAccessPeer peer{workspace};
  const auto capacity = workspace->plane(4U, 3U);
- const auto pixel = [&](unsigned x, unsigned y) {
-  return *(reinterpret_cast<const std::uint8_t*>(capacity.data) + y * capacity.descriptor.pitch_bytes + 4U * x);
- };
+ const auto pixel = [&](unsigned x, unsigned y) { return *(reinterpret_cast<const std::uint8_t*>(capacity.data) + y * capacity.descriptor.pitch_bytes + 4U * x); };
  CHECK(pixel(3, 2) == 0);
  const auto write = [&](unsigned w, unsigned h, std::uint8_t color, bool bounded = true, bool fail = false) {
   product.Publish(w, h, [](auto, auto, auto) {});

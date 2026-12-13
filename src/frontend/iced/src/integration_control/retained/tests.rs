@@ -786,7 +786,13 @@ fn retained_workflows_require_the_unique_settled_control_owner() {
             // Logical Close settlement cannot uncover the old graphics overlay.
             drive(&mut driver, &model);
             assert_eq!(driver.driver.phase, Phase::AwaitExploreGallery);
-            let mut gallery = crate::generated::ExploreImageMetadata::fixture(model.explore.snapshot.as_ref().unwrap(), crate::view_model::test_support::visual_frame(crate::generated::PresentationSourceKind::Explore, frame.content_sequence));
+            let mut gallery = crate::generated::ExploreImageMetadata::fixture(
+                model.explore.snapshot.as_ref().unwrap(),
+                crate::view_model::test_support::visual_frame(
+                    crate::generated::PresentationSourceKind::Explore,
+                    frame.content_sequence,
+                ),
+            );
             gallery.viewport.columns = 4;
             gallery.viewport.rowcount = 3;
             gallery.viewport.firstrow = 0;
@@ -852,7 +858,13 @@ fn retained_workflows_require_the_unique_settled_control_owner() {
         snapshot.gallery.slots = slots;
         crate::presentation_surface::metadata::retire(frame);
         if timeline != 0 {
-            let mut product = crate::generated::ExploreImageMetadata::fixture(snapshot, crate::view_model::test_support::visual_frame(crate::generated::PresentationSourceKind::Explore, frame.content_sequence));
+            let mut product = crate::generated::ExploreImageMetadata::fixture(
+                snapshot,
+                crate::view_model::test_support::visual_frame(
+                    crate::generated::PresentationSourceKind::Explore,
+                    frame.content_sequence,
+                ),
+            );
             product.mode = crate::generated::ExploreMode::Gallery;
             product.viewport.columns = 4;
             product.viewport.rowcount = 3;
@@ -918,13 +930,17 @@ fn retained_workflows_require_the_unique_settled_control_owner() {
     annotation.inputdocumentepoch = 1;
     driver.observe_annotation_open(
         crate::generated::AnnotationOpen {
-            crop: crate::view_model::test_support::offered_explore().frame
+            crop: crate::view_model::test_support::offered_explore()
+                .frame
                 .content
                 .clone(),
-            target: crate::view_model::test_support::offered_explore().frame
+            target: crate::view_model::test_support::offered_explore()
+                .frame
                 .extent
                 .clone(),
-            source: crate::view_model::test_support::offered_explore().frame.clone(),
+            source: crate::view_model::test_support::offered_explore()
+                .frame
+                .clone(),
         },
         0,
     );

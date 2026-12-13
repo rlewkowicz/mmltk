@@ -448,7 +448,10 @@ mod tests {
             ));
             let current = model.explore.snapshot.as_ref().unwrap();
             assert_eq!(current.revision, original.revision);
-            assert_eq!(crate::view_model::test_support::current_explore_frame().as_ref(), Some(&before));
+            assert_eq!(
+                crate::view_model::test_support::current_explore_frame().as_ref(),
+                Some(&before)
+            );
             let mut view = details::view(&state, &model, &settings);
             let mut tree = widget::Tree::new(&view);
             tree.diff(view.as_widget_mut());

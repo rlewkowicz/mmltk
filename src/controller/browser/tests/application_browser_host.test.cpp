@@ -104,21 +104,23 @@ TEST_CASE("A stalled visual control consumer preserves native publication and re
  VisualControlDelivery delivery([](auto, SystemEvent) {}, [&](auto generation) { loss.set_value(generation); });
  delivery.BeginPeer(1U);
  mmltk::testsupport::ScopedTestCleanup release{[&] { blocked.Release(); }};
- delivery.Submit(1U, [gate=blocked.receipt()] { gate.ArriveAndWait(); },true);
+ delivery.Submit(1U, [gate = blocked.receipt()] { gate.ArriveAndWait(); }, true);
  REQUIRE(blocked.WaitEntered(std::chrono::seconds{2}));
  // Fill the bounded consumer without consuming an image or entering the wire encoder.
- for (unsigned index=0; index<128U; ++index) delivery.Submit(1U, [] {}, false);
- std::size_t wakes=0U;
- std::function<void(SystemEvent)> sink=[](SystemEvent) {};
- ApplicationEventPublisher<&ApplicationSystems::live> live(sink,{},[&](auto source) { if (source==LiveSystem::visual_source::identity) ++wakes; },&delivery);
+ for (unsigned index = 0; index < 128U; ++index) delivery.Submit(1U, [] {}, false);
+ std::size_t wakes = 0U;
+ std::function<void(SystemEvent)> sink = [](SystemEvent) {};
+ ApplicationEventPublisher<&ApplicationSystems::live> live(sink, {}, [&](auto source) {
+  if (source == LiveSystem::visual_source::identity) ++wakes;
+ }, &delivery);
  LiveOutputObservation output{};
- for (unsigned sequence=1; sequence<=8U; ++sequence) {
-  output.frame=visual_frame(LiveSystem::visual_source::identity,{8U,4U},sequence);
+ for (unsigned sequence = 1; sequence <= 8U; ++sequence) {
+  output.frame = visual_frame(LiveSystem::visual_source::identity, {8U, 4U}, sequence);
   live(LiveSystem::event_type{output});
  }
- CHECK(wakes==8U);
+ CHECK(wakes == 8U);
  live(LiveSystem::event_type{LiveFailed{}});
- CHECK(wakes==9U);
+ CHECK(wakes == 9U);
  delivery.EndPeer();
  live(LiveSystem::event_type{output});
  CHECK(wakes == 10U);
@@ -551,9 +553,7 @@ TEST_CASE("deferred encoding from a replaced real peer cannot publish to or clos
  CHECK(server.context()->before_admission_transport == current);
  constexpr std::array details{"current peer first", "current peer second"};
  for (const auto* detail : details) {
-  delivery.Submit(current, [&delivery, current, detail] {
-   delivery.PublishEvent(current, encode_system_event<&ApplicationSystems::explore>(ExploreFailed{.detail = detail}));
-  }, true);
+  delivery.Submit(current, [&delivery, current, detail] { delivery.PublishEvent(current, encode_system_event<&ApplicationSystems::explore>(ExploreFailed{.detail = detail})); }, true);
  }
  encoder.Release();
  for (const auto* detail : details) {
@@ -565,7 +565,6 @@ TEST_CASE("deferred encoding from a replaced real peer cannot publish to or clos
  CHECK_FALSE(ran_retired.load());
  CHECK_FALSE(server.context()->ran_before_admission.load());
 }
-
 TEST_CASE("direct host closes a real peer on malformed Protocol-17 input") {
  RunningHost server{OpenPressure::None};
  LoopbackWebSocket peer{server.websocket()};

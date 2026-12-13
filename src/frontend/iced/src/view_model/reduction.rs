@@ -310,15 +310,19 @@ impl ApplicationModel {
         _allow_clean_hydration: bool,
     ) -> Result<Observation, UiError> {
         let selection_changed = self.explore.snapshot.as_ref().is_some_and(|previous| {
-            previous.dataset.identity != snapshot.dataset.identity || previous.selectedimage != snapshot.selectedimage
+            previous.dataset.identity != snapshot.dataset.identity
+                || previous.selectedimage != snapshot.selectedimage
         });
         let observation = merge_explore_snapshot(&mut self.explore.snapshot, snapshot)?;
         self.observe_explore();
         if observation == Observation::Installed {
             let snapshot = self.explore.snapshot.as_ref().expect("installed snapshot");
-            self.presentation_model.reconcile_explore_annotation(snapshot);
-            if self.requested_upscale.as_ref().is_some_and(|request| request.source.source.kind == PresentationSourceKind::Explore)
-                && (selection_changed || snapshot.mode != crate::generated::ExploreMode::Detail) {
+            self.presentation_model
+                .reconcile_explore_annotation(snapshot);
+            if self.requested_upscale.as_ref().is_some_and(|request| {
+                request.source.source.kind == PresentationSourceKind::Explore
+            }) && (selection_changed || snapshot.mode != crate::generated::ExploreMode::Detail)
+            {
                 self.requested_upscale = None;
                 self.sent_upscale = None;
                 if self.presentation_model.foreground() == Some(PresentationSourceKind::Upscale) {

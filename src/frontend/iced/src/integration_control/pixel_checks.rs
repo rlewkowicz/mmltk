@@ -816,7 +816,11 @@ pub(super) fn displayed_detail(
         == snapshot
             .selectedimage
             .map(|image| (snapshot.dataset.identity, image))
-        && content.input_frame() == &crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>()?.frame)
+        && content.input_frame()
+            == &crate::presentation_surface::metadata::offered::<
+                crate::generated::ExploreImageMetadata,
+            >()?
+            .frame)
         .then_some((shown, content))
 }
 
@@ -826,7 +830,9 @@ pub(super) fn fully_drawn_gallery(
     drawn: Option<(u64, u64)>,
 ) -> Option<SampleablePresentation> {
     let frame = frame?;
-    let image = crate::presentation_surface::metadata::paired::<crate::generated::ExploreImageMetadata>(frame)?;
+    let image = crate::presentation_surface::metadata::paired::<
+        crate::generated::ExploreImageMetadata,
+    >(frame)?;
     if !snapshot.ready
         || snapshot.busy
         || snapshot.mode != crate::generated::ExploreMode::Gallery

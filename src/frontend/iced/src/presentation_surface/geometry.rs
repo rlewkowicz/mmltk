@@ -789,12 +789,17 @@ mod tests {
             };
             surface.configure_original(&frame, &frame, true);
             let bounds = Rectangle::with_size(iced::Size::new(800.0, 600.0));
-            let key = geometry_key(surface, bounds, Placement::Contain, ViewTransform::FIT).unwrap();
+            let key =
+                geometry_key(surface, bounds, Placement::Contain, ViewTransform::FIT).unwrap();
             assert_eq!((key.image.width, key.image.height), (800.0, 200.0));
             assert_eq!(key.uv_scale, [1.0, content[3] as f32 / 480.0]);
             assert_eq!(key.uv_offset, [0.0, content[1] as f32 / 480.0]);
             assert_eq!(
-                inverse_content_point(key.image, Point::new(400.0, 300.0), surface.content_extent()),
+                inverse_content_point(
+                    key.image,
+                    Point::new(400.0, 300.0),
+                    surface.content_extent()
+                ),
                 Some((320.0, content[3] as f32 / 2.0))
             );
             surface.configure_original(&frame, &frame, false);
@@ -1965,8 +1970,7 @@ mod tests {
             let uv_y = (visible.y - image.y) / image.height;
             assert!((uv_y - 37.25 / 750.0).abs() < 0.00001);
             let point =
-                inverse_content_point(image, Point::new(visible.x, visible.y), (400, 500))
-                    .unwrap();
+                inverse_content_point(image, Point::new(visible.x, visible.y), (400, 500)).unwrap();
             assert_eq!(point.0, 0.0);
             assert!((point.1 - 37.25 / 1.5).abs() < 0.0001);
             assert!(
@@ -2038,7 +2042,8 @@ mod tests {
             },
             placement,
             transform,
-        ).unwrap();
+        )
+        .unwrap();
         let resized = geometry_key(
             surface,
             Rectangle {
@@ -2048,7 +2053,8 @@ mod tests {
             },
             placement,
             transform,
-        ).unwrap();
+        )
+        .unwrap();
         assert!(same_allocation(surface, surface));
         assert_ne!(first, resized);
         assert_eq!(first.gallery, 1);
@@ -2062,7 +2068,8 @@ mod tests {
             },
             Placement::Contain,
             transform,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(contain.gallery, 0);
         assert_eq!(contain.grid, [0, 0]);
     }

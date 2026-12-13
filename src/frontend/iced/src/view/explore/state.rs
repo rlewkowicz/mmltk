@@ -26,9 +26,11 @@ pub(super) struct GallerySource {
 
 impl GallerySource {
     pub(super) fn current(snapshot: Option<&ExploreSnapshot>) -> Option<Self> {
-        let logical = snapshot.filter(|value| value.ready && value.mode == crate::generated::ExploreMode::Gallery)?;
+        let logical = snapshot
+            .filter(|value| value.ready && value.mode == crate::generated::ExploreMode::Gallery)?;
         let (dataset, mode, frame) = crate::presentation_surface::metadata::explore_selection()?;
-        (mode == crate::generated::ExploreMode::Gallery && dataset == logical.dataset.identity).then_some(Self { dataset, frame })
+        (mode == crate::generated::ExploreMode::Gallery && dataset == logical.dataset.identity)
+            .then_some(Self { dataset, frame })
     }
 
     fn hit(
@@ -797,7 +799,10 @@ mod tests {
         snapshot.gallery.slots = vec![true; 8];
         crate::view_model::test_support::gallery_layout(&mut snapshot);
         crate::presentation_surface::reset_test_releases();
-        crate::view_model::test_support::offer_explore(&crate::view_model::test_support::gallery_image(&snapshot), 1);
+        crate::view_model::test_support::offer_explore(
+            &crate::view_model::test_support::gallery_image(&snapshot),
+            1,
+        );
         snapshot
     }
 
@@ -964,7 +969,10 @@ mod tests {
         changed_pixels.frame.revision += 1;
         crate::view_model::test_support::offer_explore(&changed_pixels, 2);
         assert_eq!(state.gallery_input(Some(&changed), input), None);
-        crate::view_model::test_support::offer_explore(&crate::view_model::test_support::gallery_image(&snapshot), 3);
+        crate::view_model::test_support::offer_explore(
+            &crate::view_model::test_support::gallery_image(&snapshot),
+            3,
+        );
         let source = GallerySource::current(Some(&snapshot));
         let gesture = crate::presentation_surface::SurfaceGesture {
             kind: crate::presentation_surface::SurfaceGestureKind::Viewport,
@@ -972,16 +980,14 @@ mod tests {
         };
         let mut other_dataset = snapshot.clone();
         other_dataset.dataset.identity += 1;
-        for mismatch in [&changed_pixels, &crate::view_model::test_support::gallery_image(&other_dataset)] {
+        for mismatch in [
+            &changed_pixels,
+            &crate::view_model::test_support::gallery_image(&other_dataset),
+        ] {
             assert!(
                 state
                     .gallery_hover
-                    .capture(
-                        source.as_ref(),
-                        Some(mismatch),
-                        gesture,
-                        true
-                    )
+                    .capture(source.as_ref(), Some(mismatch), gesture, true)
                     .is_none()
             );
         }
@@ -1586,14 +1592,23 @@ mod tests {
         let mut replaced = snapshot.clone();
         replaced.dataset.identity += 1;
         crate::presentation_surface::reset_test_releases();
-        let drawn = crate::view_model::test_support::offer_explore(&crate::view_model::test_support::gallery_image(&snapshot), 5);
+        let drawn = crate::view_model::test_support::offer_explore(
+            &crate::view_model::test_support::gallery_image(&snapshot),
+            5,
+        );
         let frame = crate::presentation_surface::metadata::product(drawn.frame.unwrap()).unwrap();
-        assert_eq!(crate::view_model::test_support::current_explore_frame().as_ref(), Some(&frame));
+        assert_eq!(
+            crate::view_model::test_support::current_explore_frame().as_ref(),
+            Some(&frame)
+        );
         assert_eq!(
             state.gallery_gesture(Some(&snapshot), Some(&replaced), gesture),
             None
         );
-        assert_eq!(crate::presentation_surface::metadata::product(drawn.frame.unwrap()).as_ref(), Some(&frame));
+        assert_eq!(
+            crate::presentation_surface::metadata::product(drawn.frame.unwrap()).as_ref(),
+            Some(&frame)
+        );
         assert_eq!(
             state.gallery_gesture(Some(&snapshot), Some(&snapshot), gesture),
             Some(GalleryGestureOutcome::Focused(Some(21)))
@@ -1626,7 +1641,10 @@ mod tests {
         crate::view_model::test_support::gallery_layout(&mut snapshot);
         snapshot.gallery.layout.rowcapacity = 8;
         snapshot.gallery.layout.roworigin = 7;
-        crate::view_model::test_support::offer_explore(&crate::view_model::test_support::gallery_image(&snapshot), 2);
+        crate::view_model::test_support::offer_explore(
+            &crate::view_model::test_support::gallery_image(&snapshot),
+            2,
+        );
         let mut state = State::default();
         for ready in [true, false] {
             snapshot.gallery.slots.fill(ready);
@@ -1643,7 +1661,10 @@ mod tests {
                     ..gallery_sample(x, y)
                 };
                 assert_eq!(
-                    selected_at(Some(&crate::view_model::test_support::gallery_image(&snapshot)), sample),
+                    selected_at(
+                        Some(&crate::view_model::test_support::gallery_image(&snapshot)),
+                        sample
+                    ),
                     expected
                 );
                 for kind in [

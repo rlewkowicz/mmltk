@@ -701,7 +701,9 @@ impl ApplicationModel {
                 sample.detailrows = current.detailrows;
                 sample.overlayselection = current.overlayselection.clone();
                 if sample != *current {
-                    return Err(UiError::protocol("inconsistent Validation sample selection revision"));
+                    return Err(UiError::protocol(
+                        "inconsistent Validation sample selection revision",
+                    ));
                 }
             }
             if value.overlayselection.revision == current.overlayselection.revision
@@ -946,14 +948,18 @@ impl ApplicationModel {
     fn install_live_telemetry(&mut self, frame: crate::generated::LiveTelemetry) {
         if let Some(state) = self.live_snapshot.as_mut() {
             if frame.lifecyclerevision <= state.lifecyclerevision {
-                if frame.lifecyclerevision == state.lifecyclerevision && frame.revision > state.revision {
+                if frame.lifecyclerevision == state.lifecyclerevision
+                    && frame.revision > state.revision
+                {
                     frame.apply_to(state);
                 }
                 return;
             }
         }
-        if self.waiting_live_telemetry.as_ref().is_none_or(|waiting|
-            (frame.lifecyclerevision, frame.revision) > (waiting.lifecyclerevision, waiting.revision)) {
+        if self.waiting_live_telemetry.as_ref().is_none_or(|waiting| {
+            (frame.lifecyclerevision, frame.revision)
+                > (waiting.lifecyclerevision, waiting.revision)
+        }) {
             self.waiting_live_telemetry = Some(frame);
         }
     }
@@ -1161,7 +1167,7 @@ mod tests {
 
     #[test]
     fn following_capacity_recovery_clears_the_drawn_error_across_compact_frames() {
-        use crate::generated::{LiveChanged, LiveFailed, LiveTelemetry, LiveHoldPhase};
+        use crate::generated::{LiveChanged, LiveFailed, LiveHoldPhase, LiveTelemetry};
         let mut model = super::super::test_support::bootstrapped();
         let mut failure = model.live_snapshot.clone().unwrap();
         failure.running = true;
@@ -1224,11 +1230,27 @@ mod tests {
             model.install_live_telemetry(old.clone());
             old.lifecyclerevision -= 1;
             model.install_live_telemetry(old);
-            if replaced { model.clear_peer_state(); }
+            if replaced {
+                model.clear_peer_state();
+            }
             model.install_live_snapshot(latest.clone()).unwrap();
             let installed = model.live_snapshot.as_ref().unwrap();
-            assert_eq!(installed.completedframes, if replaced { latest.completedframes } else { next.completedframes });
-            assert_eq!(installed.revision, if replaced { latest.revision } else { next.revision });
+            assert_eq!(
+                installed.completedframes,
+                if replaced {
+                    latest.completedframes
+                } else {
+                    next.completedframes
+                }
+            );
+            assert_eq!(
+                installed.revision,
+                if replaced {
+                    latest.revision
+                } else {
+                    next.revision
+                }
+            );
             assert!(model.waiting_live_telemetry.is_none());
         }
     }
@@ -1331,8 +1353,14 @@ mod tests {
         model.install_live_snapshot(later.clone()).unwrap();
         model.install_live_catalog_page(page);
         assert!(model.live_catalog_rows.is_empty());
-        assert_eq!(model.live_snapshot.as_ref().unwrap().revision, frame.revision);
-        assert_eq!(model.live_snapshot.as_ref().unwrap().completedframes, frame.completedframes);
+        assert_eq!(
+            model.live_snapshot.as_ref().unwrap().revision,
+            frame.revision
+        );
+        assert_eq!(
+            model.live_snapshot.as_ref().unwrap().completedframes,
+            frame.completedframes
+        );
         model.install_live_telemetry(frame);
         assert_eq!(model.live_snapshot.as_ref().unwrap().completedframes, 15);
     }
@@ -1542,7 +1570,12 @@ mod validation_tests {
         snapshot.overlayselection.value = applied.clone();
         model.install_validation_snapshot(snapshot.clone()).unwrap();
         assert_eq!(
-            model.workflow.validation.as_ref().unwrap().sampleselectionrevision,
+            model
+                .workflow
+                .validation
+                .as_ref()
+                .unwrap()
+                .sampleselectionrevision,
             4
         );
         assert_eq!(
@@ -1611,7 +1644,15 @@ mod validation_tests {
             model.workflow.validation.as_ref().unwrap().execution,
             admitted
         );
-        assert_eq!(model.workflow.validation.as_ref().unwrap().sampleselectionrevision, frame);
+        assert_eq!(
+            model
+                .workflow
+                .validation
+                .as_ref()
+                .unwrap()
+                .sampleselectionrevision,
+            frame
+        );
         value.execution.admittedcapacity = 2;
         assert!(model.install_validation_snapshot(value).is_err());
         let mut bootstrap = super::super::notices::NoticeStore::default();
@@ -1684,7 +1725,10 @@ mod validation_tests {
         let deployment = older.deployment.clone();
         model.install_validation_snapshot(older).unwrap();
         let installed = model.workflow.validation.as_ref().unwrap();
-        assert_eq!(installed.sampleselectionrevision, baseline.sampleselectionrevision);
+        assert_eq!(
+            installed.sampleselectionrevision,
+            baseline.sampleselectionrevision
+        );
         assert_eq!(installed.contentidentity, baseline.contentidentity);
         assert_eq!(installed.overlays, baseline.overlays);
         assert_eq!(installed.operation.progress.sequence, 2);

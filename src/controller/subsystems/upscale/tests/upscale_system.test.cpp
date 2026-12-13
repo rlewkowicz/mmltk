@@ -381,12 +381,13 @@ TEST_CASE("Upscale exact repeats avoid copying and method switches preserve comp
 }
 auto paired_upscale_source(const UpscaleSystem& upscale, const VisualSourceObservation& observation) {
  std::shared_ptr<const mmltk::frameworks::serialization::wire::Value> source;
- REQUIRE(upscale.VisitImageMetadata(observation, [&](const UpscaleImageMetadata& product, const auto& embedded) {
+ const bool visited = upscale.VisitImageMetadata(observation, [&](const UpscaleImageMetadata& product, const auto& embedded) {
   CHECK(product.frame == observation.frame);
   CHECK(product.input == observation.input);
   source = embedded;
   return true;
- }));
+ });
+ REQUIRE(visited);
  REQUIRE(source);
  return source;
 }
@@ -442,7 +443,7 @@ TEST_CASE("Validation clean identity reuses native Upscale while replacing paire
  static_cast<void>(upscale.Start({.source = confidence_frame, .document = initial.document}));
  REQUIRE(output_events.Wait([&] { return upscale.snapshot().ready && upscale.snapshot().input == confidence_frame; }, 120s));
  CHECK(runs.load() == clean_launches);
- check_metadata(paired_upscale_source(upscale, upscale.ObserveSource()), confidence_frame);
+ static_cast<void>(check_metadata(paired_upscale_source(upscale, upscale.ObserveSource()), confidence_frame));
  samples.SetOverlays({false, false, false, false});
  REQUIRE(source_events.Wait([&] { return samples.snapshot().frame.revision != confidence_frame.revision; }, 20s));
  const auto changed = samples.snapshot();
@@ -451,7 +452,7 @@ TEST_CASE("Validation clean identity reuses native Upscale while replacing paire
  REQUIRE(output_events.Wait([&] { return upscale.snapshot().ready && upscale.snapshot().input == changed.frame; }, 120s));
  CHECK(runs.load() == clean_launches);
  CHECK(upscale.snapshot().frame.clean_revision == output.clean_revision);
- check_metadata(paired_upscale_source(upscale, upscale.ObserveSource()), changed.frame);
+ static_cast<void>(check_metadata(paired_upscale_source(upscale, upscale.ObserveSource()), changed.frame));
  CHECK(*original_metadata == *expected_initial);
  auto result = upscale.BorrowDocument(upscale.snapshot().frame);
  REQUIRE(result.valid());
@@ -499,14 +500,15 @@ TEST_CASE("Upscale semantic revisions reuse clean pixels and retain exact input 
  const auto current = displayed(source.frame());
  REQUIRE(current.clean_revision == initial.clean_revision);
  REQUIRE(current.revision != initial.revision);
- REQUIRE(upscale.VisitImageMetadata(completed, [&](const UpscaleImageMetadata& pinned, const auto& embedded) {
+ const bool visited_completed = upscale.VisitImageMetadata(completed, [&](const UpscaleImageMetadata& pinned, const auto& embedded) {
   const auto reselected = upscale.Start(test_upscale_request({.source = initial}));
   CHECK(reselected.frame == completed_frame);
   CHECK(reselected.input != current);
   CHECK(pinned.input == initial);
   CHECK(embedded == retained_metadata);
   return true;
- }));
+ });
+ REQUIRE(visited_completed);
  const auto reselected = upscale.ObserveSource();
  REQUIRE(reselected.frame == completed_frame);
  REQUIRE(reselected.snapshot_revision > completed.snapshot_revision);
@@ -578,13 +580,14 @@ TEST_CASE("Upscale cached selection cannot redirect an active candidate and all 
  const auto cached_observation = upscale.ObserveSource();
  CHECK(cached_observation == UpscaleSystem::visual_source::Observe(selected));
  CHECK(cached_observation.input == source.frame());
- REQUIRE(upscale.VisitImageMetadata(cached_observation, [&](const UpscaleImageMetadata& product, const auto& embedded) {
+ const bool visited_cached = upscale.VisitImageMetadata(cached_observation, [&](const UpscaleImageMetadata& product, const auto& embedded) {
   CHECK(product.kernel == UpscaleKernel::Default);
   CHECK(product.frame == cached[0U]);
   CHECK(product.input == source.frame());
   CHECK(embedded == base);
   return true;
- }));
+ });
+ REQUIRE(visited_cached);
  CHECK(upscale.ObserveWorkspace().product_revision == selected.frame.revision);
  CHECK(diagnostics.reused_revision.load() == selected.frame.revision);
  CHECK(diagnostics.reused_meaning.load() == test_document({}).document->facts().meaning_identity);

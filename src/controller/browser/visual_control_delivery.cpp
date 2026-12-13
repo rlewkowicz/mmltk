@@ -86,14 +86,20 @@ void VisualControlDelivery::Run(std::stop_token stop) noexcept {
   }
   if (auto lost = lost_.exchange(0U, std::memory_order_acq_rel)) {
    if (lost > invalidated) invalidated = lost;
-   try { continuity_(lost); } catch (...) {}
+   try {
+    continuity_(lost);
+   } catch (...) {}
   }
   if (next) {
    if (queue->generation > invalidated && queue->generation == peer()) {
-    try { next(); } catch (...) { LoseContinuity(queue->generation); }
+    try {
+     next();
+    } catch (...) { LoseContinuity(queue->generation); }
    }
-  } else if (stop.stop_requested()) return;
-  else wake_.wait(epoch, std::memory_order_acquire);
+  } else if (stop.stop_requested())
+   return;
+  else
+   wake_.wait(epoch, std::memory_order_acquire);
  }
 }
 }  // namespace mmltk::controller::browser

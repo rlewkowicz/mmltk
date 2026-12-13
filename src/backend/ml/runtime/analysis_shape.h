@@ -2,7 +2,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-
 namespace mmltk::backend::ml::runtime {
 inline constexpr std::size_t kMaximumAnalysisRank = 4U;
 enum class AnalysisElementType : std::uint8_t { Float16, Float32, Int32, Int64, Uint8 };

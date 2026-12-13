@@ -14,10 +14,11 @@ void RetainFirstError(Status& target, Status candidate) {
  if (target.ok() && !candidate.ok()) target = std::move(candidate);
 }
 Status FinishCaptureFailure(Status first, const Status& retirement, CaptureTransport route, bool admitted, const CaptureConfig& config) {
- if (first.ok()) first = retirement;
+ if (first.ok())
+  first = retirement;
  else if (!retirement.ok() && route != CaptureTransport::V4l2 && first.message != retirement.message)
   first.message += "; capture retirement: " + retirement.message;
- if (!first.ok() && config.observe_failure) config.observe_failure(first,admitted,retirement.ok());
+ if (!first.ok() && config.observe_failure) config.observe_failure(first, admitted, retirement.ok());
  return first;
 }
 Status MakeErrnoStatus(StatusCode code, const char* label) { return MakeErrnoStatus(code, label, errno); }

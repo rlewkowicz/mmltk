@@ -79,8 +79,12 @@ struct RfdetrAnalysisProvider::Impl final {
    c10::cuda::CUDAGuard guard{static_cast<c10::DeviceIndex>(device)};
    c10::cuda::CUDAStreamGuard stream_guard{cuda_stream()};
    native->Initialize(artifact.path, request.artifacts,
-    {.maximum_detections = options.maximum_detections, .batch_size = 1, .compilation_mode = CompilationMode::kSelective, .precision = options.native_precision,
-     .selection_method = options.selection_method}, options.stop);
+    {.maximum_detections = options.maximum_detections,
+     .batch_size = 1,
+     .compilation_mode = CompilationMode::kSelective,
+     .precision = options.native_precision,
+     .selection_method = options.selection_method},
+    options.stop);
    native_selection.proof = native->class_artifact();
    resolution = static_cast<std::uint32_t>(native->artifacts().config.resolution);
    half = native->input_type() == at::kHalf;

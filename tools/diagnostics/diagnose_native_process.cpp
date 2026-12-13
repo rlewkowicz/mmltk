@@ -136,9 +136,7 @@ std::optional<Arguments> parse(int argc, char** argv, const std::string& program
  return args;
 }
 int backtrace(pid_t pid, const std::vector<std::string>& commands) {
- std::vector<std::string> command{
-  "gdb", "--batch", "--nx", "--quiet", "-p", std::to_string(pid), "-ex", "set pagination off", "-ex", "set print thread-events off"
- };
+ std::vector<std::string> command{"gdb", "--batch", "--nx", "--quiet", "-p", std::to_string(pid), "-ex", "set pagination off", "-ex", "set print thread-events off"};
  for (const auto& instruction : commands) { command.insert(command.end(), {"-ex", instruction}); }
  command.insert(command.end(), {"-ex", "thread apply all bt", "-ex", "detach"});
  auto pointers = support::detail::argument_pointers(command);

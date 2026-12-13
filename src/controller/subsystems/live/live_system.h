@@ -126,7 +126,9 @@ public:
  // Transfer the source credit before its first possible read. Capture owns it through receiver settlement.
  [[nodiscard]] virtual bool EnqueueCapture(frameworks::gpu::ImagePlaneView target, frameworks::gpu::ImagePlaneView semantic, std::uintptr_t stream, backend::media::live::LiveCompositeOutputLease&,
   backend::media::live::LiveAnalysisProduct&, std::stop_token, bool semantic_already_transparent) = 0;
- virtual bool RenderAnalysis(mmltk::frameworks::gpu::ImagePlaneView, std::uintptr_t, const mmltk::backend::media::live::LiveAnalysisProduct&, backend::media::live::LiveDisplaySettings) { return false; }
+ virtual bool RenderAnalysis(mmltk::frameworks::gpu::ImagePlaneView, std::uintptr_t, const mmltk::backend::media::live::LiveAnalysisProduct&, backend::media::live::LiveDisplaySettings) {
+  return false;
+ }
 
 protected:
  virtual void OpenCapture(const LiveCaptureStart&, std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token) = 0;

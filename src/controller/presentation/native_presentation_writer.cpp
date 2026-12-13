@@ -357,8 +357,7 @@ public:
   } catch (...) { std::terminate(); }
  }
  void WithdrawDisplay(PresentationSourceIdentity source, std::uint64_t withdrawn_product_revision, bool retire_arenas) override {
-  if (!channel_.withdraw_visible(source, withdrawn_product_revision))
-   throw std::runtime_error("Firefox visible workspace withdrawal failed");
+  if (!channel_.withdraw_visible(source, withdrawn_product_revision)) throw std::runtime_error("Firefox visible workspace withdrawal failed");
   if (retire_arenas) {
    for (auto* arena : {active_.get(), candidate_.get()})
     if (arena) arena->withdrawal_requested = true;
@@ -665,7 +664,8 @@ private:
   for (auto& source : sources_) {
    if (source->id() != outcome.id) continue;
    if (!outcome.imported) {
-    if (source->withdrawing || (active_ && active_->id == source->arena() && active_->withdrawal_requested) || (candidate_ && candidate_->id == source->arena() && candidate_->withdrawal_requested)) return;
+    if (source->withdrawing || (active_ && active_->id == source->arena() && active_->withdrawal_requested) || (candidate_ && candidate_->id == source->arena() && candidate_->withdrawal_requested))
+     return;
     throw std::runtime_error("Firefox source admission failed");
    }
    if (source->withdrawing) return;

@@ -64,10 +64,19 @@ pub(crate) fn graphics_value_allocations(value: &Value) -> usize {
     match value {
         Value::Text(text) => usize::from(text.capacity() != 0),
         Value::Bytes(bytes) => usize::from(bytes.capacity() != 0),
-        Value::Array(items) => usize::from(items.capacity() != 0)
-            + items.iter().map(graphics_value_allocations).sum::<usize>(),
-        Value::Object(fields) => usize::from(fields.capacity() != 0)
-            + fields.iter().map(|(key, child)| usize::from(key.capacity() != 0) + graphics_value_allocations(child)).sum::<usize>(),
+        Value::Array(items) => {
+            usize::from(items.capacity() != 0)
+                + items.iter().map(graphics_value_allocations).sum::<usize>()
+        }
+        Value::Object(fields) => {
+            usize::from(fields.capacity() != 0)
+                + fields
+                    .iter()
+                    .map(|(key, child)| {
+                        usize::from(key.capacity() != 0) + graphics_value_allocations(child)
+                    })
+                    .sum::<usize>()
+        }
         Value::Null | Value::Bool(_) | Value::Signed(_) | Value::Unsigned(_) | Value::Float(_) => 0,
     }
 }
@@ -918,7 +927,10 @@ mod tests {
         };
         assert_eq!(decoded.as_slice(), &packet[header_len..]);
         packet.push(0);
-        assert_eq!(decode(&packet).unwrap_err().0, "invalid graphics metadata extent");
+        assert_eq!(
+            decode(&packet).unwrap_err().0,
+            "invalid graphics metadata extent"
+        );
 
         let mut nested = vec![0x81; MAX_INTENT_VALUE_DEPTH];
         nested.push(0xf6);
@@ -933,7 +945,10 @@ mod tests {
             (&[0x81, 0xa1, 0x61, b'k'], "truncated CBOR"),
             (&[0x81, 0x42, 0], "truncated CBOR"),
             (&[0x81, 0x61, 0xff], "invalid UTF-8 text"),
-            (&[0x81, 0xa2, 0x61, b'x', 0, 0x61, b'x', 0xff], "duplicate CBOR map key"),
+            (
+                &[0x81, 0xa2, 0x61, b'x', 0, 0x61, b'x', 0xff],
+                "duplicate CBOR map key",
+            ),
             (&[0x81, 0x18, 0x01], "nonminimal CBOR integer"),
             (&[0x81, 0xfa, 0x3f, 0x80, 0, 0], "nonminimal CBOR float"),
             (&[0x81, 0xf9, 0x7c, 0], "non-finite float"),

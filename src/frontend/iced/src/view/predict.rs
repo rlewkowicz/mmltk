@@ -220,7 +220,10 @@ impl Component {
             self.input
                 .for_source(crate::generated::PresentationSourceKind::Predict, 0, None),
             surface.is_some_and(|surface| surface.frame.is_some())
-                && (model.predict_snapshot.as_ref().is_some_and(|s| s.operation.active && !s.paused)
+                && (model
+                    .predict_snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.operation.active && !s.paused)
                     || model.viewer_upscale_busy()),
         );
         let paused = model

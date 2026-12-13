@@ -109,9 +109,7 @@ template <std::meta::info Member>
 inline constexpr auto analysis_plane_rule = frameworks::reflection::reflected_annotation<Member, AnalysisPlaneRule>();
 template <class Storage, class Visitor>
 constexpr void visit_analysis_planes(Storage& storage, Visitor&& visitor) {
- template for (constexpr auto member : kAnalysisDeviceBufferMembers) {
-  visitor.template operator()<member>(analysis_plane_rule<member>, storage.[:member:]);
- }
+ template for (constexpr auto member : kAnalysisDeviceBufferMembers) { visitor.template operator()<member>(analysis_plane_rule<member>, storage.[:member:]); }
 }
 inline bool AnalysisAnnotationStorage::valid_planes(AnalysisPlaneUse use) const noexcept {
  const bool include_reserved = use == AnalysisPlaneUse::Supplied;

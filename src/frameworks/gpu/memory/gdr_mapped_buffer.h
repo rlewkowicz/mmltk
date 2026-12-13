@@ -23,7 +23,9 @@ class GdrMappedBuffer final {
  struct Lifetime;
 
 public:
- struct WriteRange { std::size_t offset{}, bytes{}; };
+ struct WriteRange {
+  std::size_t offset{}, bytes{};
+ };
  class WriteLease final {
  public:
   WriteLease() = default;
@@ -34,6 +36,7 @@ public:
   WriteLease& operator=(WriteLease&&) noexcept;
   // Absolute offsets must lie inside this writer's exclusive interval.
   void write(std::size_t offset, std::span<const std::byte> bytes) const;
+
  private:
   friend class GdrMappedBuffer;
   std::shared_ptr<Storage> storage_;
@@ -61,7 +64,10 @@ public:
   // as backward. An unrecorded lease conservatively settles its context.
   void record_consumed(CUstream);
   // Caller has independently proved the last physical read has finished (or no read was submitted).
-  void release_settled() noexcept { recorded_ = true; reset(); }
+  void release_settled() noexcept {
+   recorded_ = true;
+   reset();
+  }
 
  private:
   friend class GdrMappedBuffer;

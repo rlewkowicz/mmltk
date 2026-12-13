@@ -2,14 +2,12 @@
 #include <array>
 #include <cstddef>
 #include <optional>
-
 namespace mmltk::testsupport {
 template <class Value>
 struct SampleQuantile final {
  unsigned percentile;
  std::optional<Value> value;
 };
-
 // Input is sorted in ascending order. Each result retains the input's units.
 template <class Ordered>
 [[nodiscard]] constexpr auto sample_quantiles(const Ordered& sorted) {
@@ -23,4 +21,4 @@ template <class Ordered>
  }
  return result;
 }
-} // namespace mmltk::testsupport
+}  // namespace mmltk::testsupport

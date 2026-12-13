@@ -137,12 +137,12 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
  }
  auto camera_config = config.capture;
  camera_config.arrival = std::move(arrived);
- if(auto* probe=performance::UsbCaptureMeasurement::configured()) {
-  camera_config.observe_failure=[probe](const auto& status,bool admitted,bool restored){probe->failed(status,admitted,restored);};
-  camera_config.observe_admission=[probe](const auto& format){probe->admit(format);};
-  camera_config.observe_usb_work=[probe](auto kind,auto stamp,auto bytes,unsigned outstanding){probe->work(kind,stamp,bytes,outstanding);};
-  camera_config.usb_observing=[]() noexcept {return performance::LiveMeasurement::configured()->selected_window()!=nullptr;};
-  camera_config.observe_usb=[probe](const auto& receipt){probe->observe(receipt);};
+ if (auto* probe = performance::UsbCaptureMeasurement::configured()) {
+  camera_config.observe_failure = [probe](const auto& status, bool admitted, bool restored) { probe->failed(status, admitted, restored); };
+  camera_config.observe_admission = [probe](const auto& format) { probe->admit(format); };
+  camera_config.observe_usb_work = [probe](auto kind, auto stamp, auto bytes, unsigned outstanding) { probe->work(kind, stamp, bytes, outstanding); };
+  camera_config.usb_observing = []() noexcept { return performance::LiveMeasurement::configured()->selected_window() != nullptr; };
+  camera_config.observe_usb = [probe](const auto& receipt) { probe->observe(receipt); };
  }
  camera = std::make_unique<capture::CaptureSession>(std::move(camera_config));
  camera->set_state_listener([this] { owner.wake(); });

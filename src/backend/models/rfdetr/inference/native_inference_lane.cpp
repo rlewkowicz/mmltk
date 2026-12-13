@@ -56,16 +56,15 @@ struct NativeInferenceLane::State {
    const auto row = static_cast<std::int64_t>(index);
    const bool select_masks = request_masks && (!selections.empty() || output.masks.address);
    const auto tensors = RfdetrOutputProjection::batch_view(outputs.main, RfdetrOutputProjection::BatchSlice{row, 1}, select_masks, artifacts.config.keypoints_per_class);
-   auto selected = select_output_batch_fixed_size(
-    tensors, output.source_region.height, output.source_region.width, static_cast<std::int64_t>(limit), select_masks, postprocess.get(), output.proposals_xyxy.address != 0,
-    output.ranking ? &*output.ranking : nullptr);
+   auto selected = select_output_batch_fixed_size(tensors, output.source_region.height, output.source_region.width, static_cast<std::int64_t>(limit), select_masks, postprocess.get(),
+    output.proposals_xyxy.address != 0, output.ranking ? &*output.ranking : nullptr);
    if (output.ranking) {
-    output.ranking->precision=frameworks::reflection::enum_name(options.precision);
-    output.ranking->admitted_masks=artifacts.config.has_masks();
-    output.ranking->admitted_keypoints=artifacts.config.has_keypoints();
-    output.ranking->provider=inference_backend_spelling(InferenceArtifactKind::Weights);
-    output.ranking->input_scalar=c10::toString(input.scalar_type());
-    output.ranking->input_resolution=static_cast<std::uint32_t>(input.size(2));
+    output.ranking->precision = frameworks::reflection::enum_name(options.precision);
+    output.ranking->admitted_masks = artifacts.config.has_masks();
+    output.ranking->admitted_keypoints = artifacts.config.has_keypoints();
+    output.ranking->provider = inference_backend_spelling(InferenceArtifactKind::Weights);
+    output.ranking->input_scalar = c10::toString(input.scalar_type());
+    output.ranking->input_resolution = static_cast<std::uint32_t>(input.size(2));
    }
    deliver_analysis_output(selected, layout, output, stream, *counts, index, !selections.empty(), threshold);
    if (!selections.empty()) selections[index] = std::move(selected);

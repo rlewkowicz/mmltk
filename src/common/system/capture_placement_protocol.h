@@ -6,7 +6,6 @@
 #include <span>
 #include "src/common/io/scoped_fd.h"
 #include "src/common/system/capture_worker_role.h"
-
 namespace mmltk::common::system {
 // A local, same-build SOCK_SEQPACKET protocol. Credentials come from the kernel.
 // Enter names the opened file in the authenticated peer. Its reply transfers the
@@ -29,16 +28,18 @@ struct CapturePlacementReply final {
 };
 // Descriptor custody is transferred with the same sequenced packet as the typed message.
 struct CapturePacketDescriptors final {
- std::array<io::ScopedFd,2> files;
+ std::array<io::ScopedFd, 2> files;
  std::size_t count{};
 };
-void send_capture_packet(int socket, std::span<const std::byte> message, std::span<const int> descriptors={});
-std::ptrdiff_t receive_capture_packet(int socket, std::span<std::byte> message, CapturePacketDescriptors&, int* sender_pid=nullptr);
+void send_capture_packet(int socket, std::span<const std::byte> message, std::span<const int> descriptors = {});
+std::ptrdiff_t receive_capture_packet(int socket, std::span<std::byte> message, CapturePacketDescriptors&, int* sender_pid = nullptr);
 void migrate_current_capture_thread(int membership);
 // Before readiness Enter, the supervisor grants a private sequenced socket to
 // the enrolled process. A fresh reply identifies the responder to exclude
 // from the supervisor's independent workload observation.
-struct CaptureProcessWatchRequest final { int tid; };
+struct CaptureProcessWatchRequest final {
+ int tid;
+};
 struct CaptureProcessWatchReply final {
  std::uint64_t challenge;
  int responder_tid;
@@ -49,15 +50,16 @@ class CaptureLeaderExitWatch final {
 public:
  explicit CaptureLeaderExitWatch(int registration);
  ~CaptureLeaderExitWatch();
- CaptureLeaderExitWatch(const CaptureLeaderExitWatch&)=delete;
- CaptureLeaderExitWatch& operator=(const CaptureLeaderExitWatch&)=delete;
+ CaptureLeaderExitWatch(const CaptureLeaderExitWatch&) = delete;
+ CaptureLeaderExitWatch& operator=(const CaptureLeaderExitWatch&) = delete;
  void disarm() noexcept;
+
 private:
  struct State;
  std::shared_ptr<State> state_;
  friend struct CaptureProcessResponder;
 };
-[[nodiscard]] io::ScopedFd grant_capture_process_watch(int registration,int readiness_cpu);
+[[nodiscard]] io::ScopedFd grant_capture_process_watch(int registration, int readiness_cpu);
 [[nodiscard]] io::ScopedFd request_capture_process_watch(int registration);
 void start_capture_process_watch(io::ScopedFd endpoint);
 [[nodiscard]] io::ScopedFd capture_thread_exit_event(int tid);

@@ -55,6 +55,7 @@ public:
  LockedWorkerStack(const LockedWorkerStack&) = delete;
  LockedWorkerStack& operator=(const LockedWorkerStack&) = delete;
  [[nodiscard]] std::size_t bytes() const noexcept { return bytes_; }
+
 private:
  void* base_{};
  std::size_t bytes_{};

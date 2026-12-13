@@ -51,9 +51,10 @@ namespace transport = mmltk::frameworks::transport;
 }
 }  // namespace
 struct ApplicationBrowserHost::Impl final {
- Impl(transport::BrowserServer& server_value, const services::RuntimeDiagnosticTarget diagnostics_value) : server(&server_value), diagnostics(diagnostics_value),
-     visual_events([this](std::uint64_t generation, SystemEvent event) { publish(std::move(event), generation); },
-      [this](std::uint64_t generation) { continuity_lost(generation); }) {}
+ Impl(transport::BrowserServer& server_value, const services::RuntimeDiagnosticTarget diagnostics_value)
+     : server(&server_value),
+       diagnostics(diagnostics_value),
+       visual_events([this](std::uint64_t generation, SystemEvent event) { publish(std::move(event), generation); }, [this](std::uint64_t generation) { continuity_lost(generation); }) {}
  [[nodiscard]] bool install(ApplicationSystems& value) noexcept {
   ApplicationSystems* expected = nullptr;
   return systems.compare_exchange_strong(expected, &value, std::memory_order_release, std::memory_order_acquire) || expected == &value;
@@ -81,13 +82,15 @@ struct ApplicationBrowserHost::Impl final {
    });
    const auto* state = std::get_if<SystemEvent>(&record);
    if (state != nullptr && state->delivery != contracts::reflection::EventDelivery::LatestState) state = nullptr;
-   const auto result = server->publish({
-    .bytes = std::move(encoded),
-    .priority = record_priority,
-    .state_system = state != nullptr ? state->system_id : 0U,
-    .state_event = state != nullptr ? state->event_id : 0U,
-    .state_revision = state != nullptr ? state->state_revision : 0U,
-   }, generation);
+   const auto result = server->publish(
+    {
+     .bytes = std::move(encoded),
+     .priority = record_priority,
+     .state_system = state != nullptr ? state->system_id : 0U,
+     .state_event = state != nullptr ? state->event_id : 0U,
+     .state_revision = state != nullptr ? state->state_revision : 0U,
+    },
+    generation);
    const bool accepted = record_priority == transport::BrowserRecordPriority::Transient || result == transport::BrowserRecordPush::Enqueued;
    if (!accepted) {
     diagnostics.Emit([&] {

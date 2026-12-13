@@ -79,12 +79,15 @@ std::vector<int> physical_core_order(const NumaTopology& topology, std::span<con
 }
 std::vector<int> performance_core_cpus(const NumaTopology& topology, std::span<const int> eligible) {
  const CpuTopology* selected = nullptr;
- std::pair<bool,int> best{false,-1};
+ std::pair<bool, int> best{false, -1};
  for (const auto& cpu : topology.cpus) {
-  if (!std::ranges::contains(eligible,cpu.cpu)) continue;
+  if (!std::ranges::contains(eligible, cpu.cpu)) continue;
   // Ordinary capture can still use an eligible efficiency core.
-  const std::pair rank{std::ranges::contains(topology.performance_cpus,cpu.cpu),cpu.cpu};
-  if (rank>best) { selected=&cpu; best=rank; }
+  const std::pair rank{std::ranges::contains(topology.performance_cpus, cpu.cpu), cpu.cpu};
+  if (rank > best) {
+   selected = &cpu;
+   best = rank;
+  }
  }
  if (!selected) throw std::invalid_argument("ordinary capture has no eligible CPU");
  std::vector<int> result;
