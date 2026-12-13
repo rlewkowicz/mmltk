@@ -21,6 +21,15 @@ enum Prepared {
     Validation(Arc<super::labels::ValidationContent>),
 }
 impl Content {
+    pub(super) fn viewer_source(&self) -> Option<(&generated::VisualFrame, &generated::VisualDocumentFacts)> {
+        match &self.prepared {
+            Prepared::Prediction(image) => Some((image.input_frame(), image.input_document())),
+            Prepared::Validation(image) => Some((&image.metadata.frame, &image.metadata.document)),
+            Prepared::Detail(image) => Some((&image.explore.frame, &image.explore.document)),
+            _ => None,
+        }
+    }
+
     pub(super) fn gallery(&self) -> Option<&Arc<super::labels::GalleryContent>> {
         match &self.prepared {
             Prepared::Gallery(value) => Some(value),
@@ -92,7 +101,25 @@ struct Image {
     fingerprint: Option<u64>,
 }
 
+impl Image {
+    fn withdrawn(&self, cutoff: super::Withdrawal) -> bool {
+        cutoff.covers(&self.product) || self.pending.content.metadata::<generated::UpscaleImageMetadata>()
+            .is_some_and(|output| cutoff.covers(&output.input))
+    }
+}
+
+// Logical selection survives the physical read. Only small identities are retained here.
+struct Selection {
+    product: generated::VisualFrame,
+    input: Option<generated::VisualFrame>,
+    direct: Option<FrameReady>,
+    embedded: Option<FrameReady>,
+    explore: Option<(u64, generated::ExploreMode)>,
+}
+
 thread_local! {
+    static SELECTED: RefCell<[Option<Selection>; generated::PRESENTATION_SOURCE_KIND_VALUES.len()]> =
+        const { RefCell::new([const { None }; generated::PRESENTATION_SOURCE_KIND_VALUES.len()]) };
     static IMAGES: RefCell<Vec<Image>> = RefCell::new(Vec::with_capacity(super::SAMPLE_CAPACITY));
 }
 
@@ -390,22 +417,103 @@ impl Content {
     }
 }
 
-/// Borrow immutable input from an actual graphics offer, including the source
-/// physically paired with a derived product. Retirement removes it from IMAGES.
-pub(crate) fn offered<T: generated::WorkspaceProductMetadata>() -> Option<Arc<T>> {
+/// Install the selection only after the controller has accepted its physical publication.
+pub(crate) fn select(frame: FrameReady) {
     IMAGES.with_borrow(|images| {
-        images.iter().filter_map(|image| {
-            let content = &image.pending.content;
-            let product = content.product.as_ref()?;
-            let (revision, metadata) = if let Some(direct) = T::from_product(product) {
-                (image.product.revision, direct)
-            } else {
-                let WorkspaceImageProduct::Upscale(derived) = product else { return None; };
-                (derived.input.revision, T::from_product(content.source.as_ref()?)?)
+        let Some(image) = images.iter().find(|image| image.frame == frame) else { return; };
+        let content = &image.pending.content;
+        let explore = content.metadata::<generated::ExploreImageMetadata>()
+            .map(|image| (image.dataset.identity, image.mode));
+        SELECTED.with_borrow_mut(|selected| {
+            let mut choose = |product: &generated::VisualFrame, direct: bool, input: Option<&generated::VisualFrame>| {
+                let slot = &mut selected[product.source.kind as usize];
+                if let Some(prior) = slot {
+                    if !direct && prior.direct.is_some() && prior.product != *product { return; }
+                    if prior.product == *product {
+                        if direct {
+                            prior.direct = Some(frame);
+                            prior.input = input.cloned();
+                        } else {
+                            prior.embedded = Some(frame);
+                        }
+                        if direct || prior.direct.is_none() { prior.explore = explore; }
+                        return;
+                    }
+                }
+                *slot = Some(Selection { product: product.clone(), input: input.cloned(), direct: direct.then_some(frame),
+                    embedded: (!direct).then_some(frame), explore });
             };
-            Some(((revision, image.frame.presentation_revision), metadata))
-        }).max_by_key(|(identity, _)| *identity).map(|(_, metadata)| metadata.clone())
+            let input = content.metadata::<generated::UpscaleImageMetadata>().map(|derived| &derived.input);
+            choose(&image.product, true, input);
+            if let Some(input) = input { choose(input, false, None); }
+        });
+    });
+}
+
+pub(crate) fn admits_derived(frame: FrameReady, output: &generated::UpscaleImageMetadata, request: Option<&generated::UpscaleRequest>) -> bool {
+    if let Some(request) = request {
+        // A viewer can request the still-drawn input after the direct producer selected its successor.
+        return request.kernel == output.kernel && request.source == output.input
+            && IMAGES.with_borrow(|images| images.iter().find(|image| image.frame == frame)
+                .and_then(|image| image.pending.content.viewer_source())
+                .is_some_and(|(_, document)| *document == request.document));
+    }
+    SELECTED.with_borrow(|selected| selected[output.input.source.kind as usize].as_ref()
+        .is_none_or(|prior| prior.direct.is_none() || prior.product == output.input))
+}
+
+pub(crate) fn explore_selection() -> Option<(u64, generated::ExploreMode, generated::VisualFrame)> {
+    SELECTED.with_borrow(|selected| {
+        let selection = selected[generated::PresentationSourceKind::Explore as usize].as_ref()?;
+        let (dataset, mode) = selection.explore?;
+        Some((dataset, mode, selection.product.clone()))
     })
+}
+
+pub(crate) fn selected_explore_publication(frame: FrameReady) -> Option<(generated::VisualFrame, Arc<generated::ExploreImageMetadata>)> {
+    let owner = SELECTED.with_borrow(|selected| {
+        let selection = selected[generated::PresentationSourceKind::Explore as usize].as_ref()?;
+        selection.direct.or(selection.embedded)
+    });
+    // A direct receipt owns its mapping even after its physical read retires.
+    if owner != Some(frame) { return None; }
+    IMAGES.with_borrow(|images| {
+        let image = images.iter().find(|image| image.frame == frame)?;
+        Some((image.product.clone(), image.pending.content.metadata()?.clone()))
+    })
+}
+
+/// The last accepted direct selection owns its source. A derived publication can
+/// supply that same input after the direct slot retires, or establish its own input.
+pub(crate) fn offered<T: generated::WorkspaceProductMetadata>() -> Option<Arc<T>> {
+    SELECTED.with_borrow(|selected| selected[T::KIND as usize].as_ref()?.metadata())
+}
+
+pub(crate) fn offered_for<T: generated::WorkspaceProductMetadata>(input: &generated::VisualFrame) -> Option<Arc<T>> {
+    SELECTED.with_borrow(|selected| {
+        if input.source.kind != T::KIND { return None; }
+        let current = selected[T::KIND as usize].as_ref();
+        if let Some(exact) = current.filter(|choice| choice.product == *input).and_then(Selection::metadata::<T>) {
+            return Some(exact);
+        }
+        // A completed method can still own this request's input after the
+        // direct source selected another product. Only the selected method's
+        // exact physical pair may answer that lifecycle inquiry.
+        let output = selected[generated::PresentationSourceKind::Upscale as usize].as_ref()?;
+        if output.input.as_ref() != Some(input) { return None; }
+        paired::<T>(output.direct?)
+    })
+}
+
+impl Selection {
+    fn metadata<T: generated::WorkspaceProductMetadata>(&self) -> Option<Arc<T>> {
+        self.direct.and_then(paired::<T>).or_else(|| self.embedded.and_then(paired::<T>))
+    }
+}
+
+pub(super) fn withdrawn(frame: FrameReady, cutoff: super::Withdrawal) -> bool {
+    IMAGES.with_borrow(|images| images.iter().find(|image| image.frame == frame)
+        .is_some_and(|image| image.withdrawn(cutoff)))
 }
 
 pub(crate) fn paired<T: generated::WorkspaceProductMetadata>(frame: FrameReady) -> Option<Arc<T>> {
@@ -460,10 +568,22 @@ pub(super) fn trace_fields(frame: FrameReady) -> String {
 }
 
 pub(super) fn withdraw(withdrawal: super::Withdrawal) {
-    IMAGES.with_borrow_mut(|images| images.retain(|image| {
-        let input = image.pending.content.metadata::<generated::UpscaleImageMetadata>().map(|derived| derived.input.source.kind);
-        !withdrawal.matches_input(image.frame, input)
-    }));
+    SELECTED.with_borrow_mut(|selected| {
+        for slot in selected {
+            if slot.as_ref().is_some_and(|choice| withdrawal.covers(&choice.product) ||
+                choice.input.as_ref().is_some_and(|input| withdrawal.covers(input))) { *slot = None; }
+        }
+    });
+    IMAGES.with_borrow_mut(|images| images.retain(|image| !image.withdrawn(withdrawal)));
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn binding_changed() {
+    SELECTED.with_borrow_mut(|selected| selected.fill_with(|| None));
+    // No future publication may claim an old-binding offer. Encoder tokens retain
+    // their own physical release even once the metadata has left this owner.
+    let images = IMAGES.with_borrow_mut(std::mem::take);
+    for image in images { super::release(image.frame); }
 }
 
 pub(super) fn has_arena(arena: (u64, u64)) -> bool {
@@ -493,6 +613,7 @@ pub(crate) fn retire(frame: FrameReady) {
 #[cfg(test)]
 pub(crate) fn reset() {
     IMAGES.with(|images| images.borrow_mut().clear());
+    SELECTED.with_borrow_mut(|selected| selected.fill_with(|| None));
 }
 
 #[cfg(test)]
@@ -543,6 +664,7 @@ pub(crate) fn install_explore(frame: FrameReady, snapshot: &generated::ExploreIm
         ),
     )
     .unwrap();
+    select(frame);
 }
 
 #[cfg(test)]
@@ -793,7 +915,21 @@ mod tests {
         );
         super::super::reset_test_releases();
         install(physical, 1600, 800, 1, &bytes).unwrap();
+        assert!(offered::<generated::ValidationImageMetadata>().is_none());
+        select(physical);
         assert_eq!(offered::<generated::ValidationImageMetadata>().unwrap().frame, source.frame);
+        for wrong_outer in [false, true] {
+            let mut incoming = derived.clone();
+            let mut nested = source.clone();
+            if wrong_outer { incoming.frame.source.instance += 1; }
+            else { nested.frame.source.instance += 1; incoming.input = nested.frame.clone(); }
+            let malformed = encode(incoming.frame.clone(), encode_product(generated::ApplicationSystem::Upscale, incoming),
+                Some(encode_product(generated::ApplicationSystem::Validation, nested)));
+            let later = FrameReady { presentation_revision: physical.presentation_revision + 1, ..physical };
+            assert_eq!(install(later, 1600, 800, 2, &malformed).unwrap_err(), "workspace image product source mismatch");
+            assert_eq!(offered::<generated::UpscaleImageMetadata>().unwrap().frame, derived_frame);
+            assert_eq!(offered::<generated::ValidationImageMetadata>().unwrap().frame, source.frame);
+        }
         let mut next = source.clone();
         next.frame.revision += 1;
         let next_offer = crate::view_model::test_support::product_surface(
@@ -801,9 +937,13 @@ mod tests {
         ).frame.unwrap();
         let later_derived_offer = FrameReady { presentation_revision: next_offer.presentation_revision + 1, ..physical };
         install(later_derived_offer, 1600, 800, 3, &bytes).unwrap();
+        select(later_derived_offer);
         assert_eq!(paired::<generated::ValidationImageMetadata>(later_derived_offer).unwrap().frame, source.frame);
         assert_eq!(offered::<generated::ValidationImageMetadata>().unwrap().frame, next.frame);
         retire(next_offer);
+        assert!(offered::<generated::ValidationImageMetadata>().is_none());
+        assert_eq!(offered_for::<generated::ValidationImageMetadata>(&source.frame).unwrap().frame, source.frame);
+        assert_eq!(paired::<generated::ValidationImageMetadata>(later_derived_offer).unwrap().frame, source.frame);
         retire(later_derived_offer);
         retire(physical);
         for invalid in 0..5 {

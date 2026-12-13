@@ -584,9 +584,9 @@ public:
   REQUIRE(result.at("frames").size()==expected_.size());
   if(std::ranges::any_of(expected_,[](const auto& entry){return entry.at("control")=="explore.gallery.workspace";})) {
    const auto& closure=result.at("withdrawal");
-   CHECK(closure.at("prior").at("arena")==closure.at("fd").at("arena"));
+   CHECK(std::stoull(closure.at("fd").at("through").get<std::string>()) >= std::stoull(closure.at("prior").at("source").get<std::string>()));
    CHECK(closure.at("prior").at("kind")==closure.at("fd").at("source"));
-   CHECK(closure.at("retirement").at("arena")==closure.at("fd").at("arena"));
+   CHECK(closure.at("retirement").at("arena")==closure.at("prior").at("arena"));
    CHECK(closure.at("retirement").at("after")>=closure.at("fd").at("after"));
    CHECK(closure.at("empty").at("submitted_at")>=closure.at("fd").at("after"));
    CHECK(closure.at("empty").at("submission")>0);

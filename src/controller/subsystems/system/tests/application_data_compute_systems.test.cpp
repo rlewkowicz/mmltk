@@ -317,7 +317,7 @@ struct PredictReaderComposition final {
 class PredictReaderWriter final : public PresentationNativeWriter {
 public:
  explicit PredictReaderWriter(std::function<void()> pumped = {}) : pumped_(std::move(pumped)) {}
- void WithdrawDisplay(PresentationSourceIdentity, std::optional<std::uint64_t>, bool retire_arenas) override { if (retire_arenas) pending_.reset(); }
+ void WithdrawDisplay(PresentationSourceIdentity, std::uint64_t, bool retire_arenas) override { if (retire_arenas) pending_.reset(); }
  void Submit(PresentationSubmittedSource submitted, const VisualSourceReader& reader) override {
   auto pixels = reader.borrow();
   if (!visual_product_matches_frame(submitted.observation.frame, pixels) || !reader.image_metadata(submitted.observation.frame))

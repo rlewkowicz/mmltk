@@ -266,6 +266,7 @@ struct WorkspaceSurfaceImportChannel::Impl {
   ++source_transition_count;
  }
  // CLEANUP-IGNORE: Transport queues track protocol custody, unlike the shell's independently typed system owners.
+ WorkspaceSurfaceImportId binding_route{};
  std::optional<WorkspaceSurfaceImportId> capacity_wake;
  std::vector<WorkspaceSurfaceRetired> retirements;
  std::vector<WorkspaceRendererPresentation> renderer_presentations;
@@ -713,6 +714,7 @@ void WorkspaceSurfaceImportChannel::reset_peer() noexcept {
  impl_->next_source_transition = 0U;
  impl_->source_transition_count = 0U;
  impl_->capacity_wake.reset();
+ impl_->binding_route = {};
  impl_->retirements.clear();
  impl_->renderer_presentations.clear();
  impl_->pending.clear();
@@ -726,7 +728,9 @@ void WorkspaceSurfaceImportChannel::reset_peer() noexcept {
 }
 bool WorkspaceSurfaceImportChannel::admit_arena(const WorkspaceSurfaceImportId id, const std::uint64_t generation, const std::uint32_t width, const std::uint32_t height,
  const std::uint64_t selection_generation, const std::uint64_t frame_revision) {
- return connected() && impl_->admit(Record{.opcode = Opcode::Arena, .id_high = id.high, .id_low = id.low, .width = width, .height = height}, generation, {}, selection_generation, frame_revision);
+ if (!connected() || !impl_->admit(Record{.opcode = Opcode::Arena, .id_high = id.high, .id_low = id.low, .width = width, .height = height}, generation, {}, selection_generation, frame_revision)) return false;
+ impl_->binding_route = id;
+ return true;
 }
 bool WorkspaceSurfaceImportChannel::admit_source(
  Record record, const std::uint64_t generation, const int frame_edge, const int frame_signal, const int access_signal, const std::uint64_t selection_generation, const std::uint64_t frame_revision) {
@@ -753,18 +757,26 @@ bool WorkspaceSurfaceImportChannel::read_settled(const WorkspaceSurfaceImportId 
  admission->second.release_submitted = false;
  return true;
 }
-bool WorkspaceSurfaceImportChannel::withdraw_visible(WorkspaceSurfaceImportId id, std::uint64_t source, std::uint64_t through_revision) {
- const Record record{.opcode = Opcode::WithdrawVisible, .id_high = id.high, .id_low = id.low, .stride = source, .presentation_revision = through_revision};
- if (!connected() || !workspace_surface_import::valid(record)) return false;
- const auto admission = impl_->find_admission(id);
- if (admission == impl_->admitted.end() || !admission->second.arena || Impl::contains(impl_->withdrawn, id) || impl_->pending_drop(id)) return false;
- for (auto& waiting : impl_->pending_withdrawals) {
-  if (waiting.id == id && waiting.record.opcode == Opcode::WithdrawVisible && waiting.record.stride == source) {
-   waiting.record.presentation_revision = std::max(waiting.record.presentation_revision, through_revision);
-   return true;
-  }
+bool WorkspaceSurfaceImportChannel::withdraw_visible(PresentationSourceIdentity source, std::uint64_t withdrawn_product_revision) {
+ const auto route = impl_->binding_route;
+ const Record record{.opcode = Opcode::WithdrawVisible, .id_high = route.high, .id_low = route.low, .stride = presentation_source_session(source.kind),
+                     .code = source.instance, .withdrawn_product_revision = withdrawn_product_revision};
+ if (!source.valid() || !workspace_surface_import::valid(record)) return false;
+ const auto coalesce = [&](Record& prior) {
+  if (prior.opcode != Opcode::WithdrawVisible || prior.stride != record.stride || prior.code != record.code) return false;
+  prior.withdrawn_product_revision = std::max(prior.withdrawn_product_revision, withdrawn_product_revision);
+  return true;
+ };
+ for (auto& waiting : impl_->pending_withdrawals) if (coalesce(waiting.record)) return true;
+ for (auto& waiting : impl_->pending) if (coalesce(waiting.record)) return true;
+ if (!connected()) {
+  // An arriving graphics peer receives the cutoff before its first offer.
+  if (impl_->peer_epoch != Impl::PeerEpochState::Accepting) return !impl_->terminal;
+  if (impl_->pending_withdrawals.size() >= Impl::kLedgerCapacity) return false;
+  impl_->pending_withdrawals.push_back({route, 0U, record});
+  return true;
  }
- const auto progress = impl_->enqueue_withdrawal(id, admission->second.generation, record);
+ const auto progress = impl_->enqueue_withdrawal(route, 0U, record);
  return progress == WorkspaceSurfaceWithdrawalProgress::Submitted || progress == WorkspaceSurfaceWithdrawalProgress::Retained;
 }
 WorkspaceSurfaceWithdrawal WorkspaceSurfaceImportChannel::withdraw(const WorkspaceSurfaceImportId id) {

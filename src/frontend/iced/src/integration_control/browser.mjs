@@ -192,9 +192,9 @@ function observeWithheldSources(expected) {
   }
   function withdrawn(event) {
     if (!withdrawal || !event.isTrusted) return;
-    const [arena, source, through] = event.detail.split(':');
-    if (arena === withdrawal.arena && source === withdrawal.kind && BigInt(through) >= BigInt(withdrawal.publication)) {
-      withdrawalFrame = {arena, source, through, after: performance.now()};
+    const [arena, source, instance, through] = event.detail.split(':');
+    if (source === withdrawal.kind && BigInt(through) >= BigInt(withdrawal.source)) {
+      withdrawalFrame = {arena, source, instance, through, after: performance.now()};
     }
   }
   function retiring(event) {

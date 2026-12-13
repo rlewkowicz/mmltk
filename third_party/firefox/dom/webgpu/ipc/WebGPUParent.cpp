@@ -62,9 +62,9 @@ extern void wgpu_parent_workspace_request_ready(WGPUWebGPUParentPtr aParent,
 
 extern void wgpu_parent_external_texture_arena_changed(
     WGPUWebGPUParentPtr aParent, WGPUDeviceId aDeviceId,
-    uint64_t aGeneration, uint64_t aSurfaceIdHigh, uint64_t aSurfaceIdLow, uint64_t aSourceSession, uint64_t aThroughRevision, bool aRetiring) {
+    uint64_t aGeneration, uint64_t aSurfaceIdHigh, uint64_t aSurfaceIdLow, uint64_t aSourceSession, uint32_t aSourceInstance, uint64_t aWithdrawnProductRevision, bool aRetiring) {
   static_cast<WebGPUParent*>(aParent)->NotifyExternalTextureArenaChanged(
-      aDeviceId, aGeneration, aSurfaceIdHigh, aSurfaceIdLow, aSourceSession, aThroughRevision, aRetiring);
+      aDeviceId, aGeneration, aSurfaceIdHigh, aSurfaceIdLow, aSourceSession, aSourceInstance, aWithdrawnProductRevision, aRetiring);
 }
 
 extern bool wgpu_server_use_shared_texture_for_swap_chain(
@@ -552,15 +552,15 @@ void WebGPUParent::NotifyWorkspaceRequestReady(const RawId aDeviceId,
 
 void WebGPUParent::NotifyExternalTextureArenaChanged(
     const RawId aDeviceId, const uint64_t aGeneration, const uint64_t aSurfaceIdHigh,
-    const uint64_t aSurfaceIdLow, uint64_t aSourceSession, uint64_t aThroughRevision, bool aRetiring) {
+    const uint64_t aSurfaceIdLow, uint64_t aSourceSession, uint32_t aSourceInstance, uint64_t aWithdrawnProductRevision, bool aRetiring) {
   RefPtr<WebGPUParent> self = this;
   nsCOMPtr<nsIRunnable> runnable = NS_NewRunnableFunction(
       "WebGPUParent::NotifyExternalTextureArenaChanged",
-      [self = std::move(self), aDeviceId, aGeneration, aSurfaceIdHigh, aSurfaceIdLow, aSourceSession, aThroughRevision, aRetiring]() {
+      [self = std::move(self), aDeviceId, aGeneration, aSurfaceIdHigh, aSurfaceIdLow, aSourceSession, aSourceInstance, aWithdrawnProductRevision, aRetiring]() {
         if (self->mContext && self->CanSend() &&
             ffi::wgpu_server_workspace_callback_valid(self->mContext.get(),
                 aDeviceId, aGeneration, aRetiring) && !self->SendExternalTextureArenaChanged(
-                                   aDeviceId, aSurfaceIdHigh, aSurfaceIdLow, aSourceSession, aThroughRevision, aRetiring)) {
+                                   aDeviceId, aGeneration, aSurfaceIdHigh, aSurfaceIdLow, aSourceSession, aSourceInstance, aWithdrawnProductRevision, aRetiring)) {
           NS_WARNING("SendExternalTextureArenaChanged failed");
         }
       });

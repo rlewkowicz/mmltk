@@ -179,8 +179,8 @@ class WebGPUChild final : public PWebGPUChild {
                                   uint32_t aCapacityWidth, uint32_t aCapacityHeight,
                                   uint64_t aTransferSequence, nsTArray<uint8_t>&& aMetadata);
   ipc::IPCResult RecvExternalTextureArenaChanged(RawId aDeviceId,
-                                                 uint64_t aSurfaceIdHigh,
-                                                 uint64_t aSurfaceIdLow, uint64_t aSourceSession, uint64_t aThroughRevision, bool aRetiring);
+                                                 uint64_t aGeneration, uint64_t aSurfaceIdHigh,
+                                                 uint64_t aSurfaceIdLow, uint64_t aSourceSession, uint32_t aSourceInstance, uint64_t aWithdrawnProductRevision, bool aRetiring);
 
   size_t QueueDataBuffer(ipc::ByteBuf&& bb);
   size_t QueueShmemHandle(ipc::MutableSharedMemoryHandle&& handle);

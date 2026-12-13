@@ -1701,7 +1701,8 @@ extern "C" {
         surface_id_high: u64,
         surface_id_low: u64,
         source_session: u64,
-        through_revision: u64,
+        source_instance: u32,
+        withdrawn_product_revision: u64,
         retiring: bool,
     );
     fn wgpu_parent_external_texture_source_get_external_texture_descriptor<'a>(
@@ -2869,11 +2870,13 @@ impl MmltkWorkspaceDispatcherShared {
         if control.binding.as_ref().is_some_and(|binding| binding.device_id == device_id) { return; }
         if let Some(binding) = control.binding.take() {
             binding.active.store(false, Ordering::Release);
+            unsafe { wgpu_parent_external_texture_arena_changed(self.owner, binding.device_id, binding.generation, 0, 0, 0, 0, 0, true) };
         }
         control.generation = control.generation.checked_add(1).expect("workspace binding generation exhausted");
         control.binding = Some(Arc::new(MmltkWorkspaceBinding {
             device_id, generation: control.generation, active: AtomicBool::new(true),
         }));
+        unsafe { wgpu_parent_external_texture_arena_changed(self.owner, device_id, control.generation, 0, 0, 0, 0, 0, false) };
         drop(control);
         write_mmltk_workspace_eventfd(self.wake.as_raw_fd());
     }
@@ -2883,6 +2886,7 @@ impl MmltkWorkspaceDispatcherShared {
         if !control.binding.as_ref().is_some_and(|binding| binding.device_id == device_id) { return; }
         if let Some(binding) = control.binding.take() {
             binding.active.store(false, Ordering::Release);
+            unsafe { wgpu_parent_external_texture_arena_changed(self.owner, binding.device_id, binding.generation, 0, 0, 0, 0, 0, true) };
         }
         drop(control);
         write_mmltk_workspace_eventfd(self.wake.as_raw_fd());
@@ -3225,7 +3229,7 @@ fn run_mmltk_workspace_dispatcher(shared: Arc<MmltkWorkspaceDispatcherShared>) {
                                 arenas.insert(arena.surface_id, arena.clone());
                                 mmltk_workspace_channel::trace_state("registry_inserted", arena.surface_id, "dispatcher_owned", || false);
                                 unsafe { wgpu_parent_external_texture_arena_changed(shared.owner, arena.device_id, arena.binding.generation,
-                                    arena.surface_id.high, arena.surface_id.low, 0, 0, false) };
+                                    arena.surface_id.high, arena.surface_id.low, 0, 0, 0, false) };
                                 mmltk_workspace_channel::trace_state("import_ready_emitted", arena.surface_id, "layout_negotiated", || false);
                                 shared.channel.send_arena_ready(arena.surface_id, arena.layout);
                                 if !arena.binding.active.load(Ordering::Acquire) {
@@ -3333,7 +3337,7 @@ fn run_mmltk_workspace_dispatcher(shared: Arc<MmltkWorkspaceDispatcherShared>) {
                                     shared.channel.send_mailbox_completed(surface_id, identity.layer, slot,
                                         identity.session, identity.sequence, identity.presentation_revision);
                                     unsafe { wgpu_parent_external_texture_arena_changed(shared.owner, arena.device_id, arena.binding.generation,
-                                        surface_id.high, surface_id.low, 0, 0, false) };
+                                        surface_id.high, surface_id.low, 0, 0, 0, false) };
                                     if mailboxes.take_retry_after_release(identity) {
                                         shared.channel.send_mailbox_available(surface_id, identity.layer, slot,
                                             identity.session, identity.sequence, identity.presentation_revision);
@@ -3416,20 +3420,25 @@ fn run_mmltk_workspace_dispatcher(shared: Arc<MmltkWorkspaceDispatcherShared>) {
                     ));
                 }
                 unsafe { wgpu_parent_external_texture_arena_changed(shared.owner, entry.device_id, entry.arena.binding.generation,
-                    entry.arena.surface_id.high, entry.arena.surface_id.low, 0, 0, false) };
+                    entry.arena.surface_id.high, entry.arena.surface_id.low, 0, 0, 0, false) };
             }
         }
-        for (id, source, through) in shared.channel.take_visible_withdrawals() {
-            if let Some(arena) = arenas.get(&id) {
-                unsafe { wgpu_parent_external_texture_arena_changed(shared.owner, arena.device_id, arena.binding.generation,
-                    id.high, id.low, source, through, false) };
+        let binding = shared.control.lock().unwrap().binding.clone();
+        if let Some(binding) = binding {
+            if let Some(cutoffs) = shared.channel.take_visible_withdrawals(binding.generation) {
+                for cutoff in cutoffs {
+                    unsafe { wgpu_parent_external_texture_arena_changed(shared.owner, binding.device_id, binding.generation,
+                        cutoff.route.high, cutoff.route.low, cutoff.source, cutoff.instance, cutoff.through, false) };
+                }
+            } else {
+                shared.retire_device(binding.device_id);
             }
         }
         for id in shared.channel.withdrawn_arenas() {
             if let Some(arena) = arenas.get(&id) {
                 if !arena.retiring.swap(true, Ordering::AcqRel) {
                     unsafe { wgpu_parent_external_texture_arena_changed(shared.owner, arena.device_id, arena.binding.generation,
-                        id.high, id.low, 0, 0, true) };
+                        id.high, id.low, 0, 0, 0, true) };
                 }
             }
             let disposable = arenas.get(&id).is_some_and(|arena|

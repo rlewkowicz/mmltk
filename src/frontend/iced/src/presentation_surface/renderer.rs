@@ -771,21 +771,8 @@ pub(crate) fn drawn_live() -> Option<(
 
 pub(crate) fn drawn_viewer_source() -> Option<(crate::generated::VisualFrame, crate::generated::VisualDocumentFacts)> {
     let (_, _, content) = drawn_viewer()?;
-    if let Some(objects) = content.prediction() {
-        Some((objects.input_frame().clone(), objects.input_document().clone()))
-    } else if let Some(validation) = content.validation() {
-        Some((validation.metadata.frame.clone(), validation.metadata.document.clone()))
-    } else {
-        let detail = content.detail()?;
-        Some((detail.explore.frame.clone(), detail.explore.document.clone()))
-    }
-}
-
-pub(crate) fn drawn_explore_source(selected: u32, dataset: u64) -> Option<crate::generated::AnnotationOpen> {
-    let (_, _, content) = drawn_viewer()?;
-    let detail = content.detail()?;
-    if detail.viewer_identity()? != (dataset, selected) { return None; }
-    Some(explore_annotation_request(&detail.explore))
+    let (frame, document) = content.viewer_source()?;
+    Some((frame.clone(), document.clone()))
 }
 
 pub(crate) fn explore_annotation_request(image: &crate::generated::ExploreImageMetadata) -> crate::generated::AnnotationOpen {
@@ -934,6 +921,7 @@ pub fn subscription() -> iced::Subscription<Notification> {
 
 #[derive(Debug, Clone, Copy)]
 pub enum Notification {
+    BindingChanged,
     Withdrawn(Withdrawal),
     ArenaRetiring((u64, u64)),
     Native(FrameReady),
@@ -944,19 +932,22 @@ pub enum Notification {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Withdrawal {
-    pub arena: (u64, u64),
     pub source: u64,
+    pub instance: u32,
     pub through: u64,
 }
 impl Withdrawal {
+    pub(crate) fn covers(self, product: &crate::generated::VisualFrame) -> bool {
+        crate::generated::presentation_source_session(product.source.kind) == self.source
+            && product.source.instance == self.instance && product.revision <= self.through
+    }
+
     pub(crate) fn matches(self, frame: FrameReady) -> bool {
-        self.matches_input(frame, metadata::paired::<crate::generated::UpscaleImageMetadata>(frame).map(|image| image.input.source.kind))
+        metadata::withdrawn(frame, self)
     }
-    pub(super) fn matches_input(self, frame: FrameReady, input: Option<crate::generated::PresentationSourceKind>) -> bool {
-        frame.presentation_revision <= self.through && (frame.content_session == self.source || input.is_some_and(|kind| crate::generated::presentation_source_session(kind) == self.source))
-    }
+
     fn owns(self, surface: Surface) -> bool {
-        surface.frame.map_or((surface.high, surface.low) == self.arena, |frame| self.matches(frame))
+        surface.frame.is_some_and(|frame| self.matches(frame))
     }
 }
 
@@ -978,7 +969,7 @@ fn notify_surface(notification: Notification) {
                     trace_frame("sample_rejection_enqueued", frame);
                 }
                 Notification::Drawn => mailbox.drawn = true,
-                Notification::Native(_) | Notification::Copied(_) | Notification::Withdrawn(_) | Notification::ArenaRetiring(_) => {
+                Notification::BindingChanged | Notification::Native(_) | Notification::Copied(_) | Notification::Withdrawn(_) | Notification::ArenaRetiring(_) => {
                     unreachable!("native frames arrive through their mailbox")
                 }
             }
@@ -992,6 +983,9 @@ fn notify_surface(_notification: Notification) {}
 
 #[derive(Default)]
 struct FrameMailbox {
+    #[cfg(target_arch = "wasm32")]
+    bound: bool,
+    binding_changed: bool,
     // A malformed later offer cannot supersede failure of an accepted sample.
     // These facts have independent producers and must both reach the controller.
     withdrawn: Vec<Withdrawal>,
@@ -1037,6 +1031,7 @@ impl FrameMailbox {
         remember_frame(&mut self.copied, frame);
     }
     fn next_notification(&mut self) -> Option<Notification> {
+        if std::mem::take(&mut self.binding_changed) { return Some(Notification::BindingChanged); }
         if let Some(withdrawal) = self.withdrawn.pop() { return Some(Notification::Withdrawn(withdrawal)); }
         if let Some(arena) = self.retiring.pop() { return Some(Notification::ArenaRetiring(arena)); }
         self.copied
@@ -1125,19 +1120,22 @@ fn frame_stream() -> impl iced::futures::Stream<Item = Notification> {
                 return;
             }
             if event.type_() == WITHDRAW_EVENT {
+                if !pending.borrow().bound { return; }
                 let Some(identity) = event.detail().as_string() else { return; };
                 let mut fields = identity.split(':');
-                let Some(arena) = fields.next().and_then(texture_claim::allocation_id) else { return; };
+                let Some(route) = fields.next() else { return; };
+                if route != "00000000000000000000000000000000" && texture_claim::allocation_id(route).is_none() { return; }
                 let Some(source) = fields.next().and_then(|value| value.parse().ok()) else { return; };
+                let Some(instance) = fields.next().and_then(|value| value.parse().ok()) else { return; };
                 let Some(through) = fields.next().and_then(|value| value.parse().ok()) else { return; };
                 if fields.next().is_some() || source == 0 || through == 0 { return; }
-                let withdrawal = Withdrawal { arena, source, through };
-                if !crate::generated::PRESENTATION_SOURCE_KIND_VALUES.iter().any(|kind| crate::generated::presentation_source_session(*kind) == source) { return; }
+                let withdrawal = Withdrawal { source, instance, through };
+                if !crate::generated::PRESENTATION_SOURCE_KIND_VALUES.iter().any(|kind| crate::generated::presentation_source_session(*kind) == source && crate::generated::registered_presentation_source(*kind).is_some_and(|identity| identity.instance == instance)) { return; }
                 let mut inbox = pending.borrow_mut();
                 let unused = inbox.frames[0].filter(|frame| withdrawal.matches(*frame));
                 if unused.is_some() { inbox.frames[0] = None; }
-                if !inbox.withdrawn.iter().any(|prior| prior.source == source && prior.through > through) {
-                    inbox.withdrawn.retain(|prior| prior.source != source);
+                if !inbox.withdrawn.iter().any(|prior| prior.source == source && prior.instance == instance && prior.through >= through) {
+                    inbox.withdrawn.retain(|prior| prior.source != source || prior.instance != instance);
                     inbox.withdrawn.push(withdrawal);
                 }
                 drop(inbox);
@@ -1188,6 +1186,7 @@ fn frame_stream() -> impl iced::futures::Stream<Item = Notification> {
                 notify.wake();
                 return;
             }
+            if !pending.borrow().bound { release(ready); return; }
             trace_frame("offer_received", ready);
             // A repeated notification does not own a second physical read.
             // Keep the accepted immutable receipt and its existing custody.
@@ -1277,12 +1276,35 @@ fn frame_stream() -> impl iced::futures::Stream<Item = Notification> {
         let observe_submissions = Closure::<dyn FnMut(bool)>::new(|enabled| {
             OBSERVE_SUBMISSIONS.with(|armed| armed.set(enabled));
         });
-        let stop_binding = bind_workspace(observe_submissions.as_ref().unchecked_ref());
+        let pending = mailbox.clone();
+        let notify = wake.clone();
+        let binding = Closure::<dyn FnMut(bool)>::new(move |bound| {
+            let old = {
+                let mut inbox = pending.borrow_mut();
+                let old = std::mem::take(&mut *inbox);
+                inbox.bound = bound;
+                inbox.binding_changed = true;
+                old
+            };
+            if old.bound {
+                authorize_draw(None);
+                clear_drawn_detail();
+                // Drop the old device's caches outside the RefCell. Encoders
+                // still own their exact SampleRead and deferred texture destruction.
+                let renderer = RENDERER.with_borrow_mut(Option::take);
+                drop(renderer);
+            }
+            drop(old);
+            metadata::binding_changed();
+            notify.wake();
+        });
+        let stop_binding = bind_workspace(observe_submissions.as_ref().unchecked_ref(), binding.as_ref().unchecked_ref());
         Some(FrameListener {
             window,
             callback,
             stop_binding,
             _observe_submissions: observe_submissions,
+            _binding: binding,
         })
     });
     unfold(
@@ -1312,13 +1334,14 @@ struct FrameListener {
     callback: Closure<dyn FnMut(web_sys::Event)>,
     stop_binding: js_sys::Function,
     _observe_submissions: Closure<dyn FnMut(bool)>,
+    _binding: Closure<dyn FnMut(bool)>,
 }
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(module = "/src/presentation_surface/graphics.mjs")]
 extern "C" {
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = bindWorkspace)]
-    fn bind_workspace(arm: &js_sys::Function) -> js_sys::Function;
+    fn bind_workspace(arm: &js_sys::Function, binding: &js_sys::Function) -> js_sys::Function;
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = observedWorkspaceProduct)]
     fn observed_workspace_product(control: &str, arena_high: u64, arena_low: u64, slot: u32, source_high: u64, source_low: u64,
         kind: u64, source: u64, publication: u64, run: u64, sequence: u64);
@@ -4145,9 +4168,9 @@ mod tests {
         expect_rgb(&pair, 70, 46, [0; 3]);
         let pair = renderer.draw(Some(iced::Color::WHITE), &target, &viewport);
         withdraw_samples(Withdrawal {
-            arena: (detail_frame.high, detail_frame.low),
+            instance: 1,
             source: detail_frame.content_session,
-            through: detail_frame.presentation_revision,
+            through: detail_frame.content_sequence,
         });
         assert!(retained_surface().is_none());
         assert!(drawn_detail().is_none());
@@ -4190,8 +4213,24 @@ mod tests {
         assert!(original_is_owned());
         assert_eq!(retained_surface().and_then(|surface| surface.frame), Some(successor));
         let encoded = renderer.draw(Some(iced::Color::WHITE), &target, &viewport);
-        withdraw_samples(Withdrawal { arena: (fresh.high, fresh.low), source: successor.content_session,
-            through: successor.presentation_revision });
+        // An unrelated receiver is now drawable while the previous Explore
+        // sample remains physically owned by the encoder above.
+        let mut annotation = crate::generated::AnnotationImageMetadata::fixture(model.annotation.snapshot.as_ref().unwrap(), snapshot.frame.clone());
+        annotation.frame.source.kind = crate::generated::PresentationSourceKind::Annotation;
+        let other = FrameReady { low: successor.low + 12, content_session: crate::generated::presentation_source_session(annotation.frame.source.kind),
+            presentation_revision: successor.presentation_revision + 1, ..successor };
+        metadata::install(other, other.content_width, other.content_height, other.presentation_revision, &metadata::encode(annotation.frame.clone(),
+            metadata::encode_product(crate::generated::ApplicationSystem::Annotation, annotation), None)).unwrap();
+        assert!(accept_publication(other));
+        complete_sample(other);
+        let other_surface = metadata::surface(other).unwrap();
+        reconcile_completed(other_surface, &model);
+        let other_texture = destination("unrelated retained source");
+        populate(&other_texture, other.slot);
+        install_destination(other_surface, &other_texture);
+        let other_widget = detail_widget(other_surface, Placement::Contain);
+        withdraw_samples(Withdrawal { instance: 1, source: successor.content_session,
+            through: successor.content_sequence });
         retire_destination((fresh.high, fresh.low));
         assert!(!original_is_owned() && has_live_read(successor));
         assert!(original_lifetime.upgrade().is_some());
@@ -4199,6 +4238,17 @@ mod tests {
         paint_widget(&mut renderer, &fresh_widget, &tree, &right, &bounds);
         let stopped = renderer.screenshot(&viewport, iced::Color::WHITE);
         assert!(stopped.chunks_exact(4).all(|rgba| rgba[..3] == [255; 3]));
+        renderer.reset(bounds);
+        paint_widget(&mut renderer, &other_widget, &tree, &right, &bounds);
+        let unaffected = renderer.screenshot(&viewport, iced::Color::WHITE);
+        expect_rgb(&unaffected, 70, 46, [255, 0, 0]);
+        let unaffected_encoder = renderer.draw(Some(iced::Color::WHITE), &target, &viewport);
+        assert_eq!(retained_surface().and_then(|surface| surface.frame), Some(other));
+        assert!(has_live_read(other) && has_live_read(successor));
+        drop(unaffected_encoder);
+        retire_samples();
+        retire_destination((other.high, other.low));
+        assert_eq!(test_releases().iter().filter(|frame| **frame == other).count(), 1);
         drop(encoded);
         assert!(!has_live_read(successor));
         assert!(original_lifetime.upgrade().is_none());
@@ -4249,8 +4299,8 @@ mod tests {
                 }
                 assert!(!page.reserve(request, physical_receipt, false, false));
             }
-            withdraw_samples(Withdrawal { arena: (physical.high, physical.low),
-                source: physical.content_session, through: physical.presentation_revision });
+            withdraw_samples(Withdrawal { instance: 1,
+                source: physical.content_session, through: physical.content_sequence });
             assert!(has_live_read(physical));
             assert!(!test_releases().contains(&physical));
             drop(encoder);

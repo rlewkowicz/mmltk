@@ -55,7 +55,7 @@ export function bindWorkspaceReceipts(onPresentation, onDeparture) {
     };
 }
 
-export function bindWorkspace(arm) {
+export function bindWorkspace(arm, onBinding) {
     const inspect = event => {
         submissionObserver = event.detail?.product ? event.detail : null;
         arm?.(!!submissionObserver);
@@ -76,12 +76,29 @@ export function bindWorkspace(arm) {
     let queued = false;
     let device = null;
     const retired = new WeakSet();
+    let generation = 0n, bound = false;
+    const bindingEdge = event => {
+        if (!event.isTrusted || event.currentTarget !== device) return;
+        const [stamp, state] = event.detail.split(":");
+        const next = BigInt(stamp), active = state === "1";
+        if (next < generation || (next === generation && (!bound || active))) return;
+        generation = next;
+        bound = active;
+        onBinding?.(active);
+    };
     const replace = next => {
         if (device === next) return;
         const previous = device;
         device = next;
-        previous?.unbindWorkspace();
+        if (previous) {
+            previous.removeEventListener("gpuexternaltexturebinding", bindingEdge);
+            if (bound) onBinding?.(false);
+            previous.unbindWorkspace();
+        }
+        generation = 0n;
+        bound = false;
         if (!next) return;
+        next.addEventListener("gpuexternaltexturebinding", bindingEdge);
         next.bindWorkspace();
         next.lost.then(() => {
             retired.add(next);

@@ -1499,17 +1499,18 @@ private:
   Schema::VisitVisualSources(
    [&]<class Cell, std::meta::info, class Projection>() { output_ << rust_identifier(Cell::name, true) << "(std::sync::Arc<" << rust_type<typename Projection::image_type>() << ">),\n"; });
   symbols_.Reserve("module", "WorkspaceProductMetadata", "typed paired graphics metadata");
-  output_ << "}\npub trait WorkspaceProductMetadata: Sized { fn from_product(product: &WorkspaceImageProduct) -> Option<&std::sync::Arc<Self>>; }\n";
+  output_ << "}\npub trait WorkspaceProductMetadata: Sized { const KIND: PresentationSourceKind; fn from_product(product: &WorkspaceImageProduct) -> Option<&std::sync::Arc<Self>>; }\n";
   Schema::VisitVisualSources([&]<class Cell, std::meta::info, class Projection>() {
    output_ << "impl WorkspaceProductMetadata for " << rust_type<typename Projection::image_type>()
-           << " { fn from_product(product: &WorkspaceImageProduct) -> Option<&std::sync::Arc<Self>> { match product { WorkspaceImageProduct::"
+           << " { const KIND: PresentationSourceKind = PresentationSourceKind::" << rust_identifier(reflect::enum_name(Projection::kind), true)
+           << "; fn from_product(product: &WorkspaceImageProduct) -> Option<&std::sync::Arc<Self>> { match product { WorkspaceImageProduct::"
            << rust_identifier(Cell::name, true) << "(value) => Some(value), _ => None } } }\n";
   });
   output_ << "pub fn decode_workspace_image_product(system_id: u64, value: Value) -> Result<WorkspaceImageProduct, String> { match system_id {\n";
   Schema::VisitVisualSources([&]<class Cell, std::meta::info, class Projection>() {
    output_ << Cell::stable_id << " => { let image: " << rust_type<typename Projection::image_type>() << " = FromApplicationValue::from_application_transport_value(value)?;\n"
-           << "if presentation_source_session(image.frame.source.kind) != " << mmltk::controller::presentation_source_session(Projection::kind)
-           << " { return Err(\"workspace image product kind mismatch\".into()); }\n"
+           << "if registered_presentation_source(<" << rust_type<typename Projection::image_type>() << " as WorkspaceProductMetadata>::KIND).as_ref() != Some(&image.frame.source)"
+           << " { return Err(\"workspace image product source mismatch\".into()); }\n"
            << "Ok(WorkspaceImageProduct::" << rust_identifier(Cell::name, true) << "(std::sync::Arc::new(image))) },\n";
   });
   output_ << "_ => Err(\"unknown workspace image product\".into()), } }\n";

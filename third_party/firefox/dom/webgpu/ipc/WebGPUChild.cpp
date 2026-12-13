@@ -674,8 +674,8 @@ ipc::IPCResult WebGPUChild::RecvExternalTextureFrame(
 }
 
 ipc::IPCResult WebGPUChild::RecvExternalTextureArenaChanged(
-    const RawId aDeviceId, const uint64_t aSurfaceIdHigh,
-    const uint64_t aSurfaceIdLow, uint64_t aSourceSession, uint64_t aThroughRevision, bool aRetiring) {
+    const RawId aDeviceId, const uint64_t aGeneration, uint64_t aSurfaceIdHigh,
+    const uint64_t aSurfaceIdLow, uint64_t aSourceSession, uint32_t aSourceInstance, uint64_t aWithdrawnProductRevision, bool aRetiring) {
   const auto entry = mDeviceMap.find(aDeviceId);
   if (entry == mDeviceMap.end() || !entry->second) {
     return IPC_OK();
@@ -691,9 +691,14 @@ ipc::IPCResult WebGPUChild::RecvExternalTextureArenaChanged(
     return IPC_OK();
   }
   nsAutoCString identity;
-  identity.AppendPrintf("%016" PRIx64 "%016" PRIx64, aSurfaceIdHigh, aSurfaceIdLow);
-  if (aThroughRevision) {
-    identity.AppendPrintf(":%" PRIu64 ":%" PRIu64, aSourceSession, aThroughRevision);
+  const bool bindingEdge = !aSurfaceIdHigh && !aSurfaceIdLow && !aWithdrawnProductRevision;
+  if (bindingEdge) {
+    identity.AppendPrintf("%" PRIu64 ":%u", aGeneration, unsigned(!aRetiring));
+  } else {
+    identity.AppendPrintf("%016" PRIx64 "%016" PRIx64, aSurfaceIdHigh, aSurfaceIdLow);
+    if (aWithdrawnProductRevision) {
+      identity.AppendPrintf(":%" PRIu64 ":%" PRIu32 ":%" PRIu64, aSourceSession, aSourceInstance, aWithdrawnProductRevision);
+    }
   }
   JSString* const identityString =
       JS_NewStringCopyN(api.cx(), identity.get(), identity.Length());
@@ -703,10 +708,11 @@ ipc::IPCResult WebGPUChild::RecvExternalTextureArenaChanged(
   JS::Rooted<JS::Value> detail(api.cx(), JS::StringValue(identityString));
   RefPtr<dom::CustomEvent> event =
       NS_NewDOMCustomEvent(nsGlobalWindowInner::Cast(window), nullptr, nullptr);
-  event->InitCustomEvent(api.cx(), aRetiring ? u"gpuexternaltextureretiring"_ns : aThroughRevision ? u"gpuexternaltexturewithdrawn"_ns : u"gpuexternaltextureimportready"_ns,
+  event->InitCustomEvent(api.cx(), bindingEdge ? u"gpuexternaltexturebinding"_ns : aRetiring ? u"gpuexternaltextureretiring"_ns : aWithdrawnProductRevision ? u"gpuexternaltexturewithdrawn"_ns : u"gpuexternaltextureimportready"_ns,
                          false, false, detail);
   event->SetTrusted(true);
-  nsGlobalWindowInner::Cast(window)->DispatchEvent(*event);
+  if (bindingEdge) device->DispatchEvent(*event);
+  else nsGlobalWindowInner::Cast(window)->DispatchEvent(*event);
   return IPC_OK();
 }
 

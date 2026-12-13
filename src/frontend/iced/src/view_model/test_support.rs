@@ -784,6 +784,17 @@ pub(crate) fn product_surface(
     source: Option<crate::generated::SystemSnapshot>,
     transfer: u64,
 ) -> crate::presentation_surface::Surface {
+    let surface = staged_product(product, encoded, source, transfer);
+    crate::presentation_surface::metadata::select(surface.frame.unwrap());
+    surface
+}
+
+pub(crate) fn staged_product(
+    product: &VisualFrame,
+    encoded: crate::generated::SystemSnapshot,
+    source: Option<crate::generated::SystemSnapshot>,
+    transfer: u64,
+) -> crate::presentation_surface::Surface {
     use crate::presentation_surface::metadata;
     let mut frame = physical_frame(
         crate::generated::presentation_source_session(product.source.kind),

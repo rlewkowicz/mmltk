@@ -8,7 +8,7 @@
 // assertion into the build-owned graphics artifact consumed by Firefox.
 // kAbiVersion changes only when layout or opcode meaning changes.
 namespace mmltk::controller::presentation::detail::workspace_surface_import {
-inline constexpr std::uint32_t kAbiVersion = 15U;
+inline constexpr std::uint32_t kAbiVersion = 16U;
 // The underlying type is the wire type: the Rust half of this record declares
 // `u32` fields, and the static assertions below are what keep the two frozen
 // layouts identical, so this may not shrink to fit its value set.
@@ -54,8 +54,8 @@ enum class Opcode : std::uint32_t {
  // Shell detached this device's arena. Existing reads settle normally;
  // native withdraws the arena and advertises a replacement independently.
  BindingRetired = 14U,
- // The selected source was closed. Stride identifies the native source family,
- // presentation_revision bounds its visible pictures. Drop retires the allocation.
+ // Source withdrawal for the graphics binding. Stride/code identify source session/instance.
+ // The last arena routes the notification across allocation changes; it may be zero before the first admission.
  WithdrawVisible = 15U,
 };
 // Why the shell produced no texture. These describe what happened in the shell,
@@ -111,12 +111,14 @@ struct Record {
  // Exact negotiated external-image usage: zero uses the capability copy
  // route; one permits sampling the producer image in GENERAL layout.
  std::uint64_t direct_sampling = 0U;
+ // WithdrawVisible exclusively: inclusive native source-product revision cutoff.
+ std::uint64_t withdrawn_product_revision = 0U;
  constexpr bool operator==(const Record&) const noexcept = default;
 };
 static_assert(std::is_standard_layout_v<Record>);
 static_assert(std::is_trivially_copyable_v<Record>);
 static_assert(alignof(Record) == 8U);
-static_assert(sizeof(Record) == 152U);
+static_assert(sizeof(Record) == 160U);
 static_assert(offsetof(Record, abi_version) == 0U);
 static_assert(offsetof(Record, opcode) == 4U);
 static_assert(offsetof(Record, id_high) == 8U);
@@ -164,7 +166,8 @@ static_assert(std::is_trivially_copyable_v<LayoutPacket>);
                     record.opcode == Opcode::Presented || record.opcode == Opcode::Completed || record.opcode == Opcode::Retired || record.opcode == Opcode::Arena ||
                     record.opcode == Opcode::ArenaReady || record.opcode == Opcode::ReadSettled || record.opcode == Opcode::Acquired || record.opcode == Opcode::ReleaseSubmitted ||
                     record.opcode == Opcode::BindingRetired || record.opcode == Opcode::WithdrawVisible;
- if (!known || record.abi_version != kAbiVersion || record.modifier != kModifierLinear || record.descriptors != descriptor_count(record.opcode) || (record.id_high == 0U && record.id_low == 0U)) {
+ if (!known || record.abi_version != kAbiVersion || record.modifier != kModifierLinear || record.descriptors != descriptor_count(record.opcode) ||
+     ((record.id_high == 0U && record.id_low == 0U) && record.opcode != Opcode::WithdrawVisible) || ((record.withdrawn_product_revision != 0U) != (record.opcode == Opcode::WithdrawVisible))) {
   return false;
  }
  const bool empty_extent = record.width == 0U && record.height == 0U && record.stride == 0U && record.size == 0U;
@@ -192,7 +195,7 @@ static_assert(std::is_trivially_copyable_v<LayoutPacket>);
   case Opcode::Acquired:
   case Opcode::ReleaseSubmitted:
    return record.offset != 0U && record.width == 0U && record.height == 0U && record.code == 0U && (record.stride != 0U || record.size != 0U) && record.presentation_revision != 0U;
-  case Opcode::WithdrawVisible: return record.width == 0U && record.height == 0U && record.size == 0U && record.code == 0U && record.stride != 0U && record.presentation_revision != 0U;
+  case Opcode::WithdrawVisible: return record.width == 0U && record.height == 0U && record.size == 0U && record.code != 0U && record.stride != 0U && record.presentation_revision == 0U;
   case Opcode::Drop:
   case Opcode::Retired:
   case Opcode::BindingRetired: return empty_extent && record.modifier == kModifierLinear && record.code == 0U && record.presentation_revision == 0U;

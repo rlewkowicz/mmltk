@@ -185,7 +185,7 @@ class WebGPUParent final : public PWebGPUParent, public SupportsWeakPtr {
                                   uint64_t aLow, uint32_t aWidth, uint32_t aHeight);
   void NotifyExternalTextureArenaChanged(RawId aDeviceId, uint64_t aGeneration,
                                         uint64_t aSurfaceIdHigh,
-                                        uint64_t aSurfaceIdLow, uint64_t aSourceSession, uint64_t aThroughRevision, bool aRetiring);
+                                        uint64_t aSurfaceIdLow, uint64_t aSourceSession, uint32_t aSourceInstance, uint64_t aWithdrawnProductRevision, bool aRetiring);
   struct MapRequest {
     WeakPtr<WebGPUParent> mParent;
     ffi::WGPUDeviceId mDeviceId;

@@ -26,7 +26,7 @@ pub(crate) use renderer::{
     AnnotationContent, DetailContent, ExploreDisplay, Primitive, accept_publication,
     annotation_draw_matches, drawn_annotation, authorize_draw, begin_capacity_acceptance, capacity_acceptance_slots,
     clear_drawn_detail, clear_drawn_preview, complete_sample, discard_sample, drawable_annotation,
-    drawable_prediction, drawable_validation, drawn_detail, drawn_viewer_source, drawn_explore_source, explore_annotation_request, drawn_live, drawn_live_geometry,
+    drawable_prediction, drawable_validation, drawn_detail, drawn_viewer_source, explore_annotation_request, drawn_live, drawn_live_geometry,
     end_capacity_acceptance, explore_display, has_live_read, initialize_diagnostics,
     invalidate_drawn_slot, matches_drawn_preview, publication_admission_blocked,
     reconcile_completed, release, release_capacity_sample, reset_reconstruction_probe,

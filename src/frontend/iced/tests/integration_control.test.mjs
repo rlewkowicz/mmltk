@@ -154,12 +154,26 @@ for (const end of ['finish', 'reset', 'setup failure']) {
       if (end === 'finish') {
         observer.offer({kind: '1', publication: '17'});
         observer.submitted({submission: 2, canvas_texture_at_submit: 7, pass_records: [{image_draws: 1, canvas_target: {texture: 7}}],
-          product: {kind: '1', control: gallery, publication: '17', fd_verified: true}});
+          product: {kind: '1', control: gallery, arena: '00000000000000000000000000000001', source: '3', publication: '17', fd_verified: true}});
         assert.deepEqual(messages, []);
         f.flushMicrotasks();
         assert.deepEqual(call('read'), {completed: 1, holding: false, overflow: false});
+        browser.mmltkIntegrationExpectExploreWithdrawal();
+        const priorArena = '00000000000000000000000000000001';
+        const route = '00000000000000000000000000000002';
+        const canvas = {submission: 3, canvas_texture_at_submit: 7, pass_records: [{image_draws: 0, canvas_target: {texture: 7}}]};
+        f.input('gpuexternaltexturewithdrawn', {isTrusted: true, detail: route + ':1:1:2'});
+        observer.canvas(canvas);
+        assert.equal(call('read').holding, true);
+        f.input('gpuexternaltexturewithdrawn', {isTrusted: true, detail: route + ':1:1:3'});
+        f.input('gpuexternaltextureretiring', {isTrusted: true, detail: priorArena});
+        observer.canvas(canvas);
+        f.flushMicrotasks();
         const result = call('finish');
         assert.equal(result.frames[0].product.publication, '17');
+        assert.equal(result.withdrawal.fd.through, '3');
+        assert.equal(result.withdrawal.fd.arena, route);
+        assert.equal(result.withdrawal.retirement.arena, priorArena);
         assert.equal(result.frames[0].blocked_records, 2);
       } else {
         browser.mmltkIntegrationResetScenario();

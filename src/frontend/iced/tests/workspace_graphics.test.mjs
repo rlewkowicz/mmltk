@@ -100,8 +100,11 @@ test("complete window departure, hidden document and replacement canvas require 
 });
 
 function device() {
-    let lose;
+    let lose, binding;
     const result = {
+        addEventListener(name, callback) { assert.equal(name, "gpuexternaltexturebinding"); binding = callback; },
+        removeEventListener(name, callback) { assert.equal(binding, callback); binding = undefined; },
+        notify(generation, active) { binding?.({currentTarget: this, isTrusted: true, detail: generation + ":" + Number(active)}); },
         binds: 0, unbinds: 0,
         bindWorkspace() { this.binds++; },
         unbindWorkspace() { this.unbinds++; },
@@ -116,22 +119,34 @@ const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
 test("live configuration replaces devices, ignores stale loss, and disposes exactly once", async () => {
     const env = environment();
     const a = device(), b = device();
-    const stop = bindWorkspace();
+    const changes = [];
+    const stop = bindWorkspace(undefined, active => changes.push(active));
     try {
         await flush();
         env.configure(a);
         await flush();
         assert.equal(a.binds, 1);
+        a.notify(1, true);
+        setWorkspaceReceiptPeer(0n, 77n);
+        setWorkspaceReceiptPeer(77n, 0n);
+        assert.deepEqual(changes, [true]);
         env.configure(b); // No loss notification from A is needed.
         await flush();
         assert.equal(a.unbinds, 1);
         assert.equal(b.binds, 1);
+        b.notify(2, true);
+        b.notify(1, false);
+        a.notify(1, false);
         a.lose();
         await flush();
         assert.equal(b.unbinds, 0);
+        assert.deepEqual(changes, [true, false, true]);
         env.configure(b);
         await flush();
         assert.equal(b.binds, 1);
+        b.lose();
+        await flush();
+        assert.deepEqual(changes, [true, false, true, false]);
         stop(); stop();
         assert.equal(a.unbinds, 1);
         assert.equal(b.unbinds, 1);

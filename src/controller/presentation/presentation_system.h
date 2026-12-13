@@ -104,7 +104,7 @@ public:
  };
  virtual ~PresentationNativeWriter() = default;
  virtual void Submit(PresentationSubmittedSource, const VisualSourceReader&) = 0;
- virtual void WithdrawDisplay(PresentationSourceIdentity, std::optional<std::uint64_t> through_publication, bool retire_arenas) = 0;
+ virtual void WithdrawDisplay(PresentationSourceIdentity, std::uint64_t withdrawn_product_revision, bool retire_arenas) = 0;
  [[nodiscard]] virtual PresentationNativeOutcome Pump(std::uint64_t current_selection_generation) = 0;
  [[nodiscard]] virtual int poll_fd() const noexcept = 0;
  [[nodiscard]] virtual int completion_fd() const noexcept = 0;

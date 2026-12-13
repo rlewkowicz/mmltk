@@ -90,8 +90,7 @@ public:
   {
    std::scoped_lock lock(mutex_);
    const bool selected = state_.selected == source || (source.kind == PresentationSourceKind::Explore && state_.selected.kind == PresentationSourceKind::Upscale);
-   const auto uses_source = [source](const VisualSourceObservation& product) { return product.frame.source == source || product.input.source == source; };
-   if (!stopping_ && source.kind == PresentationSourceKind::Explore && (selected || uses_source(published_source_) || (in_flight_ && uses_source(in_flight_->observation)))) {
+   if (!stopping_ && source.kind == PresentationSourceKind::Explore) {
     withdrawal_check_ = source;
     wake = true;
    }
@@ -203,7 +202,9 @@ private:
    {
     std::scoped_lock lock(mutex_);
     published_source_ = {};
-    published_revision_ = 0U;
+    withdrawal_frontier_.fill(0U);
+    const auto issuer = std::ranges::find_if(sources_, [](const auto& reader) { return reader.source.kind == PresentationSourceKind::Explore; });
+    if (issuer != sources_.end()) withdrawal_check_ = issuer->source;
     restart_completed_ = true;
     state_.capability = {};
     AdvanceRevision();
@@ -223,7 +224,6 @@ private:
     const auto cutoff = issuer->observe().withdrawn_through;
     bool withdraw = false;
     bool retire_arenas = false;
-    std::optional<std::uint64_t> through_publication;
     {
      std::scoped_lock lock(mutex_);
      const bool stale_transfer = in_flight_ && in_flight_->observation.affected_by(check, cutoff);
@@ -234,18 +234,18 @@ private:
       pending_ = Pending{.source = state_.selected, .generation = selection_generation_};
      }
      const bool stale_publication = published_source_.affected_by(check, cutoff);
-     retire_arenas = (!published_source_.valid() || stale_publication) && (!in_flight_ || stale_transfer);
+     retire_arenas = (newly_stale_transfer || stale_publication) && (!published_source_.valid() || stale_publication) && (!in_flight_ || stale_transfer);
      if (stale_publication) {
-      if (in_flight_ && !stale_transfer) through_publication = published_revision_;
       published_source_ = {};
       state_.completed = {};
       state_.completed_source_revision = 0U;
-      withdraw = true;
      }
-     withdraw |= newly_stale_transfer;
+     auto& frontier = withdrawal_frontier_[static_cast<std::size_t>(check.kind)];
+     withdraw = cutoff > frontier || retire_arenas;
+     frontier = std::max(frontier, cutoff);
     }
     if (withdraw) {
-     writer_->WithdrawDisplay(check, through_publication, retire_arenas);
+     writer_->WithdrawDisplay(check, cutoff, retire_arenas);
      retiring_withdrawal = retire_arenas;
     }
    }
@@ -375,7 +375,6 @@ private:
     in_flight_.reset();
     if (!in_flight_withdrawn_) {
      published_source_ = observation;
-     published_revision_ = outcome.publication.presentation_revision;
     }
     if (current && !in_flight_withdrawn_) {
      completed = state_;
@@ -504,7 +503,7 @@ private:
  mutable std::mutex mutex_;
  PresentationSnapshot state_;
  VisualSourceObservation published_source_{};
- std::uint64_t published_revision_ = 0U;
+ std::array<std::uint64_t, presentation_source_metadata.size()> withdrawal_frontier_{};
  PresentationSourceIdentity withdrawal_check_{};
  std::optional<Pending> pending_;
  std::optional<PresentationSubmittedSource> in_flight_;

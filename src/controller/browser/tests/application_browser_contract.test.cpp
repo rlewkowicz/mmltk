@@ -1533,6 +1533,7 @@ TEST_CASE("Workspace graphics projection derives every native field offset witho
  CHECK(generated.find("pub opcode: u32") != std::string::npos);
  CHECK(generated.find("pub const OPCODE_RELEASE_SUBMITTED: u32 = " +
                       std::to_string(static_cast<std::uint32_t>(mmltk::controller::presentation::detail::workspace_surface_import::Opcode::ReleaseSubmitted)) + ";") != std::string::npos);
+ CHECK(generated.find("pub withdrawn_product_revision: u64") != std::string::npos);
  CHECK(generated.find("pub sequence_lock: u64") != std::string::npos);
  CHECK(generated.find("pub metadata_bytes: u32") != std::string::npos);
  CHECK(generated.find("WORKSPACE_FRAME_MAPPING_BYTES") != std::string::npos);

@@ -17,7 +17,15 @@ pub(super) struct PresentationModel {
     sent: Option<PresentationSourceIdentity>,
     drawable_live: Option<LiveDrawable>,
     // Annotation can open the selected Explore detail after its display slot retires.
-    explore_annotation: Option<(u64, u32, crate::presentation_surface::FrameReady, crate::generated::AnnotationOpen)>,
+    explore_annotation: Option<ExploreAnnotation>,
+}
+
+#[derive(Debug, Clone)]
+struct ExploreAnnotation {
+    dataset: u64,
+    index: u32,
+    owner: VisualFrame,
+    request: crate::generated::AnnotationOpen,
 }
 
 #[derive(Debug, Clone)]
@@ -70,9 +78,9 @@ impl PresentationModel {
     }
 
     pub(super) fn reconcile_explore_annotation(&mut self, state: &crate::generated::ExploreSnapshot) {
-        if self.explore_annotation.as_ref().is_some_and(|(dataset, index, _, _)| {
+        if self.explore_annotation.as_ref().is_some_and(|action| {
             state.mode != crate::generated::ExploreMode::Detail || (!state.busy && !state.ready)
-                || state.dataset.identity != *dataset || state.selectedimage != Some(*index)
+                || state.dataset.identity != action.dataset || state.selectedimage != Some(action.index)
         }) {
             self.explore_annotation = None;
         }
@@ -128,23 +136,29 @@ impl ApplicationModel {
     }
 
     pub(crate) fn observe_explore_action(&mut self, frame: crate::presentation_surface::FrameReady) {
-        if frame.content_session != crate::generated::presentation_source_session(PresentationSourceKind::Explore)
-            && frame.content_session != crate::generated::presentation_source_session(PresentationSourceKind::Upscale) {
+        let Some((owner, image)) = presentation_surface::metadata::selected_explore_publication(frame) else {
             return;
-        }
-        let Some(image) = presentation_surface::metadata::paired::<crate::generated::ExploreImageMetadata>(frame) else { return; };
-        if let Some((_, _, _, prior)) = &self.presentation_model.explore_annotation
-            && prior.source.source == image.frame.source && prior.source.revision > image.frame.revision { return; }
+        };
         self.presentation_model.explore_annotation = image.selectedimage
             .filter(|_| image.mode == crate::generated::ExploreMode::Detail)
-            .map(|index| (image.dataset.identity, index, frame, presentation_surface::explore_annotation_request(&image)));
+            .map(|index| ExploreAnnotation {
+                dataset: image.dataset.identity,
+                index,
+                owner,
+                request: presentation_surface::explore_annotation_request(&image),
+            });
+    }
+
+    pub(crate) fn clear_graphics_selection(&mut self) {
+        self.presentation_model.explore_annotation = None;
+        self.presentation_model.drawable_live = None;
     }
 
     pub(crate) fn withdraw_explore_action(&mut self, withdrawal: crate::presentation_surface::Withdrawal) {
-        if self.presentation_model.explore_annotation.as_ref().is_some_and(|(_, _, offer, request)| {
-            withdrawal.matches(*offer) || (offer.presentation_revision <= withdrawal.through &&
-                crate::generated::presentation_source_session(request.source.source.kind) == withdrawal.source)
-        }) { self.presentation_model.explore_annotation = None; }
+        if self.presentation_model.explore_annotation.as_ref().is_some_and(|action|
+            withdrawal.covers(&action.owner) || withdrawal.covers(&action.request.source)) {
+            self.presentation_model.explore_annotation = None;
+        }
     }
 
     pub(crate) fn selected_detail_source(&self) -> Option<crate::generated::AnnotationOpen> {
@@ -153,11 +167,9 @@ impl ApplicationModel {
         if snapshot.mode != crate::generated::ExploreMode::Detail || self.explore.requested_selection.is_some_and(|image| image != selected) {
             return None;
         }
-        let retained = self.presentation_model.explore_annotation.as_ref()
-            .filter(|(dataset, image, _, _)| *dataset == snapshot.dataset.identity && *image == selected)
-            .map(|(_, _, _, request)| request.clone());
-        presentation_surface::drawn_explore_source(selected, snapshot.dataset.identity).into_iter()
-            .chain(retained).max_by_key(|request| request.source.revision)
+        self.presentation_model.explore_annotation.as_ref()
+            .filter(|action| action.dataset == snapshot.dataset.identity && action.index == selected)
+            .map(|action| action.request.clone())
     }
 
     pub(crate) fn set_drawable_live(&mut self, surface: Option<Surface>) {
@@ -451,24 +463,24 @@ impl ApplicationModel {
         let matched = match kind {
             PresentationSourceKind::Explore => {
                 let state = self.explore.snapshot.as_ref()?;
-                let offered = presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>()?;
+                let offered = presentation_surface::metadata::offered_for::<crate::generated::ExploreImageMetadata>(&request.source)?;
                 state.mode == crate::generated::ExploreMode::Detail && state.dataset.identity == offered.dataset.identity
                     && state.selectedimage == offered.selectedimage && self.explore.requested_selection.is_none_or(|id| Some(id) == offered.selectedimage)
-                    && offered.frame == request.source && offered.document == request.document
+                    && offered.document == request.document
             }
             PresentationSourceKind::Validation => {
                 let state = self.workflow.validation.as_ref()?;
-                let offered = presentation_surface::metadata::offered::<crate::generated::ValidationImageMetadata>()?;
+                let offered = presentation_surface::metadata::offered_for::<crate::generated::ValidationImageMetadata>(&request.source)?;
                 state.detail && state.selected == offered.selected && state.contentidentity == offered.contentidentity
-                    && offered.frame == request.source && offered.document == request.document
+                    && offered.document == request.document
             }
-            PresentationSourceKind::Predict => presentation_surface::metadata::offered::<crate::generated::PredictImageMetadata>()
-                .is_some_and(|offered| offered.frame == request.source && offered.document == request.document),
+            PresentationSourceKind::Predict => presentation_surface::metadata::offered_for::<crate::generated::PredictImageMetadata>(&request.source)
+                .is_some_and(|offered| offered.document == request.document),
             PresentationSourceKind::Live => {
                 let state = self.live_receiver_snapshot()?;
-                presentation_surface::metadata::offered::<LiveImageMetadata>()
-                    .map_or(!state.running && self.requested_upscale.as_ref() == Some(request), |offered|
-                        !offered.capture.preview && matching_live_image(state,&offered) && offered.frame == request.source && offered.document == request.document)
+                presentation_surface::metadata::offered_for::<LiveImageMetadata>(&request.source)
+                    .map_or_else(|| !state.running && self.requested_upscale.as_ref() == Some(request) && presentation_surface::metadata::offered::<LiveImageMetadata>().is_none(), |offered|
+                        !offered.capture.preview && matching_live_image(state,&offered) && offered.document == request.document)
             }
             _ => false,
         };
@@ -518,7 +530,7 @@ impl ApplicationModel {
             .then(|| frame.source.clone())
     }
 
-    pub(super) fn page_visual_source(page: FeatureId) -> Option<PresentationSourceKind> {
+    pub(crate) fn page_visual_source(page: FeatureId) -> Option<PresentationSourceKind> {
         match page {
             FeatureId::Validate => Some(PresentationSourceKind::Validation),
             FeatureId::Predict => Some(PresentationSourceKind::Predict),
@@ -958,7 +970,7 @@ mod tests {
 
     #[test]
     fn annotation_opens_the_selected_explore_reference_after_its_graphics_read_retires() {
-        for replace_dataset in [false, true] {
+        for change in 0..3 {
             presentation_surface::reset_test_releases();
             let (mut model, frame) = explore_presentation();
             let image = offered_explore();
@@ -970,6 +982,8 @@ mod tests {
             image.detail.showoriginaldimensions = true;
             let current = offer_explore(&image, 6).frame.unwrap();
             model.observe_explore_action(current);
+            presentation_surface::metadata::retire(current);
+            presentation_surface::metadata::retire(frame);
             let request = crate::generated::UpscaleRequest { source: old.frame.clone(), document: old.document.clone(),
                 kernel: crate::generated::UpscaleKernel::Default };
             let old_derived = upscale_image(&request, 15);
@@ -978,9 +992,7 @@ mod tests {
                 Some(presentation_surface::metadata::encode_product(crate::generated::ApplicationSystem::Explore, old)), 7).frame.unwrap();
             model.observe_explore_action(delayed);
             presentation_surface::metadata::retire(delayed);
-            presentation_surface::metadata::retire(current);
             model.set_foreground_feature(FeatureId::Annotate);
-            presentation_surface::metadata::retire(frame);
             presentation_surface::clear_drawn_detail();
             let request = model.selected_detail_source().unwrap();
             assert_eq!(request.source, image.frame);
@@ -990,11 +1002,13 @@ mod tests {
             let original = model.explore.snapshot.clone().unwrap();
             let mut changed = original.clone();
             changed.revision += 1;
-            if replace_dataset {
-                changed.dataset.identity += 1;
-            } else {
-                changed.selectedimage = None;
-                changed.mode = crate::generated::ExploreMode::Gallery;
+            match change {
+                0 => changed.dataset.identity += 1,
+                1 => changed.selectedimage = Some(image.selectedimage.unwrap() + 1),
+                _ => {
+                    changed.selectedimage = None;
+                    changed.mode = crate::generated::ExploreMode::Gallery;
+                }
             }
             model.install_explore_snapshot(changed, false).unwrap();
             let mut restored = original;

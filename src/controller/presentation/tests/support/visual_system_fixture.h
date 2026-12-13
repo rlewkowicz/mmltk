@@ -103,7 +103,7 @@ struct TestPresentationWriterState final {
  std::atomic_bool fail_pump{false};
  std::atomic_bool retire_binding{false};
  std::atomic_bool source_withdrawal{};
- std::atomic<std::uint64_t> withdrawn_publication{};
+ std::atomic<std::uint64_t> withdrawn_product_revision{};
  std::atomic_bool block_pump{false};
  std::atomic_bool pump_block_reported{false};
  std::atomic<PresentationNativeWriter::Retirement> terminal_retirement{PresentationNativeWriter::Retirement::Released};
@@ -151,8 +151,8 @@ public:
   state_->constructions.fetch_add(1U, std::memory_order_acq_rel);
  }
  ~TestPresentationWriter() override { state_->retirements.fetch_add(1U, std::memory_order_acq_rel); }
- void WithdrawDisplay(PresentationSourceIdentity, std::optional<std::uint64_t> through, bool retire_arenas) override {
-  state_->withdrawn_publication.store(through.value_or(0U), std::memory_order_release);
+ void WithdrawDisplay(PresentationSourceIdentity, std::uint64_t through, bool retire_arenas) override {
+  state_->withdrawn_product_revision.store(through, std::memory_order_release);
   state_->source_withdrawal.store(true, std::memory_order_release);
   if (retire_arenas) state_->retire_binding.store(true, std::memory_order_release);
  }

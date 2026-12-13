@@ -367,6 +367,15 @@ impl SourceAcquisition {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct VisibleWithdrawal {
+    pub route: SurfaceId,
+    pub source: u64,
+    pub instance: u32,
+    pub through: u64,
+    delivered_generation: u64,
+}
+
 struct Channel {
     fd: RawFd,
     // One exact obligation per live source. Submitted records use this bounded
@@ -388,7 +397,7 @@ struct Channel {
     settled_releases: VecDeque<SurfaceId>,
     replied: HashSet<SurfaceId>,
     withdrawn: HashSet<SurfaceId>,
-    visible_withdrawals: Vec<(SurfaceId, u64, u64)>,
+    visible_withdrawals: Vec<VisibleWithdrawal>,
     pending: VecDeque<PendingRecord>,
     dispatch_wake: Option<OwnedFd>,
     terminal: ChannelTerminal,
@@ -510,6 +519,7 @@ impl Channel {
         self.settled_releases.clear();
         self.replied.clear();
         self.withdrawn.clear();
+        self.visible_withdrawals.clear();
         unsafe { libc::shutdown(self.fd, libc::SHUT_RDWR) };
     }
 
@@ -693,7 +703,8 @@ impl Channel {
                 || record.modifier != MODIFIER_LINEAR
                 || record.descriptors as usize != descriptor_count(record.opcode)
                 || descriptors.len() != record.descriptors as usize
-                || !id.valid()
+                || (!id.valid() && record.opcode != OPCODE_WITHDRAW_VISIBLE)
+                || (record.withdrawn_product_revision != 0) != (record.opcode == OPCODE_WITHDRAW_VISIBLE)
             {
                 self.fail();
                 return;
@@ -796,18 +807,24 @@ impl Channel {
                         || (record.stride != 0) != visible
                         || record.size != 0
                         || record.modifier != MODIFIER_LINEAR
-                        || record.code != 0
-                        || (record.presentation_revision != 0) != visible
+                        || (record.code != 0) != visible
+                        || record.presentation_revision != 0
                         || (visible && self.sources.contains_key(&id))
-                        || !self.seen.contains(&id)
-                        || self.withdrawn.contains(&id)
+                        || (!visible && (!self.seen.contains(&id) || self.withdrawn.contains(&id)))
                     {
                         self.fail();
                         return;
                     }
                     if visible {
-                        if self.visible_withdrawals.len() >= PENDING_RECORD_CAPACITY { self.fail(); return; }
-                        self.visible_withdrawals.push((id, record.stride, record.presentation_revision));
+                        let next = VisibleWithdrawal { route: id, source: record.stride, instance: record.code,
+                            through: record.withdrawn_product_revision, delivered_generation: 0 };
+                        if let Some(prior) = self.visible_withdrawals.iter_mut().find(|prior| prior.source == next.source && prior.instance == next.instance) {
+                            if prior.through >= next.through { continue; }
+                            *prior = next;
+                        } else {
+                            if self.visible_withdrawals.len() >= PENDING_RECORD_CAPACITY { self.fail(); return; }
+                            self.visible_withdrawals.push(next);
+                        }
                         self.wake_dispatcher();
                     } else {
                         self.apply_drop(id);
@@ -1201,8 +1218,14 @@ impl Connection {
             .unwrap_or_default()
     }
 
-    pub fn take_visible_withdrawals(&self) -> Vec<(SurfaceId, u64, u64)> {
-        self.channel.lock().map(|mut channel| std::mem::take(&mut channel.visible_withdrawals)).unwrap_or_default()
+    pub fn take_visible_withdrawals(&self, generation: u64) -> Option<Vec<VisibleWithdrawal>> {
+        let mut channel = self.channel.lock().ok()?;
+        if channel.terminal != ChannelTerminal::Open { return None; }
+        Some(channel.visible_withdrawals.iter_mut().filter_map(|cutoff| {
+            if cutoff.delivered_generation == generation { return None; }
+            cutoff.delivered_generation = generation;
+            Some(*cutoff)
+        }).collect())
     }
 
     pub fn withdrawn_arenas(&self) -> Vec<SurfaceId> {

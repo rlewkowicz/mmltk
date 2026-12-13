@@ -575,19 +575,21 @@ private:
   CHECK(received.id_low == id.low);
  }
 };
-TEST_CASE("Explicit visible withdrawal crosses the FD channel with the exact publication cutoff", "[workspace][protocol]") {
+TEST_CASE("Explicit visible withdrawal crosses the FD channel with its registered source and exact product cutoff", "[workspace][protocol]") {
  WorkspaceChannelFixture fixture;
  const presentation::WorkspaceSurfaceImportId arena{12U, 13U};
  const auto layout = fixture.AdmitArena(arena, 2U, false);
- const auto producer = presentation_source_session(PresentationSourceKind::Explore);
- REQUIRE(fixture.channel.withdraw_visible(arena, producer, 19U));
+ const PresentationSourceIdentity producer{PresentationSourceKind::Explore, 1U};
+ REQUIRE(fixture.channel.withdraw_visible(producer, 19U));
  presentation::detail::workspace_surface_import::Record received{};
  REQUIRE(mmltk::testsupport::receive_workspace_record(fixture.peer.get(), received).descriptor_count == 0U);
  CHECK(received.opcode == presentation::detail::workspace_surface_import::Opcode::WithdrawVisible);
  CHECK(received.id_high == arena.high);
  CHECK(received.id_low == arena.low);
- CHECK(received.stride == producer);
- CHECK(received.presentation_revision == 19U);
+ CHECK(received.stride == presentation_source_session(producer.kind));
+ CHECK(received.code == producer.instance);
+ CHECK(received.withdrawn_product_revision == 19U);
+ CHECK(received.presentation_revision == 0U);
  CHECK(fixture.channel.claimable(arena));
  CHECK_FALSE(fixture.channel.take_retirement());
  const presentation::WorkspaceSurfaceImportId successor{14U, 15U};
@@ -602,6 +604,12 @@ TEST_CASE("Explicit visible withdrawal crosses the FD channel with the exact pub
  fixture.ReleaseRead(acquired);
  fixture.Retire(successor, 3U);
  fixture.Retire(arena, 2U);
+ // The bound page may still own an action when the last arena is fully retired.
+ REQUIRE(fixture.channel.withdraw_visible(producer, 21U));
+ REQUIRE(mmltk::testsupport::receive_workspace_record(fixture.peer.get(), received).descriptor_count == 0U);
+ CHECK(received.id_low == arena.low);
+ CHECK(received.withdrawn_product_revision == 21U);
+ CHECK_FALSE(fixture.channel.take_retirement());
 }
 TEST_CASE("Retired source admission does not retire its occupied sample arena", "[workspace][protocol]") {
  // CLEANUP-IGNORE: This case aliases an existing shared workspace fixture; the following retirement scenario is independent.
@@ -1340,6 +1348,28 @@ TEST_CASE("An authoritative source withdrawal clears the retained view while its
  CHECK(successor.completed == exact.frame);
  if (derived_view) CHECK(exact.input == replacement);
 }
+TEST_CASE("An Explore source cutoff reaches the graphics binding after an unrelated publication") {
+ PresentationSourceFixture explore;
+ PresentationSourceFixture other{1U, PresentationSourceKind::Validation};
+ const std::array readers{explore.sources().front(), other.sources().front()};
+ EventGate events;
+ auto writer = std::make_shared<TestPresentationWriterState>();
+ PresentationSystem presentation{kDevice, TestPresentationWriter::Factory(explore.backend(), writer), readers, [&events](PresentationSystem::event_type) { events.Advance(); }};
+ PresentationScenario scenario{presentation, writer};
+ static_cast<void>(presentation.Select(explore.identity()));
+ const auto old = await_completed_presentation(presentation, events, 1U);
+ static_cast<void>(presentation.Select(other.identity()));
+ const auto current = await_completed_presentation(presentation, events, 2U);
+ presentation.SetApplicationPeerConnected(false);
+ explore.Close();
+ explore.Reopen();
+ const auto observed = writer->PumpCount();
+ presentation.SourceChanged(explore.identity());
+ REQUIRE(writer->WaitForPumpAfter(observed));
+ CHECK(writer->withdrawn_product_revision == old.completed.revision);
+ CHECK(presentation.snapshot().completed == current.completed);
+ CHECK(writer->submissions == 2U);
+}
 TEST_CASE("An Explore withdrawal scopes an in-flight derived transfer to its actual parent") {
  const auto ordering = GENERATE(0U, 1U, 2U);
  const bool healthy_transfer = ordering == 1U;
@@ -1370,7 +1400,7 @@ TEST_CASE("An Explore withdrawal scopes an in-flight derived transfer to its act
  presentation.SourceChanged(source.identity());
  REQUIRE(writer->WaitForPumpAfter(pumped));
  REQUIRE(events.Wait([&] { return writer->source_withdrawal.load(); }));
- CHECK(writer->withdrawn_publication == (healthy_transfer ? prior.presentation_revision : 0U));
+ CHECK(writer->withdrawn_product_revision == original.revision);
  if (unrelated_incumbent) CHECK(presentation.snapshot().completed == other.sources().front().observe().frame);
  else CHECK_FALSE(presentation.snapshot().completed.valid());
  if (healthy_transfer) {

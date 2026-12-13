@@ -39,17 +39,17 @@ impl GalleryIdentity {
     // Detail and a pending viewer transition retain the same Explore context.
     // They suspend Gallery demand without abandoning a returning atlas receipt.
     fn context() -> Option<Self> {
-        let image = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>()?;
-        Some(Self { dataset: image.dataset.identity, frame: image.frame.clone() })
+        let (dataset, _, frame) = crate::presentation_surface::metadata::explore_selection()?;
+        Some(Self { dataset, frame })
     }
 
     fn current(model: &ApplicationModel) -> Option<Self> {
-        let image = crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>()?;
+        let (dataset, mode, frame) = crate::presentation_surface::metadata::explore_selection()?;
         (model.foreground_visual() == Some(PresentationSourceKind::Explore)
             && model.explore.requested_selection.is_none()
             && model.explore.desired_selection.is_none()
-            && image.mode == crate::generated::ExploreMode::Gallery)
-            .then(|| Self { dataset: image.dataset.identity, frame: image.frame.clone() })
+            && mode == crate::generated::ExploreMode::Gallery)
+            .then_some(Self { dataset, frame })
     }
 
     fn same_context(&self, other: &Self) -> bool {
@@ -201,15 +201,23 @@ impl Controller {
         })
     }
 
-    fn update(&mut self, message: Message, model: &ApplicationModel) -> Update {
+    fn update(&mut self, message: Message, model: &ApplicationModel, destination: FeatureId) -> Update {
         let mut update = Update {
             native: None,
             redraw: false,
         };
         match message {
+            Message::Surface(crate::presentation_surface::Notification::BindingChanged) => {
+                self.retire_frame();
+                self.surface = None;
+                self.incumbent = None;
+                self.withdrawn.fill(None);
+                self.gallery_rejection_revision = 0;
+                update.redraw = true;
+            }
             Message::Surface(crate::presentation_surface::Notification::Native(frame)) => {
                 update.native = Some((frame, self.surface()));
-                update.redraw = self.present(frame, model);
+                update.redraw = self.present(frame, model, destination);
             }
             Message::Surface(crate::presentation_surface::Notification::ArenaRetiring(arena)) => {
                 if self.pending.and_then(|surface| surface.frame).is_some_and(|frame|
@@ -224,9 +232,9 @@ impl Controller {
                     && self.withdrawn[index].is_none_or(|prior| prior.through <= withdrawal.through) {
                     self.withdrawn[index] = Some(withdrawal);
                 }
-                let withdrawn = |surface: Surface| surface.frame.map_or((surface.high, surface.low) == withdrawal.arena, |frame| withdrawal.matches(frame));
-                if self.pending.is_some_and(withdrawn) { self.retire_pending(); }
+                let withdrawn = |surface: Surface| surface.frame.is_some_and(|frame| withdrawal.matches(frame));
                 if self.retained.is_some_and(withdrawn) { self.retained = None; }
+                if self.pending.is_some_and(withdrawn) { self.retire_pending(); }
                 if self.pending.is_none() && self.retained.is_none() { self.surface = None; }
                 crate::presentation_surface::withdraw_samples(withdrawal);
                 update.redraw = true;
@@ -411,10 +419,11 @@ impl App {
             &message,
             Message::Surface(crate::presentation_surface::Notification::Drawn)
         );
+        if matches!(message, Message::Surface(crate::presentation_surface::Notification::BindingChanged)) { self.model.clear_graphics_selection(); }
         if let Message::Surface(crate::presentation_surface::Notification::Withdrawn(withdrawal)) = message {
             self.model.withdraw_explore_action(withdrawal);
         }
-        let update = self.presentation.update(message, &self.model);
+        let update = self.presentation.update(message, &self.model, self.workspace.active());
         if drawn {
             self.drain_live_preview();
         }
@@ -882,7 +891,11 @@ impl Controller {
         self.gallery_loss = Some(loss);
     }
 
-    fn present(&mut self, frame: FrameReady, model: &ApplicationModel) -> bool {
+    fn present(&mut self, frame: FrameReady, model: &ApplicationModel, destination: FeatureId) -> bool {
+        let Some(owner) = ApplicationModel::page_visual_source(destination) else {
+            crate::presentation_surface::release(frame);
+            return false;
+        };
         if self.pending.and_then(|pending| pending.frame) == Some(frame) {
             return false;
         }
@@ -901,25 +914,19 @@ impl Controller {
             if previous != frame { crate::presentation_surface::release(frame); }
             return false;
         }
-        if let Some(route) = model.foreground_visual() {
-            let owner = if route == PresentationSourceKind::Upscale {
-                model.requested_upscale.as_ref().map(|request| request.source.source.kind)
-            } else { Some(route) };
-            let same_page = owner.is_none_or(|owner| {
-                frame.content_session == crate::generated::presentation_source_session(owner)
-                    || crate::presentation_surface::metadata::paired::<crate::generated::UpscaleImageMetadata>(frame)
-                        .is_some_and(|image| image.input.source.kind == owner)
-            });
-            if !same_page {
-                crate::presentation_surface::release(frame);
-                return false;
-            }
+        let derived = crate::presentation_surface::metadata::paired::<crate::generated::UpscaleImageMetadata>(frame);
+        let same_route = frame.content_session == crate::generated::presentation_source_session(owner)
+            || derived.as_ref().is_some_and(|image| image.input.source.kind == owner);
+        if !same_route || derived.as_ref().is_some_and(|image| !crate::presentation_surface::metadata::admits_derived(frame, image, model.requested_upscale.as_ref())) {
+            crate::presentation_surface::release(frame);
+            return false;
         }
         if !crate::presentation_surface::accept_publication(frame) {
             self.reject_gallery_handoff(frame);
             crate::presentation_surface::release(frame);
             return false;
         }
+        crate::presentation_surface::metadata::select(frame);
         if let Some(previous) = self.pending.and_then(|pending| pending.frame)
             && previous != frame
         {
@@ -1340,7 +1347,9 @@ mod tests {
                 image.selectedimage = snapshot.selectedimage;
                 // A newer native offer is eligible for drawing immediately. The action
                 // still belongs to the last draw until the new selection is encoded.
-                let next = offer_explore(&image, 8);
+                let offered = stage_explore(&image, 7);
+                app.present_native_frame(offered);
+                let next = crate::presentation_surface::metadata::surface(offered).unwrap();
                 assert_eq!(app.model.viewer_upscale_request(kernel).as_ref().map(|r| &r.source), (!next_image).then_some(&previous.source));
                 draw_surface(next);
                 let expected = crate::generated::UpscaleRequest {
@@ -1955,6 +1964,7 @@ mod tests {
             let update = app.presentation.update(
                 Message::Surface(crate::presentation_surface::Notification::Native(frame)),
                 &app.model,
+                app.workspace.active(),
             );
             assert!(update.redraw);
             assert!(iced_runtime::task::into_stream(app.presentation.redraw(placeholder)).is_some());
@@ -1986,7 +1996,8 @@ mod tests {
                 app.presentation
                     .update(
                         Message::Surface(crate::presentation_surface::Notification::Drawn),
-                        &app.model
+                        &app.model,
+                        app.workspace.active(),
                     )
                     .redraw
             );
@@ -1994,7 +2005,8 @@ mod tests {
                 app.presentation
                     .update(
                         Message::Surface(crate::presentation_surface::Notification::Copied(frame)),
-                        &app.model
+                        &app.model,
+                        app.workspace.active(),
                     )
                     .redraw
             );
@@ -2026,6 +2038,333 @@ mod tests {
         crate::presentation_surface::metadata::install_explore(frame, &product);
     }
 
+    fn stage_explore(image: &ExploreImageMetadata, order: u64) -> FrameReady {
+        use crate::generated::ApplicationSystem;
+        use crate::presentation_surface::metadata;
+        crate::view_model::test_support::staged_product(&image.frame,
+            metadata::encode_product(ApplicationSystem::Explore, image.clone()), None, order).frame.unwrap()
+    }
+
+    fn stage_method(output: &crate::generated::UpscaleImageMetadata, input: &ExploreImageMetadata, order: u64) -> FrameReady {
+        use crate::generated::ApplicationSystem;
+        use crate::presentation_surface::metadata;
+        crate::view_model::test_support::staged_product(&output.frame,
+            metadata::encode_product(ApplicationSystem::Upscale, output.clone()),
+            Some(metadata::encode_product(ApplicationSystem::Explore, input.clone())), order).frame.unwrap()
+    }
+
+    #[test]
+    fn cached_gallery_reselection_clears_detail_actions_with_an_encoder_read_in_flight() {
+        use crate::presentation_surface::{metadata, test_sample_read};
+        use crate::view_model::test_support::gallery_image_layout;
+        let (mut app, _) = viewer_app();
+        let mut detail = offered_explore();
+        let mut gallery = detail.clone();
+        gallery.mode = ExploreMode::Gallery;
+        gallery.selectedimage = None;
+        gallery.viewport = crate::generated::ExploreViewport { columns: 4, rowcount: 3, firstrow: 0, extent: gallery.frame.extent.clone() };
+        gallery_image_layout(&mut gallery);
+        detail.frame.revision += 1;
+        let publish = |app: &mut App, image: &ExploreImageMetadata, order| {
+            let frame = stage_explore(image, order);
+            app.present_native_frame(frame);
+            frame
+        };
+        publish(&mut app, &gallery, 6);
+        let old = publish(&mut app, &detail, 7);
+        assert_eq!(app.model.selected_detail_source().unwrap().source, detail.frame);
+        let encoder = test_sample_read(old);
+        let current = publish(&mut app, &gallery, 8);
+        assert_eq!(offered_explore().frame, gallery.frame);
+        assert!(app.model.selected_detail_source().is_none());
+        assert!(GalleryIdentity::current(&app.model).is_some_and(|id| id.frame == gallery.frame));
+        assert_eq!(metadata::paired::<ExploreImageMetadata>(old).unwrap().frame, detail.frame);
+        drop(encoder);
+        assert_eq!(test_releases().iter().filter(|frame| **frame == old).count(), 1);
+        assert_eq!(app.presentation.surface().unwrap().frame, Some(current));
+        assert_eq!(offered_explore().frame, gallery.frame);
+    }
+
+    #[test]
+    fn cached_method_reselection_uses_publication_order_and_the_exact_requested_input() {
+        use crate::generated::{ApplicationSystem, UpscaleImageMetadata, UpscaleKernel, UpscaleRequest};
+        use crate::presentation_surface::{metadata, test_sample_read};
+        use crate::view_model::test_support::staged_product;
+        let (mut app, _) = viewer_app();
+        let input = offered_explore();
+        let make = |kernel, revision| upscale_image(&UpscaleRequest { source: input.frame.clone(), document: input.document.clone(), kernel }, revision);
+        let a = make(UpscaleKernel::Default, 4);
+        let b = make(UpscaleKernel::RealPlksr, 5);
+        let publish = |app: &mut App, image: &UpscaleImageMetadata, order| {
+            app.model.requested_upscale = Some(UpscaleRequest { source: input.frame.clone(), document: input.document.clone(), kernel: image.kernel });
+            app.model.set_foreground_visual(Some(PresentationSourceKind::Upscale));
+            let frame = stage_method(image, &input, order);
+            app.present_native_frame(frame);
+            frame
+        };
+        publish(&mut app, &a, 6);
+        let former = publish(&mut app, &b, 7);
+        let encoder = test_sample_read(former);
+        let current = publish(&mut app, &a, 8);
+        assert_eq!(metadata::offered::<UpscaleImageMetadata>().unwrap().frame, a.frame);
+        assert_eq!(metadata::paired::<UpscaleImageMetadata>(former).unwrap().frame, b.frame);
+        let mut another = input.clone();
+        another.frame.revision += 1;
+        let mut delayed = a.clone();
+        delayed.input = another.frame.clone();
+        delayed.frame.revision += 7;
+        app.present_native_frame(stage_method(&delayed, &another, 9));
+        let validation = crate::view_model::test_support::validation_image_metadata();
+        app.present_native_frame(staged_product(&validation.frame, metadata::encode_product(ApplicationSystem::Validation, validation.clone()), None, 10).frame.unwrap());
+        assert!(metadata::offered::<crate::generated::ValidationImageMetadata>().is_none());
+        app.present_native_frame(stage_method(&b, &input, 4));
+        assert_eq!(app.presentation.surface().unwrap().frame, Some(current));
+        assert_eq!(metadata::offered::<UpscaleImageMetadata>().unwrap().kernel, a.kernel);
+        drop(encoder);
+        assert_eq!(test_releases().iter().filter(|frame| **frame == former).count(), 1);
+    }
+
+    #[test]
+    fn viewer_can_select_the_cached_method_for_a_drawn_predecessor_of_the_direct_base() {
+        use crate::generated::{UpscaleImageMetadata, UpscaleKernel};
+        use crate::presentation_surface::{metadata, test_sample_read};
+        let (mut app, drawn) = viewer_app();
+        let (sender, _receiver) = Connection::test_channel();
+        app.connection = Some(sender);
+        app.present_native_frame(drawn);
+        let drawn_read = test_sample_read(drawn);
+        let input = offered_explore();
+        let kernel = UpscaleKernel::RealPlksr;
+        let request = app.model.viewer_upscale_request(kernel).unwrap();
+        let cached = upscale_image(&request, 4);
+        let state = app.model.upscale_snapshot.as_mut().unwrap();
+        state.kernel = kernel;
+        state.ready = true;
+        state.methods[kernel as usize].available = true;
+        state.methods[kernel as usize].completed = Some(request.clone());
+
+        let mut next = input.clone();
+        next.frame.revision += 1;
+        let direct = stage_explore(&next, 7);
+        app.present_native_frame(direct);
+        let direct_read = test_sample_read(direct);
+        assert!(app.model.select_viewer_upscale(kernel));
+        assert_eq!(app.model.requested_upscale.as_ref(), Some(&request));
+        assert_eq!(app.model.foreground_visual(), Some(PresentationSourceKind::Upscale));
+        app.retire_peer(UiError::transport("control disconnected after method selection"));
+        drop(drawn_read);
+        let selected = stage_method(&cached, &input, 8);
+        app.present_native_frame(selected);
+        assert_eq!(app.presentation.surface().unwrap().frame, Some(selected));
+        assert_eq!(metadata::offered::<UpscaleImageMetadata>().unwrap().frame, cached.frame);
+        assert_eq!(offered_explore().frame, next.frame);
+        assert_eq!(metadata::offered_for::<ExploreImageMetadata>(&request.source).unwrap().frame, input.frame);
+        assert_eq!(app.model.selected_detail_source().unwrap().source, next.frame);
+        drop(direct_read);
+
+        let mut superseded = cached.clone();
+        superseded.kernel = UpscaleKernel::Default;
+        let mut other_document = input.clone();
+        other_document.document.meaningidentity += 1;
+        let mut other_input = cached.clone();
+        other_input.input = next.frame.clone();
+        for (output, embedded, order) in [(&superseded, &input, 9), (&cached, &other_document, 11), (&other_input, &next, 13)] {
+            let rejected = stage_method(output, embedded, order);
+            app.present_native_frame(rejected);
+            assert_eq!(test_releases().iter().filter(|frame| **frame == rejected).count(), 1);
+            assert_eq!(app.presentation.surface().unwrap().frame, Some(selected));
+        }
+        app.abandon_viewer();
+        let unrequested = stage_method(&cached, &input, 15);
+        app.present_native_frame(unrequested);
+        assert_eq!(test_releases().iter().filter(|frame| **frame == unrequested).count(), 1);
+        assert_eq!(app.presentation.surface().unwrap().frame, Some(selected));
+        app.presentation.retire_frame();
+        for settled in [drawn, direct, selected] {
+            assert_eq!(test_releases().iter().filter(|frame| **frame == settled).count(), 1);
+        }
+    }
+
+    #[test]
+    fn nonvisual_pages_settle_late_explore_offers_and_keep_the_selected_action_until_withdrawal() {
+        use crate::presentation_surface::{Notification, Withdrawal, metadata};
+        for feature in [FeatureId::Train, FeatureId::Export] {
+            let (mut app, direct) = viewer_app();
+            app.present_native_frame(direct);
+            let mut late = offered_explore();
+            let expected = app.model.selected_detail_source().unwrap();
+            let selection = metadata::explore_selection().unwrap();
+            navigate(&mut app, feature);
+            assert_eq!(app.workspace.active(), feature);
+            late.frame.revision += 1;
+            if feature == FeatureId::Train {
+                late.mode = ExploreMode::Gallery;
+                late.selectedimage = None;
+                late.viewport = crate::generated::ExploreViewport { columns: 4, rowcount: 3, firstrow: 0, extent: late.frame.extent.clone() };
+                crate::view_model::test_support::gallery_image_layout(&mut late);
+            } else {
+                late.selectedimage = Some(1);
+            }
+            let rejected = stage_explore(&late, 7);
+            app.present_native_frame(rejected);
+            app.present_native_frame(rejected);
+            assert_eq!(metadata::explore_selection().as_ref(), Some(&selection));
+            assert_eq!(app.model.selected_detail_source().as_ref(), Some(&expected));
+            assert!(metadata::surface(rejected).is_none());
+            assert_eq!(test_releases().iter().filter(|frame| **frame == rejected).count(), 1);
+
+            drop(app.on_presentation(Message::Surface(Notification::Withdrawn(Withdrawal {
+                source: direct.content_session, instance: expected.source.source.instance, through: expected.source.revision,
+            }))));
+            assert!(metadata::explore_selection().is_none());
+            assert!(app.model.selected_detail_source().is_none());
+        }
+    }
+
+    #[test]
+    fn cached_detail_keeps_the_direct_original_dimensions_mapping_after_its_read_settles() {
+        use crate::generated::{UpscaleKernel, UpscaleRequest, VisualExtent, VisualRegion};
+        use crate::presentation_surface::{Notification, Withdrawal, metadata, test_sample_read};
+        let (mut app, _) = viewer_app();
+        let mut padded = offered_explore();
+        padded.frame.revision += 1;
+        padded.frame.content = VisualRegion { x: 32, y: 16, width: 480, height: 300 };
+        padded.frame.sourceextent = VisualExtent { width: 320, height: 128 };
+        padded.detail.showoriginaldimensions = false;
+        let direct = stage_explore(&padded, 6);
+        app.present_native_frame(direct);
+        let request = UpscaleRequest { source: padded.frame.clone(), document: padded.document.clone(), kernel: UpscaleKernel::Default };
+        let method = upscale_image(&request, 4);
+        let first = stage_method(&method, &padded, 7);
+        app.present_native_frame(first);
+        let initial = app.model.selected_detail_source().unwrap();
+        assert_eq!(initial.crop, VisualRegion { x: 0, y: 0, width: 640, height: 480 });
+        assert_eq!(initial.target, padded.frame.extent);
+
+        let mut original = padded.clone();
+        original.detail.showoriginaldimensions = true;
+        let updated = stage_explore(&original, 8);
+        app.present_native_frame(updated);
+        let mapped = app.model.selected_detail_source().unwrap();
+        assert_eq!(mapped.source, padded.frame);
+        assert_eq!(mapped.crop, padded.frame.content);
+        assert_eq!(mapped.target, VisualExtent { width: 480, height: 192 });
+        let read = test_sample_read(updated);
+        app.presentation.retire_frame();
+        drop(read);
+        assert!(metadata::surface(updated).is_none());
+        assert_eq!(test_releases().iter().filter(|frame| **frame == updated).count(), 1);
+
+        app.model.request_upscale(request);
+        let replay = stage_method(&method, &padded, 9);
+        app.present_native_frame(replay);
+        assert_eq!(app.presentation.surface().unwrap().frame, Some(replay));
+        assert!(!metadata::paired::<ExploreImageMetadata>(replay).unwrap().detail.showoriginaldimensions);
+        navigate(&mut app, FeatureId::Annotate);
+        assert!(metadata::surface(replay).is_none());
+        assert_eq!(app.model.selected_detail_source().as_ref(), Some(&mapped));
+        drop(app.on_presentation(Message::Surface(Notification::Withdrawn(Withdrawal {
+            source: replay.content_session, instance: method.frame.source.instance, through: method.frame.revision,
+        }))));
+        assert_eq!(app.model.selected_detail_source().as_ref(), Some(&mapped));
+    }
+
+    #[test]
+    fn derived_only_explore_action_observes_both_its_output_and_input_withdrawal() {
+        use crate::generated::{UpscaleKernel, UpscaleRequest};
+        use crate::presentation_surface::{Notification, Withdrawal, metadata};
+        for withdraw_output in [false, true] {
+            let (mut app, _) = viewer_app();
+            let input = offered_explore();
+            metadata::binding_changed();
+            drop(app.on_presentation(Message::Surface(Notification::BindingChanged)));
+            assert!(app.model.selected_detail_source().is_none());
+            let method = upscale_image(&UpscaleRequest {
+                source: input.frame.clone(), document: input.document.clone(), kernel: UpscaleKernel::Default,
+            }, 3);
+            let derived = stage_method(&method, &input, 7);
+            app.present_native_frame(derived);
+            assert_eq!(app.presentation.surface().unwrap().frame, Some(derived));
+            navigate(&mut app, FeatureId::Annotate);
+            assert!(metadata::surface(derived).is_none());
+            assert_eq!(app.model.selected_detail_source(), Some(crate::presentation_surface::explore_annotation_request(&input)));
+            let withdrawn = if withdraw_output { &method.frame } else { &input.frame };
+            drop(app.on_presentation(Message::Surface(Notification::Withdrawn(Withdrawal {
+                source: crate::generated::presentation_source_session(withdrawn.source.kind),
+                instance: withdrawn.source.instance, through: withdrawn.revision,
+            }))));
+            assert!(app.model.selected_detail_source().is_none());
+        }
+    }
+
+    #[test]
+    fn off_page_detail_withdrawal_preserves_an_unrelated_admitted_surface() {
+        use crate::generated::ApplicationSystem;
+        use crate::presentation_surface::{Notification, Withdrawal, metadata, test_sample_read};
+        use crate::view_model::test_support::{validation_image_metadata, staged_product};
+        for binding_loss in [false, true] {
+            let (mut app, old) = viewer_app();
+            app.present_native_frame(old);
+            let encoder = test_sample_read(old);
+            app.presentation.retire_frame();
+            app.workspace.select(FeatureId::Validate);
+            app.model.set_foreground_feature(FeatureId::Validate);
+            let validation = validation_image_metadata();
+            let frame = staged_product(&validation.frame, metadata::encode_product(ApplicationSystem::Validation, validation.clone()), None, 7).frame.unwrap();
+            app.present_native_frame(frame);
+            assert!(app.model.selected_detail_source().is_some());
+            assert!(metadata::paired::<ExploreImageMetadata>(old).is_some());
+            if binding_loss {
+                metadata::binding_changed();
+                drop(app.on_presentation(Message::Surface(Notification::BindingChanged)));
+                assert!(app.presentation.surface().is_none());
+            } else {
+                drop(app.on_presentation(Message::Surface(Notification::Withdrawn(Withdrawal {
+                    source: old.content_session, instance: 1, through: old.content_sequence,
+                }))));
+                assert_eq!(app.presentation.surface().unwrap().frame, Some(frame));
+                assert_eq!(metadata::offered::<crate::generated::ValidationImageMetadata>().unwrap().frame, validation.frame);
+            }
+            assert!(app.model.selected_detail_source().is_none());
+            assert!(metadata::paired::<ExploreImageMetadata>(old).is_none());
+            assert!(!test_releases().contains(&old));
+            drop(encoder);
+            assert_eq!(test_releases().iter().filter(|frame| **frame == old).count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_delayed_source_cutoff_keeps_a_derived_successor_in_another_arena() {
+        use crate::generated::{ApplicationSystem, UpscaleKernel, UpscaleRequest};
+        use crate::presentation_surface::{Notification, Withdrawal, metadata, test_sample_read};
+        let (mut app, old) = viewer_app();
+        app.present_native_frame(old);
+        let encoder = test_sample_read(old);
+        let mut next = offered_explore();
+        next.frame.revision += 1;
+        let direct = offer_explore(&next, 7).frame.unwrap();
+        app.present_native_frame(direct);
+        let request = UpscaleRequest { source: next.frame.clone(), document: next.document.clone(), kernel: UpscaleKernel::Default };
+        let derived = upscale_image(&request, 1);
+        app.model.requested_upscale = Some(request);
+        app.model.set_foreground_visual(Some(PresentationSourceKind::Upscale));
+        let replacement = FrameReady { low: old.low + 1, content_session: crate::generated::presentation_source_session(PresentationSourceKind::Upscale),
+            content_sequence: derived.frame.revision, content_width: derived.frame.extent.width, content_height: derived.frame.extent.height,
+            presentation_revision: 8, ..old };
+        metadata::install(replacement, replacement.content_width, replacement.content_height, 8,
+            &metadata::encode(derived.frame.clone(), metadata::encode_product(ApplicationSystem::Upscale, derived),
+                Some(metadata::encode_product(ApplicationSystem::Explore, next.clone())))).unwrap();
+        app.present_native_frame(replacement);
+        let cutoff = Withdrawal { source: old.content_session, instance: 1, through: old.content_sequence };
+        drop(app.on_presentation(Message::Surface(Notification::Withdrawn(cutoff))));
+        assert_eq!(app.presentation.surface().unwrap().frame, Some(replacement));
+        assert_eq!(app.model.selected_detail_source().unwrap().source, next.frame);
+        assert!(metadata::surface(old).is_none());
+        assert!(!test_releases().contains(&old));
+        drop(encoder);
+        assert_eq!(test_releases().iter().filter(|frame| **frame == old).count(), 1);
+    }
+
     #[test]
     fn authoritative_withdrawal_removes_the_old_page_texture_and_preserves_an_encoded_reader() {
         use crate::presentation_surface::{Notification, Withdrawal};
@@ -2038,7 +2377,7 @@ mod tests {
         let product = offered_explore();
         let read = crate::presentation_surface::test_sample_read(old);
         app.model.peer_disconnected(UiError::presentation("control gone"));
-        let withdrawal = Withdrawal { arena: (old.high, old.low), source: old.content_session, through: old.presentation_revision };
+        let withdrawal = Withdrawal { instance: 1, source: old.content_session, through: old.content_sequence };
         let other_session = crate::generated::presentation_source_session(crate::generated::PresentationSourceKind::Validation);
         assert!(!withdrawal.matches(FrameReady { content_session: other_session, ..old }));
         drop(app.on_presentation(Message::Surface(Notification::Withdrawn(withdrawal))));

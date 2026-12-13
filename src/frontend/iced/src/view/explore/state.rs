@@ -27,9 +27,8 @@ pub(super) struct GallerySource {
 impl GallerySource {
     pub(super) fn current(snapshot: Option<&ExploreSnapshot>) -> Option<Self> {
         let logical = snapshot.filter(|value| value.ready && value.mode == crate::generated::ExploreMode::Gallery)?;
-        let image = crate::presentation_surface::metadata::offered::<ExploreImageMetadata>()?;
-        (image.mode == crate::generated::ExploreMode::Gallery && image.dataset.identity == logical.dataset.identity)
-            .then(|| Self { dataset: image.dataset.identity, frame: image.frame.clone() })
+        let (dataset, mode, frame) = crate::presentation_surface::metadata::explore_selection()?;
+        (mode == crate::generated::ExploreMode::Gallery && dataset == logical.dataset.identity).then_some(Self { dataset, frame })
     }
 
     fn hit(

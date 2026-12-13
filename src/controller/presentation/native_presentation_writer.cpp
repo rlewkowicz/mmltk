@@ -333,15 +333,12 @@ public:
    }
   } catch (...) { std::terminate(); }
  }
- void WithdrawDisplay(PresentationSourceIdentity source, std::optional<std::uint64_t> through_publication, bool retire_arenas) override {
-  const auto through = through_publication.value_or(next_publication_ - 1U);
-  for (auto* arena : {active_.get(), candidate_.get()}) {
-   if (!arena) continue;
-   if (through && !channel_.withdraw_visible(arena->id, presentation_source_session(source.kind), through))
-    throw std::runtime_error("Firefox visible workspace withdrawal failed");
-   // A bounded incumbent-only withdrawal preserves the healthy reservation
-   // and the arena it is using. Physical Drop follows only actual retirement.
-   if (retire_arenas) arena->withdrawal_requested = true;
+ void WithdrawDisplay(PresentationSourceIdentity source, std::uint64_t withdrawn_product_revision, bool retire_arenas) override {
+  if (!channel_.withdraw_visible(source, withdrawn_product_revision))
+   throw std::runtime_error("Firefox visible workspace withdrawal failed");
+  if (retire_arenas) {
+   for (auto* arena : {active_.get(), candidate_.get()})
+    if (arena) arena->withdrawal_requested = true;
   }
  }
  void Submit(PresentationSubmittedSource submitted, const VisualSourceReader& reader) override {
