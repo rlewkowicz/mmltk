@@ -2435,6 +2435,20 @@ void test_help_documents_grammar_and_native_wrapper_is_executable() {
  EQ(test_help.exit_code, 0);
  includes(test_help.out, {"--with-upstream", "--with-upstream=encoder-pretraining", "--with-upstream=quantization", "Ordinary all/rfdetr runs never generate upstream references"});
  includes(test_help.out,{"--capture-usb=ROUTE","UsbDmaRows, UsbDmaChannels, UsbGdrRows"});
+ includes(test_help.out,{"--compare-rfdetr-selection=1|3"});
+ for (auto bad:{"--compare-rfdetr-selection","--compare-rfdetr-selection=2","--compare-rfdetr-selection=03"}) {
+  const auto invalid=wrapper.invoke({"--test","workspace-wayland",bad});
+  EQ(invalid.exit_code,1); HAS(invalid.err,"--compare-rfdetr-selection=1|3");
+ }
+ const auto immutable=std::string("sha256:")+std::string(64,'a');
+ for (const auto& conflicting:std::array<Strings,3>{{{"--compare-rfdetr-selection=1"},{"--env","MMLTK_RFDETR_SELECTION_METHOD=StableSort"},{"--env","MMLTK_WAYLAND_SELECTION_CROPS=3"}}}) {
+  Strings args={"--test","workspace-wayland","--headless-compositor","--compare-runtime",immutable,"--compare-rfdetr-selection=3"};
+  args.insert(args.end(),conflicting.begin(),conflicting.end());
+  const auto invalid=wrapper.invoke(args); EQ(invalid.exit_code,1);
+  HAS(invalid.err,conflicting.front()=="--env" ? "selector comparison owns --env" : "use --compare-rfdetr-selection");
+ }
+ const auto missing_runtime=wrapper.invoke({"--test","workspace-wayland","--headless-compositor","--compare-rfdetr-selection=3"});
+ EQ(missing_runtime.exit_code,1); HAS(missing_runtime.err,"--compare-runtime ID");
  const auto oracle_help = wrapper.invoke({"--diagnose-rfdetr-upstream", "--help"});
  EQ(oracle_help.exit_code, 0);
  includes(oracle_help.out,

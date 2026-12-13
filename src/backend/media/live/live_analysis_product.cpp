@@ -1,4 +1,6 @@
 #include "live_analysis_product.h"
+#include "live_measurement.h"
+#include "src/common/system/time_utils.h"
 #include "detail/analysis_frame.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include <algorithm>
@@ -127,6 +129,7 @@ struct LiveCandidateProduct::Impl final {
  struct Transfer {
   const void* source;
   std::size_t offset, bytes;
+  std::size_t slot = performance::AnalysisReadbackTotals::slot(^^runtime::AnalysisAnnotationStorage::count);
   void* view = nullptr;
   void (*materialize)(void*, void*, std::size_t) noexcept = nullptr;
  };
@@ -164,10 +167,10 @@ struct LiveCandidateProduct::Impl final {
   capacity = used;
  }
  template <class T>
- void plane(const runtime::AnalysisDeviceBuffer& source, std::span<const T>& destination, std::size_t rows) {
+ void plane(const runtime::AnalysisDeviceBuffer& source, std::span<const T>& destination, std::size_t rows, std::size_t slot) {
   const auto bytes = source.shape.bytes(source.element_type, rows);
   const auto offset = reserve(bytes);
-  plans.push_back({reinterpret_cast<const void*>(source.address), offset, bytes, &destination, [](void* view, void* address, std::size_t size) noexcept {
+  plans.push_back({reinterpret_cast<const void*>(source.address), offset, bytes, slot, &destination, [](void* view, void* address, std::size_t size) noexcept {
    *static_cast<std::span<const T>*>(view) = {static_cast<const T*>(address), size / sizeof(T)};
   }});
  }
@@ -243,7 +246,7 @@ void LiveCandidateProduct::PrepareDevice(LiveFrameId frame, std::uint32_t width,
       if (!annotation.proposals_available) return;
      if constexpr (head == runtime::AnalysisPlaneHead::Keypoints)
       if (!annotation.keypoints_available) return;
-     impl_->plane(plane, destination.view.[:target:], capacity);
+     impl_->plane(plane, destination.view.[:target:], capacity, performance::AnalysisReadbackTotals::slot(Member));
     }
    });
   }
@@ -258,14 +261,21 @@ void LiveCandidateProduct::PrepareDevice(LiveFrameId frame, std::uint32_t width,
  impl_->analyzed = !source.empty();
  impl_->prepared = true;
 }
-LiveCandidateProduct::CopySubmission LiveCandidateProduct::EnqueueDeviceCopy(std::uintptr_t stream, DeviceCopy copy) noexcept {
+LiveCandidateProduct::CopySubmission LiveCandidateProduct::EnqueueDeviceCopy(std::uintptr_t stream, DeviceCopy copy, performance::AnalysisReadbackTotals* observation) noexcept {
  if (!stream || !impl_->prepared || impl_->submitted) return {cudaErrorInvalidValue, false};
  impl_->prepared = false;
  if (!copy) copy = copy_device;
  for (const auto& transfer : impl_->plans)
   if (transfer.bytes) {
    *impl_->settled = false;
+   const auto start=observation ? common::system::steady_clock_now_ns() : 0;
    const auto status = copy(static_cast<std::byte*>(impl_->pages.get()) + transfer.offset, transfer.source, transfer.bytes, stream);
+   if (observation) {
+    const auto end=common::system::steady_clock_now_ns();
+    if (end>=start) observation->submit_ns[transfer.slot].fetch_add(end-start,std::memory_order_relaxed);
+    observation->attempted[transfer.slot].add(transfer.bytes,1);
+    if (status==cudaSuccess) observation->submitted[transfer.slot].add(transfer.bytes,1);
+   }
    if (status != cudaSuccess) return {status, true};
   }
  impl_->submitted = true;

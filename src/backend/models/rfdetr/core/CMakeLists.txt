@@ -109,6 +109,7 @@ mmltk_register_ordinary_sources(
     detection_types.cpp
     nested_tensor.cpp
     detr_matcher_cuda.cu
+    postprocess_select_cuda.cu
     training_mask_ops_cuda_wrapper.cpp
     training_mask_ops_cuda.cu)
 mmltk_register_private_headers(
@@ -131,6 +132,7 @@ mmltk_register_private_headers(
     detail/export_trace.h
     detail/linear.h
     detail/detr_matcher_cuda.h
+    detail/postprocess_select_cuda.h
     detail/detection_geometry.h
     detail/mask_pack_cuda.h
     detail/class_tensor_axes.h

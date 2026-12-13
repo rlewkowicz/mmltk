@@ -4,6 +4,8 @@
 #include "src/backend/media/live/live_session_controller.h"
 #include "src/backend/media/live/live_types.h"
 #include "src/backend/models/rfdetr/core/class_artifact.h"
+#include "src/backend/models/rfdetr/contract/postprocess_selection.h"
+#include <cstdlib>
 #include "src/controller/subsystems/live/live_system.h"
 #include "src/controller/subsystems/live/live_analysis_configuration.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
@@ -169,12 +171,15 @@ public:
 private:
  media::LiveAnalysisProviderFactory ProviderFactory() const {
   if (!analysis_) return {};
-  return [analysis = analysis_, device = settings_.device](mmltk::backend::ml::runtime::BorrowedCommandStream stream, std::stop_token stop) {
+  std::optional<backend::models::rfdetr::PostprocessSelectionMethod> selection;
+  if (const char* method = std::getenv("MMLTK_RFDETR_SELECTION_METHOD"))
+   selection = frameworks::reflection::enum_from_name<backend::models::rfdetr::PostprocessSelectionMethod>(method);
+  return [analysis = analysis_, device = settings_.device, selection](mmltk::backend::ml::runtime::BorrowedCommandStream stream, std::stop_token stop) {
    auto selected = analysis->prepare(stream, stop);
    return backend::models::rfdetr::MakeRfdetrAnalysisProvider(
     {.artifacts = selected.request,
      .selection = std::move(selected.installed),
-     .lane = {.device = device, .command_stream = stream, .static_resolution = static_cast<std::uint32_t>(selected.request.resolution), .stop = stop}});
+     .lane = {.device = device, .command_stream = stream, .static_resolution = static_cast<std::uint32_t>(selected.request.resolution), .selection_method = selection, .stop = stop}});
   };
  }
  static bool IsCurrent(const void* context, std::uintptr_t) noexcept { return static_cast<const NativeLiveAlgorithm*>(context)->owner_thread_ == std::this_thread::get_id(); }

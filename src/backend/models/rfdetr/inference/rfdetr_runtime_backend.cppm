@@ -17,6 +17,7 @@ module;
 #include "src/backend/ml/runtime/backend_factory.h"
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
 #include "src/backend/models/rfdetr/contract/artifacts.h"
+#include "src/backend/models/rfdetr/contract/postprocess_selection.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/backend/models/rfdetr/core/model_info.h"
 #include "src/backend/models/rfdetr/core/class_artifact.h"
@@ -37,6 +38,7 @@ struct RfdetrRuntimeLaneOptions final {
  std::size_t maximum_detections = 500U;
  std::filesystem::path save_compiled_model_path{};
  ComputePrecision native_precision = ComputePrecision::Float16;
+ std::optional<PostprocessSelectionMethod> selection_method{};
  std::stop_token stop{};
  std::function<void(const std::filesystem::path&)> artifact_published{};
  std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement{};

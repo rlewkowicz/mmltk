@@ -16,9 +16,13 @@
 #include "src/backend/data/compiled/compiled_dataset.h"
 #include "src/backend/data/compiler/dataset_compiler.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
+#include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"
 #include "src/backend/models/rfdetr/core/model.h"
 #include "src/backend/models/rfdetr/core/model_state.h"
+#include "src/backend/models/rfdetr/core/class_artifact.h"
+#include "src/backend/models/rfdetr/core/execution_precision.h"
+#include "src/backend/models/rfdetr/inference/prediction_capacity.h"
 #include "src/backend/models/rfdetr/training/tests/model_state_fixture.h"
 #include "src/backend/models/rfdetr/training/checkpoint.h"
 #include "src/backend/models/rfdetr/training/tests/encoder_training_fixture.h"
@@ -30,6 +34,7 @@
 #include "src/backend/models/rfdetr/core/keypoint_prediction.h"
 #include "src/backend/models/rfdetr/core/keypoint_layout.h"
 import mmltk.backend.models.rfdetr.model_export;
+import mmltk.backend.models.rfdetr.inference.runtime_backend;
 import mmltk.backend.models.rfdetr.core.dataset_limit_resolution;
 namespace mmltk::testsupport {
 namespace data = mmltk::backend::data;
@@ -94,6 +99,47 @@ void prepare_caption_model(rfdetr::NativeRfDetrModel& model, const data::catalog
  model.to(torch::kCPU);
 }
 }  // namespace
+nlohmann::json WorkflowWaylandInputs::ConfigureSelection(contracts::GuiSettingsState& settings, const std::filesystem::path& checkpoint, unsigned crops) {
+ if (crops != 1 && crops != 3) throw std::invalid_argument("selector fixture requires one or three placements");
+ const auto admitted = rfdetr::resolve_model_state(checkpoint, {}, 0);
+ const auto& config = admitted.artifacts.config;
+ auto& live = settings.workflows.live;
+ live.model_source = contracts::ModelSelectionSource::Custom;
+ live.model_input = contracts::ModelArtifactInputKind::Weights;
+ live.engine = rfdetr::InferenceArtifactKind::Weights;
+ live.enable_model = true;
+ live.request.weights_path = checkpoint;
+ live.request.preset_name = config.preset_name;
+ live.request.resolution = config.resolution;
+ namespace media = backend::media::live;
+ live.capture_regions = crops == 3 ? media::kDefaultLiveCropPlacements : std::vector{media::LiveCropPlacement{0, 0, media::kDefaultLiveCrop}};
+ const auto& proof = *admitted.model_state.class_artifact;
+ const auto digest = [](const auto& value) -> nlohmann::json { return value ? nlohmann::json(common::io::sha256_hex(*value)) : nlohmann::json(nullptr); };
+ const rfdetr::RfdetrRuntimeLaneOptions lane;
+ const auto precision = rfdetr::resolve_cuda_precision(lane.native_precision, live.request.device_id);
+ const auto limit = rfdetr::PredictionCapacity::Resolve(lane.maximum_detections,1,config.num_queries,config.num_classes,config.resolution,config.resolution,false,
+                                                       rfdetr::ResolvedClassLayout(admitted.artifacts.class_layout).eligible_count()).candidates;
+ return {{"precision",frameworks::reflection::enum_name(lane.native_precision)}, {"score_scalar",c10::toString(precision)},
+         {"input_scalar",c10::toString(precision == at::kHalf ? at::kHalf : at::kFloat)}, {"selected",limit}, {"preset", config.preset_name}, {"resolution", config.resolution}, {"queries", config.num_queries}, {"classes", config.num_classes},
+         {"masks", config.has_masks()}, {"keypoints", config.has_keypoints()}, {"provider", rfdetr::inference_backend_spelling(live.engine)},
+         {"artifact_sha256", common::io::sha256_hex(proof.file()->sha256)}, {"descriptor_sha256", digest(proof.descriptor_digest())}, {"companion_sha256", digest(proof.companion_digest())}};
+}
+void WorkflowWaylandInputs::WriteSelectionCheckpoint(const std::filesystem::path& path) {
+ std::vector<std::string> names;
+ for (unsigned i=0;i<90;++i) names.push_back("category-"+std::to_string(i));
+ const data::catalog::ClassCatalog catalog{std::move(names)};
+ auto config=rfdetr::native_config_from_preset(rfdetr::model_presets().front());
+ config.num_classes=static_cast<int>(catalog.size())+1;
+ config.num_queries=300; config.num_select=300;
+ config.task=rfdetr::ModelTask::Detection;
+ rfdetr::NativeRfDetrModel model{config,rfdetr::native_training_class_layout(catalog)};
+ const torch::NoGradGuard no_grad;
+ model.named_parameters()["class_embed.bias"][0].fill_(4.0);
+ rfdetr::DecodedNativeModelState checkpoint;
+ checkpoint.metadata=rfdetr::testsupport::model_checkpoint_metadata(model,"wayland-selection-fixture",path.string());
+ checkpoint.replace_entries(rfdetr::testsupport::clone_normalized_model_state(model));
+ rfdetr::save_native_checkpoint(path,checkpoint);
+}
 WorkflowWaylandInputs::WorkflowWaylandInputs(const std::filesystem::path& root, bool keypoints)
     // Keep real work outstanding across the trainer's one-second live-progress
     // publication interval, rather than observing only epoch-boundary records.

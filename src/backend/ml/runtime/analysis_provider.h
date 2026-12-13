@@ -106,8 +106,8 @@ public:
  [[nodiscard]] virtual AnalysisOutputCapacity capacity(AnalysisRegion) const noexcept { return {}; }
  [[nodiscard]] AnalysisResult Analyze(const AnalysisRequest& request) noexcept {
   std::shared_ptr<AnalysisProvider> owner = weak_from_this().lock();
+  const std::uint64_t generation = ClaimIssuing(bool(owner), request.annotations);
   if (!owner) { return Terminal(request.identity, AnalysisTerminal::DependencyFailure); }
-  const std::uint64_t generation = ClaimIssuing();
   if (generation == 0U) { return Terminal(request.identity, AnalysisTerminal::Refused); }
   if (request.cancellation.stop_requested()) {
    FinishIssue(generation, kRuntimeSuccess);
@@ -126,6 +126,7 @@ public:
   const bool valid = !cancelled && ValidateResult(request, work);
   if (work.physical_status != kRuntimeSuccess || !valid || work.terminal != AnalysisTerminal::Completed || !PublishActive(generation, work, request.annotations)) {
    const auto status = work.physical_status != kRuntimeSuccess ? work.physical_status : RetireIssuedWork(work);
+   ClearRanking(request.annotations);
    FinishIssue(generation, status);
    return Terminal(request.identity,
     status != kRuntimeSuccess                                ? AnalysisTerminal::ExecutionFailure
@@ -199,6 +200,9 @@ protected:
  virtual RuntimeStatus DoShutdown() noexcept = 0;
 
 private:
+ static void ClearRanking(std::span<AnalysisAnnotationStorage> annotations) noexcept {
+  for (auto& output : annotations) if (output.ranking) output.ranking.emplace();
+ }
  enum class ProviderState : std::uint8_t {
   Idle,
   Issuing,
@@ -253,9 +257,12 @@ private:
  [[nodiscard]] static AnalysisResult Terminal(const AnalysisIdentity identity, const AnalysisTerminal terminal, const std::uint64_t completed_ns = 0U) noexcept {
   return AnalysisResult{{}, 0U, identity, terminal, completed_ns, 0U, {}};
  }
- [[nodiscard]] std::uint64_t ClaimIssuing() noexcept {
+ [[nodiscard]] std::uint64_t ClaimIssuing(bool managed, std::span<AnalysisAnnotationStorage> annotations) noexcept {
   std::lock_guard lock(state_mutex_);
-  if (state_ != ProviderState::Idle) { return 0U; }
+  // Only idle or permanently closed providers have no issuing/settling reader.
+  if (state_ != ProviderState::Idle && state_ != ProviderState::Closed) return 0U;
+  ClearRanking(annotations);
+  if (!managed || state_ == ProviderState::Closed) return 0U;
   state_ = ProviderState::Issuing;
   if (++generation_ == 0U) { ++generation_; }
   return generation_;
@@ -297,6 +304,7 @@ private:
     terminal = AnalysisTerminal::InvalidInput;
    }
   }
+  if (status != kRuntimeSuccess || terminal != AnalysisTerminal::Completed) ClearRanking(annotations);
   std::lock_guard lock(state_mutex_);
   if (status != kRuntimeSuccess) {
    failure_ = status;

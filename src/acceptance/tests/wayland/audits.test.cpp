@@ -4,6 +4,8 @@
 #include "performance_audit.h"
 #include "src/backend/ml/runtime/analysis_terminal.h"
 #include "src/controller/contracts/visual_source.h"
+#include "src/controller/contracts/gui_settings.h"
+#include "src/backend/models/rfdetr/contract/model_config.h"
 #include "src/acceptance/tests/workflow_wayland_inputs.h"
 #include "src/backend/data/compiler/dataset_compile_progress.h"
 #include <nlohmann/json.hpp>
@@ -81,6 +83,33 @@ TEST_CASE("Native and browser measurement ranks preserve their thresholds, units
  PerformanceAudit::finish_submission_intervals(failed);
  CHECK(failed == original);
 }
+TEST_CASE("Packaged selector settings reload the saved model and exact crop placements", "[.qualification][workspace][audit][performance]") {
+ namespace media = backend::media::live;
+ namespace rf = backend::models::rfdetr;
+ testsupport::ScopedTempDir directory{"selection-settings"};
+ const testsupport::WorkflowWaylandInputs small(directory.path());
+ const auto generated = directory.path() / "selection-model.pt";
+ testsupport::WorkflowWaylandInputs::WriteSelectionCheckpoint(generated);
+ const auto path = directory.path() / "gui.json";
+ for (const auto& artifact : {generated, small.weights()}) {
+  for (unsigned count : {1U, 3U}) {
+   auto settings = controller::contracts::default_gui_settings_state();
+   const auto model = testsupport::WorkflowWaylandInputs::ConfigureSelection(settings, artifact, count);
+   testsupport::write_text_file(path, controller::contracts::snapshot_gui_settings(settings).dump());
+   controller::contracts::GuiSettingsState reloaded;
+   REQUIRE(controller::contracts::load_gui_settings_file(path.string(), reloaded));
+   const auto& live = reloaded.workflows.live;
+   CHECK(live.enable_model);
+   CHECK(live.request.weights_path == artifact);
+   CHECK(live.request.preset_name == rf::model_presets().front().preset_name);
+   CHECK(live.request.resolution == (artifact == generated ? rf::model_presets().front().resolution : 64));
+   CHECK(model.at("resolution") == live.request.resolution);
+   CHECK(model.at("queries") == (artifact == generated ? 300 : 6));
+   const auto expected = count == 3 ? media::kDefaultLiveCropPlacements : std::vector{media::LiveCropPlacement{0, 0, media::kDefaultLiveCrop}};
+   CHECK(live.capture_regions == expected);
+  }
+ }
+}
 TEST_CASE("Packaged measurement report reads the v2 file with its original field layout", "[workspace][audit][performance]") {
  using Json = nlohmann::json;
  testsupport::ScopedEnvironmentVariable screen("MMLTK_LIVE_CAMERA_PATH");
@@ -138,9 +167,53 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
   timing.write(reinterpret_cast<const char*>(&sample),sizeof(sample));
   timing.close();
  }
+ using Analysis=backend::media::live::performance::AnalysisMeasurement;
+ const auto analysis_path=path.string()+".analysis";
+ REQUIRE(std::filesystem::file_size(analysis_path)==sizeof(Analysis));
+ if (measured) {
+  std::fstream sidecar(analysis_path,std::ios::in|std::ios::out|std::ios::binary);
+  sidecar.exceptions(std::ios::badbit|std::ios::failbit);
+  std::uint64_t version{}; sidecar.read(reinterpret_cast<char*>(&version),sizeof(version)); REQUIRE(version==Analysis::signature);
+  const bool attached=true;
+  sidecar.seekp(offsetof(Analysis,attached)); sidecar.write(reinterpret_cast<const char*>(&attached),sizeof(attached));
+  Analysis::Window window{};
+  const Analysis::Treatment treatment{.session=7,.model=3,.count=1};
+  window.observe(treatment,{7,1,100},111,115,true);
+  window.observe(treatment,{7,1,100},131,135,true); // Stationary source inferred again.
+  window.observe(treatment,{7,2,150},154,157,true);
+  window.observe(treatment,{7,3,70},88,95,true);
+  window.observe(treatment,{7,4,200},207,209,true);
+  window.observe(treatment,{7,4,200},207,210,true); // Same detector end is ambiguous.
+  window.presented({{7,2,150},3,154},140,160,190,true);
+  window.presented({{7,1,100},3,111},90,120,135,false); // Delayed feedback for first execution.
+  window.presented({{7,1,100},3,131},0,140,149,true);
+  window.presented({{7,3,70},3,80},65,85,99,false); // Only a different later forward was measured.
+  window.presented({{7,3,70},3,88},65,92,98,false); // Matching forward settled after publication.
+  window.presented({{7,4,200},3,207},199,215,216,false);
+  sidecar.seekp(offsetof(Analysis,windows)); sidecar.write(reinterpret_cast<const char*>(&window),sizeof(window));
+ }
  const auto report = audit.report(500);
  const auto& native = report.at(0).at("native");
- CHECK(native.size() == 7 + 18 + 3); // v2 copy rectangles, optional camera notification, optional screen packing.
+ CHECK(native.size() == 7 + 18 + 4); // v2 copies and the three independently admitted measurement extensions.
+ if (!measured) CHECK(native.at("analysis").is_null());
+ else {
+  const auto& a=native.at("analysis");
+  CHECK(a.at("arrival_to_analyzed_commit").at("count")==4);
+  CHECK(a.at("missing_source")==1);
+  const auto& joined=a.at("matched_provider_commits");
+  CHECK(joined.at("observed_commits")==6); CHECK(joined.at("unmatched")==2); CHECK(joined.at("ambiguous")==1);
+  CHECK(joined.at("estimated_arrival_to_analyzed_commit").at("count")==2);
+  CHECK(joined.at("estimated_source_timestamp_to_analyzed_commit").at("count")==1);
+  CHECK(joined.at("arrival_to_analyzed_commit").at("p50_ns")==35);
+  CHECK(joined.at("estimated_source_timestamp_to_analyzed_commit").at("p50_ns")==50);
+  std::fstream overflow(analysis_path,std::ios::in|std::ios::out|std::ios::binary);
+  overflow.exceptions(std::ios::badbit|std::ios::failbit);
+  const std::uint64_t excess=Analysis::Window::capacity+1;
+  overflow.seekp(offsetof(Analysis,windows)+offsetof(Analysis::Window,provider_frames));
+  overflow.write(reinterpret_cast<const char*>(&excess),sizeof(excess)); overflow.close();
+  const auto clipped=audit.report(500).at(0).at("native").at("analysis").at("matched_provider_commits");
+  CHECK(clipped.at("overflow")==true); CHECK_FALSE(clipped.contains("arrival_to_analyzed_commit"));
+ }
  CHECK(native.at("v4l2_dequeue_to_exact_ingress_acquisition").at("count")==0);
  if (measured) {
   const auto& pack=native.at("screen_pack");
@@ -172,6 +245,14 @@ TEST_CASE("Packaged crop admission resolves exact field values against the obser
   editor["fields"]["y"] = "11";
   editor["selection_bounds"] = {99.5,57.5,320,320};
   CHECK(PerformanceAudit::observed_crop(editor) == nlohmann::json::array({179,75,640,640}));
+  return;
+ }
+ SECTION("indexed crop with an exact ordered inventory") {
+  editor["selected_region"]=2;
+  editor["regions"]={"live.crop.select.0","live.crop.select.1","live.crop.select.2"};
+  REQUIRE(PerformanceAudit::observed_crop(editor)==nlohmann::json::array({192,64,640,640}));
+  editor["regions"][1]="live.crop.select.2";
+  CHECK(PerformanceAudit::observed_crop(editor).is_null());
   return;
  }
  SECTION("unobserved extent") { editor["source_extent"] = nullptr; }

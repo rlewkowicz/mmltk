@@ -3,6 +3,11 @@
 #include "src/backend/models/rfdetr/core/detail/detection_geometry.h"
 #include "src/backend/models/rfdetr/contract/prediction_limits.h"
 #include <ATen/ops/argsort.h>
+#include <ATen/ops/topk.h>
+#include <c10/cuda/CUDAGuard.h>
+#include <c10/cuda/CUDAException.h>
+#include "src/backend/ml/runtime/analysis_storage.h"
+#include "detail/postprocess_select_cuda.h"
 #include <ATen/ops/gather.h>
 #include <ATen/ops/index_select.h>
 #include <ATen/ops/gt.h>
@@ -34,7 +39,16 @@ torch::Tensor fixed_box_scale(const torch::Tensor& boxes, const int64_t height, 
  thread_local detail::FixedBoxScale cache;
  return cache.Resolve(boxes, height, width);
 }
-PostprocessCore postprocess_core(const OutputTensors& outputs, int64_t target_height, int64_t target_width, int64_t num_select, PostprocessLane* lane, bool retain_proposals) {
+torch::Tensor stable_rank(const torch::Tensor& probabilities, std::int64_t k, ml::runtime::AnalysisRankingWork* observation) {
+ if (!probabilities.size(0)) return torch::empty({0, k}, probabilities.options().dtype(torch::kInt64));
+ const auto sorted = at::argsort(probabilities, true, 1, true);
+ if (observation) {
+  observation->operation = frameworks::reflection::enum_name(PostprocessSelectionMethod::StableSort);
+  observation->ordered_per_row = static_cast<std::uint32_t>(sorted.size(1));
+ }
+ return sorted.narrow(1, 0, k);
+}
+PostprocessCore postprocess_core(const OutputTensors& outputs, int64_t target_height, int64_t target_width, int64_t num_select, PostprocessLane* lane, bool retain_proposals, ml::runtime::AnalysisRankingWork* observation) {
  mmltk::common::logging::ScopedProfile profile_rfdetr_native_postprocess_total{"rfdetr.native.postprocess.total"};
  const auto out_logits = (lane ? lane->ValidateLogits(outputs.pred_logits) : outputs.pred_logits).to(torch::kFloat32);
  const auto out_bbox = outputs.pred_boxes.to(torch::kFloat32);
@@ -47,6 +61,7 @@ PostprocessCore postprocess_core(const OutputTensors& outputs, int64_t target_he
   const auto flat_logits = out_logits.flatten(1);
   const int64_t k = lane && lane->eligible_count() == 0 ? 0 : std::min<int64_t>(num_select, flat_logits.size(1));
   if (k == 0) {
+   if (lane && observation) observation->eager_key_bytes = lane->RetainedRankingBytes();
    core.scores = torch::empty({out_logits.size(0), 0}, out_logits.options());
    core.query_indices = torch::empty({out_logits.size(0), 0}, out_logits.options().dtype(torch::kInt64));
    core.labels = core.query_indices;
@@ -54,8 +69,15 @@ PostprocessCore postprocess_core(const OutputTensors& outputs, int64_t target_he
   } else {
    const auto flat_prob = flat_logits.sigmoid();
    // Stable physical flattened order is the tie breaker, before slot filtering.
-   const auto sorted_indices = at::argsort(flat_prob, true, 1, true);
-   const auto topk_indexes = sorted_indices.narrow(1, 0, k);
+   const auto topk_indexes = lane ? lane->Rank(flat_prob, k, observation) : stable_rank(flat_prob, k, observation);
+   if (observation && !observation->operation.empty()) {
+    observation->scores = {3, {static_cast<std::uint32_t>(out_logits.size(0)), static_cast<std::uint32_t>(out_logits.size(1)), static_cast<std::uint32_t>(out_logits.size(2))}};
+    observation->score_scalar=c10::toString(outputs.pred_logits.scalar_type());
+    observation->selected_per_row = static_cast<std::uint32_t>(k);
+    observation->masks = outputs.pred_masks.has_value();
+    observation->keypoints = outputs.pred_keypoints.has_value();
+    observation->proposals = retain_proposals;
+   }
    core.scores = flat_prob.gather(1, topk_indexes);
    core.query_indices = torch::floor_divide(topk_indexes, out_logits.size(2));
    core.labels = topk_indexes.remainder(out_logits.size(2));
@@ -156,6 +178,46 @@ void clip_prediction_boxes_(const torch::Tensor& boxes, double left, double top,
  boxes.select(-1, 1).clamp_(top, bottom);
  boxes.select(-1, 3).clamp_(top, bottom);
 }
+torch::Tensor PostprocessLane::Rank(const torch::Tensor& probabilities, std::int64_t k, ml::runtime::AnalysisRankingWork* observation) {
+ if (probabilities.dim()!=2 || probabilities.scalar_type()!=torch::kFloat32 || k<0 || k>probabilities.size(1))
+  throw std::invalid_argument("RF-DETR ranking requires FP32 rows and an admitted selection width");
+ if (observation) {
+  *observation = {};
+  observation->eager_key_bytes = RetainedRankingBytes();
+ }
+ const auto width = probabilities.size(1);
+ if (k==0) return torch::empty({probabilities.size(0),0},probabilities.options().dtype(torch::kInt64));
+ // Automatic execution remains stable until a physical workload is qualified.
+ if (method_ != PostprocessSelectionMethod::Bounded || !probabilities.is_cuda() || !probabilities.is_contiguous() || probabilities.size(0) == 0 || probabilities.numel()>std::numeric_limits<std::uint32_t>::max() || width <= 4096 || k > width / 4)
+  return stable_rank(probabilities, k, observation);
+ const c10::cuda::CUDAGuard guard(probabilities.device());
+ const auto stream = at::cuda::getCurrentCUDAStream(probabilities.get_device()).stream();
+ // The legacy default stream never captures. Querying it while another stream
+ // captures can itself report an implicit-capture error.
+ cudaStreamCaptureStatus capture=cudaStreamCaptureStatusNone;
+ if (stream) C10_CUDA_CHECK(cudaStreamIsCapturing(stream,&capture));
+ // Torch graph-private storage survives until graph teardown; eager scratch never aliases replay.
+ auto make_keys = [&] { return torch::empty(probabilities.sizes(), probabilities.options().dtype(torch::kInt64)); };
+ torch::Tensor keys;
+ if (capture == cudaStreamCaptureStatusActive) keys = make_keys();
+ else {
+  if (!keys_.defined() || keys_.device() != probabilities.device() || key_stream_ != stream || keys_.sizes() != probabilities.sizes()) {
+   keys_ = make_keys();
+   key_stream_ = stream;
+  }
+  keys = keys_;
+ }
+ detail::pack_selection_keys(probabilities.data_ptr<float>(), keys.data_ptr<std::int64_t>(), keys.numel(), static_cast<std::uint32_t>(width), stream);
+ const auto [values, indices] = at::topk(keys, k, 1, true, true);
+ if (observation) {
+  observation->operation = frameworks::reflection::enum_name(PostprocessSelectionMethod::Bounded);
+  observation->ordered_per_row = static_cast<std::uint32_t>(values.size(1));
+  observation->key_storage_bytes = keys.storage().nbytes();
+  observation->eager_key_bytes = RetainedRankingBytes();
+  if (capture == cudaStreamCaptureStatusActive) observation->captured_key_bytes = observation->key_storage_bytes;
+ }
+ return indices;
+}
 void PostprocessLane::Prepare(const torch::Device& device) {
  const auto stream = device.is_cuda() ? at::cuda::getCurrentCUDAStream(device.index()).stream() : nullptr;
  if (references_.defined() && references_.device() == device && prepared_stream_ == stream) return;
@@ -182,15 +244,19 @@ torch::Tensor PostprocessLane::References(const torch::Tensor& indices) const {
  return references_.index_select(0, indices.flatten()).view(indices.sizes());
 }
 torch::Tensor PostprocessLane::BoxScale(const torch::Tensor& boxes, int64_t height, int64_t width) { return box_scale_.Resolve(boxes, height, width); }
-PostprocessedSelection select_output_batch_fixed_size(const OutputTensors& outputs, int64_t height, int64_t width, int64_t count, bool require_masks, PostprocessLane* lane, bool retain_proposals) {
+PostprocessedSelection select_output_batch_fixed_size(const OutputTensors& outputs, int64_t height, int64_t width, int64_t count, bool require_masks, PostprocessLane* lane, bool retain_proposals,
+ ml::runtime::AnalysisRankingWork* observation) {
+ if (observation) *observation = {};
+ ml::runtime::AnalysisRankingWork submitted{};
  if (require_masks && !outputs.pred_masks) throw std::runtime_error("RF-DETR requested masks are absent");
- auto core = postprocess_core(outputs, height, width, count, lane, retain_proposals);
+ auto core = postprocess_core(outputs, height, width, count, lane, retain_proposals, observation ? &submitted : nullptr);
  if (outputs.pred_masks &&
      (outputs.pred_masks->dim() != 4 || outputs.pred_masks->size(0) != outputs.pred_logits.size(0) || outputs.pred_masks->size(1) != outputs.pred_logits.size(1) || outputs.pred_masks->size(2) <= 0 ||
       outputs.pred_masks->size(3) <= 0 || !outputs.pred_masks->is_floating_point() || outputs.pred_masks->device() != outputs.pred_logits.device()))
   throw std::invalid_argument("RF-DETR mask logits are incompatible with selected queries");
  if (outputs.pred_masks) static_cast<void>(checked_prediction_extent(outputs.pred_masks->numel(), outputs.pred_masks->element_size(), kMaximumPredictionTensorBytes));
  auto keypoints = postprocess_keypoints(outputs, core, height, width, lane);
+ if (observation) *observation=submitted;
  return {
   std::move(core.scores), std::move(core.labels), std::move(core.boxes), std::move(core.query_indices), outputs.pred_masks, std::move(core.counts), std::move(keypoints),
   std::move(core.keypoint_counts), std::move(core.proposals)

@@ -872,6 +872,69 @@ void comparison_evidence() {
   catch(const tools::ToolError& error) { require(error.status==status,error.what(),__LINE__);return; }
   require(false,"expected comparison rejection",__LINE__);
  };
+ for (const unsigned count : {1U, 3U}) {
+  const json extent={1920,1080};
+  const std::string file(64,'a'),descriptor(64,'b');
+  json rectangles=json::array();
+  for (unsigned i=0;i<count;++i) rectangles.push_back({10+500*i,100,432,432});
+  const json model={{"artifact_sha256",file},{"descriptor_sha256",descriptor},{"companion_sha256",nullptr},{"preset","fixture"},{"resolution",384},{"queries",300},{"classes",91},
+                    {"selected",300},{"provider","weights"},{"precision","Float16"},{"input_scalar","Half"},{"score_scalar","Half"},{"masks",false},{"keypoints",false}};
+  const json sampled={10,100,432+500*(count-1),432};
+  const json fixture={{"source_geometry",extent},{"crop",sampled},{"ordered_crops",rectangles},{"model_sha256",file},{"admitted_model",model}};
+  const auto browser=[](bool candidate) {return json{{"capture_session",candidate ? "73" : "54"},{"capture_session_changed",false}};};
+  const auto role=[&](bool candidate) {
+   const auto session=candidate ? 4 : 9, generation=candidate ? 1 : 3;
+   json a={{"crops",json::array()},{"source_extent",extent},{"sampled",sampled},{"provider_frames",25},{"display_session",session},{"session",session},
+           {"display_model",generation},{"model_generation",generation},{"capture_session",session+10},{"capture_generation",1},{"geometry_session",candidate ? 73 : 54},
+           {"geometry_generation",2},{"installation_generation",generation},{"missing_source",0},{"invalid_source",0},{"mismatched_frames",0},{"display_changes",0},
+           {"incomplete_frames",0},{"readback_failures",0}};
+   for (unsigned i=0;i<count;++i)
+    a["crops"].push_back({{"source",rectangles.at(i)},{"artifact_sha256",file},{"descriptor_sha256",descriptor},{"companion_sha256",nullptr},
+       {"measure_detector",true},{"scores",{1,300,91}},{"provider","weights"},{"provider_generation",generation+i},{"input_resolution",384},
+       {"input_scalar","Half"},{"score_scalar","Half"},{"precision","Float16"},{"masks",false},{"keypoints",false},{"proposals",true},{"admitted_masks",false},{"admitted_keypoints",false},
+       {"selected",300},{"operation",rt::selection_role(candidate)},{"ordered",candidate?300:27300},{"key_bytes",candidate?218400:0},
+       {"eager_key_bytes",candidate?218400:0},{"captured_key_bytes",0}});
+   auto& joined=a["matched_provider_commits"];
+   joined={{"overflow",false},{"observed_commits",25},{"unmatched",1},{"ambiguous",0}};
+   for (auto prefix:{std::string{},std::string{"estimated_"}}) {
+    for (auto suffix:{"arrival_to_analyzed_commit","source_timestamp_to_analyzed_commit"}) {
+     a[prefix+suffix]={{"count",prefix.empty()?25:0},{"overflow",false}};
+     joined[prefix+suffix]={{"count",prefix.empty()?24:0}};
+     if (prefix.empty()) joined[prefix+suffix]["p50_ns"]=154;
+    }
+   }
+   return json{{"analysis",a},{"presented_analyzed_products",25},{"estimated_analyzed_products",0}};
+  };
+  const auto stable=role(false), bounded=role(true);
+  const auto admit=[&](const json& source,bool candidate){return rt::selection_treatment(source,fixture,browser(candidate),count,candidate);};
+  require(admit(stable,false)==admit(bounded,true),"matching ordered treatments across independent process and source-buffer identities",__LINE__);
+  rejected(2,[&]{admit(json::object(),true);});
+  rejected(2,[&]{admit(stable,true);});
+  for (auto field:{"masks","keypoints","proposals","admitted_masks","admitted_keypoints","provider","provider_generation","score_scalar","precision","artifact_sha256","descriptor_sha256","companion_sha256"}) {
+   auto missing=bounded;missing["analysis"]["crops"].back().erase(field);
+   rejected(2,[&]{admit(missing,true);});
+  }
+  auto change=bounded;
+  change["analysis"]["mismatched_frames"]=1; rejected(3,[&]{admit(change,true);});
+  change=bounded; change["analysis"]["incomplete_frames"]=1; rejected(2,[&]{admit(change,true);});
+  change=bounded; change["analysis"]["geometry_session"]=change.at("analysis").at("capture_session"); rejected(3,[&]{admit(change,true);});
+  change=bounded; change["analysis"]["provider_frames"]="25"; rejected(2,[&]{admit(change,true);});
+  change=bounded; change["analysis"]["crops"].back()["proposals"]=false; rejected(3,[&]{admit(change,true);});
+  change=bounded; change["analysis"]["sampled"][1]=0; rejected(3,[&]{admit(change,true);});
+  change=bounded; change["analysis"]["crops"].back()["source"][0]=19; rejected(3,[&]{admit(change,true);});
+  change=bounded; change["analysis"]["crops"].back()["operation"]=rt::selection_role(false); rejected(2,[&]{admit(change,true);});
+  change=bounded; change["analysis"]["matched_provider_commits"]["ambiguous"]=1; rejected(2,[&]{admit(change,true);});
+  change=bounded; change["analysis"]["matched_provider_commits"]["overflow"]=true; rejected(2,[&]{admit(change,true);});
+  change=bounded; change["analysis"]["arrival_to_analyzed_commit"]["count"]=24; rejected(2,[&]{admit(change,true);});
+  change=bounded; change["analysis"]["missing_source"]=25;
+  change["analysis"]["source_timestamp_to_analyzed_commit"]["count"]=0;
+  change["analysis"]["matched_provider_commits"]["source_timestamp_to_analyzed_commit"]={{"count",0}};
+  require(admit(change,true)==admit(bounded,true),"missing source timestamp preserves arrival evidence",__LINE__);
+  const auto available=rt::analyzed_ages(change);
+  require(available.at("source_timestamp_to_analyzed_commit").is_null() && available.at("arrival_to_analyzed_commit").at("count")==24,"each origin independently available",__LINE__);
+  const auto historical=rt::analyzed_ages(nullptr);
+  require(historical.size()==5 && std::ranges::all_of(historical,[](const auto& sample){return sample.is_null();}),"explicit historical endpoint absence",__LINE__);
+ }
  using Stage=mmltk::acceptance::wayland::WorkloadStage;
  for (const bool dma : {false,true}) {
   const json mode={{"geometry",{1280,720}},{"rate",dma?json{120,1}:json{60000,1001}},{"transport",dma?"dma-buf":"shm"},

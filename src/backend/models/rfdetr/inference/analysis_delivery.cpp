@@ -79,6 +79,7 @@ void write_analysis_masks(const PostprocessedSelection& selected, Storage& outpu
 }  // namespace
 void reset_analysis_output(Storage& output, const ResolvedClassLayout& layout) noexcept {
  output.count.Reset();
+ if (output.ranking) output.ranking.emplace();
  output.proposals_available = false;
  output.class_catalog = layout.catalog();
  output.class_domain = layout.domain();

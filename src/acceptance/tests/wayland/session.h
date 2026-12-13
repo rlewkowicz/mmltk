@@ -8,6 +8,8 @@
 #include <map>
 #include <set>
 #include <span>
+#include <vector>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <string_view>
 #include <poll.h>
@@ -16,6 +18,7 @@
 #include "src/backend/data/tests/test_fixture.h"
 #include "src/common/io/scoped_fd.h"
 #include "src/backend/media/capture/tests/support/screen_capture_fixture.h"
+#include "src/backend/media/live/live_capture_geometry.h"
 #include "artifact_cursor.h"
 #include "surface_audit.h"
 #include "screen_audit.h"
@@ -102,6 +105,9 @@ private:
  backend::media::capture::test_support::MonitorPattern monitor_{.stationary = true, .tiled = true};
  std::unique_ptr<backend::media::capture::test_support::ScreenCaptureFixture> screen_;
  std::filesystem::path performance_model_;
+ unsigned selection_crops_{};
+ std::vector<backend::media::live::LiveCropPlacement> performance_placements_;
+ nlohmann::json admitted_selection_;
  std::uint64_t performance_launch_ns_{};
  std::unique_ptr<PerformanceAudit> performance_;
  std::unique_ptr<BrowserHostProcess> process_;

@@ -30,7 +30,7 @@ void DisplayTiming::committed(Product product, std::uint64_t detector_end) noexc
   source_to_product_.observe(arrival.monotonic_ns, product.product_ns, product.product_ns);
  }
  if (source.arrival != arrival) return;
- commit = {product, generation_};
+ commit = {product, generation_, detector_end};
  if (source.post_generation == generation_ || detector_end < arrival.monotonic_ns || detector_end > product.product_ns) return;
  source.post_generation = generation_;
  post_.observe(detector_end, product.product_ns, product.product_ns);
@@ -112,7 +112,11 @@ bool DisplayTiming::presented(const LiveTiming& timing, const LivePresentationFe
  }
  if (current_generation && commit.pending_model_proof) {
   if (auto* probe = LiveMeasurement::configured()) {
-   if (auto* window = probe->at(feedback.monotonic_ns)) ++window->counters[estimated ? CounterMetric::estimated_analyzed_products : CounterMetric::presented_analyzed_products];
+   if (auto* window = probe->at(feedback.monotonic_ns)) {
+    ++window->counters[estimated ? CounterMetric::estimated_analyzed_products : CounterMetric::presented_analyzed_products];
+    if (auto* analysis = AnalysisMeasurement::at(window))
+     analysis->presented({product.arrival,product.model_generation,commit.detector_end},product.produced_ns,product.product_ns,feedback.monotonic_ns,estimated);
+   }
   }
   const auto epoch = now / kTimingPeriodNs;
   analyzed_windows_[epoch % analyzed_windows_.size()] = {epoch, product.model_generation};

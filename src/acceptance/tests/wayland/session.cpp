@@ -67,6 +67,7 @@
 #include "src/test_support/linux_process_test_utils.hpp"
 #include "src/acceptance/tests/workflow_wayland_inputs.h"
 #include "src/backend/media/live/live_capture_geometry.h"
+#include "src/backend/media/live/detail/live_region.h"
 #include "src/backend/data/compiled/compiled_file_utils.h"
 #include "src/backend/data/compiler/dataset_compiler.h"
 #include "src/common/io/scoped_fd.h"
@@ -1562,6 +1563,11 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
  if (profile_ == "performance") {
   performance_ = std::make_unique<PerformanceAudit>(working.path() / "live-samples");
   auto& live = initial_settings.workflows.live;
+  if (const char* count=std::getenv("MMLTK_WAYLAND_SELECTION_CROPS")) {
+   if (std::string_view(count)=="1") selection_crops_=1;
+   else if (std::string_view(count)=="3") selection_crops_=3;
+   else throw std::invalid_argument("RF-DETR selection comparison requires one or three crops");
+  }
   live.capture_regions = {kPerformanceCrop};
   live.model_source = controller::contracts::ModelSelectionSource::Custom;
   live.model_input = controller::contracts::ModelArtifactInputKind::Weights;
@@ -1570,16 +1576,20 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   live.enable_model = true;
   const char* result = std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT");
   const auto root = result ? std::filesystem::path(result).parent_path() : working.path();
-  performance_model_ = configured_path("MMLTK_WAYLAND_MODEL", root / "model.pt");
+  performance_model_ = configured_path("MMLTK_WAYLAND_MODEL", root / (selection_crops_ ? "selection-model.pt" : "model.pt"));
   const auto& artifact = performance_model_;
   if (!std::filesystem::is_regular_file(artifact)) {
    if (std::getenv("MMLTK_WAYLAND_MODEL")) throw std::runtime_error("Supplied comparison model is missing: " + artifact.string());
-   const auto& generated = inputs_->workflows(true).weights();
-   const auto staged = artifact.string() + ".partial-" + std::to_string(::getpid());
-   std::filesystem::copy_file(generated, staged);
-   std::filesystem::rename(staged, artifact);
+   if (selection_crops_) testsupport::WorkflowWaylandInputs::WriteSelectionCheckpoint(artifact); // The native checkpoint publisher owns staging and the final rename.
+   else {
+    const auto staged=artifact.string()+".partial-"+std::to_string(::getpid());
+    std::filesystem::copy_file(inputs_->workflows(true).weights(),staged);
+    std::filesystem::rename(staged,artifact);
+   }
   }
   live.request.weights_path = artifact;
+  if (selection_crops_) admitted_selection_ = testsupport::WorkflowWaylandInputs::ConfigureSelection(initial_settings, artifact, selection_crops_);
+  performance_placements_ = live.capture_regions;
   if (const char* path = std::getenv("MMLTK_LIVE_CAMERA_PATH"); path && *path) {
    live.source = backend::media::live::LiveSource::VideoDevice;
    live.video_device_path = path;
@@ -2448,7 +2458,10 @@ void WaylandSession::RunPerformance() {
   file.exceptions(std::ios::badbit | std::ios::failbit);
   file << report.dump(2) << '\n';
  };
- nlohmann::json workload{{"requested_center_placement",{{"x",kPerformanceCrop.x},{"y",kPerformanceCrop.y},{"width",kPerformanceCrop.extent.width},{"height",kPerformanceCrop.extent.height}}}};
+ const auto& placements = performance_placements_;
+ nlohmann::json requested=nlohmann::json::array();
+ for (const auto& p:placements) requested.push_back({{"x",p.x},{"y",p.y},{"width",p.extent.width},{"height",p.extent.height}});
+ nlohmann::json workload{{"requested_center_placement",requested.front()}};
  nlohmann::json last;
  CanvasSubmission capture;
  std::optional<backend::media::capture::test_support::ScreenFixtureNegotiation> admitted_screen;
@@ -2725,9 +2738,11 @@ void WaylandSession::RunPerformance() {
   if (node.at("id").is_string() && node.at("id").get_ref<const std::string&>().starts_with("live.crop.select.")) regions.insert(node.at("id").get<std::string>());
  }
  editor["regions"] = regions;
- if (choices.at("truncated") == true || regions != std::set<std::string>{"live.crop.select.0"})
-  throw WorkloadIssue{WorkloadIssueKind::geometry_unverified,"The editor did not show exactly one configured crop"};
- if (!click_crop("live.crop.select.0").is_object()) throw WorkloadIssue{WorkloadIssueKind::geometry_unverified,"Could not select the configured crop"};
+ std::set<std::string> expected_choices;
+ for (std::size_t i=0;i<placements.size();++i) expected_choices.insert("live.crop.select."+std::to_string(i));
+ if (choices.at("truncated")==true || regions!=expected_choices)
+  throw WorkloadIssue{WorkloadIssueKind::geometry_unverified,"The editor crop choices differ from the saved placements"};
+ const auto read_fields=[&](nlohmann::json& selection) {
  for (const char* field : {"width","height","x","y"}) {
   const auto id = std::string("live.crop.") + field;
   const auto present = std::ranges::any_of(layout.at("nodes"), [&](const auto& node){return node.at("id") == id && node.at("kind") == "text_input";});
@@ -2750,14 +2765,31 @@ void WaylandSession::RunPerformance() {
     return null;
    })();
   )JS");
-  if (copied.is_string()) editor["fields"][field] = copied;
+  if (copied.is_string()) selection["fields"][field] = copied;
  }
- observe();
- auto& applying = workload["before_apply"] = last;
- applying["fields"] = editor.at("fields");
- applying["regions"] = editor.at("regions");
- const auto crop = PerformanceAudit::observed_crop(applying);
- workload["observed_crop"] = crop;
+ };
+ auto ordered=nlohmann::json::array();
+ for (std::size_t i=0;i<placements.size();++i) {
+  if (i && !click_crop("live.crop.select").is_object()) throw WorkloadIssue{WorkloadIssueKind::geometry_unverified,"Could not reopen crop choices"};
+  if (!click_crop("live.crop.select."+std::to_string(i)).is_object()) throw WorkloadIssue{WorkloadIssueKind::geometry_unverified,"Could not select the indexed crop"};
+  observe();
+  auto selected=last;
+  selected["regions"]=regions; selected["selected_region"]=i; selected["fields"]=nlohmann::json::object();
+  read_fields(selected);
+  observe();
+  auto applying=last;
+  for (const auto* key:{"regions","selected_region","fields"}) applying[key]=selected.at(key);
+  auto rectangle=PerformanceAudit::observed_crop(applying);
+  if (rectangle.is_null() || PerformanceAudit::observed_crop(selected)!=rectangle || selected.at("source_extent")!=applying.at("source_extent") ||
+      !capture.same_capture(CanvasSubmission::from_words(applying.at("submissions").at("last"))))
+   throw WorkloadIssue{WorkloadIssueKind::geometry_unverified,"Indexed crop bounds or capture changed during inspection",applying};
+  ordered.push_back(rectangle);
+  if (!i) editor=selected;
+  if (selection_crops_) workload["crop_editors"].push_back(applying);
+  workload["before_apply"]=std::move(applying);
+ }
+ const auto& applying=workload.at("before_apply");
+ workload["observed_crop"] = ordered.front();
  const auto input_extent = [&]() -> nlohmann::json {
   if (screen_) return {monitor_.width,monitor_.height};
   const auto camera = performance_->camera_mode(std::getenv("MMLTK_LIVE_CAMERA_PATH"));
@@ -2766,11 +2798,22 @@ void WaylandSession::RunPerformance() {
   return {camera.at("width"),camera.at("height")};
  }();
  workload["input_geometry"] = input_extent;
- if (crop.is_null() || crop != PerformanceAudit::observed_crop(editor) || editor.at("source_extent") != input_extent ||
-     applying.at("source_extent") != input_extent || !capture.same_capture(CanvasSubmission::from_words(applying.at("submissions").at("last"))) || applying.at("apply_enabled") != true ||
-     crop.at(2) != kPerformanceCrop.extent.width || crop.at(3) != kPerformanceCrop.extent.height ||
-     editor.at("fields").at("x") != std::to_string(kPerformanceCrop.x) || editor.at("fields").at("y") != std::to_string(kPerformanceCrop.y))
+ if (editor.at("source_extent")!=input_extent || applying.at("source_extent")!=input_extent || !input_extent.is_array() || applying.at("apply_enabled")!=true)
   throw WorkloadIssue{WorkloadIssueKind::geometry_unverified,"Exact selected crop and matching admitted source geometry could not be established"};
+ const backend::imaging::VisualExtent source_bounds{input_extent.at(0).get<unsigned>(),input_extent.at(1).get<unsigned>()};
+ backend::media::live::LiveRegion expected(source_bounds,screen_ ? backend::media::live::LiveSource::Screen : backend::media::live::LiveSource::VideoDevice,
+                                          backend::media::live::kDefaultLiveCrop,placements);
+ expected.observe({1,1},source_bounds);
+ for (std::size_t i=0;i<placements.size();++i) {
+  const auto& region=expected.facts().regions.at(i);
+  if ((!selection_crops_ && (region.width!=kPerformanceCrop.extent.width || region.height!=kPerformanceCrop.extent.height)) ||
+      ordered.at(i)!=nlohmann::json::array({region.x,region.y,region.width,region.height}))
+   throw WorkloadIssue{WorkloadIssueKind::geometry_unverified,"Drawn ordered crops differ from configured source-space placements"};
+ }
+ // Screen transfer copies the complete committed bounding rectangle once per frame.
+ const auto& sampled=expected.facts().committed;
+ const nlohmann::json crop={sampled.x,sampled.y,sampled.width,sampled.height};
+ workload["observed_crop"]=crop;
  if (!click_crop("live.crop.apply").is_object()) throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"Live crop Apply did not complete"};
  if (std::ranges::none_of(layout.at("nodes"), [](const auto& node) { return node.at("id") == "live.ttd.details"; })) click("live.ttd.compact");
  nlohmann::json previous;
@@ -3120,6 +3163,12 @@ void WaylandSession::RunPerformance() {
    {"usb_inflight_transfers",nullptr},{"usbfs_outstanding",direct?nlohmann::json("windows[].native.usb.submitted_unreaped_after_reap"):nlohmann::json(nullptr)},
    {"kernel_timestamps","UVCH driver payload reception and V4L2 buffer timestamps have separate semantics; neither is buffer-done"},
    {"isolated_event_driven",nullptr},{"isolated_active_readiness",scheduling.at("mode")=="isolated-active" && scheduling.at("verified")==true},{"direct_usb",direct},{"restoration_verified",direct?nlohmann::json(true):nlohmann::json(nullptr)}}}};
+ if (selection_crops_) {
+  comparison["fixture"]["admitted_model"] = admitted_selection_;
+  comparison["fixture"]["ordered_crops"]=ordered;
+  comparison["fixture"]["requested_placements"]=requested;
+  comparison["fixture"]["processing"]="Applied ordered crops with advancing drawn analysis";
+ }
  if (admitted_screen) comparison["fixture"]["screen_source"] = workload.at("screen_source");
  REQUIRE_FALSE(comparison.at("windows").empty());
  if (!full) {

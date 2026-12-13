@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include <nlohmann/json_fwd.hpp>
 #include <cstdint>
 #include <string_view>
 #include <string>
@@ -12,6 +13,8 @@ namespace mmltk::testsupport {
 // The surrounding temporary directory outlives its browser and training child.
 class WorkflowWaylandInputs final {
 public:
+ static nlohmann::json ConfigureSelection(mmltk::controller::contracts::GuiSettingsState&, const std::filesystem::path&, unsigned crops);
+ static void WriteSelectionCheckpoint(const std::filesystem::path& destination);
  explicit WorkflowWaylandInputs(const std::filesystem::path& root, bool keypoints = false);
  [[nodiscard]] const auto& fixture() const noexcept { return fixture_; }
  [[nodiscard]] const auto& alternate_model() const noexcept { return alternate_; }

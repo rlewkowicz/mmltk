@@ -11,6 +11,7 @@
 #include <span>
 #include <cuda_runtime_api.h>
 namespace mmltk::backend::media::live {
+namespace performance { struct AnalysisReadbackTotals; }
 struct LiveFrameDecisions;
 struct LiveAnalyzedInput;
 class LiveDetectionCompletion;
@@ -74,7 +75,7 @@ public:
  void ReserveReadback(const ml::runtime::AnalysisAnnotationStorage&);
  void ReserveReadback(std::span<const ml::runtime::AnalysisAnnotationStorage>);
  void PrepareDevice(LiveFrameId, std::uint32_t width, std::uint32_t height, std::span<const mmltk::backend::ml::runtime::AnalysisAnnotationStorage>, LiveMaskStorage masks = {});
- [[nodiscard]] CopySubmission EnqueueDeviceCopy(std::uintptr_t stream, DeviceCopy = nullptr) noexcept;
+ [[nodiscard]] CopySubmission EnqueueDeviceCopy(std::uintptr_t stream, DeviceCopy = nullptr, performance::AnalysisReadbackTotals* = nullptr) noexcept;
  // Publish initialized spans after the compact transfer has physically completed.
  void CompleteDeviceCopy();
  // Failure/Stop may discard a product after the same stream has settled.

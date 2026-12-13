@@ -1,6 +1,7 @@
 module;
 #include "src/acceptance/tests/wayland/performance_workload.h"
 #include "src/backend/media/capture/capture_transport.h"
+#include "src/backend/models/rfdetr/contract/postprocess_selection.h"
 #include "src/common/system/capture_worker_role.h"
 #include <nlohmann/json.hpp>
 export module mmltk.tools.capture_comparison;
@@ -11,6 +12,21 @@ namespace mmltk::tools::capture_rt {
 namespace {
 void observed(bool ok,const std::string& why){if(!ok) throw ToolError(why,2);}
 void matching(bool ok,const std::string& why){if(!ok) throw ToolError(why,3);}
+bool nonempty_string(const json& value) { return value.is_string() && !value.get_ref<const std::string&>().empty(); }
+bool positive_integer(const json& value) { return value.is_number_integer() && value > 0; }
+bool natural(const json& value) { return value.is_number_integer() && value >= 0; }
+bool coordinates(const json& values, unsigned count) {
+ return values.is_array() && values.size()==count && std::ranges::all_of(values,[](const json& v){return natural(v) && v<=UINT32_MAX;});
+}
+bool region(const json& values,const json& extent) {
+ return coordinates(values,4) && positive_integer(values[2]) && positive_integer(values[3]) &&
+        values[0].get<std::uint64_t>() + values[2].get<std::uint64_t>() <= extent[0].get<std::uint64_t>() &&
+        values[1].get<std::uint64_t>() + values[3].get<std::uint64_t>() <= extent[1].get<std::uint64_t>();
+}
+bool digest(const json& value) {
+ return value.is_string() && value.get_ref<const std::string&>().size()==64 &&
+        std::ranges::all_of(value.get_ref<const std::string&>(),[](char c){return (c>='0' && c<='9') || (c>='a' && c<='f');});
+}
 void normalize(const json& changes,const json& before,json& applied) {
  if(changes.is_null()) return;
  observed(changes.is_object(),"capture control provenance unavailable");
@@ -45,6 +61,113 @@ json gpu_policies(const json& measurement) {
  return result;
 }
 }
+export std::string_view selection_role(bool candidate) {
+ using Method=backend::models::rfdetr::PostprocessSelectionMethod;
+ return frameworks::reflection::enum_name(candidate ? Method::Bounded : Method::StableSort);
+}
+// Preserve each independently supported origin and clock quality, including in ordinary historical comparisons.
+export json analyzed_ages(const json& native) {
+ json available=json::object();
+ const auto found=native.find("analysis");
+ const json* joined=nullptr;
+ auto& coverage=available["coverage"];
+ if (found!=native.end() && found->is_object() && found->contains("matched_provider_commits")) {
+  const auto& candidate=found->at("matched_provider_commits");
+  if (candidate.is_object()) {
+   for (auto key:{"overflow","observed_commits","unmatched","ambiguous"})
+    if (candidate.contains(key)) coverage[key]=candidate.at(key);
+   for (auto key:{"provider_frames","incomplete_frames","missing_source","invalid_source"})
+    if (found->contains(key)) coverage[key]=found->at(key);
+   if (candidate.contains("overflow") && candidate.at("overflow")==false) joined=&candidate;
+  }
+ }
+ for (const auto prefix:{"","estimated_"}) {
+  for (const auto suffix:{"arrival_to_analyzed_commit","source_timestamp_to_analyzed_commit"}) {
+   const auto name=std::string(prefix)+suffix;
+   auto& endpoint=available[name];
+   if (!joined || !joined->contains(name)) continue;
+   const auto& sample=joined->at(name);
+   if (!sample.is_object() || !sample.contains("count") || !positive_integer(sample.at("count")) || !sample.contains("p50_ns") || !natural(sample.at("p50_ns"))) continue;
+   endpoint=sample;
+  }
+ }
+ return available;
+}
+// Process-local execution identities prove continuity within their role; the returned fields can be compared between roles.
+export json selection_treatment(const json& native,const json& fixture,const json& browser,unsigned count,bool candidate) try {
+ const auto& a=native.at("analysis");
+ observed(a.is_object(),"attached analysis mapping unavailable");
+ for (auto name:{"provider_frames","session","model_generation","display_session","display_model","capture_session","capture_generation","geometry_session","geometry_generation","installation_generation"})
+  observed(positive_integer(a.at(name)),std::string("unavailable native analysis identity: ")+name);
+ for (auto name:{"mismatched_frames","display_changes","incomplete_frames","readback_failures","missing_source","invalid_source"})
+  observed(natural(a.at(name)),std::string("unavailable native analysis count: ")+name);
+ const auto& marked=browser.at("capture_session");
+ observed(nonempty_string(marked) && std::ranges::all_of(marked.get_ref<const std::string&>(),[](char c){return c>='0' && c<='9';}) &&
+          browser.at("capture_session_changed").is_boolean(),"submitted canvas geometry session unavailable");
+ matching(a.at("mismatched_frames")==0 && a.at("display_changes")==0 && a.at("session")==a.at("display_session") && a.at("model_generation")==a.at("display_model") &&
+          browser.at("capture_session_changed")==false && marked==std::to_string(a.at("geometry_session").get<std::uint64_t>()),"capture, model, drawn geometry or provider changed within the measured role");
+ observed(a.at("incomplete_frames")==0 && a.at("readback_failures")==0,"settled detector, readback or ranking receipts incomplete");
+ const auto& model=fixture.at("admitted_model"); const auto& crops=a.at("crops");
+ const auto& extent=a.at("source_extent"); const auto& expected=fixture.at("ordered_crops");
+ observed(coordinates(extent,2) && positive_integer(extent[0]) && positive_integer(extent[1]) && region(a.at("sampled"),extent) &&
+          coordinates(fixture.at("source_geometry"),2) && region(fixture.at("crop"),extent) && expected.is_array() && crops.is_array(),"analysis geometry evidence unavailable");
+ matching(extent==fixture.at("source_geometry") && a.at("sampled")==fixture.at("crop") && expected.size()==count && crops.size()==count,"applied source extent or crop count differs");
+ for (auto name:{"preset","provider","input_scalar","score_scalar","precision"}) observed(nonempty_string(model.at(name)),std::string("admitted model evidence unavailable: ")+name);
+ for (auto name:{"resolution","queries","classes","selected"}) observed(positive_integer(model.at(name)) && model.at(name)<=UINT32_MAX,std::string("admitted model size unavailable: ")+name);
+ observed(digest(fixture.at("model_sha256")) && digest(model.at("artifact_sha256")) && model.at("masks").is_boolean() && model.at("keypoints").is_boolean(),"admitted model identity or heads unavailable");
+ matching(fixture.at("model_sha256")==model.at("artifact_sha256"),"saved artifact differs from admitted checkpoint");
+ json normalized=json::array();
+ std::set<std::uint64_t> installations;
+ for (unsigned i=0;i<count;++i) {
+  auto crop=crops.at(i);
+  observed(region(crop.at("source"),extent) && region(expected.at(i),extent),"ordered crop rectangle unavailable");
+  for (auto name:{"artifact_sha256","descriptor_sha256","companion_sha256"}) {
+   const bool optional=std::string_view(name)!="artifact_sha256";
+   for (const auto* record:{&model,static_cast<const json*>(&crop)}) {
+    const auto& value=record->at(name);
+    observed(digest(value) || (optional && value.is_null()),std::string("missing or malformed artifact provenance: ")+name);
+   }
+   matching(crop.at(name)==model.at(name),"submitted artifact provenance differs from saved model");
+  }
+  for (auto name:{"provider","input_scalar","score_scalar","precision","operation"})
+   observed(nonempty_string(crop.at(name)),std::string("executed crop fact unavailable: ")+name);
+  for (auto name:{"masks","keypoints","proposals","admitted_masks","admitted_keypoints","measure_detector"})
+   observed(crop.at(name).is_boolean(),std::string("executed crop flag unavailable: ")+name);
+  const auto& shape=crop.at("scores");
+  observed(coordinates(shape,3) && std::ranges::all_of(shape,positive_integer) && positive_integer(crop.at("selected")) && positive_integer(crop.at("ordered")) &&
+           positive_integer(crop.at("input_resolution")) && positive_integer(crop.at("provider_generation")),"physical ranking shape or provider unavailable");
+  for (auto name:{"key_bytes","eager_key_bytes","captured_key_bytes"}) observed(natural(crop.at(name)),"physical ranking storage unavailable");
+  const auto n=shape[1].get<std::uint64_t>()*shape[2].get<std::uint64_t>();
+  matching(crop.at("source")==expected.at(i) && crop.at("measure_detector")==true &&
+           installations.insert(crop.at("provider_generation").get<std::uint64_t>()).second,"ordered geometry, physical provider or detector setting differs");
+  matching(shape[0]==1 && shape[1]==model.at("queries") && shape[2]==model.at("classes") && crop.at("selected")==model.at("selected") &&
+           crop.at("selected")<=n && crop.at("input_resolution")==model.at("resolution") && crop.at("admitted_masks")==model.at("masks") &&
+           crop.at("admitted_keypoints")==model.at("keypoints") && crop.at("proposals")==true && crop.at("masks")==model.at("masks") &&
+           crop.at("keypoints")==model.at("keypoints"),"executed shape, resolution or model heads differ from saved model");
+  for (auto name:{"provider","input_scalar","score_scalar","precision"})
+   matching(crop.at(name)==model.at(name),std::string("admitted and executed model differ: ")+name);
+  observed(crop.at("operation")==selection_role(candidate) && (candidate ? crop.at("ordered")==crop.at("selected") && crop.at("ordered")<n && n<=UINT32_MAX && crop.at("key_bytes")==n*sizeof(std::int64_t) &&
+           (crop.at("captured_key_bytes")==0 ? crop.at("eager_key_bytes")==crop.at("key_bytes") : crop.at("captured_key_bytes")==crop.at("key_bytes")) :
+           crop.at("ordered")==n && crop.at("key_bytes")==0 && crop.at("captured_key_bytes")==0),"requested ranking method did not execute on every crop");
+  for (auto name:{"operation","provider_generation","ordered","key_bytes","eager_key_bytes","captured_key_bytes"}) crop.erase(name);
+  normalized.push_back(std::move(crop));
+ }
+ const auto& joined=a.at("matched_provider_commits");
+ observed(joined.at("overflow")==false && natural(joined.at("unmatched")) && natural(joined.at("ambiguous")) && positive_integer(joined.at("observed_commits")) &&
+          joined.at("ambiguous")==0 && joined.at("unmatched")<joined.at("observed_commits"),"unique matched analyzed commits unavailable");
+ std::uint64_t committed{}, matched{};
+ for (bool estimated : {false,true}) {
+  const auto prefix=std::string(estimated ? "estimated_" : "");
+  const auto arrival=prefix+"arrival_to_analyzed_commit", source=prefix+"source_timestamp_to_analyzed_commit";
+  for (const auto& name:{arrival,source}) observed(a.at(name).at("overflow")==false && natural(a.at(name).at("count")) && natural(joined.at(name).at("count")),"analyzed-commit counts unavailable");
+  const auto& total=native.at(estimated ? "estimated_analyzed_products" : "presented_analyzed_products");
+  observed(natural(total) && total<=UINT32_MAX && total==a.at(arrival).at("count") && a.at(source).at("count")<=total && joined.at(source).at("count")<=joined.at(arrival).at("count") &&
+           joined.at(source).at("count")<=a.at(source).at("count") && joined.at(arrival).at("count")<=total,"analyzed-commit counts disagree");
+  committed+=total.get<std::uint64_t>(); matched+=joined.at(arrival).at("count").get<std::uint64_t>();
+ }
+ observed(committed==joined.at("observed_commits") && matched==committed-joined.at("unmatched").get<std::uint64_t>(),"causal analyzed-commit coverage unavailable");
+ return {{"sampled",a.at("sampled")},{"source_extent",extent},{"crops",normalized}};
+} catch (const json::exception& error) { throw ToolError(std::string("missing or malformed selector evidence: ")+error.what(),2); }
 export void compare_capture_policies(const json& host,const json& original,json& candidate,const json& baseline_gpu,const json& candidate_gpu) {
  observed(original.contains("capture_controls") && candidate.contains("capture_controls"),"camera control inventory unavailable");
  const auto& before=original.at("capture_controls");
@@ -71,8 +194,6 @@ export void compare_capture_policies(const json& host,const json& original,json&
 namespace {
 using backend::media::capture::CaptureTransport;
 using common::system::capture_worker_roles;
-bool nonempty_string(const json& value) { return value.is_string() && !value.get_ref<const std::string&>().empty(); }
-bool positive_integer(const json& value) { return value.is_number_integer() && value > 0; }
 
 void same_configuration(const json& expected,const json& actual,const std::string& reason) {
  if(expected==actual) return;

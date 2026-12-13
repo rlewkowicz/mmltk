@@ -267,6 +267,7 @@ Test options:
    return routes;
   }() + R"MMLTK(. Comparisons use isolated V4L2 as baseline.
   --capture-rt[=NUMA_NODE]   Supervise isolated active camera readiness (--gui or workspace-wayland)
+  --compare-rfdetr-selection=1|3  Compare stable and bounded selection on one or three crops with --compare-runtime ID (same image allowed)
   --compare-runtime ID       Five interleaved packaged performance pairs with the local sha256 baseline (requires headless)
   --gdb                       Run the selected executable through containerized GDB
   --gdb-command <command>     Add an ordered GDB command (repeatable)

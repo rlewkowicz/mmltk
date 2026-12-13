@@ -2,6 +2,11 @@
 #include "src/backend/models/rfdetr/core/inference_lanes.h"
 #include "src/test_support/cuda_test_utils.hpp"
 #include <cuda_runtime_api.h>
+#include <ATen/cuda/CUDAGraph.h>
+#include <ATen/ops/argsort.h>
+#include <c10/cuda/CUDAGuard.h>
+#include "src/backend/models/rfdetr/core/postprocess.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
 #include <array>
 #include <semaphore>
 #include <set>
@@ -23,6 +28,45 @@ struct DelayedForward final {
  }
  ~DelayedForward() { Open(); }
 };
+TEST_CASE("Two captured RF-DETR selectors retain independent replay scratch across lane teardown","[rfdetr][inference][gpu][custody]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ const c10::cuda::CUDAGuard device(0);
+ const std::array streams{c10::cuda::getStreamFromPool(false,0),c10::cuda::getStreamFromPool(false,0)};
+ const auto options=torch::TensorOptions().device(torch::kCUDA).dtype(torch::kFloat32);
+ std::array<at::cuda::CUDAGraph,2> graphs;
+ std::array<torch::Tensor,2> inputs,selected;
+ {
+  rf::PostprocessLane lane(std::make_shared<const rf::ResolvedClassLayout>(rf::unresolved_class_layout(17)),rf::PostprocessSelectionMethod::Bounded);
+  for (unsigned i=0;i<streams.size();++i) {
+   c10::cuda::CUDAStreamGuard stream(streams[i]);
+   inputs[i]=torch::arange(8201,options).reshape({1,8201}).div_(8201);
+   auto warm=lane.Rank(inputs[i],11,nullptr);
+   streams[i].synchronize();
+   mmltk::backend::ml::runtime::AnalysisRankingWork work;
+   graphs[i].capture_begin();
+   selected[i]=lane.Rank(inputs[i],11,&work);
+   graphs[i].capture_end();
+   CHECK(work.operation==mmltk::frameworks::reflection::enum_name(rf::PostprocessSelectionMethod::Bounded));
+   CHECK(work.key_storage_bytes==inputs[i].numel()*sizeof(std::int64_t));
+   CHECK(work.eager_key_bytes==work.key_storage_bytes);
+   CHECK(work.captured_key_bytes==work.key_storage_bytes);
+   CHECK(torch::equal(warm,at::argsort(inputs[i],true,1,true).narrow(1,0,11)));
+  }
+ }
+ REQUIRE(selected[0].data_ptr()!=selected[1].data_ptr());
+ for (unsigned round=0;round<3;++round) {
+  for (unsigned i=0;i<streams.size();++i) {
+   c10::cuda::CUDAStreamGuard stream(streams[i]);
+   inputs[i].fill_(0.5);
+   inputs[i][0][8190+i-round]=1;
+   graphs[i].replay();
+  }
+  for (unsigned i=0;i<streams.size();++i) {
+   c10::cuda::CUDAStreamGuard stream(streams[i]);
+   CHECK(torch::equal(selected[i],at::argsort(inputs[i],true,1,true).narrow(1,0,11)));
+  }
+ }
+}
 TEST_CASE("Inference lanes retain stable distinct streams and bounded ordered slots", "[rfdetr][inference][gpu]") {
  REQUIRE(cudaSetDevice(0) == cudaSuccess);
  for (const std::size_t capacity : {1U, 4U}) {

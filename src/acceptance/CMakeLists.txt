@@ -188,6 +188,7 @@ if(BUILD_RFDETR_NATIVE)
         mmltk::controller::upscale_system
         mmltk::controller::visual_contract
         mmltk::backend::models::rfdetr::core
+        mmltk::backend::models::rfdetr::inference
         mmltk::backend::models::rfdetr::training
         mmltk::backend::models::rfdetr::export
         mmltk::backend::ml::torch_dependencies

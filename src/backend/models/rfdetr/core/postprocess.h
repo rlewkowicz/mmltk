@@ -11,10 +11,12 @@
 #include <array>
 #include <cuda_runtime_api.h>
 #include "src/backend/models/rfdetr/contract/prediction_limits.h"
+#include "src/backend/models/rfdetr/contract/postprocess_selection.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"
 #include "src/backend/models/rfdetr/core/keypoint_layout.h"
 #include "src/backend/models/rfdetr/core/detection_types.h"
 #include <torch/types.h>
+namespace mmltk::backend::ml::runtime { struct AnalysisRankingWork; }
 namespace mmltk::backend::models::rfdetr {
 // Coordinate clipping is independent of corner ordering. Bounds are image content in canvas pixels.
 // Packet precision P = L L^T transforms with the inverse coordinate Jacobian.
@@ -38,7 +40,10 @@ private:
 }  // namespace detail
 class PostprocessLane final {
 public:
- explicit PostprocessLane(std::shared_ptr<const ResolvedClassLayout> layout) : layout_(std::move(layout)) { layout_->require_execution(); }
+ explicit PostprocessLane(std::shared_ptr<const ResolvedClassLayout> layout, std::optional<PostprocessSelectionMethod> method = {})
+     : layout_(std::move(layout)), method_(method) { layout_->require_execution(); }
+ [[nodiscard]] torch::Tensor Rank(const torch::Tensor& probabilities, std::int64_t k, ml::runtime::AnalysisRankingWork* observation);
+ [[nodiscard]] std::size_t RetainedRankingBytes() const { return keys_.defined() ? keys_.storage().nbytes() : 0; }
  void Prepare(const torch::Device& device);
  [[nodiscard]] torch::Tensor ValidateLogits(const torch::Tensor& logits) const;
  [[nodiscard]] torch::Tensor References(const torch::Tensor& physical_indices) const;
@@ -52,6 +57,9 @@ public:
 
 private:
  std::shared_ptr<const ResolvedClassLayout> layout_;
+ std::optional<PostprocessSelectionMethod> method_;
+ torch::Tensor keys_;
+ cudaStream_t key_stream_{};
  torch::Tensor references_;
  torch::Tensor keypoint_mask_;
  std::vector<std::uint16_t> keypoint_counts_;
@@ -74,7 +82,8 @@ struct PostprocessedSelection {
  torch::Tensor proposals{};
 };
 PostprocessedSelection select_output_batch_fixed_size(
- const OutputTensors&, int64_t height, int64_t width, int64_t count, bool require_masks = false, PostprocessLane* lane = nullptr, bool retain_proposals = false);
+ const OutputTensors&, int64_t height, int64_t width, int64_t count, bool require_masks = false, PostprocessLane* lane = nullptr, bool retain_proposals = false,
+ ml::runtime::AnalysisRankingWork* observation = nullptr);
 // Complete concurrently live scratch: gathered logits, expanded logits, device
 // bools, and host bools. Dense preview storage and encoded records are separate.
 struct SelectedMaskCapacity final {

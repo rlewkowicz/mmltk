@@ -10,6 +10,8 @@
 #include "src/backend/ml/runtime/backend_factory.h"
 #include "src/backend/models/rfdetr/contract/model_config.h"
 #include "src/backend/models/rfdetr/contract/precision.h"
+#include "src/backend/models/rfdetr/contract/postprocess_selection.h"
+#include <optional>
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 namespace mmltk::backend::models::rfdetr {
 class ClassArtifactAdmission;
@@ -22,6 +24,7 @@ struct NativeInferenceOptions {
  std::size_t batch_size;
  CompilationMode compilation_mode;
  ComputePrecision precision;
+ std::optional<PostprocessSelectionMethod> selection_method{};
 };
 // Install the lane in its stream owner before loading weights or cloning device state.
 class NativeInferenceLane final {

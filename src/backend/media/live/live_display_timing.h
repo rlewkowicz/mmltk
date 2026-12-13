@@ -21,7 +21,7 @@ public:
 private:
  struct Commit {
   Product product{};
-  std::uint64_t generation{};
+  std::uint64_t generation{}, detector_end{};
   bool pending_model_proof{};
  };
  struct Screen {

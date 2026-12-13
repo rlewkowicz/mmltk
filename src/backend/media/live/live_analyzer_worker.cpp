@@ -1,6 +1,7 @@
 #include "detail/live_analyzer_worker.h"
 #include "detail/live_performance.h"
 #include "live_sample_collector.h"
+#include "live_measurement.h"
 #include "detail/live_decision_worker.h"
 #include "src/backend/ml/runtime/analysis_provider.h"
 #include "src/backend/ml/runtime/backend_factory.h"
@@ -92,6 +93,8 @@ struct AnalysisStorage {
 };
 struct AnalysisLane {
  std::vector<std::shared_ptr<runtime::AnalysisProvider>> providers;
+ std::array<std::uint64_t,runtime::kMaximumAnalysisRegions> observed_generations{};
+ std::uint64_t observed_installations{};
  std::vector<cudaStream_t> streams;
  DeviceFrameLease input;
  std::shared_ptr<AnalysisStorage> output;
@@ -130,6 +133,44 @@ struct AnalysisTiming {
   });
  }
 };
+void observe_treatment(performance::AnalysisMeasurement::Window& window,const DeviceFrameView& input, const AnalysisLane& lane,
+                       std::uint64_t generation,std::uint64_t installed,bool detector,std::uint64_t detector_end,std::uint64_t settled) noexcept {
+ performance::AnalysisMeasurement::Treatment treatment{
+  .capture=input.capture_identity,.session=input.arrival.session,.model=generation,.installation=installed,.geometry=input.capture.identity,
+  .extent=input.capture.source_extent,.sampled=input.capture.sampled,.count=static_cast<std::uint32_t>(lane.output->output.size())};
+ bool complete = detector_end && treatment.count==input.capture.crop_regions.size() && treatment.count<=treatment.crops.size();
+ for (std::size_t i=0;i<std::min<std::size_t>(treatment.count,treatment.crops.size());++i) {
+  auto& crop=treatment.crops[i];
+  const auto& annotation=lane.output->output[i];
+  const auto& local=annotation.source_region;
+  crop.source={treatment.sampled.x+local.x,treatment.sampled.y+local.y,local.width,local.height};
+  crop.measure_detector=detector;
+  crop.provider_generation=lane.observed_generations[i];
+  complete &= crop.source.fits_within(treatment.extent) && i<input.capture.crop_regions.size() && crop.source==input.capture.crop_regions[i];
+  const auto artifact=lane.providers[i]->catalog().artifact;
+  if (artifact && artifact->file) {
+   crop.file=artifact->file->sha256; crop.file_present=true;
+   if (artifact->descriptor) {crop.descriptor=*artifact->descriptor;crop.descriptor_present=true;}
+   if (artifact->companion) {crop.companion=*artifact->companion;crop.companion_present=true;}
+  } else complete=false;
+  if (!annotation.ranking) {complete=false;continue;}
+  const auto& work=*annotation.ranking;
+  const auto copy_name=[](std::string_view name, auto& target) {
+   if (name.empty() || name.size()>=target.size()) return false;
+   std::ranges::copy(name,target.begin()); return true;
+  };
+  complete &= copy_name(work.operation,crop.operation) && copy_name(work.provider,crop.provider) &&
+              copy_name(work.input_scalar,crop.input_scalar) && copy_name(work.score_scalar,crop.score_scalar) && work.scores.rank==3 && work.input_resolution;
+  if (!work.precision.empty()) complete &= copy_name(work.precision,crop.precision);
+  crop.admitted_masks=work.admitted_masks;crop.admitted_keypoints=work.admitted_keypoints;
+  crop.eager_key_bytes=work.eager_key_bytes;crop.captured_key_bytes=work.captured_key_bytes;
+  crop.input_resolution=work.input_resolution;
+  std::copy_n(work.scores.extents,3,crop.scores.begin());
+  crop.selected=work.selected_per_row; crop.ordered=work.ordered_per_row; crop.key_bytes=work.key_storage_bytes;
+  crop.masks=work.masks;crop.keypoints=work.keypoints;crop.proposals=work.proposals;
+ }
+ window.observe(treatment,input.arrival,detector_end,settled,complete);
+}
 struct AnalysisFailure {
  bool capacity{};
  cudaError_t physical = cudaSuccess;
@@ -169,11 +210,22 @@ public:
  }
  void Copy(const std::shared_ptr<LiveDetectionCompletion>& source, const std::shared_ptr<LiveCandidateProduct>& raw) {
   const auto& h = transfer_->storage.handles();
-  auto [submitted, attempted] = raw->EnqueueDeviceCopy(reinterpret_cast<std::uintptr_t>(h.stream));
+  auto* window=performance::LiveMeasurement::active();
+  auto* observation=performance::AnalysisMeasurement::at(window);
+  const auto start=observation ? common::system::steady_clock_now_ns() : 0;
+  auto [submitted, attempted] = raw->EnqueueDeviceCopy(reinterpret_cast<std::uintptr_t>(h.stream),nullptr,observation ? &observation->readback : nullptr);
+  const auto enqueued=observation ? common::system::steady_clock_now_ns() : 0;
+  if (observation && enqueued>=start && enqueued<window->end_ns) observation->durations[performance::AnalysisDuration::readback_submission].add(enqueued-start);
   if (attempted || submitted != cudaSuccess) {
    if (submitted == cudaSuccess) submitted = cudaEventRecord(h.event, h.stream);
    if (gpu::cuda_shared_failure(submitted)) release_->record(submitted);
    const auto settled = submitted == cudaSuccess ? cudaEventSynchronize(h.event) : cudaStreamSynchronize(h.stream);
+   if (observation) {
+    const auto finished=common::system::steady_clock_now_ns();
+    if (settled!=cudaSuccess || submitted!=cudaSuccess) ++observation->readback_failures;
+    if (settled==cudaSuccess && finished>=start && finished<window->end_ns)
+     observation->durations[performance::AnalysisDuration::readback_physical_settlement].add(finished-start);
+   }
    if (settled != cudaSuccess) {
     transfer_->source = source;
     transfer_->destination = raw;
@@ -710,6 +762,8 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     if (cancelled.stop_requested()) throw std::runtime_error("Live model installation cancelled");
     auto provider = installed_factory({reinterpret_cast<std::uintptr_t>(lane->streams[lane->providers.size()]), true}, cancelled);
     if (!provider) throw std::runtime_error("Live analysis provider construction failed");
+    if (performance::AnalysisMeasurement::configured())
+     lane->observed_generations.at(lane->providers.size())=++lane->observed_installations;
     lane->providers.push_back(std::move(provider));
     gpu::ensure_cuda_ok(static_cast<cudaError_t>(lane->providers.back()->physical_status()), "prepare Live crop engine");
    }
@@ -827,6 +881,9 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
       log.trace(
        R"({{"event":"live.analysis.started","session":{},"frame":{},"generation":{},"installation":{},"started_ns":{}}})", input.frame.session, input.frame.sequence, generation, installed, started);
      });
+    auto* base=performance::LiveMeasurement::configured();
+    auto* sample_window=base ? base->at(started) : nullptr;
+    if (performance::AnalysisMeasurement::at(sample_window)) for (auto& annotation : output) annotation.ranking.emplace();
     // Submit every crop on its own retained stream before observing any completion.
     // The source lease and all outputs remain owned by this frame until every lane settles.
     submissions.clear();
@@ -855,6 +912,8 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     }
     if (physical != runtime::kRuntimeSuccess || (!released && terminal == runtime::AnalysisTerminal::Completed)) terminal = runtime::AnalysisTerminal::ExecutionFailure;
     const auto ended = common::system::steady_clock_now_ns();
+    if (auto* ended_window=base ? base->at(ended) : nullptr; ended_window && ended_window==sample_window)
+     if (auto* analysis=performance::AnalysisMeasurement::at(ended_window)) observe_treatment(*analysis,input,*lane,generation,installed,request.measure_detector,terminal==runtime::AnalysisTerminal::Completed && measured ? detector.end_ns : 0,ended);
     const AnalysisTiming timing{installed, started, ended};
     if (terminal == runtime::AnalysisTerminal::Completed) {
      for (auto& annotation : output) annotation.count.SetKnown(annotation.count.value(), annotation.value_capacity);

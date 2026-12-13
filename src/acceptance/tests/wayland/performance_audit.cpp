@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <sstream>
 #include <set>
+#include <tuple>
 #include <vector>
 #include <limits>
 #include <string>
@@ -255,7 +256,11 @@ nlohmann::json PerformanceAudit::source_extent(std::string_view label, bool scre
 }
 nlohmann::json PerformanceAudit::observed_crop(const nlohmann::json& editor) {
  const auto& extent = editor.at("source_extent"), &image = editor.at("image_bounds"), &selection = editor.at("selection_bounds");
- if (extent.size() != 2 || image.size() != 4 || selection.size() != 4 || editor.at("regions") != nlohmann::json::array({"live.crop.select.0"})) return nullptr;
+ if (extent.size() != 2 || image.size() != 4 || selection.size() != 4) return nullptr;
+ const auto& regions=editor.at("regions");
+ const auto ordinal=editor.value("selected_region",0u);
+ if (!regions.is_array() || ordinal>=regions.size() || (!editor.contains("selected_region") && regions.size()!=1)) return nullptr;
+ for (std::size_t i=0;i<regions.size();++i) if (regions[i]!="live.crop.select."+std::to_string(i)) return nullptr;
  std::array<std::int64_t, 4> crop{};
  const auto& fields = editor.at("fields");
  for (unsigned axis = 0; axis < 2; ++axis) {
@@ -919,13 +924,14 @@ PerformanceAudit::PerformanceAudit(const std::filesystem::path& path) : shared_(
    const auto* camera=std::getenv("MMLTK_LIVE_CAMERA_PATH");
    if(camera && *camera) selected_camera_=v4l2_camera_mode(camera);
   }
+  analysis_=create_measurement<backend::media::live::performance::AnalysisMeasurement>(path.string()+".analysis");
   capture_=create_measurement<backend::media::live::performance::CaptureNotificationMeasurement>(path.string()+".capture");
   if (const char* camera=std::getenv("MMLTK_LIVE_CAMERA_PATH"); !camera || !*camera)
    screen_pack_=create_measurement<backend::media::live::performance::ScreenPackMeasurement>(path.string()+".screen");
   usb_=create_measurement<backend::media::live::performance::UsbCaptureMeasurement>(path.string()+".usb");
- } catch (...) { if(screen_pack_) ::munmap(screen_pack_,sizeof(*screen_pack_)); if(capture_) ::munmap(capture_,sizeof(*capture_)); ::munmap(shared_,sizeof(Measurement)); throw; }
+ } catch (...) { if(analysis_) ::munmap(analysis_,sizeof(*analysis_)); if(screen_pack_) ::munmap(screen_pack_,sizeof(*screen_pack_)); if(capture_) ::munmap(capture_,sizeof(*capture_)); ::munmap(shared_,sizeof(Measurement)); throw; }
 }
-PerformanceAudit::~PerformanceAudit() { if(screen_pack_) ::munmap(screen_pack_,sizeof(*screen_pack_)); ::munmap(usb_,sizeof(*usb_)); ::munmap(capture_,sizeof(*capture_)); ::munmap(shared_, sizeof(Measurement)); }
+PerformanceAudit::~PerformanceAudit() { ::munmap(analysis_,sizeof(*analysis_)); if(screen_pack_) ::munmap(screen_pack_,sizeof(*screen_pack_)); ::munmap(usb_,sizeof(*usb_)); ::munmap(capture_,sizeof(*capture_)); ::munmap(shared_, sizeof(Measurement)); }
 void PerformanceAudit::arm_control_delay(std::uint64_t begin_ns,std::uint64_t end_ns) {
  if(!usb_) throw std::runtime_error("USB control-delay fixture storage unavailable");
  arm(WorkloadStage::WithheldControl,begin_ns,end_ns);
@@ -1003,6 +1009,73 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
    summary["overflow"] = false;
    return summary;
   };
+  if (windows_[i].stage==WorkloadStage::Analysis) {
+   auto& evidence=probe["analysis"];
+   if (analysis_ && analysis_->attached.load(std::memory_order_acquire)) {
+    const auto& a=analysis_->windows[i]; const auto& t=a.treatment;
+    const auto rect=[](const auto& r){return nlohmann::json::array({r.x,r.y,r.width,r.height});};
+    evidence={{"provider_frames",a.provider_frames},{"incomplete_frames",a.incomplete_frames},{"mismatched_frames",a.mismatched_frames},
+              {"capture_session",t.capture.session},{"capture_generation",t.capture.generation},{"geometry_session",t.geometry.session},{"geometry_generation",t.geometry.generation},
+              {"session",t.session},{"model_generation",t.model},{"installation_generation",t.installation},
+              {"display_session",a.display_session},{"display_model",a.display_model},{"display_changes",a.display_changes},
+              {"missing_source",a.missing_source},{"invalid_source",a.invalid_source},{"readback_failures",a.readback_failures},
+              {"source_extent",{t.extent.width,t.extent.height}},{"sampled",rect(t.sampled)},{"crops",nlohmann::json::array()}};
+    const auto text=[](const auto& field){return std::string(field.begin(),std::ranges::find(field,'\0'));};
+    for (const auto& c : std::span(t.crops).first(std::min<std::size_t>(t.count,t.crops.size()))) {
+     auto digest=[](bool present,const auto& hash){return present ? nlohmann::json(common::io::sha256_hex(hash)) : nlohmann::json(nullptr);};
+     evidence["crops"].push_back({{"source",rect(c.source)},{"operation",text(c.operation)},{"provider",text(c.provider)},{"provider_generation",c.provider_generation},{"scores",c.scores},{"input_resolution",c.input_resolution},{"input_scalar",text(c.input_scalar)},{"score_scalar",text(c.score_scalar)},
+      {"precision",c.precision.front() ? nlohmann::json(text(c.precision)) : nlohmann::json(nullptr)},{"admitted_masks",c.admitted_masks},{"admitted_keypoints",c.admitted_keypoints},
+      {"selected",c.selected},{"ordered",c.ordered},
+      {"key_bytes",c.key_bytes},{"eager_key_bytes",c.eager_key_bytes},{"captured_key_bytes",c.captured_key_bytes},{"masks",c.masks},{"keypoints",c.keypoints},{"proposals",c.proposals},{"measure_detector",c.measure_detector},
+      {"artifact_sha256",digest(c.file_present,c.file)},{"descriptor_sha256",digest(c.descriptor_present,c.descriptor)},{"companion_sha256",digest(c.companion_present,c.companion)}});
+    }
+    a.durations.for_each([&](auto metric,const auto& sample) {
+     using D=backend::media::live::performance::AnalysisDuration;
+     evidence[metric.name]=distribution(sample,metric.value==D::source_timestamp_to_analyzed_commit || metric.value==D::estimated_source_timestamp_to_analyzed_commit ? period : 0);
+    });
+    auto& matched=evidence["matched_provider_commits"];
+    matched={{"overflow",a.provider_frames>a.providers.size() || a.commit_count>a.commits.size()},{"observed_commits",a.commit_count},{"unmatched",0},{"ambiguous",0}};
+    if (matched.at("overflow")==false) {
+     const auto key=[](const auto& frame) {
+      return std::tuple{frame.arrival.session,frame.arrival.ordinal,frame.arrival.monotonic_ns,frame.model,frame.detector_end};
+     };
+     std::map<decltype(key(a.providers.front().frame)),std::uint64_t> providers;
+     for (const auto& provider:std::span(a.providers).first(a.provider_frames)) {
+      const auto& frame=provider.frame;
+      if (!frame.arrival.session || !frame.arrival.ordinal || !frame.arrival.monotonic_ns || !frame.model ||
+          frame.detector_end<frame.arrival.monotonic_ns || provider.settled<frame.detector_end) continue;
+      const auto [it,inserted]=providers.emplace(key(frame),provider.settled);
+      if (!inserted) it->second=0; // Two indistinguishable forwards cannot identify a commit's producer.
+     }
+     namespace perf=backend::media::live::performance;
+     using D=perf::AnalysisDuration;
+     perf::MetricValues<D,std::vector<std::uint64_t>> values;
+     unsigned unmatched{}, ambiguous{};
+     for (const auto& c:std::span(a.commits).first(a.commit_count)) {
+      const auto provider=providers.find(key(c.frame));
+      if (provider==providers.end() || provider->second>c.product || c.product>c.stamp) {++unmatched;continue;}
+      if (!provider->second) {++ambiguous;continue;}
+      values[c.estimated ? D::estimated_arrival_to_analyzed_commit : D::arrival_to_analyzed_commit].push_back(c.stamp-c.frame.arrival.monotonic_ns);
+      if (c.produced && c.produced<=c.product)
+       values[c.estimated ? D::estimated_source_timestamp_to_analyzed_commit : D::source_timestamp_to_analyzed_commit].push_back(c.stamp-c.produced);
+     }
+     values.for_each([&](auto name,const auto&) {
+      if (name.value==D::readback_submission || name.value==D::readback_physical_settlement) return;
+      const bool source=name.value==D::source_timestamp_to_analyzed_commit || name.value==D::estimated_source_timestamp_to_analyzed_commit;
+      matched[name.name]=duration_summary_ns(values[name.value],source ? period : 0);
+     });
+     matched["unmatched"]=unmatched;
+     matched["ambiguous"]=ambiguous;
+    }
+    using Readback=backend::media::live::performance::AnalysisReadbackTotals;
+    template for (constexpr auto m : Readback::members) {
+     constexpr auto slot=Readback::slot(m);
+     const auto& attempted=a.readback.attempted[slot]; const auto& sent=a.readback.submitted[slot];
+     evidence["readback_planes"][std::meta::identifier_of(m)]={{"calls",attempted.count.load()},{"attempted_bytes",attempted.bytes.load()},
+                                                              {"submitted",sent.count.load()},{"submitted_bytes",sent.bytes.load()},{"cpu_submission_ns",a.readback.submit_ns[slot].load()}};
+    }
+   }
+  }
   if (screen_pack_) {
    const auto& sample = screen_pack_->windows[i];
    auto& pack = probe["screen_pack"];
@@ -1062,7 +1135,7 @@ nlohmann::json PerformanceAudit::report(std::uint64_t period) const {
    if (screen_pack_ && (metric.value == screen_shm_h2d || metric.value == screen_dma_d2d))
     observation["mean_active_bytes_per_copy"] = count ? nlohmann::json(double(bytes) / double(count)) : nlohmann::json(nullptr);
   });
-  row["display_evidence"] = display_evidence(probe, row.at("browser").at("product").at("display_clock"),direct_requested() || std::getenv("MMLTK_COMPARE_USB"));
+  row["display_evidence"] = display_evidence(probe, row.at("browser").at("product").at("display_clock"),direct_requested() || std::getenv("MMLTK_COMPARE_USB") || std::getenv("MMLTK_WAYLAND_SELECTION_CROPS"));
  }
  return result;
 }

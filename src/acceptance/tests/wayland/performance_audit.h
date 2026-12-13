@@ -27,6 +27,7 @@ struct WorkloadIssue {
 class PerformanceAudit final {
  using Measurement = backend::media::live::performance::LiveMeasurement;
  Measurement* shared_{};
+ backend::media::live::performance::AnalysisMeasurement* analysis_{};
  backend::media::live::performance::CaptureNotificationMeasurement* capture_{};
  backend::media::live::performance::UsbCaptureMeasurement* usb_{};
  backend::media::live::performance::ScreenPackMeasurement* screen_pack_{};

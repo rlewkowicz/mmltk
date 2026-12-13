@@ -659,7 +659,13 @@ TEST_CASE("Live semantic capacity is reusable and failed growth preserves receiv
    auto annotation = source.Annotation(pending);
    AnalysisAllocationProbe::copied_bytes = 0;
    product.PrepareDevice({3, 1}, 4, 4, std::span{&annotation, 1}, LiveAnalysisFixture::HostMasks(source.count));
-   const auto submission = product.EnqueueDeviceCopy(1, &AnalysisAllocationProbe::Copy);
+   performance::AnalysisReadbackTotals observation;
+   const auto submission = product.EnqueueDeviceCopy(1, &AnalysisAllocationProbe::Copy,&observation);
+   std::uint64_t observed_bytes=0;
+   for (const auto& plane:observation.submitted) observed_bytes+=plane.bytes.load();
+   CHECK(observed_bytes==AnalysisAllocationProbe::copied_bytes);
+   constexpr auto count_slot=performance::AnalysisReadbackTotals::slot(^^mmltk::backend::ml::runtime::AnalysisAnnotationStorage::count);
+   CHECK(observation.submitted[count_slot].count.load()==static_cast<unsigned>(pending));
    REQUIRE(submission.status == cudaSuccess);
    CHECK(submission.attempted == (pending || *source.count != 0));
    product.CompleteDeviceCopy();
@@ -778,7 +784,13 @@ TEST_CASE("Live partial semantic submission remains unpublished until its owner 
  const auto missing_stream = product.EnqueueDeviceCopy(0, &AnalysisCopyFailure::Copy);
  CHECK(missing_stream.status == cudaErrorInvalidValue);
  CHECK_FALSE(missing_stream.attempted);
- const auto failed = product.EnqueueDeviceCopy(1, &AnalysisCopyFailure::Copy);
+ performance::AnalysisReadbackTotals observation;
+ const auto failed = product.EnqueueDeviceCopy(1, &AnalysisCopyFailure::Copy,&observation);
+ std::size_t attempted{},submitted{};
+ for (const auto& plane:observation.attempted) attempted+=plane.count.load();
+ for (const auto& plane:observation.submitted) submitted+=plane.count.load();
+ CHECK(attempted==3);
+ CHECK(submitted==2);
  CHECK(failed.status == cudaErrorLaunchFailure);
  CHECK(failed.attempted);
  CHECK(AnalysisCopyFailure::copies == 3);
@@ -1186,6 +1198,29 @@ TEST_CASE("TTD samples consecutive source arrivals and whole concurrent detector
  tracker.available({5, 1, 14 * ms});
  CHECK_FALSE(tracker.snapshot().timing.between.latest_ms.has_value());
  CHECK_FALSE(tracker.snapshot().timing.detector.latest_ms.has_value());
+}
+TEST_CASE("Settled RF-DETR treatment preserves transient changes and confirmed or estimated analyzed ages","[live][telemetry]") {
+ using Analysis=performance::AnalysisMeasurement;
+ using D=performance::AnalysisDuration;
+ Analysis::Window w{};
+ Analysis::Treatment t{.model=8,.installation=6,.count=1};
+ w.observe(t,{4,1,10},14,15,true);
+ auto changed=t;
+ changed.crops[0].source.x=2;
+ w.observe(changed,{4,2,15},20,21,true); w.observe(t,{4,3,20},0,29,false);
+ CHECK(w.provider_frames==3);
+ CHECK(w.mismatched_frames==1);
+ CHECK(w.incomplete_frames==1);
+ w.presented({{4,1,10},8,14},5,20,29,false);
+ w.presented({{4,2,15},8,20},0,25,32,true);
+ w.presented({{4,3,20},9,25},36,35,41,false);
+ CHECK(w.durations[D::arrival_to_analyzed_commit].count==2);
+ CHECK(w.durations[D::source_timestamp_to_analyzed_commit].ns[0]==24);
+ CHECK(w.durations[D::estimated_arrival_to_analyzed_commit].ns[0]==17);
+ CHECK(w.durations[D::estimated_source_timestamp_to_analyzed_commit].count==0);
+ CHECK(w.missing_source==1);
+ CHECK(w.invalid_source==1);
+ CHECK(w.display_changes==1);
 }
 TEST_CASE("TTD backlog follows confirmed source identity through holds, drops, catch-up and replacement", "[live][telemetry]") {
  constexpr auto ms = 1'000'000ULL;

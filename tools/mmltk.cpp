@@ -303,6 +303,7 @@ class Wrapper {
  std::string container_cache, container_stage, sccache_basedirs;
  std::string tools_image;
  std::string comparison_runtime;
+ unsigned selection_crops{};
  std::string image_name, validation_image, build_image, toolchain_image, gcc_image, payload_image, runtime_base, ubuntu_image, ort_image, dependencies_image, analysis_image;
  std::string base_name, container_name, release_container, package_container, gui_container, test_build_container, test_run_container, tidy_container, cleanup_container, builder;
  std::string donor, cpu_list, mode = "initializing", wrapper_start;
@@ -2980,7 +2981,7 @@ class Wrapper {
   comparison["baseline_id"]=baseline_id;
   comparison["candidate_id"]=candidate_id;
   if (baseline_id.empty() || candidate_id.empty()) return stop(Outcome::unavailable,"requested immutable runtime is unavailable");
-  if (baseline_id != comparison_runtime || (!capture_rt && candidate_id == baseline_id)) return stop(Outcome::ineligible,"two distinct immutable packages are required");
+  if (baseline_id != comparison_runtime || (!capture_rt && !selection_crops && candidate_id == baseline_id)) return stop(Outcome::ineligible,"two distinct immutable packages are required");
   const std::array ids{baseline_id,candidate_id};
   std::array<std::string, 2> validations;
   for (unsigned variant = 0; variant < 2; ++variant) {
@@ -3005,6 +3006,10 @@ class Wrapper {
     comparison["current_run"]={{"pair",pair+1},{"role",variant ? "candidate":"baseline"},{"raw_file",file},{"runtime_id",ids[variant]},{"validation_id",validations[variant]}};
     write();
     const auto previous = test_environment.size();
+    if (selection_crops) {
+     test_environment.push_back("MMLTK_WAYLAND_SELECTION_CROPS="+std::to_string(selection_crops));
+     test_environment.push_back("MMLTK_RFDETR_SELECTION_METHOD="+std::string(support::capture_rt::selection_role(variant!=0)));
+    }
     test_environment.push_back("MMLTK_WAYLAND_PERFORMANCE_RESULT=" + mounted + "/" + file);
     if (const auto path = test_environment_value("MMLTK_LIVE_CAMERA_PATH"); path && !path->empty()) {
      const int status = usb_diagnostic({"--video","--device",*path});
@@ -3180,6 +3185,10 @@ class Wrapper {
     }
     if (*measured_stage == wayland::WorkloadStage::Analysis) {
      const auto& native=b.at("native");
+     const auto left_age=support::capture_rt::analyzed_ages(a.at("native"));
+     const auto right_age=support::capture_rt::analyzed_ages(native);
+     change[stage]["matched_analyzed_ages"]={{"baseline",left_age},{"candidate",right_age}};
+     comparison["current_run"]["matched_analyzed_ages"]=change[stage]["matched_analyzed_ages"];
      if (!native.is_object()) return stop(Outcome::failed,"no candidate observation in the active window");
      if(capture_usb) {
       const auto& prior=a.at("native");
@@ -3206,8 +3215,12 @@ class Wrapper {
       else for(auto field:{"count","p95_ns","p99_ns","maximum_observed_ns","deadline_misses"})
        paired(std::string("dequeue_to_acquisition/")+field,prior.at(field),current.at(field));
      }
+     const auto source_unavailable=[&](const support::json& probe) {
+      return selection_crops && probe.is_object() && probe.value("unavailable_source_timestamps",0ULL)>0 &&
+             probe.at("invalid_source_clocks")==0 && probe.at("source_timestamp_to_gpu").at("count")==0;
+     };
      for (const auto metric : {"source_timestamp_to_gpu","physical_detector_span","complete_provider_wall"}) {
-      if(capture_usb && std::string_view(metric)=="source_timestamp_to_gpu") continue;
+      if((capture_usb || source_unavailable(native)) && std::string_view(metric)=="source_timestamp_to_gpu") continue;
       const auto& sample=native.at(metric);
       if (!sample.at("count").get<unsigned>()) return stop(Outcome::unavailable,std::string("empty active native endpoint: ")+metric);
       if (sample.at("overflow").get<bool>()) return stop(Outcome::failed,std::string("active sample capacity exceeded: ")+metric);
@@ -3232,10 +3245,31 @@ class Wrapper {
       if (proof.at("clock") != pa.at("display_clock") || proof.at("observed") != true)
        return stop(Outcome::unavailable,role+" lacks first-visible-source timing and analyzed feedback at the active interval's clock quality");
      }
+     if (selection_crops) {
+      try {
+       const auto left=support::capture_rt::selection_treatment(a.at("native"),baseline,a.at("browser"),selection_crops,false);
+       const auto right=support::capture_rt::selection_treatment(native,candidate,b.at("browser"),selection_crops,true);
+       if (left!=right || (pair && comparison.at("selection_reference")!=left)) return stop(Outcome::ineligible,"physical RF-DETR provider treatments differ");
+       comparison["selection_reference"]=left;
+       const auto& before=a.at("native").at("analysis"); const auto& after=native.at("analysis");
+       change[stage]["executed_selection"]={{"baseline",before},{"candidate",after}};
+       const std::string clock=pa.at("display_clock")=="estimated" ? "estimated_" : "";
+       const auto arrival=clock+"arrival_to_analyzed_commit";
+       if (left_age.at(arrival).is_null() || right_age.at(arrival).is_null()) return stop(Outcome::unavailable,"matched analyzed arrival age unavailable at actual display clock quality");
+       for (const auto suffix:{"arrival_to_analyzed_commit","source_timestamp_to_analyzed_commit"}) {
+        const auto metric=clock+suffix;
+        for (const auto* key:{"p50_ns","p95_ns","p99_ns","maximum_observed_ns"}) {
+         const auto& l=left_age.at(metric);const auto& r=right_age.at(metric);
+         if (l.contains(key) && r.contains(key)) paired(metric+"/"+key,l.at(key),r.at(key));
+        }
+       }
+      } catch(const support::ToolError& error) {return stop(static_cast<Outcome>(error.status),error.what());}
+     }
      for (const auto* product : {&pa,&pb}) {
       if (product->at("last_frame_window").is_null()) return stop(Outcome::failed,"active timing card has no rolling window descriptor");
       for (const auto& [key,value] : product->at("values").items()) {
-       if(capture_usb && (key=="capture_to_gpu_rolling_ms" || key=="source_to_product_rolling_ms")) continue;
+       if ((capture_usb || (value.is_null() && source_unavailable(product==&pa ? a.at("native") : native))) &&
+           (key=="capture_to_gpu_rolling_ms" || key=="source_to_product_rolling_ms")) continue;
        if (!value.is_number()) return stop(Outcome::unavailable,"active packaged product metric unavailable: "+key);
        if (value.get<double>()<0 || (key.ends_with("_fps") && value.get<double>()<=0)) return stop(Outcome::failed,"invalid active packaged product metric: "+key);
       }
@@ -3299,6 +3333,7 @@ class Wrapper {
    comparison["usb_route_qualification_eligible"]=same_usb_images;
    comparison["usb_comparison_scope"]=same_usb_images?"same-package transport treatment":"transport and package differences";
   }
+  if (selection_crops) comparison["selection_scope"]=baseline_id==candidate_id ? "same-package stable and bounded selection" : "selection and package differences";
   comparison.erase("current_run");
   comparison["status"] = "complete";
   write();
@@ -3736,6 +3771,11 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
     debugger = true;
     continue;
    }
+   if (argument.starts_with("--compare-rfdetr-selection")) {
+    require(!selection_crops && (argument=="--compare-rfdetr-selection=1" || argument=="--compare-rfdetr-selection=3"),"use --compare-rfdetr-selection=1|3 once");
+    selection_crops=argument.back()-'0';
+    continue;
+   }
    if (argument == "--compare-runtime") {
     require(i + 1 < arguments.size(), "--compare-runtime requires sha256:IMAGE_ID");
     comparison_runtime = arguments[++i];
@@ -3782,6 +3822,12 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
     test_args.push_back(argument);
   }
   require(test_config == "release" || test_config == "dev", "--config must be release or dev");
+  if (selection_crops) {
+   require(suite=="workspace-wayland" && headless && !comparison_runtime.empty() && !debugger && test_args.empty() && test_executable.empty() && !capture_rt,
+           "--compare-rfdetr-selection requires workspace-wayland --headless-compositor --compare-runtime ID alone");
+   for (const auto* reserved:{"MMLTK_RFDETR_SELECTION_METHOD","MMLTK_WAYLAND_SELECTION_CROPS","MMLTK_WAYLAND_PERFORMANCE_RESULT"})
+    require(!test_environment_value(reserved).has_value(),std::string("selector comparison owns --env ")+reserved);
+  }
   if (suite == "tsan") jobs = std::min(jobs, 8L);
  }
  void parse() {

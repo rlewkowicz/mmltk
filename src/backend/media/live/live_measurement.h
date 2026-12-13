@@ -1,7 +1,12 @@
 #pragma once
 #include "src/backend/media/capture/capture_types.h"
 #include "src/backend/media/capture/status.h"
+#include "src/backend/ml/runtime/analysis_storage.h"
+#include "src/backend/imaging/visual_geometry.h"
+#include "src/backend/media/live/live_capture_geometry.h"
+#include "src/common/io/file_digest.h"
 #include <array>
+#include <vector>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -153,8 +158,78 @@ struct ScreenPackMeasurement final {
 };
 enum class UsbDuration : std::uint8_t { first_chunk_to_write, write_before_final_request, final_request_to_ready, first_chunk_to_physical_completion, physical_completion_before_final_request, first_mapped_store_wall };
 MMLTK_REFLECT_ENUM(UsbDuration)
-// A separate, versioned file. Admission records are published once per run
-// and immutable to fixture readers, including after the video node detaches.
+enum class AnalysisDuration : std::uint8_t {
+ arrival_to_analyzed_commit, estimated_arrival_to_analyzed_commit, source_timestamp_to_analyzed_commit,
+ estimated_source_timestamp_to_analyzed_commit, readback_submission, readback_physical_settlement
+};
+MMLTK_REFLECT_ENUM(AnalysisDuration)
+struct AnalysisReadbackTotals {
+ // The pending count and each physically transferable native plane have stable, compile-time names.
+ static constexpr auto members = [] consteval {
+  std::vector<std::meta::info> slots{^^ml::runtime::AnalysisAnnotationStorage::count};
+  for (auto m : std::meta::nonstatic_data_members_of(^^ml::runtime::AnalysisAnnotationStorage, std::meta::access_context::current()))
+   if (std::meta::type_of(m) == ^^ml::runtime::AnalysisDeviceBuffer) slots.push_back(m);
+  return std::define_static_array(slots);
+ }();
+ static consteval std::size_t slot(std::meta::info member) {
+  for (std::size_t i=0;i<members.size();++i) if (members[i]==member) return i;
+  throw "unregistered compact readback member";
+ }
+ std::array<LiveMeasurement::Rectangles,members.size()> attempted{}, submitted{};
+ std::array<std::atomic<std::uint64_t>,members.size()> submit_ns{};
+};
+struct AnalysisMeasurement {
+ static constexpr std::uint64_t signature = 0x4d4d4c544b414e02ULL;
+ std::uint64_t version = signature;
+ std::atomic<bool> attached{};
+ struct Crop {
+  imaging::VisualRegion source{};
+  std::array<char,32> operation{}, provider{}, input_scalar{}, score_scalar{}, precision{};
+  std::uint32_t input_resolution{};
+  std::array<std::uint32_t,3> scores{};
+  std::uint32_t selected{}, ordered{};
+  std::uint64_t key_bytes{},eager_key_bytes{},captured_key_bytes{},provider_generation{};
+  bool masks{},keypoints{},proposals{},admitted_masks{},admitted_keypoints{},measure_detector{},file_present{},descriptor_present{},companion_present{};
+  common::io::Sha256Digest file{}, descriptor{}, companion{};
+  bool operator==(const Crop&) const = default;
+ };
+ struct Treatment {
+  capture::CaptureSessionIdentity capture{};
+  std::uint64_t session{}, model{}, installation{};
+  LiveGeometryIdentity geometry{};
+  imaging::VisualExtent extent{};
+  imaging::VisualRegion sampled{};
+  std::uint32_t count{};
+  std::array<Crop,ml::runtime::kMaximumAnalysisRegions> crops{};
+  bool operator==(const Treatment&) const = default;
+ };
+ struct Window {
+  MetricValues<AnalysisDuration,LiveMeasurement::Samples> durations;
+  AnalysisReadbackTotals readback;
+  // One writer per group. The fixture reads only after process exit.
+  struct Frame {
+   capture::SourceArrival arrival{};
+   std::uint64_t model{}, detector_end{};
+   bool operator==(const Frame&) const = default;
+  };
+  struct Provider { Frame frame; std::uint64_t settled{}; };
+  struct Commit { Frame frame; std::uint64_t produced{},product{},stamp{}; bool estimated{}; };
+  static constexpr auto capacity=std::tuple_size_v<decltype(LiveMeasurement::Samples::ns)>;
+  std::array<Provider,capacity> providers{};
+  std::array<Commit,capacity> commits{};
+  std::uint64_t commit_count{};
+  Treatment treatment{};
+  std::uint64_t provider_frames{}, incomplete_frames{}, mismatched_frames{};
+  std::uint64_t display_session{}, display_model{}, display_changes{}, missing_source{}, invalid_source{};
+  std::uint64_t readback_failures{};
+  void observe(const Treatment& next, capture::SourceArrival arrival, std::uint64_t detector_end, std::uint64_t settled, bool complete) noexcept;
+  void presented(Frame frame,std::uint64_t produced,std::uint64_t product,std::uint64_t stamp,bool estimated) noexcept;
+ };
+ std::array<Window, std::tuple_size_v<decltype(LiveMeasurement::windows)>> windows{};
+ [[nodiscard]] static AnalysisMeasurement* configured() noexcept;
+ [[nodiscard]] static Window* at(const LiveMeasurement::Window*) noexcept;
+};
+// Admission records are immutable to fixture readers after the video node detaches.
 struct UsbCaptureMeasurement final {
  static constexpr std::uint64_t signature=0x4d4d4c544b554202ULL;
  std::uint64_t version=signature;

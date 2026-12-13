@@ -26,6 +26,7 @@ mmltk_register_public_headers(
         encoder_pretraining.h
         preset_catalog.h
         prediction_limits.h
+        postprocess_selection.h
         precision.h
         execution_plan.h
         train_hyperparameters.h

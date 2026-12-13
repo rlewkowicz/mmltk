@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <string_view>
 #include <meta>
 #include <type_traits>
 namespace mmltk::backend::ml::runtime {
@@ -33,6 +35,7 @@ enum class AnalysisElementType : std::uint8_t { Float16, Float32, Int32, Int64, 
 struct AnalysisShape final {
  std::uint8_t rank = 0U;
  std::uint32_t extents[kMaximumAnalysisRank]{};
+ bool operator==(const AnalysisShape&) const = default;
  // Bytes for a prefix along the leading dimension. Zero denotes an empty or unrepresentable extent.
  [[nodiscard]] constexpr std::size_t bytes(AnalysisElementType type, std::size_t rows) const noexcept {
   if (!rank || rank > kMaximumAnalysisRank) return 0;
@@ -43,6 +46,17 @@ struct AnalysisShape final {
   }
   return stride && rows <= std::numeric_limits<std::size_t>::max() / stride ? rows * stride : 0;
  }
+};
+// Host observation of submitted work. Operation and provider names have static storage.
+struct AnalysisRankingWork final {
+ std::string_view operation{}, provider{}, input_scalar{}, score_scalar{}, precision{};
+ std::uint32_t input_resolution{};
+ AnalysisShape scores{};
+ std::uint32_t selected_per_row{}, ordered_per_row{};
+ // Current-operation storage can alias the lane's retained eager allocation. Captured keys belong to the graph pool.
+ std::uint64_t key_storage_bytes{}, eager_key_bytes{}, captured_key_bytes{};
+ bool masks{}, keypoints{}, proposals{}, admitted_masks{}, admitted_keypoints{};
+ bool operator==(const AnalysisRankingWork&) const = default;
 };
 enum class AnalysisExtent : std::uint8_t { Exact, Prefix };
 struct AnalysisDeviceBuffer final {
@@ -119,6 +133,7 @@ struct AnalysisAnnotationStorage final {
  bool keypoints_available = false;
  data::catalog::ClassReferenceDomain class_domain = data::catalog::ClassReferenceDomain::RawOutputSlot;
  std::shared_ptr<const data::catalog::ClassCatalog> class_catalog{};
+ std::optional<AnalysisRankingWork> ranking{};
  [[nodiscard]] bool valid_planes(AnalysisPlaneUse use) const noexcept;
 };
 template <std::meta::info Member>

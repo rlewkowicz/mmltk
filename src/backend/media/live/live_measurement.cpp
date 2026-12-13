@@ -35,6 +35,36 @@ M* extension_mapping(const char* suffix) noexcept {
  return instance;
 }
 }
+AnalysisMeasurement* AnalysisMeasurement::configured() noexcept {
+ static auto* const mapping=[] {
+  auto* analysis=extension_mapping<AnalysisMeasurement>(".analysis");
+  if (analysis) analysis->attached.store(true,std::memory_order_release);
+  return analysis;
+ }();
+ return mapping;
+}
+AnalysisMeasurement::Window* AnalysisMeasurement::at(const LiveMeasurement::Window* window) noexcept {
+ auto* mapping=window ? configured() : nullptr;
+ return mapping ? &mapping->windows[window-LiveMeasurement::configured()->windows.data()] : nullptr;
+}
+void AnalysisMeasurement::Window::observe(const Treatment& next,capture::SourceArrival arrival,std::uint64_t detector_end,std::uint64_t settled,bool complete) noexcept {
+ if (!provider_frames) treatment=next;
+ else if (treatment!=next) ++mismatched_frames;
+ if (provider_frames<providers.size()) providers[provider_frames]={{arrival,next.model,detector_end},settled};
+ ++provider_frames;
+ if (!complete) ++incomplete_frames;
+}
+void AnalysisMeasurement::Window::presented(Frame frame,std::uint64_t produced,std::uint64_t product,std::uint64_t stamp,bool estimated) noexcept {
+ if (commit_count<commits.size()) commits[commit_count]={frame,produced,product,stamp,estimated};
+ ++commit_count;
+ const auto session=frame.arrival.session,arrival=frame.arrival.monotonic_ns,model=frame.model;
+ if (!display_session) {display_session=session; display_model=model;}
+ else if (display_session!=session || display_model!=model) ++display_changes;
+ durations[estimated ? AnalysisDuration::estimated_arrival_to_analyzed_commit : AnalysisDuration::arrival_to_analyzed_commit].add(stamp-arrival);
+ if (!produced) ++missing_source;
+ else if (produced>product) ++invalid_source;
+ else durations[estimated ? AnalysisDuration::estimated_source_timestamp_to_analyzed_commit : AnalysisDuration::source_timestamp_to_analyzed_commit].add(stamp-produced);
+}
 CaptureNotificationMeasurement* CaptureNotificationMeasurement::configured() noexcept {
  return extension_mapping<CaptureNotificationMeasurement>(".capture");
 }
