@@ -17,14 +17,19 @@
 #include <variant>
 #include <vector>
 #include "src/controller/contracts/application_boundary.h"
+#include "src/controller/contracts/annotation.h"
 #include "src/backend/data/catalog/class_catalog.h"
+#include "src/backend/data/loading/data_loading_options.h"
 #include "src/controller/contracts/explore_filter.h"
 #include "src/backend/imaging/explore/compiled_explore_export.h"
+#include "src/backend/imaging/resample/image_resize.h"
 #include "src/controller/contracts/integration_control.h"
 #include "src/controller/presentation/visual_system_types.h"
 #include "src/controller/presentation/visual_runtime.h"
 #include "src/controller/presentation/visual_diagnostics.h"
 #include "src/frameworks/gpu/image/image_types.h"
+#include "src/frameworks/gpu/image/image_workspace.h"
+#include "src/frameworks/gpu/cuda/device_execution.h"
 #include "src/frameworks/gpu/runtime/system_image_model.h"
 #include "src/common/system/execution_policy.h"
 #include "src/controller/presentation/visual_document.h"
@@ -364,6 +369,7 @@ public:
  [[nodiscard]] bool stopped() const noexcept;
  [[= contracts::reflection::Snapshot{contracts::kAnnotationUiStateByteBudget}]] [[nodiscard]] ExploreSnapshot snapshot() const;
  [[nodiscard]] VisualSourceObservation ObserveSource() const;
+ [[nodiscard]] bool VisitImageMetadata(const VisualSourceObservation&, std::function_ref<bool(const ExploreImageMetadata&)>) const;
  // CLEANUP-IGNORE: Explore owns its sealed image and workspace API; common behavior is supplied by the existing private runtime.
  [[nodiscard]] std::optional<ExploreImageMetadata> ImageSnapshot(const VisualFrame&) const;
  [[nodiscard]] mmltk::frameworks::gpu::BorrowedImageProductReadView BorrowFrame() const;

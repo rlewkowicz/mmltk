@@ -3,6 +3,7 @@
 #include "src/backend/imaging/upscale/upscale_execution.h"
 #include "src/common/io/scoped_fd.h"
 #include "src/common/types/generation.h"
+#include "src/controller/browser/application_materializer.h"
 #include "src/controller/presentation/abi/workspace_frame_signal.h"
 #include "src/controller/presentation/detail/native_presentation_writer_test_access.h"
 #include "src/controller/presentation/detail/workspace_surface_import_channel.h"
@@ -13,6 +14,7 @@
 #include "src/controller/presentation/visual_diagnostics.h"
 #include "src/controller/presentation/visual_runtime_owner.h"
 #include "src/controller/subsystems/live/tests/support/live_system_fixture.h"
+#include "src/controller/subsystems/explore/tests/support/explore_system_fixture.h"
 #include "src/controller/subsystems/upscale/upscale_system.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
@@ -20,6 +22,7 @@
 #include "src/test_support/filesystem_test_utils.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 #include <cuda_runtime_api.h>
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -1437,6 +1440,178 @@ TEST_CASE("Presentation carries its submitted observation through metadata chang
  await_preserved_product(presentation, events, *writer, completed);
  CHECK(presentation.snapshot().completed_source_revision == 2U);
  CHECK(shutdown_presentation(presentation) == PresentationShutdownResult::Stopped);
+}
+struct ExplorePresentationSources final {
+ SettingsSystem* settings;
+ ExploreSystem* explore;
+};
+TEST_CASE("Native display reservations pair Explore metadata across a pending physical write", "[presentation][metadata]") {
+ namespace gpu = mmltk::frameworks::gpu;
+ namespace serial = mmltk::frameworks::serialization;
+ using Access = test_support::NativePresentationWriterTestAccess;
+ auto backend = gpu::test_support::ResetImageBackend();
+ LoadedSettings settings;
+ ExploreScenario scenario{settings, 2U, RuntimeFactory(0, backend, gpu::ImageProductLayout::CleanAndSemantic,
+  [] { return std::make_unique<TestExploreAlgorithm>(std::make_shared<std::atomic<std::size_t>>(0U)); }, 3U, gpu::test_support::FakeWorkspaceFinalizer(backend))};
+ auto& explore = scenario.system();
+ scenario.OpenAndWait({.extent = {16U, 16U}, .row_count = 1U, .columns = 1U});
+ const auto visible = explore.snapshot().order.visible_indices;
+ REQUIRE_FALSE(visible.empty());
+ const auto selecting = explore.Select({.compiled_index = visible.front()});
+ REQUIRE(scenario.Wait([&] {
+  const auto state = explore.snapshot();
+  return state.mode == ExploreMode::Detail && !state.render_pending && state.revision > selecting.revision;
+ }));
+ auto readers = browser::materialize_visual_source_readers(ExplorePresentationSources{&settings.system(), &explore});
+ auto& reader = readers.front();
+ const auto submitted = reader.observe();
+ const auto original = explore.ImageSnapshot(submitted.frame);
+ REQUIRE(original);
+ auto layout = gpu::test_support::ImageWorkspaceTestAccess::Layout(0);
+ layout.width = layout.height = 16U;
+ auto destination = gpu::test_support::ImageWorkspaceTestAccess::CreateAdmitted(backend, layout);
+ const std::weak_ptr target{destination};
+ auto& slot = *destination;
+ mmltk::testsupport::ScopedTempDir temporary{"mmltk-display-metadata-reservation"};
+ auto writer = Access::Create(gpu::DeviceContext(0, backend), {.import_socket = temporary.path() / "import.sock"}, std::move(destination));
+ const auto reserve = [&](const VisualSourceObservation& observation) { return Access::ReserveDisplayWrite(*writer, reader, observation); };
+ mmltk::testsupport::ScopedTestCleanup settle{[&] {
+  backend->defer_notifications = false;
+  backend->CompleteNotifications();
+  slot.CancelDisplayWrite();
+  explore.Shutdown();
+ }};
+ SECTION("metadata acquisition failures release the physical reservation") {
+  const auto miss = [&] {
+   const auto result = reserve(submitted);
+   REQUIRE_FALSE(result);
+   CHECK(result.error() == PresentationNativeProgress::Superseded);
+   CHECK(slot.WriteAvailable());
+  };
+  reader.image_metadata = [](const auto&, auto&) { return false; };
+  miss();
+  reader.image_metadata = [](const auto&, auto&) { return true; };
+  miss();
+  reader.image_metadata = [](const auto&, auto& bytes) -> bool {
+   bytes.push_back(std::byte{1});
+   throw std::runtime_error("metadata acquisition failed");
+  };
+  CHECK_THROWS_WITH(reserve(submitted), "metadata acquisition failed");
+  CHECK(slot.WriteAvailable());
+  reader.image_metadata = {};
+  const auto without_metadata = reserve(submitted);
+  REQUIRE(without_metadata);
+  CHECK(without_metadata->empty());
+  CHECK_FALSE(Access::ConfirmDisplayContent(*writer, {reader.observe_workspace().product_owner, submitted.frame.revision}));
+  CHECK(slot.WriteAvailable());
+ }
+ SECTION("a new observation arrives before physical completion") {
+  const bool advance_pixels = GENERATE(false, true);
+  const auto bytes = reserve(submitted);
+  REQUIRE(bytes);
+  const auto* allocation = bytes->data();
+  const auto observed = reader.observe_workspace();
+  const gpu::ImageWorkspaceContent captured{observed.product_owner, submitted.frame.revision};
+  struct RequestReceipt final {
+   std::promise<void> changed_selection_retry, ready;
+   std::atomic_uint responses{0U};
+  };
+  const auto receipt = std::make_shared<RequestReceipt>();
+  auto diagnostics = std::make_shared<VisualWorkspaceDiagnostics>();
+  diagnostics->sink = {.context = receipt.get(), .write = [](void* context, VisualDiagnosticFact fact) noexcept {
+   const auto& progress = fact.context.workspace_progress;
+   if (fact.operation == VisualDiagnosticOperation::PresentationWorkspaceService && fact.failure_detail == "prepare_retry" && progress.observed_product_revision != 0U &&
+       progress.observed_product_revision != progress.requested_product_revision)
+    mmltk::testsupport::release_test_promise(static_cast<RequestReceipt*>(context)->changed_selection_retry);
+  }};
+  const auto request = [&](gpu::ImageWorkspaceContent content, const std::shared_ptr<RequestReceipt>& response, std::shared_ptr<const VisualWorkspaceDiagnostics> trace = {}) {
+   slot.InvalidateWrite();
+   reader.request_workspace({.product_owner = content.owner, .product_revision = content.revision, .destination = target, .ready = [response] {
+    if (++response->responses == 1U) response->ready.set_value();
+   }, .diagnostics = std::move(trace)});
+  };
+  backend->defer_notifications = true;
+  auto enqueued = backend->ObserveNextNotification();
+  request(captured, receipt, std::move(diagnostics));
+  mmltk::testsupport::await_test_future(enqueued, "admitted workspace finalization");
+  backend->defer_notifications = false;
+  REQUIRE(slot.FinalizationPending());
+  static_cast<void>(explore.UpdateDetail({.show_original_dimensions = !original->detail.show_original_dimensions}));
+  auto replacement = reader.observe();
+  REQUIRE(replacement.frame == submitted.frame);
+  REQUIRE(replacement.snapshot_revision > submitted.snapshot_revision);
+  if (advance_pixels) {
+   static_cast<void>(explore.Navigate({ExploreNavigation::Next}));
+   REQUIRE(scenario.Wait([&] {
+    const auto next = reader.observe();
+    return next.valid() && next.frame.revision != submitted.frame.revision;
+   }));
+   replacement = reader.observe();
+   REQUIRE(replacement.valid());
+   mmltk::testsupport::await_test_promise(receipt->changed_selection_retry, "pending display write retried after raw selection changed");
+  }
+  REQUIRE(slot.FinalizationPending());
+  CHECK(receipt->responses.load() == 0U);
+  CHECK_FALSE(slot.ReserveWrite());
+  const auto busy = reserve(replacement);
+  REQUIRE_FALSE(busy);
+  CHECK(busy.error() == PresentationNativeProgress::Waiting);
+  backend->CompleteNotifications();
+  mmltk::testsupport::await_test_promise(receipt->ready, "producer ready after admitted finalization");
+  CHECK(receipt->responses.load() == 1U);
+  CHECK_FALSE(slot.FinalizationPending());
+  CHECK_FALSE(slot.WriteAvailable());
+  REQUIRE_FALSE(slot.ReserveWrite());
+  REQUIRE(Access::ConfirmDisplayContent(*writer, captured));
+  const auto check_payload = [&](std::span<const std::byte> payload, const ExploreImageMetadata& image) {
+   const auto product = serial::reflected_transport_value(image);
+   REQUIRE(product);
+   const auto expected = serial::reflected_transport_value(browser::WorkspaceImageMetadata{
+    .schema_fingerprint = browser::application_schema_fingerprint<ExplorePresentationSources>().words, .frame = image.frame,
+    .product = {.system_id = browser::application_system_stable_id<&ExplorePresentationSources::explore>(), .value = *product}
+   });
+   REQUIRE(expected);
+   const auto decoded = serial::wire::decode({.first = payload}, browser::application_materializer_detail::kGraphicsMetadataLimits);
+   REQUIRE(decoded);
+   CHECK(*decoded == *expected);
+  };
+  auto signal = presentation::WorkspaceSurfaceFrameSignal::create();
+  const auto& frame = submitted.frame;
+  presentation::detail::publish_workspace_frame_signal(signal.mapping(), 1U, 1U, presentation::WorkspacePresentationLayer::Primary, {presentation_source_session(frame.source.kind), frame.revision},
+   1U, frame.extent.width, frame.extent.height, slot.revision(), *bytes);
+  const auto* published = signal.mapping();
+  CHECK(published->content_sequence == submitted.frame.revision);
+  CHECK(published->physical_revision == slot.revision());
+  check_payload({reinterpret_cast<const std::byte*>(published + 1), published->metadata_bytes}, *original);
+  slot.CancelDisplayWrite();
+  REQUIRE(slot.ReserveWrite());
+  CHECK_FALSE(Access::ConfirmDisplayContent(*writer, captured));
+  CHECK_FALSE(slot.WriteAvailable());
+  slot.CancelWrite();
+  const auto obsolete = reserve(submitted);
+  REQUIRE_FALSE(obsolete);
+  CHECK(obsolete.error() == PresentationNativeProgress::Superseded);
+  REQUIRE(slot.WriteAvailable());
+  const auto updated = reserve(replacement);
+  REQUIRE(updated);
+  if (!advance_pixels) CHECK(updated->data() == allocation);
+  const auto current = explore.ImageSnapshot(replacement.frame);
+  REQUIRE(current);
+  REQUIRE(current->detail.show_original_dimensions != original->detail.show_original_dimensions);
+  check_payload(*updated, *current);
+  if (advance_pixels) {
+   const gpu::ImageWorkspaceContent next{reader.observe_workspace().product_owner, replacement.frame.revision};
+   const auto replaced = std::make_shared<RequestReceipt>();
+   request(next, replaced);
+   mmltk::testsupport::await_test_promise(replaced->ready, "producer installed replacement content");
+   CHECK(replaced->responses.load() == 1U);
+   REQUIRE(slot.Contains(next));
+   CHECK_FALSE(Access::ConfirmDisplayContent(*writer, captured));
+  } else {
+   CHECK_FALSE(Access::ConfirmDisplayContent(*writer, {captured.owner + 1U, captured.revision}));
+  }
+  CHECK(slot.WriteAvailable());
+ }
 }
 TEST_CASE("Presentation diagnostics retain exact observations across supersession cache reuse reconnect and reconstruction") {
  PresentationSourceFixture source{2U};

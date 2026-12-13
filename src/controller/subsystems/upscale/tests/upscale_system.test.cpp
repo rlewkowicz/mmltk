@@ -379,6 +379,17 @@ TEST_CASE("Upscale exact repeats avoid copying and method switches preserve comp
  CHECK(runs->load() == 5U);
  CHECK(upscale.snapshot().frame.source_extent == cropped.source_extent);
 }
+auto paired_upscale_source(const UpscaleSystem& upscale, const VisualSourceObservation& observation) {
+ std::shared_ptr<const mmltk::frameworks::serialization::wire::Value> source;
+ REQUIRE(upscale.VisitImageMetadata(observation, [&](const UpscaleImageMetadata& product, const auto& embedded) {
+  CHECK(product.frame == observation.frame);
+  CHECK(product.input == observation.input);
+  source = embedded;
+  return true;
+ }));
+ REQUIRE(source);
+ return source;
+}
 TEST_CASE("Validation clean identity reuses native Upscale while replacing paired semantics", "[controller][gpu][validation][upscale_gpu]") {
  if (!has_cuda_device()) SKIP("CUDA device unavailable");
  namespace rfdetr = mmltk::backend::models::rfdetr;
@@ -421,7 +432,7 @@ TEST_CASE("Validation clean identity reuses native Upscale while replacing paire
   CHECK(*actual == *expected);
   return expected;
  };
- const auto original_metadata = upscale.ImageSourceMetadata(output);
+ const auto original_metadata = paired_upscale_source(upscale, upscale.ObserveSource());
  const auto expected_initial = check_metadata(original_metadata, initial.frame);
  samples.SetDisplay({0.437F});
  REQUIRE(source_events.Wait([&] { return samples.snapshot().frame.revision != initial.frame.revision; }, 20s));
@@ -431,8 +442,7 @@ TEST_CASE("Validation clean identity reuses native Upscale while replacing paire
  static_cast<void>(upscale.Start({.source = confidence_frame, .document = initial.document}));
  REQUIRE(output_events.Wait([&] { return upscale.snapshot().ready && upscale.snapshot().input == confidence_frame; }, 120s));
  CHECK(runs.load() == clean_launches);
- REQUIRE(upscale.ImageSourceMetadata(upscale.snapshot().frame));
- CHECK(*upscale.ImageSourceMetadata(upscale.snapshot().frame) == *mmltk::frameworks::serialization::reflected_transport_value(*samples.ImageSnapshot(confidence_frame)));
+ check_metadata(paired_upscale_source(upscale, upscale.ObserveSource()), confidence_frame);
  samples.SetOverlays({false, false, false, false});
  REQUIRE(source_events.Wait([&] { return samples.snapshot().frame.revision != confidence_frame.revision; }, 20s));
  const auto changed = samples.snapshot();
@@ -441,8 +451,7 @@ TEST_CASE("Validation clean identity reuses native Upscale while replacing paire
  REQUIRE(output_events.Wait([&] { return upscale.snapshot().ready && upscale.snapshot().input == changed.frame; }, 120s));
  CHECK(runs.load() == clean_launches);
  CHECK(upscale.snapshot().frame.clean_revision == output.clean_revision);
- const auto current_metadata = upscale.ImageSourceMetadata(upscale.snapshot().frame);
- const auto expected_current = check_metadata(current_metadata, changed.frame);
+ check_metadata(paired_upscale_source(upscale, upscale.ObserveSource()), changed.frame);
  CHECK(*original_metadata == *expected_initial);
  auto result = upscale.BorrowDocument(upscale.snapshot().frame);
  REQUIRE(result.valid());
@@ -477,9 +486,9 @@ TEST_CASE("Upscale semantic revisions reuse clean pixels and retain exact input 
  }, [&events](UpscaleSystem::event_type) { events.Advance(); }};
  const auto initial = displayed(source.frame());
  start_upscale_and_wait(upscale, events, {.source = initial});
- const auto completed_frame = upscale.snapshot().frame;
- const auto retained_metadata = upscale.ImageSourceMetadata(completed_frame);
- REQUIRE(retained_metadata);
+ const auto completed = upscale.ObserveSource();
+ const auto& completed_frame = completed.frame;
+ const auto retained_metadata = paired_upscale_source(upscale, completed);
  CHECK(*retained_metadata == mmltk::frameworks::serialization::wire::Value(initial.revision));
  const auto clean_revision = completed_frame.clean_revision;
  const auto baseline = upscale.BorrowDocument(upscale.snapshot().frame);
@@ -490,15 +499,30 @@ TEST_CASE("Upscale semantic revisions reuse clean pixels and retain exact input 
  const auto current = displayed(source.frame());
  REQUIRE(current.clean_revision == initial.clean_revision);
  REQUIRE(current.revision != initial.revision);
- CHECK(upscale.ImageSourceMetadata(completed_frame) == retained_metadata);
+ REQUIRE(upscale.VisitImageMetadata(completed, [&](const UpscaleImageMetadata& pinned, const auto& embedded) {
+  const auto reselected = upscale.Start(test_upscale_request({.source = initial}));
+  CHECK(reselected.frame == completed_frame);
+  CHECK(reselected.input != current);
+  CHECK(pinned.input == initial);
+  CHECK(embedded == retained_metadata);
+  return true;
+ }));
+ const auto reselected = upscale.ObserveSource();
+ REQUIRE(reselected.frame == completed_frame);
+ REQUIRE(reselected.snapshot_revision > completed.snapshot_revision);
+ const auto accepts = [](const UpscaleImageMetadata&, const auto&) { return true; };
+ CHECK_FALSE(upscale.VisitImageMetadata(completed, accepts));
+ CHECK(paired_upscale_source(upscale, reselected) == retained_metadata);
+ auto wrong_base = reselected;
+ wrong_base.input = current;
+ CHECK_FALSE(upscale.VisitImageMetadata(wrong_base, accepts));
  const auto copies = backend->same_copies.load(std::memory_order_acquire);
  start_upscale_and_wait(upscale, events, {.source = current}, true);
  CHECK(runs->load(std::memory_order_acquire) == 1U);
- const auto next_metadata = upscale.ImageSourceMetadata(upscale.snapshot().frame);
- REQUIRE(next_metadata);
+ const auto next_metadata = paired_upscale_source(upscale, upscale.ObserveSource());
  CHECK(*next_metadata == mmltk::frameworks::serialization::wire::Value(current.revision));
  CHECK(*retained_metadata == mmltk::frameworks::serialization::wire::Value(initial.revision));
- CHECK_FALSE(upscale.ImageSourceMetadata(completed_frame));
+ CHECK_FALSE(upscale.VisitImageMetadata(reselected, accepts));
  CHECK(upscale.snapshot().frame.clean_revision == clean_revision);
  CHECK(backend->same_copies.load(std::memory_order_acquire) == copies + 2U);
  CHECK(backend->watched_source_copies.load() == 0U);
@@ -515,6 +539,8 @@ TEST_CASE("Upscale semantic revisions reuse clean pixels and retain exact input 
 TEST_CASE("Upscale cached selection cannot redirect an active candidate and all methods retain one input") {
  auto backend = std::make_shared<FakeImageBackend>();
  MutableVisualSource source{backend, {16U, 8U}, 3U};
+ const bool has_metadata = GENERATE(false, true);
+ const auto base = has_metadata ? std::make_shared<const mmltk::frameworks::serialization::wire::Value>(source.frame().revision) : nullptr;
  auto kernel = std::make_shared<std::atomic<UpscaleKernel>>(UpscaleKernel::Default);
  auto runs = std::make_shared<std::atomic_uint32_t>(0U);
  auto gate = std::make_shared<MutationCommitProbe>();
@@ -525,9 +551,11 @@ TEST_CASE("Upscale cached selection cannot redirect an active candidate and all 
  UpscaleSystem upscale{
   kDevice,
   RuntimeFactory(0, backend, mmltk::frameworks::gpu::ImageProductLayout::CleanAndSemantic, [kernel, gate, runs] { return std::make_unique<TestUpscaleAlgorithm>(kernel, gate, runs, 3U); }, 4U),
-  [&source, &borrows](const VisualFrame& frame) {
+  [&source, &borrows, base](const VisualFrame& frame) {
   ++borrows;
-  return source.BorrowExact(frame);
+  auto input = source.BorrowExact(frame);
+  input.image_metadata = base;
+  return input;
  }, [&events](UpscaleSystem::event_type) { events.Advance(); }, diagnostics.sink()
  };
  auto settle_upscale = settle_upscale_on_exit(upscale, gate->release);
@@ -550,6 +578,13 @@ TEST_CASE("Upscale cached selection cannot redirect an active candidate and all 
  const auto cached_observation = upscale.ObserveSource();
  CHECK(cached_observation == UpscaleSystem::visual_source::Observe(selected));
  CHECK(cached_observation.input == source.frame());
+ REQUIRE(upscale.VisitImageMetadata(cached_observation, [&](const UpscaleImageMetadata& product, const auto& embedded) {
+  CHECK(product.kernel == UpscaleKernel::Default);
+  CHECK(product.frame == cached[0U]);
+  CHECK(product.input == source.frame());
+  CHECK(embedded == base);
+  return true;
+ }));
  CHECK(upscale.ObserveWorkspace().product_revision == selected.frame.revision);
  CHECK(diagnostics.reused_revision.load() == selected.frame.revision);
  CHECK(diagnostics.reused_meaning.load() == test_document({}).document->facts().meaning_identity);

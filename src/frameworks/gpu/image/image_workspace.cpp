@@ -225,6 +225,18 @@ struct ImageWorkspace::State final {
   const auto epoch = gate.load(std::memory_order_relaxed) & ~kWorkspaceAccessMask;
   gate.store(epoch | role, std::memory_order_release);
  }
+ bool CancelPhysicalWrite() noexcept {
+  if (!write_reserved || pending_source) return false;
+  if (write_invalidated) {
+   revision = 0U;
+   content = {};
+   content_valid = false;
+   width = height = 0U;
+  }
+  write_reserved = false;
+  PublishAccess(revision != 0U ? kWorkspaceAccessAvailable : kWorkspaceAccessEmpty);
+  return true;
+ }
  static void InvokeWake(const std::atomic<std::shared_ptr<const std::function<void()>>>& selected) noexcept {
   if (const auto sink = selected.load(std::memory_order_acquire)) {
    try {
@@ -498,15 +510,7 @@ void ImageWorkspace::InvalidateWrite() noexcept {
 void ImageWorkspace::CancelWrite() noexcept {
  {
   std::scoped_lock lock(state_->access);
-  if (!state_->write_reserved || state_->pending_source) return;
-  if (state_->write_invalidated) {
-   state_->revision = 0U;
-   state_->content = {};
-   state_->content_valid = false;
-   state_->width = state_->height = 0U;
-  }
-  state_->write_reserved = false;
-  state_->PublishAccess(state_->revision != 0U ? kWorkspaceAccessAvailable : kWorkspaceAccessEmpty);
+  if (!state_->CancelPhysicalWrite()) return;
  }
  State::InvokeWake(state_->availability_sink);
  state_->NotifyDisplayAvailable();
@@ -518,9 +522,25 @@ bool ImageWorkspace::ReserveDisplayWrite() {
  state_->display_held.store(true, std::memory_order_release);
  return true;
 }
+ImageWorkspace::DisplayWriteState ImageWorkspace::DisplayWriteFor(ImageWorkspaceContent content) const noexcept {
+ std::scoped_lock lock(state_->access);
+ if (!state_->display_held.load(std::memory_order_acquire)) return DisplayWriteState::Unreserved;
+ if (!content.valid()) return DisplayWriteState::Mismatched;
+ if (state_->pending_source && state_->pending_content == content) return DisplayWriteState::Finalizing;
+ if (state_->content_valid && state_->content == content) return DisplayWriteState::Complete;
+ return DisplayWriteState::Mismatched;
+}
 void ImageWorkspace::CancelDisplayWrite() noexcept {
- CancelWrite();
- state_->display_held.store(false, std::memory_order_release);
+ bool held, cancelled;
+ {
+  std::scoped_lock lock(state_->access);
+  held = state_->display_held.load(std::memory_order_acquire);
+  cancelled = held && state_->CancelPhysicalWrite();
+ }
+ // Physical cancellation wakes its producer while the display still holds
+ // the slot. Releasing that hold publishes availability to both owners.
+ if (cancelled) State::InvokeWake(state_->availability_sink);
+ if (held) state_->display_held.store(false, std::memory_order_release);
  State::InvokeWake(state_->availability_sink);
  state_->NotifyDisplayAvailable();
 }

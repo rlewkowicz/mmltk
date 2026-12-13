@@ -10,12 +10,15 @@
 #include <string>
 #include <variant>
 #include "src/controller/contracts/application_boundary.h"
+#include "src/controller/contracts/annotation.h"
 #include "src/controller/presentation/visual_system_types.h"
 #include "src/controller/presentation/visual_runtime.h"
 #include "src/controller/presentation/visual_diagnostics.h"
 #include "src/frameworks/gpu/image/image_types.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
+#include "src/frameworks/gpu/image/image_workspace.h"
 #include "src/frameworks/gpu/runtime/system_image_model.h"
+#include "src/frameworks/serialization/cbor_wire.h"
 #include "src/controller/presentation/visual_document.h"
 #include "src/backend/imaging/upscale/upscale_execution.h"
 namespace mmltk::controller {
@@ -122,8 +125,8 @@ public:
  [[= contracts::reflection::Snapshot{contracts::kAnnotationUiStateByteBudget}]] [[nodiscard]] UpscaleSnapshot snapshot() const;
  [[nodiscard]] VisualSourceObservation ObserveSource() const;
  [[nodiscard]] std::optional<UpscaleImageMetadata> ImageSnapshot(const VisualFrame&) const;
- // CLEANUP-IGNORE: Upscale owns this sealed metadata and workspace API; shared implementation is already private.
- [[nodiscard]] std::shared_ptr<const mmltk::frameworks::serialization::wire::Value> ImageSourceMetadata(const VisualFrame&) const;
+ using ImageMetadataVisitor = std::function_ref<bool(const UpscaleImageMetadata&, const std::shared_ptr<const mmltk::frameworks::serialization::wire::Value>&)>;
+ [[nodiscard]] bool VisitImageMetadata(const VisualSourceObservation&, ImageMetadataVisitor) const;
  // CLEANUP-IGNORE: Upscale owns this ordinary read API; a shared facade would couple independent domain systems.
  [[nodiscard]] mmltk::frameworks::gpu::BorrowedImageProductReadView BorrowFrame() const;
  [[nodiscard]] mmltk::frameworks::gpu::BorrowedImageWorkspace BorrowWorkspace() const;

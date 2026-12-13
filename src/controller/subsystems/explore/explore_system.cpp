@@ -582,10 +582,13 @@ public:
  }
  [[nodiscard]] VisualSourceObservation ObserveSource() const {
   std::scoped_lock lock(mutex_);
-  const auto& retained = state_.mode == ExploreMode::Gallery ? retained_gallery_ : retained_detail_;
-  if (!state_.ready || !retained.metadata || retained.frame != state_.frame)
-   return {.withdrawn_through = withdrawn_through_};
-  return {.frame = retained.frame, .snapshot_revision = retained.observation_revision, .withdrawn_through = withdrawn_through_};
+  return ObservationLocked(SelectedProductLocked());
+ }
+ [[nodiscard]] std::shared_ptr<const ExploreImageMetadata> ImageMetadata(const VisualSourceObservation& observation) const {
+  std::scoped_lock lock(mutex_);
+  const auto& retained = SelectedProductLocked();
+  if (!observation.valid() || ObservationLocked(retained) != observation) return {};
+  return retained.metadata;
  }
  [[nodiscard]] std::optional<ExploreImageMetadata> ImageSnapshot(const VisualFrame& frame) const {
   std::scoped_lock lock(mutex_);
@@ -1794,6 +1797,11 @@ private:
   }
  };
  RetainedProduct retained_gallery_, retained_detail_;
+ [[nodiscard]] const RetainedProduct& SelectedProductLocked() const noexcept { return state_.mode == ExploreMode::Gallery ? retained_gallery_ : retained_detail_; }
+ [[nodiscard]] VisualSourceObservation ObservationLocked(const RetainedProduct& retained) const noexcept {
+  if (!state_.ready || !retained.metadata || retained.frame != state_.frame) return {.withdrawn_through = withdrawn_through_};
+  return {.frame = retained.frame, .snapshot_revision = retained.observation_revision, .withdrawn_through = withdrawn_through_};
+ }
  const mmltk::frameworks::gpu::SystemImageRuntime* retained_runtime_ = nullptr;
  std::uint32_t atlas_columns_ = 0U, atlas_side_ = 0U, atlas_rows_ = 0U;
  detail::VisualRuntimeOwner worker_;
@@ -1819,6 +1827,10 @@ ExploreSnapshot ExploreSystem::CloseDetail() {
 }
 ExploreExportState ExploreSystem::StartExport() { return impl_->StartExport(); }
 VisualSourceObservation ExploreSystem::ObserveSource() const { return impl_->ObserveSource(); }
+bool ExploreSystem::VisitImageMetadata(const VisualSourceObservation& observation, std::function_ref<bool(const ExploreImageMetadata&)> visit) const {
+ const auto metadata = impl_->ImageMetadata(observation);
+ return metadata && visit(*metadata);
+}
 ExploreExportState ExploreSystem::CancelExport() { return impl_->CancelExport(); }
 ExploreSnapshot ExploreSystem::Stop() noexcept {
  // CLEANUP-IGNORE: Explore facade forwarding preserves its typed cancellation snapshot.

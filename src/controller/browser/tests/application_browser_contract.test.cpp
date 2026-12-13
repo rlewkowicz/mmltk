@@ -352,7 +352,9 @@ public:
  using visual_source = VisualSourceProjection<SyntheticDerivedSnapshot, PresentationSourceKind::Upscale, mmltk::frameworks::reflection::member_path<&SyntheticDerivedSnapshot::frame>,
   mmltk::frameworks::reflection::member_path<&SyntheticDerivedSnapshot::revision>, SyntheticDerivedSnapshot>;
  [[= contracts::reflection::Snapshot{64U * 1024U}]] SyntheticDerivedSnapshot snapshot() const { return CopySnapshot(); }
- auto ImageSourceMetadata(const VisualFrame&) const { return source; }
+ bool VisitImageMetadata(const VisualSourceObservation& observation, std::function_ref<bool(const SyntheticDerivedSnapshot&, const std::shared_ptr<const wire::Value>&)> visit) const {
+  return visual_source::Observe(state) == observation && visit(state, source);
+ }
  SyntheticDerivedSnapshot state{.frame = visual_frame(visual_source::identity, {48U, 32U}, 9U)};
  std::shared_ptr<const wire::Value> source;
 };
@@ -555,7 +557,8 @@ TEST_CASE("derived image envelopes select the exact reflected source system") {
   REQUIRE(source);
   derived.source = std::make_shared<const wire::Value>(*source);
   wire::ByteBuffer bytes;
-  REQUIRE(found->image_metadata(derived.state.frame, bytes));
+  const auto observation = found->observe();
+  REQUIRE(found->image_metadata(observation, bytes));
   auto decoded = wire::decode({.first = bytes}, {.max_bytes = 4096U, .max_items = 1024U, .max_depth = wire::kMaximumNestingDepth});
   REQUIRE(decoded);
   std::uint64_t source_id = 0U, product_id = 0U;
@@ -577,11 +580,11 @@ TEST_CASE("derived image envelopes select the exact reflected source system") {
   REQUIRE(wire::encode(*expected, reference, {.max_bytes = 4096U, .max_items = 1024U}));
   CHECK(bytes == reference);
   const auto* allocation = bytes.data();
-  REQUIRE(found->image_metadata(derived.state.frame, bytes));
+  REQUIRE(found->image_metadata(observation, bytes));
   CHECK(bytes.data() == allocation);
   CHECK(bytes == reference);
   derived.source.reset();
-  CHECK_FALSE(found->image_metadata(derived.state.frame, bytes));
+  CHECK_FALSE(found->image_metadata(observation, bytes));
  }
 }
 TEST_CASE("canonical application schema owns endpoint dispatch and stable identities", "[controller][browser][reflection]") {
@@ -678,9 +681,14 @@ TEST_CASE("visual producer projections derive nested observations and compositio
  CHECK(producer.snapshot_calls == 0U);
  CHECK(additional.snapshot_calls == 0U);
  for (const auto& reader : readers) {
-  const auto frame = reader.observe().frame;
+  const auto observation = reader.observe();
+  const auto& frame = observation.frame;
+  auto& snapshot = frame.source.kind == PresentationSourceKind::Predict ? producer.state : additional.state;
+  const auto& calls = frame.source.kind == PresentationSourceKind::Predict ? producer.snapshot_calls : additional.snapshot_calls;
+  const auto before = calls;
   wire::ByteBuffer bytes;
-  REQUIRE(reader.image_metadata(frame, bytes));
+  REQUIRE(reader.image_metadata(observation, bytes));
+  CHECK(calls == before + 1U);
   CHECK(bytes.size() < 1024U);
   const auto image = wire::decode({.first = bytes}, {.max_bytes = 1024U, .max_items = 1024U, .max_depth = wire::kMaximumNestingDepth});
   REQUIRE(image.has_value());
@@ -699,9 +707,16 @@ TEST_CASE("visual producer projections derive nested observations and compositio
   });
   REQUIRE(expected.has_value());
   CHECK(*image == *expected);
-  auto mismatched = frame;
-  ++mismatched.revision;
+  auto mismatched = observation;
+  ++mismatched.frame.revision;
   CHECK_FALSE(reader.image_metadata(mismatched, bytes));
+  ++snapshot.operation.revision;
+  CHECK_FALSE(reader.image_metadata(observation, bytes));
+  const auto replacement = reader.observe();
+  REQUIRE(replacement.frame == frame);
+  REQUIRE(replacement.snapshot_revision != observation.snapshot_revision);
+  REQUIRE(reader.image_metadata(replacement, bytes));
+  CHECK(calls == before + 4U);
  }
  std::ostringstream output;
  RoutingTextWriter writer(output);

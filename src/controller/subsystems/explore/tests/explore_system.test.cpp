@@ -1466,8 +1466,15 @@ TEST_CASE("Explore lane read and callback gates preserve the accepted atlas thro
   REQUIRE(probe->assignments.size() == 1U);
   CHECK(probe->assignments.front().gpu_pending);
  }
- probe->CompleteCallbacks();
- REQUIRE(events.Wait([&] { return explore.snapshot().gallery.slots == std::vector<bool>{true}; }));
+ const auto submitted_image = explore.ImageSnapshot(submitted_source.frame);
+ REQUIRE(submitted_image);
+ REQUIRE(explore.VisitImageMetadata(submitted_source, [&](const ExploreImageMetadata& pinned) {
+  probe->CompleteCallbacks();
+  REQUIRE(events.Wait([&] { return explore.snapshot().gallery.slots == std::vector<bool>{true}; }));
+  CHECK(pinned.frame == submitted_source.frame);
+  CHECK(pinned.gallery.slots == std::vector<bool>{false});
+  return true;
+ }));
  CHECK(explore.snapshot().frame.revision == submitted_revision);
  const auto completed_source = explore.ObserveSource();
  CHECK(completed_source.frame == submitted_source.frame);
@@ -1475,10 +1482,19 @@ TEST_CASE("Explore lane read and callback gates preserve the accepted atlas thro
  const auto image = explore.ImageSnapshot(completed_source.frame);
  REQUIRE(image);
  CHECK(image->gallery.slots == std::vector<bool>{true});
+ CHECK(image->revision == submitted_image->revision);
+ const auto accepts = [](const ExploreImageMetadata&) { return true; };
+ CHECK_FALSE(explore.VisitImageMetadata(submitted_source, accepts));
+ REQUIRE(explore.VisitImageMetadata(completed_source, [&](const ExploreImageMetadata& current) { return current.gallery.slots == image->gallery.slots; }));
+ auto wrong_cutoff = completed_source;
+ ++wrong_cutoff.withdrawn_through;
+ CHECK_FALSE(explore.VisitImageMetadata(wrong_cutoff, accepts));
  REQUIRE(probe->Wait([&] { return probe->assignments.empty(); }));
  explore.Shutdown();
  CHECK(explore.stopped());
  CHECK_FALSE(explore.ObserveSource().valid());
+ CHECK_FALSE(explore.VisitImageMetadata(completed_source, accepts));
+ CHECK_FALSE(explore.VisitImageMetadata(explore.ObserveSource(), accepts));
  CHECK(backend->synchronized >= 1U);
  std::scoped_lock lock(probe->mutex);
  CHECK(probe->quiescences >= 1U);
@@ -1775,12 +1791,19 @@ TEST_CASE("Explore original-content sampling preserves the full native detail pr
  const auto raw_data = raw.plane(0U).plane().data;
  for (const bool original : {true, false}) {
   const auto prior_source = explore.ObserveSource();
-  admitted = explore.UpdateDetail({.show_original_dimensions = original});
+  REQUIRE(explore.VisitImageMetadata(prior_source, [&](const ExploreImageMetadata& pinned) {
+   admitted = explore.UpdateDetail({.show_original_dimensions = original});
+   CHECK(pinned.frame == full_frame);
+   CHECK(pinned.detail.show_original_dimensions == !original);
+   return true;
+  }));
   CHECK(admitted.detail.show_original_dimensions == original);
   CHECK(explore.snapshot().frame == full_frame);
   const auto updated_source = explore.ObserveSource();
   CHECK(updated_source.frame == full_frame);
   CHECK(updated_source.snapshot_revision > prior_source.snapshot_revision);
+  CHECK_FALSE(explore.VisitImageMetadata(prior_source, [](const ExploreImageMetadata&) { return true; }));
+  REQUIRE(explore.VisitImageMetadata(updated_source, [original](const ExploreImageMetadata& current) { return current.detail.show_original_dimensions == original; }));
   static_cast<void>(explore.UpdateDetail({.show_original_dimensions = original}));
   CHECK(explore.ObserveSource() == updated_source);
   for (const auto* baseline : {&*gallery_metadata, &*detail_metadata}) {

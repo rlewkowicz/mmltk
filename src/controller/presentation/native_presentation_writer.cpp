@@ -9,9 +9,11 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstring>
+#include <expected>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -169,6 +171,26 @@ struct PixelDeviceDeleter final {
 struct AdmittedSource final {
  // An admitted slot owns these bytes through its last publication diagnostic.
  std::vector<std::byte> metadata{};
+ [[nodiscard]] std::expected<std::span<const std::byte>, PresentationNativeProgress> ReserveDisplayWrite(const VisualSourceReader& reader, const VisualSourceObservation& observation) {
+  if (!workspace->ReserveDisplayWrite()) return std::unexpected(PresentationNativeProgress::Waiting);
+  metadata.clear();
+  try {
+   if (reader.image_metadata && (!reader.image_metadata(observation, metadata) || metadata.empty())) {
+    workspace->CancelDisplayWrite();
+    return std::unexpected(PresentationNativeProgress::Superseded);
+   }
+  } catch (...) {
+   workspace->CancelDisplayWrite();
+   throw;
+  }
+  return std::span<const std::byte>{metadata};
+ }
+ [[nodiscard]] bool ConfirmDisplayContent(gpu::ImageWorkspaceContent content) const {
+  const auto write = workspace->DisplayWriteFor(content);
+  if (write == gpu::ImageWorkspace::DisplayWriteState::Complete) return true;
+  if (write != gpu::ImageWorkspace::DisplayWriteState::Unreserved) workspace->CancelDisplayWrite();
+  return false;
+ }
  explicit AdmittedSource(const abi::Record& imported, gpu::DeviceContext shared_context, int wake, VisualDiagnosticSink diagnostic_sink)
      : description(imported), context(std::move(shared_context)), stream(context), diagnostics(diagnostic_sink) {
   completion.fd = wake;
@@ -749,11 +771,14 @@ private:
   const auto& frame = pending_->submitted.observation.frame;
   auto* arena = EnsureArena(frame.extent);
   if (!arena || !arena->ready) return wait(arena ? "arena_not_ready" : "arena_unavailable", arena);
-  const auto observed = pending_->reader->observe_workspace();
-  if (observed.product_owner == 0U) return wait("product_unavailable", arena, &observed);
-  if (observed.product_revision != frame.revision) {
-   if (pending_->destination) pending_->destination->workspace->CancelDisplayWrite();
-   return Supersede();
+  gpu::ImageWorkspaceObservation observed;
+  if (pending_->requested_owner == 0U) {
+   observed = pending_->reader->observe_workspace();
+   if (observed.product_owner == 0U) return wait("product_unavailable", arena, &observed);
+   if (observed.product_revision != frame.revision) {
+    if (pending_->destination) pending_->destination->workspace->CancelDisplayWrite();
+    return Supersede();
+   }
   }
   auto* admitted = pending_->destination;
   if (!admitted) {
@@ -814,20 +839,13 @@ private:
    return visual_diagnostic_boundary(fact, VisualDiagnosticOperation::PresentationSourceBorrowCompleted);
   }, pending_->link);
   if (pending_->requested_owner == 0U) {
-   if (pending_->reader->image_metadata && pending_->reader->observe && pending_->reader->observe() != pending_->submitted.observation) return Supersede();
    const bool direct = observed.workspace == admitted->workspace && admitted->workspace->Contains({observed.product_owner, frame.revision});
    auto raw = direct ? pending_->reader->borrow() : gpu::BorrowedImageProductReadView{};
    if (direct && (!raw.valid() || raw.plane(0U).revision() != frame.revision)) return Supersede();
-   if (!admitted->workspace->ReserveDisplayWrite()) return wait("shared_back_slot_unavailable", arena, &observed, admitted);
-   try {
-    admitted->metadata.clear();
-    if (pending_->reader->image_metadata && (!pending_->reader->image_metadata(frame, admitted->metadata) || admitted->metadata.empty())) {
-     admitted->workspace->CancelDisplayWrite();
-     return Supersede();
-    }
-   } catch (...) {
-    admitted->workspace->CancelDisplayWrite();
-    throw;
+   const auto reservation = admitted->ReserveDisplayWrite(*pending_->reader, pending_->submitted.observation);
+   if (!reservation) {
+    if (reservation.error() == PresentationNativeProgress::Waiting) return wait("shared_back_slot_unavailable", arena, &observed, admitted);
+    return Supersede();
    }
    pending_->requested_owner = observed.product_owner;
    if (direct) {
@@ -838,8 +856,7 @@ private:
     return wait("producer_finalization_pending", arena, &observed, admitted);
    }
   }
-  if (!admitted->workspace->Contains({pending_->requested_owner, frame.revision})) {
-   admitted->workspace->CancelDisplayWrite();
+  if (!admitted->ConfirmDisplayContent({pending_->requested_owner, frame.revision})) {
    ReleaseRead();
    return Supersede();
   }
@@ -871,7 +888,7 @@ private:
    admitted->timeline->SignalReady(reinterpret_cast<cudaStream_t>(admitted->stream.native_handle()), transfer_->publication.timeline_ready);
    stage_ = Stage::ReadyPending;
    EnqueueCompletion(admitted->stream, completion_);
-   static_cast<void>(wait("ready_completion_pending", arena, &observed, admitted));
+   static_cast<void>(wait("ready_completion_pending", arena, observed.product_owner ? &observed : nullptr, admitted));
    pending_.reset();
   } catch (...) {
    static_cast<void>(SettlePhysicalWork());
@@ -1099,6 +1116,13 @@ void test_support::NativePresentationWriterTestAccess::RetireSource(Presentation
  auto& native = dynamic_cast<NativePresentationWriter&>(writer);
  for (auto& source : native.sources_) source->retirement_requested = true;
  static_cast<void>(native.Pump(0U));
+}
+std::expected<std::span<const std::byte>, PresentationNativeProgress> test_support::NativePresentationWriterTestAccess::ReserveDisplayWrite(
+ PresentationNativeWriter& writer, const VisualSourceReader& reader, const VisualSourceObservation& observation) {
+ return dynamic_cast<NativePresentationWriter&>(writer).sources_.front()->ReserveDisplayWrite(reader, observation);
+}
+bool test_support::NativePresentationWriterTestAccess::ConfirmDisplayContent(PresentationNativeWriter& writer, gpu::ImageWorkspaceContent content) {
+ return dynamic_cast<NativePresentationWriter&>(writer).sources_.front()->ConfirmDisplayContent(content);
 }
 PresentationNativeWriterFactory make_native_presentation_writer_factory(VisualDeviceSettings settings, PresentationNativeConfiguration configuration, VisualDiagnosticSink diagnostics) {
  if (!settings.valid() || configuration.import_socket.empty()) throw contracts::InvalidIntentError("Presentation configuration is invalid");

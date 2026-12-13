@@ -709,11 +709,6 @@ public:
   if (state_.frame != frame) return std::nullopt;
   return UpscaleSystem::visual_source::ImageOf(state_);
  }
- [[nodiscard]] std::shared_ptr<const mmltk::frameworks::serialization::wire::Value> ImageSourceMetadata(const VisualFrame& frame) const {
-  std::scoped_lock lock(mutex_);
-  if (state_.frame != frame) return {};
-  return records_[static_cast<std::size_t>(state_.kernel)].image_metadata;
- }
  UpscaleSnapshot snapshot() const {
   UpscaleSnapshot result;
   {
@@ -883,10 +878,16 @@ VisualSourceObservation UpscaleSystem::ObserveSource() const {
  return visual_source::Observe(impl_->state_);
 }
 std::optional<UpscaleImageMetadata> UpscaleSystem::ImageSnapshot(const VisualFrame& frame) const { return impl_->ImageSnapshot(frame); }
-// CLEANUP-IGNORE: Upscale forwards its sealed source API to its own owner and the existing shared renderer.
-std::shared_ptr<const mmltk::frameworks::serialization::wire::Value> UpscaleSystem::ImageSourceMetadata(const VisualFrame& frame) const {
- // CLEANUP-IGNORE: Upscale metadata access ends here before independent direct workspace methods; no reusable behavior is duplicated.
- return impl_->ImageSourceMetadata(frame);
+bool UpscaleSystem::VisitImageMetadata(const VisualSourceObservation& observation, ImageMetadataVisitor visit) const {
+ UpscaleImageMetadata product;
+ std::shared_ptr<const mmltk::frameworks::serialization::wire::Value> source;
+ {
+  std::scoped_lock lock(impl_->mutex_);
+  if (!observation.valid() || visual_source::Observe(impl_->state_) != observation) return false;
+  product = visual_source::ImageOf(impl_->state_);
+  source = impl_->records_[static_cast<std::size_t>(product.kernel)].image_metadata;
+ }
+ return visit(product, source);
 }
 mmltk::frameworks::gpu::BorrowedImageProductReadView UpscaleSystem::BorrowFrame() const { return impl_->BorrowFrame(); }
 mmltk::frameworks::gpu::BorrowedImageWorkspace UpscaleSystem::BorrowWorkspace() const { return impl_->worker_.BorrowWorkspace(); }

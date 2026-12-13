@@ -1,22 +1,31 @@
 #pragma once
 #include "src/controller/contracts/application_systems.h"
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <concepts>
+#include <cstdint>
 #include <expected>
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <meta>
 #include <span>
 #include <optional>
 #include <ranges>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 #include "src/controller/browser/application_schema.h"
+#include "src/controller/browser/client_record.h"
+#include "src/controller/contracts/application_boundary.h"
 #include "src/controller/contracts/workspace_input.h"
 #include "src/controller/presentation/presentation_system.h"
+#include "src/controller/presentation/visual_system_types.h"
+#include "src/controller/presentation/visual_runtime.h"
 #include "src/controller/presentation/abi/workspace_frame_signal.h"
 #include "src/frameworks/serialization/serialization.h"
 namespace mmltk::controller::browser {
@@ -200,14 +209,14 @@ template <class Composition>
    .observe_workspace = [system] { return system->ObserveWorkspace(); },
    .borrow_workspace = [system] { return system->BorrowWorkspace(); },
    .request_workspace = [system](VisualWorkspaceRequest request) { system->RequestWorkspace(std::move(request)); },
-   .image_metadata = [system](const VisualFrame& frame, wire::ByteBuffer& bytes) {
+   .image_metadata = [system](const VisualSourceObservation& observation, wire::ByteBuffer& bytes) {
     using ProductSnapshot = typename Projection::image_type;
-    const auto write = [&](const ProductSnapshot& product) {
+    if (!observation.valid()) return false;
+    const auto& frame = observation.frame;
+    const auto write = [&](const ProductSnapshot& product, const std::shared_ptr<const wire::Value>& source = {}) {
      if (product.frame != frame) return false;
      WorkspaceImageMetadata metadata{.schema_fingerprint = application_schema_fingerprint<Composition>().words, .frame = frame, .product = {.system_id = Cell::stable_id}};
-     std::shared_ptr<const wire::Value> source;
      if constexpr (Projection::kind == PresentationSourceKind::Upscale) {
-      source = system->ImageSourceMetadata(frame);
       if (!source) return false;
       Schema::VisitVisualSources([&]<class SourceCell, std::meta::info, class SourceProjection>() {
        if (SourceProjection::kind == product.input.source.kind) metadata.source = SystemSnapshot{.system_id = SourceCell::stable_id};
@@ -217,13 +226,19 @@ template <class Composition>
      application_materializer_detail::write_image_metadata(metadata, product, source.get(), bytes);
      return true;
     };
-    if constexpr (requires { system->VisitImageMetadata(frame, write); }) {
-     return system->VisitImageMetadata(frame, write);
-    } else if constexpr (requires { system->ImageSnapshot(frame); }) {
-     const auto retained = system->ImageSnapshot(frame);
-     return retained && write(*retained);
+    if constexpr (requires { system->VisitImageMetadata(observation, write); }) {
+     return system->VisitImageMetadata(observation, write);
+    } else if constexpr (requires { system->VisitImageMetadata(frame, write); } || requires { system->ImageSnapshot(frame); }) {
+     if (std::as_const(*system).ObserveSource() != observation) return false;
+     if constexpr (requires { system->VisitImageMetadata(frame, write); }) {
+      return system->VisitImageMetadata(frame, write);
+     } else {
+      const auto retained = system->ImageSnapshot(frame);
+      return retained && write(*retained);
+     }
     } else {
-     return write(Projection::ImageOf(std::invoke(&[:Snapshot:], *system)));
+     const auto snapshot = std::invoke(&[:Snapshot:], *system);
+     return Projection::Observe(snapshot) == observation && write(Projection::ImageOf(snapshot));
     }
    },
   };

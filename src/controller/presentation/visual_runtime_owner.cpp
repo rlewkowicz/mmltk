@@ -345,8 +345,9 @@ mmltk::frameworks::gpu::ImageWorkspaceObservation VisualRuntimeOwner::ObserveWor
 namespace {
 void diagnose_workspace_service(const VisualWorkspaceRequest& request, std::string_view reason, const mmltk::frameworks::gpu::ImageWorkspaceObservation& observed = {},
  const mmltk::frameworks::gpu::ImageWorkspaceObservation& candidate = {}) noexcept {
+ if (!request.diagnostics || !request.diagnostics->sink.valid()) return;
  const auto destination = request.destination.lock();
- if (!request.diagnostics || !destination) return;
+ if (!destination) return;
  request.diagnostics->sink.Emit([&] {
   VisualDiagnosticFact fact{
    .system = contracts::DiagnosticOwner::Presentation,
@@ -429,11 +430,26 @@ void VisualRuntimeOwner::ServiceWorkspace() {
    runtime_->BeginWork();
    diagnose_workspace_service(*request, "prepare_started");
    workspace_retry_.store(true, std::memory_order_release);
-   const auto observed = runtime_->ObserveWorkspace();
-   const bool expected_product = observed.product_owner == request->product_owner && observed.product_revision == request->product_revision;
-   const bool prepared = request->detach_only ? runtime_->DetachDisplay(destination) : expected_product && runtime_->PrepareDisplay(request->product_revision, destination);
+   bool prepared = false;
+   bool retry = true;
+   if (request->detach_only) prepared = runtime_->DetachDisplay(destination);
+   else {
+    using enum mmltk::frameworks::gpu::ImageWorkspace::DisplayWriteState;
+    switch (destination->DisplayWriteFor({request->product_owner, request->product_revision})) {
+     case Complete: prepared = true; break;
+     case Finalizing:
+      if (request->diagnostics && request->diagnostics->sink.valid()) diagnose_workspace_service(*request, "prepare_retry", runtime_->ObserveWorkspace());
+      break;
+     case Unreserved:
+     case Mismatched: {
+      const auto observed = runtime_->ObserveWorkspace();
+      retry = observed.product_owner == request->product_owner && observed.product_revision == request->product_revision;
+      prepared = retry && runtime_->PrepareDisplay(request->product_revision, destination);
+      break;
+     }
+    }
+   }
    if (!prepared) {
-    const bool retry = request->detach_only || expected_product;
     if (retry) {
      std::scoped_lock lock(mutex_);
      if (!workspace_request_) {

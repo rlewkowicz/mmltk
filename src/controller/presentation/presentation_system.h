@@ -13,10 +13,12 @@
 #include <variant>
 #include <vector>
 #include "src/controller/contracts/application_boundary.h"
+#include "src/controller/contracts/diagnostic_context.h"
 #include "src/controller/presentation/visual_system_types.h"
 #include "src/controller/presentation/visual_runtime.h"
 #include "src/controller/presentation/visual_diagnostics.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
+#include "src/frameworks/gpu/image/image_workspace.h"
 namespace mmltk::controller {
 struct VisualSourceReader final {
  PresentationSourceIdentity source{};
@@ -25,7 +27,7 @@ struct VisualSourceReader final {
  std::function<mmltk::frameworks::gpu::ImageWorkspaceObservation()> observe_workspace{};
  std::function<mmltk::frameworks::gpu::BorrowedImageWorkspace()> borrow_workspace{};
  std::function<void(VisualWorkspaceRequest)> request_workspace{};
- std::function<bool(const VisualFrame&, std::vector<std::byte>&)> image_metadata{};
+ std::function<bool(const VisualSourceObservation&, std::vector<std::byte>&)> image_metadata{};
 };
 enum class PresentationCapabilityCondition : std::uint8_t {
  Unavailable,

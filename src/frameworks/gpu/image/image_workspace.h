@@ -162,6 +162,8 @@ public:
  [[nodiscard]] bool FinalizationPending() const noexcept;
  [[nodiscard]] bool ReserveWrite();
  [[nodiscard]] bool ReserveDisplayWrite();
+ enum class DisplayWriteState : std::uint8_t { Unreserved, Mismatched, Finalizing, Complete };
+ [[nodiscard]] DisplayWriteState DisplayWriteFor(ImageWorkspaceContent) const noexcept;
  void CancelDisplayWrite() noexcept;
  void Detach(std::uint64_t product_owner);
  [[nodiscard]] std::uint64_t product_owner() const noexcept;
