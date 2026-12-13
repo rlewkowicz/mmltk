@@ -1,11 +1,15 @@
 #pragma once
 #include "usb_capture.h"
+#include "capture_slot_pool.h"
+#include "arrival_rate_limit.h"
 #include "usb_rgb_writers.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -42,14 +46,18 @@ private:
 template<class Output>
 class UsbCaptureFrames final {
 public:
- explicit UsbCaptureFrames(Output& output):output_(output){}
+ using SlotPool = capture_internal::CaptureSlotPool;
+ UsbCaptureFrames(Output& output, SlotPool& slots, std::mutex& publication_mutex, const std::atomic<bool>& shutdown,
+                  ArrivalRateLimit& rate_limit, const SourceArrivalListener& arrival)
+     : output_(output), slots_(slots), publication_mutex_(publication_mutex), shutdown_(shutdown), rate_limit_(rate_limit), arrival_(arrival) {}
+ void close_input() noexcept { input_closed_ = true; }
  void configure(std::size_t count,std::size_t rows,std::size_t stride,bool channels) {
   count_=count;rows_=rows;stride_=stride;channels_=channels;
   progress_=std::make_unique<UsbFrameProgress[]>(count);
  }
  void writer(unsigned lane,usb_writer* queue) {queues_[lane]=queue;}
  usb_frame_sink sink() {
-  return {this,[](void* p){static_cast<UsbCaptureFrames*>(p)->begin();},
+  return {this,[](void* p){return static_cast<UsbCaptureFrames*>(p)->begin();},
     [](void* p,unsigned r,std::size_t off,const std::uint8_t* bytes,std::size_t n){static_cast<UsbCaptureFrames*>(p)->pixels(r,off,bytes,n);},
     [](void* p,bool valid,const usb_frame_clock* clock){static_cast<UsbCaptureFrames*>(p)->end(valid,*clock);},
     [](void* p,std::size_t bytes,unsigned depth,bool ok,bool copied){return static_cast<UsbCaptureFrames*>(p)->output_.reaped(bytes,depth,ok,copied);},
@@ -99,16 +107,25 @@ public:
  void publish_ready() {
   for(unsigned i=0;i<count_;++i) {
    const auto result=progress_[i].retire();
-   if(result!=UsbFrameProgress::Result::Pending) output_.retired(i,result==UsbFrameProgress::Result::Complete);
+   if (result == UsbFrameProgress::Result::Pending) continue;
+   const bool complete = result == UsbFrameProgress::Result::Complete;
+   output_.writers_settled(i, complete);
+   if (!complete) continue;
+   std::lock_guard lock(publication_mutex_);
+   if (shutdown_.load(std::memory_order_acquire)) continue;
+   const auto published = slots_.publish(i, 0, false, [&]{return output_.frame_pixels(i);}, [](std::uint32_t){return Status::Ok();});
+   if (!published.status.ok()) throw std::runtime_error(published.status.message);
+   output_.published(published.outcome);
   }
  }
 private:
- void begin() {
+ bool begin() {
   current_.reset();
   for(unsigned i=0;i<count_;++i) {
-   if(progress_[i].active() || !output_.acquire(i)) continue;
-   progress_[i].begin();current_=i;break;
+   if(progress_[i].active() || !slots_.writable(i) || !output_.acquire(i)) continue;
+   progress_[i].begin();current_=i;return output_.sampled(i);
   }
+  return false;
  }
  void pixels(unsigned request,std::size_t offset,const std::uint8_t* bytes,std::size_t count) {
   if(!current_ || !progress_[*current_].eligible()) return;
@@ -135,11 +152,22 @@ private:
  }
  void end(bool valid,const usb_frame_clock& clock) {
   const bool eligible=current_ && progress_[*current_].eligible();
-  const bool accepted=output_.seal(current_,eligible,valid,clock);
-  if(current_) progress_[*current_].seal(accepted && valid);
+  bool admitted = false;
+  if (!input_closed_) {
+   if (valid) slots_.record_arrival(current_, capture_internal::NowNs(), arrival_);
+   admitted = valid && rate_limit_.admit();
+   output_.frame_ended(current_, eligible, valid, admitted, clock);
+  }
+  if(current_) progress_[*current_].seal(admitted);
   current_.reset();
  }
  Output& output_;
+ SlotPool& slots_;
+ std::mutex& publication_mutex_;
+ const std::atomic<bool>& shutdown_;
+ ArrivalRateLimit& rate_limit_;
+ const SourceArrivalListener& arrival_;
+ bool input_closed_{};
  std::size_t count_{},rows_{},stride_{};
  bool channels_{},congested_{};
  std::optional<unsigned> current_;

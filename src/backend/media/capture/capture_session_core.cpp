@@ -3,6 +3,7 @@
 #include "src/backend/media/capture/capture_session.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/common/system/numa_memory.h"
 #include "src/common/system/execution_policy.h"
 #include "src/common/system/capture_worker_placement.h"
@@ -38,9 +39,6 @@ void store_listener(AtomicListener& destination, std::function<void()> listener)
  std::shared_ptr<const std::function<void()>> stored;
  if (listener) { stored = std::make_shared<const std::function<void()>>(std::move(listener)); }
  destination.store(std::move(stored), std::memory_order_release);
-}
-void retain_first_failure(mmltk::backend::media::capture::Status* target, mmltk::backend::media::capture::Status candidate) {
- if (target != nullptr && target->ok() && !candidate.ok()) { *target = std::move(candidate); }
 }
 }  // namespace
 namespace mmltk::backend::media::capture {
@@ -152,18 +150,13 @@ void CaptureSession::Impl::capture_owner_main() {
   if (!active_readiness_) advance_startup(&Impl::OpenDevice);
   advance_startup(&Impl::ConfigureDevice);
   if (status.ok() && !stop_requested_.load(std::memory_order_acquire)) { packed_region_.store(PackRegion(NormalizeRegion(config.initial_region)), std::memory_order_release); }
-  advance_startup(&Impl::AllocateHostSlots);
+  advance_startup(&Impl::PrepareSlots);
   if (isolated_device && status.ok() && !stop_requested_.load(std::memory_order_acquire)) {
    if (direct) status = PrepareUsb(*isolated_device);
    placement_policy->Restore();
    if (status.ok()) {
     reservation.emplace(common::system::CaptureWorkerRole::Readiness, isolated_device->placement.numa_node, direct ? UsbFd() : fd_, isolated_device->pci_identity, direct ? UsbFunction() : common::system::CaptureUsbFunction{});
-    std::uint64_t bytes = direct ? usb_locked_bytes_ : 0;
-    for (const auto& slot : host_slots_) {
-     auto& pages = *slot->capture_buffer.registered_storage;
-     pages.lock_resident_pages();
-     bytes += pages.capacity_bytes();
-    }
+    const auto bytes = frame_pages_.lock_resident() + (direct ? usb_locked_bytes_ : 0);
     if(direct) {
      status=CloseDevice();
      if(!status.ok()) throw std::runtime_error(status.message);
@@ -192,7 +185,7 @@ void CaptureSession::Impl::capture_owner_main() {
    }
    published_host_slots_.store(actual_v4l2_buffer_count_);
    published_size_image_.store(size_image_);
-   published_registered_bytes_.store(host_slots_.front()->capture_buffer.bytes);
+   published_registered_bytes_.store(frame_pages_.registered_bytes_per_slot());
    admitted_transport_.store(transport_);
    if(config.observe_admission) config.observe_admission(snapshot_format());
    running_.store(true, std::memory_order_release);
@@ -201,7 +194,10 @@ void CaptureSession::Impl::capture_owner_main() {
   }
  } catch (const std::exception& error) {
   auto code=StatusCode::kInternalError;
-  if(!setup_complete && (active_readiness_ || transport_!=CaptureTransport::V4l2 || std::getenv("MMLTK_CAPTURE_TRANSPORT"))) {
+  if (const auto* cuda = dynamic_cast<const frameworks::gpu::CudaError*>(&error); cuda && usb_) {
+   RetainUsbCudaFailure(cuda->status(),error.what());
+   code=StatusCode::kCudaError;
+  } else if(!setup_complete && (active_readiness_ || transport_!=CaptureTransport::V4l2 || std::getenv("MMLTK_CAPTURE_TRANSPORT"))) {
    if(dynamic_cast<const frameworks::gpu::GdrTransportUnavailable*>(&error)) code=StatusCode::kUnsupported;
    else if(const auto* sys=dynamic_cast<const std::system_error*>(&error)) {
     const auto ec=sys->code();
@@ -209,7 +205,7 @@ void CaptureSession::Impl::capture_owner_main() {
     else if(ec==std::errc::device_or_resource_busy || ec==std::errc::operation_not_supported) code=StatusCode::kUnsupported;
    }
   }
-  result.kind=code==StatusCode::kInternalError?CaptureStopKind::kOwnerFailure:CaptureStopKind::kStartupFailed;
+  result.kind=setup_complete || code==StatusCode::kInternalError?CaptureStopKind::kOwnerFailure:CaptureStopKind::kStartupFailed;
   result.status=MakeStatus(code,error.what());
   result.teardown = setup_complete && !camera_fault_.load(std::memory_order_acquire) ? CaptureTeardownDisposition::kRequeueThenStreamOff : CaptureTeardownDisposition::kNoStreamOrDeviceLost;
   SetLastError(result.status.message);
@@ -222,13 +218,11 @@ void CaptureSession::Impl::capture_owner_main() {
  running_.store(false, std::memory_order_release);
  CloseFilledAdmission();
  RetainFirstFailure(active_identity(), result.status);
- bool restored=true;
- const auto cleanup_failure=[&](const Status& status){
-  if(!status.ok()) {
-   if(restored && !result.status.ok()) result.status.message+="; capture retirement: "+status.message;
-   else if(restored) result.status=status;
-   restored=false;
-   RetainFirstFailure(active_identity(),status);
+ Status retirement_failure{};
+ const auto cleanup_failure = [&](const Status& status) {
+  if (!status.ok()) {
+   RetainFirstFailure(active_identity(), status);
+   if (retirement_failure.ok()) retirement_failure = status;
   }
  };
  if (usb_) cleanup_failure(StopUsb());
@@ -253,10 +247,7 @@ void CaptureSession::Impl::capture_owner_main() {
    reservation->leave();
   } catch (const std::exception& error) { cleanup_failure(MakeStatus(StatusCode::kInternalError,error.what())); }
  }
- const Status authoritative_failure = FirstFailure();
- if (!authoritative_failure.ok() && (restored || transport_==CaptureTransport::V4l2)) result.status=authoritative_failure;
- if(!restored && transport_!=CaptureTransport::V4l2) result.status.code=StatusCode::kInternalError;
- if(!result.status.ok() && config.observe_failure) config.observe_failure(result.status,setup_complete,restored);
+ result.status = capture_internal::FinishCaptureFailure(FirstFailure(), retirement_failure, transport_, setup_complete, config);
  if (!result.status.ok() && result.kind == CaptureStopKind::kRequested) {
   result.kind = CaptureStopKind::kOwnerFailure;
   SetLastError(result.status.message);
@@ -389,13 +380,9 @@ void CaptureSession::Impl::ResetRuntimeState() {
  published_quantization_.store(0U, std::memory_order_release);
  {
   std::lock_guard lock(filled_mutex_);
-  replaceable_filled_index_ = -1;
-  checked_out_host_slots_ = 0;
   link_ = {};
  }
  last_sequence_.reset();
- next_frame_id_ = 1;
- arrival_ordinal_ = 0;
  ClearLastError();
 }
 CaptureRegion CaptureSession::Impl::NormalizeRegion(CaptureRegion region) const {
@@ -429,8 +416,8 @@ Status CaptureSession::Impl::TeardownSession(const CaptureTeardownDisposition te
  Status status = Status::Ok();
  if (usb_) {
   status = ReleaseUsb(last_close_owned);
-  retain_first_failure(&status, CloseDevice());
-  retain_first_failure(&status, DestroyHostSlots());
+  capture_internal::RetainFirstError(status, CloseDevice());
+  capture_internal::RetainFirstError(status, ReleaseSlots());
   return status;
  }
  bool queue_released=false;
@@ -444,16 +431,12 @@ Status CaptureSession::Impl::TeardownSession(const CaptureTeardownDisposition te
   // STREAMON. REQBUFS(0) explicitly returns those buffers to the owner.
   v4l2_requestbuffers release{.count=0,.type=V4L2_BUF_TYPE_VIDEO_CAPTURE,.memory=V4L2_MEMORY_USERPTR};
   if(DeviceIoctl(VIDIOC_REQBUFS,&release)<0) {
-   retain_first_failure(&status,MakeErrnoStatus(StatusCode::kInternalError,"release capture USERPTR queue"));
-   for(auto& slot:host_slots_) {
-    if (slot->phase.load()==capture_internal::CaptureSlotPhaseValue(capture_internal::CaptureSlotPhase::kQuarantined)) continue;
-    slot->capture_buffer.registered_storage->Quarantine(cudaErrorUnknown);
-    slot->phase.store(capture_internal::CaptureSlotPhaseValue(capture_internal::CaptureSlotPhase::kQuarantined));
-   }
+   capture_internal::RetainFirstError(status,MakeErrnoStatus(StatusCode::kInternalError,"release capture USERPTR queue"));
+   frame_pages_.quarantine_all(cudaErrorUnknown);
   }
  }
- retain_first_failure(&status,CloseDevice());
- retain_first_failure(&status,DestroyHostSlots());
+ capture_internal::RetainFirstError(status,CloseDevice());
+ capture_internal::RetainFirstError(status,ReleaseSlots());
  userptr_submitted_=false;
  return status;
 }

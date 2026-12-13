@@ -24,7 +24,7 @@ struct usb_frame_decoder {
  size_t frame_bytes, max_payload, offset, payload_bytes, header_bytes;
  uint8_t header[UINT8_MAX];
  int fid;
- bool opened, bad_frame, bad_payload, header_done, boundary_lost;
+ bool opened, bad_frame, bad_payload, header_done, boundary_lost, sample_clock;
  struct usb_frame_clock clock;
 };
 struct usb_frame_decoder *usb_frame_decoder_create(size_t bytes, size_t maximum, struct usb_frame_sink sink) {
@@ -60,9 +60,10 @@ static void accept_header(struct usb_frame_decoder *d) {
   d->offset = 0;
   d->bad_frame = d->boundary_lost;
   d->boundary_lost = false;
-  d->clock = (struct usb_frame_clock){0};
   d->opened = true;
-  d->sink.begin(d->sink.context);
+  d->sample_clock = d->sink.begin(d->sink.context);
+  d->clock.has_pts = false;
+  d->clock.has_scr = false;
  }
  if (flags & UVC_STREAM_ERR) d->bad_frame = true;
  if (pts) {
@@ -71,7 +72,7 @@ static void accept_header(struct usb_frame_decoder *d) {
   d->clock.has_pts = true;
   d->clock.pts = stamp;
  }
- if (scr) {
+ if (scr && d->sample_clock) {
   const uint8_t *clock = d->header + 2 + (pts ? 4 : 0);
   d->clock.has_scr = true;
   d->clock.source_clock = le32(clock);
@@ -421,16 +422,26 @@ int usb_capture_rearm(struct usb_capture *c) {
  c->cancelled=false;
  return 0;
 }
+int usb_video_release_interface(struct usb_file file, unsigned number) {
+ return usb_ioctl(file, USBDEVFS_RELEASEINTERFACE, &number) < 0 ? errno : 0;
+}
 int usb_capture_release_stream(struct usb_capture *c,unsigned number) {
- if (usb_ioctl(c->file,USBDEVFS_RELEASEINTERFACE,&number)<0) return errno;
+ int error = usb_video_release_interface(c->file, number);
+ if (error) return error;
  c->cancelled=true;
  c->in_flight=0;
  memset(c->submitted,0,sizeof(c->submitted));
  return 0;
 }
+void usb_capture_finish_input(struct usb_capture *c) {
+ if (!c) return;
+ usb_frame_decoder_destroy(c->decoder);
+ c->decoder=NULL;
+ c->file=(struct usb_file){.fd=-1};
+}
 void usb_capture_destroy(struct usb_capture *c) {
  if (!c || c->in_flight) return;
- usb_frame_decoder_destroy(c->decoder);
+ usb_capture_finish_input(c);
  if (c->buffers && c->buffers!=MAP_FAILED) munmap(c->buffers,(size_t)c->request_bytes*USB_CAPTURE_DEPTH);
  if(c->requests && c->requests!=MAP_FAILED) munmap(c->requests,sizeof(*c->requests)*USB_CAPTURE_DEPTH);
  free(c);

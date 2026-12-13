@@ -241,11 +241,14 @@ bool GdrMappedBuffer::write(std::size_t offset, std::span<const std::byte> bytes
  p.log("copy_complete", bytes.size());
  return true;
 }
-std::optional<GdrMappedBuffer::WriteLeases> GdrMappedBuffer::try_writers(const std::array<WriteRange, 3>& ranges) {
+bool GdrMappedBuffer::try_writers(std::span<const WriteRange> ranges, std::span<WriteLease> leases) {
+ if (ranges.size() != leases.size() || std::ranges::any_of(leases, [](const auto& lease) { return bool(lease.storage_); }))
+  throw std::invalid_argument("GDR writer ranges require an equal number of empty leases");
  require_usable();
+ if (ranges.empty()) return true;
  if (!storage_) throw std::logic_error("GDR buffer has no storage");
  std::unique_lock lock(storage_->mutex, std::try_to_lock);
- if (!lock || storage_->readers || storage_->writers) return std::nullopt;
+ if (!lock || storage_->readers || storage_->writers) return false;
  auto& p = *storage_->physical;
  if(p.dmabuf) throw GdrTransportUnavailable("disjoint writers require a GDR driver mapping");
  std::size_t end = 0;
@@ -254,7 +257,7 @@ std::optional<GdrMappedBuffer::WriteLeases> GdrMappedBuffer::try_writers(const s
    throw std::out_of_range("GDR writer intervals overlap or exceed capacity");
   end = range.offset + range.bytes;
  }
- if (p.unrecorded) return std::nullopt;
+ if (p.unrecorded) return false;
  if (p.pending_consumers) {
   Context binding(*p.backend, p.context);
   for (auto& consumer : p.consumers) {
@@ -263,15 +266,14 @@ std::optional<GdrMappedBuffer::WriteLeases> GdrMappedBuffer::try_writers(const s
    --p.pending_consumers;
   }
   binding.finish();
-  if (p.pending_consumers) return std::nullopt;
+  if (p.pending_consumers) return false;
  }
- WriteLeases leases;
  for (std::size_t i = 0; i < leases.size(); ++i) {
   leases[i].range_ = ranges[i];
   leases[i].storage_ = storage_;
  }
  storage_->writers = leases.size();
- return leases;
+ return true;
 }
 GdrMappedBuffer::WriteLease::~WriteLease() noexcept { reset(); }
 GdrMappedBuffer::WriteLease::WriteLease(WriteLease&& other) noexcept : storage_(std::move(other.storage_)), range_(other.range_) {}

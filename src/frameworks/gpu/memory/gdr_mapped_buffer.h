@@ -1,7 +1,5 @@
 #pragma once
 #include <cuda.h>
-#include <array>
-#include <optional>
 #include <cstddef>
 #include <memory>
 #include <span>
@@ -42,10 +40,10 @@ public:
   WriteRange range_;
   void reset() noexcept;
  };
- using WriteLeases = std::array<WriteLease, 3>;
  // Acquire the complete disjoint set or none. Outstanding asynchronous reads
  // are queried on the owning context. No allocation or GPU wait is performed.
- [[nodiscard]] std::optional<WriteLeases> try_writers(const std::array<WriteRange, 3>&);
+ // Supply equal numbers of sorted ranges and empty destination leases.
+ [[nodiscard]] bool try_writers(std::span<const WriteRange>, std::span<WriteLease>);
  class ReadLease final {
  public:
   ReadLease() noexcept = default;

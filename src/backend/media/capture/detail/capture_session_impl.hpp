@@ -2,10 +2,10 @@
 #include "src/backend/media/capture/video_device_link.h"
 #include "arrival_rate_limit.h"
 #include "capture_slot_pool.h"
+#include "capture_frame_pages.h"
 #include "src/common/system/capture_worker_role.h"
 #include "src/backend/media/capture/capture_session.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
-#include "src/common/system/numa_memory.h"
 #include <cuda_runtime_api.h>
 #include <linux/videodev2.h>
 #include <atomic>
@@ -25,19 +25,18 @@ using Clock = std::chrono::steady_clock;
 inline constexpr std::uint32_t kBgr3V4l2PixelFormat = V4L2_PIX_FMT_BGR24;
 inline constexpr std::size_t kBgr3BytesPerPixel = 3;
 inline constexpr std::uint32_t kPackedRegionFieldLimit = 0xFFFFU;
-std::uint64_t NowNs();
 Status MakeStatus(StatusCode code, std::string message);
+void RetainFirstError(Status& target, Status candidate);
+Status FinishCaptureFailure(Status first, const Status& retirement, CaptureTransport route, bool admitted, const CaptureConfig& config);
 Status MakeErrnoStatus(StatusCode code, const char* label);
 Status MakeErrnoStatus(StatusCode code, const char* label, int error_number);
 Status MakeCudaStatus(cudaError_t code, const char* label);
 int Xioctl(int fd, unsigned long request, void* arg) noexcept;
-std::size_t RoundUpToPage(std::size_t bytes, std::size_t page_size);
-Status AllocateHostBuffer(std::size_t bytes, bool pinned, HostBuffer* out);
-Status FreeHostBuffer(HostBuffer* buffer);
 std::uint64_t PackRegion(const CaptureRegion& region);
 CaptureRegion UnpackRegion(std::uint64_t packed);
 }  // namespace capture_internal
-struct CaptureSession::Impl : private capture_internal::CaptureSlotPool {
+struct CaptureSession::Impl {
+ using SlotPool = capture_internal::CaptureSlotPool;
  enum class CaptureReadyResult : std::uint8_t {
   kFrameReady = 0,
   kIdle,
@@ -118,6 +117,8 @@ private:
  CaptureLoopResult UsbLoop();
  Status StopUsb();
  Status ReleaseUsb(bool last_close_owned);
+ void RetainUsbCudaFailure(cudaError_t cause, std::string message);
+ void QuarantinePixels(std::uint32_t slot, cudaError_t failure) noexcept;
  Status ConfigureDevice();
  Status ConfigureCaptureFormat();
  Status ReadMaximumRate(const v4l2_format&, SourceRate*);
@@ -125,8 +126,8 @@ private:
  Status ApplyRateCap(SourceRate);
  Status StartStreaming();
  Status StopStreaming();
- Status AllocateHostSlots();
- Status DestroyHostSlots();
+ Status PrepareSlots();
+ Status ReleaseSlots();
  Status QueueAllV4l2Buffers();
  [[nodiscard]] int TryQueueV4l2Buffer(std::uint32_t slot_index) noexcept;
  Status QueueV4l2Buffer(std::uint32_t slot_index, bool record_requeue_failure);
@@ -142,8 +143,7 @@ private:
  Status SettleSlotsBeforeTeardown(CaptureTeardownDisposition* teardown);
  std::optional<CaptureLoopResult> DrainV4l2(std::uint64_t poll_return_ns,bool& published);
  Status HandleDequeuedBuffer(const v4l2_buffer& buf, std::uint64_t received_ns, std::uint64_t poll_return_ns,bool& published);
- [[nodiscard]] HostSlotRuntime* FindLeaseSlot(const FilledCaptureSlotLease&) const noexcept;  // Requires filled_mutex_.
- void ZeroFillShortFrame(HostSlotRuntime& host_slot, std::size_t valid_bytes) const;
+ [[nodiscard]] SlotPool::Slot* FindLeaseSlot(const FilledCaptureSlotLease&) const noexcept;  // Requires filled_mutex_.
  void NotifyFilledFramePublished();
  void ResetStats();
  void ClearLastError();
@@ -196,7 +196,9 @@ private:
  std::atomic<std::uint64_t> packed_region_{0};
  mutable std::mutex filled_mutex_;
  std::condition_variable settlement_changed_;
- // Lease operations can access host_slots_ from allocation through shutdown settlement.
+ SlotPool slots_;
+ capture_internal::CaptureFramePages frame_pages_;
+ // Checked-out reads remain valid through shutdown settlement.
  bool lease_slots_available_ = false;
  // CLEANUP-IGNORE: The capture completion descriptor and atomic telemetry are unrelated to Explore render-work vectors.
  int completion_event_fd_ = -1;
@@ -217,6 +219,5 @@ private:
  std::atomic<std::uint64_t> sequence_gaps_{0};
  std::atomic<std::uint64_t> requeue_failures_{0};
  std::optional<std::uint32_t> last_sequence_;
- std::uint64_t arrival_ordinal_{};
 };
 }  // namespace mmltk::backend::media::capture

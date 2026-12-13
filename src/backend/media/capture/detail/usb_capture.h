@@ -24,7 +24,8 @@ struct usb_frame_clock {
 };
 struct usb_frame_sink {
  void *context;
- void (*begin)(void *);
+ /* Select optional device-clock evidence for this frame. Header and PTS consistency checks always run. */
+ bool (*begin)(void *);
  void (*pixels)(void *, unsigned request, size_t offset, const uint8_t *, size_t);
  void (*end)(void *, bool complete, const struct usb_frame_clock *);
  uint64_t (*reaped)(void *, size_t completed_bytes, unsigned submitted_unreaped, bool successful, bool kernel_reap_copy);
@@ -62,7 +63,11 @@ int usb_capture_rearm(struct usb_capture *);
 int usb_capture_resubmit(struct usb_capture *, unsigned request);
 int usb_capture_cancel(struct usb_capture *);
 /* Successful release synchronously kills URBs belonging to this interface. */
+int usb_video_release_interface(struct usb_file, unsigned interface_number);
 int usb_capture_release_stream(struct usb_capture *, unsigned interface_number);
+/* After the final reap and interface release, discard the parser and borrowed
+ * callbacks even when the request records and backing must stay in custody. */
+void usb_capture_finish_input(struct usb_capture *);
 void usb_capture_destroy(struct usb_capture *);
 #ifdef __cplusplus
 }

@@ -9,7 +9,7 @@ class LiveReleaseFault final {
 public:
  enum class Operation { Event, Stream, Allocation };
  static constexpr auto failure = cudaErrorInvalidResourceHandle;
- explicit LiveReleaseFault(Operation selected) : selected_(selected) { active_ = this; }
+ explicit LiveReleaseFault(Operation selected, void* identity = nullptr) : selected_(selected), identity_(identity) { active_ = this; }
  ~LiveReleaseFault() { active_ = nullptr; }
  LiveReleaseFault(const LiveReleaseFault&) = delete;
  LiveReleaseFault& operator=(const LiveReleaseFault&) = delete;

@@ -23,20 +23,13 @@
 #include <utility>
 #include <vector>
 namespace mmltk::backend::media::capture {
-using capture_internal::AllocateHostBuffer;
 using capture_internal::CaptureSlotPhase;
-using capture_internal::FreeHostBuffer;
 using capture_internal::kBgr3BytesPerPixel;
 using capture_internal::kBgr3V4l2PixelFormat;
 using capture_internal::MakeCudaStatus;
 using capture_internal::MakeErrnoStatus;
 using capture_internal::MakeStatus;
 using capture_internal::Xioctl;
-namespace {
-void retain_first_failure(Status* target, Status candidate) {
- if (target != nullptr && target->ok() && !candidate.ok()) { *target = std::move(candidate); }
-}
-}  // namespace
 Status CaptureSession::Impl::InitializeCuda() {
  const cudaError_t set_device_status = cudaSetDevice(config.cuda_device_index);
  if (set_device_status != cudaSuccess) { return MakeCudaStatus(set_device_status, "cudaSetDevice"); }
@@ -211,44 +204,83 @@ Status CaptureSession::Impl::StopStreaming() {
  if (streamoff_rc == -1) { return MakeErrnoStatus(StatusCode::kInternalError, "VIDIOC_STREAMOFF"); }
  return Status::Ok();
 }
-Status CaptureSession::Impl::AllocateHostSlots() {
- host_slots_.clear();
- host_slots_.reserve(actual_v4l2_buffer_count_);
- for (std::uint32_t slot_index = 0; slot_index < actual_v4l2_buffer_count_; ++slot_index) {
-  auto slot = std::make_unique<HostSlotRuntime>();
-  slot->slot_index = slot_index;
-  host_slots_.push_back(std::move(slot));
-  Status status = AllocateHostBuffer(size_image_, true, &host_slots_.back()->capture_buffer);
-  if (!status.ok()) { return status; }
+Status CaptureSession::Impl::PrepareSlots() {
+ {
+  std::lock_guard lock(filled_mutex_);
+  slots_.configure(actual_v4l2_buffer_count_, {active_identity(), size_image_, bytes_per_line_, published_pixel_format_.load(),
+     {.width = published_width_.load(), .height = published_height_.load()}, transport_});
  }
- return Status::Ok();
+ if (transport_ == CaptureTransport::V4l2) {
+  try { frame_pages_.allocate(transport_, false, slots_.size(), size_image_); }
+  catch (const std::exception& e) { return MakeStatus(StatusCode::kInternalError, e.what()); }
+ }
+ return {};
 }
-Status CaptureSession::Impl::DestroyHostSlots() {
- Status status = Status::Ok();
- for (auto& slot : host_slots_) {
-  if (slot->phase.load(std::memory_order_acquire) == capture_internal::CaptureSlotPhaseValue(capture_internal::CaptureSlotPhase::kQuarantined)) continue;
-  const Status released = FreeHostBuffer(&slot->capture_buffer);
-  retain_first_failure(&status, released);
-  if (released.ok() && config.device_api.host_storage_released != nullptr) config.device_api.host_storage_released(config.device_api.context, slot->slot_index);
+void capture_internal::CaptureFramePages::allocate(CaptureTransport route, bool registered_ring, std::uint32_t slots, std::size_t frame_bytes) {
+ if (route == CaptureTransport::UsbGdrRows || (route != CaptureTransport::V4l2 && registered_ring)) return;
+ pages_.reserve(slots);
+ for (std::uint32_t i = 0; i < slots; ++i) {
+  auto pages = frameworks::gpu::PinnedHostBuffer::ForCurrentDevice();
+  pages->ensure_bytes(frame_bytes);
+  pages_.push_back({std::move(pages)});
  }
- host_slots_.clear();
+}
+std::uint8_t* capture_internal::CaptureFramePages::data(std::uint32_t slot) const noexcept {
+ return static_cast<std::uint8_t*>(pages_[slot].storage->data());
+}
+std::size_t capture_internal::CaptureFramePages::registered_bytes_per_slot() const noexcept {
+ return pages_.empty() ? 0 : pages_.front().storage->capacity_bytes();
+}
+std::uint64_t capture_internal::CaptureFramePages::lock_resident() {
+ std::uint64_t bytes = 0;
+ for (auto& page : pages_) {
+  page.storage->lock_resident_pages();
+  bytes += page.storage->capacity_bytes();
+ }
+ return bytes;
+}
+void capture_internal::CaptureFramePages::quarantine(std::uint32_t slot, cudaError_t failure) noexcept {
+ auto& page = pages_[slot];
+ if (!page.quarantined) {
+  page.storage->Quarantine(failure);
+  page.quarantined = true;
+ }
+}
+void capture_internal::CaptureFramePages::quarantine_all(cudaError_t failure) noexcept {
+ for (std::uint32_t i = 0; i < pages_.size(); ++i) quarantine(i, failure);
+}
+Status capture_internal::CaptureFramePages::release(const CaptureDeviceApi& device) {
+ Status status{};
+ for (std::uint32_t i = 0; i < pages_.size(); ++i) {
+  if (pages_[i].quarantined) continue;
+  const auto released = pages_[i].storage->ReleaseSettled();
+  if (released != CUDA_SUCCESS) RetainFirstError(status, MakeCudaStatus(static_cast<cudaError_t>(released), "release capture local registered storage"));
+  else if (device.host_storage_released) device.host_storage_released(device.context, i);
+ }
+ pages_.clear();
+ return status;
+}
+Status CaptureSession::Impl::ReleaseSlots() {
+ auto status = frame_pages_.release(config.device_api);
+ std::lock_guard lock(filled_mutex_);
+ slots_.configure(0, {});
  return status;
 }
 Status CaptureSession::Impl::QueueAllV4l2Buffers() {
- for (std::uint32_t slot_index = 0; slot_index < host_slots_.size(); ++slot_index) {
+ for (std::uint32_t slot_index = 0; slot_index < slots_.size(); ++slot_index) {
   Status status = QueueV4l2Buffer(slot_index, false);
   if (!status.ok()) { return status; }
  }
  return Status::Ok();
 }
 int CaptureSession::Impl::TryQueueV4l2Buffer(const std::uint32_t slot_index) noexcept {
- if (fd_ < 0 || slot_index >= host_slots_.size()) { return EBADF; }
+ if (fd_ < 0 || slot_index >= slots_.size()) { return EBADF; }
  v4l2_buffer buf{};
  buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
  buf.memory = V4L2_MEMORY_USERPTR;
  buf.index = slot_index;
- buf.m.userptr = reinterpret_cast<unsigned long>(host_slots_[slot_index]->capture_buffer.data);
- const std::size_t capture_buffer_bytes = host_slots_[slot_index]->capture_buffer.bytes;
+ buf.m.userptr = reinterpret_cast<unsigned long>(frame_pages_.data(slot_index));
+ const std::size_t capture_buffer_bytes = frame_pages_.registered_bytes_per_slot();
  if (capture_buffer_bytes > std::numeric_limits<decltype(buf.length)>::max()) { return EOVERFLOW; }
  buf.length = static_cast<decltype(buf.length)>(capture_buffer_bytes);
  if (DeviceIoctl(VIDIOC_QBUF, &buf) == -1) { return errno != 0 ? errno : EIO; }
@@ -260,7 +292,7 @@ Status CaptureSession::Impl::QueueV4l2Buffer(const std::uint32_t slot_index, con
  const int error_number = TryQueueV4l2Buffer(slot_index);
  if (error_number != 0) {
   Status status = MakeErrnoStatus(StatusCode::kInternalError, "VIDIOC_QBUF", error_number);
-  if (slot_index < host_slots_.size()) host_slots_[slot_index]->phase.store(capture_internal::CaptureSlotPhaseValue(CaptureSlotPhase::kOwnerRetained), std::memory_order_release);
+  if (slot_index < slots_.size()) slots_[slot_index].phase.store(capture_internal::CaptureSlotPhaseValue(CaptureSlotPhase::kOwnerRetained), std::memory_order_release);
   if (record_requeue_failure) {
    requeue_failures_.fetch_add(1, std::memory_order_relaxed);
    SetLastError(status.message);
@@ -268,7 +300,7 @@ Status CaptureSession::Impl::QueueV4l2Buffer(const std::uint32_t slot_index, con
   }
   return status;
  }
- host_slots_[slot_index]->phase.store(capture_internal::CaptureSlotPhaseValue(CaptureSlotPhase::kHardwareQueued), std::memory_order_release);
+ slots_[slot_index].phase.store(capture_internal::CaptureSlotPhaseValue(CaptureSlotPhase::kHardwareQueued), std::memory_order_release);
  return Status::Ok();
 }
 }  // namespace mmltk::backend::media::capture

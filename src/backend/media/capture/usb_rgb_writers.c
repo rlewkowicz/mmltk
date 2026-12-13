@@ -1,6 +1,5 @@
 #include "detail/usb_rgb_writers.h"
 #include <errno.h>
-#include <cuda_runtime_api.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,12 +37,6 @@ bool usb_writer_range(struct usb_pixel_work *w,unsigned lane,bool channels,size_
 void usb_writer_stage(uint8_t *frame,const struct usb_pixel_work *w) {
  if (w->step==1) memcpy(frame+w->offset,w->source,w->count);
  else for (size_t i=0;i<w->count;++i) frame[w->offset+i*w->step]=w->source[i*w->step];
-}
-int usb_writer_upload(cudaStream_t stream, uint8_t *destination,const struct usb_pixel_work *work) {
- const uint8_t *source=work->source;
- destination+=work->offset;
- return work->step==1 ? cudaMemcpyAsync(destination,source,work->count,cudaMemcpyHostToDevice,stream) :
-        cudaMemcpy2DAsync(destination,work->step,source,work->step,1,work->count,cudaMemcpyHostToDevice,stream);
 }
 struct usb_writer {
  struct usb_writer_ops ops;

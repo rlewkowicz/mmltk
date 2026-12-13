@@ -1,12 +1,16 @@
 #pragma once
 #include "src/backend/media/capture/capture_types.h"
 #include "src/backend/media/capture/status.h"
-#include "src/common/system/numa_memory.h"
-#include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
-#include <vector>
+#include <optional>
+#include <span>
+#include <utility>
+
 namespace mmltk::backend::media::capture::capture_internal {
+std::uint64_t NowNs();
 enum class CaptureSlotPhase : std::uint8_t {
  kHardwareQueued = 0,
  kReplaceableFilled,
@@ -18,68 +22,117 @@ enum class CaptureSlotPhase : std::uint8_t {
  kQuarantined,
 };
 inline std::uint32_t CaptureSlotPhaseValue(const CaptureSlotPhase state) { return static_cast<std::uint32_t>(state); }
-struct HostBuffer {
- std::unique_ptr<mmltk::frameworks::gpu::PinnedHostBuffer> registered_storage;
- std::unique_ptr<mmltk::common::system::NumaMemory> storage;
- void* data = nullptr;
- std::size_t bytes = 0;
- bool pinned = false;
-};
-// The session holds its filled mutex for publication, checkout and return.
-struct CaptureSlotPool {
- struct HostSlotRuntime {
-  std::uint32_t slot_index = 0;
-  const std::uint8_t* device_pixels{};
-  const std::uint8_t* lease_data() const noexcept {
-   return device_pixels ? device_pixels : static_cast<const std::uint8_t*>(capture_buffer.data);
-  }
-  HostBuffer capture_buffer;
-  std::atomic<std::uint32_t> phase{CaptureSlotPhaseValue(CaptureSlotPhase::kHardwareQueued)};
-  std::uint64_t sequence = 0;
-  std::uint64_t capture_ns = 0;
-  std::uint64_t produced_ns = 0;
-  SourceArrival arrival{};
-  bool short_frame = false;
-  CaptureRegion region{};
+
+// The sole capture producer assigns order before rate or storage admission.
+// A DMA completion may publish later. SourceArrival observes that original order.
+class CaptureSlotPool final {
+ struct SourceFrame {
+  std::uint64_t order{}, received_ns{};
+  SourceArrival arrival(CaptureSessionIdentity identity) const noexcept { return {identity.session, order, received_ns}; }
  };
- std::vector<std::unique_ptr<HostSlotRuntime>> host_slots_;
- int replaceable_filled_index_=-1;
- std::uint32_t checked_out_host_slots_{};
- std::uint64_t next_frame_id_=1;
- enum class Publication { Accepted, Replaced, Occupied, Stale };
- bool writable(unsigned i) const noexcept {
-  const auto phase=host_slots_[i]->phase.load(std::memory_order_acquire);
-  return phase==CaptureSlotPhaseValue(CaptureSlotPhase::kHardwareQueued) || phase==CaptureSlotPhaseValue(CaptureSlotPhase::kRequeuePending);
+
+public:
+ struct Layout {
+  CaptureSessionIdentity identity{};
+  std::size_t bytes{}, stride{};
+  std::uint32_t format{};
+  CaptureRegion region{};
+  CaptureTransport transport{};
+ };
+ struct Slot {
+  std::atomic<std::uint32_t> phase{CaptureSlotPhaseValue(CaptureSlotPhase::kHardwareQueued)};
+  std::uint32_t index() const noexcept { return slot_index; }
+  std::uint64_t sequence() const noexcept { return publication; }
+  const std::uint8_t* data() const noexcept { return pixels; }
+
+ private:
+  friend class CaptureSlotPool;
+  std::uint32_t slot_index{};
+  const std::uint8_t* pixels{};
+  SourceFrame source{};
+  std::uint64_t publication{}, produced_ns{};
+  bool short_frame{};
+ };
+ enum class Publication { Accepted, Replaced, Occupied, Stale, Failed };
+ struct Published {
+  Publication outcome;
+  Status status{};
+ };
+
+ // Configure and clear under the session's filled mutex. Storage is admitted by its transport.
+ void configure(std::uint32_t count, Layout layout) {
+  auto records = count ? std::make_unique<Slot[]>(count) : nullptr;
+  for (std::uint32_t i = 0; i < count; ++i) records[i].slot_index = i;
+  records_ = std::move(records);
+  count_ = count;
+  layout_ = layout;
+  filled_.reset();
+  checked_out_ = 0;
+  source_order_ = last_published_order_ = publication_sequence_ = 0;
  }
- Publication publish_usb(unsigned i, SourceArrival arrival,CaptureRegion region,std::uint64_t& last,auto device_address) {
-  if(arrival.ordinal<=last) return Publication::Stale;
-  const bool replaced=replaceable_filled_index_>=0;
-  if(!replaced && checked_out_host_slots_>=maximum_host_reads(host_slots_.size())) return Publication::Occupied;
-  auto& slot=*host_slots_[i];
-  slot.device_pixels=device_address();
-  if(replaced) host_slots_[replaceable_filled_index_]->phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kRequeuePending),std::memory_order_release);
-  slot.sequence=next_frame_id_++;slot.capture_ns=arrival.monotonic_ns;slot.produced_ns=0;
-  slot.short_frame=false;slot.region=region;slot.arrival=arrival;
-  last=arrival.ordinal;
-  slot.phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kReplaceableFilled),std::memory_order_release);
-  replaceable_filled_index_=static_cast<int>(i);
-  return replaced?Publication::Replaced:Publication::Accepted;
+ std::uint32_t size() const noexcept { return count_; }
+ std::span<Slot> slots() const noexcept { return {records_.get(), count_}; }
+ Slot& operator[](std::uint32_t i) const noexcept { return records_[i]; }
+ std::uint32_t checked_out() const noexcept { return checked_out_; }
+ void record_arrival(std::optional<std::uint32_t> target, std::uint64_t received_ns, const SourceArrivalListener& listener) {
+  const SourceFrame source{++source_order_, received_ns};
+  if (target) records_[*target].source = source;
+  if (listener) listener(source.arrival(layout_.identity));
  }
- Status take(FilledCaptureSlotLease& output,CaptureSessionIdentity identity,std::size_t bytes,std::size_t stride,std::uint32_t format,CaptureTransport transport) {
-  if(replaceable_filled_index_<0) return {StatusCode::kNotReady,"no filled capture slot"};
-  auto& slot=*host_slots_[replaceable_filled_index_];
-  auto expected=CaptureSlotPhaseValue(CaptureSlotPhase::kReplaceableFilled);
-  if(!slot.phase.compare_exchange_strong(expected,CaptureSlotPhaseValue(CaptureSlotPhase::kH2dActive),std::memory_order_acq_rel))
-   return {StatusCode::kNotReady,"filled capture slot was replaced"};
-  replaceable_filled_index_=-1;
-  ++checked_out_host_slots_;
-  output=FilledCaptureSlotLeaseAuthority::Create(identity,slot.slot_index,slot.sequence,slot.lease_data(),bytes,stride,format,slot.region,
-          slot.capture_ns,slot.short_frame,slot.produced_ns,slot.arrival,transport);
+ bool writable(std::uint32_t i) const noexcept {
+  const auto phase = records_[i].phase.load(std::memory_order_acquire);
+  return phase == CaptureSlotPhaseValue(CaptureSlotPhase::kHardwareQueued) || phase == CaptureSlotPhaseValue(CaptureSlotPhase::kRequeuePending);
+ }
+
+ // Publication, withdrawal, checkout and return share the session's filled mutex.
+ // A displaced slot is withdrawn before the transport releases the lock for QBUF.
+ std::optional<std::uint32_t> withdraw() noexcept {
+  auto old = std::exchange(filled_, std::nullopt);
+  if (old) records_[*old].phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kRequeuePending), std::memory_order_release);
+  return old;
+ }
+ Published publish(std::uint32_t index, std::uint64_t produced_ns, bool short_frame, auto pixels, auto displace) {
+  if (index >= count_ || !writable(index)) return {Publication::Failed, {StatusCode::kInternalError, "capture publication has conflicting slot custody"}};
+  auto& slot = records_[index];
+  if (slot.source.order <= last_published_order_) return {Publication::Stale};
+  if (!filled_ && checked_out_ >= maximum_host_reads(count_)) return {Publication::Occupied};
+  const auto* address = pixels();
+  auto old = withdraw();
+  if (old) {
+   auto status = displace(*old);
+   if (!status.ok()) return {Publication::Failed, std::move(status)};
+  }
+  slot.pixels = address;
+  slot.publication = ++publication_sequence_;
+  slot.produced_ns = produced_ns;
+  slot.short_frame = short_frame;
+  last_published_order_ = slot.source.order;
+  slot.phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kReplaceableFilled), std::memory_order_release);
+  filled_ = index;
+  return {old ? Publication::Replaced : Publication::Accepted};
+ }
+ Status take(FilledCaptureSlotLease& output) {
+  if (!filled_) return {StatusCode::kNotReady, "no filled capture slot"};
+  auto& slot = records_[*filled_];
+  auto expected = CaptureSlotPhaseValue(CaptureSlotPhase::kReplaceableFilled);
+  if (!slot.phase.compare_exchange_strong(expected, CaptureSlotPhaseValue(CaptureSlotPhase::kH2dActive), std::memory_order_acq_rel))
+   return {StatusCode::kNotReady, "filled capture slot was replaced"};
+  filled_.reset();
+  ++checked_out_;
+  output = FilledCaptureSlotLeaseAuthority::Create(layout_.identity, slot.slot_index, slot.publication, slot.pixels, layout_.bytes, layout_.stride,
+      layout_.format, layout_.region, slot.source.received_ns, slot.short_frame, slot.produced_ns, slot.source.arrival(layout_.identity), layout_.transport);
   return {};
  }
- void finish_read(HostSlotRuntime& slot) noexcept {
-  --checked_out_host_slots_;
-  slot.phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kRequeuePending),std::memory_order_release);
+ void finish_read(Slot& slot, CaptureSlotPhase next = CaptureSlotPhase::kRequeuePending) noexcept {
+  --checked_out_;
+  slot.phase.store(CaptureSlotPhaseValue(next), std::memory_order_release);
  }
+
+private:
+ std::unique_ptr<Slot[]> records_;
+ Layout layout_{};
+ std::uint32_t count_{}, checked_out_{};
+ std::optional<std::uint32_t> filled_;
+ std::uint64_t source_order_{}, last_published_order_{}, publication_sequence_{};
 };
 }

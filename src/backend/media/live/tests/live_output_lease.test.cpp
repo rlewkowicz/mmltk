@@ -1,3 +1,7 @@
+#include "src/test_support/cuda_test_gate.h"
+#include "src/backend/media/capture/detail/usb_pixel_upload.h"
+#include "src/backend/media/capture/detail/usb_frame_storage.h"
+#include "src/backend/media/capture/detail/capture_frame_pages.h"
 #include <cmath>
 #include "src/backend/media/live/tests/support/uvc_metadata.h"
 #include <format>
@@ -65,8 +69,7 @@
 #include "src/backend/media/capture/detail/usb_capture.h"
 #include "src/backend/media/capture/detail/usb_rgb_writers.h"
 #include "src/backend/media/capture/detail/usb_frame_progress.h"
-#include "src/backend/media/capture/detail/capture_slot_pool.h"
-#include "src/common/io/scoped_fd.h"
+#include "src/backend/media/capture/detail/capture_session_impl.hpp"
 #include <sys/mman.h>
 #include <unistd.h>
 #include <linux/usb/video.h>
@@ -83,6 +86,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <future>
+#include <functional>
 #include <set>
 #include <memory>
 #include <optional>
@@ -132,6 +136,7 @@ struct CameraSubmission {
  };
  static inline thread_local CameraSubmission* active{};
  std::array<Copy, 2> copies{};
+ std::array<cudaEvent_t, USB_WRITER_COUNT> waited_events{};
  unsigned count{}, waits{}, kernels{}, callbacks{}, fail_copy{}, fail_callback{};
  cudaStream_t upload{}, conversion{};
  bool refuse_settlement{};
@@ -198,6 +203,7 @@ extern "C" cudaError_t __real_cudaStreamWaitEvent(cudaStream_t, cudaEvent_t, uns
 extern "C" cudaError_t __wrap_cudaStreamWaitEvent(cudaStream_t stream, cudaEvent_t event, unsigned flags) {
  const auto waited = __real_cudaStreamWaitEvent(stream, event, flags);
  if (auto* trace = CameraSubmission::active; trace && waited == cudaSuccess) {
+  if (trace->waits < trace->waited_events.size()) trace->waited_events[trace->waits] = event;
   ++trace->waits;
   trace->conversion = stream;
  }
@@ -1869,12 +1875,16 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
   unsigned pages, reads;
  };
  Grant direct{};
- bool smaller_receiver = false, check_returns = false, stop_before_quarantine = false;
+ bool smaller_receiver = false, check_returns = false, stop_before_quarantine = false, fail_displacement = false;
  if (!nv12) {
   SECTION("Direct BGR uploads use the configured credits and the granted host pages") {
    credits = 3;
    direct = GENERATE(Grant{1, 1}, Grant{2, 1}, Grant{3, 2}, Grant{4, 3});
    smaller_receiver = GENERATE(false, true);
+  }
+  SECTION("Displaced USERPTR requeue failure closes admission before the successor publishes") {
+   direct = {3,2};
+   fail_displacement = true;
   }
   SECTION("A repeated return and a stale lease leave the active page with its reader") {
    direct = {1, 1};
@@ -1882,6 +1892,7 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
    stop_before_quarantine = GENERATE(false, true);
   }
  }
+ testsupport::TestGate startup_gate("camera format negotiation"), displacement_gate("displaced USERPTR QBUF");
  testsupport::TestGate first_return("first confirmed capture QBUF");
  struct Driver {
   capture::CaptureDeviceApi api;
@@ -1889,9 +1900,11 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
   bool full_range;
   unsigned host_limit;
   testsupport::TestGate* first_return;
+  testsupport::TestGate* startup;
+  testsupport::TestGate* displacement;
   std::atomic<unsigned> queues{}, empty{}, released{};
   std::atomic<std::uint32_t> last_dequeued{}, last_queued{};
- } driver{fixture.api(), changed, input == 1, direct.pages, check_returns ? &first_return : nullptr};
+ } driver{fixture.api(), changed, input == 1, direct.pages, check_returns ? &first_return : nullptr, fail_displacement ? &startup_gate : nullptr, fail_displacement ? &displacement_gate : nullptr};
  StartupOwner worker;
  auto config = worker.Configuration(&fixture);
  const auto device = devices - 1;
@@ -1903,6 +1916,12 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
  if (direct.pages) config.capture.v4l2_buffer_count = 4;
  config.capture.device_api = {&driver, [](void* state, int fd, unsigned long op, void* arg) noexcept {
   auto& d = *static_cast<Driver*>(state);
+  if (d.startup && op == VIDIOC_S_FMT) d.startup->receipt().ArriveAndWait();
+  if (d.displacement && op == VIDIOC_QBUF && d.queues == d.host_limit) {
+   d.displacement->receipt().ArriveAndWait();
+   errno = EIO;
+   return -1;
+  }
   if (op == VIDIOC_REQBUFS && d.host_limit) {
    auto& requested = static_cast<v4l2_requestbuffers*>(arg)->count;
    requested = std::min(requested, d.host_limit);
@@ -1937,6 +1956,8 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
  auto start = camera.start();
  REQUIRE(start.running());
  const testsupport::ScopedTestCleanup stop([&] {
+  startup_gate.Release();
+  displacement_gate.Release();
   first_return.Release();
   if (!camera.request_stop(start.identity).ok()) return;
   std::shared_ptr<const capture::CaptureStopTerminal> terminal;
@@ -1947,6 +1968,32 @@ TEST_CASE("Camera upload credits retire independently of conversion and retained
   if (arrivals++) fixture.emit();
   REQUIRE(changed.Wait([&] { return camera.snapshot_stats().filled_frames_published == arrivals; }, timeout));
  };
+ if (fail_displacement) {
+  capture::FilledCaptureSlotLease read;
+  REQUIRE(startup_gate.WaitEntered(timeout));
+  CHECK(camera.try_take_filled(&read).code == capture::StatusCode::kNotReady);
+  startup_gate.Release();
+  next();
+  fixture.emit();
+  REQUIRE(displacement_gate.WaitEntered(timeout));
+  // The capture owner is inside QBUF. Checkout must finish while the ioctl is held.
+  auto checkout = std::async(std::launch::async,[&] { return camera.try_take_filled(&read); });
+  const bool ready = checkout.wait_for(timeout) == std::future_status::ready;
+  displacement_gate.Release();
+  const auto taken = testsupport::await_test_future(checkout, "checkout during displaced QBUF", timeout);
+  CHECK(ready);
+  CHECK(taken.code == capture::StatusCode::kNotReady);
+  if (read.valid()) REQUIRE(camera.return_after_h2d(std::move(read)).ok());
+  std::shared_ptr<const capture::CaptureStopTerminal> terminal;
+  REQUIRE(changed.Wait([&] { return bool(terminal = camera.try_take_stop_terminal()); }, timeout));
+  CHECK(terminal->status.message.find("VIDIOC_QBUF") != std::string::npos);
+  CHECK(terminal->final_stats.filled_frames_published == 1);
+  CHECK(terminal->final_stats.requeue_failures == 1);
+  CHECK(camera.try_take_filled(&read).code == capture::StatusCode::kNotReady);
+  REQUIRE(camera.finalize_stop(terminal).ok());
+  CHECK(camera.try_take_filled(&read).code == capture::StatusCode::kNotReady);
+  return;
+ }
  next();
  if (check_returns) {
   capture::FilledCaptureSlotLease read;
@@ -7048,57 +7095,66 @@ TEST_CASE("Live terminal custody consumes the local owner and retains its reject
 namespace {
 namespace camera=mmltk::backend::media::capture;
 struct UsbPayloadFixture {
- camera::capture_internal::CaptureSlotPool pool;
- camera::UsbCaptureFrames<UsbPayloadFixture> pipeline{*this};
+ using Pool = camera::capture_internal::CaptureSlotPool;
+ Pool pool;
+ std::mutex filled_mutex;
+ std::atomic<bool> shutdown{};
+ camera::ArrivalRateLimit rate_limit;
+ std::vector<camera::SourceArrival> observations;
+ camera::SourceArrivalListener arrival = [this](camera::SourceArrival value){observations.push_back(value);};
+ camera::UsbCaptureFrames<UsbPayloadFixture> pipeline{*this,pool,filled_mutex,shutdown,rate_limit,arrival};
  std::array<std::array<std::uint8_t,9>,4> output{};
- std::array<camera::SourceArrival,4> arrivals{};
+ std::vector<Pool::Publication> publications;
  std::array<std::vector<std::uint8_t>,USB_CAPTURE_DEPTH> source;
  std::vector<std::pair<unsigned,std::size_t>> offsets;
- struct Lane {UsbPayloadFixture* owner;bool ready{};usb_writer* queue{};};
+ struct Lane {UsbPayloadFixture* owner;unsigned index{};bool ready{};usb_writer* queue{};};
  std::array<Lane,3> lanes{};
+ std::function<void(unsigned,unsigned,const usb_pixel_work&)> submit = [this](unsigned,unsigned,const usb_pixel_work& work) {
+  usb_writer_stage(output[work.slot].data(),&work);
+ };
+ std::function<int(unsigned,unsigned)> query = [this](unsigned lane,unsigned) {return lanes[lane].ready ? 0 : EAGAIN;};
+ std::function<const std::uint8_t*(unsigned)> frame_pixels = [this](unsigned slot) {return output[slot].data();};
  usb_frame_clock clock{};
  unsigned begins{},ends{},drops{},writes{},discarded{};
- std::uint64_t ordinal{},last{};
+ bool sample = true;
  bool valid{},channels{};
  usb_frame_decoder* decoder{};
  explicit UsbPayloadFixture(bool partition,std::size_t payload=64,unsigned slots=1):channels(partition) {
   pipeline.configure(slots,3,3,partition);
-  for(unsigned i=0;i<slots;++i) {
-   auto slot=std::make_unique<camera::capture_internal::CaptureSlotPool::HostSlotRuntime>();
-   slot->slot_index=i;pool.host_slots_.push_back(std::move(slot));
-  }
+  pool.configure(slots, {{1,1},9,3,V4L2_PIX_FMT_BGR24,{.width=1,.height=3},
+                         channels?camera::CaptureTransport::UsbDmaChannels:camera::CaptureTransport::UsbDmaRows});
   for(unsigned i=0;i<lanes.size();++i) {
-   auto& lane=lanes[i];lane.owner=this;
-   lane.queue=usb_writer_create({&lane,[](void* ctx,unsigned,const usb_pixel_work* work) {
-    auto& f=*static_cast<Lane*>(ctx)->owner;
-    usb_writer_stage(f.output[work->slot].data(),work);++f.writes;return 0;
-   },[](void* ctx,unsigned){return static_cast<Lane*>(ctx)->ready?0:EAGAIN;},
+   auto& lane=lanes[i];lane.owner=this;lane.index=i;
+   lane.queue=usb_writer_create({&lane,[](void* ctx,unsigned entry,const usb_pixel_work* work) {
+    auto& lane=*static_cast<Lane*>(ctx);
+    lane.owner->submit(lane.index,entry,*work);
+    ++lane.owner->writes;return 0;
+   },[](void* ctx,unsigned entry){auto& lane=*static_cast<Lane*>(ctx);return lane.owner->query(lane.index,entry);},
    [](void* ctx,const usb_pixel_work* work){static_cast<Lane*>(ctx)->owner->pipeline.release(*work);}});
    REQUIRE(lane.queue);pipeline.writer(i,lane.queue);
   }
   decoder=usb_frame_decoder_create(9,payload,pipeline.sink());REQUIRE(decoder);
  }
- bool acquire(unsigned slot){if(!pool.writable(slot)) return false;++begins;return true;}
+ bool acquire(unsigned){++begins;return true;}
+ bool sampled(unsigned) const { return sample; }
  void offered(unsigned,unsigned request,std::size_t offset,std::size_t){offsets.emplace_back(request,offset);}
  std::uint64_t reaped(std::size_t,unsigned,bool,bool){return 0;}
  void delivered(std::uint64_t){}
- bool seal(std::optional<unsigned> slot,bool eligible,bool complete,const usb_frame_clock& c) {
-  clock=c;valid=complete;++ends;
-  if(slot) arrivals[*slot]={1,++ordinal,ordinal+10};
-  if(!eligible) ++drops;
-  return complete;
+ void frame_ended(std::optional<unsigned>,bool eligible,bool complete,bool admitted,const usb_frame_clock& c) {
+  clock = c;
+  valid = complete;
+  ++ends;
+  if (!eligible || !admitted) ++drops;
  }
- void retired(unsigned slot,bool complete) {
-  if(!complete){++discarded;return;}
-  pool.publish_usb(slot,arrivals[slot],{.width=1,.height=3},last,[&]{return output[slot].data();});
- }
+ void writers_settled(unsigned,bool complete) { if (!complete) ++discarded; }
+ void published(Pool::Publication outcome) { publications.push_back(outcome); }
  camera::FilledCaptureSlotLease take() {
   camera::FilledCaptureSlotLease lease;
-  pool.take(lease,{1,1},9,3,V4L2_PIX_FMT_BGR24,channels?camera::CaptureTransport::UsbDmaChannels:camera::CaptureTransport::UsbDmaRows);
+  pool.take(lease);
   return lease;
  }
  void give_back(camera::FilledCaptureSlotLease& lease) {
-  pool.finish_read(*pool.host_slots_[lease.slot()]);camera::FilledCaptureSlotLeaseAuthority::Consume(lease);
+  pool.finish_read(pool[lease.slot()]);camera::FilledCaptureSlotLeaseAuthority::Consume(lease);
  }
  void step(){for(auto& lane:lanes) REQUIRE(usb_writer_step(lane.queue)==0);pipeline.publish_ready();}
  void settle(){for(auto& lane:lanes) lane.ready=true;step();step();}
@@ -7122,15 +7178,68 @@ TEST_CASE("UVC completion dispatches fragments while later requests and physical
  CHECK(f.offsets.back()==std::pair<unsigned,std::size_t>{2,4});
  f.receive(3,{2,UVC_STREAM_FID|UVC_STREAM_EOF,1,2,3,4,5,6,7,8,9},true);
  CHECK(f.drops==1);CHECK(f.output[0].front()==11);
+ REQUIRE(f.observations.size() == 2);
+ CHECK(f.observations.back().ordinal == 2);
  f.settle();auto lease=f.take();REQUIRE(lease.valid());
  CHECK(std::ranges::equal(std::span(lease.data(),lease.bytes()),std::array{11,12,13,14,15,16,17,18,19}));
  f.give_back(lease);
 }
+TEST_CASE("USB publication follows usable source order across delayed writer settlement", "[live][capture][usb]") {
+ UsbPayloadFixture f(false,64,2);
+ f.sample = GENERATE(false,true);
+ const bool listen = GENERATE(false,true);
+ if (!listen) f.arrival = {};
+ const auto receive = [&](unsigned request,std::uint8_t first,unsigned fid) {
+  f.receive(request,{8,static_cast<std::uint8_t>(UVC_STREAM_EOF|UVC_STREAM_SCR|fid),93,0,0,0,17,0,first,2,3,4,5,6,7,8,9},true);
+ };
+ receive(0,11,0);
+ f.settle();
+ auto held = f.take();
+ REQUIRE(held.valid());
+ CHECK(held.slot() == 0);
+ for (auto& lane : f.lanes) lane.ready = false;
+ receive(1,21,UVC_STREAM_FID); // Slot one is still being read by the writers.
+ REQUIRE(f.pipeline.reading(1));
+ receive(2,25,0); // Usable EOF with neither slot available.
+ REQUIRE(f.drops == 1);
+ f.give_back(held);
+ receive(3,31,UVC_STREAM_FID); // Slot zero settles in the same drain and is examined first.
+ CHECK_FALSE(f.take().valid());
+ f.settle();
+ auto newest = f.take();
+ REQUIRE(newest.valid());
+ CHECK(std::ranges::equal(std::span(newest.data(),newest.bytes()),std::array{31,2,3,4,5,6,7,8,9}));
+ CHECK(newest.slot() == 0);
+ CHECK(newest.arrival().session == 1);
+ CHECK(newest.arrival().ordinal == 4);
+ CHECK(newest.arrival().monotonic_ns > 0);
+ CHECK(f.clock.has_scr == f.sample);
+ if (f.sample) {CHECK(f.clock.source_clock == 93); CHECK(f.clock.sof == 17);}
+ CHECK(newest.sequence() == 2);
+ using enum UsbPayloadFixture::Pool::Publication;
+ CHECK(f.publications == std::vector{Accepted,Accepted,Stale});
+ CHECK_FALSE(f.take().valid());
+ if (listen) {
+  REQUIRE(f.observations.size() == 4);
+  for (std::size_t i = 0; i < f.observations.size(); ++i) {
+   CHECK(f.observations[i].session == 1);
+   CHECK(f.observations[i].ordinal == i+1);
+   CHECK(f.observations[i].monotonic_ns > 0);
+  }
+  CHECK(f.observations.back() == newest.arrival());
+ } else CHECK(f.observations.empty());
+ f.give_back(newest);
+}
 TEST_CASE("UVC rejects damaged payloads and retains unfinished range custody through retirement","[live][capture][usb]") {
  UsbPayloadFixture f(false);
+ f.sample = GENERATE(false,true);
  f.receive(0,{2,0,1,2,3,4},true);
  REQUIRE(f.writes>0);
  SECTION("late payload error"){f.receive(1,{2,UVC_STREAM_ERR|UVC_STREAM_EOF,5,6,7,8,9},true);}
+ SECTION("changing PTS invalidates a frame even with observation disabled") {
+  f.receive(1,{6,UVC_STREAM_PTS,1,0,0,0,5},true);
+  f.receive(2,{6,UVC_STREAM_PTS|UVC_STREAM_EOF,2,0,0,0,6,7,8,9},true);
+ }
  SECTION("truncated image"){f.receive(1,{2,UVC_STREAM_EOF,5,6},true);}
  SECTION("oversized image"){f.receive(1,{2,UVC_STREAM_EOF,5,6,7,8,9,10},true);}
  SECTION("missing EOF at FID transition"){f.receive(1,{2,UVC_STREAM_FID,50},true);}
@@ -7187,6 +7296,8 @@ struct UsbKernelFixture {
  std::array<std::uint8_t,48> control{};
  unsigned reject_submit=std::numeric_limits<unsigned>::max(),control_calls{},reject_control{},discards{},halts{},releases{};
  unsigned stopped_endpoint{};
+ std::vector<unsigned> released_interfaces;
+ int stream_release_error{};
  int error=EBUSY;
  bool unplugged{},wrong_commit{};
  usb_file file() {return {-1,this,[](void* ctx,int,unsigned long op,void* arg){return static_cast<UsbKernelFixture*>(ctx)->call(op,arg);}};}
@@ -7227,7 +7338,13 @@ struct UsbKernelFixture {
    return 0;
   }
   if(op==USBDEVFS_CLEAR_HALT) {stopped_endpoint=*static_cast<unsigned*>(arg);++halts;return 0;}
-  if(op==USBDEVFS_RELEASEINTERFACE) {pending.clear();++releases;return 0;}
+  if(op==USBDEVFS_RELEASEINTERFACE) {
+   const auto number = *static_cast<unsigned*>(arg);
+   released_interfaces.push_back(number);
+   if (number == 7 && stream_release_error) return fail(stream_release_error);
+   if (number == 7) pending.clear();
+   ++releases;return 0;
+  }
   return fail(ENOTTY);
  }
  void complete(unsigned index,int status,std::initializer_list<std::uint8_t> bytes) {
@@ -7289,7 +7406,7 @@ TEST_CASE("USB reception counts kernel reap copies only for anonymous request st
  }
  auto file=device.file();file.fd=backing.get();
  struct Counts {std::size_t received{},copied{};} counts;
- usb_frame_sink sink{&counts,[](void*){},[](void*,unsigned,std::size_t,const std::uint8_t*,std::size_t){},[](void*,bool,const usb_frame_clock*){},
+ usb_frame_sink sink{&counts,[](void*){return false;},[](void*,unsigned,std::size_t,const std::uint8_t*,std::size_t){},[](void*,bool,const usb_frame_clock*){},
    [](void* ctx,std::size_t n,unsigned,bool success,bool copied)->std::uint64_t{
     auto& c=*static_cast<Counts*>(ctx);if(success)c.received+=n;if(copied)c.copied+=n;return 0;
    },nullptr};
@@ -7319,7 +7436,23 @@ TEST_CASE("USB evidence distinguishes measured overlap, no matched frame and phy
  SECTION("permission refusal before admission"){usb->failed({camera::StatusCode::kPermissionDenied,"denied"},false,true);CHECK(usb->failure.load()==Unavailable);}
  SECTION("unsupported mapped route"){usb->failed({camera::StatusCode::kUnsupported,"mapping unavailable"},false,true);CHECK(usb->failure.load()==Unavailable);}
  SECTION("unplug on an admitted stream"){usb->failed({camera::StatusCode::kNoDevice,"disconnected"},true,true);CHECK(usb->failure.load()==Capture);}
- SECTION("restoration failure supersedes admission refusal"){usb->failed({camera::StatusCode::kUnsupported,"binding unresolved"},false,false);CHECK(usb->failure.load()==Restoration);}
+ SECTION("restoration failure remains independent of the typed public terminal") {
+  const bool admitted = GENERATE(false,true);
+  const camera::Status first = admitted ? camera::Status{camera::StatusCode::kCudaError,"downstream read unconfirmed"}
+                                        : camera::Status{camera::StatusCode::kUnsupported,"mapping unavailable"};
+  const camera::Status cleanup{camera::StatusCode::kInternalError,"binding unresolved"};
+  camera::CaptureConfig config{};
+  config.observe_failure = [&](const camera::Status& failure,bool active,bool restored) {
+   CHECK(active == admitted);
+   CHECK_FALSE(restored);
+   usb->failed(failure,active,restored);
+  };
+  const auto terminal = camera::capture_internal::FinishCaptureFailure(first,cleanup,camera::CaptureTransport::UsbDmaRows,admitted,config);
+  CHECK(terminal.code == first.code);
+  CHECK(terminal.message.starts_with(first.message));
+  CHECK(terminal.message.contains(cleanup.message));
+  CHECK(usb->failure.load() == Restoration);
+ }
  CHECK(usb->failure_reason[0]!='\0');
 }
 TEST_CASE("UVC descriptor and streaming controls admit the selected function geometry layout and interval","[live][capture][usb]") {
@@ -7368,7 +7501,7 @@ TEST_CASE("UVC descriptor and streaming controls admit the selected function geo
 TEST_CASE("USB request ring retains ordered completions and settles partial submissions on transport failure","[live][capture][usb]") {
  UsbKernelFixture kernel;
  struct Sink {unsigned frames{},renders{},bytes{};} calls;
- usb_frame_sink sink{&calls,[](void*){},[](void* ctx,unsigned,std::size_t,const std::uint8_t*,std::size_t n){static_cast<Sink*>(ctx)->bytes+=n;},
+ usb_frame_sink sink{&calls,[](void*){return false;},[](void* ctx,unsigned,std::size_t,const std::uint8_t*,std::size_t n){static_cast<Sink*>(ctx)->bytes+=n;},
    [](void* ctx,bool valid,const usb_frame_clock*){auto& s=*static_cast<Sink*>(ctx);++s.frames;s.renders+=valid;},nullptr};
  usb_capture* raw=nullptr;
  usb_video_mode mode{.frame_bytes=3,.payload_bytes=64,.max_packet=1024,.endpoint=0x86};
@@ -7430,26 +7563,40 @@ TEST_CASE("Persistent USB DMA lanes preserve packed pixels and NV12 chroma acros
  const auto layout=GENERATE(0u,1u,2u,3u);
  const bool nv12=layout==2,channels=layout==1 || layout==3,stage=GENERATE(false,true);
  const unsigned rows=height+(nv12?height/2:0),stride=width*(nv12?1:3)+(layout==3),size=rows*stride;
- std::uint8_t* source=nullptr;std::uint8_t* staging=nullptr;std::uint8_t* target=nullptr;
- std::array<cudaStream_t,3> streams{};
- std::array<cudaEvent_t,3> done{};
+ using namespace camera::capture_internal;
+ const auto route = channels ? camera::CaptureTransport::UsbDmaChannels : camera::CaptureTransport::UsbDmaRows;
+ CaptureFramePages pages;
+ UsbFrameStorage frame;
+ cudaError_t release_error = cudaSuccess;
+ std::uint8_t* source = nullptr;
+ std::uint8_t* readback = nullptr;
+ std::array<cudaStream_t,USB_WRITER_COUNT> streams{};
+ mmltk::testsupport::ScopedTestStream downstream(0);
+ mmltk::testsupport::CudaTestGate reader;
  const mmltk::testsupport::ScopedTestCleanup cleanup{[&]{
-  for(auto stream:streams) if(stream) cudaStreamSynchronize(stream);
-  for(auto event:done) if(event) cudaEventDestroy(event);
-  for(auto stream:streams) if(stream) cudaStreamDestroy(stream);
-  if(target) cudaFree(target);
-  if(staging) cudaFreeHost(staging);
-  if(source) cudaFreeHost(source);
+  reader.release();
+  for (auto stream : streams) if (stream) cudaStreamSynchronize(stream);
+  cudaStreamSynchronize(downstream.get());
+  static_cast<void>(frame.release(release_error));
+  static_cast<void>(pages.release({}));
+  for (auto stream : streams) if (stream) cudaStreamDestroy(stream);
+  if (readback) cudaFreeHost(readback);
+  if (source) cudaFreeHost(source);
  }};
  REQUIRE(cudaMallocHost(reinterpret_cast<void**>(&source),size)==cudaSuccess);
- REQUIRE(cudaMallocHost(reinterpret_cast<void**>(&staging),size)==cudaSuccess);
- REQUIRE(cudaMalloc(reinterpret_cast<void**>(&target),size)==cudaSuccess);
+ REQUIRE(cudaMallocHost(reinterpret_cast<void**>(&readback),size)==cudaSuccess);
+ CUcontext context{};
+ REQUIRE(cuCtxGetCurrent(&context)==CUDA_SUCCESS);
+ REQUIRE(context);
+ frame.allocate(context,0,size,false);
+ auto* target = reinterpret_cast<std::uint8_t*>(frame.allocation.data());
+ pages.allocate(route,!stage,3,size);
+ if (stage) CHECK(pages.registered_bytes_per_slot() >= size);
+ else CHECK(pages.registered_bytes_per_slot() == 0);
+ auto* staging = stage ? pages.data(1) : nullptr;
  for(unsigned i=0;i<size;++i) source[i]=static_cast<std::uint8_t>(i*23+9);
- std::memset(staging,0,size);
- for(unsigned lane=0;lane<streams.size();++lane) {
-  REQUIRE(cudaStreamCreateWithFlags(&streams[lane],cudaStreamNonBlocking)==cudaSuccess);
-  REQUIRE(cudaEventCreateWithFlags(&done[lane],cudaEventDisableTiming)==cudaSuccess);
- }
+ if (stage) std::memset(staging,0,size);
+ for (auto& stream : streams) REQUIRE(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking)==cudaSuccess);
  // The first two completions split a BGR triplet, later boundaries cross a row and NV12 plane.
  for(unsigned offset=0;offset<size;) {
   auto bytes=std::min(size-offset,offset?7u:2u);
@@ -7458,13 +7605,145 @@ TEST_CASE("Persistent USB DMA lanes preserve packed pixels and NV12 chroma acros
    usb_pixel_work work{};
    if(!usb_writer_range(&work,lane,channels,rows,stride,offset,source+offset,bytes)) continue;
    if(stage) {usb_writer_stage(staging,&work);work.source=staging+work.offset;}
-   REQUIRE(usb_writer_upload(streams[lane],target,&work)==cudaSuccess);
-   REQUIRE(cudaEventRecord(done[lane],streams[lane])==cudaSuccess);
+   REQUIRE(camera::capture_internal::upload_usb_pixels(streams[lane],target,work)==cudaSuccess);
+   REQUIRE(cudaEventRecord(frame.finished[lane],streams[lane])==cudaSuccess);
   }
   offset+=bytes;
  }
- for(auto event:done) REQUIRE(cudaEventSynchronize(event)==cudaSuccess);
- std::vector<std::uint8_t> pixels(size);
- REQUIRE(cudaMemcpy(pixels.data(),target,size,cudaMemcpyDeviceToHost)==cudaSuccess);
- CHECK(std::ranges::equal(pixels,std::span(source,size)));
+ CameraSubmission trace;
+ REQUIRE(frame.wait_for_pixels(downstream.get()) == cudaSuccess);
+ CHECK(trace.waits == frame.finished.size());
+ CHECK(trace.waited_events == frame.finished);
+ CHECK(trace.conversion == downstream.get());
+ reader.hold(downstream.get());
+ REQUIRE(cudaMemcpyAsync(readback,target,size,cudaMemcpyDeviceToHost,downstream.get()) == cudaSuccess);
+ CHECK(cudaStreamQuery(downstream.get()) == cudaErrorNotReady);
+ CHECK(frame.allocation.data() == reinterpret_cast<CUdeviceptr>(target));
+ reader.release();
+ REQUIRE(cudaStreamSynchronize(downstream.get()) == cudaSuccess);
+ CHECK(std::ranges::equal(std::span(readback,size),std::span(source,size)));
+ REQUIRE(frame.release(release_error).ok());
+ unsigned released_pages = 0;
+ camera::CaptureDeviceApi released{.context=&released_pages, .host_storage_released=[](void* state,std::uint32_t) noexcept {
+  ++*static_cast<unsigned*>(state);
+ }};
+ REQUIRE(pages.release(released).ok());
+ CHECK(released_pages == (stage ? 3 : 0));
+ // Mapped GDR writes require no full-frame registered host storage.
+ pages.allocate(camera::CaptureTransport::UsbGdrRows,false,3,size);
+ CHECK(pages.registered_bytes_per_slot() == 0);
+ CHECK(pages.lock_resident() == 0);
+
+}
+TEST_CASE("USB physical retirement follows the actual kernel, upload and downstream readers","[live][capture][usb][hardware]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA transfer unavailable");
+ using namespace camera::capture_internal;
+ enum class Failure { StagedWriter, RegisteredWriter, DownstreamRead, FrameEvent, Kernel };
+ const auto failure = GENERATE(Failure::StagedWriter,Failure::RegisteredWriter,Failure::DownstreamRead,Failure::FrameEvent,Failure::Kernel);
+ const bool writer_failed = failure == Failure::StagedWriter || failure == Failure::RegisteredWriter;
+ const bool registered = failure == Failure::RegisteredWriter;
+ mmltk::testsupport::ScopedTestStream downstream(0);
+ CUcontext context{};
+ REQUIRE(cuCtxGetCurrent(&context) == CUDA_SUCCESS);
+ UsbKernelFixture kernel;
+ mmltk::common::io::ScopedFd usb(::open("/dev/null",O_RDWR|O_CLOEXEC));
+ REQUIRE(usb.get() >= 0);
+ auto file = kernel.file();
+ file.fd = usb.get();
+ const unsigned slots = failure == Failure::DownstreamRead ? 1 : 2;
+ UsbPayloadFixture producer(false,64,slots);
+ auto storage = std::make_shared<UsbCaptureStorage>();
+ const auto physical = storage;
+ const usb_video_mode mode{.frame_bytes=9,.payload_bytes=64,.max_packet=1024,.stream=7,.endpoint=0x86};
+ REQUIRE(usb_capture_create(file,&mode,producer.pipeline.sink(),&storage->ring) == 0);
+ bool persistent{};
+ const auto bytes = usb_capture_storage(storage->ring,&storage->transfer_base,&persistent);
+ REQUIRE_FALSE(persistent);
+ if (registered) {
+  REQUIRE(cudaHostRegister(storage->transfer_base,bytes,cudaHostRegisterPortable) == cudaSuccess);
+  storage->registered = true;
+ }
+ CaptureFramePages pages;
+ pages.allocate(camera::CaptureTransport::UsbDmaRows,registered,slots,9);
+ storage->frames = std::make_unique<UsbFrameStorage[]>(slots);
+ for (unsigned i = 0; i < slots; ++i) storage->frames[i].allocate(context,0,9,false);
+ const auto address = storage->frames[0].allocation.data();
+ for (auto& lane : storage->lanes) {
+  REQUIRE(cudaStreamCreateWithFlags(&lane.stream,cudaStreamNonBlocking) == cudaSuccess);
+  REQUIRE(cudaEventCreateWithFlags(&lane.groups[0].completion,cudaEventDisableTiming) == cudaSuccess);
+ }
+ producer.frame_pixels = [&](unsigned slot) {return reinterpret_cast<const std::uint8_t*>(storage->frames[slot].allocation.data());};
+ producer.submit = [&](unsigned i,unsigned entry,const usb_pixel_work& work) {
+  storage->upload(i,entry,work,pages,[](camera::UsbWork){});
+ };
+ producer.query = [&](unsigned i,unsigned entry) {
+  const auto status = storage->lanes[i].groups[entry].query();
+  if (status == cudaErrorNotReady) return EAGAIN;
+  REQUIRE(status == cudaSuccess);
+  return 0;
+ };
+ // The parser dispatches real ring bytes. All other URBs retain kernel
+ // custody until explicit streaming-interface release.
+ REQUIRE(usb_capture_start(storage->ring,mode.payload_bytes) == 0);
+ kernel.complete(0,0,{2,UVC_STREAM_EOF,53,2,3,4,5,6,7,8,9});
+ REQUIRE(producer.pipeline.drain(storage->ring) == 0);
+ REQUIRE(producer.pipeline.reading(0));
+ producer.step();
+ if (failure == Failure::Kernel) kernel.stream_release_error = EBUSY;
+ CameraSubmission trace;
+ trace.upload = storage->lanes[0].stream;
+ trace.refuse_settlement = writer_failed;
+ const auto settled = storage->settle_writers(pages);
+ CHECK(settled.code == (writer_failed ? camera::StatusCode::kCudaError : camera::StatusCode::kOk));
+ trace.refuse_settlement = false;
+ auto& pool = producer.pool;
+ std::uint8_t* readback{};
+ mmltk::testsupport::CudaTestGate gate;
+ const mmltk::testsupport::ScopedTestCleanup finish_read([&] {
+  gate.release();
+  cudaStreamSynchronize(downstream.get());
+  if (readback) cudaFreeHost(readback);
+ });
+ if (failure == Failure::DownstreamRead) {
+  producer.step();
+  auto lease = producer.take();
+  REQUIRE(lease.valid());
+  REQUIRE(lease.data() == reinterpret_cast<const std::uint8_t*>(address));
+  REQUIRE(storage->frames[lease.slot()].wait_for_pixels(downstream.get()) == cudaSuccess);
+  REQUIRE(cudaMallocHost(reinterpret_cast<void**>(&readback),1) == cudaSuccess);
+  gate.hold(downstream.get());
+  REQUIRE(cudaMemcpyAsync(readback,lease.data(),1,cudaMemcpyDeviceToHost,downstream.get()) == cudaSuccess);
+  CHECK(cudaStreamQuery(downstream.get()) == cudaErrorNotReady);
+  storage->remember_cuda_failure(cudaErrorLaunchFailure);
+  pool.finish_read(pool[lease.slot()],CaptureSlotPhase::kQuarantined);
+  camera::FilledCaptureSlotLeaseAuthority::Consume(lease);
+ }
+ std::optional<LiveReleaseFault> event_failure;
+ if (failure == Failure::FrameEvent) event_failure.emplace(LiveReleaseFault::Operation::Event,physical->frames[0].finished[0]);
+ const auto result = UsbCaptureStorage::retire(storage,file,{.control=4,.stream=7},false,pool);
+ CHECK_FALSE(storage);
+ REQUIRE_FALSE(result.ok());
+ CHECK(kernel.released_interfaces == std::vector<unsigned>{7,4});
+ if (event_failure) CHECK(event_failure->attempts() == 1);
+ CHECK((physical->ring != nullptr) == (registered || failure == Failure::Kernel));
+ CHECK((physical->transfer_base != nullptr) == (physical->ring != nullptr));
+ CHECK(physical->registered == registered);
+ CHECK((physical->frames[0].allocation.data() == address) == (writer_failed || failure == Failure::DownstreamRead));
+ if (slots > 1) CHECK(physical->frames[1].allocation.data() == 0);
+ if (failure == Failure::DownstreamRead) {
+  gate.release();
+  REQUIRE(cudaStreamSynchronize(downstream.get()) == cudaSuccess);
+  CHECK(*readback == 53);
+ }
+ std::array<bool,2> released{};
+ REQUIRE(pages.release({.context=&released,.host_storage_released=[](void* p,std::uint32_t index) noexcept {
+  (*static_cast<std::array<bool,2>*>(p))[index] = true;
+ }}).ok());
+ CHECK(released[0] == (!registered && !writer_failed));
+ CHECK(released[1] == (!registered && slots > 1));
+ CHECK(physical->retirement().terminal);
+ CHECK(physical->retirement().occupancy == 1);
+ const auto expected = failure == Failure::FrameEvent ? LiveReleaseFault::failure : failure == Failure::Kernel ? cudaErrorUnknown : cudaErrorLaunchFailure;
+ CHECK(physical->retirement().first_failure == expected);
+ CHECK(result.code == (failure == Failure::Kernel ? camera::StatusCode::kInternalError : camera::StatusCode::kCudaError));
 }

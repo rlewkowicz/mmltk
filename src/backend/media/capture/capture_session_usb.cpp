@@ -1,13 +1,15 @@
 #include "detail/capture_session_impl.hpp"
 #include "detail/usb_capture.h"
 #include "detail/usb_frame_progress.h"
+#include "detail/usb_frame_storage.h"
 #include "src/common/io/event_fd.h"
-#include "detail/usb_rgb_writers.h"
+#include "detail/usb_pixel_upload.h"
 #include "src/common/io/scoped_fd.h"
 #include "src/common/system/capture_worker_placement.h"
 #include "src/frameworks/gpu/memory/gdr_mapped_buffer.h"
 #include "src/frameworks/gpu/memory/virtual_device_allocation.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
 #include <linux/usbdevice_fs.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -22,12 +24,20 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
 #include <utility>
 
 namespace mmltk::backend::media::capture {
+cudaError_t capture_internal::upload_usb_pixels(cudaStream_t stream, std::uint8_t* destination, const usb_pixel_work& work) {
+ destination += work.offset;
+ if (work.step == 1) return cudaMemcpyAsync(destination, work.source, work.count, cudaMemcpyHostToDevice, stream);
+ return cudaMemcpy2DAsync(destination, work.step, work.source, work.step, 1, work.count, cudaMemcpyHostToDevice, stream);
+}
+
 namespace gpu = frameworks::gpu;
 namespace sys = common::system;
 namespace fs = std::filesystem;
@@ -37,27 +47,153 @@ namespace {
 void check_usb(int result, const char* what) {
  if (result) throw std::system_error(result, std::generic_category(), what);
 }
-void check_gpu(cudaError_t result, const char* what) {
- if (result != cudaSuccess) throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(result));
-}
 unsigned read_number(const fs::path& path) {
  unsigned value{};
  if (!(std::ifstream(path) >> value) || value == 0 || value > 999) throw std::runtime_error("unavailable USB device address");
  return value;
 }
 } // namespace
+void capture_internal::UsbFrameStorage::allocate(CUcontext context, int device, std::size_t bytes, bool use_gdr) {
+ if (use_gdr) {
+  mapped = std::make_unique<gpu::GdrMappedBuffer>(context);
+  mapped->ensure_bytes(bytes);
+  if (mapped->uses_dmabuf()) throw gpu::GdrTransportUnavailable("disjoint USB writers require the GDR driver mapping; DMA-BUF sync covers the entire buffer");
+ } else {
+  const auto result = allocation.Allocate(device, bytes);
+  gpu::ensure_cuda_ok(static_cast<cudaError_t>(result), "allocate USB capture device frame");
+  for (auto& event : finished) gpu::ensure_cuda_ok(cudaEventCreateWithFlags(&event, cudaEventDisableTiming), "create USB frame event");
+ }
+}
+cudaError_t capture_internal::UsbFrameStorage::wait_for_pixels(cudaStream_t downstream) const noexcept {
+ if (!mapped) {
+  for (auto event : finished) {
+   const auto status = cudaStreamWaitEvent(downstream, event, 0);
+   if (status != cudaSuccess) return status;
+  }
+ }
+ return cudaSuccess;
+}
+Status capture_internal::UsbFrameStorage::release(cudaError_t& first_cuda_failure) {
+ if (mapped) {
+  writers = {};
+  read.release_settled();
+  try { mapped->close(); }
+  catch (const std::exception& e) { return {StatusCode::kCudaError, e.what()}; }
+ }
+ Status status{};
+ for (auto& event : finished) if (event) {
+  const auto result = cudaEventDestroy(event);
+  if (result == cudaSuccess) event = nullptr;
+  else {
+   if (first_cuda_failure == cudaSuccess) first_cuda_failure = result;
+   RetainFirstError(status, MakeCudaStatus(result, "release USB frame event"));
+  }
+ }
+ const auto freed = allocation.Release();
+ if (freed != CUDA_SUCCESS) {
+  const auto result = static_cast<cudaError_t>(freed);
+  if (first_cuda_failure == cudaSuccess) first_cuda_failure = result;
+  RetainFirstError(status, MakeCudaStatus(result, "release USB frame allocation"));
+ }
+ return status;
+}
+cudaError_t capture_internal::UsbCaptureStorage::Group::query() noexcept {
+ const auto status = cudaEventQuery(completion);
+ if (status == cudaSuccess) frame.reset();
+ return status;
+}
+cudaError_t capture_internal::UsbCaptureStorage::Lane::settle() noexcept {
+ if (settlement != cudaSuccess) settlement = cudaStreamSynchronize(stream);
+ return *settlement;
+}
+void capture_internal::UsbCaptureStorage::remember_cuda_failure(cudaError_t status) noexcept {
+ if (status == cudaSuccess) return;
+ auto expected = cudaSuccess;
+ first_cuda_failure_.compare_exchange_strong(expected, status, std::memory_order_relaxed);
+}
+Status capture_internal::UsbCaptureStorage::settle_writers(CaptureFramePages& staging) {
+ for (auto& lane : lanes) {
+  if (!lane.stream) continue;
+  const auto status = lane.settle();
+  if (status == cudaSuccess) continue;
+  if (writer_failure_ == cudaSuccess) writer_failure_ = status;
+  remember_cuda_failure(status);
+  for (const auto& group : lane.groups) {
+   if (!group.frame) continue;
+   outstanding_upload_ = true;
+   frames[*group.frame].writer_unsettled = true;
+   if (!registered) staging.quarantine(*group.frame, status);
+  }
+ }
+ return writer_failure_ == cudaSuccess ? Status{} : MakeCudaStatus(writer_failure_, "settle USB writer device reads");
+}
+Status capture_internal::UsbCaptureStorage::release(usb_file file, sys::CaptureUsbFunction function, bool last_close_owned, const CaptureSlotPool& slots) {
+ Status failure{};
+ // Explicitly release both video interfaces even if a pending reader keeps
+ // an mmap-backed request ring and its open file description alive.
+ if (file.fd >= 0 && function.direct()) {
+  const int stream_error = ring ? usb_capture_release_stream(ring, function.stream) : usb_video_release_interface(file, function.stream);
+  if (!stream_error) kernel_settled = true;
+  const int control_error = usb_video_release_interface(file, function.control);
+  for (auto error : {stream_error, control_error}) {
+   if (error && error != EINVAL && error != ENODEV) RetainFirstError(failure, MakeErrnoStatus(StatusCode::kInternalError, "release selected USB video interface", error));
+  }
+ }
+ if (!kernel_settled && !last_close_owned) RetainFirstError(failure, {StatusCode::kInternalError, "USB transfer retirement acknowledgement unavailable"});
+ const auto release_cuda = [&](cudaError_t error, const char* operation) {
+  if (error == cudaSuccess) return true;
+  remember_cuda_failure(error);
+  RetainFirstError(failure, MakeCudaStatus(error, operation));
+  return false;
+ };
+ if (writer_failure_ != cudaSuccess) RetainFirstError(failure, MakeCudaStatus(writer_failure_, "settle USB writer device reads"));
+ usb_capture_finish_input(ring);
+ if (kernel_settled && (!registered || !outstanding_upload_)) {
+  if (registered && release_cuda(cudaHostUnregister(transfer_base), "unregister USB transfer mapping")) registered = false;
+  if (!registered) {
+   usb_capture_destroy(std::exchange(ring, nullptr));
+   transfer_base = nullptr;
+  }
+ } else {
+  RetainFirstError(failure, {StatusCode::kCudaError, "USB request storage retained with unconfirmed physical completion"});
+ }
+ for (auto& lane : lanes) {
+  for (auto& group : lane.groups) {
+   if (lane.settlement != cudaSuccess && group.frame) continue;
+   if (group.completion && release_cuda(cudaEventDestroy(group.completion), "release USB writer event")) group.completion = nullptr;
+  }
+  if (lane.stream && lane.settlement == cudaSuccess && release_cuda(cudaStreamDestroy(lane.stream), "release USB writer stream")) lane.stream = nullptr;
+ }
+ for (std::uint32_t i = 0; frames && i < slots.size(); ++i) {
+  if (frames[i].writer_unsettled) continue;
+  if (slots[i].phase.load() == CaptureSlotPhaseValue(CaptureSlotPhase::kQuarantined)) {
+   RetainFirstError(failure, {StatusCode::kCudaError, "USB device frame retained with an unconfirmed downstream read"});
+   continue;
+  }
+  cudaError_t frame_error = cudaSuccess;
+  RetainFirstError(failure, frames[i].release(frame_error));
+  remember_cuda_failure(frame_error);
+ }
+ return failure;
+}
+Status capture_internal::UsbCaptureStorage::retire(std::shared_ptr<UsbCaptureStorage>& owner, usb_file file, sys::CaptureUsbFunction function,
+                                                  bool last_close_owned, const CaptureSlotPool& slots) {
+ auto storage = std::move(owner);
+ Status result{};
+ try { result = storage->release(file, function, last_close_owned, slots); }
+ catch (const std::exception& e) { result = {StatusCode::kInternalError, e.what()}; }
+ if (!result.ok()) {
+  const auto error = storage->first_cuda_failure_.load(std::memory_order_relaxed);
+  auto lease = std::move(storage->quarantine_);
+  std::move(lease).Install(gpu::TerminalCudaCustody::Share(std::move(storage)), error == cudaSuccess ? cudaErrorUnknown : error);
+ }
+ return result;
+}
 struct CaptureSession::Impl::Usb final {
  static constexpr auto lanes = sys::capture_writer_roles.size();
  static_assert(lanes == USB_WRITER_COUNT);
  struct Frame {
-  gpu::VirtualDeviceAllocation allocation;
-  std::unique_ptr<gpu::GdrMappedBuffer> mapped;
-  std::optional<gpu::GdrMappedBuffer::WriteLeases> writers;
-  gpu::GdrMappedBuffer::ReadLease read;
-  std::array<cudaEvent_t, lanes> finished{};
-  unsigned slot{};
   bool sample{};
-  SourceArrival arrival{};
   usb_frame_clock device_clock{};
   std::uint64_t first_chunk{},last_request{},dispatched{};
   std::array<std::uint64_t,lanes> first_write{},first_settled{},first_store_begin{};
@@ -65,8 +201,7 @@ struct CaptureSession::Impl::Usb final {
  struct Writer {
   Usb* capture{};
   unsigned lane{};
-  cudaStream_t stream{};
-  std::array<cudaEvent_t,USB_WRITER_CAPACITY> completion{};
+  capture_internal::UsbCaptureStorage::Lane* dma{};
   usb_writer* queue{};
   std::thread thread;
   std::atomic<bool> started{}, failed{};
@@ -75,10 +210,11 @@ struct CaptureSession::Impl::Usb final {
   std::string retirement_error;
   int submit(unsigned entry, const usb_pixel_work& work) {
    auto& frame=capture->frames[work.slot];
+   auto& pixels=capture->storage->frames[work.slot];
    const bool sample=frame.sample;
-   if (frame.mapped) {
+   if (pixels.mapped) {
     const auto before=sample?capture_internal::NowNs():0;
-    (*frame.writers)[lane].write(work.offset,std::as_bytes(std::span(work.source,work.count)));
+    pixels.writers[lane].write(work.offset,std::as_bytes(std::span(work.source,work.count)));
     if(sample) {
      const auto began=capture_internal::NowNs();
      if(!frame.first_write[lane]) {frame.first_write[lane]=began;frame.first_store_begin[lane]=before;}
@@ -87,39 +223,34 @@ struct CaptureSession::Impl::Usb final {
     }
     return 0;
    }
-   auto* staging=capture->registered?nullptr:static_cast<std::uint8_t*>(capture->session.host_slots_[work.slot]->capture_buffer.data);
-   auto prepared=work;
-   if(staging) {
-    usb_writer_stage(staging,&work);
-    if(sample) capture->session.config.observe_usb_work(UsbWork::Staged,capture_internal::NowNs(),work.count,0);
-    prepared.source=staging+work.offset;
-   }
-   check_gpu(static_cast<cudaError_t>(usb_writer_upload(stream,reinterpret_cast<std::uint8_t*>(frame.allocation.data()),&prepared)),
-             "upload completed USB range");
-   if(sample) {
-    const auto began=capture_internal::NowNs();
-    if(!frame.first_write[lane]) frame.first_write[lane]=began;
-    capture->session.config.observe_usb_work(UsbWork::Uploaded,began,work.count,0);
-   }
-   check_gpu(cudaEventRecord(frame.finished[lane],stream),"record USB frame writer completion");
-   check_gpu(cudaEventRecord(completion[entry],stream),"record USB request read completion");
+   capture->storage->upload(lane, entry, work, capture->session.frame_pages_, [&](UsbWork kind) {
+    if (!sample) return;
+    const auto stamp = capture_internal::NowNs();
+    if (kind == UsbWork::Uploaded && !frame.first_write[lane]) frame.first_write[lane] = stamp;
+    capture->session.config.observe_usb_work(kind,stamp,work.count,0);
+   });
    return 0;
   }
+  void cuda_failure(cudaError_t code, std::string message) {
+   capture->session.RetainUsbCudaFailure(code, message);
+   error=std::move(message);
+  }
   void init(Usb& owner,unsigned index) {
-   capture=&owner; lane=index;
+   capture=&owner; lane=index; dma=&owner.storage->lanes[index];
    queue=usb_writer_create({this,
     [](void* ctx,unsigned entry,const usb_pixel_work* work) -> int {
      auto& self=*static_cast<Writer*>(ctx);
      try {return self.submit(entry,*work);}
+     catch(const gpu::CudaError& e) {self.cuda_failure(e.status(),e.what());return EIO;}
      catch(const std::exception& e) {self.error=e.what();return EIO;}
     },
     [](void* ctx,unsigned entry) -> int {
      auto& self=*static_cast<Writer*>(ctx);
      if (self.capture->gdr()) return 0;
-     auto status=cudaEventQuery(self.completion[entry]);
+     auto status=self.dma->groups[entry].query();
      if (status==cudaErrorNotReady) return EAGAIN;
      if (status==cudaSuccess) return 0;
-     self.error=std::string("query USB upload completion: ")+cudaGetErrorString(status);
+     self.cuda_failure(status,std::string("query USB upload completion: ")+cudaGetErrorString(status));
      return EIO;
     },
     [](void* ctx,const usb_pixel_work* work) {
@@ -132,14 +263,14 @@ struct CaptureSession::Impl::Usb final {
    if (!queue) throw std::system_error(errno,std::generic_category(),"allocate locked USB writer queue");
    owner.pipeline.writer(index,queue);
    if (!owner.gdr()) {
-    check_gpu(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking),"create USB upload stream");
-    for (auto& event:completion) check_gpu(cudaEventCreateWithFlags(&event,cudaEventDisableTiming),"create USB request event");
+    gpu::ensure_cuda_ok(cudaStreamCreateWithFlags(&dma->stream,cudaStreamNonBlocking),"create USB upload stream");
+    for (auto& group:dma->groups) gpu::ensure_cuda_ok(cudaEventCreateWithFlags(&group.completion,cudaEventDisableTiming),"create USB request event");
    }
    thread=std::thread([this]{run();});
   }
   void run() noexcept {
    try {
-    check_gpu(cudaSetDevice(capture->execution.device),"initialize USB writer CUDA device");
+    gpu::ensure_cuda_ok(cudaSetDevice(capture->execution.device),"initialize USB writer CUDA device");
     capture->enabled.wait(false,std::memory_order_acquire);
     if (!capture->stopping.load()) {
      sys::CaptureWorkerPlacement placement(sys::capture_writer_roles[lane],capture->execution.placement.numa_node,capture->file.get(),capture->execution.pci_identity,capture->function);
@@ -147,16 +278,23 @@ struct CaptureSession::Impl::Usb final {
      started.store(true,std::memory_order_release);
      started.notify_one();
      while (!capture->stopping.load(std::memory_order_acquire)) {
-      if (usb_writer_step(queue)) {failed.store(true,std::memory_order_release);break;}
+      if (usb_writer_step(queue)) {
+       capture->session.RetainFirstFailure(capture->session.active_identity(), {StatusCode::kStreamError, error});
+       failed.store(true,std::memory_order_release);
+       break;
+      }
      }
      // Queued but unsubmitted work is discarded on stop. Submitted reads
      // settle before the worker gives up its placement or any storage.
-     if (stream) check_gpu(cudaStreamSynchronize(stream),"settle USB writer stream");
+     if (dma->stream) gpu::ensure_cuda_ok(dma->settle(),"settle USB writer stream");
      placement.leave();
     }
    } catch(const std::exception& e) {
     if(!started.load(std::memory_order_relaxed)) startup_failure=std::current_exception();
-    else retirement_error=e.what();
+    else {
+     retirement_error=e.what();
+     if (const auto* cuda=dynamic_cast<const gpu::CudaError*>(&e)) capture->session.RetainUsbCudaFailure(cuda->status(),retirement_error);
+    }
     if(!failed.load(std::memory_order_relaxed)) {error=e.what();failed.store(true,std::memory_order_release);}
    }
    started.store(true,std::memory_order_release);
@@ -168,19 +306,16 @@ struct CaptureSession::Impl::Usb final {
  common::io::ScopedFd file;
  sys::CaptureUsbFunction function{};
  usb_video_mode mode{};
- usb_capture* transport{};
- void* transfer_base{};
- bool registered{}, submitted{}, kernel_settled{}, gpu_settled{true};
+ std::shared_ptr<capture_internal::UsbCaptureStorage> storage = std::make_shared<capture_internal::UsbCaptureStorage>();
+ bool submitted{};
  std::size_t rows{},frame_count{};
  std::unique_ptr<Frame[]> frames;
  std::array<gpu::GdrMappedBuffer::WriteRange,lanes> bands{};
  std::array<Writer,lanes> workers{};
- UsbCaptureFrames<Usb> pipeline{*this};
+ UsbCaptureFrames<Usb> pipeline{*this, session.slots_, session.filled_mutex_, session.shutdown_, session.rate_limit_, session.config.arrival};
  std::atomic<bool> enabled{},stopping{};
  bool notify{};
- std::uint64_t last_published{}, reaped_ns{};
- gpu::TerminalCudaRetirementOwner terminal{1};
- gpu::TerminalCudaRetirementLease quarantine=gpu::ReserveTerminalCudaLease(terminal);
+ std::uint64_t reaped_ns{};
  explicit Usb(Impl& owner, const gpu::DeviceExecution& device):session(owner),execution(device) {}
  usb_file opened() const {return {file.get(),session.config.device_api.context,session.config.device_api.ioctl};}
  bool observing() const {
@@ -220,8 +355,9 @@ struct CaptureSession::Impl::Usb final {
   session.source_rate_.store(SourceRate::from(10000000,fastest));
   mode.interval=usb_video_interval(&mode,session.applied_rate_.numerator,session.applied_rate_.denominator);
   function={session.fd_,mode.control,mode.stream};
-  frame_count=session.host_slots_.size();
+  frame_count=session.slots_.size();
   frames=std::make_unique<Frame[]>(frame_count);
+  storage->frames=std::make_unique<capture_internal::UsbFrameStorage[]>(frame_count);
   CUcontext ctx{};
   if(cuCtxGetCurrent(&ctx)!=CUDA_SUCCESS || !ctx) throw std::runtime_error("USB capture CUDA context unavailable");
   for (unsigned i=0;i<lanes;++i) {
@@ -229,32 +365,23 @@ struct CaptureSession::Impl::Usb final {
    usb_writer_band(rows,session.bytes_per_line_,i,&first,&last);
    bands[i]={first,last-first};
   }
-  for (std::size_t i=0;i<frame_count;++i) {
-   auto& frame=frames[i];frame.slot=i;
-   if (gdr()) {
-    frame.mapped=std::make_unique<gpu::GdrMappedBuffer>(ctx);
-    frame.mapped->ensure_bytes(mode.frame_bytes);
-    if(frame.mapped->uses_dmabuf()) throw gpu::GdrTransportUnavailable("disjoint USB writers require the GDR driver mapping; DMA-BUF sync covers the entire buffer");
-   } else {
-    if(frame.allocation.Allocate(execution.device,mode.frame_bytes)!=CUDA_SUCCESS) throw std::runtime_error("allocate USB capture device frame");
-    session.host_slots_[i]->device_pixels=reinterpret_cast<const std::uint8_t*>(frame.allocation.data());
-    for(auto& e:frame.finished) check_gpu(cudaEventCreateWithFlags(&e,cudaEventDisableTiming),"create USB frame event");
-   }
-  }
+  for (std::size_t i = 0; i < frame_count; ++i)
+   storage->frames[i].allocate(ctx, execution.device, mode.frame_bytes, gdr());
   pipeline.configure(frame_count,rows,session.bytes_per_line_,session.transport_==CaptureTransport::UsbDmaChannels);
-  check_usb(usb_capture_create(opened(),&mode,pipeline.sink(),&transport),"allocate USB bulk request ring");
+  check_usb(usb_capture_create(opened(),&mode,pipeline.sink(),&storage->ring),"allocate USB bulk request ring");
   bool persistent=false;
-  const auto bytes=usb_capture_storage(transport,&transfer_base,&persistent);
+  const auto bytes=usb_capture_storage(storage->ring,&storage->transfer_base,&persistent);
   if(!gdr()) {
-   const auto status=cudaHostRegister(transfer_base,bytes,cudaHostRegisterPortable);
-   registered=status==cudaSuccess;
-   if (!registered && status!=cudaErrorInvalidValue && status!=cudaErrorNotSupported && status!=cudaErrorMemoryAllocation)
-    check_gpu(status,"register USB transfer mapping");
-   if (!registered) static_cast<void>(cudaGetLastError());
+   const auto status=cudaHostRegister(storage->transfer_base,bytes,cudaHostRegisterPortable);
+   storage->registered=status==cudaSuccess;
+   if (!storage->registered && status!=cudaErrorInvalidValue && status!=cudaErrorNotSupported && status!=cudaErrorMemoryAllocation)
+    gpu::ensure_cuda_ok(status,"register USB transfer mapping");
+   if (!storage->registered) static_cast<void>(cudaGetLastError());
   }
-  session.usb_locked_bytes_=usb_capture_locked_bytes(transport);
+  session.frame_pages_.allocate(session.transport_, storage->registered, session.slots_.size(), session.size_image_);
+  session.usb_locked_bytes_=usb_capture_locked_bytes(storage->ring);
   session.usb_request_bytes_.store(bytes/USB_CAPTURE_DEPTH);
-  session.usb_registered_.store(registered);
+  session.usb_registered_.store(storage->registered);
   session.usb_persistent_.store(persistent);
   // The three actual threads inherit housekeeping before the readiness thread
   // enters its isolated leaf. Their individual Enter waits for readiness.
@@ -270,17 +397,21 @@ struct CaptureSession::Impl::Usb final {
  }
  void delivered(std::uint64_t stamp) {reaped_ns=stamp;}
  bool acquire(unsigned i) {
-  if(!session.writable(i)) return false;
   auto& frame=frames[i];
-  if(frame.mapped) {
-   frame.read.release_settled();
-   frame.writers=frame.mapped->try_writers(bands);
-   if(!frame.writers) return false;
+  if(storage->frames[i].mapped) {
+   storage->frames[i].read.release_settled();
+   if(!storage->frames[i].mapped->try_writers(bands, storage->frames[i].writers)) return false;
   }
-  frame.arrival={};frame.sample=observing();
-  frame.first_chunk=frame.last_request=frame.dispatched=0;frame.first_write.fill(0);frame.first_settled.fill(0);frame.first_store_begin.fill(0);
+  frame.sample = observing();
+  if (frame.sample) {
+   frame.first_chunk = frame.last_request = frame.dispatched = 0;
+   frame.first_write.fill(0);
+   frame.first_settled.fill(0);
+   frame.first_store_begin.fill(0);
+  }
   return true;
  }
+ bool sampled(unsigned i) const { return frames[i].sample; }
  void offered(unsigned slot,unsigned,std::size_t,std::size_t bytes) {
   auto& frame=frames[slot];
   if(frame.sample) {
@@ -289,28 +420,19 @@ struct CaptureSession::Impl::Usb final {
    frame.dispatched+=bytes;
   }
  }
- bool seal(std::optional<unsigned> slot,bool eligible,bool valid,const usb_frame_clock& clock) {
-  if(stopping.load(std::memory_order_relaxed)) return false;
-  SourceArrival arrival{};
-  if(!valid) ++session.usb_corrupt_frames_;
-  if(valid) {
-   arrival={session.active_identity().session,++session.arrival_ordinal_,capture_internal::NowNs()};
-   if(session.config.arrival) session.config.arrival(arrival);
-   session.bytes_captured_.fetch_add(mode.frame_bytes,std::memory_order_relaxed);
-  }
-  const bool admit=valid && session.rate_limit_.admit();
-  if(slot) {
-   auto* current=&frames[*slot];
-   current->arrival=arrival;
-   current->device_clock=clock;
-   current->last_request=std::max(current->last_request,reaped_ns);
+ void frame_ended(std::optional<unsigned> slot,bool eligible,bool valid,bool admit,const usb_frame_clock& clock) {
+  if (!valid) ++session.usb_corrupt_frames_;
+  else session.bytes_captured_.fetch_add(mode.frame_bytes,std::memory_order_relaxed);
+  if (slot && frames[*slot].sample) {
+   auto& frame=frames[*slot];
+   frame.device_clock = clock;
+   frame.last_request = std::max(frame.last_request, reaped_ns);
   }
   if(!eligible || !admit) {
    if(reaped_ns && session.config.observe_usb) session.config.observe_usb({.last_request_ns=reaped_ns,.corrupt=!valid,.dropped=true});
    ++session.frames_dropped_;
    if(valid && admit) ++session.active_occupancy_drops_;
   }
-  return admit;
  }
  void activate() {
   check_usb(usb_video_commit(opened(),&mode),"probe and commit exact USB video mode");
@@ -323,7 +445,7 @@ struct CaptureSession::Impl::Usb final {
    if(worker.failed.load(std::memory_order_acquire)) throw std::runtime_error(worker.error);
   }
   submitted=true;
-  check_usb(usb_capture_start(transport,mode.payload_bytes),"submit USB bulk request ring");
+  check_usb(usb_capture_start(storage->ring,mode.payload_bytes),"submit USB bulk request ring");
   session.streaming_.store(true,std::memory_order_release);
  }
  void set_actual_rate() {
@@ -335,7 +457,7 @@ struct CaptureSession::Impl::Usb final {
  void change_rate(SourceRate cap) {
   const auto source=session.source_rate_.load();
   const auto target=source.numerator && (!cap.numerator || faster_rate(cap,source))?source:cap;
-  const auto error=pipeline.change_rate(transport,opened(),mode,target.numerator,target.denominator,[&] {
+  const auto error=pipeline.change_rate(storage->ring,opened(),mode,target.numerator,target.denominator,[&] {
    for(auto& worker:workers) if(worker.failed.load(std::memory_order_acquire)) throw std::runtime_error(worker.error);
    return !session.stop_requested_.load(std::memory_order_acquire);
   });
@@ -346,9 +468,9 @@ struct CaptureSession::Impl::Usb final {
   if(session.config.observe_admission) session.config.observe_admission(session.snapshot_format());
   session.NotifyState();
  }
- void retired(unsigned i,bool complete) {
+ void writers_settled(unsigned i,bool complete) {
    auto& frame=frames[i];
-   frame.writers.reset();
+   if (storage->frames[i].mapped) storage->frames[i].writers = {};
    if(!complete) return;
    if(frame.sample && session.config.observe_usb) {
     std::uint64_t first=UINT64_MAX,settled=UINT64_MAX;
@@ -357,7 +479,7 @@ struct CaptureSession::Impl::Usb final {
     auto& clock=frame.device_clock;
     UsbFrameObservation receipt{frame.first_chunk,first==UINT64_MAX?0:first,frame.last_request,capture_internal::NowNs(),frame.dispatched,
                                 settled==UINT64_MAX?0:settled};
-    if(frame.mapped && first!=UINT64_MAX) {
+    if(storage->frames[i].mapped && first!=UINT64_MAX) {
      const auto earliest=std::ranges::find(frame.first_write,first);
      receipt.first_mapped_store_begin_ns=frame.first_store_begin[earliest-frame.first_write.begin()];
     }
@@ -365,99 +487,45 @@ struct CaptureSession::Impl::Usb final {
     if(clock.has_scr) {receipt.device_scr=clock.source_clock;receipt.device_sof=clock.sof;}
     session.config.observe_usb(receipt);
    }
-   std::lock_guard lock(session.filled_mutex_);
-   if(session.shutdown_.load()) return;
-   const auto published=session.publish_usb(i,frame.arrival,{.width=mode.width,.height=mode.height},last_published,[&] {
-    if(!frame.mapped) return session.host_slots_[i]->device_pixels;
-    frame.read=frame.mapped->borrow();
-    return reinterpret_cast<const std::uint8_t*>(frame.read.device_data());
-   });
-   using enum capture_internal::CaptureSlotPool::Publication;
+ }
+ const std::uint8_t* frame_pixels(unsigned i) {
+  auto& pixels=storage->frames[i];
+  if (!pixels.mapped) return reinterpret_cast<const std::uint8_t*>(pixels.allocation.data());
+  pixels.read=pixels.mapped->borrow();
+  return reinterpret_cast<const std::uint8_t*>(pixels.read.device_data());
+ }
+ void published(SlotPool::Publication published) {
+   using enum SlotPool::Publication;
    if(published==Occupied) {++session.frames_dropped_;++session.active_occupancy_drops_;return;}
    if(published==Replaced || published==Stale) {++session.frames_dropped_;++session.replaced_filled_frames_;}
    if(published==Stale) return;
    ++session.filled_frames_published_;notify=true;
  }
  int drain() {
-  if(int error=pipeline.drain(transport)) return error;
+  if(int error=pipeline.drain(storage->ring)) return error;
   if(std::exchange(notify,false)) session.NotifyFilledFramePublished();
   return 0;
  }
  Status stop() {
+  pipeline.close_input();
   stopping.store(true,std::memory_order_release);
   enabled.store(true,std::memory_order_release);enabled.notify_all();
   Status failure{};
   if(submitted) {
-   int result=usb_capture_cancel(transport);
-   kernel_settled=result==0;
+   int result=usb_capture_cancel(storage->ring);
+   storage->kernel_settled=result==0;
    if(result) failure=capture_internal::MakeErrnoStatus(StatusCode::kInternalError,"cancel USB bulk capture",result);
-  } else kernel_settled=true;
-  for(auto& worker:workers) {
-   if(worker.thread.joinable()) worker.thread.join();
-   if(worker.stream) {
-    auto status=cudaStreamSynchronize(worker.stream);
-    if(status!=cudaSuccess) {
-     gpu_settled=false;
-     if(failure.ok()) failure=capture_internal::MakeCudaStatus(status,"settle USB writer device reads");
-    }
-   }
-   if(!worker.retirement_error.empty() && failure.ok()) failure={StatusCode::kInternalError,worker.retirement_error};
-   if(worker.failed.load() && !worker.startup_failure && worker.retirement_error.empty())
-    session.RetainFirstFailure(session.active_identity(),{StatusCode::kStreamError,worker.error});
+  } else storage->kernel_settled=true;
+  for (auto& worker : workers) {
+   if (worker.thread.joinable()) worker.thread.join();
+   if (!worker.retirement_error.empty() && failure.ok()) failure={StatusCode::kInternalError,worker.retirement_error};
+   usb_writer_destroy(std::exchange(worker.queue, nullptr));
   }
+  capture_internal::RetainFirstError(failure, storage->settle_writers(session.frame_pages_));
   session.streaming_.store(false);
   return failure;
  }
- Status release(bool last_close_owned) {
-  // Mapped usbfs pages themselves hold a file reference. Explicitly release
-  // the video interfaces even if a terminal GPU read retains that mapping.
-  Status failure{};
-  if (file.get()>=0 && function.direct()) {
-   const auto release=[&](unsigned number) {
-    if(::ioctl(file.get(),USBDEVFS_RELEASEINTERFACE,&number)==0) return 0;
-    return errno;
-   };
-   // UVC's bulk stream must be released explicitly even if CUDA unregister
-   // fails later and the persistent USB mapping retains this open description.
-   const int stream_error=transport?usb_capture_release_stream(transport,function.stream):release(function.stream);
-   if(!stream_error) kernel_settled=true;
-   const int control_error=release(function.control);
-   for(auto error:{stream_error,control_error})
-    if(error && error!=EINVAL && error!=ENODEV && failure.ok())
-     failure=capture_internal::MakeErrnoStatus(StatusCode::kInternalError,"release selected USB video interface",error);
-  }
-  if(!kernel_settled && !last_close_owned) failure={StatusCode::kInternalError,"USB transfer retirement acknowledgement unavailable"};
-  for(auto& host:session.host_slots_) {
-   if(host->phase.load()==CaptureSlotPhaseValue(CaptureSlotPhase::kQuarantined)) gpu_settled=false;
-   if(!gpu_settled && host->capture_buffer.registered_storage) host->capture_buffer.registered_storage->Quarantine(cudaErrorUnknown);
-  }
-  if(!gpu_settled || !kernel_settled) {
-   file.reset();
-   if(failure.ok()) failure={StatusCode::kCudaError,"USB capture retained storage with unconfirmed physical completion"};
-   return failure;
-  }
-  if(registered) {
-   auto status=cudaHostUnregister(transfer_base);
-   if(status!=cudaSuccess) return capture_internal::MakeCudaStatus(status,"unregister USB transfer mapping");
-   registered=false;
-  }
-  usb_capture_destroy(std::exchange(transport,nullptr));
-  file.reset();
-  for(auto& worker:workers) {
-   for(auto& event:worker.completion) if(event) check_gpu(cudaEventDestroy(event),"release USB writer event");
-   if(worker.stream) check_gpu(cudaStreamDestroy(worker.stream),"release USB writer stream");
-   usb_writer_destroy(std::exchange(worker.queue,nullptr));
-  }
-  for(std::size_t i=0;frames && i<frame_count;++i) {
-   auto& frame=frames[i];
-   frame.writers.reset();
-   frame.read.release_settled();
-   if(frame.mapped) frame.mapped->close();
-   for(auto& event:frame.finished) if(event) check_gpu(cudaEventDestroy(event),"release USB frame event");
-   if(frame.allocation.Release()!=CUDA_SUCCESS) return {StatusCode::kCudaError,"release USB frame allocation"};
-  }
-  return failure;
- }
+
 };
 Status CaptureSession::Impl::PrepareUsb(const gpu::DeviceExecution& execution) {
  usb_=std::make_shared<Usb>(*this,execution);
@@ -485,26 +553,22 @@ CaptureSession::Impl::CaptureLoopResult CaptureSession::Impl::UsbLoop() {
 }
 Status CaptureSession::Impl::StopUsb() {return usb_->stop();}
 Status CaptureSession::Impl::ReleaseUsb(bool last_close_owned) {
- Status result;
- try {result=usb_->release(last_close_owned);}
- catch(const std::exception& e) {result={StatusCode::kInternalError,e.what()};}
- if(!result.ok()) {
-  auto retained=std::move(usb_);
-  auto lease=std::move(retained->quarantine);
-  std::move(lease).Install(gpu::TerminalCudaCustody::Share(std::move(retained)),cudaErrorUnknown);
- } else usb_.reset();
+ auto result = capture_internal::UsbCaptureStorage::retire(usb_->storage, usb_->opened(), usb_->function, last_close_owned, slots_);
+ usb_.reset();
  return result;
+}
+void CaptureSession::Impl::RetainUsbCudaFailure(cudaError_t cause, std::string message) {
+ usb_->storage->remember_cuda_failure(cause);
+ RetainFirstFailure(active_identity(), {StatusCode::kCudaError, std::move(message)});
+}
+void CaptureSession::Impl::QuarantinePixels(std::uint32_t slot, cudaError_t failure) noexcept {
+ if (usb_) usb_->storage->remember_cuda_failure(failure);
+ else frame_pages_.quarantine(slot, failure);
 }
 cudaError_t CaptureSession::Impl::wait_for_pixels(const FilledCaptureSlotLease& lease,cudaStream_t downstream) const noexcept {
  std::lock_guard lock(filled_mutex_);
  auto* slot=FindLeaseSlot(lease);
- if(!slot || slot->sequence!=lease.sequence()) return cudaErrorInvalidValue;
- if(usb_ && !usb_->gdr()) {
-  for(auto event:usb_->frames[slot->slot_index].finished) {
-   const auto status=cudaStreamWaitEvent(downstream,event,0);
-   if(status!=cudaSuccess) return status;
-  }
- }
- return cudaSuccess;
+ if(!slot || slot->sequence()!=lease.sequence()) return cudaErrorInvalidValue;
+ return usb_ ? usb_->storage->frames[slot->index()].wait_for_pixels(downstream) : cudaSuccess;
 }
 } // namespace mmltk::backend::media::capture

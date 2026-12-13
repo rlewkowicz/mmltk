@@ -95,14 +95,12 @@ void CaptureSession::Impl::UpdateSequenceStats(const std::uint32_t sequence) {
  last_sequence_ = sequence;
 }
 std::optional<std::uint32_t> CaptureSession::Impl::ResolveHostSlotIndex(const v4l2_buffer& buffer) const {
- if (buffer.index < host_slots_.size()) {
-  const auto& slot = *host_slots_[buffer.index];
-  if (reinterpret_cast<unsigned long>(slot.capture_buffer.data) == buffer.m.userptr && slot.capture_buffer.bytes == buffer.length) return buffer.index;
- }
- for (std::uint32_t index = 0; index < host_slots_.size(); ++index) {
-  const auto& slot = *host_slots_[index];
-  if (reinterpret_cast<unsigned long>(slot.capture_buffer.data) == buffer.m.userptr && slot.capture_buffer.bytes == buffer.length) return index;
- }
+ const auto matches = [&](std::uint32_t index) {
+  return reinterpret_cast<unsigned long>(frame_pages_.data(index)) == buffer.m.userptr && frame_pages_.registered_bytes_per_slot() == buffer.length;
+ };
+ if (buffer.index < slots_.size() && matches(buffer.index)) return buffer.index;
+ for (std::uint32_t index = 0; index < slots_.size(); ++index)
+  if (matches(index)) return index;
  return std::nullopt;
 }
 CaptureSession::Impl::CaptureLoopResult CaptureSession::Impl::CaptureLoop() {
@@ -133,7 +131,7 @@ CaptureSession::Impl::CaptureLoopResult CaptureSession::Impl::CaptureLoop() {
  }
 }
 std::optional<CaptureSession::Impl::CaptureLoopResult> CaptureSession::Impl::DrainV4l2(std::uint64_t poll_return_ns,bool& published) {
-  for (std::size_t index = 0; index < host_slots_.size(); ++index) {
+  for (std::size_t index = 0; index < slots_.size(); ++index) {
    if (stop_requested_.load(std::memory_order_acquire)) return StopRequestedResult();
    if (returns_pending_.load(std::memory_order_acquire) || requested_rate_.load() != applied_rate_) break;
    v4l2_buffer buffer{};
@@ -161,7 +159,7 @@ Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer, con
   frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
   return failure;
  }
- HostSlotRuntime& slot = *host_slots_[*index];
+ SlotPool::Slot& slot = slots_[*index];
  if (slot.phase.load(std::memory_order_acquire) != CaptureSlotPhaseValue(CaptureSlotPhase::kHardwareQueued)) {
   const Status failure = MakeStatus(StatusCode::kInternalError, "dequeued USERPTR slot has conflicting custody");
   ReportCameraFault(failure.message);
@@ -183,10 +181,7 @@ Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer, con
   const auto height = published_height_.load(std::memory_order_acquire);
   return valid >= bytes_per_line_ * (height + height / 2 - 1) + width;
  }();
- if (usable) {
-  slot.arrival = {active_identity().session, ++arrival_ordinal_, received_ns};
-  if (config.arrival) config.arrival(slot.arrival);
- }
+ if (usable) slots_.record_arrival(index, received_ns, config.arrival);
  if (!rate_limit_.admit()) {
   frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
   return QueueV4l2Buffer(*index, true);
@@ -196,67 +191,57 @@ Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer, con
   frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
   return QueueV4l2Buffer(*index, true);
  }
- if (short_frame) { ZeroFillShortFrame(slot, valid); }
- std::unique_lock lock(filled_mutex_);
- if (replaceable_filled_index_ < 0 && checked_out_host_slots_ >= maximum_host_reads(actual_v4l2_buffer_count_)) {
-  lock.unlock();
-  active_occupancy_drops_.fetch_add(1U, std::memory_order_relaxed);
-  frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
-  return QueueV4l2Buffer(*index, true);
- }
- if (replaceable_filled_index_ >= 0) {
-  HostSlotRuntime& displaced = *host_slots_[static_cast<std::size_t>(replaceable_filled_index_)];
-  if (displaced.phase.load(std::memory_order_acquire) == CaptureSlotPhaseValue(CaptureSlotPhase::kReplaceableFilled)) {
-   displaced.phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kRequeuePending), std::memory_order_release);
-   const std::uint32_t displaced_index = displaced.slot_index;
-   replaceable_filled_index_ = -1;
-   lock.unlock();
-   const Status queued = QueueV4l2Buffer(displaced_index, true);
-   lock.lock();
-   if (!queued.ok()) return queued;
-   replaced_filled_frames_.fetch_add(1U, std::memory_order_relaxed);
-   frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
-  }
- }
- slot.sequence = next_frame_id_++;
- slot.capture_ns = received_ns;
- slot.produced_ns = 0;
+ auto* pixels = frame_pages_.data(*index);
+ if (short_frame) std::memset(pixels + valid, 0, size_image_ - valid);
+ std::uint64_t produced_ns{};
  if ((buffer.flags & V4L2_BUF_FLAG_TIMESTAMP_MASK) == V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC && buffer.timestamp.tv_sec >= 0 && buffer.timestamp.tv_usec >= 0 && buffer.timestamp.tv_usec < 1'000'000) {
   const auto seconds = static_cast<std::uint64_t>(buffer.timestamp.tv_sec);
   // Reject missing, future, or unrepresentable timestamps rather than inventing
   // a capture duration from the time userspace happened to dequeue the frame.
-  if (seconds <= slot.capture_ns / 1'000'000'000ULL) {
+  if (seconds <= received_ns / 1'000'000'000ULL) {
    const auto stamp = seconds * 1'000'000'000ULL + static_cast<std::uint64_t>(buffer.timestamp.tv_usec) * 1000;
-   if (stamp && stamp <= slot.capture_ns) slot.produced_ns = stamp;
+   if (stamp && stamp <= received_ns) produced_ns = stamp;
   }
  }
- slot.short_frame = short_frame;
- slot.region = CaptureRegion{.width = published_width_.load(std::memory_order_acquire), .height = published_height_.load(std::memory_order_acquire)};
- slot.phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kReplaceableFilled), std::memory_order_release);
- replaceable_filled_index_ = static_cast<int>(*index);
+ std::unique_lock lock(filled_mutex_);
+ const auto result = slots_.publish(*index, produced_ns, short_frame, [&] { return pixels; }, [&](std::uint32_t displaced) {
+  lock.unlock();
+  auto status = QueueV4l2Buffer(displaced, true);
+  lock.lock();
+  return status;
+ });
+ using enum SlotPool::Publication;
+ if (result.outcome == Failed) return result.status;
+ if (result.outcome == Occupied || result.outcome == Stale) {
+  lock.unlock();
+  if (result.outcome == Occupied) ++active_occupancy_drops_;
+  else ++replaced_filled_frames_;
+  ++frames_dropped_;
+  return QueueV4l2Buffer(*index, true);
+ }
+ if (result.outcome == Replaced) {
+  ++replaced_filled_frames_;
+  ++frames_dropped_;
+ }
  common::logging::observe("capture", spdlog::level::trace, [&](auto& log) {
   log.trace(R"({{"event":"live.camera.published","session":{},"frame":{},"device_sequence":{},"poll_return_ns":{},"dequeued_ns":{},"published_ns":{},"v4l2_timestamp_ns":{},"timestamp_flags":{},"active_host_reads":{},"slot":{},"captured_bytes":{}}})",
-   slot.arrival.session, slot.sequence, buffer.sequence, poll_return_ns, received_ns, NowNs(), slot.produced_ns, buffer.flags, checked_out_host_slots_, *index, valid);
+   active_identity().session, slot.sequence(), buffer.sequence, poll_return_ns, received_ns, NowNs(), produced_ns, buffer.flags, slots_.checked_out(), *index, valid);
  });
  filled_frames_published_.fetch_add(1U, std::memory_order_relaxed);
  published=true;
  return Status::Ok();
 }
-void CaptureSession::Impl::ZeroFillShortFrame(HostSlotRuntime& slot, const std::size_t valid) const {
- auto* bytes = static_cast<std::uint8_t*>(slot.capture_buffer.data);
- std::memset(bytes + valid, 0, size_image_ - valid);
-}
 Status CaptureSession::Impl::RequeueCompletedSlots(CaptureTeardownDisposition* const teardown) {
  // CLEANUP-IGNORE: The shared argument guard and empty status precede distinct requeue and teardown settlement algorithms.
  if (teardown == nullptr) return MakeStatus(StatusCode::kInvalidArgument, "capture teardown disposition is null");
  Status first_failure = Status::Ok();
- for (auto& slot : host_slots_) {
-  if (slot->phase.load(std::memory_order_acquire) != CaptureSlotPhaseValue(CaptureSlotPhase::kRequeuePending)) continue;
+ for (auto& slot : slots_.slots()) {
+  if (slot.phase.load(std::memory_order_acquire) != CaptureSlotPhaseValue(CaptureSlotPhase::kRequeuePending)) continue;
   if (usb_ || *teardown != CaptureTeardownDisposition::kRequeueThenStreamOff) {
-   slot->phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kOwnerRetained), std::memory_order_release);
+   slot.phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kOwnerRetained), std::memory_order_release);
    continue;
   }
-  const Status status = QueueV4l2Buffer(slot->slot_index, true);
+  const Status status = QueueV4l2Buffer(slot.index(), true);
   if (!status.ok()) {
    first_failure = status;
    *teardown = CaptureTeardownDisposition::kOwnerRetainThenStreamOff;
@@ -269,20 +254,16 @@ Status CaptureSession::Impl::SettleSlotsBeforeTeardown(CaptureTeardownDispositio
  if (teardown == nullptr) return MakeStatus(StatusCode::kInvalidArgument, "capture teardown disposition is null");
  Status first_failure = Status::Ok();
  std::unique_lock lock(filled_mutex_);
- if (replaceable_filled_index_ >= 0) {
-  const std::uint32_t index = static_cast<std::uint32_t>(replaceable_filled_index_);
-  replaceable_filled_index_ = -1;
-  host_slots_[index]->phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kRequeuePending), std::memory_order_release);
- }
+ slots_.withdraw();
  for (;;) {
-  const auto reads_before_requeue = checked_out_host_slots_;
+  const auto reads_before_requeue = slots_.checked_out();
   lock.unlock();
   const Status requeued = RequeueCompletedSlots(teardown);
   if (first_failure.ok() && !requeued.ok()) first_failure = requeued;
   lock.lock();
   bool settled = true;
-  for (const auto& slot : host_slots_) {
-   const std::uint32_t phase = slot->phase.load(std::memory_order_acquire);
+  for (const auto& slot : slots_.slots()) {
+   const std::uint32_t phase = slot.phase.load(std::memory_order_acquire);
    if (phase != CaptureSlotPhaseValue(CaptureSlotPhase::kHardwareQueued) && phase != CaptureSlotPhaseValue(CaptureSlotPhase::kOwnerRetained) &&
        phase != CaptureSlotPhaseValue(CaptureSlotPhase::kQuarantined)) {
     settled = false;
@@ -291,26 +272,27 @@ Status CaptureSession::Impl::SettleSlotsBeforeTeardown(CaptureTeardownDispositio
   }
   if (settled) return first_failure;
   // Admission is closed. A return during the unlocked QBUF scan may have made an earlier slot ready.
-  settlement_changed_.wait(lock, [&] { return checked_out_host_slots_ != reads_before_requeue; });
+  settlement_changed_.wait(lock, [&] { return slots_.checked_out() != reads_before_requeue; });
  }
 }
 Status CaptureSession::Impl::try_take_filled(FilledCaptureSlotLease* const output) {
  if (output == nullptr) return MakeStatus(StatusCode::kInvalidArgument, "output lease is null");
  if (output->valid()) return MakeStatus(StatusCode::kInvalidArgument, "output lease still owns a capture slot");
  std::lock_guard lock(filled_mutex_);
- auto status=take(*output,active_identity(),size_image_,bytes_per_line_,published_pixel_format_.load(std::memory_order_acquire),transport_);
+ if (shutdown_.load(std::memory_order_acquire)) return {StatusCode::kNotReady, "capture admission is closed"};
+ auto status = slots_.take(*output);
  if(status.ok()) h2d_frames_admitted_.fetch_add(1,std::memory_order_relaxed);
  return status;
 }
-CaptureSession::Impl::HostSlotRuntime* CaptureSession::Impl::FindLeaseSlot(const FilledCaptureSlotLease& lease) const noexcept {
- if (!lease.valid() || lease.identity() != active_identity() || !lease_slots_available_ || lease.slot() >= host_slots_.size()) return nullptr;
- auto* slot = host_slots_[lease.slot()].get();
- return slot->lease_data() == lease.data() ? slot : nullptr;
+CaptureSession::Impl::SlotPool::Slot* CaptureSession::Impl::FindLeaseSlot(const FilledCaptureSlotLease& lease) const noexcept {
+ if (!lease.valid() || lease.identity() != active_identity() || !lease_slots_available_ || lease.slot() >= slots_.size()) return nullptr;
+ auto* slot = &slots_[lease.slot()];
+ return slot->data() == lease.data() ? slot : nullptr;
 }
 Status CaptureSession::Impl::mark_h2d_completion_pending(const FilledCaptureSlotLease& lease) {
  std::lock_guard lock(filled_mutex_);
  auto* slot = FindLeaseSlot(lease);
- if (!slot || slot->sequence != lease.sequence()) return {StatusCode::kInvalidArgument, {}};
+ if (!slot || slot->sequence() != lease.sequence()) return {StatusCode::kInvalidArgument, {}};
  std::uint32_t expected = CaptureSlotPhaseValue(CaptureSlotPhase::kH2dActive);
  if (!slot->phase.compare_exchange_strong(expected, CaptureSlotPhaseValue(CaptureSlotPhase::kCompletionPending), std::memory_order_acq_rel, std::memory_order_acquire))
   return MakeStatus(StatusCode::kNotReady, "capture slot is not H2D active");
@@ -322,10 +304,10 @@ Status CaptureSession::Impl::return_after_h2d(FilledCaptureSlotLease&& lease) no
   std::lock_guard lock(filled_mutex_);
   auto* slot = FindLeaseSlot(lease);
   if (!slot) return MakeStatus(StatusCode::kInvalidArgument, "capture lease does not name the active slot");
-  if (slot->sequence != lease.sequence()) return MakeStatus(StatusCode::kInvalidArgument, "capture lease sequence is stale");
+  if (slot->sequence() != lease.sequence()) return MakeStatus(StatusCode::kInvalidArgument, "capture lease sequence is stale");
   const auto phase = slot->phase.load(std::memory_order_acquire);
   if (can_return_host_read(phase)) {
-   finish_read(*slot);
+   slots_.finish_read(*slot);
    h2d_frames_completed_.fetch_add(1U, std::memory_order_relaxed);
   } else if (phase != CaptureSlotPhaseValue(CaptureSlotPhase::kRequeuePending))
    return {StatusCode::kNotReady, {}};
@@ -341,25 +323,24 @@ Status CaptureSession::Impl::return_after_h2d(FilledCaptureSlotLease&& lease) no
  return Status::Ok();
 }
 Status CaptureSession::Impl::retire_unconfirmed_h2d(FilledCaptureSlotLease&& lease, cudaError_t failure) noexcept {
- HostSlotRuntime* slot;
+ SlotPool::Slot* slot;
  {
   std::lock_guard lock(filled_mutex_);
   slot = FindLeaseSlot(lease);
   if (!slot || failure == cudaSuccess) return MakeStatus(StatusCode::kInvalidArgument, "unproved H2D does not name an active capture read");
   const auto phase = slot->phase.load(std::memory_order_acquire);
-  if (slot->sequence != lease.sequence() || !can_return_host_read(phase)) return MakeStatus(StatusCode::kInvalidArgument, "unproved H2D differs from the active capture lease");
+  if (slot->sequence() != lease.sequence() || !can_return_host_read(phase)) return MakeStatus(StatusCode::kInvalidArgument, "unproved H2D differs from the active capture lease");
   // Stop must wait for both quarantine installation and delivery of its cause to this run.
   slot->phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kQuarantining), std::memory_order_release);
  }
- auto status = capture_internal::MakeCudaStatus(failure, "unconfirmed camera H2D");
+ auto status = capture_internal::MakeCudaStatus(failure, transport_ == CaptureTransport::V4l2 ? "unconfirmed camera H2D" : "unconfirmed USB device-frame read");
  const auto identity = lease.identity();
- slot->capture_buffer.registered_storage->Quarantine(failure);
+ QuarantinePixels(slot->index(), failure);
  CaptureSession::ConsumeFilledSlotLease(lease);
  auto delivered = report_failure(identity, std::move(status));
  {
   std::lock_guard lock(filled_mutex_);
-  --checked_out_host_slots_;
-  slot->phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kQuarantined), std::memory_order_release);
+  slots_.finish_read(*slot, CaptureSlotPhase::kQuarantined);
  }
  settlement_changed_.notify_one();
  return delivered;

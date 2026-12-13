@@ -7,7 +7,6 @@ extern "C" {
 #endif
 enum { USB_WRITER_COUNT = 3, USB_WRITER_CAPACITY = 64 };
 struct usb_writer;
-struct CUstream_st;
 struct usb_pixel_work {
  const uint8_t *source;
  size_t offset, count, step;
@@ -23,8 +22,6 @@ struct usb_writer_ops {
 void usb_writer_band(size_t rows, size_t stride, unsigned lane, size_t *begin, size_t *end);
 bool usb_writer_range(struct usb_pixel_work *, unsigned lane, bool channels, size_t rows, size_t stride, size_t offset, const uint8_t *, size_t bytes);
 void usb_writer_stage(uint8_t *frame, const struct usb_pixel_work *);
-/* The source remains pinned until this stream physically settles. */
-int usb_writer_upload(struct CUstream_st *, uint8_t *destination, const struct usb_pixel_work *);
 struct usb_writer *usb_writer_create(struct usb_writer_ops);
 size_t usb_writer_storage_bytes(void);
 void usb_writer_destroy(struct usb_writer *);
