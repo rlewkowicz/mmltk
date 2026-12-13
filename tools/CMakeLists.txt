@@ -103,6 +103,7 @@ if(MMLTK_TOOLS_BUILD_DRIVER)
         tests/test_log_query.cpp)
     target_sources(mmltk_tool_modules PRIVATE logging/log_query_runtime.cpp
         "${MMLTK_TOOLS_REPOSITORY}/src/common/io/scoped_fd.cpp"
+        "${MMLTK_TOOLS_REPOSITORY}/src/common/io/poll.cpp"
         "${MMLTK_TOOLS_REPOSITORY}/src/common/system/cpu_affinity.cpp"
         "${MMLTK_TOOLS_REPOSITORY}/src/common/system/numa_topology.cpp"
         "${MMLTK_TOOLS_REPOSITORY}/src/common/system/cpu_partition.cpp"

@@ -1,4 +1,5 @@
 module;
+#include "src/common/types/string_utils.h"
 // Inspect or terminate one exact native process inside its wrapper container.
 #include <cerrno>
 #include <csignal>
@@ -182,7 +183,7 @@ int diagnose(const Arguments& args) {
  const auto inspector = std::to_string(::getpid());
  for (const auto& entry : fs::directory_iterator("/proc")) {
   const auto name = entry.path().filename().string();
-  if (name.empty() || name.find_first_not_of("0123456789") != name.npos) continue;
+  if (!mmltk::common::types::is_ascii_digits(name)) continue;
   if (name == inspector) continue;
   std::error_code error;
   const auto executable = fs::canonical(entry.path() / "exe", error);

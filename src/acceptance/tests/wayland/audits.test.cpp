@@ -45,6 +45,17 @@
 #include "native_audit.h"
 #include "browser_audit.h"
 namespace mmltk::acceptance::wayland {
+namespace {
+[[nodiscard]] std::fstream measurement_file(const std::filesystem::path& path) {
+ std::fstream stream(path, std::ios::in | std::ios::out | std::ios::binary);
+ stream.exceptions(std::ios::badbit | std::ios::failbit);
+ return stream;
+}
+void check_preferred_issue(const std::optional<WorkloadIssue>& preferred, const std::optional<WorkloadIssue>& other) {
+ CHECK(WorkloadIssue::prefer(other, preferred)->report() == preferred->report());
+ CHECK(WorkloadIssue::prefer(preferred, other)->report() == preferred->report());
+}
+}  // namespace
 TEST_CASE("Native and browser measurement ranks preserve their thresholds, units and missing fields", "[workspace][audit][performance]") {
  using Json = nlohmann::json;
  struct Example {
@@ -157,8 +168,7 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
  REQUIRE(std::filesystem::file_size(pack_path) == sizeof(Packing));
  const bool measured = GENERATE(false, true);
  if (measured) {
-  std::fstream timing(pack_path, std::ios::in | std::ios::out | std::ios::binary);
-  timing.exceptions(std::ios::badbit | std::ios::failbit);
+  auto timing = measurement_file(pack_path);
   std::uint64_t version{};
   timing.read(reinterpret_cast<char*>(&version), sizeof(version));
   REQUIRE(version == Packing::signature);
@@ -174,8 +184,7 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
  REQUIRE(std::filesystem::file_size(analysis_path) == 2801168);
  static_assert(sizeof(Analysis::Crop) == 344 && alignof(Analysis::Crop) == 8);
  if (measured) {
-  std::fstream sidecar(analysis_path, std::ios::in | std::ios::out | std::ios::binary);
-  sidecar.exceptions(std::ios::badbit | std::ios::failbit);
+  auto sidecar = measurement_file(analysis_path);
   std::uint64_t version{};
   sidecar.read(reinterpret_cast<char*>(&version), sizeof(version));
   REQUIRE(version == 0x4d4d4c544b414e02ULL);
@@ -284,8 +293,7 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
    CHECK(joined.at("estimated_source_timestamp_to_analyzed_commit").at("count") == 1);
    CHECK(joined.at("arrival_to_analyzed_commit").at("p50_ns") == 35);
    CHECK(joined.at("estimated_source_timestamp_to_analyzed_commit").at("p50_ns") == 50);
-   std::fstream overflow(analysis_path, std::ios::in | std::ios::out | std::ios::binary);
-   overflow.exceptions(std::ios::badbit | std::ios::failbit);
+   auto overflow = measurement_file(analysis_path);
    const std::uint64_t excess = Analysis::Window::capacity + 1;
    overflow.seekp(offsetof(Analysis, windows) + offsetof(Analysis::Window, provider_frames));
    overflow.write(reinterpret_cast<const char*>(&excess), sizeof(excess));
@@ -295,8 +303,7 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
    CHECK_FALSE(clipped.contains("arrival_to_analyzed_commit"));
    CHECK(audit.report(500).at(0).at("native").at("analysis").at("arrival_to_analyzed_commit").at("count") == 4);
    if (coverage == 1) {
-    std::fstream display_full(analysis_path, std::ios::in | std::ios::out | std::ios::binary);
-    display_full.exceptions(std::ios::badbit | std::ios::failbit);
+    auto display_full = measurement_file(analysis_path);
     write(display_full, offsetof(Analysis, windows) + offsetof(Analysis::Window, provider_frames), std::uint64_t{6});
     write(display_full, offsetof(Analysis, windows) + offsetof(Analysis::Window, commit_count), excess);
     display_full.close();
@@ -461,6 +468,11 @@ TEST_CASE("Packaged workspace drawing follows the submitted pass attachment and 
    };
    proof["frames"].push_back(std::move(sample));
   }
+  const auto check_missing_withheld_draw = [&] {
+   PerformanceAudit::finish_control_canvas(proof, *held);
+   CHECK(proof.at("withheld_advances") == 0U);
+   CHECK(proof.at("marks") == 5U);
+  };
   const auto browser_reply = proof;
   PerformanceAudit::finish_control_canvas(proof, *held);
   CHECK(proof.at("control_progress_verified") == true);
@@ -476,9 +488,7 @@ TEST_CASE("Packaged workspace drawing follows the submitted pass attachment and 
    for (const char* stage : {"withheld_advances", "disconnected_advances", "reconnected_advances"}) CHECK(proof.at(stage) == 1U);
    auto& sample = proof.at("frames").at(1);
    sample.at("pass_records").at(0)["canvas_target"] = nullptr;
-   PerformanceAudit::finish_control_canvas(proof, *held);
-   CHECK(proof.at("withheld_advances") == 0U);
-   CHECK(proof.at("marks") == 5U);
+   check_missing_withheld_draw();
    return;
   }
   SECTION("malformed private control intervals retain raw frame and peer evidence") {
@@ -539,9 +549,7 @@ TEST_CASE("Packaged workspace drawing follows the submitted pass attachment and 
   }
   SECTION("offscreen advancement cannot satisfy the pre-close window") {
    proof["frames"][1]["pass_records"][0]["canvas_target"] = nullptr;
-   PerformanceAudit::finish_control_canvas(proof, *held);
-   CHECK(proof.at("withheld_advances") == 0U);
-   CHECK(proof.at("marks") == 5U);
+   check_missing_withheld_draw();
    return;
   }
   SECTION("mismatched FD offer") { proof["frames"][2]["product"]["fd_verified"] = false; }
@@ -1047,8 +1055,7 @@ TEST_CASE("Measured workload observations distinguish missing progress from capt
   CHECK(malformed->report().at("inspector") == tree);
   CHECK(malformed->reason.find("Producer ready") != std::string::npos);
   const auto missing = PerformanceAudit::observe_layout(nullptr, true, false, true, state);
-  CHECK(WorkloadIssue::prefer(missing, malformed)->report() == malformed->report());
-  CHECK(WorkloadIssue::prefer(malformed, missing)->report() == malformed->report());
+  check_preferred_issue(malformed, missing);
   try {
    PerformanceAudit::timing_card(tree);
    FAIL("bad timing card was accepted at a scheduled boundary");
@@ -1123,8 +1130,7 @@ TEST_CASE("Measured workload observations distinguish missing progress from capt
    CHECK(layout->reason.find("inspector binary missing") != std::string::npos);
    const auto generic = PerformanceAudit::observe_layout(nullptr, true, include_rates, true, state);
    REQUIRE(generic);
-   CHECK(WorkloadIssue::prefer(generic, layout)->report() == layout->report());
-   CHECK(WorkloadIssue::prefer(layout, generic)->report() == layout->report());
+   check_preferred_issue(layout, generic);
    const auto malformed = PerformanceAudit::observe_layout({{"nodes", {nlohmann::json::object()}}}, true, include_rates, true, state);
    REQUIRE(malformed);
    CHECK(WorkloadIssue::prefer(malformed, layout)->report() == layout->report());
@@ -2022,7 +2028,7 @@ TEST_CASE("rendered_probe_audit_rejects_mismatched_identity", "[workspace_waylan
                     std::string_view{event}.ends_with(".completed") ? mmltk::controller::contracts::DiagnosticSpanOutcome::Success : mmltk::controller::contracts::DiagnosticSpanOutcome::Unspecified)}
  };
 }
-[[nodiscard]] nlohmann::json browser_surface_record(const char* event, const std::uint64_t low = 12U) {
+[[nodiscard]] nlohmann::json browser_surface_record(const char* event, const std::uint64_t low = 12U, const bool direct = false) {
  const std::string_view name{event};
  static std::uint64_t next_draw = 0U;
  static std::unordered_map<std::uint64_t, std::uint64_t> current_draw;
@@ -2030,9 +2036,10 @@ TEST_CASE("rendered_probe_audit_rejects_mismatched_identity", "[workspace_waylan
  return {
   {"event", event}, {"draw_identity", current_draw[low]}, {"surface", SurfaceAudit::native_identity(native_surface_record("", name.starts_with("firefox.workspace.source.") ? low + 1000U : low))},
   {"source", SurfaceAudit::native_identity(native_surface_record("", low + 1000U))}, {"arena", SurfaceAudit::native_identity(native_surface_record("", low))}, {"workspace_allocation", low + 2000U},
-  {"command_buffer", "0x3"}, {"copy_width", 64U}, {"copy_height", 32U}, {"copy_layer", 0U}, {"direct_sampling", false}, {"layer", 0U}, {"slot", 0U}, {"content_session", 1U}, {"content_sequence", 23U},
-  {"content_width", 64U}, {"content_height", 32U}, {"transfer_sequence", 1U}, {"metadata_bytes", 128U}, {"metadata_fingerprint", "819de48387b34f29"}, {"timeline_ready", 1U}, {"timeline_release", 2U},
-  {"requested_surface", SurfaceAudit::native_identity(native_surface_record("", low))}, {"width", 64U}, {"height", 32U}, {"frame_revision", 23U}, {"presentation_revision", 1U}, {"outcome", "claimed"}
+  {"command_buffer", "0x3"}, {"copy_width", direct ? 0U : 64U}, {"copy_height", direct ? 0U : 32U}, {"copy_layer", 0U}, {"direct_sampling", direct}, {"layer", 0U}, {"slot", 0U},
+  {"content_session", 1U}, {"content_sequence", 23U}, {"content_width", 64U}, {"content_height", 32U}, {"transfer_sequence", 1U}, {"metadata_bytes", 128U},
+  {"metadata_fingerprint", "819de48387b34f29"}, {"timeline_ready", 1U}, {"timeline_release", 2U}, {"requested_surface", SurfaceAudit::native_identity(native_surface_record("", low))}, {"width", 64U},
+  {"height", 32U}, {"frame_revision", 23U}, {"presentation_revision", 1U}, {"outcome", "claimed"}
  };
 }
 [[nodiscard]] nlohmann::json release_only_record(const char* event) {
@@ -2299,23 +2306,18 @@ TEST_CASE("Persistent screen audits retain exact sampled draws and physical capa
  rejects(&SurfaceAudit::browser, browser_record(101, "iced.frame.sample_released"));
  rejects(&SurfaceAudit::browser, browser_record(100, "iced.surface.sample_draw_selected"));
 }
-void record_source_transfer(SurfaceAudit& audit, const bool acquired = true) {
- for (std::size_t stage = 0U; stage < (acquired ? 15U : 13U); ++stage) audit.native(native_surface_record(native_surface_events[stage]));
- for (std::size_t stage = 0U; stage < 9U; ++stage) audit.browser(browser_surface_record(browser_surface_events[stage]));
+auto record_source_transfer(SurfaceAudit& audit, const bool acquired = true, const bool direct = false) {
+ const auto native = direct_native_records(audit, direct);
+ for (std::size_t stage = 0U; stage < (acquired ? 15U : 13U); ++stage) native(native_surface_events[stage]);
+ for (std::size_t stage = 0U; stage < 9U; ++stage) audit.browser(browser_surface_record(browser_surface_events[stage], 12U, direct));
+ return native;
 }
 void record_unsettled_source_read(SurfaceAudit& audit, const bool direct, const bool dispatched) {
- for (std::size_t stage = 0U; stage < 13U; ++stage) {
-  auto record = native_surface_record(native_surface_events[stage]);
-  record["direct_sampling"] = direct;
-  audit.native(record);
- }
- for (std::size_t stage = 0U; stage < browser_live_stages; ++stage) {
+ record_source_transfer(audit, false, direct);
+ for (std::size_t stage = 9U; stage < browser_live_stages; ++stage) {
   const std::string_view event{browser_surface_events[stage]};
   if (event == "firefox.workspace.copy_completed" || (!dispatched && event == "firefox.workspace.frame_dispatched")) continue;
-  auto record = browser_surface_record(browser_surface_events[stage]);
-  record["direct_sampling"] = direct;
-  if (direct) record["copy_width"] = record["copy_height"] = 0U;
-  audit.browser(record);
+  audit.browser(browser_surface_record(browser_surface_events[stage], 12U, direct));
  }
 }
 void record_receiver_withdrawal(SurfaceAudit& audit) {
@@ -3886,6 +3888,14 @@ TEST_CASE("Compatibility submissions preserve each physical layer and reuse its 
  const auto first = SurfaceAudit::native_identity(native_surface_record("", 1012U));
  const auto next = SurfaceAudit::native_identity(native_surface_record("", 1013U));
  auto source = first;
+ const auto admit_next_source = [&] {
+  source = next;
+  for (std::size_t stage = 6; stage < 9; ++stage) {
+   auto admission = browser_surface_record(browser_surface_events[stage], 13U);
+   admission["arena"] = arena;
+   audit.browser(admission);
+  }
+ };
  const auto allocate = [&](unsigned active = 2) {
   audit.browser(
    {{"event", "firefox.workspace.command_allocation"}, {"surface", arena}, {"source", source}, {"fixed_commands", 2U}, {"active_commands", active}, {"probe_commands", 2U}, {"release_commands", 1U}});
@@ -3927,13 +3937,17 @@ TEST_CASE("Compatibility submissions preserve each physical layer and reuse its 
  };
  nlohmann::json canvas = nlohmann::json::array();
  const auto capture = [&](unsigned slot) { canvas.push_back({{"canvas_product", product(slot)}, {"canvas_image_draws", 1U}, {"submission", publication}}); };
+ const auto missing_warm_copy = [&] {
+  auto report = audit.observe_canvas_copies(canvas, false, 0);
+  CHECK(report.at("outcome") == "missing_warmed_copy");
+  return report;
+ };
  SECTION("missing allocation evidence keeps the resource outcome unknown") {
   audit.require_command_trace = false;
   forward(0, 8, 64, 16, "full0");
   capture(0);
   CHECK(audit.submitted_image_work(product(0)).at("active_commands_allocated").is_null());
-  const auto coverage = audit.observe_canvas_copies(canvas, false, 0);
-  CHECK(coverage.at("outcome") == "missing_warmed_copy");
+  const auto coverage = missing_warm_copy();
   CHECK(coverage.at("without_requested_commands") == 0U);
   CHECK(audit.failure.empty());
   return;
@@ -3949,8 +3963,7 @@ TEST_CASE("Compatibility submissions preserve each physical layer and reuse its 
   SECTION("negative") { allocation["active_commands"] = -1; }
   audit.browser(allocation);
   CHECK_FALSE(audit.failure.empty());
-  const auto coverage = audit.observe_canvas_copies(canvas, false, 0);
-  CHECK(coverage.at("outcome") == "missing_warmed_copy");
+  const auto coverage = missing_warm_copy();
   CHECK(coverage.at("ready_copy_sources_without_requested_commands") == 0U);
   return;
  }
@@ -3963,18 +3976,12 @@ TEST_CASE("Compatibility submissions preserve each physical layer and reuse its 
   CHECK(coverage.at("outcome") == "command_resources_unavailable");
   CHECK(coverage.at("without_requested_commands") == 1U);
   // A different ready source in the same arena has no recorded allocation.
-  source = next;
-  for (std::size_t stage = 6; stage < 9; ++stage) {
-   auto admission = browser_surface_record(browser_surface_events[stage], 13U);
-   admission["arena"] = arena;
-   audit.browser(admission);
-  }
+  admit_next_source();
   canvas.clear();
   audit.require_command_trace = false;
   forward(0, 8, 64, 16, "other_full");
   capture(0);
-  const auto mixed = audit.observe_canvas_copies(canvas, false, 0);
-  CHECK(mixed.at("outcome") == "missing_warmed_copy");
+  const auto mixed = missing_warm_copy();
   CHECK(mixed.at("drawn_copy_sources") == 2U);
   CHECK(mixed.at("ready_copy_sources_missing_allocation") == 1U);
   CHECK(mixed.at("ready_copy_sources_without_requested_commands") == 1U);
@@ -3990,7 +3997,7 @@ TEST_CASE("Compatibility submissions preserve each physical layer and reuse its 
    forward(0, 8, 64, 0, "full0");
    capture(0);
   }
-  CHECK(audit.observe_canvas_copies(canvas, false, 0).at("outcome") == "missing_warmed_copy");
+  static_cast<void>(missing_warm_copy());
   CHECK(audit.failure.empty());
   return;
  }
@@ -4014,15 +4021,14 @@ TEST_CASE("Compatibility submissions preserve each physical layer and reuse its 
  forward(0, 8, 8, 16, "active0");
  capture(0);
  SECTION("a single sub-capacity submission lacks warmed coverage") {
-  CHECK(audit.observe_canvas_copies(canvas, false, 0).at("outcome") == "missing_warmed_copy");
+  static_cast<void>(missing_warm_copy());
   return;
  }
  SECTION("rerecording an unchanged extent on every submission is not a warm recording") {
   record("active0", 0, 8, 8);
   forward(0, 8, 8, 16, "active0");
   capture(0);
-  const auto coverage = audit.observe_canvas_copies(canvas, false, 0);
-  CHECK(coverage.at("outcome") == "missing_warmed_copy");
+  const auto coverage = missing_warm_copy();
   CHECK(coverage.at("partial") == 2U);
   CHECK(audit.failure.empty());
   return;
@@ -4039,7 +4045,7 @@ TEST_CASE("Compatibility submissions preserve each physical layer and reuse its 
    CHECK(audit.observe_canvas_copies(nlohmann::json::array({canvas.front()}), false, 0).at("outcome") == "missing_warmed_copy");
    canvas.erase(0);
   }
-  CHECK(audit.observe_canvas_copies(canvas, false, 0).at("outcome") == "missing_warmed_copy");
+  static_cast<void>(missing_warm_copy());
   REQUIRE(audit.failure.empty());
   return;
  }
@@ -4057,12 +4063,7 @@ TEST_CASE("Compatibility submissions preserve each physical layer and reuse its 
  CHECK(warm.at("command_buffers") == 7U);
  CHECK(audit.submitted_image_work(product(1)).is_null());
  SECTION("new source sharing this arena must seed the layer even with the same stamp") {
-  source = next;
-  for (std::size_t stage = 6; stage < 9; ++stage) {
-   auto admission = browser_surface_record(browser_surface_events[stage], 13U);
-   admission["arena"] = arena;
-   audit.browser(admission);
-  }
+  admit_next_source();
   allocate();
   record("active0", 0, 8);
   forward(0, 8, 8, 16, "active0");
@@ -4238,14 +4239,7 @@ TEST_CASE("Release-only custody settles exact GPU work without creating a page s
  const bool direct = GENERATE(false, true);
  const bool receiver_first = GENERATE(false, true);
  SurfaceAudit audit;
- const auto native = direct_native_records(audit, direct);
- for (std::size_t stage = 0U; stage < 13U; ++stage) native(native_surface_events[stage]);
- for (std::size_t stage = 0U; stage < 9U; ++stage) {
-  auto record = browser_surface_record(browser_surface_events[stage]);
-  record["direct_sampling"] = direct;
-  if (direct) record["copy_width"] = record["copy_height"] = 0U;
-  audit.browser(record);
- }
+ const auto native = record_source_transfer(audit, false, direct);
  audit.browser(release_only_record("firefox.workspace.release_only_submitted"));
  REQUIRE(audit.failure.empty());
  CHECK_FALSE(audit.evidence_settled());

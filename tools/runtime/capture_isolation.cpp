@@ -1,4 +1,5 @@
 module;
+#include "src/common/io/poll.h"
 #include "src/common/system/capture_placement_protocol.h"
 #include "src/common/system/cpu_partition.h"
 #include "src/common/system/cpu_affinity.h"
@@ -58,8 +59,7 @@ export void require_capture_thread_events() {
 }
 bool signalled(int fd, short events) {
  pollfd event{fd, events, 0};
- int result;
- do { result = ::poll(&event, 1, 0); } while (result < 0 && errno == EINTR);
+ const int result = common::io::poll_descriptors({&event, 1}, 0);
  checked(result, "inspect capture task lifetime");
  return result != 0;
 }
@@ -288,8 +288,7 @@ public:
     waits.push_back({client.watch_worker() ? client.thread.get() : -1, POLLIN, 0});
     waits.push_back({client.process.get(), POLLIN, 0});
    }
-   int result;
-   do { result = ::poll(waits.data(), waits.size(), -1); } while (result < 0 && errno == EINTR);
+   const int result = common::io::poll_descriptors(waits);
    checked(result, "monitor capture reservation");
    if (waits[0].revents) break;
    bool cancel = false;
@@ -378,7 +377,7 @@ private:
   for (auto& client : clients_)
    if (client.process.get() >= 0) {
     pollfd wait{client.process.get(), POLLIN, 0};
-    while (::poll(&wait, 1, -1) < 0 && errno == EINTR) {}
+    static_cast<void>(common::io::poll_descriptors({&wait, 1}));
    }
   clients_.clear();
   process_watch_.reset();

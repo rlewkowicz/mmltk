@@ -591,6 +591,11 @@ void run_analysis(const Options& options) {
  std::vector<runtime::AnalysisResult> results;
  results.reserve(outputs.size());
  const auto stats = [&] { return c10::cuda::CUDACachingAllocator::getDeviceStats(device).allocated_bytes[static_cast<std::size_t>(c10::CachingAllocator::StatType::AGGREGATE)]; };
+ const auto finish_warmup = [&] {
+  const auto warmed = stats();
+  c10::cuda::CUDACachingAllocator::resetPeakStats(device);
+  return warmed;
+ };
  c10::cuda::CUDACachingAllocator::resetPeakStats(device);
  const auto provider_start = stats().current;
  auto provider_warm = stats();
@@ -598,10 +603,7 @@ void run_analysis(const Options& options) {
  callback_span.reserve(measured_frames);
  for (std::size_t frame = 0; frame < measured_frames + static_cast<std::size_t>(options.warmup_runs); ++frame) {
   const bool retain = frame >= static_cast<std::size_t>(options.warmup_runs);
-  if (frame == static_cast<std::size_t>(options.warmup_runs)) {
-   provider_warm = stats();
-   c10::cuda::CUDACachingAllocator::resetPeakStats(device);
-  }
+  if (frame == static_cast<std::size_t>(options.warmup_runs)) { provider_warm = finish_warmup(); }
   results.clear();
   for (auto& output : outputs) output.count.Reset();
   const auto& image = images[frame % images.size()];
@@ -680,10 +682,7 @@ void run_analysis(const Options& options) {
   const auto baseline = stats().current;
   auto warm = stats();
   for (std::size_t f = 0; f < measured_frames + static_cast<std::size_t>(options.warmup_runs); ++f) {
-   if (f == static_cast<std::size_t>(options.warmup_runs)) {
-    warm = stats();
-    c10::cuda::CUDACachingAllocator::resetPeakStats(device);
-   }
+   if (f == static_cast<std::size_t>(options.warmup_runs)) { warm = finish_warmup(); }
    selector.measure(stream, f >= static_cast<std::size_t>(options.warmup_runs), [&] { return lane.Rank(probabilities, work.selected_per_row, &observed); }, [](auto&&) {});
   }
   const auto end = stats();

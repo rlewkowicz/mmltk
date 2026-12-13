@@ -1,4 +1,5 @@
 #include "src/common/system/numa_topology.h"
+#include "src/common/types/container_utils.h"
 #include <algorithm>
 #if defined(__x86_64__)
 #include <cpuid.h>
@@ -63,8 +64,7 @@ NumaTopology NumaTopology::Capture() {
 }
 std::vector<int> physical_core_order(const NumaTopology& topology, std::span<const int> eligible) {
  std::vector<int> ordered(eligible.begin(), eligible.end());
- std::ranges::sort(ordered);
- ordered.erase(std::unique(ordered.begin(), ordered.end()), ordered.end());
+ mmltk::common::sort_unique(ordered);
  std::vector<int> first, siblings;
  first.reserve(ordered.size());
  siblings.reserve(ordered.size());

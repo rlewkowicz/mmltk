@@ -271,25 +271,21 @@ TEST_CASE("Upscale and Presentation preserve complete non-square four-times high
 TEST_CASE("Presentation forwards every private visual product to the simulated browser arena") {
  ProductPresentationSources products;
  const auto sources = products.sources();
- EventGate events;
- auto writer_state = std::make_shared<TestPresentationWriterState>();
- // CLEANUP-IGNORE: The shared writer factory and PresentationScenario already own setup and settlement; these tests retain different source and publication scenarios.
- PresentationSystem presentation{kDevice, TestPresentationWriter::Factory(products.backend(), writer_state), sources, [&events](PresentationSystem::event_type) { events.Advance(); }};
- PresentationScenario scenario{presentation, writer_state};
+ TestPresentation test{products.backend(), sources};
  std::uint64_t previous_presentation_revision = 0U;
  for (auto source = sources.rbegin(); source != sources.rend(); ++source) {
-  static_cast<void>(presentation.Select(source->source));
-  writer_state->SignalReadiness();
-  REQUIRE(events.Wait([&] { return presentation.snapshot().completed.source == source->source; }));
-  const auto published_revision = writer_state->presentation_revision.load(std::memory_order_acquire);
+  static_cast<void>(test.system.Select(source->source));
+  test.writer->SignalReadiness();
+  REQUIRE(test.events.Wait([&] { return test.system.snapshot().completed.source == source->source; }));
+  const auto published_revision = test.writer->presentation_revision.load(std::memory_order_acquire);
   CHECK(published_revision > previous_presentation_revision);
-  CHECK(presentation.snapshot().presentation_revision == published_revision);
+  CHECK(test.system.snapshot().presentation_revision == published_revision);
   previous_presentation_revision = published_revision;
  }
- CHECK(writer_state->submissions.load(std::memory_order_acquire) == sources.size());
- CHECK(writer_state->timeline.load(std::memory_order_acquire) == sources.size());
- CHECK_THROWS_AS(presentation.Select({PresentationSourceKind::Explore, 2U}), contracts::InvalidIntentError);
- CHECK(shutdown_presentation(presentation) == PresentationShutdownResult::Stopped);
+ CHECK(test.writer->submissions.load(std::memory_order_acquire) == sources.size());
+ CHECK(test.writer->timeline.load(std::memory_order_acquire) == sources.size());
+ CHECK_THROWS_AS(test.system.Select({PresentationSourceKind::Explore, 2U}), contracts::InvalidIntentError);
+ CHECK(shutdown_presentation(test.system) == PresentationShutdownResult::Stopped);
 }
 TEST_CASE("Presentation switches sources while Live advances in background") {
  auto backend = std::make_shared<FakeImageBackend>();

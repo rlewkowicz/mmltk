@@ -278,6 +278,7 @@ GdrMappedBuffer::WriteLease::~WriteLease() noexcept { reset(); }
 GdrMappedBuffer::WriteLease::WriteLease(WriteLease&& other) noexcept : storage_(std::move(other.storage_)), range_(other.range_) {}
 GdrMappedBuffer::WriteLease& GdrMappedBuffer::WriteLease::operator=(WriteLease&& other) noexcept {
  if (this != &other) {
+  // CLEANUP-IGNORE: Write moves transfer an exclusive interval; Read moves also transfer their physical-consumer recording state.
   reset();
   storage_ = std::move(other.storage_);
   range_ = other.range_;

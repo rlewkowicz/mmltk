@@ -246,13 +246,15 @@ TEST_CASE("Live receiver reuses only a settled transparent physical extent") {
    for (std::size_t x = 0; x < semantic.descriptor.row_bytes(); ++x) REQUIRE(bytes[x] == (skeleton && row == 0 && x == 0 ? 127 : LiveReceiverCopyProbe::semantic_value));
   }
  };
- for (unsigned slot = 0; slot < 2; ++slot) receive({4, 4}, true, false, 2);
- for (unsigned slot = 0; slot < 2; ++slot) receive({4, 4}, true, false, 1);
+ const auto check_transparent_reuse = [&](VisualExtent extent) {
+  for (std::size_t copies : {2U, 1U})
+   for (unsigned slot = 0; slot < 2; ++slot) receive(extent, true, false, copies);
+ };
+ check_transparent_reuse({4, 4});
  receive({4, 4}, false, false, 2);
  receive({4, 4}, true, true, 1);
  for (unsigned slot = 0; slot < 2; ++slot) receive({2, 2}, true, false, 2);
- for (unsigned slot = 0; slot < 2; ++slot) receive({4, 4}, true, false, 2);
- for (unsigned slot = 0; slot < 2; ++slot) receive({4, 4}, true, false, 1);
+ check_transparent_reuse({4, 4});
 }
 TEST_CASE("Live receiver failures settle prior reads or retain terminal media custody") {
  enum class Fault { Wait, FirstCopy, SecondCopy, Draw, Settlement, InvalidDraw, InvalidDrawAndSettlement };
@@ -2879,10 +2881,14 @@ TEST_CASE("Native Live follows distinct camera detections while a consumer retai
  }, 60s));
  REQUIRE(live.CancelCropEdit().crop_pending);
  REQUIRE(observed.events.Wait([&] { return live.snapshot().performance.producer_samples == 1; }, 30s));
+ const auto read_frame = [&](const VisualFrame& frame) {
+  auto read = live.ReadAnalysis(frame);
+  REQUIRE(read.valid());
+  return read;
+ };
  if (measure_held) {
   const auto original = live.snapshot();
-  auto read = live.ReadAnalysis(original.frame);
-  REQUIRE(read.valid());
+  auto read = read_frame(original.frame);
   const auto completion = read.analysis().completion();
   REQUIRE(completion);
   REQUIRE(completion->detector().valid());
@@ -2896,8 +2902,7 @@ TEST_CASE("Native Live follows distinct camera detections while a consumer retai
    return replacement.frame != original.frame && metadata && metadata->view == request.view;
   }, 30s));
   const auto replacement = live.snapshot();
-  auto composed = live.ReadAnalysis(replacement.frame);
-  REQUIRE(composed.valid());
+  auto composed = read_frame(replacement.frame);
   REQUIRE(composed.analysis().completion() == completion);
   const auto stamp = common::system::steady_clock_now_ns();
   const auto presented = [&](std::uint64_t peer) {
@@ -2945,8 +2950,7 @@ TEST_CASE("Native Live follows distinct camera detections while a consumer retai
  };
  const auto borrow = [&](std::uint64_t sequence) {
   const auto snapshot = live.snapshot();
-  auto read = live.ReadAnalysis(snapshot.frame);
-  REQUIRE(read.valid());
+  auto read = read_frame(snapshot.frame);
   const auto metadata = live.ImageSnapshot(snapshot.frame);
   REQUIRE(metadata);
   REQUIRE(metadata->analyzed);

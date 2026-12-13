@@ -32,6 +32,17 @@ use crate::view_model::ApplicationModel;
 use iced::widget::operation::{AbsoluteOffset, RelativeOffset};
 use iced::{Rectangle, Task};
 
+fn explore_observations(
+    model: &ApplicationModel,
+) -> Option<(
+    std::sync::Arc<crate::generated::ExploreImageMetadata>,
+    &crate::generated::ExploreSnapshot,
+)> {
+    let image =
+        crate::presentation_surface::metadata::offered::<crate::generated::ExploreImageMetadata>()?;
+    Some((image, model.explore.snapshot.as_ref()?))
+}
+
 /// Mutable observations owned by this scenario or mechanism.
 pub(super) struct State {
     explore_open_baseline: Option<Option<crate::generated::VisualFrame>>,
@@ -160,12 +171,7 @@ impl State {
         let frame = surface.and_then(|surface| surface.frame);
         match driver.phase.clone() {
             Phase::AtlasPixelColumns(columns) => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if snapshot.viewport.columns != columns
@@ -216,12 +222,7 @@ impl State {
                 }
             }
             Phase::AtlasPixelRestore => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if snapshot.viewport.columns != self.atlas_columns
@@ -665,12 +666,7 @@ impl State {
             }
             Phase::ExploreOpen => widgets.arm(driver, EXPLORE_OPEN),
             Phase::AwaitExploreReady => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 // Reopening retains the preceding ready product until commit.
@@ -909,12 +905,7 @@ impl State {
                 revision,
                 frame_revision,
             } => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 let initial_patch = matches!(driver.phase, Phase::AwaitExploreInitialPatch { .. });
@@ -1033,12 +1024,7 @@ impl State {
                 ))
             }
             Phase::AwaitExploreExactGrid(revision) => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 let Some((_, capacity)) = self.oversized_gallery.as_ref() else {
@@ -1425,12 +1411,7 @@ impl State {
                 ));
             }
             Phase::AwaitExploreOverlayRestored(revision) => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if snapshot.revision <= revision
@@ -1453,12 +1434,7 @@ impl State {
                 revision,
                 frame_revision,
             } => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if snapshot.revision <= revision || !snapshot.augmentation.enabled {
@@ -1499,12 +1475,7 @@ impl State {
                 revision,
                 frame_revision,
             } => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if snapshot.revision <= revision || snapshot.augmentation.seed != 1 {
@@ -1545,12 +1516,7 @@ impl State {
                 augmentation_seed,
                 order_signature,
             } => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if snapshot.revision <= revision
@@ -1607,12 +1573,7 @@ impl State {
                 revision,
                 frame_revision,
             } => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if snapshot.revision < revision
@@ -1780,12 +1741,7 @@ impl State {
             }
             Phase::GalleryLater(_) => widgets.arm(driver, EXPLORE_LATER),
             Phase::AwaitGalleryScroll(baseline) => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if snapshot.viewport.firstrow <= baseline
@@ -1844,12 +1800,7 @@ impl State {
             }
             Phase::GalleryImage(_) => widgets.arm(driver, EXPLORE_GALLERY),
             Phase::AwaitDetail(expected) => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if snapshot.mode != crate::generated::ExploreMode::Detail
@@ -1946,12 +1897,7 @@ impl State {
                 padded_width,
                 padded_height,
             } => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if snapshot.revision <= revision
@@ -2125,12 +2071,7 @@ impl State {
                 ))
             }
             Phase::AwaitAtlasRestored => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if !snapshot.ready
@@ -2246,12 +2187,7 @@ impl State {
             Phase::AwaitVisibleReadHover(_, _) => Task::none(),
             Phase::AwaitVisibleReadPixels(index, generation)
             | Phase::VisibleReadSelect(index, generation) => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 let Some(draw) = self.confirmed_atlas(snapshot) else {
@@ -2324,12 +2260,7 @@ impl State {
                 Task::none()
             }
             Phase::AwaitVisibleReadSelection(index, generation) => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if !self.detail_drawn(probes, frame, snapshot)
@@ -2437,12 +2368,7 @@ impl State {
                 Task::none()
             }
             Phase::AwaitVisibleReadComplete(index) => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if snapshot.busy {
@@ -2469,12 +2395,7 @@ impl State {
                 widgets.arm(driver, EXPLORE_GALLERY)
             }
             Phase::AwaitAtlasAwayFilter(step, baseline) => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if snapshot.mode != crate::generated::ExploreMode::Gallery
@@ -2572,12 +2493,7 @@ impl State {
                 self.scroll_atlas(driver, 0)
             }
             Phase::AwaitCapacitySlots(baseline) => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if snapshot.busy
@@ -2860,12 +2776,7 @@ impl State {
                 }
             }
             Phase::AwaitAtlasReturnReady => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 let Some(size) = router.explore_gallery_size() else {
@@ -2955,12 +2866,7 @@ impl State {
                 }
             }
             Phase::AwaitAtlasScroll(stage) => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if snapshot.busy
@@ -3065,12 +2971,7 @@ impl State {
                 widgets.arm_gallery_option(driver, overlay_control(index, false))
             }
             Phase::AwaitAtlasOverlay(index) => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 let expected = [6, 4, 5, 1, 0, 2, 3, 7][index];
@@ -3116,12 +3017,7 @@ impl State {
             }
             Phase::ViewerOverlay(index) => widgets.arm(driver, overlay_control(index, true)),
             Phase::AwaitViewerOverlay(index) => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 let expected = [6, 4, 5, 1, 0, 2, 3, 7, 6][index];
@@ -3270,12 +3166,7 @@ impl State {
             }
             Phase::ViewerNoAspect => widgets.arm(driver, "explore.detail.aspect"),
             Phase::ViewerRapidGallery => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if snapshot.busy
@@ -3326,12 +3217,7 @@ impl State {
                 widgets.arm(driver, overlay_control(0, false))
             }
             Phase::ViewerRapidSelection(revision) => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 if snapshot.busy
@@ -3951,12 +3837,7 @@ impl State {
             }
             Phase::DetailCloseEvidence => widgets.arm(driver, EXPLORE_DETAIL_CLOSE),
             Phase::AwaitDetailClose => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 // The retained detail overlay can still cover the sidebar after
@@ -4040,12 +3921,7 @@ impl State {
                 revision,
                 frame_revision,
             } => {
-                let Some(explore_offer) = crate::presentation_surface::metadata::offered::<
-                    crate::generated::ExploreImageMetadata,
-                >() else {
-                    return Task::none();
-                };
-                let Some(snapshot) = model.explore.snapshot.as_ref() else {
+                let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
                 driver.reporting.observe(|reporting| {

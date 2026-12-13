@@ -1,10 +1,22 @@
 #pragma once
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 namespace mmltk::common::types {
+[[nodiscard]] constexpr bool is_ascii_digits(const std::string_view value) noexcept { return !value.empty() && value.find_first_not_of("0123456789") == value.npos; }
+template <class Integer>
+[[nodiscard]] std::optional<Integer> parse_integer(const std::string_view text) noexcept {
+ if (text.empty()) return {};
+ Integer value{};
+ const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+ if (error != std::errc{} || end != text.data() + text.size()) return {};
+ return value;
+}
 [[nodiscard]] inline std::string_view trim_http_field_value(std::string_view value) noexcept {
  while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) { value.remove_prefix(1U); }
  while (!value.empty() && (value.back() == ' ' || value.back() == '\t' || value.back() == '\r' || value.back() == '\n')) { value.remove_suffix(1U); }

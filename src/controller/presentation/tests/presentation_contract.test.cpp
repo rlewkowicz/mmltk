@@ -64,6 +64,10 @@ PresentationSnapshot await_completed_presentation(PresentationSystem& presentati
  REQUIRE(events.Wait([&] { return presentation.snapshot().completed.revision == revision; }));
  return presentation.snapshot();
 }
+PresentationSnapshot select_completed_presentation(TestPresentation& test, PresentationSourceIdentity source, std::uint64_t revision) {
+ static_cast<void>(test.system.Select(source));
+ return await_completed_presentation(test.system, test.events, revision);
+}
 void await_preserved_product(PresentationSystem& presentation, EventGate& events, TestPresentationWriterState& writer, const PresentationSnapshot& prior) {
  writer.SignalReadiness();
  REQUIRE(events.Wait([&] { return presentation.snapshot().presentation_revision > prior.presentation_revision; }));
@@ -1286,17 +1290,11 @@ TEST_CASE("Presentation directly refreshes a selected private product") {
 }
 TEST_CASE("Presentation republishes an unchanged completed product after scoped binding retirement") {
  PresentationSourceFixture source;
- EventGate events;
- // CLEANUP-IGNORE: This publication case starts admitted; the metadata case deliberately blocks publication before selecting its source.
- auto writer = std::make_shared<TestPresentationWriterState>();
- // CLEANUP-IGNORE: The writer factory and presentation lifetime guard are already shared; distinct publication and reselection scenarios retain their own system owners.
- PresentationSystem presentation{kDevice, TestPresentationWriter::Factory(source.backend(), writer), source.sources(), [&events](PresentationSystem::event_type) { events.Advance(); }};
- PresentationScenario scenario{presentation, writer};
- static_cast<void>(presentation.Select(source.identity()));
- const auto prior = await_completed_presentation(presentation, events, 1U);
- writer->retire_binding.store(true, std::memory_order_release);
- await_preserved_product(presentation, events, *writer, prior);
- CHECK(presentation.snapshot().selected == prior.selected);
+ TestPresentation test{source.backend(), source.sources()};
+ const auto prior = select_completed_presentation(test, source.identity(), 1U);
+ test.writer->retire_binding.store(true, std::memory_order_release);
+ await_preserved_product(test.system, test.events, *test.writer, prior);
+ CHECK(test.system.snapshot().selected == prior.selected);
 }
 TEST_CASE("An authoritative source withdrawal clears the retained view while its control peer is absent") {
  PresentationSourceFixture source;
@@ -1304,52 +1302,40 @@ TEST_CASE("An authoritative source withdrawal clears the retained view while its
  PresentationSourceFixture derived{1U, PresentationSourceKind::Upscale, original};
  const bool derived_view = GENERATE(false, true);
  const bool coalesced = GENERATE(false, true);
+ // CLEANUP-IGNORE: This parent/derived source inventory differs from the unrelated Explore/Validation fixture; their lifetime owner is already shared.
  const std::array readers{source.sources().front(), derived.sources().front()};
- EventGate events;
- auto writer = std::make_shared<TestPresentationWriterState>();
- PresentationSystem presentation{kDevice, TestPresentationWriter::Factory(source.backend(), writer), readers, [&events](PresentationSystem::event_type) { events.Advance(); }};
- PresentationScenario scenario{presentation, writer};
- static_cast<void>(presentation.Select(derived_view ? derived.identity() : source.identity()));
- const auto prior = await_completed_presentation(presentation, events, 1U);
- presentation.SetApplicationPeerConnected(false);
- REQUIRE(presentation.snapshot().completed == prior.completed);
+ TestPresentation test{source.backend(), readers};
+ const auto prior = select_completed_presentation(test, derived_view ? derived.identity() : source.identity(), 1U);
+ const auto check_cleared = [&] {
+  test.writer->AwaitPump([&] { test.system.SourceChanged(source.identity()); });
+  CHECK_FALSE(test.system.snapshot().completed.valid());
+ };
+ test.system.SetApplicationPeerConnected(false);
+ REQUIRE(test.system.snapshot().completed == prior.completed);
  if (derived_view) {
-  const auto observed = writer->PumpCount();
-  source.Advance(presentation);
-  REQUIRE(writer->WaitForPumpAfter(observed));
-  CHECK(presentation.snapshot().completed == prior.completed);
-  CHECK(writer->submissions == 1U);
+  test.writer->AwaitPump([&] { source.Advance(test.system); });
+  CHECK(test.system.snapshot().completed == prior.completed);
+  CHECK(test.writer->submissions == 1U);
  }
  source.Close();
- if (!coalesced) {
-  const auto observed = writer->PumpCount();
-  presentation.SourceChanged(source.identity());
-  REQUIRE(writer->WaitForPumpAfter(observed));
-  CHECK_FALSE(presentation.snapshot().completed.valid());
- }
+ if (!coalesced) check_cleared();
  // Open is admitted before it has produced any pixels. Its wake can replace
  // the Stop wake, while the selected Upscale system still retains U1.
  source.Reopen();
- const auto reopened = writer->PumpCount();
- presentation.SourceChanged(source.identity());
- REQUIRE(writer->WaitForPumpAfter(reopened));
- CHECK_FALSE(presentation.snapshot().completed.valid());
- CHECK(presentation.snapshot().selected == prior.selected);
- CHECK(writer->submissions == 1U);
+ check_cleared();
+ CHECK(test.system.snapshot().selected == prior.selected);
+ CHECK(test.writer->submissions == 1U);
  source.CommitReopened();
  const auto replacement = source.sources().front().observe().frame;
  REQUIRE(replacement.revision > original.revision);
  if (derived_view) {
-  const auto observed = writer->PumpCount();
-  presentation.SourceChanged(source.identity());
-  REQUIRE(writer->WaitForPumpAfter(observed));
-  CHECK_FALSE(presentation.snapshot().completed.valid());
-  CHECK(writer->submissions == 1U);
+  check_cleared();
+  CHECK(test.writer->submissions == 1U);
   derived.Derive(replacement);
-  presentation.SourceChanged(derived.identity());
+  test.system.SourceChanged(derived.identity());
  } else
-  presentation.SourceChanged(source.identity());
- const auto successor = await_completed_presentation(presentation, events, 2U);
+  test.system.SourceChanged(source.identity());
+ const auto successor = await_completed_presentation(test.system, test.events, 2U);
  const auto exact = (derived_view ? derived : source).sources().front().observe();
  CHECK(successor.completed == exact.frame);
  if (derived_view) CHECK(exact.input == replacement);
@@ -1358,23 +1344,16 @@ TEST_CASE("An Explore source cutoff reaches the graphics binding after an unrela
  PresentationSourceFixture explore;
  PresentationSourceFixture other{1U, PresentationSourceKind::Validation};
  const std::array readers{explore.sources().front(), other.sources().front()};
- EventGate events;
- auto writer = std::make_shared<TestPresentationWriterState>();
- PresentationSystem presentation{kDevice, TestPresentationWriter::Factory(explore.backend(), writer), readers, [&events](PresentationSystem::event_type) { events.Advance(); }};
- PresentationScenario scenario{presentation, writer};
- static_cast<void>(presentation.Select(explore.identity()));
- const auto old = await_completed_presentation(presentation, events, 1U);
- static_cast<void>(presentation.Select(other.identity()));
- const auto current = await_completed_presentation(presentation, events, 2U);
- presentation.SetApplicationPeerConnected(false);
+ TestPresentation test{explore.backend(), readers};
+ const auto old = select_completed_presentation(test, explore.identity(), 1U);
+ const auto current = select_completed_presentation(test, other.identity(), 2U);
+ test.system.SetApplicationPeerConnected(false);
  explore.Close();
  explore.Reopen();
- const auto observed = writer->PumpCount();
- presentation.SourceChanged(explore.identity());
- REQUIRE(writer->WaitForPumpAfter(observed));
- CHECK(writer->withdrawn_product_revision == old.completed.revision);
- CHECK(presentation.snapshot().completed == current.completed);
- CHECK(writer->submissions == 2U);
+ test.writer->AwaitPump([&] { test.system.SourceChanged(explore.identity()); });
+ CHECK(test.writer->withdrawn_product_revision == old.completed.revision);
+ CHECK(test.system.snapshot().completed == current.completed);
+ CHECK(test.writer->submissions == 2U);
 }
 TEST_CASE("An Explore withdrawal scopes an in-flight derived transfer to its actual parent") {
  const auto ordering = GENERATE(0U, 1U, 2U);
@@ -1385,13 +1364,9 @@ TEST_CASE("An Explore withdrawal scopes an in-flight derived transfer to its act
  PresentationSourceFixture derived{1U, PresentationSourceKind::Upscale, original};
  PresentationSourceFixture other{1U, PresentationSourceKind::Validation};
  const std::array readers{source.sources().front(), derived.sources().front(), other.sources().front()};
- EventGate events;
- auto writer = std::make_shared<TestPresentationWriterState>();
- PresentationSystem presentation{kDevice, TestPresentationWriter::Factory(source.backend(), writer), readers, [&events](PresentationSystem::event_type) { events.Advance(); }};
- PresentationScenario scenario{presentation, writer};
- static_cast<void>(presentation.Select(unrelated_incumbent ? other.identity() : derived.identity()));
- const auto prior = await_completed_presentation(presentation, events, 1U);
- writer->allow_publication.store(false);
+ TestPresentation test{source.backend(), readers};
+ const auto prior = select_completed_presentation(test, unrelated_incumbent ? other.identity() : derived.identity(), 1U);
+ test.writer->allow_publication.store(false);
  if (healthy_transfer) {
   source.Close();
   source.Reopen();
@@ -1399,34 +1374,30 @@ TEST_CASE("An Explore withdrawal scopes an in-flight derived transfer to its act
  }
  derived.Derive(source.sources().front().observe().frame);
  if (unrelated_incumbent)
-  static_cast<void>(presentation.Select(derived.identity()));
+  static_cast<void>(test.system.Select(derived.identity()));
  else
-  presentation.SourceChanged(derived.identity());
- mmltk::testsupport::await_test_promise(writer->second_submission, "submitted derived replacement", 2s);
+  test.system.SourceChanged(derived.identity());
+ mmltk::testsupport::await_test_promise(test.writer->second_submission, "submitted derived replacement", 2s);
  if (!healthy_transfer) source.Close();
- const auto pumped = writer->PumpCount();
- presentation.SourceChanged(source.identity());
- REQUIRE(writer->WaitForPumpAfter(pumped));
- REQUIRE(events.Wait([&] { return writer->source_withdrawal.load(); }));
- CHECK(writer->withdrawn_product_revision == original.revision);
+ test.writer->AwaitPump([&] { test.system.SourceChanged(source.identity()); });
+ REQUIRE(test.events.Wait([&] { return test.writer->source_withdrawal.load(); }));
+ CHECK(test.writer->withdrawn_product_revision == original.revision);
  if (unrelated_incumbent)
-  CHECK(presentation.snapshot().completed == other.sources().front().observe().frame);
+  CHECK(test.system.snapshot().completed == other.sources().front().observe().frame);
  else
-  CHECK_FALSE(presentation.snapshot().completed.valid());
+  CHECK_FALSE(test.system.snapshot().completed.valid());
  if (healthy_transfer) {
-  writer->AllowPublication();
-  const auto successor = await_completed_presentation(presentation, events, 2U);
+  test.writer->AllowPublication();
+  const auto successor = await_completed_presentation(test.system, test.events, 2U);
   CHECK(successor.completed == derived.sources().front().observe().frame);
-  CHECK(writer->submissions == 2U);
+  CHECK(test.writer->submissions == 2U);
  } else {
-  const auto settled = writer->PumpCount();
-  writer->AllowPublication();
-  REQUIRE(writer->WaitForPumpAfter(settled));
+  test.writer->AwaitPump([&] { test.writer->AllowPublication(); });
   if (unrelated_incumbent)
-   CHECK(presentation.snapshot().completed == prior.completed);
+   CHECK(test.system.snapshot().completed == prior.completed);
   else
-   CHECK_FALSE(presentation.snapshot().completed.valid());
-  CHECK(writer->submissions == 2U);
+   CHECK_FALSE(test.system.snapshot().completed.valid());
+  CHECK(test.writer->submissions == 2U);
  }
 }
 TEST_CASE("Presentation carries its submitted observation through metadata changes and reselection") {

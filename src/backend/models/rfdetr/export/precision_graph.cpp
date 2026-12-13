@@ -2,11 +2,11 @@
 #include "precision_graph.h"
 #include "onnx_graph.h"
 #include "src/common/math/checked_arithmetic.h"
+#include "src/common/types/string_utils.h"
 #include <onnx/shape_inference/implementation.h>
 #include "src/backend/models/rfdetr/core/class_layout.h"
 #include "src/backend/models/rfdetr/contract/output_roles.h"
 #include <algorithm>
-#include <charconv>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -34,9 +34,7 @@ std::optional<Origin> native_origin(const Node& node) {
  leaf.remove_prefix(node.op_type().size());
  if (leaf.empty() || leaf.front() != '_') return {};
  leaf.remove_prefix(1);
- unsigned number = 0;
- const auto [end, error] = std::from_chars(leaf.data(), leaf.data() + leaf.size(), number);
- if (error != std::errc{} || end != leaf.data() + leaf.size()) return {};
+ if (!common::types::parse_integer<unsigned>(leaf)) return {};
  return Origin{name.substr(0, path), name.substr(path + 1, kind - path - 1)};
 }
 bool native_trace(const Model& model) {

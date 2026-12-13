@@ -144,6 +144,7 @@ public:
  [[nodiscard]] std::size_t size() const noexcept;
 
 private:
+ [[nodiscard]] Slot& PreparePublication(Candidate&, std::uint32_t width, std::uint32_t height, const ImageProductBuffer::ProductSubmit&);
  [[nodiscard]] bool PrepareWorkspace(const Product&, std::shared_ptr<ImageWorkspace>, ImageWorkspaceFinalize);
  void ValidateBaseline(const Product&) const;
  void ValidateCopySource(const BorrowedImageProductReadView&, std::uint64_t) const;

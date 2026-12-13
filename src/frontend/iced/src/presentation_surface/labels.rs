@@ -1114,6 +1114,20 @@ pub(crate) fn class_color(color: &crate::generated::AnnotationColor) -> Color {
 mod tests {
     use super::*;
 
+    fn viewer_program(surface: Surface, show_fps: bool) -> Program<()> {
+        Program {
+            live_capture: None,
+            show_fps,
+            input: None,
+            local: None,
+            publish: None,
+            surface,
+            placement: super::super::Placement::Contain,
+            role: crate::presentation_surface::Role::Viewer,
+            control_id: crate::view::workspace::STABLE_ID,
+        }
+    }
+
     #[test]
     fn applied_live_crops_mask_the_offset_gaps_and_keep_the_source_clean() {
         use crate::generated::{VisualExtent, VisualRegion};
@@ -1393,21 +1407,7 @@ mod tests {
         let canvas = Rectangle::with_size(Size::new(128.0, 96.0));
         let limits = layout::Limits::new(canvas.size(), canvas.size());
         let element_for = |source, surface, repaint, show_fps| {
-            view(
-                Program::<()> {
-                    live_capture: None,
-                    show_fps,
-                    input: None,
-                    local: None,
-                    publish: None,
-                    surface,
-                    placement: super::super::Placement::Contain,
-                    role: crate::presentation_surface::Role::Viewer,
-                    control_id: crate::view::workspace::STABLE_ID,
-                },
-                source,
-                repaint,
-            )
+            view(viewer_program(surface, show_fps), source, repaint)
         };
         let regions = Source::LiveRegions {
             content: content.clone(),
@@ -2287,17 +2287,7 @@ mod tests {
             super::super::DetailContent::new(std::sync::Arc::new(snapshot.clone()), None),
             true,
         );
-        let program = |show_fps| Program::<()> {
-            live_capture: None,
-            show_fps,
-            input: None,
-            local: None,
-            publish: None,
-            surface,
-            placement: super::super::Placement::Contain,
-            role: crate::presentation_surface::Role::Viewer,
-            control_id: crate::view::workspace::STABLE_ID,
-        };
+        let program = |show_fps| viewer_program(surface, show_fps);
         let _renderer_cleanup = super::super::TestRendererCleanup;
         let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
             Default::default(),

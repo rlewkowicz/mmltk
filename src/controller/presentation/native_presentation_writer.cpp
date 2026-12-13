@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 #include "src/common/io/event_fd.h"
+#include "src/common/io/poll.h"
 #include "src/common/io/scoped_fd.h"
 #include "src/common/types/generation.h"
 #include <charconv>
@@ -432,8 +433,7 @@ public:
     // can retain a detached allocation here; attached raw custody is
     // handed to its producer without waiting.
     pollfd wake{wake_->get(), POLLIN, 0};
-    int status;
-    do { status = ::poll(&wake, 1, -1); } while (status < 0 && errno == EINTR);
+    const int status = mmltk::common::io::poll_descriptors({&wake, 1});
     if (status < 0 || (wake.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) return Retirement::UnsafeFailure;
     const auto read = mmltk::common::io::read_counter_fd(wake_->get());
     if (read.bytes < 0 && read.error != EAGAIN) return Retirement::UnsafeFailure;

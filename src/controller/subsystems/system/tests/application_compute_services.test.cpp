@@ -415,19 +415,19 @@ TEST_CASE("artifact benchmark compilation uses the environment cache and retires
  CHECK(staging.filename().string().starts_with("compiled.tmp."));
  CHECK_FALSE(fs::exists(staging));
  for (const auto& entry : fs::directory_iterator(output.parent_path())) { CHECK_FALSE(entry.path().filename().string().starts_with("compiled.tmp.")); }
- struct stat after{};
- REQUIRE(::stat(retained.c_str(), &after) == 0);
- CHECK(after.st_ino == before.st_ino);
+ const auto check_retained_file = [](const fs::path& path, const struct stat& initial) {
+  struct stat current{};
+  REQUIRE(::stat(path.c_str(), &current) == 0);
+  CHECK(current.st_ino == initial.st_ino);
+  CHECK(current.st_mtim.tv_sec == initial.st_mtim.tv_sec);
+  CHECK(current.st_mtim.tv_nsec == initial.st_mtim.tv_nsec);
+  return current;
+ };
+ const auto after = check_retained_file(retained, before);
  CHECK(after.st_size == before.st_size);
- CHECK(after.st_mtim.tv_sec == before.st_mtim.tv_sec);
- CHECK(after.st_mtim.tv_nsec == before.st_mtim.tv_nsec);
  std::ifstream cached{retained};
  CHECK(std::string(std::istreambuf_iterator<char>{cached}, {}) == "existing cached fixture");
- struct stat published_after{};
- REQUIRE(::stat((output / "train.bin").c_str(), &published_after) == 0);
- CHECK(published_after.st_ino == published_before.st_ino);
- CHECK(published_after.st_mtim.tv_sec == published_before.st_mtim.tv_sec);
- CHECK(published_after.st_mtim.tv_nsec == published_before.st_mtim.tv_nsec);
+ static_cast<void>(check_retained_file(output / "train.bin", published_before));
  std::ifstream published{output / "train.bin"};
  CHECK(std::string(std::istreambuf_iterator<char>{published}, {}) == "existing published fixture");
 }

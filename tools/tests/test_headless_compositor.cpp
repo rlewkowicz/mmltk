@@ -1,4 +1,5 @@
 module;
+#include "src/common/io/poll.h"
 // Native counterpart of test_headless_compositor.py; no GPU is required.
 // Link tools/wayland/headless_compositor.cpp with MMLTK_HEADLESS_COMPOSITOR_NO_MAIN
 // and the existing third_party/json/include include directory. The wrapper
@@ -357,8 +358,7 @@ void check_exited_leader_descendant(bool stubborn) {
  if (descriptor.get() < 0 && errno == ESRCH) return;
  system_check(descriptor.get() >= 0, "pidfd_open descendant");
  pollfd event{descriptor.get(), POLLIN, 0};
- int ready;
- do { ready = ::poll(&event, 1, 0); } while (ready < 0 && errno == EINTR);
+ const int ready = mmltk::common::io::poll_descriptors({&event, 1}, 0);
  system_check(ready >= 0, "poll descendant");
  require(ready > 0 && (event.revents & POLLIN), "descendant is still running");
 }

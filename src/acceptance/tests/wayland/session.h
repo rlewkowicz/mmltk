@@ -139,7 +139,6 @@ private:
  std::set<std::string> workflow_pixels_;
 };
 [[nodiscard]] std::shared_ptr<PreparedWaylandInputs> wayland_inputs(bool require_compiled);
-[[nodiscard]] bool execution_requested() noexcept;
 [[nodiscard]] bool gdr_transport_available() noexcept;
 [[nodiscard]] std::filesystem::path configured_path(const char* const name, const std::filesystem::path& fallback);
 [[nodiscard]] std::filesystem::path latest_wayland_artifact(const std::string_view filename);

@@ -33,6 +33,7 @@
 #include "src/controller/services/settings/settings_location.h"
 #include "src/controller/services/training/train_command.h"
 #include "src/controller/shell/application_shell.h"
+#include "src/controller/contracts/integration_control.h"
 import mmltk.common.logging.mmltk_logging;
 namespace mmltk::entrypoints::desktop {
 namespace {
@@ -58,10 +59,6 @@ public:
 private:
  uWS::Loop* loop_ = nullptr;
 };
-[[nodiscard]] bool integration_requested() noexcept {
- const char* const integration = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_INTEGRATION");
- return integration != nullptr && std::string_view{integration} == "1";
-}
 [[nodiscard]] std::array<char, 32U> firefox_error_detail(const int error) noexcept {
  std::array<char, 32U> detail{};
  if (error == 0) return detail;
@@ -162,7 +159,7 @@ private:
 }  // namespace mmltk::entrypoints::desktop
 int main(int argc, char** argv) {
  using namespace mmltk::entrypoints::desktop;
- const bool integration = integration_requested();
+ const bool integration = mmltk::controller::contracts::workspace_integration_requested();
  const char* const integration_dpi = integration ? std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_DPI") : nullptr;
  const bool integration_high_dpi = integration_dpi != nullptr && std::string_view{integration_dpi} == "1.5";
  try {

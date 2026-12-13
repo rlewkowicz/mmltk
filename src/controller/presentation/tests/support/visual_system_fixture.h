@@ -79,6 +79,12 @@ struct TestPresentationWriterState final {
   std::unique_lock lock(pump_mutex);
   return pump_changed.wait_for(lock, 2s, [&] { return pump_count > prior; });
  }
+ template <class Action>
+ void AwaitPump(Action&& action) {
+  const auto prior = PumpCount();
+  std::forward<Action>(action)();
+  REQUIRE(WaitForPumpAfter(prior));
+ }
  void CheckRetired() const {
   CHECK(browser_terminals.load(std::memory_order_acquire) == 1U);
   CHECK(retirements.load(std::memory_order_acquire) == 1U);
@@ -352,6 +358,19 @@ constexpr VisualDeviceSettings kDevice{
  .device = 0,
  .maximum_width = 1024U,
  .maximum_height = 1024U,
+};
+class TestPresentation final {
+public:
+ TestPresentation(std::shared_ptr<FakeImageBackend> backend, std::span<const VisualSourceReader> sources)
+     : writer(std::make_shared<TestPresentationWriterState>()),
+       system(kDevice, TestPresentationWriter::Factory(std::move(backend), writer), sources, [this](PresentationSystem::event_type) { events.Advance(); }),
+       scenario_(system, writer) {}
+ EventGate events;
+ std::shared_ptr<TestPresentationWriterState> writer;
+ PresentationSystem system;
+
+private:
+ PresentationScenario scenario_;
 };
 [[nodiscard]] bool has_cuda_device() noexcept;
 class LoadedSettings final {

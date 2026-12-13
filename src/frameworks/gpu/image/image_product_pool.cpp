@@ -230,11 +230,15 @@ ImageProductPool::Candidate ImageProductPool::TryAcquire(Product& baseline, Imag
  }
  return {};
 }
-void ImageProductPool::Publish(ImageStream& stream, Candidate& candidate, std::uint32_t width, std::uint32_t height, std::uint64_t revision, ImageProductBuffer::ProductSubmit submit) {
- if (!candidate.slot_ || candidate.slot_->admission != admission_ || candidate.revision_ != 0U || revision == 0U) throw std::invalid_argument("image product candidate is invalid");
+ImageProductPool::Slot& ImageProductPool::PreparePublication(Candidate& candidate, std::uint32_t width, std::uint32_t height, const ImageProductBuffer::ProductSubmit& submit) {
  if (width == 0U || height == 0U || !submit) throw std::invalid_argument("image product submit is empty");
  auto& slot = *candidate.slot_;
  slot.transparent_semantic = {};
+ return slot;
+}
+void ImageProductPool::Publish(ImageStream& stream, Candidate& candidate, std::uint32_t width, std::uint32_t height, std::uint64_t revision, ImageProductBuffer::ProductSubmit submit) {
+ if (!candidate.slot_ || candidate.slot_->admission != admission_ || candidate.revision_ != 0U || revision == 0U) throw std::invalid_argument("image product candidate is invalid");
+ auto& slot = PreparePublication(candidate, width, height, submit);
  const bool same_slot = candidate.baseline_.slot_ == candidate.slot_;
  bool initialized = false;
  if (candidate.baseline_.slot_) {
@@ -259,9 +263,7 @@ void ImageProductPool::Publish(ImageStream& stream, Candidate& candidate, std::u
 void ImageProductPool::PublishRetained(
  ImageStream& stream, Candidate& candidate, const std::uint32_t width, const std::uint32_t height, const std::uint64_t revision, ImageProductBuffer::ProductSubmit submit, ImageSubmission submission) {
  if (!candidate.slot_ || candidate.slot_->admission != admission_ || candidate.revision_ != 0U || revision == 0U) throw std::invalid_argument("retained image candidate is invalid");
- if (width == 0U || height == 0U || !submit) throw std::invalid_argument("image product submit is empty");
- auto& slot = *candidate.slot_;
- slot.transparent_semantic = {};
+ auto& slot = PreparePublication(candidate, width, height, submit);
  if (slot.buffer.terminal() || !slot.buffer.writable()) throw std::runtime_error("retained image candidate is unavailable");
  {
   std::scoped_lock lock(admission_->mutex);

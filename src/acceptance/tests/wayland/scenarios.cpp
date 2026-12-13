@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include "session.h"
 #include "performance_audit.h"
+#include "src/controller/contracts/integration_control.h"
 namespace mmltk::acceptance::wayland {
 void workspace_wayland_retained() {
  const bool prefer_copy = GENERATE(false, true);
@@ -61,7 +62,7 @@ void workspace_wayland_probe_recovery() {
  session.RunScenario("semantics", true);
 }
 void workspace_wayland_gdr() {
- if (!execution_requested()) SKIP("workspace Wayland integration requires the packaged hardware runner");
+ if (!controller::contracts::workspace_integration_requested()) SKIP("workspace Wayland integration requires the packaged hardware runner");
  if (!gdr_transport_available()) SKIP("GDR hardware unavailable; focused packaged GDR coverage remains unverified");
  WaylandSession session{wayland_inputs(true), TerminationMode::SignalInterrupt, "wide", true, false, false};
  session.RunScenario("wide", true);

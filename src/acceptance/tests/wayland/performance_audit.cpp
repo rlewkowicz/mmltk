@@ -2,6 +2,7 @@
 #include "src/backend/media/live/live_analysis_measurement.h"
 #include "src/backend/ml/runtime/analysis_ranking.h"
 #include "src/common/io/file_digest.h"
+#include "src/common/types/string_utils.h"
 #include "surface_audit.h"
 #include "audit_facts.h"
 #include "src/controller/contracts/visual_source.h"
@@ -43,17 +44,10 @@
 namespace mmltk::acceptance::wayland {
 namespace {
 using backend::media::capture::CaptureTransport;
+using common::types::parse_integer;
 CaptureTransport requested_transport() {
  const auto* name = std::getenv("MMLTK_CAPTURE_TRANSPORT");
  return name && *name ? frameworks::reflection::enum_from_name<CaptureTransport>(name) : CaptureTransport::V4l2;
-}
-template <class T>
-std::optional<T> integer(std::string_view text) {
- T value{};
- if (text.empty()) return {};
- const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
- if (error != std::errc{} || end != text.data() + text.size()) return {};
- return value;
 }
 std::filesystem::path observed_cgroup(int tid) {
  try {
@@ -258,7 +252,7 @@ nlohmann::json PerformanceAudit::source_extent(std::string_view label, bool scre
  label.remove_prefix(prefix.size());
  const auto split = label.find(times);
  if (split == label.npos) return nullptr;
- const auto w = integer<std::uint32_t>(label.substr(0, split)), h = integer<std::uint32_t>(label.substr(split + times.size()));
+ const auto w = parse_integer<std::uint32_t>(label.substr(0, split)), h = parse_integer<std::uint32_t>(label.substr(split + times.size()));
  if (!w || !h || !*w || !*h) return nullptr;
  return {*w, *h};
 }
@@ -273,8 +267,8 @@ nlohmann::json PerformanceAudit::observed_crop(const nlohmann::json& editor) {
  std::array<std::int64_t, 4> crop{};
  const auto& fields = editor.at("fields");
  for (unsigned axis = 0; axis < 2; ++axis) {
-  const auto size = integer<std::uint32_t>(fields.value(axis ? "height" : "width", std::string{}));
-  const auto offset = integer<std::int32_t>(fields.value(axis ? "y" : "x", std::string{}));
+  const auto size = parse_integer<std::uint32_t>(fields.value(axis ? "height" : "width", std::string{}));
+  const auto offset = parse_integer<std::int32_t>(fields.value(axis ? "y" : "x", std::string{}));
   const auto source = extent.at(axis).get<std::uint32_t>();
   if (!size || !*size || *size > source || !offset) return nullptr;
   const auto room = source - *size;
@@ -324,7 +318,7 @@ bool page_count(const nlohmann::json& value) {
 bool page_time(const nlohmann::json& value) { return value.is_number() && std::isfinite(value.get<double>()) && value.get<double>() >= 0; }
 bool valid_canvas_product(const nlohmann::json& product) {
  const auto kind = scalar(product, "kind");
- const auto run = integer<std::uint64_t>(textual(product, "run")), sequence = integer<std::uint64_t>(textual(product, "sequence"));
+ const auto run = parse_integer<std::uint64_t>(textual(product, "run")), sequence = parse_integer<std::uint64_t>(textual(product, "sequence"));
  return product.is_object() && std::ranges::any_of(controller::presentation_source_metadata, [&](const auto& source) { return kind && source.session == kind; }) && product.at("kind").is_string() &&
         product.at("source").is_string() && product.at("publication").is_string() && scalar(product, "source") && scalar(product, "publication") && run && sequence &&
         (kind != live_source || (*run && *sequence)) && SurfaceAudit::valid_identity(textual(product, "arena")) && SurfaceAudit::valid_identity(textual(product, "backing")) &&
@@ -436,7 +430,7 @@ void PerformanceAudit::finish_control_canvas(nlohmann::json& raw, CanvasSubmissi
  if (!scale.is_number() || !page_time(close_time) || !page_time(restore_time) || restore_time < close_time) invalid("Invalid control interval scale or time boundaries");
  const auto closed = close_time.get<double>(), restored = restore_time.get<double>();
  const auto& peers = raw.at("peer_history");
- if (!peers.is_array() || !std::ranges::all_of(peers, [](const nlohmann::json& peer) { return peer.is_string() && integer<std::uint64_t>(peer.get_ref<const std::string&>()).has_value(); }))
+ if (!peers.is_array() || !std::ranges::all_of(peers, [](const nlohmann::json& peer) { return peer.is_string() && parse_integer<std::uint64_t>(peer.get_ref<const std::string&>()).has_value(); }))
   invalid("Malformed control peer history");
  const auto& frames = raw.at("frames");
  if (!frames.is_array()) invalid("Control interval requires submitted frames");
@@ -458,7 +452,7 @@ void PerformanceAudit::finish_control_canvas(nlohmann::json& raw, CanvasSubmissi
  finish_workspace_encoder(observation, scale.get<double>(), {});
  const auto original = std::to_string(expected.peer);
  bool changed = peers.size() != 3U || peers.at(0) != original || peers.at(1) != "0" || peers.at(2) == original;
- const auto replacement = changed ? 0U : integer<std::uint64_t>(peers.at(2).get<std::string>()).value_or(0U);
+ const auto replacement = changed ? 0U : parse_integer<std::uint64_t>(peers.at(2).get<std::string>()).value_or(0U);
  changed |= !replacement || !expected.peer;
  std::array<unsigned, 3> progress{};
  std::array<std::uint64_t, 3> previous_sequence{};
@@ -863,7 +857,7 @@ nlohmann::json PerformanceAudit::platform(int host_pid) const {
  if (directory && scheduling.at("host").contains("xhci_irqs")) {
   for (const auto& item : fs::directory_iterator("/host/proc", fs::directory_options::skip_permission_denied)) {
    const auto pid = item.path().filename().string();
-   if (pid.empty() || pid.find_first_not_of("0123456789") != pid.npos) continue;
+   if (!common::types::is_ascii_digits(pid)) continue;
    const auto observed = line(item.path() / "comm");
    if (!observed.is_string()) continue;
    const auto name = observed.get<std::string>();

@@ -99,13 +99,8 @@ constexpr auto kWaylandStartupDeadline = std::chrono::seconds{20};
 constexpr auto kWaylandInteractionDeadline = std::chrono::seconds{6};
 constexpr auto kWaylandWorkDeadline = std::chrono::seconds{15};
 constexpr auto kWaylandFailureSettlementDeadline = std::chrono::seconds{5};
-// CLEANUP-IGNORE: Acceptance opt-in and desktop opt-in are independent process gates, not a shared runtime owner.
 constexpr auto kWaylandShutdownDeadline = std::chrono::seconds{15};
 constexpr backend::media::live::LiveCropPlacement kPerformanceCrop{0, 0, {640, 640}};
-[[nodiscard]] bool execution_requested() noexcept {
- const char* const requested = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_INTEGRATION");
- return requested != nullptr && std::string_view{requested} == "1";
-}
 [[nodiscard]] bool gdr_transport_available() noexcept {
  if (::access("/dev/gdrdrv", R_OK | W_OK) == 0) return true;
  if (cuInit(0U) != CUDA_SUCCESS) return false;
@@ -4353,7 +4348,7 @@ void WaylandSession::AdvanceScenario() {
  REQUIRE(process_->command_explore(8U));
 }
 [[nodiscard]] std::shared_ptr<PreparedWaylandInputs> wayland_inputs(const bool require_compiled) {
- if (!execution_requested()) SKIP("workspace Wayland integration requires the packaged hardware runner");
+ if (!controller::contracts::workspace_integration_requested()) SKIP("workspace Wayland integration requires the packaged hardware runner");
  if (permitted_cpu_count() < 2U) SKIP("workspace Wayland streaming acceptance requires at least two permitted CPUs");
  // Dataset/artifact custody only: no GPU runtime or browser is global.
  // Catch enumeration never enters this function.

@@ -85,6 +85,7 @@ mmltk_register_ordinary_sources(
     annotation_serialization.cpp
     gui_settings_mutation.cpp
     gui_settings_states.cpp
+    integration_control.cpp
 )
 mmltk_register_retained_module_importers(
     mmltk_controller_contracts

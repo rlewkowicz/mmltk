@@ -1,6 +1,7 @@
 #include "src/common/system/cpu_partition.h"
 #include "src/common/system/cpu_affinity.h"
 #include "src/common/io/scoped_fd.h"
+#include "src/common/types/container_utils.h"
 #include <linux/magic.h>
 #include <sys/statfs.h>
 #include <unistd.h>
@@ -208,8 +209,7 @@ CpuPartition::CpuPartition(const fs::path& domain, const CaptureCorePlacement& p
    const auto original = read_kernel_value(control);
    auto selected = original.empty() ? std::vector<int>{} : parse_cpu_list(original);
    selected.insert(selected.end(), placement.reserved.begin(), placement.reserved.end());
-   std::ranges::sort(selected);
-   selected.erase(std::unique(selected.begin(), selected.end()), selected.end());
+   mmltk::common::sort_unique(selected);
    ancestors_.set(control, format_cpu_list(selected));
   }
   set_leaf("cpuset.mems", std::to_string(placement.node));

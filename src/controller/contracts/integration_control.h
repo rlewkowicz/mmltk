@@ -7,6 +7,7 @@
 #include <meta>
 #include <string>
 namespace mmltk::controller::contracts {
+[[nodiscard]] bool workspace_integration_requested() noexcept;
 // Explicit acceptance control, carried only by an installed integration driver.
 // These receipts never participate in ordinary product state or diagnostics.
 struct IntegrationCommandDirection final {

@@ -1,4 +1,5 @@
 #include "src/common/system/capture_placement_protocol.h"
+#include "src/common/io/poll.h"
 #include "src/common/io/socket_message.h"
 #include <atomic>
 #include <cerrno>
@@ -168,8 +169,7 @@ void start_capture_process_watch(io::ScopedFd endpoint) {
   prior->identified.wait();
   if (prior->thread.get() >= 0) {
    pollfd previous{prior->thread.get(), POLLIN, 0};
-   int result;
-   do { result = ::poll(&previous, 1, -1); } while (result < 0 && errno == EINTR);
+   const int result = io::poll_descriptors({&previous, 1});
    if (result < 0) throw std::system_error(errno, std::generic_category(), "wait for previous capture responder");
   }
   if (!prior->settle_departure()) throw std::runtime_error("previous capture leader exit unresolved");
