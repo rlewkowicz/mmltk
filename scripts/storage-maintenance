@@ -178,6 +178,9 @@ class Maintenance:
             raise RuntimeError('Btrfs error counters changed; suspend resizing and investigate')
         if 'rw' not in capture(['findmnt', '-nro', 'OPTIONS', '/']).strip().split(','):
             raise RuntimeError('Root filesystem is not healthy read-write')
+        operation = Path('/sys/fs/btrfs', self.config['host_filesystem_uuid'], 'exclusive_operation').read_text().strip()
+        if operation != 'none':
+            raise RuntimeError('Another exclusive filesystem operation is active: ' + operation)
 
     def apply(self, stage):
         plan = orjson.loads((self.state / 'partition-plan.json').read_bytes())
@@ -236,10 +239,134 @@ class Maintenance:
             self.health()
         self.event('stage-complete', stage=stage)
 
+    def provision(self, stage):
+        plan = orjson.loads((self.state / 'partition-plan.json').read_bytes())
+        if plan['boot_id'] != self.boot:
+            raise RuntimeError('Boot changed; review the saved plan and actual state first')
+        self.health()
+        # Validate every retained member and new tail before formatting any one.
+        for entry in plan['devices']:
+            device = entry['config']
+            disk, partition, size = self.verify_identity(device)
+            if size != device['proposed_btrfs_size_sectors'] * device['sector_bytes']:
+                raise RuntimeError('Retained filesystem size disagrees with planned geometry')
+            if int(capture(['blockdev', '--getsize64', partition])) != size:
+                raise RuntimeError('Kernel retained partition length is stale')
+            if int(Path('/sys/class/block', Path(partition).name, 'start').read_text()) != device['existing_start_sector']:
+                raise RuntimeError('Kernel retained partition start changed')
+            if canonical_table(self.table(disk)) != canonical_table(entry['after']):
+                raise RuntimeError('Partition table is not the exact planned layout')
+            node = entry['data_node']
+            if int(Path('/sys/class/block', Path(node).name, 'start').read_text()) != device['proposed_data_start_sector']:
+                raise RuntimeError('Kernel data partition start mismatch')
+            if int(capture(['blockdev', '--getsize64', node])) != device['proposed_data_size_sectors'] * device['sector_bytes']:
+                raise RuntimeError('Kernel data partition length mismatch')
+            partuuid = capture(['blkid', '-p', '-s', 'PART_ENTRY_UUID', '-o', 'value', node]).strip()
+            if partuuid.lower() != entry['after']['partitions'][-1]['uuid'].lower():
+                raise RuntimeError('New data partition UUID mismatch')
+        for entry in plan['devices']:
+            node, device = entry['data_node'], entry['config']
+            probe = subprocess.run(['blkid', '-p', '-o', 'export', node], text=True, capture_output=True, timeout=30)
+            if probe.returncode not in (0, 2):
+                raise RuntimeError('Cannot inspect new data partition signatures')
+            properties = dict(line.split('=', 1) for line in probe.stdout.splitlines() if '=' in line)
+            filesystem = properties.get('TYPE')
+            if filesystem:
+                if filesystem != 'ext4' or properties.get('UUID') != entry['data_filesystem_uuid']:
+                    raise RuntimeError('Refusing to overwrite an unexpected existing filesystem')
+            elif stage == 'format':
+                if capture(['lsblk', '-nro', 'MOUNTPOINTS', node]).strip():
+                    raise RuntimeError('New partition is already mounted')
+                self.run(f'format-drive{device["slot"]}',
+                         ['mkfs.ext4', '-q', '-b', '4096', '-m', '0', '-i', '1048576',
+                          '-U', entry['data_filesystem_uuid'], '-L', f'mmltk-dma{device["slot"]}',
+                          '-E', 'lazy_itable_init=0,lazy_journal_init=0', node])
+            else:
+                raise RuntimeError('Data filesystems must be formatted and verified before mounting')
+            if stage == 'format':
+                if capture(['lsblk', '-nro', 'MOUNTPOINTS', node]).strip():
+                    raise RuntimeError('Data partition is mounted; refuse another format/check stage')
+                self.run(f'check-ext4-drive{device["slot"]}', ['e2fsck', '-f', '-n', node])
+            observed = capture(['blkid', '-p', '-s', 'UUID', '-o', 'value', node]).strip()
+            if observed != entry['data_filesystem_uuid']:
+                raise RuntimeError('Filesystem UUID readback failed')
+        if stage == 'format':
+            self.event('stage-complete', stage=stage)
+            return
+        fstab = Path('/etc/fstab')
+        previous = fstab.read_text()
+        lines = previous.splitlines()
+        for entry in plan['devices']:
+            target = entry['config']['proposed_mount']
+            source = 'UUID=' + entry['data_filesystem_uuid']
+            expected = f'{source} {target} ext4 defaults,noatime,nofail,x-systemd.device-timeout=10s,errors=remount-ro 0 2'
+            conflicts = [line for line in lines if not line.lstrip().startswith('#') and
+                         (source in line.split() or target in line.split())]
+            if conflicts and conflicts != [expected]:
+                raise RuntimeError('Conflicting existing fstab entry: ' + target)
+            if not conflicts:
+                lines.append(expected)
+            mount = Path(target)
+            mount_probe = subprocess.run(['findmnt', '-nro', 'UUID', '--mountpoint', target], text=True, capture_output=True, check=False)
+            mounted = mount_probe.returncode == 0
+            if mounted and mount_probe.stdout.strip() != entry['data_filesystem_uuid']:
+                raise RuntimeError('Another filesystem already occupies the mount point')
+            if mount.exists() and not mounted and any(mount.iterdir()):
+                raise RuntimeError('Mount point contains existing files; refusing to hide them')
+            mount.mkdir(parents=True, exist_ok=True)
+        if lines != previous.splitlines():
+            (self.state / 'fstab-before-provision').write_text(previous)
+            temporary = fstab.with_name('fstab.optimize-drivers-new')
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            with os.fdopen(fd, 'w') as stream:
+                stream.write('\n'.join(lines) + '\n')
+                stream.flush()
+                os.fsync(stream.fileno())
+            if fstab.read_text() != previous:
+                temporary.unlink()
+                raise RuntimeError('fstab changed concurrently; no replacement performed')
+            self.event('fstab-replace-start', backup=str(self.state / 'fstab-before-provision'))
+            os.replace(temporary, fstab)
+            fd = os.open('/etc', os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            self.run('reload-mount-units', ['systemctl', 'daemon-reload'])
+        total_free = 0
+        for entry in plan['devices']:
+            device = entry['config']
+            mount = Path(device['proposed_mount'])
+            existing = subprocess.run(['findmnt', '-nro', 'UUID', '--mountpoint', str(mount)], text=True, capture_output=True)
+            if existing.returncode:
+                self.run(f'mount-drive{device["slot"]}', ['mount', str(mount)])
+            if capture(['findmnt', '-nro', 'UUID', '--mountpoint', str(mount)]).strip() != entry['data_filesystem_uuid']:
+                raise RuntimeError('Mounted filesystem identity mismatch')
+            destination = mount / 'compiled'
+            destination.mkdir(exist_ok=True)
+            os.chown(destination, 1000, 1000)
+            filesystem = os.statvfs(mount)
+            available = filesystem.f_bavail * filesystem.f_frsize
+            total_free += available
+            configured = next(d for d in self.config['devices'] if d['slot'] == device['slot'])
+            configured.update(provisioned=True, filesystem_uuid=entry['data_filesystem_uuid'],
+                              data_partition_uuid=entry['after']['partitions'][-1]['uuid'].lower(),
+                              compile_directory=str(destination), available_bytes_at_provision=available)
+        if total_free < self.config['object_budget_bytes']:
+            raise RuntimeError('Provisioned capacity does not meet the compiled payload budget')
+        self.config['status'] = 'storage-provisioned-file-dma-unqualified'
+        self.config['provisioning_health_status'] = 'mirrored metadata repaired; clean follow-up scrub; unchanged device counters'
+        self.config['provisioned_utc'] = utc()
+        save(CONFIG, self.config)
+        os.chown(CONFIG, 1000, 1000)
+        save(self.state / 'storage-provisioned.json', self.config)
+        self.health()
+        self.event('stage-complete', stage=stage, available_bytes=total_free)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('stage', choices=['plan', 'shrink', 'partition'])
+    parser.add_argument('stage', choices=['plan', 'shrink', 'partition', 'format', 'mount'])
     args = parser.parse_args()
     if os.geteuid():
         parser.error('Root is required for block-device inspection and host maintenance')
@@ -249,6 +376,8 @@ def main():
         try:
             if args.stage == 'plan':
                 maintenance.plan()
+            elif args.stage in ('format', 'mount'):
+                maintenance.provision(args.stage)
             else:
                 maintenance.apply(args.stage)
         except Exception as error:
