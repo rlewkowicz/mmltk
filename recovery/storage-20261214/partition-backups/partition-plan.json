@@ -1,0 +1,308 @@
+{
+  "boot_id": "d4ca19a3-88fe-498b-bea0-9f7f3d47e820",
+  "created_utc": "2026-12-14T00:20:37.965375+00:00",
+  "devices": [
+    {
+      "after": {
+        "device": "/dev/nvme0n1",
+        "firstlba": 34,
+        "id": "3B6FB3A3-1131-4942-A8C2-80DBE53F855C",
+        "label": "gpt",
+        "lastlba": 1953525134,
+        "partitions": [
+          {
+            "name": "EFI System Partition",
+            "node": "/dev/nvme0n1p1",
+            "size": 1228800,
+            "start": 2048,
+            "type": "C12A7328-F81F-11D2-BA4B-00A0C93EC93B",
+            "uuid": "67FED8FA-78D6-473D-A4F3-87C49C613EEA"
+          },
+          {
+            "node": "/dev/nvme0n1p2",
+            "size": 2097152,
+            "start": 1230848,
+            "type": "BC13C2FF-59E6-4262-A352-B275FD6F7172",
+            "uuid": "D93A020A-F01A-428E-8645-0860D25B5597"
+          },
+          {
+            "node": "/dev/nvme0n1p3",
+            "size": 876453888,
+            "start": 3328000,
+            "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+            "uuid": "6EABAD38-FB83-4A02-906A-F79FCCF7A353"
+          },
+          {
+            "name": "mmltk-dma0",
+            "node": "/dev/nvme0n1p4",
+            "size": 1073741824,
+            "start": 879781888,
+            "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+            "uuid": "FA9A29CC-1261-4554-A0DF-35FD36F1D407"
+          }
+        ],
+        "sectorsize": 512,
+        "unit": "sectors"
+      },
+      "before": {
+        "device": "/dev/nvme0n1",
+        "firstlba": 34,
+        "id": "3B6FB3A3-1131-4942-A8C2-80DBE53F855C",
+        "label": "gpt",
+        "lastlba": 1953525134,
+        "partitions": [
+          {
+            "name": "EFI System Partition",
+            "node": "/dev/nvme0n1p1",
+            "size": 1228800,
+            "start": 2048,
+            "type": "C12A7328-F81F-11D2-BA4B-00A0C93EC93B",
+            "uuid": "67FED8FA-78D6-473D-A4F3-87C49C613EEA"
+          },
+          {
+            "node": "/dev/nvme0n1p2",
+            "size": 2097152,
+            "start": 1230848,
+            "type": "BC13C2FF-59E6-4262-A352-B275FD6F7172",
+            "uuid": "D93A020A-F01A-428E-8645-0860D25B5597"
+          },
+          {
+            "node": "/dev/nvme0n1p3",
+            "size": 1950195712,
+            "start": 3328000,
+            "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+            "uuid": "6EABAD38-FB83-4A02-906A-F79FCCF7A353"
+          }
+        ],
+        "sectorsize": 512,
+        "unit": "sectors"
+      },
+      "config": {
+        "btrfs_devid": 1,
+        "disk_by_id": "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB_S5P2NC0R806379D",
+        "existing_btrfs_partuuid": "6eabad38-fb83-4a02-906a-f79fccf7a353",
+        "existing_size_sectors": 1950195712,
+        "existing_start_sector": 3328000,
+        "filesystem": "ext4",
+        "filesystem_uuid": null,
+        "proposed_btrfs_size_sectors": 876453888,
+        "proposed_data_size_sectors": 1073741824,
+        "proposed_data_start_sector": 879781888,
+        "proposed_mount": "/mnt/mmltk-dma/drive0",
+        "proposed_partition_number": 4,
+        "provisioned": false,
+        "sector_bytes": 512,
+        "slot": 0
+      },
+      "data_filesystem_uuid": "350b08a9-1359-41c9-823f-38b42320979a",
+      "data_node": "/dev/nvme0n1p4",
+      "disk": "/dev/nvme0n1",
+      "partition": "/dev/nvme0n1p3",
+      "sfdisk_input": "label: gpt\nlabel-id: 3B6FB3A3-1131-4942-A8C2-80DBE53F855C\ndevice: /dev/nvme0n1\nunit: sectors\nfirst-lba: 34\nlast-lba: 1953525134\nsector-size: 512\n\n/dev/nvme0n1p1 : start=        2048, size=     1228800, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=67FED8FA-78D6-473D-A4F3-87C49C613EEA, name=\"EFI System Partition\"\n/dev/nvme0n1p2 : start=     1230848, size=     2097152, type=BC13C2FF-59E6-4262-A352-B275FD6F7172, uuid=D93A020A-F01A-428E-8645-0860D25B5597\n/dev/nvme0n1p3 : start=     3328000, size= 876453888, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=6EABAD38-FB83-4A02-906A-F79FCCF7A353\n/dev/nvme0n1p4 : start= 879781888, size= 1073741824, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=FA9A29CC-1261-4554-A0DF-35FD36F1D407, name=\"mmltk-dma0\"\n"
+    },
+    {
+      "after": {
+        "device": "/dev/nvme1n1",
+        "firstlba": 34,
+        "id": "C455263E-26AE-4A5C-B783-623AA6C972BF",
+        "label": "gpt",
+        "lastlba": 1953525134,
+        "partitions": [
+          {
+            "node": "/dev/nvme1n1p1",
+            "size": 879779840,
+            "start": 2048,
+            "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+            "uuid": "91D96D15-D369-45B6-B995-680B4FA224A4"
+          },
+          {
+            "name": "mmltk-dma1",
+            "node": "/dev/nvme1n1p2",
+            "size": 1073741824,
+            "start": 879781888,
+            "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+            "uuid": "E4D4A632-32BC-49AD-AE21-AACC7FE9585A"
+          }
+        ],
+        "sectorsize": 512,
+        "unit": "sectors"
+      },
+      "before": {
+        "device": "/dev/nvme1n1",
+        "firstlba": 34,
+        "id": "C455263E-26AE-4A5C-B783-623AA6C972BF",
+        "label": "gpt",
+        "lastlba": 1953525134,
+        "partitions": [
+          {
+            "node": "/dev/nvme1n1p1",
+            "size": 1953521664,
+            "start": 2048,
+            "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+            "uuid": "91D96D15-D369-45B6-B995-680B4FA224A4"
+          }
+        ],
+        "sectorsize": 512,
+        "unit": "sectors"
+      },
+      "config": {
+        "btrfs_devid": 4,
+        "disk_by_id": "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB_S5P2NC0R806380Y",
+        "existing_btrfs_partuuid": "91d96d15-d369-45b6-b995-680b4fa224a4",
+        "existing_size_sectors": 1953521664,
+        "existing_start_sector": 2048,
+        "filesystem": "ext4",
+        "filesystem_uuid": null,
+        "proposed_btrfs_size_sectors": 879779840,
+        "proposed_data_size_sectors": 1073741824,
+        "proposed_data_start_sector": 879781888,
+        "proposed_mount": "/mnt/mmltk-dma/drive1",
+        "proposed_partition_number": 2,
+        "provisioned": false,
+        "sector_bytes": 512,
+        "slot": 1
+      },
+      "data_filesystem_uuid": "84a186d6-12a2-4344-b403-08d183d226e9",
+      "data_node": "/dev/nvme1n1p2",
+      "disk": "/dev/nvme1n1",
+      "partition": "/dev/nvme1n1p1",
+      "sfdisk_input": "label: gpt\nlabel-id: C455263E-26AE-4A5C-B783-623AA6C972BF\ndevice: /dev/nvme1n1\nunit: sectors\nfirst-lba: 34\nlast-lba: 1953525134\nsector-size: 512\n\n/dev/nvme1n1p1 : start=        2048, size= 879779840, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=91D96D15-D369-45B6-B995-680B4FA224A4\n/dev/nvme1n1p2 : start= 879781888, size= 1073741824, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=E4D4A632-32BC-49AD-AE21-AACC7FE9585A, name=\"mmltk-dma1\"\n"
+    },
+    {
+      "after": {
+        "device": "/dev/nvme2n1",
+        "firstlba": 34,
+        "id": "5DD16858-D610-4C5C-9426-1BAC565D5E71",
+        "label": "gpt",
+        "lastlba": 1953525134,
+        "partitions": [
+          {
+            "node": "/dev/nvme2n1p1",
+            "size": 879779840,
+            "start": 2048,
+            "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+            "uuid": "C8C4F490-7E18-4B28-BD72-3CC20C1289CC"
+          },
+          {
+            "name": "mmltk-dma2",
+            "node": "/dev/nvme2n1p2",
+            "size": 1073741824,
+            "start": 879781888,
+            "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+            "uuid": "B3AE3C28-372E-40E8-911C-1135370BF690"
+          }
+        ],
+        "sectorsize": 512,
+        "unit": "sectors"
+      },
+      "before": {
+        "device": "/dev/nvme2n1",
+        "firstlba": 34,
+        "id": "5DD16858-D610-4C5C-9426-1BAC565D5E71",
+        "label": "gpt",
+        "lastlba": 1953525134,
+        "partitions": [
+          {
+            "node": "/dev/nvme2n1p1",
+            "size": 1953521664,
+            "start": 2048,
+            "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+            "uuid": "C8C4F490-7E18-4B28-BD72-3CC20C1289CC"
+          }
+        ],
+        "sectorsize": 512,
+        "unit": "sectors"
+      },
+      "config": {
+        "btrfs_devid": 3,
+        "disk_by_id": "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB_S5P2NC0R806375P",
+        "existing_btrfs_partuuid": "c8c4f490-7e18-4b28-bd72-3cc20c1289cc",
+        "existing_size_sectors": 1953521664,
+        "existing_start_sector": 2048,
+        "filesystem": "ext4",
+        "filesystem_uuid": null,
+        "proposed_btrfs_size_sectors": 879779840,
+        "proposed_data_size_sectors": 1073741824,
+        "proposed_data_start_sector": 879781888,
+        "proposed_mount": "/mnt/mmltk-dma/drive2",
+        "proposed_partition_number": 2,
+        "provisioned": false,
+        "sector_bytes": 512,
+        "slot": 2
+      },
+      "data_filesystem_uuid": "92c91030-0936-4a89-b82d-170b564623df",
+      "data_node": "/dev/nvme2n1p2",
+      "disk": "/dev/nvme2n1",
+      "partition": "/dev/nvme2n1p1",
+      "sfdisk_input": "label: gpt\nlabel-id: 5DD16858-D610-4C5C-9426-1BAC565D5E71\ndevice: /dev/nvme2n1\nunit: sectors\nfirst-lba: 34\nlast-lba: 1953525134\nsector-size: 512\n\n/dev/nvme2n1p1 : start=        2048, size= 879779840, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=C8C4F490-7E18-4B28-BD72-3CC20C1289CC\n/dev/nvme2n1p2 : start= 879781888, size= 1073741824, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=B3AE3C28-372E-40E8-911C-1135370BF690, name=\"mmltk-dma2\"\n"
+    },
+    {
+      "after": {
+        "device": "/dev/nvme3n1",
+        "firstlba": 34,
+        "id": "66FB276A-339F-4963-BADC-6758D1D394D8",
+        "label": "gpt",
+        "lastlba": 1953525134,
+        "partitions": [
+          {
+            "node": "/dev/nvme3n1p1",
+            "size": 879779840,
+            "start": 2048,
+            "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+            "uuid": "D695D741-2989-4A67-BD3F-C64579750139"
+          },
+          {
+            "name": "mmltk-dma3",
+            "node": "/dev/nvme3n1p2",
+            "size": 1073741824,
+            "start": 879781888,
+            "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+            "uuid": "319DF63B-CCA3-4CC4-99C8-EE1B41C00F18"
+          }
+        ],
+        "sectorsize": 512,
+        "unit": "sectors"
+      },
+      "before": {
+        "device": "/dev/nvme3n1",
+        "firstlba": 34,
+        "id": "66FB276A-339F-4963-BADC-6758D1D394D8",
+        "label": "gpt",
+        "lastlba": 1953525134,
+        "partitions": [
+          {
+            "node": "/dev/nvme3n1p1",
+            "size": 1953521664,
+            "start": 2048,
+            "type": "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+            "uuid": "D695D741-2989-4A67-BD3F-C64579750139"
+          }
+        ],
+        "sectorsize": 512,
+        "unit": "sectors"
+      },
+      "config": {
+        "btrfs_devid": 2,
+        "disk_by_id": "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB_S5P2NG0N902216P",
+        "existing_btrfs_partuuid": "d695d741-2989-4a67-bd3f-c64579750139",
+        "existing_size_sectors": 1953521664,
+        "existing_start_sector": 2048,
+        "filesystem": "ext4",
+        "filesystem_uuid": null,
+        "proposed_btrfs_size_sectors": 879779840,
+        "proposed_data_size_sectors": 1073741824,
+        "proposed_data_start_sector": 879781888,
+        "proposed_mount": "/mnt/mmltk-dma/drive3",
+        "proposed_partition_number": 2,
+        "provisioned": false,
+        "sector_bytes": 512,
+        "slot": 3
+      },
+      "data_filesystem_uuid": "a91c32c1-193e-43c6-bbaa-a6c99a3e2406",
+      "data_node": "/dev/nvme3n1p2",
+      "disk": "/dev/nvme3n1",
+      "partition": "/dev/nvme3n1p1",
+      "sfdisk_input": "label: gpt\nlabel-id: 66FB276A-339F-4963-BADC-6758D1D394D8\ndevice: /dev/nvme3n1\nunit: sectors\nfirst-lba: 34\nlast-lba: 1953525134\nsector-size: 512\n\n/dev/nvme3n1p1 : start=        2048, size= 879779840, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=D695D741-2989-4A67-BD3F-C64579750139\n/dev/nvme3n1p2 : start= 879781888, size= 1073741824, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=319DF63B-CCA3-4CC4-99C8-EE1B41C00F18, name=\"mmltk-dma3\"\n"
+    }
+  ]
+}

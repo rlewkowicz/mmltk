@@ -1,0 +1,74 @@
+# Four-drive compiled storage preparation
+
+The protected source dataset is
+`/home/ryan/Repos/win/cplusplusloader/dataset`. Keep it, both source repositories,
+trained outputs and current validation evidence. The user authorized removal of
+the generated compiled dataset, abandoned compilation and reproducible clutter.
+Repository checkpoints must be committed and verified on the remote before
+reclamation or partition changes; this is not a complete personal-data backup.
+
+The application storage profile is
+`/home/ryan/Repos/win/cplusplusloader/platform/gpu-dma/storage-layout.json`.
+It reserves four aligned 512-GiB tail partitions for a configurable sharded
+compiled object with an initial **2,000,000,000,000-byte** payload budget.
+Existing partition starts, UUIDs, EFI/boot partitions and Btrfs metadata RAID1
+are preserved. The remaining Btrfs capacity is 1,800,086,224,896 bytes and must
+retain at least 15% free space after cleanup. New ext4 volumes are independent
+physical-drive targets, not a RAID0 layer or raw overwrite of live storage.
+
+`state/storage-reclaim-current` names the durable maintenance directory. It
+contains original GPT backups, exact cleanup inventories, remote commit
+verification, the protected dataset inventory, scrub results, proposed tables
+and command/event logs. `recovery/storage-20261214/` is the off-machine source,
+plan and partition checkpoint. Do not blindly restore an old GPT over a
+populated new layout.
+
+## Stages and health gate
+
+`scripts/storage-maintenance plan` generates exact proposed tables and runs
+`sfdisk --no-act`; it changes no filesystem or partition boundary. The generated
+plan fixes disk serial paths, partition identities, exact sectors and new UUIDs.
+Its geometry rejection tests and syntax checks must pass before use.
+
+The separate `shrink` and `partition` commands require a current-boot
+`health-ready.json` receipt with verified scrub results and matching Btrfs
+device error counters. Shrinking completes and is independently read back on
+all four filesystem members before partition tables can change. Every command
+is logged before and after execution. Interruptions retain the completed stage;
+unknown geometry or changed counters stop the operation. Do not kill a running
+resize merely because a desktop/session disconnects; inspect its process and
+durable log first.
+
+Partition writes preserve original starts and GUIDs, prohibit signature wiping,
+and verify the exact new table before refreshing only the changed kernel
+partitions. New storage must not be formatted until its kernel start, size,
+disk identity, partition UUID and separation from retained Btrfs are verified.
+A stale kernel partition view requires recovery review before any next step.
+
+Use ext4 journal/checksums and normal write-integrity barriers. Mount derived
+data volumes by UUID with `nofail` so a missing dataset volume cannot prevent
+the desktop from booting. The compiler must verify mount identity and free
+capacity, allocate aligned regular-file shards and atomically publish a whole
+object manifest. It must never repartition, format or silently write a missing
+mount's payload onto the root filesystem. Storage provisioning alone does not
+qualify the still-pending regular-file GPU DMA implementation.
+
+## Scrub interpretation
+
+The initial full read-only scrub found one stale mirrored metadata block and
+no data-checksum/read/uncorrectable errors. Its four reported corrections refer
+to four 4-KiB sectors in one 16-KiB block. In read-only mode the valid alternate
+copy can be found without writing the repaired sectors back. Require ordinary
+mirror repair followed by a clean verification, not just an exit-zero or
+“corrected” counter, before creating the health receipt. Do not clear error
+counters or use `btrfs check --repair` to conceal this condition.
+
+Checked against local btrfs-progs 7.1, kernel 7.3.6, util-linux 2.41.6 and
+e2fsprogs 1.47.3. The upstream documentation confirms the filesystem-before-
+partition shrink order and mirror-based generation-error recovery:
+[Btrfs resize](https://btrfs.readthedocs.io/en/latest/btrfs-filesystem.html),
+[generation errors](https://btrfs.readthedocs.io/en/latest/trouble-index.html),
+[scrub](https://btrfs.readthedocs.io/en/latest/btrfs-scrub.html),
+[sfdisk](https://man7.org/linux/man-pages/man8/sfdisk.8.html).
+The current sfdisk manual describes newer features too; the procedure uses only
+flags verified in the installed version's help.

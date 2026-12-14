@@ -87,3 +87,5 @@ Then continue Phase 1 of the new plan under the existing authorization and the
 repository's normal action-plan workflow. Do not add or force-add either plan
 or the ignored source/evidence bundle to Git. A storage-capacity, active-input
 or physical-DMA blocker must remain explicit in the new plan and results.
+
+Storage maintenance context: `build/validation/gpu-dma-integration/storage-maintenance.md` records the authorized removal of old compiled artifacts. Preserve `dataset`; retain pending validation requirements and use dedicated fixtures where needed. Provisioning status is in `platform/gpu-dma/storage-layout.json`.

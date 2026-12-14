@@ -1,0 +1,8 @@
+{
+  "root": "/home/ryan/Repos/win/cplusplusloader/dataset",
+  "utc": "2026-12-14T00:17:38.300722+00:00",
+  "files": 1235176,
+  "logical_bytes": 247133437784,
+  "metadata_manifest_sha256": "ab4d904f17662df6afeec65aead0864e0e3e86631e2c13f897a120c6f87ee39f",
+  "content_checks": "Btrfs scrub; manifest independently checks names, sizes, modes and mtimes"
+}

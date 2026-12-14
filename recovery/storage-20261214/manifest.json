@@ -4,7 +4,7 @@
   "entries": [
     {
       "backup": "cplusplusloader/actionplan.md",
-      "sha256": "4715eb7edaa4f81fe34bcebaa0696412046e0d61a396612703eb62c86a19788b",
+      "sha256": "33f53de26269b734162321b2e952b367fae31e7979f3b95da747f278fcb117fe",
       "source": "/home/ryan/Repos/win/cplusplusloader/actionplan.md"
     },
     {
@@ -39,7 +39,7 @@
     },
     {
       "backup": "cplusplusloader/platform/gpu-dma/storage-layout.json",
-      "sha256": "aa7420161c5259c016f0638ef4a8d152dd2dcb6cf7e0ddcbf7ed51b34d2ae6e2",
+      "sha256": "e2aa5474f57ea588cf84ed0c147048223e7399e529d4f3df7527ef97df625bff",
       "source": "/home/ryan/Repos/win/cplusplusloader/platform/gpu-dma/storage-layout.json"
     },
     {
@@ -84,7 +84,7 @@
     },
     {
       "backup": "platform/SESSION-RESUME.md",
-      "sha256": "e152cfcf25d8ab94d4f4d0c1255859ffd9996f417e0ca05d2ae53f1cb5189fbe",
+      "sha256": "7eddcefb19669a4ab9e08f0c877658b63f76a81362ebadec75555a5c1d007d0f",
       "source": "/optimize-drivers/state/SESSION-RESUME.md"
     },
     {
@@ -161,6 +161,16 @@
       "backup": "partition-backups/fstab-before",
       "sha256": "65827e517039e9ea83b868df73012cefe9695fe9fd987dd1dcae614d3604b538",
       "source": "/etc/fstab"
+    },
+    {
+      "backup": "partition-backups/partition-plan.json",
+      "sha256": "cb7396df1b234d3eb2322eb92b08606518ed7a9aae6beced28c99a83a347bff8",
+      "source": "/optimize-drivers/state/storage-reclaim-20261214T000044Z/partition-plan.json"
+    },
+    {
+      "backup": "partition-backups/protected-dataset-before.json",
+      "sha256": "79fcadfdb56688549f6f6a05c07945099a34d9c860ade8841eeda4020ff0fa35",
+      "source": "/optimize-drivers/state/storage-reclaim-20261214T000044Z/protected-dataset-before.json"
     }
   ],
   "not_included": [

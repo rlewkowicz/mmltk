@@ -97,6 +97,14 @@
   "minimum_btrfs_free_fraction_after_cleanup": 0.15,
   "object_budget_bytes": 2000000000000,
   "physical_capacity_bytes": 2199023255552,
+  "protected_paths": [
+    "/home/ryan/Repos/win/cplusplusloader/dataset",
+    "/home/ryan/Repos/win/cplusplusloader/output",
+    "/home/ryan/Repos/win/cplusplusloader/build/validation",
+    "/home/ryan/Repos/win/cplusplusloader/.cache/benchmark-dataset/v1/images",
+    "/home/ryan/Repos/win/cplusplusloader/.cache/benchmark-dataset/v1/indexes"
+  ],
+  "provisioning_health_status": "awaiting mirror repair and clean verification; no partition changes",
   "schema": 1,
   "shard_count_configurable": true,
   "status": "planned-not-provisioned",

@@ -1,5 +1,9 @@
 # GPU development platform
 
+The current task is [four-drive compiled storage preparation](docs/storage-maintenance.md)
+and application DMA integration. Preserve the source dataset and verified source
+backups; power and additional BIOS optimization remain deferred.
+
 The complete image-learning, data-loading and communication plan is in
 [PLATFORM.md](PLATFORM.md). The [communication source review](docs/communication-review.md)
 covers the cloned NCCL fork and its CUDA adapter, including the remaining Intel
