@@ -40,6 +40,9 @@ FIELDS = [
     ('Above 4G Decoding (Setup)', 'Setup', 0xC75, 1, 0x12E2, BOOL),
     ('Above 4G Decoding (SA)', 'SaSetup', 0x7F, 1, 0x12E3, BOOL),
     ('Re-Size BAR Support', 'Setup', 0xC76, 1, 0x12E4, BOOL),
+    # Exact BIOS1504 IFR question 0x134D: Auto explicitly runs full x16.
+    ('PCIe Bandwidth Bifurcation Configuration', 'Setup', 0xCB8, 1, 0x134D,
+     {0: 'Auto (full x16)', 1: 'X8/X8'}),
     ('Launch CSM', 'Setup', 0xCA6, 1, 0x2AC9, BOOL),
     ('Fast Boot', 'Setup', 0x1, 1, 0x1391, BOOL),
     ('VT-d', 'SaSetup', 0x7E, 1, 0x276A, BOOL),

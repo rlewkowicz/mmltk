@@ -29,6 +29,8 @@ EDITABLE = {
     'multicore-enhancement': ('ASUS MultiCore Enhancement', {'auto': 0, 'enforce-limits': 1, 'remove-limits': 2}),
     # Exact OEM register effects reviewed; not a demonstrated peer-read unlock.
     'cpu-peg-p2p': ('CPU PEG P2P Support (stored policy)', {'disabled': 0, 'enabled': 1}),
+    # Exact Setup IFR and ASUS family manual agree; empty second CPU branch.
+    'pcie-bifurcation': ('PCIe Bandwidth Bifurcation Configuration', {'auto-x16': 0, 'x8-x8': 1}),
 }
 
 
@@ -149,6 +151,9 @@ def load_plan(path):
 def check_write_context():
     if DMA_QUARANTINE.exists():
         raise RuntimeError('DMA cleanup is quarantined; resolve recovery before any firmware write')
+    for operation in Path('/sys/fs/btrfs').glob('*/exclusive_operation'):
+        if operation.read_text().strip() != 'none':
+            raise RuntimeError('Btrfs relocation/maintenance is active; finish storage before firmware writes')
     if int(Path('/proc/sys/kernel/tainted').read_text()) & 128:
         raise RuntimeError('Current kernel recorded an Oops; a clean boot is required before any EFI write')
     if 'optimize_dma_test=1' in Path('/proc/cmdline').read_text().split():

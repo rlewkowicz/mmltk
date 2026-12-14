@@ -11,8 +11,8 @@ then verified after reboot against the complete expected variable. Linux's
 immutable guard was restored. No motherboard, GPU, SSD or ME firmware image
 was flashed, and no CPU MSR was written.
 
-The tools provide read-only inspection of 26 selected settings, a bounded
-plan/apply/verify editor for four reviewed settings, and offline image analysis.
+The tools provide read-only inspection of 27 selected settings, a bounded
+plan/apply/verify editor for five reviewed settings, and offline image analysis.
 Only the Fast Boot write has been qualified through a reboot. The missing
 vendor `fwupd`/sysfs setter does not prevent this runtime-variable route; it also
 does not imply that every hidden field or firmware protection can be changed.
@@ -25,7 +25,7 @@ sudo /optimize-drivers/scripts/inspect-firmware-settings --json --snapshot
 sudo fwupdmgr get-bios-settings --json
 ```
 
-The first helper decodes 26 selected settings using the **exact 1504** vendor
+The first helper decodes 27 selected settings using the **exact 1504** vendor
 image's Setup IFR. It checks motherboard and BIOS identity, variable GUID,
 complete variable length and the four-byte efivarfs attribute header. It refuses
 these offsets after a BIOS change. Values come from live UEFI variables, not
@@ -60,6 +60,7 @@ This family manual predates 4701; exact names must be checked again after an upd
 |---|---|---|
 | Advanced → PCI Subsystem Settings → Above 4G Decoding | Enabled in both Setup and SA fields | Keep enabled. Runtime BAR1 windows are 32 GiB on the 3090 Ti and 16 GiB on the 4070 SUPER. |
 | Re-Size BAR Support | Enabled | Keep enabled. No resize patch is needed for these observed windows. |
+| Advanced → Onboard Devices Configuration → PCIe Bandwidth Bifurcation Configuration | X8/X8 | The second CPU branch is empty. Auto requests full x16 for the 3090 Ti; change only after storage verification and confirm the negotiated width after reboot. This does not change the lower slot's chipset connection. |
 | Boot → CSM → Launch CSM | Disabled | Keep UEFI boot. |
 | Advanced → System Agent → VT-d | Enabled | With `intel_iommu=on iommu=pt`, Linux verified identity domains for both GPUs, xHCI and all four NVMe controllers. All eleven bounded stages passed with this configuration. |
 | Control Iommu Pre-boot Behavior | Disable IOMMU | Pre-OS DMA protection is separate from Linux IOMMU activation. Review when updating firmware; it is not a demonstrated prerequisite for this DMA harness. |
@@ -145,7 +146,7 @@ A guarded writer should follow this sequence:
 interface. Planning saves full before/candidate files and does not write EFI.
 It uses a fixed allowlist and exact-version maps, not arbitrary offsets. The
 allowlist currently contains `fast-boot`, `igpu-multi-monitor`,
-`multicore-enhancement` and `cpu-peg-p2p`. The latter three have reviewed mappings but their runtime
+`multicore-enhancement`, `cpu-peg-p2p` and `pcie-bifurcation`. The latter four have reviewed mappings but their runtime
 writes and resulting behavior have not been qualified. The completed Fast Boot
 transaction and its evidence are under:
 
@@ -161,6 +162,16 @@ bit 26. It is an available policy experiment, not a demonstrated peer-read fix.
 No ACS, clock, power, flash-protection or unrelated field is changed. The writer
 also refuses firmware writes while DMA cleanup is quarantined. Eleven offline
 transaction tests include the exact P2P byte and that recovery guard.
+
+The graphics-bandwidth proposal is
+`/var/lib/optimize-drivers/firmware-plans/f091fe05a3f646848479ed74d9b67536/plan.json`.
+It is prepared, not applied. The exact IFR question `0x134d`, Setup payload
+offset `0xcb8` (whole-file byte `0xcbc`), defines 0 as Auto/full x16 and 1 as
+X8/X8. ASUS's family manual page 68 agrees. Its candidate changes only that
+one byte, preserving the completed Fast Boot setting and every other byte.
+The additional offline tests cover the exact change, reverse candidate, and
+refusal while any Btrfs exclusive operation is active. All 13 transaction
+tests pass. No new EFI write or graphics-link readback has occurred yet.
 
 ```sh
 sudo /optimize-drivers/scripts/firmware-settings list

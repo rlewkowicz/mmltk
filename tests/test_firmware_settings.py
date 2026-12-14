@@ -123,6 +123,24 @@ class FirmwareSettings(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'quarantined'):
                 api['check_write_context']()
 
+    def test_bifurcation_candidate_preserves_all_other_setup_bytes(self):
+        spec = api['field_spec']('pcie-bifurcation')
+        self.assertEqual((spec['store'], spec['payload_size'], spec['offset'], spec['question_id']),
+                         ('Setup', 3355, 0xcb8, 0x134d))
+        before = bytearray(self.before)
+        before[0xcbc] = 1
+        candidate = api['candidate']('pcie-bifurcation', 'auto-x16', bytes(before))
+        self.assertEqual([i for i, (a, b) in enumerate(zip(before, candidate)) if a != b], [0xcbc])
+        self.assertEqual(api['candidate']('pcie-bifurcation', 'x8-x8', candidate), bytes(before))
+
+    def test_active_storage_refuses_firmware_writes_before_other_reads(self):
+        operation = self.root / 'exclusive_operation'
+        operation.write_text('resize')
+        with mock.patch.dict(api['check_write_context'].__globals__, {'DMA_QUARANTINE': self.root / 'absent'}), \
+                mock.patch.object(Path, 'glob', return_value=[operation]):
+            with self.assertRaisesRegex(RuntimeError, 'storage before firmware'):
+                api['check_write_context']()
+
 
 if __name__ == '__main__':
     unittest.main()

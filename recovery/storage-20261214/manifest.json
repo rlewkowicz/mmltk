@@ -14,7 +14,7 @@
     },
     {
       "backup": "cplusplusloader/build/validation/gpu-dma-integration/next-actionplan.md",
-      "sha256": "f06b4646383a25d11a22c86de72c93b098dcbf3dde496794e9c0559afa9b67ba",
+      "sha256": "eb4c614d0725d5166baddc5324ef7dcb265ac572d6886fff16c2f07a0faebb8c",
       "source": "/home/ryan/Repos/win/cplusplusloader/build/validation/gpu-dma-integration/next-actionplan.md"
     },
     {
@@ -39,7 +39,7 @@
     },
     {
       "backup": "cplusplusloader/platform/gpu-dma/storage-layout.json",
-      "sha256": "e2aa5474f57ea588cf84ed0c147048223e7399e529d4f3df7527ef97df625bff",
+      "sha256": "ccae3d80b09cc2abcf2b1b53331b9701086af43e143aaff0348f4517855731b1",
       "source": "/home/ryan/Repos/win/cplusplusloader/platform/gpu-dma/storage-layout.json"
     },
     {
@@ -84,7 +84,7 @@
     },
     {
       "backup": "platform/SESSION-RESUME.md",
-      "sha256": "7eddcefb19669a4ab9e08f0c877658b63f76a81362ebadec75555a5c1d007d0f",
+      "sha256": "2c2e186fad03c207a7c3f9052365ce1b8a3b825065ddd2b663bb5f033aad7603",
       "source": "/optimize-drivers/state/SESSION-RESUME.md"
     },
     {
@@ -181,5 +181,6 @@
   ],
   "optimize_drivers_backup_ref": "refs/heads/backup/optimize-drivers-20261214",
   "purpose": "Off-machine source/plan/partition recovery checkpoint before authorized storage cleanup; not a full personal-data backup",
+  "updated_utc": "2026-12-14T01:13:36.339071+00:00",
   "validation": "Pending; this is a recovery checkpoint, not a passing application release"
 }
