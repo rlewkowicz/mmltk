@@ -51,24 +51,26 @@ available. New compiler output and migration must carry integrity information
 that the GPU can check without downloading the payload.
 
 The implementation will qualify a real ext4 or XFS data filesystem first.
-All four current NVMe devices belong to the live Btrfs pool; a separate dataset
-target has not been provisioned. `/boot`, an overlay path or an ext4 loop image
-on Btrfs is not that target. Reclaiming capacity needs an exact backed-up
-evacuation/layout plan. A new directory or disabling compression does not add
-the missing filesystem DMA integration.
+The four NVMe drives retain the live Btrfs pool in separate existing partitions;
+the reclaimed tails are reserved for independent ext4 dataset volumes. Check
+the profile's explicit provisioning status and UUIDs before use. `/boot`, an
+overlay path or an ext4 loop image on Btrfs is not that target. A new directory
+or disabling compression does not add the missing filesystem DMA integration.
 
 The initial [storage profile](../platform/gpu-dma/storage-layout.json) targets
-four 512-GiB physical data partitions, leaving room for a **2 TB decimal**
-compiled payload plus filesystem overhead. Its provisioning status is explicit.
+four physical data partitions totaling **1.980 TB decimal before filesystem
+overhead**, preserving the user's completed 470.03125-GiB Btrfs members.
+The requested **2 TB decimal payload does not fit this layout**; the profile
+retains the requested budget separately from measured usable capacity.
 The compiler will distribute raw tensor shards across verified target mounts
 and publish one object manifest; budgets and shard counts remain configurable.
 Resizing is a separate host operation and will never run during compilation.
 Missing mounts must fail instead of filling the root filesystem.
 
 Capacity admission includes temporary output, tensor padding, indexes and
-integrity data on each target. These volumes hold one full 2-TB payload with
-overhead; they cannot also hold another complete 2-TB replacement. Rebuilding
-must either use additional space or a smaller object budget. The compiler must
+integrity data on each target. A smaller object must fit both the total and
+each individual shard's available capacity. Rebuilding requires space for the
+old and replacement output until publication. The compiler must
 refuse an unsafe replacement without deleting the existing object or source
 `dataset`.
 
