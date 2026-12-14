@@ -44,16 +44,27 @@ need computation; changing a pointer does not perform them. Safe in-place
 conversion is preferred where possible; otherwise reusable GPU output keeps
 the payload on the device.
 
-A new aligned `.bin` version is permitted if it simplifies direct reads.
-Migration must preserve tensor values and dataset metadata, verify the new
-copy, publish it atomically and keep the original. Format-12 reading stays
-available. New compiler output and migration must carry integrity information
-that the GPU can check without downloading the payload.
+A new aligned tensor format is required by the queued plan, provisionally
+version 13. It stores uncompressed pixels in the augmentation/input pipeline's
+native tensor layout, plus GPU-ready numeric target slabs. A small versioned
+header/section directory and checked sample index preserve all current metadata
+semantics and allow direct seeks for Explore, individual samples and batches.
+Offsets are object-relative, so the same layout can live in a regular file or
+an explicitly dedicated raw partition region. Alignment padding is separate
+from useful tensor bytes. The normative byte format will be implemented and
+documented before it is advertised as available.
+
+Compilation will expose split count, per-drive destinations and a byte budget.
+The default is four shards balanced by tensor bytes, with one object manifest
+preserving train/validation/test membership. Migration verifies the new output
+and durable publication before changing references; originals and format-12
+reading remain available. GPU integrity checks return compact results without
+downloading the tensor payload.
 
 The implementation will qualify a real ext4 or XFS data filesystem first.
 The four NVMe drives retain the live Btrfs pool in separate existing partitions;
-the reclaimed tails are reserved for independent ext4 dataset volumes. Check
-the profile's explicit provisioning status and UUIDs before use. `/boot`, an
+their four ext4 data volumes are now mounted and verified, with **1.975 TB
+decimal available** at provisioning. Check the profile's UUIDs before use. `/boot`, an
 overlay path or an ext4 loop image on Btrfs is not that target. A new directory
 or disabling compression does not add the missing filesystem DMA integration.
 
@@ -66,6 +77,12 @@ The compiler will distribute raw tensor shards across verified target mounts
 and publish one object manifest; budgets and shard counts remain configurable.
 Resizing is a separate host operation and will never run during compilation.
 Missing mounts must fail instead of filling the root filesystem.
+
+Literal raw-region access is a separate planned backend. Its host admission
+must establish exclusive ownership of a dedicated target before the compiler
+can write bounded object extents. Selecting DMA or a split count never converts
+the existing ext4 volumes or grants access to a whole system disk. The new
+format supports raw storage; current raw-volume admission remains disabled.
 
 Capacity admission includes temporary output, tensor padding, indexes and
 integrity data on each target. A smaller object must fit both the total and
@@ -96,20 +113,39 @@ Every implementation phase reviews copies, memory traffic, CPU work, buffer
 lifetimes and overlap against the current fast loaders and training lanes.
 Use long-lived registered arenas and bounded high-water scratch; warmed
 compatible work should not allocate, register or resize buffers repeatedly.
-Remove duplicate staging, while retaining the smallest measured buffer pool
-that lets transfers and consumers overlap safely. In-place conversion is a
-choice to benchmark, not an automatic improvement over fused or reusable
-out-of-place GPU work.
+The first phase reviews using **one physical payload buffer** from disk/USB DMA
+through CUDA and Vulkan/Firefox sampling. It must prove compatible allocation
+handles/layouts, visibility and final-reader retirement. Several frame slots
+inside one arena still count as several buffers. A strict single-payload mode
+cannot silently allocate another slot. When overlap, held consumers or format
+conversion requires more storage, report the exact reason and use the minimum
+measured persistent depth. In-place work requires exclusive writable custody
+and a measured benefit.
+
+Current graphics interop accepts RGBA8, while compiled tensors are planar
+float32. The review must qualify a compatible image view or direct typed-buffer
+sampling before sharing the physical DMA destination with Firefox. Handle
+types, GPU identity and synchronization must match the actual exporter/importer;
+an opaque FD cannot simply be treated as a DMA-BUF. See the version-matched
+[CUDA 13.4 interop guide](https://docs.nvidia.com/cuda/archive/13.4.3/cuda-programming-guide/04-special-topics/graphics-interop.html)
+and [Khronos external-memory guide](https://docs.vulkan.org/guide/latest/extensions/external.html),
+reviewed December 14, 2026. Mandatory compositor presentation surfaces and
+model workspace remain accounted separately; sharing the input payload does
+not prove a single allocation for the entire desktop or neural network.
 
 Format 12 stores pixel tensors and packed annotation records. The current
 target builder packs numeric fields into reusable tensor storage. Direct-mode
-work includes compiling GPU-consumable label/target slabs or decoding them on
-the GPU, with the same boxes, classes, masks, keypoints and augmentation math.
+work includes compiling GPU-consumable numeric target slabs, with the same
+boxes, classes, sparse masks, keypoints and augmentation math.
 Small catalog/control metadata may remain on the CPU; payload copies and
 control work must be reported separately.
 
-The goal is the maximum sustained **useful** bandwidth on the actual path,
-followed by improved training steps/second and capture latency. Measure each
+The disk target is approximately **1.5 GB/s of useful tensors per drive**, or
+**6 GB/s with four drives concurrently**, measured when DMA completes into
+VRAM. This is an acceptance target, not a measured result. Padding, cached host
+uploads and sums of isolated peak rates do not satisfy it. A hardware-limited
+shortfall remains explicit. Also measure training steps/second and capture
+latency. Measure each
 drive and GPU, concurrent paths, CPU cost, warm allocation/registration counts,
 peak memory, drops and latency tails. Keep the same global batch and optimizer
 semantics when comparing DDP topologies. An isolated I/O result does not prove
@@ -168,8 +204,9 @@ through `./mmltk` before publishing DMA command examples:
 2. Build the pinned kernel/exporter/importers and coherent container payload.
    Install alongside stock with persistent logs and desktop recovery. Keep
    privileged host setup separate from ordinary GUI execution.
-3. Provision the qualified data target, then prepare or migrate `.bin` files
-   by verified copy. Do not overwrite original datasets during preparation.
+3. Verify the completed target mounts, then compile/migrate the new tensor
+   format with the chosen split count and destinations. Raw targets need
+   separate explicit host admission. Preserve original datasets.
 4. Select a one-shot diagnostic boot when needed; check desktop/resume and
    module readbacks. Unsafe completion leaves stock selected and stops DMA.
 5. Run strict real-file and full-frame capture acceptance, followed by every

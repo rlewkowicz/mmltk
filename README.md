@@ -51,13 +51,15 @@ generated bindings, and reusable state.
 
 Direct disk-to-GPU `.bin` loading and capture-card-to-GPU DMA are queued after
 the current validation. The integration keeps existing loading and capture
-modes, permits an aligned `.bin` format and a separate ext4/XFS data location,
-and will prefer verified DMA wherever it is usable. Platform probes have
+modes and requires a new seekable, aligned format of uncompressed tensors,
+with configurable compile splitting across drives. It will prefer verified
+DMA wherever usable, targeting about **1.5 GB/s per drive**. Platform probes have
 passed; application integration remains pending. See
 [DMA installation, storage requirements, and gotchas](docs/gpu-dma.md).
-The performance target is sustained useful disk/capture bandwidth with fewer
-copies, persistent buffers and qualified four-worker DDP across two GPUs,
-while retaining the current fast paths and lane behavior.
+The first phase reviews sharing one physical DMA payload buffer through CUDA
+and Vulkan/Firefox wherever feasible. Every required extra buffer must have a
+measured ownership or throughput reason. Persistent storage, existing fast
+paths and qualified four-worker DDP across two GPUs remain part of the plan.
 
 Open **Live** and choose the GPU for capture and inference. For your screen,
 click **Start Live** and choose a monitor in the desktop prompt. Select a
