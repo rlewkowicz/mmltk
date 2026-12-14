@@ -1052,10 +1052,11 @@ impl State {
                 let Some(_) = model.annotation.snapshot.as_ref() else {
                     return Task::none();
                 };
-                if !probes
-                    .annotation_observation()
-                    .frame_ready
-                    .is_some_and(|sampleable| sampleable.source_revision == offered.frame.revision)
+                let Some(sampleable) = probes.annotation_observation().frame_ready else {
+                    return Task::none();
+                };
+                if sampleable.source_revision != offered.frame.revision
+                    || !crate::presentation_surface::annotation_draw_matches(&offered.frame, None)
                 {
                     return Task::none();
                 }
@@ -1067,9 +1068,33 @@ impl State {
                 self.annotation_arm(widgets, driver, probes, ANNOTATION_SURFACE)
             }
             Phase::AwaitPointer(_) | Phase::CopyProductWait => {
-                let Some(offered) = crate::presentation_surface::metadata::offered::<
+                let offered = crate::presentation_surface::metadata::offered::<
                     crate::generated::AnnotationImageMetadata,
-                >() else {
+                >();
+                reporting::emit(|sink| {
+                    sink.record(
+                        "integration.annotation_admission",
+                        ANNOTATION_SURFACE,
+                        if offered.is_some() {
+                            "offered"
+                        } else {
+                            "missing-offer"
+                        },
+                        model
+                            .annotation
+                            .snapshot
+                            .as_ref()
+                            .map_or([0.0; 4], |snapshot| {
+                                [
+                                    u8::from(model.annotation_edit_available()).into(),
+                                    snapshot.ui.documentrevision as f64,
+                                    snapshot.ui.scene.objects.len() as f64,
+                                    u8::from(snapshot.ui.canundo).into(),
+                                ]
+                            }),
+                    )
+                });
+                let Some(offered) = offered else {
                     return Task::none();
                 };
                 let revision = if let Phase::AwaitPointer(revision) = driver.phase {

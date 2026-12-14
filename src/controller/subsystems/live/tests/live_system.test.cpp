@@ -591,7 +591,7 @@ void exercise_live_selection(SelectionCase selection_case) {
   bool configured_{};
  };
  std::uint64_t ready_event{};
- bool ready_before_frame{};
+ bool ready_model_installed{};
  std::mutex observation_mutex;
  std::thread::id capture_worker;
  struct CaptureChange {
@@ -723,7 +723,8 @@ void exercise_live_selection(SelectionCase selection_case) {
    const auto record_first = [&](const LiveOutputObservation& frame) {
     if (frame.completed_frames == 2 && !first_delivery.revision) {
      first_delivery = frame;
-     ready_before_frame = ready_event != 0;
+     const auto delivery_model = live.snapshot().admitted_model;
+     ready_model_installed = delivery_model && delivery_model->generation == 4;
     }
    };
    if (const auto* change = std::get_if<LiveChanged>(&event)) {
@@ -841,7 +842,7 @@ void exercise_live_selection(SelectionCase selection_case) {
  }));
  {
   std::lock_guard lock(observation_mutex);
-  CHECK(ready_before_frame);
+  CHECK(ready_model_installed);
   CHECK(ready_event < first_delivery.revision);
   CHECK(first_delivery.frame == retained.frame);
   CHECK(first_delivery.performance == retained.performance);

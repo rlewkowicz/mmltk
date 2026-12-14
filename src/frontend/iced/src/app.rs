@@ -1049,7 +1049,7 @@ mod tests {
             protocol.workspace.select(FeatureId::Export);
             drop(protocol.on_transport(event));
             assert!(protocol.connection.is_none());
-            assert_eq!(protocol.workspace.active(), FeatureId::Train);
+            assert_eq!(protocol.workspace.active(), FeatureId::Export);
             assert_eq!(
                 protocol.model.connection,
                 crate::view_model::ConnectionState::Reconnecting
@@ -1239,7 +1239,7 @@ mod tests {
         drop(send.dispatch_explore_viewport());
         assert!(send.connection.is_none());
         assert!(send.workspace.explore_dispatchable_viewport().is_none());
-        assert_eq!(send.workspace.active(), FeatureId::Train);
+        assert_eq!(send.workspace.active(), FeatureId::Explore);
 
         let (mut writable, task) = boot();
         drop(task);
@@ -1258,7 +1258,7 @@ mod tests {
             Err(crate::transport_connection::OutboundSendError::Closed),
         ));
         assert!(writable.settings.draft().is_none());
-        assert_eq!(writable.workspace.active(), FeatureId::Train);
+        assert_eq!(writable.workspace.active(), FeatureId::Explore);
         assert_eq!(
             writable.model.connection,
             crate::view_model::ConnectionState::Reconnecting
@@ -1855,6 +1855,36 @@ mod tests {
                     assert_eq!(app.model.pending_count(), 1);
                     assert_eq!(app.settings.state().queued_len(), 0);
                     assert!(!app.settings.state().update_in_flight());
+                    for value in [31, 314] {
+                        assert!(app.model.explore_filter_edit_available());
+                        drop(app.on_workspace(crate::view::router::Message::Explore(
+                            crate::view::explore::Message::Dataset(
+                                crate::view::explore::dataset::Message::MinimumInstancesChanged(
+                                    value,
+                                ),
+                            ),
+                        )));
+                    }
+                    assert_eq!(app.model.pending_count(), 1);
+                    assert_eq!(
+                        app.model
+                            .explore
+                            .desired_filter
+                            .as_ref()
+                            .unwrap()
+                            .filter
+                            .minimuminstances,
+                        314
+                    );
+                    assert!(app.model.native_settings_unsettled());
+                    assert!(!app.model.explore_mutation_available());
+                    assert!(app.model.notices.is_empty());
+                    let settings = app
+                        .model
+                        .begin_intent(ApplicationIntentEndpoint::SettingsUpdate)
+                        .unwrap();
+                    assert!(!app.model.explore_filter_edit_available());
+                    app.model.abandon_intent(settings);
                 }
                 3 => {
                     app.select_presentation(

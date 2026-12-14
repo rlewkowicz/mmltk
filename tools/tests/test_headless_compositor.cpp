@@ -422,7 +422,7 @@ export int mmltk_tool_test_headless_compositor(int argc, char** argv) {
     std::cerr << "FAIL " << test.name << ": " << error.what() << '\n';
    }
   }
-  require(selected != 0, "unknown test name");
+  if (selected == 0) return 2;
   std::cout << selected - failed << '/' << selected << " cases passed\n";
   return failed == 0 ? 0 : 1;
  } catch (const std::exception& error) {

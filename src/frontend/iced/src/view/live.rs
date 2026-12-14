@@ -909,6 +909,13 @@ impl Component {
                 .and_then(LiveDraw::native)
                 .map(|image| image.capture.spatial_binding())
         };
+        let repaint = model.live_processing_repaint(
+            paired
+                .as_ref()
+                .and_then(|(_, content)| content.live_metadata())
+                .map(AsRef::as_ref),
+        ) || (surface.is_some_and(|surface| surface.frame.is_some())
+            && model.viewer_upscale_busy());
         let workspace: Element<'_, Message> = if picker_workspace {
             let image = presentation_surface::labels::view(
                 presentation_surface::Program {
@@ -923,7 +930,7 @@ impl Component {
                     control_id: crop_editor::PREVIEW_ID,
                 },
                 presentation_surface::labels::Source::Hidden,
-                paired.is_some(),
+                repaint,
             );
             let content = match picker {
                 Some((surface, capture, editor)) => iced::widget::stack![
@@ -950,13 +957,6 @@ impl Component {
             let mut gesture_source = None;
             let stroke_binding = self.regions.stroke_binding();
             let panel = self.panel;
-            let repaint = model.live_processing_repaint(
-                paired
-                    .as_ref()
-                    .and_then(|(_, content)| content.live_metadata())
-                    .map(AsRef::as_ref),
-            ) || (surface.is_some_and(|surface| surface.frame.is_some())
-                && model.viewer_upscale_busy());
             let labels = paired.map_or(
                 presentation_surface::labels::Source::Hidden,
                 |(_, objects)| {
@@ -4913,7 +4913,7 @@ mod tests {
             component.sync(&model);
             tree.assert_workspace(
                 component.view(&model, &settings, Some(preview), 1280.0),
-                false,
+                true,
             );
         }
         drop(preview_read);

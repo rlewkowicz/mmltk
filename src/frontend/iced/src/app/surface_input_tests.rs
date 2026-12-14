@@ -2274,10 +2274,21 @@ fn keyboard_assist_preview_waits_for_explicit_apply_or_discard() {
 fn annotation_source_and_output_actions_activate_by_keyboard() {
     use crate::generated::{ExploreMode, constraint_workflowsannotateoutputdir};
     use crate::view::{annotation, router};
+    crate::presentation_surface::reset_test_releases();
     let (mut app, mut shell, _) = fixture(FeatureId::Annotate);
     let explore = app.model.explore.snapshot.as_mut().unwrap();
     explore.mode = ExploreMode::Detail;
     explore.selectedimage = Some(0);
+    explore.dataset.identity = 1;
+    let image = crate::generated::ExploreImageMetadata::fixture(
+        explore,
+        crate::view_model::test_support::visual_frame(
+            crate::generated::PresentationSourceKind::Explore,
+            1,
+        ),
+    );
+    let offered = crate::view_model::test_support::offer_explore(&image, 1);
+    app.model.observe_explore_action(offered.frame.unwrap());
 
     let snapshot = app.model.annotation.snapshot.as_mut().unwrap();
     snapshot.ready = true;
@@ -2607,6 +2618,7 @@ pub(super) fn annotation_pointer(app: &mut App, pressed: bool) {
 fn unavailable_and_non_pointer_workspace_gestures_remain_local() {
     use crate::view_model::ApplicationIntentEndpoint;
     for configuration in 0..5 {
+        crate::presentation_surface::reset_test_releases();
         let (mut app, mut shell, _records) = fixture(FeatureId::Annotate);
         if configuration == 0 {
             app.model = ApplicationModel::default();

@@ -49,6 +49,13 @@ packages the CLI, browser host, Firefox runtime, and Iced WebAssembly interface.
 See [build and cache details](docs/build.md) for prerequisites, tool ownership,
 generated bindings, and reusable state.
 
+Direct disk-to-GPU `.bin` loading and capture-card-to-GPU DMA are queued after
+the current validation. The integration keeps existing loading and capture
+modes, permits an aligned `.bin` format and a separate ext4/XFS data location,
+and will prefer verified DMA wherever it is usable. Platform probes have
+passed; application integration remains pending. See
+[DMA installation, storage requirements, and gotchas](docs/gpu-dma.md).
+
 Open **Live** and choose the GPU for capture and inference. For your screen,
 click **Start Live** and choose a monitor in the desktop prompt. Select a
 numbered crop below the preview, drag or resize it, then click **Apply and save**.

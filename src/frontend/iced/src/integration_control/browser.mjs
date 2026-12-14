@@ -138,22 +138,33 @@ function observeWithheldSources(expected, collectCopies) {
     held = undefined;
     if (!prior) return;
     replaying = true;
-    try {
-      for (const call of prior.calls) {
-        try { call(); } catch (e) { error(e); }
-      }
-    } finally { replaying = false; }
+    const incoming = [];
+    for (const entry of prior.calls) {
+      if (entry.incoming) incoming.push(entry.call);
+      else { try { entry.call(); } catch (e) { error(e); } }
+    }
+    // Writes retain their original FIFO order. Deliver received records one at
+    // a time so the Wasm receiver can drain between callbacks, as it can between
+    // ordinary WebSocket events. Finish/reset may restore the hooks immediately;
+    // this microtask chain owns the remaining callbacks until delivery completes.
+    let next = 0;
+    function receive() {
+      if (next === incoming.length) { replaying = false; return; }
+      try { incoming[next++](); } catch (e) { error(e); }
+      queueMicrotask(receive);
+    }
+    queueMicrotask(receive);
   }
   function releaseAfterSubmission() {
     const recorded = held;
     queueMicrotask(() => { if (held === recorded) release(); });
   }
-  function queue(call, bytes) {
+  function queue(call, bytes, incoming = false) {
     if (held.calls.length >= 512 || (held.bytes += bytes) > 16 * 1024 * 1024) {
       overflow = true;
       release();
       call();
-    } else held.calls.push(call);
+    } else held.calls.push({call, incoming});
   }
   function attach(socket) {
     if (!(socket instanceof WebSocket) || socket === current || socket.readyState !== WebSocket.OPEN || typeof socket.onmessage !== 'function') return;
@@ -165,7 +176,7 @@ function observeWithheldSources(expected, collectCopies) {
     const receive = socket.onmessage;
     const wrapped = function(event) {
       if (held?.socket === this) {
-        queue(() => Reflect.apply(receive, this, [event]), event.data.byteLength);
+        queue(() => Reflect.apply(receive, this, [event]), event.data.byteLength, true);
         return;
       }
       return Reflect.apply(receive, this, [event]);
@@ -232,6 +243,12 @@ function observeWithheldSources(expected, collectCopies) {
       Object.defineProperty(WebSocket.prototype, 'send', {...send, value: function(...args) {
         attach(this);
         if (held?.socket === this && !withdrawal) {
+          // WebSocket normally copies synchronously; a delayed call must own
+          // bytes independently of the caller's reused or grown Wasm memory.
+          const payload = args[0];
+          args[0] = ArrayBuffer.isView(payload)
+            ? new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength).slice()
+            : payload instanceof ArrayBuffer ? payload.slice(0) : payload;
           queue(() => Reflect.apply(send.value, this, args), args[0].byteLength);
           return;
         }

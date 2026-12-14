@@ -420,10 +420,10 @@ export std::optional<std::string_view> compare_screen_window(acceptance::wayland
  const bool dma = fixture.at("screen_source").at("transport") == "dma-buf";
  const auto selected = dma ? "screen_dma_d2d" : "screen_shm_h2d";
  if (required.advancing_product()) {
-  for (const auto* row : {&baseline, &candidate}) {
+  for (const auto& [row, candidate_role] : {std::pair{&baseline, false}, std::pair{&candidate, true}}) {
    const auto& native = row->at("native");
-   if (row == &baseline && native.is_null()) continue;  // The historical package may predate native sampling.
-   if (row == &candidate && stage == acceptance::wayland::WorkloadStage::Analysis && !native.is_object()) throw ToolError("no candidate observation in the active window", 1);
+   if (!candidate_role && native.is_null()) continue;  // The historical package may predate native sampling.
+   if (candidate_role && stage == acceptance::wayland::WorkloadStage::Analysis && !native.is_object()) throw ToolError("no candidate observation in the active window", 1);
    observed(native.is_object(), "active screen transfer has no native copy observation");
    const auto& copies = native.at("copies");
    const auto& used = copies.at(selected);

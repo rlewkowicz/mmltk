@@ -5081,10 +5081,12 @@ TEST_CASE("workflow GPU evidence requires ordered cards and selected native runs
    audit.workflow_gpu_layout[{stage, name + ".card.output"}] = {100, 100, 200, 70};
    audit.workflow_gpu_layout[{stage, name + ".card.gpu"}] = {100, 180, 200, 120};
    if (name != "export") {
-    double y = 190;
+    std::size_t index = 0;
+    const std::size_t columns = stage == "narrow" ? 1U : 2U;
     for (const auto* precision : {"fp32", "fp16", "bf16"}) {
-     audit.workflow_gpu_layout[{stage, name + ".precision." + precision}] = {112, y, 176, 24};
-     y += 30;
+     audit.workflow_gpu_layout[{stage, name + ".precision." + precision}] = {112.0 + 92.0 * static_cast<double>(index % columns), 190.0 + 30.0 * static_cast<double>(index / columns),
+      columns == 1U ? 176.0 : 84.0, 24};
+     ++index;
      audit.consume({{"event", "integration.workflow_precision_focus"}, {"control", name + ".precision." + precision}, {"a", 1U}});
      audit.consume({{"event", "integration.workflow_keyboard"}, {"control", name + ".precision." + precision}, {"detail", "Enter"}});
      audit.consume({{"event", "integration.workflow_precision_selected"}, {"control", name}, {"detail", precision}, {"a", 3U}, {"b", 1U}});

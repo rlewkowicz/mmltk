@@ -927,14 +927,14 @@ void comparison_evidence() {
  const auto compare_pair = [&](const auto& pair) { return rt::compare_usb_treatment(pair, usb_route, images, validations, reference); };
  for (int pair = 1; pair <= 5; ++pair) require(compare_pair(runs(pair)), "five stable same-image pairs with new PIDs, TIDs and IRQ counts", __LINE__);
  require(reference.at("candidate").at("fixture").at("clock_policy").at("camera").at("cuda_registered") == false, "observed staged request storage retained", __LINE__);
- const auto rejected = [&](int status, const auto& operation, std::string_view reason = {}) {
+ const auto rejected = [&](int status, const auto& operation, std::string_view reason = {}, const std::source_location location = std::source_location::current()) {
   try {
    operation();
   } catch (const tools::ToolError& error) {
-   require(error.status == status && (reason.empty() || reason == error.what()), error.what(), __LINE__);
+   require(error.status == status && (reason.empty() || reason == error.what()), error.what(), location.line());
    return;
   }
-  require(false, "expected comparison rejection", __LINE__);
+  require(false, "expected comparison rejection", location.line());
  };
  for (const unsigned count : {1U, 3U}) {
   const json extent = {1920, 1080};
@@ -976,7 +976,7 @@ void comparison_evidence() {
   const auto admit = [&](const json& source, bool candidate) { return rt::selection_treatment(source, fixture, browser(candidate), count, candidate); };
   require(admit(stable, false) == admit(bounded, true), "matching ordered treatments across independent process and source-buffer identities", __LINE__);
   rejected(2, [&] { admit(json::object(), true); });
-  rejected(2, [&] { admit(stable, true); });
+  rejected(2, [&] { rt::selection_treatment(stable, fixture, browser(false), count, true); });
   for (auto field :
    {"operation", "provider", "input_scalar", "score_scalar", "precision", "input_resolution", "scores", "selected", "ordered", "key_bytes", "eager_key_bytes", "captured_key_bytes", "masks",
     "keypoints", "proposals", "admitted_masks", "admitted_keypoints", "measure_detector", "provider_generation", "artifact_sha256", "descriptor_sha256", "companion_sha256"}) {

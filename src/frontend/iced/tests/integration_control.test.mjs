@@ -91,8 +91,7 @@ function canvasFixture(t, diagnostics = false, driver = true) {
       else delete globalThis[name];
     }
   });
-  const drain = queue => {
-    let remaining = 32;
+  const drain = (queue, remaining = 32) => {
     while (queue.length) {
       assert.ok(remaining-- > 0, 'bounded asynchronous handoff');
       queue.shift()();
@@ -100,7 +99,7 @@ function canvasFixture(t, diagnostics = false, driver = true) {
   };
   return {install, canvas, css, sampling, allocations, events, keys, reports, lines, frames, microtasks,
     input: (type, fields = {}) => listeners.get(type)?.({type, ...fields}),
-    flushMicrotasks: () => drain(microtasks), flushFrames: () => drain(frames)};
+    flushMicrotasks: limit => drain(microtasks, limit), flushFrames: () => drain(frames)};
 }
 
 function assertQuiet(fixture) {
@@ -141,14 +140,28 @@ for (const end of ['finish', 'reset', 'setup failure']) {
     } else {
       assert.equal(call('start', sources, end === 'finish'), true);
       const project = new Socket('mmltk?session=fixture'), foreign = new Socket('other');
-      const receive = event => messages.push(event.data[0]);
+      let ingress = 0, maximumIngress = 0;
+      const receive = event => {
+        maximumIngress = Math.max(maximumIngress, ++ingress);
+        queueMicrotask(() => { --ingress; });
+        messages.push(event.data[0]);
+      };
       project.onmessage = foreign.onmessage = receive;
       project.send(Uint8Array.of(1));
-      project.send(Uint8Array.of(2));
+      const memory = new WebAssembly.Memory({initial: 1});
+      const pending = new Uint8Array(memory.buffer, 16, 1);
+      pending[0] = 2;
+      project.send(pending);
+      memory.grow(1);
+      assert.equal(pending.byteLength, 0);
       foreign.send(Uint8Array.of(3));
       assert.deepEqual(writes, [1, 3]);
       const event = Object.assign(new Incoming(), {currentTarget: project, payload: Uint8Array.of(4)});
       project.onmessage(event);
+      const incoming = Array.from({length: 70}, (_, index) => index + 5);
+      for (const value of incoming) {
+        project.onmessage(Object.assign(new Incoming(), {currentTarget: project, payload: Uint8Array.of(value)}));
+      }
       assert.deepEqual(messages, []);
       assert.deepEqual(call('read'), {completed: 0, holding: true, overflow: false});
       if (end === 'finish') {
@@ -168,7 +181,7 @@ for (const end of ['finish', 'reset', 'setup failure']) {
         assert.equal(call('read').completed, 0);
         submit(frame);
         assert.deepEqual(messages, []);
-        f.flushMicrotasks();
+        f.flushMicrotasks(300);
         assert.deepEqual(call('read'), {completed: 1, holding: false, overflow: false});
         browser.mmltkIntegrationExpectExploreWithdrawal();
         const priorArena = '00000000000000000000000000000001';
@@ -198,7 +211,7 @@ for (const end of ['finish', 'reset', 'setup failure']) {
         assert.equal(result.withdrawal.fd.through, '3');
         assert.equal(result.withdrawal.fd.arena, route);
         assert.equal(result.withdrawal.retirement.arena, priorArena);
-        assert.equal(result.frames[0].blocked_records, 2);
+        assert.equal(result.frames[0].blocked_records, 72);
         assert.equal(call('start', '[]', true), true);
         assert.equal(Socket.prototype.send, send);
         assert.equal(Object.getOwnPropertyDescriptor(Incoming.prototype, 'data').get, get);
@@ -212,10 +225,13 @@ for (const end of ['finish', 'reset', 'setup failure']) {
         assert.equal(submitted[0].pass_records[0].image_draws, 2);
       } else {
         browser.mmltkIntegrationResetScenario();
+        f.flushMicrotasks(300);
         assert.equal(call('read'), false);
       }
       assert.deepEqual(writes, [1, 3, 2]);
-      assert.deepEqual(messages, [4]);
+      assert.deepEqual(messages, [4, ...incoming]);
+      assert.equal(maximumIngress, 1, 'held callbacks retain asynchronous receiver progress');
+      assert.equal(ingress, 0);
       assert.equal(project.onmessage, receive);
       assert.equal(foreign.onmessage, receive);
     }

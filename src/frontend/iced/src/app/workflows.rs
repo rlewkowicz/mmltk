@@ -1888,6 +1888,7 @@ mod tests {
                 .record
             );
             assert!(app.model.live_stop_available());
+            next_intent(&mut capture, ApplicationIntentEndpoint::PresentationSelect);
             drop(app.on_workspace(handled(crate::view::live::Message::StopRequested)));
             next_intent(&mut capture, ApplicationIntentEndpoint::LiveStop);
             app.rebase_page(FeatureId::Train);
@@ -2714,7 +2715,7 @@ mod tests {
 
         drop(app.on_transport(TransportEvent::Disconnected("peer replaced".into())));
         assert_eq!(app.model.pending_intent(old.correlation), None);
-        assert!(!crate::presentation_surface::matches_drawn_preview(
+        assert!(crate::presentation_surface::matches_drawn_preview(
             first_surface,
             &preview
         ));

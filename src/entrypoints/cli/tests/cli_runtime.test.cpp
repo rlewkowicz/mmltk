@@ -128,6 +128,7 @@ fs::path write_fake_docker_script(const fs::path& root) {
            "    ;;\n"
            "run)\n"
            "    printf '%s\\n' \"$@\" > \"${state_dir}/run_args.txt\"\n"
+           "    printf 'fake-container-id\\n'\n"
            "    exit 0\n"
            "    ;;\n"
            "exec)\n"

@@ -61,7 +61,11 @@ auto require_submitted_release(presentation::WorkspaceSurfaceImportChannel& chan
  return release;
 }
 PresentationSnapshot await_completed_presentation(PresentationSystem& presentation, EventGate& events, std::uint64_t revision) {
- REQUIRE(events.Wait([&] { return presentation.snapshot().completed.revision == revision; }));
+ const auto selected = presentation.snapshot().selected;
+ REQUIRE(events.Wait([&] {
+  const auto completed = presentation.snapshot().completed;
+  return completed.source == selected && completed.revision == revision;
+ }));
  return presentation.snapshot();
 }
 PresentationSnapshot select_completed_presentation(TestPresentation& test, PresentationSourceIdentity source, std::uint64_t revision) {
@@ -141,8 +145,9 @@ TEST_CASE("Workspace layout rejects delayed undersized capacity") {
 }
 class PresentationSourceFixture final {
 public:
- explicit PresentationSourceFixture(const std::size_t buffers = 1U, PresentationSourceKind kind = PresentationSourceKind::Explore, VisualFrame input = {})
-     : backend_(std::make_shared<FakeImageBackend>()),
+ explicit PresentationSourceFixture(const std::size_t buffers = 1U, PresentationSourceKind kind = PresentationSourceKind::Explore, VisualFrame input = {},
+  std::shared_ptr<FakeImageBackend> backend = std::make_shared<FakeImageBackend>())
+     : backend_(std::move(backend)),
        revisions_(std::make_shared<mmltk::frameworks::gpu::ImageProductRevisionSequence>()),
        source_(std::make_unique<mmltk::frameworks::gpu::SystemImageRuntime>(
         mmltk::frameworks::gpu::SystemImageRuntimeConfig{.device = 0, .backend = backend_, .output_buffer_count = buffers, .product_revisions = revisions_})),
@@ -1299,7 +1304,7 @@ TEST_CASE("Presentation republishes an unchanged completed product after scoped 
 TEST_CASE("An authoritative source withdrawal clears the retained view while its control peer is absent") {
  PresentationSourceFixture source;
  const auto original = source.sources().front().observe().frame;
- PresentationSourceFixture derived{1U, PresentationSourceKind::Upscale, original};
+ PresentationSourceFixture derived{1U, PresentationSourceKind::Upscale, original, source.backend()};
  const bool derived_view = GENERATE(false, true);
  const bool coalesced = GENERATE(false, true);
  // CLEANUP-IGNORE: This parent/derived source inventory differs from the unrelated Explore/Validation fixture; their lifetime owner is already shared.
@@ -1342,11 +1347,11 @@ TEST_CASE("An authoritative source withdrawal clears the retained view while its
 }
 TEST_CASE("An Explore source cutoff reaches the graphics binding after an unrelated publication") {
  PresentationSourceFixture explore;
- PresentationSourceFixture other{1U, PresentationSourceKind::Validation};
+ PresentationSourceFixture other{1U, PresentationSourceKind::Validation, {}, explore.backend()};
  const std::array readers{explore.sources().front(), other.sources().front()};
  TestPresentation test{explore.backend(), readers};
  const auto old = select_completed_presentation(test, explore.identity(), 1U);
- const auto current = select_completed_presentation(test, other.identity(), 2U);
+ const auto current = select_completed_presentation(test, other.identity(), 1U);
  test.system.SetApplicationPeerConnected(false);
  explore.Close();
  explore.Reopen();
@@ -1361,8 +1366,8 @@ TEST_CASE("An Explore withdrawal scopes an in-flight derived transfer to its act
  const bool unrelated_incumbent = ordering == 2U;
  PresentationSourceFixture source;
  const auto original = source.sources().front().observe().frame;
- PresentationSourceFixture derived{1U, PresentationSourceKind::Upscale, original};
- PresentationSourceFixture other{1U, PresentationSourceKind::Validation};
+ PresentationSourceFixture derived{1U, PresentationSourceKind::Upscale, original, source.backend()};
+ PresentationSourceFixture other{1U, PresentationSourceKind::Validation, {}, source.backend()};
  const std::array readers{source.sources().front(), derived.sources().front(), other.sources().front()};
  TestPresentation test{source.backend(), readers};
  const auto prior = select_completed_presentation(test, unrelated_incumbent ? other.identity() : derived.identity(), 1U);

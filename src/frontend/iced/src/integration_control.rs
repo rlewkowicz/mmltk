@@ -663,6 +663,20 @@ pub(crate) fn report_surface_scale(
 
 pub(crate) fn report_workspace_mouse(mouse: &crate::generated::WorkspaceMouse) {
     reporting::emit(|sink| {
+        if mouse.source == crate::generated::PresentationSourceKind::Annotation {
+            sink.record(
+                "integration.annotation_mouse",
+                ANNOTATION_SURFACE,
+                &format!("epoch={}; point={:?}", mouse.documentepoch, mouse.point),
+                [
+                    mouse.kind as u8 as u64,
+                    mouse.button as u8 as u64,
+                    mouse.clickcount as u64,
+                    mouse.brushradius as u64,
+                ],
+            );
+            return;
+        }
         if mouse.source != crate::generated::PresentationSourceKind::Explore {
             return;
         }

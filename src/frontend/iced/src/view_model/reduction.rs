@@ -97,8 +97,6 @@ impl ApplicationModel {
             return None;
         };
         self.workflow.settle_start_model_reply(correlation, &result);
-        let failed_presentation =
-            context == ApplicationIntentEndpoint::PresentationSelect && result.is_err();
         match result {
             Err(error) => {
                 let current_failure = match context {
@@ -157,11 +155,7 @@ impl ApplicationModel {
             }
         }
         self.pending.remove(&correlation);
-        let refresh = self.presentation_refresh();
-        if failed_presentation {
-            self.presentation_model.clear_sent();
-        }
-        refresh
+        self.presentation_refresh()
     }
 
     pub fn reduce_event(&mut self, event: ApplicationEvent) -> Option<PresentationSourceIdentity> {

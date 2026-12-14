@@ -2387,11 +2387,35 @@ impl SurfaceRenderer {
         }
         admissions.push_back(requested);
         let Some(imported) = self.imported.as_ref() else {
+            trace_surface_request(
+                "reconstruction_unavailable",
+                Surface::empty(),
+                Surface {
+                    high: requested.0,
+                    low: requested.1,
+                    ..Surface::empty()
+                },
+                "no-imported-image",
+            );
             return;
         };
         let completed = imported.image.surface;
         let probe = ((completed.high, completed.low), requested);
         if imported.image.completed.is_none() || probe.0 == probe.1 {
+            trace_surface_request(
+                "reconstruction_unavailable",
+                completed,
+                Surface {
+                    high: requested.0,
+                    low: requested.1,
+                    ..Surface::empty()
+                },
+                if imported.image.completed.is_none() {
+                    "no-completed-image"
+                } else {
+                    "same-allocation"
+                },
+            );
             return;
         }
         // The trusted FD arena notification precedes any image metadata.

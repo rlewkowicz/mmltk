@@ -32,6 +32,7 @@
 | [Benchmark datasets](benchmark-datasets.md) | Recipe selection, mask recovery, progress, cache formats, repair, and compiler internals |
 | [Benchmark performance](benchmark-performance.md) | Current measurement methods and interpretation |
 | [GPU execution](gpu-execution.md) | Devices, evaluation readback, camera and screen ingress, [Live timing](gpu-execution.md#live-timing), and Wayland/Vulkan/CUDA handoffs |
+| [Disk and capture DMA](gpu-dma.md) | Integration status, `.bin` storage/layout, installation requirements, current transport choices, and recovery gotchas |
 
 ## Validation and operations
 

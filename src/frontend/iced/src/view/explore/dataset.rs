@@ -153,7 +153,7 @@ pub(super) fn view<'a>(
     let filter = state.presented_filter(snapshot);
     let settings_available = settings_model.draft.is_some() && model.settings_edit_available();
     let mutation_available =
-        !settings_model.has_local_edits() && model.explore_mutation_available();
+        !settings_model.has_local_edits() && model.explore_filter_edit_available();
     let dialog = custom_compiled_dialog();
     let last_compiled_index =
         snapshot.map_or(0, |value| value.dataset.slotcount.saturating_sub(1) as u64);

@@ -9,7 +9,11 @@ impl ApplicationModel {
 
     pub fn native_settings_unsettled(&self) -> bool {
         self.has_pending(ApplicationIntentEndpoint::ExploreUpdateFilter)
-            || self.has_pending(ApplicationIntentEndpoint::SettingsUpdate)
+            || self.native_settings_update_pending()
+    }
+
+    fn native_settings_update_pending(&self) -> bool {
+        self.has_pending(ApplicationIntentEndpoint::SettingsUpdate)
             || self.has_pending(ApplicationIntentEndpoint::SettingsReset)
             || self.has_pending(ApplicationIntentEndpoint::SettingsLiveProfile)
             || self.dialog_context.is_some()
@@ -634,9 +638,14 @@ impl ApplicationModel {
     }
 
     pub fn explore_mutation_available(&self) -> bool {
+        self.explore_filter_edit_available()
+            && !self.has_pending(ApplicationIntentEndpoint::ExploreUpdateFilter)
+    }
+
+    pub fn explore_filter_edit_available(&self) -> bool {
         self.connection == ConnectionState::Connected
             && !self.explore_stopping()
-            && !self.native_settings_unsettled()
+            && !self.native_settings_update_pending()
             && self
                 .explore
                 .snapshot

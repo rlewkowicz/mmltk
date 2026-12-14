@@ -378,6 +378,7 @@ fn typed_capacity_commands_reject_duplicates_and_wrong_scenario() {
 fn destructive_profile_continues_viewer_completion_into_annotation() {
     initialize_reporting(false, false);
     for window_close in [false, true] {
+        crate::presentation_surface::reset_test_releases();
         let mut driver = Controller::new(
             true,
             window_close,

@@ -214,7 +214,7 @@ impl App {
                 self.model
                     .begin_admission(ApplicationIntentEndpoint::ExploreUpdateFilter);
                 let local_edits = self.settings.has_local_edits();
-                let mutation_available = self.model.explore_mutation_available();
+                let mutation_available = self.model.explore_filter_edit_available();
                 if let Some(integration) = self.integration.as_mut() {
                     integration.observe_reporting(|reporting| {
                         reporting.observe_explore_filter_request(
@@ -568,6 +568,11 @@ impl App {
     }
 
     pub(super) fn dispatch_viewer_desired(&mut self) {
+        if self.model.connection != crate::view_model::ConnectionState::Connected
+            || self.connection.is_none()
+        {
+            return;
+        }
         if self.presentation.stop_requested {
             if self.model.has_upscale_pending() {
                 return;

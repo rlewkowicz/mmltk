@@ -1236,11 +1236,20 @@ impl State {
                 };
                 if Some(&snapshot.capture.identity) != self.camera_crop_identity.as_ref()
                     || snapshot.capture.committed != expected
-                    || offered.frame.extent.width != expected.width
-                    || offered.frame.extent.height != expected.height
                 {
                     driver
                         .fail("Camera crop edit changed the session or published the wrong region");
+                    return Task::none();
+                }
+                if offered.capture.identity != snapshot.capture.identity
+                    || offered.capture.sampled != snapshot.capture.committed
+                {
+                    return Task::none();
+                }
+                if offered.frame.extent.width != expected.width
+                    || offered.frame.extent.height != expected.height
+                {
+                    driver.fail("Camera crop image extent differs from its paired region");
                     return Task::none();
                 }
                 if index != 0 && content.analyzed() == Some(false) {

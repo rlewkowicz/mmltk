@@ -235,11 +235,15 @@ TEST_CASE("Annotation unavailable source settles ordered input and commands befo
  }
  const auto shown = annotation.ImageSnapshot(annotation.snapshot().frame);
  REQUIRE(shown);
- CHECK(shown->input_document_epoch == prior.input_document_epoch + 1U);
+ CHECK(shown->input_document_epoch == prior.input_document_epoch);
  CHECK_FALSE(std::filesystem::exists(destination));
  CHECK(render.probe->samples.load() == 0U);
  REQUIRE(retained.valid());
  retained = {};
+ REQUIRE(events.Wait([&] {
+  const auto recovered = annotation.ImageSnapshot(annotation.snapshot().frame);
+  return recovered && recovered->input_document_epoch == prior.input_document_epoch + 1U;
+ }));
  complete_annotation_box_drag(annotation, events, 1U);
  command = annotation.Save({.destination = destination.string()});
  mmltk::testsupport::await_annotation_saved(annotation, events, command.revision);

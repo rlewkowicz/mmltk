@@ -666,6 +666,27 @@ impl State {
             }
             Phase::ExploreOpen => widgets.arm(driver, EXPLORE_OPEN),
             Phase::AwaitExploreReady => {
+                reporting::emit(|sink| {
+                    let snapshot = model.explore.snapshot.as_ref();
+                    let offered = crate::presentation_surface::metadata::offered::<
+                        crate::generated::ExploreImageMetadata,
+                    >();
+                    sink.record(
+                        "integration.explore_admission",
+                        EXPLORE_GALLERY,
+                        if offered.is_some() {
+                            "offered"
+                        } else {
+                            "missing-offer"
+                        },
+                        [
+                            snapshot.is_some_and(|state| state.ready) as u64,
+                            snapshot.is_some_and(|state| state.busy) as u64,
+                            settings.has_local_edits() as u64,
+                            model.explore_viewport_available() as u64,
+                        ],
+                    );
+                });
                 let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
@@ -741,7 +762,7 @@ impl State {
                             snapshot.viewport.columns,
                             snapshot.viewport.rowcount,
                             0,
-                            snapshot.revision,
+                            explore_offer.revision,
                             explore_offer.frame.revision,
                         ));
                         COMPLETION_WITHOUT_INPUT.with(|active| active.set(false));
@@ -851,7 +872,7 @@ impl State {
                             snapshot.viewport.columns,
                             snapshot.viewport.rowcount,
                             0,
-                            snapshot.revision,
+                            explore_offer.revision,
                             explore_offer.frame.revision,
                         ));
                         driver.phase = Phase::ViewerSelect;
@@ -1070,7 +1091,7 @@ impl State {
                         EXPLORE_GALLERY,
                         "measured-revision-capacity",
                         [
-                            snapshot.revision,
+                            explore_offer.revision,
                             explore_offer.frame.revision,
                             u64::from(capacity.width),
                             u64::from(capacity.height),
@@ -1182,6 +1203,22 @@ impl State {
                 } else {
                     self.explore_integer_baseline
                 };
+                reporting::emit(|sink| {
+                    sink.record(
+                        "integration.explore_integer_settlement",
+                        &explore_integer_id(index),
+                        &format!(
+                            "index={index};step={step};baseline={}",
+                            self.explore_integer_revision
+                        ),
+                        [
+                            value,
+                            expected,
+                            snapshot.revision,
+                            u64::from(explore_integer_persisted(model, index, expected)),
+                        ],
+                    )
+                });
                 if value != expected
                     || snapshot.revision <= self.explore_integer_revision
                     || !explore_integer_persisted(model, index, expected)
@@ -1779,7 +1816,7 @@ impl State {
                     snapshot.viewport.columns,
                     snapshot.viewport.rowcount,
                     slot as u32,
-                    snapshot.revision,
+                    explore_offer.revision,
                     explore_offer.frame.revision,
                 ));
                 reporting::emit(|sink| {
@@ -1927,7 +1964,21 @@ impl State {
                     return Task::none();
                 };
                 let content = &explore_offer.frame.content;
-                let Some(viewed) = model.viewed_explore_frame() else {
+                let viewed = model.viewed_explore_frame();
+                reporting::emit(|sink| {
+                    sink.record(
+                        "integration.explore_detail_admission",
+                        explore::DETAIL_WORKSPACE_ID,
+                        &format!("round={};crop={:?}", self.original_roundtrip, drawn.crop),
+                        [
+                            viewed.as_ref().map_or(0, |frame| frame.revision),
+                            drawn_revision,
+                            model.foreground_visual().map_or(0, |kind| kind as u64),
+                            snapshot.revision,
+                        ],
+                    )
+                });
+                let Some(viewed) = viewed else {
                     return Task::none();
                 };
                 let viewed_content = &viewed.content;
@@ -2088,7 +2139,7 @@ impl State {
                     snapshot.viewport.columns,
                     snapshot.viewport.rowcount,
                     0,
-                    snapshot.revision,
+                    explore_offer.revision,
                     explore_offer.frame.revision,
                 ));
                 driver.phase = Phase::ViewerSelect;
@@ -2388,7 +2439,7 @@ impl State {
                     snapshot.viewport.columns,
                     snapshot.viewport.rowcount,
                     0,
-                    snapshot.revision,
+                    explore_offer.revision,
                     explore_offer.frame.revision,
                 ));
                 driver.phase = Phase::AtlasAwaySelect(0);
@@ -2414,7 +2465,7 @@ impl State {
                     snapshot.viewport.columns,
                     snapshot.viewport.rowcount,
                     0,
-                    snapshot.revision,
+                    explore_offer.revision,
                     explore_offer.frame.revision,
                 ));
                 driver.phase = Phase::AtlasAwaySelect(step);
@@ -2703,7 +2754,7 @@ impl State {
                     snapshot.viewport.columns,
                     snapshot.viewport.rowcount,
                     snapshot.viewport.firstrow,
-                    snapshot.revision,
+                    explore_offer.revision,
                     explore_offer.frame.revision,
                 ));
                 self.resize_previous_size = Some(size);
@@ -2804,7 +2855,7 @@ impl State {
                     snapshot.viewport.columns,
                     rows,
                     0,
-                    snapshot.revision,
+                    explore_offer.revision,
                     explore_offer.frame.revision,
                 ));
                 driver.phase = Phase::AtlasReturnSelect;
@@ -3208,7 +3259,7 @@ impl State {
                     snapshot.viewport.columns,
                     snapshot.viewport.rowcount,
                     0,
-                    snapshot.revision,
+                    explore_offer.revision,
                     explore_offer.frame.revision,
                 ));
                 self.atlas_baseline =
@@ -3985,7 +4036,7 @@ impl State {
                         EXPLORE_GALLERY,
                         "coherent-placeholder",
                         [
-                            snapshot.revision,
+                            explore_offer.revision,
                             explore_offer.frame.revision,
                             snapshot.gallery.generation,
                             snapshot.order.visibleindices.len() as u64,
@@ -4004,7 +4055,7 @@ impl State {
                     snapshot.viewport.columns,
                     snapshot.viewport.rowcount,
                     slot as u32,
-                    snapshot.revision,
+                    explore_offer.revision,
                     explore_offer.frame.revision,
                 ));
                 driver.phase = Phase::GalleryReselect;

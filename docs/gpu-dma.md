@@ -1,0 +1,144 @@
+# Disk and capture DMA
+
+The integration target is regular `.bin` files loaded directly into GPU tensor
+storage and capture-card payloads received directly into GPU memory. Every
+eligible compiled-data consumer should share these paths. Existing H2D,
+GDRCopy, V4L2 and USB transpose modes remain available.
+
+**Application integration is pending.** The platform probes passed, but the
+current application build does not yet provide these two direct paths. The
+active capture-performance validation finishes first; its action plan then
+hands off to the prepared DMA implementation plan. This page records the
+installation requirements and intended use without treating prototype results
+as application acceptance.
+
+## What is established
+
+| Path | Verified scope | Still required in the application |
+| --- | --- | --- |
+| NVMe → GPU | Two read-only 4 KiB transfers from each of four controllers, with payload and guard checks | Regular-file `.bin` reads, sustained loading, tensor leases and all consumers |
+| Elgato → GPU | 32 × 16 KiB raw USB transfers into VRAM, with guards and plausible UVC headers | Complete frames, continuous capture, GPU conversion and Live integration |
+| GPU → GPU | Write-only native collectives and CUDA adapter; two GPUs in one process | Independent-rank training qualification and failure handling |
+| Recovery | Desktop, direct-root conversation resume, persistent local logs and stock boot selection | Qualification of each new installed kernel/module package |
+
+The checked platform is an ASUS ROG STRIX Z690-A GAMING WIFI D4 with an
+i9-12900K, RTX 3090 Ti, RTX 4070 SUPER, Elgato 4K X and four Samsung 980 PROs.
+Evidence uses Fedora kernel 7.3.6 and NVIDIA 620.73.04. These are evidence
+identities, not a promise that arbitrary versions are interchangeable.
+
+Local source copies, patches, the complete native communication source archive
+and evidence are hashed in
+`build/validation/gpu-dma-integration/source-manifest.json`. That ignored bundle
+also contains `next-actionplan.md`; it is local implementation material, not
+an installed package or a dependency available in every checkout. The product's
+current NVIDIA payload remains authoritative in
+[the payload manifest](../docker/nvidia-payload.json).
+
+## Storage and tensor layout
+
+The existing compiled format is documented in [Datasets](datasets.md). Its
+pixels are planar float32. A DMA read can expose them as a typed GPU view when
+the consumer accepts their shape and strides. Shuffling or requiring contiguous
+batches can need a GPU gather. Channel swaps, normalization and dtype changes
+need computation; changing a pointer does not perform them. Safe in-place
+conversion is preferred where possible; otherwise reusable GPU output keeps
+the payload on the device.
+
+A new aligned `.bin` version is permitted if it simplifies direct reads.
+Migration must preserve tensor values and dataset metadata, verify the new
+copy, publish it atomically and keep the original. Format-12 reading stays
+available. New compiler output and migration must carry integrity information
+that the GPU can check without downloading the payload.
+
+The implementation will qualify a real ext4 or XFS data filesystem first.
+All four current NVMe devices belong to the live Btrfs pool; a separate dataset
+target has not been provisioned. `/boot`, an overlay path or an ext4 loop image
+on Btrfs is not that target. Reclaiming capacity needs an exact backed-up
+evacuation/layout plan. A new directory or disabling compression does not add
+the missing filesystem DMA integration.
+
+The inspected experimental kernel has regular-file registration hooks for
+ext4/XFS; it has not been boot-qualified here. The stock kernel and the tiny
+raw-NVMe helper do not implement this file path. Real file reads must retain
+filesystem ownership of extents and cancellation. Cached FIEMAP offsets plus
+raw reads are not a safe substitute.
+
+NVIDIA classifies ext4/XFS as native GDS filesystems and Btrfs as a compatibility
+filesystem. Its GPU matrix places cards outside the listed Data Center/Quadro
+families in compatibility mode. Thus, installing cuFile on these GeForce cards
+does not by itself establish direct DMA. These documents were updated
+November 17, 2026 and checked December 13, 2026.
+[Filesystem matrix](https://docs.nvidia.com/gpudirect-storage/release-notes/filesystem-classification-matrix.html)
+· [GPU support matrix](https://docs.nvidia.com/gpudirect-storage/release-notes/support-matrix.html)
+
+## Install and use
+
+The ordinary application build and inspection commands are available now:
+
+```bash
+./tools/bootstrap/bootstrap_mmltk.sh --launch "$PWD" --build-tools
+./mmltk --build
+./mmltk --diagnose-gpu-environment runtime
+./mmltk --diagnose-usb --video --device /dev/video0
+./mmltk --logs --help
+```
+
+Choose the actual capture device path. Environment inspection reports facts;
+it does not qualify physical DMA. See [Build](build.md),
+[Commands](commands.md) and [GPU execution](gpu-execution.md) for current
+options. Existing GDRCopy is CPU-mapped GPU access, and the existing
+`UsbDmaRows`/`UsbDmaChannels` names do not mean USB payloads arrive directly in
+VRAM. Their host upload/transpose paths remain supported.
+
+The queued implementation must provide and verify this installation sequence
+through `./mmltk` before publishing DMA command examples:
+
+1. Inspect the selected GPU, storage mount, USB source, IOMMU domains, BAR
+   mappings, kernel/module identities and device permissions.
+2. Build the pinned kernel/exporter/importers and coherent container payload.
+   Install alongside stock with persistent logs and desktop recovery. Keep
+   privileged host setup separate from ordinary GUI execution.
+3. Provision the qualified data target, then prepare or migrate `.bin` files
+   by verified copy. Do not overwrite original datasets during preparation.
+4. Select a one-shot diagnostic boot when needed; check desktop/resume and
+   module readbacks. Unsafe completion leaves stock selected and stops DMA.
+5. Run strict real-file and full-frame capture acceptance, followed by every
+   eligible application consumer. Skipped checks and host payload fallback
+   cannot qualify the path.
+6. Use automatic DMA preference for ordinary work. Retain explicit strict DMA
+   and current transport selections for comparisons and unsupported systems.
+
+The planned loading choices are automatic preference, DMA required, explicit
+H2D and explicit GDRCopy. Automatic mode may explain an unavailable DMA path
+and choose a legacy route before work starts. Strict mode must refuse it. An
+admitted I/O failure must surface as a failure rather than silently retrying
+through host memory. Final flag spellings will come from the implemented help.
+
+## Capture and recovery gotchas
+
+- The HDMI source is a separate PC/console and must be on. Negotiate and record
+  the actual format, size and rational rate; a plausible packet is not a frame.
+- Keep capture and inference on the same selected GPU. GPU packet assembly
+  must reject incomplete/corrupt frames and retain every buffer until USB,
+  conversion and all consumers finish. Slow inference or display must not
+  stop capture progress.
+- xHCI is shared with input/audio devices. Do not seize or reset the entire
+  controller. Restore the normal video driver only after safe DMA retirement.
+- A DMA-BUF handle does not prove device-local memory, physical transfer or
+  correct visibility. Validate importer/addressability and GPU contents.
+- Peer reads fail on this CPU/chipset path. The tested communication workaround
+  uses writes; firmware flags do not turn its one-process result into DDP
+  support. Communication settings must be scoped to the qualified job.
+- Keep stock boot/recovery available, retain uncertain mappings and never
+  force-unload the desktop driver. Local persistent logs may miss the final
+  messages of a complete bus/kernel lockup. The watchdog reset itself has not
+  been destructively qualified.
+- Fast Boot was already disabled and verified. Do not replay that firmware
+  transaction. BIOS tooling has a bounded reviewed setting allowlist, not
+  arbitrary firmware or IPMI access. Optional GPU-unlock source needs license
+  provenance resolved before redistribution.
+
+Implementation acceptance must report actual route, CPU payload bytes, GPU
+conversion/gather work, whole tensor/frame parity, throughput, latency tails,
+drops and resource retirement. Small platform probes remain useful diagnostics;
+the full application paths need their own passing results.

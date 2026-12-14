@@ -192,7 +192,9 @@ impl Controller {
         };
         let (frame, document) = model.viewer_base_source()?;
         let same = self.viewer == Some(selected);
-        if let Some(suspended) = self.suspended.take()
+        let suspended = self.suspended.take();
+        let resuming = suspended.is_some();
+        if let Some(suspended) = suspended
             && suspended.route == route
             && same
             && let Some(request) = suspended.request
@@ -202,7 +204,8 @@ impl Controller {
             return Some(ViewerOutcome::Opened(request));
         }
         let existing = model.requested_upscale.as_ref();
-        if same
+        if !resuming
+            && same
             && existing
                 .is_none_or(|request| request.source == frame && request.document == document)
         {
@@ -212,13 +215,13 @@ impl Controller {
             source: frame,
             document,
             kernel: existing
-                .filter(|_| same)
+                .filter(|_| same && !resuming)
                 .map_or(crate::generated::UpscaleKernel::Default, |request| {
                     request.kernel
                 }),
         };
         let previous = self.viewer.replace(selected);
-        Some(if !same && previous.is_some() {
+        Some(if (!same || resuming) && previous.is_some() {
             ViewerOutcome::Replaced(request)
         } else {
             ViewerOutcome::Opened(request)
@@ -1246,6 +1249,14 @@ mod tests {
             app.retire_peer(UiError::transport("bootstrap identity test"));
             let (sender, mut receiver) = Connection::test_channel();
             drop(app.on_transport(TransportEvent::Connected(sender)));
+            drop(app.on_presentation(Message::Surface(
+                crate::presentation_surface::Notification::Drawn,
+            )));
+            assert!(receiver.try_recv().is_err());
+            assert_eq!(
+                app.model.notices.latest().unwrap().detail,
+                "bootstrap identity test"
+            );
             drop(app.on_transport(TransportEvent::Bootstrap(Bootstrap {
                 input_epoch: 1,
                 schema_fingerprint: crate::generated::SCHEMA_FINGERPRINT,
@@ -1782,6 +1793,7 @@ mod tests {
     fn authoritative_reset_and_failed_route_edit_abandon_and_reenter_the_same_image() {
         for reset in [false, true] {
             let (mut app, _) = viewer_app();
+            let image = offered_explore();
             app.reconcile_viewer();
             let (sender, mut receiver) = Connection::test_channel();
             app.connection = Some(sender);
@@ -1821,6 +1833,12 @@ mod tests {
                 stop_correlation.expect("expected authoritative route Stop"),
             );
             navigate(&mut app, FeatureId::Explore);
+            let surface = offer_explore(&image, 7);
+            app.present_native_frame(surface.frame.unwrap());
+            draw_surface(surface);
+            drop(app.on_presentation(Message::Surface(
+                crate::presentation_surface::Notification::Drawn,
+            )));
             let request = app.model.requested_upscale.as_ref().unwrap();
             assert_eq!(request.kernel, crate::generated::UpscaleKernel::Default);
             assert_eq!(app.model.sent_upscale.as_ref(), Some(request));
@@ -3141,6 +3159,7 @@ mod tests {
             let viewer = app.presentation.viewer;
             app.present_native_frame(frame);
             record_draw(&app, frame, [0, 0, 640, 480]);
+            let image = offered_explore();
             crate::presentation_surface::release(frame);
             let retained = crate::presentation_surface::drawn_detail();
             let pending = FrameReady {
@@ -3148,7 +3167,7 @@ mod tests {
                 slot: 1,
                 ..frame
             };
-            install_next(&app, pending);
+            crate::presentation_surface::metadata::install_explore(pending, &image);
             app.present_native_frame(pending);
             let (sender, mut receiver) = Connection::test_channel();
             app.connection = Some(sender);
@@ -3194,9 +3213,15 @@ mod tests {
 
             settle_upscale_stop(&mut app, stop.correlation);
             assert!(receiver.try_recv().is_err());
-            // After native Stop settles, no Settings or Presentation event is
-            // needed to reenter this same Explore source.
+            // The returned source starts Basic after its new physical
+            // publication is drawn, without a Settings or Presentation event.
             navigate(&mut app, FeatureId::Explore);
+            let returned = offer_explore(&image, 7);
+            app.present_native_frame(returned.frame.unwrap());
+            draw_surface(returned);
+            drop(app.on_presentation(Message::Surface(
+                crate::presentation_surface::Notification::Drawn,
+            )));
             let basic = app.model.requested_upscale.clone().unwrap();
             assert_eq!(basic.kernel, crate::generated::UpscaleKernel::Default);
             assert_eq!(basic.source, requested.source);

@@ -564,7 +564,7 @@ public:
  }
  void Start(const BrowserHostProcess& process, const std::filesystem::path& directory, bool collect_copies) {
   collect_copies_ = collect_copies;
-  if (active_ || (expected_.empty() && !collect_copies_)) return;
+  if (active_ || settled_ || (expected_.empty() && !collect_copies_)) return;
   // The inspector serializes inputs; the packaged integration page owns every
   // callback and restored descriptor between this request and Finish.
   const auto setup = inspect_script(process, directory / "withheld-source-offers.js",
@@ -574,7 +574,7 @@ public:
   active_ = true;
  }
  void Finish(const BrowserHostProcess& process, const std::filesystem::path& directory, SurfaceAudit& surfaces, const std::filesystem::path& log, bool probed, bool require_warmed, auto&& drain) {
-  if (expected_.empty() && !collect_copies_ && !require_warmed) return;
+  if (settled_ || (expected_.empty() && !collect_copies_ && !require_warmed)) return;
   REQUIRE(active_);
   const auto progress = inspect_script(process, directory / "withheld-source-progress.js", "return window.mmltkIntegrationWithheld('read');", true);
   const auto reply = inspect_script(process, directory / "withheld-source-results.js", "return window.mmltkIntegrationWithheld('finish');", true);
@@ -652,6 +652,7 @@ public:
    REQUIRE(result.at("overflow") == false);
    REQUIRE(progress.at("completed") == expected_.size());
    REQUIRE(result.at("frames").size() == expected_.size());
+   settled_ = true;
   } catch (const nlohmann::json::exception& error) { throw WorkloadIssue{WorkloadIssueKind::inspection_failure, error.what(), std::optional{reply}}; } catch (const WorkloadIssue& failure) {
    // Derived copy inventories cover only part of this one original finish reply.
    throw WorkloadIssue{failure.kind, failure.reason, std::optional{reply}};
@@ -660,7 +661,7 @@ public:
 
 private:
  nlohmann::json expected_ = nlohmann::json::array();
- bool active_{}, collect_copies_{};
+ bool active_{}, settled_{}, collect_copies_{};
 };
 nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, const std::filesystem::path& directory, double scale, std::optional<CanvasSubmission> held = {}) {
  auto observation = inspect_script(process, directory / "workspace-encoder.js", "const physical=" + nlohmann::json(held.has_value()).dump() + R"JS(;
@@ -1888,7 +1889,10 @@ void WaylandSession::RunWorkflows() {
  const auto diagnostics_on_exit = [&] { std::cerr << "\nworkflow native log:\n" << read_tail(runtime_log) << "\nworkflow browser log:\n" << read_tail(firefox_log) << std::flush; };
  for (;;) {
   ConsumeRecords();
-  if (native.active_peer() && browser.phase_progress_revision) withheld.Start(process, working.path(), profile_ == "workflows" && process.prefers_copy());
+  // Both timing-preference remounts precede capture. Arm the page-owned Live
+  // observer only after the final remount has produced its first new phase.
+  const bool observation_page = profile_ != "live-screen" || (timing_remounts == 2 && browser.phase_progress_name != "Workflows(Screen(TimingReload))");
+  if (observation_page && native.active_peer() && browser.phase_progress_revision) withheld.Start(process, working.path(), profile_ == "workflows" && process.prefers_copy());
   if (profile_ == "workflows-oom" && !before_graphics_failure && native.active_peer()) before_graphics_failure = native.peer_open_count;
   if (browser_failed_ || native.failed_before_termination() || !surface_audit.failure.empty()) {
    diagnostics_on_exit();
@@ -3052,12 +3056,17 @@ void WaylandSession::RunPerformance() {
   // The public actor dispatches all sources in this single tick before its render handoff.
   for (unsigned i = 0; i < 8; ++i) sources.push_back({{"type", "wheel"}, {"id", "wheel-" + std::to_string(i)}, {"actions", {{{"type", "scroll"}, {"x", x}, {"y", y}, {"deltaX", 0}, {"deltaY", 30}}}}});
   const auto file = directory / "pressure.json";
+  inspect_pointer(process, file, static_cast<double>(x), static_cast<double>(y));
   mmltk::testsupport::write_text_file(file, nlohmann::json{{"actions", sources}}.dump());
   const auto render_period = arm_input("wheel");
   const auto wheel_start = clock::steady_clock_now_ns();
   process.Inspect({"actions", "--actions", file.string()});
   scrolled = process.Inspect({"layout"});
-  REQUIRE(inspected_control(scrolled, "settings.preferences.scroll").at("scroll").at(1).get<double>() > scroll_before);
+  const auto& after_wheel = inspected_control(scrolled, "settings.preferences.scroll");
+  const auto scroll_after = after_wheel.at("scroll").at(1).get<double>();
+  INFO("Settings wheel viewport " << nlohmann::json(box).dump() << ", scroll before " << scroll_before << ", after " << after_wheel.dump());
+  if (scroll_after <= scroll_before) capture_inspected_window(process, "capture-performance/settings-wheel-failure");
+  REQUIRE(scroll_after > scroll_before);
   auto pressure = nlohmann::json{{"wheel_events", sources.size()}, {"fixture_to_confirmed_layout_ns", clock::steady_clock_now_ns() - wheel_start}, {"observed_render_period_ms", render_period}};
   pressure["browser"] = take_input();
   const auto& wheels = pressure.at("browser").at("events");

@@ -114,8 +114,7 @@ fn matching_live_image(state: &LiveSnapshot, image: &LiveImageMetadata) -> bool 
             && image.capture.sourceextent == state.capture.sourceextent
             && image.capture.sampled == state.capture.committed
     } else {
-        image.capture.source == state.capture.source
-            && image.capture.identity == state.capture.identity
+        true
     }
 }
 
@@ -1432,8 +1431,9 @@ mod tests {
             let document = match kind {
                 PresentationSourceKind::Predict => {
                     let snapshot = model.predict_snapshot.as_mut().unwrap();
-                    let image =
+                    let mut image =
                         crate::generated::PredictImageMetadata::fixture(snapshot, source.clone());
+                    image.contentidentity = 1;
                     let document = image.document.clone();
                     draw_surface(product_surface(
                         &source,

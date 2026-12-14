@@ -6,6 +6,7 @@
 #include "src/controller/contracts/annotation.h"
 #include "src/controller/contracts/gui_settings_mutation.h"
 #include "src/controller/contracts/model_selection.h"
+#include "src/controller/contracts/visual_source.h"
 #include "src/controller/services/file_dialog/file_dialog_catalog.h"
 #include "src/controller/services/file_dialog/file_dialog_system.h"
 #include "src/controller/services/settings/settings_system.h"
@@ -741,14 +742,24 @@ TEST_CASE("Graphics arena negotiation and source completion use independent reco
   layout.alignment = 3U;
   CHECK_FALSE(abi::valid(layout));
  }
- SECTION("explicit visible withdrawal is bounded by its native arena, source and presentation frontier") {
-  abi::Record hidden{.opcode = abi::Opcode::WithdrawVisible, .id_high = 3U, .stride = 2U, .presentation_revision = 9U};
+ SECTION("explicit visible withdrawal is bounded by its source and product frontier") {
+  abi::Record hidden{
+   .opcode = abi::Opcode::WithdrawVisible,
+   .id_high = 3U,
+   .stride = mmltk::controller::presentation_source_session(mmltk::controller::PresentationSourceKind::Explore),
+   .code = 2U,
+   .withdrawn_product_revision = 9U
+  };
   REQUIRE(abi::valid(hidden));
+  hidden.presentation_revision = 9U;
+  CHECK_FALSE(abi::valid(hidden));
+  hidden.presentation_revision = 0U;
   hidden.stride = 0U;
   CHECK_FALSE(abi::valid(hidden));
   hidden.opcode = abi::Opcode::Drop;
   CHECK_FALSE(abi::valid(hidden));
-  hidden.presentation_revision = 0U;
+  hidden.code = 0U;
+  hidden.withdrawn_product_revision = 0U;
   CHECK(abi::valid(hidden));
  }
  abi::Record completed{.opcode = abi::Opcode::ReadSettled, .id_high = 3U, .stride = 7U, .size = 8U, .presentation_revision = 9U, .offset = 1U};

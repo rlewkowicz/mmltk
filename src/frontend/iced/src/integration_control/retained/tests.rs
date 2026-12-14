@@ -396,10 +396,31 @@ fn cold_gallery_walk_waits_for_new_complete_viewports_and_exact_held_receipts() 
         "512".into(),
         String::new(),
     );
-    let (mut model, frame) = crate::view_model::test_support::explore_presentation();
+    let (mut model, initial) = crate::view_model::test_support::explore_presentation();
     model.connection = ConnectionState::Connected;
     let settings = crate::view::settings::SettingsModel::default();
     let router = crate::view::router::Router::default();
+    {
+        let snapshot = model.explore.snapshot.as_mut().unwrap();
+        snapshot.mode = crate::generated::ExploreMode::Gallery;
+        snapshot.ready = true;
+        snapshot.busy = false;
+        snapshot.viewport.firstrow = 10;
+        snapshot.viewport.rowcount = 2;
+        snapshot.viewport.columns = 3;
+        snapshot.viewport.extent.width = initial.content_width;
+        snapshot.viewport.extent.height = initial.content_height;
+        crate::view_model::test_support::gallery_layout(snapshot);
+        snapshot.gallery.generation = 4;
+        snapshot.gallery.slots = vec![true; 6];
+        snapshot.order.visibleindices = vec![17, 18, 19, 20, 21, 22];
+        snapshot.order.matchingcount = 300;
+    }
+    let gallery =
+        crate::view_model::test_support::gallery_image(model.explore.snapshot.as_ref().unwrap());
+    let frame = crate::view_model::test_support::offer_explore(&gallery, 6)
+        .frame
+        .unwrap();
     let drive = |driver: &mut Controller, model: &ApplicationModel| {
         drop(driver.advance(
             model,
@@ -411,22 +432,6 @@ fn cold_gallery_walk_waits_for_new_complete_viewports_and_exact_held_receipts() 
             false,
         ));
     };
-    {
-        let snapshot = model.explore.snapshot.as_mut().unwrap();
-        snapshot.mode = crate::generated::ExploreMode::Gallery;
-        snapshot.ready = true;
-        snapshot.busy = false;
-        snapshot.viewport.firstrow = 10;
-        snapshot.viewport.rowcount = 2;
-        snapshot.viewport.columns = 3;
-        snapshot.gallery.layout.firstrow = 10;
-        snapshot.gallery.layout.columns = 3;
-        snapshot.gallery.layout.rowcount = 2;
-        snapshot.gallery.generation = 4;
-        snapshot.gallery.slots = vec![true; 6];
-        snapshot.order.visibleindices = vec![17, 18, 19, 20, 21, 22];
-        snapshot.order.matchingcount = 300;
-    }
     driver.retained.atlas_row_extent = 160.0;
     driver.driver.phase = Phase::AwaitGalleryColdRead(10, 4);
     drive(&mut driver, &model);
@@ -442,6 +447,11 @@ fn cold_gallery_walk_waits_for_new_complete_viewports_and_exact_held_receipts() 
         "pending read cannot advance"
     );
     model.explore.snapshot.as_mut().unwrap().gallery.slots[0] = true;
+    let image = crate::generated::ExploreImageMetadata::fixture(
+        model.explore.snapshot.as_ref().unwrap(),
+        crate::view_model::test_support::offered_explore().frame,
+    );
+    crate::presentation_surface::metadata::install_explore(frame, &image);
     drive(&mut driver, &model);
     assert!(matches!(driver.driver.phase, Phase::GalleryColdRead(17)));
     drive(&mut driver, &model);

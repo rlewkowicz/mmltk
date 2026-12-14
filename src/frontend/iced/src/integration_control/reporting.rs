@@ -400,6 +400,7 @@ pub(crate) struct State {
     reported_phase: Option<Phase>,
     primary_measurements: [Option<(String, u32)>; 6],
     explore_snapshot_revision: u64,
+    explore_image_identity: Option<(u32, u64, u64)>,
     reopen_wait_revision: u64,
     scroll_placeholder_reported: bool,
     resolved_primary: [f64; 4],
@@ -1001,42 +1002,49 @@ impl State {
                     f64::from(crate::view::aspect_ratio::height_factor(aspect)),
                 ],
             );
-            let image = crate::presentation_surface::metadata::offered::<
-                crate::generated::ExploreImageMetadata,
-            >();
-            if let Some(image) = &image {
+        }
+        let Some(image) = crate::presentation_surface::metadata::offered::<
+            crate::generated::ExploreImageMetadata,
+        >() else {
+            return;
+        };
+        let identity = (
+            image.frame.source.instance,
+            image.revision,
+            image.frame.revision,
+        );
+        if self.explore_image_identity == Some(identity) {
+            return;
+        }
+        self.explore_image_identity = Some(identity);
+        SINK.record(
+            "integration.explore_frame",
+            explore::DETAIL_WORKSPACE_ID,
+            if image.detail.showoriginaldimensions {
+                "original"
+            } else {
+                "padded"
+            },
+            [
+                image.frame.revision as f64,
+                image.frame.extent.width as f64,
+                image.frame.extent.height as f64,
+                image.selectedimage.map_or(-1.0, f64::from),
+            ],
+        );
+        if image.mode == crate::generated::ExploreMode::Gallery {
+            for (slot, compiled_index) in image.order.visibleindices.iter().copied().enumerate() {
                 SINK.record(
-                    "integration.explore_frame",
-                    explore::DETAIL_WORKSPACE_ID,
-                    if snapshot.detail.showoriginaldimensions {
-                        "original"
-                    } else {
-                        "padded"
-                    },
+                    "integration.explore_slot",
+                    EXPLORE_GALLERY,
+                    "current",
                     [
-                        image.frame.revision as f64,
-                        image.frame.extent.width as f64,
-                        image.frame.extent.height as f64,
-                        image.selectedimage.map_or(-1.0, f64::from),
+                        image.revision,
+                        image.frame.revision,
+                        slot as u64,
+                        u64::from(compiled_index),
                     ],
                 );
-            }
-            if snapshot.mode == crate::generated::ExploreMode::Gallery {
-                for (slot, compiled_index) in
-                    snapshot.order.visibleindices.iter().copied().enumerate()
-                {
-                    SINK.record(
-                        "integration.explore_slot",
-                        EXPLORE_GALLERY,
-                        "current",
-                        [
-                            snapshot.revision,
-                            image.as_ref().map_or(0, |offer| offer.frame.revision),
-                            slot as u64,
-                            u64::from(compiled_index),
-                        ],
-                    );
-                }
             }
         }
     }
@@ -1395,7 +1403,6 @@ mod tests {
                 String::new(),
             );
             let (mut model, frame) = crate::view_model::test_support::explore_presentation();
-            let surface = crate::view_model::test_support::physical_surface(frame);
             model.window_width = 1280;
             model.window_height = 720;
             let snapshot = model.explore.snapshot.as_mut().unwrap();
@@ -1407,6 +1414,21 @@ mod tests {
             snapshot.order.visibleindices =
                 (0..crate::generated::EXPLORE_VISIBLE_ITEM_CAPACITY).collect();
             snapshot.gallery.slots = vec![true; snapshot.order.visibleindices.len()];
+            snapshot.viewport.columns = 16;
+            snapshot.viewport.rowcount =
+                crate::generated::EXPLORE_VISIBLE_ITEM_CAPACITY.div_ceil(16);
+            snapshot.viewport.extent.width = 640;
+            snapshot.viewport.extent.height = snapshot.viewport.rowcount * 40;
+            crate::view_model::test_support::gallery_layout(snapshot);
+            let image = crate::view_model::test_support::gallery_image(snapshot);
+            let frame = crate::presentation_surface::FrameReady {
+                content_width: image.frame.extent.width,
+                content_height: image.frame.extent.height,
+                ..frame
+            };
+            let surface = crate::view_model::test_support::physical_surface(frame);
+            crate::presentation_surface::reset_test_releases();
+            crate::presentation_surface::metadata::install_explore(frame, &image);
             let settings = crate::view::settings::SettingsModel::default();
             let router = crate::view::router::Router::default();
             drop(driver.advance(
@@ -1456,7 +1478,12 @@ mod tests {
                         "integration.explore_frame".into(),
                         explore::DETAIL_WORKSPACE_ID.into(),
                         "padded".into(),
-                        [1.0, 640.0, 480.0, 0.0]
+                        [
+                            1.0,
+                            f64::from(image.frame.extent.width),
+                            f64::from(image.frame.extent.height),
+                            0.0
+                        ]
                     )
                 );
                 let count = crate::generated::EXPLORE_VISIBLE_ITEM_CAPACITY as usize;
@@ -1548,8 +1575,8 @@ mod tests {
                 assert!(records.is_empty());
             }
 
-            // The same and older revisions do not report or rescan. A newer
-            // detail snapshot retains the two frame records and emits no slots.
+            // Logical state and physical metadata settle independently. A newer
+            // control snapshot cannot relabel the retained physical product.
             drop(driver.advance(
                 &model,
                 &settings,
@@ -1584,11 +1611,40 @@ mod tests {
                 false,
             ));
             let records = capture.records();
-            assert_eq!(records.len(), if enabled { 2 } else { 0 });
+            assert_eq!(records.len(), if enabled { 1 } else { 0 });
             if enabled {
                 assert_eq!(records[0].0, "integration.explore_state");
                 assert_eq!(records[0].1, explore::DETAIL_WORKSPACE_ID);
-                assert_eq!(records[1].0, "integration.explore_frame");
+            }
+            let image = crate::generated::ExploreImageMetadata::fixture(
+                model.explore.snapshot.as_ref().unwrap(),
+                crate::view_model::test_support::visual_frame(
+                    crate::generated::PresentationSourceKind::Explore,
+                    2,
+                ),
+            );
+            let next = crate::presentation_surface::FrameReady {
+                content_sequence: 2,
+                presentation_revision: frame.presentation_revision + 1,
+                content_width: image.frame.extent.width,
+                content_height: image.frame.extent.height,
+                ..frame
+            };
+            crate::presentation_surface::metadata::install_explore(next, &image);
+            drop(driver.advance(
+                &model,
+                &settings,
+                1.5,
+                &router,
+                FeatureId::Explore,
+                Some(crate::view_model::test_support::physical_surface(next)),
+                false,
+            ));
+            let records = capture.records();
+            assert_eq!(records.len(), if enabled { 1 } else { 0 });
+            if enabled {
+                assert_eq!(records[0].0, "integration.explore_frame");
+                assert_eq!(records[0].3[0], 2.0);
             }
 
             let bounds = Rectangle::new(iced::Point::new(12.0, 24.0), iced::Size::new(96.0, 32.0));
@@ -1660,6 +1716,7 @@ mod tests {
             driver.driver.reporting.observe(|state| {
                 assert_eq!(state.reported_phase, None);
                 assert_eq!(state.explore_snapshot_revision, 0);
+                assert_eq!(state.explore_image_identity, None);
                 assert_eq!(state.reopen_wait_revision, 0);
                 assert_eq!(state.reported_style_bits, 0);
                 assert!(!state.scroll_placeholder_reported);
