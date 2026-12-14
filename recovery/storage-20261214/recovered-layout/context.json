@@ -1,0 +1,8 @@
+{
+  "utc": "2026-12-14T15:57:15.259293+00:00",
+  "boot_id": "4e497763-d00c-44e9-9b1b-360b374f9bd2",
+  "previous_operation": "/optimize-drivers/state/storage-reclaim-20261214T000044Z",
+  "status": "read-only recovery review; unlogged geometry changes; no mutation authorized by this receipt",
+  "btrfs_bytes_per_member": 504692211712,
+  "new_data_volumes_present": false
+}

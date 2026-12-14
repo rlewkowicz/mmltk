@@ -63,24 +63,59 @@ def validate_geometry(device, table):
     target, tail = device['proposed_btrfs_size_sectors'], device['proposed_data_size_sectors']
     if existing['start'] != start or existing['size'] != old_size:
         raise RuntimeError('Existing Btrfs partition differs from the recorded original layout')
-    if target <= 0 or tail <= 0 or target + tail != old_size:
+    tail_only = device.get('operation') == 'append-free-tail'
+    if tail_only:
+        if target != old_size or tail <= 0:
+            raise RuntimeError('Tail-only preparation must preserve the retained partition length')
+    elif target <= 0 or tail <= 0 or target + tail != old_size:
         raise RuntimeError('Proposed partition lengths do not preserve the old end boundary')
     if device['proposed_data_start_sector'] != start + target:
         raise RuntimeError('New partition overlaps retained Btrfs or leaves an unexpected gap')
-    if (start + target) % 2048 or target * device['sector_bytes'] % 4096:
+    if (start + target) % 2048 or target * device['sector_bytes'] % 4096 or tail % 2048:
         raise RuntimeError('Proposed layout is not aligned')
-    if start + old_size - 1 > table['lastlba']:
+    end = start + target + tail
+    if end - 1 > table['lastlba']:
         raise RuntimeError('Proposed layout exceeds usable GPT sectors')
-    if any(p['start'] < start + old_size and p['start'] + p['size'] > start + target
+    if any(p['start'] < end and p['start'] + p['size'] > start + target
            for p in table['partitions'] if p is not existing):
         raise RuntimeError('Another partition occupies the proposed data region')
     return existing
 
 
+def normalize_device_stats(text, identities):
+    """Use PARTUUIDs, since NVMe enumeration can change after a reboot."""
+    result = {identity: {} for identity in identities.values()}
+    fields = {'write_io_errs', 'read_io_errs', 'flush_io_errs', 'corruption_errs', 'generation_errs'}
+    for line in text.strip().splitlines():
+        match = re.fullmatch(r'\[(.+)\]\.(\w+)\s+(\d+)', line)
+        if not match or match[1] not in identities or match[2] not in fields:
+            raise RuntimeError('Unexpected Btrfs device-stat record')
+        values = result[identities[match[1]]]
+        if match[2] in values:
+            raise RuntimeError('Duplicate Btrfs device-stat record')
+        values[match[2]] = int(match[3])
+    if any(set(values) != fields for values in result.values()):
+        raise RuntimeError('Incomplete Btrfs device-stat records')
+    return result
+
+
+def parse_scrub_status(text, filesystem_uuid):
+    result = {}
+    for line in text.splitlines():
+        if line == 'scrub status:1':
+            continue
+        identity, *values = line.split('|')
+        fsid, devid = identity.rsplit(':', 1)
+        if fsid != filesystem_uuid or devid in result:
+            raise RuntimeError('Unexpected scrub filesystem or duplicate device')
+        result[devid] = {key: int(value) for key, value in (item.split(':', 1) for item in values)}
+    return result
+
+
 class Maintenance:
-    def __init__(self, lock_fd):
+    def __init__(self, lock_fd, state=None):
         self.lock_fd = lock_fd
-        self.state = Path((ROOT / 'state/storage-reclaim-current').read_text().strip()).resolve()
+        self.state = Path(state or (ROOT / 'state/storage-reclaim-current').read_text().strip()).resolve()
         if self.state.parent != ROOT / 'state':
             raise RuntimeError('Unexpected state directory')
         self.config = orjson.loads(CONFIG.read_bytes())
@@ -164,7 +199,8 @@ class Maintenance:
             (self.state / f'drive{device["slot"]}-proposed.sfdisk').write_text(planned)
             devices.append({'config': device, 'disk': disk, 'partition': partition, 'before': before, 'after': after,
                             'sfdisk_input': planned, 'data_node': node, 'data_filesystem_uuid': str(uuid.uuid4())})
-        save(destination, {'created_utc': utc(), 'boot_id': self.boot, 'devices': devices})
+        save(destination, {'created_utc': utc(), 'boot_id': self.boot,
+                           'mode': self.config.get('maintenance_mode', 'shrink-and-partition'), 'devices': devices})
         self.event('plan-prepared', path=str(destination), filesystem_mutation=False)
 
     @staticmethod
@@ -177,18 +213,30 @@ class Maintenance:
         if ready['boot_id'] != self.boot or ready['status'] != 'verified-after-scrub':
             raise RuntimeError('Current-boot health evidence is missing or incomplete')
         stats = capture(['btrfs', 'device', 'stats', '/']).strip()
-        if stats != ready['device_stats'].strip():
+        identities = {str(Path('/dev/disk/by-partuuid', d['existing_btrfs_partuuid']).resolve(strict=True)):
+                      d['existing_btrfs_partuuid'] for d in self.config['devices']}
+        observed = normalize_device_stats(stats, identities)
+        expected = ready.get('device_stats_by_partuuid')
+        changed = observed != expected if expected is not None else stats != ready['device_stats'].strip()
+        if changed:
             raise RuntimeError('Btrfs error counters changed; suspend resizing and investigate')
         if 'rw' not in capture(['findmnt', '-nro', 'OPTIONS', '/']).strip().split(','):
             raise RuntimeError('Root filesystem is not healthy read-write')
         operation = Path('/sys/fs/btrfs', self.config['host_filesystem_uuid'], 'exclusive_operation').read_text().strip()
         if operation != 'none':
             raise RuntimeError('Another exclusive filesystem operation is active: ' + operation)
+        scrub = parse_scrub_status(Path('/var/lib/btrfs', 'scrub.status.' + self.config['host_filesystem_uuid']).read_text(),
+                                   self.config['host_filesystem_uuid'])
+        if set(scrub) != {str(d['btrfs_devid']) for d in self.config['devices']} or any(
+                values.get('finished') != 1 or values.get('canceled') != 0 for values in scrub.values()):
+            raise RuntimeError('Scrub is running, incomplete or canceled; inspect before maintenance')
 
     def apply(self, stage):
         plan = orjson.loads((self.state / 'partition-plan.json').read_bytes())
         if plan['boot_id'] != self.boot:
             raise RuntimeError('Boot changed: inspect actual operation state before updating the plan')
+        if stage == 'shrink' and plan.get('mode') == 'append-free-tail':
+            raise RuntimeError('Recovered layout is final; further shrinking is forbidden by this plan')
         self.health()
         usage = capture(['btrfs', 'filesystem', 'usage', '-b', '/'])
         used = int(re.search(r'^\s+Used:\s+(\d+)', usage, re.M).group(1))
@@ -227,8 +275,9 @@ class Maintenance:
                     raise RuntimeError('Written partition table differs from the approved exact geometry')
                 self.run(f'verify-gpt-drive{device["slot"]}', ['sfdisk', '--verify', disk])
                 # Only changed partitions are refreshed; existing EFI/boot entries are untouched.
-                original_number = re.search(r'p(\d+)$', partition).group(1)
-                self.run(f'refresh-btrfs-drive{device["slot"]}', ['partx', '--update', '--nr', original_number, disk])
+                if plan.get('mode') != 'append-free-tail':
+                    original_number = re.search(r'p(\d+)$', partition).group(1)
+                    self.run(f'refresh-btrfs-drive{device["slot"]}', ['partx', '--update', '--nr', original_number, disk])
                 if not Path(entry['data_node']).exists():
                     self.run(f'add-data-drive{device["slot"]}', ['partx', '--add', '--nr', str(device['proposed_partition_number']), disk])
                 if int(capture(['blockdev', '--getsize64', partition]).strip()) != target:
@@ -355,10 +404,14 @@ class Maintenance:
             configured.update(provisioned=True, filesystem_uuid=entry['data_filesystem_uuid'],
                               data_partition_uuid=entry['after']['partitions'][-1]['uuid'].lower(),
                               compile_directory=str(destination), available_bytes_at_provision=available)
-        if total_free < self.config['object_budget_bytes']:
-            raise RuntimeError('Provisioned capacity does not meet the compiled payload budget')
+        self.config['capacity'] = {
+            'available_bytes_at_provision': total_free,
+            'requested_payload_budget_bytes': self.config['object_budget_bytes'],
+            'requested_budget_fits': total_free >= self.config['object_budget_bytes'],
+            'requested_budget_shortfall_bytes': max(0, self.config['object_budget_bytes'] - total_free),
+            'admission': 'Check each shard including aligned padding, labels, checksums and free-space margin; reject excess before writing.'}
         self.config['status'] = 'storage-provisioned-file-dma-unqualified'
-        self.config['provisioning_health_status'] = 'mirrored metadata repaired; clean follow-up scrub; unchanged device counters'
+        self.config['provisioning_health_status'] = 'current-boot full scrub clean; protected inventory matches; unchanged device counters'
         self.config['provisioned_utc'] = utc()
         save(CONFIG, self.config)
         os.chown(CONFIG, 1000, 1000)

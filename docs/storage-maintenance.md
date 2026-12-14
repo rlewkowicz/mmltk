@@ -9,12 +9,16 @@ reclamation or partition changes; this is not a complete personal-data backup.
 
 The application storage profile is
 `/home/ryan/Repos/win/cplusplusloader/platform/gpu-dma/storage-layout.json`.
-It reserves four aligned 512-GiB tail partitions for a configurable sharded
-compiled object with an initial **2,000,000,000,000-byte** payload budget.
-Existing partition starts, UUIDs, EFI/boot partitions and Btrfs metadata RAID1
-are preserved. The remaining Btrfs capacity is 1,800,086,224,896 bytes and must
-retain at least 15% free space after cleanup. New ext4 volumes are independent
-physical-drive targets, not a RAID0 layer or raw overwrite of live storage.
+The user completed recovery/resizing outside this session. Each retained Btrfs
+member is now exactly **504,692,211,712 bytes (470.03125 GiB)**. Existing
+partition starts, UUIDs, EFI/boot partitions and Btrfs metadata RAID1 are
+preserved. This completed layout is the baseline; do not shrink it again.
+Its four aligned free tails total **1,980,340,633,600 bytes before ext4
+overhead**, so the requested **2,000,000,000,000-byte payload does not fit**.
+The profile retains that request and separately records actual capacity and
+admission. A smaller object can use configurable independent ext4 shards;
+there is no RAID0 layer or raw overwrite of live storage. Btrfs retains at
+least 15% free headroom.
 
 `state/storage-reclaim-current` names the durable maintenance directory. It
 contains original GPT backups, exact cleanup inventories, remote commit
@@ -30,10 +34,17 @@ populated new layout.
 plan fixes disk serial paths, partition identities, exact sectors and new UUIDs.
 Its geometry rejection tests and syntax checks must pass before use.
 
-The separate `shrink` and `partition` commands require a current-boot
+`scripts/adopt-recovered-storage` validates the independently captured current
+GPTs, exact filesystem sizes, full clean scrub, unchanged device counters,
+SMART and protected dataset inventory. It saves a new plan baseline without
+block-device writes. `append-free-tail` mode forbids `shrink` and keeps every
+existing partition entry identical. The superseded original plan stays in
+its original operation directory and must never be replayed.
+
+The separate maintenance commands require a current-boot
 `health-ready.json` receipt with verified scrub results and matching Btrfs
-device error counters. Shrinking completes and is independently read back on
-all four filesystem members before partition tables can change. Every command
+device error counters keyed by PARTUUID, since NVMe numbering can change.
+Every retained member is independently read back before any tail is added. Every command
 is logged before and after execution. Interruptions retain the completed stage;
 unknown geometry or changed counters stop the operation. Do not kill a running
 resize merely because a desktop/session disconnects; inspect its process and
@@ -86,4 +97,6 @@ partition shrink order and mirror-based generation-error recovery:
 [scrub](https://btrfs.readthedocs.io/en/latest/btrfs-scrub.html),
 [sfdisk](https://man7.org/linux/man-pages/man8/sfdisk.8.html).
 The current sfdisk manual describes newer features too; the procedure uses only
-flags verified in the installed version's help.
+flags verified in the installed version's help. In particular, the documented
+automatic selective kernel refresh is new in 2.43; this host's 2.41.6 procedure
+explicitly adds only the new partition with `partx`.

@@ -110,8 +110,6 @@ def main():
                     raise RuntimeError('Mounted volume identity/type mismatch')
                 fs = os.statvfs(device['proposed_mount'])
                 available += fs.f_bavail * fs.f_frsize
-            if available < config['object_budget_bytes']:
-                raise RuntimeError('Available storage is below the initial object budget')
             maintenance.event('storage-verification-start', available_bytes=available)
 
             def verify_volume(device):
@@ -133,6 +131,8 @@ def main():
             maintenance.health()
             receipt = {'utc': HELPERS['utc'](), 'boot_id': maintenance.boot,
                        'status': 'verified', 'available_bytes': available,
+                       'requested_payload_budget_bytes': config['object_budget_bytes'],
+                       'requested_budget_fits': available >= config['object_budget_bytes'],
                        'volumes': checks, 'protected_dataset': dataset,
                        'limits': 'Ordinary filesystem direct I/O, not GPU DMA; inventory does not hash payloads. See scrub evidence for checksummed extent verification.'}
             HELPERS['save'](maintenance.state / 'storage-verification.json', receipt)

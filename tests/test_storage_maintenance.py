@@ -55,5 +55,45 @@ class StorageGeometry(unittest.TestCase):
             MODULE['validate_geometry'](self.device, self.table)
 
 
+class RecoveredTailGeometry(StorageGeometry):
+    def setUp(self):
+        super().setUp()
+        self.device['operation'] = 'append-free-tail'
+        self.device['existing_size_sectors'] = self.device['proposed_btrfs_size_sectors']
+        self.table['partitions'][0]['size'] = self.device['existing_size_sectors']
+
+    def test_size_extension_and_gpt_overflow_are_refused(self):
+        for field in ('proposed_btrfs_size_sectors', 'proposed_data_size_sectors'):
+            with self.subTest(field=field):
+                candidate = dict(self.device)
+                candidate[field] += 2048
+                with self.assertRaisesRegex(RuntimeError, 'preserve|exceeds'):
+                    MODULE['validate_geometry'](candidate, self.table)
+
+    def test_existing_partition_cannot_be_shrunk_again(self):
+        self.device['proposed_btrfs_size_sectors'] -= 2048
+        with self.assertRaisesRegex(RuntimeError, 'preserve'):
+            MODULE['validate_geometry'](self.device, self.table)
+
+    def test_wholly_free_tail_occupied_by_other_partition_is_refused(self):
+        self.table['partitions'].append({'uuid': 'B', 'start': 6000000, 'size': 1000})
+        with self.assertRaisesRegex(RuntimeError, 'occupies'):
+            MODULE['validate_geometry'](self.device, self.table)
+
+
+class DeviceStats(unittest.TestCase):
+    def test_nvme_renumbering_does_not_change_identity(self):
+        values = {'write_io_errs': 20580, 'read_io_errs': 910, 'flush_io_errs': 0,
+                  'corruption_errs': 0, 'generation_errs': 2}
+        first = ''.join(f'[/dev/nvme3n1p1].{key} {value}\n' for key, value in values.items())
+        second = first.replace('nvme3', 'nvme0')
+        self.assertEqual(MODULE['normalize_device_stats'](first, {'/dev/nvme3n1p1': 'stable'}),
+                         MODULE['normalize_device_stats'](second, {'/dev/nvme0n1p1': 'stable'}))
+        with self.assertRaisesRegex(RuntimeError, 'Incomplete'):
+            MODULE['normalize_device_stats'](first.splitlines()[0], {'/dev/nvme3n1p1': 'stable'})
+        with self.assertRaisesRegex(RuntimeError, 'Unexpected'):
+            MODULE['normalize_device_stats'](second, {'/dev/nvme3n1p1': 'stable'})
+
+
 if __name__ == '__main__':
     unittest.main()

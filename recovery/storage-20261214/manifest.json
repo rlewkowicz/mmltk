@@ -14,7 +14,7 @@
     },
     {
       "backup": "cplusplusloader/build/validation/gpu-dma-integration/next-actionplan.md",
-      "sha256": "eb4c614d0725d5166baddc5324ef7dcb265ac572d6886fff16c2f07a0faebb8c",
+      "sha256": "27e1398520e8d384449998244cf86dbbf64b68d1aa0f7057eea3099bc4c1fb90",
       "source": "/home/ryan/Repos/win/cplusplusloader/build/validation/gpu-dma-integration/next-actionplan.md"
     },
     {
@@ -39,7 +39,7 @@
     },
     {
       "backup": "cplusplusloader/platform/gpu-dma/storage-layout.json",
-      "sha256": "ccae3d80b09cc2abcf2b1b53331b9701086af43e143aaff0348f4517855731b1",
+      "sha256": "3352194aa0a4b31fcc89f4ec3c74bb4d7680626cad984abba4bb35aaecfe1c75",
       "source": "/home/ryan/Repos/win/cplusplusloader/platform/gpu-dma/storage-layout.json"
     },
     {
@@ -84,7 +84,7 @@
     },
     {
       "backup": "platform/SESSION-RESUME.md",
-      "sha256": "2c2e186fad03c207a7c3f9052365ce1b8a3b825065ddd2b663bb5f033aad7603",
+      "sha256": "050f62e92abc0b726365086cc2e70d221fda8fe948b5578c6d93c7ee94d324c6",
       "source": "/optimize-drivers/state/SESSION-RESUME.md"
     },
     {
@@ -171,6 +171,81 @@
       "backup": "partition-backups/protected-dataset-before.json",
       "sha256": "79fcadfdb56688549f6f6a05c07945099a34d9c860ade8841eeda4020ff0fa35",
       "source": "/optimize-drivers/state/storage-reclaim-20261214T000044Z/protected-dataset-before.json"
+    },
+    {
+      "backup": "recovered-layout/context.json",
+      "sha256": "82610c5ce87539fded98583e2021c34ba86afbc7de9e4bdd170f0caccb11a4a2",
+      "source": "/optimize-drivers/state/storage-recovery-20261214T155715Z/context.json"
+    },
+    {
+      "backup": "recovered-layout/adopted-layout.json",
+      "sha256": "3352194aa0a4b31fcc89f4ec3c74bb4d7680626cad984abba4bb35aaecfe1c75",
+      "source": "/optimize-drivers/state/storage-recovery-20261214T155715Z/adopted-layout.json"
+    },
+    {
+      "backup": "recovered-layout/partition-plan.json",
+      "sha256": "c0a5543a2c029cc500737c5c26864b03f5409c64ac4d34ea7b2c38f285e5b362",
+      "source": "/optimize-drivers/state/storage-recovery-20261214T155715Z/partition-plan.json"
+    },
+    {
+      "backup": "recovered-layout/health-ready.json",
+      "sha256": "13dd9b334f21b076e637aa505874caa6bdc38d28fa57ab7abfac3870139bd833",
+      "source": "/optimize-drivers/state/storage-recovery-20261214T155715Z/health-ready.json"
+    },
+    {
+      "backup": "recovered-layout/scrub-result.json",
+      "sha256": "2b9f226d8ddb456d70387619b79ea37b549953a7202251908f4ae0b6008796e0",
+      "source": "/optimize-drivers/state/storage-recovery-20261214T155715Z/scrub-result.json"
+    },
+    {
+      "backup": "recovered-layout/scrub-status-reviewed.txt",
+      "sha256": "0853f2ad47b8727e444cf5b14d38d056d334c018ae265d46031d7d1cc70a4912",
+      "source": "/optimize-drivers/state/storage-recovery-20261214T155715Z/scrub-status-reviewed.txt"
+    },
+    {
+      "backup": "recovered-layout/protected-dataset-after.json",
+      "sha256": "105cc1b2863749305b426ae106a7fcce1c9447b41eed4028da215fb20ae9618b",
+      "source": "/optimize-drivers/state/storage-recovery-20261214T155715Z/protected-dataset-after.json"
+    },
+    {
+      "backup": "recovered-layout/drive0-current.sfdisk",
+      "sha256": "2f09cb364b683543564ca065aea3745a82e745c248c8462525f9585104b0f74a",
+      "source": "/optimize-drivers/state/storage-recovery-20261214T155715Z/drive0-current.sfdisk"
+    },
+    {
+      "backup": "recovered-layout/drive0-current-gpt.bin",
+      "sha256": "fd1885c51491384671d8696fb9f9e12c657f2e99a580c3c25ada764733e289d6",
+      "source": "/optimize-drivers/state/storage-recovery-20261214T155715Z/drive0-current-gpt.bin"
+    },
+    {
+      "backup": "recovered-layout/drive1-current.sfdisk",
+      "sha256": "f38d7ca0fafa595b528fb20cf6bdef03f086f8c9d2fdbb2ce55c89d7554f7278",
+      "source": "/optimize-drivers/state/storage-recovery-20261214T155715Z/drive1-current.sfdisk"
+    },
+    {
+      "backup": "recovered-layout/drive1-current-gpt.bin",
+      "sha256": "eb50ae3ec70615dc6676463fe2bc4d214f91701a6528f44bb822458c39578ed4",
+      "source": "/optimize-drivers/state/storage-recovery-20261214T155715Z/drive1-current-gpt.bin"
+    },
+    {
+      "backup": "recovered-layout/drive2-current.sfdisk",
+      "sha256": "ab7a3c362c4f917d6d694dad3c918bcca58b609701cd456a9c1c75d00f2f23ab",
+      "source": "/optimize-drivers/state/storage-recovery-20261214T155715Z/drive2-current.sfdisk"
+    },
+    {
+      "backup": "recovered-layout/drive2-current-gpt.bin",
+      "sha256": "e268ae76d8c47ee7ae602c678981edb505d839f8e6dc954c5b3bc84064061dbf",
+      "source": "/optimize-drivers/state/storage-recovery-20261214T155715Z/drive2-current-gpt.bin"
+    },
+    {
+      "backup": "recovered-layout/drive3-current.sfdisk",
+      "sha256": "57e1f3c373d3c37a6e7be6776ba86afcfbabc18fd00fa8f0e0bddaa91fd33947",
+      "source": "/optimize-drivers/state/storage-recovery-20261214T155715Z/drive3-current.sfdisk"
+    },
+    {
+      "backup": "recovered-layout/drive3-current-gpt.bin",
+      "sha256": "5009d010a97981f51a143b63b6ecddf56f86377d9d8eeb8bf75242b20c99cc11",
+      "source": "/optimize-drivers/state/storage-recovery-20261214T155715Z/drive3-current-gpt.bin"
     }
   ],
   "not_included": [
@@ -181,6 +256,6 @@
   ],
   "optimize_drivers_backup_ref": "refs/heads/backup/optimize-drivers-20261214",
   "purpose": "Off-machine source/plan/partition recovery checkpoint before authorized storage cleanup; not a full personal-data backup",
-  "updated_utc": "2026-12-14T01:13:36.339071+00:00",
+  "updated_utc": "2026-12-14T16:06:04.100185+00:00",
   "validation": "Pending; this is a recovery checkpoint, not a passing application release"
 }

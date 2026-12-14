@@ -1,0 +1,143 @@
+{
+  "budget_unit": "decimal bytes (2 TB total payload, not 2 TiB)",
+  "compile_contract": {
+    "format_change_allowed": true,
+    "manifest_required": true,
+    "payload": "raw tensors with explicit dtype, shape, strides, aligned extents and checksums",
+    "publish": "verify all shards, sync, then atomically publish one manifest",
+    "raw_partition_writes": false,
+    "resize_partitions_during_compile": false,
+    "runtime_cache": "direct qualified reads bypass host page-cache payload staging; storage metadata and GPU prefetch remain",
+    "split_membership": "preserve dataset split identity in manifest and reader schedule",
+    "write_target": "regular files on verified direct-DMA mounts"
+  },
+  "created_utc": "2026-12-14T00:06:10.484853+00:00",
+  "default_shards": 4,
+  "devices": [
+    {
+      "btrfs_devid": 1,
+      "disk_by_id": "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB_S5P2NC0R806379D",
+      "existing_btrfs_partuuid": "6eabad38-fb83-4a02-906a-f79fccf7a353",
+      "existing_size_sectors": 985726976,
+      "existing_start_sector": 3328000,
+      "filesystem": "ext4",
+      "filesystem_uuid": null,
+      "operation": "append-free-tail",
+      "proposed_btrfs_size_sectors": 985726976,
+      "proposed_data_size_sectors": 964468736,
+      "proposed_data_start_sector": 989054976,
+      "proposed_mount": "/mnt/mmltk-dma/drive0",
+      "proposed_partition_number": 4,
+      "provisioned": false,
+      "sector_bytes": 512,
+      "slot": 0
+    },
+    {
+      "btrfs_devid": 4,
+      "disk_by_id": "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB_S5P2NC0R806380Y",
+      "existing_btrfs_partuuid": "91d96d15-d369-45b6-b995-680b4fa224a4",
+      "existing_size_sectors": 985726976,
+      "existing_start_sector": 2048,
+      "filesystem": "ext4",
+      "filesystem_uuid": null,
+      "operation": "append-free-tail",
+      "proposed_btrfs_size_sectors": 985726976,
+      "proposed_data_size_sectors": 967794688,
+      "proposed_data_start_sector": 985729024,
+      "proposed_mount": "/mnt/mmltk-dma/drive1",
+      "proposed_partition_number": 2,
+      "provisioned": false,
+      "sector_bytes": 512,
+      "slot": 1
+    },
+    {
+      "btrfs_devid": 3,
+      "disk_by_id": "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB_S5P2NC0R806375P",
+      "existing_btrfs_partuuid": "c8c4f490-7e18-4b28-bd72-3cc20c1289cc",
+      "existing_size_sectors": 985726976,
+      "existing_start_sector": 2048,
+      "filesystem": "ext4",
+      "filesystem_uuid": null,
+      "operation": "append-free-tail",
+      "proposed_btrfs_size_sectors": 985726976,
+      "proposed_data_size_sectors": 967794688,
+      "proposed_data_start_sector": 985729024,
+      "proposed_mount": "/mnt/mmltk-dma/drive2",
+      "proposed_partition_number": 2,
+      "provisioned": false,
+      "sector_bytes": 512,
+      "slot": 2
+    },
+    {
+      "btrfs_devid": 2,
+      "disk_by_id": "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB_S5P2NG0N902216P",
+      "existing_btrfs_partuuid": "d695d741-2989-4a67-bd3f-c64579750139",
+      "existing_size_sectors": 985726976,
+      "existing_start_sector": 2048,
+      "filesystem": "ext4",
+      "filesystem_uuid": null,
+      "operation": "append-free-tail",
+      "proposed_btrfs_size_sectors": 985726976,
+      "proposed_data_size_sectors": 967794688,
+      "proposed_data_start_sector": 985729024,
+      "proposed_mount": "/mnt/mmltk-dma/drive3",
+      "proposed_partition_number": 2,
+      "provisioned": false,
+      "sector_bytes": 512,
+      "slot": 3
+    }
+  ],
+  "execution_profile": {
+    "admission": "per-GPU memory and each physical disk-to-GPU path must qualify before launch",
+    "baseline": "two DDP ranks, one per GPU, with two existing local training/input lanes each",
+    "ddp_world_size": 4,
+    "gpu_uuids": [
+      "GPU-53a65b68-218f-c423-e51f-8f070ceb8312",
+      "GPU-04b3c307-36b3-2b33-1680-d756bd4d9726"
+    ],
+    "independent_jobs_supported": true,
+    "mode": "shared-gradient DDP; four worker processes, two per GPU, after qualification",
+    "topology_status": "planned; current application refuses duplicate physical GPUs",
+    "training_workers": 4,
+    "workers_per_gpu": 2
+  },
+  "host_filesystem_uuid": "15700ae8-afdc-48c4-9253-59e566c15f7e",
+  "maintenance_mode": "append-free-tail",
+  "minimum_btrfs_free_fraction_after_cleanup": 0.15,
+  "object_budget_bytes": 2000000000000,
+  "performance_contract": {
+    "acceptance": [
+      "per-drive and per-GPU useful throughput",
+      "training steps/second at equal global batch",
+      "CPU time and payload bytes",
+      "warm allocation and registration counts",
+      "memory and PCIe bytes/hops",
+      "tail latency and drops",
+      "current-mode parity and performance"
+    ],
+    "buffer_policy": "long-lived registered high-water arenas; minimum measured in-flight depth; no duplicate staging; safe physical retirement",
+    "default_transport": "prefer qualified DMA; preserve explicit legacy modes",
+    "fixed_bytes_per_second_target": null,
+    "host_payload_staging": "none for qualified image and numeric-target DMA; bounded control metadata reported separately",
+    "in_place": "only when overlap-safe and measurably faster than reusable out-of-place or fused conversion",
+    "measurement_units": [
+      "decimal bytes/second",
+      "decimal GB/s",
+      "Gb/s"
+    ],
+    "objective": "maximum sustained useful tensor/frame throughput within measured storage, PCIe, chipset and USB limits"
+  },
+  "physical_capacity_bytes": 1980340633600,
+  "protected_paths": [
+    "/home/ryan/Repos/win/cplusplusloader/dataset",
+    "/home/ryan/Repos/win/cplusplusloader/output",
+    "/home/ryan/Repos/win/cplusplusloader/build/validation",
+    "/home/ryan/Repos/win/cplusplusloader/.cache/benchmark-dataset/v1/images",
+    "/home/ryan/Repos/win/cplusplusloader/.cache/benchmark-dataset/v1/indexes"
+  ],
+  "provisioning_health_status": "current-boot full scrub clean; protected dataset inventory matches",
+  "schema": 1,
+  "shard_count_configurable": true,
+  "status": "recovered-layout-tail-provisioning-pending",
+  "storage_setup": "one-time host maintenance; never run by the dataset compiler"
+}

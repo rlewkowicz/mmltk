@@ -1,0 +1,9 @@
+label: gpt
+label-id: C455263E-26AE-4A5C-B783-623AA6C972BF
+device: /dev/nvme3n1
+unit: sectors
+first-lba: 34
+last-lba: 1953525134
+sector-size: 512
+
+/dev/nvme3n1p1 : start=        2048, size=   985726976, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=91D96D15-D369-45B6-B995-680B4FA224A4

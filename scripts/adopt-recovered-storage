@@ -1,0 +1,115 @@
+#!/usr/bin/python3
+"""Adopt the user-completed layout after fresh verification; no block writes."""
+import copy
+import datetime
+import fcntl
+import os
+from pathlib import Path
+import runpy
+import shutil
+
+import orjson
+
+ROOT = Path(__file__).resolve().parents[1]
+HELPERS = runpy.run_path(str(ROOT / 'scripts/storage-maintenance'))
+
+
+def main():
+    state = Path((ROOT / 'state/storage-recovery-current').read_text().strip()).resolve()
+    with open('/run/lock/optimize-drivers-storage.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        maintenance = HELPERS['Maintenance'](lock.fileno(), state)
+        if (state / 'adopted-layout.json').exists() or (state / 'partition-plan.json').exists():
+            raise RuntimeError('Recovery was already adopted or planned; inspect it instead of repeating')
+        context = orjson.loads((state / 'context.json').read_bytes())
+        if context['boot_id'] != maintenance.boot:
+            raise RuntimeError('Recovery inspection belongs to another boot')
+        retained_bytes = context['btrfs_bytes_per_member']
+        previous = Path(context['previous_operation']).resolve()
+        if previous.parent != ROOT / 'state':
+            raise RuntimeError('Unexpected previous operation directory')
+        dataset = orjson.loads((state / 'protected-dataset-after.json').read_bytes())
+        if dataset.get('matches_before') is not True:
+            raise RuntimeError('Protected dataset inventory has not matched')
+        scrub_result = orjson.loads((state / 'scrub-result.json').read_bytes())
+        if scrub_result.get('exit_code') != 0 or scrub_result.get('read_only') is not True:
+            raise RuntimeError('Recovery scrub did not finish successfully')
+        fsid = maintenance.config['host_filesystem_uuid']
+        raw_status = Path('/var/lib/btrfs', 'scrub.status.' + fsid).read_text()
+        scrub = HELPERS['parse_scrub_status'](raw_status, fsid)
+        if set(scrub) != {str(d['btrfs_devid']) for d in maintenance.config['devices']}:
+            raise RuntimeError('Scrub coverage does not include every configured device')
+        started = datetime.datetime.fromisoformat(scrub_result['utc']).timestamp()
+        for values in scrub.values():
+            if values.get('finished') != 1 or values.get('canceled') != 0 or abs(values['t_start'] - started) > 5:
+                raise RuntimeError('Scrub is incomplete or belongs to a different run')
+            for key in ('read_errors', 'csum_errors', 'verify_errors', 'super_errors', 'malloc_errors',
+                        'uncorrectable_errors', 'corrected_errors'):
+                if values.get(key) != 0:
+                    raise RuntimeError('Recovery scrub is not clean: ' + key)
+        config = copy.deepcopy(maintenance.config)
+        identities = {}
+        for device in config['devices']:
+            disk, partition, size = maintenance.verify_identity(device)
+            table = maintenance.table(disk)
+            if HELPERS['capture'](['sfdisk', '--dump', disk]) != (state / f'drive{device["slot"]}-current.sfdisk').read_text():
+                raise RuntimeError('GPT changed since recovery inspection')
+            retained = next(p for p in table['partitions'] if p['uuid'].lower() == device['existing_btrfs_partuuid'])
+            if size != retained_bytes or size != retained['size'] * device['sector_bytes']:
+                raise RuntimeError('Live Btrfs member and inspected completed partition disagree')
+            if int(HELPERS['capture'](['blockdev', '--getsize64', partition])) != size:
+                raise RuntimeError('Kernel partition length disagrees')
+            if retained['start'] != device['existing_start_sector']:
+                raise RuntimeError('Retained Btrfs start changed')
+            start = retained['start'] + retained['size']
+            end = (table['lastlba'] + 1) // 2048 * 2048
+            device.update(operation='append-free-tail', existing_size_sectors=retained['size'],
+                          proposed_btrfs_size_sectors=retained['size'], proposed_data_start_sector=start,
+                          proposed_data_size_sectors=end-start)
+            HELPERS['validate_geometry'](device, table)
+            if Path(disk + 'p' + str(device['proposed_partition_number'])).exists():
+                raise RuntimeError('Proposed new data partition already exists')
+            identities[partition] = device['existing_btrfs_partuuid']
+            smart = orjson.loads(HELPERS['capture'](['smartctl', '-a', '-j', disk]))
+            health = smart['nvme_smart_health_information_log']
+            if not smart['smart_status']['passed'] or health['critical_warning'] or health['media_errors']:
+                raise RuntimeError('Drive SMART health is not clean')
+            HELPERS['save'](state / f'drive{device["slot"]}-smart-reviewed.json', smart)
+        stats = HELPERS['capture'](['btrfs', 'device', 'stats', '/'])
+        normalized = HELPERS['normalize_device_stats'](stats, identities)
+        if normalized != HELPERS['normalize_device_stats']((state / 'device-stats-before.txt').read_text(), identities):
+            raise RuntimeError('Device error counters changed during recovery verification')
+        config.update(maintenance_mode='append-free-tail', status='recovered-layout-tail-provisioning-pending',
+                      physical_capacity_bytes=sum(d['proposed_data_size_sectors'] * d['sector_bytes'] for d in config['devices']),
+                      provisioning_health_status='current-boot full scrub clean; protected dataset inventory matches')
+        ready = {'utc': HELPERS['utc'](), 'boot_id': maintenance.boot, 'status': 'verified-after-scrub',
+                 'device_stats_by_partuuid': normalized, 'scrub': scrub,
+                 'limits': 'Scrub checks checksummed extents; dataset inventory checks metadata, not independent payload hashes.'}
+        HELPERS['save'](state / 'health-ready.json', ready)
+        maintenance.health()
+        HELPERS['save'](state / 'storage-layout-before-adoption.json', maintenance.config)
+        HELPERS['save'](state / 'adopted-layout.json', config)
+        (state / 'scrub-status-reviewed.txt').write_text(raw_status)
+        shutil.copy2(previous / 'old-container-image-cleanup-plan.json', state / 'old-container-image-cleanup-plan.json')
+        HELPERS['save'](HELPERS['CONFIG'], config)
+        os.chown(HELPERS['CONFIG'], 1000, 1000)
+        pointer = ROOT / 'state/storage-reclaim-current'
+        temporary = pointer.with_name(pointer.name + '.new')
+        with temporary.open('x') as stream:
+            stream.write(str(state) + '\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, pointer)
+        directory = os.open(pointer.parent, os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+        maintenance.event('recovered-layout-adopted', previous_operation=str(previous),
+                          retained_bytes_per_member=retained_bytes, block_devices_modified=False,
+                          user_confirmation='Offline recovery/resize completed; no logs available; resume plan')
+        print(f'Adopted completed layout. Unpartitioned data capacity: {config["physical_capacity_bytes"]:,} bytes')
+
+
+if __name__ == '__main__':
+    main()
