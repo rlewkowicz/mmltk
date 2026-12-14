@@ -65,10 +65,65 @@ and publish one object manifest; budgets and shard counts remain configurable.
 Resizing is a separate host operation and will never run during compilation.
 Missing mounts must fail instead of filling the root filesystem.
 
-The requested execution profile has four independent training workers, two per
-GPU, with per-GPU memory admission. Shared-gradient training uses one rank per
-GPU and two input lanes unless a different rank topology is qualified. Four
-input lanes do not by themselves qualify four NCCL ranks on two GPUs.
+Capacity admission includes temporary output, tensor padding, indexes and
+integrity data on each target. These volumes hold one full 2-TB payload with
+overhead; they cannot also hold another complete 2-TB replacement. Rebuilding
+must either use additional space or a smaller object budget. The compiler must
+refuse an unsafe replacement without deleting the existing object or source
+`dataset`.
+
+The requested execution profile is four DDP worker processes, two per GPU,
+with per-GPU memory and compute admission. The existing two-rank topology with
+two local training/input lanes per GPU remains a comparison and supported mode;
+four independent jobs are a separate option. Current application placement
+rejects duplicate physical GPU ranks, and the tested custom transport accepts
+only two distinct GPUs in one process. Both boundaries need implementation and
+qualification before four-worker DDP can be enabled.
+
+The pinned native NCCL source includes experimental multiple-rank-per-GPU
+support. Its current documentation requires separate processes, sufficient
+GPU resources and a compatible collective configuration. This is a candidate
+for implementation, not a switch already proven safe with the custom transport
+or pinned LibTorch. The queued plan also permits local GPU aggregation with
+one inter-GPU representative when needed, retaining exact four-worker gradient
+and optimizer semantics. [NCCL constraints](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html#nccl-multi-rank-gpu-enable)
+
+## Performance and hardware limits
+
+Every implementation phase reviews copies, memory traffic, CPU work, buffer
+lifetimes and overlap against the current fast loaders and training lanes.
+Use long-lived registered arenas and bounded high-water scratch; warmed
+compatible work should not allocate, register or resize buffers repeatedly.
+Remove duplicate staging, while retaining the smallest measured buffer pool
+that lets transfers and consumers overlap safely. In-place conversion is a
+choice to benchmark, not an automatic improvement over fused or reusable
+out-of-place GPU work.
+
+Format 12 stores pixel tensors and packed annotation records. The current
+target builder packs numeric fields into reusable tensor storage. Direct-mode
+work includes compiling GPU-consumable label/target slabs or decoding them on
+the GPU, with the same boxes, classes, masks, keypoints and augmentation math.
+Small catalog/control metadata may remain on the CPU; payload copies and
+control work must be reported separately.
+
+The goal is the maximum sustained **useful** bandwidth on the actual path,
+followed by improved training steps/second and capture latency. Measure each
+drive and GPU, concurrent paths, CPU cost, warm allocation/registration counts,
+peak memory, drops and latency tails. Keep the same global batch and optimizer
+semantics when comparing DDP topologies. An isolated I/O result does not prove
+an end-to-end training improvement.
+
+The exact board supports PCIe 5.0 in its primary graphics slot; its four M.2
+positions support PCIe 4.0, and the lower long slot is chipset-connected
+PCIe 3.0 x4. Firmware settings cannot change those physical connections.
+[ASUS board manual, revision V6](https://dlcdnets.asus.com/pub/ASUS/mb/LGA1700/ROG_STRIX_Z690-A_GAMING_WIFI_D4/E19937_ROG_STRIX_Z690-A_GAMING_WIFI_D4_UM_V6_WEB.pdf)
+The installed 980 PRO 1-TB drives are rated up to **7 GB/s** sequential read
+each. [Samsung datasheet, revision 2.1](https://download.semiconductor.samsung.com/resources/data-sheet/Samsung-NVMe-SSD-980-PRO-Data-Sheet_Rev.2.1_230509_10129505074622.pdf)
+The Elgato 4K X negotiates **10 Gb/s**, or **1.25 GB/s before overhead**.
+[Elgato specifications](https://help.elgato.com/hc/en-us/articles/23658118721421-Elgato-Game-Capture-4K-X-Technical-Specifications)
+These references were checked against the installed models on December 13,
+2026. Measure negotiated links under load and shared chipset traffic; do not
+sum device marketing rates or mistake idle link speed for sustained bandwidth.
 
 The inspected experimental kernel has regular-file registration hooks for
 ext4/XFS; it has not been boot-qualified here. The stock kernel and the tiny

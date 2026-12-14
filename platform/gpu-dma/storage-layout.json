@@ -85,17 +85,43 @@
   ],
   "execution_profile": {
     "admission": "per-GPU memory and each physical disk-to-GPU path must qualify before launch",
+    "baseline": "two DDP ranks, one per GPU, with two existing local training/input lanes each",
+    "ddp_world_size": 4,
     "gpu_uuids": [
       "GPU-53a65b68-218f-c423-e51f-8f070ceb8312",
       "GPU-04b3c307-36b3-2b33-1680-d756bd4d9726"
     ],
-    "mode": "independent workers; shared-gradient mode retains one NCCL rank per GPU with two input lanes",
+    "independent_jobs_supported": true,
+    "mode": "shared-gradient DDP; four worker processes, two per GPU, after qualification",
+    "topology_status": "planned; current application refuses duplicate physical GPUs",
     "training_workers": 4,
     "workers_per_gpu": 2
   },
   "host_filesystem_uuid": "15700ae8-afdc-48c4-9253-59e566c15f7e",
   "minimum_btrfs_free_fraction_after_cleanup": 0.15,
   "object_budget_bytes": 2000000000000,
+  "performance_contract": {
+    "acceptance": [
+      "per-drive and per-GPU useful throughput",
+      "training steps/second at equal global batch",
+      "CPU time and payload bytes",
+      "warm allocation and registration counts",
+      "memory and PCIe bytes/hops",
+      "tail latency and drops",
+      "current-mode parity and performance"
+    ],
+    "buffer_policy": "long-lived registered high-water arenas; minimum measured in-flight depth; no duplicate staging; safe physical retirement",
+    "default_transport": "prefer qualified DMA; preserve explicit legacy modes",
+    "fixed_bytes_per_second_target": null,
+    "host_payload_staging": "none for qualified image and numeric-target DMA; bounded control metadata reported separately",
+    "in_place": "only when overlap-safe and measurably faster than reusable out-of-place or fused conversion",
+    "measurement_units": [
+      "decimal bytes/second",
+      "decimal GB/s",
+      "Gb/s"
+    ],
+    "objective": "maximum sustained useful tensor/frame throughput within measured storage, PCIe, chipset and USB limits"
+  },
   "physical_capacity_bytes": 2199023255552,
   "protected_paths": [
     "/home/ryan/Repos/win/cplusplusloader/dataset",

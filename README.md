@@ -55,6 +55,9 @@ modes, permits an aligned `.bin` format and a separate ext4/XFS data location,
 and will prefer verified DMA wherever it is usable. Platform probes have
 passed; application integration remains pending. See
 [DMA installation, storage requirements, and gotchas](docs/gpu-dma.md).
+The performance target is sustained useful disk/capture bandwidth with fewer
+copies, persistent buffers and qualified four-worker DDP across two GPUs,
+while retaining the current fast paths and lane behavior.
 
 Open **Live** and choose the GPU for capture and inference. For your screen,
 click **Start Live** and choose a monitor in the desktop prompt. Select a
