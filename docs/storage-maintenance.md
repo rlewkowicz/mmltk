@@ -53,6 +53,14 @@ object manifest. It must never repartition, format or silently write a missing
 mount's payload onto the root filesystem. Storage provisioning alone does not
 qualify the still-pending regular-file GPU DMA implementation.
 
+After provisioning, `scripts/verify-storage-provisioning` independently checks
+the GPT, kernel partition geometry, mounted UUIDs, available capacity and user
+write access. It writes and reads a new 16-MiB scratch file per volume with
+direct I/O, compares SHA-256, removes only its own scratch directories, and
+compares the entire protected source dataset inventory. This verifies ordinary
+filesystem I/O; it does not qualify file-to-GPU DMA. Keep the post-relocation
+scrub evidence alongside its timestamped receipt.
+
 ## Scrub interpretation
 
 The initial full read-only scrub found one stale mirrored metadata block and
@@ -62,6 +70,13 @@ copy can be found without writing the repaired sectors back. Require ordinary
 mirror repair followed by a clean verification, not just an exit-zero or
 “corrected” counter, before creating the health receipt. Do not clear error
 counters or use `btrfs check --repair` to conceal this condition.
+
+That mirror repair and the clean read-only confirmation have completed. The
+saved health receipt retains the historical device-2 read/write counters and
+the two generation errors observed while identifying and repairing the stale
+copy. Subsequent operations must leave those counters unchanged. Scrub verifies
+checksummed extents; it cannot verify NODATASUM payloads. The separate protected
+dataset inventory checks paths, sizes, modes and modification times.
 
 Checked against local btrfs-progs 7.1, kernel 7.3.6, util-linux 2.41.6 and
 e2fsprogs 1.47.3. The upstream documentation confirms the filesystem-before-
