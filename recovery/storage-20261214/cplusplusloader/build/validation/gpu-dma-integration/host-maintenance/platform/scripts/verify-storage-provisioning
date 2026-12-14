@@ -131,8 +131,9 @@ def main():
             maintenance.health()
             receipt = {'utc': HELPERS['utc'](), 'boot_id': maintenance.boot,
                        'status': 'verified', 'available_bytes': available,
-                       'requested_payload_budget_bytes': config['object_budget_bytes'],
-                       'requested_budget_fits': available >= config['object_budget_bytes'],
+                       'object_budget_bytes': config['object_budget_bytes'],
+                       'budget_scope': config.get('budget_scope', 'tensor-payload'),
+                       'object_budget_fits_current_free_space': available >= config['object_budget_bytes'],
                        'volumes': checks, 'protected_dataset': dataset,
                        'limits': 'Ordinary filesystem direct I/O, not GPU DMA; inventory does not hash payloads. See scrub evidence for checksummed extent verification.'}
             HELPERS['save'](maintenance.state / 'storage-verification.json', receipt)

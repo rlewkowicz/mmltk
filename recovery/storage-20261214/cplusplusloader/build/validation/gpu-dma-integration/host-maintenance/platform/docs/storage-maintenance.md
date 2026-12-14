@@ -13,12 +13,13 @@ The user completed recovery/resizing outside this session. Each retained Btrfs
 member is now exactly **504,692,211,712 bytes (470.03125 GiB)**. Existing
 partition starts, UUIDs, EFI/boot partitions and Btrfs metadata RAID1 are
 preserved. This completed layout is the baseline; do not shrink it again.
-Its four aligned free tails total **1,980,340,633,600 bytes before ext4
-overhead**, so the requested **2,000,000,000,000-byte payload does not fit**.
-The profile retains that request and separately records actual capacity and
-admission. A smaller object can use configurable independent ext4 shards;
-there is no RAID0 layer or raw overwrite of live storage. Btrfs retains at
-least 15% free headroom.
+Its four data partitions total **1,980,340,633,600 bytes before ext4 overhead**.
+The user accepts approximately **1.975 TB usable**. The profile's
+1,975,000,000,000-byte ceiling covers the complete compiled object, including
+headers, indexes, numeric targets and padding. Actual admission also reserves
+per-volume working headroom; the ceiling is not a fill target. Independent
+ext4 shards have no added RAID0 layer or raw overwrite of live storage.
+No additional resizing is needed. Btrfs retains at least 15% free headroom.
 
 All four ext4 volumes are now mounted by UUID and independently verified.
 Available capacity at verification was **1,975,046,242,304 bytes**. Filesystem

@@ -2,7 +2,7 @@
   "entries": [
     {
       "copy": "platform/scripts/storage-maintenance",
-      "sha256": "93a04514b6c9c6627f3ec8e55d8cbd78aa026221727701bb921c517f2f4a599c",
+      "sha256": "70b08875fa38e4953cb20a831456fd08aa6b5a4aa0a8b6c78f90c9ce73fd4782",
       "source": "/optimize-drivers/scripts/storage-maintenance"
     },
     {
@@ -12,7 +12,7 @@
     },
     {
       "copy": "platform/scripts/verify-storage-provisioning",
-      "sha256": "c66d15e38551ea2c88725c07d4d989a67305699acbf51cd369fceff75b1b0f40",
+      "sha256": "ae5569ffba4d0271a6011166ab2888703976dc32bcc3c0b17c47d425be95e342",
       "source": "/optimize-drivers/scripts/verify-storage-provisioning"
     },
     {
@@ -32,7 +32,7 @@
     },
     {
       "copy": "platform/docs/storage-maintenance.md",
-      "sha256": "139927d9e47d98d93168f78e6aec3767a86b33e7c71517cf49f02681c734489c",
+      "sha256": "2bc15a3e2b58f74bfa98301fa04ee84a50f29df18384104aa7045136a1d2109e",
       "source": "/optimize-drivers/docs/storage-maintenance.md"
     },
     {
@@ -42,7 +42,7 @@
     },
     {
       "copy": "application/platform/gpu-dma/storage-layout.json",
-      "sha256": "176f967051d53422131d1014fdbd18d4845c98737cc9b33b689f247cb4756e39",
+      "sha256": "cd8b41111780b44dbdd7b2772511cfa2fd8ae1fa81ee98d8a268e63a02e78fe7",
       "source": "/home/ryan/Repos/win/cplusplusloader/platform/gpu-dma/storage-layout.json"
     },
     {
@@ -132,6 +132,6 @@
     }
   ],
   "schema": 1,
-  "scope": "Completed host storage and current tool supplement; not application DMA qualification; BIOS bifurcation write remains pending",
-  "utc": "2026-12-14T16:17:11.066978+00:00"
+  "scope": "Completed storage with accepted approximately 1.975-TB complete-object ceiling and current tool/profile supplement; historical provisioning receipts retained; application DMA/balanced DDP unimplemented; BIOS lane change pending",
+  "utc": "2026-12-14T17:39:56.141422+00:00"
 }

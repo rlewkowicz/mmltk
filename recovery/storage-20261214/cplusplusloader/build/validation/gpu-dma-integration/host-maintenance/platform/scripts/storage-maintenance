@@ -406,9 +406,10 @@ class Maintenance:
                               compile_directory=str(destination), available_bytes_at_provision=available)
         self.config['capacity'] = {
             'available_bytes_at_provision': total_free,
-            'requested_payload_budget_bytes': self.config['object_budget_bytes'],
-            'requested_budget_fits': total_free >= self.config['object_budget_bytes'],
-            'requested_budget_shortfall_bytes': max(0, self.config['object_budget_bytes'] - total_free),
+            'object_budget_bytes': self.config['object_budget_bytes'],
+            'budget_scope': self.config.get('budget_scope', 'tensor-payload'),
+            'object_budget_fits_current_free_space': total_free >= self.config['object_budget_bytes'],
+            'object_budget_shortfall_bytes': max(0, self.config['object_budget_bytes'] - total_free),
             'admission': 'Check each shard including aligned padding, labels, checksums and free-space margin; reject excess before writing.'}
         self.config['status'] = 'storage-provisioned-file-dma-unqualified'
         self.config['provisioning_health_status'] = 'current-boot full scrub clean; protected inventory matches; unchanged device counters'

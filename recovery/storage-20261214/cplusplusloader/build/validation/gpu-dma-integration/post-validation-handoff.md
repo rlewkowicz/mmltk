@@ -1,15 +1,24 @@
 ## Post-validation plan replacement
 
 The next authorized implementation is prepared in
-`build/validation/gpu-dma-integration/next-actionplan.md`: a mandatory new
-seekable tensor format, configurable compile splitting across drives, strict
-file/raw-region DMA, capture DMA, all eligible consumers and installation.
-The first phase reviews one physical payload shared through DMA, CUDA and
-Vulkan/Firefox. Disk acceptance targets approximately 1.5 GB/s of useful tensors
-per drive and 6 GB/s across four concurrent drives. Preserve current metadata
-semantics, Explore seeking, legacy modes and the protected dataset. Current
-ext4 volumes are verified; raw-target admission and application DMA remain
-unimplemented. The original 2-TB payload exceeds the measured 1.975-TB capacity.
+`build/validation/gpu-dma-integration/next-actionplan.md`: a mandatory seekable
+uncompressed tensor format with read-optimized metadata, configurable drive
+sharding, strict file/raw-region and capture DMA, and all eligible consumers.
+The first phase reviews one high-water source allocation with crop/channel
+views, source-relative detections, asynchronous preimage snapshots and one
+final fused in-place composition shared with Vulkan/Firefox. Disk targets are
+approximately 1.5 GB/s useful tensors per drive and 6 GB/s across four drives.
+Preserve task data, Explore seeking, legacy modes and the protected dataset;
+legacy metadata structure need not survive. The user accepts approximately
+1.975 TB total usable capacity, including object metadata/alignment. Current
+ext4 volumes are verified; application DMA and raw-target admission remain
+unimplemented. The queued training phases extend the existing custom SUM
+reducer for unequal batches (for example 10/10/5/5), joint memory/compute
+balancing and hierarchical write-only P2P. Default to single-device-equivalent
+loss/optimizer updates and global SyncBatchNorm for applicable trainable BN;
+preserve LayerNorm. Alternating per-card/global epochs remain an opt-in quality
+experiment. Require numerical/state parity and measured quality before claiming
+end-to-end speedup. Do not multiply existing logical lanes by process count.
 
 Keep the current Final Validation active until its required build, test,
 acceptance and performance results pass and its final tracked-changes commit
@@ -37,3 +46,5 @@ Then continue Phase 1 of the new plan under the existing authorization and the
 repository's normal action-plan workflow. Do not add or force-add either plan
 or the ignored source/evidence bundle to Git. A storage-capacity, active-input
 or physical-DMA blocker must remain explicit in the new plan and results.
+
+Storage maintenance context: `build/validation/gpu-dma-integration/storage-maintenance.md` records the authorized removal of old compiled artifacts. Preserve `dataset`; retain pending validation requirements and use dedicated fixtures where needed. Provisioning status is in `platform/gpu-dma/storage-layout.json`.

@@ -1,18 +1,23 @@
 {
-  "budget_unit": "decimal bytes (2 TB total payload, not 2 TiB)",
+  "budget_scope": "complete-object-including-headers-indexes-labels-and-padding",
+  "budget_unit": "decimal bytes; accepted approximately 1.975 TB capacity; ceiling is total compiled object footprint, not tensor bytes alone",
   "capacity": {
-    "admission": "Check each shard including aligned padding, labels, checksums and free-space margin; reject excess before writing.",
+    "accepted_utc": "2026-12-14T17:25:44.751371+00:00",
+    "admission": "Ceiling, not a fill target. Estimate full extents including metadata/padding plus per-volume working/free-space margin; preserve samples and refuse insufficient space before writing.",
     "available_bytes_at_provision": 1975046242304,
-    "requested_budget_fits": false,
-    "requested_budget_shortfall_bytes": 24953757696,
-    "requested_payload_budget_bytes": 2000000000000
+    "budget_scope": "complete-object-including-headers-indexes-labels-and-padding",
+    "layout_accepted": true,
+    "object_budget_bytes": 1975000000000,
+    "object_budget_fits_current_free_space": true,
+    "object_budget_shortfall_bytes": 0
   },
   "compile_contract": {
     "format_change_allowed": true,
     "format_status": "planned-not-implemented",
     "manifest_required": true,
+    "metadata_policy": "preserve required sample/class/annotation/provenance meaning; redesign records and recompute obsolete bookkeeping",
     "new_format_required": true,
-    "payload": "uncompressed native-layout pixel tensors and typed GPU numeric targets; indexed metadata preserves format-12 semantics",
+    "payload": "uncompressed native-layout pixel tensors and GPU numeric targets; compact metadata redesigned for direct seeks with task-data migration",
     "planned_backends": [
       "qualified-direct-file",
       "dedicated-raw-region"
@@ -122,16 +127,30 @@
   ],
   "execution_profile": {
     "admission": "per-GPU memory and each physical disk-to-GPU path must qualify before launch",
+    "balance": "joint per-GPU peak-memory admission and measured makespan at fixed global work; manual caps and agreed drained-boundary adaptation",
     "baseline": "two DDP ranks, one per GPU, with two existing local training/input lanes each",
     "ddp_world_size": 4,
     "gpu_uuids": [
       "GPU-53a65b68-218f-c423-e51f-8f070ceb8312",
       "GPU-04b3c307-36b3-2b33-1680-d756bd4d9726"
     ],
+    "gradient_math": "preserve RF-DETR global loss denominators and SUM reduction; no duplicate world-size compensation",
     "independent_jobs_supported": true,
     "mode": "shared-gradient DDP; four worker processes, two per GPU, after qualification",
+    "normalization": {
+      "applies_to": "active trainable BatchNorm only; preserve LayerNorm/frozen layers",
+      "default_scope": "global-every-training-forward-and-backward",
+      "optimizer_sync": "global every successful update in both modes",
+      "optional_scope": "alternate-card-global: even epochs per card, odd epochs all four; explicit quality gate",
+      "status": "planned-not-implemented",
+      "sync_batch_norm_default": true
+    },
+    "quality_gate": "single-device numerical/update parity then >=3 matched seeds; provisional <=0.2 absolute AP points on 0-100 scale with uncertainty; no silent relaxation",
+    "speedup": "end-to-end versus faster single GPU and measured solo capacities at equal global work and accepted quality; no assumed 2x",
     "topology_status": "planned; current application refuses duplicate physical GPUs",
     "training_workers": 4,
+    "transport": "qualified write-only P2P; compare native multi-rank with per-GPU aggregation and one inter-GPU representative",
+    "unequal_batches": "planned; [10,10,5,5] example, global microbatch 30; preserve logical-lane and accumulation arithmetic",
     "workers_per_gpu": 2
   },
   "host_filesystem_profiles": {
@@ -143,7 +162,7 @@
   "host_filesystem_uuid": "15700ae8-afdc-48c4-9253-59e566c15f7e",
   "maintenance_mode": "append-free-tail",
   "minimum_btrfs_free_fraction_after_cleanup": 0.15,
-  "object_budget_bytes": 2000000000000,
+  "object_budget_bytes": 1975000000000,
   "performance_contract": {
     "acceptance": [
       "per-drive and per-GPU useful throughput",
@@ -155,7 +174,9 @@
       "current-mode parity and performance"
     ],
     "buffer_policy": "prefer one physical payload slot shared by DMA, CUDA and Vulkan/Firefox when qualified; count subregions as slots; otherwise explain and measure the minimum persistent depth",
+    "composition_policy": "persistent draw scratch; one final fused in-place composition and completed revision publication; no model/export overlay contamination",
     "default_transport": "prefer qualified DMA; preserve explicit legacy modes",
+    "edit_policy": "asynchronous logical acceptance; old-value capture before overlapping writes; persistent bounded preimage patches; truthful pending/ready/failed snapshots",
     "graphics_sharing": "planned; qualify physical backing, typed view, GPU identity, visibility and final-reader retirement",
     "host_payload_staging": "none for qualified image and numeric-target DMA; bounded control metadata reported separately",
     "in_place": "only when overlap-safe and measurably faster than reusable out-of-place or fused conversion",
@@ -166,6 +187,7 @@
     ],
     "objective": "maximum sustained useful tensor/frame throughput within measured storage, PCIe, chipset and USB limits",
     "single_payload_mode": "strict admission; never silently add a second slot or overwrite a live reader",
+    "source_view_policy": "one high-water source backing; pitched crop views and channel-order descriptors; generation/lease-checked readers",
     "target_status": "not-yet-measured-by-application-DMA",
     "target_useful_bytes_per_second_four_drives": 6000000000,
     "target_useful_bytes_per_second_per_drive": 1500000000

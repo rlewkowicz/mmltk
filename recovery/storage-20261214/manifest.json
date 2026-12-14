@@ -1,11 +1,11 @@
 {
   "cplusplusloader_backup_ref": "refs/heads/backup/storage-reclaim-20261214",
   "created_utc": "2026-12-14T00:08:06.775582+00:00",
-  "current_application_commit": "8886f2db04219142ca84c221b429ae9c8590f7f4",
+  "current_application_commit": "ed8dbe17279e432060e3c5d3e7b4ed5e0d83066f",
   "entries": [
     {
       "backup": "cplusplusloader/actionplan.md",
-      "sha256": "cf35a4e36b84d0048f97790f1720ac901dcd44766d98c0d612a2544d09f0b85c",
+      "sha256": "2fa3a2210a5ddb628def671b16b6ef766c8edbc504ad21e5931f0bd9aa05bbfd",
       "source": "/home/ryan/Repos/win/cplusplusloader/actionplan.md"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "backup": "cplusplusloader/build/validation/gpu-dma-integration/next-actionplan.md",
-      "sha256": "f404ec0cbe9c14f3e312fe437dc9245808d3356ccea702caaa299e4a4be36152",
+      "sha256": "0b2ae6403d992103085ef5b4e3549bd1be1a7b2eae90a238f5727014dafc6ef4",
       "source": "/home/ryan/Repos/win/cplusplusloader/build/validation/gpu-dma-integration/next-actionplan.md"
     },
     {
@@ -25,7 +25,7 @@
     },
     {
       "backup": "cplusplusloader/build/validation/gpu-dma-integration/post-validation-handoff.md",
-      "sha256": "e872eef2db7b8e10b443c0d9444b228a80f3cbb4ba36e924ecc805f8d17868ed",
+      "sha256": "5f79d5468babf3c460ef7e062efbb166d7603a5ab05a09bddd60fb73cdb0d6b8",
       "source": "/home/ryan/Repos/win/cplusplusloader/build/validation/gpu-dma-integration/post-validation-handoff.md"
     },
     {
@@ -40,7 +40,7 @@
     },
     {
       "backup": "cplusplusloader/platform/gpu-dma/storage-layout.json",
-      "sha256": "176f967051d53422131d1014fdbd18d4845c98737cc9b33b689f247cb4756e39",
+      "sha256": "cd8b41111780b44dbdd7b2772511cfa2fd8ae1fa81ee98d8a268e63a02e78fe7",
       "source": "/home/ryan/Repos/win/cplusplusloader/platform/gpu-dma/storage-layout.json"
     },
     {
@@ -85,7 +85,7 @@
     },
     {
       "backup": "platform/SESSION-RESUME.md",
-      "sha256": "5daf03943575176bf991a013000f511484f353dac6174d64539ff532f95566c7",
+      "sha256": "ec20a8398ec69a8a87acdb607b9a814dbeb2a8745b6a0574d1c4210e95f51426",
       "source": "/optimize-drivers/state/SESSION-RESUME.md"
     },
     {
@@ -250,7 +250,7 @@
     },
     {
       "backup": "cplusplusloader/build/validation/gpu-dma-integration/host-maintenance/manifest.json",
-      "sha256": "21853d9a280aac6300f548796f3e62dbf034ba916a54959b8fb75137fbf77c0d",
+      "sha256": "f913286c0f65e92272cdff711f28d439cd38217d7409def8f8f4047b1eb05aad",
       "source": "/home/ryan/Repos/win/cplusplusloader/build/validation/gpu-dma-integration/host-maintenance/manifest.json"
     },
     {
@@ -340,12 +340,12 @@
     },
     {
       "backup": "cplusplusloader/build/validation/gpu-dma-integration/host-maintenance/application/platform/gpu-dma/storage-layout.json",
-      "sha256": "176f967051d53422131d1014fdbd18d4845c98737cc9b33b689f247cb4756e39",
+      "sha256": "cd8b41111780b44dbdd7b2772511cfa2fd8ae1fa81ee98d8a268e63a02e78fe7",
       "source": "/home/ryan/Repos/win/cplusplusloader/build/validation/gpu-dma-integration/host-maintenance/application/platform/gpu-dma/storage-layout.json"
     },
     {
       "backup": "cplusplusloader/build/validation/gpu-dma-integration/host-maintenance/platform/scripts/storage-maintenance",
-      "sha256": "93a04514b6c9c6627f3ec8e55d8cbd78aa026221727701bb921c517f2f4a599c",
+      "sha256": "70b08875fa38e4953cb20a831456fd08aa6b5a4aa0a8b6c78f90c9ce73fd4782",
       "source": "/home/ryan/Repos/win/cplusplusloader/build/validation/gpu-dma-integration/host-maintenance/platform/scripts/storage-maintenance"
     },
     {
@@ -355,7 +355,7 @@
     },
     {
       "backup": "cplusplusloader/build/validation/gpu-dma-integration/host-maintenance/platform/scripts/verify-storage-provisioning",
-      "sha256": "c66d15e38551ea2c88725c07d4d989a67305699acbf51cd369fceff75b1b0f40",
+      "sha256": "ae5569ffba4d0271a6011166ab2888703976dc32bcc3c0b17c47d425be95e342",
       "source": "/home/ryan/Repos/win/cplusplusloader/build/validation/gpu-dma-integration/host-maintenance/platform/scripts/verify-storage-provisioning"
     },
     {
@@ -375,7 +375,7 @@
     },
     {
       "backup": "cplusplusloader/build/validation/gpu-dma-integration/host-maintenance/platform/docs/storage-maintenance.md",
-      "sha256": "139927d9e47d98d93168f78e6aec3767a86b33e7c71517cf49f02681c734489c",
+      "sha256": "2bc15a3e2b58f74bfa98301fa04ee84a50f29df18384104aa7045136a1d2109e",
       "source": "/home/ryan/Repos/win/cplusplusloader/build/validation/gpu-dma-integration/host-maintenance/platform/docs/storage-maintenance.md"
     },
     {
@@ -460,7 +460,7 @@
     },
     {
       "backup": "cplusplusloader/build/validation/gpu-dma-integration/storage-maintenance.md",
-      "sha256": "687657048e990d47d4bbf7c0906b6658a770c6200aebc8482536fab56e6f161d",
+      "sha256": "9b5ad55aac8f4fe662175824186690fa4179db0b1465e475b7b82dd45ee66a4f",
       "source": "/home/ryan/Repos/win/cplusplusloader/build/validation/gpu-dma-integration/storage-maintenance.md"
     },
     {
@@ -476,7 +476,7 @@
     "Complete raw diagnostic log history"
   ],
   "optimize_drivers_backup_ref": "refs/heads/backup/optimize-drivers-20261214",
-  "purpose": "Off-machine source/plan/partition recovery checkpoint before authorized storage cleanup; not a full personal-data backup",
-  "updated_utc": "2026-12-14T16:20:37.317045+00:00",
+  "purpose": "Off-machine source, queued plan and partition recovery checkpoint; completed storage layout accepted at approximately 1.975 TB; historical GPTs/receipts are not instructions to repeat provisioning",
+  "updated_utc": "2026-12-14T17:39:56.141422+00:00",
   "validation": "Pending; this is a recovery checkpoint, not a passing application release"
 }
