@@ -57,6 +57,19 @@ on Btrfs is not that target. Reclaiming capacity needs an exact backed-up
 evacuation/layout plan. A new directory or disabling compression does not add
 the missing filesystem DMA integration.
 
+The initial [storage profile](../platform/gpu-dma/storage-layout.json) targets
+four 512-GiB physical data partitions, leaving room for a **2 TB decimal**
+compiled payload plus filesystem overhead. Its provisioning status is explicit.
+The compiler will distribute raw tensor shards across verified target mounts
+and publish one object manifest; budgets and shard counts remain configurable.
+Resizing is a separate host operation and will never run during compilation.
+Missing mounts must fail instead of filling the root filesystem.
+
+The requested execution profile has four independent training workers, two per
+GPU, with per-GPU memory admission. Shared-gradient training uses one rank per
+GPU and two input lanes unless a different rank topology is qualified. Four
+input lanes do not by themselves qualify four NCCL ranks on two GPUs.
+
 The inspected experimental kernel has regular-file registration hooks for
 ext4/XFS; it has not been boot-qualified here. The stock kernel and the tiny
 raw-NVMe helper do not implement this file path. Real file reads must retain
