@@ -1,0 +1,15 @@
+[Unit]
+Description=Check desktop recovery after the one-time DMA diagnostic boot
+ConditionKernelCommandLine=optimize_dma_test=1
+After=local-fs.target
+RequiresMountsFor=/optimize-drivers
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/optimize-drivers-desktop-guard
+TimeoutStartSec=60
+TimeoutStartFailureMode=kill
+TimeoutStopSec=5
+TimeoutStopFailureMode=kill
+StandardOutput=journal+console
+StandardError=journal+console

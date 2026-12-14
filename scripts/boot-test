@@ -1,0 +1,351 @@
+#!/usr/bin/python3
+"""One diagnostic boot: bounded tests, recorded evidence, then graphical login."""
+import argparse
+import datetime
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+import orjson
+
+ROOT = Path('/optimize-drivers')
+CONFIG = Path('/etc/optimize-drivers/test-boot')
+RECOVERY = Path('/run/optimize-drivers-capture-restore')
+KERNEL_ERRORS = re.compile(r'NVRM: Xid|AER:.*(?:Uncorrected|fatal)|BUG:|Oops:|'
+                           r'DMAR:.*(?:fault reason|fault status|DMA (?:Read|Write))|'
+                           r'nvme.*(?:I/O .*tim(?:ed? out|eout)|resetting controller|controller is down|Device not ready)', re.I)
+
+
+def save(path, value):
+    temp = path.with_suffix('.tmp')
+    with temp.open('wb') as stream:
+        stream.write(orjson.dumps(value, option=orjson.OPT_INDENT_2) + b'\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    temp.replace(path)
+    descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def event(out, kind, best_effort=False, **details):
+    """Durable intent before hardware work; monotonic time survives wall-clock steps."""
+    row = {'utc': utc_now(), 'monotonic_seconds': round(time.monotonic(), 6),
+           'event': kind, **details}
+    try:
+        with (out / 'events.jsonl').open('ab') as stream:
+            stream.write(orjson.dumps(row) + b'\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+    except OSError as error:
+        if not best_effort:
+            raise
+        print(f'Recovery log unavailable: {error}; action continues', file=sys.stderr, flush=True)
+
+
+def recovery_directory(preferred):
+    """Storage failure must not prevent cleanup or stock reboot requests."""
+    try:
+        preferred.mkdir(parents=True, exist_ok=True)
+        save(preferred / 'recovery-start.json', {'utc': utc_now()})
+        return preferred
+    except OSError as error:
+        fallback = Path('/run/optimize-drivers-recovery') / preferred.name
+        fallback.mkdir(parents=True, exist_ok=True)
+        print(f'Persistent recovery log unavailable ({error}); using volatile {fallback}', flush=True)
+        return fallback
+
+
+def recovery_save(path, value):
+    try:
+        save(path, value)
+    except OSError as error:
+        print(f'Recovery result could not be saved: {error}; result={value}', file=sys.stderr, flush=True)
+
+
+def sync_log(stream, best_effort=False):
+    try:
+        os.fsync(stream.fileno())
+    except OSError:
+        if not best_effort:
+            raise
+
+
+def run_bounded(command, logfile, seconds, extra_env=None, grace=3, recovery=False):
+    """Never wait indefinitely for a process stuck in an uninterruptible syscall."""
+    started = time.monotonic()
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(('NCCL_', 'VRAMSHARE_', 'CUDA_VISIBLE_DEVICES'))
+           and k not in ('LD_PRELOAD', 'LD_LIBRARY_PATH', 'PYTHONPATH')}
+    env.update(PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin', PYTHONUNBUFFERED='1')
+    env.update(extra_env or {})
+    result = {'command': command, 'timeout_seconds': seconds, 'log': str(logfile),
+              'started_utc': utc_now(), 'started_monotonic': started, 'id': uuid.uuid4().hex}
+    try:
+        log_handle = logfile.open('w')
+    except OSError:
+        if not recovery:
+            raise
+        logfile = recovery_directory(logfile.parent) / (uuid.uuid4().hex + '-' + logfile.name)
+        result['log'] = str(logfile)
+        log_handle = logfile.open('w')
+    with log_handle as log:
+        event(logfile.parent, 'command-start', best_effort=recovery, **result)
+        try:
+            proc = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
+                                    env=env, start_new_session=True)
+        except OSError as error:
+            result.update(status='failed', error=str(error), finished_utc=utc_now())
+            event(logfile.parent, 'command-finish', best_effort=recovery, **result)
+            return result
+        def terminate():
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(proc.pid, sig)
+                except ProcessLookupError:
+                    break
+                until = time.monotonic() + grace
+                while proc.poll() is None and time.monotonic() < until:
+                    time.sleep(0.1)
+        interrupted = False
+        previous = {}
+        def stop(signum, frame):
+            nonlocal interrupted
+            interrupted = True
+        try:
+            # Outer boot timeouts signal this wrapper's process group. Its
+            # child has its own session: forward cancellation before returning.
+            if threading.current_thread() is threading.main_thread():
+                for sig in (signal.SIGTERM, signal.SIGINT):
+                    previous[sig] = signal.signal(sig, stop)
+            progress = started + 15
+            sync_at = started + 1
+            while proc.poll() is None and not interrupted and time.monotonic() - started < seconds:
+                time.sleep(0.1)
+                if time.monotonic() >= sync_at:
+                    sync_log(log, recovery)
+                    sync_at = time.monotonic() + 1
+                if time.monotonic() >= progress:
+                    print(f'  Still running ({time.monotonic()-started:.0f}s): {logfile.name}', flush=True)
+                    progress += 15
+            timed_out = interrupted or proc.poll() is None
+            if timed_out:
+                terminate()
+        except BaseException:
+            terminate()
+            raise
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+        # Nested timeout wrappers and the NCCL runner use 124 (137 if killed).
+        # Propagate that state so later GPU stages cannot run after an inner hang.
+        timed_out = timed_out or proc.returncode in (124, 137)
+        result.update(status='timeout' if timed_out else 'passed' if proc.returncode == 0 else 'failed',
+                      exit_code=proc.poll(), process_still_present=proc.poll() is None,
+                      interrupted=interrupted,
+                      finished_utc=utc_now(),
+                      elapsed_seconds=round(time.monotonic()-started, 3))
+        sync_log(log, recovery)
+    event(logfile.parent, 'command-finish', best_effort=recovery, **result)
+    return result
+
+
+def check_files(manifest):
+    if os.uname().release != manifest['kernel']:
+        raise RuntimeError('Kernel changed; re-arm against matching modules first')
+    for name, expected in manifest.get('platform', {}).items():
+        if (Path('/sys/class/dmi/id') / name).read_text().strip() != expected:
+            raise RuntimeError(f'Board/BIOS changed ({name}); review settings and re-arm before tests')
+    for name, expected in manifest['sha256'].items():
+        with open(name, 'rb') as stream:
+            actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if actual != expected:
+            raise RuntimeError(f'Pinned input changed; tests refused: {name}')
+
+
+def stock_selection_verified(text, normal):
+    entries = dict(line.split('=', 1) for line in text.splitlines() if '=' in line)
+    return (entries.get('saved_entry') == normal and not entries.get('next_entry')
+            and not entries.get('prev_saved_entry'))
+
+
+def disarm(manifest, out, recovery=False):
+    normal = manifest['normal_entry']
+    entry = Path('/boot/loader/entries') / (normal + '.conf')
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+', normal) or not entry.is_file():
+        raise RuntimeError('Saved normal boot entry is missing')
+    if any(flag in entry.read_text() for flag in ('gpu_unlock.targets=', 'optimize_dma_test=1')):
+        raise RuntimeError('Recovery entry must not enable experimental GPU features')
+    write_failed = False
+    for index, command in enumerate((['grub2-set-default', normal], ['grub2-editenv', '-', 'unset', 'next_entry', 'prev_saved_entry'])):
+        result = run_bounded(command, out / f'disarm-{index}.log', 5, grace=1, recovery=recovery)
+        if result['status'] != 'passed':
+            write_failed = True
+    result = run_bounded(['grub2-editenv', '-', 'list'], out / 'disarm-readback.log', 4, grace=1, recovery=recovery)
+    if (result['status'] != 'passed' or
+            not stock_selection_verified(Path(result['log']).read_text(), normal)):
+        raise RuntimeError('Could not verify stock next boot; no GPU tests or automatic reboot allowed')
+    if write_failed and not recovery:
+        raise RuntimeError('Boot environment is not writable; no GPU tests started')
+
+
+def kernel_health(out):
+    if int(Path('/proc/sys/kernel/tainted').read_text()) & 128:
+        return 'Kernel Oops recorded'
+    log = out / 'kernel.log'
+    result = run_bounded(['journalctl', '-k', '-b', '--no-pager', '-o', 'cat'], log, 5)
+    if result['status'] != 'passed':
+        return 'Kernel log could not be checked'
+    if KERNEL_ERRORS.search(log.read_text(errors='replace')):
+        return 'GPU, PCIe, or kernel error in kernel.log'
+    return None
+
+
+def execute_stages(stages, out, record, health=kernel_health, runner=run_bounded, budget=430):
+    deadline = time.monotonic() + budget
+    stop = None
+    for index, stage in enumerate(stages, 1):
+        if stop or time.monotonic() >= deadline:
+            record['stages'].append({'name': stage['name'], 'status': 'skipped',
+                                     'reason': stop or 'Overall boot-test time budget exhausted'})
+            save(out / 'result.json', record)
+            continue
+        print(f'[{index}/{len(stages)}] {stage["name"]}', flush=True)
+        record['stages'].append({'name': stage['name'], 'status': 'running',
+                                 'started_utc': utc_now(), 'command': stage['command']})
+        save(out / 'result.json', record)
+        event(out, 'stage-start', name=stage['name'], index=index)
+        result = runner(stage['command'], out / f'{index:02d}-{stage["name"]}.log',
+                        min(stage['timeout'], max(1, deadline-time.monotonic())), stage.get('env'))
+        result['name'] = stage['name']
+        record['stages'][-1] = result
+        print(f'  {result["status"]}: {result["log"]}', flush=True)
+        stop = health(out)
+        if not stop and (result['status'] == 'timeout' or result.get('process_still_present')):
+            stop = 'A test timed out; remaining tests skipped before desktop startup'
+        if not stop and stage.get('required') and result['status'] != 'passed':
+            stop = f'Required preparation failed: {stage["name"]}'
+        save(out / 'result.json', record)
+        event(out, 'stage-finish', name=stage['name'], status=result['status'], stop_reason=stop)
+    passed = bool(record['stages']) and not stop and all(s['status'] == 'passed' for s in record['stages'])
+    record['status'] = 'passed-smoke-tests' if passed else 'completed-with-failures-or-skips'
+    record['stop_reason'] = stop
+    record['finished_utc'] = utc_now()
+    save(out / 'result.json', record)
+
+
+def finish(manifest, out):
+    """Best-effort recovery also runs after start failure or systemd timeout."""
+    report = {'service_result': os.getenv('SERVICE_RESULT', 'manual'), 'actions': [], 'started_utc': utc_now()}
+    try:
+        disarm(manifest, out, recovery=True)
+    except Exception as error:
+        report['normal_boot_error'] = str(error)
+    if Path('/sys/module/usb_vram').exists():
+        report['actions'].append(run_bounded(['rmmod', 'usb_vram'], out / 'cleanup-usb-module.log', 5, grace=1, recovery=True))
+    storage_marker = Path('/run/optimize-drivers-storage-loaded')
+    if storage_marker.exists():
+        if Path('/sys/module/nvme_vram').exists():
+            report['actions'].append(run_bounded(['rmmod', 'nvme_vram'], out / 'cleanup-storage-module.log', 5, grace=1, recovery=True))
+        if not Path('/sys/module/nvme_vram').exists():
+            storage_marker.unlink()
+    if RECOVERY.exists() and not Path('/sys/module/usb_vram').exists():
+        try:
+            device = Path(RECOVERY.read_text().strip())
+            # Only the capture device whose UVC interfaces this test released.
+            if (device.parent == Path('/sys/bus/usb/devices')
+                    and (device / 'idVendor').read_text().strip() == '0fd9'
+                    and (device / 'idProduct').read_text().strip() == '009b'):
+                interface = device.name + ':1.0'
+                driver = device / interface / 'driver'
+                if not driver.exists():
+                    command = ['/bin/sh', '-c', 'printf "%s" "$1" > "$2"', 'uvc-restore',
+                               interface, '/sys/bus/usb/drivers/uvcvideo/bind']
+                    report['actions'].append(run_bounded(command, out / 'cleanup-uvc.log', 5, grace=1, recovery=True))
+                if driver.resolve().name == 'uvcvideo':
+                    RECOVERY.unlink()
+        except OSError as error:
+            # A camera unplug must not bypass the desktop-driver fallback below.
+            report['capture_cleanup_error'] = str(error)
+    # Explicit modprobe is allowed despite autoload blacklisting. Never unload
+    # the trial DRM if it owns the console; the desktop can use that same module.
+    if not Path('/sys/module/nvidia_drm').exists():
+        report['actions'].append(run_bounded(['modprobe', 'nvidia_drm'], out / 'desktop-drm-fallback.log', 8, grace=1, recovery=True))
+    report['desktop'] = 'Graphical target continues automatically; its dependency is ordering, not test success.'
+    report['finished_utc'] = utc_now()
+    recovery_save(out / 'finish.json', report)
+    print(f'Diagnostics finished. Continuing to graphical login. Results: {out}', flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--check', action='store_true', help='verify pinned files only; no boot/module/device changes')
+    group.add_argument('--finish', action='store_true', help='systemd cleanup hook, diagnostic boots only')
+    args = parser.parse_args()
+    if args.check:
+        manifest = orjson.loads((CONFIG / 'manifest.json').read_bytes())
+        check_files(manifest)
+        subprocess.run(['/usr/local/libexec/optimize-drivers-prepare-test', '--check'], check=True)
+        print(f'Boot plan verified: {len(manifest["stages"])} bounded stages; automatic desktop afterward.')
+        return
+    if os.geteuid() != 0 or 'optimize_dma_test=1' not in Path('/proc/cmdline').read_text().split():
+        raise RuntimeError('Automatic diagnostics are restricted to the explicitly selected diagnostic boot')
+    boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    out = ROOT / 'state/boot-tests' / boot_id
+    if args.finish:
+        out = recovery_directory(out)
+        # Cleanup must survive a missing/corrupt manifest or changed test files.
+        try:
+            normal = (CONFIG / 'normal-entry').read_text().strip()
+        except OSError:
+            normal = ''
+        finish({'normal_entry': normal}, out)
+        return
+    out.mkdir(parents=True, exist_ok=True)
+    manifest = orjson.loads((CONFIG / 'manifest.json').read_bytes())
+    record = {'boot_id': boot_id, 'kernel': os.uname().release, 'status': 'preparing', 'stages': [],
+              'started_utc': utc_now(),
+              'scope': 'Short boot checks, not full communication/capture/storage qualification',
+              'btrfs_gpu_dma': False, 'manifest': manifest}
+    save(out / 'result.json', record)
+    # Restore future normal boots before any experimental driver work. GRUB's
+    # next_entry is also consumed before Linux starts, covering early failures.
+    try:
+        disarm(manifest, out)
+        check_files(manifest)
+        if subprocess.run(['systemctl', 'is-active', '--quiet', 'display-manager']).returncode == 0:
+            raise RuntimeError('Desktop already active; refusing GPU tests')
+        problem = kernel_health(out)
+        if problem:
+            raise RuntimeError(problem)
+        with open('/run/lock/optimize-drivers-dma.lock', 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            execute_stages(manifest['stages'], out, record)
+        if any(s.get('status') == 'timeout' or s.get('process_still_present') for s in record['stages']):
+            Path('/run/optimize-drivers-dma-quarantine').write_text(str(out) + '\n')
+    except Exception as error:
+        record.update(status='aborted', error=str(error))
+        save(out / 'result.json', record)
+        raise
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as error:
+        print(f'Boot diagnostics stopped: {error}', file=sys.stderr, flush=True)
+        sys.exit(1)

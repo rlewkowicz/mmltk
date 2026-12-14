@@ -1,0 +1,48 @@
+#!/usr/bin/python3
+"""Record IOMMU groups and verify the identity domains required by this trial."""
+import json
+from pathlib import Path
+import sys
+
+
+def passthrough_problem(cmdline, devices, nvme_count):
+    if 'intel_iommu=on' not in cmdline or not {'iommu=pt', 'iommu.passthrough=1'} & set(cmdline):
+        return 'Requested Intel passthrough parameters are absent'
+    if nvme_count != 4:
+        return 'Expected four NVMe controllers for the prepared raw-read suite'
+    if len(devices) != 7:
+        return 'Missing GPU, USB controller, or NVMe identity'
+    for address, row in devices.items():
+        if row.get('group') is None or row.get('default_domain') != 'identity':
+            return f'{address} does not report an identity IOMMU domain'
+    return None
+
+
+def main():
+    if len(sys.argv) != 1:
+        raise RuntimeError('No arguments are accepted')
+    config = json.loads(Path('/etc/optimize-drivers/test-boot/manifest.json').read_text())
+    cmdline = Path('/proc/cmdline').read_text().split()
+    nvme = sorted({p.resolve().name for p in Path('/sys/class/nvme').glob('nvme*/device')})
+    addresses = ['0000:01:00.0', '0000:09:00.0', '0000:00:14.0', *nvme]
+    devices = {}
+    for address in addresses:
+        device = Path('/sys/bus/pci/devices') / address
+        group = device / 'iommu_group'
+        driver = device / 'driver'
+        devices[address] = {
+            'group': group.resolve().name if group.exists() else None,
+            'default_domain': (group / 'type').read_text().strip() if (group / 'type').exists() else None,
+            'driver': driver.resolve().name if driver.exists() else None,
+        }
+    profile = config.get('iommu_profile', 'current')
+    error = passthrough_problem(cmdline, devices, len(nvme)) if profile == 'passthrough' else None
+    report = {'requested_profile': profile, 'command_line': cmdline, 'devices': devices,
+              'passthrough_verified': profile == 'passthrough' and error is None, 'error': error,
+              'scope': 'Read-only sysfs default-domain evidence; no runtime IOMMU changes'}
+    print(json.dumps(report, indent=2), flush=True)
+    return 1 if error else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

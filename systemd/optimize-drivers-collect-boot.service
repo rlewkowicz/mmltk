@@ -1,0 +1,17 @@
+[Unit]
+Description=Retain evidence from current and previous GPU diagnostic boots
+After=local-fs.target systemd-journal-flush.service
+Wants=systemd-journal-flush.service
+RequiresMountsFor=/optimize-drivers
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/optimize-drivers-collect-boot
+TimeoutStartSec=80
+TimeoutStartFailureMode=kill
+TimeoutStopSec=5
+TimeoutStopFailureMode=kill
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

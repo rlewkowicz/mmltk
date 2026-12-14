@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# CPU-only build of an isolated diagnostic. Does not run the probe or install
+# libraries, touch the active NCCL build, or change the eleven-stage campaign.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+script=$(readlink -f "$0")
+cuda=$("$root/gpu-stack" native printenv CUDA_HOME)
+cuda=$(readlink -f "$cuda")
+real_cuda=$(readlink -f /lib64/libcuda.so.1)
+real_vulkan=$(readlink -f /lib64/libvulkan.so.1)
+drm_build=$(python3 -c 'import json; print(json.load(open("/etc/optimize-drivers/test-boot/manifest.json"))["drm_build"])')
+inputs=("$script" "$root/probes/copy_engine_publication.cu"
+        "$root/probes/copy_engine_publication_vulkan.h"
+        "$cuda/bin/nvcc" "$cuda/include/cuda_runtime.h"
+        "$cuda/include/cuda_runtime_api.h" "$cuda/include/driver_types.h"
+        /usr/include/vulkan/vulkan.h /usr/include/vulkan/vulkan_core.h
+        "$root/sources/nccl-vramshare/src/transport/vramshare.cc"
+        "$drm_build/src/nvidia-drm/nv_drm_common_ioctl.h"
+        "$drm_build/src/nvidia-drm/nvidia-drm-gem.c"
+        "$drm_build/src/nvidia-drm/nvidia-drm-gem-dma-buf.c"
+        "$drm_build/src/nvidia-drm/nvidia-drm-gem-nvkms-memory.c"
+        "$real_cuda" "$real_vulkan")
+for input in "${inputs[@]}"; do [[ -f $input ]]; done
+key=$({ sha256sum "${inputs[@]}"; g++ --version; "$cuda/bin/nvcc" --version; } | sha256sum | cut -c1-20)
+out=$root/build/copy-engine-publication-$key
+mkdir -p "$out/intermediates"
+exec 9>"$out/.lock"
+flock 9
+if [[ ! -f $out/BUILT ]]; then
+    sha256sum "${inputs[@]}" > "$out/inputs.sha256"
+    "$cuda/bin/nvcc" --version > "$out/toolchain.txt"
+    g++ --version >> "$out/toolchain.txt"
+    printf 'cuda_prefix=%s\nsource=isolated Vulkan CE publication with local CUDA generator and receiver\n' "$cuda" >> "$out/toolchain.txt"
+    command=("$root/gpu-stack" native nvcc -O2 -std=c++17 -allow-unsupported-compiler
+        -gencode 'arch=compute_86,code=sm_86' -gencode 'arch=compute_89,code=sm_89'
+        --keep --keep-dir "$out/intermediates"
+        '-Xcompiler=-Wall,-Wextra,-Werror=return-type,-Wno-missing-field-initializers,-pthread'
+        "$root/probes/copy_engine_publication.cu" -lvulkan -ldl
+        -o "$out/copy-engine-publication")
+    printf '%q ' "${command[@]}" > "$out/build-command.txt"
+    printf '\n' >> "$out/build-command.txt"
+    if ! "${command[@]}" > "$out/build.log" 2>&1; then
+        tail -60 "$out/build.log"
+        exit 1
+    fi
+    cat "$out/build.log"
+    # Compilation and ELF inspection only; never execute a GPU workload here.
+    "$cuda/bin/cuobjdump" --dump-sass "$out/copy-engine-publication" > "$out/sass.txt"
+    readelf -d "$out/copy-engine-publication" > "$out/dynamic.txt"
+    sha256sum --check --status "$out/inputs.sha256"
+    sha256sum "$out/copy-engine-publication" "$out/sass.txt" "$out/toolchain.txt" \
+        "$out/build-command.txt" "$out/build.log" "$out/dynamic.txt" > "$out/artifacts.sha256"
+    printf 'status=build-only; not hardware tested; not NCCL qualification\n' > "$out/BUILT"
+fi
+sha256sum --check --status "$out/inputs.sha256" "$out/artifacts.sha256"
+ln -sfn "$(basename "$out")" "$root/build/copy-engine-publication-candidate"
+printf 'Built and hash-checked; not run: %s\n' "$out"

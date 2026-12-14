@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+kernel=${1:-$(uname -r)}
+out=$root/build/usb-vram-$kernel
+mkdir -p "$out"
+cp "$root"/harness/usb_vram.c "$root"/harness/usb_vram_uapi.h "$root"/harness/Makefile "$out/"
+echo "Building the small USB importer and Vulkan receiver; kernel=$kernel"
+make -C "/lib/modules/$kernel/build" M="$out" -j"$(nproc)" modules > "$out/build.log" 2>&1 || {
+    tail -40 "$out/build.log" >&2; exit 1;
+}
+g++ -O2 -std=c++17 -Wall -Wextra -Wno-missing-field-initializers \
+    "$root/probes/usb_vram_receive.cpp" -lvulkan -o "$out/usb-vram-receive"
+sha256sum "$out/usb_vram.ko" "$out/usb-vram-receive" > "$out/SHA256SUMS"
+echo "Built only; nothing loaded or rebound: $out"

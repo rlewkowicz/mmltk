@@ -1,0 +1,66 @@
+#!/usr/bin/python3
+"""Exercise systemd failure/timeout cleanup and desktop ordering using harmless stand-ins."""
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import time
+import uuid
+
+
+def main():
+    if os.geteuid():
+        raise RuntimeError('Run as root for disposable systemd units')
+    root = Path(__file__).resolve().parents[1]
+    boot = runpy.run_path(str(root / 'scripts/boot-test'))
+    out = root / 'state' / ('recovery-simulation-' + uuid.uuid4().hex)
+    out.mkdir(mode=0o700)
+    results = []
+    for mode, command in [('failure', '/usr/bin/false'), ('timeout', '/usr/bin/sleep 30')]:
+        prefix = 'optimize-recovery-simulation-' + uuid.uuid4().hex
+        test, desktop = prefix + '-test.service', prefix + '-desktop.service'
+        cleanup_marker, desktop_marker = out / (mode + '-cleanup'), out / (mode + '-desktop')
+        units = Path('/run/systemd/system')
+        (units / test).write_text(f'''[Unit]
+Before={desktop}
+[Service]
+Type=oneshot
+ExecStart={command}
+ExecStopPost=/usr/bin/touch {cleanup_marker}
+TimeoutStartSec=1
+TimeoutStopSec=3
+TimeoutStartFailureMode=kill
+TimeoutStopFailureMode=kill
+KillMode=control-group
+''')
+        (units / desktop).write_text(f'''[Unit]
+Wants={test}
+After={test}
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/test -f {cleanup_marker}
+ExecStart=/usr/bin/touch {desktop_marker}
+RemainAfterExit=yes
+''')
+        try:
+            subprocess.run(['systemctl', 'daemon-reload'], check=True, timeout=15)
+            result = boot['run_bounded'](['systemctl', 'start', desktop], out / (mode + '.log'), 15)
+            details = subprocess.check_output(['systemctl', 'show', test, '-p', 'Result', '-p', 'TimeoutStartFailureMode'], text=True, timeout=5)
+            wanted = 'Result=timeout' if mode == 'timeout' else 'Result=exit-code'
+            passed = result['status'] == 'passed' and cleanup_marker.exists() and desktop_marker.exists() and wanted in details
+            results.append({'mode': mode, 'passed': passed, 'service': details, 'result': result,
+                            'cleanup_before_desktop': cleanup_marker.exists() and desktop_marker.exists()})
+            boot['save'](out / 'result.json', {'utc': boot['utc_now'](), 'tests': results, 'gpu_access': False})
+            if not passed:
+                raise RuntimeError(f'{mode} simulation failed: {out}')
+        finally:
+            subprocess.run(['systemctl', 'stop', desktop, test], timeout=10, check=False)
+            subprocess.run(['systemctl', 'reset-failed', test], timeout=5, check=False)
+            for name in [test, desktop]:
+                (units / name).unlink(missing_ok=True)
+            subprocess.run(['systemctl', 'daemon-reload'], check=True, timeout=15)
+    print(f'PASS: failure and timeout both ran cleanup before the desktop stand-in: {out}')
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Restore the saved graphical boot selection without rebooting or unloading GPUs.
+set -euo pipefail
+[[ $EUID == 0 ]] || { echo 'Run with sudo.' >&2; exit 1; }
+entry=$(cat /etc/optimize-drivers/test-boot/normal-entry)
+[[ -f /boot/loader/entries/$entry.conf ]]
+grub2-set-default "$entry"
+grub2-editenv - unset next_entry
+grub2-editenv - list
+echo 'Normal graphical boot is the default again. No reboot or driver unload performed.'
+echo 'For a desktop in the current diagnostic session: sudo systemctl start graphical.target'

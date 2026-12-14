@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Use a clean diagnostic boot; an explicit on-demand run reuses loaded DRM.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+kernel=$(uname -r)
+reuse=0
+if [[ ${1:-} == --reuse-loaded-drm ]]; then reuse=1; shift; fi
+(( $# == 0 )) || { echo 'Unknown capture-test argument' >&2; exit 2; }
+[[ $EUID == 0 ]] || { echo 'Run as root in the diagnostic boot.' >&2; exit 1; }
+grep -qw 'optimize_dma_test=1' /proc/cmdline || { echo 'Not the diagnostic boot; refusing device changes.' >&2; exit 1; }
+(( ($(cat /proc/sys/kernel/tainted) & 128) == 0 )) || { echo 'Kernel Oops recorded; refusing more DMA tests.' >&2; exit 1; }
+if systemctl is-active --quiet display-manager && (( ! reuse )); then
+    echo 'Desktop is active; use run-dma-test capture to reuse its verified DRM without unloading.' >&2; exit 1
+fi
+if (( reuse )) && [[ ! -d /sys/module/nvidia_drm ]]; then
+    echo 'Explicit reuse requires DRM already loaded; no display driver changes allowed.' >&2; exit 1
+fi
+drm=$(readlink -f "${OPTIMIZE_DRM_BUILD:-$root/build/drm-candidate}")
+testdir=$root/build/usb-vram-$kernel
+[[ -f $drm/VERIFIED && -f $testdir/SHA256SUMS ]]
+grep -qx "kernel=$kernel" "$drm/VERIFIED"
+sha256sum --check "$drm/dependencies.sha256" "$drm/module.sha256" "$testdir/SHA256SUMS"
+[[ $(modinfo -F version "$drm/nvidia-drm.ko") == "$(modinfo -F version nvidia)" ]]
+usbpath=
+for vendor in /sys/bus/usb/devices/*/idVendor; do
+    [[ $(cat "$vendor") == 0fd9 ]] || continue
+    device=${vendor%/idVendor}
+    [[ $(cat "$device/idProduct") == 009b ]] || continue
+    [[ -z $usbpath ]] || { echo 'More than one Elgato 4K X; select explicitly.' >&2; exit 1; }
+    usbpath=$device
+done
+[[ -n $usbpath ]]
+usb=$(basename "$usbpath")
+[[ $(basename "$(readlink -f "$usbpath/$usb:1.0/driver")") == uvcvideo ]]
+[[ $(readlink -f /sys/class/video4linux/video0) == "$(readlink -f "$usbpath")/"* ]]
+if fuser -s /dev/video0; then
+    echo 'Elgato is already in use; close its capture application before testing.' >&2
+    exit 1
+fi
+output=$root/state/capture-test-$(date +%Y%m%d-%H%M%S)
+mkdir -p "$output"
+exec > >(tee "$output/transcript.txt") 2>&1
+PS4='+ ${EPOCHREALTIME} ${BASH_SOURCE##*/}:${LINENO}: '
+set -x
+echo "Controlled test: 3090 Ti VRAM and Elgato $usb only; physical disks stay bound."
+uvc_released=0
+custom_drm=0
+recovery=/run/optimize-drivers-capture-restore
+restore() {
+    local result=$?
+    trap - EXIT
+    set +e
+    if [[ -d /sys/module/usb_vram ]]; then rmmod usb_vram || result=124; fi
+    if (( uvc_released )) && [[ ! -L $usbpath/$usb:1.0/driver ]]; then
+        printf '%s' "$usb:1.0" > /sys/bus/usb/drivers/uvcvideo/bind || result=124
+    fi
+    if [[ $(basename "$(readlink -f "$usbpath/$usb:1.0/driver")") == uvcvideo ]]; then
+        rm -f "$recovery"
+    fi
+    if (( custom_drm )); then
+        modprobe -r nvidia_drm || result=124
+        if [[ ! -d /sys/module/nvidia_drm ]]; then modprobe nvidia_drm || result=124; fi
+    fi
+    journalctl -k -b --no-pager > "$output/kernel.txt"
+    echo "Test exit=$result. Evidence: $output"
+    echo 'The automatic diagnostic boot continues to the desktop after its checks finish.'
+    exit "$result"
+}
+trap restore EXIT
+if [[ -d /sys/module/nvidia_drm ]]; then
+    # The explicit diagnostic boot may already own the text console. Reuse only
+    # the exact prepared module; never unload the console just to narrow targets.
+    [[ -f /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf ]]
+    [[ $(cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf) == Y ]]
+    [[ $(cat /sys/module/nvidia_drm/srcversion) == "$(modinfo -F srcversion "$drm/nvidia-drm.ko")" ]]
+    [[ ,$(cat /sys/module/nvidia_drm/parameters/peer_vidmem_target), == *,0000:01:00.0,* ]]
+else
+    IFS=, read -r -a dependencies <<< "$(modinfo -F depends "$drm/nvidia-drm.ko")"
+    (( ${#dependencies[@]} > 0 ))
+    for dependency in "${dependencies[@]}"; do
+        [[ $dependency =~ ^[a-zA-Z0-9_-]+$ && $dependency != nvidia_drm && $dependency != nvidia-drm ]]
+        modprobe "$dependency"
+    done
+    [[ ! -d /sys/module/nvidia_drm ]]
+    insmod "$drm/nvidia-drm.ko" modeset=1 fbdev=0 peer_vidmem_dmabuf=1 peer_vidmem_target=0000:01:00.0
+    custom_drm=1
+fi
+# Explicitly negotiate the mode that delivered frames on this source. A fresh
+# UVC binding can otherwise retain an unusable default. This is host capture,
+# recorded separately from the subsequent direct-VRAM evidence.
+LC_ALL=C timeout --kill-after=2 5 v4l2-ctl -d /dev/video0 \
+    --set-fmt-video=width=2560,height=1440,pixelformat=BGR3 --set-parm=60 \
+    --get-fmt-video --get-parm | tee "$output/capture-mode.txt"
+grep -Eq 'Width/Height[[:space:]]*:[[:space:]]*2560/1440' "$output/capture-mode.txt"
+grep -Eq "Pixel Format[[:space:]]*:[[:space:]]*'BGR3'" "$output/capture-mode.txt"
+grep -Eq 'Frames per second:[[:space:]]*60\.000' "$output/capture-mode.txt"
+timeout --kill-after=3 15 v4l2-ctl -d /dev/video0 --stream-user=4 --stream-count=4 --stream-to=/dev/null
+umask 077
+printf '%s\n' "$usbpath" > "$recovery"
+uvc_released=1
+printf '%s' "$usb:1.0" > /sys/bus/usb/drivers/uvcvideo/unbind
+insmod "$testdir/usb_vram.ko"
+if [[ ! -L $usbpath/$usb:1.1/driver ]]; then
+    printf '%s' "$usb:1.1" > /sys/bus/usb/drivers/usb_vram_test/bind
+fi
+[[ $(basename "$(readlink -f "$usbpath/$usb:1.1/driver")") == usb_vram_test ]]
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json timeout --kill-after=3 60 "$testdir/usb-vram-receive"

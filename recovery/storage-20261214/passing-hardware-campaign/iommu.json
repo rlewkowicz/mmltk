@@ -1,0 +1,64 @@
+{
+  "requested_profile": "passthrough",
+  "command_line": [
+    "BOOT_IMAGE=(hd1,gpt2)/vmlinuz-7.3.6-200.fc44.x86_64",
+    "root=UUID=15700ae8-afdc-48c4-9253-59e566c15f7e",
+    "ro",
+    "rootflags=subvol=root",
+    "nvidia-drm.modeset=1",
+    "nvidia-modeset.disable_hdmi_frl=1",
+    "systemd.unit=graphical.target",
+    "optimize_dma_test=1",
+    "modprobe.blacklist=nouveau,nova_core,nvidia_drm",
+    "rd.driver.blacklist=nouveau,nova_core,nvidia_drm",
+    "nvidia_drm.fbdev=1",
+    "oops=panic",
+    "panic=30",
+    "nmi_watchdog=panic,1",
+    "softlockup_panic=1",
+    "log_buf_len=8M",
+    "gpu_unlock.targets=0000:01:00.0",
+    "intel_iommu=on",
+    "iommu=pt"
+  ],
+  "devices": {
+    "0000:01:00.0": {
+      "group": "18",
+      "default_domain": "identity",
+      "driver": "nvidia"
+    },
+    "0000:09:00.0": {
+      "group": "24",
+      "default_domain": "identity",
+      "driver": "nvidia"
+    },
+    "0000:00:14.0": {
+      "group": "5",
+      "default_domain": "identity",
+      "driver": "xhci_hcd"
+    },
+    "0000:03:00.0": {
+      "group": "19",
+      "default_domain": "identity",
+      "driver": "nvme"
+    },
+    "0000:04:00.0": {
+      "group": "20",
+      "default_domain": "identity",
+      "driver": "nvme"
+    },
+    "0000:05:00.0": {
+      "group": "21",
+      "default_domain": "identity",
+      "driver": "nvme"
+    },
+    "0000:0a:00.0": {
+      "group": "25",
+      "default_domain": "identity",
+      "driver": "nvme"
+    }
+  },
+  "passthrough_verified": true,
+  "error": null,
+  "scope": "Read-only sysfs default-domain evidence; no runtime IOMMU changes"
+}

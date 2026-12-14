@@ -1,0 +1,39 @@
+#!/usr/bin/python3
+"""Check first-party Python, embedded Python, Bash and systemd syntax; no GPU I/O."""
+import ast
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import orjson
+
+ROOT = Path(__file__).resolve().parents[1]
+paths = [ROOT / 'gpu-stack', ROOT / 'ml-platform']
+for directory in ['scripts', 'probes', 'tests']:
+    paths.extend(path for path in (ROOT / directory).iterdir() if path.is_file())
+record = {'python': [], 'embedded_python': [], 'bash': [], 'systemd': [], 'gpu_access': False}
+for path in sorted(paths):
+    if path.suffix in ['.cpp', '.h']:
+        continue
+    source = path.read_text()
+    if path.suffix == '.py' or source.startswith('#!/usr/bin/python3'):
+        ast.parse(source, filename=str(path))
+        record['python'].append(str(path.relative_to(ROOT)))
+    elif source.startswith(('#!/usr/bin/env bash', '#!/usr/bin/bash', '#!/bin/bash')):
+        subprocess.run(['bash', '-n', str(path)], check=True)
+        record['bash'].append(str(path.relative_to(ROOT)))
+        for index, code in enumerate(re.findall(r"<<'PY'\n(.*?)\nPY(?:\n|$)", source, re.S)):
+            ast.parse(code, filename=f'{path}:embedded-{index}')
+            record['embedded_python'].append(f'{path.relative_to(ROOT)}:{index}')
+if shutil.which('shellcheck'):
+    subprocess.run(['shellcheck', '-S', 'warning', *[str(ROOT / name) for name in record['bash']]], check=True)
+    record['shellcheck'] = 'passed'
+else:
+    record['shellcheck'] = 'unavailable'
+units = sorted([*(ROOT / 'systemd').glob('*.service'), *(ROOT / 'systemd').glob('*.timer')])
+subprocess.run(['systemd-analyze', 'verify', *map(str, units)], check=True)
+record['systemd'] = [str(path.relative_to(ROOT)) for path in units]
+record['status'] = 'passed'
+(ROOT / 'state/review-syntax.json').write_bytes(orjson.dumps(record, option=orjson.OPT_INDENT_2) + b'\n')
+print('PASS:', ', '.join(f'{len(record[key])} {key}' for key in ['python', 'embedded_python', 'bash', 'systemd']))
+print('C/C++ validation is performed by the small harness builds; this check makes no hardware calls.')

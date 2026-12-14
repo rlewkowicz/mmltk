@@ -1,0 +1,128 @@
+#!/usr/bin/python3
+"""Pin and prepare independent prebuilt serving runtimes; no driver or boot changes."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+import datetime
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import time
+import urllib.request
+import orjson
+
+ROOT = Path(__file__).resolve().parent
+STATE = ROOT / 'state'
+RUNTIMES = {'vllm': ('vllm-project/vllm', 'docker.io/vllm/vllm-openai'),
+            'ollama': ('ollama/ollama', 'docker.io/ollama/ollama')}
+
+def discover_one(name):
+    repo, image = RUNTIMES[name]
+    request = urllib.request.Request(f'https://api.github.com/repos/{repo}/releases/latest',
+                                     headers={'User-Agent': 'optimize-drivers'})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        release = orjson.loads(response.read())
+    tag = release['tag_name'] if name == 'vllm' else release['tag_name'].removeprefix('v')
+    digest = subprocess.check_output(['skopeo', 'inspect', '--override-arch', 'amd64',
+                                     '--format', '{{.Digest}}', 'docker://' + image + ':' + tag],
+                                    text=True, timeout=180).strip()
+    if not digest.startswith('sha256:'):
+        raise RuntimeError(f'Invalid image digest for {name}: {digest}')
+    return {'release': release['tag_name'], 'release_url': release['html_url'],
+            'image': image + ':' + tag + '@' + digest,
+            'status': 'pinned candidate; not fetched or model-qualified'}
+
+def discover():
+    result = {'checked_at': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'runtimes': {}}
+    with ThreadPoolExecutor(max_workers=max(1, (os.cpu_count() or 2)-2)) as pool:
+        pending = {pool.submit(discover_one, name): name for name in RUNTIMES}
+        while pending:
+            done, _ = wait(pending, timeout=20, return_when=FIRST_COMPLETED)
+            if not done:
+                print('Resolving release and image digests...', flush=True)
+            for future in done:
+                name = pending.pop(future)
+                result['runtimes'][name] = future.result()
+                print(f'{name}: {result["runtimes"][name]["release"]} pinned', flush=True)
+    STATE.mkdir(exist_ok=True)
+    temporary = STATE / 'serving-candidate.tmp'
+    temporary.write_bytes(orjson.dumps(result, option=orjson.OPT_INDENT_2))
+    temporary.replace(STATE / 'serving-candidate.json')
+
+def gpu_uuid(choice):
+    bus = '01:00.0' if choice == '3090' else '09:00.0'
+    rows = subprocess.check_output(['nvidia-smi', '--query-gpu=pci.bus_id,uuid', '--format=csv,noheader'], text=True)
+    found = [line.split(',')[1].strip() for line in rows.splitlines() if line.split(',')[0].strip().endswith(bus)]
+    if len(found) != 1:
+        raise RuntimeError(f'Expected exactly one GPU at {bus}')
+    return found[0]
+
+def progress_run(command):
+    print(shlex.join(command), flush=True)
+    process = subprocess.Popen(command)
+    start = time.monotonic()
+    while True:
+        try:
+            result = process.wait(timeout=20)
+            if result:
+                raise subprocess.CalledProcessError(result, command)
+            return
+        except subprocess.TimeoutExpired:
+            print(f'Working: {time.monotonic()-start:.0f}s', flush=True)
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('command', choices=['discover', 'status', 'fetch', 'plan', 'run'])
+    parser.add_argument('runtime', nargs='?', choices=list(RUNTIMES))
+    parser.add_argument('--gpu', choices=['3090', '4070'], default='3090')
+    parser.add_argument('--model', type=Path, help='local model directory for vLLM, mounted read-only')
+    parser.add_argument('--port', type=int)
+    args = parser.parse_args()
+    if args.command == 'discover':
+        discover()
+        return
+    pin = orjson.loads((STATE / 'serving-candidate.json').read_bytes())
+    if args.command == 'status':
+        print(orjson.dumps(pin, option=orjson.OPT_INDENT_2).decode())
+        return
+    if not args.runtime:
+        parser.error('Select vllm or ollama')
+    image = pin['runtimes'][args.runtime]['image']
+    if args.command == 'fetch':
+        progress_run(['docker', 'pull', '--platform', 'linux/amd64', image])
+        return
+    if args.runtime == 'vllm' and not args.model:
+        parser.error('vllm requires --model /path/to/local/model')
+    port = args.port or (8001 if args.runtime == 'vllm' else 11435)
+    if not 1024 <= port <= 65535:
+        parser.error('--port must be between 1024 and 65535')
+    command = ['docker', 'run', '--rm', '--pull=never', '--name', 'optimize-' + args.runtime,
+               '--gpus', 'device=' + gpu_uuid(args.gpu), '--ipc=private', '--shm-size=2g',
+               '--security-opt', 'label=disable', '--env', 'NVIDIA_DRIVER_CAPABILITIES=compute,utility',
+               '--env', 'CUDA_DEVICE_ORDER=PCI_BUS_ID']
+    cache = STATE / 'runtime-cache' / args.runtime
+    if args.runtime == 'vllm':
+        command += ['--publish', f'127.0.0.1:{port}:8000',
+                    '--mount', f'type=bind,src={args.model.resolve()},dst=/model,readonly',
+                    '--mount', f'type=bind,src={cache},dst=/root/.cache', image,
+                    '--model', '/model', '--tensor-parallel-size', '1', '--dtype', 'half',
+                    '--gpu-memory-utilization', '0.70', '--max-model-len', '4096', '--disable-custom-all-reduce']
+    else:
+        command += ['--publish', f'127.0.0.1:{port}:11434', '--env', 'OLLAMA_HOST=0.0.0.0:11434',
+                    '--env', 'OLLAMA_NO_CLOUD=1', '--mount', f'type=bind,src={cache},dst=/root/.ollama', image]
+    print(shlex.join(command), flush=True)
+    if args.command == 'run':
+        if int(Path('/proc/sys/kernel/tainted').read_text()) & 128:
+            raise RuntimeError('Clean boot required after the recorded kernel Oops; nothing started.')
+        if args.model and not args.model.is_dir():
+            raise RuntimeError('Local model directory does not exist')
+        cache.mkdir(parents=True, exist_ok=True)
+        os.execvp(command[0], command)
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        print(f'ml-platform: {error}', file=sys.stderr)
+        sys.exit(1)

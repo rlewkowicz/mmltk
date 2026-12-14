@@ -1,0 +1,10 @@
+[Unit]
+Description=Stage validated NVIDIA user-space updates daily
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=2h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

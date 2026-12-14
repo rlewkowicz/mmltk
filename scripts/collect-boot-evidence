@@ -1,0 +1,44 @@
+#!/usr/bin/python3
+"""Retain current and previous boot evidence without touching GPU or capture devices."""
+import os
+from pathlib import Path
+import runpy
+import orjson
+
+
+def main():
+    boot = runpy.run_path('/usr/local/libexec/optimize-drivers-boot-test')
+    boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    root = Path('/optimize-drivers/state')
+    out = root / 'boot-history' / boot_id
+    out.mkdir(parents=True, exist_ok=True)
+    record = {'utc': boot['utc_now'](), 'boot_id': boot_id, 'kernel': os.uname().release,
+              'cmdline': Path('/proc/cmdline').read_text().strip(), 'actions': [], 'earlier_trials': []}
+    for previous in (root / 'boot-tests').glob('*/result.json'):
+        if previous.parent.name == boot_id:
+            continue
+        try:
+            trial = orjson.loads(previous.read_bytes())
+            if not isinstance(trial, dict) or not isinstance(trial.get('stages'), list):
+                raise ValueError('Invalid prior trial schema')
+            if not all(isinstance(s, dict) and isinstance(s.get('name'), str) for s in trial['stages']):
+                raise ValueError('Invalid prior stage schema')
+            unfinished = [s['name'] for s in trial.get('stages', []) if s.get('status') == 'running']
+            record['earlier_trials'].append({'result': str(previous), 'status': trial.get('status'),
+                'unfinished_stages': unfinished, 'interpretation': 'No completion recorded; cause unknown' if unfinished else None})
+        except (OSError, ValueError) as error:
+            record['earlier_trials'].append({'result': str(previous), 'error': str(error)})
+    boot['save'](out / 'result.json', record)
+    for name, command in [
+            ('kernel-current', ['journalctl', '-k', '-b', '--no-pager', '-o', 'short-iso-precise']),
+            ('kernel-previous', ['journalctl', '-k', '-b', '-1', '--no-pager', '-o', 'short-iso-precise']),
+            ('diagnostic-previous', ['journalctl', '-b', '-1', '-u', 'optimize-drivers-prepare-test.service', '--no-pager', '-o', 'short-iso-precise']),
+            ('boot-list', ['journalctl', '--list-boots', '--no-pager']),
+            ('boot-selection', ['grub2-editenv', 'list'])]:
+        record['actions'].append(boot['run_bounded'](command, out / (name + '.log'), 10, grace=1))
+        boot['save'](out / 'result.json', record)
+    print(f'Boot evidence retained: {out}')
+
+
+if __name__ == '__main__':
+    main()

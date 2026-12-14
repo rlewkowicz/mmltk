@@ -1,0 +1,484 @@
+{
+  "boot_id": "d4ca19a3-88fe-498b-bea0-9f7f3d47e820",
+  "kernel": "7.3.6-200.fc44.x86_64",
+  "status": "passed-smoke-tests",
+  "stages": [
+    {
+      "command": [
+        "/usr/local/libexec/optimize-drivers-boot-watchdog"
+      ],
+      "timeout_seconds": 15,
+      "log": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/01-hardware-watchdog.log",
+      "started_utc": "2026-12-13T23:27:04.768495+00:00",
+      "started_monotonic": 9.999414855,
+      "id": "7455ca631377483fb2546cd271f6f98f",
+      "status": "passed",
+      "exit_code": 0,
+      "process_still_present": false,
+      "interrupted": false,
+      "finished_utc": "2026-12-13T23:27:04.877509+00:00",
+      "elapsed_seconds": 0.109,
+      "name": "hardware-watchdog"
+    },
+    {
+      "command": [
+        "/usr/local/libexec/optimize-drivers-prepare-test"
+      ],
+      "timeout_seconds": 45,
+      "log": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/02-prepare-drivers.log",
+      "started_utc": "2026-12-13T23:27:05.087991+00:00",
+      "started_monotonic": 10.318911591,
+      "id": "2813995300214820bd56613d2037d9dc",
+      "status": "passed",
+      "exit_code": 0,
+      "process_still_present": false,
+      "interrupted": false,
+      "finished_utc": "2026-12-13T23:27:06.307394+00:00",
+      "elapsed_seconds": 1.219,
+      "name": "prepare-drivers"
+    },
+    {
+      "command": [
+        "/usr/bin/python3.12",
+        "/optimize-drivers/probes/torch_smoke.py"
+      ],
+      "timeout_seconds": 45,
+      "log": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/03-native-compute.log",
+      "started_utc": "2026-12-13T23:27:06.506935+00:00",
+      "started_monotonic": 11.737854466,
+      "id": "5f1cbc26ca544e69bbf0c88a040f546c",
+      "status": "passed",
+      "exit_code": 0,
+      "process_still_present": false,
+      "interrupted": false,
+      "finished_utc": "2026-12-13T23:27:09.847758+00:00",
+      "elapsed_seconds": 3.341,
+      "name": "native-compute"
+    },
+    {
+      "command": [
+        "/home/ryan/gpu-unlock-20261212/verify-after-reboot.sh"
+      ],
+      "timeout_seconds": 90,
+      "log": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/04-tensor-unlock.log",
+      "started_utc": "2026-12-13T23:27:10.107489+00:00",
+      "started_monotonic": 15.338390781,
+      "id": "22f21d2a0cb140dfb72a18400a02d92b",
+      "status": "passed",
+      "exit_code": 0,
+      "process_still_present": false,
+      "interrupted": false,
+      "finished_utc": "2026-12-13T23:27:19.946365+00:00",
+      "elapsed_seconds": 9.839,
+      "name": "tensor-unlock"
+    },
+    {
+      "command": [
+        "/optimize-drivers/scripts/probe-btrfs-io"
+      ],
+      "timeout_seconds": 20,
+      "log": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/05-btrfs-host-io.log",
+      "started_utc": "2026-12-13T23:27:20.248016+00:00",
+      "started_monotonic": 25.478929643,
+      "id": "209e110810eb4e0ebb1ef29edfe164ef",
+      "status": "passed",
+      "exit_code": 0,
+      "process_still_present": false,
+      "interrupted": false,
+      "finished_utc": "2026-12-13T23:27:20.467166+00:00",
+      "elapsed_seconds": 0.219,
+      "name": "btrfs-host-io"
+    },
+    {
+      "command": [
+        "/optimize-drivers/scripts/run-storage-test",
+        "/dev/nvme0n1",
+        "/dev/nvme1n1",
+        "/dev/nvme2n1",
+        "/dev/nvme3n1",
+        "--build",
+        "/optimize-drivers/build/nvme-vram-7.3.6-200.fc44.x86_64-4a34f34dcc2475d698ec"
+      ],
+      "timeout_seconds": 120,
+      "log": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/06-storage-vram.log",
+      "started_utc": "2026-12-13T23:27:20.772969+00:00",
+      "started_monotonic": 26.00388025,
+      "id": "f1b5637e7430421fad92f875ecff0fd3",
+      "status": "passed",
+      "exit_code": 0,
+      "process_still_present": false,
+      "interrupted": false,
+      "finished_utc": "2026-12-13T23:27:24.437484+00:00",
+      "elapsed_seconds": 3.665,
+      "name": "storage-vram"
+    },
+    {
+      "command": [
+        "/optimize-drivers/scripts/qualify-communication",
+        "baseline",
+        "--quick",
+        "--build",
+        "/optimize-drivers/build/communication-2ea3ed59bf62230c1129",
+        "--native-prefix",
+        "/optimize-drivers/prefixes/26.11-py3-05b191bec454d429",
+        "--case-timeout",
+        "15"
+      ],
+      "timeout_seconds": 90,
+      "log": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/07-nccl-baseline.log",
+      "started_utc": "2026-12-13T23:27:24.714863+00:00",
+      "started_monotonic": 29.945778359,
+      "id": "ee1361e878a14b078dadf85164911ddd",
+      "status": "passed",
+      "exit_code": 0,
+      "process_still_present": false,
+      "interrupted": false,
+      "finished_utc": "2026-12-13T23:27:31.102858+00:00",
+      "elapsed_seconds": 6.388,
+      "name": "nccl-baseline"
+    },
+    {
+      "command": [
+        "/optimize-drivers/scripts/qualify-write-communication",
+        "vram",
+        "--quick",
+        "--build",
+        "/optimize-drivers/build/write-communication-85b16e6a6ca337bbd173",
+        "--native-prefix",
+        "/optimize-drivers/prefixes/26.11-py3-05b191bec454d429",
+        "--case-timeout",
+        "15"
+      ],
+      "timeout_seconds": 90,
+      "log": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/08-nccl-vram.log",
+      "started_utc": "2026-12-13T23:27:31.369558+00:00",
+      "started_monotonic": 36.600476958,
+      "id": "c199ea75ae35402c8e5a1869d954cf04",
+      "status": "passed",
+      "exit_code": 0,
+      "process_still_present": false,
+      "interrupted": false,
+      "finished_utc": "2026-12-13T23:27:41.267319+00:00",
+      "elapsed_seconds": 9.898,
+      "name": "nccl-vram"
+    },
+    {
+      "command": [
+        "/optimize-drivers/scripts/qualify-write-communication",
+        "direct",
+        "--quick",
+        "--build",
+        "/optimize-drivers/build/write-communication-85b16e6a6ca337bbd173",
+        "--native-prefix",
+        "/optimize-drivers/prefixes/26.11-py3-05b191bec454d429",
+        "--case-timeout",
+        "15"
+      ],
+      "timeout_seconds": 90,
+      "log": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/09-nccl-direct.log",
+      "started_utc": "2026-12-13T23:27:41.515357+00:00",
+      "started_monotonic": 46.746265266,
+      "id": "5c7beef47999441b8ef888b6c178a918",
+      "status": "passed",
+      "exit_code": 0,
+      "process_still_present": false,
+      "interrupted": false,
+      "finished_utc": "2026-12-13T23:27:50.392124+00:00",
+      "elapsed_seconds": 8.877,
+      "name": "nccl-direct"
+    },
+    {
+      "command": [
+        "/optimize-drivers/scripts/qualify-communication",
+        "cuda-layer",
+        "--quick",
+        "--build",
+        "/optimize-drivers/build/communication-2ea3ed59bf62230c1129",
+        "--native-prefix",
+        "/optimize-drivers/prefixes/26.11-py3-05b191bec454d429",
+        "--case-timeout",
+        "15"
+      ],
+      "timeout_seconds": 90,
+      "log": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/10-nccl-cuda-layer.log",
+      "started_utc": "2026-12-13T23:27:50.641634+00:00",
+      "started_monotonic": 55.872546388,
+      "id": "2f76734f212a498ea0f34e313f4dd80c",
+      "status": "passed",
+      "exit_code": 0,
+      "process_still_present": false,
+      "interrupted": false,
+      "finished_utc": "2026-12-13T23:27:57.017522+00:00",
+      "elapsed_seconds": 6.376,
+      "name": "nccl-cuda-layer"
+    },
+    {
+      "command": [
+        "/optimize-drivers/scripts/run-capture-test"
+      ],
+      "timeout_seconds": 90,
+      "log": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/11-capture-vram.log",
+      "started_utc": "2026-12-13T23:27:57.264108+00:00",
+      "started_monotonic": 62.495007313,
+      "id": "02842be0be174f01a161d3550ca37336",
+      "status": "passed",
+      "exit_code": 0,
+      "process_still_present": false,
+      "interrupted": false,
+      "finished_utc": "2026-12-13T23:27:59.505280+00:00",
+      "elapsed_seconds": 2.241,
+      "name": "capture-vram"
+    }
+  ],
+  "started_utc": "2026-12-13T23:27:03.472859+00:00",
+  "scope": "Short boot checks, not full communication/capture/storage qualification",
+  "btrfs_gpu_dma": false,
+  "manifest": {
+    "schema": 2,
+    "kernel": "7.3.6-200.fc44.x86_64",
+    "normal_entry": "d102889e083e4ceeb76f1cc2d62d97a2-7.3.6-200.fc44.x86_64",
+    "native_prefix": "/optimize-drivers/prefixes/26.11-py3-05b191bec454d429",
+    "platform": {
+      "board_vendor": "ASUSTeK COMPUTER INC.",
+      "board_name": "ROG STRIX Z690-A GAMING WIFI D4",
+      "bios_version": "1504",
+      "bios_date": "05/24/2022"
+    },
+    "drm_build": "/optimize-drivers/build/drm-620.73.04-7.3.6-200.fc44.x86_64-003a7e787b060d39e002",
+    "communication_build": "/optimize-drivers/build/communication-2ea3ed59bf62230c1129",
+    "write_communication_build": "/optimize-drivers/build/write-communication-85b16e6a6ca337bbd173",
+    "write_communication_scope": "two GPUs, one process, Simple, five f32 collectives; peer reads remain failed",
+    "storage_build": "/optimize-drivers/build/nvme-vram-7.3.6-200.fc44.x86_64-4a34f34dcc2475d698ec",
+    "iommu_profile": "passthrough",
+    "firmware_unlock": true,
+    "reverse_pair_probe": false,
+    "firmware_readback_plan": null,
+    "stages": [
+      {
+        "name": "hardware-watchdog",
+        "command": [
+          "/usr/local/libexec/optimize-drivers-boot-watchdog"
+        ],
+        "timeout": 15,
+        "required": true
+      },
+      {
+        "name": "prepare-drivers",
+        "command": [
+          "/usr/local/libexec/optimize-drivers-prepare-test"
+        ],
+        "timeout": 45,
+        "required": true
+      },
+      {
+        "name": "native-compute",
+        "command": [
+          "/usr/bin/python3.12",
+          "/optimize-drivers/probes/torch_smoke.py"
+        ],
+        "env": {
+          "CUDA_HOME": "/optimize-drivers/prefixes/26.11-py3-05b191bec454d429/development/usr/local/cuda-13.5",
+          "CUDA_PATH": "/optimize-drivers/prefixes/26.11-py3-05b191bec454d429/development/usr/local/cuda-13.5",
+          "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
+          "PATH": "/optimize-drivers/prefixes/26.11-py3-05b191bec454d429/development/usr/local/cuda-13.5/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin",
+          "LD_LIBRARY_PATH": "/optimize-drivers/state/host-abi:/optimize-drivers/prefixes/26.11-py3-05b191bec454d429/development/opt/pytorch/lib:/optimize-drivers/prefixes/26.11-py3-05b191bec454d429/development/opt/tensorrt/lib:/optimize-drivers/prefixes/26.11-py3-05b191bec454d429/development/opt/nvidia/lib:/optimize-drivers/prefixes/26.11-py3-05b191bec454d429/development/usr/local/cuda-13.5/lib64:/optimize-drivers/prefixes/26.11-py3-05b191bec454d429/development/opt/hpcx/ompi5/lib:/optimize-drivers/prefixes/26.11-py3-05b191bec454d429/development/opt/hpcx/ompi/lib:/optimize-drivers/prefixes/26.11-py3-05b191bec454d429/development/opt/hpcx/ucx/lib:/optimize-drivers/prefixes/26.11-py3-05b191bec454d429/development/opt/hpcx/ucc/lib",
+          "PYTHONPATH": "/optimize-drivers/prefixes/26.11-py3-05b191bec454d429/development/opt/nvidia/python",
+          "PYTHONNOUSERSITE": "1"
+        },
+        "timeout": 45,
+        "required": true
+      },
+      {
+        "name": "tensor-unlock",
+        "command": [
+          "/home/ryan/gpu-unlock-20261212/verify-after-reboot.sh"
+        ],
+        "timeout": 90
+      },
+      {
+        "name": "btrfs-host-io",
+        "command": [
+          "/optimize-drivers/scripts/probe-btrfs-io"
+        ],
+        "timeout": 20
+      },
+      {
+        "name": "storage-vram",
+        "command": [
+          "/optimize-drivers/scripts/run-storage-test",
+          "/dev/nvme0n1",
+          "/dev/nvme1n1",
+          "/dev/nvme2n1",
+          "/dev/nvme3n1",
+          "--build",
+          "/optimize-drivers/build/nvme-vram-7.3.6-200.fc44.x86_64-4a34f34dcc2475d698ec"
+        ],
+        "timeout": 120
+      },
+      {
+        "name": "nccl-baseline",
+        "timeout": 90,
+        "command": [
+          "/optimize-drivers/scripts/qualify-communication",
+          "baseline",
+          "--quick",
+          "--build",
+          "/optimize-drivers/build/communication-2ea3ed59bf62230c1129",
+          "--native-prefix",
+          "/optimize-drivers/prefixes/26.11-py3-05b191bec454d429",
+          "--case-timeout",
+          "15"
+        ]
+      },
+      {
+        "name": "nccl-vram",
+        "timeout": 90,
+        "command": [
+          "/optimize-drivers/scripts/qualify-write-communication",
+          "vram",
+          "--quick",
+          "--build",
+          "/optimize-drivers/build/write-communication-85b16e6a6ca337bbd173",
+          "--native-prefix",
+          "/optimize-drivers/prefixes/26.11-py3-05b191bec454d429",
+          "--case-timeout",
+          "15"
+        ]
+      },
+      {
+        "name": "nccl-direct",
+        "timeout": 90,
+        "command": [
+          "/optimize-drivers/scripts/qualify-write-communication",
+          "direct",
+          "--quick",
+          "--build",
+          "/optimize-drivers/build/write-communication-85b16e6a6ca337bbd173",
+          "--native-prefix",
+          "/optimize-drivers/prefixes/26.11-py3-05b191bec454d429",
+          "--case-timeout",
+          "15"
+        ]
+      },
+      {
+        "name": "nccl-cuda-layer",
+        "timeout": 90,
+        "command": [
+          "/optimize-drivers/scripts/qualify-communication",
+          "cuda-layer",
+          "--quick",
+          "--build",
+          "/optimize-drivers/build/communication-2ea3ed59bf62230c1129",
+          "--native-prefix",
+          "/optimize-drivers/prefixes/26.11-py3-05b191bec454d429",
+          "--case-timeout",
+          "15"
+        ]
+      },
+      {
+        "name": "capture-vram",
+        "command": [
+          "/optimize-drivers/scripts/run-capture-test"
+        ],
+        "env": {
+          "OPTIMIZE_DRM_BUILD": "/optimize-drivers/build/drm-620.73.04-7.3.6-200.fc44.x86_64-003a7e787b060d39e002"
+        },
+        "timeout": 90
+      }
+    ],
+    "sha256": {
+      "/optimize-drivers/gpu-stack": "76c15c55ce81e828d6bef8c8bae5aca940bdd9fdefdaa4cc7a53de7926fb72c8",
+      "/optimize-drivers/scripts/qualify-communication": "9bab654babeef03b1be169266b992d3f29b8f4ce43254781b1c574bbdc1011c5",
+      "/optimize-drivers/scripts/run-capture-test": "419af6fdea9c115cdf5b1f9cbc7116396edd7e6d6051c51cc4630741c4f38ce5",
+      "/optimize-drivers/scripts/inspect-iommu": "2b514ad786b07a245b1f8eeb597c1e297231d01fb5522b8d184b6ea5c8f63144",
+      "/optimize-drivers/scripts/probe-btrfs-io": "e8a4ea8470e89f524e8d78ff2e5cec093497fe2723057a8eb9265d100a5a3953",
+      "/optimize-drivers/scripts/run-storage-test": "d5deebacec6416c836bc053c40bcf7dd6f6cb4705c245732df876c8813f1b200",
+      "/optimize-drivers/scripts/run-dma-test": "e948134446ed04ad6e0ff3d27e0d1404e61d2e8e95cd919de350563f8a9d0e72",
+      "/optimize-drivers/scripts/boot-test": "059b5739d6ff416de50588e16126fbce19b6d77cfc6ef84988d86d2fb5ae6ae6",
+      "/optimize-drivers/scripts/desktop-guard": "9be347cf66df9b73a1014b8ec48b2b3012a03d481e80188ac721f5eb27a553b3",
+      "/optimize-drivers/probes/torch_smoke.py": "544b1d86130a465cb54ddc8266d377b0dfba2032f8d4b84b38f5ba91bd0339bc",
+      "/home/ryan/gpu-unlock-20261212/verify-after-reboot.sh": "24508db5a3e25c457316ae0cef9357052273670c17eafdcd23643fba7abae59d",
+      "/home/ryan/gpu-unlock-20261212/tensor-bench": "b0ec9137dd61c3777f6518541c8a58b0842e145ab8275a485119dda7871931e9",
+      "/home/ryan/gpu-unlock-20261212/baseline-3090ti.tsv": "5d0b8fc7177f8b72a5656fbaf64500ca6e23b50af80425dda659516bd5b028fd",
+      "/home/ryan/gpu-unlock-20261212/baseline-4070super.tsv": "c0f872d6d6298dc87b91a7a4800198da34b9578455ff462ce095193c272e371a",
+      "/optimize-drivers/prefixes/26.11-py3-05b191bec454d429/READY.json": "921b09ac0384a0cd47c864f9c1093a32d764f4e26846150329b2353828a92706",
+      "/optimize-drivers/build/communication-2ea3ed59bf62230c1129/nccl-prefix": "8e83cb9d58e2c197bf4a3bc749053b1143ad6b3bb38dc27effdea09166dea6ea",
+      "/optimize-drivers/build/communication-2ea3ed59bf62230c1129/inputs.sha256": "78df6dcd3ea7884d8590efb2b108a65b0accec934096633d22bab7c98591d0af",
+      "/optimize-drivers/build/communication-2ea3ed59bf62230c1129/artifacts.sha256": "5d9a53c08062555776ebc420ffe0e0e712a5da097d703ac20f2900ec04299211",
+      "/optimize-drivers/build/usb-vram-7.3.6-200.fc44.x86_64/SHA256SUMS": "0061a53c35d858d8942c523958eb54b7df0bb236e80b6743637c59214e3602e7",
+      "/optimize-drivers/build/nvme-vram-7.3.6-200.fc44.x86_64-4a34f34dcc2475d698ec/BUILT": "a21f1ebeeabb303d71b099aa204bb244dd39a6ab09dfef92dc60a30fb5bd76e0",
+      "/optimize-drivers/build/nvme-vram-7.3.6-200.fc44.x86_64-4a34f34dcc2475d698ec/inputs.sha256": "6cc2e06f8193d0f5c9588169b44614e4b0cc06f40b9921abc577a21a00bd8c43",
+      "/optimize-drivers/build/nvme-vram-7.3.6-200.fc44.x86_64-4a34f34dcc2475d698ec/dependencies.sha256": "c27571eb561403b4b93a9618afa549efadc3a591b4c616de4dbd386093f99c3d",
+      "/optimize-drivers/build/nvme-vram-7.3.6-200.fc44.x86_64-4a34f34dcc2475d698ec/artifacts.sha256": "466e992e73d0e09ad9a6074f54633dedc8b63ba415351342369d7cead2596c48",
+      "/optimize-drivers/scripts/qualify-write-communication": "0c863d8a6af1b75b803e01a9a1a0d3724ca04fce7cf4f3a435bec7065bb4d22f",
+      "/optimize-drivers/build/write-communication-85b16e6a6ca337bbd173/nccl-prefix": "7ba843140a5f4c98ddd4406f469bf08e2cd8370604548d295a29d0598d4413dc",
+      "/optimize-drivers/build/write-communication-85b16e6a6ca337bbd173/READY.json": "b950bc7d011fa6406b3f65e5bec08b5ed99eb77ed2d70097c9aedc4f7d91291b",
+      "/optimize-drivers/build/write-communication-85b16e6a6ca337bbd173/inputs.sha256": "d55b57fd9aa5bad79b764d0894ae96606eedc9b8bad516dcf4d4fc54f3887901",
+      "/optimize-drivers/build/write-communication-85b16e6a6ca337bbd173/artifacts.sha256": "bbb74954016769036eefb7fa21f869caad47a8de3edaa75615fb02ea3690185c",
+      "/usr/lib/modules/7.3.6-200.fc44.x86_64/extra/nvidia/nvidia.ko.xz": "b4cbfdea1ed3748b1e494445863efac5e1069c8ce1f752870318996a8cd46ff2",
+      "/usr/lib/modules/7.3.6-200.fc44.x86_64/extra/nvidia/nvidia-modeset.ko.xz": "a2a393e48c0b71c020d854c85b7a1cff714758ab9bbf3845a0c7619b17328f82",
+      "/optimize-drivers/build/drm-620.73.04-7.3.6-200.fc44.x86_64-003a7e787b060d39e002/nvidia-drm.ko": "d4e0872b2c6be015e5374c4ee36c277530ea8f324d0014699e8da293ef185d1a",
+      "/optimize-drivers/build/usb-vram-7.3.6-200.fc44.x86_64/usb_vram.ko": "07470cc36cc500fe0ad2f19ac3ed7eb3e032ed64e7ed241a93fd57568770aaf0",
+      "/optimize-drivers/build/usb-vram-7.3.6-200.fc44.x86_64/usb-vram-receive": "d57f5d876c7a3f14a7e029b7e9bd7ea900e4aaa596034d26ee4c99ad62c45d61",
+      "/optimize-drivers/sources/vramshare/tools/cuda-layer/build.sh": "9273f9cd9d250f719a364279ffc8bbb4597547fc2453edbdd179fb24a23ff519",
+      "/optimize-drivers/sources/vramshare/tools/cuda-layer/gen_stubs.sh": "36c79005031f7824fa046a8a50b804f1af26d8b63346da316d250898ed0c9742",
+      "/optimize-drivers/sources/vramshare/tools/cuda-layer/vscuda.cpp": "b469d9e51c8a24efcb9db4e51032163b89bf05e37558e3f3ec16836157bbd890",
+      "/optimize-drivers/sources/vramshare/tools/cuda-layer/vsnvml.cpp": "5f9ca99e17fe95acbac6e18c853bc5d905bdaab8a392c2ce6fad6aa4d5c17bb0",
+      "/optimize-drivers/sources/vramshare/tools/nccl-bench/ncclmp.cu": "428071ada02efcb3f2d7e8d843c5b0b57e74fe79e2636be30989b1031439f6dc",
+      "/optimize-drivers/cache/nccl-vramshare/nccl-vramshare-2.32.7-ddf53fb-cuda13.5-x86_64/lib/libnccl.so.2.32.7": "1e86406a5b21df6ac6d2da9f0346b03cc8f2bee309795b81603000f5d6492ad9",
+      "/usr/lib64/libcuda.so.620.73.04": "33d4cbb6bc86ccc76c1e60af3b83c316ea49d7cb311efa79efc8ade96114cd8e",
+      "/usr/lib64/libnvidia-ml.so.620.73.04": "1a23a2e34c2a06403e52c0afad43453322f4bf6c3e7bb12565e2ce4391956585",
+      "/optimize-drivers/prefixes/26.11-py3-05b191bec454d429/development/usr/local/cuda-13.5/targets/x86_64-linux/include/cuda.h": "f4250132eae986e244c693f562f81bdaa919c378665228bece23182da33a39b0",
+      "/optimize-drivers/prefixes/26.11-py3-05b191bec454d429/development/usr/local/cuda-13.5/targets/x86_64-linux/include/nvml.h": "2b404c6e6e22d0098031a15352d888a3ab92238cad9980e962907795662c4be7",
+      "/optimize-drivers/scripts/build-communication": "cf66382dcff06302b6a60827e561b28d1784ec5cb7c86da0207f436cfe693aee",
+      "/optimize-drivers/build/communication-2ea3ed59bf62230c1129/ncclmp": "3fc0d4979a0415a74fc18a5ab18b9da245ef822c1867a98dff3058021d55ed06",
+      "/optimize-drivers/build/communication-2ea3ed59bf62230c1129/cuda-layer/lib/libcuda.so.1": "406c3ac9485d50ac6c9ba4aade1cc0c0d095046e82ed53181ea7522ba1c053c6",
+      "/optimize-drivers/build/communication-2ea3ed59bf62230c1129/cuda-layer/lib/libnvidia-ml.so.1": "c2c8f30c7ea6a1eb7ffc79685c13b6a82f9744fc1442089fb8f41a08fc0caf6e",
+      "/optimize-drivers/harness/nvme_vram.c": "f669fdaf4b4644c6ae94d8c820f277bcc40955e09db89dc7415a33cbe30137cf",
+      "/optimize-drivers/harness/nvme_vram_uapi.h": "40395953a92eb3acd54b00d02c1c47f620e3b139e52e66de3f35f5cf2bd7eecc",
+      "/optimize-drivers/harness/io_uring_dmabuf_abi.h": "872a18044aeef0e213d21085f4f589d1ac96685387238787011471b57a63f147",
+      "/optimize-drivers/probes/nvme_vram_read.cpp": "c93a51e79f4c53a785be0fe1a2821030493e2ad684d144b2ae11da3509254e2b",
+      "/optimize-drivers/probes/foreign_vram.h": "04a9e847c5eb9a4d4469ea2b930023226133941239c8b8ece00ffa5be79fd630",
+      "/optimize-drivers/sources/vramshare/tools/p2p_dmabuf.cpp": "1d3e45ae96fb083ea3a66a850f90373e09fcae1f1a132e5ce8cd555f291ccc22",
+      "/usr/src/kernels/7.3.6-200.fc44.x86_64/Module.symvers": "5ea456b52c61bca6bab59fcfc38015c5c3180abae056e48228859a8e5c70c36c",
+      "/optimize-drivers/cache/liburing-devel/root/usr/include/liburing.h": "f3ac8d7f442d16d7263c1ef9c2b76205beb325d8e38c118746014fe35a7e36e6",
+      "/optimize-drivers/cache/liburing-devel/root/usr/include/liburing/io_uring.h": "7b050b749bb739d7dcbe99a139919464168b6d8f5b2d566c9864b9c25703f0d7",
+      "/usr/lib64/liburing.so.2.13": "2feb1600dc9c10f063db2539fce36d45c0313ae58056364aa399f284d88a75c6",
+      "/optimize-drivers/scripts/build-storage-harness": "2d78d912df61e7800ec6e8166361c78714e8679dcc7b1a489e4a9fa8a712d3c8",
+      "/usr/lib/modules/7.3.6-200.fc44.x86_64/kernel/drivers/nvme/host/nvme.ko.xz": "30a7698d56d7ebc0aaa27197de4cf383702efacd220a0210e40615554ef3d390",
+      "/usr/lib/modules/7.3.6-200.fc44.x86_64/kernel/drivers/nvme/host/nvme-core.ko.xz": "e447e4b0875c325df86d7a066fcd08dc6972182030b87f69d90513996786a8e6",
+      "/usr/lib/modules/7.3.6-200.fc44.x86_64/extra/nvidia/nvidia-drm.ko.xz": "ba0299fb8fcf3acede74e96df405de9216c66a441e2efb5886d15a2fcc3c9f71",
+      "/optimize-drivers/build/nvme-vram-7.3.6-200.fc44.x86_64-4a34f34dcc2475d698ec/nvme_vram.ko": "e31e0c355b025c3743110a3dfaa962bcaedcbfc0e2c3007a6d9955c4b8e7b0df",
+      "/optimize-drivers/build/nvme-vram-7.3.6-200.fc44.x86_64-4a34f34dcc2475d698ec/nvme-vram-read": "4c7d4fed564ba22c054a8649d3df3e6993a8b17ab1446d090e6e978f539a5d90",
+      "/optimize-drivers/scripts/stage-write-communication": "ef5ce47b492e140b25c289c8cdb9708bd5907df97f7fb390ebf9ddc433646e7f",
+      "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/lib/libnccl.so.2": "822be0ab7cf3e1dcfaaaf9a0b59c86e0520d31cf68f350ae724ba5ffc8cd8eea",
+      "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/artifacts.sha256": "247e7795f0d8d4b89bcedf3041e303d1821d16cfaf1922906e1d2f71b0aa1f0a",
+      "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/build-command.txt": "8a845d528264d729f87644c552ca8390390a4772cbda901611bcdbff8e0c07d9",
+      "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/build-write-nccl": "f85b7486526ee7a602d6d30c37167cb52068dc094e8a7086e0e436a55e2790c2",
+      "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/build.log": "f0a1537c3378bde02ec321ce5ad97d3112b233f67a0a517248489278820510df",
+      "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/inputs.sha256": "88f75487cd21ac6aa05cde65be16a635bc371d93d8f94b4f32f05a1f82448804",
+      "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/qualify-write-communication": "0c863d8a6af1b75b803e01a9a1a0d3724ca04fce7cf4f3a435bec7065bb4d22f",
+      "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/run-publication-probe": "edcf06a858d5013e47023bca5aaf9ded6d8c59eff4a7f14b48ae19fcfedf0a51",
+      "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/run-write-communication": "7dfed8ec9055d3a0b90cd7b92a3967cd032d2a3e5fdd0384ad1b5ef02986c760",
+      "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/source-status.txt": "c43996be722f898aee1ac9f152784c5ff6790c99e67b38748ada42ae7aaa84df",
+      "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/source.patch": "95015c787af17b64e0e4defde8db8cada65912f20a05d88ad52f96674db7b3e7",
+      "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/source.tar.gz": "f6dce025bb917a081e77bdc16d2d6f31d2c0994b849635b8e05890cd7281e59b",
+      "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/stage-write-communication": "ef5ce47b492e140b25c289c8cdb9708bd5907df97f7fb390ebf9ddc433646e7f",
+      "/optimize-drivers/build/write-communication-85b16e6a6ca337bbd173/ncclmp": "3fc0d4979a0415a74fc18a5ab18b9da245ef822c1867a98dff3058021d55ed06",
+      "/optimize-drivers/prefixes/26.11-py3-05b191bec454d429/development/opt/nvidia/lib/libnccl.so.2.32.6": "f567b7aa83bc1ccb123fd873a3a6d838410240763e12e1577c7b77adeea9ac8d",
+      "/boot/vmlinuz-7.3.6-200.fc44.x86_64": "c7c254888777020d04f5c92134d621a36c913f2bfbfb70d2d0f794c0cefdd902",
+      "/boot/initramfs-7.3.6-200.fc44.x86_64.img": "aabc5575e82608e114c280f1770249dd70de18ab561b84b813347196370192b5",
+      "/usr/lib/modules/7.3.6-200.fc44.x86_64/extra/gpu_unlock.ko.xz": "999302a683cf158f1b9fc8f8109f25779dbcdf582cd49005272b1d11f0d136e6",
+      "/usr/local/libexec/optimize-drivers-boot-test": "059b5739d6ff416de50588e16126fbce19b6d77cfc6ef84988d86d2fb5ae6ae6",
+      "/usr/local/libexec/optimize-drivers-prepare-test": "610c1b133c473913dc3c5b088921f78358484ba3d169f719e34aed409d96d96c",
+      "/usr/local/libexec/optimize-drivers-boot-watchdog": "ad45998a0ebee9d6c7e2ee2e0ccdcf775e2c65f350b1b57f540377659c78b6b3",
+      "/usr/local/libexec/optimize-drivers-desktop-guard": "9be347cf66df9b73a1014b8ec48b2b3012a03d481e80188ac721f5eb27a553b3"
+    },
+    "desktop_after_tests": true,
+    "full_qualification": false,
+    "storage_gpu_dma_qualified": false,
+    "storage_trial": "two read-only 4 KiB raw reads per NVMe; no Btrfs file path"
+  },
+  "stop_reason": null,
+  "finished_utc": "2026-12-13T23:27:59.724903+00:00"
+}

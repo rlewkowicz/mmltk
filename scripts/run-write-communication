@@ -1,0 +1,118 @@
+#!/usr/bin/python3
+"""Bounded on-demand native write-only qualification, with stock recovery retained."""
+import argparse
+import datetime
+import fcntl
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+ROOT = Path('/optimize-drivers')
+COLLECTIVES = ['allreduce', 'allgather', 'reducescatter', 'broadcast', 'sendrecv']
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('mode', choices=('direct', 'vram'), nargs='?', default='direct')
+    parser.add_argument('--build', type=Path, default=ROOT / 'build/write-communication-candidate')
+    parser.add_argument('--publication', type=Path, required=True, help='passing independent publication result from this boot')
+    args = parser.parse_args()
+    if os.geteuid() or 'optimize_dma_test=1' not in Path('/proc/cmdline').read_text().split():
+        raise RuntimeError('Requires root and the prepared diagnostic boot')
+    build = args.build.resolve(strict=True)
+    if not build.is_relative_to(ROOT / 'build'):
+        raise RuntimeError('Requires a staged project build')
+    boot = runpy.run_path(str(ROOT / 'scripts/boot-test'))
+    guard = runpy.run_path(str(ROOT / 'scripts/desktop-guard'))
+    qualifier = runpy.run_path(str(ROOT / 'scripts/qualify-write-communication'))
+    publication_api = runpy.run_path(str(ROOT / 'scripts/run-publication-probe'))
+    manifest = json.loads(Path('/etc/optimize-drivers/test-boot/manifest.json').read_text())
+    boot['check_files'](manifest)
+    subprocess.run(['sha256sum', '--check', '--status', str(build / 'inputs.sha256'),
+                    str(build / 'artifacts.sha256')], check=True, timeout=15)
+    boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    publication = json.loads(args.publication.read_text())
+    if (publication.get('status') != 'passed-write-publication-probe' or publication.get('boot_id') != boot_id or
+            len(publication.get('cases', [])) != 2):
+        raise RuntimeError('Independent publication evidence is missing or from another boot')
+    for case, negative in zip(publication['cases'], (True, False)):
+        publication_api['verify_evidence'](Path(case['log']).read_text(), negative, case['exit_code'],
+                                           'vulkan' if args.mode == 'vram' else 'cuda')
+    if Path('/sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf').read_text().strip() != 'Y':
+        raise RuntimeError('Prepared exporter is not active')
+    expected = subprocess.check_output(['modinfo', '-F', 'srcversion', manifest['drm_build'] + '/nvidia-drm.ko'],
+                                       text=True, timeout=5).strip()
+    if Path('/sys/module/nvidia_drm/srcversion').read_text().strip() != expected:
+        raise RuntimeError('Loaded DRM exporter differs from pinned build')
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
+    out = ROOT / 'state' / ('write-native-' + args.mode + '-trial-' + stamp)
+    out.mkdir(mode=0o700)
+    child = out / 'collectives'
+    command = [str(ROOT / 'scripts/qualify-write-communication'), args.mode, '--quick', '--build', str(build),
+               '--native-prefix', manifest['native_prefix'], '--case-timeout', '15', '--evidence-dir', str(child)]
+    record = {'boot_id': boot_id, 'mode': args.mode, 'started_utc': boot['utc_now'](), 'status': 'preparing', 'build': str(build),
+              'publication_evidence': str(args.publication.resolve()), 'counts_toward_campaign': False,
+              'scope': 'On-demand five single-process f32 Simple collectives; original boot stage remains unchanged'}
+    boot['save'](out / 'result.json', record)
+    quarantine = Path('/run/optimize-drivers-dma-quarantine')
+    with open('/run/lock/optimize-drivers-dma.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if quarantine.exists():
+            raise RuntimeError('Unresolved DMA quarantine; no native trial started')
+        rows, uncertain = guard['read_recovery_records'](ROOT / 'state/boot-tests' / boot_id)
+        if guard['needs_recovery'](True, 0, rows, uncertain):
+            raise RuntimeError('Boot cleanup was unsafe or incomplete')
+        problem = boot['kernel_health'](out)
+        if problem:
+            raise RuntimeError(problem)
+        if Path('/sys/class/watchdog/watchdog0/state').read_text().strip() != 'active':
+            raise RuntimeError('Active runtime watchdog required')
+        boot['disarm'](manifest, out)
+        boot['save'](quarantine, {'evidence': str(out), 'started_utc': boot['utc_now']()})
+        record['status'] = 'running'
+        boot['save'](out / 'result.json', record)
+        result = boot['run_bounded'](command, out / 'trial.log', 95)
+        record['command_result'] = result
+        health = boot['kernel_health'](out)
+        child_result = None
+        try:
+            child_result = json.loads((child / 'result.json').read_text())
+        except (OSError, ValueError):
+            pass
+        record['collective_result'] = child_result
+        unsafe = (result['status'] == 'timeout' or result.get('process_still_present') or
+                  result.get('interrupted') or health or child_result is None or
+                  child_result.get('status') in ('running', 'timeout'))
+        record['status'] = 'reboot-required' if unsafe else 'failed'
+        record['kernel_error'] = health
+        if not unsafe and result['status'] == 'passed':
+            expected_cases = [['-S', 'f32', collective] for collective in COLLECTIVES]
+            if (child_result.get('status') != 'passed-quick' or child_result.get('payload_host_bypass') is not True or
+                    [case.get('case') for case in child_result.get('cases', [])] != expected_cases):
+                record['validation_error'] = 'Missing or wrong collective/route evidence'
+            else:
+                try:
+                    for case in child_result['cases']:
+                        qualifier['verify_case'](Path(case['log']).read_text(), case['exit'], args.mode)
+                    record['status'] = 'passed-native-write-collectives'
+                except (OSError, ValueError, RuntimeError) as error:
+                    record['validation_error'] = str(error)
+                    if isinstance(error, TimeoutError):
+                        record['status'] = 'reboot-required'
+        record['finished_utc'] = boot['utc_now']()
+        boot['save'](out / 'result.json', record)
+        if record['status'] != 'reboot-required':
+            quarantine.unlink()
+    print(record['status'] + ': ' + str(out))
+    return 0 if record['status'] == 'passed-native-write-collectives' else 1
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print('Native write trial refused: ' + str(error), file=sys.stderr)
+        sys.exit(1)

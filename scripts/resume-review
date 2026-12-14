@@ -1,0 +1,87 @@
+#!/usr/bin/python3
+"""Fixed root launcher for the explicitly requested driver-review conversation."""
+import datetime
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import uuid
+
+CONFIG = Path('/etc/optimize-drivers/review-session.json')
+STATE = Path('/var/lib/optimize-drivers/autoresume')
+
+
+def load_config():
+    info = CONFIG.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_mode & 0o077:
+        raise RuntimeError('Resume configuration must be a root-owned private regular file')
+    config = json.loads(CONFIG.read_text())
+    uuid.UUID(config['session_id'])
+    if config['directory'] != '/optimize-drivers':
+        raise RuntimeError('Unexpected working directory')
+    for key in ('codex', 'node_directory', 'rollout'):
+        path = Path(config[key])
+        if not path.is_absolute() or not path.exists():
+            raise RuntimeError('Missing configured ' + key)
+    return config
+
+
+def record(kind, **values):
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    entry = {'utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+             'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
+             'event': kind, 'pid': os.getpid(), **values}
+    with (STATE / 'events.jsonl').open('a') as stream:
+        stream.write(json.dumps(entry) + '\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    directory = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    return entry
+
+
+def main():
+    if os.geteuid() or sys.argv[1:] not in ([], ['--check'], ['--no-message']):
+        raise RuntimeError('Only root launch, --check or --no-message is supported')
+    config = load_config()
+    checking = sys.argv[1:] == ['--check']
+    if Path.home() != Path('/root'):
+        raise RuntimeError('Root Codex home is required for this conversation')
+    os.chdir(config['directory'])
+    os.environ['PATH'] = config['node_directory'] + ':/usr/sbin:/usr/bin'
+    # A launcher invoked for verification by a running Codex instance must not
+    # propagate that instance's thread marker into the independent GUI client.
+    os.environ.pop('CODEX_THREAD_ID', None)
+    if checking:
+        command = ['/usr/libexec/optimize-drivers-review-check']
+    else:
+        if not sys.stdin.isatty():
+            raise RuntimeError('Interactive resume requires a terminal')
+        command = [config['codex'], 'resume', config['session_id'],
+                   '--cd', config['directory'], '--sandbox', 'danger-full-access',
+                   '--ask-for-approval', 'never']
+        if not sys.argv[1:]:
+            # Campaign health-check failure must not prevent the review terminal.
+            try:
+                result = subprocess.run(['/usr/libexec/optimize-drivers-campaign-next'],
+                                        stdin=subprocess.DEVNULL, timeout=25)
+                record('campaign-selection', exit_code=result.returncode)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                record('campaign-selection-failed', error=str(error))
+            command.append(config['prompt'])
+    record('check-request' if checking else 'resume-request',
+           session_id=config['session_id'], launch_mode='direct-root', command=command)
+    os.execv(command[0], command)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, KeyError, RuntimeError) as error:
+        print('Review launch failed: ' + str(error), file=sys.stderr)
+        sys.exit(1)

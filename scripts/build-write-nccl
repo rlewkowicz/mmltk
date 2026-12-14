@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Isolated CPU-only NCCL build. Never installs or selects a campaign library.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+source=$root/sources/nccl-write-publication
+out=$root/build/nccl-write-work
+base=ddf53fbbd75e6db644efbca80c26e5b58dabbec5
+cuda=$("$root/gpu-stack" native printenv CUDA_HOME)
+cuda=$(readlink -f "$cuda")
+mkdir -p "$out"
+exec 9>"$out/.lock"
+flock -n 9
+if [[ ! -e $source ]]; then
+    git -C "$root/sources/nccl-vramshare" worktree add --detach "$source" "$base"
+fi
+[[ $(git -C "$source" rev-parse HEAD) == "$base" ]]
+git -C "$source" diff --binary > "$out/source.patch"
+git -C "$source" status --porcelain=v1 > "$out/source-status.txt"
+python3 - "$source" "$out/inputs.sha256" <<'PY'
+import hashlib
+from pathlib import Path
+import sys
+root, manifest = map(Path, sys.argv[1:])
+with manifest.open('w') as output:
+    for path in sorted(root.rglob('*')):
+        if path.is_file() and '.git' not in path.relative_to(root).parts:
+            output.write(hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + str(path) + '\n')
+PY
+command=(env NVCC_PREPEND_FLAGS=-allow-unsupported-compiler
+    make -C "$source" -j4 src.build "BUILDDIR=$out" "CUDA_HOME=$cuda"
+    "NVCC=$cuda/bin/nvcc"
+    'NVCC_GENCODE=-gencode=arch=compute_86,code=sm_86 -gencode=arch=compute_89,code=sm_89')
+printf '%q ' "${command[@]}" > "$out/build-command.txt"
+printf '\n' >> "$out/build-command.txt"
+if ! "${command[@]}" > "$out/build.log" 2>&1; then
+    tail -60 "$out/build.log"
+    exit 1
+fi
+sha256sum --check --status "$out/inputs.sha256"
+sha256sum "$out/lib/libnccl.so.2" "$out/build-command.txt" "$out/build.log" \
+    "$out/source.patch" "$out/source-status.txt" > "$out/artifacts.sha256"
+printf 'CPU-only build completed, not selected or tested: %s\n' "$out"

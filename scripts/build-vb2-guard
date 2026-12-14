@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Contain the observed I/O-memory import/unmap bug; this does not enable direct capture.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+kernel=${1:-$(uname -r)}
+upstream=${kernel%%-*}
+source=$root/cache/videobuf2-vmalloc-$upstream.c
+if [[ ! -f $source ]]; then
+    curl --fail --location --progress-bar -o "$source.partial" \
+        "https://raw.githubusercontent.com/gregkh/linux/v$upstream/drivers/media/common/videobuf2/videobuf2-vmalloc.c"
+    mv "$source.partial" "$source"
+fi
+key=$(cat "$source" "$0" "/lib/modules/$kernel/build/Module.symvers" | sha256sum | cut -c1-20)
+out=$root/build/vb2-guard-$kernel-$key
+mkdir -p "$out"
+if [[ -f $out/VERIFIED ]]; then echo "Cached guard: $out"; exit 0; fi
+cp "$source" "$out/videobuf2-vmalloc.c"
+python3 - "$out/videobuf2-vmalloc.c" <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1]); text = p.read_text()
+old = '\tbuf->vaddr = map.vaddr;'
+assert text.count(old) == 1
+new = '''\t/* vmalloc consumers use normal-memory memcpy, and lose is_iomem on
+\t * unmap. Reject I/O mappings with their original map intact. */
+\tif (map.is_iomem) {
+\t\tdma_buf_vunmap_unlocked(buf->dbuf, &map);
+\t\treturn -EOPNOTSUPP;
+\t}
+\tbuf->vaddr = map.vaddr;'''
+p.write_text(text.replace(old, new) + '\nMODULE_VERSION("optimize-vmap-guard-1");\n')
+PY
+printf 'obj-m += videobuf2-vmalloc.o\n' > "$out/Makefile"
+make -C "/lib/modules/$kernel/build" M="$out" -j"$(nproc)" modules > "$out/build.log" 2>&1 || {
+    tail -40 "$out/build.log" >&2; exit 1;
+}
+[[ $(modinfo -F vermagic "$out/videobuf2-vmalloc.ko") == "$(modinfo -k "$kernel" -F vermagic videobuf2-vmalloc)" ]]
+sha256sum "$source" "$out/videobuf2-vmalloc.ko" > "$out/VERIFIED"
+ln -sfn "$(basename "$out")" "$root/build/vb2-guard-candidate"
+echo "Built guard, not installed or loaded: $out/videobuf2-vmalloc.ko"

@@ -1,0 +1,21 @@
+#!/usr/bin/bash
+# Runs as Ryan inside the GUI terminal; sudo permits only the fixed launcher.
+set -uo pipefail
+if (( $# > 1 )) || [[ ${1:-} != '' && ${1:-} != --check && ${1:-} != --no-message ]]; then
+    echo 'Only the fixed launcher, --check or --no-message is supported.' >&2
+    exit 2
+fi
+cd /optimize-drivers || exit 1
+printf 'Driver review: %s\n' "$(date --iso-8601=seconds)"
+status=0
+/usr/bin/sudo -n -k /usr/libexec/optimize-drivers-resume-review "$@" || status=$?
+/usr/bin/logger -t optimize-drivers-resume "Codex launcher exited with status $status"
+if [[ ${1:-} == --check ]]; then
+    printf 'Launcher check exit: %s. This test window will close shortly.\n' "$status"
+    sleep 3
+    exit "$status"
+fi
+if [[ ${1:-} == --no-message ]]; then exit "$status"; fi
+printf '\nCodex exited with status %s. Working directory: /optimize-drivers\n' "$status"
+printf 'To reopen this review: sudo /usr/libexec/optimize-drivers-resume-review\n'
+exec /usr/bin/bash --noprofile --norc -i

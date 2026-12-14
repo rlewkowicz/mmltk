@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# Pin existing small builds and schedule one diagnostic boot, then desktop.
+# No builds, module loads, device detaches, or reboot happen in this installer.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+[[ $EUID == 0 ]] || { echo 'Run with sudo.' >&2; exit 1; }
+[[ $root == /optimize-drivers ]]
+drm_build=$root/build/drm-candidate
+iommu=current
+unlock=1
+prepare_only=0
+reverse_probe=0
+write_communication=
+while (( $# )); do
+    case $1 in
+        --drm-build) drm_build=${2:?Missing DRM build directory}; shift 2 ;;
+        --iommu) iommu=${2:?Use current, passthrough, translated, or off}; shift 2 ;;
+        --no-unlock) unlock=0; shift ;;
+        --prepare-only) prepare_only=1; shift ;;
+        --reverse-pair-probe) reverse_probe=1; shift ;;
+        --write-communication-build) write_communication=${2:?Missing frozen communication build}; shift 2 ;;
+        *) echo "Unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+cd "$root"
+case $iommu in current|passthrough|translated|off) ;; *) echo 'Invalid IOMMU profile' >&2; exit 2 ;; esac
+# A failed re-arm must leave the existing stock default, never a stale trial.
+grub2-editenv - unset next_entry
+# Sanitize the stock entry before any build/hash/preflight can fail.
+"$root/scripts/prepare-test-boot" "$iommu" "$unlock"
+config=/etc/optimize-drivers/test-boot
+install -d -o root -g root -m 0755 "$config" /usr/local/libexec
+install -o root -g root -m 0755 "$root/scripts/prepare-boot-drivers" /usr/local/libexec/optimize-drivers-prepare-test
+install -o root -g root -m 0755 "$root/scripts/boot-test" /usr/local/libexec/optimize-drivers-boot-test
+install -o root -g root -m 0755 "$root/scripts/boot-watchdog" /usr/local/libexec/optimize-drivers-boot-watchdog
+install -o root -g root -m 0755 "$root/scripts/desktop-guard" /usr/local/libexec/optimize-drivers-desktop-guard
+install -o root -g root -m 0644 "$root/systemd/optimize-drivers-prepare-test.service" /etc/systemd/system/
+install -o root -g root -m 0644 "$root/systemd/optimize-drivers-desktop-guard.service" "$root/systemd/optimize-drivers-desktop-guard.timer" /etc/systemd/system/
+install -d -m 0755 /etc/systemd/system/optimize-drivers-prepare-test.service.d /etc/systemd/system/optimize-drivers-update.service.d
+install -o root -g root -m 0644 "$root/systemd/boot-test-timeouts.conf" /etc/systemd/system/optimize-drivers-prepare-test.service.d/99-bounded.conf
+install -o root -g root -m 0644 "$root/systemd/update-skip-diagnostic.conf" /etc/systemd/system/optimize-drivers-update.service.d/diagnostic.conf
+python3 - "$root" "$config" "$drm_build" "$iommu" "$unlock" "$reverse_probe" "$write_communication" <<'PY'
+import hashlib
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import orjson
+root, config, drm_path = map(Path, sys.argv[1:4])
+iommu, unlock = sys.argv[4], sys.argv[5] == '1'
+reverse_probe = sys.argv[6] == '1'
+write_communication = Path(sys.argv[7]).resolve(strict=True) if sys.argv[7] else None
+if write_communication and (not write_communication.is_relative_to(root / 'build') or reverse_probe):
+    raise RuntimeError('Use a frozen project write-communication build without repeating the legacy peer-read probe')
+kernel = os.uname().release
+drm = drm_path.resolve(strict=True)
+communication = (root / 'build/communication-candidate').resolve(strict=True)
+storage = (root / 'build/storage-candidate').resolve(strict=True)
+native = (root / 'active').resolve(strict=True)
+capture = root / 'build' / ('usb-vram-' + kernel)
+normal = Path('/etc/machine-id').read_text().strip() + '-' + kernel
+assert (Path('/boot/loader/entries') / (normal + '.conf')).is_file()
+for source, dest in [(drm / 'dependencies.sha256', 'dependencies.sha256'), (drm / 'module.sha256', 'module.sha256')]:
+    (config / dest).write_bytes(source.read_bytes())
+for name, value in [('normal-entry', normal), ('kernel', kernel), ('module-path', str(drm / 'nvidia-drm.ko')),
+                    ('driver', subprocess.check_output(['modinfo', '-F', 'version', 'nvidia'], text=True).strip())]:
+    (config / name).write_text(value + '\n')
+checksum_files = [drm / 'dependencies.sha256', drm / 'module.sha256', capture / 'SHA256SUMS',
+             communication / 'inputs.sha256', communication / 'artifacts.sha256',
+             storage / 'inputs.sha256', storage / 'dependencies.sha256', storage / 'artifacts.sha256']
+if write_communication:
+    checksum_files += [write_communication / 'inputs.sha256', write_communication / 'artifacts.sha256']
+for path in checksum_files:
+    subprocess.run(['sha256sum', '--check', '--status', str(path)], check=True)
+native_env = runpy.run_path(str(root / 'gpu-stack'))['native_environment'](native)
+native_env = {k: native_env[k] for k in ['CUDA_HOME', 'CUDA_PATH', 'CUDA_DEVICE_ORDER', 'PATH',
+                                       'LD_LIBRARY_PATH', 'PYTHONPATH', 'PYTHONNOUSERSITE']}
+native_env['PATH'] = native_env['CUDA_HOME'] + '/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin'
+stages = [
+    {'name': 'hardware-watchdog', 'command': ['/usr/local/libexec/optimize-drivers-boot-watchdog'], 'timeout': 15, 'required': True},
+    {'name': 'prepare-drivers', 'command': ['/usr/local/libexec/optimize-drivers-prepare-test'], 'timeout': 45, 'required': True},
+    {'name': 'native-compute', 'command': ['/usr/bin/python3.12', str(root / 'probes/torch_smoke.py')], 'env': native_env, 'timeout': 45, 'required': True},
+    {'name': 'tensor-unlock', 'command': ['/home/ryan/gpu-unlock-20261212/verify-after-reboot.sh'], 'timeout': 90},
+    {'name': 'btrfs-host-io', 'command': [str(root / 'scripts/probe-btrfs-io')], 'timeout': 20},
+    {'name': 'storage-vram', 'command': [str(root / 'scripts/run-storage-test'),
+       '/dev/nvme0n1', '/dev/nvme1n1', '/dev/nvme2n1', '/dev/nvme3n1', '--build', str(storage)], 'timeout': 120},
+]
+if not unlock:
+    stages = [stage for stage in stages if stage['name'] != 'tensor-unlock']
+firmware_plan = None
+pending_firmware = Path('/var/lib/optimize-drivers/firmware-plans/active.json')
+if pending_firmware.exists():
+    firmware_plan = Path(orjson.loads(pending_firmware.read_bytes())['plan']).resolve(strict=True)
+    if firmware_plan.parent.parent != pending_firmware.parent or firmware_plan.name != 'plan.json':
+        raise RuntimeError('Unexpected pending firmware plan path')
+    stages.insert(1, {'name': 'firmware-readback', 'timeout': 15, 'required': True,
+                     'command': [str(root / 'scripts/firmware-settings'), 'verify', str(firmware_plan)]})
+for mode in ['baseline', 'vram', 'direct', 'cuda-layer']:
+    use_write_profile = write_communication and mode in ('vram', 'direct')
+    qualifier = root / 'scripts' / ('qualify-write-communication' if use_write_profile else 'qualify-communication')
+    selected_communication = write_communication if use_write_profile else communication
+    stages.append({'name': 'nccl-' + mode, 'timeout': 90,
+                   'command': [str(qualifier), mode, '--quick',
+                               '--build', str(selected_communication), '--native-prefix', str(native), '--case-timeout', '15']})
+if reverse_probe:
+    stages.append({'name': 'nccl-reverse-pair', 'timeout': 30,
+                   'command': [str(root / 'scripts/qualify-communication'), 'vram', '--reverse-pair-probe',
+                               '--build', str(communication), '--native-prefix', str(native), '--case-timeout', '15']})
+# Capture depends on an external HDMI source. Run it last so a missing frame
+# cannot prevent the independent storage/communication checks from running.
+stages.append({'name': 'capture-vram', 'command': [str(root / 'scripts/run-capture-test')],
+               'env': {'OPTIMIZE_DRM_BUILD': str(drm)}, 'timeout': 90})
+files = [root / name for name in ['gpu-stack', 'scripts/qualify-communication', 'scripts/run-capture-test',
+                                  'scripts/inspect-iommu',
+                                  'scripts/probe-btrfs-io', 'scripts/run-storage-test', 'scripts/run-dma-test',
+                                  'scripts/boot-test', 'scripts/desktop-guard', 'probes/torch_smoke.py']]
+files += [Path('/home/ryan/gpu-unlock-20261212') / name for name in ['verify-after-reboot.sh', 'tensor-bench',
+                                                                   'baseline-3090ti.tsv', 'baseline-4070super.tsv']]
+files += [native / 'READY.json', communication / 'nccl-prefix', communication / 'inputs.sha256',
+          communication / 'artifacts.sha256', capture / 'SHA256SUMS', storage / 'BUILT',
+          storage / 'inputs.sha256', storage / 'dependencies.sha256', storage / 'artifacts.sha256']
+if write_communication:
+    files += [root / 'scripts/qualify-write-communication', write_communication / 'nccl-prefix',
+              write_communication / 'READY.json', write_communication / 'inputs.sha256',
+              write_communication / 'artifacts.sha256']
+# Pin both the hash lists and their entries, so an edited cached manifest cannot
+# silently substitute a different driver or probe during the scheduled boot.
+for checksum_file in checksum_files:
+    files += [Path(line.split(maxsplit=1)[1].lstrip('*')) for line in checksum_file.read_text().splitlines()]
+files += [native / 'development/opt/nvidia/lib/libnccl.so.2']
+if firmware_plan:
+    files += [root / 'scripts/firmware-settings', root / 'scripts/inspect-firmware-settings',
+              firmware_plan, firmware_plan.parent / 'before.bin', firmware_plan.parent / 'candidate.bin']
+files += [Path('/boot') / ('vmlinuz-' + kernel), Path('/boot') / ('initramfs-' + kernel + '.img'),
+          Path(subprocess.check_output(['modinfo', '-n', 'gpu_unlock'], text=True).strip())]
+files += [Path('/usr/local/libexec/optimize-drivers-' + name) for name in
+          ['boot-test', 'prepare-test', 'boot-watchdog', 'desktop-guard']]
+hashes = {}
+for path in files:
+    path = path.resolve(strict=True)
+    with path.open('rb') as stream:
+        hashes[str(path)] = hashlib.file_digest(stream, 'sha256').hexdigest()
+manifest = {'schema': 2, 'kernel': kernel, 'normal_entry': normal, 'native_prefix': str(native),
+            'platform': {name: (Path('/sys/class/dmi/id') / name).read_text().strip()
+                         for name in ['board_vendor', 'board_name', 'bios_version', 'bios_date']},
+            'drm_build': str(drm), 'communication_build': str(communication),
+            'write_communication_build': str(write_communication) if write_communication else None,
+            'write_communication_scope': 'two GPUs, one process, Simple, five f32 collectives; peer reads remain failed' if write_communication else None,
+            'storage_build': str(storage),
+            'iommu_profile': iommu, 'firmware_unlock': unlock,
+            'reverse_pair_probe': reverse_probe,
+            'firmware_readback_plan': str(firmware_plan) if firmware_plan else None,
+            'stages': stages, 'sha256': hashes,
+            'desktop_after_tests': True, 'full_qualification': False, 'storage_gpu_dma_qualified': False,
+            'storage_trial': 'two read-only 4 KiB raw reads per NVMe; no Btrfs file path'}
+(config / 'manifest.json').write_bytes(orjson.dumps(manifest, option=orjson.OPT_INDENT_2) + b'\n')
+PY
+restorecon -RF /usr/local/libexec/optimize-drivers-{boot-test,prepare-test,boot-watchdog,desktop-guard} /etc/optimize-drivers /etc/systemd/system/optimize-drivers-prepare-test.service
+restorecon -v /etc/systemd/system/optimize-drivers-desktop-guard.{service,timer}
+restorecon -RF /etc/systemd/system/optimize-drivers-{prepare-test,update}.service.d
+# Give only staged kernel modules the normal module-file SELinux type. Keep
+# enforcement enabled and persist the labels across filesystem relabels.
+module_pattern='/optimize-drivers/build/(drm-[^/]+/nvidia-drm\.ko|usb-vram-[^/]+/usb_vram\.ko)'
+if semanage fcontext -l -C | grep -F -- "$module_pattern" > /dev/null; then
+    semanage fcontext -m -t modules_object_t "$module_pattern"
+else
+    semanage fcontext -a -t modules_object_t "$module_pattern"
+fi
+restorecon -v "$(cat "$config/module-path")" "$root/build/usb-vram-$(uname -r)/usb_vram.ko"
+storage_pattern='/optimize-drivers/build/nvme-vram-[^/]+/nvme_vram\.ko'
+if semanage fcontext -l -C | grep -F -- "$storage_pattern" > /dev/null; then
+    semanage fcontext -m -t modules_object_t "$storage_pattern"
+else
+    semanage fcontext -a -t modules_object_t "$storage_pattern"
+fi
+restorecon -v "$(readlink -f "$root/build/storage-candidate")/nvme_vram.ko"
+/usr/local/libexec/optimize-drivers-boot-test --check
+/usr/local/libexec/optimize-drivers-boot-watchdog --check
+systemd-analyze verify /etc/systemd/system/optimize-drivers-prepare-test.service /etc/systemd/system/optimize-drivers-desktop-guard.{service,timer}
+systemctl daemon-reload
+systemctl enable optimize-drivers-prepare-test.service optimize-drivers-desktop-guard.timer
+grub2-set-default "$(cat "$config/normal-entry")"
+if (( ! prepare_only )); then
+    grub2-reboot "$(cat "$root/state/boot-audit/test-entry-id")"
+fi
+grub2-editenv - list | tee "$root/state/boot-audit/grubenv-armed.txt"
+if (( prepare_only )); then
+    echo 'Prepared and pinned test files; next boot remains stock. No diagnostic boot armed.'
+else
+    echo 'One diagnostic boot armed: bounded tests, then automatic desktop; later boots return to normal.'
+fi
+echo 'No reboot, test service start, or driver load performed.'

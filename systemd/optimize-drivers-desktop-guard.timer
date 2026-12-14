@@ -1,0 +1,11 @@
+[Unit]
+Description=Check diagnostic desktop recovery ten minutes after boot
+ConditionKernelCommandLine=optimize_dma_test=1
+
+[Timer]
+OnBootSec=10min
+AccuracySec=1s
+Unit=optimize-drivers-desktop-guard.service
+
+[Install]
+WantedBy=timers.target

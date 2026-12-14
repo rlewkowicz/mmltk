@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Installed as a root-owned boot helper. Load the pinned trial DRM, no transfers.
+set -euo pipefail
+config=/etc/optimize-drivers/test-boot
+[[ $EUID == 0 ]]
+kernel=$(cat "$config/kernel")
+driver=$(cat "$config/driver")
+module=$(cat "$config/module-path")
+[[ $(uname -r) == "$kernel" ]]
+[[ $(modinfo -F version nvidia) == "$driver" ]]
+[[ $(modinfo -F version "$module") == "$driver" ]]
+[[ $(modinfo -F vermagic "$module") == "$(modinfo -F vermagic nvidia_drm)" ]]
+IFS=, read -r -a dependencies <<< "$(modinfo -F depends "$module")"
+(( ${#dependencies[@]} > 0 ))
+for dependency in "${dependencies[@]}"; do
+    [[ $dependency =~ ^[a-zA-Z0-9_-]+$ && $dependency != nvidia_drm && $dependency != nvidia-drm ]]
+    modinfo -F filename "$dependency" > /dev/null
+done
+sha256sum --check "$config/dependencies.sha256" "$config/module.sha256"
+if [[ ${1:-} == --check ]]; then
+    echo 'Pinned boot-driver artifacts match the installed kernel and driver. No module changes.'
+    exit 0
+fi
+grep -qw optimize_dma_test=1 /proc/cmdline
+(( ($(cat /proc/sys/kernel/tainted) & 128) == 0 ))
+! systemctl is-active --quiet display-manager
+[[ ! -d /sys/module/nvidia_drm ]] || {
+    echo 'DRM already loaded; refusing to unload a possibly active console or desktop.' >&2; exit 1;
+}
+boot=$(cat /proc/sys/kernel/random/boot_id)
+out=/optimize-drivers/state/boot-tests/$boot
+mkdir -p "$out"
+exec > >(tee "$out/prepare.txt") 2>&1
+PS4='+ ${EPOCHREALTIME} ${BASH_SOURCE##*/}:${LINENO}: '
+set -x
+/usr/bin/python3 /optimize-drivers/scripts/inspect-iommu | tee "$out/iommu.json"
+# insmod does not resolve dependencies. In particular this kernel requires
+# drm_display_helper and drm_ttm_helper before the custom DRM can link.
+for dependency in "${dependencies[@]}"; do modprobe "$dependency"; done
+[[ ! -d /sys/module/nvidia_drm ]]
+# fbdev keeps a local text console. Both exporters are explicit; firmware unlock
+# still targets only the 3090 in the boot command line.
+insmod "$module" modeset=1 fbdev=1 peer_vidmem_dmabuf=1 peer_vidmem_target=0000:01:00.0,0000:09:00.0
+[[ $(cat /sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf) == Y ]]
+[[ $(cat /sys/module/nvidia_drm/srcversion) == "$(modinfo -F srcversion "$module")" ]]
+timeout 20 nvidia-smi --query-gpu=pci.bus_id,name,driver_version --format=csv,noheader
+printf '%s\n' "$module" > "$out/drm-module"
+echo 'Diagnostic driver setup ready. GPU transfer/storage tests have not run.'
+echo 'The boot test runner will run bounded checks, then allow graphical login.'
+echo 'To restore the normal default: sudo /optimize-drivers/scripts/restore-normal-boot'
+touch "$out/READY"

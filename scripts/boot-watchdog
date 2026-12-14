@@ -1,0 +1,50 @@
+#!/usr/bin/python3
+"""Arm PID 1's hardware watchdog only for an explicitly selected diagnostic boot."""
+import argparse
+import os
+from pathlib import Path
+import runpy
+import subprocess
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true', help='inspect capabilities without opening or arming the watchdog')
+    args = parser.parse_args()
+    device = Path('/sys/class/watchdog/watchdog0')
+    if (device / 'identity').read_text().strip() != 'iTCO_wdt':
+        raise RuntimeError('Expected Intel iTCO watchdog missing; DMA tests refused')
+    if (device / 'nowayout').read_text().strip() != '0':
+        raise RuntimeError('Watchdog cannot be disarmed; review its configuration first')
+    interface = ['org.freedesktop.systemd1', '/org/freedesktop/systemd1', 'org.freedesktop.systemd1.Manager']
+    details = subprocess.check_output(['busctl', 'introspect', *interface], text=True, timeout=5)
+    if not any('RuntimeWatchdogUSec' in line and 'writable' in line for line in details.splitlines()):
+        raise RuntimeError('PID 1 has no writable runtime-watchdog property')
+    if args.check:
+        print('Intel iTCO and PID 1 interface present; watchdog NOT opened or armed. Reset behavior untested.')
+        return
+    if os.geteuid() or 'optimize_dma_test=1' not in Path('/proc/cmdline').read_text().split():
+        raise RuntimeError('Watchdog activation restricted to the diagnostic boot')
+    if int(Path('/proc/sys/kernel/tainted').read_text()) & 128:
+        raise RuntimeError('Kernel Oops recorded; refusing to start a trial')
+    boot = runpy.run_path('/usr/local/libexec/optimize-drivers-boot-test')
+    boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    out = Path('/optimize-drivers/state/boot-tests') / boot_id
+    out.mkdir(parents=True, exist_ok=True)
+    value = subprocess.check_output(['busctl', 'get-property', *interface, 'RuntimeWatchdogUSec'], text=True, timeout=5).strip()
+    if (device / 'state').read_text().strip() == 'active' and value == 't 0':
+        raise RuntimeError('Another watchdog owner is active; refusing to interfere')
+    boot['event'](out, 'watchdog-arm-request', original=value, requested_seconds=90)
+    subprocess.run(['busctl', 'set-property', *interface, 'RuntimeWatchdogUSec', 't', '90000000'], check=True, timeout=5)
+    state = (device / 'state').read_text().strip()
+    timeout = int((device / 'timeout').read_text())
+    if state != 'active' or not 30 <= timeout <= 180:
+        raise RuntimeError(f'Watchdog did not arm as expected: state={state}, timeout={timeout}; no DMA tests')
+    boot['save'](out / 'watchdog.json', {'state': state, 'actual_timeout_seconds': timeout,
+                                      'original_manager_value': value, 'verified_utc': boot['utc_now'](),
+                                      'reset_tested': False, 'scope': 'This boot only; PID 1 keeps it alive'})
+    print(f'PID 1 watchdog armed: {timeout}s; retained for this diagnostic session. Actual reset not tested.')
+
+
+if __name__ == '__main__':
+    main()

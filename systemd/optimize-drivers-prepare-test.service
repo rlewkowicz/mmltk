@@ -1,0 +1,24 @@
+[Unit]
+Description=Run bounded GPU diagnostics before automatic desktop startup
+ConditionKernelCommandLine=optimize_dma_test=1
+After=local-fs.target systemd-modules-load.service systemd-udev-trigger.service systemd-journal-flush.service
+Wants=systemd-journal-flush.service
+RequiresMountsFor=/optimize-drivers /home/ryan/gpu-unlock-20261212
+Before=getty@tty1.service display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/optimize-drivers-boot-test
+ExecStopPost=/usr/local/libexec/optimize-drivers-boot-test --finish
+TimeoutStartSec=480
+TimeoutStopSec=60
+TimeoutStartFailureMode=kill
+TimeoutStopFailureMode=kill
+KillMode=control-group
+SendSIGKILL=yes
+StandardOutput=journal+console
+StandardError=journal+console
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+
+[Install]
+WantedBy=multi-user.target

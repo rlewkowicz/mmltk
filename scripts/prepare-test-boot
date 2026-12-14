@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Preserve a stock default and add an optional BLS trial. Do not select or reboot.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+[[ $EUID == 0 ]]
+mkdir -p "$root/state/boot-audit"
+python3 - "$root" "${1:-current}" "${2:-1}" <<'PY'
+import datetime
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+root = Path(sys.argv[1])
+iommu, unlock = sys.argv[2], sys.argv[3] == '1'
+assert iommu in ('current', 'off', 'passthrough', 'translated')
+kernel = os.uname().release
+machine = Path('/etc/machine-id').read_text().strip()
+source = Path('/boot/loader/entries') / f'{machine}-{kernel}.conf'
+dest = source.with_name(f'{machine}-{kernel}-dma-test.conf')
+lines = source.read_text().splitlines()
+# The default must omit the unlock even if a previous installer added it.
+normal = []
+for line in lines:
+    if line.startswith('options '):
+        args = shlex.split(line[8:])
+        args = [a for a in args if not a.startswith(('gpu_unlock.targets=', 'optimize_dma_test='))]
+        line = 'options ' + ' '.join(args)
+    normal.append(line)
+backup = root / 'state/boot-audit' / ('normal-before-' + datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ') + '.conf')
+backup.write_text('\n'.join(lines) + '\n')
+lines = normal
+replaced = []
+for line in lines:
+    if line.startswith('title '):
+        line = f'title Fedora DMA diagnostic ({kernel}; automatic tests then desktop)'
+    elif line.startswith('options '):
+        args = shlex.split(line[8:])
+        removed = ('systemd.unit=', 'modprobe.blacklist=', 'rd.driver.blacklist=', 'nvidia_drm.fbdev=',
+                   'gpu_unlock.targets=', 'optimize_dma_test=', 'panic=', 'oops=', 'softlockup_panic=', 'nmi_watchdog=', 'log_buf_len=')
+        if iommu != 'current':
+            removed += ('intel_iommu=', 'iommu=', 'iommu.passthrough=')
+        args = [a for a in args if a not in ('rhgb', 'quiet') and not a.startswith(removed)]
+        args += ['systemd.unit=graphical.target', 'optimize_dma_test=1',
+                 'modprobe.blacklist=nouveau,nova_core,nvidia_drm',
+                 'rd.driver.blacklist=nouveau,nova_core,nvidia_drm',
+                 'nvidia_drm.fbdev=1', 'oops=panic', 'panic=30', 'nmi_watchdog=panic,1',
+                 'softlockup_panic=1', 'log_buf_len=8M']
+        if unlock:
+            args += ['gpu_unlock.targets=0000:01:00.0']
+        args += {'current': [], 'off': ['intel_iommu=off'],
+                 'passthrough': ['intel_iommu=on', 'iommu=pt'],
+                 'translated': ['intel_iommu=on', 'iommu.passthrough=0']}[iommu]
+        line = 'options ' + ' '.join(args)
+    replaced.append(line)
+for path, content in [(source, normal), (dest, replaced)]:
+    temp = path.with_suffix('.tmp')
+    with temp.open('w') as stream:
+        stream.write('\n'.join(content) + '\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    temp.replace(path)
+descriptor = os.open(source.parent, os.O_RDONLY | os.O_DIRECTORY)
+os.fsync(descriptor)
+os.close(descriptor)
+(root / 'state/boot-audit/test-entry-id').write_text(dest.stem + '\n')
+print(f'Optional entry prepared: {dest}\nDefault selection unchanged; no reboot scheduled.')
+PY
+grub2-editenv list > "$root/state/boot-audit/grubenv-after.txt"
+grubby --info=ALL > "$root/state/boot-audit/entries-after.txt"

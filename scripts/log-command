@@ -1,0 +1,40 @@
+#!/usr/bin/python3
+"""Run an explicit command with durable timestamps, bounded lifetime, and saved output."""
+import argparse
+import datetime
+import os
+from pathlib import Path
+import runpy
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--timeout', type=float, default=120)
+    parser.add_argument('--label', default='command')
+    parser.add_argument('command', nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    command = args.command[1:] if args.command[:1] == ['--'] else args.command
+    if not command or not 0 < args.timeout <= 7200:
+        parser.error('Supply a command after -- and a timeout in (0, 7200] seconds')
+    if not args.label.replace('-', '').replace('_', '').isalnum():
+        parser.error('Label must contain only letters, digits, hyphens and underscores')
+    root = Path(__file__).resolve().parents[1]
+    boot = runpy.run_path(str(root / 'scripts/boot-test'))
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
+    out = root / 'state/actions' / (stamp + '-' + args.label)
+    out.mkdir(parents=True, mode=0o700)
+    record = {'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
+              'kernel': os.uname().release, 'status': 'running', 'command': command, 'started_utc': boot['utc_now']()}
+    boot['save'](out / 'result.json', record)
+    print(f'Action log: {out}', flush=True)
+    result = boot['run_bounded'](command, out / 'output.log', args.timeout)
+    record.update(result)
+    boot['save'](out / 'result.json', record)
+    print((out / 'output.log').read_text(errors='replace')[-16000:], end='')
+    print(f'\n{result["status"]}: {out}', flush=True)
+    return 124 if result['status'] == 'timeout' else 0 if result['status'] == 'passed' else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

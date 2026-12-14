@@ -1,0 +1,175 @@
+{
+  "cplusplusloader_backup_ref": "refs/heads/backup/storage-reclaim-20261214",
+  "created_utc": "2026-12-14T00:08:06.775582+00:00",
+  "entries": [
+    {
+      "backup": "cplusplusloader/actionplan.md",
+      "sha256": "4715eb7edaa4f81fe34bcebaa0696412046e0d61a396612703eb62c86a19788b",
+      "source": "/home/ryan/Repos/win/cplusplusloader/actionplan.md"
+    },
+    {
+      "backup": "cplusplusloader/remediationplan.md",
+      "sha256": "2805e227867520fccc4107307cd0987d7e6adf81f07c42aa927e8dbe1b974b3f",
+      "source": "/home/ryan/Repos/win/cplusplusloader/remediationplan.md"
+    },
+    {
+      "backup": "cplusplusloader/build/validation/gpu-dma-integration/next-actionplan.md",
+      "sha256": "f06b4646383a25d11a22c86de72c93b098dcbf3dde496794e9c0559afa9b67ba",
+      "source": "/home/ryan/Repos/win/cplusplusloader/build/validation/gpu-dma-integration/next-actionplan.md"
+    },
+    {
+      "backup": "cplusplusloader/build/validation/gpu-dma-integration/source-manifest.json",
+      "sha256": "cc2717247b32fdaad384bc20ce4d18590442a42be52172c824628ca4c0ae54b0",
+      "source": "/home/ryan/Repos/win/cplusplusloader/build/validation/gpu-dma-integration/source-manifest.json"
+    },
+    {
+      "backup": "cplusplusloader/build/validation/gpu-dma-integration/post-validation-handoff.md",
+      "sha256": "6b26a62c807b4a049c678d4b9a8d4431440a2dd80e06bef40077c9bdf39cc686",
+      "source": "/home/ryan/Repos/win/cplusplusloader/build/validation/gpu-dma-integration/post-validation-handoff.md"
+    },
+    {
+      "backup": "cplusplusloader/build/validation/capture-performance-execution/validation-stages.md",
+      "sha256": "2d19173ecda6429cbeaefc2c0b2ccb703f38e3600751dadf163149f551aa206d",
+      "source": "/home/ryan/Repos/win/cplusplusloader/build/validation/capture-performance-execution/validation-stages.md"
+    },
+    {
+      "backup": "cplusplusloader/build/validation/capture-performance-execution/test-remediation.md",
+      "sha256": "77f09cd2c2987886f880ddf2c974722203692e78946fd657235b46a3d5b908f0",
+      "source": "/home/ryan/Repos/win/cplusplusloader/build/validation/capture-performance-execution/test-remediation.md"
+    },
+    {
+      "backup": "cplusplusloader/platform/gpu-dma/storage-layout.json",
+      "sha256": "aa7420161c5259c016f0638ef4a8d152dd2dcb6cf7e0ddcbf7ed51b34d2ae6e2",
+      "source": "/home/ryan/Repos/win/cplusplusloader/platform/gpu-dma/storage-layout.json"
+    },
+    {
+      "backup": "native-nccl/source.tar.gz",
+      "sha256": "f6dce025bb917a081e77bdc16d2d6f31d2c0994b849635b8e05890cd7281e59b",
+      "source": "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/source.tar.gz"
+    },
+    {
+      "backup": "native-nccl/source.patch",
+      "sha256": "95015c787af17b64e0e4defde8db8cada65912f20a05d88ad52f96674db7b3e7",
+      "source": "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/source.patch"
+    },
+    {
+      "backup": "native-nccl/inputs.sha256",
+      "sha256": "88f75487cd21ac6aa05cde65be16a635bc371d93d8f94b4f32f05a1f82448804",
+      "source": "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/inputs.sha256"
+    },
+    {
+      "backup": "native-nccl/artifacts.sha256",
+      "sha256": "247e7795f0d8d4b89bcedf3041e303d1821d16cfaf1922906e1d2f71b0aa1f0a",
+      "source": "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/artifacts.sha256"
+    },
+    {
+      "backup": "native-nccl/build-command.txt",
+      "sha256": "8a845d528264d729f87644c552ca8390390a4772cbda901611bcdbff8e0c07d9",
+      "source": "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/build-command.txt"
+    },
+    {
+      "backup": "platform/native.patch",
+      "sha256": "da80e678fc1d8936de495404e8af61770cb64ca54287c21177559f82764861c4",
+      "source": "/optimize-drivers/state/direct-native-patch/native.patch"
+    },
+    {
+      "backup": "platform/native-ce.patch",
+      "sha256": "db24def5fdbd8900e094cd0563909e8864fd94b1ff481940c37e911824a0bc1b",
+      "source": "/optimize-drivers/state/ce-native-patch/native-ce.patch"
+    },
+    {
+      "backup": "platform/mmltk-payload-candidate.json",
+      "sha256": "49bbf67dca9a6ec08b537f1a8394905ffe62febf424b0d91245e7c9c5274dbb9",
+      "source": "/optimize-drivers/state/mmltk-payload-candidate.json"
+    },
+    {
+      "backup": "platform/SESSION-RESUME.md",
+      "sha256": "e152cfcf25d8ab94d4f4d0c1255859ffd9996f417e0ca05d2ae53f1cb5189fbe",
+      "source": "/optimize-drivers/state/SESSION-RESUME.md"
+    },
+    {
+      "backup": "passing-hardware-campaign/result.json",
+      "sha256": "50fca2fa085346064828b24b1adbc714d2463e0e52aaf295aaa8725033ca200d",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/result.json"
+    },
+    {
+      "backup": "passing-hardware-campaign/finish.json",
+      "sha256": "13b41453e470b9573734d3ce7e5046dbf64ca357086064972a7f4b0352311f89",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/finish.json"
+    },
+    {
+      "backup": "passing-hardware-campaign/watchdog.json",
+      "sha256": "c5b810a74687b85d04745afd9ef90b90dcd31d4452f12d86ec56ee196afe6836",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/watchdog.json"
+    },
+    {
+      "backup": "passing-hardware-campaign/iommu.json",
+      "sha256": "04414302448798531fd3d998b6801443e3025d9328b19f722ae3881cbd581140",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/iommu.json"
+    },
+    {
+      "backup": "passing-hardware-campaign/review.json",
+      "sha256": "046cb124380b3752e57d359c18e3d4c1f00da907fd46dc1f0cad413606bafd27",
+      "source": "/optimize-drivers/state/postboot-review/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/review.json"
+    },
+    {
+      "backup": "partition-backups/nvme0-partition-table.sfdisk",
+      "sha256": "c516ba741a51a208d070ea20d3996ccd5455cd91399af7630feb4410e5bd360a",
+      "source": "/optimize-drivers/state/storage-reclaim-20261214T000044Z/nvme0-partition-table.sfdisk"
+    },
+    {
+      "backup": "partition-backups/nvme1-partition-table.sfdisk",
+      "sha256": "3eefd5b7c42b30c53ddbd5437d457615ac12c6ba926c95efe7d933f72bdcda29",
+      "source": "/optimize-drivers/state/storage-reclaim-20261214T000044Z/nvme1-partition-table.sfdisk"
+    },
+    {
+      "backup": "partition-backups/nvme2-partition-table.sfdisk",
+      "sha256": "b1dbebd1de931709d90434f55a114358cc2e102c3a49b1636d5e74f67dee4ec0",
+      "source": "/optimize-drivers/state/storage-reclaim-20261214T000044Z/nvme2-partition-table.sfdisk"
+    },
+    {
+      "backup": "partition-backups/nvme3-partition-table.sfdisk",
+      "sha256": "f2085d8785a5585a36254102a8dafe3e81a427a83dc12c5a1a9de9cfb9bfad70",
+      "source": "/optimize-drivers/state/storage-reclaim-20261214T000044Z/nvme3-partition-table.sfdisk"
+    },
+    {
+      "backup": "partition-backups/nvme0-gpt.bin",
+      "sha256": "327d5fb2f2c7d7442aba90cf21d697d08121b43c05929492463af83b661ea643",
+      "source": "/optimize-drivers/state/storage-reclaim-20261214T000044Z/nvme0-gpt.bin"
+    },
+    {
+      "backup": "partition-backups/nvme1-gpt.bin",
+      "sha256": "8dd59871a5803568e937f5c9e5c8da6002ec28df828234d850e243d22ea79bfe",
+      "source": "/optimize-drivers/state/storage-reclaim-20261214T000044Z/nvme1-gpt.bin"
+    },
+    {
+      "backup": "partition-backups/nvme2-gpt.bin",
+      "sha256": "2452e7ef6480fb506d823f3d674b74d0a761dd4a92ab8ae2884c94f1cddead6b",
+      "source": "/optimize-drivers/state/storage-reclaim-20261214T000044Z/nvme2-gpt.bin"
+    },
+    {
+      "backup": "partition-backups/nvme3-gpt.bin",
+      "sha256": "3134496faf3c2817e480448c498e0e4ffa85cf4b8634873652366f6b44d300fe",
+      "source": "/optimize-drivers/state/storage-reclaim-20261214T000044Z/nvme3-gpt.bin"
+    },
+    {
+      "backup": "partition-backups/proposed-storage-layout.json",
+      "sha256": "aa7420161c5259c016f0638ef4a8d152dd2dcb6cf7e0ddcbf7ed51b34d2ae6e2",
+      "source": "/optimize-drivers/state/storage-reclaim-20261214T000044Z/proposed-storage-layout.json"
+    },
+    {
+      "backup": "partition-backups/fstab-before",
+      "sha256": "65827e517039e9ea83b868df73012cefe9695fe9fd987dd1dcae614d3604b538",
+      "source": "/etc/fstab"
+    }
+  ],
+  "not_included": [
+    "Datasets, models, training outputs, user documents and credentials",
+    "Installed optional gpu-unlock source with unresolved redistribution license",
+    "Downloaded/rebuildable containers and compiler caches",
+    "Complete raw diagnostic log history"
+  ],
+  "optimize_drivers_backup_ref": "refs/heads/backup/optimize-drivers-20261214",
+  "purpose": "Off-machine source/plan/partition recovery checkpoint before authorized storage cleanup; not a full personal-data backup",
+  "validation": "Pending; this is a recovery checkpoint, not a passing application release"
+}

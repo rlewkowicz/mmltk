@@ -1,0 +1,81 @@
+#!/usr/bin/python3
+"""Repeat one prepared DMA test with the already-loaded exporter and durable logs."""
+import argparse
+import datetime
+import fcntl
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import orjson
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('kind', choices=['capture', 'storage'])
+    parser.add_argument('--plan', action='store_true', help='print pinned command; no device or GPU access')
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    boot = runpy.run_path(str(root / 'scripts/boot-test'))
+    manifest = orjson.loads(Path('/etc/optimize-drivers/test-boot/manifest.json').read_bytes())
+    stage = next(s for s in manifest['stages'] if s['name'] == args.kind + '-vram')
+    command = stage['command'] + (['--reuse-loaded-drm'] if args.kind == 'capture' else [])
+    if args.plan:
+        print(orjson.dumps({'command': command, 'timeout_seconds': stage['timeout'],
+                            'requires': ['clean diagnostic boot', 'matching exporter already loaded',
+                                         'no earlier timed-out test this boot'],
+                            'display_driver_reload': False}, option=orjson.OPT_INDENT_2).decode())
+        return 0
+    if os.geteuid() or 'optimize_dma_test=1' not in Path('/proc/cmdline').read_text().split():
+        raise RuntimeError('Use sudo in the prepared diagnostic session; otherwise arm one test boot first')
+    quarantine = Path('/run/optimize-drivers-dma-quarantine')
+    boot['check_files'](manifest)
+    if not Path('/sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf').exists():
+        raise RuntimeError('Experimental exporter is not loaded; this command never replaces display drivers')
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
+    out = root / 'state' / ('ondemand-' + args.kind + '-' + stamp)
+    out.mkdir(mode=0o700)
+    with open('/run/lock/optimize-drivers-dma.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if quarantine.exists():
+            raise RuntimeError('A previous test is incomplete or timed out; reboot to stock before another experiment')
+        boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        guard = runpy.run_path(str(root / 'scripts/desktop-guard'))
+        rows, uncertain = guard['read_recovery_records'](root / 'state/boot-tests' / boot_id)
+        if guard['needs_recovery'](True, 0, rows, uncertain):
+            raise RuntimeError('Boot diagnostics/cleanup are incomplete or failed; use the stock recovery boot first')
+        problem = boot['kernel_health'](out)
+        if problem:
+            raise RuntimeError(problem)
+        # Both capture and storage must reuse the exact pinned exporter.
+        expected = manifest['drm_build']
+        source = subprocess.check_output(['modinfo', '-F', 'srcversion', expected + '/nvidia-drm.ko'], text=True, timeout=5).strip()
+        if Path('/sys/module/nvidia_drm/srcversion').read_text().strip() != source:
+            raise RuntimeError('Loaded DRM differs from the pinned build')
+        record = {'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
+                  'started_utc': boot['utc_now'](), 'status': 'running', 'command': command}
+        boot['save'](out / 'result.json', record)
+        # Retained on SIGKILL, exception or timeout. A file, not merely a lock,
+        # records that an earlier DMA operation may still exist in the kernel.
+        boot['save'](quarantine, {'started_utc': boot['utc_now'](), 'evidence': str(out)})
+        result = boot['run_bounded'](command, out / 'test.log', stage['timeout'], stage.get('env'))
+        record.update(result)
+        record['kernel_error'] = boot['kernel_health'](out)
+        if result['status'] == 'timeout' or result.get('process_still_present') or record['kernel_error']:
+            record['status'] = 'reboot-required'
+        boot['save'](out / 'result.json', record)
+        if record['status'] != 'reboot-required':
+            quarantine.unlink()
+    print(f'{record["status"]}: {out}')
+    if record['status'] == 'reboot-required':
+        print('Stop experiments and reboot to the stock default; no display module was forcibly unloaded.')
+    return 0 if record['status'] == 'passed' else 1
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError, ValueError, StopIteration) as error:
+        print(f'DMA test refused: {error}', file=sys.stderr)
+        sys.exit(1)

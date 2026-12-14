@@ -1,0 +1,127 @@
+#!/usr/bin/python3
+"""Review campaign health; select a trial only immediately before a planned restart."""
+import argparse
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+ROOT = Path('/optimize-drivers')
+CONFIG = Path('/etc/optimize-drivers/test-campaign.json')
+REQUIRED = {'hardware-watchdog', 'prepare-drivers', 'native-compute', 'tensor-unlock',
+            'btrfs-host-io', 'storage-vram', 'capture-vram', 'nccl-baseline',
+            'nccl-vram', 'nccl-direct', 'nccl-cuda-layer'}
+
+
+def campaign_passed(report, manifest, boot_id):
+    if not isinstance(report, dict) or report.get('boot_id') != boot_id:
+        return False
+    if report.get('status') != 'passed-smoke-tests' or report.get('stop_reason'):
+        return False
+    if manifest.get('firmware_unlock') is not True:
+        return False
+    stages = report.get('stages')
+    if not isinstance(stages, list) or not stages:
+        return False
+    names = [row.get('name') for row in stages if isinstance(row, dict)]
+    if len(names) != len(stages) or len(names) != len(set(names)) or not REQUIRED <= set(names):
+        return False
+    return all(row.get('status') == 'passed' and row.get('exit_code') == 0
+               and not row.get('interrupted') and not row.get('process_still_present')
+               for row in stages)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--select-reviewed', metavar='REASON',
+                        help='arm one planned trial after reviewing failures and explaining the changed cause')
+    args = parser.parse_args()
+    if os.geteuid():
+        raise RuntimeError('Run as root')
+    if args.select_reviewed is not None and len(args.select_reviewed.strip()) < 20:
+        parser.error('Supply the concrete evidence and change justifying this restart')
+    config = json.loads(CONFIG.read_text())
+    if config.get('enabled') is not True:
+        print('Test campaign is disabled; boot selection unchanged.')
+        return 0
+    boot = runpy.run_path(str(ROOT / 'scripts/boot-test'))
+    guard = runpy.run_path(str(ROOT / 'scripts/desktop-guard'))
+    boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    out = ROOT / 'state/test-campaign' / boot_id
+    out.mkdir(parents=True, exist_ok=True)
+    normal = Path('/etc/optimize-drivers/test-boot/normal-entry').read_text().strip()
+    record = {'utc': boot['utc_now'](), 'boot_id': boot_id, 'status': 'checking',
+              'stock_entry': normal, 'automatic_reboot': False,
+              'reviewed_reason': args.select_reviewed}
+    boot['save'](out / 'result.json', record)
+    # Remove a stale override before any fallible artifact or health check.
+    boot['disarm']({'normal_entry': normal}, out)
+    try:
+        if subprocess.run(['systemctl', 'is-active', '--quiet', 'display-manager'], timeout=5).returncode:
+            raise RuntimeError('Desktop is not active; keep stock recovery selected')
+        problem = boot['kernel_health'](out)
+        if problem or Path('/run/optimize-drivers-dma-quarantine').exists():
+            raise RuntimeError(problem or 'DMA retry quarantine is active')
+        manifest = json.loads(Path('/etc/optimize-drivers/test-boot/manifest.json').read_text())
+        boot['check_files'](manifest)
+        if 'optimize_dma_test=1' in Path('/proc/cmdline').read_text().split():
+            evidence = ROOT / 'state/boot-tests' / boot_id
+            rows, uncertain = guard['read_recovery_records'](evidence)
+            if guard['needs_recovery'](True, 0, rows, uncertain):
+                raise RuntimeError('Trial or cleanup was unsafe/incomplete; next boot must recover to stock')
+            report = json.loads((evidence / 'result.json').read_text())
+            if campaign_passed(report, manifest, boot_id):
+                config.update(enabled=False, phase='tests-passed', completed_utc=boot['utc_now'](),
+                              completed_boot=boot_id,
+                              scope='All eleven bounded boot stages; not production or sustained qualification')
+                boot['save'](CONFIG, config)
+                record['status'] = 'all-required-tests-passed'
+                boot['save'](out / 'result.json', record)
+                print('All required bounded tests passed; stock remains selected. Power/BIOS review is next.')
+                return 0
+        # The desktop may later crash. Do not leave a trial override armed
+        # throughout the review session: its next unplanned boot must be stock.
+        if args.select_reviewed is None:
+            record['status'] = 'awaiting-reviewed-restart'
+            boot['save'](out / 'result.json', record)
+            print('Campaign active. Stock recovery remains selected until the reviewed planned restart.')
+            return 0
+        trial = (ROOT / 'state/boot-audit/test-entry-id').read_text().strip()
+        entry = Path('/boot/loader/entries') / (trial + '.conf')
+        if '/' in trial:
+            raise RuntimeError('Prepared diagnostic entry is missing or invalid')
+        entry_text = entry.read_text()
+        options = next(line.split()[1:] for line in entry_text.splitlines() if line.startswith('options '))
+        required_flags = {'optimize_dma_test=1', 'systemd.unit=graphical.target',
+                          'oops=panic', 'panic=30', 'nmi_watchdog=panic,1', 'softlockup_panic=1'}
+        if not required_flags <= set(options):
+            raise RuntimeError('Diagnostic recovery parameters are missing')
+        if 'linux /vmlinuz-' + manifest['kernel'] not in entry_text:
+            raise RuntimeError('Diagnostic kernel differs from pinned kernel')
+        if 'initrd /initramfs-' + manifest['kernel'] + '.img' not in entry_text:
+            raise RuntimeError('Diagnostic initramfs differs from pinned image')
+        result = boot['run_bounded'](['grub2-reboot', trial], out / 'select-trial.log', 5)
+        if result['status'] != 'passed':
+            raise RuntimeError('Could not select the next trial')
+        env = dict(row.split('=', 1) for row in subprocess.check_output(
+            ['grub2-editenv', '-', 'list'], text=True, timeout=5).splitlines() if '=' in row)
+        if env.get('saved_entry') != normal or env.get('next_entry') != trial or env.get('prev_saved_entry'):
+            raise RuntimeError('Next-trial/stock-fallback readback did not match')
+        record.update(status='next-trial-selected', trial_entry=trial)
+        print('Active campaign: next restart runs the bounded test suite; stock recovery remains saved.')
+    except Exception as error:
+        boot['disarm']({'normal_entry': normal}, out, recovery=True)
+        record.update(status='stock-recovery-retained', error=str(error))
+        print(str(error), file=sys.stderr)
+    boot['save'](out / 'result.json', record)
+    return 0 if record['status'] == 'next-trial-selected' else 1
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError) as error:
+        print('Campaign selection failed: ' + str(error), file=sys.stderr)
+        sys.exit(1)

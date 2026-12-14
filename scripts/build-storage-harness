@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Compile one small importer and probe; keep the stock kernel/NVMe driver intact.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+kernel=${1:-$(uname -r)}
+[[ $kernel == 7.3.6-200.fc44.x86_64 ]] || {
+    echo 'The private NVMe helper contract is reviewed for 7.3.6-200.fc44.x86_64 only. Review the new core/pci source before rebuilding this helper.' >&2
+    exit 3
+}
+headers=/lib/modules/$kernel/build
+uring=$root/cache/liburing-devel/root/usr/include
+[[ -f $uring/liburing.h && -f $headers/Module.symvers ]]
+inputs=("$root/harness/nvme_vram.c" "$root/harness/nvme_vram_uapi.h"
+        "$root/harness/io_uring_dmabuf_abi.h" "$root/probes/nvme_vram_read.cpp" "$root/probes/foreign_vram.h"
+        "$root/sources/vramshare/tools/p2p_dmabuf.cpp" "$headers/Module.symvers"
+        "$uring/liburing.h" "$uring/liburing/io_uring.h" "$(readlink -f /lib64/liburing.so.2)" "$root/scripts/build-storage-harness")
+deps=()
+for name in nvme nvme-core nvidia nvidia-drm; do deps+=("$(modinfo -k "$kernel" -n "$name")"); done
+key=$({ sha256sum "${inputs[@]}" "${deps[@]}"; gcc --version; g++ --version; } | sha256sum | cut -c1-20)
+out=$root/build/nvme-vram-$kernel-$key
+mkdir -p "$out"
+exec 9>"$out/.lock"
+flock 9
+if [[ ! -f $out/BUILT ]]; then
+    echo "Building tiny storage importer and probe: $out"
+    cp "$root/harness/"{nvme_vram.c,nvme_vram_uapi.h} "$out/"
+    printf 'obj-m += nvme_vram.o\n' > "$out/Makefile"
+    make -C "$headers" M="$out" -j"$(nproc)" W=1 modules > "$out/kernel-build.log" 2>&1 || {
+        tail -40 "$out/kernel-build.log"; exit 1;
+    }
+    g++ -O2 -std=c++17 -Wall -Wextra -Werror -Wno-missing-field-initializers \
+        -I"$uring" "$root/probes/nvme_vram_read.cpp" -lvulkan -l:liburing.so.2 \
+        -o "$out/nvme-vram-read" > "$out/client-build.log" 2>&1 || {
+        tail -40 "$out/client-build.log"; exit 1;
+    }
+    [[ $(modinfo -F vermagic "$out/nvme_vram.ko") == "$(modinfo -k "$kernel" -F vermagic nvme)" ]]
+    sha256sum "${inputs[@]}" > "$out/inputs.sha256"
+    sha256sum "${deps[@]}" > "$out/dependencies.sha256"
+    sha256sum "$out/nvme_vram.ko" "$out/nvme-vram-read" > "$out/artifacts.sha256"
+    "$out/nvme-vram-read" --self-test | tee "$out/cpu-self-test.txt"
+    printf 'kernel=%s\nstatus=built; physical storage DMA unqualified\n' "$kernel" > "$out/BUILT"
+fi
+sha256sum --check --status "$out/inputs.sha256" "$out/dependencies.sha256" "$out/artifacts.sha256"
+ln -sfn "$(basename "$out")" "$root/build/storage-candidate"
+echo "Built and verified; no module loaded or disk payload read: $out"

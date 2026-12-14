@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Build only the DRM wrapper; keep the installed RM, modeset, UVM and userspace.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+kernel=${1:-$(uname -r)}
+headers=/lib/modules/$kernel/build
+version=$(modinfo -k "$kernel" -F version nvidia)
+archive=/usr/share/nvidia-kmod-$version/nvidia-kmod-$version-x86_64.tar.xz
+patchfile=$root/sources/vramshare/scripts/boot/peer-vidmem-dmabuf-615.diff
+[[ -f $archive && -f $patchfile && -f $headers/Module.symvers ]] || {
+    echo 'Missing matching RPMFusion source, VRAMShare source, or kernel-devel.' >&2; exit 1;
+}
+[[ $(modinfo -k "$kernel" -F license nvidia) == 'Dual MIT/GPL' ]] || {
+    echo 'This builder targets the installed open NVIDIA modules.' >&2; exit 1;
+}
+deps=()
+for module in nvidia nvidia-modeset; do deps+=("$(modinfo -k "$kernel" -n "$module")"); done
+key=$({ sha256sum "$archive" "$patchfile" "$headers/Module.symvers" "$headers/.config" "${deps[@]}" "$0"; gcc --version; } | sha256sum | cut -c1-20)
+out=$root/build/drm-$version-$kernel-$key
+mkdir -p "$out"
+exec 9>"$out/.lock"
+flock 9
+if [[ -f $out/VERIFIED ]]; then
+    sha256sum --check --status "$out/dependencies.sha256" "$out/module.sha256"
+    ln -sfn "$(basename "$out")" "$root/build/drm-candidate"
+    echo "Cached build: $out"; exit 0
+fi
+echo "Building nvidia-drm only: $out (progress: build.log)"
+if [[ ! -d $out/src ]]; then
+    mkdir -p "$out/source"
+    tar -xJf "$archive" -C "$out/source" kernel-open
+    mv "$out/source/kernel-open" "$out/src"
+    patch --batch -d "$out/src" -p2 < "$patchfile"
+    # Default to the capture target. A later pair test can explicitly name both
+    # PCI devices without another build; an empty list never enables all GPUs.
+    python3 - "$out/src/nvidia-drm/nvidia-drm-gem-nvkms-memory.c" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1]); text = p.read_text()
+needle = 'static bool nv_drm_peer_vidmem_dmabuf;'
+assert text.count(needle) == 1
+text = text.replace(needle, '''#include <linux/string.h>
+static char *nv_drm_peer_vidmem_target = "0000:01:00.0";
+module_param_named(peer_vidmem_target, nv_drm_peer_vidmem_target, charp, 0400);
+MODULE_PARM_DESC(peer_vidmem_target, "Comma-separated PCI devices allowed to use the experimental exporter");
+static bool nv_drm_peer_vidmem_selected(const char *name)
+{
+    const char *entry = nv_drm_peer_vidmem_target;
+    size_t name_len = strlen(name);
+    if (!entry || !*entry)
+        return false;
+    while (*entry) {
+        const char *end = strchr(entry, ',');
+        size_t len = end ? (size_t)(end - entry) : strlen(entry);
+        if (len == name_len && !strncmp(entry, name, len))
+            return true;
+        if (!end)
+            break;
+        entry = end + 1;
+    }
+    return false;
+}
+''' + needle)
+needle = 'if (nv_drm_peer_vidmem_dmabuf &&'
+assert text.count(needle) == 1
+text = text.replace(needle, needle + '\n        nv_drm_peer_vidmem_selected(dev_name(gem->dev->dev)) &&')
+p.write_text(text)
+PY
+    # Shared NVIDIA headers need the other wrappers' feature checks, not their objects.
+    (grep -hE '^[[:space:]]*NV_CONFTEST_[A-Z]+_COMPILE_TESTS[[:space:]]*\+=' "$out"/src/*/*.Kbuild "$out"/src/*/*.mk || true) | sort -u >> "$out/src/nvidia-drm/nvidia-drm.Kbuild"
+fi
+: > "$out/nvidia.symvers"
+for module in nvidia nvidia-modeset; do
+    modprobe --show-exports "$(modinfo -k "$kernel" -n "$module")" |
+        awk -v m="$module" '{printf "%s\t%s\t%s\tEXPORT_SYMBOL\t\n", $1,$2,m}' >> "$out/nvidia.symvers"
+done
+[[ -s $out/nvidia.symvers ]]
+# kmod supplies zero CRCs on Fedora kernels without CONFIG_MODVERSIONS.
+make -C "$out/src" -j"${JOBS:-$(nproc)}" SYSSRC="$headers" NV_KERNEL_MODULES=nvidia-drm \
+    KBUILD_EXTRA_SYMBOLS="$out/nvidia.symvers" modules > "$out/build.log" 2>&1 || {
+    tail -45 "$out/build.log" >&2; exit 1;
+}
+ko=$out/src/nvidia-drm.ko
+[[ $(modinfo -F version "$ko") == "$version" ]]
+[[ $(modinfo -F vermagic "$ko") == "$(modinfo -k "$kernel" -F vermagic nvidia-drm)" ]]
+modinfo -F parm "$ko" | grep -q '^peer_vidmem_dmabuf:'
+cat "$headers/Module.symvers" "$out/nvidia.symvers" | awk '{print $2}' | sort -u > "$out/exports"
+nm -u "$ko" | awk '$1 == "U" {print $2}' | sort -u > "$out/imports"
+comm -23 "$out/imports" "$out/exports" > "$out/unresolved"
+[[ ! -s $out/unresolved ]] || { cat "$out/unresolved" >&2; exit 1; }
+cp "$ko" "$out/nvidia-drm.ko"
+sha256sum "${deps[@]}" > "$out/dependencies.sha256"
+sha256sum "$out/nvidia-drm.ko" > "$out/module.sha256"
+printf 'kernel=%s\ndriver=%s\ncache_key=%s\n' "$kernel" "$version" "$key" > "$out/VERIFIED"
+ln -sfn "$(basename "$out")" "$root/build/drm-candidate"
+echo "Verified build (not loaded or installed): $out/nvidia-drm.ko"

@@ -1,0 +1,127 @@
+#!/usr/bin/python3
+"""Bounded read-only NVMe-to-3090-VRAM qualification; never detach or write disks."""
+import argparse
+import datetime
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+import orjson
+
+ROOT = Path(__file__).resolve().parents[1]
+LOAD_MARKER = Path('/run/optimize-drivers-storage-loaded')
+boot = runpy.run_path(str(ROOT / 'scripts/boot-test'))
+run_bounded = boot['run_bounded']
+
+
+def verify_evidence(text):
+    rows = re.findall(r'^round=(\d+) bytes_checked=(\d+) wrong=(\d+) guard_errors=(\d+) changed=(\d+) reference_stable=(\d+)$', text, re.M)
+    if len(rows) != 2 or {int(row[0]) for row in rows} != {0, 1}:
+        raise RuntimeError('Missing the two complete readback checks')
+    for _, count, wrong, guards, changed, stable in rows:
+        if int(count) != 4096 or int(wrong) or int(guards) or int(changed) <= 0 or int(stable) != 1:
+            raise RuntimeError('Payload, guard, or source-stability verification failed')
+    if not re.search(r'^PASS: two 4096-byte NVMe reads into non-host-visible 3090 VRAM;', text, re.M):
+        raise RuntimeError('Missing the final device-local storage pass')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('devices', nargs='+', type=Path, help='whole namespaces, e.g. /dev/nvme0n1')
+    parser.add_argument('--backend', choices=['nvme-helper', 'io-uring'], default='nvme-helper')
+    parser.add_argument('--offset', type=int, default=0)
+    parser.add_argument('--plan', action='store_true', help='metadata only; no payload read, GPU, module load or controller changes')
+    parser.add_argument('--build', type=Path, default=ROOT / 'build/storage-candidate')
+    args = parser.parse_args()
+    if args.offset < 0 or args.offset % 4096:
+        parser.error('--offset must be a nonnegative multiple of 4096')
+    build = args.build.resolve(strict=True)
+    kernel = os.uname().release
+    if f'kernel={kernel}' not in (build / 'BUILT').read_text().splitlines():
+        raise RuntimeError('Storage build does not match the running kernel')
+    for name in ['inputs.sha256', 'dependencies.sha256', 'artifacts.sha256']:
+        subprocess.run(['sha256sum', '--check', '--status', str(build / name)], check=True, cwd=ROOT)
+    commands = [[str(build / 'nvme-vram-read'), '--plan' if args.plan else '--run', str(path.resolve(strict=True)),
+                 '--backend', args.backend, '--offset', str(args.offset)] for path in args.devices]
+    if args.plan:
+        for command in commands:
+            subprocess.run(command, check=True, timeout=10)
+        return
+    if os.geteuid() != 0:
+        raise RuntimeError('Run with sudo; the importer requires CAP_SYS_RAWIO')
+    if int(Path('/proc/sys/kernel/tainted').read_text()) & 128:
+        raise RuntimeError('Kernel Oops recorded: clean boot required; no module or disk-DMA operation attempted')
+    flag = Path('/sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf')
+    if not flag.exists() or flag.read_text().strip() != 'Y':
+        raise RuntimeError('Use the prepared diagnostic exporter; this runner never reloads a display driver')
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
+    out = ROOT / 'state' / ('storage-' + args.backend + '-' + stamp)
+    out.mkdir(parents=True)
+    record = {'kernel': kernel, 'build': str(build), 'backend': args.backend,
+              'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
+              'status': 'running', 'cases': [], 'raw_nvme_to_vram_observed': False,
+              'btrfs_file_io': False, 'raw_device_writes': False, 'disk_detach': False}
+    save = lambda: boot['save'](out / 'result.json', record)
+    loaded_here = False
+    timed_out = False
+    save()
+    try:
+        problem = boot['kernel_health'](out)
+        if problem:
+            raise RuntimeError(problem)
+        if args.backend == 'nvme-helper':
+            module = build / 'nvme_vram.ko'
+            expected = subprocess.check_output(['modinfo', '-F', 'srcversion', str(module)], text=True).strip()
+            live = Path('/sys/module/nvme_vram/srcversion')
+            if live.exists():
+                if live.read_text().strip() != expected:
+                    raise RuntimeError('A different storage helper is already loaded')
+            else:
+                # Preserve cleanup intent if the outer boot service kills this
+                # process between insmod and its Python finally block.
+                LOAD_MARKER.write_text(str(module) + '\n')
+                result = run_bounded(['insmod', str(module)], out / 'load-module.log', 10)
+                loaded_here = Path('/sys/module/nvme_vram').exists()
+                if result['status'] != 'passed':
+                    timed_out = result['status'] == 'timeout'
+                    raise RuntimeError('Storage helper did not load; see load-module.log')
+        for i, command in enumerate(commands):
+            print(f'[{i+1}/{len(commands)}] Read-only storage test: {args.devices[i]}', flush=True)
+            result = run_bounded(command, out / f'device-{i}.log', 75,
+                                 {'VK_DRIVER_FILES': '/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json'})
+            record['cases'].append(result)
+            save()
+            timed_out = result['status'] == 'timeout'
+            if result['status'] != 'passed':
+                raise RuntimeError('Storage test failed or timed out; later disks skipped')
+            verify_evidence(Path(result['log']).read_text(errors='replace'))
+            problem = boot['kernel_health'](out)
+            if problem:
+                raise RuntimeError(problem)
+        record.update(status='passed-raw-read-probe', raw_nvme_to_vram_observed=True,
+                      limits='Two 4 KiB reads/device only; no filesystem loading, throughput or sustained qualification')
+    except BaseException as error:
+        record.update(status='timeout' if timed_out else 'failed', error=str(error))
+    finally:
+        if loaded_here:
+            result = run_bounded(['rmmod', 'nvme_vram'], out / 'unload-module.log', 10)
+            record['cleanup'] = result
+            if result['status'] != 'passed':
+                record['status'] = 'cleanup-failed'
+                record['raw_nvme_to_vram_observed'] = False
+                timed_out = True
+        if not Path('/sys/module/nvme_vram').exists():
+            LOAD_MARKER.unlink(missing_ok=True)
+        save()
+        print(f'Storage evidence: {out}', flush=True)
+    return 124 if timed_out else 0 if record['status'] == 'passed-raw-read-probe' else 1
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main() or 0)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f'storage: {error}', file=sys.stderr)
+        sys.exit(1)

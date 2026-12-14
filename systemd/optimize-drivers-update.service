@@ -1,0 +1,12 @@
+[Unit]
+Description=Check, stage and validate prebuilt NVIDIA user-space updates
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ryan
+WorkingDirectory=/optimize-drivers
+ExecStart=/optimize-drivers/gpu-stack update
+TimeoutStartSec=2h
+Nice=10

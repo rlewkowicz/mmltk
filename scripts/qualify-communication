@@ -1,0 +1,202 @@
+#!/usr/bin/python3
+"""Check every collective result and its actual route; never load driver modules."""
+import argparse
+import datetime
+import hashlib
+import os
+from pathlib import Path
+import re
+import runpy
+import shlex
+import subprocess
+import sys
+import time
+import orjson
+
+ROOT = Path(__file__).resolve().parents[1]
+
+def clean_environment(native):
+    # native_environment has already replaced the ambient library path with the
+    # selected payload's paths. Keep that path for every transport mode.
+    return {k: v for k, v in native.items()
+            if not k.startswith(('NCCL_', 'VRAMSHARE_', 'VLLM_', 'CUDA_VISIBLE_DEVICES'))
+            and k != 'LD_PRELOAD'}
+
+def terminate_probe(proc):
+    import signal
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+
+def verify_case(result, status, mode):
+    if status != 0:
+        raise RuntimeError(f'Probe exited {status}')
+    samples = re.findall(r'^rank (\d+) size (\d+): (\d+) wrong of (\d+) elements', result, re.M)
+    expected = {(rank, 1 << power) for rank in (0, 1) for power in range(10, 25)}
+    observed = {(int(rank), int(size)) for rank, size, _, _ in samples}
+    if observed != expected or any(int(wrong) != 0 or int(count) <= 0 for _, _, wrong, count in samples):
+        raise RuntimeError('Missing rank/size evidence, wrong values, or zero elements checked')
+    if mode in ('vram', 'direct', 'cuda-layer'):
+        route = 'via P2P/CUMEM' if mode == 'cuda-layer' else 'via VRAM'
+        if route not in result or re.search(r'via (SHM|NET)|through host memory(?: instead)?', result):
+            raise RuntimeError(f'Expected {route}; host fallback or a missing route is not a DMA pass')
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('mode', choices=['baseline', 'fork-host', 'vram', 'direct', 'cuda-layer'])
+    parser.add_argument('--plan', action='store_true', help='print commands without GPU access')
+    parser.add_argument('--quick', action='store_true', help='five f32 checks in one-process layout; not full qualification')
+    parser.add_argument('--build', type=Path, default=ROOT / 'build/communication-candidate')
+    parser.add_argument('--native-prefix', type=Path, default=ROOT / 'active')
+    parser.add_argument('--case-timeout', type=int, default=240)
+    parser.add_argument('--reverse-pair-probe', action='store_true',
+                        help='one reversed-device vram diagnostic; retains all checks, not collective qualification')
+    args = parser.parse_args()
+    if args.reverse_pair_probe and args.mode != 'vram':
+        parser.error('--reverse-pair-probe requires vram mode')
+    if not 5 <= args.case_timeout <= 240:
+        parser.error('--case-timeout must be between 5 and 240 seconds')
+    build = args.build.resolve(strict=True)
+    native_prefix = args.native_prefix.resolve(strict=True)
+    nccl = Path((build / 'nccl-prefix').read_text().strip()) / 'lib/libnccl.so.2'
+    experimental = args.mode in ('vram', 'direct', 'cuda-layer')
+    native = runpy.run_path(str(ROOT / 'gpu-stack'))['native_environment'](native_prefix)
+    stock_nccl = (native_prefix / 'development/opt/nvidia/lib/libnccl.so.2').resolve(strict=True)
+    env = dict(CUDA_DEVICE_ORDER='PCI_BUS_ID', NCCL_DEBUG='INFO', NCCL_DEBUG_SUBSYS='INIT,GRAPH,P2P,SHM',
+               VK_DRIVER_FILES='/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json')
+    env['LD_PRELOAD'] = str(stock_nccl)
+    if args.mode in ('baseline', 'fork-host'):
+        env['NCCL_P2P_DISABLE'] = '1'
+    if args.mode in ('fork-host', 'vram', 'direct'):
+        env['LD_PRELOAD'] = str(nccl)
+    if args.mode in ('vram', 'direct'):
+        # No split: all tested payload sizes must take VRAM. Failed routes must not
+        # quietly become successful host-staged tests. Keep upstream pair checking.
+        env.update(NCCL_VRAMSHARE_TRANSPORT='1', NCCL_VRAMSHARE_AUTO_PULL='0',
+                   NCCL_VRAMSHARE_CHECK='1', NCCL_VRAMSHARE_ORDER='readback',
+                   NCCL_SHM_DISABLE='1', NCCL_NET_DISABLE_INTRA='1')
+        if args.mode == 'direct':
+            env['NCCL_VRAMSHARE_DIRECT'] = '1'
+    if args.mode == 'cuda-layer':
+        env.update(VRAMSHARE_CUDA_REAL='/lib64/libcuda.so.1', VRAMSHARE_NVML_REAL='/lib64/libnvidia-ml.so.1',
+                   VRAMSHARE_CUDA_PULL='0', VRAMSHARE_CUDA_IPC='1', NCCL_P2P_LEVEL='SYS',
+                   NCCL_SHM_DISABLE='1', NCCL_NET_DISABLE_INTRA='1')
+    if args.reverse_pair_probe:
+        env['CUDA_VISIBLE_DEVICES'] = '1,0'
+    cases = [(layout, dtype, coll)
+             for layout in (['-S'] if args.quick else ['-S', '-P'])
+             for dtype in (['f32'] if args.quick else ['f32', 'bf16'])
+             for coll in ['allreduce', 'allgather', 'reducescatter', 'broadcast', 'sendrecv']]
+    if args.reverse_pair_probe:
+        cases = [('-S', 'f32', 'allreduce')]
+    # Clean inherited tuning before the scoped native environment is made.
+    clean = clean_environment(native)
+    prefix = ['/usr/bin/env'] + [f'{k}={v}' for k, v in env.items()]
+    if args.mode == 'cuda-layer':
+        # env expands no shell variables. Build this library path from the known
+        # native environment, then prepend the adapter without losing CUDA libs.
+        prefix += ['LD_LIBRARY_PATH=' + str(build / 'cuda-layer/lib') + ':' + native['LD_LIBRARY_PATH']]
+    commands = [prefix + [str(build / 'ncclmp'), layout, '-g', '0,1', '-t', dtype, '-c', coll,
+                         'stale', '1024', '16777216', '20'] for layout, dtype, coll in cases]
+    if args.plan:
+        print('Build-only plan. Requires a clean kernel; experimental modes also require both exporters enabled.')
+        print(f'Native prefix: {native_prefix}; per-case timeout: {args.case_timeout}s')
+        for command in commands:
+            print(shlex.join(command))
+        return
+    if int(Path('/proc/sys/kernel/tainted').read_text()) & 128:
+        raise RuntimeError('Kernel Oops recorded: qualification requires a clean boot; no GPU tests started.')
+    inventory = subprocess.check_output(['nvidia-smi', '--query-gpu=pci.bus_id,uuid,name,driver_version',
+                                         '--format=csv,noheader'], text=True)
+    buses = [line.split(',')[0].strip()[-12:] for line in inventory.splitlines()]
+    if sorted(buses) != ['0000:01:00.0', '0000:09:00.0']:
+        raise RuntimeError('GPU inventory changed; inspect ordering before qualification')
+    subprocess.run(['sha256sum', '--check', '--status', str(build / 'inputs.sha256'),
+                    str(build / 'artifacts.sha256')], check=True)
+    if experimental:
+        option = Path('/sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf')
+        if not option.exists() or option.read_text().strip() != 'Y':
+            raise RuntimeError('Patched DRM exporter is not loaded; no test started.')
+        target = Path('/sys/module/nvidia_drm/parameters/peer_vidmem_target')
+        if target.exists() and not {'0000:01:00.0', '0000:09:00.0'} <= set(target.read_text().strip().split(',')):
+            raise RuntimeError('The capture-only exporter does not enable both GPUs. Pair testing needs its own controlled load.')
+    started = datetime.datetime.now(datetime.timezone.utc)
+    stamp = started.strftime('%Y%m%dT%H%M%SZ')
+    out = ROOT / 'state' / ('communication-' + args.mode + ('-reverse' if args.reverse_pair_probe else '') + '-' + stamp)
+    out.mkdir(parents=True)
+    record = {'mode': args.mode, 'quick': args.quick, 'kernel': os.uname().release, 'inventory': inventory,
+              'reverse_pair_probe': args.reverse_pair_probe, 'diagnostic_only': args.reverse_pair_probe,
+              'build': str(build), 'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
+              'native_prefix': str(native_prefix),
+              'nccl_library': env['LD_PRELOAD'],
+              'driver': subprocess.check_output(['modinfo', '-F', 'version', 'nvidia'], text=True).strip(),
+              'status': 'running', 'cases': [], 'payload_host_bypass': False}
+    with open(env['LD_PRELOAD'], 'rb') as library:
+        record['nccl_sha256'] = hashlib.file_digest(library, 'sha256').hexdigest()
+    def save():
+        temp = out / 'result.tmp'
+        temp.write_bytes(orjson.dumps(record, option=orjson.OPT_INDENT_2))
+        temp.replace(out / 'result.json')
+    save()
+    try:
+        for i, (case, command) in enumerate(zip(cases, commands), 1):
+            print(f'[{i}/{len(cases)}] {args.mode} {case}', flush=True)
+            logfile = out / f'{i:02d}.log'
+            start = time.monotonic()
+            with logfile.open('w') as log:
+                proc = subprocess.Popen(command, env=clean, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                while proc.poll() is None:
+                    try:
+                        remaining = max(0.1, args.case_timeout - (time.monotonic()-start))
+                        proc.wait(timeout=min(10, remaining))
+                    except subprocess.TimeoutExpired:
+                        print(f'  {time.monotonic()-start:.0f}s; {logfile}', flush=True)
+                    if proc.poll() is None and time.monotonic()-start > args.case_timeout:
+                        terminate_probe(proc)
+                        raise TimeoutError(f'Timeout: {logfile}; inspect before any retry')
+            result = logfile.read_text(errors='replace')
+            entry = {'case': case, 'command': command, 'exit': proc.returncode, 'log': str(logfile)}
+            if args.reverse_pair_probe:
+                entry['reverse_mapping_verified'] = all(marker in result for marker in (
+                    'CUDA device 0 = Vulkan NVIDIA GeForce RTX 4070 SUPER',
+                    'CUDA device 1 = Vulkan NVIDIA GeForce RTX 3090 Ti'))
+            record['cases'].append(entry)
+            save()
+            if args.reverse_pair_probe and not entry['reverse_mapping_verified']:
+                raise RuntimeError('Reverse probe did not prove the intended logical GPU mapping')
+            verify_case(result, proc.returncode, args.mode)
+            if int(Path('/proc/sys/kernel/tainted').read_text()) & 128:
+                raise RuntimeError('A kernel Oops occurred; stop and recover before more tests')
+            kernel_log = subprocess.check_output(['journalctl', '-k', '--since', started.strftime('%Y-%m-%d %H:%M:%S UTC'),
+                                                 '--no-pager', '-o', 'cat'], text=True)
+            (out / 'kernel.log').write_text(kernel_log)
+            if re.search(r'NVRM: Xid|AER:.*(?:Uncorrected|fatal)|BUG:|Oops:', kernel_log, re.I):
+                raise RuntimeError('New GPU/PCIe/kernel error in kernel.log; stop before more tests')
+        record['status'] = ('passed-directional-probe' if args.reverse_pair_probe else
+                            'passed-quick' if args.quick else 'passed-collectives')
+        record['payload_host_bypass'] = experimental
+        record['limits'] = 'Collective checks only; not application accuracy, soak, capture, storage, or persistent enablement.'
+        if args.reverse_pair_probe:
+            record['limits'] = 'Single reversed GPU-pair diagnostic; not the five-collective suite or sustained qualification.'
+    except BaseException as error:
+        if 'proc' in locals() and proc.poll() is None:
+            terminate_probe(proc)
+        record['status'] = 'timeout' if isinstance(error, TimeoutError) else 'failed'
+        record['error'] = str(error)
+        raise
+    finally:
+        save()
+        print(f'Evidence: {out}', flush=True)
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        print(str(error), file=sys.stderr)
+        sys.exit(124 if isinstance(error, TimeoutError) else 1)

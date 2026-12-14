@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Install logging/recovery helpers. No GPU access, watchdog activation or reboot.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+[[ $EUID == 0 && $root == /optimize-drivers ]]
+journal_changed=0
+if ! cmp -s "$root/systemd/persistent-journal.conf" /etc/systemd/journald.conf.d/90-optimize-drivers.conf; then
+    journal_changed=1
+fi
+backup=$root/state/recovery-install-$(date -u +%Y%m%dT%H%M%S)
+install -d -m 0700 "$backup"
+for path in /etc/systemd/journald.conf.d/90-optimize-drivers.conf \
+            /etc/systemd/system/optimize-drivers-update.service.d/recovery.conf; do
+    if [[ -f $path ]]; then cp --parents "$path" "$backup"; fi
+done
+install -d -m 0755 /usr/local/libexec /etc/optimize-drivers /etc/systemd/journald.conf.d \
+    /etc/systemd/system/optimize-drivers-update.service.d
+for pair in boot-test:boot-test clean-kernel:clean-kernel collect-boot-evidence:collect-boot \
+            boot-watchdog:boot-watchdog desktop-guard:desktop-guard; do
+    install -o root -g root -m 0755 "$root/scripts/${pair%:*}" "/usr/local/libexec/optimize-drivers-${pair#*:}"
+done
+install -o root -g root -m 0644 "$root/systemd/persistent-journal.conf" /etc/systemd/journald.conf.d/90-optimize-drivers.conf
+install -o root -g root -m 0644 "$root/systemd/update-clean-kernel.conf" /etc/systemd/system/optimize-drivers-update.service.d/recovery.conf
+install -o root -g root -m 0644 "$root/systemd/optimize-drivers-collect-boot.service" /etc/systemd/system/
+install -o root -g root -m 0644 "$root/systemd/optimize-drivers-desktop-guard.service" "$root/systemd/optimize-drivers-desktop-guard.timer" /etc/systemd/system/
+if [[ ! -e /etc/optimize-drivers/public-registry-auth.json ]]; then
+    printf '%s\n' '{"auths":{}}' > /etc/optimize-drivers/public-registry-auth.json
+    chmod 0644 /etc/optimize-drivers/public-registry-auth.json
+fi
+restorecon -RF /etc/optimize-drivers /etc/systemd/journald.conf.d /etc/systemd/system/optimize-drivers-update.service.d
+restorecon -v /usr/local/libexec/optimize-drivers-{boot-test,clean-kernel,collect-boot,boot-watchdog,desktop-guard}
+restorecon -v /etc/systemd/system/optimize-drivers-{collect-boot,desktop-guard}.service /etc/systemd/system/optimize-drivers-desktop-guard.timer
+systemd-analyze verify /etc/systemd/system/optimize-drivers-{collect-boot,desktop-guard}.service
+systemctl daemon-reload
+systemctl enable optimize-drivers-collect-boot.service
+if (( journal_changed )); then systemctl restart systemd-journald.service; fi
+journalctl --flush
+journalctl --sync
+systemctl start optimize-drivers-collect-boot.service
+echo "Persistent logging and next-boot evidence collection installed; backups: $backup"
+echo 'No driver load, watchdog activation, firmware change or reboot performed.'

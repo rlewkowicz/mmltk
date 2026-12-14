@@ -1,0 +1,199 @@
+#!/usr/bin/python3
+"""Bounded, separately recorded validation of the write-only GPU publication probe."""
+import argparse
+import datetime
+import fcntl
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+ROOT = Path('/optimize-drivers')
+PAIRS = {('0000:01:00.0', '0000:09:00.0'), ('0000:09:00.0', '0000:01:00.0')}
+BYTES = 4 * 1024 * 1024
+STEPS = 32
+
+
+def evidence_rows(output):
+    return [json.loads(line.split(' ', 1)[1]) for line in output.splitlines()
+            if line.startswith('PUBLICATION_RESULT ')]
+
+
+def verify_evidence(output, negative, exit_code, engine='cuda'):
+    if exit_code != 0:
+        raise RuntimeError(f'Publication probe exited {exit_code}')
+    rows = evidence_rows(output)
+    if any(not isinstance(row, dict) for row in rows):
+        raise RuntimeError('Malformed direction evidence')
+    if len(rows) != 2 or {(r.get('source_pci'), r.get('destination_pci')) for r in rows} != PAIRS:
+        raise RuntimeError('Missing, duplicate, or wrong GPU direction')
+    steps = 1 if negative else STEPS
+    for row in rows:
+        if row.get('negative_control') is not negative:
+            raise RuntimeError('Wrong control case in evidence')
+        if row.get('peer_reads') is not False or row.get('host_payload') is not False:
+            raise RuntimeError('Peer-read or host-payload route is not the write-only experiment')
+        sender_mapping = 'vulkan_dma_buf' if engine == 'vulkan' else 'foreign_drm_rm'
+        if (row.get('owner_mapping') != 'local_drm_rm' or row.get('sender_mapping') != sender_mapping or
+                row.get('vulkan_export_types') != 512):
+            raise RuntimeError('Probe did not use the reviewed DMA-BUF-only mapping route')
+        if engine == 'vulkan' and row.get('transport') != 'vulkan_copy_engine':
+            raise RuntimeError('Copy-engine publication evidence is missing')
+        if engine == 'vulkan' and (row.get('same_queue') is not True or
+                row.get('same_destination_allocation') is not True or
+                row.get('source_memory_flags', 0) & 1 == 0 or row.get('source_memory_flags', 0) & 2 or
+                row.get('queue_flags', 0) & 4 == 0 or row.get('queue_flags', 0) & 3):
+            raise RuntimeError('Missing device-local source or dedicated transfer-queue evidence')
+        if row.get('bytes_per_step') != BYTES or row.get('steps_expected') != steps:
+            raise RuntimeError('Unexpected data size or repetition count')
+        if (row.get('steps_completed') != steps or row.get('sender_steps_completed') != steps or
+                row.get('words_checked') != BYTES // 4 * steps or row.get('cleanup_complete') is not True):
+            raise RuntimeError('Incomplete receiver-side data checks')
+        if (row.get('initial_words_checked') != BYTES // 4 or row.get('initial_guard_words_checked') != 2046 or
+                row.get('guard_words_checked') != (2 * (4096 // 4) - 2) * steps or
+                row.get('memory_flags', 0) & 1 == 0 or row.get('memory_flags', 0) & 2 or
+                row.get('tail_location') != 'receiver_vram_same_allocation'):
+            raise RuntimeError('Incomplete guard/initial checks or wrong allocation/publication route')
+        for field in ('guard_errors', 'timeouts', 'initial_wrong', 'initial_guard_errors',
+                      'initial_tail', 'sequence_errors', 'sender_abort', 'receiver_abort'):
+            if row.get(field) != 0:
+                raise RuntimeError(f'Probe evidence reports missing or nonzero {field}')
+        if row.get('accepted') is not True:
+            raise RuntimeError('Probe did not accept the verified direction')
+        expected_late = {'late_completed': 1 if negative else 0,
+                         'late_words_checked': BYTES // 4 if negative else 0,
+                         'late_guard_words_checked': 2046 if negative else 0,
+                         'late_tail': 2 if negative else 0, 'late_wrong': 0, 'late_guard_errors': 0}
+        if any(row.get(key) != value for key, value in expected_late.items()):
+            raise RuntimeError('Late negative-control payload was not verified before cleanup')
+        wrong = row.get('wrong')
+        if type(wrong) is not int or wrong != (BYTES // 4 if negative else 0):
+            raise RuntimeError('Negative control did not detect stale data' if negative else 'Wrong payload data')
+    marker = ('NEGATIVE_CONTROL_DETECTED' if negative else
+              'COPY_ENGINE_PUBLICATION_PASS' if engine == 'vulkan' else 'DIRECT_PUBLICATION_PASS')
+    if marker not in output.splitlines():
+        raise RuntimeError('Missing final verified-cleanup marker')
+    return rows
+
+
+def cleanup_is_proven(output, exit_code):
+    """Failure alone is recoverable only when both GPU directions prove cleanup."""
+    if exit_code == 4 or any(marker in output for marker in ('DIRECT_PUBLICATION_UNSAFE', 'COPY_ENGINE_PUBLICATION_UNSAFE')):
+        return False
+    try:
+        rows = evidence_rows(output)
+        if exit_code == 2 and not rows:
+            cleanups = [json.loads(line.split(' ', 1)[1]) for line in output.splitlines()
+                        if line.startswith('PUBLICATION_CLEANUP ')]
+            # A fully cleaned setup refusal before ANY queue work is safe to
+            # review without resetting the machine. Never infer this from exit2 alone.
+            if len(cleanups) == 1 and isinstance(cleanups[0], dict):
+                cleanup = cleanups[0]
+                return (cleanup.get('cleanup_complete') is True and
+                        all(cleanup.get(key) is False for key in ('work_submitted', 'any_work_submitted',
+                            'vulkan_work_submitted', 'cuda_work_submitted')))
+        return (len(rows) == 2 and
+                all(isinstance(row, dict) and row.get('cleanup_complete') is True and
+                    row.get('timeouts') == 0 for row in rows) and
+                {(row.get('source_pci'), row.get('destination_pci')) for row in rows} == PAIRS)
+    except (ValueError, TypeError):
+        return False
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--build', type=Path)
+    parser.add_argument('--engine', choices=('cuda', 'vulkan'), default='cuda')
+    parser.add_argument('--plan', action='store_true')
+    args = parser.parse_args()
+    selected = args.build or ROOT / ('build/copy-engine-publication-candidate' if args.engine == 'vulkan'
+                                    else 'build/direct-publication-candidate')
+    build = selected.resolve(strict=True)
+    if not build.is_relative_to(ROOT / 'build'):
+        raise RuntimeError('Use a staged project build')
+    binary = build / ('copy-engine-publication' if args.engine == 'vulkan' else 'direct-write-publication')
+    cases = [(True, [str(binary), '--bytes', str(BYTES), '--steps', '1', '--wait-ms', '1000', '--negative-control']),
+             (False, [str(binary), '--bytes', str(BYTES), '--steps', str(STEPS), '--wait-ms', '1000'])]
+    if args.plan:
+        print(json.dumps({'cases': cases, 'timeout_each_seconds': 45, 'counts_toward_campaign': False,
+                          'driver_reload': False, 'engine': args.engine}, indent=2))
+        return 0
+    if os.geteuid() or 'optimize_dma_test=1' not in Path('/proc/cmdline').read_text().split():
+        raise RuntimeError('Requires root on a clean prepared diagnostic boot')
+    boot = runpy.run_path(str(ROOT / 'scripts/boot-test'))
+    guard = runpy.run_path(str(ROOT / 'scripts/desktop-guard'))
+    manifest = json.loads(Path('/etc/optimize-drivers/test-boot/manifest.json').read_text())
+    boot['check_files'](manifest)
+    subprocess.run(['sha256sum', '--check', '--status', str(build / 'inputs.sha256'),
+                    str(build / 'artifacts.sha256')], check=True, timeout=10)
+    if Path('/sys/module/nvidia_drm/parameters/peer_vidmem_dmabuf').read_text().strip() != 'Y':
+        raise RuntimeError('Prepared DRM exporter is not loaded')
+    expected = subprocess.check_output(['modinfo', '-F', 'srcversion',
+                                        manifest['drm_build'] + '/nvidia-drm.ko'], text=True, timeout=5).strip()
+    if Path('/sys/module/nvidia_drm/srcversion').read_text().strip() != expected:
+        raise RuntimeError('Loaded exporter differs from the pinned build')
+    native = runpy.run_path(str(ROOT / 'gpu-stack'))['native_environment'](Path(manifest['native_prefix']))
+    environment = {key: native[key] for key in ['CUDA_HOME', 'CUDA_PATH', 'CUDA_DEVICE_ORDER', 'PATH', 'LD_LIBRARY_PATH']}
+    environment['VK_DRIVER_FILES'] = '/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json'
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
+    out = ROOT / 'state' / (('publication-ce-probe-' if args.engine == 'vulkan' else 'publication-probe-') + stamp)
+    out.mkdir(mode=0o700)
+    boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    record = {'boot_id': boot_id, 'started_utc': boot['utc_now'](), 'status': 'preparing',
+              'build': str(build), 'engine': args.engine, 'cases': [], 'counts_toward_campaign': False,
+              'scope': 'Standalone publication discriminator, not NCCL mode qualification'}
+    boot['save'](out / 'result.json', record)
+    quarantine = Path('/run/optimize-drivers-dma-quarantine')
+    with open('/run/lock/optimize-drivers-dma.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if quarantine.exists():
+            raise RuntimeError('Prior DMA is quarantined; recover to stock first')
+        rows, uncertain = guard['read_recovery_records'](ROOT / 'state/boot-tests' / boot_id)
+        if guard['needs_recovery'](True, 0, rows, uncertain):
+            raise RuntimeError('Boot test/cleanup is unsafe or incomplete')
+        problem = boot['kernel_health'](out)
+        if problem:
+            raise RuntimeError(problem)
+        if Path('/sys/class/watchdog/watchdog0/state').read_text().strip() != 'active':
+            raise RuntimeError('Runtime watchdog must be active for this experiment')
+        boot['disarm'](manifest, out)
+        boot['save'](quarantine, {'started_utc': boot['utc_now'](), 'evidence': str(out)})
+        record['status'] = 'running'
+        boot['save'](out / 'result.json', record)
+        for index, (negative, command) in enumerate(cases):
+            result = boot['run_bounded'](command, out / f'{index + 1:02d}-probe.log', 45, environment)
+            result['negative_control'] = negative
+            record['cases'].append(result)
+            output = Path(result['log']).read_text(errors='replace')
+            health = boot['kernel_health'](out)
+            try:
+                result['evidence'] = verify_evidence(output, negative, result.get('exit_code'), args.engine)
+            except (RuntimeError, ValueError, TypeError) as error:
+                result['validation_error'] = str(error)
+            result['cleanup_proven'] = cleanup_is_proven(output, result.get('exit_code'))
+            if (result['status'] == 'timeout' or result.get('process_still_present') or
+                    result.get('interrupted') or health or not result['cleanup_proven']):
+                record.update(status='reboot-required', kernel_error=health)
+            elif result.get('validation_error'):
+                record['status'] = 'failed'
+            boot['save'](out / 'result.json', record)
+            if record['status'] != 'running':
+                break
+        if record['status'] == 'running':
+            record['status'] = 'passed-write-publication-probe'
+        record['finished_utc'] = boot['utc_now']()
+        boot['save'](out / 'result.json', record)
+        if record['status'] != 'reboot-required':
+            quarantine.unlink()
+    print(f'{record["status"]}: {out}')
+    return 0 if record['status'] == 'passed-write-publication-probe' else 1
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print('Publication test refused: ' + str(error), file=sys.stderr)
+        sys.exit(1)

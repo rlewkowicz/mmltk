@@ -1,0 +1,945 @@
+diff --git a/src/Makefile b/src/Makefile
+index 466a10e..3bd34d8 100644
+--- a/src/Makefile
++++ b/src/Makefile
+@@ -96,6 +96,7 @@ LIBTARGET  := $(LIBNAME:%=%.$(NCCL_MAJOR).$(NCCL_MINOR).$(NCCL_PATCH))
+ STATICLIBTARGET := $(STATICLIBNAME)
+ PKGTARGET  := $(PKGCONFIGFILE)
+ LIBOBJ     := $(LIBSRCFILES:%.cc=$(OBJDIR)/%.o)
++LIBOBJ     += $(OBJDIR)/transport/vramshare_publication.o $(OBJDIR)/transport/vramshare_ce_publication.o
+ BINOBJ     := $(BINSRCFILES:%.cc=$(OBJDIR)/%.o) $(OBJDIR)/ras/ras_param_client.o
+ PARAMBINOBJ     := $(PARAMBINSRCFILES:%.cc=$(OBJDIR)/%.o)
+ DEPFILES   := $(LIBOBJ:%.o=%.d) $(BINOBJ:%.o=%.d) $(PARAMBINOBJ:%.o=%.d)
+@@ -296,6 +297,16 @@ $(OBJDIR)/%.o : %.cc $(INCTARGETS)
+                 sed -e 's/^ *//' -e 's/$$/:/' >> $(@:%.o=%.d)
+ 	@rm -f $(@:%.o=%.d.tmp)
+ 
++$(OBJDIR)/transport/vramshare_publication.o: transport/vramshare_publication.cu transport/vramshare_publication_vulkan.h
++	@printf "Compiling bounded write publication validator > %s\n" $@
++	mkdir -p $(dir $@)
++	$(NVCC) $(NVCC_GENCODE) $(CXXSTD) -O2 -Xcompiler=-fPIC,-fvisibility=hidden,-Wall,-Wextra,-Wno-missing-field-initializers,-pthread -c $< -o $@
++
++$(OBJDIR)/transport/vramshare_ce_publication.o: transport/vramshare_ce_publication.cu transport/vramshare_ce_publication_vulkan.h
++	@printf "Compiling bounded CE publication validator > %s\n" $@
++	mkdir -p $(dir $@)
++	$(NVCC) $(NVCC_GENCODE) $(CXXSTD) -O2 -Xcompiler=-fPIC,-fvisibility=hidden,-Wall,-Wextra,-Wno-missing-field-initializers,-pthread -c $< -o $@
++
+ $(OBJDIR)/misc/git_version.o: $(GIT_VERSION_FILE)
+ 
+ $(DOCA_OBJDIR)/%.o : $(DOCA_HOME)/src/%.cpp
+diff --git a/src/transport/vramshare.cc b/src/transport/vramshare.cc
+index d768499..0b2389c 100644
+--- a/src/transport/vramshare.cc
++++ b/src/transport/vramshare.cc
+@@ -111,6 +111,86 @@ const char* vramshareEnv(const char* name) {
+   return v;
+ }
+ 
++// Experimental copy-engine capability: not legacy peer-read eligibility.
++static bool vramshareWriteOnlyCe() {
++  const char* e = vramshareEnv("NCCL_VRAMSHARE_WRITE_ONLY_CE");
++  return e && strcmp(e, "1") == 0;
++}
++extern "C" int vramshareCePublicationCheck(int first, int second, char* why, size_t whySize);
++const VkDeviceSize VRAMSHARE_CE_PREFIX = 4096;
++const VkDeviceSize VRAMSHARE_CE_TAIL = 2048;
++
++// Experimental, explicitly bounded profile for the verified CPU/PCH pair.
++// This capability is not CE/readback eligibility and must not set g_pairs.ok.
++static bool vramshareWriteOnlyDirect() {
++  const char* e = vramshareEnv("NCCL_VRAMSHARE_WRITE_ONLY_DIRECT");
++  return e && strcmp(e, "1") == 0;
++}
++extern "C" int vramshareWritePublicationCheck(int first, int second, char* why, size_t whySize);
++
++static ncclResult_t vramshareWriteOnlyProfile(struct ncclComm* comm) {
++  const char* const settings[][2] = {
++    {"NCCL_VRAMSHARE_TRANSPORT", "1"}, {"NCCL_VRAMSHARE_DIRECT", "1"},
++    {"NCCL_VRAMSHARE_CHECK", "1"}, {"NCCL_VRAMSHARE_AUTO_PULL", "0"},
++    {"NCCL_VRAMSHARE_TIME_HOST", "0"}, {"NCCL_VRAMSHARE_ONESHOT", "0"},
++    {"NCCL_VRAMSHARE_INT8", "0"},
++    {"NCCL_PROTO", "Simple"}, {"NCCL_P2P_DISABLE", "1"},
++    {"NCCL_SHM_DISABLE", "1"}, {"NCCL_NET_DISABLE_INTRA", "1"}
++  };
++  for (const auto& setting : settings) {
++    const char* value = vramshareEnv(setting[0]);
++    if (!value || strcmp(value, setting[1]) != 0) {
++      WARN("VRAMShare WRITE_ONLY_DIRECT requires explicit %s=%s", setting[0], setting[1]);
++      return ncclInvalidUsage;
++    }
++  }
++  if (vramshareWriteOnlyCe() || !comm || !comm->peerInfo || comm->nRanks != 2 || vramshareEnv("NCCL_VRAMSHARE_SPLIT_BYTES") ||
++      comm->peerInfo[0].hostHash != comm->peerInfo[1].hostHash ||
++      comm->peerInfo[0].pidHash != comm->peerInfo[1].pidHash ||
++      comm->peerInfo[0].busId == comm->peerInfo[1].busId) {
++    WARN("VRAMShare WRITE_ONLY_DIRECT supports exactly two GPUs in one process; multi-process/split layouts are unqualified and refused");
++    return ncclInvalidUsage;
++  }
++  return ncclSuccess;
++}
++
++static ncclResult_t vramshareWriteOnlyCeProfile(struct ncclComm* comm) {
++  const char* const settings[][2] = {
++    {"NCCL_VRAMSHARE_TRANSPORT", "1"}, {"NCCL_VRAMSHARE_DIRECT", "0"},
++    {"NCCL_VRAMSHARE_CHECK", "1"}, {"NCCL_VRAMSHARE_AUTO_PULL", "0"},
++    {"NCCL_VRAMSHARE_TIME_HOST", "0"}, {"NCCL_VRAMSHARE_ONESHOT", "0"},
++    {"NCCL_VRAMSHARE_INT8", "0"}, {"NCCL_VRAMSHARE_BATCH", "1"},
++    {"NCCL_VRAMSHARE_SPREAD", "0"}, {"NCCL_VRAMSHARE_ONE_QUEUE", "1"},
++    {"NCCL_PROTO", "Simple"}, {"NCCL_P2P_DISABLE", "1"},
++    {"NCCL_SHM_DISABLE", "1"}, {"NCCL_NET_DISABLE_INTRA", "1"}
++  };
++  for (const auto& setting : settings) {
++    const char* value = vramshareEnv(setting[0]);
++    if (!value || strcmp(value, setting[1]) != 0) {
++      WARN("VRAMShare WRITE_ONLY_CE requires explicit %s=%s", setting[0], setting[1]);
++      return ncclInvalidUsage;
++    }
++  }
++  if (vramshareWriteOnlyDirect() || !comm || !comm->peerInfo || comm->nRanks != 2 ||
++      vramshareEnv("NCCL_VRAMSHARE_SPLIT_BYTES") ||
++      comm->peerInfo[0].hostHash != comm->peerInfo[1].hostHash ||
++      comm->peerInfo[0].pidHash != comm->peerInfo[1].pidHash ||
++      comm->peerInfo[0].busId == comm->peerInfo[1].busId) {
++    WARN("VRAMShare WRITE_ONLY_CE requires exactly two GPUs in one process; no direct/split/compressed fallback");
++    return ncclInvalidUsage;
++  }
++  return ncclSuccess;
++}
++
++static bool vramshareWriteOnlyAny() { return vramshareWriteOnlyDirect() || vramshareWriteOnlyCe(); }
++
++[[noreturn]] static void vramshareWriteOnlyUnsafe(const char* why) {
++  fprintf(stderr, "%s_PUBLICATION_UNSAFE cleanup_complete=false reason=native-%s\n",
++          vramshareWriteOnlyCe() ? "COPY_ENGINE" : "DIRECT", why);
++  fflush(nullptr);
++  std::_Exit(4);
++}
++
+ // NCCL_VRAMSHARE_TRANSPORT (or the old NCCL_DRMSHARE_TRANSPORT): 1 turns the transport on.
+ int64_t ncclParamVramshareTransport() {
+   static std::atomic<int64_t> v{-1};
+@@ -385,6 +465,18 @@ VkResult makeBuffer(VramshareGpu* g, VkDeviceSize size, VkExternalMemoryHandleTy
+ // Video memory exportable as `types`.
+ VkResult allocExportable(VramshareGpu* g, VkDeviceSize size, VkExternalMemoryHandleTypeFlags types, VramshareMem& out) {
+   out = VramshareMem{};
++  if (vramshareWriteOnlyAny()) {
++    if (types != VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT || !g->foreign) return VK_ERROR_FEATURE_NOT_PRESENT;
++    VkPhysicalDeviceExternalBufferInfo query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO};
++    query.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++    query.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
++    VkExternalBufferProperties properties{VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
++    vkGetPhysicalDeviceExternalBufferProperties(g->pd, &query, &properties);
++    if (vramshareWriteOnlyCe() && (properties.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT)) return VK_ERROR_FEATURE_NOT_PRESENT;
++    if (!(properties.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) ||
++        !(properties.externalMemoryProperties.compatibleHandleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT))
++      return VK_ERROR_FEATURE_NOT_PRESENT;
++  }
+   VkResult r = makeBuffer(g, size, types, &out.b);
+   if (r != VK_SUCCESS) return r;
+   VkMemoryDedicatedRequirements dr{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+@@ -394,6 +486,8 @@ VkResult allocExportable(VramshareGpu* g, VkDeviceSize size, VkExternalMemoryHan
+   ri.buffer = out.b;
+   vkGetBufferMemoryRequirements2(g->dev, &ri, &req2);
+   uint32_t type = pickType(g, req2.memoryRequirements.memoryTypeBits);
++  if (vramshareWriteOnlyAny() && type != UINT32_MAX &&
++      (g->mp.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) type = UINT32_MAX;
+   if (type == UINT32_MAX) {
+     freeMem(g, out);
+     return VK_ERROR_FEATURE_NOT_PRESENT;
+@@ -403,6 +497,7 @@ VkResult allocExportable(VramshareGpu* g, VkDeviceSize size, VkExternalMemoryHan
+   VkMemoryDedicatedAllocateInfo ded{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+   ded.buffer = out.b;
+   out.dedicated = dr.requiresDedicatedAllocation;
++  if (vramshareWriteOnlyCe() && out.dedicated) { freeMem(g, out); return VK_ERROR_FEATURE_NOT_PRESENT; }
+   if (out.dedicated) exp.pNext = &ded;
+   VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+   mai.pNext = &exp;
+@@ -519,9 +614,12 @@ struct NvDrmExportDmabufMemory {  // struct drm_nvidia_gem_export_dmabuf_memory_
+ struct NvKmsExportMemoryParams {  // struct NvKmsKapiPrivExportMemoryParams (nvkms-kapi-private.h)
+   int memFd;
+ };
++struct NvDrmIdentifyObject { uint32_t handle, objectType; };
+ #define VRAMSHARE_IOCTL_PRIME_FD_TO_HANDLE _IOWR('d', 0x2e, DrmPrimeHandle)
+ #define VRAMSHARE_IOCTL_GEM_CLOSE _IOW('d', 0x09, DrmGemClose)
+ #define VRAMSHARE_IOCTL_NV_EXPORT_DMABUF_MEMORY _IOWR('d', 0x40 + 0x0d, NvDrmExportDmabufMemory)
++#define VRAMSHARE_IOCTL_NV_EXPORT_NVKMS_MEMORY _IOWR('d', 0x40 + 0x09, NvDrmExportDmabufMemory)
++#define VRAMSHARE_IOCTL_NV_IDENTIFY_OBJECT _IOWR('d', 0x40 + 0x0e, NvDrmIdentifyObject)
+ 
+ // The render node of a CUDA device (by PCI address), opened once per process and GPU; -1 when there is none.
+ int vramshareRenderFd(int cudaDev) {
+@@ -553,6 +651,7 @@ int vramshareRenderFd(int cudaDev) {
+ }
+ 
+ struct VramshareCudaImport {
++  int cudaDev = -1;
+   int renderFd = -1;
+   uint32_t gem = 0;
+   cudaExternalMemory_t ext = nullptr;
+@@ -562,8 +661,10 @@ struct VramshareCudaImport {
+ 
+ // Maps the dma-buf `dmabufFd` (another GPU's memory, exported through VRAMShare) for the current CUDA device `cudaDev`.
+ // The fd stays the caller's. On failure *why says what failed and nothing is left behind.
+-ncclResult_t vramshareCudaImport(int cudaDev, int dmabufFd, size_t size, VramshareCudaImport* out, std::string* why) {
++ncclResult_t vramshareCudaImport(int cudaDev, int dmabufFd, size_t size, VramshareCudaImport* out, std::string* why,
++                                bool localOwner = false) {
+   *out = VramshareCudaImport{};
++  out->cudaDev = cudaDev;
+   out->renderFd = vramshareRenderFd(cudaDev);
+   if (out->renderFd < 0) {
+     *why = "no DRM render node for this GPU (is the user in the render group?)";
+@@ -575,10 +676,22 @@ ncclResult_t vramshareCudaImport(int cudaDev, int dmabufFd, size_t size, Vramsha
+     return ncclSystemError;
+   }
+   out->gem = ph.handle;
++  if (vramshareWriteOnlyAny()) {
++    NvDrmIdentifyObject identity{ph.handle, 0x7fffffffu};
++    if (ioctl(out->renderFd, VRAMSHARE_IOCTL_NV_IDENTIFY_OBJECT, &identity) < 0 ||
++        identity.objectType != (localOwner ? 0u : 1u)) {
++      *why = "DRM object type does not match the required local NVKMS/foreign DMA-BUF mapping";
++      DrmGemClose gc{out->gem, 0};
++      ioctl(out->renderFd, VRAMSHARE_IOCTL_GEM_CLOSE, &gc);
++      *out = VramshareCudaImport{};
++      return ncclSystemError;
++    }
++  }
+   int xfd = open("/dev/nvidiactl", O_RDWR | O_CLOEXEC);
+   NvKmsExportMemoryParams kp{xfd};
+   NvDrmExportDmabufMemory ep{ph.handle, 0, (uint64_t)(uintptr_t)&kp, sizeof kp};
+-  if (xfd < 0 || ioctl(out->renderFd, VRAMSHARE_IOCTL_NV_EXPORT_DMABUF_MEMORY, &ep) < 0) {
++  const unsigned long exportIoctl = localOwner ? VRAMSHARE_IOCTL_NV_EXPORT_NVKMS_MEMORY : VRAMSHARE_IOCTL_NV_EXPORT_DMABUF_MEMORY;
++  if (xfd < 0 || ioctl(out->renderFd, exportIoctl, &ep) < 0) {
+     *why = std::string(xfd < 0 ? "open /dev/nvidiactl: " : "NVIDIA_GEM_EXPORT_DMABUF_MEMORY: ") + strerror(errno);
+     if (xfd >= 0) close(xfd);
+     DrmGemClose gc{out->gem, 0};
+@@ -588,6 +701,14 @@ ncclResult_t vramshareCudaImport(int cudaDev, int dmabufFd, size_t size, Vramsha
+   }
+   off_t whole = lseek(dmabufFd, 0, SEEK_END);  // the import takes the object's exact size; `size` is mapped
+   (void)lseek(dmabufFd, 0, SEEK_SET);
++  if (vramshareWriteOnlyAny() && whole < (off_t)size) {
++    *why = "DMA-BUF extent is missing or shorter than the CUDA mapping";
++    close(xfd);
++    DrmGemClose gc{out->gem, 0};
++    ioctl(out->renderFd, VRAMSHARE_IOCTL_GEM_CLOSE, &gc);
++    *out = VramshareCudaImport{};
++    return ncclSystemError;
++  }
+   cudaExternalMemoryHandleDesc d;
+   memset(&d, 0, sizeof d);
+   d.type = cudaExternalMemoryHandleTypeOpaqueFd;
+@@ -616,6 +737,20 @@ ncclResult_t vramshareCudaImport(int cudaDev, int dmabufFd, size_t size, Vramsha
+ }
+ 
+ void vramshareCudaRelease(VramshareCudaImport* im) {
++  if (vramshareWriteOnlyAny() && (im->ptr || im->ext || im->gem)) {
++    int saved = -1;
++    if (cudaGetDevice(&saved) != cudaSuccess || cudaSetDevice(im->cudaDev) != cudaSuccess)
++      vramshareWriteOnlyUnsafe("CUDA-release-context");
++    if (im->ptr && cudaFree(im->ptr) != cudaSuccess) vramshareWriteOnlyUnsafe("CUDA-mapping-release");
++    if (im->ext && cudaDestroyExternalMemory(im->ext) != cudaSuccess) vramshareWriteOnlyUnsafe("CUDA-external-memory-release");
++    if (im->gem && im->renderFd >= 0) {
++      DrmGemClose gc{im->gem, 0};
++      if (ioctl(im->renderFd, VRAMSHARE_IOCTL_GEM_CLOSE, &gc) < 0) vramshareWriteOnlyUnsafe("GEM-release");
++    }
++    if (cudaSetDevice(saved) != cudaSuccess) vramshareWriteOnlyUnsafe("CUDA-release-context-restore");
++    *im = VramshareCudaImport{};
++    return;
++  }
+   if (im->ptr) (void)cudaFree(im->ptr);
+   if (im->ext) (void)cudaDestroyExternalMemory(im->ext);
+   if (im->gem && im->renderFd >= 0) {
+@@ -683,6 +818,9 @@ struct vramshareRecvBuff {  // receiver side, lives until recvFree
+   VramshareMem mem;                  // dma-buf (pushed into by the sender) + opaque fd (CUDA)
+   cudaExternalMemory_t ext = nullptr;
+   void* devPtr = nullptr;       // NCCL's Simple receive buffer for the receiver's kernel
++  VramshareCudaImport ownImport; // write-only profile: same-device DRM/RM mapping
++  bool writeOnlyOwner = false;
++  bool foreignReleased = false;
+ };
+ 
+ // Push: the sender's proxy copies into the receiver's memory, then reads 4 bytes back from it (a PCIe read does not pass
+@@ -690,7 +828,7 @@ struct vramshareRecvBuff {  // receiver side, lives until recvFree
+ // Pull: for a receiver whose memory must not be read across (NCCL_VRAMSHARE_NOREAD, e.g. the Tesla V100 behind an AMD
+ // chipset: VRAMShare's stress campaign, S4), the receiver's proxy copies from the sender's buffer with its own copy
+ // engine; its reads complete only with the data, and its own fence covers its local writes.
+-enum { VRAMSHARE_PUSH = 1, VRAMSHARE_PULL = 2, VRAMSHARE_DIRECT = 3 };  // DIRECT: CUDA stores, no copier (above)
++enum { VRAMSHARE_PUSH = 1, VRAMSHARE_PULL = 2, VRAMSHARE_DIRECT = 3, VRAMSHARE_CE_WRITE_ONLY = 4 };  // DIRECT: CUDA stores, no copier (above)
+ 
+ // How a step is known to have landed before the receiver's tail is raised (NCCL_VRAMSHARE_ORDER):
+ //   readback (the default since 2026-11-27): push with a 4-byte read-back (a PCIe read does not pass earlier writes),
+@@ -707,9 +845,9 @@ enum { VRAMSHARE_PUSH = 1, VRAMSHARE_PULL = 2, VRAMSHARE_DIRECT = 3 };  // DIREC
+ //            V100 at 8 GT/s: 25,376 wrong under such load, 0 alone; an AMD B550 board). No check inside one process can
+ //            rule that out, so release is only for machines where every card's link is fast;
+ //   none: push and nothing else (the first version: can raise the tail early; for the reproducer only).
+-enum { VRAMSHARE_ORDER_READBACK = 0, VRAMSHARE_ORDER_RELEASE = 1, VRAMSHARE_ORDER_NONE = 2 };
++enum { VRAMSHARE_ORDER_READBACK = 0, VRAMSHARE_ORDER_RELEASE = 1, VRAMSHARE_ORDER_NONE = 2, VRAMSHARE_ORDER_CE_TAIL = 3 };
+ const char* vramshareOrderName(int o) {
+-  return o == VRAMSHARE_ORDER_RELEASE ? "release" : o == VRAMSHARE_ORDER_READBACK ? "readback" : "none";
++  return o == VRAMSHARE_ORDER_CE_TAIL ? "receiver-vram-tail" : o == VRAMSHARE_ORDER_RELEASE ? "release" : o == VRAMSHARE_ORDER_READBACK ? "readback" : "none";
+ }
+ int vramshareOrderSetting() {
+   static int order = -1;
+@@ -787,6 +925,7 @@ VkResult runOnce(VramshareGpu* g, F rec) {
+   VkCommandPool pool{};
+   VkCommandBuffer cb{};
+   VkFence fence{};
++  bool submitted = false;
+   VkCommandPoolCreateInfo cpi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+   cpi.queueFamilyIndex = l->qf;
+   VkResult r = vkCreateCommandPool(g->dev, &cpi, nullptr, &pool);
+@@ -801,24 +940,110 @@ VkResult runOnce(VramshareGpu* g, F rec) {
+   if (r == VK_SUCCESS) {
+     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+-    vkBeginCommandBuffer(cb, &bi);
+-    rec(cb);
+-    vkEndCommandBuffer(cb);
++    r = vkBeginCommandBuffer(cb, &bi);
++    if (r == VK_SUCCESS) {
++      rec(cb);
++      r = vkEndCommandBuffer(cb);
++    }
+     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+     si.commandBufferCount = 1;
+     si.pCommandBuffers = &cb;
+-    {
++    if (r == VK_SUCCESS) {
+       std::lock_guard<std::mutex> lk(*l->lock);
++      submitted = true;
+       r = vkQueueSubmit(l->q, 1, &si, fence);
+     }
+-    if (r == VK_SUCCESS) r = vkWaitForFences(g->dev, 1, &fence, VK_TRUE, 10ull * 1000 * 1000 * 1000);
++    if (r == VK_SUCCESS) r = vkWaitForFences(g->dev, 1, &fence, VK_TRUE,
++                                             (vramshareWriteOnlyAny() ? 2ull : 10ull) * 1000 * 1000 * 1000);
+   }
++  if (vramshareWriteOnlyAny() && submitted && r != VK_SUCCESS)
++    vramshareWriteOnlyUnsafe("submitted-Vulkan-work-incomplete");
+   if (r == VK_TIMEOUT) return r;
+   if (fence) vkDestroyFence(g->dev, fence, nullptr);
+   vkDestroyCommandPool(g->dev, pool, nullptr);
+   return r;
+ }
+ 
++// The scoped allocation is never host mapped. Its initial zeroing and foreign
++// ownership handoff use the same ordering as the verified standalone probe.
++void vramshareWriteOnlyHandoff(VramshareGpu* g, VramshareMem& memory, bool release, bool clear,
++                               uint32_t remoteFamily = VK_QUEUE_FAMILY_FOREIGN_EXT) {
++  VkResult result = runOnce(g, [&](VkCommandBuffer cb) {
++    if (clear) vkCmdFillBuffer(cb, memory.b, 0, memory.size, 0);
++    VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
++    barrier.buffer = memory.b;
++    barrier.offset = 0;
++    barrier.size = VK_WHOLE_SIZE;
++    barrier.srcQueueFamilyIndex = release ? g->lanes[0].qf : remoteFamily;
++    barrier.dstQueueFamilyIndex = release ? remoteFamily : g->lanes[0].qf;
++    barrier.srcAccessMask = release ? VK_ACCESS_TRANSFER_WRITE_BIT : 0;
++    barrier.dstAccessMask = release ? 0 : VK_ACCESS_TRANSFER_READ_BIT;
++    vkCmdPipelineBarrier(cb, release ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
++                         release ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT,
++                         0, 0, nullptr, 1, &barrier, 0, nullptr);
++  });
++  if (result != VK_SUCCESS) vramshareWriteOnlyUnsafe("Vulkan-handoff-incomplete");
++}
++
++// Separate cache: a successful write publication proof MUST NOT enable the
++// original copy-engine/readback p.ok capability or its auto-pull/timing probes.
++bool vramshareWriteOnlyPair(int first, int second) {
++  static std::mutex mutex;
++  static std::map<std::pair<int, int>, bool> results;
++  const auto key = std::minmax(first, second);
++  std::lock_guard<std::mutex> lock(mutex);
++  const std::pair<int, int> pair{key.first, key.second};
++  auto old = results.find(pair);
++  if (old != results.end()) return old->second;
++  const char* refused = vramshareEnv("NCCL_VRAMSHARE_TEST_REFUSE");
++  const char* noImport = vramshareEnv("NCCL_VRAMSHARE_TEST_NO_IMPORT");
++  int a = -1, b = -1;
++  if ((refused && sscanf(refused, "%d,%d", &a, &b) == 2 &&
++       ((a == first && b == second) || (a == second && b == first))) ||
++      (noImport && (atoi(noImport) == first || atoi(noImport) == second))) {
++    WARN("VRAMShare WRITE_ONLY_DIRECT pair refused by explicit negative-test setting");
++    results[pair] = false;
++    return false;
++  }
++  char why[512] = {};
++  const bool okay = vramshareWritePublicationCheck(first, second, why, sizeof why) == 0;
++  results[pair] = okay;
++  if (okay) {
++    INFO(NCCL_INIT, "VRAMShare WRITE_ONLY_DIRECT receiver publication checked both ways; 4 MiB x32, every word and guard checked, no peer loads or host payload; owner=local_drm_rm");
++  } else {
++    WARN("VRAMShare WRITE_ONLY_DIRECT refused: %s; no host payload fallback", why);
++  }
++  return okay;
++}
++
++bool vramshareWriteOnlyCePair(int first, int second) {
++  static std::mutex mutex;
++  static std::map<std::pair<int, int>, bool> results;
++  std::lock_guard<std::mutex> lock(mutex);
++  const auto ordered = std::minmax(first, second);
++  const std::pair<int, int> pair{ordered.first, ordered.second};
++  auto old = results.find(pair);
++  if (old != results.end()) return old->second;
++  const char* refused = vramshareEnv("NCCL_VRAMSHARE_TEST_REFUSE");
++  const char* noImport = vramshareEnv("NCCL_VRAMSHARE_TEST_NO_IMPORT");
++  int a = -1, b = -1;
++  if ((refused && sscanf(refused, "%d,%d", &a, &b) == 2 &&
++       ((a == first && b == second) || (a == second && b == first))) ||
++      (noImport && (atoi(noImport) == first || atoi(noImport) == second))) {
++    WARN("VRAMShare WRITE_ONLY_CE refused by explicit negative-test setting");
++    results[pair] = false;
++    return false;
++  }
++  char why[512] = {};
++  const bool okay = vramshareCePublicationCheck(first, second, why, sizeof why) == 0;
++  results[pair] = okay;
++  if (okay)
++    INFO(NCCL_INIT, "VRAMShare WRITE_ONLY_CE receiver publication checked both ways; 4 MiB x32, every word and guard checked; Vulkan copy payload+tail, no peer reads or host payload; owner=local_drm_rm");
++  else
++    WARN("VRAMShare WRITE_ONLY_CE refused: %s; no host payload fallback", why);
++  return okay;
++}
++
+ // Card w writes `pattern` over 4 MiB of card r's memory through VRAMShare and reads the last 16 bytes back across; card r
+ // then reads its own memory. Returns "" when every word landed and the read-back saw them, else what went wrong.
+ std::string probeDirection(VramshareGpu* w, VramshareGpu* r, uint32_t pattern) {
+@@ -1646,6 +1871,10 @@ struct vramshareCopier {  // the proxy side that copies (the sender's when pushi
+   uint64_t subNs[NCCL_STEPS]{};     // when the submission in this slot went to the queue
+   uint64_t nSub = 0, nSteps = 0, bytes = 0, recordNs = 0, latNs = 0, latMaxNs = 0, firstNs = 0, lastNs = 0;
+   uint64_t polls = 0;               // fence checks that found it not done yet
++  bool ceTail = false;
++  bool cePending = false, ceOperationActive = false;
++  int ceSlot = -1;
++  uint64_t ceNext = 0, ceSubmitNs = 0, ceOperationNs = 0;
+ };
+ 
+ struct vramshareProxyBase {  // what the progress loop finds in connection->transportResources (both proxies)
+@@ -1664,6 +1893,8 @@ struct vramshareSendProxy : vramshareProxyBase {  // the sender's proxy: owns th
+   int xproc = 0;                // the receiver is in another process: both live in one shareable block
+   ncclShmIpcDesc_t shmDesc;     // xproc: that block
+   size_t buffSize = 0;          // the copier (push mode) is in vramshareProxyBase
++  bool ceTail = false, foreignReleased = false;
++  VramshareCudaImport ownImport;
+ };
+ 
+ struct vramshareRecvProxy : vramshareProxyBase {  // the receiver's proxy (pull mode only)
+@@ -1687,6 +1918,7 @@ const uint64_t VRAMSHARE_MAGIC = 0x44524d5354524e53ull;  // "DRMSTRNS"
+ 
+ struct vramshareSendResources {
+   vramshareSendProxy* proxy = nullptr;
++  int ceTail = 0;
+   int direct = 0;               // direct mode: the receiver's block mapped for this GPU's CUDA (imp)
+   VramshareCudaImport imp;
+ };
+@@ -1724,6 +1956,18 @@ ncclResult_t copierInit(vramshareCopier* c) {
+     std::lock_guard<std::mutex> lk(g_mu);
+     c->lane = &c->gpu->lanes[(c->gpu->pushes++) & 1];
+   }
++  if (c->ceTail) {
++    uint32_t count = 0;
++    vkGetPhysicalDeviceQueueFamilyProperties(c->gpu->pd, &count, nullptr);
++    std::vector<VkQueueFamilyProperties> families(count);
++    vkGetPhysicalDeviceQueueFamilyProperties(c->gpu->pd, &count, families.data());
++    if (!c->gpu->foreign || c->lane->qf >= count ||
++        !(families[c->lane->qf].queueFlags & VK_QUEUE_TRANSFER_BIT) ||
++        (families[c->lane->qf].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))) {
++      WARN("VRAMShare WRITE_ONLY_CE requires the tested transfer-only queue and FOREIGN support");
++      return ncclInvalidUsage;
++    }
++  }
+   const char* pf = vramshareEnv("NCCL_VRAMSHARE_PROFILE");
+   c->profile = pf && atoi(pf) != 0;
+   VkCommandPoolCreateInfo cpi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+@@ -1747,6 +1991,9 @@ ncclResult_t copierInit(vramshareCopier* c) {
+     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+     mai.allocationSize = req.size;
+     mai.memoryTypeIndex = pickType(c->gpu, req.memoryTypeBits);
++    if (mai.memoryTypeIndex == UINT32_MAX ||
++        (c->ceTail && (c->gpu->mp.memoryTypes[mai.memoryTypeIndex].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)))
++      return ncclSystemError;
+     if (vkAllocateMemory(c->gpu->dev, &mai, nullptr, &c->scratch.m) != VK_SUCCESS ||
+         vkBindBufferMemory(c->gpu->dev, c->scratch.b, c->scratch.m, 0) != VK_SUCCESS)
+       return ncclSystemError;
+@@ -1766,7 +2013,12 @@ void copierFree(vramshareCopier* c, bool importedDst) {
+          c->latNs / 1e3 / c->nSub, c->latMaxNs / 1e3, (unsigned long)c->polls, span > 0 ? c->bytes / span / 1e3 : 0.0, span);
+   }
+   if (c->gpu) {
+-    if (c->lane) {
++    if (c->ceTail) {
++      if (c->cePending || c->ceOperationActive) vramshareWriteOnlyUnsafe("CE-cleanup-with-active-operation");
++      INFO(NCCL_INIT, "VRAMShare WRITE_ONLY_CE completed %lu submissions, %lu payload bytes; fence+receiver-head checked, local-VRAM tail, no peer reads", (unsigned long)c->nSub, (unsigned long)c->bytes);
++      // Every submitted slot already reached fence completion AND receiver head.
++      // No queue-idle call, and no memory released under uncertain completion.
++    } else if (c->lane) {
+       std::lock_guard<std::mutex> lk(*c->lane->lock);
+       vkQueueWaitIdle(c->lane->q);
+     }
+@@ -1779,6 +2031,134 @@ void copierFree(vramshareCopier* c, bool importedDst) {
+   delete c;
+ }
+ 
++// This path never calls CUDA from proxy progress. Only the eight-byte next-step
++// control value is recorded from the host; all payload remains GPU-to-GPU copy.
++static void ceBufferBarrier(VkCommandBuffer cb, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size,
++                            uint32_t from, uint32_t to, VkAccessFlags before, VkAccessFlags after,
++                            VkPipelineStageFlags first, VkPipelineStageFlags second) {
++  VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
++  barrier.buffer = buffer;
++  barrier.offset = offset;
++  barrier.size = size;
++  barrier.srcQueueFamilyIndex = from;
++  barrier.dstQueueFamilyIndex = to;
++  barrier.srcAccessMask = before;
++  barrier.dstAccessMask = after;
++  vkCmdPipelineBarrier(cb, first, second, 0, 0, nullptr, 1, &barrier, 0, nullptr);
++}
++
++static ncclResult_t copierCeSubmit(vramshareCopier* c, int slot, int stepSize, int size, uint64_t nextStep) {
++  if (!c->ceTail || c->cePending || slot < 0 || slot >= NCCL_STEPS || stepSize <= 0 || size < 0 ||
++      size % 4 || c->dstOff != VRAMSHARE_CE_PREFIX || !c->scratch.b)
++    return ncclInvalidUsage;
++  const VkDeviceSize relative = (VkDeviceSize)slot * (VkDeviceSize)stepSize;
++  const VkDeviceSize bytes = (VkDeviceSize)size;
++  if (c->srcOff + relative > c->src.size || bytes > c->src.size - c->srcOff - relative ||
++      c->dstOff + relative > c->dst.size || bytes > c->dst.size - c->dstOff - relative)
++    return ncclInvalidUsage;
++  VkCommandBuffer cb = c->cbs[slot];
++  if (vkResetCommandBuffer(cb, 0) != VK_SUCCESS ||
++      vkResetFences(c->gpu->dev, 1, &c->fences[slot]) != VK_SUCCESS)
++    vramshareWriteOnlyUnsafe("CE-reset-failed");
++  VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
++  begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
++  if (vkBeginCommandBuffer(cb, &begin) != VK_SUCCESS) vramshareWriteOnlyUnsafe("CE-begin-failed");
++  // Metadata only. The command records the value now, so the stack storage's
++  // lifetime need not extend beyond recording. Each ring slot has its own word.
++  const VkDeviceSize controlOffset = (VkDeviceSize)slot * sizeof(uint64_t);
++  vkCmdUpdateBuffer(cb, c->scratch.b, controlOffset, sizeof(nextStep), &nextStep);
++  ceBufferBarrier(cb, c->scratch.b, controlOffset, sizeof(nextStep),
++                  VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
++                  VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
++                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
++  if (size) {
++    // Acquire only this posted source slice: CUDA may produce other ring slots.
++    ceBufferBarrier(cb, c->src.b, c->srcOff + relative, bytes, VK_QUEUE_FAMILY_EXTERNAL, c->lane->qf,
++                    0, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
++  }
++  ceBufferBarrier(cb, c->dst.b, 0, VK_WHOLE_SIZE, VK_QUEUE_FAMILY_FOREIGN_EXT, c->lane->qf,
++                  0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
++  if (size) {
++    const VkBufferCopy payload{c->srcOff + relative, c->dstOff + relative, bytes};
++    vkCmdCopyBuffer(cb, c->src.b, c->dst.b, 1, &payload);
++    // Same destination/queue dependency as the physically validated CE probe.
++    ceBufferBarrier(cb, c->dst.b, 0, VK_WHOLE_SIZE, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
++                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
++                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
++  }
++  const VkBufferCopy tail{controlOffset, VRAMSHARE_CE_TAIL, sizeof(nextStep)};
++  vkCmdCopyBuffer(cb, c->scratch.b, c->dst.b, 1, &tail);
++  ceBufferBarrier(cb, c->dst.b, 0, VK_WHOLE_SIZE, c->lane->qf, VK_QUEUE_FAMILY_FOREIGN_EXT,
++                  VK_ACCESS_TRANSFER_WRITE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
++  if (size)
++    ceBufferBarrier(cb, c->src.b, c->srcOff + relative, bytes, c->lane->qf, VK_QUEUE_FAMILY_EXTERNAL,
++                    VK_ACCESS_TRANSFER_READ_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
++  if (vkEndCommandBuffer(cb) != VK_SUCCESS) vramshareWriteOnlyUnsafe("CE-end-failed");
++  VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
++  submit.commandBufferCount = 1;
++  submit.pCommandBuffers = &cb;
++  c->ceSlot = slot;
++  c->ceNext = nextStep;
++  c->ceSubmitNs = clockNano();
++  c->cePending = true; // A stuck/failed submit cannot prove the queue accepted nothing.
++  {
++    std::lock_guard<std::mutex> lock(*c->lane->lock);
++    if (vkQueueSubmit(c->lane->q, 1, &submit, c->fences[slot]) != VK_SUCCESS)
++      vramshareWriteOnlyUnsafe("CE-submit-failed");
++  }
++  ++c->nSub;
++  ++c->nSteps;
++  c->bytes += size;
++  if (!c->firstNs) c->firstNs = c->ceSubmitNs;
++  return ncclSuccess;
++}
++
++static ncclResult_t copierCeProgress(vramshareCopier* c, struct ncclProxySubArgs* sub,
++                                     struct ncclProxyArgs* args, int stepSize) {
++  if (!c->ceOperationActive) return ncclSuccess; // This sub already completed.
++  const uint64_t now = clockNano();
++  if (now - c->ceOperationNs >= 12000000000ull) vramshareWriteOnlyUnsafe("CE-operation-exceeded-12-seconds");
++  if (c->cePending) {
++    const VkResult fence = vkGetFenceStatus(c->gpu->dev, c->fences[c->ceSlot]);
++    if (fence != VK_SUCCESS && fence != VK_NOT_READY) vramshareWriteOnlyUnsafe("CE-fence-error");
++    // Receiver's head is control/consumption acknowledgment. It never publishes
++    // payload readiness, and is never used as the receiver's tail.
++    const uint64_t head = __atomic_load_n(&c->shared->sendMem.head, __ATOMIC_ACQUIRE);
++    if (fence == VK_SUCCESS && head >= c->ceNext) {
++      c->cePending = false;
++      sub->done = sub->transmitted;
++      c->lastNs = now;
++      args->idle = 0;
++    } else {
++      if (now - c->ceSubmitNs >= 2000000000ull) vramshareWriteOnlyUnsafe("CE-fence-or-receiver-ack-exceeded-2-seconds");
++      ++c->polls;
++      return ncclSuccess;
++    }
++  }
++  if (sub->done == sub->nsteps) {
++    c->step = sub->base + sub->nsteps;
++    c->ceOperationActive = false;
++    ++args->done;
++    args->idle = 0;
++    return ncclSuccess;
++  }
++  // One outstanding publication per connection. Source and destination ring
++  // reuse additionally requires the receiver's consumption acknowledgment.
++  if (sub->transmitted != sub->done || sub->transmitted > (uint64_t)sub->nsteps || args->sliceSteps <= 0 ||
++      (uint64_t)args->sliceSteps > (uint64_t)sub->nsteps - sub->transmitted)
++    return ncclInvalidUsage;
++  const uint64_t next = sub->base + sub->transmitted + args->sliceSteps;
++  if (__atomic_load_n(&c->posted->tail, __ATOMIC_ACQUIRE) >= next) {
++    const int slot = (sub->base + sub->transmitted) % NCCL_STEPS;
++    const ssize_t size = __atomic_load_n(&c->posted->connFifo[slot].size, __ATOMIC_ACQUIRE);
++    if (size < 0 || size > INT_MAX) return ncclInvalidUsage;
++    NCCLCHECK(copierCeSubmit(c, slot, stepSize, (int)size, next));
++    sub->transmitted += args->sliceSteps;
++    args->idle = 0;
++  }
++  return ncclSuccess;
++}
++
+ // One step across: copy slot `slot` (size bytes), then (push) read 4 bytes back from the destination.
+ ncclResult_t copierSubmit(vramshareCopier* c, int slot, int stepSize, int size) {
+   VkCommandBuffer cb = c->cbs[slot];
+@@ -1906,6 +2286,11 @@ ncclResult_t copierProgress(struct ncclProxyState* proxyState, struct ncclProxyA
+       vramshareCopier* c = ((vramshareProxyBase*)sub->connection->transportResources)->copier;
+       sub->base = ROUNDUP(c->step, args->chunkSteps);
+       sub->posted = sub->transmitted = sub->done = 0;
++      if (c->ceTail) {
++        if (c->cePending || c->ceOperationActive) vramshareWriteOnlyUnsafe("CE-operation-overlap");
++        c->ceOperationActive = true;
++        c->ceOperationNs = clockNano();
++      }
+     }
+     args->state = ncclProxyOpProgress;
+   }
+@@ -1920,6 +2305,10 @@ ncclResult_t copierProgress(struct ncclProxyState* proxyState, struct ncclProxyA
+         WARN("VRAMShare: protocol %d is not carried (Simple only); NCCL_VRAMSHARE_NET_SIMPLE must be on", proto);
+         return ncclInternalError;
+       }
++      if (c->ceTail) {
++        NCCLCHECK(copierCeProgress(c, sub, args, stepSize));
++        continue;
++      }
+       volatile struct ncclConnFifo* connFifo = c->posted->connFifo;
+       volatile uint64_t* postedTail = &c->posted->tail;
+       int batch = (c->mode == VRAMSHARE_PUSH && c->order == VRAMSHARE_ORDER_READBACK) ? vramshareBatchSetting() : 1;
+@@ -2121,6 +2510,18 @@ static int vramshareMachineMode(struct ncclComm* comm, const std::vector<int>& r
+ // here (in one process it names CUDA devices).
+ static const int VRAMSHARE_TAG = 0x5d3a0100;
+ ncclResult_t ncclVramshareInitPairs(struct ncclComm* comm) {
++  if (vramshareWriteOnlyCe()) {
++    NCCLCHECK(vramshareWriteOnlyCeProfile(comm));
++    if (ncclVramshareCommDirect(comm)) return ncclInvalidUsage;
++    if (!vramshareWriteOnlyCePair(comm->peerInfo[0].cudaDev, comm->peerInfo[1].cudaDev)) return ncclSystemError;
++    return ncclSuccess;
++  }
++  if (vramshareWriteOnlyDirect()) {
++    NCCLCHECK(vramshareWriteOnlyProfile(comm));
++    if (!ncclVramshareCommDirect(comm)) return ncclInvalidUsage;
++    if (!vramshareWriteOnlyPair(comm->peerInfo[0].cudaDev, comm->peerInfo[1].cudaDev)) return ncclSystemError;
++    return ncclSuccess;
++  }
+   if (ncclParamVramshareTransport() == 0) return ncclSuccess;
+   const int n = comm->nRanks, me = comm->rank;
+   struct ncclPeerInfo* pi = comm->peerInfo;
+@@ -2362,6 +2763,22 @@ static bool vramshareAutoPull(struct ncclComm* comm, struct ncclPeerInfo* myInfo
+ static ncclResult_t vramshareCanConnect(int* ret, struct ncclComm* comm, struct ncclTopoGraph* graph,
+                                    struct ncclPeerInfo* info1, struct ncclPeerInfo* info2) {
+   *ret = 0;
++  if (vramshareWriteOnlyCe()) {
++    NCCLCHECK(vramshareWriteOnlyCeProfile(comm));
++    if (ncclVramshareCommDirect(comm) || !vramshareSameProcess(info1, info2)) return ncclInvalidUsage;
++    if (info1->busId == info2->busId) return ncclSuccess;
++    if (!vramshareWriteOnlyCePair(info1->cudaDev, info2->cudaDev)) return ncclSystemError;
++    *ret = 1;
++    return ncclSuccess;
++  }
++  if (vramshareWriteOnlyDirect()) {
++    NCCLCHECK(vramshareWriteOnlyProfile(comm));
++    if (!ncclVramshareCommDirect(comm) || !vramshareSameProcess(info1, info2)) return ncclInvalidUsage;
++    if (info1->busId == info2->busId) return ncclSuccess;
++    if (!vramshareWriteOnlyPair(info1->cudaDev, info2->cudaDev)) return ncclSystemError;
++    *ret = 1;
++    return ncclSuccess;
++  }
+   if (ncclParamVramshareTransport() == 0) return ncclSuccess;
+   if (info1->hostHash != info2->hostHash || info1->busId == info2->busId) return ncclSuccess;  // one host, two GPUs
+   if (vramshareSameProcess(info1, info2)) {
+@@ -2435,7 +2852,9 @@ static ncclResult_t vramshareSendSetup(struct ncclComm* comm, struct ncclTopoGra
+   send->transportResources = res;
+   int xproc = vramshareSameProcess(myInfo, peerInfo) ? 0 : 1;
+   res->direct = ncclVramshareCommDirect(comm) ? 1 : 0;  // the receiver decides the same
+-  int req[2] = {xproc, res->direct};
++  res->ceTail = vramshareWriteOnlyCe() ? 1 : 0;
++  if (res->ceTail) NCCLCHECK(vramshareWriteOnlyCeProfile(comm));
++  int req[3] = {xproc, res->direct, res->ceTail};
+   NCCLCHECK(ncclProxyConnect(comm, TRANSPORT_VRAMSHARE, 1, myInfo->rank, &send->proxyConn));
+   NCCLCHECK(ncclProxyCallBlocking(comm, &send->proxyConn, ncclProxyMsgSetup, req, sizeof req, &res->proxy, sizeof(void*)));
+   vramshareSendProxy* p = res->proxy;
+@@ -2445,6 +2864,7 @@ static ncclResult_t vramshareSendSetup(struct ncclComm* comm, struct ncclTopoGra
+   info->xproc = xproc;
+   info->rank = myInfo->rank;
+   info->size = p->buffSize;
++  if (res->ceTail) info->mode = VRAMSHARE_CE_WRITE_ONLY;
+   if (xproc) {
+     info->shmDesc = p->shmDesc;
+   } else {
+@@ -2453,7 +2873,7 @@ static ncclResult_t vramshareSendSetup(struct ncclComm* comm, struct ncclTopoGra
+   }
+   // the send buffer as a dma-buf, for a receiver that pulls (it closes it when it pushes); none in direct mode
+   info->fd = -1;
+-  if (!res->direct &&
++  if (!res->direct && !res->ceTail &&
+       exportFd(p->gpu, p->local, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, &info->fd) != VK_SUCCESS)
+     info->fd = -1;
+   if (xproc) info->fd = vramshareSendFd(comm, peerInfo->rank, info->fd);  // into the receiver's process
+@@ -2472,25 +2892,50 @@ static ncclResult_t vramshareRecvSetup(struct ncclComm* comm, struct ncclTopoGra
+   vramshareRecvBuff* b = new vramshareRecvBuff;
+   res->buff = b;
+   res->xproc = vramshareSameProcess(myInfo, peerInfo) ? 0 : 1;
+-  int order = vramshareOrderFor(myInfo, peerInfo);
++  // Direct publication uses its independently checked CUDA protocol. Calling
++  // vramshareOrderFor here would accidentally run the old peer-read pair probe.
++  const bool ceTail = vramshareWriteOnlyCe();
++  if (ceTail) NCCLCHECK(vramshareWriteOnlyCeProfile(comm));
++  int order = ceTail ? VRAMSHARE_ORDER_CE_TAIL :
++              vramshareWriteOnlyDirect() ? VRAMSHARE_ORDER_READBACK : vramshareOrderFor(myInfo, peerInfo);
+   bool noRead = vramshareNoRead(myInfo->cudaDev);
+   bool direct = ncclVramshareCommDirect(comm);  // the sender decides the same
+-  bool autoPull = !direct && vramshareAutoPull(comm, myInfo, peerInfo);
+-  res->mode = direct ? VRAMSHARE_DIRECT
++  bool autoPull = !ceTail && !direct && vramshareAutoPull(comm, myInfo, peerInfo);
++  res->mode = ceTail ? VRAMSHARE_CE_WRITE_ONLY : direct ? VRAMSHARE_DIRECT
+               : (order == VRAMSHARE_ORDER_READBACK && (noRead || autoPull)) ? VRAMSHARE_PULL : VRAMSHARE_PUSH;
+   b->gpu = vramshareGpu(myInfo->cudaDev);
+   if (b->gpu == nullptr) return ncclSystemError;
+   // direct mode: the whole block (tail, LL, LL128, Simple); otherwise the Simple buffer
+-  size_t size = direct ? vramshareDirectBlockSize(comm) : comm->buffSizes[NCCL_PROTO_SIMPLE];
++  size_t size = direct ? vramshareDirectBlockSize(comm) : comm->buffSizes[NCCL_PROTO_SIMPLE] + (ceTail ? VRAMSHARE_CE_PREFIX : 0);
++  const bool writeOnly = ceTail || (direct && vramshareWriteOnlyDirect());
+   VkResult vr = allocExportable(b->gpu, size,
++                                writeOnly ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT :
+                                 VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT | VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+                                 b->mem);
+   if (vr != VK_SUCCESS) {
+     WARN("VRAMShare: receive buffer (%zu bytes) on CUDA device %d: VkResult %d", size, myInfo->cudaDev, (int)vr);
+     return ncclSystemError;
+   }
+-  NCCLCHECK(cudaMapVk(b->gpu, b->mem, &b->ext, &b->devPtr));
+-  if (direct) {  // the tail and the LL flags start at zero (Vulkan memory comes uncleared)
++  if (writeOnly) {
++    int fd = -1;
++    if (exportFd(b->gpu, b->mem, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, &fd) != VK_SUCCESS)
++      return ncclSystemError;
++    std::string why;
++    ncclResult_t mapped = vramshareCudaImport(comm->cudaDev, fd, size, &b->ownImport, &why, true);
++    close(fd);
++    if (mapped != ncclSuccess) {
++      WARN("VRAMShare write-only local DRM/RM import failed: %s", why.c_str());
++      return mapped;
++    }
++    b->writeOnlyOwner = true;
++    b->devPtr = b->ownImport.ptr;
++    vramshareWriteOnlyHandoff(b->gpu, b->mem, true, true);
++    b->foreignReleased = true;
++    INFO(NCCL_INIT, "VRAMShare %s receive allocation: DMA_BUF-only, device-local non-host-visible, local_drm_rm owner", ceTail ? "WRITE_ONLY_CE" : "WRITE_ONLY_DIRECT");
++  } else {
++    NCCLCHECK(cudaMapVk(b->gpu, b->mem, &b->ext, &b->devPtr));
++  }
++  if (direct && !writeOnly) {  // the tail and the LL flags start at zero (Vulkan memory comes uncleared)
+     cudaStream_t st;
+     CUDACHECK(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking));
+     CUDACHECK(cudaMemsetAsync(b->devPtr, 0, size, st));
+@@ -2506,7 +2951,7 @@ static ncclResult_t vramshareRecvSetup(struct ncclComm* comm, struct ncclTopoGra
+   info->xproc = res->xproc;
+   info->rank = myInfo->rank;
+   info->size = size;
+-  bool exported = res->mode == VRAMSHARE_PUSH || res->mode == VRAMSHARE_DIRECT;
++  bool exported = res->mode == VRAMSHARE_PUSH || res->mode == VRAMSHARE_DIRECT || res->mode == VRAMSHARE_CE_WRITE_ONLY;
+   if (exported && exportFd(b->gpu, b->mem, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, &info->fd) != VK_SUCCESS)
+     return ncclSystemError;
+   if (exported && res->xproc) {  // into the sender's process, where its proxy (push) or its CUDA (direct) imports it
+@@ -2559,7 +3004,10 @@ static ncclResult_t vramshareSendConnect(struct ncclComm* comm, struct ncclConne
+   send->conn.connFifo = p->ceRecvMemDev->connFifo;
+   send->conn.head = &p->sharedDev->sendMem.head;
+   send->conn.stepSize = comm->buffSizes[NCCL_PROTO_SIMPLE] / NCCL_STEPS;
+-  if (info->mode == VRAMSHARE_PUSH) {
++  if (res->ceTail && (info->mode != VRAMSHARE_CE_WRITE_ONLY || info->xproc ||
++                      info->order != VRAMSHARE_ORDER_CE_TAIL || info->size != p->buffSize + VRAMSHARE_CE_PREFIX))
++    return ncclInvalidUsage;
++  if (info->mode == VRAMSHARE_PUSH || info->mode == VRAMSHARE_CE_WRITE_ONLY) {
+     vramshareConnectInfo req = *info;
+     NCCLCHECK(ncclProxyCallBlocking(comm, &send->proxyConn, ncclProxyMsgConnect, &req, sizeof(req), NULL, 0));
+     send->proxyConn.proxyProgress = vramshareTransport.send.proxyProgress;
+@@ -2593,8 +3041,12 @@ static ncclResult_t vramshareRecvConnect(struct ncclComm* comm, struct ncclConne
+     if (info->fd >= 0) close(info->fd);
+     return ncclSuccess;
+   }
+-  recv->conn.buffs[NCCL_PROTO_SIMPLE] = (char*)res->buff->devPtr;
+-  recv->conn.tail = &res->sharedDev->recvMem.tail;
++  if (res->mode == VRAMSHARE_CE_WRITE_ONLY && (info->mode != VRAMSHARE_CE_WRITE_ONLY || info->xproc))
++    return ncclInvalidUsage;
++  const bool ceTail = res->mode == VRAMSHARE_CE_WRITE_ONLY;
++  recv->conn.buffs[NCCL_PROTO_SIMPLE] = (char*)res->buff->devPtr + (ceTail ? VRAMSHARE_CE_PREFIX : 0);
++  recv->conn.tail = ceTail ? (uint64_t*)((char*)res->buff->devPtr + VRAMSHARE_CE_TAIL) : &res->sharedDev->recvMem.tail;
++  if (ceTail) INFO(NCCL_INIT, "VRAMShare WRITE_ONLY_CE receiver polls local VRAM tail; host head is acknowledgment only");
+   recv->conn.head = &res->sharedDev->sendMem.head;
+   recv->conn.stepSize = comm->buffSizes[NCCL_PROTO_SIMPLE] / NCCL_STEPS;
+   if (res->mode == VRAMSHARE_PULL) {
+@@ -2626,8 +3078,14 @@ static ncclResult_t vramshareRecvFree(struct ncclComm* comm, struct ncclConnecto
+   vramshareRecvResources* res = (vramshareRecvResources*)recv->transportResources;
+   if (res) {
+     if (res->buff) {
+-      if (res->buff->devPtr) cudaFree(res->buff->devPtr);
+-      if (res->buff->ext) cudaDestroyExternalMemory(res->buff->ext);
++      if (res->buff->writeOnlyOwner) {
++        vramshareCudaRelease(&res->buff->ownImport);
++        res->buff->devPtr = nullptr;
++        if (res->buff->foreignReleased) vramshareWriteOnlyHandoff(res->buff->gpu, res->buff->mem, false, false);
++      } else {
++        if (res->buff->devPtr) cudaFree(res->buff->devPtr);
++        if (res->buff->ext) cudaDestroyExternalMemory(res->buff->ext);
++      }
+       if (res->buff->gpu) freeMem(res->buff->gpu, res->buff->mem);
+       delete res->buff;
+     }
+@@ -2647,6 +3105,8 @@ static ncclResult_t vramshareSendProxySetup(struct ncclProxyConnection* connecti
+   const int* rq = (const int*)reqBuff;
+   p->xproc = (reqSize >= (int)sizeof(int) && rq && rq[0]) ? 1 : 0;
+   int direct = (reqSize >= 2 * (int)sizeof(int) && rq && rq[1]) ? 1 : 0;  // direct mode: no local buffer, no copier
++  p->ceTail = reqSize >= 3 * (int)sizeof(int) && rq && rq[2];
++  if (p->ceTail && (direct || p->xproc || !vramshareWriteOnlyCe())) return ncclInvalidUsage;
+   int dev = -1;
+   CUDACHECK(cudaGetDevice(&dev));
+   p->gpu = vramshareGpu(dev);
+@@ -2654,13 +3114,26 @@ static ncclResult_t vramshareSendProxySetup(struct ncclProxyConnection* connecti
+   p->buffSize = proxyState->buffSizes[NCCL_PROTO_SIMPLE];
+   if (!direct) {
+     VkResult vr = allocExportable(p->gpu, p->buffSize,
++                                  p->ceTail ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT :
+                                   VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT | VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+                                   p->local);
+     if (vr != VK_SUCCESS) {
+       WARN("VRAMShare: send buffer (%zu bytes) on CUDA device %d: VkResult %d", p->buffSize, dev, (int)vr);
+       return ncclSystemError;
+     }
+-    NCCLCHECK(cudaMapVk(p->gpu, p->local, &p->ext, &p->devPtr));
++    if (p->ceTail) {
++      int fd = -1;
++      if (exportFd(p->gpu, p->local, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, &fd) != VK_SUCCESS) return ncclSystemError;
++      std::string why;
++      ncclResult_t mapped = vramshareCudaImport(dev, fd, p->buffSize, &p->ownImport, &why, true);
++      close(fd);
++      if (mapped != ncclSuccess) { WARN("VRAMShare WRITE_ONLY_CE source-local import: %s", why.c_str()); return mapped; }
++      p->devPtr = p->ownImport.ptr;
++      vramshareWriteOnlyHandoff(p->gpu, p->local, true, true, VK_QUEUE_FAMILY_EXTERNAL);
++      p->foreignReleased = true;
++    } else {
++      NCCLCHECK(cudaMapVk(p->gpu, p->local, &p->ext, &p->devPtr));
++    }
+   }
+   if (p->xproc) {
+     // One block the receiver's process maps too (as the P2P transport's copy-engine mode shares its head and tail):
+@@ -2684,6 +3157,59 @@ static ncclResult_t vramshareSendProxySetup(struct ncclProxyConnection* connecti
+   return ncclSuccess;
+ }
+ 
++// Owns fd like importDmaBuf, but the scoped CE route checks the actual object
++// extent and DMA_BUF import contract. Non-dedicated allocations are the frozen
++// tested profile; a different requirement is refused rather than inferred.
++static VkResult importCeDmaBuf(VramshareGpu* g, int fd, VkDeviceSize bytes, VramshareMem& out) {
++  out = VramshareMem{};
++  auto fail = [&](VkResult result) {
++    freeMem(g, out);
++    if (fd >= 0) close(fd);
++    return result;
++  };
++  VkPhysicalDeviceExternalBufferInfo query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO};
++  query.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++  query.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
++  VkExternalBufferProperties properties{VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
++  vkGetPhysicalDeviceExternalBufferProperties(g->pd, &query, &properties);
++  const auto& external = properties.externalMemoryProperties;
++  if (!(external.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) ||
++      !(external.compatibleHandleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) ||
++      (external.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT))
++    return fail(VK_ERROR_FEATURE_NOT_PRESENT);
++  const off_t extent = lseek(fd, 0, SEEK_END);
++  (void)lseek(fd, 0, SEEK_SET);
++  if (extent < 0 || (VkDeviceSize)extent < bytes) return fail(VK_ERROR_INVALID_EXTERNAL_HANDLE);
++  VkMemoryFdPropertiesKHR fdProperties{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
++  VkResult status = g->getFdProps(g->dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &fdProperties);
++  if (status == VK_SUCCESS) status = makeBuffer(g, bytes, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, &out.b);
++  if (status != VK_SUCCESS) return fail(status);
++  VkMemoryDedicatedRequirements dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
++  VkMemoryRequirements2 requirements{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2};
++  requirements.pNext = &dedicated;
++  VkBufferMemoryRequirementsInfo2 bufferInfo{VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2};
++  bufferInfo.buffer = out.b;
++  vkGetBufferMemoryRequirements2(g->dev, &bufferInfo, &requirements);
++  const uint32_t bits = requirements.memoryRequirements.memoryTypeBits & fdProperties.memoryTypeBits;
++  if (!bits || dedicated.requiresDedicatedAllocation || requirements.memoryRequirements.size > (VkDeviceSize)extent)
++    return fail(VK_ERROR_INVALID_EXTERNAL_HANDLE);
++  VkImportMemoryFdInfoKHR import{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR};
++  import.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
++  import.fd = fd;
++  VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
++  allocation.pNext = &import;
++  allocation.allocationSize = (VkDeviceSize)extent;
++  allocation.memoryTypeIndex = (uint32_t)__builtin_ctz(bits);
++  status = vkAllocateMemory(g->dev, &allocation, nullptr, &out.m);
++  if (status != VK_SUCCESS) return fail(status);
++  fd = -1; // Ownership transferred to Vulkan; never close its old fd number.
++  status = vkBindBufferMemory(g->dev, out.b, out.m, 0);
++  if (status != VK_SUCCESS) return fail(status);
++  out.size = bytes;
++  out.allocSize = allocation.allocationSize;
++  return VK_SUCCESS;
++}
++
+ // Push: import the receiver's buffer, the copier reads the local buffer.
+ static ncclResult_t vramshareSendProxyConnect(struct ncclProxyConnection* connection, struct ncclProxyState* proxyState,
+                                          void* reqBuff, int reqSize, void* respBuff, int respSize, int* done) {
+@@ -2695,11 +3221,16 @@ static ncclResult_t vramshareSendProxyConnect(struct ncclProxyConnection* connec
+   c->gpu = p->gpu;
+   c->mode = VRAMSHARE_PUSH;
+   c->order = info->order;
++  c->ceTail = p->ceTail;
++  if (c->ceTail && (info->mode != VRAMSHARE_CE_WRITE_ONLY || info->xproc ||
++                    info->order != VRAMSHARE_ORDER_CE_TAIL || info->size != p->buffSize + VRAMSHARE_CE_PREFIX))
++    return ncclInvalidUsage;
++  c->dstOff = c->ceTail ? VRAMSHARE_CE_PREFIX : 0;
+   c->peerRank = info->rank;  // the receiver (for the profile line)
+   c->src = p->local;
+   c->posted = p->ceRecvMem;
+   c->shared = p->shared;
+-  VkResult vr = importDmaBuf(p->gpu, info->fd, info->size, c->dst);
++  VkResult vr = c->ceTail ? importCeDmaBuf(p->gpu, info->fd, info->size, c->dst) : importDmaBuf(p->gpu, info->fd, info->size, c->dst);
+   if (vr != VK_SUCCESS) {
+     WARN("VRAMShare: importing the peer's receive buffer failed: VkResult %d%s", (int)vr,
+          vr == VK_ERROR_INVALID_EXTERNAL_HANDLE ? " (no common memory type: VRAMShare's nvidia-drm with "
+@@ -2716,8 +3247,14 @@ static ncclResult_t vramshareSendProxyFree(struct ncclProxyConnection* connectio
+   vramshareSendProxy* p = (vramshareSendProxy*)connection->transportResources;
+   if (p == nullptr) return ncclSuccess;
+   copierFree(p->copier, /*importedDst=*/true);
+-  if (p->devPtr) cudaFree(p->devPtr);
+-  if (p->ext) cudaDestroyExternalMemory(p->ext);
++  if (p->ceTail) {
++    vramshareCudaRelease(&p->ownImport);
++    p->devPtr = nullptr;
++    if (p->foreignReleased) vramshareWriteOnlyHandoff(p->gpu, p->local, false, false, VK_QUEUE_FAMILY_EXTERNAL);
++  } else {
++    if (p->devPtr) cudaFree(p->devPtr);
++    if (p->ext) cudaDestroyExternalMemory(p->ext);
++  }
+   if (p->gpu) freeMem(p->gpu, p->local);
+   if (p->xproc) {
+     if (p->shared) (void)ncclShmIpcClose(&p->shmDesc);

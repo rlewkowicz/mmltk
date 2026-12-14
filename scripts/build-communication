@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Build only the two forwarding libraries and upstream's small integrity probe.
+# NCCL itself is the checksum-verified prebuilt release; nothing is installed.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+source=$root/sources/vramshare
+nccl=${NCCL_PREFIX:-$root/cache/nccl-vramshare/nccl-vramshare-2.32.7-ddf53fb-cuda13.5-x86_64}
+nccl=$(readlink -f "$nccl")
+cuda=$("$root/gpu-stack" native printenv CUDA_HOME)
+real_cuda=$(readlink -f /lib64/libcuda.so.1)
+real_nvml=$(readlink -f /lib64/libnvidia-ml.so.1)
+[[ -f $cuda/include/cuda.h && -f $nccl/include/nccl.h && -f $nccl/lib/libnccl.so.2 ]]
+inputs=("$source/tools/cuda-layer/"{build.sh,gen_stubs.sh,vscuda.cpp,vsnvml.cpp}
+        "$source/tools/nccl-bench/ncclmp.cu" "$nccl/lib/libnccl.so.2"
+        "$real_cuda" "$real_nvml" "$cuda/include/cuda.h" "$cuda/include/nvml.h" "$0")
+key=$({ sha256sum "${inputs[@]}"; g++ --version; "$cuda/bin/nvcc" --version; } | sha256sum | cut -c1-20)
+out=$root/build/communication-$key
+mkdir -p "$out"
+exec 9>"$out/.lock"
+flock 9
+if [[ ! -f $out/BUILT ]]; then
+    echo "Building small communication adapters: $out"
+    cp -a "$source/tools/cuda-layer" "$out/cuda-layer"
+    env CUDA="$cuda" VRAMSHARE_CUDA_REAL="$real_cuda" VRAMSHARE_NVML_REAL="$real_nvml" \
+        bash "$out/cuda-layer/build.sh" > "$out/adapter-build.log" 2>&1 || {
+        tail -30 "$out/adapter-build.log"; exit 1;
+    }
+    cat "$out/adapter-build.log"
+    echo 'Compiling upstream ncclmp for sm_86 and sm_89 against prebuilt NCCL; no NCCL/framework build.'
+    "$root/gpu-stack" native nvcc -O2 -allow-unsupported-compiler \
+        -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=sm_89 \
+        -I"$nccl/include" "$source/tools/nccl-bench/ncclmp.cu" \
+        -L"$nccl/lib" -lnccl -Xlinker -rpath -Xlinker "$nccl/lib" \
+        -o "$out/ncclmp" > "$out/probe-build.log" 2>&1 || {
+        tail -30 "$out/probe-build.log"; exit 1;
+    }
+    for lib in libcuda.so.1 libnvidia-ml.so.1; do
+        [[ $(nm -D --defined-only "$out/cuda-layer/lib/$lib" | awk '$2 != "T" {n++} END {print n+0}') == 0 ]]
+    done
+    sha256sum "${inputs[@]}" > "$out/inputs.sha256"
+    printf '%s\n' "$nccl" > "$out/nccl-prefix"
+    sha256sum "$out/ncclmp" "$out/cuda-layer/lib/"{libcuda.so.1,libnvidia-ml.so.1} > "$out/artifacts.sha256"
+    printf 'driver=%s\nsource=%s\nstatus=build-only; physical communication not qualified\n' \
+        "$(modinfo -F version nvidia)" "$(git -c safe.directory="$source" -C "$source" rev-parse HEAD)" > "$out/BUILT"
+fi
+sha256sum --check --status "$out/inputs.sha256" "$out/artifacts.sha256"
+ln -sfn "$(basename "$out")" "$root/build/communication-candidate"
+echo "Built and hash-checked; not enabled: $out"

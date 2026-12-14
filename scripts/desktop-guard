@@ -1,0 +1,69 @@
+#!/usr/bin/python3
+"""After a diagnostic boot deadline, request a stock reboot if desktop recovery failed."""
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import orjson
+
+
+def needs_recovery(desktop_active, tainted, records, uncertain=False):
+    return (not desktop_active or bool(tainted & 128) or
+            uncertain or any(row.get('process_still_present') or row.get('interrupted') or
+                             row.get('status') in ('timeout', 'running') for row in records))
+
+
+def read_recovery_records(out):
+    rows = []
+    uncertain = False
+    for name, key in [('result.json', 'stages'), ('finish.json', 'actions')]:
+        try:
+            report = orjson.loads((out / name).read_bytes())
+            if not isinstance(report, dict) or not isinstance(report.get(key), list):
+                raise ValueError('Missing or invalid recovery record list')
+            if not all(isinstance(row, dict) for row in report[key]):
+                raise ValueError('Invalid recovery record')
+            rows += report[key]
+            if name == 'finish.json':
+                uncertain |= report.get('service_result') not in ('success', 'manual')
+                uncertain |= any(row.get('status') != 'passed' for row in report[key])
+                uncertain |= any(k.endswith('_error') for k in report)
+            else:
+                uncertain |= report.get('status') in (None, 'preparing', 'aborted')
+        except (OSError, ValueError):
+            uncertain = True
+    return rows, uncertain
+
+
+def main():
+    if os.geteuid() or 'optimize_dma_test=1' not in Path('/proc/cmdline').read_text().split():
+        raise RuntimeError('Recovery guard restricted to diagnostic boot')
+    boot = runpy.run_path('/usr/local/libexec/optimize-drivers-boot-test')
+    boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    out = Path('/optimize-drivers/state/boot-tests') / boot_id
+    try:
+        desktop = subprocess.run(['systemctl', 'is-active', '--quiet', 'display-manager'], timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        desktop = False
+    rows, uncertain = read_recovery_records(out)
+    out = boot['recovery_directory'](out)
+    tainted = int(Path('/proc/sys/kernel/tainted').read_text())
+    recover = needs_recovery(desktop, tainted, rows, uncertain)
+    report = {'utc': boot['utc_now'](), 'desktop_service_active': desktop, 'tainted': tainted,
+              'stock_reboot_required': recover, 'recovery_evidence_incomplete_or_failed': uncertain,
+              'visible_desktop_verified': False}
+    boot['recovery_save'](out / 'desktop-guard.json', report)
+    if not recover:
+        print('Display manager is active and no timed-out test remains. Screen output still requires human verification.')
+        return
+    normal = Path('/etc/optimize-drivers/test-boot/normal-entry').read_text().strip()
+    boot['disarm']({'normal_entry': normal}, out, recovery=True)
+    boot['event'](out, 'stock-reboot-request', best_effort=True, reason='Desktop unavailable, timed-out test, or kernel Oops after trial')
+    boot['run_bounded'](['journalctl', '--sync'], out / 'recovery-journal-sync.log', 5, recovery=True)
+    result = boot['run_bounded'](['systemctl', '--no-block', 'reboot'], out / 'recovery-reboot.log', 5, recovery=True)
+    return 0 if result['status'] == 'passed' else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main() or 0)

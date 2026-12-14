@@ -1,0 +1,100 @@
+#!/usr/bin/python3
+"""Audit the scheduled trial and stock recovery paths without loading drivers or rebooting."""
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import uuid
+import orjson
+
+
+def output(*command):
+    return subprocess.check_output(command, text=True, stderr=subprocess.STDOUT, timeout=20).strip()
+
+
+def main():
+    root = Path(__file__).resolve().parents[1]
+    boot = runpy.run_path(str(root / 'scripts/boot-test'))
+    config = Path('/etc/optimize-drivers/test-boot')
+    manifest = orjson.loads((config / 'manifest.json').read_bytes())
+    out = root / 'state/reboot-readiness'
+    out.mkdir(parents=True, exist_ok=True)
+    record = {'utc': boot['utc_now'](), 'kernel': os.uname().release, 'checks': [],
+              'hardware_tests_run': False, 'physical_desktop_recovery_verified': False,
+              'current_kernel_oops': bool(int(Path('/proc/sys/kernel/tainted').read_text()) & 128),
+              'limits': ['Actual watchdog reset not tested', 'Early firmware/initramfs hang can require power cycle',
+                        'Local logs cannot guarantee the final panic messages; pstore/kdump not armed',
+                        'GDM active does not prove visible desktop output']}
+    def check(name, operation):
+        try:
+            detail = operation()
+            record['checks'].append({'name': name, 'status': 'passed', 'detail': detail})
+        except Exception as error:
+            record['checks'].append({'name': name, 'status': 'failed', 'error': str(error)})
+        boot['save'](out / 'result.json', record)
+    def selected_entries():
+        env = dict(row.split('=', 1) for row in output('grub2-editenv', 'list').splitlines() if '=' in row)
+        normal = (config / 'normal-entry').read_text().strip()
+        trial = (root / 'state/boot-audit/test-entry-id').read_text().strip()
+        if env.get('saved_entry') != normal or env.get('next_entry') != trial or env.get('prev_saved_entry'):
+            raise RuntimeError('Expected a stock saved default and exactly one diagnostic next_entry')
+        entry_dir = Path('/boot/loader/entries')
+        normal_text = (entry_dir / (normal + '.conf')).read_text()
+        trial_text = (entry_dir / (trial + '.conf')).read_text()
+        if any(flag in normal_text for flag in ['gpu_unlock.targets=', 'optimize_dma_test=1', ',nvidia_drm']):
+            raise RuntimeError('Normal entry still contains an experimental flag or DRM blacklist')
+        for flag in ['optimize_dma_test=1', 'systemd.unit=graphical.target', 'oops=panic', 'panic=30', 'nmi_watchdog=panic,1']:
+            if flag not in trial_text:
+                raise RuntimeError('Trial missing ' + flag)
+        for name in [normal, trial]:
+            for line in (entry_dir / (name + '.conf')).read_text().splitlines():
+                if line.startswith(('linux ', 'initrd ')):
+                    image = Path('/boot') / line.split()[1].lstrip('/')
+                    if not image.is_file() or image.stat().st_size < 1024:
+                        raise RuntimeError(f'Missing boot image: {image}')
+        return env
+    check('stock-default-and-one-shot-trial', selected_entries)
+    check('pinned-artifacts', lambda: boot['check_files'](manifest) or f'{len(manifest["sha256"])} exact hashes verified')
+    check('driver-preflight', lambda: output('/usr/local/libexec/optimize-drivers-prepare-test', '--check'))
+    check('watchdog-capabilities-only', lambda: output('/usr/local/libexec/optimize-drivers-boot-watchdog', '--check'))
+    def fallback():
+        kernel = '7.2.9-200.fc44.x86_64'
+        for name in ['vmlinuz-' + kernel, 'initramfs-' + kernel + '.img']:
+            if not (Path('/boot') / name).is_file():
+                raise RuntimeError('Missing fallback image ' + name)
+        versions = {name: output('modinfo', '-k', kernel, '-F', 'version', name)
+                    for name in ['nvidia', 'nvidia_modeset', 'nvidia_drm', 'nvidia_uvm']}
+        current = output('modinfo', '-F', 'version', 'nvidia')
+        if set(versions.values()) != {current}:
+            raise RuntimeError(f'Fallback modules do not match current userspace: {versions}')
+        entry = Path('/boot/loader/entries') / (Path('/etc/machine-id').read_text().strip() + '-' + kernel + '.conf')
+        if 'gpu_unlock.targets=' in entry.read_text() or 'optimize_dma_test=' in entry.read_text():
+            raise RuntimeError('Fallback has experimental parameters')
+        return {'kernel': kernel, 'module_versions': versions}
+    check('older-stock-kernel-fallback', fallback)
+    for unit in ['optimize-drivers-prepare-test.service', 'optimize-drivers-desktop-guard.timer', 'optimize-drivers-collect-boot.service']:
+        check('enabled-' + unit, lambda unit=unit: output('systemctl', 'is-enabled', unit))
+    check('unit-validation', lambda: output('systemd-analyze', 'verify',
+          '/etc/systemd/system/optimize-drivers-prepare-test.service',
+          '/etc/systemd/system/optimize-drivers-desktop-guard.service',
+          '/etc/systemd/system/optimize-drivers-collect-boot.service'))
+    def persistent_journal():
+        token = 'reboot-readiness-' + uuid.uuid4().hex
+        output('logger', '-t', 'optimize-drivers', token)
+        output('journalctl', '--sync')
+        data = output('journalctl', '--directory=/var/log/journal', '-t', 'optimize-drivers', '-n', '5', '--no-pager')
+        if token not in data:
+            raise RuntimeError('Test record could not be read from disk journal')
+        return 'New marker synced and read directly from /var/log/journal'
+    check('persistent-journal-readback', persistent_journal)
+    record['status'] = 'prepared-awaiting-clean-boot' if all(c['status'] == 'passed' for c in record['checks']) else 'blocked'
+    boot['save'](out / 'result.json', record)
+    for item in record['checks']:
+        print(item['status'].upper(), item['name'], item.get('error', ''))
+    print(record['status'], out / 'result.json')
+    return 0 if record['status'] != 'blocked' else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

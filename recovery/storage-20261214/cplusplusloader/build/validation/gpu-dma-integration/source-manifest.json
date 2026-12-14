@@ -1,0 +1,1371 @@
+{
+  "created_utc": "2026-12-13T23:51:32.079491+00:00",
+  "entries": [
+    {
+      "bytes": 13346,
+      "copy": "reference/optimize-drivers/scripts/arm-test-boot",
+      "sha256": "824f7b3f54f0f7d3a0eac62c48bdffe972cabbb256f495ba4b01062048840f0b",
+      "source": "/optimize-drivers/scripts/arm-test-boot"
+    },
+    {
+      "bytes": 17069,
+      "copy": "reference/optimize-drivers/scripts/boot-test",
+      "sha256": "059b5739d6ff416de50588e16126fbce19b6d77cfc6ef84988d86d2fb5ae6ae6",
+      "source": "/optimize-drivers/scripts/boot-test"
+    },
+    {
+      "bytes": 3101,
+      "copy": "reference/optimize-drivers/scripts/boot-watchdog",
+      "sha256": "ad45998a0ebee9d6c7e2ee2e0ccdcf775e2c65f350b1b57f540377659c78b6b3",
+      "source": "/optimize-drivers/scripts/boot-watchdog"
+    },
+    {
+      "bytes": 729,
+      "copy": "reference/optimize-drivers/scripts/build-capture-harness",
+      "sha256": "e0f1b229b5f7c6d7cba1d4e8aae5f46ae909052c572304b2c7800b0a592a39cd",
+      "source": "/optimize-drivers/scripts/build-capture-harness"
+    },
+    {
+      "bytes": 2725,
+      "copy": "reference/optimize-drivers/scripts/build-communication",
+      "sha256": "cf66382dcff06302b6a60827e561b28d1784ec5cb7c86da0207f436cfe693aee",
+      "source": "/optimize-drivers/scripts/build-communication"
+    },
+    {
+      "bytes": 3220,
+      "copy": "reference/optimize-drivers/scripts/build-copy-engine-publication-probe",
+      "sha256": "90f08eb69ad6bf85defc7d7ee945edec18c397ef0e1fdf4f1de7d1a234a881ce",
+      "source": "/optimize-drivers/scripts/build-copy-engine-publication-probe"
+    },
+    {
+      "bytes": 3201,
+      "copy": "reference/optimize-drivers/scripts/build-direct-publication-probe",
+      "sha256": "c6639687b2ce12848b807a37a92a9b526af695f3093345eb49a4af0ceb742851",
+      "source": "/optimize-drivers/scripts/build-direct-publication-probe"
+    },
+    {
+      "bytes": 4662,
+      "copy": "reference/optimize-drivers/scripts/build-drm",
+      "sha256": "47a7ac57a4c73e7c29832d9358d788e332c9ef9dc71617316264388a3a2ff5aa",
+      "source": "/optimize-drivers/scripts/build-drm"
+    },
+    {
+      "bytes": 2556,
+      "copy": "reference/optimize-drivers/scripts/build-storage-harness",
+      "sha256": "2d78d912df61e7800ec6e8166361c78714e8679dcc7b1a489e4a9fa8a712d3c8",
+      "source": "/optimize-drivers/scripts/build-storage-harness"
+    },
+    {
+      "bytes": 1834,
+      "copy": "reference/optimize-drivers/scripts/build-vb2-guard",
+      "sha256": "1c47a733abca7dfd34fdaaeddab5f6a4351e915ea57541ac868c0b97bccf3e58",
+      "source": "/optimize-drivers/scripts/build-vb2-guard"
+    },
+    {
+      "bytes": 1790,
+      "copy": "reference/optimize-drivers/scripts/build-write-nccl",
+      "sha256": "f85b7486526ee7a602d6d30c37167cb52068dc094e8a7086e0e436a55e2790c2",
+      "source": "/optimize-drivers/scripts/build-write-nccl"
+    },
+    {
+      "bytes": 7120,
+      "copy": "reference/optimize-drivers/scripts/campaign-next",
+      "sha256": "0f1503180e9e1cf4801f187b9329d9aa3f37cb27bdf5e254f778710b8b89b96c",
+      "source": "/optimize-drivers/scripts/campaign-next"
+    },
+    {
+      "bytes": 6070,
+      "copy": "reference/optimize-drivers/scripts/check-reboot",
+      "sha256": "4b9b135c44e108c278d081fb196a66476a341a599be376117b351156cf53e75f",
+      "source": "/optimize-drivers/scripts/check-reboot"
+    },
+    {
+      "bytes": 2860,
+      "copy": "reference/optimize-drivers/scripts/check-recovery-ordering",
+      "sha256": "9b9704526a9cc59cbe06013003da259ef644a4b605ecd4ad1ab9b18d668e43b0",
+      "source": "/optimize-drivers/scripts/check-recovery-ordering"
+    },
+    {
+      "bytes": 2074,
+      "copy": "reference/optimize-drivers/scripts/check-syntax",
+      "sha256": "a7fb3db7601ab16b9a8aec66bc52499e7e609a21c17ebd9de2a582f8f7f3d844",
+      "source": "/optimize-drivers/scripts/check-syntax"
+    },
+    {
+      "bytes": 288,
+      "copy": "reference/optimize-drivers/scripts/clean-kernel",
+      "sha256": "206cf579a8b30878caadc500b42408a50b093756e6e06dae4648ad6fd484d649",
+      "source": "/optimize-drivers/scripts/clean-kernel"
+    },
+    {
+      "bytes": 2451,
+      "copy": "reference/optimize-drivers/scripts/collect-boot-evidence",
+      "sha256": "91da3488ca1f539a906bf8e6f023be9161854738041f194dd7dadf36b74933e7",
+      "source": "/optimize-drivers/scripts/collect-boot-evidence"
+    },
+    {
+      "bytes": 3440,
+      "copy": "reference/optimize-drivers/scripts/desktop-guard",
+      "sha256": "9be347cf66df9b73a1014b8ec48b2b3012a03d481e80188ac721f5eb27a553b3",
+      "source": "/optimize-drivers/scripts/desktop-guard"
+    },
+    {
+      "bytes": 13605,
+      "copy": "reference/optimize-drivers/scripts/firmware-settings",
+      "sha256": "69eb29bdbf7582268798b1c15eed8b8a0e3fb4c1c3c8055535a54d66767e93b2",
+      "source": "/optimize-drivers/scripts/firmware-settings"
+    },
+    {
+      "bytes": 9120,
+      "copy": "reference/optimize-drivers/scripts/inspect-firmware-settings",
+      "sha256": "a32838149ff18b5187576f3df56a17dd0c58584278fe5f4175f58a9362200dd3",
+      "source": "/optimize-drivers/scripts/inspect-firmware-settings"
+    },
+    {
+      "bytes": 2212,
+      "copy": "reference/optimize-drivers/scripts/inspect-iommu",
+      "sha256": "2b514ad786b07a245b1f8eeb597c1e297231d01fb5522b8d184b6ea5c8f63144",
+      "source": "/optimize-drivers/scripts/inspect-iommu"
+    },
+    {
+      "bytes": 2752,
+      "copy": "reference/optimize-drivers/scripts/install-recovery",
+      "sha256": "744f8ca355d03840a6659501e1a0eba0794ae06da80a4427453ceca859828c6d",
+      "source": "/optimize-drivers/scripts/install-recovery"
+    },
+    {
+      "bytes": 1866,
+      "copy": "reference/optimize-drivers/scripts/log-command",
+      "sha256": "51dad8d379239bda8db526f570df947cfdc9e64c7d40a7df9ad1598971d2c36b",
+      "source": "/optimize-drivers/scripts/log-command"
+    },
+    {
+      "bytes": 411,
+      "copy": "reference/optimize-drivers/scripts/open-review-terminal",
+      "sha256": "1ac53f8a6b4312bec066ae6f0d90c5df6accb5904e5b3d8ea05425fe7bdffb4a",
+      "source": "/optimize-drivers/scripts/open-review-terminal"
+    },
+    {
+      "bytes": 2612,
+      "copy": "reference/optimize-drivers/scripts/prepare-boot-drivers",
+      "sha256": "610c1b133c473913dc3c5b088921f78358484ba3d169f719e34aed409d96d96c",
+      "source": "/optimize-drivers/scripts/prepare-boot-drivers"
+    },
+    {
+      "bytes": 3319,
+      "copy": "reference/optimize-drivers/scripts/prepare-test-boot",
+      "sha256": "d507ff87799e88bc6b44c63df7521c1aaf11906e50a9b2ef7924719909f61490",
+      "source": "/optimize-drivers/scripts/prepare-test-boot"
+    },
+    {
+      "bytes": 3097,
+      "copy": "reference/optimize-drivers/scripts/probe-btrfs-io",
+      "sha256": "e8a4ea8470e89f524e8d78ff2e5cec093497fe2723057a8eb9265d100a5a3953",
+      "source": "/optimize-drivers/scripts/probe-btrfs-io"
+    },
+    {
+      "bytes": 11964,
+      "copy": "reference/optimize-drivers/scripts/qualify-communication",
+      "sha256": "9bab654babeef03b1be169266b992d3f29b8f4ce43254781b1c574bbdc1011c5",
+      "source": "/optimize-drivers/scripts/qualify-communication"
+    },
+    {
+      "bytes": 13479,
+      "copy": "reference/optimize-drivers/scripts/qualify-write-communication",
+      "sha256": "0c863d8a6af1b75b803e01a9a1a0d3724ca04fce7cf4f3a435bec7065bb4d22f",
+      "source": "/optimize-drivers/scripts/qualify-write-communication"
+    },
+    {
+      "bytes": 543,
+      "copy": "reference/optimize-drivers/scripts/restore-normal-boot",
+      "sha256": "72f693fe7e1587de4b675250e886832add0f2a2723355167c8d5e7cb4867c2f1",
+      "source": "/optimize-drivers/scripts/restore-normal-boot"
+    },
+    {
+      "bytes": 3591,
+      "copy": "reference/optimize-drivers/scripts/resume-review",
+      "sha256": "7f4346c5851b7e2d7918a1e22d538dfad6ff51e69d6a975ce15d7ccbdd6c6766",
+      "source": "/optimize-drivers/scripts/resume-review"
+    },
+    {
+      "bytes": 1301,
+      "copy": "reference/optimize-drivers/scripts/review-launch-check",
+      "sha256": "e31d9b432d06769e5b642e00222322ca5218a8f1808fb3da8a9f58f48427f1d0",
+      "source": "/optimize-drivers/scripts/review-launch-check"
+    },
+    {
+      "bytes": 985,
+      "copy": "reference/optimize-drivers/scripts/review-terminal",
+      "sha256": "fa8ebd47d5d284e8ede4a47a0d76936cb4e9f04001ec44e0086b8bbe6884bc90",
+      "source": "/optimize-drivers/scripts/review-terminal"
+    },
+    {
+      "bytes": 5416,
+      "copy": "reference/optimize-drivers/scripts/run-capture-test",
+      "sha256": "419af6fdea9c115cdf5b1f9cbc7116396edd7e6d6051c51cc4630741c4f38ce5",
+      "source": "/optimize-drivers/scripts/run-capture-test"
+    },
+    {
+      "bytes": 4601,
+      "copy": "reference/optimize-drivers/scripts/run-dma-test",
+      "sha256": "e948134446ed04ad6e0ff3d27e0d1404e61d2e8e95cd919de350563f8a9d0e72",
+      "source": "/optimize-drivers/scripts/run-dma-test"
+    },
+    {
+      "bytes": 12112,
+      "copy": "reference/optimize-drivers/scripts/run-publication-probe",
+      "sha256": "edcf06a858d5013e47023bca5aaf9ded6d8c59eff4a7f14b48ae19fcfedf0a51",
+      "source": "/optimize-drivers/scripts/run-publication-probe"
+    },
+    {
+      "bytes": 6841,
+      "copy": "reference/optimize-drivers/scripts/run-storage-test",
+      "sha256": "d5deebacec6416c836bc053c40bcf7dd6f6cb4705c245732df876c8813f1b200",
+      "source": "/optimize-drivers/scripts/run-storage-test"
+    },
+    {
+      "bytes": 6940,
+      "copy": "reference/optimize-drivers/scripts/run-write-communication",
+      "sha256": "7dfed8ec9055d3a0b90cd7b92a3967cd032d2a3e5fdd0384ad1b5ef02986c760",
+      "source": "/optimize-drivers/scripts/run-write-communication"
+    },
+    {
+      "bytes": 4540,
+      "copy": "reference/optimize-drivers/scripts/stage-write-communication",
+      "sha256": "ef5ce47b492e140b25c289c8cdb9708bd5907df97f7fb390ebf9ddc433646e7f",
+      "source": "/optimize-drivers/scripts/stage-write-communication"
+    },
+    {
+      "bytes": 148,
+      "copy": "reference/optimize-drivers/systemd/boot-test-timeouts.conf",
+      "sha256": "3bcf52db17662ce400212c018b351119b8da4386c979d97946a72e9b8030a95b",
+      "source": "/optimize-drivers/systemd/boot-test-timeouts.conf"
+    },
+    {
+      "bytes": 428,
+      "copy": "reference/optimize-drivers/systemd/optimize-drivers-collect-boot.service",
+      "sha256": "a5e8c97334a19db235c0fec98e3b55925f458938fe36e08a34fd757f8a8d4a67",
+      "source": "/optimize-drivers/systemd/optimize-drivers-collect-boot.service"
+    },
+    {
+      "bytes": 424,
+      "copy": "reference/optimize-drivers/systemd/optimize-drivers-desktop-guard.service",
+      "sha256": "96c297fdbda509ab614c1f7a4e24e4b5e974a2d34aded4441e781c0896e9fed2",
+      "source": "/optimize-drivers/systemd/optimize-drivers-desktop-guard.service"
+    },
+    {
+      "bytes": 241,
+      "copy": "reference/optimize-drivers/systemd/optimize-drivers-desktop-guard.timer",
+      "sha256": "f57c58165e58e7c2b3011950d79599e684473287cad861eae01a7418b05dfd61",
+      "source": "/optimize-drivers/systemd/optimize-drivers-desktop-guard.timer"
+    },
+    {
+      "bytes": 838,
+      "copy": "reference/optimize-drivers/systemd/optimize-drivers-prepare-test.service",
+      "sha256": "385a542789aeebc44bdd3889f89211e37dfdf8eca3d1a850699df29990c0353f",
+      "source": "/optimize-drivers/systemd/optimize-drivers-prepare-test.service"
+    },
+    {
+      "bytes": 292,
+      "copy": "reference/optimize-drivers/systemd/optimize-drivers-update.service",
+      "sha256": "a4fc5bfb4d1f3a49146413b3d00b408c15997467a6b2f9013fce80256ccb259e",
+      "source": "/optimize-drivers/systemd/optimize-drivers-update.service"
+    },
+    {
+      "bytes": 165,
+      "copy": "reference/optimize-drivers/systemd/optimize-drivers-update.timer",
+      "sha256": "28e06b0261d3a9e2a39ccb75c3274df75dafa203e725d198222ef082e892d7e7",
+      "source": "/optimize-drivers/systemd/optimize-drivers-update.timer"
+    },
+    {
+      "bytes": 105,
+      "copy": "reference/optimize-drivers/systemd/persistent-journal.conf",
+      "sha256": "463f4492cd7fb9621a50868edd60738bc459b6b31f02fdb475c710cd3637418a",
+      "source": "/optimize-drivers/systemd/persistent-journal.conf"
+    },
+    {
+      "bytes": 230,
+      "copy": "reference/optimize-drivers/systemd/update-clean-kernel.conf",
+      "sha256": "06ef6902c6a08d770f560288252617e795383123989153f91f183695ed35c666",
+      "source": "/optimize-drivers/systemd/update-clean-kernel.conf"
+    },
+    {
+      "bytes": 131,
+      "copy": "reference/optimize-drivers/systemd/update-skip-diagnostic.conf",
+      "sha256": "82498ba079bb99b69d83116afb1f3c9d440b7b2853cbc9278cf0b404fc4ac5d3",
+      "source": "/optimize-drivers/systemd/update-skip-diagnostic.conf"
+    },
+    {
+      "bytes": 20,
+      "copy": "reference/optimize-drivers/harness/Makefile",
+      "sha256": "752f2b2cc88feaff353c0922db18a3032c6259a77c559d90b59d9cad63a6d851",
+      "source": "/optimize-drivers/harness/Makefile"
+    },
+    {
+      "bytes": 919,
+      "copy": "reference/optimize-drivers/harness/io_uring_dmabuf_abi.h",
+      "sha256": "872a18044aeef0e213d21085f4f589d1ac96685387238787011471b57a63f147",
+      "source": "/optimize-drivers/harness/io_uring_dmabuf_abi.h"
+    },
+    {
+      "bytes": 6862,
+      "copy": "reference/optimize-drivers/harness/nvme_vram.c",
+      "sha256": "f669fdaf4b4644c6ae94d8c820f277bcc40955e09db89dc7415a33cbe30137cf",
+      "source": "/optimize-drivers/harness/nvme_vram.c"
+    },
+    {
+      "bytes": 609,
+      "copy": "reference/optimize-drivers/harness/nvme_vram_uapi.h",
+      "sha256": "40395953a92eb3acd54b00d02c1c47f620e3b139e52e66de3f35f5cf2bd7eecc",
+      "source": "/optimize-drivers/harness/nvme_vram_uapi.h"
+    },
+    {
+      "bytes": 10033,
+      "copy": "reference/optimize-drivers/harness/usb_vram.c",
+      "sha256": "f859d6fcc9d44613462da1bfcae9f22f20909b9876e95965e566ed071e22bccd",
+      "source": "/optimize-drivers/harness/usb_vram.c"
+    },
+    {
+      "bytes": 463,
+      "copy": "reference/optimize-drivers/harness/usb_vram_uapi.h",
+      "sha256": "763f39884bba752f786a4533a6e9ba5012f205a177f51deb06ac8dac16c40415",
+      "source": "/optimize-drivers/harness/usb_vram_uapi.h"
+    },
+    {
+      "bytes": 2917,
+      "copy": "reference/optimize-drivers/probes/capture_dmabuf.cpp",
+      "sha256": "dd849d94b3ccad2440c7c10baedbd382623528ee50286ffe2de6629871102210",
+      "source": "/optimize-drivers/probes/capture_dmabuf.cpp"
+    },
+    {
+      "bytes": 39729,
+      "copy": "reference/optimize-drivers/probes/copy_engine_publication.cu",
+      "sha256": "482f2efe1fe98a66b008475068b372273550b27b7d2282b0beb100636f81204e",
+      "source": "/optimize-drivers/probes/copy_engine_publication.cu"
+    },
+    {
+      "bytes": 24660,
+      "copy": "reference/optimize-drivers/probes/copy_engine_publication_vulkan.h",
+      "sha256": "24dc31825ced875b31c219bdf352adb13e5f1c01aad1920a0649209e2f92fe7f",
+      "source": "/optimize-drivers/probes/copy_engine_publication_vulkan.h"
+    },
+    {
+      "bytes": 15219,
+      "copy": "reference/optimize-drivers/probes/direct_publication_vulkan.h",
+      "sha256": "0c7aba885ac524acbde088d96fdd286888c1815425d249b88d4995d5d8d019a5",
+      "source": "/optimize-drivers/probes/direct_publication_vulkan.h"
+    },
+    {
+      "bytes": 37496,
+      "copy": "reference/optimize-drivers/probes/direct_write_publication.cu",
+      "sha256": "72f36bc4b9a6c966d1f66cd5a89e524680fd506d36aaf916e4752f2a17d7d96f",
+      "source": "/optimize-drivers/probes/direct_write_publication.cu"
+    },
+    {
+      "bytes": 5305,
+      "copy": "reference/optimize-drivers/probes/foreign_vram.h",
+      "sha256": "04a9e847c5eb9a4d4469ea2b930023226133941239c8b8ece00ffa5be79fd630",
+      "source": "/optimize-drivers/probes/foreign_vram.h"
+    },
+    {
+      "bytes": 7791,
+      "copy": "reference/optimize-drivers/probes/gpu_paths.cpp",
+      "sha256": "86799b17421e2c0d47fcbc4fa8476b4b33491bd434bee4b7a41c158a01d021b4",
+      "source": "/optimize-drivers/probes/gpu_paths.cpp"
+    },
+    {
+      "bytes": 17453,
+      "copy": "reference/optimize-drivers/probes/nvme_vram_read.cpp",
+      "sha256": "c93a51e79f4c53a785be0fe1a2821030493e2ad684d144b2ae11da3509254e2b",
+      "source": "/optimize-drivers/probes/nvme_vram_read.cpp"
+    },
+    {
+      "bytes": 1109,
+      "copy": "reference/optimize-drivers/probes/torch_smoke.py",
+      "sha256": "544b1d86130a465cb54ddc8266d377b0dfba2032f8d4b84b38f5ba91bd0339bc",
+      "source": "/optimize-drivers/probes/torch_smoke.py"
+    },
+    {
+      "bytes": 5503,
+      "copy": "reference/optimize-drivers/probes/usb_vram_receive.cpp",
+      "sha256": "1418a185318a0da32845e95dc131c0fe9a5d5a3971abdcc5c4a29e6aeeb5bdef",
+      "source": "/optimize-drivers/probes/usb_vram_receive.cpp"
+    },
+    {
+      "bytes": 10495,
+      "copy": "reference/optimize-drivers/tests/test_boot_test.py",
+      "sha256": "d879f0587a8b258d6c82049bb81af5ab1f859161ecee2c429666c11ecb0cfbca",
+      "source": "/optimize-drivers/tests/test_boot_test.py"
+    },
+    {
+      "bytes": 6405,
+      "copy": "reference/optimize-drivers/tests/test_campaign.py",
+      "sha256": "3a2f3f809003a1e432470d15f5abc3efc59e830e1be4ba14d3be1964d40315d1",
+      "source": "/optimize-drivers/tests/test_campaign.py"
+    },
+    {
+      "bytes": 2320,
+      "copy": "reference/optimize-drivers/tests/test_communication_evidence.py",
+      "sha256": "5a0eb9652a3064610dbbfb45377be0516c86c84c777a475d3a3e4ac587b03453",
+      "source": "/optimize-drivers/tests/test_communication_evidence.py"
+    },
+    {
+      "bytes": 2151,
+      "copy": "reference/optimize-drivers/tests/test_desktop_recovery.py",
+      "sha256": "9c48f4a9c05ba6aab04dce982175ee9d5a857ca19acef571863f9254f952192c",
+      "source": "/optimize-drivers/tests/test_desktop_recovery.py"
+    },
+    {
+      "bytes": 6379,
+      "copy": "reference/optimize-drivers/tests/test_firmware_settings.py",
+      "sha256": "e4d216f8a5ec28332cc34e00e3092073f5746b268022ee2c0cc78e3e35bef915",
+      "source": "/optimize-drivers/tests/test_firmware_settings.py"
+    },
+    {
+      "bytes": 1226,
+      "copy": "reference/optimize-drivers/tests/test_iommu.py",
+      "sha256": "2fa1e259da80be0c624de7185f6a040fd226fab9e89d8f03c473e35ddac06b6e",
+      "source": "/optimize-drivers/tests/test_iommu.py"
+    },
+    {
+      "bytes": 6616,
+      "copy": "reference/optimize-drivers/tests/test_publication_evidence.py",
+      "sha256": "78008e3888f4e0622f8c5b9131d789e8931b64f72138ab9e33be1a68d92c4dec",
+      "source": "/optimize-drivers/tests/test_publication_evidence.py"
+    },
+    {
+      "bytes": 1361,
+      "copy": "reference/optimize-drivers/tests/test_storage_evidence.py",
+      "sha256": "52e0074b5c6c3d9e8f1cd926f2d9d8d2aff589f885792e77d3d53b7a828b4cdb",
+      "source": "/optimize-drivers/tests/test_storage_evidence.py"
+    },
+    {
+      "bytes": 1597,
+      "copy": "reference/optimize-drivers/tests/test_write_communication_evidence.py",
+      "sha256": "4fec48d758bd824b7299be5686ace8ed3086318fee59ea04e92251883d0bb649",
+      "source": "/optimize-drivers/tests/test_write_communication_evidence.py"
+    },
+    {
+      "bytes": 7409,
+      "copy": "reference/optimize-drivers/docs/boot-test.md",
+      "sha256": "6b6a3b9f417ae29255db9bec071046c06ae3bf2c07ede2077618c2301a7979ef",
+      "source": "/optimize-drivers/docs/boot-test.md"
+    },
+    {
+      "bytes": 6852,
+      "copy": "reference/optimize-drivers/docs/btrfs.md",
+      "sha256": "712028298c9b555a42eba063e06a7236dc58026c23f23d1cc107dea676fc37ce",
+      "source": "/optimize-drivers/docs/btrfs.md"
+    },
+    {
+      "bytes": 5846,
+      "copy": "reference/optimize-drivers/docs/communication-review.md",
+      "sha256": "104b51a5498caefa988894d3e90f8575bb961283053b7129e2c609ba37b8b105",
+      "source": "/optimize-drivers/docs/communication-review.md"
+    },
+    {
+      "bytes": 8094,
+      "copy": "reference/optimize-drivers/docs/copy-engine-publication-review.md",
+      "sha256": "6f3213f1c7c2d33a702ddad682ef227d700c51bc9609e8c3cb8e2fbb9943c793",
+      "source": "/optimize-drivers/docs/copy-engine-publication-review.md"
+    },
+    {
+      "bytes": 5582,
+      "copy": "reference/optimize-drivers/docs/desktop-resume.md",
+      "sha256": "db6f7bbc84c581c5f2fc4247d098d41b0ce4373eef3c48e5fde84353e8adf5df",
+      "source": "/optimize-drivers/docs/desktop-resume.md"
+    },
+    {
+      "bytes": 20266,
+      "copy": "reference/optimize-drivers/docs/firmware-p2p-investigation.md",
+      "sha256": "21a2822eed062497547bf3365f34cab86656f9b3ef532fb95a2f320d926a14fa",
+      "source": "/optimize-drivers/docs/firmware-p2p-investigation.md"
+    },
+    {
+      "bytes": 29834,
+      "copy": "reference/optimize-drivers/docs/firmware.md",
+      "sha256": "7b1842f41564e1125e327f270dc08d315b16ffdb595da003b27f1372fde4f109",
+      "source": "/optimize-drivers/docs/firmware.md"
+    },
+    {
+      "bytes": 5174,
+      "copy": "reference/optimize-drivers/docs/native-write-campaign.md",
+      "sha256": "828c64a8530f08fa77494447952624942265c13950fc2a4b93a6753b44d0c392",
+      "source": "/optimize-drivers/docs/native-write-campaign.md"
+    },
+    {
+      "bytes": 10713,
+      "copy": "reference/optimize-drivers/docs/p2p-readback-review.md",
+      "sha256": "94be2a39724cceed9301066da57f17150a92b4eb5bb20c96d5dcdad9209d5874",
+      "source": "/optimize-drivers/docs/p2p-readback-review.md"
+    },
+    {
+      "bytes": 16891,
+      "copy": "reference/optimize-drivers/docs/recovery-review.md",
+      "sha256": "ec51d5a75f7fee5414e85a1de14c10e2dec1382aaebaf29e840ca1e716a1e431",
+      "source": "/optimize-drivers/docs/recovery-review.md"
+    },
+    {
+      "bytes": 7300,
+      "copy": "reference/optimize-drivers/docs/storage.md",
+      "sha256": "4fc89cfadc8bfbf0da9ae59c5691d4a55692b1f6165b6fcf491b73dd7eeac429",
+      "source": "/optimize-drivers/docs/storage.md"
+    },
+    {
+      "bytes": 23169,
+      "copy": "reference/optimize-drivers/docs/write-only-transport-review.md",
+      "sha256": "942508332e0d256e0253094b1cb41d3e67c28a322a3c6605a34ad42f33131002",
+      "source": "/optimize-drivers/docs/write-only-transport-review.md"
+    },
+    {
+      "bytes": 1095,
+      "copy": "reference/optimize-drivers/sources.lock.json",
+      "sha256": "13b15f3badc57b181d0e77ab3d2ac5ce22f6c9a5153f159be42cf009abe382c8",
+      "source": "/optimize-drivers/sources.lock.json"
+    },
+    {
+      "bytes": 13491,
+      "copy": "reference/optimize-drivers/gpu-stack",
+      "sha256": "76c15c55ce81e828d6bef8c8bae5aca940bdd9fdefdaa4cc7a53de7926fb72c8",
+      "source": "/optimize-drivers/gpu-stack"
+    },
+    {
+      "bytes": 6356,
+      "copy": "reference/optimize-drivers/ml-platform",
+      "sha256": "ca93b8180a63cbaa02943c090e963ea2a8f76818f7ef8e758faac2b50c03e25a",
+      "source": "/optimize-drivers/ml-platform"
+    },
+    {
+      "bytes": 14782,
+      "copy": "reference/optimize-drivers/PLATFORM.md",
+      "sha256": "2cccf30597a51b27ef9fcd913ce34f3555579b73f136bc0ff2d24d2ad262356e",
+      "source": "/optimize-drivers/PLATFORM.md"
+    },
+    {
+      "bytes": 15729,
+      "copy": "reference/optimize-drivers/README.md",
+      "sha256": "a7660bfc33d2f237a122e6d39330a163f8d673f83130325a1fc1c9cb710e6a12",
+      "source": "/optimize-drivers/README.md"
+    },
+    {
+      "bytes": 3982,
+      "copy": "reference/optimize-drivers/state/mmltk-payload-candidate.json",
+      "sha256": "49bbf67dca9a6ec08b537f1a8394905ffe62febf424b0d91245e7c9c5274dbb9",
+      "source": "/optimize-drivers/state/mmltk-payload-candidate.json"
+    },
+    {
+      "bytes": 67773,
+      "copy": "reference/optimize-drivers/state/direct-native-patch/native.patch",
+      "sha256": "da80e678fc1d8936de495404e8af61770cb64ca54287c21177559f82764861c4",
+      "source": "/optimize-drivers/state/direct-native-patch/native.patch"
+    },
+    {
+      "bytes": 100631,
+      "copy": "reference/optimize-drivers/state/ce-native-patch/native-ce.patch",
+      "sha256": "db24def5fdbd8900e094cd0563909e8864fd94b1ff481940c37e911824a0bc1b",
+      "source": "/optimize-drivers/state/ce-native-patch/native-ce.patch"
+    },
+    {
+      "bytes": 7945,
+      "copy": "reference/optimize-drivers/sources/vramshare/scripts/boot/peer-vidmem-dmabuf-615.diff",
+      "sha256": "256558d2172d793272bf11b2f799105b1ff7ffe29aa8bb765c1c49e487b84114",
+      "source": "/optimize-drivers/sources/vramshare/scripts/boot/peer-vidmem-dmabuf-615.diff"
+    },
+    {
+      "bytes": 238571,
+      "copy": "reference/native-nccl-provenance/inputs.sha256",
+      "sha256": "88f75487cd21ac6aa05cde65be16a635bc371d93d8f94b4f32f05a1f82448804",
+      "source": "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/inputs.sha256"
+    },
+    {
+      "bytes": 606,
+      "copy": "reference/native-nccl-provenance/artifacts.sha256",
+      "sha256": "247e7795f0d8d4b89bcedf3041e303d1821d16cfaf1922906e1d2f71b0aa1f0a",
+      "source": "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/artifacts.sha256"
+    },
+    {
+      "bytes": 53175,
+      "copy": "reference/native-nccl-provenance/source.patch",
+      "sha256": "95015c787af17b64e0e4defde8db8cada65912f20a05d88ad52f96674db7b3e7",
+      "source": "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/source.patch"
+    },
+    {
+      "bytes": 232,
+      "copy": "reference/native-nccl-provenance/source-status.txt",
+      "sha256": "c43996be722f898aee1ac9f152784c5ff6790c99e67b38748ada42ae7aaa84df",
+      "source": "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/source-status.txt"
+    },
+    {
+      "bytes": 456,
+      "copy": "reference/native-nccl-provenance/build-command.txt",
+      "sha256": "8a845d528264d729f87644c552ca8390390a4772cbda901611bcdbff8e0c07d9",
+      "source": "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/build-command.txt"
+    },
+    {
+      "bytes": 1594,
+      "copy": "reference/native-nccl-provenance/build.log",
+      "sha256": "f0a1537c3378bde02ec321ce5ad97d3112b233f67a0a517248489278820510df",
+      "source": "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/build.log"
+    },
+    {
+      "bytes": 13479,
+      "copy": "reference/native-nccl-provenance/qualify-write-communication",
+      "sha256": "0c863d8a6af1b75b803e01a9a1a0d3724ca04fce7cf4f3a435bec7065bb4d22f",
+      "source": "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/qualify-write-communication"
+    },
+    {
+      "bytes": 6940,
+      "copy": "reference/native-nccl-provenance/run-write-communication",
+      "sha256": "7dfed8ec9055d3a0b90cd7b92a3967cd032d2a3e5fdd0384ad1b5ef02986c760",
+      "source": "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/run-write-communication"
+    },
+    {
+      "bytes": 12112,
+      "copy": "reference/native-nccl-provenance/run-publication-probe",
+      "sha256": "edcf06a858d5013e47023bca5aaf9ded6d8c59eff4a7f14b48ae19fcfedf0a51",
+      "source": "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/run-publication-probe"
+    },
+    {
+      "bytes": 4540,
+      "copy": "reference/native-nccl-provenance/stage-write-communication",
+      "sha256": "ef5ce47b492e140b25c289c8cdb9708bd5907df97f7fb390ebf9ddc433646e7f",
+      "source": "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/stage-write-communication"
+    },
+    {
+      "bytes": 1790,
+      "copy": "reference/native-nccl-provenance/build-write-nccl",
+      "sha256": "f85b7486526ee7a602d6d30c37167cb52068dc094e8a7086e0e436a55e2790c2",
+      "source": "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/build-write-nccl"
+    },
+    {
+      "bytes": 4873422,
+      "copy": "reference/native-nccl-provenance/source.tar.gz",
+      "sha256": "f6dce025bb917a081e77bdc16d2d6f31d2c0994b849635b8e05890cd7281e59b",
+      "source": "/optimize-drivers/build/native-nccl-write-85b16e6a6ca337bbd173/provenance/source.tar.gz"
+    },
+    {
+      "bytes": 496,
+      "copy": "reference/linux-dmabuf-excerpts/COPYING",
+      "sha256": "fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0",
+      "source": "/optimize-drivers/sources/linux-dmabuf/COPYING"
+    },
+    {
+      "bytes": 4355,
+      "copy": "reference/linux-dmabuf-excerpts/drivers/dma-buf/dma-buf-io.c",
+      "sha256": "0fc827434a2d4b8836a0fc88324e9921b43ad820ae078d1541cbec9d5e27dffd",
+      "source": "/optimize-drivers/sources/linux-dmabuf/drivers/dma-buf/dma-buf-io.c"
+    },
+    {
+      "bytes": 29916,
+      "copy": "reference/linux-dmabuf-excerpts/fs/ext4/file.c",
+      "sha256": "af0e9afbeb7848023fc5d58ba864132e4c7be427d0328f9e0a81b99f4f57b77f",
+      "source": "/optimize-drivers/sources/linux-dmabuf/fs/ext4/file.c"
+    },
+    {
+      "bytes": 60098,
+      "copy": "reference/linux-dmabuf-excerpts/fs/xfs/xfs_file.c",
+      "sha256": "1a00618774daba047e9a0185541352ba6682fdc227ff86ffc461691e49e495b2",
+      "source": "/optimize-drivers/sources/linux-dmabuf/fs/xfs/xfs_file.c"
+    },
+    {
+      "bytes": 31682,
+      "copy": "reference/linux-dmabuf-excerpts/fs/iomap/direct-io.c",
+      "sha256": "357f1c065ccca0c1cb60c8ba54a2bc28354013d5ef5eb5699f94c6f4b2e4218b",
+      "source": "/optimize-drivers/sources/linux-dmabuf/fs/iomap/direct-io.c"
+    },
+    {
+      "bytes": 45912,
+      "copy": "reference/linux-dmabuf-excerpts/io_uring/rsrc.c",
+      "sha256": "c276bd58a19d54bc43d7015eded414e3cdd8fb4c9792827bd7983dd601822b13",
+      "source": "/optimize-drivers/sources/linux-dmabuf/io_uring/rsrc.c"
+    },
+    {
+      "bytes": 28967,
+      "copy": "reference/linux-dmabuf-excerpts/include/uapi/linux/io_uring.h",
+      "sha256": "45010f492e87b6729406ca32a8225cd40f065398d0cfbff0b19c3f0def5d5bbc",
+      "source": "/optimize-drivers/sources/linux-dmabuf/include/uapi/linux/io_uring.h"
+    },
+    {
+      "bytes": 133190,
+      "copy": "reference/linux-dmabuf-excerpts/drivers/nvme/host/pci.c",
+      "sha256": "4f4be9518d9cf5e39bc927962dc80eb5a6694b03556cb7ab55f112643a89a605",
+      "source": "/optimize-drivers/sources/linux-dmabuf/drivers/nvme/host/pci.c"
+    },
+    {
+      "bytes": 192,
+      "copy": "reference/gpu-unlock-2.0.0/Kbuild",
+      "sha256": "13e76b2da1e4cc9565fc7efab0eb8bb8a2013fbfc3b28ea6c8c4340db0bb1a47",
+      "source": "/usr/src/gpu-unlock-2.0.0/Kbuild"
+    },
+    {
+      "bytes": 250,
+      "copy": "reference/gpu-unlock-2.0.0/Makefile",
+      "sha256": "52d7675e5ced84ad17110b82e20afe89937cfb9c17de2cc3049478afe8946415",
+      "source": "/usr/src/gpu-unlock-2.0.0/Makefile"
+    },
+    {
+      "bytes": 418,
+      "copy": "reference/gpu-unlock-2.0.0/device.h",
+      "sha256": "eeb2e2845a667baddfc4f8ae126603f20ec3d7e898a10603b8a69af81d060a44",
+      "source": "/usr/src/gpu-unlock-2.0.0/device.h"
+    },
+    {
+      "bytes": 1133,
+      "copy": "reference/gpu-unlock-2.0.0/diagnostic.h",
+      "sha256": "e76e23d7ad1690f01fe09523936e3fdc017523e43ec644e8b05e6efdda492e27",
+      "source": "/usr/src/gpu-unlock-2.0.0/diagnostic.h"
+    },
+    {
+      "bytes": 489,
+      "copy": "reference/gpu-unlock-2.0.0/dkms.conf",
+      "sha256": "029feadba4edd85c2e1a3d9de1bc98f49c6e9991b1bd67cf2d7823cc827ace16",
+      "source": "/usr/src/gpu-unlock-2.0.0/dkms.conf"
+    },
+    {
+      "bytes": 16034,
+      "copy": "reference/gpu-unlock-2.0.0/falcon.c",
+      "sha256": "39324e8defaa64d5c3e0177ce807f533a83aae5f46f17f5b544488e797751c7e",
+      "source": "/usr/src/gpu-unlock-2.0.0/falcon.c"
+    },
+    {
+      "bytes": 2817,
+      "copy": "reference/gpu-unlock-2.0.0/falcon.h",
+      "sha256": "3d70058236285cbc9d3cacd632d4147ec1fc415f7c097d24088632c819e51fb3",
+      "source": "/usr/src/gpu-unlock-2.0.0/falcon.h"
+    },
+    {
+      "bytes": 8244,
+      "copy": "reference/gpu-unlock-2.0.0/firmware_610.c",
+      "sha256": "90e83ff478ef924dee0bec4c8e809e14cf0fe49f861936e0232c360164c98f41",
+      "source": "/usr/src/gpu-unlock-2.0.0/firmware_610.c"
+    },
+    {
+      "bytes": 2287,
+      "copy": "reference/gpu-unlock-2.0.0/firmware_610.h",
+      "sha256": "310f48db0a372a5ef5c939fcd37725bf730c22c2e8db3014fc08a69caefd25d8",
+      "source": "/usr/src/gpu-unlock-2.0.0/firmware_610.h"
+    },
+    {
+      "bytes": 935,
+      "copy": "reference/gpu-unlock-2.0.0/gfw_eval.c",
+      "sha256": "92c4d21b7fd93e96b3dea374604b4e11aec5db80aa12edda8232a0c88c84f0b1",
+      "source": "/usr/src/gpu-unlock-2.0.0/gfw_eval.c"
+    },
+    {
+      "bytes": 1291,
+      "copy": "reference/gpu-unlock-2.0.0/gfw_eval.h",
+      "sha256": "ca0c375f5d72dfe87d91d77135e7dc63fad42a58840ff3f20d24aa6b4366191a",
+      "source": "/usr/src/gpu-unlock-2.0.0/gfw_eval.h"
+    },
+    {
+      "bytes": 2807,
+      "copy": "reference/gpu-unlock-2.0.0/layout_610.c",
+      "sha256": "bde52cb4c22a16bb345fef9caaa1c6f15c19c674d6985fde98e9d4c518aca375",
+      "source": "/usr/src/gpu-unlock-2.0.0/layout_610.c"
+    },
+    {
+      "bytes": 815,
+      "copy": "reference/gpu-unlock-2.0.0/layout_610.h",
+      "sha256": "afe45505f455f7af90a9d1920b416301bfb7e4ff1778f4f7e10186084618bb5e",
+      "source": "/usr/src/gpu-unlock-2.0.0/layout_610.h"
+    },
+    {
+      "bytes": 6155,
+      "copy": "reference/gpu-unlock-2.0.0/main.c",
+      "sha256": "55b4ba93119f67caff90f0c05c88f79a3e766ea0fc9c5a0a939432224c0f63c8",
+      "source": "/usr/src/gpu-unlock-2.0.0/main.c"
+    },
+    {
+      "bytes": 1969,
+      "copy": "reference/gpu-unlock-2.0.0/payload.c",
+      "sha256": "7afafc3b311ca15dc2322dfff1f21ccb8b25a48374366af004b4cd92d815d742",
+      "source": "/usr/src/gpu-unlock-2.0.0/payload.c"
+    },
+    {
+      "bytes": 2343,
+      "copy": "reference/gpu-unlock-2.0.0/payload.h",
+      "sha256": "e7e9008fa20f50555e25937ee18e5ccab6ebe17b44c24a8f3441ff634d9ef058",
+      "source": "/usr/src/gpu-unlock-2.0.0/payload.h"
+    },
+    {
+      "bytes": 8404,
+      "copy": "reference/gpu-unlock-2.0.0/prep_610.c",
+      "sha256": "62c49cdc3fe0594e74e487dd7a5721277a468f0001f653dd674cfd4ffdfd1bbe",
+      "source": "/usr/src/gpu-unlock-2.0.0/prep_610.c"
+    },
+    {
+      "bytes": 2237,
+      "copy": "reference/gpu-unlock-2.0.0/prep_610.h",
+      "sha256": "2f69f1e9f619983bba94e2aa583f77c40f5c09370cc56be3b4a42d2054f5e6e7",
+      "source": "/usr/src/gpu-unlock-2.0.0/prep_610.h"
+    },
+    {
+      "bytes": 16596,
+      "copy": "reference/gpu-unlock-2.0.0/recipes.c",
+      "sha256": "bf24bdaadb410d3f3fc31920bda60f98321d66155aa88d27aeda292a857f6b8d",
+      "source": "/usr/src/gpu-unlock-2.0.0/recipes.c"
+    },
+    {
+      "bytes": 2898,
+      "copy": "reference/gpu-unlock-2.0.0/recipes.h",
+      "sha256": "1abad67e9b38bafbe4c46dffa157aaafa984db24edd3a867de06676ffb72faef",
+      "source": "/usr/src/gpu-unlock-2.0.0/recipes.h"
+    },
+    {
+      "bytes": 4711,
+      "copy": "reference/gpu-unlock-2.0.0/registers.h",
+      "sha256": "cb6911f77f740651c6cc45d634e0cfa15f7a7c757a9f08eb361ab882fcf323f7",
+      "source": "/usr/src/gpu-unlock-2.0.0/registers.h"
+    },
+    {
+      "bytes": 65418,
+      "copy": "reference/gpu-unlock-2.0.0/unlock_610.c",
+      "sha256": "aaa745a94a4eb20fe42b08d5528a3219b60d701b2a1b8cde342e056ecb9ec57d",
+      "source": "/usr/src/gpu-unlock-2.0.0/unlock_610.c"
+    },
+    {
+      "bytes": 994,
+      "copy": "reference/gpu-unlock-2.0.0/unlock_610.h",
+      "sha256": "119c970e14862cc520dd091d8921b2019f112690661ba614aae59b2b9f5b1d53",
+      "source": "/usr/src/gpu-unlock-2.0.0/unlock_610.h"
+    },
+    {
+      "bytes": 13353,
+      "copy": "reference/gpu-unlock-2.0.0/vbios_610.c",
+      "sha256": "9470ba11bc3e190041a3e93eaacf69eec3dda3a5202760e01cecdf90cf07b50c",
+      "source": "/usr/src/gpu-unlock-2.0.0/vbios_610.c"
+    },
+    {
+      "bytes": 991,
+      "copy": "reference/gpu-unlock-2.0.0/vbios_610.h",
+      "sha256": "2d5ee4493d311620cd7ee63b4a84ed5a43281fcbce1f7cf52ea7d70814324d72",
+      "source": "/usr/src/gpu-unlock-2.0.0/vbios_610.h"
+    },
+    {
+      "bytes": 90,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/01-hardware-watchdog.log",
+      "sha256": "037e786491dae337b12535a5dd7a622124da1db85a7f58b1bbfed486c77996bb",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/01-hardware-watchdog.log"
+    },
+    {
+      "bytes": 4677,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/02-prepare-drivers.log",
+      "sha256": "dc81fd482773d91d4807c52ff4bdfae75cb17d9631c96cec9302e1c97414a257",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/02-prepare-drivers.log"
+    },
+    {
+      "bytes": 384,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/03-native-compute.log",
+      "sha256": "9abeb704ab15285518cdf1bffc0df4c1f1abcebff1a5397b0b4ee1be997ba7b1",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/03-native-compute.log"
+    },
+    {
+      "bytes": 5341,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/04-tensor-unlock.log",
+      "sha256": "908c7d4ca217281c186cfec321dbd47dc4de9311f9a5ccf890f669e8f32dd9f8",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/04-tensor-unlock.log"
+    },
+    {
+      "bytes": 217,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/05-btrfs-host-io.log",
+      "sha256": "9d6d7f13b1f78fa13e4ce9e6efbadd3cc29f0ccceafb40d8db9444fded617951",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/05-btrfs-host-io.log"
+    },
+    {
+      "bytes": 258,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/06-storage-vram.log",
+      "sha256": "3c2c58935fa55d56e8dcfb249a01b8276bc171b94572e1d1846116fd20eefc4f",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/06-storage-vram.log"
+    },
+    {
+      "bytes": 287,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/07-nccl-baseline.log",
+      "sha256": "39b2a558a35f01097c803b4ac082991db340587fdd796b8528ac749efbb35e4b",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/07-nccl-baseline.log"
+    },
+    {
+      "bytes": 269,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/08-nccl-vram.log",
+      "sha256": "9bad2a1b120a11b3ef64be448116890982fed3b0f1a313535d37dba6c4e7b3c8",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/08-nccl-vram.log"
+    },
+    {
+      "bytes": 281,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/09-nccl-direct.log",
+      "sha256": "165843e1458aac0bbecf622fbc08606ea93ce77988a4dcf38c7cf9be08e2fefa",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/09-nccl-direct.log"
+    },
+    {
+      "bytes": 299,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/10-nccl-cuda-layer.log",
+      "sha256": "db4e3ffcd43817108f95808e5729794a03db9e5b158deb6824eac895f4cc66b6",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/10-nccl-cuda-layer.log"
+    },
+    {
+      "bytes": 7053,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/11-capture-vram.log",
+      "sha256": "ab5890b0c434c35fb8d4770371923e356d329d58e9c0be48414962f6fbbb1e8a",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/11-capture-vram.log"
+    },
+    {
+      "bytes": 0,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/READY",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/READY"
+    },
+    {
+      "bytes": 224,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/desktop-guard.json",
+      "sha256": "50fdb36ae410bfce525bb5f4c83e2bec2dc3e9ad01b87a51e0aef4c2e22e0683",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/desktop-guard.json"
+    },
+    {
+      "bytes": 0,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/disarm-0.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/disarm-0.log"
+    },
+    {
+      "bytes": 0,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/disarm-1.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/disarm-1.log"
+    },
+    {
+      "bytes": 103,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/disarm-readback.log",
+      "sha256": "928bac8a49bad2524c543fc30e0d32ae6dfef66378900a425aad02e91c51645b",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/disarm-readback.log"
+    },
+    {
+      "bytes": 95,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/drm-module",
+      "sha256": "4249428de2466891db30adf068d6c33ba45ffa3cb0b83c88944e755284f25a64",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/drm-module"
+    },
+    {
+      "bytes": 33563,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/events.jsonl",
+      "sha256": "23319cad344fb25b241335a7e1c5b1ffdbde105c22dee835fcb2b28be8858ed0",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/events.jsonl"
+    },
+    {
+      "bytes": 262,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/finish.json",
+      "sha256": "13b41453e470b9573734d3ce7e5046dbf64ca357086064972a7f4b0352311f89",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/finish.json"
+    },
+    {
+      "bytes": 1592,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/iommu.json",
+      "sha256": "04414302448798531fd3d998b6801443e3025d9328b19f722ae3881cbd581140",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/iommu.json"
+    },
+    {
+      "bytes": 86749,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/kernel.log",
+      "sha256": "a7d6256a1dbbf961ffad2ebc6aca97ffad97d09ca24cb863c7078aae1650264d",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/kernel.log"
+    },
+    {
+      "bytes": 4440,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/prepare.txt",
+      "sha256": "5630be89b4e00da6dd2a01aa549e4c1e864dd3d99e17bb0c9b8c907dae78c902",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/prepare.txt"
+    },
+    {
+      "bytes": 48,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/recovery-start.json",
+      "sha256": "a686ed2cf3c75aefc45cacdf49f15e7640baa064ad05ffe3faa4cd12c344d660",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/recovery-start.json"
+    },
+    {
+      "bytes": 26876,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/result.json",
+      "sha256": "50fca2fa085346064828b24b1adbc714d2463e0e52aaf295aaa8725033ca200d",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/result.json"
+    },
+    {
+      "bytes": 221,
+      "copy": "evidence/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/watchdog.json",
+      "sha256": "c5b810a74687b85d04745afd9ef90b90dcd31d4452f12d86ec56ee196afe6836",
+      "source": "/optimize-drivers/state/boot-tests/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/watchdog.json"
+    },
+    {
+      "bytes": 643,
+      "copy": "evidence/storage-nvme-helper-20261213T232720.838774Z/device-0.log",
+      "sha256": "feb61a3cf6f4a0592ffce9bdd3873c5eb96399f2e85ec7a825b2faea12509e85",
+      "source": "/optimize-drivers/state/storage-nvme-helper-20261213T232720.838774Z/device-0.log"
+    },
+    {
+      "bytes": 643,
+      "copy": "evidence/storage-nvme-helper-20261213T232720.838774Z/device-1.log",
+      "sha256": "2f734fdc072420ded453d64c9b22fafdc052b18f5fafff142a3457eb9c0655f7",
+      "source": "/optimize-drivers/state/storage-nvme-helper-20261213T232720.838774Z/device-1.log"
+    },
+    {
+      "bytes": 643,
+      "copy": "evidence/storage-nvme-helper-20261213T232720.838774Z/device-2.log",
+      "sha256": "70f1fe9f5191da2d26d5a8260be70bd9c617c769c5b9f06588e3d360aba6d522",
+      "source": "/optimize-drivers/state/storage-nvme-helper-20261213T232720.838774Z/device-2.log"
+    },
+    {
+      "bytes": 643,
+      "copy": "evidence/storage-nvme-helper-20261213T232720.838774Z/device-3.log",
+      "sha256": "ef96779f22a92e35b482f0231a6f5cff7c4f2a630fbbcc9272a1f203452edb4b",
+      "source": "/optimize-drivers/state/storage-nvme-helper-20261213T232720.838774Z/device-3.log"
+    },
+    {
+      "bytes": 11188,
+      "copy": "evidence/storage-nvme-helper-20261213T232720.838774Z/events.jsonl",
+      "sha256": "1ff7738d466e7fb406cf138f17aad8f864bdf005c04aa6af817fba42e1190f6a",
+      "source": "/optimize-drivers/state/storage-nvme-helper-20261213T232720.838774Z/events.jsonl"
+    },
+    {
+      "bytes": 86095,
+      "copy": "evidence/storage-nvme-helper-20261213T232720.838774Z/kernel.log",
+      "sha256": "09911d575c426e467b1ebd664f581500abae01d8f7f06d1f5876341c6d3f84f8",
+      "source": "/optimize-drivers/state/storage-nvme-helper-20261213T232720.838774Z/kernel.log"
+    },
+    {
+      "bytes": 0,
+      "copy": "evidence/storage-nvme-helper-20261213T232720.838774Z/load-module.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "/optimize-drivers/state/storage-nvme-helper-20261213T232720.838774Z/load-module.log"
+    },
+    {
+      "bytes": 3967,
+      "copy": "evidence/storage-nvme-helper-20261213T232720.838774Z/result.json",
+      "sha256": "bfb434220b7e87a969f122e70d745b7d836b0dac66fa54d7eceece6da95c1cb2",
+      "source": "/optimize-drivers/state/storage-nvme-helper-20261213T232720.838774Z/result.json"
+    },
+    {
+      "bytes": 0,
+      "copy": "evidence/storage-nvme-helper-20261213T232720.838774Z/unload-module.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "/optimize-drivers/state/storage-nvme-helper-20261213T232720.838774Z/unload-module.log"
+    },
+    {
+      "bytes": 22171,
+      "copy": "evidence/communication-baseline-20261213T232724Z/01.log",
+      "sha256": "b92f7537a3dc7e94150cc285d974241df449239be76d67d2cf95aee819ba42ba",
+      "source": "/optimize-drivers/state/communication-baseline-20261213T232724Z/01.log"
+    },
+    {
+      "bytes": 22171,
+      "copy": "evidence/communication-baseline-20261213T232724Z/02.log",
+      "sha256": "4cfb30440f74ccbaafb86981880646f9283d78e7fee0a2fe208f21f2f51988ca",
+      "source": "/optimize-drivers/state/communication-baseline-20261213T232724Z/02.log"
+    },
+    {
+      "bytes": 22280,
+      "copy": "evidence/communication-baseline-20261213T232724Z/03.log",
+      "sha256": "42314ec1cfaa63814c172f11921f93371958c6789b8e5bad4c751d58738334a0",
+      "source": "/optimize-drivers/state/communication-baseline-20261213T232724Z/03.log"
+    },
+    {
+      "bytes": 22171,
+      "copy": "evidence/communication-baseline-20261213T232724Z/04.log",
+      "sha256": "0836384c7723d76f44150200d33467a6b6da35ade44cdda34d402121c385d6eb",
+      "source": "/optimize-drivers/state/communication-baseline-20261213T232724Z/04.log"
+    },
+    {
+      "bytes": 21996,
+      "copy": "evidence/communication-baseline-20261213T232724Z/05.log",
+      "sha256": "417d3851314a0e18a004b8859ebe6314a1b211dfa1d5f052f5da2b472073c108",
+      "source": "/optimize-drivers/state/communication-baseline-20261213T232724Z/05.log"
+    },
+    {
+      "bytes": 0,
+      "copy": "evidence/communication-baseline-20261213T232724Z/kernel.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "/optimize-drivers/state/communication-baseline-20261213T232724Z/kernel.log"
+    },
+    {
+      "bytes": 5147,
+      "copy": "evidence/communication-baseline-20261213T232724Z/result.json",
+      "sha256": "ec66073e7f6c547b7e1a6060d605db9fd0de4d21ab580ec635cd49fae073b8e8",
+      "source": "/optimize-drivers/state/communication-baseline-20261213T232724Z/result.json"
+    },
+    {
+      "bytes": 40919,
+      "copy": "evidence/communication-write-vram-20261213T232731Z/01.log",
+      "sha256": "337c8d202e56bd02ef13bcf0c0eadd2c6d3fab42cac581288df96f0d866bec92",
+      "source": "/optimize-drivers/state/communication-write-vram-20261213T232731Z/01.log"
+    },
+    {
+      "bytes": 40987,
+      "copy": "evidence/communication-write-vram-20261213T232731Z/02.log",
+      "sha256": "49e12d2e8a0c6dc4ef2f445d044e9e079b3545e45a825c6a2d5a2a292861e9fc",
+      "source": "/optimize-drivers/state/communication-write-vram-20261213T232731Z/02.log"
+    },
+    {
+      "bytes": 41030,
+      "copy": "evidence/communication-write-vram-20261213T232731Z/03.log",
+      "sha256": "3a036dd983d7447fc0fb6d29f8df95864c7b0c1651a6192d2dc5d90680d39a1a",
+      "source": "/optimize-drivers/state/communication-write-vram-20261213T232731Z/03.log"
+    },
+    {
+      "bytes": 40767,
+      "copy": "evidence/communication-write-vram-20261213T232731Z/04.log",
+      "sha256": "d1d4174191b75d0dc49eac0cb25e01b31473571177afb8c817c5dd0f9445d6c9",
+      "source": "/optimize-drivers/state/communication-write-vram-20261213T232731Z/04.log"
+    },
+    {
+      "bytes": 40716,
+      "copy": "evidence/communication-write-vram-20261213T232731Z/05.log",
+      "sha256": "8bc3f9e710d714a5e66e91260a2fdcb56660721bb13d14ec71e6e8fb16cd1f7b",
+      "source": "/optimize-drivers/state/communication-write-vram-20261213T232731Z/05.log"
+    },
+    {
+      "bytes": 0,
+      "copy": "evidence/communication-write-vram-20261213T232731Z/kernel.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "/optimize-drivers/state/communication-write-vram-20261213T232731Z/kernel.log"
+    },
+    {
+      "bytes": 8095,
+      "copy": "evidence/communication-write-vram-20261213T232731Z/result.json",
+      "sha256": "738f3d512b7f5933597b432a7c18b6bc0f221069b2f4dc6b9ab2bc265efc7d46",
+      "source": "/optimize-drivers/state/communication-write-vram-20261213T232731Z/result.json"
+    },
+    {
+      "bytes": 37082,
+      "copy": "evidence/communication-write-direct-20261213T232741Z/01.log",
+      "sha256": "d74e80997f9c900a50b99f89edf1be7afa648a84fef8c42ccc82fbaf795fe9b5",
+      "source": "/optimize-drivers/state/communication-write-direct-20261213T232741Z/01.log"
+    },
+    {
+      "bytes": 37015,
+      "copy": "evidence/communication-write-direct-20261213T232741Z/02.log",
+      "sha256": "8262348157632b8921c60190645b156e38e287d88793725ae0521a1c93b16a25",
+      "source": "/optimize-drivers/state/communication-write-direct-20261213T232741Z/02.log"
+    },
+    {
+      "bytes": 37203,
+      "copy": "evidence/communication-write-direct-20261213T232741Z/03.log",
+      "sha256": "e5a86ab9741cc853786d32059f64a0a977a3e6077f21600b00950483907c4e05",
+      "source": "/optimize-drivers/state/communication-write-direct-20261213T232741Z/03.log"
+    },
+    {
+      "bytes": 36977,
+      "copy": "evidence/communication-write-direct-20261213T232741Z/04.log",
+      "sha256": "599dce1dd28e452b30e70ff7759d3f2d4907f2d732b81ff9ed56c0e27592608d",
+      "source": "/optimize-drivers/state/communication-write-direct-20261213T232741Z/04.log"
+    },
+    {
+      "bytes": 36726,
+      "copy": "evidence/communication-write-direct-20261213T232741Z/05.log",
+      "sha256": "2271ef8387eaf8e88388d705975670f9fb5a14ace9e5164c549c5abf9fa2c087",
+      "source": "/optimize-drivers/state/communication-write-direct-20261213T232741Z/05.log"
+    },
+    {
+      "bytes": 0,
+      "copy": "evidence/communication-write-direct-20261213T232741Z/kernel.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "/optimize-drivers/state/communication-write-direct-20261213T232741Z/kernel.log"
+    },
+    {
+      "bytes": 7574,
+      "copy": "evidence/communication-write-direct-20261213T232741Z/result.json",
+      "sha256": "af540a5ff89300f599f6ee7800b85f44fec3de3e5df72ffd3e1bc3237aeddc24",
+      "source": "/optimize-drivers/state/communication-write-direct-20261213T232741Z/result.json"
+    },
+    {
+      "bytes": 21696,
+      "copy": "evidence/communication-cuda-layer-20261213T232750Z/01.log",
+      "sha256": "051012f33d0e7c3e06a4fb1f5d7abe4211f5bbd492259892a6fab7f084fe7765",
+      "source": "/optimize-drivers/state/communication-cuda-layer-20261213T232750Z/01.log"
+    },
+    {
+      "bytes": 21685,
+      "copy": "evidence/communication-cuda-layer-20261213T232750Z/02.log",
+      "sha256": "b2425d44613ac6e4b2b232f348f3a7a2a1dbd00de5cfe6679fd467ffb2146792",
+      "source": "/optimize-drivers/state/communication-cuda-layer-20261213T232750Z/02.log"
+    },
+    {
+      "bytes": 21808,
+      "copy": "evidence/communication-cuda-layer-20261213T232750Z/03.log",
+      "sha256": "70121a322846a6cc9de5aae7f7e4017417c6824509b1834e1720e1263a0e0ee1",
+      "source": "/optimize-drivers/state/communication-cuda-layer-20261213T232750Z/03.log"
+    },
+    {
+      "bytes": 21690,
+      "copy": "evidence/communication-cuda-layer-20261213T232750Z/04.log",
+      "sha256": "1f1235c1eb672ceb081a4fcb612134b4d549aac5213fa09f80557e8287f734b0",
+      "source": "/optimize-drivers/state/communication-cuda-layer-20261213T232750Z/04.log"
+    },
+    {
+      "bytes": 21411,
+      "copy": "evidence/communication-cuda-layer-20261213T232750Z/05.log",
+      "sha256": "4ec24f18fe3783a8424339dfe3053e8597d395e2dc2d371811cb2cde2012d73f",
+      "source": "/optimize-drivers/state/communication-cuda-layer-20261213T232750Z/05.log"
+    },
+    {
+      "bytes": 0,
+      "copy": "evidence/communication-cuda-layer-20261213T232750Z/kernel.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "/optimize-drivers/state/communication-cuda-layer-20261213T232750Z/kernel.log"
+    },
+    {
+      "bytes": 10383,
+      "copy": "evidence/communication-cuda-layer-20261213T232750Z/result.json",
+      "sha256": "b185ede7c91553f20f0b6ccf10ba222703001694a39b805d99c2b4ca062e2af1",
+      "source": "/optimize-drivers/state/communication-cuda-layer-20261213T232750Z/result.json"
+    },
+    {
+      "bytes": 4389,
+      "copy": "evidence/publication-probe-20261213T230005.786395Z/01-probe.log",
+      "sha256": "b22e4e5b3fd43437744cf0cd26b68bbd3d26c83c46530b4d0407c1ee52db35c8",
+      "source": "/optimize-drivers/state/publication-probe-20261213T230005.786395Z/01-probe.log"
+    },
+    {
+      "bytes": 14002,
+      "copy": "evidence/publication-probe-20261213T230005.786395Z/02-probe.log",
+      "sha256": "078378ad3b6780079df947285705e3091b0c1eebad305f924fcdae79f68127b8",
+      "source": "/optimize-drivers/state/publication-probe-20261213T230005.786395Z/02-probe.log"
+    },
+    {
+      "bytes": 0,
+      "copy": "evidence/publication-probe-20261213T230005.786395Z/disarm-0.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "/optimize-drivers/state/publication-probe-20261213T230005.786395Z/disarm-0.log"
+    },
+    {
+      "bytes": 0,
+      "copy": "evidence/publication-probe-20261213T230005.786395Z/disarm-1.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "/optimize-drivers/state/publication-probe-20261213T230005.786395Z/disarm-1.log"
+    },
+    {
+      "bytes": 103,
+      "copy": "evidence/publication-probe-20261213T230005.786395Z/disarm-readback.log",
+      "sha256": "563eacd14ae3450e8ae80c20a4d13eb4bb6a413448330b686ada1ca7a1a6a7ba",
+      "source": "/optimize-drivers/state/publication-probe-20261213T230005.786395Z/disarm-readback.log"
+    },
+    {
+      "bytes": 7950,
+      "copy": "evidence/publication-probe-20261213T230005.786395Z/events.jsonl",
+      "sha256": "826e4f05273d0e4fa6ae6486c6e164eabefaebd37eaaaaf6c35ade8ea969fa26",
+      "source": "/optimize-drivers/state/publication-probe-20261213T230005.786395Z/events.jsonl"
+    },
+    {
+      "bytes": 86285,
+      "copy": "evidence/publication-probe-20261213T230005.786395Z/kernel.log",
+      "sha256": "46b3f72c6192ce92fbdcdd5a7afa0e605f8e3d9025b4445dac4ee9d76701dd99",
+      "source": "/optimize-drivers/state/publication-probe-20261213T230005.786395Z/kernel.log"
+    },
+    {
+      "bytes": 7844,
+      "copy": "evidence/publication-probe-20261213T230005.786395Z/result.json",
+      "sha256": "5215762726ed3d95edc3eb00361e53ec5433969a746851fc9e07cba9595b613c",
+      "source": "/optimize-drivers/state/publication-probe-20261213T230005.786395Z/result.json"
+    },
+    {
+      "bytes": 5926,
+      "copy": "evidence/publication-ce-probe-20261213T231019.447267Z/01-probe.log",
+      "sha256": "41e54bcdb5657e057da8abeeee4779aa1a6b3a74f05d3ef38347d10ae4c53721",
+      "source": "/optimize-drivers/state/publication-ce-probe-20261213T231019.447267Z/01-probe.log"
+    },
+    {
+      "bytes": 15545,
+      "copy": "evidence/publication-ce-probe-20261213T231019.447267Z/02-probe.log",
+      "sha256": "589f32d28fa7ea5faa80677522dc27383d288e1480b80f436db6a81fde979451",
+      "source": "/optimize-drivers/state/publication-ce-probe-20261213T231019.447267Z/02-probe.log"
+    },
+    {
+      "bytes": 0,
+      "copy": "evidence/publication-ce-probe-20261213T231019.447267Z/disarm-0.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "/optimize-drivers/state/publication-ce-probe-20261213T231019.447267Z/disarm-0.log"
+    },
+    {
+      "bytes": 0,
+      "copy": "evidence/publication-ce-probe-20261213T231019.447267Z/disarm-1.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "/optimize-drivers/state/publication-ce-probe-20261213T231019.447267Z/disarm-1.log"
+    },
+    {
+      "bytes": 103,
+      "copy": "evidence/publication-ce-probe-20261213T231019.447267Z/disarm-readback.log",
+      "sha256": "563eacd14ae3450e8ae80c20a4d13eb4bb6a413448330b686ada1ca7a1a6a7ba",
+      "source": "/optimize-drivers/state/publication-ce-probe-20261213T231019.447267Z/disarm-readback.log"
+    },
+    {
+      "bytes": 8027,
+      "copy": "evidence/publication-ce-probe-20261213T231019.447267Z/events.jsonl",
+      "sha256": "fb00ff2eb7735caf8ee9f36d92a6082164c446856c9de2e1f7518ac8578204dc",
+      "source": "/optimize-drivers/state/publication-ce-probe-20261213T231019.447267Z/events.jsonl"
+    },
+    {
+      "bytes": 86285,
+      "copy": "evidence/publication-ce-probe-20261213T231019.447267Z/kernel.log",
+      "sha256": "46b3f72c6192ce92fbdcdd5a7afa0e605f8e3d9025b4445dac4ee9d76701dd99",
+      "source": "/optimize-drivers/state/publication-ce-probe-20261213T231019.447267Z/kernel.log"
+    },
+    {
+      "bytes": 8753,
+      "copy": "evidence/publication-ce-probe-20261213T231019.447267Z/result.json",
+      "sha256": "659ea58d10e5bbff8bcf5f1baed9b9b46998a9a0a4deb162ed59e0f42f5ba95c",
+      "source": "/optimize-drivers/state/publication-ce-probe-20261213T231019.447267Z/result.json"
+    },
+    {
+      "bytes": 11585,
+      "copy": "evidence/state/postboot-review/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/review.json",
+      "sha256": "046cb124380b3752e57d359c18e3d4c1f00da907fd46dc1f0cad413606bafd27",
+      "source": "/optimize-drivers/state/postboot-review/d4ca19a3-88fe-498b-bea0-9f7f3d47e820/review.json"
+    },
+    {
+      "bytes": 4920,
+      "copy": "evidence/state/SESSION-RESUME.md",
+      "sha256": "e152cfcf25d8ab94d4f4d0c1255859ffd9996f417e0ca05d2ae53f1cb5189fbe",
+      "source": "/optimize-drivers/state/SESSION-RESUME.md"
+    },
+    {
+      "bytes": 432,
+      "copy": "evidence/build/write-communication-85b16e6a6ca337bbd173/READY.json",
+      "sha256": "b950bc7d011fa6406b3f65e5bec08b5ed99eb77ed2d70097c9aedc4f7d91291b",
+      "source": "/optimize-drivers/build/write-communication-85b16e6a6ca337bbd173/READY.json"
+    },
+    {
+      "bytes": 2417,
+      "copy": "evidence/build/write-communication-85b16e6a6ca337bbd173/inputs.sha256",
+      "sha256": "d55b57fd9aa5bad79b764d0894ae96606eedc9b8bad516dcf4d4fc54f3887901",
+      "source": "/optimize-drivers/build/write-communication-85b16e6a6ca337bbd173/inputs.sha256"
+    },
+    {
+      "bytes": 423,
+      "copy": "evidence/build/write-communication-85b16e6a6ca337bbd173/artifacts.sha256",
+      "sha256": "bbb74954016769036eefb7fa21f869caad47a8de3edaa75615fb02ea3690185c",
+      "source": "/optimize-drivers/build/write-communication-85b16e6a6ca337bbd173/artifacts.sha256"
+    },
+    {
+      "bytes": 2050,
+      "copy": "evidence/test-campaign.json",
+      "sha256": "f140918acd289d69aefef9928c306dc6be37af60ff7d45055c025695c13e8ee8",
+      "source": "/etc/optimize-drivers/test-campaign.json"
+    },
+    {
+      "bytes": 16548,
+      "copy": "reference/optimize-drivers/sources/vramshare/tools/p2p_dmabuf.cpp",
+      "sha256": "1d3e45ae96fb083ea3a66a850f90373e09fcae1f1a132e5ce8cd555f291ccc22",
+      "source": "/optimize-drivers/sources/vramshare/tools/p2p_dmabuf.cpp"
+    },
+    {
+      "bytes": 1070,
+      "copy": "reference/optimize-drivers/sources/vramshare/LICENSE",
+      "sha256": "8132b43ab89e68ecdb90f4680ed529efa368deaf2ca7e870a678237e0231385b",
+      "source": "/optimize-drivers/sources/vramshare/LICENSE"
+    }
+  ],
+  "limitations": [
+    "Raw NVMe reads are not regular-file DMA qualification",
+    "Raw USB packets are not complete-frame capture qualification",
+    "Native NCCL proof covers two GPUs in one process only",
+    "GPU unlock source license was not found beside installed source; establish provenance before redistribution",
+    "Kernel excerpts are context; rebuild from the full pinned source, never excerpts"
+  ],
+  "proof_boot_id": "d4ca19a3-88fe-498b-bea0-9f7f3d47e820",
+  "purpose": "Frozen reference inputs for post-validation implementation; not an installed runtime",
+  "schema": 1
+}

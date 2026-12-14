@@ -1,0 +1,27 @@
+#!/usr/bin/python3
+"""Check the direct root environment without starting another Codex turn."""
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+api = runpy.run_path('/usr/libexec/optimize-drivers-resume-review')
+config = api['load_config']()
+assert os.geteuid() == 0
+assert Path.cwd() == Path(config['directory'])
+assert Path.home() == Path('/root')
+with Path(config['rollout']).open() as stream:
+    metadata = json.loads(stream.readline())
+assert metadata['type'] == 'session_meta'
+assert metadata['payload']['id'] == config['session_id']
+version = subprocess.check_output([config['codex'], '--version'], text=True, timeout=10).strip()
+# Exercise the installed argument parser without opening/resuming a session.
+subprocess.run([config['codex'], 'resume', config['session_id'], '--cd', config['directory'],
+                '--sandbox', 'danger-full-access', '--ask-for-approval', 'never',
+                config['prompt'], '--help'], check=True, timeout=10, stdout=subprocess.DEVNULL)
+result = api['record']('check-passed', uid=os.geteuid(), directory=str(Path.cwd()),
+                       root_home=str(Path.home()), session_id=config['session_id'],
+                       codex=version, stdin_tty=sys.stdin.isatty())
+print(json.dumps(result, indent=2))

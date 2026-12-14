@@ -1,0 +1,62 @@
+#!/usr/bin/python3
+"""Bounded Btrfs host-buffer O_DIRECT checks on new scratch files, never raw disks."""
+import datetime
+import hashlib
+import mmap
+import os
+from pathlib import Path
+import subprocess
+import time
+import orjson
+
+ROOT = Path(__file__).resolve().parents[1]
+SIZE = 8 * 1024 * 1024
+
+def main():
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    out = ROOT / 'state' / ('btrfs-probe-' + stamp)
+    out.mkdir()
+    fs = subprocess.check_output(['findmnt', '-T', str(out), '-n', '-o', 'FSTYPE'], text=True).strip()
+    if fs != 'btrfs':
+        raise RuntimeError(f'Expected Btrfs, found {fs}')
+    (out / 'filesystem-usage.txt').write_text(subprocess.check_output(['btrfs', 'filesystem', 'usage', '-b', str(out)], text=True))
+    record = {'kernel': os.uname().release, 'filesystem': fs, 'bytes_per_file': SIZE,
+              'buffer': 'aligned host anonymous mmap', 'gpu_dma': False,
+              'scope': 'ordinary O_DIRECT functional baseline; not proof of no internal bounce or GPU DMA', 'cases': []}
+    payload = os.urandom(SIZE)
+    expected = hashlib.sha256(payload).hexdigest()
+    for name, nocow in [('checksummed', False), ('nocow', True)]:
+        directory = out / name
+        directory.mkdir()
+        if nocow:
+            subprocess.run(['chattr', '+C', str(directory)], check=True)
+        path = directory / 'aligned.bin'
+        print(f'{name}: writing and verifying {SIZE // 1048576} MiB with O_DIRECT', flush=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_DIRECT, 0o600)
+        start = time.monotonic()
+        try:
+            os.posix_fallocate(fd, 0, SIZE)
+            with mmap.mmap(-1, SIZE) as write_buffer, mmap.mmap(-1, SIZE) as read_buffer:
+                write_buffer[:] = payload
+                written = os.pwritev(fd, [write_buffer], 0)
+                if written != SIZE:
+                    raise RuntimeError(f'Short write: {written}')
+                os.fsync(fd)
+                received = os.preadv(fd, [read_buffer], 0)
+                actual = hashlib.sha256(read_buffer).hexdigest()
+                if received != SIZE or actual != expected:
+                    raise RuntimeError('Readback length/hash mismatch')
+        finally:
+            os.close(fd)
+        attrs = subprocess.check_output(['lsattr', '-d', str(path)], text=True).strip()
+        if nocow and 'C' not in attrs.split()[0]:
+            raise RuntimeError('The new scratch file did not inherit NOCOW')
+        (directory / 'extents.txt').write_text(subprocess.check_output(['filefrag', '-v', str(path)], text=True))
+        record['cases'].append({'name': name, 'path': str(path), 'attributes': attrs,
+                                'sha256': actual, 'bytes_checked': received,
+                                'elapsed_seconds': time.monotonic()-start, 'status': 'passed'})
+    (out / 'result.json').write_bytes(orjson.dumps(record, option=orjson.OPT_INDENT_2) + b'\n')
+    print(f'Both host-buffer tests passed. Evidence: {out}. No GPU-DMA claim.', flush=True)
+
+if __name__ == '__main__':
+    main()

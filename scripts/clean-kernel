@@ -1,0 +1,8 @@
+#!/usr/bin/python3
+"""Skip automatic GPU work after a kernel Oops until a clean boot."""
+from pathlib import Path
+import sys
+
+if int(Path('/proc/sys/kernel/tainted').read_text()) & 128:
+    print('Kernel Oops recorded; automatic GPU updates deferred until a clean boot.')
+    sys.exit(1)

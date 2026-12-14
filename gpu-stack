@@ -1,0 +1,231 @@
+#!/usr/bin/python3
+"""Versioned NVIDIA payloads and narrowly scoped Fedora module builds."""
+import argparse
+import datetime
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import time
+import orjson
+
+ROOT = Path(__file__).resolve().parent
+APP = Path(os.environ.get("MMLTK_REPO", "/home/ryan/Repos/win/cplusplusloader"))
+STATE = ROOT / "state"
+IMAGE = "nvcr.io/nvidia/pytorch"
+
+def read(path):
+    return orjson.loads(Path(path).read_bytes())
+
+def save(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(orjson.dumps(value, option=orjson.OPT_INDENT_2) + b"\n")
+    tmp.replace(path)
+
+def run(args, *, capture=False, log=None, env=None, cwd=None):
+    args = [str(a) for a in args]
+    print("+ " + shlex.join(args), flush=True)
+    if capture:
+        return subprocess.check_output(args, text=True, env=env, cwd=cwd, timeout=180).strip()
+    stream = open(log, "w") if log else None
+    start = time.monotonic()
+    try:
+        process = subprocess.Popen(args, stdout=stream, stderr=subprocess.STDOUT if stream else None, env=env, cwd=cwd)
+        while True:
+            try:
+                status = process.wait(timeout=20)
+                break
+            except subprocess.TimeoutExpired:
+                print(f"  working {time.monotonic()-start:.0f}s" + (f"; {log}" if log else ""), flush=True)
+        if status:
+            if log:
+                print(Path(log).read_text(errors="replace")[-6000:], file=sys.stderr)
+            raise subprocess.CalledProcessError(status, args)
+    finally:
+        if stream:
+            stream.close()
+
+def refresh():
+    tags = orjson.loads(run(["skopeo", "list-tags", "docker://" + IMAGE], capture=True))["Tags"]
+    tag = max(t for t in tags if re.fullmatch(r"\d{2}\.\d{2}-py3", t))
+    info = orjson.loads(run(["skopeo", "inspect", "--override-arch", "amd64", "docker://" + IMAGE + ":" + tag], capture=True))
+    config = orjson.loads(run(["skopeo", "inspect", "--config", "--override-arch", "amd64", "docker://" + IMAGE + "@" + info["Digest"]], capture=True))
+    environment = dict(v.split("=", 1) for v in config["config"]["Env"] if "=" in v)
+    candidate = {"checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                 "tag": tag, "image": IMAGE + ":" + tag + "@" + info["Digest"],
+                 "digest": info["Digest"], "cuda": environment.get("CUDA_VERSION"),
+                 "torch": environment.get("PYTORCH_VERSION"), "status": "candidate; needs native and container tests"}
+    candidate["packaged_driver_candidates"] = run(["dnf", "--cacheonly", "repoquery", "--latest-limit", "1", "--qf", "%{name} %{evr}", "akmod-nvidia", "xorg-x11-drv-nvidia"], capture=True)
+    for name in ("vramshare", "p2p-driver", "p2p-guide"):
+        source = ROOT / "sources" / name
+        candidate[name] = run(["git", "-c", "safe.directory=" + str(source), "-C", source, "ls-remote", "origin", "HEAD"], capture=True).split()[0]
+    save(STATE / "candidate.json", candidate)
+    print(orjson.dumps(candidate, option=orjson.OPT_INDENT_2).decode())
+    return candidate
+
+def candidate():
+    path = STATE / "candidate.json"
+    return read(path) if path.exists() else refresh()
+
+def fetch():
+    run(["docker", "pull", "--platform", "linux/amd64", candidate()["image"]])
+
+def require_clean_test_kernel():
+    if int(Path('/proc/sys/kernel/tainted').read_text()) & 128:
+        raise RuntimeError('Kernel Oops recorded; GPU validation and promotion require a clean boot')
+
+def container_test():
+    require_clean_test_kernel()
+    item = candidate()
+    run(["docker", "run", "--rm", "--gpus", "all", "--ipc", "private", "--shm-size", "1g", "--ulimit", "memlock=-1:-1",
+         "--security-opt", "label=disable", "--env", "CUDA_DEVICE_ORDER=PCI_BUS_ID", "--volume", str(ROOT / "probes") + ":/probes:ro",
+         "--entrypoint", "python3", item["image"], "/probes/torch_smoke.py"], log=STATE / "ngc-smoke.txt")
+    save(STATE / "container-tested.json", {"image": item["image"], "driver": run(["modinfo", "-F", "version", "nvidia"], capture=True)})
+
+def materialize():
+    item = candidate()
+    # Query the donor itself. Never guess compiler, wheel, or runtime package versions.
+    query = '''import os,subprocess,importlib.metadata as m,re,pathlib
+import torch
+v=os.environ['CUDA_VERSION']; minor='.'.join(v.split('.')[:2]); pkg='cuda-cudart-'+minor.replace('.','-')
+values={'cuda_version':v,'cuda_minor':minor,'torch_distribution_version':m.version('torch'),'torch_runtime_version':torch.__version__,
+'nvcc_version':re.search(r'\\bV(\\d+\\.\\d+\\.\\d+)',subprocess.check_output(['/usr/local/cuda/bin/nvcc','--version'],text=True))[1],
+'cudart_package':pkg,'cudart_version':subprocess.check_output(['dpkg-query','-W','-f=${Version}',pkg],text=True)}
+h=next(pathlib.Path('/usr/include').rglob('NvInferVersion.h')).read_text()
+values['tensorrt']='.'.join(re.search(r'#define\\s+TRT_'+x+r'_ENTERPRISE\\s+(\\d+)',h)[1] for x in ['MAJOR','MINOR','PATCH','BUILD'])
+for k,v in values.items(): print(k+'\\t'+v)
+'''
+    output = run(["docker", "run", "--rm", "--entrypoint", "python3", item["image"], "-c", query], capture=True)
+    metadata = dict(line.split("\t", 1) for line in output.splitlines() if "\t" in line)
+    manifest = read(APP / "docker/nvidia-payload.json")
+    manifest["donor"] = item["image"]
+    manifest["cuda_source"] = manifest["cuda_root"] = "/usr/local/cuda-" + metadata.pop("cuda_minor")
+    manifest["versions"] = {"cuda": ".".join(metadata["cuda_version"].split(".")[:3]),
+                            "torch": metadata["torch_runtime_version"].split(".nv", 1)[0], "tensorrt": metadata.pop("tensorrt")}
+    manifest["donor_metadata"] = metadata
+    save(STATE / "mmltk-payload-candidate.json", manifest)
+    # Keep the app's canonical manifest untouched until its own rebuild/validation.
+    # The canonical extractor shares identical files across both modes using hardlinks.
+    save(STATE / "native-payload.json", manifest)
+    key = hashlib.sha256(orjson.dumps(manifest) + (APP / "docker/materialize_nvidia_payload.py").read_bytes()
+                         + (APP / "docker/nvidia_payload.py").read_bytes()).hexdigest()[:16]
+    destination = ROOT / "prefixes" / (item["tag"] + "-" + key)
+    if not (destination / "READY.json").exists():
+        temporary = destination.with_name(destination.name + ".partial")
+        if temporary.exists():
+            raise RuntimeError(f"Incomplete extraction exists: {temporary}. Inspect/remove it before retrying.")
+        temporary.mkdir(parents=True)
+        run(["docker", "run", "--rm", "--network", "none", "--security-opt", "label=disable", "--volume", str(APP / "docker") + ":/extractor:ro",
+             "--volume", str(STATE / "native-payload.json") + ":/manifest.json:ro", "--volume", str(temporary) + ":/output:rw",
+             "--entrypoint", "python3", item["image"], "/extractor/materialize_nvidia_payload.py", "--manifest", "/manifest.json",
+             "--output", "/output", "--donor", item["image"]], log=STATE / "native-extraction.log")
+        save(temporary / "READY.json", {"image": item["image"], "manifest": manifest, "source_manifest": str(APP / "docker/nvidia-payload.json")})
+        temporary.rename(destination)
+    save(STATE / "native-candidate.json", {"prefix": str(destination), "image": item["image"]})
+    print(f"Prepared native payload: {destination}; run native-test before activation.")
+
+def native_environment(prefix):
+    record = read(prefix / "READY.json")
+    manifest = record["manifest"]
+    base = prefix / "development"
+    torch_link = base / manifest["python_root"].lstrip("/") / "torch"
+    if torch_link.is_symlink() and os.readlink(torch_link) == manifest["torch_root"]:
+        torch_link.unlink()
+        torch_link.symlink_to(os.path.relpath(base / manifest["torch_root"].lstrip("/"), torch_link.parent))
+    environment = os.environ.copy()
+    cuda = base / manifest["cuda_root"].lstrip("/")
+    roots = [base / manifest[k].lstrip("/") / "lib" for k in ("torch_root", "tensorrt_root", "native_root")]
+    roots += [cuda / "lib64"] + list(base.glob("opt/hpcx/*/lib"))
+    # Fedora's Python binary requires Fedora's libpython layout, not Ubuntu's
+    # identically named libpython brought along by the donor ELF closure.
+    host_abi = STATE / "host-abi"
+    host_abi.mkdir(exist_ok=True)
+    python_library = Path("/usr/lib64/libpython3.12.so.1.0")
+    if python_library.exists():
+        link = host_abi / python_library.name
+        if not link.exists(): link.symlink_to(python_library)
+        roots.insert(0, host_abi)
+    environment.update(CUDA_HOME=str(cuda), CUDA_PATH=str(cuda), CUDA_DEVICE_ORDER="PCI_BUS_ID",
+                       PATH=str(cuda / "bin") + ":" + environment["PATH"],
+                       LD_LIBRARY_PATH=":".join(str(p) for p in roots),
+                       PYTHONPATH=str(base / manifest["python_root"].lstrip("/")), PYTHONNOUSERSITE="1")
+    # CUDA compat/ and stubs/ never enter the runtime loader path.
+    environment.pop("LD_PRELOAD", None)
+    if (base / "opt/hpcx/ompi").exists():
+        environment["OPAL_PREFIX"] = str(base / "opt/hpcx/ompi")
+    return environment
+
+def native_test():
+    require_clean_test_kernel()
+    record = read(STATE / "native-candidate.json")
+    prefix = Path(record["prefix"])
+    run(["python3.12", ROOT / "probes/torch_smoke.py"], env=native_environment(prefix), log=STATE / "native-smoke.txt")
+    run([str(Path(native_environment(prefix)["CUDA_HOME"]) / "bin/nvcc"), "--version"], log=STATE / "native-nvcc.txt")
+    save(prefix / "TESTED.json", {"image": record["image"], "driver": run(["modinfo", "-F", "version", "nvidia"], capture=True),
+                                 "kernel": os.uname().release})
+
+def activate():
+    require_clean_test_kernel()
+    record = read(STATE / "native-candidate.json")
+    prefix = Path(record["prefix"])
+    tested = read(prefix / "TESTED.json")
+    container = read(STATE / "container-tested.json")
+    if tested["image"] != container["image"] or tested["image"] != record["image"]:
+        raise RuntimeError("Native and container checks must pass for the same immutable image")
+    driver = run(["modinfo", "-F", "version", "nvidia"], capture=True)
+    if driver != tested["driver"] or driver != container["driver"] or tested["kernel"] != os.uname().release:
+        raise RuntimeError("Driver/kernel changed since validation; rerun both tests")
+    link = ROOT / "active.new"
+    link.unlink(missing_ok=True)
+    link.symlink_to(prefix)
+    link.replace(ROOT / "active")
+    print("Activated native prefix; existing application ABI pin remains owned by cplusplusloader.")
+
+def integration():
+    if int(Path("/proc/sys/kernel/tainted").read_text()) & (1 << 7):
+        raise RuntimeError("Kernel has recorded an Oops; capture diagnostics are blocked until a clean boot. Earlier evidence is retained.")
+    for name, args in [("environment", ["--diagnose-gpu-environment", "runtime"]),
+                       ("usb", ["--diagnose-usb", "--video"]),
+                       ("storage", ["--diagnose-io", str(APP / "CONTRACT.md")]),
+                       ("cuda", ["--diagnose-gpu-program", str(ROOT / "probes/gpu_paths.cpp")])]:
+        run(["./mmltk", *args], cwd=APP, log=STATE / ("integration-" + name + ".txt"))
+    save(STATE / "integration.json", {"application": str(APP), "donor": read(APP / "docker/nvidia-payload.json")["donor"],
+                                      "scope": "wrapper environment, USB/storage inventory and standalone CUDA data-integrity diagnostic; not full application acceptance"})
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["refresh", "fetch", "container-test", "materialize", "native-test", "activate", "native", "build-drm", "integration", "update", "status"])
+    parser.add_argument("arguments", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    STATE.mkdir(exist_ok=True)
+    if args.command == "native":
+        if not args.arguments:
+            parser.error("native requires a command, e.g. native python3.12 script.py")
+        os.execvpe(args.arguments[0], args.arguments, native_environment((ROOT / "active").resolve(strict=True)))
+    if args.command == "build-drm":
+        run([ROOT / "scripts/build-drm", *args.arguments]); return
+    with (STATE / ".pipeline.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.command == "status":
+            for name in ("candidate", "native-candidate", "container-tested", "integration"):
+                path = STATE / (name + ".json")
+                if path.exists(): print(name, path.read_text())
+            print("active:", (ROOT / "active").resolve() if (ROOT / "active").exists() else "not activated")
+        elif args.command == "update":
+            refresh(); fetch(); container_test(); materialize(); native_test(); activate()
+        else:
+            {"refresh": refresh, "fetch": fetch, "container-test": container_test, "materialize": materialize,
+             "native-test": native_test, "activate": activate, "integration": integration}[args.command]()
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"gpu-stack: {error}", file=sys.stderr)
+        sys.exit(1)

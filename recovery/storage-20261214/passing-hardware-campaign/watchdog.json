@@ -1,0 +1,8 @@
+{
+  "state": "active",
+  "actual_timeout_seconds": 90,
+  "original_manager_value": "t 0",
+  "verified_utc": "2026-12-13T23:27:04.826882+00:00",
+  "reset_tested": false,
+  "scope": "This boot only; PID 1 keeps it alive"
+}

@@ -1,0 +1,280 @@
+#!/usr/bin/python3
+"""Plan, apply and verify reviewed BIOS settings through Linux EFI runtime services.
+
+No SPI access, firmware flashing, variable deletion, truncation or byte writes.
+An accepted runtime write is not proof of persistence across a reboot.
+"""
+import argparse
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = Path('/var/lib/optimize-drivers/firmware-plans')
+EFIVARS = Path('/sys/firmware/efi/efivars')
+DMA_QUARANTINE = Path('/run/optimize-drivers-dma-quarantine')
+INSPECT = runpy.run_path(str(ROOT / 'scripts/inspect-firmware-settings'))
+# These fields have independently reviewed exact-1504 IFR mappings. Expand this
+# list only after reviewing the exact BIOS's form and whole-variable semantics.
+EDITABLE = {
+    'fast-boot': ('Fast Boot', {'disabled': 0, 'enabled': 1}),
+    'igpu-multi-monitor': ('iGPU Multi-Monitor', {'disabled': 0, 'enabled': 1}),
+    'multicore-enhancement': ('ASUS MultiCore Enhancement', {'auto': 0, 'enforce-limits': 1, 'remove-limits': 2}),
+    # Exact OEM register effects reviewed; not a demonstrated peer-read unlock.
+    'cpu-peg-p2p': ('CPU PEG P2P Support (stored policy)', {'disabled': 0, 'enabled': 1}),
+}
+
+
+def utc():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def save(path, value):
+    data = value if isinstance(value, bytes) else (json.dumps(value, indent=2) + '\n').encode()
+    temp = path.with_name(path.name + '.tmp')
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'wb') as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temp.replace(path)
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def field_spec(setting):
+    label, choices = EDITABLE[setting]
+    field = next(row for row in INSPECT['FIELDS'] if row[0] == label)
+    _, store, offset, width, question, _ = field
+    guid, size = INSPECT['STORES'][store]
+    return {'label': label, 'store': store, 'guid': guid, 'payload_size': size,
+            'offset': offset, 'width': width, 'question_id': question, 'choices': choices,
+            'filename': store + '-' + guid}
+
+
+def candidate(setting, value, before):
+    spec = field_spec(setting)
+    INSPECT['decode_store'](spec['store'], before)
+    if before[:4] != b'\x07\x00\x00\x00':
+        raise ValueError('Unexpected EFI attributes; refuse runtime write')
+    number = spec['choices'][value]
+    begin = 4 + spec['offset']
+    end = begin + spec['width']
+    if int.from_bytes(before[begin:end], 'little') not in spec['choices'].values():
+        raise ValueError('Existing field value is not in the reviewed enum; refuse write')
+    after = before[:begin] + number.to_bytes(spec['width'], 'little') + before[end:]
+    if len(after) != len(before) or after[:begin] != before[:begin] or after[end:] != before[end:]:
+        raise ValueError('Candidate changed bytes outside the selected field')
+    return after
+
+
+def identity():
+    result = {key: (Path('/sys/class/dmi/id') / key).read_text().strip() for key in INSPECT['EXPECTED']}
+    INSPECT['validate_identity'](result)
+    return result
+
+
+def boot_id():
+    return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+
+
+def immutable(path):
+    flags = subprocess.check_output(['lsattr', '-d', '--', str(path)], text=True, timeout=5).split()[0]
+    return 'i' in flags
+
+
+def set_immutable(path, enabled):
+    subprocess.run(['chattr', '+i' if enabled else '-i', '--', str(path)], check=True, timeout=5)
+
+
+def plan(setting, value):
+    board = identity()
+    spec = field_spec(setting)
+    before = (EFIVARS / spec['filename']).read_bytes()
+    after = candidate(setting, value, before)
+    if before == after:
+        raise ValueError('Setting already has the requested value; no write needed')
+    directory = BASE / uuid.uuid4().hex
+    directory.mkdir(mode=0o700)
+    record = {'schema': 1, 'created_utc': utc(), 'setting': setting, 'value': value,
+              'identity': board, 'spec': spec, 'before_sha256': digest(before), 'after_sha256': digest(after),
+              'before_boot_id': boot_id(), 'provenance': INSPECT['PROVENANCE'],
+              'status': 'planned-no-firmware-write', 'firmware_runtime_write_verified': False,
+              'vendor_payload_checksum_policy': 'unknown; not independently validated',
+              'recovery': 'Keep physical firmware setup/Clear CMOS access; raw snapshots are not a full-chip backup'}
+    save(directory / 'before.bin', before)
+    save(directory / 'candidate.bin', after)
+    save(directory / 'plan.json', record)
+    print(json.dumps({'plan': str(directory / 'plan.json'), 'setting': setting, 'value': value,
+                      'variable': spec['filename'], 'file_offset': 4 + spec['offset'],
+                      'bytes_submitted_if_applied': len(after), 'changed_byte_count': sum(a != b for a, b in zip(before, after)),
+                      'before_sha256': digest(before), 'after_sha256': digest(after), 'firmware_written': False}, indent=2))
+
+
+def load_plan(path):
+    if path.is_symlink():
+        raise ValueError('Plan must not be a symlink')
+    path = path.resolve(strict=True)
+    if path.parent.parent != BASE or path.name != 'plan.json':
+        raise ValueError('Use a plan created in the root-owned firmware-plans directory')
+    for item in [path.parent, path, path.parent / 'before.bin', path.parent / 'candidate.bin']:
+        if item.is_symlink() or item.stat().st_uid != 0 or item.stat().st_mode & 0o022:
+            raise ValueError('Plan, directory and blobs must be root-owned and not writable by other users')
+    record = json.loads(path.read_text())
+    if record['identity'] != identity() or record['provenance'] != INSPECT['PROVENANCE']:
+        raise ValueError('Platform or reviewed mapping changed; re-plan')
+    spec = field_spec(record['setting'])
+    before = (path.parent / 'before.bin').read_bytes()
+    after = candidate(record['setting'], record['value'], before)
+    if (record['spec'] != spec or digest(before) != record['before_sha256'] or
+            digest(after) != record['after_sha256'] or (path.parent / 'candidate.bin').read_bytes() != after):
+        raise ValueError('Plan/backups changed; refuse write')
+    return path.parent, record, spec, before, after
+
+
+def check_write_context():
+    if DMA_QUARANTINE.exists():
+        raise RuntimeError('DMA cleanup is quarantined; resolve recovery before any firmware write')
+    if int(Path('/proc/sys/kernel/tainted').read_text()) & 128:
+        raise RuntimeError('Current kernel recorded an Oops; a clean boot is required before any EFI write')
+    if 'optimize_dma_test=1' in Path('/proc/cmdline').read_text().split():
+        guard = runpy.run_path(str(ROOT / 'scripts/desktop-guard'))
+        rows, uncertain = guard['read_recovery_records'](ROOT / 'state/boot-tests' / boot_id())
+        if guard['needs_recovery'](True, 0, rows, uncertain):
+            raise RuntimeError('Diagnostic boot/cleanup did not finish cleanly; no firmware write')
+
+
+def apply(path):
+    # Refuse *before* clearing Linux's immutable guard or opening for a write.
+    check_write_context()
+    directory, record, spec, before, after = load_plan(path)
+    if (BASE / 'active.json').exists():
+        raise RuntimeError('A previous transaction is pending; verify its plan before another write')
+    target = EFIVARS / spec['filename']
+    if target.read_bytes() != before:
+        raise RuntimeError('Live variable changed since planning; do not overwrite newer settings')
+    original_immutable = immutable(target)
+    transaction = {'utc': utc(), 'boot_id': boot_id(), 'plan': str(directory / 'plan.json'),
+                   'status': 'in-progress', 'original_immutable': original_immutable,
+                   'firmware_write_attempted': False, 'reboot_persistence_verified': False}
+    save(directory / 'transaction.json', transaction)
+    save(BASE / 'active.json', transaction)
+    try:
+        if original_immutable:
+            set_immutable(target, False)
+        # Recheck immediately before write. No O_TRUNC, O_APPEND, seek, unlink,
+        # partial update or short-write retry is valid for efivarfs.
+        if target.read_bytes() != before:
+            raise RuntimeError('Variable changed while preparing the write')
+        transaction['firmware_write_attempted'] = True
+        save(directory / 'transaction.json', transaction)
+        fd = os.open(target, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            count = os.write(fd, after)  # Exactly one COMPLETE variable submission.
+        finally:
+            os.close(fd)
+        transaction['returned_bytes'] = count
+        readback = target.read_bytes()
+        save(directory / 'runtime-readback.bin', readback)
+        if count != len(after) or readback != after:
+            raise RuntimeError('Runtime result is ambiguous; do not retry or automatically roll back')
+        transaction['status'] = 'runtime-readback-matched-awaiting-reboot'
+    except BaseException as error:
+        transaction.update(status='failed-or-unknown-no-retry', error=str(error))
+        raise
+    finally:
+        try:
+            if original_immutable:
+                set_immutable(target, True)
+            transaction['immutable_restored'] = immutable(target) == original_immutable
+            if not transaction['immutable_restored']:
+                transaction['status'] = 'failed-or-unknown-no-retry'
+        except Exception as error:
+            transaction['immutable_restore_error'] = str(error)
+            transaction['status'] = 'failed-or-unknown-no-retry'
+        transaction['finished_utc'] = utc()
+        save(directory / 'transaction.json', transaction)
+        save(BASE / 'active.json', transaction)
+    print(json.dumps(transaction, indent=2))
+    return 0 if transaction['status'] == 'runtime-readback-matched-awaiting-reboot' else 1
+
+
+def verify(path):
+    directory, record, spec, before, after = load_plan(path)
+    transaction = json.loads((directory / 'transaction.json').read_text())
+    live = (EFIVARS / spec['filename']).read_bytes()
+    INSPECT['decode_store'](spec['store'], live)
+    begin = 4 + spec['offset']
+    end = begin + spec['width']
+    rebooted = transaction['boot_id'] != boot_id()
+    matched = live[begin:end] == after[begin:end]
+    unchanged = live == before
+    differences = [index for index, (actual, expected) in enumerate(zip(live, after)) if actual != expected]
+    verified = {'utc': utc(), 'boot_id': boot_id(), 'plan': str(directory / 'plan.json'),
+                'rebooted_since_attempt': rebooted, 'selected_value_matches': matched,
+                'whole_variable_matches_candidate': live == after, 'whole_variable_unchanged': unchanged,
+                'differences_from_candidate': differences,
+                'immutable': immutable(EFIVARS / spec['filename']),
+                'status': 'persisted-after-reboot' if rebooted and live == after else
+                          'unchanged-no-write-observed' if unchanged else 'pending-review-or-reboot'}
+    if verified['immutable'] != transaction['original_immutable']:
+        verified['status'] = 'pending-review-or-reboot'
+    save(directory / 'verification.json', verified)
+    save(directory / 'verification.bin', live)
+    active = BASE / 'active.json'
+    if verified['status'] != 'pending-review-or-reboot' and verified['immutable'] == transaction['original_immutable']:
+        if active.exists() and json.loads(active.read_text()).get('plan') == str(directory / 'plan.json'):
+            active.unlink()
+    print(json.dumps(verified, indent=2))
+    return 0 if verified['status'] != 'pending-review-or-reboot' else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    commands.add_parser('list', help='show reviewed runtime-edit candidates')
+    create = commands.add_parser('plan', help='save complete before/candidate blobs; no EFI write')
+    create.add_argument('setting', choices=EDITABLE)
+    create.add_argument('value')
+    for name in ['apply', 'verify']:
+        sub = commands.add_parser(name)
+        sub.add_argument('plan', type=Path)
+    args = parser.parse_args()
+    if args.command == 'list':
+        print(json.dumps(EDITABLE, indent=2))
+        return 0
+    if os.geteuid():
+        raise RuntimeError('Root is required to protect the transaction backups')
+    BASE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if BASE.resolve() != BASE or any(p.stat().st_uid != 0 or p.stat().st_mode & 0o022
+                                    for p in [BASE, BASE.parent]):
+        raise RuntimeError('Firmware plan directory must be root-owned, not symlinked or writable by other users')
+    fd = os.open(BASE / '.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'r+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.command == 'plan':
+            plan(args.setting, args.value)
+            return 0
+        return apply(args.plan) if args.command == 'apply' else verify(args.plan)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main() or 0)
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        print(f'Firmware settings: {error}', file=sys.stderr)
+        sys.exit(1)

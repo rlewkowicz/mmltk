@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "sources": {
+    "p2p-guide": {
+      "url": "https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus.git",
+      "commit": "aa43123657c4a25d996d26e016b6e4418559d18d"
+    },
+    "p2p-driver": {
+      "url": "https://github.com/Cinderella-Man/geforce-dynbar1-p2p.git",
+      "commit": "cfcccdcdfaaf35382aaf445d849cee5285ba4913"
+    },
+    "vramshare": {
+      "url": "https://github.com/Cinderella-Man/vramshare.git",
+      "commit": "b9886573f529a01a6a1b2f4b6290c9b5261c5f99"
+    },
+    "nccl-vramshare": {
+      "url": "https://github.com/Cinderella-Man/nccl-vramshare.git",
+      "commit": "ddf53fbbd75e6db644efbca80c26e5b58dabbec5"
+    },
+    "linux-dmabuf": {
+      "url": "https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git",
+      "branch": "dmabuf-size-ceiling-v7.3-rc3",
+      "commit": "856b6583ab2f4581e81670845eadb69de7a68b30",
+      "status": "source reviewed only; no kernel built or installed"
+    }
+  },
+  "policy": "Pinned review/build inputs; refresh candidates separately. Never replace an enabled driver from an untested branch."
+}
