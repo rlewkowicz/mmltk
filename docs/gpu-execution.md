@@ -239,7 +239,7 @@ survive crop edits. CUDA ingress streams use the highest priority supported by
 the device. Camera cadence and transfer bandwidth depend on the camera, link,
 driver and GPU. [Camera owner](../src/backend/media/capture/capture_session_device.cpp) · [Transfer and retirement](../src/backend/media/live/live_video_ingress.cpp) · [Conversion](../src/backend/media/video/video_frame_convert.cu)
 
-The camera capture and ingress threads use `SCHED_RR` priority 10, within the
+Ordinary camera capture and ingress threads use `SCHED_RR` priority 10, within the
 wrapper's `RLIMIT_RTPRIO` ceiling of 10. They take their eligible logical CPUs
 from one physical core local to the selected GPU, using the Linux performance
 core mask where available. Remaining eligible cores are ordered one logical
@@ -247,6 +247,37 @@ CPU per physical core before SMT siblings. Model, decision and composition
 workers use placement indices 0, 1 and 2, so they occupy distinct cores when
 the topology permits. Required scheduling policies are verified at admission
 and restored on exit. [NUMA topology](../src/common/system/numa_topology.cpp) · [Session placement](../src/backend/media/live/live_session_controller.cpp) · [Wrapper limits](../tools/mmltk.cpp)
+
+### Supervised USB transports
+
+[Supervision](commands.md#supervised-camera-capture) reserves four physical
+cores. Only the readiness worker enters the isolated partition for V4L2.
+Direct USB also activates three writer threads, each pinned to a separate
+reserved core. The supervisor verifies the actual workers, affinity,
+`SCHED_RR` priority 10, locked working storage and controller IRQ placement.
+Ingress and inference remain outside that partition.
+
+The [usbfs owner](../src/backend/media/capture/usb_capture.c) admits the
+Elgato 4K X (`0fd9:009b`) with matching bulk UVC descriptors, format, frame
+bytes and interval. It reaps a bounded **host** request ring. Frame IDs,
+payload headers, error flags, end-of-frame and exact byte counts govern
+assembly. Incomplete or corrupt frames are discarded.
+
+| [Route](../src/backend/media/capture/capture_transport.h) | Transfer from the USB ring |
+| --- | --- |
+| `UsbDmaRows` | Asynchronous host-to-device uploads split by disjoint row bands, BGR3 or even-sized NV12 |
+| `UsbDmaChannels` | Strided uploads for disjoint channels of interleaved BGR3 |
+| `UsbGdrRows` | CPU writes to disjoint row bands through the GDRCopy driver mapping. Whole-buffer DMA-BUF synchronization cannot support these writers. |
+
+The upload routes try CUDA registration of the request ring. Unsupported
+registration can require pinned frame staging. The [USB session](../src/backend/media/capture/capture_session_usb.cpp)
+separately records persistent USB memory and CUDA registration. Ingress
+waits for the writers, then copies the selected device rectangle into its
+output or conversion storage. Request reuse, frame reuse and output reuse
+each wait for their last physical reader. Uncertain completion retains the
+affected storage. None of these routes implements [card-to-VRAM DMA](gpu-dma.md).
+Isolated and USB hardware performance remains unqualified where host admission
+is unavailable. [Physical comparison requirements](validation.md#packaged-performance-comparisons)
 
 ## Live timing
 
@@ -297,8 +328,10 @@ current display proof immediately. The affected screen averages stay
 unavailable while native capture and detector measurements continue.
 
 The detailed capture measurements take their source timestamp from the V4L2 monotonic timestamp
-or PipeWire producer PTS. Camera **Source → host** ends immediately after
-successful dequeue. **Host → GPU** includes scheduling, upload, conversion
+or PipeWire producer PTS. V4L2 **Source → host** ends immediately after
+successful dequeue. Raw UVC device timestamps lack a verified translation to
+this clock. USB measurements use matched request, writer and readiness
+observations separately. **Host → GPU** includes scheduling, upload, conversion
 and callback dispatch. Delay before the driver or producer timestamp lies
 outside these measurements.
 
@@ -346,7 +379,7 @@ orientation. Gap or empty frames produce black pixels.
 | Source storage | Transfer into Live's pitched BGR image |
 | --- | --- |
 | DMA-BUF | EGL imports the producer's planes on the selected device. A GL shader samples the crop or fitted preview and packs consecutive BGR bytes into a reusable CUDA-registered RGBA8 texture. CUDA maps it after the draw, copies the active row bytes directly from the array into the pitched slot with `cuMemcpy2DAsync`, then unmaps it. Pixels stay on the GPU. |
-| Shared memory (MemFd) | The transfer reads the requested samples into reusable pinned host pages using Live's NUMA placement. Contiguous BGR rows use a row copy. Other layouts sample with the negotiated pitch and channel order. One asynchronous 2D upload fills the ingress slot. |
+| Shared memory (MemFd) | The transfer packs the requested samples into reusable NUMA-local pinned pages. Contiguous BGR rows use a row copy. Eligible four-byte layouts pack four pixels at a time with SSSE3 where compiled, with scalar tails. Other layouts use the negotiated pitch, transform and channel order. One asynchronous 2D upload fills the ingress slot. |
 
 Each DMA-BUF producer allocation gets a GL input texture on first use. The transfer
 reuses it while the weak allocation identity and exact EGL plane attributes
@@ -610,9 +643,18 @@ missing/incompatible baseline forces full fill. Cross-device partial transfer
 clips each plane, retaining coordinates/pitches. Pinned staging packs combined
 region bytes. Raw borrows survive transfer; scratch survives final display.
 [Raster finalizer](../src/controller/presentation/visual_runtime.cpp) uses the same
-span with ≤8 submissions. These savings concern native transfer/finalization:
-Firefox copy fallback still copies full retained arena capacity; direct sampling
-needs no copy. Source-read/draw settlement is unchanged. Public raw
+span with ≤8 submissions. Direct sampling needs no browser image copy.
+In copy mode, native writes bounded to an unchanged active extent can retain
+a padding generation. Firefox copies only that extent when the destination
+layer already carries matching padding from the same physical source and
+generation. Missing proof, a changed source or new extent requires a full
+arena copy. This check is independent of native damage rectangles.
+
+[Firefox](../third_party/firefox/gfx/wgpu_bindings/src/server.rs) reuses a
+matching command recording. Re-recording waits for the prior accepted
+release to complete. If the active recording cannot be used, an immutable
+full-capacity command remains available. Device loss propagates as failure.
+Source-read and draw completion stay independent. Public raw
 `ImageProductBuffer::CopyFrom` still makes complete receiver-owned products.
 Sources: [image_buffer.cpp](../src/frameworks/gpu/image/image_buffer.cpp),
 [image_workspace.cpp](../src/frameworks/gpu/image/image_workspace.cpp).

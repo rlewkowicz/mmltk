@@ -53,8 +53,10 @@ ownership applies after cold-bootstrap handoff. [RuntimeClosure.cmake](../tools/
 owns installed libraries; [fixture isolation](#composition-and-fixture-isolation)
 keeps production and test executables separate.
 
-Freshness hashes tool input names/contents, including untracked edits, vendored
-JSON, GCC/tools Dockerfiles, and the NVIDIA manifest. `.inputs.sha256` lets
+Freshness hashes tool input names and contents, including untracked edits,
+vendored JSON, GCC/tools Dockerfiles, the NVIDIA manifest and selected shared
+inputs such as capture transport, worker placement and the Wayland performance
+workload. `.inputs.sha256` lets
 `--build` reuse current tools; `--build-tools` explicitly reruns preparation.
 Freshness inventory does not define CMake membership.
 
@@ -76,6 +78,7 @@ Only `CMakeLists.txt` and `mmltk.cpp` live at `tools/` root:
 | `toolchain/`, `bootstrap/`, `cmake/` | Build, analysis, packaging, publication, registration |
 | `cleanup/` | Deduplication, declaration formatting, include audit, lexical patterns |
 | `logging/` | Query interface, private partition, runtime |
+| `runtime/` | Capture supervisor, host policy, run leases and paired workload comparisons |
 | `diagnostics/` | Capability, process, native-artifact, data inspection; product helpers have separate targets |
 | `maintenance/`, `profiling/` | Maintenance and build/command traces |
 | `oracle/` | Upstream producer and pinned Python requirements |
@@ -128,6 +131,12 @@ source and installed runtime closure. `CXXDependInfo.json`, `CXXModules.json`,
 and `.ddi` files beneath `CMakeFiles/<target>.dir/` record dependencies;
 `compile_commands.json` records settings. CMake registration owns membership.
 Standard-module setup participates in product/isolated-image fingerprints.
+
+The tools module archive also compiles ordinary product sources for scoped
+descriptors, polling, affinity, NUMA topology, CPU partitions and the capture
+placement protocol. The supervisor and application share the
+[worker vocabulary](../src/common/system/capture_worker_role.h) and the
+[placement protocol](../src/common/system/capture_placement_protocol.h).
 
 Textual includes supply C/POSIX/vendor declarations, macros, and canonical
 ordinary product headers. Weston and its generated C adapter include `<cmath>`
@@ -570,7 +579,7 @@ Under the selected graph's `generated/frontend/iced/`, generation owns:
 | `browser_protocol.marker` | Application package marker for the [current typed boundary](application-wire.md), `MMLTK_HOST_API_PROTOCOL_17` |
 | `protocol_v17_client_records.hex` | Rust-to-native application fixture |
 | `protocol_v17_server_records.cbor` | Native-to-Rust application fixture |
-| `workspace_graphics_abi.rs` | Data-only native graphics ABI projection for Firefox; current ABI version 14 |
+| `workspace_graphics_abi.rs` | Data-only native graphics ABI projection for Firefox, [ABI version 17](../src/controller/presentation/abi/workspace_surface_import_abi.h) |
 
 Generation alone neither repackages the host/bundle nor runs tests; the
 [typed boundary](application-wire.md#connection-compatibility-and-failure-behavior) requires matching
@@ -614,6 +623,11 @@ The private [Wayland validation image](headless-wayland.md) is separately
 fingerprinted from the packaged runtime and build images. It adds Weston and
 a validation-only input-seat module without replacing the application or
 Firefox. Its builder and runtime use the same pinned Weston package version.
+For a runtime given as `sha256:<hex>`, the wrapper names the output
+`mmltk-wayland-validation:<hex>`. [Performance comparisons](validation.md#packaged-performance-comparisons)
+use `mmltk-performance-validation:<hex>` per runtime and record the resolved
+immutable validation images. The wrapper verifies the runtime identity label
+before using each image.
 
 ## Isolated build timing
 

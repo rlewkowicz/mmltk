@@ -7,7 +7,7 @@
 | Guide | Use it for |
 | --- | --- |
 | [Build](build.md) | Bootstrap, toolchains, packaging, generated files, and build/model caches |
-| [Commands](commands.md) | Wrapper, application CLI, process inspection, and model tooling |
+| [Commands](commands.md) | Wrapper, application CLI, [camera diagnostics and supervised capture](commands.md#supervised-camera-capture), process inspection, and model tooling |
 | [GUI inspection](gui-inspection.md) | Native window resizing, PNG snapshots, measured Iced layout, focus and control input |
 | [RF-DETR workflows](rfdetr-workflows.md) | Model selection, scratch/Transfer/Resume, [live pass counts and saved history](rfdetr-workflows.md#live-training-progress), evaluation, prediction and [deployment precision and calibration](rfdetr-workflows.md#deployment-precision) |
 | [Collect and review Live samples](live-samples.md) | Class confidence, background regions, image assists, holding a frame, automatic collection, and corrections in Annotation |
@@ -31,14 +31,14 @@
 | [Compilation execution](compile-execution.md) | Scheduling, pinned storage, cancellation, and file settlement |
 | [Benchmark datasets](benchmark-datasets.md) | Recipe selection, mask recovery, progress, cache formats, repair, and compiler internals |
 | [Benchmark performance](benchmark-performance.md) | Current measurement methods and interpretation |
-| [GPU execution](gpu-execution.md) | Devices, evaluation readback, camera and screen ingress, [Live timing](gpu-execution.md#live-timing), and Wayland/Vulkan/CUDA handoffs |
-| [Disk and capture DMA](gpu-dma.md) | Integration status, `.bin` storage/layout, installation requirements, current transport choices, and recovery gotchas |
+| [GPU execution](gpu-execution.md) | Devices, evaluation readback, [camera transports](gpu-execution.md#live-camera-input), screen ingress, [Live timing](gpu-execution.md#live-timing), and [graphics handoffs](gpu-execution.md#shared-workspace-interoperability) |
+| [Disk and capture DMA](gpu-dma.md) | Platform probes, current transport choices, planned application integration, storage requirements, and recovery gotchas |
 
 ## Validation and operations
 
 | Guide | Use it for |
 | --- | --- |
-| [Validation](validation.md) | Focused tests, tidy, deduplication, upstream and encoder checks, [deployment conformance](validation.md#deployment-conformance), [inference profiles](validation.md#rf-detr-inference-profiles) and [continuous capture latency](validation.md#continuous-dma-buf-capture) |
+| [Validation](validation.md) | Focused tests, tidy, deduplication, upstream and encoder checks, [deployment conformance](validation.md#deployment-conformance), [inference profiles](validation.md#rf-detr-inference-profiles), [packaged performance comparisons](validation.md#packaged-performance-comparisons) and [continuous capture latency](validation.md#continuous-dma-buf-capture) |
 | [Headless Wayland](headless-wayland.md) | Private NVIDIA Weston setup, unattended screen capture, optional desktop consent, readiness, and shutdown |
 | [Logging](logging.md) | Transcripts, opt-in diagnostics, [Firefox fault records and recovery](logging.md#firefox-sigsegv-recovery), log queries and artifact custody |
 

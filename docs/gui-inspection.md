@@ -84,6 +84,15 @@ can supply drawn identities under `products.live` and `products.annotation`.
 Dataset identities and the Annotation document epoch are decimal strings.
 [Product observation](../src/frontend/iced/src/integration_control/probe.rs)
 
+The [inspector bridge](../src/frontend/iced/src/gui_inspector.mjs) also
+exposes `window.mmltkInspector.observeWorkspace` for scoped
+[packaged performance measurements](validation.md#packaged-performance-comparisons).
+The harness follows encoder passes, canvas color or resolve attachments,
+workspace draws and queue submission. A submitted canvas mark identifies
+the drawn product. Physical display timing still requires separate compositor
+feedback. A package with only the layout endpoint cannot supply these
+measurements.
+
 ## Visual review
 
 ```sh

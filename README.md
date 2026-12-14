@@ -49,28 +49,20 @@ packages the CLI, browser host, Firefox runtime, and Iced WebAssembly interface.
 See [build and cache details](docs/build.md) for prerequisites, tool ownership,
 generated bindings, and reusable state.
 
-Direct disk-to-GPU `.bin` loading and capture-card-to-GPU DMA are queued after
-the current validation. The integration keeps existing loading and capture
-modes and requires a new seekable, aligned format of uncompressed tensors,
-with configurable compile splitting across drives. It will prefer verified
-DMA wherever usable, targeting about **1.5 GB/s per drive**. Platform probes have
-passed; application integration remains pending. See
-[DMA installation, storage requirements, and gotchas](docs/gpu-dma.md).
-The first phase reviews sharing one physical DMA payload buffer through CUDA
-and Vulkan/Firefox wherever feasible, with source-relative crop/channel views,
-asynchronous edit snapshots and one final in-place composition pass. Every
-required extra buffer must have a measured ownership or throughput reason.
-The training plan adds uneven batches across GPUs, memory/compute balancing,
-and custom P2P reduction while preserving single-card optimizer math.
-Applicable BatchNorm layers will synchronize globally by default; alternating
-per-card/global statistics remain an accuracy-gated experiment. Existing fast
-paths and qualified four-worker DDP across two GPUs remain part of the plan.
+Direct disk-to-GPU `.bin` loading and capture-card-to-GPU DMA are planned.
+Small platform probes passed. The application still uses its existing loaders
+and defaults to V4L2 for cameras. See [DMA status, installation requirements,
+and gotchas](docs/gpu-dma.md) for the proposed format, shared GPU storage,
+and multi-GPU training work.
+
+## Live capture
 
 Open **Live** and choose the GPU for capture and inference. For your screen,
 click **Start Live** and choose a monitor in the desktop prompt. Select a
 numbered crop below the preview, drag or resize it, then click **Apply and save**.
 For a camera, choose **Video**, select the camera by name and device path, then click **Start Live**.
-Stop Live to change devices.
+Stop Live to change devices. For a USB camera, `./mmltk --diagnose-usb --video`
+shows the link and current mode without starting a stream.
 
 To run detection, choose a pretrained model and engine and turn on
 **Enable model**. You can keep watching the raw capture while the model gets
@@ -146,6 +138,8 @@ training option. See [benchmark datasets](docs/benchmark-datasets.md) and
 ```
 
 The [command reference](docs/commands.md) covers CLI and GUI operations.
+[Capture performance](docs/validation.md#packaged-performance-comparisons)
+explains how to compare packaged runs and read estimated display times.
 [Validation](docs/validation.md) covers focused checks, numerical gates, and
 hardware acceptance; [logging](docs/logging.md) covers diagnostics and transcripts.
 Matched-state numerical checks and measured independent trajectories do not

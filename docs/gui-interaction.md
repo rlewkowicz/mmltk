@@ -495,6 +495,8 @@ V4L2 pixel format, dimensions, negotiated frame rate and measured usable-frame
 delivery rate. Missing USB facts are shown as unavailable. Delivery cadence
 counts frames received from the card, which can include repeated HDMI images;
 it does not establish the rate of distinct HDMI source frames.
+For read-only link inspection and optional launch settings, see
+[supervised camera capture](commands.md#supervised-camera-capture).
 
 ### Reading Live TTD
 
@@ -798,6 +800,11 @@ performance claims.
 
 ## Numeric editing
 
+Editors with a trailing delay own a [one-shot subscription](../src/frontend/iced/src/view/shared/debounce.rs).
+A newer edit replaces the pending generation. An unrelated update leaves
+the deadline intact, and a stale expiry cannot submit a later draft.
+Submission does not depend on a continuous redraw loop.
+
 Integer fields have no increment buttons/wheel mutation; keyboard edit/select/
 paste and bounded arrows remain. [Typed fields](../src/frontend/iced/src/view/workflow/fields.rs)
 retain native signed/unsigned identity/constraints without floating conversion.
@@ -933,8 +940,9 @@ planes/damage/geometry/staging reuse capacity. Idle renderers have no repeating
 timer. Browser redraw does not rerun domain processing. Producer events notify
 Presentation directly; frontend selects only on viewed-product changes.
 Presentation retains one submitted/latest pending selection/notification. Newer
-source facts can retry a refused borrow; unchanged unavailable state waits for
-notification, never stale polling.
+source facts can retry a refused borrow. Unchanged unavailable state waits
+for notification. The [visual control queue](application-wire.md#connection-compatibility-and-failure-behavior)
+can stall or reconnect while the active graphics selection continues.
 
 ## Native GPU custody and completion
 
@@ -1102,8 +1110,11 @@ and active reads settle. [Directory export files and provenance](datasets.md#dir
 
 Graphics acquisition returns immutable metadata/read permission; Iced derives
 labels/layout from that pair. Logical snapshots never grant draw permission.
-Direct sources/copied arena slices are sampled without full-image capture pass;
-queue ordering allows drawing after submitted copy before callback. Direct completed
+The [workspace primitive](../src/frontend/iced/src/presentation_surface/renderer.rs)
+samples the direct source or copied arena slice inside Iced's active render
+pass. Each prepared draw retains its own geometry, clip, bindings and sample
+through encoding, including multiple draws prepared before the same pass.
+Queue ordering allows drawing after submitted copy before callback. Direct completed
 acquisition can become fallback immediately; copy requires actual completion.
 Obsolete completion cannot promote another source/release newer sample/metadata.
 Capacity retry may retain logical publication with newer physical transfer sequence.
@@ -1149,9 +1160,12 @@ or layout recomputes the affected placement. In an upscaled view, it maps
 anchors and Live background exclusions from the same source coordinates. A
 caption is hidden if its visible background or glyph footprint intersects an
 excluded rectangle. Reusing a layout still draws the current frame on each
-visible redraw. While Live capture runs, the label overlay requests the next
-frame. After Stop it draws the retained labels on demand, so a TTD click or
-view change can repaint and then settle. Other viewers keep their own redraw cadence.
+visible redraw. Live requests successive frames while following capture.
+A held result settles unless a matching assist or view edit is pending.
+After Stop, a TTD click or view change can repaint the retained labels and
+then settle. A visible FPS meter or a fallback draw awaiting its target can
+also sustain redraws. Empty galleries and fully clipped views skip this work.
+[Live demand](../src/frontend/iced/src/view_model/presentation.rs) ·
 [Caption layout](../src/frontend/iced/src/presentation_surface/labels.rs)
 
 Visible browser redraw may continuously reuse fallback; native dirty rendering

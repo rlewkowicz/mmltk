@@ -1,16 +1,14 @@
 # Disk and capture DMA
 
-The integration target is regular `.bin` files loaded directly into GPU tensor
-storage and capture-card payloads received directly into GPU memory. Every
-eligible compiled-data consumer should share these paths. Existing H2D,
-GDRCopy, V4L2 and USB transpose modes remain available.
+[Wiki index](README.md) · [Current dataset format](datasets.md) · [Current camera transports](gpu-execution.md#live-camera-input)
 
-**Application integration is pending.** The platform probes passed, but the
-current application build does not yet provide these two direct paths. The
-active capture-performance validation finishes first; its action plan then
-hands off to the prepared DMA implementation plan. This page records the
-installation requirements and intended use without treating prototype results
-as application acceptance.
+**Direct file-to-GPU and capture-card-to-GPU DMA are planned.** The
+application reads format-12 datasets using existing loaders and defaults
+to V4L2 for cameras. The optional usbfs routes receive requests in host
+memory before uploading pixels or writing through GDRCopy. Physical
+qualification of isolated capture and those routes requires successful
+[host admission](commands.md#supervised-camera-capture). Desktop PipeWire
+DMA-BUF ingress has its own [GPU transfer path](gpu-execution.md#live-screen-input).
 
 ## What is established
 
@@ -26,13 +24,10 @@ i9-12900K, RTX 3090 Ti, RTX 4070 SUPER, Elgato 4K X and four Samsung 980 PROs.
 Evidence uses Fedora kernel 7.3.6 and NVIDIA 620.73.04. These are evidence
 identities, not a promise that arbitrary versions are interchangeable.
 
-Local source copies, patches, the complete native communication source archive
-and evidence are hashed in
-`build/validation/gpu-dma-integration/source-manifest.json`. That ignored bundle
-also contains `next-actionplan.md`; it is local implementation material, not
-an installed package or a dependency available in every checkout. The product's
-current NVIDIA payload remains authoritative in
-[the payload manifest](../docker/nvidia-payload.json).
+The local `build/validation/gpu-dma-integration/source-manifest.json` records
+hashes for source copies, patches, the native communication source archive
+and evidence. This ignored bundle is separate from the product's
+[NVIDIA payload manifest](../docker/nvidia-payload.json).
 
 ## Storage and tensor layout
 
@@ -45,10 +40,9 @@ resampling and dtype changes need computation. Safe in-place
 conversion is preferred where possible; otherwise reusable GPU output keeps
 the payload on the device.
 
-A new aligned tensor format is required by the queued plan, provisionally
-version 13. It stores uncompressed pixels in the augmentation/input pipeline's
-native tensor layout, plus GPU-ready numeric target slabs. A small versioned
-header/section directory and checked sample index preserve the task data and
+The proposed aligned tensor format, provisionally version 13, preserves
+uncompressed planar float32 pixels and adds GPU-ready numeric target slabs.
+A versioned header, section directory and checked sample index preserve the task data and
 allow direct seeks for Explore, individual samples and batches. Metadata is
 redesigned for reads; it need not mirror legacy fields or storage bookkeeping.
 Uniform tensor slabs use fixed-stride addressing; variable extents use compact
@@ -67,16 +61,15 @@ reading remain available. GPU integrity checks return compact results without
 downloading the tensor payload.
 
 The implementation will qualify a real ext4 or XFS data filesystem first.
-The four NVMe drives retain the live Btrfs pool in separate existing partitions;
-their four ext4 data volumes are now mounted and verified, with **1.975 TB
-decimal available** at provisioning. Check the profile's UUIDs before use. `/boot`, an
+The four NVMe drives retain the live Btrfs pool in separate existing partitions.
+Check the profile's UUIDs and actual mounted free space before use. `/boot`, an
 overlay path or an ext4 loop image on Btrfs is not that target. A new directory
 or disabling compression does not add the missing filesystem DMA integration.
 
-The initial [storage profile](../platform/gpu-dma/storage-layout.json) targets
-four physical data partitions totaling **1.980 TB decimal before filesystem
-overhead**, preserving the user's completed 470.03125-GiB Btrfs members.
-The user accepts the **approximately 1.975 TB usable capacity**. The profile's
+The [storage profile](../platform/gpu-dma/storage-layout.json) records four
+provisioned ext4 data partitions totaling **1.980 TB decimal before filesystem
+overhead**, preserving 470.03125-GiB Btrfs members. Available space at
+provisioning was **approximately 1.975 TB decimal**. The profile's
 1.975-TB object ceiling includes tensor data, indexes, labels and alignment;
 actual compilation must also satisfy per-volume free-space/headroom checks.
 The compiler will distribute raw tensor shards across verified target mounts
@@ -155,8 +148,8 @@ before such a model can use parallel lanes. The release documentation guides
 review; the pinned native implementation still needs verification.
 [PyTorch 2.14 SyncBatchNorm](https://docs.pytorch.org/docs/2.14/generated/torch.nn.SyncBatchNorm.html)
 
-Your even-epoch per-card / odd-epoch global scheme is retained as an optional
-experiment. Gradients still synchronize globally every optimizer update.
+Alternating per-card statistics in even epochs and global statistics in odd
+epochs is a proposed experiment. Gradients still synchronize globally every optimizer update.
 Changing normalization groups changes training behavior, so this mode needs
 its own quality result, explicit running-statistics ownership, epoch-aware
 resume and evaluation/export calibration. It cannot substitute for the
@@ -189,22 +182,25 @@ requirements, not completed application results.
 
 ## Performance and hardware limits
 
-Every implementation phase reviews copies, memory traffic, CPU work, buffer
-lifetimes and overlap against the current fast loaders and training lanes.
-Use long-lived registered arenas and bounded high-water scratch; warmed
-compatible work should not allocate, register or resize buffers repeatedly.
-The first phase reviews using **one physical payload buffer** from disk/USB DMA
-through CUDA and Vulkan/Firefox sampling. It must prove compatible allocation
-handles/layouts, visibility and final-reader retirement. Several frame slots
-inside one arena still count as several buffers. A strict single-payload mode
-cannot silently allocate another slot. When overlap, held consumers or format
-conversion requires more storage, report the exact reason and use the minimum
-measured persistent depth. In-place work requires exclusive writable custody
-and a measured benefit.
+The proposed pool has **ten persistent source slots per physical GPU** for
+acquisition, preload and caching across workflows and workers. Each slot is
+capped at 11,059,200 bytes (2560 × 1440 RGB8 or BGR8), totaling 110,592,000
+bytes per GPU. Pitch, padding, headers and any co-resident data count toward
+that limit. These are future allocation requirements. Existing loaders and
+Live use their own storage.
+
+Each input range would land once on its consuming device. Readers would
+share checked generation, offset, shape and stride facts until the last
+physical read. A larger batch could use multiple ranges or ordered waves.
+For example, 432 × 432 planar RGB float32 occupies 2,239,488 bytes before
+alignment, or 2,240,512 bytes at 4 KiB alignment. At most four such padded
+samples fit per slot before other reservations. Fifteen require at least
+four slots. Model execution storage, GPU conversions and copies still need
+separate accounting.
 
 Current graphics interop accepts RGBA8, while compiled tensors are planar
-float32. The review must qualify a compatible image view or direct typed-buffer
-sampling before sharing the physical DMA destination with Firefox. Handle
+float32. Sharing the physical DMA destination with Firefox requires a
+qualified image view or direct typed-buffer sampling. Handle
 types, GPU identity and synchronization must match the actual exporter/importer;
 an opaque FD cannot simply be treated as a DMA-BUF. See the version-matched
 [CUDA 13.4 interop guide](https://docs.nvidia.com/cuda/archive/13.4.3/cuda-programming-guide/04-special-topics/graphics-interop.html)
@@ -215,10 +211,11 @@ not prove a single allocation for the entire desktop or neural network.
 
 ## Planned source views and edits
 
-Keep a source allocation at its bounded high-water size. Capture negotiates
-geometry/format automatically with a configurable override; 1920×1080 is one
-case. Source generations and read leases prevent a new DMA frame from
-overwriting an image still in use.
+The proposed capture path negotiates geometry, format and rate with an
+explicit override. Payloads must fit the slot limits. A source generation
+stays leased while readers use it. Explore keeps its own gallery and detail
+sizing, progressive atlas, thumbnail cache and final display allocation.
+It releases borrowed inputs after their last gather or rendering read.
 
 | Operation | Intended storage and work |
 | --- | --- |
@@ -227,7 +224,7 @@ overwriting an image still in use.
 | Detection | Borrow the source/crop; reuse result tensors and map coordinates back to the source. No copied image per detection. |
 | Model preparation | Fuse required resize, normalization and dtype/layout conversion into the existing persistent model input. A view cannot turn RGB bytes into floating-point values. |
 | Destructive edit backup | Bounded preimage patches/tiles; semantic edits usually need only the existing history journal. |
-| Drawing | Persistent commands/layer scratch, dirty-region clearing, then one fused pass into the original source and one completed revision publication. |
+| Drawing | Merge bounded layers, restore the affected clean pixels, then publish one completed composition after the final write. Explore retains its separate output. |
 
 Edit acceptance is asynchronous and does not promise a backup is ready or
 durable. A valid pre-edit snapshot still requires capturing old pixel values
@@ -255,13 +252,21 @@ boxes, classes, sparse masks, keypoints and augmentation math.
 Small catalog/control metadata may remain on the CPU; payload copies and
 control work must be reported separately.
 
+The [Elgato 4K X](https://help.elgato.com/hc/en-us/articles/23658118721421-Elgato-Game-Capture-4K-X-Technical-Specifications)
+negotiates 10 Gb/s, a theoretical ceiling of 1.25 GB/s before
+overhead. At 240 fps, uncompressed 2560 × 1440 NV12 requires 1.327104 GB/s
+and 1920 × 1080 BGR8 requires 1.492992 GB/s. Both exceed that ceiling.
+At this rate one frame period is 4.17 ms. Cycling ten slots would give
+41.67 ms between uses at a steady cadence. Actual reuse still depends on
+the last reader. Measure distinct frames, analysis rate and end-to-end
+display latency independently.
+
 The disk target is approximately **1.5 GB/s of useful tensors per drive**, or
 **6 GB/s with four drives concurrently**, measured when DMA completes into
 VRAM. This is an acceptance target, not a measured result. Padding, cached host
 uploads and sums of isolated peak rates do not satisfy it. A hardware-limited
-shortfall remains explicit. Also measure training steps/second and capture
-latency. Measure each
-drive and GPU, concurrent paths, CPU cost, warm allocation/registration counts,
+shortfall remains explicit. Measure training steps per second, each drive
+and GPU, concurrent paths, CPU cost, warm allocation/registration counts,
 peak memory, drops and latency tails. Keep the same global batch and optimizer
 semantics when comparing DDP topologies. An isolated I/O result does not prove
 an end-to-end training improvement.
@@ -272,11 +277,8 @@ PCIe 3.0 x4. Firmware settings cannot change those physical connections.
 [ASUS board manual, revision V6](https://dlcdnets.asus.com/pub/ASUS/mb/LGA1700/ROG_STRIX_Z690-A_GAMING_WIFI_D4/E19937_ROG_STRIX_Z690-A_GAMING_WIFI_D4_UM_V6_WEB.pdf)
 The installed 980 PRO 1-TB drives are rated up to **7 GB/s** sequential read
 each. [Samsung datasheet, revision 2.1](https://download.semiconductor.samsung.com/resources/data-sheet/Samsung-NVMe-SSD-980-PRO-Data-Sheet_Rev.2.1_230509_10129505074622.pdf)
-The Elgato 4K X negotiates **10 Gb/s**, or **1.25 GB/s before overhead**.
-[Elgato specifications](https://help.elgato.com/hc/en-us/articles/23658118721421-Elgato-Game-Capture-4K-X-Technical-Specifications)
-These references were checked against the installed models on December 13,
-2026. Measure negotiated links under load and shared chipset traffic; do not
-sum device marketing rates or mistake idle link speed for sustained bandwidth.
+Measure negotiated links under load and shared chipset traffic. Advertised
+rates and idle link speeds give no guarantee of sustained bandwidth.
 
 The inspected experimental kernel has regular-file registration hooks for
 ext4/XFS; it has not been boot-qualified here. The stock kernel and the tiny
@@ -307,9 +309,8 @@ The ordinary application build and inspection commands are available now:
 Choose the actual capture device path. Environment inspection reports facts;
 it does not qualify physical DMA. See [Build](build.md),
 [Commands](commands.md) and [GPU execution](gpu-execution.md) for current
-options. Existing GDRCopy is CPU-mapped GPU access, and the existing
-`UsbDmaRows`/`UsbDmaChannels` names do not mean USB payloads arrive directly in
-VRAM. Their host upload/transpose paths remain supported.
+options. [Supervised USB transports](gpu-execution.md#supervised-usb-transports)
+use host memory even when the final write targets a GDRCopy mapping.
 
 The queued implementation must provide and verify this installation sequence
 through `./mmltk` before publishing DMA command examples:

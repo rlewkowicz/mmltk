@@ -729,6 +729,32 @@ are separately owned evidence. [Select the scenario archive](#select-captures-an
 after rotation. Enabled acceptance requires complete physical/rendered chains;
 missing-record exceptions or generic query hypotheses cannot prove handoffs.
 
+## Capture supervisor custody
+
+[Supervised camera runs](commands.md#supervised-camera-capture) publish
+`.cache/locks/capture-<pid>-<process-start>-<sequence>.lease` before container
+launch. The wrapper records that identity with the owner registration and
+container label. [The supervisor](../tools/runtime/capture_run.cpp) holds
+the file lock through cleanup. Byte zero is `A` while active, `R` after
+successful restoration or `F` after failed restoration. The wrapper writes
+`C` at byte one to request cancellation and waits for the lock. A selected
+UVC recovery record can follow at offset two.
+
+An unstarted or successfully restored lease can be removed on settlement.
+An active or failed marker left after supervisor exit signals unresolved
+custody. Preserve the lease and stderr evidence. In particular, `FC` means
+restoration failed and cancellation was requested. A later admission refusal
+does not resolve an earlier conflict. The supervisor leaves externally
+changed values alone. Host `irqbalance` refusal occurs before partition or
+control changes and reports the conflicting PID.
+
+The [performance comparison](validation.md#packaged-performance-comparisons)
+stores USB role output beside its raw report as `N-role.json.log`. For a
+refusal, inspect the comparison's `reason`, `current_run`, available role
+transcript and wrapper transcript. Run and device observations have separate
+lifetimes. A worker record alone cannot establish effective IRQ placement,
+physical USB transfers, or restoration.
+
 ## Physical presentation evidence
 
 ```bash
@@ -745,6 +771,15 @@ and arena differ. Retry of one publication can have a new `transfer_sequence`;
 source+transfer identifies physical attempt. Unacquired offers own no read.
 Acquired direct mode requires `firefox.workspace.read_settled`; copy mode requires
 `firefox.workspace.copy_completed`, each after exact forwarding/dispatch.
+
+For copy mode, `firefox.workspace.frame_forwarded` includes the actual
+`copy_width`, `copy_height`, `copy_layer`, `padding_generation`,
+`full_fallback` and `command_buffer`. A full copy can be required even
+when `full_fallback` is false. [Padding continuity](gpu-execution.md#display-transfer-coverage)
+determines eligibility. `firefox.workspace.copy_recorded` records command
+creation or re-recording, so a reused command can cover multiple submissions.
+With pixel probes enabled, `firefox.workspace.padding_pixel` records both
+source and sample padding observations, completion and marker validity.
 
 Diagnostic `draw_identity` joins selection/acquisition → `draw_encoded` →
 `draw_submitted` (after actual queue call) → `draw_settled`/`draw_abandoned`.
@@ -783,6 +818,38 @@ waits for paired zero-match atlas draw before consuming notice. [FPS](gui-intera
 is a separate opt-in product meter; its submissions do not replace custody or
 the separately activated async canvas probe.
 
+### Graphics metadata evidence
+
+```bash
+./mmltk --logs --family latest-wayland-test \
+  -q '@event=iced.frame.metadata_receive OR @event=iced.frame.metadata_decode' \
+  --correlate source+presentation_revision+layer+slot --format timeline --limit 40
+```
+
+Match within one capture and physical source. The native publication and
+Iced acquisition include byte count and fingerprint. Firefox's
+`firefox.workspace.metadata_prepared` identifies the copy made while the
+source read is held. The Iced surface trace separates receive-buffer cost
+(`receive_ns`, `receive_allocations`) from CBOR value decoding
+(`value_decode_ns`, `value_allocations`) and `typed_projection_ns`.
+The receive counter indicates capacity growth. The value count covers
+intermediate owned leaves and collections. Neither counts all typed Rust
+allocations. Browser measurements below timer resolution can read as zero.
+
+For a focused native encoder comparison, use the [browser contract fixture](../src/controller/browser/tests/application_browser_contract.test.cpp).
+
+```bash
+./mmltk --test application-contracts --executable mmltk_controller_browser_tests \
+  --env MMLTK_GRAPHICS_METADATA_PROFILE=1 -- \
+  'native image and Annotation measurements agree with emitted complete joint metadata'
+```
+
+The fixture emits ten warmed `graphics_metadata` pairs per product on stderr,
+alternating execution order and checking byte equality. Each record gives
+product, sample, bytes, reference and streamed allocation counts and elapsed
+nanoseconds. The scope ends at native encoding. Ten samples cannot establish
+p95 or p99. [Graphics format and limits](application-wire.md#connection-compatibility-and-failure-behavior)
+
 ## Live pipeline timing evidence
 
 Capture, detector lanes and the native Live receiver collect the source arrivals,
@@ -802,7 +869,7 @@ MMLTK_LOG_LEVEL=trace MMLTK_LOG_FILE=.mmltk-data/logs/live-native.log ./mmltk --
 ```
 
 Capture records join session/frame to `produced_ns`, camera `received_ns`
-immediately after DQBUF, and `gpu_ready_ns`. Screen records leave `received_ns`
+after V4L2 dequeue or USB frame assembly, and `gpu_ready_ns`. Screen records leave `received_ns`
 zero. Detection records carry `started_ns`, `inference_completed_ns` and
 `completed_ns` for the initial decision, with the terminal outcome. A zero
 decision time marks an unavailable measurement. A summary includes the native
@@ -816,7 +883,16 @@ The Live debug record `live.camera.negotiated` reports admitted dimensions,
 pixel-format FourCC, rational FPS and the observed USB path/speed once at ingress
 creation. Zero USB speed means unavailable. For camera storage, the Live debug records `live.camera.storage` and
 `live.camera.retained_storage` report the negotiated host ring, device staging
-and retained output sizes. At trace level `live.collection.decision` reports
+and retained output sizes. At trace level `live.camera.h2d_submission`
+identifies V4L2 uploads and `live.camera.d2d_submission` the device copy
+from USB frame storage. Each records offset, row bytes, rows, pitches,
+submission return time and CUDA status. Completion is observed separately.
+The packaged harness enables bounded native measurements through
+`MMLTK_LIVE_MEASUREMENT` and owns the temporary shared mappings. Read its
+[per-role JSON](validation.md#packaged-performance-comparisons) for the
+matched distributions, physical readback costs and display coverage.
+
+At trace level `live.collection.decision` reports
 candidate/background/qualifying counts and reservation state for an initial
 decision. `live.collection.proposal` carries proposal coordinates and the
 source offset. The gated Iced surface records `iced.live.region_controls`,

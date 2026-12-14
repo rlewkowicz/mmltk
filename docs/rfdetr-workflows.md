@@ -140,6 +140,19 @@ the budget. Equal scores keep flattened order. Class-layout filtering removes
 unused/background entries afterward without refill. Boxes, scores, classes,
 masks and joints retain selected query identity. Box corners clip to the canvas
 and, for compiled Letterbox, the stored content rectangle.
+
+Automatic selection uses **StableSort**. The explicit **Bounded** method
+packs an FP32 probability and its inverse flattened ordinal into each
+[CUDA ranking key](../src/backend/models/rfdetr/core/postprocess_select_cuda.cu),
+then orders only the requested top entries. It requires contiguous CUDA rows
+wider than 4,096, a positive budget at most one quarter of the row width
+and a total element count representable in 32 bits. Other nonempty selections
+use StableSort. Eager keys are reused for matching device, stream and shape.
+Captured keys belong to the graph. Both methods preserve the same ties and
+class filtering. Reduced allocator demand alone has not established an
+end-to-end latency benefit. See [native profiles](validation.md#rf-detr-inference-profiles)
+and [paired measurements](validation.md#packaged-performance-comparisons).
+
 Live also requests the original proposal corners. It uses both coordinate
 sets to decide spatial rules and retain candidate provenance for training
 samples. Its fused Live input path uses the same normalization constants.

@@ -161,11 +161,13 @@ The Export page owns its separate user-requested jobs and output publications.
 [Live system](../src/controller/subsystems/live/live_system.cpp) · [Native adapter](../src/controller/subsystems/live/native_live_algorithm.cpp) · [Shared model and engine cache](build.md#model-asset-cache)
 
 Live runs camera discovery on a separate worker and coalesces overlapping
-refresh requests. The capture backend scans numbered `/dev/video*` nodes using
-only V4L2 capability and format queries. At Start, the capture session opens
-the selected path, rechecks its capabilities, then negotiates the single-plane
-NV12 format (BGR3 for devices without it), its advertised frame intervals,
-and persistent CUDA-pinned USERPTR buffers.
+refresh requests. The capture backend scans numbered `/dev/video*` nodes for
+V4L2 capabilities, supported formats and available USB link facts. At Start
+it opens and rechecks the selected device, preferring single-plane BGR3 and
+falling back to NV12. The session owns the negotiated mode and capture storage.
+The [optional supervisor](../tools/runtime/capture_isolation.cpp) owns host
+policy and isolated worker admission. The [USB session](../src/backend/media/capture/capture_session_usb.cpp)
+owns bulk transfers and writers. [Camera transports](gpu-execution.md#live-camera-input)
 [Device discovery](../src/backend/media/capture/video_device_inventory.cpp) · [V4L2 session](../src/backend/media/capture/capture_session_device.cpp) · [Inventory delivery](application-wire.md#live-capture-and-frame-geometry)
 
 Screen has a separate capture session with a dedicated thread and cancellable
@@ -353,6 +355,15 @@ final products; Train charts are ordinary Iced drawing. [VisualDocument](../src/
 preserves continuous coordinates and independent mask support during import.
 [VisualRuntimeOwner](../src/controller/presentation/visual_runtime_owner.h) runs
 event-driven dirty work and continuations on each producer worker.
+
+Each visual system exposes a narrow frame observation to Presentation.
+The [event publisher](../src/controller/browser/application_event_publisher.h)
+notifies Presentation directly. [Visual control delivery](../src/controller/browser/visual_control_delivery.cpp)
+encodes logical events on a separate worker for the current browser peer.
+The [native writer](../src/controller/presentation/native_presentation_writer.cpp)
+pairs the observed product and its metadata on the graphics connection.
+WebSocket backpressure and reconnection leave physical frame delivery and
+retirement independent. [Connection behavior](application-wire.md#connection-compatibility-and-failure-behavior)
 
 The GPU framework groups CUDA/context/retirement in `cuda/`, pinned, GDRCopy
 and device-local virtual allocations in `memory/`, images/interop in `image/`,

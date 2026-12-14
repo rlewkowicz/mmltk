@@ -221,8 +221,10 @@ settings snapshot. An omitted preference loads with its declared native default.
 `RefreshVideoDevices` returns `LiveVideoDevicesChanged` with an inventory
 revision, a `refreshing` flag and the latest inventory. Completion publishes the
 same type as a critical event. `VideoDeviceInventory` holds up to 64 entries with
-path, name and availability, plus an error string and a truncation flag. Rust
-installs only a newer inventory revision, independently of frame events.
+path, name, availability and [USB link facts](../src/backend/media/capture/video_device_link.h)
+(device path and optional speed in Mb/s), plus an inventory error string
+and truncation flag. Rust installs only a newer inventory revision,
+independently of image arrival.
 [Inventory declaration](../src/backend/media/capture/video_device_inventory.h) · [Live endpoints and events](../src/controller/subsystems/live/live_system.h) · [Rust reducer](../src/frontend/iced/src/view_model/workflow.rs)
 
 `LiveSnapshot` reports source and negotiated cadence separately.
@@ -269,17 +271,19 @@ or imports.
 
 The paired metadata also carries capture frame identity, decision revision,
 per-candidate decisions, background clip rectangles and the applied assist
-view. Compact `LiveFrameCompleted` events update performance and notify the
-presentation source reader. Its observed image revision is `frame.revision`.
-Capture, settings and timing updates can therefore advance while the same
-published image remains drawable.
+view. The native `LiveOutputObservation` carries frame and document facts
+to the source reader. The control snapshot omits these image fields.
+Transient `LiveTelemetry` events carry revisions, completed-frame count
+and performance, with a 100 ms minimum interval for publication to the peer.
+Capture and graphics can advance between events. Settings and timing can
+also change while the same image remains drawable.
 
 The active peer sends typed `ObservePresentation` interactions for Live.
 They identify the capture session, product revision, browser peer, canvas
 surface and texture, with a timestamp and a presentation outcome. Receipt
 delivery yields to ordinary input and resumes on socket capacity. Live accepts
-the current peer's observations during capture and publishes a frame event
-when the exported timing changes. The local averaging and compact-view
+the current peer's observations during capture and updates telemetry when
+the exported timing changes. The local averaging and compact-view
 checkboxes belong to the browser. [Live endpoint](../src/controller/subsystems/live/live_system.h) · [Socket delivery](../src/frontend/iced/src/transport.rs) · [Timing semantics](gpu-execution.md#live-timing)
 
 `LiveCollectionChanged` is a critical event with its own revision, pending
@@ -353,8 +357,8 @@ simple values, nonfinite floats, invalid UTF-8, duplicate keys, overflow,
 trailing bytes, and budget violations. Typed decoding additionally enforces
 declared scalar ranges, collection limits, enums and object shapes. The native
 reader accepts up to two input segments and can borrow payload spans; owners
-must preserve that input lifetime. Encoding measures size before reserving
-storage. Rust preflights record structure and budgets before constructing the
+must preserve that input lifetime. Ordinary control records are measured
+before reserving storage. Rust preflights record structure and budgets before constructing the
 owned value graph, then performs typed projection.
 
 | Boundary | Ceiling |
@@ -405,15 +409,38 @@ and closes the peer. Unknown/malformed records fail the connection rather than
 silently becoming commands. Rust decode or continuity failures retire the peer
 and reconnect; new Bootstrap state authorizes the new connection.
 
-Transient events may be dropped under output pressure. Critical output must
+The [visual event queue](../src/controller/browser/visual_control_delivery.cpp)
+holds up to 64 pending operations for a peer generation. Native source
+notifications bypass it. A worker encodes logical events for the same peer
+and discards obsolete generations. Transient events may be dropped under
+output pressure. Critical output must
 retain continuity; latest-state output may coalesce by its declared identity
 and revision. Failure to encode or publish required output closes the peer so
 the next connection obtains authoritative snapshots. Closing retires native
-input peer state and the Rust connection's pending presentation/transport state.
+input peer state and pending control work. The independent graphics connection
+retains its selected image through control loss.
+
+The independent [graphics ABI](../src/controller/presentation/abi/workspace_surface_import_abi.h)
+uses `WithdrawVisible` to withdraw a source session and instance through an
+inclusive product revision, even across allocation changes. Newer products
+remain eligible while outstanding physical reads settle. The arena receipts
+`Presented`, `Completed` and `Available` identify the exact layer, slot,
+logical content and presentation revision. They report an offer to the page,
+final sample release and restored capacity respectively. `Presented` alone
+cannot establish compositor display time.
 
 Completed images travel on the separate FD graphics channel with immutable
 `WorkspaceImageMetadata`: fingerprint, paired visual frame geometry, product
-snapshot and optional source snapshot. Firefox carries those bytes opaquely.
+snapshot and optional source snapshot. The [materializer](../src/controller/browser/application_materializer.h)
+checks the observed frame and streams positional reflected CBOR into reusable
+native storage. Borrowed product and optional source values are encoded within
+that read. A failed encode clears unpublished bytes while keeping capacity.
+The [frame mapping](../src/controller/presentation/abi/workspace_frame_signal.h)
+permits at most 16 MiB plus 4,096 metadata bytes. Firefox takes its own
+opaque copy under the acquired generation before allowing native reuse.
+Rust copies the exact payload into reusable bounded receive storage and
+decodes one complete CBOR value. Typed projection and retained product
+storage have separate lifetimes.
 The Iced [metadata decoder](../src/frontend/iced/src/presentation_surface/metadata.rs)
 validates schema, image identity and product/source pairing before installation.
 Its custody and retained-image behavior belong in the

@@ -221,6 +221,14 @@ the existing materialized-member visitor for complete same-name records,
 including `ExploreViewState`; renamed keys and conversions remain explicit in
 [settings persistence](architecture.md#reflected-value-and-persistence-boundaries).
 
+For a report consumed at several boundaries, expose the projection with its
+canonical type. [Analysis ranking](../src/backend/ml/runtime/analysis_ranking.h)
+materializes members and checks key uniqueness once. Its visitor projects the
+score shape, optional precision and explicit external names (`selected`,
+`ordered`, `key_bytes`). The native profile, packaged observations and wrapper
+comparison share those field identities. The postprocessing lane still owns
+the algorithm and GPU storage.
+
 Implementation-local macros are undefined after use: RF-DETR augmentation
 option triples, field-policy value predicates, ordinary member-signature forms,
 ONNX lowering callbacks and CUDA deformable-attention dispatch. They consolidate

@@ -51,7 +51,8 @@ acceptance still requires the explicitly selected comparisons to pass.
 Full tidy runs [tools analysis](#native-tool-analysis), formats tracked
 first-party C/C++/CUDA and the `mmltk-browser-app` Rust package, refreshes
 `.cache/cmake/analysis`, then runs supported clang-tidy checks and exact GCC
-objects for reflection units. CUDA clang-tidy covers host/device at `sm_86`.
+objects for reflection units. Clang-tidy uses C++23 for ordinary C++ units,
+preserves C mode for `.c` files and covers CUDA host/device at `sm_86`.
 [PCH/header isolation](build.md#target-declarations-and-precompiled-headers)
 remain enabled. Cppcheck and `--cppcheck-only` are disabled because reflection
 syntax is unsupported.
@@ -398,7 +399,7 @@ routing stays containerized:
 | --- | --- |
 | `cleanup-tool` | `test-generate-cleanup-json`, `test-format-declarations`, `test-review-candidates`, `test-audit-includes` |
 | `log-query-tool` | `test-log-query` |
-| `headless-compositor-tool` | `test-headless-compositor` |
+| `headless-compositor-tool` | `test-headless-compositor`, `test-capture-isolation` |
 
 The native commands support `--list-tests`; the public log-query and compositor
 suites forward it after `--`. The cleanup suite instead supports the shared
@@ -438,15 +439,49 @@ a compiled validation split mounted inside the wrapper.
 
 | Scope | What the report measures |
 | --- | --- |
-| `--model-frames N` | Raw model forward through completion on a fixed, normalized GPU input. The first eligible compiled image is repeated across the batch. The batch and square image geometry must match the binding. Input preparation, semantic postprocessing and file I/O are outside the timed interval. |
+| `--model-frames N` | Raw model forward through completion on preloaded normalized GPU inputs. By default the first eligible square image is repeated across the batch at binding geometry. Matched crops use batch one and join all forwards. Preparation, copies, ranking, capture and drawing are outside the timed interval. |
 | `--analysis-frames N --source-size S` | The production Live provider on batch one. Up to 32 preloaded BGR images cycle through preprocessing, model, postprocessing and settled annotations. Capture, drawing and scanout lie outside this measurement. |
 | Omit both frame options | Full production validation, including loading, inference and evaluation. `--limit-images 0` uses the entire eligible split. `--report-path` writes the validation report with per-task metrics. |
 
-For frame timing, `--repetitions` multiplies the measured frame count.
-Preparation time and warmup count are separate. Reports include the GPU UUID,
-admitted artifact path and SHA-256, wall mean/median/p95, CUDA stream mean and
-throughput. Full validation runs one complete pass for each warmup and
+For frame timing, each repetition adds a window of N measured frames after
+the initial warmup. JSON includes GPU UUID, artifact path and SHA-256,
+throughput, wall and CUDA stream times in milliseconds, both overall and by
+window. [Nearest-rank quantiles](../src/test_support/sample_quantiles.h)
+need one sample for p50, 20 for p95 and 100 for p99. Shorter samples leave
+the corresponding value null. `wall_median_ms` separately retains the upper
+middle sample. Full validation runs one complete pass for each warmup and
 repetition. Use `--warmup-runs 0 --repetitions 1` for a single accuracy pass.
+
+To match a packaged run, take the actual ordered `[x,y,width,height]` crop
+rectangles, source extent, model and precision from its report. This example
+uses a compatible checkpoint and compiled images at model resolution.
+
+```bash
+./mmltk --test rfdetr-profile --executable mmltk_rfdetr_profile_runner -- \
+  --compiled-path /workspace/compiled/val.bin --checkpoint-path /workspace/checkpoints/model.pt \
+  --batch-size 1 --device-id 0 --native-precision Float16 --warmup-runs 20 \
+  --repetitions 5 --analysis-frames 200 --source-width 1024 --source-height 768 \
+  --analysis-crops 1 --analysis-regions '[[192,64,640,640]]' \
+  --measure-detector 1 --selection-method StableSort \
+  --report-path /workspace/build/validation/provider-stable.json
+```
+
+Use `--analysis-crops 1` or `3`, with one in-bounds rectangle per crop.
+Width and height default independently to `--source-size` (640). Preloading
+resizes compiled images to this source extent. Matching geometry alone says
+nothing about matching the original pixels. Repeat with `Bounded`, with
+`--measure-detector 0` for provider timing without detector callbacks, and
+with `--model-frames` replacing `--analysis-frames` to isolate forward work.
+Give each result its own path. A method label on a model-only run sets up
+matching crop inputs without executing selection.
+
+For provider measurements, check `crop_work` for the [executed ranking](rfdetr-workflows.md#model-input-and-detection-selection)
+on each crop. An explicit method with observed ranking also produces
+`selector_only` using fixed FP32 post-sigmoid probabilities of the first
+crop's shape. Additional peaks, retained bytes and cumulative allocations
+describe the CUDA caching allocator. They measure different quantities from
+resident memory and driver allocation counts. Compare each scope directly.
+Subtracting independent runs cannot isolate a pipeline stage.
 
 Use `--native-precision Float32|Float16|BFloat16` with a checkpoint. Supply
 `--preset NAME` for artifacts needing a preset. To prepare and save an engine
@@ -837,7 +872,7 @@ standalone evidence-audit cases also live in this executable.
 
 | Entrypoint | Native host lifetimes / required behavior |
 | --- | --- |
-| `workspace_wayland_retained` | One H2D: Dataset disclosures/input, real Cancel/restart, capacity growth, integer typing/paste, cached/held-miss gallery/detail returns, Detail-open resize both orientations, augmentation retention, fractional/wrapped/partial rows, wide/tall layouts, native labels/semantics, light/dark copy, Annotate layout/long lists, FPS, rapid changes, SIGINT |
+| `workspace_wayland_retained` | Direct and copy-preferred H2D sessions exercise Dataset disclosures/input, real Cancel/restart, capacity growth, integer typing/paste, cached/held-miss gallery/detail returns, Detail-open resize both orientations, augmentation retention, fractional/wrapped/partial rows, wide/tall layouts, native labels/semantics, light/dark copy, Annotate layout/long lists, FPS, rapid changes, SIGINT |
 | `workspace_wayland_sparse` | One H2D: physical compiled slot IDs across holes, exact range editing, gallery/detail selection |
 | `workspace_wayland_workflows` | Separate H2D lifetimes cover Train/Validate/Predict/Export, video Pause/Resume/EOF/Stop, export cancellation, resized-canvas recovery, [packaged clipboard access](#packaged-clipboard-access), keypoints with video-device Live and the [unattended screen profiles](#live-screen-capture). Screen DMA-BUF depends on hardware and scratch/Resume requires explicit encoder evidence. Each lifetime ends with SIGINT. |
 | `workspace_wayland_dpi` | One H2D, scale 1.5: Dataset fixtures, theme/copy, rapid changes |
@@ -845,6 +880,7 @@ standalone evidence-audit cases also live in this executable.
 | `workspace_wayland_probe_recovery` | Four H2D: startup-latched allocation/reset/begin/end probe failures, exact-content recovery, final pixels/semantics |
 | `workspace_wayland_quiet` | Three H2D: blocked reads, completed gesture, and an injected Firefox SIGSEGV followed by rendered interaction in its replacement; diagnostics/reporting/probes inactive |
 | `workspace_wayland_gdr` | One optional GDR lifetime; absent hardware explicitly skips |
+| `workspace_wayland_performance` | Short [packaged workload windows](#packaged-performance-comparisons) for shared memory and two DMA-BUF rates by default. Explicit comparisons use longer paired windows. |
 | `workspace_wayland_screen_portal` | Hidden interactive case for a [visible desktop and real monitor consent](headless-wayland.md#live-monitor-consent) |
 
 Compatible scenarios reuse browsers. Startup-latched settings and destructive
@@ -1016,6 +1052,85 @@ proves neither balanced destruction nor GPU completion. [Headless operation](hea
 owns compositor limits; [logging](logging.md#delivery-and-acceptance-ownership)
 owns delivery/artifact families. Query one captured lifetime at a time.
 
+### Packaged performance comparisons
+
+The [packaged case](../src/acceptance/tests/wayland/scenarios.cpp) runs
+1.1-second windows by default. Select it with
+`./mmltk --test workspace-wayland --headless-compositor -- workspace_wayland_performance`.
+It exercises the private monitor with shared memory and DMA-BUF at
+`60000/1001` and `120/1`. A physical camera requires explicit selection.
+
+For five paired runs with five-second windows, set `BASELINE` to the full
+local runtime image ID (`sha256:` and 64 hexadecimal digits). The candidate
+comes from `MMLTK_IMAGE` or the default package. Package comparisons need
+distinct IDs. For a method or camera comparison use the **same image** to
+isolate the requested change. Omit case filters and debugger options.
+
+```bash
+./mmltk --test workspace-wayland --headless-compositor --compare-runtime "$BASELINE"
+MMLTK_IMAGE="$BASELINE" ./mmltk --test workspace-wayland --headless-compositor \
+  --compare-runtime "$BASELINE" --compare-rfdetr-selection=1
+```
+
+| Selection | Baseline and candidate |
+| --- | --- |
+| No additional option | Private shared-memory screen on the two packages |
+| `--env MMLTK_WAYLAND_SCREEN_DMA_RATE=60000/1001` or `120/1` | One private DMA-BUF monitor rate. Verify the negotiated geometry, rate, SPA format, planes, modifier and actual copy route. |
+| `--compare-rfdetr-selection=1` or `=3` | StableSort and Bounded on the same ordered crops. The wrapper owns the method, crop count and result path. Check `executed_selection` and `selection_reference` for actual operation, provider, artifact, precision, score shape, heads and capacity. |
+| `--env MMLTK_LIVE_CAMERA_PATH=/dev/video0 --capture-rt` | Ordinary V4L2 baseline and isolated V4L2 candidate. Compare dequeue-to-ingress acquisition counts, tails, maximum and delivery-period misses. |
+| `--env MMLTK_LIVE_CAMERA_PATH=/dev/video0 --capture-usb=ROUTE` | Isolated V4L2 and the selected supervised USB route. Both require the same physical device, workload, reservation, effective IRQ routing and policy, with route-specific workers and storage. |
+
+Use the actual camera path and read [host effects and admission](commands.md#supervised-camera-capture)
+first. The wrapper runs the read-only USB diagnostic before each camera role.
+Do not combine camera and private DMA-BUF inputs, or isolated capture and
+selector comparisons. Use `--env MMLTK_WAYLAND_MODEL=/workspace/checkpoints/model.pt`
+for a compatible existing checkpoint. Otherwise the fixture prepares the
+shared model under the comparison directory.
+
+The [harness](../src/acceptance/tests/wayland/session.cpp) separates cold
+navigation and model readiness from static, preview, uninstrumented analysis
+control, instrumented analysis, held, stopped and stopped-with-meter windows.
+It verifies advancing analysis, stable negotiated inputs, actual submitted
+canvas draws, retained image identity and trusted interaction. A separate
+direct USB check withholds control traffic and verifies frame and canvas
+progress through disconnection and reconnection. That check contributes no
+timing samples to the paired windows.
+
+Each invocation creates `build/validation/capture-performance-<pid>/`.
+Keep `comparison.json`, `N-baseline.json`, `N-candidate.json`, available
+`.json.log` transcripts and the model together. The first role alternates
+by pair, starting with the baseline. Each qualified pair records its fixture
+SHA-256 and `candidate_minus_baseline`. `paired_spread` summarizes available
+paired differences by count, minimum, median and maximum. A median of paired
+quantile differences differs from a pooled quantile or a confidence interval.
+
+To continue **one to four qualified pairs**, repeat the same baseline,
+treatment options, model path and environment and add
+`--resume-comparison "$PRIOR"`, where `PRIOR` is that directory under this
+checkout's `build/validation/`. Resume uses the original immutable application
+and validation image IDs, copies completed pairs and raw reports to a fresh
+directory, and resumes the original alternating order. Keep the old images
+locally available. Check each pair's fixture hash if the harness has changed.
+Incomplete roles do not count toward the five pairs.
+
+| `comparison.json` status | Meaning |
+| --- | --- |
+| `incomplete` | Work is in progress or was interrupted. Inspect `current_run` and the retained pairs. |
+| `complete` (0) | Five qualified pairs. The direction and size of each effect still need interpretation. |
+| `failed` (normally 1) | Operational failure, malformed evidence or failed restoration. Retain the command transcript and any underlying exit status. |
+| `unavailable` (2) | Required capability or observation absent. Examples include an older package without the workspace inspector endpoint and a supervisor refusing host admission (77). |
+| `ineligible` (3) | Incompatible measured conditions, unsupported comparison or unequal clock quality. |
+
+Use [matched observations](../tools/runtime/capture_comparison.cpp) at the
+reported clock quality. The first displayed product of each distinct forward
+can be joined to its own arrival and, independently, its source timestamp.
+Check unmatched and ambiguous commits, overflow, incomplete frames and
+display coverage. Keep estimated and confirmed display clocks separate. Missing
+confirmed endpoints cannot be recovered from producer cadence or canvas FPS.
+The older Studio package lacks the workspace observation endpoint, so it
+provides no historical screen timing comparison. See [Live timing](gpu-execution.md#live-timing)
+and [native profiles](#rf-detr-inference-profiles) for the separate boundaries.
+
 ### Live camera capture
 
 The ordinary media Live suite covers BGR preference, NV12 fallback, persistent pinned
@@ -1042,9 +1157,19 @@ For an idle hardware camera advertising 1920 × 1080 BGR at 120 fps:
 ```
 
 This opt-in case configures the selected device, requires a completed GPU frame
-and the accepted mode, then repeats after Stop. It verifies negotiation and
-lifetime behavior; it is not a throughput benchmark. Ordinary test selection
-does not open physical cameras.
+and the accepted mode, then repeats after Stop. Add `--capture-rt` before
+`--` on the headless command to exercise supervised restart. Review
+[host settings](commands.md#supervised-camera-capture) first. Supervisor exit
+77 before execution leaves restart unverified. The case checks negotiation
+and lifetime. Ordinary test selection does not open physical cameras.
+
+For USB comparisons, inspect request backing, writer placement and driver
+restoration. `subframe_overlap` counts matched writes submitted before the
+final request separately from physically completed writes before that
+request. A positive submission count alone cannot prove physical overlap.
+Zero positive observations with a valid denominator means measured absence
+of overlap. Missing observations are unavailable. The ordinary V4L2 case
+does not qualify isolated capture or any direct USB transport.
 
 ### Live screen capture
 

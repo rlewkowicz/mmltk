@@ -18,6 +18,8 @@ container-visible. Runtime containers are repository-labeled and stream app outp
 | `./mmltk --build` | Ensure current tools, then build and package the Release runtime |
 | `./mmltk --build-gui` | Format/check Iced and rebuild the canonical browser bundle in the GUI graph |
 | `./mmltk --gui` | Replace the current runtime session and launch the packaged browser host |
+| `./mmltk --gui --capture-rt[=NODE]` | Request [supervised camera capture](#supervised-camera-capture) with isolated readiness on one NUMA node |
+| `./mmltk --gui --capture-usb=ROUTE` | Use an explicit supervised USB transport for Live Video |
 | `./mmltk --prepare-gui-container` | Prepare the GUI runtime container without starting the app |
 | `./mmltk --exec PROGRAM [ARGS...]` | Run a runtime-container program with normal mounts, user, admission, path translation, and cleanup |
 | `./mmltk --generate-application-bindings` | Generate bindings, marker, graphics ABI, and cross-language fixtures in the dedicated generation graph |
@@ -30,6 +32,7 @@ container-visible. Runtime containers are repository-labeled and stream app outp
 | `./mmltk --format-declarations check\|preview\|fix [--file PATH] [--report PATH]` | Report or safely shorten canonical reflection annotation syntax |
 | `./mmltk --audit-includes [--refresh] [report\|preview\|fix] [--output PREFIX] [--build-dir PATH]` | Inventory all compiler contexts and include-retention reasons; preview/apply replacements only under verified target-local PCH policy |
 | `./mmltk --test list` | List supported suites and test options |
+| `./mmltk --test workspace-wayland --headless-compositor --compare-runtime ID` | Run five [packaged performance pairs](validation.md#packaged-performance-comparisons) with a local immutable baseline. Supports `--compare-rfdetr-selection=1\|3`, camera treatments and `--resume-comparison DIR`. |
 | `./mmltk --test all` | Run ordinary native, browser JavaScript/Rust, cleanup/declaration, log-query, and compositor fixtures |
 | `./mmltk --test rfdetr --with-upstream` | Explicitly prepare and run external upstream and historical-session validation; full reference tensors can exceed 1 TiB |
 | `./mmltk --test rfdetr --with-upstream=encoder-pretraining` | Prepare only original encoder/reference evidence and run the selected suite; no full detector or historical-session preparation |
@@ -50,7 +53,7 @@ container-visible. Runtime containers are repository-labeled and stream app outp
 | `./mmltk --diagnose-rfdetr-upstream --quantization-only [--output PATH]` | Prepare deployment references with the pinned upstream exporter for later native comparison. |
 | `./mmltk --diagnose-nvidia-payload donor\|development HEADER...` | Inspect public NVIDIA headers and payload selection |
 | `./mmltk --diagnose-native-symbols [OPTIONS] ARTIFACT...` | Inspect cached native symbols, show ELF load segments and build identity with `--elf-layout`, or resolve `--address HEX` in one ELF artifact |
-| `./mmltk --diagnose-usb [--all] [--ports] [--video] [--device /dev/videoN\|USB-PATH]` | Read negotiated USB links, controller/BIOS identity, controller sharing, IOMMU group members and available kernel RT/isolation markers; defaults to video/capture devices. These markers do not verify thread scheduling or safe controller takeover. `--ports` lists all hubs, cached speed capabilities and logical ports with USB 2/3 companion mappings. `--video` reads video endpoints, the current V4L2 format, negotiated delivery FPS, metadata format and input signal timings when exposed, without changing capture. Neither delivery FPS nor signal refresh establishes distinct console-rendered frames. Individual outlet ratings, BIOS menu settings and cable ratings may be unavailable. |
+| `./mmltk --diagnose-usb [--all] [--ports] [--video] [--device /dev/videoN\|USB-PATH]` | Inspect [USB links, controllers, ports and camera modes](#supervised-camera-capture) without changing capture |
 | `./mmltk --diagnose-native-link [OPTIONS] TARGET` | Repeat one generated Release link into separate diagnostic storage |
 | `./mmltk --tool build-time-trace -- [OPTIONS]` | Run an [isolated build measurement](build.md#isolated-build-timing) through the native driver |
 
@@ -82,7 +85,7 @@ admission, paths, mounts, limits, ownership, and transcripts. Build timing is an
 orchestrator calling `./mmltk --build`.
 
 [Build ownership](build.md#standalone-tools-module-graph) covers process/plugin
-boundaries; [fixtures](validation.md#native-tool-fixtures) map six commands to
+boundaries. [Fixtures](validation.md#native-tool-fixtures) map seven commands to
 public suites and the separate runner.
 
 ### GUI session replacement
@@ -105,6 +108,65 @@ the GUI occupies runtime.
 Supply a program name from the container's `PATH` or an absolute path inside
 the image. The wrapper applies its ordinary host-path translation to the
 arguments. For the invocation syntax, use `./mmltk --exec --help`.
+
+### Supervised camera capture
+
+Ordinary **Live → Video** uses event-driven V4L2. Inspect the selected camera
+without starting a stream or changing its settings.
+
+```bash
+./mmltk --diagnose-usb --video --device /dev/video0
+./mmltk --diagnose-usb --ports
+```
+
+Use the actual device path. The diagnostic defaults to capture devices.
+It reports negotiated links, controller and BIOS identity, controller sharing,
+IOMMU groups and available kernel isolation and real-time markers. These
+markers cannot verify scheduling or safe controller takeover.
+
+- `--ports` shows hubs, cached speed capabilities and logical ports with USB
+  2/3 companion mappings. Individual outlet ratings, BIOS menu settings and
+  cable ratings may be unavailable.
+- `--video` shows video endpoints, current V4L2 format and negotiated delivery
+  rate, plus metadata format and input timings when exposed. A reported USB
+  speed, delivery rate or signal refresh alone cannot establish how often the
+  source renders a new frame.
+
+The following launch options are **opt-in and can change host settings**.
+Use one launch at a time. Each requires a privileged supervisor in the
+container. The application runs as the resolved desktop user.
+
+| Option on `./mmltk --gui` | Live Video behavior |
+| --- | --- |
+| `--capture-rt` or `--capture-rt=NODE` | Request isolated active readiness for V4L2. The optional node is a nonnegative NUMA index. |
+| `--capture-usb=UsbDmaRows` | Use usbfs bulk capture with three row-band upload workers. Implies supervision. |
+| `--capture-usb=UsbDmaChannels` | Use one upload worker per BGR channel. Requires BGR3. |
+| `--capture-usb=UsbGdrRows` | Use CPU writes through a GDRCopy driver mapping. Set `GDRCOPY_USE_DMABUF_MMAP=0` on this invocation. |
+
+The [supervisor](../tools/runtime/capture_isolation.cpp) needs an exclusive
+host lease, a usable cgroup v2 cpuset partition, four complete eligible
+physical performance cores on one node including their online SMT siblings,
+and spare local CPUs for other work. It checks host `/host/proc` for
+`irqbalance` **before** creating the partition or changing controls. An active
+manager prevents exclusive IRQ ownership. The supervisor reports its PID and
+refuses admission, leaving the manager running. A missing or conflicting
+effective xHCI IRQ route also prevents camera admission.
+
+[Host policy](../tools/runtime/capture_host_policy.cpp) can adjust idle states,
+private CPU frequency domains and movable IRQ affinities for the run. Device
+admission checks the open camera, USB controller and selected GPU. It can set
+USB power control, GPU persistence and supported application clocks. Direct
+USB requires the [supported Elgato device](gpu-execution.md#supervised-usb-transports)
+and exclusive access to its UVC video interfaces. It can temporarily detach
+their kernel driver. Close other camera users first.
+
+On stop, cancellation or replacement the wrapper waits for stream retirement
+and host restoration. It checks resource identity and readback before restoring
+owned values. A conflicting external change is preserved and reported as a
+failure. Retain the [lease and transcript](logging.md#capture-supervisor-custody)
+for diagnosis. An unavailable reservation gives no isolated or USB hardware
+result. Launch without the flags for ordinary V4L2.
+[Transfer paths](gpu-execution.md#live-camera-input) · [Camera acceptance](validation.md#live-camera-capture)
 
 ### Process snapshots
 
