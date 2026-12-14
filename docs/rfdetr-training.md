@@ -261,6 +261,12 @@ versioned replicas before forward. Active backbones/projectors/decoders use
 LayerNorm, including spatial LayerNorm. There is no SyncBatchNorm collective;
 parallel lanes reject mutable running-statistic buffers.
 
+The queued [DMA and heterogeneous-training plan](gpu-dma.md#planned-heterogeneous-training)
+adds weighted unequal rank batches and qualified P2P reduction, with global
+SyncBatchNorm for applicable trainable BatchNorm layers. These are pending
+changes; current LayerNorm models retain their normalization and weights.
+That work requires single-device loss/optimizer parity and measured quality equivalence.
+
 [TargetScratch](../src/backend/models/rfdetr/training/target_builder.cpp) retains
 pinned metadata/packed-mask staging and device destinations. Nonempty lanes have
 `max(2,A)` slots; empty lanes allocate no forward payload. Compatible views reuse

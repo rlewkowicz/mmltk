@@ -39,16 +39,21 @@ current NVIDIA payload remains authoritative in
 The existing compiled format is documented in [Datasets](datasets.md). Its
 pixels are planar float32. A DMA read can expose them as a typed GPU view when
 the consumer accepts their shape and strides. Shuffling or requiring contiguous
-batches can need a GPU gather. Channel swaps, normalization and dtype changes
-need computation; changing a pointer does not perform them. Safe in-place
+batches can need a GPU gather. RGB/BGR channel interpretation can use a view
+descriptor when the reader supports it. Materialized reordering, normalization,
+resampling and dtype changes need computation. Safe in-place
 conversion is preferred where possible; otherwise reusable GPU output keeps
 the payload on the device.
 
 A new aligned tensor format is required by the queued plan, provisionally
 version 13. It stores uncompressed pixels in the augmentation/input pipeline's
 native tensor layout, plus GPU-ready numeric target slabs. A small versioned
-header/section directory and checked sample index preserve all current metadata
-semantics and allow direct seeks for Explore, individual samples and batches.
+header/section directory and checked sample index preserve the task data and
+allow direct seeks for Explore, individual samples and batches. Metadata is
+redesigned for reads; it need not mirror legacy fields or storage bookkeeping.
+Uniform tensor slabs use fixed-stride addressing; variable extents use compact
+offset/length entries. No database traversal or per-image header decoding is
+needed for the hot path.
 Offsets are object-relative, so the same layout can live in a regular file or
 an explicitly dedicated raw partition region. Alignment padding is separate
 from useful tensor bytes. The normative byte format will be implemented and
@@ -71,8 +76,9 @@ or disabling compression does not add the missing filesystem DMA integration.
 The initial [storage profile](../platform/gpu-dma/storage-layout.json) targets
 four physical data partitions totaling **1.980 TB decimal before filesystem
 overhead**, preserving the user's completed 470.03125-GiB Btrfs members.
-The requested **2 TB decimal payload does not fit this layout**; the profile
-retains the requested budget separately from measured usable capacity.
+The user accepts the **approximately 1.975 TB usable capacity**. The profile's
+1.975-TB object ceiling includes tensor data, indexes, labels and alignment;
+actual compilation must also satisfy per-volume free-space/headroom checks.
 The compiler will distribute raw tensor shards across verified target mounts
 and publish one object manifest; budgets and shard counts remain configurable.
 Resizing is a separate host operation and will never run during compilation.
@@ -91,6 +97,8 @@ old and replacement output until publication. The compiler must
 refuse an unsafe replacement without deleting the existing object or source
 `dataset`.
 
+## Planned heterogeneous training
+
 The requested execution profile is four DDP worker processes, two per GPU,
 with per-GPU memory and compute admission. The existing two-rank topology with
 two local training/input lanes per GPU remains a comparison and supported mode;
@@ -106,6 +114,78 @@ for implementation, not a switch already proven safe with the custom transport
 or pinned LibTorch. The queued plan also permits local GPU aggregation with
 one inter-GPU representative when needed, retaining exact four-worker gradient
 and optimizer semantics. [NCCL constraints](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html#nccl-multi-rank-gpu-enable)
+
+Unequal local batches can preserve the single-device objective. For a
+sample-mean loss, let `g0..g3` be the four local mean gradients:
+
+```text
+local batches = [10, 10, 5, 5]          global microbatch = 30
+global gradient = (10*g0 + 10*g1 + 5*g2 + 5*g3) / 30
+```
+
+The two larger workers each contribute one third; the smaller workers each
+contribute one sixth. Averaging four local means equally would be wrong.
+The actual RF-DETR losses also use object/valid-element denominators, so the
+implementation must preserve each loss term's global numerator/denominator,
+not apply image-count weights indiscriminately. The current custom reducer
+already uses SUM with globally resolved target counts. Standard DDP's
+rank-average compensation must not be applied a second time.
+
+The review includes [Ultralytics' trainer](https://docs.ultralytics.com/reference/engine/trainer/),
+which splits its global batch evenly and compensates rank averaging through
+loss scaling. Its nominal-batch accumulation, decay and loss denominators are
+different; copying its multiplier does not establish RF-DETR equivalence.
+References were checked December 14, 2026 against the local July 31, 2026
+Ultralytics checkout and the app's pinned Torch 2.14.0a0 payload.
+
+Keep the same global samples, accumulation windows and optimizer updates.
+Globally agree AMP overflow/skip decisions, unscale and clip the reduced
+gradient, and advance moments, decay, EMA and schedules once per successful
+update. Repartitioning must not change learning rate or duplicate samples.
+Gradient accumulation preserves its original logical normalization windows;
+it does not turn several BatchNorm forwards into one larger forward.
+
+**SyncBatchNorm will default on for applicable trainable BatchNorm layers,
+with global scope every forward and matching backward.** Merge per-channel
+counts and stable statistics, rather than averaging worker means/variances.
+The current RF-DETR graph uses LayerNorm, so it needs no BatchNorm collective;
+the plan preserves that architecture and qualifies a separate BN fixture.
+Existing running-statistics rejection must be replaced by explicit ownership
+before such a model can use parallel lanes. The release documentation guides
+review; the pinned native implementation still needs verification.
+[PyTorch 2.14 SyncBatchNorm](https://docs.pytorch.org/docs/2.14/generated/torch.nn.SyncBatchNorm.html)
+
+Your even-epoch per-card / odd-epoch global scheme is retained as an optional
+experiment. Gradients still synchronize globally every optimizer update.
+Changing normalization groups changes training behavior, so this mode needs
+its own quality result, explicit running-statistics ownership, epoch-aware
+resume and evaluation/export calibration. It cannot substitute for the
+default global-statistics parity check.
+
+The proposed P2P route aggregates each card's workers locally, exchanges one
+combined result between GPUs, then publishes locally. Reuse registered
+gradient/statistics buffers and the qualified write-only transport. Report
+GPU-store versus DMA/copy-engine publication honestly. This reduces transport
+work; it does not pool VRAM, fix incorrect weighting, or eliminate BatchNorm's
+dependency on current statistics. Same-GPU and independent-process paths
+still require qualification.
+
+Automatic balancing minimizes the slowest worker's measured completion time
+at a fixed global batch, within each card's combined memory limit. Account for
+both model/optimizer replicas, activations, communication, DMA scratch and
+desktop reserve. Measure both workers together: twice the RAM does not mean
+twice the compute rate. Retain manual counts/caps, persistent high-water
+storage and the two-process topology as a comparison. Count changes occur at
+agreed drained boundaries and are saved for resume.
+
+Acceptance requires single-device numerical and optimizer-state parity, then
+at least three matched-seed quality runs. The provisional quality margin is
+at most **0.2 absolute AP points on a 0–100 scale**, with per-task/per-class
+results and paired uncertainty; inconclusive results remain unqualified.
+Measure end-to-end speedup over the faster single GPU at equal work/quality
+and efficiency against the sum of the two measured solo capacities. Neither
+twofold speedup nor a benefit from four processes is assumed. These are planned
+requirements, not completed application results.
 
 ## Performance and hardware limits
 
@@ -132,6 +212,41 @@ and [Khronos external-memory guide](https://docs.vulkan.org/guide/latest/extensi
 reviewed December 14, 2026. Mandatory compositor presentation surfaces and
 model workspace remain accounted separately; sharing the input payload does
 not prove a single allocation for the entire desktop or neural network.
+
+## Planned source views and edits
+
+Keep a source allocation at its bounded high-water size. Capture negotiates
+geometry/format automatically with a configurable override; 1920×1080 is one
+case. Source generations and read leases prevent a new DMA frame from
+overwriting an image still in use.
+
+| Operation | Intended storage and work |
+| --- | --- |
+| Crop | Offset, extent and source pitch over the same backing; retain source-coordinate mapping. |
+| RGB/BGR interpretation | Channel offsets/order in the view; specialize the reader or use a supported sampled-image swizzle. No separate reorder image. |
+| Detection | Borrow the source/crop; reuse result tensors and map coordinates back to the source. No copied image per detection. |
+| Model preparation | Fuse required resize, normalization and dtype/layout conversion into the existing persistent model input. A view cannot turn RGB bytes into floating-point values. |
+| Destructive edit backup | Bounded preimage patches/tiles; semantic edits usually need only the existing history journal. |
+| Drawing | Persistent commands/layer scratch, dirty-region clearing, then one fused pass into the original source and one completed revision publication. |
+
+Edit acceptance is asynchronous and does not promise a backup is ready or
+durable. A valid pre-edit snapshot still requires capturing old pixel values
+before overwriting them. GPU stream/event ordering or a fused capture-and-edit
+kernel supplies that dependency without a CPU wait; later snapshot processing
+can continue independently. Pending or failed snapshots cannot be advertised
+as ready undo data. Preserve existing undo through semantic history, valid
+preimages or reconstructible source. [CUDA asynchronous execution, 13.4.3](https://docs.nvidia.com/cuda/archive/13.4.3/cuda-programming-guide/02-basics/asynchronous-execution.html)
+
+The final write waits for prior physical readers and becomes visible to new
+CUDA/Vulkan/Firefox readers only at its completion boundary. That provides one
+published image revision; it is not a hardware-atomic whole-image store.
+Keep model inputs and clean exports free of rendered overlays. Recomposition
+must retain/reconstruct the clean dirty pixels so old overlays do not burn in.
+Neighbor-dependent filters may need reusable scratch even when pointwise
+drawing can safely write in place. Vulkan channel swizzles also depend on image
+usage; storage writes cannot assume sampled-image remapping. [Vulkan image-view rules](https://docs.vulkan.org/refpages/latest/refpages/source/VkImageViewCreateInfo.html)
+
+## Throughput targets
 
 Format 12 stores pixel tensors and packed annotation records. The current
 target builder packs numeric fields into reusable tensor storage. Direct-mode
