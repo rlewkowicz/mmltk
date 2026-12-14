@@ -78,7 +78,8 @@ def validate_geometry(device, table):
 
 
 class Maintenance:
-    def __init__(self):
+    def __init__(self, lock_fd):
+        self.lock_fd = lock_fd
         self.state = Path((ROOT / 'state/storage-reclaim-current').read_text().strip()).resolve()
         if self.state.parent != ROOT / 'state':
             raise RuntimeError('Unexpected state directory')
@@ -96,7 +97,9 @@ class Maintenance:
         started = time.monotonic()
         with log.open('w') as stream:
             process = subprocess.Popen(command, stdin=subprocess.PIPE if text is not None else subprocess.DEVNULL,
-                                       stdout=stream, stderr=subprocess.STDOUT, text=True)
+                                       stdout=stream, stderr=subprocess.STDOUT, text=True, pass_fds=(self.lock_fd,))
+            # Keep exclusion until the physical command exits, even if this supervisor dies.
+            self.event('command-spawned', command=command, pid=process.pid, log=str(log))
             if text is not None:
                 process.stdin.write(text)
                 process.stdin.close()
@@ -372,7 +375,7 @@ def main():
         parser.error('Root is required for block-device inspection and host maintenance')
     with open('/run/lock/optimize-drivers-storage.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        maintenance = Maintenance()
+        maintenance = Maintenance(lock.fileno())
         try:
             if args.stage == 'plan':
                 maintenance.plan()
