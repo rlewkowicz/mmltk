@@ -1,0 +1,56 @@
+{
+  "available_bytes": 1975046242304,
+  "boot_id": "4e497763-d00c-44e9-9b1b-360b374f9bd2",
+  "limits": "Ordinary filesystem direct I/O, not GPU DMA; inventory does not hash payloads. See scrub evidence for checksummed extent verification.",
+  "protected_dataset": {
+    "content_checks": "Btrfs scrub; manifest independently checks names, sizes, modes and mtimes",
+    "files": 1235176,
+    "logical_bytes": 247133437784,
+    "matches_before": true,
+    "metadata_manifest_sha256": "ab4d904f17662df6afeec65aead0864e0e3e86631e2c13f897a120c6f87ee39f",
+    "root": "/home/ryan/Repos/win/cplusplusloader/dataset",
+    "utc": "2026-12-14T16:07:17.067901+00:00"
+  },
+  "requested_budget_fits": false,
+  "requested_payload_budget_bytes": 2000000000000,
+  "status": "verified",
+  "utc": "2026-12-14T16:07:17.085342+00:00",
+  "volumes": [
+    {
+      "bytes": 16777216,
+      "direct_file_io": true,
+      "filesystem_uuid": "78eb9c4e-527a-48de-92a0-1492a50d9c4e",
+      "gpu_dma_tested": false,
+      "scratch_removed": true,
+      "sha256": "4d99cc4d5e35874fcb546b5ccc36441ca30d6e80084ab88e9b07b08bd2208e38",
+      "slot": 0
+    },
+    {
+      "bytes": 16777216,
+      "direct_file_io": true,
+      "filesystem_uuid": "72e51979-9347-4a55-87d6-6708ba5bf77c",
+      "gpu_dma_tested": false,
+      "scratch_removed": true,
+      "sha256": "e594e6eb2cb07e040d902a84bc464cedb7c3c6380b593ebe4ad5f63f0f8500d8",
+      "slot": 1
+    },
+    {
+      "bytes": 16777216,
+      "direct_file_io": true,
+      "filesystem_uuid": "db192397-981c-4f8f-bde3-be3f92ac28df",
+      "gpu_dma_tested": false,
+      "scratch_removed": true,
+      "sha256": "76bc76bc11403c44b468862c81c7c16dd2ddf37c3e0225409d99f57378756cef",
+      "slot": 2
+    },
+    {
+      "bytes": 16777216,
+      "direct_file_io": true,
+      "filesystem_uuid": "181b29f8-d6bd-4e38-8be4-2dbeaf392a23",
+      "gpu_dma_tested": false,
+      "scratch_removed": true,
+      "sha256": "ae742a2bc35a91806bbf9393e51145727e62b1172c40a3af0cac62b08467ab69",
+      "slot": 3
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+label: gpt
+label-id: 3B6FB3A3-1131-4942-A8C2-80DBE53F855C
+device: /dev/nvme1n1
+unit: sectors
+first-lba: 34
+last-lba: 1953525134
+sector-size: 512
+
+/dev/nvme1n1p1 : start=        2048, size=     1228800, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=67FED8FA-78D6-473D-A4F3-87C49C613EEA, name="EFI System Partition"
+/dev/nvme1n1p2 : start=     1230848, size=     2097152, type=BC13C2FF-59E6-4262-A352-B275FD6F7172, uuid=D93A020A-F01A-428E-8645-0860D25B5597
+/dev/nvme1n1p3 : start=     3328000, size=   985726976, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=6EABAD38-FB83-4A02-906A-F79FCCF7A353
+/dev/nvme1n1p4 : start=   989054976, size=   964468736, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=6FEAD2DA-A263-43B8-B5EE-B498C23B6945, name="mmltk-dma0"

@@ -1,11 +1,15 @@
 ## Post-validation plan replacement
 
 The next authorized implementation is prepared in
-`build/validation/gpu-dma-integration/next-actionplan.md`: regular-file `.bin`
-DMA, capture-card DMA with GPU conversion, all eligible consumers, installation
-and recovery, and the remaining platform improvements. It permits a revised
-`.bin` format and verified-copy migration onto qualified ext4/XFS storage while
-preserving original datasets and current transport choices.
+`build/validation/gpu-dma-integration/next-actionplan.md`: a mandatory new
+seekable tensor format, configurable compile splitting across drives, strict
+file/raw-region DMA, capture DMA, all eligible consumers and installation.
+The first phase reviews one physical payload shared through DMA, CUDA and
+Vulkan/Firefox. Disk acceptance targets approximately 1.5 GB/s of useful tensors
+per drive and 6 GB/s across four concurrent drives. Preserve current metadata
+semantics, Explore seeking, legacy modes and the protected dataset. Current
+ext4 volumes are verified; raw-target admission and application DMA remain
+unimplemented. The original 2-TB payload exceeds the measured 1.975-TB capacity.
 
 Keep the current Final Validation active until its required build, test,
 acceptance and performance results pass and its final tracked-changes commit

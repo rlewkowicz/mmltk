@@ -1,0 +1,146 @@
+#!/usr/bin/python3
+"""Verify this host's prepared volumes and protected source inventory; no GPU claims."""
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import time
+
+import orjson
+
+HELPERS = runpy.run_path(str(Path(__file__).with_name('storage-maintenance')))
+
+
+def direct_file_check(device):
+    directory = Path(device['compile_directory'])
+    subprocess.run(['runuser', '-u', 'ryan', '--', 'test', '-w', str(directory)], check=True, timeout=10)
+    payload = os.urandom(16 * 1024 * 1024)
+    digest = hashlib.sha256(payload).hexdigest()
+    with tempfile.TemporaryDirectory(prefix='.host-storage-check-', dir=directory) as scratch:
+        path = str(Path(scratch) / 'direct.bin')
+        subprocess.run(['dd', f'of={path}', 'bs=1M', 'count=16', 'iflag=fullblock',
+                        'oflag=direct', 'conv=excl,fsync', 'status=none'],
+                       input=payload, capture_output=True, check=True, timeout=60)
+        result = subprocess.run(['dd', f'if={path}', 'bs=1M', 'count=16',
+                                 'iflag=direct,fullblock', 'status=none'],
+                                capture_output=True, check=True, timeout=60)
+        if len(result.stdout) != len(payload) or hashlib.sha256(result.stdout).hexdigest() != digest:
+            raise RuntimeError(f'Direct file readback mismatch on slot {device["slot"]}')
+    print(f'drive{device["slot"]}: 16 MiB direct write/read matched; scratch removed', flush=True)
+    return {'slot': device['slot'], 'bytes': len(payload), 'sha256': digest,
+            'filesystem_uuid': device['filesystem_uuid'], 'direct_file_io': True,
+            'gpu_dma_tested': False, 'scratch_removed': True}
+
+
+def verify_dataset(state):
+    before = orjson.loads((state / 'protected-dataset-before.json').read_bytes())
+    root = Path(before['root'])
+    digest = hashlib.sha256()
+    count = total = 0
+    previous = time.monotonic()
+
+    def walk_error(error):
+        raise error
+
+    with (state / 'protected-dataset-after.jsonl').open('wb') as output:
+        for base, directories, files in os.walk(root, onerror=walk_error):
+            directories.sort()
+            for name in sorted(files):
+                path = Path(base) / name
+                info = path.lstat()
+                value = {'path': str(path.relative_to(root)), 'bytes': info.st_size,
+                         'mode': info.st_mode, 'mtime_ns': info.st_mtime_ns,
+                         'symlink': os.readlink(path) if path.is_symlink() else None}
+                data = orjson.dumps(value, option=orjson.OPT_SORT_KEYS) + b'\n'
+                output.write(data)
+                digest.update(data)
+                count += 1
+                total += info.st_size
+                if time.monotonic() - previous > 10:
+                    print(f'protected dataset: inventoried {count:,}/{before["files"]:,} files', flush=True)
+                    previous = time.monotonic()
+        output.flush()
+        os.fsync(output.fileno())
+    after = {'root': str(root), 'utc': HELPERS['utc'](), 'files': count,
+             'logical_bytes': total, 'metadata_manifest_sha256': digest.hexdigest(),
+             'content_checks': before['content_checks']}
+    after['matches_before'] = all(after[key] == before[key] for key in
+                                  ('root', 'files', 'logical_bytes', 'metadata_manifest_sha256'))
+    HELPERS['save'](state / 'protected-dataset-after.json', after)
+    if not after['matches_before']:
+        raise RuntimeError('Protected dataset inventory changed; inspect before/after manifests')
+    print(f'protected dataset: all {count:,} file records match', flush=True)
+    return after
+
+
+def main():
+    if os.geteuid():
+        raise RuntimeError('Run as root for block-device readback')
+    with open('/run/lock/optimize-drivers-storage.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        maintenance = HELPERS['Maintenance'](lock.fileno())
+        try:
+            maintenance.health()
+            plan = orjson.loads((maintenance.state / 'partition-plan.json').read_bytes())
+            config = maintenance.config
+            if config['status'] != 'storage-provisioned-file-dma-unqualified':
+                raise RuntimeError('Storage provisioning is incomplete')
+            available = 0
+            for device, entry in zip(config['devices'], plan['devices'], strict=True):
+                if device['slot'] != entry['config']['slot']:
+                    raise RuntimeError('Device order mismatch')
+                disk, partition, size = maintenance.verify_identity(device)
+                if size != device['proposed_btrfs_size_sectors'] * device['sector_bytes']:
+                    raise RuntimeError('Retained Btrfs size mismatch')
+                if HELPERS['canonical_table'](maintenance.table(disk)) != HELPERS['canonical_table'](entry['after']):
+                    raise RuntimeError('GPT no longer matches the saved final geometry')
+                for node, start, length in ((partition, device['existing_start_sector'], size),
+                                            (entry['data_node'], device['proposed_data_start_sector'],
+                                             device['proposed_data_size_sectors'] * device['sector_bytes'])):
+                    if int(Path('/sys/class/block', Path(node).name, 'start').read_text()) != start:
+                        raise RuntimeError('Kernel partition start mismatch')
+                    if int(HELPERS['capture'](['blockdev', '--getsize64', node])) != length:
+                        raise RuntimeError('Kernel partition size mismatch')
+                mounted = HELPERS['capture'](['findmnt', '-nro', 'UUID,FSTYPE', '--mountpoint', device['proposed_mount']]).split()
+                if mounted != [entry['data_filesystem_uuid'], 'ext4'] or device['filesystem_uuid'] != mounted[0]:
+                    raise RuntimeError('Mounted volume identity/type mismatch')
+                fs = os.statvfs(device['proposed_mount'])
+                available += fs.f_bavail * fs.f_frsize
+            maintenance.event('storage-verification-start', available_bytes=available)
+
+            def verify_volume(device):
+                maintenance.event('direct-file-check-start', slot=device['slot'], bytes=16 * 1024 * 1024)
+                try:
+                    result = direct_file_check(device)
+                except Exception as error:
+                    detail = str(error)
+                    if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+                        detail += ': ' + error.stderr.decode(errors='replace')[:4096]
+                    maintenance.event('direct-file-check-failed', slot=device['slot'], error=detail)
+                    raise
+                maintenance.event('direct-file-check-complete', **result)
+                return result
+
+            with ThreadPoolExecutor(max_workers=4) as workers:
+                checks = list(workers.map(verify_volume, config['devices']))
+            dataset = verify_dataset(maintenance.state)
+            maintenance.health()
+            receipt = {'utc': HELPERS['utc'](), 'boot_id': maintenance.boot,
+                       'status': 'verified', 'available_bytes': available,
+                       'requested_payload_budget_bytes': config['object_budget_bytes'],
+                       'requested_budget_fits': available >= config['object_budget_bytes'],
+                       'volumes': checks, 'protected_dataset': dataset,
+                       'limits': 'Ordinary filesystem direct I/O, not GPU DMA; inventory does not hash payloads. See scrub evidence for checksummed extent verification.'}
+            HELPERS['save'](maintenance.state / 'storage-verification.json', receipt)
+            maintenance.event('storage-verification-complete', receipt='storage-verification.json')
+        except Exception as error:
+            maintenance.event('storage-verification-failed', error=str(error))
+            raise
+
+
+if __name__ == '__main__':
+    main()

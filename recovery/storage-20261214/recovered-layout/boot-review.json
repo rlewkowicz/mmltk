@@ -1,0 +1,11 @@
+{
+  "application_dma": "queued-not-implemented",
+  "bios_lane_change": "prepared-not-applied",
+  "boot_id": "4e497763-d00c-44e9-9b1b-360b374f9bd2",
+  "cleanup": "success",
+  "desktop_active": true,
+  "required_passed": 11,
+  "scope": "Short boot checks, not full communication/capture/storage qualification",
+  "storage_operation": "/optimize-drivers/state/storage-recovery-20261214T155715Z",
+  "utc": "2026-12-14T16:20:05.855082+00:00"
+}

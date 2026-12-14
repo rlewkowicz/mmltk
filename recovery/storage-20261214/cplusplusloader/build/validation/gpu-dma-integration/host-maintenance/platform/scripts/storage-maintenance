@@ -1,0 +1,449 @@
+#!/usr/bin/python3
+"""Prepare and execute separately reviewed storage stages; never called by a compiler."""
+import argparse
+import copy
+import datetime
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import uuid
+
+import orjson
+
+ROOT = Path('/optimize-drivers')
+REPO = Path('/home/ryan/Repos/win/cplusplusloader')
+CONFIG = REPO / 'platform/gpu-dma/storage-layout.json'
+
+
+def utc():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def save(path, value):
+    temporary = path.with_name(path.name + '.new')
+    with temporary.open('wb') as stream:
+        stream.write(orjson.dumps(value, option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS) + b'\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, path)
+    fd = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def capture(command):
+    return subprocess.check_output(command, text=True, stderr=subprocess.STDOUT, timeout=60)
+
+
+def canonical_table(table):
+    value = copy.deepcopy(table)
+    value.pop('device', None)
+    for partition in value['partitions']:
+        partition.pop('node', None)
+        for field in ('uuid', 'type'):
+            partition[field] = partition[field].lower()
+    return value
+
+
+def validate_geometry(device, table):
+    if table['label'] != 'gpt' or table['sectorsize'] != device['sector_bytes']:
+        raise RuntimeError('Unexpected partition table type or sector size')
+    existing = next((p for p in table['partitions']
+                     if p['uuid'].lower() == device['existing_btrfs_partuuid']), None)
+    if existing is None:
+        raise RuntimeError('Recorded Btrfs partition UUID is absent')
+    start, old_size = device['existing_start_sector'], device['existing_size_sectors']
+    target, tail = device['proposed_btrfs_size_sectors'], device['proposed_data_size_sectors']
+    if existing['start'] != start or existing['size'] != old_size:
+        raise RuntimeError('Existing Btrfs partition differs from the recorded original layout')
+    tail_only = device.get('operation') == 'append-free-tail'
+    if tail_only:
+        if target != old_size or tail <= 0:
+            raise RuntimeError('Tail-only preparation must preserve the retained partition length')
+    elif target <= 0 or tail <= 0 or target + tail != old_size:
+        raise RuntimeError('Proposed partition lengths do not preserve the old end boundary')
+    if device['proposed_data_start_sector'] != start + target:
+        raise RuntimeError('New partition overlaps retained Btrfs or leaves an unexpected gap')
+    if (start + target) % 2048 or target * device['sector_bytes'] % 4096 or tail % 2048:
+        raise RuntimeError('Proposed layout is not aligned')
+    end = start + target + tail
+    if end - 1 > table['lastlba']:
+        raise RuntimeError('Proposed layout exceeds usable GPT sectors')
+    if any(p['start'] < end and p['start'] + p['size'] > start + target
+           for p in table['partitions'] if p is not existing):
+        raise RuntimeError('Another partition occupies the proposed data region')
+    return existing
+
+
+def normalize_device_stats(text, identities):
+    """Use PARTUUIDs, since NVMe enumeration can change after a reboot."""
+    result = {identity: {} for identity in identities.values()}
+    fields = {'write_io_errs', 'read_io_errs', 'flush_io_errs', 'corruption_errs', 'generation_errs'}
+    for line in text.strip().splitlines():
+        match = re.fullmatch(r'\[(.+)\]\.(\w+)\s+(\d+)', line)
+        if not match or match[1] not in identities or match[2] not in fields:
+            raise RuntimeError('Unexpected Btrfs device-stat record')
+        values = result[identities[match[1]]]
+        if match[2] in values:
+            raise RuntimeError('Duplicate Btrfs device-stat record')
+        values[match[2]] = int(match[3])
+    if any(set(values) != fields for values in result.values()):
+        raise RuntimeError('Incomplete Btrfs device-stat records')
+    return result
+
+
+def parse_scrub_status(text, filesystem_uuid):
+    result = {}
+    for line in text.splitlines():
+        if line == 'scrub status:1':
+            continue
+        identity, *values = line.split('|')
+        fsid, devid = identity.rsplit(':', 1)
+        if fsid != filesystem_uuid or devid in result:
+            raise RuntimeError('Unexpected scrub filesystem or duplicate device')
+        result[devid] = {key: int(value) for key, value in (item.split(':', 1) for item in values)}
+    return result
+
+
+class Maintenance:
+    def __init__(self, lock_fd, state=None):
+        self.lock_fd = lock_fd
+        self.state = Path(state or (ROOT / 'state/storage-reclaim-current').read_text().strip()).resolve()
+        if self.state.parent != ROOT / 'state':
+            raise RuntimeError('Unexpected state directory')
+        self.config = orjson.loads(CONFIG.read_bytes())
+        self.boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+
+    def event(self, kind, **values):
+        with (self.state / 'storage-events.jsonl').open('ab', buffering=0) as stream:
+            stream.write(orjson.dumps({'utc': utc(), 'boot_id': self.boot, 'event': kind, **values}) + b'\n')
+            os.fsync(stream.fileno())
+
+    def run(self, label, command, text=None):
+        log = self.state / (datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%f') + '-' + label + '.log')
+        self.event('command-start', command=command, log=str(log), input_sha256=hashlib.sha256(text.encode()).hexdigest() if text else None)
+        started = time.monotonic()
+        with log.open('w') as stream:
+            process = subprocess.Popen(command, stdin=subprocess.PIPE if text is not None else subprocess.DEVNULL,
+                                       stdout=stream, stderr=subprocess.STDOUT, text=True, pass_fds=(self.lock_fd,))
+            # Keep exclusion until the physical command exits, even if this supervisor dies.
+            self.event('command-spawned', command=command, pid=process.pid, log=str(log))
+            if text is not None:
+                process.stdin.write(text)
+                process.stdin.close()
+            while True:
+                try:
+                    result = process.wait(timeout=30)
+                    break
+                except subprocess.TimeoutExpired:
+                    print(f'{label}: running {int(time.monotonic() - started)}s; log {log}', flush=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        self.event('command-finish', command=command, exit_code=result, duration_seconds=time.monotonic() - started, log=str(log))
+        if result:
+            raise RuntimeError(f'{label} failed ({result}); inspect {log}; no following stage was run')
+        print(f'{label}: passed; {log}', flush=True)
+
+    def table(self, disk):
+        return orjson.loads(capture(['sfdisk', '--json', disk]))['partitiontable']
+
+    def verify_identity(self, device):
+        disk = str(Path(device['disk_by_id']).resolve(strict=True))
+        partition = str(Path('/dev/disk/by-partuuid', device['existing_btrfs_partuuid']).resolve(strict=True))
+        parent = capture(['lsblk', '-ndo', 'PKNAME', partition]).strip()
+        if '/dev/' + parent != disk:
+            raise RuntimeError('Btrfs PARTUUID belongs to an unexpected physical disk')
+        superblock = capture(['btrfs', 'inspect-internal', 'dump-super', partition])
+        if re.search(r'^fsid\s+(\S+)', superblock, re.M).group(1) != self.config['host_filesystem_uuid']:
+            raise RuntimeError('Unexpected Btrfs filesystem UUID')
+        if int(re.search(r'^dev_item.devid\s+(\d+)', superblock, re.M).group(1)) != device['btrfs_devid']:
+            raise RuntimeError('Unexpected Btrfs device ID')
+        size = int(re.search(r'^dev_item.total_bytes\s+(\d+)', superblock, re.M).group(1))
+        return disk, partition, size
+
+    def plan(self):
+        destination = self.state / 'partition-plan.json'
+        if destination.exists():
+            raise RuntimeError('A partition plan already exists; inspect it rather than regenerating identities')
+        devices = []
+        for device in self.config['devices']:
+            disk, partition, size = self.verify_identity(device)
+            before = self.table(disk)
+            original = validate_geometry(device, before)
+            if size != device['existing_size_sectors'] * device['sector_bytes']:
+                raise RuntimeError('Filesystem was already resized; refuse to overwrite its preparation record')
+            after = copy.deepcopy(before)
+            changed = next(p for p in after['partitions'] if p['uuid'] == original['uuid'])
+            changed['size'] = device['proposed_btrfs_size_sectors']
+            node = disk + 'p' + str(device['proposed_partition_number'])
+            added = {'node': node, 'start': device['proposed_data_start_sector'],
+                     'size': device['proposed_data_size_sectors'], 'type': original['type'],
+                     'uuid': str(uuid.uuid4()).upper(), 'name': f'mmltk-dma{device["slot"]}'}
+            after['partitions'].append(added)
+            dump = capture(['sfdisk', '--dump', disk])
+            lines = []
+            for line in dump.splitlines():
+                if line.startswith(partition + ' :'):
+                    line = re.sub(r'size=\s*\d+', 'size= ' + str(changed['size']), line)
+                lines.append(line)
+            lines.append(f'{node} : start= {added["start"]}, size= {added["size"]}, type={added["type"]}, uuid={added["uuid"]}, name="{added["name"]}"')
+            planned = '\n'.join(lines) + '\n'
+            self.run(f'plan-drive{device["slot"]}', self.sfdisk_command(disk, dry_run=True), planned)
+            (self.state / f'drive{device["slot"]}-proposed.sfdisk').write_text(planned)
+            devices.append({'config': device, 'disk': disk, 'partition': partition, 'before': before, 'after': after,
+                            'sfdisk_input': planned, 'data_node': node, 'data_filesystem_uuid': str(uuid.uuid4())})
+        save(destination, {'created_utc': utc(), 'boot_id': self.boot,
+                           'mode': self.config.get('maintenance_mode', 'shrink-and-partition'), 'devices': devices})
+        self.event('plan-prepared', path=str(destination), filesystem_mutation=False)
+
+    @staticmethod
+    def sfdisk_command(disk, dry_run=False):
+        return ['sfdisk', '--lock=yes', '--no-reread', '--no-tell-kernel', '--wipe=never', '--wipe-partitions=never',
+                *(['--no-act'] if dry_run else []), disk]
+
+    def health(self):
+        ready = orjson.loads((self.state / 'health-ready.json').read_bytes())
+        if ready['boot_id'] != self.boot or ready['status'] != 'verified-after-scrub':
+            raise RuntimeError('Current-boot health evidence is missing or incomplete')
+        stats = capture(['btrfs', 'device', 'stats', '/']).strip()
+        identities = {str(Path('/dev/disk/by-partuuid', d['existing_btrfs_partuuid']).resolve(strict=True)):
+                      d['existing_btrfs_partuuid'] for d in self.config['devices']}
+        observed = normalize_device_stats(stats, identities)
+        expected = ready.get('device_stats_by_partuuid')
+        changed = observed != expected if expected is not None else stats != ready['device_stats'].strip()
+        if changed:
+            raise RuntimeError('Btrfs error counters changed; suspend resizing and investigate')
+        if 'rw' not in capture(['findmnt', '-nro', 'OPTIONS', '/']).strip().split(','):
+            raise RuntimeError('Root filesystem is not healthy read-write')
+        operation = Path('/sys/fs/btrfs', self.config['host_filesystem_uuid'], 'exclusive_operation').read_text().strip()
+        if operation != 'none':
+            raise RuntimeError('Another exclusive filesystem operation is active: ' + operation)
+        scrub = parse_scrub_status(Path('/var/lib/btrfs', 'scrub.status.' + self.config['host_filesystem_uuid']).read_text(),
+                                   self.config['host_filesystem_uuid'])
+        if set(scrub) != {str(d['btrfs_devid']) for d in self.config['devices']} or any(
+                values.get('finished') != 1 or values.get('canceled') != 0 for values in scrub.values()):
+            raise RuntimeError('Scrub is running, incomplete or canceled; inspect before maintenance')
+
+    def apply(self, stage):
+        plan = orjson.loads((self.state / 'partition-plan.json').read_bytes())
+        if plan['boot_id'] != self.boot:
+            raise RuntimeError('Boot changed: inspect actual operation state before updating the plan')
+        if stage == 'shrink' and plan.get('mode') == 'append-free-tail':
+            raise RuntimeError('Recovered layout is final; further shrinking is forbidden by this plan')
+        self.health()
+        usage = capture(['btrfs', 'filesystem', 'usage', '-b', '/'])
+        used = int(re.search(r'^\s+Used:\s+(\d+)', usage, re.M).group(1))
+        capacity = sum(d['config']['proposed_btrfs_size_sectors'] * d['config']['sector_bytes'] for d in plan['devices'])
+        if used > capacity * (1 - self.config['minimum_btrfs_free_fraction_after_cleanup']):
+            raise RuntimeError('Insufficient remaining Btrfs headroom')
+        if stage == 'partition':
+            for entry in plan['devices']:
+                if self.verify_identity(entry['config'])[2] != entry['config']['proposed_btrfs_size_sectors'] * 512:
+                    raise RuntimeError('Every filesystem device must be shrunk before partitioning')
+        for entry in sorted(plan['devices'], key=lambda d: d['config']['slot'] == 0):
+            device = entry['config']
+            disk, partition, size = self.verify_identity(device)
+            target = device['proposed_btrfs_size_sectors'] * device['sector_bytes']
+            actual = canonical_table(self.table(disk))
+            before, after = canonical_table(entry['before']), canonical_table(entry['after'])
+            self.health()
+            if stage == 'shrink':
+                if actual != before:
+                    raise RuntimeError('Partition table changed before filesystem shrinking finished')
+                if size == target:
+                    self.event('already-shrunk', disk=disk, bytes=target)
+                    continue
+                if size != device['existing_size_sectors'] * device['sector_bytes']:
+                    raise RuntimeError('Unexpected intermediate filesystem size')
+                self.run(f'shrink-drive{device["slot"]}', ['btrfs', 'filesystem', 'resize', f'{device["btrfs_devid"]}:{target}', '/'])
+                if self.verify_identity(device)[2] != target:
+                    raise RuntimeError('Filesystem size readback disagrees with requested shrink')
+            else:
+                if actual != after:
+                    if actual != before:
+                        raise RuntimeError('Partition table differs from both original and planned geometry')
+                    self.run(f'dry-run-drive{device["slot"]}', self.sfdisk_command(disk, dry_run=True), entry['sfdisk_input'])
+                    self.run(f'partition-drive{device["slot"]}', self.sfdisk_command(disk), entry['sfdisk_input'])
+                if canonical_table(self.table(disk)) != after:
+                    raise RuntimeError('Written partition table differs from the approved exact geometry')
+                self.run(f'verify-gpt-drive{device["slot"]}', ['sfdisk', '--verify', disk])
+                # Only changed partitions are refreshed; existing EFI/boot entries are untouched.
+                if plan.get('mode') != 'append-free-tail':
+                    original_number = re.search(r'p(\d+)$', partition).group(1)
+                    self.run(f'refresh-btrfs-drive{device["slot"]}', ['partx', '--update', '--nr', original_number, disk])
+                if not Path(entry['data_node']).exists():
+                    self.run(f'add-data-drive{device["slot"]}', ['partx', '--add', '--nr', str(device['proposed_partition_number']), disk])
+                if int(capture(['blockdev', '--getsize64', partition]).strip()) != target:
+                    raise RuntimeError('Kernel still has the old partition size; retain safe state and inspect before reboot')
+                if int(capture(['blockdev', '--getsize64', entry['data_node']]).strip()) != device['proposed_data_size_sectors'] * 512:
+                    raise RuntimeError('Kernel data partition size mismatch; do not format')
+                if int(Path('/sys/class/block', Path(entry['data_node']).name, 'start').read_text()) != device['proposed_data_start_sector']:
+                    raise RuntimeError('Kernel data partition start mismatch; do not format')
+                if int(Path('/sys/class/block', Path(partition).name, 'start').read_text()) != device['existing_start_sector']:
+                    raise RuntimeError('Kernel Btrfs start changed; stop all storage maintenance')
+            self.health()
+        self.event('stage-complete', stage=stage)
+
+    def provision(self, stage):
+        plan = orjson.loads((self.state / 'partition-plan.json').read_bytes())
+        if plan['boot_id'] != self.boot:
+            raise RuntimeError('Boot changed; review the saved plan and actual state first')
+        self.health()
+        # Validate every retained member and new tail before formatting any one.
+        for entry in plan['devices']:
+            device = entry['config']
+            disk, partition, size = self.verify_identity(device)
+            if size != device['proposed_btrfs_size_sectors'] * device['sector_bytes']:
+                raise RuntimeError('Retained filesystem size disagrees with planned geometry')
+            if int(capture(['blockdev', '--getsize64', partition])) != size:
+                raise RuntimeError('Kernel retained partition length is stale')
+            if int(Path('/sys/class/block', Path(partition).name, 'start').read_text()) != device['existing_start_sector']:
+                raise RuntimeError('Kernel retained partition start changed')
+            if canonical_table(self.table(disk)) != canonical_table(entry['after']):
+                raise RuntimeError('Partition table is not the exact planned layout')
+            node = entry['data_node']
+            if int(Path('/sys/class/block', Path(node).name, 'start').read_text()) != device['proposed_data_start_sector']:
+                raise RuntimeError('Kernel data partition start mismatch')
+            if int(capture(['blockdev', '--getsize64', node])) != device['proposed_data_size_sectors'] * device['sector_bytes']:
+                raise RuntimeError('Kernel data partition length mismatch')
+            partuuid = capture(['blkid', '-p', '-s', 'PART_ENTRY_UUID', '-o', 'value', node]).strip()
+            if partuuid.lower() != entry['after']['partitions'][-1]['uuid'].lower():
+                raise RuntimeError('New data partition UUID mismatch')
+        for entry in plan['devices']:
+            node, device = entry['data_node'], entry['config']
+            probe = subprocess.run(['blkid', '-p', '-o', 'export', node], text=True, capture_output=True, timeout=30)
+            if probe.returncode not in (0, 2):
+                raise RuntimeError('Cannot inspect new data partition signatures')
+            properties = dict(line.split('=', 1) for line in probe.stdout.splitlines() if '=' in line)
+            filesystem = properties.get('TYPE')
+            if filesystem:
+                if filesystem != 'ext4' or properties.get('UUID') != entry['data_filesystem_uuid']:
+                    raise RuntimeError('Refusing to overwrite an unexpected existing filesystem')
+            elif stage == 'format':
+                if capture(['lsblk', '-nro', 'MOUNTPOINTS', node]).strip():
+                    raise RuntimeError('New partition is already mounted')
+                self.run(f'format-drive{device["slot"]}',
+                         ['mkfs.ext4', '-q', '-b', '4096', '-m', '0', '-i', '1048576',
+                          '-U', entry['data_filesystem_uuid'], '-L', f'mmltk-dma{device["slot"]}',
+                          '-E', 'lazy_itable_init=0,lazy_journal_init=0', node])
+            else:
+                raise RuntimeError('Data filesystems must be formatted and verified before mounting')
+            if stage == 'format':
+                if capture(['lsblk', '-nro', 'MOUNTPOINTS', node]).strip():
+                    raise RuntimeError('Data partition is mounted; refuse another format/check stage')
+                self.run(f'check-ext4-drive{device["slot"]}', ['e2fsck', '-f', '-n', node])
+            observed = capture(['blkid', '-p', '-s', 'UUID', '-o', 'value', node]).strip()
+            if observed != entry['data_filesystem_uuid']:
+                raise RuntimeError('Filesystem UUID readback failed')
+        if stage == 'format':
+            self.event('stage-complete', stage=stage)
+            return
+        fstab = Path('/etc/fstab')
+        previous = fstab.read_text()
+        lines = previous.splitlines()
+        for entry in plan['devices']:
+            target = entry['config']['proposed_mount']
+            source = 'UUID=' + entry['data_filesystem_uuid']
+            expected = f'{source} {target} ext4 defaults,noatime,nofail,x-systemd.device-timeout=10s,errors=remount-ro 0 2'
+            conflicts = [line for line in lines if not line.lstrip().startswith('#') and
+                         (source in line.split() or target in line.split())]
+            if conflicts and conflicts != [expected]:
+                raise RuntimeError('Conflicting existing fstab entry: ' + target)
+            if not conflicts:
+                lines.append(expected)
+            mount = Path(target)
+            mount_probe = subprocess.run(['findmnt', '-nro', 'UUID', '--mountpoint', target], text=True, capture_output=True, check=False)
+            mounted = mount_probe.returncode == 0
+            if mounted and mount_probe.stdout.strip() != entry['data_filesystem_uuid']:
+                raise RuntimeError('Another filesystem already occupies the mount point')
+            if mount.exists() and not mounted and any(mount.iterdir()):
+                raise RuntimeError('Mount point contains existing files; refusing to hide them')
+            mount.mkdir(parents=True, exist_ok=True)
+        if lines != previous.splitlines():
+            (self.state / 'fstab-before-provision').write_text(previous)
+            temporary = fstab.with_name('fstab.optimize-drivers-new')
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            with os.fdopen(fd, 'w') as stream:
+                stream.write('\n'.join(lines) + '\n')
+                stream.flush()
+                os.fsync(stream.fileno())
+            if fstab.read_text() != previous:
+                temporary.unlink()
+                raise RuntimeError('fstab changed concurrently; no replacement performed')
+            self.event('fstab-replace-start', backup=str(self.state / 'fstab-before-provision'))
+            os.replace(temporary, fstab)
+            fd = os.open('/etc', os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            self.run('reload-mount-units', ['systemctl', 'daemon-reload'])
+        total_free = 0
+        for entry in plan['devices']:
+            device = entry['config']
+            mount = Path(device['proposed_mount'])
+            existing = subprocess.run(['findmnt', '-nro', 'UUID', '--mountpoint', str(mount)], text=True, capture_output=True)
+            if existing.returncode:
+                self.run(f'mount-drive{device["slot"]}', ['mount', str(mount)])
+            if capture(['findmnt', '-nro', 'UUID', '--mountpoint', str(mount)]).strip() != entry['data_filesystem_uuid']:
+                raise RuntimeError('Mounted filesystem identity mismatch')
+            destination = mount / 'compiled'
+            destination.mkdir(exist_ok=True)
+            os.chown(destination, 1000, 1000)
+            filesystem = os.statvfs(mount)
+            available = filesystem.f_bavail * filesystem.f_frsize
+            total_free += available
+            configured = next(d for d in self.config['devices'] if d['slot'] == device['slot'])
+            configured.update(provisioned=True, filesystem_uuid=entry['data_filesystem_uuid'],
+                              data_partition_uuid=entry['after']['partitions'][-1]['uuid'].lower(),
+                              compile_directory=str(destination), available_bytes_at_provision=available)
+        self.config['capacity'] = {
+            'available_bytes_at_provision': total_free,
+            'requested_payload_budget_bytes': self.config['object_budget_bytes'],
+            'requested_budget_fits': total_free >= self.config['object_budget_bytes'],
+            'requested_budget_shortfall_bytes': max(0, self.config['object_budget_bytes'] - total_free),
+            'admission': 'Check each shard including aligned padding, labels, checksums and free-space margin; reject excess before writing.'}
+        self.config['status'] = 'storage-provisioned-file-dma-unqualified'
+        self.config['provisioning_health_status'] = 'current-boot full scrub clean; protected inventory matches; unchanged device counters'
+        self.config['provisioned_utc'] = utc()
+        save(CONFIG, self.config)
+        os.chown(CONFIG, 1000, 1000)
+        save(self.state / 'storage-provisioned.json', self.config)
+        self.health()
+        self.event('stage-complete', stage=stage, available_bytes=total_free)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('stage', choices=['plan', 'shrink', 'partition', 'format', 'mount'])
+    args = parser.parse_args()
+    if os.geteuid():
+        parser.error('Root is required for block-device inspection and host maintenance')
+    with open('/run/lock/optimize-drivers-storage.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        maintenance = Maintenance(lock.fileno())
+        try:
+            if args.stage == 'plan':
+                maintenance.plan()
+            elif args.stage in ('format', 'mount'):
+                maintenance.provision(args.stage)
+            else:
+                maintenance.apply(args.stage)
+        except Exception as error:
+            maintenance.event('stage-failed', stage=args.stage, error=str(error))
+            raise
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as failure:
+        print(f'Storage maintenance stopped: {failure}', file=sys.stderr)
+        sys.exit(1)

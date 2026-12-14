@@ -20,6 +20,18 @@ admission. A smaller object can use configurable independent ext4 shards;
 there is no RAID0 layer or raw overwrite of live storage. Btrfs retains at
 least 15% free headroom.
 
+All four ext4 volumes are now mounted by UUID and independently verified.
+Available capacity at verification was **1,975,046,242,304 bytes**. Filesystem
+checks and 16-MiB direct-write/read SHA-256 comparisons passed on each; all
+1,235,176 protected dataset inventory records matched. Do not repeat completed
+partitioning or formatting. The recovered root pool uses **Data RAID0 and
+Metadata/System RAID1**, observed before this continuation and preserved.
+
+The reviewed cleanup removed 313 old generated image tags and two inactive
+BuildKit builders/state volumes. Conservative cache pruning of retained
+builders reported 0 bytes. All 11 previously present protected validation
+image identities remain available; application data volumes were retained.
+
 `state/storage-reclaim-current` names the durable maintenance directory. It
 contains original GPT backups, exact cleanup inventories, remote commit
 verification, the protected dataset inventory, scrub results, proposed tables

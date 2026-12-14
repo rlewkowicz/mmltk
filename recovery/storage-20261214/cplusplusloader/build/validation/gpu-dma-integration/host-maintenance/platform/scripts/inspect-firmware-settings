@@ -1,0 +1,187 @@
+#!/usr/bin/python3
+"""Read selected BIOS 1504 settings on this exact ASUS board; never write firmware."""
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+EXPECTED = {
+    'board_vendor': 'ASUSTeK COMPUTER INC.',
+    'board_name': 'ROG STRIX Z690-A GAMING WIFI D4',
+    'bios_vendor': 'American Megatrends Inc.',
+    'bios_version': '1504',
+    'bios_date': '05/24/2022',
+}
+# Mappings reviewed against the vendor's 1504 Setup HII package, extracted by
+# UEFIExtract A77 and IFRExtractor RS 1.6.1. Offsets exclude the efivarfs header.
+# These are stored policy fields, not proof of applied hardware register state.
+PROVENANCE = {
+    'vendor_capsule_sha256': 'becce88c111f4683d5af491c3fd6efc1356afd4c1215832f736335d7eabaacdd',
+    'setup_pe_sha256': '1f4f407d75bb756a5c41ce97e33ff3c16b992c9ed7cb5de1c6967c05373a638d',
+    'ifr_sha256': 'd3275ea085a8f996f41ed2972d039a0bedcbcbb6caaab47a83554a83d76db7ea',
+    'ifr_path': 'state/firmware-review/setup1504/body.bin.0.0.en-US.uefi.ifr.txt',
+    'reviewed_utc_date': '2026-12-13',
+}
+STORES = {
+    'Setup': ('ec87d643-eba4-4bb5-a1e5-3f3e36b20da9', 0xD1B),
+    'CpuSetup': ('b08f97ff-e6e8-4193-a997-5e9e9b0adb32', 0x37A),
+    'SaSetup': ('72c5e28c-7783-43a1-8767-fad73fccafa4', 0x499),
+    'PchSetup': ('4570b7f1-ade8-4943-8dc3-406472842384', 0x7F7),
+    'VARSTORE_OCMR_SETTINGS_NAME': ('a3a3b874-7636-4182-ba1e-f52c584494e3', 0x4D57),
+}
+BOOL = {0: 'Disabled', 1: 'Enabled'}
+# Name, store, byte offset, width in bytes, IFR QuestionId, value labels.
+# Both Above 4G fields are retained because the form contains two variants.
+FIELDS = [
+    ('Above 4G Decoding (Setup)', 'Setup', 0xC75, 1, 0x12E2, BOOL),
+    ('Above 4G Decoding (SA)', 'SaSetup', 0x7F, 1, 0x12E3, BOOL),
+    ('Re-Size BAR Support', 'Setup', 0xC76, 1, 0x12E4, BOOL),
+    # Exact BIOS1504 IFR question 0x134D: Auto explicitly runs full x16.
+    ('PCIe Bandwidth Bifurcation Configuration', 'Setup', 0xCB8, 1, 0x134D,
+     {0: 'Auto (full x16)', 1: 'X8/X8'}),
+    ('Launch CSM', 'Setup', 0xCA6, 1, 0x2AC9, BOOL),
+    ('Fast Boot', 'Setup', 0x1, 1, 0x1391, BOOL),
+    ('VT-d', 'SaSetup', 0x7E, 1, 0x276A, BOOL),
+    ('Control Iommu Pre-boot Behavior', 'Setup', 0x9B5, 1, 0x276B,
+     {0: 'Disable IOMMU', 1: 'Enable IOMMU during boot'}),
+    ('Primary Display', 'SaSetup', 0xB2, 1, 0x5B7,
+     {0: 'CPU Graphics', 1: 'PEG Slot', 2: 'PCIE', 3: 'Auto'}),
+    ('iGPU Multi-Monitor', 'SaSetup', 0xB3, 1, 0x5B8, BOOL),
+    ('Enable VMD controller', 'SaSetup', 0xFA, 1, 0x278B, BOOL),
+    # Exact BIOS1504 IFR and shipped policy/FSP trace reviewed 2026-12-13:
+    # docs/firmware-p2p-investigation.md. P2P preserves D1 CCFG bit26.
+    ('CPU PEG P2P Support (stored policy)', 'SaSetup', 0x3E5, 1, 0x94F, BOOL),
+    ('CPU PEG ACS capability (stored policy)', 'SaSetup', 0x340, 1, 0x93C, BOOL),
+    ('Intel (VMX) Virtualization Technology', 'CpuSetup', 0xBA, 1, 0x2726, BOOL),
+    ('CFG Lock (stored policy)', 'CpuSetup', 0x44, 1, 0x520, BOOL),
+    ('Overclocking Lock (stored policy)', 'CpuSetup', 0x10F, 1, 0x521, BOOL),
+    ('ASUS MultiCore Enhancement', 'VARSTORE_OCMR_SETTINGS_NAME', 0x2B, 1, 0x2CC8,
+     {0: 'Auto - Lets BIOS Optimize', 1: 'Disabled - Enforce All limits',
+      2: 'Enabled - Remove All limits'}),
+    ('PL1 override (stored policy)', 'VARSTORE_OCMR_SETTINGS_NAME', 0x3E1, 2, 0xE1, {0: 'Auto'}),
+    ('PL2 override (stored policy)', 'VARSTORE_OCMR_SETTINGS_NAME', 0x3E5, 2, 0xE3, {0: 'Auto'}),
+    ('BIOS Lock (stored policy)', 'PchSetup', 0x1D, 1, 0xEF3, BOOL),
+    ('Flash Protection Range Registers (stored policy)', 'PchSetup', 0x73F, 1, 0x9B4, BOOL),
+    ('Restore AC Power Loss', 'Setup', 0xD07, 1, 0x2CBD,
+     {0: 'Power On', 1: 'Power Off', 2: 'Last State'}),
+    ('Power On By PCI-E', 'Setup', 0xD08, 1, 0x2CBE, BOOL),
+    ('ErP Ready', 'Setup', 0xD11, 1, 0x2CC3,
+     {0: 'Disabled', 1: 'Enable(S4+S5)', 2: 'Enable(S5)'}),
+    ('Max Power Saving', 'Setup', 0xCF5, 1, 0x2CA9, BOOL),
+    ('Publish HII Resources', 'Setup', 0xD02, 1, 0x13A7, BOOL),
+    ('BIOS Image Rollback Support', 'Setup', 0xD04, 1, 0x2CB9,
+     {1: 'Enabled', 2: 'Disabled'}),
+]
+
+
+def validate_identity(identity):
+    if any(identity.get(key) != expected for key, expected in EXPECTED.items()):
+        raise ValueError('Board/BIOS identity changed; refuse these BIOS 1504 offsets. Re-extract the exact firmware first.')
+
+
+def decode_store(name, data):
+    guid, payload_size = STORES[name]
+    if len(data) != payload_size + 4:
+        raise ValueError(f'{name}-{guid}: expected {payload_size + 4} bytes including efivarfs header, got {len(data)}')
+    payload = data[4:]
+    fields = []
+    for label, store, offset, width, question, values in FIELDS:
+        if store != name:
+            continue
+        if offset < 0 or width not in (1, 2) or offset + width > len(payload):
+            raise ValueError(f'Invalid reviewed offset for {label}')
+        value = int.from_bytes(payload[offset:offset + width], 'little')
+        decoded = values.get(value)
+        if decoded is None and label.startswith(('PL1 ', 'PL2 ')) and 1 <= value <= 4095:
+            decoded = f'{value} W override'
+        if decoded is None:
+            decoded = 'Unknown value; no interpretation applied'
+        fields.append({'name': label, 'varstore': name, 'guid': guid,
+                       'offset': hex(offset), 'width_bytes': width,
+                       'ifr_question_id': hex(question), 'raw_value': value,
+                       'decoded': decoded})
+    return fields
+
+
+def inspect():
+    report = {'schema': 1, 'utc': datetime.now(timezone.utc).isoformat(),
+              'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
+              'hardware_read_only': True, 'supported_bios_attribute_write_interface': False,
+              'efi_runtime_variable_write': 'Fast Boot on BIOS 1504 accepted and persisted in the 2026-12-13 trial; other fields unqualified',
+              'scope': 'Selected stored BIOS policy fields; not a complete live flash dump or proof of effective MSR state',
+              'provenance': PROVENANCE, 'variables': {}, 'settings': [], 'errors': []}
+    identity = {key: (Path('/sys/class/dmi/id') / key).read_text().strip() for key in EXPECTED}
+    report['identity'] = identity
+    validate_identity(identity)
+    raw = {}
+    for name, (guid, size) in STORES.items():
+        filename = name + '-' + guid
+        path = Path('/sys/firmware/efi/efivars') / filename
+        try:
+            data = path.read_bytes()
+            raw[filename] = data
+            report['variables'][name] = {'path': str(path), 'bytes': len(data),
+                                         'expected_payload_bytes': size,
+                                         'efivarfs_header_bytes': 4,
+                                         'attributes': hex(int.from_bytes(data[:4], 'little')),
+                                         'sha256': hashlib.sha256(data).hexdigest()}
+            report['settings'].extend(decode_store(name, data))
+        except (OSError, ValueError) as error:
+            report['errors'].append(str(error))
+    report['status'] = 'partial' if report['errors'] else 'decoded-reviewed-fields'
+    return report, raw
+
+
+def snapshot(report, raw):
+    base = ROOT / 'state/firmware-settings'
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    out = base / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ') + '-' + str(os.getpid()))
+    out.mkdir(mode=0o700)
+    for name, data in {**raw, 'report.json': (json.dumps(report, indent=2) + '\n').encode()}.items():
+        path = out / name
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+    for path in (out, base):
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    return out
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--json', action='store_true', help='print the complete report as JSON')
+    parser.add_argument('--snapshot', action='store_true', help='save private raw copies and report under state/firmware-settings/')
+    args = parser.parse_args()
+    try:
+        report, raw = inspect()
+    except (OSError, ValueError) as error:
+        print(f'Firmware inspection refused: {error}', file=sys.stderr)
+        return 1
+    if args.snapshot:
+        report['snapshot_directory'] = str(snapshot(report, raw))
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(f'{report["identity"]["board_name"]}, BIOS {report["identity"]["bios_version"]}')
+        print('Read-only stored settings; no firmware or MSR changes.')
+        for field in report['settings']:
+            print(f'{field["name"]}: {field["decoded"]} (raw={field["raw_value"]})')
+        for error in report['errors']:
+            print(f'Unavailable: {error}', file=sys.stderr)
+        if 'snapshot_directory' in report:
+            print('Snapshot:', report['snapshot_directory'])
+    return 1 if report['errors'] else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

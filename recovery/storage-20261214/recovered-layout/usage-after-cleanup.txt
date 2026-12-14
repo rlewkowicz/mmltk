@@ -1,0 +1,36 @@
+Overall:
+    Device size:		     2018768846848
+    Device allocated:		     1511524401152
+    Device unallocated:		      507244445696
+    Device missing:		                 0
+    Device slack:		                 0
+    Used:			     1481614323712
+    Free (estimated):		      522563620864	(min: 268941398016)
+    Free (statfs, df):		      522559426560
+    Data ratio:			              1.00
+    Metadata ratio:		              2.00
+    Global reserve:		         536870912	(used: 0)
+    Multiple profiles:		                no
+
+Data,RAID0: Size:1463585603584, Used:1448266428416 (98.95%)
+   /dev/nvme1n1p3	365896400896
+   /dev/nvme0n1p1	365896400896
+   /dev/nvme2n1p1	365896400896
+   /dev/nvme3n1p1	365896400896
+
+Metadata,RAID1: Size:23927455744, Used:16673816576 (69.68%)
+   /dev/nvme1n1p3	14292090880
+   /dev/nvme0n1p1	10204741632
+   /dev/nvme2n1p1	10657726464
+   /dev/nvme3n1p1	12700352512
+
+System,RAID1: Size:41943040, Used:131072 (0.31%)
+   /dev/nvme0n1p1	  33554432
+   /dev/nvme2n1p1	  41943040
+   /dev/nvme3n1p1	   8388608
+
+Unallocated:
+   /dev/nvme1n1p3	124503719936
+   /dev/nvme0n1p1	128557514752
+   /dev/nvme2n1p1	128096141312
+   /dev/nvme3n1p1	126087069696

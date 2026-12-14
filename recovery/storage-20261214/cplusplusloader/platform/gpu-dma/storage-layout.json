@@ -1,88 +1,121 @@
 {
   "budget_unit": "decimal bytes (2 TB total payload, not 2 TiB)",
+  "capacity": {
+    "admission": "Check each shard including aligned padding, labels, checksums and free-space margin; reject excess before writing.",
+    "available_bytes_at_provision": 1975046242304,
+    "requested_budget_fits": false,
+    "requested_budget_shortfall_bytes": 24953757696,
+    "requested_payload_budget_bytes": 2000000000000
+  },
   "compile_contract": {
     "format_change_allowed": true,
+    "format_status": "planned-not-implemented",
     "manifest_required": true,
-    "payload": "raw tensors with explicit dtype, shape, strides, aligned extents and checksums",
+    "new_format_required": true,
+    "payload": "uncompressed native-layout pixel tensors and typed GPU numeric targets; indexed metadata preserves format-12 semantics",
+    "planned_backends": [
+      "qualified-direct-file",
+      "dedicated-raw-region"
+    ],
+    "proposed_format_version": 13,
     "publish": "verify all shards, sync, then atomically publish one manifest",
     "raw_partition_writes": false,
+    "raw_target_admitted": false,
     "resize_partitions_during_compile": false,
     "runtime_cache": "direct qualified reads bypass host page-cache payload staging; storage metadata and GPU prefetch remain",
+    "seekable": true,
     "split_membership": "preserve dataset split identity in manifest and reader schedule",
-    "write_target": "regular files on verified direct-DMA mounts"
+    "split_options": {
+      "count": "configurable; default 4",
+      "destinations": "one explicit verified target per shard; balanced by tensor bytes and capacity",
+      "membership": "preserve logical dataset split and stable sample identity"
+    },
+    "write_target": "current verified ext4 files; raw regions require separate explicit host admission"
   },
   "created_utc": "2026-12-14T00:06:10.484853+00:00",
   "default_shards": 4,
   "devices": [
     {
+      "available_bytes_at_provision": 492484763648,
       "btrfs_devid": 1,
+      "compile_directory": "/mnt/mmltk-dma/drive0/compiled",
+      "data_partition_uuid": "6fead2da-a263-43b8-b5ee-b498c23b6945",
       "disk_by_id": "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB_S5P2NC0R806379D",
       "existing_btrfs_partuuid": "6eabad38-fb83-4a02-906a-f79fccf7a353",
       "existing_size_sectors": 985726976,
       "existing_start_sector": 3328000,
       "filesystem": "ext4",
-      "filesystem_uuid": null,
+      "filesystem_uuid": "78eb9c4e-527a-48de-92a0-1492a50d9c4e",
       "operation": "append-free-tail",
       "proposed_btrfs_size_sectors": 985726976,
       "proposed_data_size_sectors": 964468736,
       "proposed_data_start_sector": 989054976,
       "proposed_mount": "/mnt/mmltk-dma/drive0",
       "proposed_partition_number": 4,
-      "provisioned": false,
+      "provisioned": true,
       "sector_bytes": 512,
       "slot": 0
     },
     {
+      "available_bytes_at_provision": 494187159552,
       "btrfs_devid": 4,
+      "compile_directory": "/mnt/mmltk-dma/drive1/compiled",
+      "data_partition_uuid": "baf9cd19-3ab5-40bd-9a27-c58cbfb32578",
       "disk_by_id": "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB_S5P2NC0R806380Y",
       "existing_btrfs_partuuid": "91d96d15-d369-45b6-b995-680b4fa224a4",
       "existing_size_sectors": 985726976,
       "existing_start_sector": 2048,
       "filesystem": "ext4",
-      "filesystem_uuid": null,
+      "filesystem_uuid": "72e51979-9347-4a55-87d6-6708ba5bf77c",
       "operation": "append-free-tail",
       "proposed_btrfs_size_sectors": 985726976,
       "proposed_data_size_sectors": 967794688,
       "proposed_data_start_sector": 985729024,
       "proposed_mount": "/mnt/mmltk-dma/drive1",
       "proposed_partition_number": 2,
-      "provisioned": false,
+      "provisioned": true,
       "sector_bytes": 512,
       "slot": 1
     },
     {
+      "available_bytes_at_provision": 494187159552,
       "btrfs_devid": 3,
+      "compile_directory": "/mnt/mmltk-dma/drive2/compiled",
+      "data_partition_uuid": "e15c1bc1-edda-46a3-96b7-2ff9578070b7",
       "disk_by_id": "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB_S5P2NC0R806375P",
       "existing_btrfs_partuuid": "c8c4f490-7e18-4b28-bd72-3cc20c1289cc",
       "existing_size_sectors": 985726976,
       "existing_start_sector": 2048,
       "filesystem": "ext4",
-      "filesystem_uuid": null,
+      "filesystem_uuid": "db192397-981c-4f8f-bde3-be3f92ac28df",
       "operation": "append-free-tail",
       "proposed_btrfs_size_sectors": 985726976,
       "proposed_data_size_sectors": 967794688,
       "proposed_data_start_sector": 985729024,
       "proposed_mount": "/mnt/mmltk-dma/drive2",
       "proposed_partition_number": 2,
-      "provisioned": false,
+      "provisioned": true,
       "sector_bytes": 512,
       "slot": 2
     },
     {
+      "available_bytes_at_provision": 494187159552,
       "btrfs_devid": 2,
+      "compile_directory": "/mnt/mmltk-dma/drive3/compiled",
+      "data_partition_uuid": "83a39a8f-993d-4525-bd74-57891a022267",
       "disk_by_id": "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB_S5P2NG0N902216P",
       "existing_btrfs_partuuid": "d695d741-2989-4a67-bd3f-c64579750139",
       "existing_size_sectors": 985726976,
       "existing_start_sector": 2048,
       "filesystem": "ext4",
-      "filesystem_uuid": null,
+      "filesystem_uuid": "181b29f8-d6bd-4e38-8be4-2dbeaf392a23",
       "operation": "append-free-tail",
       "proposed_btrfs_size_sectors": 985726976,
       "proposed_data_size_sectors": 967794688,
       "proposed_data_start_sector": 985729024,
       "proposed_mount": "/mnt/mmltk-dma/drive3",
       "proposed_partition_number": 2,
-      "provisioned": false,
+      "provisioned": true,
       "sector_bytes": 512,
       "slot": 3
     }
@@ -101,6 +134,12 @@
     "training_workers": 4,
     "workers_per_gpu": 2
   },
+  "host_filesystem_profiles": {
+    "data": "raid0",
+    "metadata": "raid1",
+    "provenance": "user completed offline recovery; observed before tail provisioning and preserved",
+    "system": "raid1"
+  },
   "host_filesystem_uuid": "15700ae8-afdc-48c4-9253-59e566c15f7e",
   "maintenance_mode": "append-free-tail",
   "minimum_btrfs_free_fraction_after_cleanup": 0.15,
@@ -115,9 +154,9 @@
       "tail latency and drops",
       "current-mode parity and performance"
     ],
-    "buffer_policy": "long-lived registered high-water arenas; minimum measured in-flight depth; no duplicate staging; safe physical retirement",
+    "buffer_policy": "prefer one physical payload slot shared by DMA, CUDA and Vulkan/Firefox when qualified; count subregions as slots; otherwise explain and measure the minimum persistent depth",
     "default_transport": "prefer qualified DMA; preserve explicit legacy modes",
-    "fixed_bytes_per_second_target": null,
+    "graphics_sharing": "planned; qualify physical backing, typed view, GPU identity, visibility and final-reader retirement",
     "host_payload_staging": "none for qualified image and numeric-target DMA; bounded control metadata reported separately",
     "in_place": "only when overlap-safe and measurably faster than reusable out-of-place or fused conversion",
     "measurement_units": [
@@ -125,7 +164,11 @@
       "decimal GB/s",
       "Gb/s"
     ],
-    "objective": "maximum sustained useful tensor/frame throughput within measured storage, PCIe, chipset and USB limits"
+    "objective": "maximum sustained useful tensor/frame throughput within measured storage, PCIe, chipset and USB limits",
+    "single_payload_mode": "strict admission; never silently add a second slot or overwrite a live reader",
+    "target_status": "not-yet-measured-by-application-DMA",
+    "target_useful_bytes_per_second_four_drives": 6000000000,
+    "target_useful_bytes_per_second_per_drive": 1500000000
   },
   "physical_capacity_bytes": 1980340633600,
   "protected_paths": [
@@ -135,9 +178,10 @@
     "/home/ryan/Repos/win/cplusplusloader/.cache/benchmark-dataset/v1/images",
     "/home/ryan/Repos/win/cplusplusloader/.cache/benchmark-dataset/v1/indexes"
   ],
-  "provisioning_health_status": "current-boot full scrub clean; protected dataset inventory matches",
+  "provisioned_utc": "2026-12-14T16:06:55.646363+00:00",
+  "provisioning_health_status": "current-boot full scrub clean; protected inventory matches; unchanged device counters",
   "schema": 1,
   "shard_count_configurable": true,
-  "status": "recovered-layout-tail-provisioning-pending",
+  "status": "storage-provisioned-file-dma-unqualified",
   "storage_setup": "one-time host maintenance; never run by the dataset compiler"
 }

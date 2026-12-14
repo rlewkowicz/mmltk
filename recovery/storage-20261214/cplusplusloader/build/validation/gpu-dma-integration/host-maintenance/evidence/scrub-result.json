@@ -1,0 +1,18 @@
+{
+  "utc": "2026-12-14T15:58:02.001915+00:00",
+  "command": [
+    "btrfs",
+    "scrub",
+    "start",
+    "-B",
+    "-d",
+    "-r",
+    "--limit",
+    "512M",
+    "/"
+  ],
+  "read_only": true,
+  "exit_code": 0,
+  "duration_seconds": 242.42687638399997,
+  "finished_utc": "2026-12-14T16:02:04.428903+00:00"
+}

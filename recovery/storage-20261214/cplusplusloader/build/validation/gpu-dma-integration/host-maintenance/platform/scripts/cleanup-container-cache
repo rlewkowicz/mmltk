@@ -1,0 +1,104 @@
+#!/usr/bin/python3
+"""Execute the recorded old-image cleanup without touching application data volumes."""
+import fcntl
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import time
+
+import orjson
+
+ROOT = Path(__file__).resolve().parents[1]
+HELPERS = runpy.run_path(str(ROOT / 'scripts/storage-maintenance'))
+APP = Path('/home/ryan/Repos/win/cplusplusloader')
+OLD_BUILDERS = ('mmltk-3cd10b2b53f2-buildx', 'mmltk-c1175f7ded0d-buildx')
+
+
+def main():
+    if os.geteuid():
+        raise RuntimeError('Root is required for this host cleanup')
+    with open('/run/lock/optimize-drivers-storage.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        maintenance = HELPERS['Maintenance'](lock.fileno())
+        maintenance.health()
+        result_path = maintenance.state / 'container-cleanup-result.json'
+        if result_path.exists():
+            raise RuntimeError('Cleanup has a result already; inspect it before repeating any action')
+        plan = orjson.loads((maintenance.state / 'old-container-image-cleanup-plan.json').read_bytes())
+        protected = set(plan['protected_validation_image_digests'])
+        for path in [*(APP / 'build/validation').rglob('*.md'), APP / 'actionplan.md', APP / 'remediationplan.md']:
+            if path.is_file():
+                protected.update(re.findall(r'(?<![a-f0-9])[a-f0-9]{64}(?![a-f0-9])', path.read_text(errors='replace')))
+        containers = HELPERS['capture'](['docker', 'ps', '-aq']).split()
+        if containers:
+            protected.update(value.removeprefix('sha256:') for value in
+                             HELPERS['capture'](['docker', 'container', 'inspect', '--format', '{{.Image}}', *containers]).split())
+        removed, skipped = [], []
+        maintenance.event('container-cleanup-start', candidates=len(plan['candidates']))
+        for index, entry in enumerate(plan['candidates']):
+            reference, identity = entry['reference'], entry['id']
+            digest = identity.removeprefix('sha256:')
+            if not re.fullmatch(r'mmltk-local-wayland-(runtime|build):[0-9a-f]{64}', reference):
+                raise RuntimeError('Unexpected image reference in cleanup plan')
+            if reference.split(':', 1)[1] != digest or entry['created'][:10] >= plan['cutoff_exclusive']:
+                raise RuntimeError('Image identity/date violates cleanup scope')
+            if digest in protected:
+                skipped.append({'reference': reference, 'reason': 'protected validation/container image'})
+                continue
+            probe = subprocess.run(['docker', 'image', 'inspect', '--format', '{{.Id}}', reference],
+                                   text=True, capture_output=True, timeout=30)
+            if probe.returncode:
+                skipped.append({'reference': reference, 'reason': 'already absent or inspect refused', 'detail': probe.stderr})
+                continue
+            if probe.stdout.strip() != identity:
+                raise RuntimeError('Image reference changed since inventory: ' + reference)
+            log = maintenance.state / ('remove-image-' + digest + '.log')
+            maintenance.event('image-remove-start', reference=reference, identity=identity, log=str(log))
+            started = time.monotonic()
+            with log.open('w') as output:
+                result = subprocess.run(['docker', 'image', 'rm', reference], stdout=output,
+                                        stderr=subprocess.STDOUT, timeout=60, pass_fds=(lock.fileno(),))
+                output.flush()
+                os.fsync(output.fileno())
+            maintenance.event('image-remove-finish', reference=reference, exit_code=result.returncode,
+                              duration_seconds=time.monotonic()-started, log=str(log))
+            if result.returncode:
+                skipped.append({'reference': reference, 'reason': 'Docker refused removal; no force used', 'log': str(log)})
+            else:
+                removed.append(reference)
+            if (index + 1) % 25 == 0:
+                print(f'old images: checked {index+1}/{len(plan["candidates"])}; removed {len(removed)}', flush=True)
+        for builder, reserve in (('default', '32GB'), ('mmltk-24e8f2225a82-buildx', '16GB')):
+            maintenance.run('cache-prune-' + builder, ['docker', 'buildx', 'prune', '--builder', builder,
+                            '--filter', 'until=336h', '--filter', 'shared=false', '--reserved-space', reserve, '--force'])
+        for builder in OLD_BUILDERS:
+            settings = orjson.loads((Path('/root/.docker/buildx/instances') / builder).read_bytes())
+            nodes = settings.get('Nodes', [])
+            if (settings.get('Driver') != 'docker-container' or len(nodes) != 1 or
+                    nodes[0].get('Name') != builder + '0' or nodes[0].get('Endpoint') != 'unix:///var/run/docker.sock'):
+                raise RuntimeError('Old builder no longer matches the reviewed local Docker endpoint')
+            container = 'buildx_buildkit_' + builder + '0'
+            volume = container + '_state'
+            probe = subprocess.run(['docker', 'container', 'inspect', container], capture_output=True, timeout=30)
+            if probe.returncode == 0:
+                raise RuntimeError('Formerly inactive builder now has a container; retain it: ' + builder)
+            created = HELPERS['capture'](['docker', 'volume', 'inspect', '--format', '{{.CreatedAt}}', volume]).strip()
+            if created[:10] >= plan['cutoff_exclusive']:
+                raise RuntimeError('Builder volume is newer than the reviewed cutoff')
+            if HELPERS['capture'](['docker', 'ps', '-aq', '--filter', 'volume=' + volume]).strip():
+                raise RuntimeError('Builder cache volume is referenced by a container')
+            maintenance.run('remove-old-builder-' + builder, ['docker', 'buildx', 'rm', builder])
+            maintenance.run('remove-old-builder-cache-' + builder, ['docker', 'volume', 'rm', volume])
+        maintenance.health()
+        HELPERS['save'](result_path, {'utc': HELPERS['utc'](), 'removed_image_tags': removed,
+                       'skipped': skipped, 'removed_inactive_builders': list(OLD_BUILDERS),
+                       'preserved': 'all other image repositories, recent and validation images, application containers/data volumes',
+                       'status': 'completed'})
+        maintenance.event('container-cleanup-complete', removed_image_tags=len(removed), skipped=len(skipped))
+        print(f'Cleanup complete: {len(removed)} old image tags removed; {len(skipped)} retained/absent', flush=True)
+
+
+if __name__ == '__main__':
+    main()

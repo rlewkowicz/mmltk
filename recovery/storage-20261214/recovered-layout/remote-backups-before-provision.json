@@ -1,0 +1,19 @@
+{
+  "repositories": [
+    {
+      "branch": "backup/optimize-drivers-20261214",
+      "head": "272aef75206b0ce3f44216f9e71895aa2f1c6839",
+      "remote": "backup",
+      "repository": "/optimize-drivers",
+      "verified_remote": true
+    },
+    {
+      "branch": "backup/storage-reclaim-20261214",
+      "head": "3374c308d8c64ab9df15a19cc29244f2af5eeabb",
+      "remote": "upstream",
+      "repository": "/home/ryan/Repos/win/cplusplusloader",
+      "verified_remote": true
+    }
+  ],
+  "utc": "2026-12-14T16:06:24.932035+00:00"
+}

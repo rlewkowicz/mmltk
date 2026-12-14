@@ -1,0 +1,122 @@
+{
+  "boot_id": "4e497763-d00c-44e9-9b1b-360b374f9bd2",
+  "device_stats_by_partuuid": {
+    "6eabad38-fb83-4a02-906a-f79fccf7a353": {
+      "corruption_errs": 0,
+      "flush_io_errs": 0,
+      "generation_errs": 0,
+      "read_io_errs": 0,
+      "write_io_errs": 0
+    },
+    "91d96d15-d369-45b6-b995-680b4fa224a4": {
+      "corruption_errs": 0,
+      "flush_io_errs": 0,
+      "generation_errs": 0,
+      "read_io_errs": 0,
+      "write_io_errs": 0
+    },
+    "c8c4f490-7e18-4b28-bd72-3cc20c1289cc": {
+      "corruption_errs": 0,
+      "flush_io_errs": 0,
+      "generation_errs": 0,
+      "read_io_errs": 0,
+      "write_io_errs": 0
+    },
+    "d695d741-2989-4a67-bd3f-c64579750139": {
+      "corruption_errs": 0,
+      "flush_io_errs": 0,
+      "generation_errs": 2,
+      "read_io_errs": 910,
+      "write_io_errs": 20580
+    }
+  },
+  "limits": "Scrub checks checksummed extents; dataset inventory checks metadata, not independent payload hashes.",
+  "scrub": {
+    "1": {
+      "canceled": 0,
+      "corrected_errors": 0,
+      "csum_discards": 0,
+      "csum_errors": 0,
+      "data_bytes_scrubbed": 364358254592,
+      "data_extents_scrubbed": 8697522,
+      "duration": 80,
+      "finished": 1,
+      "last_physical": 504680677376,
+      "malloc_errors": 0,
+      "no_csum": 1518805,
+      "read_errors": 0,
+      "super_errors": 0,
+      "t_resumed": 0,
+      "t_start": 1797263882,
+      "tree_bytes_scrubbed": 9683107840,
+      "tree_extents_scrubbed": 591010,
+      "uncorrectable_errors": 0,
+      "verify_errors": 0
+    },
+    "2": {
+      "canceled": 0,
+      "corrected_errors": 0,
+      "csum_discards": 0,
+      "csum_errors": 0,
+      "data_bytes_scrubbed": 364357402624,
+      "data_extents_scrubbed": 8697644,
+      "duration": 140,
+      "finished": 1,
+      "last_physical": 494470627328,
+      "malloc_errors": 0,
+      "no_csum": 1518907,
+      "read_errors": 0,
+      "super_errors": 0,
+      "t_resumed": 0,
+      "t_start": 1797263882,
+      "tree_bytes_scrubbed": 7570653184,
+      "tree_extents_scrubbed": 462076,
+      "uncorrectable_errors": 0,
+      "verify_errors": 0
+    },
+    "3": {
+      "canceled": 0,
+      "corrected_errors": 0,
+      "csum_discards": 0,
+      "csum_errors": 0,
+      "data_bytes_scrubbed": 364357025792,
+      "data_extents_scrubbed": 8696831,
+      "duration": 194,
+      "finished": 1,
+      "last_physical": 504692146176,
+      "malloc_errors": 0,
+      "no_csum": 1519592,
+      "read_errors": 0,
+      "super_errors": 0,
+      "t_resumed": 0,
+      "t_start": 1797263882,
+      "tree_bytes_scrubbed": 7384465408,
+      "tree_extents_scrubbed": 450712,
+      "uncorrectable_errors": 0,
+      "verify_errors": 0
+    },
+    "4": {
+      "canceled": 0,
+      "corrected_errors": 0,
+      "csum_discards": 0,
+      "csum_errors": 0,
+      "data_bytes_scrubbed": 364354658304,
+      "data_extents_scrubbed": 8703553,
+      "duration": 242,
+      "finished": 1,
+      "last_physical": 504692146176,
+      "malloc_errors": 0,
+      "no_csum": 1518351,
+      "read_errors": 0,
+      "super_errors": 0,
+      "t_resumed": 0,
+      "t_start": 1797263882,
+      "tree_bytes_scrubbed": 9262546944,
+      "tree_extents_scrubbed": 565341,
+      "uncorrectable_errors": 0,
+      "verify_errors": 0
+    }
+  },
+  "status": "verified-after-scrub",
+  "utc": "2026-12-14T16:04:37.661374+00:00"
+}
