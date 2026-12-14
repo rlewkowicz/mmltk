@@ -80,12 +80,18 @@ impl PresentationModel {
     pub(super) fn reconcile_explore_annotation(
         &mut self,
         state: &crate::generated::ExploreSnapshot,
+        previous_selection: Option<(u64, Option<u32>)>,
     ) {
         if self.explore_annotation.as_ref().is_some_and(|action| {
-            state.mode != crate::generated::ExploreMode::Detail
+            // A graphics publication can precede the busy reply for its
+            // selection. Retire an action belonging to the departing logical
+            // selection, while retaining a newer admitted graphics action.
+            previous_selection.is_none_or(|(dataset, image)| {
+                dataset == action.dataset && image == Some(action.index)
+            }) && (state.mode != crate::generated::ExploreMode::Detail
                 || (!state.busy && !state.ready)
                 || state.dataset.identity != action.dataset
-                || state.selectedimage != Some(action.index)
+                || state.selectedimage != Some(action.index))
         }) {
             self.explore_annotation = None;
         }
@@ -412,6 +418,7 @@ impl ApplicationModel {
                 if !state.detail
                     || state.selected != image.selected
                     || state.contentidentity != image.contentidentity
+                    || state.overlays != image.overlays
                 {
                     return None;
                 }
@@ -541,6 +548,7 @@ impl ApplicationModel {
                 state.detail
                     && state.selected == offered.selected
                     && state.contentidentity == offered.contentidentity
+                    && state.overlays == offered.overlays
                     && offered.document == request.document
             }
             PresentationSourceKind::Predict => presentation_surface::metadata::offered_for::<
@@ -996,9 +1004,38 @@ mod tests {
         assert!(model.current_upscale().is_some());
         model.explore.snapshot.as_mut().unwrap().revision += 1;
         assert!(model.current_upscale().is_some());
+        let request = model.requested_upscale.clone().unwrap();
+        let mut changed = model.workflow.validation.clone().unwrap();
+        changed.sampleselectionrevision += 1;
+        changed.overlayselection.revision += 1;
+        changed.overlays.predictionboxes = !changed.overlays.predictionboxes;
+        changed.overlayselection.value = changed.overlays.clone();
+        model.reduce_event(ApplicationEvent::ValidationValidationChanged(
+            crate::generated::ValidationChanged {
+                snapshot: changed.clone(),
+            },
+        ));
+        assert_eq!(model.requested_upscale.as_ref(), Some(&request));
+        assert_eq!(
+            model.foreground_visual(),
+            Some(PresentationSourceKind::Validation)
+        );
+        assert!(model.current_upscale().is_none());
+        assert!(model.viewer_base_source().is_none());
+        let mut late = model.upscale_snapshot.clone().unwrap();
+        late.revision += 1;
+        model.reduce_event(ApplicationEvent::UpscaleUpscaleChanged(
+            crate::generated::UpscaleChanged { snapshot: late },
+        ));
+        assert_eq!(
+            model.foreground_visual(),
+            Some(PresentationSourceKind::Validation)
+        );
+        image.overlays = changed.overlays;
         image.frame.revision += 1;
         draw_surface(offer(&image, 12));
         assert!(model.current_upscale().is_none());
+        assert_eq!(model.viewer_base_source().unwrap().0, image.frame);
     }
 
     #[test]

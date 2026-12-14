@@ -156,14 +156,28 @@ WorkflowWaylandInputs::WorkflowWaylandInputs(const std::filesystem::path& root, 
   data::testsupport::create_keypoint_dataset(fixture_);
  } else
   data::testsupport::create_synthetic_dataset(fixture_);
- const auto plan = data::DatasetCompiler::prepare({.source_dir = data::testsupport::dataset_dir(fixture_),
-                                                   .output_dir = data::testsupport::compiled_dir(fixture_),
-                                                   .split = fixture_.split,
-                                                   .target_width = 64,
-                                                   .target_height = 64,
-                                                   .worker_cpus = {}},
-  {fixture_.split});
- data::DatasetCompiler::compile(plan, 0U);
+ const auto compile_fixture = [](const data::testsupport::FixtureSpec& fixture) {
+  const auto plan = data::DatasetCompiler::prepare({.source_dir = data::testsupport::dataset_dir(fixture),
+                                                    .output_dir = data::testsupport::compiled_dir(fixture),
+                                                    .split = fixture.split,
+                                                    .target_width = 64,
+                                                    .target_height = 64,
+                                                    .worker_cpus = {}},
+   {fixture.split});
+  data::DatasetCompiler::compile(plan, 0U);
+  return data::testsupport::compiled_bin_path(fixture);
+ };
+ validation_ = compile_fixture(fixture_);
+ if (!keypoints_) {
+  // Keep native validation work outstanding while the real browser selects a
+  // partial gallery and draws its detail. The 256-image training fixture can
+  // finish validation within that input/render handoff on the admitted GPUs.
+  auto progressive = fixture_;
+  progressive.root_dir = (root / "progressive-validation").string();
+  progressive.num_images = 4096;
+  data::testsupport::create_synthetic_dataset(progressive);
+  validation_ = compile_fixture(progressive);
+ }
  const auto compiled = data::CompiledDataset::open(data::testsupport::compiled_bin_path(fixture_));
  const auto config = workflow_model_config(*compiled.class_catalog(), keypoints_ ? rfdetr::ModelTask::Keypoints : rfdetr::ModelTask::Detection);
  rfdetr::NativeRfDetrModel model{config, rfdetr::native_training_class_layout(*compiled.class_catalog())};
@@ -270,7 +284,7 @@ void WorkflowWaylandInputs::Configure(contracts::GuiSettingsState& settings, con
  validate.model_source = contracts::ModelSelectionSource::Custom;
  validate.model_input = contracts::ModelArtifactInputKind::Weights;
  validate.request.weights_path = weights_;
- validate.request.compiled_path = compiled;
+ validate.request.compiled_path = validation_;
  validate.request.resolution = 64;
  validate.request.batch_size = 2;
  // Match the calibrated native fixture's proposal selection and coordinates.

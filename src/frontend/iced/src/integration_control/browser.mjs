@@ -176,7 +176,14 @@ function observeWithheldSources(expected, collectCopies) {
     const receive = socket.onmessage;
     const wrapped = function(event) {
       if (held?.socket === this) {
-        queue(() => Reflect.apply(receive, this, [event]), event.data.byteLength, true);
+        queue(() => {
+          // Socket retirement removes the callback before dropping its Wasm
+          // closure. A held event has the same handler lifetime as an ordinary
+          // event, including retirement while earlier records are replayed.
+          if (this.onmessage === wrapped || this.onmessage === receive) {
+            Reflect.apply(receive, this, [event]);
+          }
+        }, event.data.byteLength, true);
         return;
       }
       return Reflect.apply(receive, this, [event]);

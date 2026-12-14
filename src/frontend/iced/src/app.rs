@@ -841,6 +841,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application_codec::IntoApplicationValue;
     use crate::generated::PresentationSourceKind;
 
     fn install_default_bootstrap(app: &mut App) {
@@ -1878,6 +1879,51 @@ mod tests {
                     );
                     assert!(app.model.native_settings_unsettled());
                     assert!(!app.model.explore_mutation_available());
+                    assert!(app.model.notices.is_empty());
+                    let mut busy = app.model.explore.snapshot.clone().unwrap();
+                    busy.revision += 1;
+                    busy.busy = true;
+                    drop(app.on_transport(TransportEvent::IntentReply(IntentReply {
+                        correlation: 1,
+                        result: Ok(busy.clone().into_application_transport_value()),
+                    })));
+                    assert_eq!(app.model.pending_count(), 0);
+                    assert!(app.model.explore_filter_edit_available());
+                    let mut overlay = busy.overlay.clone();
+                    overlay.showboxes = !overlay.showboxes;
+                    drop(
+                        app.on_explore(crate::view::explore::Outcome::OverlayUpdated(
+                            overlay.clone(),
+                        )),
+                    );
+                    assert_eq!(app.model.pending_count(), 0);
+                    assert_eq!(app.model.explore.desired_overlay.as_ref(), Some(&overlay));
+                    assert!(!app.model.explore_viewport_available());
+                    assert_eq!(
+                        app.model
+                            .explore
+                            .desired_filter
+                            .as_ref()
+                            .unwrap()
+                            .filter
+                            .minimuminstances,
+                        314
+                    );
+                    busy.revision += 1;
+                    busy.busy = false;
+                    drop(app.on_transport(TransportEvent::SystemEvent(SystemEvent {
+                        state_revision: busy.revision,
+                        delivery: crate::generated::EventDelivery::LatestState,
+                        event: crate::generated::ApplicationEvent::ExploreExploreChanged(
+                            crate::generated::ExploreChanged { snapshot: busy },
+                        ),
+                    })));
+                    assert!(app.model.explore.desired_filter.is_none());
+                    assert_eq!(app.model.pending_count(), 1);
+                    assert_eq!(
+                        app.model.pending_endpoint(2),
+                        Some(crate::generated::ENDPOINT_Explore_UpdateFilter)
+                    );
                     assert!(app.model.notices.is_empty());
                     let settings = app
                         .model

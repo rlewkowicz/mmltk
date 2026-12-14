@@ -3955,6 +3955,24 @@ impl State {
                     || ready == 0
                     || ready >= metadata.samples.len()
                 {
+                    reporting::emit(|sink| {
+                        sink.record(
+                            "integration.validation.progressive_mismatch",
+                            "validate.detail.image",
+                            &format!(
+                                "active={}; generation={}; expected={identity:?}; selected={:?}; drawn={:?}; ready={ready}/{}; content={}/{}; progress={:?}",
+                                snapshot.operation.active,
+                                snapshot.operation.generationfrontier,
+                                snapshot.selected,
+                                metadata.selected,
+                                metadata.samples.len(),
+                                snapshot.contentidentity,
+                                metadata.contentidentity,
+                                snapshot.operation.progress,
+                            ),
+                            [metadata.frame.revision, snapshot.sampleselectionrevision, 0, 0],
+                        )
+                    });
                     driver.fail(
                         "Validation detail did not open on the selected progressive generation",
                     );
@@ -4262,6 +4280,17 @@ impl State {
                         .validation_frame
                         .is_some_and(|previous| previous.frame != receipt.surface.frame)
                 {
+                    super::reporting::emit(|sink| {
+                        sink.record(
+                            "integration.validation.original_mismatch",
+                            "validate.detail.image",
+                            &format!(
+                                "baseline={:?}; drawn={:?}; frame={:?}; original={original}; image={:?}",
+                                self.validation_frame, receipt.surface, frame, receipt.image
+                            ),
+                            [self.validation_original as u64, 0, 0, 0],
+                        )
+                    });
                     driver.fail(
                         "Validation Original changed native pixels or lost source-aspect placement",
                     );
@@ -4288,6 +4317,27 @@ impl State {
                 let Some(receipt) = super::probe::current_receipt("validate.detail.image") else {
                     return Task::none();
                 };
+                let Some((_, content)) =
+                    crate::presentation_surface::drawable_validation(receipt.surface)
+                else {
+                    return Task::none();
+                };
+                // Overlay completion can replace a retained Upscale draw.
+                // Finish its automatic viewer request and physical handoff
+                // before measuring the local Original toggle.
+                if model.has_pending(crate::generated::ApplicationIntentEndpoint::UpscaleStart)
+                    || model.viewer_upscale_busy()
+                    || model.has_pending(
+                        crate::generated::ApplicationIntentEndpoint::PresentationSelect,
+                    )
+                    || Some(content.frame().source.kind) != model.foreground_visual()
+                    || !validation.is_some_and(|snapshot| {
+                        content.metadata.contentidentity == snapshot.contentidentity
+                            && content.metadata.overlays == snapshot.overlays
+                    })
+                {
+                    return Task::none();
+                }
                 self.validation_frame = Some(receipt.surface);
                 self.workflow_control(widgets, driver, "validate.detail.original")
             }
@@ -4982,6 +5032,40 @@ impl State {
                             .map(|(surface, _)| surface)
                     };
                     let Some(frame) = drawn.and_then(|value| value.frame) else {
+                        reporting::emit(|sink| {
+                            let candidate =
+                                crate::presentation_surface::drawable_validation(surface);
+                            sink.record(
+                                "integration.workflow.pixel_wait",
+                                &picture.control(index),
+                                &format!(
+                                    "picture={picture:?}; foreground={:?}; surface={:?}; native(detail,selected,content,overlays)={:?}; drawn(frame,detail,selected,content,overlays)={:?}; receipt={:?}",
+                                    model.foreground_visual(),
+                                    surface.frame,
+                                    validation.map(|snapshot| (
+                                        snapshot.detail,
+                                        &snapshot.selected,
+                                        snapshot.contentidentity,
+                                        &snapshot.overlays,
+                                    )),
+                                    candidate.as_ref().map(|(surface, content)| (
+                                        surface.frame,
+                                        content.metadata.detail,
+                                        &content.metadata.selected,
+                                        content.metadata.contentidentity,
+                                        &content.metadata.overlays,
+                                    )),
+                                    super::probe::current_receipt(&picture.control(index))
+                                        .map(|receipt| receipt.surface.frame),
+                                ),
+                                [
+                                    u64::from(index),
+                                    u64::from(self.validation_layer),
+                                    self.restoration_revision,
+                                    u64::from(self.restoration_pixels),
+                                ],
+                            )
+                        });
                         return Task::none();
                     };
                     self.pixel_source = frame.content_sequence;

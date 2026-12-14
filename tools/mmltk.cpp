@@ -304,7 +304,7 @@ class Wrapper {
  std::string repo, host_workdir, self, cache, repository_cache, buildkit, cmake, cargo, ccache, firefox, firefox_input, fingerprints, locks, release_stage;
  std::string container_cache, container_stage, sccache_basedirs;
  std::string tools_image;
- std::string comparison_runtime;
+ std::string comparison_runtime, comparison_resume;
  unsigned selection_crops{};
  std::string image_name, validation_image, build_image, toolchain_image, gcc_image, payload_image, runtime_base, ubuntu_image, ort_image, dependencies_image, analysis_image;
  std::string base_name, container_name, release_container, package_container, gui_container, test_build_container, test_run_container, tidy_container, cleanup_container, builder;
@@ -2984,7 +2984,36 @@ class Wrapper {
   const auto base = "build/validation/capture-performance-" + std::to_string(wrapper_pid);
   const auto output = repo + "/" + base, mounted = "/workspace/" + base;
   require(fs::create_directory(output), "comparison output already exists: " + output);
+  owned_dirs({output});
   support::json comparison{{"requested_baseline_id", comparison_runtime}, {"pairs", support::json::array()}, {"status", "incomplete"}};
+  if (!comparison_resume.empty()) {
+   const auto prior = existing(comparison_resume);
+   require(within(prior, repo + "/build/validation"), "resume comparison must be under this checkout's build/validation");
+   comparison = support::json::parse(read_text(prior + "/comparison.json"));
+   require(comparison.at("requested_baseline_id") == comparison_runtime && comparison.at("baseline_id") == comparison_runtime, "resume comparison baseline differs");
+   const auto& completed = comparison.at("pairs");
+   require(completed.is_array() && !completed.empty() && completed.size() < 5, "resume comparison requires one to four qualified pairs");
+   require(bool(selection_crops) == comparison.contains("selection_reference") && bool(capture_usb) == comparison.contains("usb_reference") &&
+            bool(capture_rt && !capture_usb) == comparison.contains("scheduling_treatments"),
+    "resume comparison requires the original selector and capture treatment options");
+   image_name = comparison.at("candidate_id").get<std::string>();
+   require(matches(image_name, "sha256:[[:xdigit:]]{64}"), "resume comparison candidate is not immutable");
+   for (std::size_t pair = 0; pair < completed.size(); ++pair) {
+    require(completed.at(pair).at("pair") == pair + 1, "resume comparison pair sequence is invalid");
+    for (const auto role : {"baseline", "candidate"}) {
+     const auto file = std::to_string(pair + 1) + "-" + role + ".json";
+     fs::copy_file(prior + "/" + file, output + "/" + file);
+     if (fs::is_regular_file(prior + "/" + file + ".log")) fs::copy_file(prior + "/" + file + ".log", output + "/" + file + ".log");
+    }
+   }
+   for (const auto model : {"model.pt", "selection-model.pt"})
+    if (fs::is_regular_file(prior + "/" + model)) fs::copy_file(prior + "/" + model, output + "/" + model);
+   for (auto& pair : comparison.at("pairs"))
+    if (!pair.contains("fixture_sha256")) pair["fixture_sha256"] = comparison.at("fixture_sha256");
+   comparison["resumed_from"] = prior;
+   comparison["status"] = "incomplete";
+   for (auto field : {"reason", "current_run", "capability", "workload_observations", "observed_configurations"}) comparison.erase(field);
+  }
   const auto write = [&] { oracle_record(output + "/comparison.json", comparison); };
   using Outcome = wayland::WorkloadOutcome;
   const auto stop = [&](Outcome outcome, const std::string& reason, std::optional<int> code = {}) {
@@ -3007,17 +3036,26 @@ class Wrapper {
    std::array<std::string, 2> validations;
    for (unsigned variant = 0; variant < 2; ++variant) {
     image_name = ids[variant];
-    validation_image = "mmltk-performance-validation:" + ids[variant].substr(7);
-    ensure_validation_image();
-    validations[variant] = image_id(validation_image);
+    if (comparison_resume.empty()) {
+     validation_image = "mmltk-performance-validation:" + ids[variant].substr(7);
+     ensure_validation_image();
+     validations[variant] = image_id(validation_image);
+    } else {
+     validations[variant] = comparison.at("validation_images").at(variant ? "candidate" : "baseline").get<std::string>();
+     if (!docker_ok({"image", "inspect", validations[variant]})) return stop(Outcome::unavailable, "resumed immutable validation image is unavailable");
+    }
     verify_label(validations[variant], "runtime-identity", ids[variant]);
    }
    comparison["validation_images"] = {{"baseline", validations[0]}, {"candidate", validations[1]}};
    comparison["fixture_sha256"] = get({"sha256sum", cmake + "/" + test_config + "/mmltk_workspace_wayland_integration"}).substr(0, 64);
    write();
    std::map<std::string, std::vector<double>> deltas;
+   for (const auto& pair : comparison.at("pairs"))
+    for (const auto& [stage, metrics] : pair.at("candidate_minus_baseline").items())
+     for (const auto& [field, value] : metrics.items())
+      if (value.is_number()) deltas[stage + "/" + field].push_back(value.get<double>());
    bool same_usb_images = false;
-   for (unsigned pair = 0; pair < 5; ++pair) {
+   for (unsigned pair = static_cast<unsigned>(comparison.at("pairs").size()); pair < 5; ++pair) {
     std::array<support::json, 2> reports;
     for (unsigned order = 0; order < 2; ++order) {
      const auto variant = (pair + order) % 2;
@@ -3171,6 +3209,7 @@ class Wrapper {
      const auto& b = current.at(j);
      require(a.at("stage") == b.at("stage") && a.at("instrumented") == b.at("instrumented"), "unmatched performance windows");
      const auto stage = a.at("stage").get<std::string>();
+     comparison["current_run"]["window"] = stage;
      const auto measured_stage = wayland::parse_workload_stage(stage);
      require(
       measured_stage && wayland::requirements(*measured_stage).reported() && a.at("instrumented") == wayland::requirements(*measured_stage).instrumented(), "invalid reported performance stage");
@@ -3195,7 +3234,7 @@ class Wrapper {
        }
        for (const auto metric : {"screen_pack", "source_timestamp_to_gpu"}) {
         const std::string metric_name(metric);
-        auto& evidence = change[stage]["screen_measurements"][metric_name];
+        support::json evidence = support::json::object();
         for (unsigned role = 0; role < 2; ++role) {
          const auto& native = role ? right : left;
          const auto it = native.find(metric);
@@ -3205,6 +3244,9 @@ class Wrapper {
          const auto &prior = evidence.at("baseline"), &next = evidence.at("candidate");
          if (prior.contains(quantile) && next.contains(quantile)) paired(metric_name + "/" + quantile, prior.at(quantile), next.at(quantile));
         }
+        // Paired deltas grow the ordered JSON parent; publish the owned
+        // measurement after those insertions have finished.
+        change[stage]["screen_measurements"][metric_name] = std::move(evidence);
        }
       }
      }
@@ -3356,7 +3398,7 @@ class Wrapper {
     }
     comparison["pairs"].push_back(
      {{"pair", pair + 1}, {"first", pair % 2 ? "candidate" : "baseline"}, {"candidate_minus_baseline", change}, {"display_coverage", display_coverage},
-      {"interaction_coverage", interaction_coverage}});
+      {"interaction_coverage", interaction_coverage}, {"fixture_sha256", comparison.at("fixture_sha256")}});
     write();
    }
    for (auto& [metric, values] : deltas) {
@@ -3815,6 +3857,11 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
     require(matches(comparison_runtime, "sha256:[[:xdigit:]]{64}"), "expected an immutable local image ID for --compare-runtime");
     continue;
    }
+   if (argument == "--resume-comparison") {
+    require(comparison_resume.empty() && i + 1 < arguments.size(), "--resume-comparison requires one prior comparison directory");
+    comparison_resume = arguments[++i];
+    continue;
+   }
    if (argument == "--headless-compositor") {
     headless = true;
     continue;
@@ -3855,6 +3902,8 @@ cmake --build "${MMLTK_CONTAINER_CACHE_ROOT}/cmake/gui" --parallel "${MMLTK_JOBS
     test_args.push_back(argument);
   }
   require(test_config == "release" || test_config == "dev", "--config must be release or dev");
+  require(comparison_resume.empty() || (suite == "workspace-wayland" && headless && !comparison_runtime.empty() && !debugger && test_args.empty() && test_executable.empty()),
+   "--resume-comparison requires workspace-wayland --headless-compositor --compare-runtime ID without a case filter or debugger");
   if (selection_crops) {
    require(suite == "workspace-wayland" && headless && !comparison_runtime.empty() && !debugger && test_args.empty() && test_executable.empty() && !capture_rt,
     "--compare-rfdetr-selection requires workspace-wayland --headless-compositor --compare-runtime ID alone");
@@ -3970,7 +4019,7 @@ public:
   host_workdir = env("PWD", fs::current_path().string());
   tools_image = env("MMLTK_TOOLS_IMAGE", "mmltk-tools:latest");
   image_name = env("MMLTK_IMAGE", "mmltk");
-  validation_image = image_name + "-wayland-validation";
+  validation_image = matches(image_name, "sha256:[[:xdigit:]]{64}") ? "mmltk-wayland-validation:" + image_name.substr(7) : image_name + "-wayland-validation";
   build_image = env("MMLTK_BUILD_IMAGE", "mmltk-build:latest");
   toolchain_image = env("MMLTK_TOOLCHAIN_BASE_IMAGE", "mmltk-toolchain-base:latest");
   gcc_image = env("MMLTK_GCC_IMAGE", "mmltk-gcc16:latest");

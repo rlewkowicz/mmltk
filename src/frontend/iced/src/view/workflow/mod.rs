@@ -129,7 +129,7 @@ impl Composition {
                 crate::generated::FeatureId::Validate => "validate.card.output",
                 crate::generated::FeatureId::Predict => "predict.card.output",
                 crate::generated::FeatureId::Export => "export.card.output",
-                crate::generated::FeatureId::Live => "live.card.tools",
+                crate::generated::FeatureId::Live => "live.card.ttd",
                 _ => panic!("this workflow does not audit a diagnostics card"),
             },
             Region::PrimaryAction => match self.page {

@@ -2127,7 +2127,7 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
   return true;
  }();
  const bool sidebar_card_placement = std::ranges::all_of(std::array{"Train", "Validate", "Predict", "Export", "Live"}, [&page_bound, &page_prefix](const std::string_view page) {
-  const Bounds* const card = page_bound(page, std::string{page_prefix(page)} + (page == "Live" ? ".card.tools" : ".card.output"));
+  const Bounds* const card = page_bound(page, std::string{page_prefix(page)} + (page == "Live" ? ".card.ttd" : ".card.output"));
   const Bounds* const diagnostics = page_bound(page, "workflow.diagnostics");
   const Bounds* const center = page_bound(page, "workflow.workspace_and_advanced");
   return card && diagnostics && center && card->valid() && diagnostics->valid() && center->valid() && (page == "Live" ? diagnostics->contains_horizontally(*card) : diagnostics->contains(*card)) &&
@@ -2250,7 +2250,7 @@ auto BrowserAudit::readiness_blocker() const -> std::string_view {
   bootstrap && fluent && uniform_primary && model_custom_color && *model_custom_color != shared_primary_colors.begin()->second && rendered_controls.contains(TRAIN_MODEL_CUSTOM) && benchmark_purple &&
    rendered_controls.contains(BENCHMARK_OVERRIDE) && std::ranges::all_of(expected_primary, [this](const std::string_view id) { return shared_primary.contains(id) && rendered_controls.contains(id); }),
   "shell and style", every_region, "ordinary workflow regions", primary_action_clearance, "primary action clearance", primary_action_geometry, "primary action geometry", primary_card_gaps,
-  "primary card gaps match Export", sidebar_card_placement, "workflow output and Live GPU cards at top of right column", reference_columns, "workflow column geometry", vertical_composition,
+  "primary card gaps match Export", sidebar_card_placement, "workflow output and Live timing cards at top of right column", reference_columns, "workflow column geometry", vertical_composition,
   "workflow vertical composition", advanced_composition, "Advanced aligned full-width fields", explore_integer_controls.size() == 5U && explore_integer_precision,
   "Explore integer editing and spinner suppression", explore_paste_restored, "Explore clipboard paste persistence and restoration", spinnerless_integer, "integer spinner suppression",
   spinnerless_floating, "floating spinner suppression", advanced_integer_persisted, "Advanced integer persistence", advanced_floating_persisted, "Advanced floating persistence",

@@ -663,6 +663,9 @@ export int mmltk_tool_capture_isolation(int argc, char** argv) {
    require_capture_thread_events();
    lock.reset(checked(::open("/sys/devices/system/cpu/online", O_RDONLY | O_CLOEXEC), "capture host lease"));
    checked(::flock(lock.get(), LOCK_EX | LOCK_NB), "acquire exclusive host capture policy lease");
+   // The container PID namespace hides the host's competing IRQ owner.
+   // Refuse it before creating the partition or changing host controls.
+   CaptureHostPolicy::check_irq_manager("/host/proc");
    const auto topology = sys::NumaTopology::Capture();
    const auto placement = sys::resolve_placement(topology, -1, node);
    const auto cores = sys::select_capture_cores(topology, placement);

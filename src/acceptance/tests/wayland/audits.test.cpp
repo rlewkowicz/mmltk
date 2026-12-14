@@ -590,6 +590,7 @@ TEST_CASE("Packaged workspace drawing follows the submitted pass attachment and 
   SECTION("malformed submitted product") { bad["product"] = Json::array(); }
   SECTION("invalid capture storage") { bad["product"]["backing"] = std::string(32, 'q'); }
   SECTION("malformed capture run") { bad["product"]["run"] = "123x"; }
+  SECTION("partial capture provenance") { bad["product"]["run"] = "0"; }
   SECTION("malformed sample slot") { bad["product"]["slot"] = "0"; }
   SECTION("unknown source kind") { bad["product"]["kind"] = "700"; }
   SECTION("draw product exceeds the physical count") {
@@ -706,6 +707,16 @@ TEST_CASE("Packaged workspace drawing follows the submitted pass attachment and 
  SECTION("valid unrelated non-live canvas draw") {
   frame["product"]["kind"] = std::to_string(controller::presentation_source_session(controller::PresentationSourceKind::Explore));
   frame["product"]["run"] = frame["product"]["sequence"] = "0";
+  expected = nullptr;
+ }
+ SECTION("Live crop preview has physical custody without capture timing provenance") {
+  frame["product"]["run"] = frame["product"]["sequence"] = "0";
+  frame["product"]["control"] = "live.crop.preview";
+  frame["product"]["fd_verified"] = true;
+  Json observation{{"device_pixel_ratio", scale}, {"frames", Json::array({frame})}};
+  PerformanceAudit::finish_workspace_encoder(observation, scale, {});
+  CHECK(observation.at("all_canvas_draws_inline") == true);
+  // The same valid preview cannot satisfy an analyzed held-capture proof.
   expected = nullptr;
  }
  SECTION("drawn Live product mismatches its held mark") {
@@ -1150,6 +1161,25 @@ TEST_CASE("Measured workload observations distinguish missing progress from capt
    CHECK(WorkloadIssue::prefer(model, process)->kind == WorkloadIssueKind::model_failure);
    CHECK(WorkloadIssue::prefer(process, model)->kind == WorkloadIssueKind::capture_loss);
   }
+ }
+ SECTION("missing inspector endpoints retain operational failure precedence") {
+  nlohmann::json observation{{"instrumentation_unavailable", "Packaged inspector has no workspace observation endpoint"}};
+  const auto missing = PerformanceAudit::inspector_failure(observation);
+  REQUIRE(missing);
+  CHECK(missing->kind == WorkloadIssueKind::endpoint_missing);
+  CHECK(missing->report().at("inspector") == observation);
+  CHECK(PerformanceAudit::window_issue(active_stage, observation, capture)->kind == WorkloadIssueKind::endpoint_missing);
+  CHECK(WorkloadIssue::prefer(missing, PerformanceAudit::process_issue(17 << 8, false))->kind == WorkloadIssueKind::capture_loss);
+  observation["instrumentation_error"] = "workspace hook failed";
+  const auto failed = PerformanceAudit::inspector_failure(observation);
+  REQUIRE(failed);
+  CHECK(failed->kind == WorkloadIssueKind::inspection_failure);
+  CHECK(failed->reason == "workspace hook failed");
+  CHECK(WorkloadIssue::prefer(failed, missing)->report() == failed->report());
+  CHECK(WorkloadIssue::prefer(missing, failed)->report() == failed->report());
+  observation.erase("instrumentation_error");
+  observation["instrumentation_unavailable"] = nullptr;
+  CHECK(PerformanceAudit::inspector_failure(observation)->kind == WorkloadIssueKind::inspection_failure);
  }
  SECTION("observed progress") {
   browser["active_workspace_advances"] = 1;

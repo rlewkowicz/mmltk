@@ -1562,10 +1562,13 @@ impl State {
                 {
                     return Task::none();
                 }
-                if snapshot.augmentation.seed != augmentation_seed
-                    || explore_offer.frame.revision <= frame_revision
+                if snapshot.augmentation.seed != augmentation_seed {
+                    driver.fail("Reshuffle changed augmentation state");
+                    return Task::none();
+                }
+                if explore_offer.frame.revision <= frame_revision
+                    || explore_offer.order != snapshot.order
                 {
-                    driver.fail("Reshuffle changed augmentation state or did not publish the reordered gallery");
                     return Task::none();
                 }
                 let reshuffled_signature = explore_order_signature(&snapshot.order.visibleindices);
@@ -1797,6 +1800,9 @@ impl State {
                     explore_offer.frame.revision,
                 )
                 .is_none()
+                    || explore_offer.viewport != snapshot.viewport
+                    || explore_offer.order != snapshot.order
+                    || explore_offer.gallery.layout != snapshot.gallery.layout
                     || probes
                         .draws()
                         .gallery
@@ -2128,10 +2134,7 @@ impl State {
                 if !snapshot.ready
                     || snapshot.busy
                     || snapshot.order.matchingcount == 0
-                    || probes
-                        .draws()
-                        .gallery
-                        .is_none_or(|(_, source)| source != explore_offer.frame.revision)
+                    || fully_drawn_gallery(frame, snapshot, probes.draws().gallery).is_none()
                 {
                     return Task::none();
                 }
@@ -2241,7 +2244,12 @@ impl State {
                 let Some((explore_offer, snapshot)) = explore_observations(model) else {
                     return Task::none();
                 };
-                let Some(draw) = self.confirmed_atlas(snapshot) else {
+                // Holding a disk read precedes publication of its gallery.
+                // The preceding viewport can remain drawn during that handoff.
+                let Some(draw) = self
+                    .confirmed_atlas(snapshot)
+                    .filter(|draw| draw.snapshot.gallery.generation >= generation)
+                else {
                     return Task::none();
                 };
                 let Some(slot) = draw.visible_slot(index) else {
@@ -3277,6 +3285,12 @@ impl State {
                     || snapshot.revision <= revision
                     || model.has_explore_pending()
                     || model.explore.navigation_offset != 0
+                    || model
+                        .viewer_upscale_request(crate::generated::UPSCALE_KERNEL_VALUES[0])
+                        .is_none_or(|request| {
+                            request.source != explore_offer.frame
+                                || request.document != explore_offer.document
+                        })
                 {
                     return Task::none();
                 }
@@ -3803,6 +3817,14 @@ impl State {
             Phase::DetailNext(_) => widgets.arm(driver, EXPLORE_NEXT),
             Phase::DetailPrevious(_) => widgets.arm(driver, EXPLORE_PREVIOUS),
             Phase::AwaitNext(prior) | Phase::AwaitPrevious(prior) => {
+                reporting::upscale_settlement(
+                    driver,
+                    self,
+                    probes,
+                    model,
+                    frame,
+                    "navigation_pending",
+                );
                 let Some(upscale_offer) = crate::presentation_surface::metadata::offered::<
                     crate::generated::UpscaleImageMetadata,
                 >() else {

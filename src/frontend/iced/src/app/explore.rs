@@ -403,7 +403,7 @@ impl App {
             return;
         }
         self.dispatch_explore_open();
-        if !self.model.has_explore_pending()
+        if self.model.explore_dispatch_available()
             && self.model.explore.desired_close
             && self.submit_intent(
                 ApplicationIntentEndpoint::ExploreCloseDetail,
@@ -413,7 +413,7 @@ impl App {
             self.model.explore.desired_close = false;
         }
         let navigation = self.model.explore.navigation_offset.signum();
-        if !self.model.has_explore_pending() && navigation != 0 {
+        if self.model.explore_dispatch_available() && navigation != 0 {
             let direction = if navigation > 0 {
                 ExploreNavigation::Next
             } else {
@@ -428,7 +428,8 @@ impl App {
                 self.model.explore.navigation_offset -= navigation;
             }
         }
-        if !self.model.has_explore_pending()
+        if self.model.explore_dispatch_available()
+            && self.model.explore_filter_edit_available()
             && let Some(mut request) = self.model.explore.desired_filter.clone()
         {
             if let Some(overlay) = self.model.explore.desired_overlay.as_ref() {
@@ -448,7 +449,7 @@ impl App {
                 self.model.explore.desired_overlay = None;
             }
         }
-        if !self.model.has_explore_pending()
+        if self.model.explore_dispatch_available()
             && let Some(request) = self.model.explore.desired_overlay.clone()
             && self.submit_intent(
                 ApplicationIntentEndpoint::ExploreUpdateOverlay,
@@ -457,7 +458,7 @@ impl App {
         {
             self.model.explore.desired_overlay = None;
         }
-        if !self.model.has_explore_pending()
+        if self.model.explore_dispatch_available()
             && let Some(request) = self.model.explore.desired_augmentation.clone()
             && self.submit_intent(
                 ApplicationIntentEndpoint::ExploreUpdateAugmentation,
@@ -481,7 +482,7 @@ impl App {
                 .explore_submit_detail(request.showoriginaldimensions);
             self.model.explore.desired_detail = None;
         }
-        if !self.model.has_explore_pending()
+        if self.model.explore_dispatch_available()
             && self.model.explore.desired_reroll
             && self.submit_intent(
                 ApplicationIntentEndpoint::ExploreReroll,
@@ -490,7 +491,7 @@ impl App {
         {
             self.model.explore.desired_reroll = false;
         }
-        if !self.model.has_explore_pending()
+        if self.model.explore_dispatch_available()
             && self.model.explore.desired_augmentation_reroll
             && self.submit_intent(
                 ApplicationIntentEndpoint::ExploreRerollAugmentation,
@@ -499,7 +500,7 @@ impl App {
         {
             self.model.explore.desired_augmentation_reroll = false;
         }
-        if !self.model.has_explore_pending()
+        if self.model.explore_dispatch_available()
             && let Some(compiledindex) = self.model.explore.desired_selection
             && self.submit_intent(ApplicationIntentEndpoint::ExploreSelect, |correlation| {
                 crate::generated::encode_explore_Select(

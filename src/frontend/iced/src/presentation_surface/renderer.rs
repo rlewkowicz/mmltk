@@ -1357,7 +1357,7 @@ fn frame_stream() -> impl iced::futures::Stream<Item = Notification> {
                 {
                     RENDERER.with(|renderer| {
                         if let Some(owner) = renderer.borrow_mut().as_mut() {
-                            owner.reconstruct_pending_handoff(requested);
+                            owner.arm_pending_handoff_reconstruction(requested);
                         }
                     });
                 }
@@ -1626,6 +1626,7 @@ pub(crate) fn reset_reconstruction_probe() {
     RENDERER.with(|renderer| {
         if let Some(renderer) = renderer.borrow_mut().as_mut() {
             renderer.reconstruction_admissions = None;
+            renderer.pending_reconstruction = None;
         }
     });
 }
@@ -1989,6 +1990,7 @@ struct SurfaceRenderer {
     imported: Option<Imported>,
     pending: Option<Imported>,
     reconstruction_admissions: Option<std::collections::VecDeque<(u64, u64)>>,
+    pending_reconstruction: Option<(u64, u64)>,
     copy_destinations: [Option<ArenaTexture>; ARENA_CAPACITY],
     draws: DrawSlots,
 }
@@ -2319,6 +2321,7 @@ impl SurfaceRenderer {
             imported: None,
             pending: None,
             reconstruction_admissions: None,
+            pending_reconstruction: None,
             copy_destinations: std::array::from_fn(|_| None),
             draws: DrawSlots::default(),
         }
@@ -2370,7 +2373,7 @@ impl SurfaceRenderer {
         self.format = format;
     }
 
-    fn reconstruct_pending_handoff(&mut self, requested: (u64, u64)) {
+    fn arm_pending_handoff_reconstruction(&mut self, requested: (u64, u64)) {
         if !crate::integration_control::reporting_enabled() {
             return;
         }
@@ -2386,41 +2389,48 @@ impl SurfaceRenderer {
             admissions.pop_front();
         }
         admissions.push_back(requested);
+        self.pending_reconstruction = None;
+        let unavailable = |_reason: &str| {
+            #[cfg(target_arch = "wasm32")]
+            if surface_trace_enabled() {
+                let completed = self
+                    .imported
+                    .as_ref()
+                    .map_or(Surface::empty(), |imported| imported.image.surface);
+                emit_surface_trace(&format!(
+                    "{{\"event\":\"iced.renderer.reconstruction_unavailable\",\"reason\":\"{_reason}\",{}}}",
+                    surface_trace_fields(completed, requested),
+                ));
+            }
+        };
         let Some(imported) = self.imported.as_ref() else {
-            trace_surface_request(
-                "reconstruction_unavailable",
-                Surface::empty(),
-                Surface {
-                    high: requested.0,
-                    low: requested.1,
-                    ..Surface::empty()
-                },
-                "no-imported-image",
-            );
+            unavailable("no-imported-image");
             return;
         };
         let completed = imported.image.surface;
         let probe = ((completed.high, completed.low), requested);
         if imported.image.completed.is_none() || probe.0 == probe.1 {
-            trace_surface_request(
-                "reconstruction_unavailable",
-                completed,
-                Surface {
-                    high: requested.0,
-                    low: requested.1,
-                    ..Surface::empty()
-                },
-                if imported.image.completed.is_none() {
-                    "no-completed-image"
-                } else {
-                    "same-allocation"
-                },
-            );
+            unavailable(if imported.image.completed.is_none() {
+                "no-completed-image"
+            } else {
+                "same-allocation"
+            });
             return;
         }
-        // The trusted FD arena notification precedes any image metadata.
-        // Rebuild only pipeline state; retained samples and already encoded
-        // draws keep their independent physical owners throughout the handoff.
+        self.pending_reconstruction = Some(requested);
+    }
+
+    fn reconstruct_pending_handoff(&mut self, drawable: Surface) {
+        let Some(requested) = self.pending_reconstruction.take() else {
+            return;
+        };
+        if (drawable.high, drawable.low) == requested {
+            return;
+        }
+        // Arm on the trusted FD notification, then reconstruct around the
+        // image selected by ordinary draw preparation. A copy may finish
+        // between admission and drawing; its newer publication remains the
+        // actual fallback. Encoded draws retain their independent read owners.
         let device = self.device.clone();
         self.replace_pipelines(&device, self.format);
         let requested = Surface {
@@ -2428,7 +2438,7 @@ impl SurfaceRenderer {
             low: requested.1,
             ..Surface::empty()
         };
-        trace_surface_request("renderer_reconstructed", completed, requested, "");
+        trace_surface_request("renderer_reconstructed", drawable, requested, "");
     }
 }
 
@@ -2634,6 +2644,7 @@ impl SurfaceRenderer {
                 .cloned(),
             bindings,
         });
+        self.reconstruct_pending_handoff(surface);
         Some(index)
     }
 
@@ -4061,19 +4072,26 @@ mod tests {
             crate::integration_control::initialize_reporting(enabled, false);
             // Keep the exact encoded draw alive during pipeline reconstruction
             // for an FD-admitted arena with no image or page texture.
-            RENDERER.with(|owner| {
+            let (retained, completed) = RENDERER.with(|owner| {
                 let mut owner = owner.borrow_mut();
                 let owner = owner.as_mut().unwrap();
                 let imported = owner.imported.as_ref().unwrap();
                 let retained = imported.image.retained_read.clone().unwrap();
                 let completed = imported.image.completed;
                 let requested = (surface.high, surface.low + 1);
-                owner.reconstruct_pending_handoff(requested);
-                owner.reconstruct_pending_handoff(requested);
+                owner.arm_pending_handoff_reconstruction(requested);
+                owner.arm_pending_handoff_reconstruction(requested);
                 assert_eq!(owner.reconstruction_admissions.is_some(), enabled);
+                assert_eq!(owner.pending_reconstruction, enabled.then_some(requested));
                 if enabled {
                     assert_eq!(owner.reconstruction_admissions.as_ref().unwrap().len(), 1);
                 }
+                (retained, completed)
+            });
+            let reconstructed = renderer.draw(Some(iced::Color::WHITE), &target, &viewport);
+            RENDERER.with_borrow(|owner| {
+                let owner = owner.as_ref().unwrap();
+                assert!(owner.pending_reconstruction.is_none());
                 let imported = owner.imported.as_ref().unwrap();
                 assert_eq!(imported.image.completed, completed);
                 assert!(std::sync::Arc::ptr_eq(
@@ -4083,6 +4101,7 @@ mod tests {
                 assert!(owner.pending.is_none());
                 assert!(test_releases().is_empty());
             });
+            drop(reconstructed);
         }
         crate::integration_control::initialize_reporting(false, false);
         RENDERER.with(|owner| {

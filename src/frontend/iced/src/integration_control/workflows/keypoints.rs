@@ -1357,9 +1357,27 @@ impl State {
             Stage::StoppedLive(index)
                 if live.is_some_and(|value| !value.running && !value.cancellationrequested) =>
             {
-                let paired = surface::drawn_live().map(|(_, _, image)| image);
-                self.retained_frame = paired.as_ref().map(|image| image.frame.clone());
-                self.retained_document = paired.as_ref().map(|image| image.document.clone());
+                let Some((drawn, _, paired)) = surface::drawn_live() else {
+                    return Task::none();
+                };
+                if requested.is_none_or(|requested| requested.frame != drawn.frame) {
+                    return Task::none();
+                }
+                self.retained_frame = Some(paired.frame.clone());
+                self.retained_document = Some(paired.document.clone());
+                crate::integration_control::reporting::emit(|sink| {
+                    sink.record(
+                        "integration.keypoint.retained_baseline",
+                        "live",
+                        &format!(
+                            "baseline={:?}; drawn={:?}; requested={:?}",
+                            self.retained_frame,
+                            surface::drawn_live_geometry().map(|image| image.frame.clone()),
+                            requested
+                        ),
+                        [index as u64, 0, 0, 0],
+                    )
+                });
                 phase(driver, Stage::InspectTiming(index))
             }
             Stage::RetainedLive(index) => self.object_pixels(
@@ -2196,6 +2214,24 @@ impl State {
         if content.analyzed().is_some()
             && self.retained_frame.as_ref() != Some(content.input_frame())
         {
+            crate::integration_control::reporting::emit(|sink| {
+                sink.record(
+                    "integration.keypoint.retained_wait",
+                    name,
+                    &format!(
+                        "baseline={:?}; input={:?}; preview={:?}",
+                        self.retained_frame,
+                        content.input_frame(),
+                        content.live_metadata().map(|image| image.capture.preview)
+                    ),
+                    [
+                        display.frame.map_or(0, |frame| frame.presentation_revision),
+                        0,
+                        0,
+                        0,
+                    ],
+                )
+            });
             return Task::none();
         }
         let Some(receipt) = probe::current_receipt("workflow.visual.workspace")

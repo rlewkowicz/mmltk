@@ -2435,7 +2435,14 @@ void test_help_documents_grammar_and_native_wrapper_is_executable() {
  EQ(test_help.exit_code, 0);
  includes(test_help.out, {"--with-upstream", "--with-upstream=encoder-pretraining", "--with-upstream=quantization", "Ordinary all/rfdetr runs never generate upstream references"});
  includes(test_help.out, {"--capture-usb=ROUTE", "UsbDmaRows, UsbDmaChannels, UsbGdrRows"});
- includes(test_help.out, {"--compare-rfdetr-selection=1|3"});
+ includes(test_help.out, {"--compare-rfdetr-selection=1|3", "--resume-comparison DIR"});
+ for (const auto& arguments : std::array<Strings, 2>{{{"--resume-comparison"}, {"--resume-comparison", "build/validation/prior"}}}) {
+  Strings args = {"--test", "workspace-wayland"};
+  args.insert(args.end(), arguments.begin(), arguments.end());
+  const auto invalid = wrapper.invoke(args);
+  EQ(invalid.exit_code, 1);
+  HAS(invalid.err, "--resume-comparison requires");
+ }
  for (auto bad : {"--compare-rfdetr-selection", "--compare-rfdetr-selection=2", "--compare-rfdetr-selection=03"}) {
   const auto invalid = wrapper.invoke({"--test", "workspace-wayland", bad});
   EQ(invalid.exit_code, 1);

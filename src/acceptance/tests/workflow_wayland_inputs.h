@@ -29,6 +29,7 @@ private:
  mmltk::backend::data::testsupport::FixtureSpec fixture_;
  std::filesystem::path weights_;
  std::filesystem::path video_;
+ std::filesystem::path validation_;
  std::filesystem::path alternate_, empty_;
  bool keypoints_ = false;
 };

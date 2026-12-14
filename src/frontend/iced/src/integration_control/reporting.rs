@@ -426,8 +426,10 @@ pub(super) fn upscale_settlement(
     blocker: &'static str,
 ) {
     emit(|sink| {
-        let Phase::AwaitUpscale { kernel, .. } = driver.phase else {
-            return;
+        let kernel = match driver.phase {
+            Phase::AwaitUpscale { kernel, .. } => kernel,
+            Phase::AwaitNext(_) | Phase::AwaitPrevious(_) => 0,
+            _ => return,
         };
         let native = model.upscale_snapshot.as_ref();
         let derived = crate::presentation_surface::metadata::offered::<
@@ -443,7 +445,7 @@ pub(super) fn upscale_settlement(
             "integration.upscale_settlement",
             EXPLORE_UPSCALE_ACTIONS[kernel],
             &format!(
-                "blocked={blocker}; phase={:?}; foreground={:?}; viewed_frame={:?}; native(revision,busy,ready,kernel,frame)={:?}; presentation(completed,publication,ready,browser_sample)={:?}; received={frame:?}; displayed_kernel={:?}; drawn={:?}; probe_current={:?}; probe_pending={:?}; probe_pixels={:?}; button={:?}; repeat(revision,observed)={:?}; requested={:?}; native_input={:?}; native_pending={:?}; native_method={:?}; explore(mode,selected,requested_selection,frame,document)={:?}",
+                "blocked={blocker}; phase={:?}; foreground={:?}; viewed_frame={:?}; native(revision,busy,ready,kernel,frame)={:?}; presentation(completed,publication,ready,browser_sample)={:?}; received={frame:?}; displayed_kernel={:?}; drawn={:?}; probe_current={:?}; probe_pending={:?}; probe_pixels={:?}; button={:?}; repeat(revision,observed)={:?}; requested={:?}; native_input={:?}; native_pending={:?}; native_method={:?}; explore(mode,selected,requested_selection,frame,document)={:?}; navigation(mutable,annotation_open,current_upscale,sample_baseline)={:?}",
                 driver.phase,
                 model.foreground_visual(),
                 model.viewed_explore_frame(),
@@ -474,6 +476,12 @@ pub(super) fn upscale_settlement(
                     input.as_ref().map(|image| &image.frame),
                     input.as_ref().map(|image| &image.document),
                 )),
+                (
+                    model.explore_mutation_available(),
+                    model.annotation_open_available(),
+                    model.current_upscale().is_some(),
+                    probes.annotation_observation().sample_baseline,
+                ),
             ),
             [
                 native.map_or(0.0, |state| state.revision as f64),

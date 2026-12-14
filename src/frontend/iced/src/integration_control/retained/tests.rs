@@ -421,7 +421,7 @@ fn cold_gallery_walk_waits_for_new_complete_viewports_and_exact_held_receipts() 
     let frame = crate::view_model::test_support::offer_explore(&gallery, 6)
         .frame
         .unwrap();
-    let drive = |driver: &mut Controller, model: &ApplicationModel| {
+    let drive = |driver: &mut Controller, model: &ApplicationModel, frame| {
         drop(driver.advance(
             model,
             &settings,
@@ -434,14 +434,14 @@ fn cold_gallery_walk_waits_for_new_complete_viewports_and_exact_held_receipts() 
     };
     driver.retained.atlas_row_extent = 160.0;
     driver.driver.phase = Phase::AwaitGalleryColdRead(10, 4);
-    drive(&mut driver, &model);
+    drive(&mut driver, &model, frame);
     assert!(
         matches!(driver.driver.phase, Phase::AwaitGalleryColdRead(10, 4)),
         "unchanged demand cannot advance"
     );
     model.explore.snapshot.as_mut().unwrap().gallery.generation = 5;
     model.explore.snapshot.as_mut().unwrap().gallery.slots[0] = false;
-    drive(&mut driver, &model);
+    drive(&mut driver, &model, frame);
     assert!(
         matches!(driver.driver.phase, Phase::AwaitGalleryColdRead(10, 4)),
         "pending read cannot advance"
@@ -452,9 +452,9 @@ fn cold_gallery_walk_waits_for_new_complete_viewports_and_exact_held_receipts() 
         crate::view_model::test_support::offered_explore().frame,
     );
     crate::presentation_surface::metadata::install_explore(frame, &image);
-    drive(&mut driver, &model);
+    drive(&mut driver, &model, frame);
     assert!(matches!(driver.driver.phase, Phase::GalleryColdRead(17)));
-    drive(&mut driver, &model);
+    drive(&mut driver, &model, frame);
     assert!(
         matches!(driver.driver.phase, Phase::GalleryColdRead(17)),
         "a sampleable publication must actually draw before a disjoint jump"
@@ -462,12 +462,12 @@ fn cold_gallery_walk_waits_for_new_complete_viewports_and_exact_held_receipts() 
     driver
         .probes
         .record_gallery_draw(frame.presentation_revision, frame.content_sequence - 1);
-    drive(&mut driver, &model);
+    drive(&mut driver, &model, frame);
     assert!(matches!(driver.driver.phase, Phase::GalleryColdRead(17)));
     driver
         .probes
         .record_gallery_draw(frame.presentation_revision, frame.content_sequence);
-    drive(&mut driver, &model);
+    drive(&mut driver, &model, frame);
     assert!(matches!(
         driver.driver.phase,
         Phase::AwaitGalleryColdRead(17, 5)
@@ -482,7 +482,7 @@ fn cold_gallery_walk_waits_for_new_complete_viewports_and_exact_held_receipts() 
         compiledindex: 47,
     };
     driver.receive_control(receipt.clone()).unwrap();
-    drive(&mut driver, &model);
+    drive(&mut driver, &model, frame);
     assert!(
         matches!(driver.driver.phase, Phase::AwaitGalleryColdRead(17, 5)),
         "early receipt must retain its identity"
@@ -495,7 +495,7 @@ fn cold_gallery_walk_waits_for_new_complete_viewports_and_exact_held_receipts() 
         snapshot.gallery.slots[0] = false;
         snapshot.order.visibleindices[0] = 47;
     }
-    drive(&mut driver, &model);
+    drive(&mut driver, &model, frame);
     assert!(matches!(driver.driver.phase, Phase::GallerySweep));
     assert_eq!(driver.retained.gallery_completion_held, Some((6, 47)));
     assert!(driver.receive_control(receipt).is_err());
@@ -512,7 +512,7 @@ fn cold_gallery_walk_waits_for_new_complete_viewports_and_exact_held_receipts() 
         );
         mismatch.driver.phase = Phase::AwaitGalleryColdRead(17, 5);
         mismatch.retained.gallery_completion_held = Some(held);
-        drive(&mut mismatch, &model);
+        drive(&mut mismatch, &model, frame);
         assert!(
             matches!(mismatch.driver.phase, Phase::Failed),
             "stale generation or absent image cannot authorize the sweep"
@@ -530,11 +530,61 @@ fn cold_gallery_walk_waits_for_new_complete_viewports_and_exact_held_receipts() 
     assert!(cold_gallery_scroll_offset(0, viewport, 300, 160.0).is_none());
     assert!(cold_gallery_scroll_offset(93, viewport, 300, 160.0).is_none());
     driver.driver.phase = Phase::GalleryColdRead(93);
-    drive(&mut driver, &model);
+    drive(&mut driver, &model, frame);
     assert!(
         matches!(driver.driver.phase, Phase::Failed),
         "exhausted fixture is an explicit failure"
     );
+
+    model
+        .explore
+        .snapshot
+        .as_mut()
+        .unwrap()
+        .gallery
+        .slots
+        .fill(true);
+    let mut restored =
+        crate::view_model::test_support::gallery_image(model.explore.snapshot.as_ref().unwrap());
+    let mut empty = restored.clone();
+    empty.order.matchingcount = 0;
+    empty.order.visibleindices.clear();
+    empty.gallery.slots.clear();
+    let empty_frame = crate::view_model::test_support::offer_explore(&empty, 8)
+        .frame
+        .unwrap();
+    let mut restoring = Controller::new(
+        true,
+        false,
+        String::new(),
+        String::new(),
+        "512".into(),
+        String::new(),
+    );
+    restoring.driver.phase = Phase::AwaitAtlasRestored;
+    restoring.probes.record_gallery_draw(
+        empty_frame.presentation_revision,
+        empty_frame.content_sequence,
+    );
+    drive(&mut restoring, &model, empty_frame);
+    assert_eq!(restoring.driver.phase, Phase::AwaitAtlasRestored);
+
+    restored.frame.revision += 1;
+    let restored_frame = crate::view_model::test_support::offer_explore(&restored, 9)
+        .frame
+        .unwrap();
+    drive(&mut restoring, &model, restored_frame);
+    assert_eq!(
+        restoring.driver.phase,
+        Phase::AwaitAtlasRestored,
+        "the restored gallery must draw before dispatching a pointer"
+    );
+    restoring.probes.record_gallery_draw(
+        restored_frame.presentation_revision,
+        restored_frame.content_sequence,
+    );
+    drive(&mut restoring, &model, restored_frame);
+    assert_eq!(restoring.driver.phase, Phase::ViewerSelect);
 }
 
 #[test]

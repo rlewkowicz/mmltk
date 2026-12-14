@@ -843,6 +843,7 @@ impl State {
                     || !snapshot.ready
                     || snapshot.busy
                     || offered.frame.revision == 0
+                    || offered.inputdocumentepoch != snapshot.inputdocumentepoch
                     || !model.annotation_edit_available()
                     || self
                         .annotation_open
@@ -1676,15 +1677,17 @@ impl State {
         if snapshot.busy {
             return false;
         }
+        let command_settled = snapshot.uirevision > self.copy_product_ui_revision;
         match self.copy_product_settlement {
-            annotation_product::Settlement::NativeUi => {
-                snapshot.uirevision > self.copy_product_ui_revision
-            }
+            annotation_product::Settlement::NativeUi => command_settled,
             annotation_product::Settlement::RenderedFrame => {
-                crate::presentation_surface::metadata::offered::<
-                    crate::generated::AnnotationImageMetadata,
-                >()
-                .is_some_and(|image| image.frame.revision > self.copy_product_frame)
+                // A held drag and its cancellation only replace preview
+                // pixels; the native owner preserves the committed UI.
+                (command_settled || self.copy_product_cancel)
+                    && crate::presentation_surface::metadata::offered::<
+                        crate::generated::AnnotationImageMetadata,
+                    >()
+                    .is_some_and(|image| image.frame.revision > self.copy_product_frame)
             }
         }
     }

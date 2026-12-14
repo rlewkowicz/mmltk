@@ -104,6 +104,27 @@ void partial_and_conflict() {
  tools::TemporaryDirectory directory("mmltk-capture-settings-");
  const auto first = directory.path() / "first", second = directory.path() / "second";
  tools::write_text(first, "powersave\n");
+ const auto proc = directory.path() / "proc";
+ for (const auto* pid : {"12", "13", "self"}) std::filesystem::create_directories(proc / pid);
+ tools::write_text(proc / "12/comm", "ordinary\n");
+ tools::write_text(proc / "self/comm", "irqbalance\n");
+ using Policy = tools::capture_rt::CaptureHostPolicy;
+ Policy::check_irq_manager(proc);
+ tools::testing::throws([&] { Policy::check_irq_manager(proc / "unavailable"); });
+ tools::write_text(proc / "12/comm", "irqbalance\n");
+ const auto custody_path = directory.path() / "irq-custody";
+ tools::capture_rt::CaptureRun::create(custody_path);
+ {
+  tools::capture_rt::CaptureRun custody(custody_path);
+  tools::testing::throws([&] {
+   tools::capture_rt::settle_capture_reservation(custody, [&] {
+    Policy::check_irq_manager(proc);
+    tools::write_text(first, "performance\n");
+    return 0;
+   }, [] {});
+  }, "host irqbalance process 12");
+ }
+ require(tools::capture_rt::CaptureRun::settle(custody_path) && sys::read_kernel_value(first) == "powersave", "competing IRQ owner refused before mutation with settled custody", __LINE__);
  {
   sys::CaptureHostSettings owned;
   owned.set(first, "performance");

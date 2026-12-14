@@ -13,15 +13,17 @@ namespace mmltk::acceptance::wayland {
 void workspace_wayland_retained() {
  const bool prefer_copy = GENERATE(false, true);
  CAPTURE(prefer_copy);
- WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, "retained", true, false, true, {}, true, nullptr, {}, prefer_copy};
- session.RunScenario("square", false, false, true);
- session.RunScenario("", false);
- session.RunScenario("wide", false);
- session.RunScenario("tall", false);
- session.RunScenario("semantics", false);
- session.RunScenario("copy", false);
- session.RunScenario("copy", false, true);
- session.RunScenario("rapid", true);
+ DYNAMIC_SECTION((prefer_copy ? "copy-preferred" : "direct")) {
+  WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, "retained", true, false, true, {}, true, nullptr, {}, prefer_copy};
+  session.RunScenario("square", false, false, true);
+  session.RunScenario("", false);
+  session.RunScenario("wide", false);
+  session.RunScenario("tall", false);
+  session.RunScenario("semantics", false);
+  session.RunScenario("copy", false);
+  session.RunScenario("copy", false, true);
+  session.RunScenario("rapid", true);
+ }
 }
 void workspace_wayland_workflows() {
  const std::string profile = GENERATE("workflows", "status-clipboard", "workflows-oom", "keypoints", "scratch", "live-screen", "live-screen-masks", "live-screen-dma", "live-screen-permission");

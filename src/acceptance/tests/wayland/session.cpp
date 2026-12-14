@@ -535,9 +535,16 @@ nlohmann::json resize_inspected_window(const BrowserHostProcess& process, int wi
  return layout;
 }
 std::filesystem::path capture_inspected_window(const BrowserHostProcess& process, const std::string_view name) {
- const auto prefix = latest_wayland_artifact(name);
- const auto snapshot = process.Inspect({"snapshot", "--out", prefix.string()});
- for (const auto field : {"png", "layout", "report"}) { REQUIRE(std::filesystem::file_size(snapshot.at(field).get<std::string>()) > 100U); }
+ nlohmann::json snapshot;
+ for (unsigned attempt = 0; attempt < 3; ++attempt) {
+  const auto prefix = latest_wayland_artifact(attempt ? std::string(name) + "-retry-" + std::to_string(attempt) : std::string(name));
+  snapshot = process.Inspect({"snapshot", "--out", prefix.string()});
+  for (const auto field : {"png", "layout", "report"}) { REQUIRE(std::filesystem::file_size(snapshot.at(field).get<std::string>()) > 100U); }
+  if (snapshot.at("stable").get<bool>()) return snapshot.at("png").get<std::string>();
+  // Each capture awaits real render callbacks. Preserve an unstable capture
+  // and take a fresh image/layout pair after the concurrent UI change.
+ }
+ INFO("snapshot " << name << ": " << snapshot.dump());
  CHECK(snapshot.at("stable").get<bool>());
  return snapshot.at("png").get<std::string>();
 }
@@ -672,6 +679,10 @@ nlohmann::json inspect_workspace_encoder(const BrowserHostProcess& process, cons
    const result={device_pixel_ratio:devicePixelRatio,gpu_frame_time_ms:null,
     gpu_time_availability:"Packaged Iced device does not request timestamp queries."};
    try {
+    if (window.mmltkInspector && !("observeWorkspace" in window.mmltkInspector)) {
+     result.instrumentation_unavailable = "Packaged inspector has no workspace observation endpoint";
+     return result;
+    }
     window.mmltkInspector.observeWorkspace(frames,restore,result,()=>{},physical);
     await window.mmltkInspector.layout();
     await new Promise((resolve, reject) => {
@@ -3084,9 +3095,12 @@ void WaylandSession::RunPerformance() {
   run(WorkloadStage::Stopped);
   // Outside comparative windows, compare only the overlay region of the retained product.
   const auto badge = [&](const char* name) {
-   const auto tree = process.Inspect({"layout"});
+   const auto snapshot_path = capture_inspected_window(process, name);
+   auto layout_path = snapshot_path;
+   layout_path.replace_extension(".layout.json");
+   const auto tree = nlohmann::json::parse(std::ifstream(layout_path));
    const auto area = inspected_control(tree, "workflow.visual.workspace").at("visible").get<InspectorRect>();
-   const auto png = mmltk::testsupport::read_rgba_image(capture_inspected_window(process, name));
+   const auto png = mmltk::testsupport::read_rgba_image(snapshot_path);
    const double sx = png.width / tree.at("viewport")[0].get<double>(), sy = png.height / tree.at("viewport")[1].get<double>(), scale = tree.at("scale").get<double>();
    const auto left = std::lround((area[0] + area[2] - 80 * scale) * sx), top = std::lround((area[1] + 6 * scale) * sy);
    const auto right = std::lround((area[0] + area[2] - 6 * scale) * sx), bottom = std::lround((area[1] + 28 * scale) * sy);

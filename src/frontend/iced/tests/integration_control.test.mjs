@@ -234,6 +234,30 @@ for (const end of ['finish', 'reset', 'setup failure']) {
       assert.equal(ingress, 0);
       assert.equal(project.onmessage, receive);
       assert.equal(foreign.onmessage, receive);
+      if (end === 'finish') {
+        for (const duringReplay of [false, true]) {
+          const received = [];
+          let alive = true;
+          const retire = () => { alive = false; project.onmessage = null; };
+          project.onmessage = event => {
+            assert.equal(alive, true, 'retired Wasm callback cannot be invoked');
+            received.push(event.data[0]);
+            if (duringReplay) retire();
+          };
+          call('start', sources);
+          project.send(Uint8Array.of(8));
+          for (const value of [9, 10]) {
+            project.onmessage(Object.assign(new Incoming(), {currentTarget: project, payload: Uint8Array.of(value)}));
+          }
+          if (!duringReplay) retire();
+          for (const callback of [...timers]) callback();
+          f.flushMicrotasks();
+          const retired = call('finish');
+          assert.equal(retired.instrumentation_error, undefined);
+          assert.deepEqual(received, duringReplay ? [9] : []);
+          assert.equal(project.onmessage, null);
+        }
+      }
     }
     assert.equal(restored, true);
     assert.equal(Socket.prototype.send, send);

@@ -90,7 +90,13 @@ nlohmann::json WorkloadIssue::report() const {
 }
 std::optional<WorkloadIssue> PerformanceAudit::inspector_failure(const nlohmann::json& observation) {
  const auto error = observation.find("instrumentation_error");
- if (error == observation.end()) return {};
+ if (error == observation.end()) {
+  const auto unavailable = observation.find("instrumentation_unavailable");
+  if (unavailable == observation.end()) return {};
+  if (!unavailable->is_string() || unavailable->get_ref<const std::string&>().empty())
+   return WorkloadIssue{WorkloadIssueKind::inspection_failure, "Malformed inspector endpoint availability", std::optional{observation}};
+  return WorkloadIssue{WorkloadIssueKind::endpoint_missing, unavailable->get<std::string>(), std::optional{observation}};
+ }
  std::string reason = error->is_string() ? error->get<std::string>() : error->dump();
  for (auto field : {"setup_stage", "setup_errno", "command_status", "output"}) {
   const auto detail = observation.find(field);
@@ -321,7 +327,7 @@ bool valid_canvas_product(const nlohmann::json& product) {
  const auto run = parse_integer<std::uint64_t>(textual(product, "run")), sequence = parse_integer<std::uint64_t>(textual(product, "sequence"));
  return product.is_object() && std::ranges::any_of(controller::presentation_source_metadata, [&](const auto& source) { return kind && source.session == kind; }) && product.at("kind").is_string() &&
         product.at("source").is_string() && product.at("publication").is_string() && scalar(product, "source") && scalar(product, "publication") && run && sequence &&
-        (kind != live_source || (*run && *sequence)) && SurfaceAudit::valid_identity(textual(product, "arena")) && SurfaceAudit::valid_identity(textual(product, "backing")) &&
+        (kind != live_source || ((*run == 0U) == (*sequence == 0U))) && SurfaceAudit::valid_identity(textual(product, "arena")) && SurfaceAudit::valid_identity(textual(product, "backing")) &&
         product.at("slot").is_number_integer() && product.at("slot") >= 0 && product.at("slot") <= 1 && (!product.contains("fd_verified") || product.at("fd_verified").is_boolean()) &&
         (!product.contains("control") || product.at("control").is_string());
 }

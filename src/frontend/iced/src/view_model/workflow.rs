@@ -760,6 +760,19 @@ impl ApplicationModel {
             );
         }
         observe_inference_capacity(&mut self.notices, FeatureId::Validate, &value.execution);
+        if self.foreground_visual() == Some(PresentationSourceKind::Upscale)
+            && let Some(request) = self.requested_upscale.as_ref()
+            && request.source.source.kind == PresentationSourceKind::Validation
+            && crate::presentation_surface::metadata::offered_for::<
+                crate::generated::ValidationImageMetadata,
+            >(&request.source)
+            .is_some_and(|image| image.overlays != value.overlays)
+        {
+            // A completed overlay edit can race an older Upscale reply and
+            // publication. Restore the native source so its replacement can
+            // draw, retaining the requested method for that exact new input.
+            self.set_foreground_visual(Some(PresentationSourceKind::Validation));
+        }
         self.workflow.validation = Some(value);
         Ok(())
     }

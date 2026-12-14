@@ -196,6 +196,20 @@ public:
    restore();
   } catch (const std::exception& error) { std::cerr << "capture host policy restoration: " << error.what() << '\n'; }
  }
+ static void check_irq_manager(const fs::path& proc) {
+  for (const auto& process : fs::directory_iterator(proc)) {
+   const auto pid = process.path().filename().string();
+   if (pid.empty() || pid.find_first_not_of("0123456789") != std::string::npos) continue;
+   std::string name;
+   try {
+    name = read_kernel_value(process.path() / "comm");
+   } catch (const std::system_error& error) {
+    if (error.code().value() == ENOENT || error.code().value() == ESRCH) continue;
+    throw;
+   }
+   if (name == "irqbalance") throw ToolError("host irqbalance process " + pid + " owns IRQ affinity; exclusive capture IRQ policy unavailable");
+  }
+ }
  bool publish(auto write) noexcept { return controls.publish(write); }
  void apply(bool observe) {
   controls.observe(observe);

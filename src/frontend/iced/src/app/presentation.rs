@@ -1900,8 +1900,9 @@ mod tests {
                 app.model.set_foreground_feature(route);
                 let (surface, event, revision) = if route == FeatureId::Explore {
                     let mut selected = app.model.explore.snapshot.clone().unwrap();
-                    selected.revision += 1;
+                    selected.revision += 2;
                     app.model.explore.snapshot.as_mut().unwrap().selectedimage = None;
+                    app.model.explore.snapshot.as_mut().unwrap().mode = ExploreMode::Gallery;
                     (
                         metadata::surface(initial).unwrap(),
                         ApplicationEvent::ExploreExploreChanged(crate::generated::ExploreChanged {
@@ -1945,6 +1946,20 @@ mod tests {
                     if draw {
                         draw_surface(surface);
                         drop(app.on_presentation(Message::Surface(Notification::Drawn)));
+                        if draw_first && route == FeatureId::Explore {
+                            // Graphics can complete before the command's busy
+                            // reply, which still describes the prior selection.
+                            let mut admitted = app.model.explore.snapshot.clone().unwrap();
+                            admitted.revision += 1;
+                            admitted.busy = true;
+                            app.reduce_event(SystemEvent {
+                                state_revision: admitted.revision,
+                                event: ApplicationEvent::ExploreExploreChanged(
+                                    crate::generated::ExploreChanged { snapshot: admitted },
+                                ),
+                                delivery: EventDelivery::LatestState,
+                            });
+                        }
                     } else {
                         app.reduce_event(SystemEvent {
                             state_revision: revision,
@@ -1986,6 +2001,9 @@ mod tests {
                     }
                 }
                 assert_eq!(starts, 1);
+                if route == FeatureId::Explore {
+                    assert!(app.model.annotation_open_available());
+                }
             }
         }
     }

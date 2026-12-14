@@ -665,7 +665,17 @@ impl ApplicationModel {
     }
 
     pub fn explore_viewport_available(&self) -> bool {
-        self.explore_mutation_available()
+        self.explore_mutation_available() && self.explore_dispatch_available()
+    }
+
+    pub(crate) fn explore_dispatch_available(&self) -> bool {
+        self.explore_augmentation_update_available()
+            && !self.has_explore_pending()
+            && self
+                .explore
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| !snapshot.busy)
     }
 
     pub fn annotation_import_available(&self) -> bool {

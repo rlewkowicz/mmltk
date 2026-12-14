@@ -270,6 +270,7 @@ Test options:
   --capture-rt[=NUMA_NODE]   Supervise isolated active camera readiness (--gui or workspace-wayland)
   --compare-rfdetr-selection=1|3  Compare stable and bounded selection on one or three crops with --compare-runtime ID (same image allowed)
   --compare-runtime ID       Five interleaved packaged performance pairs with the local sha256 baseline (requires headless)
+  --resume-comparison DIR    Retain qualified pairs and immutable images from DIR; repeat the original treatment options and model path
   --gdb                       Run the selected executable through containerized GDB
   --gdb-command <command>     Add an ordered GDB command (repeatable)
 Ordinary all/rfdetr runs never generate upstream references or historical sessions.
