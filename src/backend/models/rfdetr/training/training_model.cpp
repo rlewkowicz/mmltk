@@ -43,7 +43,7 @@ TrainRequest model_request(TrainRequest value, const TrainingShard& shard) {
 }
 }  // namespace
 struct TrainingModel::Impl final {
- Impl(TrainRequest request, std::size_t index, RuntimeContext& context, std::unique_ptr<mmltk::backend::data::DatasetLoader> data, std::shared_ptr<NativeRfDetrModel> native,
+ Impl(TrainRequest request, const TrainingBatchPartition& batches, std::size_t index, RuntimeContext& context, std::unique_ptr<mmltk::backend::data::DatasetLoader> data, std::shared_ptr<NativeRfDetrModel> native,
   const TrainingDataPlan& plan, std::shared_ptr<const TrainingEpochDraws> admitted, DistributedContext group, TrainingPrecision selected_precision, DetectionConfig criterion,
   std::function<void(std::uint64_t, std::exception_ptr)> report_failure)
      : options(model_request(std::move(request), plan.shards().at(index))),
@@ -59,7 +59,8 @@ struct TrainingModel::Impl final {
        failure(std::move(report_failure)),
        contributions(derive_execution_facts(options, 0).microbatches_per_attempt),
        lane_capacity(static_cast<int>(std::min(contributions, static_cast<std::size_t>(runtime.split().lane_threads)))),
-       rank_slice(training_rank_slice(options)),
+       partition(batches),
+       rank_slice(partition.slice(distributed.rank)),
        events(options.device_id, lane_capacity + 1),
        scaler(precision.autocast_dtype == torch::kFloat16),
        donors(options.lane_configuration.mode == TrainLaneMode::SharedGradients ? options.lanes : 1, options.batch_size),
@@ -80,7 +81,7 @@ struct TrainingModel::Impl final {
   owner->train();
   for (auto& item : owner->named_parameters(true))
    if (options.freeze_encoder && is_encoder_param(item.key())) item.value().set_requires_grad(false);
-  normalization=std::make_unique<detail::TrainingNormalizationOwner>(owner->batch_norm_inventory(),options,distributed,contributions);
+  normalization=std::make_unique<detail::TrainingNormalizationOwner>(owner->batch_norm_inventory(),options,partition,distributed,contributions);
   if (normalization->has_banks()) lane_capacity=1;
   optimizer_build = build_optimizer(owner->named_optimizer_parameters(), options, owner->config().backbone);
   if (!draws || draws->model_id != shard.model_id || draws->epoch != 0) throw std::logic_error("training schedule requires the admitted initial epoch");
@@ -109,7 +110,8 @@ struct TrainingModel::Impl final {
  // The shared worker pool may serve more logical models than one attempt has
  // microbatches. Unused per-model lanes would replicate whole model state.
  int lane_capacity;
- TrainingRankSlice rank_slice;
+ const TrainingBatchPartition partition;
+ const TrainingRankSlice rank_slice;
  std::vector<std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner>> checkout_retirement;
  TrainingEventOwner events;
  OptimizerBuildResult optimizer_build;
@@ -142,18 +144,18 @@ struct TrainingModel::Impl final {
  bool epoch_closed = false;
  bool policy_installed = false;
 };
-TrainingModel::TrainingModel(TrainRequest request, std::size_t index, RuntimeContext& runtime, std::unique_ptr<mmltk::backend::data::DatasetLoader> loader, std::shared_ptr<NativeRfDetrModel> model,
+TrainingModel::TrainingModel(TrainRequest request, const TrainingBatchPartition& partition, std::size_t index, RuntimeContext& runtime, std::unique_ptr<mmltk::backend::data::DatasetLoader> loader, std::shared_ptr<NativeRfDetrModel> model,
  const TrainingDataPlan& plan, std::shared_ptr<const TrainingEpochDraws> admitted, DistributedContext group, TrainingPrecision precision, DetectionConfig criterion,
  std::function<void(std::uint64_t, std::exception_ptr)> failure)
     : impl_(std::make_unique<Impl>(
-       std::move(request), index, runtime, std::move(loader), std::move(model), plan, std::move(admitted), std::move(group), precision, std::move(criterion), std::move(failure))) {}
+       std::move(request), partition, index, runtime, std::move(loader), std::move(model), plan, std::move(admitted), std::move(group), precision, std::move(criterion), std::move(failure))) {}
 TrainingModel::~TrainingModel() = default;
 TrainingLanes& TrainingModel::test_lanes() { return *impl_->lanes; }
 void TrainingModel::stage_resume(const DecodedNativeModelState& state, const detail::TrainingContinuation& saved, std::shared_ptr<const TrainingEpochDraws> admitted) {
  auto& p = *impl_;
  p.snapshot.require_inactive();
  if (p.lanes) p.lanes->discard_prepared();
- detail::require_active_training_continuation(saved, p.options);
+ detail::require_active_training_continuation(saved, p.options, p.partition);
  // Both values here are resolved against the ranks' shared capability.
  // The manifest still records the requested preference before fallback.
  if (!saved.values.batch_grant.card_peak_bytes.empty() && saved.configuration.fused_optimizer!=p.options.fused_optimizer)
@@ -586,11 +588,12 @@ void TrainingModel::calibrate_selection(NativeRfDetrModel& model,std::shared_ptr
   if (found==original.end()) throw std::invalid_argument("selection normalization inventory differs");
   if (!found->module->active()) for (auto& parameter:layer.module->parameters()) parameter.set_requires_grad(false);
  }
- detail::TrainingNormalizationOwner norm(std::move(candidate),local,solo,1);
+ const TrainingBatchPartition partition(local);
+ detail::TrainingNormalizationOwner norm(std::move(candidate),local,partition,solo,1);
  norm.start(nullptr);
  norm.begin_epoch(0);
  auto retirement=std::make_shared<frameworks::gpu::TerminalCudaRetirementOwner>(1U);
- recalibrate(model,norm,*p.draws,local,{0,local.batch_size},loader,retirement);
+ recalibrate(model,norm,*p.draws,local,partition.slice(solo.rank),loader,retirement);
  for (auto& buffer:selected_buffers(model,norm)) {
   auto found=std::ranges::find(values,buffer.name,&NormalizedModelStateEntry::name);
   if (found==values.end()) throw std::invalid_argument("missing native selection running buffer");

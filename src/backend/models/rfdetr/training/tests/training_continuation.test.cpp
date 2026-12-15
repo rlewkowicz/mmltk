@@ -11,6 +11,7 @@
 #include "src/backend/data/compiled/compiled_dataset.h"
 #include "src/backend/data/compiled/compiled_file_utils.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"
+#include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/backend/models/rfdetr/training/train.h"
 #include "detail/training_session_checkpoint.h"
 #include "src/common/io/file_digest.h"
@@ -116,12 +117,17 @@ TEST_CASE("Normalization continuation retains every card bank, absolute scope an
  auto active=request;
  active.output_dir="another-run";
  ++active.epochs;
- CHECK_NOTHROW(r::detail::require_active_training_continuation(*decoded,active));
+ const r::TrainingBatchPartition partition(active);
+ CHECK_NOTHROW(r::detail::require_active_training_continuation(*decoded,active,partition));
+ CHECK(std::ranges::equal(partition.card_totals(),std::array{1,0}));
+ auto shifted=active;
+ shifted.rank_batches={0,1,0,0};
+ CHECK_THROWS(r::detail::require_active_training_continuation(*decoded,shifted,r::TrainingBatchPartition(shifted)));
  CHECK_NOTHROW(r::detail::require_training_capacity(grant,1,5,{}));
  CHECK_NOTHROW(r::detail::require_training_capacity(grant,1,4,{}));
  CHECK_THROWS(r::detail::require_training_capacity(grant,1,6,{}));
  active.test_compiled_path=active.val_compiled_path;
- CHECK_THROWS(r::detail::require_active_training_continuation(*decoded,active));
+ CHECK_THROWS(r::detail::require_active_training_continuation(*decoded,active,partition));
  CHECK_THROWS(continuation_fixture(active,values));
  const auto identity=std::string(64,'a');
  values.batch_grant.test_identity=identity;
@@ -129,11 +135,11 @@ TEST_CASE("Normalization continuation retains every card bank, absolute scope an
  const auto admitted=r::detail::read_training_continuation(covered);
  REQUIRE(admitted);
  active.test_compiled_path="relocated/val.bin";
- CHECK_NOTHROW(r::detail::require_active_training_continuation(*admitted,active));
+ CHECK_NOTHROW(r::detail::require_active_training_continuation(*admitted,active,partition));
  CHECK_NOTHROW(r::detail::require_training_capacity(admitted->values.batch_grant,0,6,identity));
  CHECK_THROWS(r::detail::require_training_capacity(admitted->values.batch_grant,0,6,std::string(64,'b')));
  ++active.prefetch_factor;
- CHECK_THROWS(r::detail::require_active_training_continuation(*admitted,active));
+ CHECK_THROWS(r::detail::require_active_training_continuation(*admitted,active,partition));
  values.batch_grant.test_identity="invalid";
  CHECK_THROWS(continuation_fixture(request,values));
  values.batch_grant=grant;
@@ -223,8 +229,14 @@ TEST_CASE("Physical checkpoint fields migrate together and legacy sessions retai
   auto input=r::testsupport::checkpoint_input(copy);
   return r::detail::read_training_continuation(input);
  };
- document.erase("normalization");
- CHECK_THROWS(read(without_banks));
+ const auto complete=document;
+ mmltk::frameworks::reflection::visit_materialized_members<r::TrainingBatchPolicy>([&]<class Field>(const auto& field) {
+  document=complete;
+  REQUIRE(document.erase(std::string(field.member_name))==1);
+  CHECK_THROWS(read(without_banks));
+  CHECK_THROWS(read(original));
+ });
+ document=complete;
  mmltk::frameworks::reflection::visit_materialized_members<r::TrainingBatchPolicy>([&]<class Field>(const auto& field) {
   document.erase(std::string(field.member_name));
  });
@@ -232,12 +244,13 @@ TEST_CASE("Physical checkpoint fields migrate together and legacy sessions retai
  const auto legacy=read(without_banks);
  REQUIRE(legacy);
  CHECK(legacy->configuration==request);
- CHECK_NOTHROW(r::detail::require_active_training_continuation(*legacy,request));
+ const r::TrainingBatchPartition partition(request);
+ CHECK_NOTHROW(r::detail::require_active_training_continuation(*legacy,request,partition));
  request.test_compiled_path=request.val_compiled_path;
- CHECK_NOTHROW(r::detail::require_active_training_continuation(*legacy,request));
+ CHECK_NOTHROW(r::detail::require_active_training_continuation(*legacy,request,partition));
  request.test_compiled_path.clear();
  request.rank_batches={static_cast<int>(request.batch_size)};
- CHECK_THROWS(r::detail::require_active_training_continuation(*legacy,request));
+ CHECK_THROWS(r::detail::require_active_training_continuation(*legacy,request,r::TrainingBatchPartition(request)));
 }
 void test_current_continuation_scalar_boundaries() {
  const auto invalid = std::to_array<std::pair<std::string, c10::IValue>>(
@@ -275,18 +288,19 @@ void test_current_continuation_scalar_boundaries() {
    auto active = request;
    active.output_dir = "another-run";
    active.epochs += 10;
-   REQUIRE_NOTHROW(r::detail::require_active_training_continuation(*admitted, active));
+   const r::TrainingBatchPartition partition(active);
+   REQUIRE_NOTHROW(r::detail::require_active_training_continuation(*admitted, active, partition));
    active.recipe.optimizer = optimizer == r::TrainOptimizerKind::AdamW ? r::TrainOptimizerKind::Muon : r::TrainOptimizerKind::AdamW;
-   REQUIRE_THROWS(r::detail::require_active_training_continuation(*admitted, active));
+   REQUIRE_THROWS(r::detail::require_active_training_continuation(*admitted, active, partition));
    active = request;
    active.recipe.lr_drop += 1;
-   REQUIRE_THROWS(r::detail::require_active_training_continuation(*admitted, active));
+   REQUIRE_THROWS(r::detail::require_active_training_continuation(*admitted, active, partition));
    active = request;
    active.training_supervision.denoising.enabled = true;
-   REQUIRE_THROWS(r::detail::require_active_training_continuation(*admitted, active));
+   REQUIRE_THROWS(r::detail::require_active_training_continuation(*admitted, active, partition));
    active = request;
    active.use_ema = !ema;
-   REQUIRE_THROWS(r::detail::require_active_training_continuation(*admitted, active));
+   REQUIRE_THROWS(r::detail::require_active_training_continuation(*admitted, active, partition));
   }
  }
 }
@@ -471,7 +485,8 @@ TEST_CASE("Continuation preserves held SGD values logical offsets donor identiti
  CHECK(saved->values.epoch_policy == values.epoch_policy);
  auto extended = request;
  extended.epochs = 12;
- REQUIRE_NOTHROW(r::detail::require_active_training_continuation(*saved, extended));
+ const r::TrainingBatchPartition partition(extended);
+ REQUIRE_NOTHROW(r::detail::require_active_training_continuation(*saved, extended, partition));
  r::TrainingSchedule restored(extended.recipe, {.01, .01}, {r::TrainingGroupRole::Bias, r::TrainingGroupRole::Ordinary}, extended.epochs, 8, 2);
  restored.restore(saved->values.schedule);
  restored.begin_epoch(0);
@@ -479,7 +494,7 @@ TEST_CASE("Continuation preserves held SGD values logical offsets donor identiti
  r::TrainingEpochPolicy policy(extended.unfreeze_encoder_last_epochs, extended.disable_augmentation_last_epochs, saved->values.epoch_policy);
  CHECK(policy.enter(1, extended.epochs) == values.epoch_policy);
  extended.disable_augmentation_last_epochs = 3;
- REQUIRE_THROWS(r::detail::require_active_training_continuation(*saved, extended));
+ REQUIRE_THROWS(r::detail::require_active_training_continuation(*saved, extended, partition));
  for (int fault = 0; fault < 6; ++fault) {
   auto invalid = values;
   switch (fault) {
@@ -567,7 +582,8 @@ TEST_CASE("Resolved current Resume preserves recipe optimizer EMA and an unfinis
  active.resume_path = path;
  const auto continuation = r::detail::read_training_continuation(*admitted.model_state.admitted_archive());
  REQUIRE(continuation);
- r::detail::require_active_training_continuation(*continuation, active);
+ const r::TrainingBatchPartition partition(active);
+ r::detail::require_active_training_continuation(*continuation, active, partition);
  REQUIRE(continuation.has_value());
  REQUIRE(admitted.artifacts.config.cls_loss_coef == 7.3);
  REQUIRE(admitted.artifacts.config.bbox_loss_coef == 9.1);
@@ -606,7 +622,7 @@ TEST_CASE("Resolved current Resume preserves recipe optimizer EMA and an unfinis
  REQUIRE(torch::equal(ema.shadow_params()[0], restored_ema.shadow_params()[0]));
  auto invalid = active;
  invalid.recipe.warmup_epochs = 2.0;
- REQUIRE_THROWS(r::detail::require_active_training_continuation(*continuation, invalid));
+ REQUIRE_THROWS(r::detail::require_active_training_continuation(*continuation, invalid, partition));
  REQUIRE(admitted.artifacts.config.cls_loss_coef == 7.3);
  auto input = weights_only_fixture();
  REQUIRE_FALSE(r::detail::read_training_continuation(input));
@@ -1195,7 +1211,7 @@ TEST_CASE("legacy checkpoint requests migrate encoder launch fields and the reti
  CHECK(restored->configuration.encoder_weights_path.empty());
  auto active = restored->configuration;
  r::normalize_train_resume_request(active, "/immutable/session.json");
- CHECK_NOTHROW(r::detail::require_active_training_continuation(*restored, active));
+ CHECK_NOTHROW(r::detail::require_active_training_continuation(*restored, active, r::TrainingBatchPartition(active)));
 }
 TEST_CASE("verified scratch sessions preserve fresh task state lineage and source independent Resume", "[rfdetr][training][continuation][encoder_pretraining][gpu]") {
  const auto evidence = r::testsupport::encoder_training_evidence();

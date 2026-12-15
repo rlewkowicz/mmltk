@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 #include "evaluation_metrics.h"
+#include "execution_plan.h"
 #include "class_layout.h"
 #include "workflow_requests.h"
 #include "training_artifacts.h"

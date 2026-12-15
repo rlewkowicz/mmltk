@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/backend/models/rfdetr/core/detail/synchronized_batch_norm.h"
 #include "training_continuation.h"
 #include "training_distributed.h"
@@ -14,7 +15,7 @@ namespace mmltk::backend::models::rfdetr::detail {
 // consists of one ordered forward followed by its reverse-mode reductions.
 class TrainingNormalizationOwner final : private BatchNormExchange {
 public:
- TrainingNormalizationOwner(std::vector<BatchNormLayer>, const TrainRequest&, const DistributedContext&, std::size_t contributions);
+ TrainingNormalizationOwner(std::vector<BatchNormLayer>, const TrainRequest&, const TrainingBatchPartition&, const DistributedContext&, std::size_t contributions);
  ~TrainingNormalizationOwner();
  TrainingNormalizationOwner(const TrainingNormalizationOwner&)=delete;
  [[nodiscard]] std::size_t size() const noexcept { return active_.size(); }

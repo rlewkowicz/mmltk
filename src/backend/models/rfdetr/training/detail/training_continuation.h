@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/backend/models/rfdetr/contract/model_config.h"
 #include <torch/types.h>
@@ -69,7 +70,7 @@ void write_training_continuation(torch::serialize::OutputArchive&, const TrainRe
 // Empty only for weights-only archives. Requires complete, consistent scalar
 // continuation; the caller admits the optimizer and ordered EMA tensor state.
 [[nodiscard]] std::optional<TrainingContinuation> read_training_continuation(torch::serialize::InputArchive&);
-void require_active_training_continuation(const TrainingContinuation&, const TrainRequest&);
+void require_active_training_continuation(const TrainingContinuation&, const TrainRequest&, const TrainingBatchPartition&);
 void require_training_capacity(const TrainingBatchGrant&,int rank,int workers,std::string_view test_identity);
 }  // namespace detail
 }  // namespace mmltk::backend::models::rfdetr

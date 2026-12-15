@@ -1,10 +1,11 @@
+#include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
 #include <vector>
-#include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/backend/models/rfdetr/training/training_partition.h"
 #include "src/common/system/numa_topology.h"
@@ -67,6 +68,7 @@ TrainRequest launch_request() {
 }
 void check_rank_requests(const TrainRequest& launch) {
  const auto world = static_cast<int>(launch.worker_plan.size());
+ const TrainingBatchPartition configured(launch);
  CHECK_THROWS_AS(training_rank_request(launch, -1, "store"), std::invalid_argument);
  CHECK_THROWS_AS(training_rank_request(launch, world, "store"), std::invalid_argument);
  CHECK_THROWS_AS(training_rank_request(launch, 0, {}), std::invalid_argument);
@@ -91,7 +93,12 @@ void check_rank_requests(const TrainRequest& launch) {
   CHECK(worker.cpu_affinity == placement.cpu_affinity);
   CHECK(worker.numa_node == placement.numa_node);
   CHECK(worker.workers == placement.worker_budget);
-  CHECK(derive_training_batch_distribution(worker) == derive_training_batch_distribution(launch));
+  const TrainingBatchPartition stripped(worker);
+  CHECK(stripped.distribution() == configured.distribution());
+  CHECK(std::ranges::equal(stripped.counts(), configured.counts()));
+  CHECK(std::ranges::equal(stripped.card_totals(), configured.card_totals()));
+  CHECK(stripped.slice(rank).begin == configured.slice(rank).begin);
+  CHECK(stripped.slice(rank).count == configured.slice(rank).count);
   const TrainingWorkerRole local(worker, rank);
   const TrainingWorkerRole original(launch, rank);
   CHECK(local.world_size() == world);
@@ -153,8 +160,10 @@ TEST_CASE("Worker placement owns rank budgets separately from physical GPU selec
  request.worker_devices={7,7,4,4};
  auto plan=select_distributed_training_partitions(request);
  REQUIRE(plan.size()==4);
- CHECK(derive_training_batch_distribution(request).ranks==4);
- CHECK(derive_training_batch_distribution(request).minimum_rank_batch==3);
+ const TrainingBatchPartition partition(request);
+ CHECK(partition.distribution().ranks==4);
+ CHECK(partition.distribution().minimum_rank_batch==3);
+ CHECK(std::ranges::equal(partition.card_totals(),std::array{6,6}));
  constexpr std::array cards{0, 0, 1, 1};
  constexpr std::array locals{0, 1, 0, 1};
  for (int i=0;i<4;++i) {

@@ -25,7 +25,6 @@
 namespace mmltk::backend::models::rfdetr {
 inline constexpr std::size_t kDefaultInferencePrefetchFactor = 2U;
 inline constexpr std::size_t kMaximumCliImageInputs = 4096U;
-inline constexpr std::size_t kMaximumTrainingDevices = 16U;
 enum class InferenceArtifactKind : std::uint8_t {
  Weights,
  Onnx,
@@ -281,6 +280,6 @@ void validate_export_onnx_source(const ExportOnnxRequest& request);
 void validate_export_onnx_request(const ExportOnnxRequest& request);
 void validate_predict_request(const PredictRequest& request);
 void validate_validate_request(const ValidateRequest& request);
-void validate_train_placement(const TrainRequest& request);
-void validate_train_request(const TrainRequest& request);
+TrainingBatchPartition validate_train_placement(const TrainRequest& request);
+TrainingBatchPartition validate_train_request(const TrainRequest& request);
 }  // namespace mmltk::backend::models::rfdetr

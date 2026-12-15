@@ -5,7 +5,6 @@
 #include "src/common/math/deterministic_sampling.h"
 #include <cmath>
 #include <limits>
-#include <numeric>
 #include <stdexcept>
 namespace mmltk::backend::models::rfdetr {
 std::uint64_t checked_training_product(const std::uint64_t left, const std::uint64_t right) {
@@ -45,10 +44,6 @@ void validate_training_configuration(const TrainRequest& request) {
  }
  if (effective_final_policy(config) == TrainFinalPolicy::Explicit && (!(coefficients > 0) || !std::isfinite(coefficients)))
   throw std::invalid_argument("explicit final coefficients require a finite positive sum");
-}
-TrainingRankSlice training_rank_slice(std::uint64_t batch, std::uint32_t rank, std::uint32_t world) {
- if (!batch || !world || rank >= world) throw std::invalid_argument("invalid training rank slice");
- return {batch / world * rank + std::min<std::uint64_t>(rank, batch % world), batch / world + (rank < batch % world)};
 }
 std::span<const int> training_devices(const TrainRequest& request) noexcept {
  if (!request.worker_devices.empty()) return request.worker_devices;
@@ -94,52 +89,53 @@ int training_execution_lanes(const TrainRequest& request) {
   throw std::invalid_argument("execution lanes must fit logical lanes and desktop reserve must be nonnegative");
  return request.execution_lanes ? request.execution_lanes : role.paired() ? 1 : request.lanes;
 }
-std::vector<int> training_rank_batches(const TrainRequest& request) {
- const auto world = static_cast<std::size_t>(TrainingWorkerRole(request, request.distributed_rank).world_size());
+TrainingBatchPartition::TrainingBatchPartition(const TrainRequest& request) : role_(request, request.distributed_rank) {
+ const auto world = static_cast<std::size_t>(role_.world_size());
  const auto& caps = request.rank_caps;
  const auto& manual = request.rank_batches;
  if (!request.batch_size || request.batch_size > std::numeric_limits<int>::max() ||
-     (!manual.empty() && manual.size()!=world) || (!caps.empty() && caps.size()!=world) ||
-     std::ranges::any_of(caps, [](int n){return n<0;}))
+     (!manual.empty() && manual.size() != world) || (!caps.empty() && caps.size() != world) ||
+     std::ranges::any_of(caps, [](int n) { return n < 0; }))
   throw std::invalid_argument("training requires a positive global batch and one nonnegative count or cap per worker");
- const int batch=static_cast<int>(request.batch_size);
- const auto cap=[&](std::size_t i){return caps.empty()?batch:std::min(caps[i],batch);};
- if (!manual.empty()) {
-  for (std::size_t i=0;i<world;++i)
-   if (manual[i]<0 || manual[i]>cap(i)) throw std::invalid_argument("local training batch outside worker cap");
-  if (std::accumulate(manual.begin(), manual.end(), std::int64_t{})!=batch) throw std::invalid_argument("worker counts must sum to the global training batch");
-  return manual;
- }
+ const int batch = static_cast<int>(request.batch_size);
+ const auto cap = [&](std::size_t i) { return caps.empty() ? batch : std::min(caps[i], batch); };
  // Allocate equal shares with deterministic front remainder. Each capped
  // round removes at least one worker, independent of the number of images.
- std::vector<int> counts(world);
- int remaining=batch;
+ int remaining = manual.empty() ? batch : 0;
  while (remaining) {
-  int available=0;
-  for (std::size_t i=0;i<world;++i) available+=counts[i]<cap(i);
+  int available = 0;
+  for (std::size_t i = 0; i < world; ++i) available += counts_[i] < cap(i);
   if (!available) throw std::invalid_argument("worker caps cannot admit the global training batch");
-  const int quota=remaining/available;
-  int extra=remaining%available;
-  for (std::size_t i=0;i<world;++i) {
-   const int room=cap(i)-counts[i];
+  const int quota = remaining / available;
+  int extra = remaining % available;
+  for (std::size_t i = 0; i < world; ++i) {
+   const int room = cap(i) - counts_[i];
    if (!room) continue;
-   const int offered=std::min(room,quota+(extra>0));
-   extra-=extra>0;
-   counts[i]+=offered;
-   remaining-=offered;
+   const int offered = std::min(room, quota + (extra > 0));
+   if (extra) --extra;
+   counts_[i] += offered;
+   remaining -= offered;
   }
  }
- return counts;
+ int prefix = 0, minimum = batch, maximum = 0;
+ for (std::size_t i = 0; i < world; ++i) {
+  if (!manual.empty()) counts_[i] = manual[i];
+  const int count = counts_[i];
+  if (count < 0 || count > cap(i)) throw std::invalid_argument("local training batch outside worker cap");
+  // The checked global prefix also bounds every nonnegative card subtotal.
+  if (count > batch - prefix) throw std::invalid_argument("worker counts must sum to the global training batch");
+  offsets_[i] = prefix;
+  prefix += count;
+  card_totals_[TrainingWorkerRole(request, static_cast<int>(i)).card()] += count;
+  minimum = std::min(minimum, count);
+  maximum = std::max(maximum, count);
+ }
+ if (prefix != batch) throw std::invalid_argument("worker counts must sum to the global training batch");
+ distribution_ = {world, static_cast<std::uint64_t>(minimum), static_cast<std::uint64_t>(maximum)};
 }
-TrainingRankSlice training_rank_slice(const TrainRequest& request) {
- const auto counts=training_rank_batches(request);
- const auto current=counts.begin()+request.distributed_rank;
- return {std::accumulate(counts.begin(),current,std::uint64_t{}),static_cast<std::uint64_t>(*current)};
-}
-TrainingBatchDistribution derive_training_batch_distribution(const TrainRequest& request) {
- const auto counts=training_rank_batches(request);
- const auto [minimum,maximum]=std::ranges::minmax(counts);
- return {counts.size(), static_cast<std::uint64_t>(minimum),static_cast<std::uint64_t>(maximum)};
+TrainingRankSlice TrainingBatchPartition::slice(int rank) const {
+ if (rank < 0 || rank >= role_.world_size()) throw std::invalid_argument("invalid training rank slice");
+ return {static_cast<std::uint64_t>(offsets_[rank]), static_cast<std::uint64_t>(counts_[rank])};
 }
 ExecutionFacts derive_execution_facts(const TrainRequest& request, const std::uint64_t revision) {
  validate_training_configuration(request);

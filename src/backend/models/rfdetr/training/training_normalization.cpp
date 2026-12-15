@@ -6,9 +6,11 @@
 #include <utility>
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 namespace mmltk::backend::models::rfdetr::detail {
-TrainingNormalizationOwner::TrainingNormalizationOwner(std::vector<BatchNormLayer> layers,const TrainRequest& request,const DistributedContext& group,std::size_t contributions)
- : layers_(std::move(layers)),group_(group),role_(request,group.rank),alternate_(request.normalization==TrainingNormalization::AlternateCardGlobal) {
- if (role_.world_size()!=group_.world_size || (alternate_ && !role_.local_exchange())) throw std::invalid_argument("normalization group membership differs from launch");
+TrainingNormalizationOwner::TrainingNormalizationOwner(std::vector<BatchNormLayer> layers, const TrainRequest& request, const TrainingBatchPartition& partition,
+ const DistributedContext& group, std::size_t contributions)
+ : layers_(std::move(layers)), group_(group), role_(partition.role()), alternate_(request.normalization==TrainingNormalization::AlternateCardGlobal) {
+ if (request.distributed_rank!=group_.rank || role_.world_size()!=group_.world_size || (alternate_ && !role_.local_exchange()))
+  throw std::invalid_argument("normalization group membership differs from launch");
  active_.reserve(layers_.size());
  refresh_active();
  if (has_banks() || alternate_) {
@@ -16,9 +18,8 @@ TrainingNormalizationOwner::TrainingNormalizationOwner(std::vector<BatchNormLaye
   else for (const auto& worker:request.worker_plan) banks_.members.push_back(worker.device_id);
  }
  if (layers_.size()) {
-  const auto counts=training_rank_batches(request);
   single_global_=request.batch_size==1;
-  single_card_=role_.paired() && counts[role_.first_rank()]+counts[role_.first_rank()+1]==1;
+  single_card_=role_.paired() && partition.card_totals()[role_.card()]==1;
   work_=std::make_unique<TrainingCollectiveWork>(group.device_id,checked_training_product(2*layers_.size(),contributions));
   for (const auto& [name,module]:layers_) {
    const auto channels=module->options.num_features();

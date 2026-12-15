@@ -1,4 +1,5 @@
 #include "src/controller/services/settings/settings_system.h"
+#include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/pch_std.h"
 #include "src/controller/contracts/default_state.h"
 #include "src/controller/contracts/model_selection.h"
@@ -175,7 +176,7 @@ contracts::SettingsUiState project_settings(contracts::SettingsUiState result, c
  result.validation_source = contracts::resolve_validation_source(result.settings_state).native();
  result.explore_source = contracts::resolve_explore_source(result.settings_state);
  result.train_execution = mmltk::backend::models::rfdetr::derive_execution_facts(result.settings_state.workflows.train.request, result.revision);
- result.training_batch_distribution = mmltk::backend::models::rfdetr::derive_training_batch_distribution(result.settings_state.workflows.train.request);
+ result.training_batch_distribution = mmltk::backend::models::rfdetr::TrainingBatchPartition(result.settings_state.workflows.train.request).distribution();
  result.training_validation_execution = mmltk::backend::models::rfdetr::derive_training_validation_facts(result.settings_state.workflows.train.request, result.revision);
  result.validation_execution = mmltk::backend::models::rfdetr::derive_execution_facts(result.settings_state.workflows.validate.request, result.revision);
  result.prediction_execution = mmltk::backend::models::rfdetr::derive_execution_facts(result.settings_state.workflows.predict.request, result.revision);

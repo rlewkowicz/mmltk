@@ -11,6 +11,7 @@
 #include <optional>
 #include <vector>
 #include "training_artifact.h"
+#include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/backend/models/rfdetr/contract/training_metrics.h"
 namespace mmltk::common::concurrency {
 class WorkerPool;
@@ -43,7 +44,7 @@ class TrainingBatchTrial;
 // a complete communication turn; no trajectory creates its own ordering protocol.
 class TrainingModel final {
 public:
- TrainingModel(TrainRequest, std::size_t model_index, RuntimeContext&, std::unique_ptr<mmltk::backend::data::DatasetLoader>, std::shared_ptr<NativeRfDetrModel>, const TrainingDataPlan&,
+ TrainingModel(TrainRequest, const TrainingBatchPartition&, std::size_t model_index, RuntimeContext&, std::unique_ptr<mmltk::backend::data::DatasetLoader>, std::shared_ptr<NativeRfDetrModel>, const TrainingDataPlan&,
   std::shared_ptr<const TrainingEpochDraws>, DistributedContext, TrainingPrecision, DetectionConfig, std::function<void(std::uint64_t, std::exception_ptr)> failure);
  ~TrainingModel();
  TrainingModel(const TrainingModel&) = delete;

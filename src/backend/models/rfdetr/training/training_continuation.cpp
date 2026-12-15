@@ -230,7 +230,7 @@ void require_training_capacity(const TrainingBatchGrant& grant,int rank,int work
  if (!test_identity.empty() && grant.test_identity!=test_identity)
   throw std::runtime_error("training memory grant does not cover the active final test");
 }
-void require_active_training_continuation(const TrainingContinuation& saved, const TrainRequest& active) {
+void require_active_training_continuation(const TrainingContinuation& saved, const TrainRequest& active, const TrainingBatchPartition& partition) {
  if (active.epochs < saved.configuration.epochs) throw std::runtime_error("Resume cannot shorten the epoch horizon");
  const auto& prior = saved.configuration;
  if (!saved.values.batch_grant.card_peak_bytes.empty() &&
@@ -238,13 +238,18 @@ void require_active_training_continuation(const TrainingContinuation& saved, con
       prior.eval_max_dets!=active.eval_max_dets || prior.source_transfer!=active.source_transfer || prior.comparison()!=active.comparison() ||
       (!prior.validation_profile && active.validation_profile)))
   throw std::runtime_error("Resume capacity differs from the profiled training memory grant");
- if (requires_training_grant(prior)!=requires_training_grant(active) || prior.normalization!=active.normalization || prior.automatic_batches!=active.automatic_batches ||
-     ((requires_training_grant(prior) || !saved.values.normalization.members.empty()) &&
-      (prior.rank_caps!=active.rank_caps || training_rank_batches(prior)!=training_rank_batches(active) || prior.worker_devices!=active.worker_devices ||
-       prior.val_batch_size!=active.val_batch_size || prior.validation_lanes!=active.validation_lanes || prior.compilation_mode!=active.compilation_mode ||
-       prior.worker_plan!=active.worker_plan || prior.desktop_reserve_mib!=active.desktop_reserve_mib ||
-       prior.execution_lanes!=active.execution_lanes || prior.transport!=active.transport)))
-  throw std::runtime_error("Resume batch grant or normalization policy differs from saved configuration");
+ const bool profiled=requires_training_grant(prior);
+ constexpr auto mismatch="Resume batch grant or normalization policy differs from saved configuration";
+ if (profiled!=requires_training_grant(active) || prior.normalization!=active.normalization || prior.automatic_batches!=active.automatic_batches)
+  throw std::runtime_error(mismatch);
+ if (profiled || !saved.values.normalization.members.empty()) {
+  const TrainingBatchPartition previous(prior);
+  if (prior.rank_caps!=active.rank_caps || !std::ranges::equal(previous.counts(),partition.counts()) || prior.worker_devices!=active.worker_devices ||
+      prior.val_batch_size!=active.val_batch_size || prior.validation_lanes!=active.validation_lanes || prior.compilation_mode!=active.compilation_mode ||
+      prior.worker_plan!=active.worker_plan || prior.desktop_reserve_mib!=active.desktop_reserve_mib ||
+      prior.execution_lanes!=active.execution_lanes || prior.transport!=active.transport)
+   throw std::runtime_error(mismatch);
+ }
  if (prior.recipe != active.recipe || prior.lane_configuration != active.lane_configuration || prior.data_policy != active.data_policy || prior.batch_size != active.batch_size ||
      prior.grad_accum_steps != active.grad_accum_steps || prior.lanes != active.lanes || prior.seed != active.seed || prior.unfreeze_encoder_last_epochs != active.unfreeze_encoder_last_epochs ||
      prior.disable_augmentation_last_epochs != active.disable_augmentation_last_epochs || prior.freeze_encoder != active.freeze_encoder || prior.gpu_augmentation != active.gpu_augmentation)

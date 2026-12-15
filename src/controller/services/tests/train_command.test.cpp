@@ -1,7 +1,9 @@
 #include "src/controller/services/training/train_command.h"
 #include "src/backend/data/loading/data_loading_options.h"
 #include "src/backend/models/rfdetr/contract/deployment.h"
+#include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
+#include "src/frameworks/reflection/reflected_field_policy.h"
 #include "src/frameworks/serialization/reflected_cbor.h"
 #include "src/frameworks/serialization/reflected_json.h"
 #include <cstddef>
@@ -102,10 +104,20 @@ TEST_CASE("training child and Resume retain the complete repeated worker plan","
  value.automatic_batches=true;
  CHECK(child_request(value)==value);
  auto prior=nlohmann::json::parse(r::encode_train_request_json(value));
+ const auto complete=prior;
+ const r::TrainingBatchPolicy defaults;
+ mmltk::frameworks::reflection::visit_materialized_members<r::TrainingBatchPolicy>([&]<class Field>(const auto& field) {
+  const std::string key(field.member_name);
+  auto missing=complete;
+  REQUIRE(missing.erase(key)==1);
+  auto expected=value;
+  expected.*Field::pointer=defaults.*Field::pointer;
+  CHECK(r::decode_train_request_json(missing.dump())==expected);
+  prior.erase(key);
+ });
  prior.erase("worker_devices");
  prior.erase("worker_plan");
  prior.erase("transport");
- for (const auto* key:{"rank_batches","rank_caps","normalization","execution_lanes","desktop_reserve_mib","automatic_batches"}) prior.erase(key);
  const auto migrated=r::decode_train_request_json(prior.dump());
  CHECK(migrated.worker_plan.empty());
  CHECK(migrated.worker_devices.empty());
@@ -113,6 +125,8 @@ TEST_CASE("training child and Resume retain the complete repeated worker plan","
  CHECK(migrated.rank_batches.empty());
  CHECK(migrated.rank_caps.empty());
  CHECK_FALSE(migrated.automatic_batches);
+ CHECK(migrated.execution_lanes==0);
+ CHECK(migrated.desktop_reserve_mib==512);
  CHECK(migrated.normalization==r::TrainingNormalization::Global);
  CHECK(migrated.device_ids==value.device_ids);
 }
@@ -227,16 +241,20 @@ TEST_CASE("Execution admission checks global products bounded stable models and 
   auto distributed = value;
   distributed.batch_size = batch;
   distributed.device_ids = {1, 0};
-  const auto configured = r::derive_training_batch_distribution(distributed);
+  const r::TrainingBatchPartition partition(distributed);
+  const auto configured = partition.distribution();
   CHECK(configured.ranks == 2);
-  const auto first = r::training_rank_slice(batch, 0, 2);
-  const auto last = r::training_rank_slice(batch, 1, 2);
+  const auto first = partition.slice(0);
+  const auto last = partition.slice(1);
+  CHECK(first.begin == 0);
+  CHECK(first.count == (batch + 1) / 2);
+  CHECK(last.count == batch / 2);
   CHECK(configured.minimum_rank_batch == last.count);
   CHECK(configured.maximum_rank_batch == first.count);
   CHECK(first.count + last.count == batch);
   CHECK(last.begin == first.count);
   distributed.device_ids.clear();
-  CHECK(r::derive_training_batch_distribution(distributed).minimum_rank_batch == batch);
+  CHECK(r::TrainingBatchPartition(distributed).distribution().minimum_rank_batch == batch);
  }
  r::resize_training_models(value.lane_configuration, r::kMaximumTrainingModels, value.recipe, value.seed);
  CHECK(value.lane_configuration.models.size() == 16);

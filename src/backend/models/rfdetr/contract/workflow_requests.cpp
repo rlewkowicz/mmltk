@@ -100,9 +100,9 @@ void validate_validate_request(const ValidateRequest& request) {
  if (request.compiled_path.empty() || request.selected_input_count() == 0U || (request.recompile && request.source_dir.empty()))
   throw std::runtime_error("rfdetr validate requires compiled input and a model artifact");
 }
-void validate_train_placement(const TrainRequest& request) {
- const TrainingWorkerRole selected(request, request.distributed_rank);
- (void)training_rank_batches(request);
+TrainingBatchPartition validate_train_placement(const TrainRequest& request) {
+ const TrainingBatchPartition partition(request);
+ const auto selected = partition.role();
  (void)training_execution_lanes(request);
  if (!frameworks::reflection::enum_contains(request.normalization) ||
      (request.normalization == TrainingNormalization::AlternateCardGlobal && !selected.local_exchange()))
@@ -164,11 +164,12 @@ void validate_train_placement(const TrainRequest& request) {
     throw std::invalid_argument("rank-local request differs from agreed placement");
   }
  }
+ return partition;
 }
-void validate_train_request(const TrainRequest& request) {
+TrainingBatchPartition validate_train_request(const TrainRequest& request) {
  if (request.deployment) request.deployment->validate();
  require_valid_fields(request, "invalid RF-DETR training fields");
- validate_train_placement(request);
+ const auto partition = validate_train_placement(request);
  (void)derive_execution_facts(request, 0);
  (void)derive_training_validation_facts(request, 0);
  if (!training_supervision_config_valid(request.training_supervision)) { throw std::runtime_error("invalid RF-DETR training supervision configuration"); }
@@ -200,6 +201,7 @@ void validate_train_request(const TrainRequest& request) {
  if (input_count != 1U || !gpu_augmentation_config_valid(request.gpu_augmentation) || !mmltk::frameworks::reflection::enum_contains(request.recipe.lr_scheduler) || !distributed) {
   throw std::runtime_error("rfdetr train requires train/validation data, output, and exactly one of --weights, --from-scratch, or --resume");
  }
+ return partition;
 }
 std::string encode_train_request_json(const TrainRequest& request) {
  validate_train_request(request);

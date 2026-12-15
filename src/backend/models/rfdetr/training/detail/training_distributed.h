@@ -115,6 +115,7 @@ void distributed_barrier(const DistributedContext&);
 void distributed_agree(const DistributedContext&, std::string_view turn, std::span<const std::uint8_t> signature);
 void agree_training_text(const DistributedContext&, std::string_view turn, std::string_view value);
 void agree_training_request(const DistributedContext&, const TrainRequest&);
+void agree_training_grant(const DistributedContext&, const TrainingBatchGrant&);
 void agree_training_continuation(const DistributedContext&, const detail::TrainingContinuationValues&);
 struct TrainingPrecision final {
  at::ScalarType autocast_dtype = at::kFloat;

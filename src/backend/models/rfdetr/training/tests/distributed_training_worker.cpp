@@ -5,6 +5,8 @@
 #include "src/backend/models/rfdetr/training/detail/model_ema.h"
 #include "src/backend/ml/torch/archive_cbor.h"
 #include "src/backend/models/rfdetr/training/detail/training_normalization.h"
+#include "src/backend/models/rfdetr/training/detail/training_batch_balance.h"
+#include "src/backend/models/rfdetr/training/detail/training_distributed.h"
 #include "src/backend/models/rfdetr/training/detail/training_gradient_reducer.h"
 #include <vector>
 #include <memory>
@@ -55,7 +57,7 @@ namespace r=mmltk::backend::models::rfdetr;
 void verify_supervision(const r::TrainRequest& request, const r::TrainRunResult& result) {
  const int rank = request.distributed_rank;
  if (request.distributed_world_size != 2 || request.workers != 2 || request.batch_size != 1 ||
-     r::training_rank_slice(request).count != (rank == 0 ? 1U : 0U))
+     r::TrainingBatchPartition(request).slice(rank).count != (rank == 0 ? 1U : 0U))
   throw std::runtime_error("supervision requires one global image and an empty second rank");
  if (result.last_epoch != 0) throw std::runtime_error("supervision did not finish epoch zero");
  if (rank != 0) {
@@ -138,13 +140,58 @@ void measure_training(const r::TrainRequest& request) {
  output<<record.dump()<<'\n';
  output.close();
 }
+void exercise_batch_grant(const r::TrainRequest& request, const r::DistributedContext& group) {
+ using Clock=std::chrono::steady_clock;
+ r::agree_training_request(group,request);
+ r::detail::TrainingBatchTrial trial(request,group);
+ const auto options=torch::TensorOptions().device(mmltk::backend::ml::cuda::cuda_device(request.device_id));
+ auto storage=torch::zeros({1<<22},options.dtype(torch::kFloat));
+ trial.measure([&] {
+  storage.fill_(group.rank+1);
+  trial.local_ready();
+ },[] {});
+ trial.finish(group.rank+2);
+ // A deadline reached by just the last worker must reach every peer.
+ // Reading the same completed trial again must preserve both window arrays.
+ const auto measured=trial.result(Clock::time_point::max());
+ const auto expired=trial.result(group.rank==group.world_size-1?Clock::time_point::min():Clock::time_point::max());
+ if (measured.deadline || !expired.deadline || measured.grant!=expired.grant ||
+     measured.elapsed!=expired.elapsed || measured.input_and_compute!=expired.input_and_compute ||
+     measured.elapsed.size()!=2 || measured.input_and_compute.size()!=2 || measured.grant.rank_workers!=std::vector<int>{2,3})
+  throw std::runtime_error("batch calibration changed a worker contribution");
+ for (const auto& rows:{&measured.elapsed,&measured.input_and_compute})
+  for (const auto& row:*rows)
+   for (const auto value:row)
+    if (!(value>0) || !std::isfinite(value)) throw std::runtime_error("missing training measurement window");
+ auto grant=measured.grant;
+ grant.test_identity=std::string(64,'a');
+ r::agree_training_grant(group,grant);
+ // A mismatch outside the local capacity must also fail on every rank.
+ const auto reject=[&](auto change) {
+  auto candidate=grant;
+  if (group.rank) change(candidate);
+  try {
+   r::agree_training_grant(group,candidate);
+  } catch (const std::runtime_error& error) {
+   if (std::string_view(error.what())=="distributed training admission differs at training-batch-grant") return;
+   throw;
+  }
+  throw std::runtime_error("distributed training accepted an inconsistent batch grant");
+ };
+ reject([](auto& value) { ++value.card_peak_bytes.front(); });
+ reject([](auto& value) { ++value.card_baseline_bytes.front(); });
+ reject([](auto& value) { ++value.rank_workers.front(); });
+ reject([](auto& value) { value.test_identity.front()='b'; });
+}
 void exercise_normalization(const r::TrainRequest& request,const r::DistributedContext& group) {
  namespace tc=mmltk::backend::ml::cuda;
  const auto device=tc::cuda_device(request.device_id);
  const auto options=torch::TensorOptions().device(device).dtype(torch::kFloat);
- const auto slice=r::training_rank_slice(request);
- const r::TrainingWorkerRole role(request,group.rank);
- const auto counts=r::training_rank_batches(request);
+ const r::TrainingBatchPartition partition(request);
+ const auto slice=partition.slice(group.rank);
+ const auto role=partition.role();
+ const auto& counts=request.rank_batches;
+ if (!std::ranges::equal(counts,partition.counts())) throw std::runtime_error("normalization changed the requested worker counts");
  const auto check=[](const torch::Tensor& actual,const torch::Tensor& expected) {
   if (!torch::allclose(actual,expected,2e-5,2e-6)) throw std::runtime_error("synchronized BatchNorm differs from concatenated oracle");
  };
@@ -167,7 +214,7 @@ void exercise_normalization(const r::TrainRequest& request,const r::DistributedC
   // Recreate the owner across both absolute parity transitions and restore
   // the saved in-scope bank again before the second microbatch.
   for (int window=0;window<2;++window) {
-   r::detail::TrainingNormalizationOwner owner(r::detail::batch_norm_inventory(fixture),request,group,1);
+   r::detail::TrainingNormalizationOwner owner(r::detail::batch_norm_inventory(fixture),request,partition,group,1);
    if (owner.size()!=1) throw std::runtime_error("frozen BatchNorm was admitted");
    owner.start(epoch || window?&saved:nullptr);
    owner.begin_epoch(epoch);
@@ -259,7 +306,7 @@ void exercise_normalization(const r::TrainRequest& request,const r::DistributedC
    Pair pair;
    pair.to(device);
    auto inventory=r::detail::batch_norm_inventory(pair);
-   r::detail::TrainingNormalizationOwner owner(inventory,request,group,k);
+   r::detail::TrainingNormalizationOwner owner(inventory,request,partition,group,k);
    owner.start(epoch || turn?&restored:nullptr);
    owner.begin_epoch(epoch);
    const bool local=alternate && epoch%2==0;
@@ -363,20 +410,21 @@ void exercise_normalization(const r::TrainRequest& request,const r::DistributedC
   singleton.batch_size=1;
   singleton.rank_batches={0,0,0,1};
   singleton.normalization=r::TrainingNormalization::Global;
-  r::detail::TrainingNormalizationOwner owner(r::detail::batch_norm_inventory(fixture),singleton,group,1);
+  const r::TrainingBatchPartition singleton_partition(singleton);
+  r::detail::TrainingNormalizationOwner owner(r::detail::batch_norm_inventory(fixture),singleton,singleton_partition,group,1);
   owner.start(nullptr);
   owner.begin_epoch(0);
   owner.begin_window();
   bool rejected=false;
   try {
-   if (r::training_rank_slice(singleton).count) (void)layer->forward(torch::ones({1,3,1,1},options));
+   if (singleton_partition.slice(group.rank).count) (void)layer->forward(torch::ones({1,3,1,1},options));
    else owner.empty_window();
   } catch (const std::invalid_argument&) {rejected=true;}
   if (!rejected) throw std::runtime_error("BatchNorm singleton was admitted");
  }
  auto invalid=saved;
  invalid.layers.front().key="other";
- r::detail::TrainingNormalizationOwner rejected(r::detail::batch_norm_inventory(fixture),request,group,1);
+ r::detail::TrainingNormalizationOwner rejected(r::detail::batch_norm_inventory(fixture),request,partition,group,1);
  try { rejected.start(&invalid); } catch (const std::invalid_argument&) {return;}
  throw std::runtime_error("accepted incompatible normalization continuation");
 }
@@ -579,6 +627,11 @@ int main(int argc, char** argv) {
   system::set_thread_affinity(system::resolve_cpu_affinity(request.cpu_affinity));
   group=make_distributed_context(request,std::chrono::seconds(45));
   agree_training_topology(group,device);
+  if (scenario=="batch-grant") {
+   exercise_batch_grant(request,group);
+   distributed_shutdown(group);
+   return 0;
+  }
   if (scenario==testsupport::kNormalizationRun || scenario==testsupport::kBalanceRun) {
    agree_training_request(group,request);
    if (scenario==testsupport::kNormalizationRun) exercise_normalization(request,group);

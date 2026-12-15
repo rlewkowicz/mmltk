@@ -13,6 +13,7 @@
 #include "src/backend/data/loading/data_loading_options.h"
 #include "src/backend/data/tests/test_fixture.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
+#include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/backend/models/rfdetr/contract/training_metrics.h"
 #include "src/backend/models/rfdetr/contract/training_supervision.h"
 #include "src/common/io/file_digest.h"
@@ -333,7 +334,9 @@ json observe(const Job& job,const json& inputs) {
  REQUIRE(facts.worker_plan==request.worker_plan);
  auto effective=r::reusable_train_request(projected_request(request,0));
  if (request.automatic_batches) effective.rank_batches=counts;
- REQUIRE(r::training_rank_batches(effective)==counts);
+ const r::TrainingBatchPartition partition(effective);
+ REQUIRE(std::ranges::equal(partition.counts(),counts));
+ REQUIRE(std::ranges::equal(partition.card_totals(),facts.card_batches));
  bool matched=run.configuration==effective && manifest.request==effective && session.continuation(0).configuration==effective;
  const auto physical=r::training_execution_lanes(request);
  matched &= facts.training.admitted_capacity==physical && saved.execution.admitted_capacity==physical;
@@ -346,6 +349,12 @@ json observe(const Job& job,const json& inputs) {
  REQUIRE(facts.card_peak_bytes.size()==request.device_ids.size());
  REQUIRE(saved.batch_grant==static_cast<const r::TrainingBatchGrant&>(facts));
  REQUIRE(facts.card_batches.size()==request.device_ids.size());
+ for (std::size_t card=0;card<request.device_ids.size();++card) {
+  int expected=0;
+  for (std::size_t rank=0;rank<devices.size();++rank)
+   if (devices[rank]==request.device_ids[card]) expected+=counts[rank];
+  REQUIRE(facts.card_batches[card]==expected);
+ }
  for (auto bytes:facts.card_peak_bytes) REQUIRE(bytes>0);
  REQUIRE(facts.active_batch_norm==0);
  REQUIRE(saved.normalization.layers.empty());

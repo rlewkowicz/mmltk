@@ -18,6 +18,7 @@
 #include "detail/training_distributed.h"
 #include "detail/evaluation_runtime.h"
 #include "src/backend/models/rfdetr/contract/cli.h"
+#include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/backend/models/rfdetr/core/runtime.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"
@@ -204,7 +205,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
  mmltk::common::logging::ScopedProfile profile_rfdetr_train_total{"rfdetr.train.total"};
  // The public host vocabulary is available to this CUDA-linked target;
  // request-only admission remains in the runtime boundary.
- validate_train_request(options);
+ auto partition = validate_train_request(options);
  TrainingPreparationWriter preparation(options);
  if (!options.distributed_worker && training_devices(options).size() > 1) { throw std::runtime_error("multi-GPU RF-DETR training requires one materialized worker request per selected partition"); }
  const int requested_train_lanes = training_execution_lanes(options);
@@ -313,8 +314,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
   auto execution_facts = derive_execution_facts(options, 0);
   execution_facts.admitted_capacity = train_lane_count;
   const auto admitted_microbatches = static_cast<std::size_t>(execution_facts.microbatches_per_attempt);
-  const auto rank_slice = training_rank_slice(options);
-  const std::size_t local_batch_size = rank_slice.count;
+  const std::size_t local_batch_size = partition.slice(distributed.rank).count;
   ScopedRuntimeContext worker_scope(&train_runtime);
   std::shared_ptr<mmltk::common::concurrency::WorkerPool> reader_pool;
   const auto training_file = std::ranges::find(admitted_files, std::filesystem::absolute(options.train_compiled_path), &AdmittedFile::path);
@@ -650,19 +650,23 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
      artifacts.config.has_keypoints()?EvaluationMetricSet::BBoxAndKeypoint:detection.include_masks?EvaluationMetricSet::BBoxAndMask:EvaluationMetricSet::BBox,
      artifacts.config.num_select,dataset_limits.automatic);
    };
-   const auto create_model=[&](const TrainRequest& request,std::size_t index,std::shared_ptr<NativeRfDetrModel> native,std::shared_ptr<const TrainingEpochDraws> draws,bool isolated=false) {
+   const auto create_model=[&](const TrainRequest& request, const TrainingBatchPartition& batches, std::size_t index, std::shared_ptr<NativeRfDetrModel> native,
+                               std::shared_ptr<const TrainingEpochDraws> draws, bool isolated=false) {
     native->configure_supervision_timing(SupervisionTimingSetup{mmltk::backend::ml::cuda::cuda_device(options.device_id), admitted_microbatches, mmltk::common::logging::profile_enabled()});
-    const auto count=training_rank_slice(request).count;
+    const auto count=batches.slice(distributed.rank).count;
     auto loader=!isolated && admission_loader && count==local_batch_size?std::move(admission_loader):
      std::make_unique<data::DatasetLoader>(make_loader_config_for(options.train_compiled_path,std::max<std::size_t>(1,count),options.prefetch_factor,true));
-    return std::make_unique<TrainingModel>(request,index,train_runtime,std::move(loader),std::move(native),data_plan,std::move(draws),distributed,precision,detection,report_failure);
+    return std::make_unique<TrainingModel>(request,batches,index,train_runtime,std::move(loader),std::move(native),data_plan,std::move(draws),distributed,precision,detection,report_failure);
    };
    const bool profile_batches=requires_training_grant(options);
    TrainingBatchGrant grant;
    std::uint64_t baseline_reserved{};
    if (resumed) {
     const auto& saved=resumed->continuation(0);
-    if (options.automatic_batches && saved.configuration.automatic_batches) options.rank_batches=saved.configuration.rank_batches;
+    if (options.automatic_batches && saved.configuration.automatic_batches) {
+     options.rank_batches=saved.configuration.rank_batches;
+     partition=TrainingBatchPartition(options);
+    }
     if (requires_training_grant(saved.configuration)!=profile_batches)
      throw std::invalid_argument("Resume cannot add or remove a physical placement policy");
     grant=saved.values.batch_grant;
@@ -688,14 +692,15 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
     // mutable (including trajectories, leases and prefetch) dies per vector.
     std::vector<std::shared_ptr<const TrainingEpochDraws>> trial_draws;
     for (const auto& schedule:schedules) trial_draws.push_back(detail::batch_trial_draws(*schedule,options.batch_size));
-    auto admitted=detail::calibrate_training_batches(options,distributed,[&](const TrainRequest& trial,detail::TrainingBatchTrial& probe) {
+    auto admitted=detail::calibrate_training_batches(options,partition,distributed,
+     [&](const TrainRequest& trial, const TrainingBatchPartition& trial_batches, detail::TrainingBatchTrial& probe) {
      std::vector<std::unique_ptr<TrainingModel>> trials;
      try {
       auto worst_case=trial;
       if (worst_case.unfreeze_encoder_last_epochs) worst_case.freeze_encoder=false;
       for (std::size_t i=0;i<schedules.size();++i) {
        activate(data_plan.shards()[i].model_id);
-       trials.push_back(create_model(worst_case,i,make_train_lane_model(*common,options.device_id),trial_draws[i],true));
+       trials.push_back(create_model(worst_case,trial_batches,i,make_train_lane_model(*common,options.device_id),trial_draws[i],true));
        trials.back()->start(physical_workers,nullptr,&probe);
        trials.back()->begin_epoch(trial_draws[i]);
       }
@@ -763,13 +768,15 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
      }
     });
     options.rank_batches=std::move(admitted.counts);
+    partition=TrainingBatchPartition(options);
     grant=std::move(admitted.grant);
     grant.test_identity=test_identity;
     if (measurement) measurement->calibration_seconds=elapsed(calibration_start);
    }
    if (profile_batches) {
-    if (training_rank_slice(options).count!=local_batch_size) admission_loader.reset();
+    if (partition.slice(distributed.rank).count!=local_batch_size) admission_loader.reset();
     agree_training_request(distributed,options);
+    agree_training_grant(distributed,grant);
     detail::require_training_capacity(grant,distributed.rank,train_runtime.config().workers,test_identity);
     baseline_reserved=detail::training_allocator_residency(options.device_id);
     detail::require_training_memory_grant(options,distributed,grant,baseline_reserved);
@@ -783,7 +790,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
     // All trajectories start from the exact complete common state; stochastic
     // seeds are used only by each trajectory's immutable logical data identities.
     auto native = index == 0 ? common : make_train_lane_model(*common, options.device_id);
-    models.push_back(create_model(options,index,std::move(native),schedules[index]));
+    models.push_back(create_model(options,partition,index,std::move(native),schedules[index]));
     if (resumed) {
      const auto& saved = resumed->continuation(index);
      models.back()->stage_resume(resumed->model(index), saved, admit_schedule(index, saved.values.epoch));
@@ -831,10 +838,8 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
     run.execution.validation = validation->execution_facts();
     run.execution.dataset_limits = dataset_limits;
     run.execution.worker_plan=options.worker_plan;
-    run.execution.rank_batches=training_rank_batches(options);
-    run.execution.card_batches.resize(TrainingWorkerRole(options,0).card_count());
-    for (std::size_t rank=0;rank<run.execution.rank_batches.size();++rank)
-     run.execution.card_batches[TrainingWorkerRole(options,static_cast<int>(rank)).card()]+=run.execution.rank_batches[rank];
+    run.execution.rank_batches.assign_range(partition.counts());
+    run.execution.card_batches.assign_range(partition.card_totals());
     static_cast<TrainingBatchGrant&>(run.execution)=grant;
     run.execution.active_batch_norm=models.front()->active_batch_norm();
     run.execution.normalization=options.normalization;

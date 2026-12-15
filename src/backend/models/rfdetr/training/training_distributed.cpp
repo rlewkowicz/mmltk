@@ -619,6 +619,7 @@ void agree_training_request(const DistributedContext& group, const TrainRequest&
  common.workers = 0;
  agree_training_value(group, "request", common);
 }
+void agree_training_grant(const DistributedContext& group, const TrainingBatchGrant& grant) { agree_training_value(group, "training-batch-grant", grant); }
 void agree_training_continuation(const DistributedContext& group, const detail::TrainingContinuationValues& value) { agree_training_value(group, "continuation", value); }
 void agree_model_inventory(const DistributedContext& distributed, const NativeRfDetrModel& model, std::string_view turn) {
  if (!distributed.enabled) return;

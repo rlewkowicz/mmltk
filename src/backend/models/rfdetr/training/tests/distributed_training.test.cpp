@@ -102,6 +102,14 @@ TEST_CASE("Two selected GPUs retain the global training objective and early NCCL
  });
  std::filesystem::remove(store);
 }
+TEST_CASE("Every rank checks the measured batch grant before training", "[rfdetr][training][dma_balance][dma_distributed][nccl]") {
+ const auto count = mmltk::testsupport::checked_cuda_device_count();
+ if (count < 2) SKIP("Two CUDA devices unavailable for distributed grant agreement");
+ const auto devices = selected_devices(count);
+ const mmltk::testsupport::ScopedTempDir root("distributed-batch-grant");
+ auto workers = start_distributed_workers(root.path() / "rendezvous", devices, "batch-grant");
+ require_successful_workers(workers, devices);
+}
 TEST_CASE("distributed scratch workers share admitted initialization and retire a rank zero import failure", "[rfdetr][training][distributed][encoder_pretraining][nccl]") {
  namespace r = mmltk::backend::models::rfdetr;
  const auto evidence = r::testsupport::encoder_training_evidence();

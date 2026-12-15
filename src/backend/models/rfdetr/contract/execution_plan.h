@@ -1,5 +1,6 @@
 #pragma once
 #include "src/frameworks/reflection/reflected_declarations.h"
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -10,6 +11,7 @@
 #include "src/backend/models/rfdetr/contract/train_recipe.h"
 namespace mmltk::backend::models::rfdetr {
 inline constexpr std::size_t kMaximumTrainingModels = 16;
+inline constexpr std::size_t kMaximumTrainingDevices = 16U;
 inline constexpr std::size_t kMaximumTrainRequestJsonBytes = 64U * 1024U;
 enum class TrainLaneMode : std::uint8_t { SharedGradients, Independent, PeriodicAveraging };
 enum class TrainBalancing : std::uint8_t { Off, Stratified, RareRepeatsStratified };
@@ -136,14 +138,28 @@ MMLTK_REFLECT_FIELDS(TrainingBatchDistribution)
 // Physical scheduling never changes the logical lane or accumulation count.
 [[nodiscard]] bool requires_training_grant(const TrainRequest&);
 [[nodiscard]] int training_execution_lanes(const TrainRequest&);
-[[nodiscard]] std::vector<int> training_rank_batches(const TrainRequest&);
-[[nodiscard]] TrainingBatchDistribution derive_training_batch_distribution(const TrainRequest&);
 struct TrainingRankSlice final {
  std::uint64_t begin = 0;
  std::uint64_t count = 0;
 };
-[[nodiscard]] TrainingRankSlice training_rank_slice(const TrainRequest&);
-[[nodiscard]] TrainingRankSlice training_rank_slice(std::uint64_t batch, std::uint32_t rank, std::uint32_t world);
+// One physical assignment of the global microbatch. No request or schedule
+// storage is borrowed, even when calibration reuses a candidate request.
+class TrainingBatchPartition final {
+public:
+ explicit TrainingBatchPartition(const TrainRequest&);
+ [[nodiscard]] TrainingWorkerRole role() const noexcept { return role_; }
+ [[nodiscard]] std::span<const int> counts() const & noexcept { return std::span(counts_).first(role_.world_size()); }
+ [[nodiscard]] std::span<const int> card_totals() const & noexcept { return std::span(card_totals_).first(role_.card_count()); }
+ std::span<const int> counts() const && = delete;
+ std::span<const int> card_totals() const && = delete;
+ [[nodiscard]] TrainingRankSlice slice(int rank) const;
+ [[nodiscard]] TrainingBatchDistribution distribution() const noexcept { return distribution_; }
+
+private:
+ TrainingWorkerRole role_;
+ std::array<int, kMaximumTrainingDevices> counts_{}, offsets_{}, card_totals_{};
+ TrainingBatchDistribution distribution_;
+};
 [[nodiscard]] std::uint64_t checked_training_product(std::uint64_t, std::uint64_t);
 [[nodiscard]] std::uint64_t training_stochastic_key(std::uint64_t seed, std::uint64_t model, std::uint64_t epoch, std::uint64_t occurrence, std::uint64_t purpose = 0) noexcept;
 void resize_training_models(TrainLaneConfiguration&, std::size_t count, const TrainRecipeSettings&, std::uint64_t session_seed);

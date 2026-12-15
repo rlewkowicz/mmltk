@@ -1,4 +1,5 @@
 #include "src/test_support/cuda_test_gate.h"
+#include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/test_support/async_test_utils.hpp"
 #include "training_gradient_fixture.h"
@@ -485,6 +486,14 @@ void exercise_gradient_trajectory(const DistributedContext& distributed, int dev
     request.lanes = placement?placement->lanes:3;
     request.grad_accum_steps = placement?placement->grad_accum_steps:2;
     request.batch_size = batch;
+    if (!placement) {
+     request.device_id = device;
+     request.distributed_worker = distributed.enabled;
+     request.distributed_rank = distributed.rank;
+     request.distributed_world_size = distributed.world_size;
+    }
+    const TrainingBatchPartition partition(request);
+    const auto slice = partition.slice(distributed.rank);
     request.recipe.optimizer = kind;
     request.recipe.lr = .003;
     request.recipe.lr_encoder = .0003;
@@ -553,7 +562,6 @@ void exercise_gradient_trajectory(const DistributedContext& distributed, int dev
      metrics.begin_attempt(k);
      expected_optimizer.zero_grad(true);
      double attempt_loss = 0;
-     const auto slice = placement?training_rank_slice(request):training_rank_slice(batch,distributed.rank,distributed.world_size);
      for (std::size_t start = 0; start < k; start += physical) {
       const auto slots = std::min(physical, k - start);
       counts.begin_wave(slots);
@@ -703,7 +711,6 @@ void exercise_gradient_trajectory(const DistributedContext& distributed, int dev
     // in every collective without manufacturing class/cardinality availability.
     metrics.reset_epoch();
     metrics.begin_attempt(k);
-    const auto slice = placement?training_rank_slice(request):training_rank_slice(batch,distributed.rank,distributed.world_size);
     for (std::size_t micro = 0; micro < k; ++micro) {
      if (!slice.count) {
       metrics.accumulate_empty();
@@ -1492,23 +1499,25 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
   RuntimeContext runtime(runtime_config, ObjectiveWorkspaces::Required);
   ScopedRuntimeContext runtime_scope(&runtime);
   auto workers = std::make_shared<mmltk::common::concurrency::WorkerPool>(lanes_per_attempt, runtime.lane_cpus(), "preparefixture", 0, &runtime.execution().placement, false);
+  TrainRequest request=worker?*worker:TrainRequest{};
+  request.batch_size = batches[batch_case];
+  request.device_id = device;
+  require(request.distributed_worker==distributed.enabled && request.distributed_rank==distributed.rank &&
+          request.distributed_world_size==distributed.world_size,"training projection differs from prepared fixture group");
+  const TrainingBatchPartition partition(request);
+  const auto slice = partition.slice(distributed.rank);
   data::DatasetLoader::Config loader_config;
   loader_config.compiled_path = data::testsupport::compiled_bin_path(fixture);
-  loader_config.batch_size = std::max<std::uint64_t>(1, training_rank_slice(batches[batch_case], distributed.rank, distributed.world_size).count);
+  loader_config.batch_size = std::max<std::uint64_t>(1, slice.count);
   loader_config.prefetch_factor = prefetch;
   loader_config.device_id = device;
   loader_config.execution = runtime.execution();
   auto catalog_loader = std::make_unique<data::DatasetLoader>(loader_config);
   loader_config.source = catalog_loader->compiled_source();
-  TrainRequest request=worker?*worker:TrainRequest{};
   request.train_compiled_path = loader_config.compiled_path;
   request.val_compiled_path = request.train_compiled_path;
   request.output_dir = root.path() / "training";
   request.weights_path = root.path() / "seeded-native-fixture.pt";
-  request.batch_size = batches[batch_case];
-  require(request.distributed_worker==distributed.enabled && request.distributed_rank==distributed.rank &&
-          request.distributed_world_size==distributed.world_size,"training projection differs from prepared fixture group");
-  request.device_id = device;
   request.epochs = 1;
   request.lanes = lanes_per_attempt;
   request.grad_accum_steps = 1;
@@ -1524,7 +1533,6 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
   request.preset_name = config.preset_name;
   TrainingDataPlan plan(*catalog_loader, request);
   const auto draws = plan.epoch(0, 0);
-  const auto slice = plan.rank_slice(distributed.rank, distributed.world_size);
   const auto initial_draws = *draws->schedule;
   const auto attempt_images = request.batch_size * lanes_per_attempt;
   const auto annotations = catalog_loader->describe_batch(*draws->schedule, 0, request.batch_size, slice.begin, slice.count);
@@ -1567,7 +1575,7 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
    if (precision.autocast_dtype == at::kHalf)
     static_cast<void>(native->named_parameters(true)["backbone.0.projector.stages.0.0.cv1.conv.weight"].register_hook(
      [&](const torch::Tensor& gradient) { return inject_overflow.load() ? torch::full_like(gradient, std::numeric_limits<double>::infinity()) : gradient; }));
-   auto owner = std::make_unique<TrainingModel>(request, 0, runtime, std::make_unique<data::DatasetLoader>(loader_config, nullptr, record_consumer), native, plan, draws, distributed, precision,
+   auto owner = std::make_unique<TrainingModel>(request, partition, 0, runtime, std::make_unique<data::DatasetLoader>(loader_config, nullptr, record_consumer), native, plan, draws, distributed, precision,
     detection, [&](std::uint64_t, std::exception_ptr error) {
     ++failures;
     if (observe_failure) observe_failure(error);

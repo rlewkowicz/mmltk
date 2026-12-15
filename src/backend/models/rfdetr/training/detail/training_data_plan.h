@@ -45,9 +45,7 @@ public:
  explicit TrainingDataPlan(const mmltk::backend::data::DatasetLoader&, const TrainRequest&, mmltk::common::concurrency::WorkerPool* = nullptr);
  [[nodiscard]] const std::vector<TrainingShard>& shards() const noexcept { return shards_; }
  [[nodiscard]] std::shared_ptr<const TrainingEpochDraws> epoch(std::size_t model, std::uint64_t epoch) const;
- [[nodiscard]] std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule> rank_schedule(const TrainingEpochDraws&, std::uint32_t rank, std::uint32_t world) const;
  [[nodiscard]] std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule> rank_schedule(const TrainingEpochDraws&, TrainingRankSlice) const;
- [[nodiscard]] TrainingRankSlice rank_slice(std::uint32_t rank, std::uint32_t world) const;
  [[nodiscard]] std::uint64_t hash() const noexcept { return hash_; }
  [[nodiscard]] std::uint64_t microbatch_images() const noexcept { return batch_; }
 

@@ -3,6 +3,7 @@
 #include "src/backend/data/loading/dataset_index_schedule.h"
 #include "detail/training_epoch_policy.h"
 #include "detail/training_schedule.h"
+#include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/backend/models/rfdetr/core/detail/semantic_sampling.h"
 #include "src/backend/models/rfdetr/core/detail/training_supervision.h"
@@ -10,6 +11,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <set>
 #include <span>
 #include <catch2/catch_approx.hpp>
@@ -212,10 +214,18 @@ TEST_CASE("Repeated global windows rank slicing and semantic keys survive physic
  CHECK(plan.epoch(0, 2)->schedule->draw_keys == epoch->schedule->draw_keys);
  CHECK(plan.epoch(0, 3)->schedule->draw_keys != epoch->schedule->draw_keys);
  for (const std::uint32_t world : {1, 2, 4}) {
+  auto placement = request;
+  placement.device_ids.resize(world);
+  std::iota(placement.device_ids.begin(), placement.device_ids.end(), 0);
+  const r::TrainingBatchPartition partition(placement);
   std::vector<std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule>> ranks;
+  std::uint64_t prefix = 0;
   for (std::uint32_t rank = 0; rank < world; ++rank) {
-   ranks.push_back(plan.rank_schedule(*epoch, rank, world));
-   const auto slice = plan.rank_slice(rank, world);
+   const auto slice = partition.slice(rank);
+   REQUIRE(slice.begin == prefix);
+   REQUIRE(slice.count == 3 / world + (rank < 3 % world));
+   prefix += slice.count;
+   ranks.push_back(plan.rank_schedule(*epoch, slice));
    CHECK((ranks.back() == epoch->schedule) == (slice.begin == 0 && slice.count == request.batch_size));
    REQUIRE(ranks.back()->image_indices.size() == epoch->microbatches * slice.count);
    REQUIRE(ranks.back()->draw_keys.size() == ranks.back()->image_indices.size());
@@ -236,7 +246,11 @@ TEST_CASE("Repeated global windows rank slicing and semantic keys survive physic
   CHECK(ordered_images == epoch->schedule->image_indices);
   CHECK(ordered_keys == epoch->schedule->draw_keys);
  }
- REQUIRE_THROWS(plan.rank_schedule(*epoch, 1, 1));
+ const r::TrainingBatchPartition single(request);
+ REQUIRE_THROWS(single.slice(1));
+ REQUIRE_THROWS(single.slice(-1));
+ REQUIRE_THROWS(plan.rank_schedule(*epoch, {2, 2}));
+ REQUIRE_THROWS(plan.rank_schedule(*epoch, {4, 0}));
  request.data_policy.balancing = r::TrainBalancing::Off;
  request.batch_size = 5;
  r::TrainingDataPlan tail(images, 13, request);
@@ -253,13 +267,15 @@ TEST_CASE("Maximum rare repeats preserve base draws under tight deterministic ca
  request.data_policy.maximum_repeat_factor = 64;
  std::vector<r::TrainingImageClasses> images(4096);
  images[0].classes = {0};
+ request.device_ids = {1, 0};
+ const r::TrainingBatchPartition partition(request);
  for (const double multiplier : {1.0, 1.001, 1.5}) {
   request.data_policy.maximum_draw_multiplier = multiplier;
   r::TrainingDataPlan plan(images, 1, request);
   const auto admitted = plan.epoch(0, 0);
-  const auto reused = plan.rank_schedule(*admitted, 0, 2);
+  const auto reused = plan.rank_schedule(*admitted, partition.slice(0));
   REQUIRE(reused == admitted->schedule);
-  const auto empty = plan.rank_schedule(*admitted, 1, 2);
+  const auto empty = plan.rank_schedule(*admitted, partition.slice(1));
   CHECK(empty->image_indices.empty());
   CHECK(empty->draw_keys.empty());
   CHECK(empty->microbatch_keys.empty());
