@@ -43,14 +43,15 @@ std::vector<std::string> training_rank_environment(TrainingTransport selected) {
 }
 std::vector<common::io::ScopedFd> training_worker_channels(const TrainRequest& request) {
  validate_train_placement(request);
- std::vector<common::io::ScopedFd> channels(training_devices(request).size());
- if (request.worker_devices.empty() || request.transport==TrainingTransport::NativeMultiRank) return channels;
- for (std::size_t i=0;i<channels.size();i+=2) {
-  int endpoints[2];
+ const TrainingWorkerRole role(request, 0);
+ std::vector<common::io::ScopedFd> channels(role.world_size());
+ if (!role.local_exchange()) return channels;
+ static_assert(kWorkersPerCard == 2);  // Each local exchange uses one socket pair.
+ for (int first = 0; first < role.world_size(); first += kWorkersPerCard) {
+  int endpoints[kWorkersPerCard];
   if (::socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,endpoints))
    throw std::system_error(errno,std::generic_category(),"create local training worker invitation");
-  channels[i].reset(endpoints[0]);
-  channels[i+1].reset(endpoints[1]);
+  for (int local = 0; local < kWorkersPerCard; ++local) channels[first + local].reset(endpoints[local]);
  }
  return channels;
 }
@@ -62,18 +63,33 @@ void apply_training_partition(TrainRequest& request, const TrainingWorker& parti
  request.device_ids.clear();
  request.numa_nodes.clear();
 }
+TrainRequest training_rank_request(const TrainRequest& launch, int rank, const std::filesystem::path& store) {
+ const TrainingWorkerRole role(launch, rank);
+ if (launch.distributed_worker || launch.worker_plan.empty() || launch.transport != role.transport() || role.world_size() < 2 || store.empty())
+  throw std::invalid_argument("distributed training requires a bound launch and rendezvous");
+ // Check launch-wide constraints before replacing them with local values.
+ validate_train_request(launch);
+ auto request = launch;
+ request.distributed_worker = true;
+ request.distributed_rank = rank;
+ request.distributed_world_size = role.world_size();
+ request.distributed_store_path = store;
+ apply_training_partition(request, launch.worker_plan[rank]);
+ validate_train_request(request);
+ return request;
+}
 std::vector<TrainingWorker> select_distributed_training_partitions(const TrainRequest& request) {
  validate_train_placement(request);
  if (!request.worker_plan.empty()) return request.worker_plan;
  const auto devices=training_devices(request);
- const int world=static_cast<int>(devices.size());
- const bool paired=!request.worker_devices.empty();
+ const int world = TrainingWorkerRole(request, 0).world_size();
+ if (devices.size() != static_cast<std::size_t>(world)) throw std::invalid_argument("missing training worker devices");
  std::vector<TrainingWorker> workers;
  workers.reserve(devices.size());
  for (int rank=0;rank<world;++rank) {
-  const auto device_index=static_cast<std::size_t>(paired?rank/2:rank);
-  workers.push_back({rank,world,devices[rank],training_worker_budget(request.workers,rank,world),
-   request.numa_nodes.empty()?request.numa_node:request.numa_nodes[device_index],paired?rank%2:0,{},request.cpu_affinity});
+  const TrainingWorkerRole role(request, rank);
+  workers.push_back({rank, world, devices[rank], role.worker_budget(request.workers),
+   request.numa_nodes.empty() ? request.numa_node : request.numa_nodes[role.card()], role.local_rank(), {}, request.cpu_affinity});
  }
  return workers;
 }
@@ -97,9 +113,11 @@ void validate_training_cores(const std::vector<TrainingWorker>& workers,const co
 }
 void bind_training_workers(TrainRequest& request) {
  namespace gpu=frameworks::gpu;
+ if (request.distributed_worker) throw std::invalid_argument("a rank-local request cannot bind a training launch");
+ const TrainingWorkerRole role(request, 0);
  const auto topology=common::system::NumaTopology::Capture();
  auto workers=select_distributed_training_partitions(request);
- request.transport=training_transport(request.transport,request.device_ids.size(),!request.worker_devices.empty());
+ request.transport=role.transport();
  auto& session=gpu::DeviceDmaSession::Application();
  for (auto& worker:workers) {
   const auto* pool=session.Find(worker.device_id);
@@ -108,7 +126,7 @@ void bind_training_workers(TrainRequest& request) {
   if (identity.gpu_uuid.empty() || (!worker.gpu_uuid.empty() && identity.gpu_uuid!=worker.gpu_uuid))
    throw std::runtime_error("saved training worker GPU identity changed");
   auto placement=gpu::resolve_device_execution(worker.device_id,topology,worker.numa_node,worker.cpu_affinity).placement;
-  if (!request.worker_devices.empty() && request.worker_plan.empty()) {
+  if (role.paired() && request.worker_plan.empty()) {
    // Assign whole physical cores so an odd population cannot split SMT
    // siblings between two ranks. Resolve the same core order on Resume.
    std::map<std::pair<int,int>,int> owners;
@@ -122,7 +140,7 @@ void bind_training_workers(TrainRequest& request) {
   worker.numa_node=placement.numa_node;
   worker.cpu_affinity=common::system::format_cpu_list(placement.cpus);
  }
- if (!request.worker_devices.empty()) validate_training_cores(workers,topology);
+ if (role.paired()) validate_training_cores(workers,topology);
  if (!request.worker_plan.empty() && request.worker_plan!=workers) throw std::runtime_error("saved worker affinity no longer available");
  request.worker_plan=std::move(workers);
  validate_train_placement(request);

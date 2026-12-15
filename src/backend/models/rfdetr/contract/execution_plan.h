@@ -60,9 +60,6 @@ inline constexpr int kWorkersPerCard=2;
  if (!paired && selected==TrainingTransport::NativeMultiRank) return TrainingTransport::Ordinary;
  return selected;
 }
-[[nodiscard]] constexpr int training_worker_budget(int budget,int rank,int world) noexcept {
- return budget/world+(rank<budget%world);
-}
 // A complete launch is persisted with the session. A rank-local request
 // selects its own entry without losing the other workers' physical identity.
 struct TrainingWorker final {
@@ -79,6 +76,31 @@ struct TrainingWorker final {
 MMLTK_REFLECT_FIELDS(TrainingWorker)
 struct TrainRequest;
 [[nodiscard]] std::span<const int> training_devices(const TrainRequest&) noexcept;
+// Card indices follow the selected order, independently of CUDA ordinals.
+// These coordinates are derived at admission and are never serialized.
+class TrainingWorkerRole final {
+public:
+ struct Communicator final {
+  int rank, size;
+  bool operator==(const Communicator&) const = default;
+ };
+ TrainingWorkerRole(const TrainRequest&, int rank);
+ [[nodiscard]] int world_size() const noexcept { return world_; }
+ [[nodiscard]] int card_count() const noexcept { return world_ / per_card_; }
+ [[nodiscard]] int card() const noexcept { return rank_ / per_card_; }
+ [[nodiscard]] int local_rank() const noexcept { return rank_ % per_card_; }
+ [[nodiscard]] int first_rank() const noexcept { return rank_ - local_rank(); }
+ [[nodiscard]] bool same_card(int peer) const noexcept { return peer >= first_rank() && peer < first_rank() + per_card_; }
+ [[nodiscard]] bool paired() const noexcept { return per_card_ > 1; }
+ [[nodiscard]] int worker_budget(int total) const noexcept { return total / world_ + (rank_ < total % world_); }
+ [[nodiscard]] TrainingTransport transport() const noexcept { return transport_; }
+ [[nodiscard]] bool local_exchange() const noexcept { return paired() && transport_ != TrainingTransport::NativeMultiRank; }
+ [[nodiscard]] std::optional<Communicator> communicator() const noexcept;
+
+private:
+ int rank_, world_, per_card_;
+ TrainingTransport transport_;
+};
 struct ValidateRequest;
 struct PredictRequest;
 struct TrainingBatchDistribution final {

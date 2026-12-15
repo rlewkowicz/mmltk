@@ -1,13 +1,17 @@
 #include "src/backend/ml/torch/tests/catch_support.h"
+#include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/frameworks/process/subprocess_utils.h"
 #include "distributed_launch.h"
 #include "src/test_support/cuda_test_utils.hpp"
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <future>
+#include <span>
 #include <string>
 #include <utility>
 #include <sys/wait.h>
@@ -33,18 +37,25 @@ std::array<int, 2> selected_devices(int count) {
  REQUIRE(devices[0] != devices[1]);
  return devices;
 }
-template <class Visit>
-void visit_distributed_results(Workers& children,Visit visit) {
+void visit_distributed_results(Workers& children, std::span<const int> devices, std::function_ref<void(std::size_t, WorkerResult&)> visit) {
+ CHECK(children.size() == devices.size());
  for (std::size_t rank = 0; rank < children.size(); ++rank) {
-  CAPTURE(rank);
-  process::CapturedChildProcessResult result;
+  const bool requested = rank < devices.size();
+  const int cuda_device = requested ? devices[rank] : -1;
+  CAPTURE(rank, cuda_device);
+  WorkerResult result;
   try {
    result = children[rank].get();
   } catch (const std::exception& error) {
    FAIL_CHECK(error.what());
    continue;
+  } catch (...) {
+   FAIL_CHECK("unknown distributed worker exception");
+   continue;
   }
-  visit(rank, result);
+  CAPTURE(result.pid, result.retired);
+  CHECK(result.pid > 0);
+  if (requested) visit(rank, result);
  }
 }
 }  // namespace mmltk::backend::models::rfdetr::testsupport
@@ -69,12 +80,12 @@ TEST_CASE("Two selected GPUs retain the global training objective and early NCCL
  SECTION("cancellation retains real in-flight coalesced broadcasts") { scenario = "cancel-broadcast"; }
  CAPTURE(scenario);
  auto children = start_distributed_workers(store, devices, scenario,false,mmltk::backend::models::rfdetr::TrainingTransport::Ordinary);
- visit_distributed_results(children, [&](std::size_t rank, process::CapturedChildProcessResult& result) {
+ visit_distributed_results(children, devices, [&](std::size_t rank, process::CapturedChildProcessResult& result) {
   INFO(result.output);
   CHECK_FALSE(result.setup_failure.has_value());
   if (scenario == "trajectory" || scenario.starts_with("family-")) {
    CHECK(WIFEXITED(result.status));
-   CHECK(WEXITSTATUS(result.status) == 0);
+   if (WIFEXITED(result.status)) CHECK(WEXITSTATUS(result.status) == 0);
   } else {
    if (rank == 0) {
     const auto expected = scenario.starts_with("cancel-") ? "injected " + scenario.substr(7) + " cancellation"
@@ -101,22 +112,24 @@ TEST_CASE("distributed scratch workers share admitted initialization and retire 
  const auto devices = selected_devices(count);
  const mmltk::testsupport::ScopedTempDir root("distributed-scratch");
  auto request = r::testsupport::encoder_training_request(root.path(), *evidence);
+ request.device_ids.assign(devices.begin(), devices.end());
  const auto store = root.path() / "rendezvous";
  const auto run = [&](bool success) {
   std::filesystem::remove(store);
-  {
-   std::ofstream file(store.string() + ".request.json");
-   file << r::encode_train_request_json(request);
-  }
-  auto children = start_distributed_workers(store, devices, "scratch-run");
+  auto children = start_distributed_workers(store, request, kScratchRun, std::array{0, 1});
   std::array<std::string, 2> output;
-  visit_distributed_results(children, [&](std::size_t rank, process::CapturedChildProcessResult& result) {
+  std::array<int, 2> pids{};
+  REQUIRE(children.size() == pids.size());
+  visit_distributed_results(children, devices, [&](std::size_t rank, WorkerResult& result) {
+   pids[rank] = result.pid;
    output[rank] = std::move(result.output);
    INFO(output[rank]);
    CHECK_FALSE(result.setup_failure);
    CHECK(WIFEXITED(result.status));
    if (WIFEXITED(result.status)) CHECK((WEXITSTATUS(result.status) == 0) == success);
+   if (success) CHECK(result.retired);
   });
+  CHECK(pids[0] != pids[1]);
   return output;
  };
  run(true);

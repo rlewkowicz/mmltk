@@ -1,5 +1,6 @@
 #include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
+#include "src/frameworks/reflection/reflection_metadata.h"
 #include <algorithm>
 #include "src/common/math/deterministic_sampling.h"
 #include <cmath>
@@ -53,8 +54,38 @@ std::span<const int> training_devices(const TrainRequest& request) noexcept {
  if (!request.device_ids.empty()) return request.device_ids;
  return {&request.device_id,1U};
 }
+TrainingWorkerRole::TrainingWorkerRole(const TrainRequest& request, int rank)
+ : rank_(rank), per_card_(request.worker_devices.empty() ? 1 : kWorkersPerCard) {
+ // Rank requests retain membership and any explicit worker order. Their
+ // physical device selection and NUMA overrides were cleared at launch.
+ const auto devices = training_devices(request);
+ if (devices.size() > kMaximumTrainingDevices || !frameworks::reflection::enum_contains(request.transport))
+  throw std::invalid_argument("invalid training device set or transport");
+ world_ = request.distributed_worker ? request.distributed_world_size : static_cast<int>(devices.size());
+ if (rank < 0 || rank >= world_ || world_ > static_cast<int>(kMaximumTrainingDevices) ||
+     (request.distributed_worker && (world_ < 2 || request.distributed_rank < 0 || request.distributed_rank >= world_)))
+  throw std::invalid_argument("inconsistent training worker coordinates");
+ if (!request.worker_plan.empty() && request.worker_plan.size() != static_cast<std::size_t>(world_))
+  throw std::invalid_argument("incomplete worker placement");
+ if (paired() && (world_ != kPublicationCards * kWorkersPerCard || request.worker_devices.size() != static_cast<std::size_t>(world_) ||
+                  (!request.distributed_worker && request.device_ids.size() != kPublicationCards)))
+  throw std::invalid_argument("the worker hierarchy requires two workers per selected GPU");
+ const auto cards = static_cast<std::size_t>(card_count());
+ if (!request.device_ids.empty() && request.device_ids.size() != cards) throw std::invalid_argument("inconsistent training device count");
+ transport_ = training_transport(request.transport, cards, paired());
+ if (transport_ != request.transport) {
+  if (!paired()) throw std::invalid_argument("transport is incompatible with the selected training placement");
+  if (request.distributed_worker) throw std::invalid_argument("unbound paired worker transport");
+ }
+}
+std::optional<TrainingWorkerRole::Communicator> TrainingWorkerRole::communicator() const noexcept {
+ if (world_ == 1) return {};
+ if (!local_exchange()) return Communicator{rank_, world_};
+ if (local_rank() != 0) return {};
+ return Communicator{card(), card_count()};
+}
 TrainingBatchDistribution derive_training_batch_distribution(const TrainRequest& request) {
- const auto ranks = request.distributed_worker ? static_cast<std::uint32_t>(request.distributed_world_size) : static_cast<std::uint32_t>(training_devices(request).size());
+ const auto ranks = static_cast<std::uint32_t>(TrainingWorkerRole(request, request.distributed_rank).world_size());
  return {ranks, training_rank_slice(request.batch_size, ranks - 1, ranks).count, training_rank_slice(request.batch_size, 0, ranks).count};
 }
 ExecutionFacts derive_execution_facts(const TrainRequest& request, const std::uint64_t revision) {

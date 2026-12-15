@@ -96,6 +96,8 @@ target_link_libraries(mmltk_backend_models_rfdetr_training
         mmltk::backend::data
         mmltk::backend::models::rfdetr::contract
         mmltk::backend::models::rfdetr::core
+        mmltk::common::fd
+        mmltk::common::system
     PRIVATE
         mmltk::backend::models::rfdetr::export
         mmltk::backend::ml::torch_archive_cbor
@@ -109,6 +111,7 @@ target_link_libraries(mmltk_backend_models_rfdetr_training
         mmltk::common::math
         mmltk::common::types
         mmltk::frameworks::gpu
+        mmltk::frameworks::reflection
         mmltk::frameworks::serialization
         CUDA::cudart
         nlohmann_json

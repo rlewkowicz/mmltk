@@ -2,6 +2,7 @@
 #include "src/backend/models/rfdetr/core/model_fwd.h"
 #include "src/backend/models/rfdetr/contract/precision.h"
 #include "src/backend/models/rfdetr/contract/execution_plan.h"
+#include "src/frameworks/reflection/reflected_field_policy.h"
 #include <chrono>
 #include <cstddef>
 #include <cstdint>

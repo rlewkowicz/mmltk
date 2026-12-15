@@ -24,7 +24,7 @@ struct CardTurn final {
 // communicator. The socket only carries recorded event epochs and metadata.
 class TrainingCardExchange final {
 public:
- TrainingCardExchange(int device,int rank,common::io::ScopedFd channel,std::chrono::milliseconds timeout,
+ TrainingCardExchange(int device,bool representative,common::io::ScopedFd channel,std::chrono::milliseconds timeout,
                       std::function_ref<void(std::exception_ptr)> report);
  ~TrainingCardExchange();
  TrainingCardExchange(const TrainingCardExchange&)=delete;

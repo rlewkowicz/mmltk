@@ -42,8 +42,8 @@ struct TrainingCardExchange::State final {
  std::uint64_t epoch{};
  std::array<cudaEvent_t,2> outgoing{},incoming{};
  void* scratch{};
- State(int selected,int rank,common::io::ScopedFd socket)
-  :device(selected),leader(rank%2==0),channel(std::move(socket)),stream(tc::getStreamFromPool(true,tc::checked_device_index(device))) {}
+ State(int selected,bool representative,common::io::ScopedFd socket)
+  :device(selected),leader(representative),channel(std::move(socket)),stream(tc::getStreamFromPool(true,tc::checked_device_index(device))) {}
  void send(const auto& value) {
   ssize_t count;
   do {count=::send(channel.get(),&value,sizeof(value),MSG_NOSIGNAL);} while(count<0 && errno==EINTR);
@@ -146,9 +146,9 @@ struct TrainingCardExchange::State final {
   closed=true;
  }
 };
-TrainingCardExchange::TrainingCardExchange(int device,int rank,common::io::ScopedFd channel,std::chrono::milliseconds timeout,
+TrainingCardExchange::TrainingCardExchange(int device,bool representative,common::io::ScopedFd channel,std::chrono::milliseconds timeout,
                                            std::function_ref<void(std::exception_ptr)> report)
- :state_(std::make_shared<State>(device,rank,std::move(channel))) {
+ :state_(std::make_shared<State>(device,representative,std::move(channel))) {
  try {state_->open(timeout);}
  catch (...) {
   report(std::current_exception());

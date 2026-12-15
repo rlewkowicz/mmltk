@@ -3,6 +3,8 @@
 #include "src/controller/services/training/train_process_client.h"
 #include "src/common/system/cpu_affinity.h"
 #include "src/backend/models/rfdetr/contract/training_artifacts.h"
+#include "src/backend/models/rfdetr/contract/execution_plan.h"
+#include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include <torch/csrc/distributed/c10d/Store.hpp>
@@ -18,10 +20,13 @@
 #include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include <chrono>
+#include <cmath>
+#include <filesystem>
 #include <semaphore>
 #include <csignal>
 #include <array>
 #include <string>
+#include <string_view>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
@@ -32,6 +37,22 @@ namespace {
 namespace gpu=mmltk::frameworks::gpu;
 namespace services=mmltk::controller::services;
 namespace r=mmltk::backend::models::rfdetr;
+void verify_supervision(const r::TrainRequest& request, const r::TrainRunResult& result) {
+ const int rank = request.distributed_rank;
+ if (request.distributed_world_size != 2 || request.workers != 2 || request.batch_size != 1 ||
+     r::training_rank_slice(request.batch_size, rank, request.distributed_world_size).count != (rank == 0 ? 1U : 0U))
+  throw std::runtime_error("supervision requires one global image and an empty second rank");
+ if (result.last_epoch != 0) throw std::runtime_error("supervision did not finish epoch zero");
+ if (rank != 0) {
+  if (!result.history.empty()) throw std::runtime_error("nonroot supervision rank returned history");
+  return;
+ }
+ const auto mode = request.lane_configuration.mode;
+ if (result.history.size() != (mode == r::TrainLaneMode::Independent ? 3U : 1U) || !std::isfinite(result.history.front().train_loss))
+  throw std::runtime_error("rank zero returned incorrect supervision history or nonfinite loss");
+ if (mode != r::TrainLaneMode::SharedGradients && result.checkpoint_path != std::filesystem::absolute(request.output_dir) / "session.json")
+  throw std::runtime_error("rank zero returned the wrong supervision session: " + result.checkpoint_path.string());
+}
 void exercise_launcher(const char* cli,std::string_view scenario,const r::TrainRequest& request) {
  using Outcome=services::TrainProcessExitOutcome;
  auto* owner=scenario=="standalone" ? nullptr : &gpu::DeviceDmaSession::Application();
@@ -141,7 +162,7 @@ void concurrent_draws(int device,int rank,const std::filesystem::path& rendezvou
 int main(int argc, char** argv) {
  using namespace mmltk::backend::models::rfdetr;
  DistributedContext group;
- int rank = -1;
+ int rank = -1, device = -1;
  try {
   using Session=mmltk::frameworks::gpu::DeviceDmaSession;
   if (argc==5 && std::string_view(argv[1])=="launcher-owner") {
@@ -188,18 +209,19 @@ int main(int argc, char** argv) {
   ++argv;
   const auto request=decode_train_request_json(argv[5]);
   rank=std::stoi(argv[2]);
-  const int device=std::stoi(argv[3]);
+  device=std::stoi(argv[3]);
   if (request.device_id!=device || request.distributed_rank!=rank || request.distributed_store_path!=argv[1]) throw std::runtime_error("wrong worker launch projection");
   mmltk::backend::ml::cuda::TorchCudaDeviceGuard guard(mmltk::backend::ml::cuda::checked_device_index(device));
-  if (std::string_view(argv[4])=="scratch-run") {
-   (void)run_training(request);
+  const std::string_view scenario=argv[4];
+  if (scenario == testsupport::kScratchRun || scenario == testsupport::kSupervisionRun) {
+   const auto result = run_training(request);
+   if (scenario == testsupport::kSupervisionRun) verify_supervision(request, result);
    return 0;
   }
   namespace system=mmltk::common::system;
   system::set_thread_affinity(system::resolve_cpu_affinity(request.cpu_affinity));
   group=make_distributed_context(request,std::chrono::seconds(45));
   agree_training_topology(group,device);
-  const std::string_view scenario=argv[4];
   if (scenario.starts_with("peer-")) {
    testsupport::exercise_peer_bandwidth(group,request,scenario);
    distributed_shutdown(group);
@@ -281,7 +303,7 @@ int main(int argc, char** argv) {
   distributed_shutdown(group);
   return 0;
  } catch (const std::exception& error) {
-  std::fprintf(stderr, "distributed training rank %d failed: %s\n", rank, error.what());
+  std::fprintf(stderr, "distributed training rank %d, CUDA device %d failed: %s\n", rank, device, error.what());
   distributed_abort(group);
   return 1;
  }

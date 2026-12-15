@@ -7,10 +7,12 @@
 #include <thread>
 #include <functional>
 #include <mutex>
+#include <set>
 #include <stop_token>
 #include <system_error>
 #include <cerrno>
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
+#include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include <unistd.h>
@@ -164,7 +166,7 @@ struct DistributedContext::Transport final {
  std::optional<std::chrono::milliseconds> timeout;
  std::unique_ptr<detail::TrainingCardExchange> local;
  std::vector<TrainingWorker> members;
- TrainingTransport selected{};
+ std::optional<TrainingWorkerRole> role;
  std::atomic<bool> aborted{false};
  std::atomic<bool> shutdown{false};
  std::mutex origin_mutex;
@@ -231,10 +233,7 @@ DistributedContext make_distributed_context(const TrainRequest& request,std::opt
  if (request.distributed_store_path.empty() || request.worker_plan.empty()) throw std::runtime_error("distributed training worker requires its materialized launch and store");
 #if defined(USE_C10D_NCCL)
  tc::TorchCudaDeviceGuard guard(tc::checked_device_index(device));
- const bool paired=!request.worker_devices.empty();
- if (paired && request.transport==TrainingTransport::Ordinary) throw std::invalid_argument("unbound paired worker transport");
  const bool native=request.transport==TrainingTransport::NativeMultiRank;
- const bool hierarchy=paired && !native;
  if (!gpu::DeviceDmaSession::Application().borrowed()) throw std::runtime_error("distributed worker requires an authenticated parent DMA session");
  const auto require_setting=[](const char* name,std::string_view expected) {
   const char* value=std::getenv(name);
@@ -254,20 +253,20 @@ DistributedContext make_distributed_context(const TrainRequest& request,std::opt
  auto& transport=*result.transport_;
  transport.timeout=deadline;
  transport.members=request.worker_plan;
- transport.selected=request.transport;
+ const auto& role = transport.role.emplace(request, rank);
  auto& owner=gpu::DeviceDmaSession::Application();
  transport.relay=owner.result_descriptor();
  transport.deadlines=std::make_unique<CommunicationDeadlines>(deadline,owner.parent_loss(),transport.relay,transport.reported);
  CommunicationDeadlines::Scope admission(transport.deadlines.get());
- // The full world rendezvous owns identities and first cause. Only the
- // ordered representatives enter the two-device NCCL group.
+ // The full world rendezvous owns identities and first cause. Local
+ // exchanges send only their ordered representatives into the NCCL group.
  try {
   transport.store=c10::make_intrusive<c10d::FileStore>(request.distributed_store_path.string(),world);
   transport.store->setTimeout(deadline);
-  if (!hierarchy || !(rank%2)) {
+  if (const auto communicator = role.communicator()) {
    auto options=c10::make_intrusive<c10d::ProcessGroupNCCL::Options>();
    options->timeout=deadline;
-   auto backend=c10::make_intrusive<c10d::ProcessGroupNCCL>(transport.store,hierarchy?rank/2:rank,hierarchy?2:world,std::move(options));
+   auto backend=c10::make_intrusive<c10d::ProcessGroupNCCL>(transport.store,communicator->rank,communicator->size,std::move(options));
    backend->setBoundDeviceId(tc::cuda_device(device));
    transport.backend=std::move(backend);
   }
@@ -618,10 +617,10 @@ void agree_training_topology(const DistributedContext& distributed, int device) 
  CommunicationDeadlines::Scope admitting(transport.deadlines.get());
  auto& session=gpu::DeviceDmaSession::Application();
  const auto& membership=transport.members;
- const bool paired=std::ranges::any_of(membership,[](const auto& worker){return worker.local_rank!=0;});
+ const auto& role = transport.role.value();
  const auto& local=membership.at(distributed.rank);
  auto* selected=session.Find(device);
- const bool strict=transport.selected!=TrainingTransport::Ordinary;
+ const bool strict=role.transport()!=TrainingTransport::Ordinary;
  if (!selected || (strict && selected->Recheck().state!=gpu::DmaState::CheckPending) || !selected->available() ||
      selected->capability().identity.gpu_uuid!=local.gpu_uuid || local.device_id!=device)
   throw std::runtime_error(strict?"distributed publication requires the verified GPU DMA exporter and live worker UUID":"ordinary training lost its selected CUDA UUID");
@@ -632,7 +631,7 @@ void agree_training_topology(const DistributedContext& distributed, int device) 
   if (!pool || !pool->available() || pool->capability().identity.gpu_uuid!=member.gpu_uuid)
    throw std::runtime_error("training peer physical GPU changed");
   const auto& backing=pool->backing();
-  return detail::WorkerAdmission{member,pid,backing.epoch,backing.inode,transport.selected};
+  return detail::WorkerAdmission{member,pid,backing.epoch,backing.inode,role.transport()};
  };
  const auto key=[](int rank){return "training/device/"+std::to_string(rank);};
  serial::wire::ByteBuffer encoded;
@@ -647,8 +646,8 @@ void agree_training_topology(const DistributedContext& distributed, int device) 
    throw std::runtime_error("inconsistent distributed training worker identity or backing");
  }
  if (!strict) return;
- if (paired && transport.selected!=TrainingTransport::NativeMultiRank)
-  transport.local=std::make_unique<detail::TrainingCardExchange>(device,distributed.rank,session.TakeLocalChannel(),*transport.timeout,
+ if (role.local_exchange())
+  transport.local=std::make_unique<detail::TrainingCardExchange>(device,role.communicator().has_value(),session.TakeLocalChannel(),*transport.timeout,
     [&distributed](std::exception_ptr cause) noexcept {distributed_abort(distributed,cause);});
  // First admission in these actual processes checks both stages, including
  // guard words, unaligned byte broadcasts, scratch reuse and the final ack.

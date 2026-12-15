@@ -268,12 +268,7 @@ public:
   controls.reserve(partitions.size());
   try {
    for (const auto& partition : partitions) {
-    auto worker = request;
-    worker.distributed_worker = true;
-    worker.distributed_rank = partition.rank;
-    worker.distributed_world_size = partition.world_size;
-    worker.distributed_store_path = store;
-    rfdetr::apply_training_partition(worker, partition);
+    const auto worker = rfdetr::training_rank_request(request, partition.rank, store);
     auto arguments = services::build_train_command_arguments(worker);
     auto worker_logging = logging_options;
     if (logging_config.enabled()) {

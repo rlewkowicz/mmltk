@@ -15,21 +15,25 @@
 #include <stop_token>
 #include "src/backend/data/loading/dataset_loader.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
+#include "src/frameworks/process/subprocess_utils.h"
 #include <optional>
 #include "src/backend/ml/torch/tests/catch_support.h"
 #include "src/backend/models/rfdetr/training/detail/training_artifact.h"
 #include "src/backend/models/rfdetr/training/detail/training_session_checkpoint.h"
 #include "src/backend/models/rfdetr/training/detail/model_merging.h"
+#include "distributed_launch.h"
 #include "training_gradient_fixture.h"
 #include "src/backend/models/rfdetr/training/detail/training_distributed.h"
 #include "src/backend/models/rfdetr/training/detail/training_metrics.h"
-#include <c10/cuda/CUDACachingAllocator.h>
+#include <sys/wait.h>
 #include <torch/csrc/distributed/c10d/Backend.hpp>
 #include "src/backend/models/rfdetr/augmentation/annotation_support.h"
 #include "src/backend/models/rfdetr/core/reflected_tensor_packet.h"
 #include "src/backend/models/rfdetr/core/tests/training_fixture.h"
 #include "src/backend/models/rfdetr/core/detail/training_mask_loss.h"
 #include "src/backend/models/rfdetr/contract/training_metrics.h"
+#include "src/backend/models/rfdetr/contract/execution_plan.h"
+#include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/frameworks/serialization/reflected_json.h"
 #include "src/frameworks/serialization/reflected_cbor.h"
@@ -1456,9 +1460,8 @@ void test_parallel_wave_drains_failures_and_cancellation() {
 }
 void test_all_supervision_routes_execute_fixture_backed_training(std::optional<bool> backend={}) {
  if (mmltk::testsupport::checked_cuda_device_count() == 0) { SKIP("CUDA device unavailable; GPU coverage remains unverified"); }
- const auto root = std::filesystem::temp_directory_path() / "mmltk_rfdetr_supervision_routes";
- std::error_code ignored;
- std::filesystem::remove_all(root, ignored);
+ const mmltk::testsupport::ScopedTempDir directory("mmltk_rfdetr_supervision_routes");
+ const auto& root = directory.path();
  mmltk::backend::data::testsupport::FixtureSpec fixture;
  fixture.root_dir = root.string();
  fixture.width = 64;
@@ -1632,25 +1635,31 @@ void test_all_supervision_routes_execute_fixture_backed_training(std::optional<b
   }
   REQUIRE(sample_count == 1);
  };
+ const auto supervision_request = [&](std::size_t route_index, int lanes) {
+  rfdetr::TrainRequest request;
+  request.source_transfer = transfer_choice;
+  request.train_compiled_path = std::filesystem::relative(compiled_path);
+  request.val_compiled_path = std::filesystem::path(".") / request.train_compiled_path;
+  request.weights_path = weights;
+  request.preset_name = config.preset_name;
+  request.val_batch_size = 12;
+  request.num_queries = static_cast<std::size_t>(config.num_queries);
+  request.epochs = 1;
+  request.workers = 4;
+  request.lanes = lanes;
+  request.compilation_mode = lanes > 1 ? rfdetr::CompilationMode::kSelective : rfdetr::CompilationMode::kNone;
+  request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
+  request.progress_bar = false;
+  if (route_index == 0 && lanes > 1) request.gpu_augmentation = rfdetr::test_support::isolated_augmentation_config(1.0F);
+  request.training_supervision = routes[route_index];
+  return request;
+ };
  for (std::size_t route_index = 0; route_index < routes.size(); ++route_index) {
   for (const int lanes : {1, 2}) {
    CAPTURE(route_index, lanes);
-   rfdetr::TrainRequest request;
-   request.source_transfer = transfer_choice;
-   request.train_compiled_path = std::filesystem::relative(compiled_path);
-   request.val_compiled_path = std::filesystem::path(".") / request.train_compiled_path;
-   request.weights_path = weights;
+   auto request = supervision_request(route_index, lanes);
    request.output_dir = root / ("route-" + std::to_string(route_index) + "-lanes-" + std::to_string(lanes));
-   request.preset_name = config.preset_name;
    request.batch_size = lanes == 1 ? 5 : 2;
-   request.val_batch_size = 12;
-   request.num_queries = static_cast<std::size_t>(config.num_queries);
-   request.epochs = 1;
-   request.workers = 4;
-   request.lanes = lanes;
-   request.compilation_mode = lanes == 2 ? rfdetr::CompilationMode::kSelective : rfdetr::CompilationMode::kNone;
-   request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
-   request.progress_bar = false;
    request.recipe.optimizer = route_index == 0 && lanes == 1 ? rfdetr::TrainOptimizerKind::Muon : rfdetr::TrainOptimizerKind::AdamW;
    request.use_ema = route_index == routes.size() - 1 && lanes == 2;
    if ((route_index == 0 && lanes == 1) || request.use_ema) request.test_compiled_path = request.val_compiled_path;
@@ -1661,8 +1670,6 @@ void test_all_supervision_routes_execute_fixture_backed_training(std::optional<b
     // after training with Match-Free, denoising, and EMA enabled.
     request.lane_configuration.final_policy = rfdetr::TrainFinalPolicy::Uniform;
    }
-   if (route_index == 0 && lanes == 2) { request.gpu_augmentation = rfdetr::test_support::isolated_augmentation_config(1.0F); }
-   request.training_supervision = routes[route_index];
    rfdetr::TrainRunResult result;
    REQUIRE_NOTHROW(result = rfdetr::run_training(request));
    if (backend && route_index==0 && lanes==1) {
@@ -1986,83 +1993,60 @@ void test_all_supervision_routes_execute_fixture_backed_training(std::optional<b
 #if defined(USE_C10D_NCCL)
  if (mmltk::testsupport::checked_cuda_device_count() >= 2) {
   for (std::size_t route_index = 0; route_index < routes.size(); ++route_index) {
-   // Production ranks start in fresh processes. This fixture reuses the process
-   // after completed training routes, whose idle Torch reservations otherwise
-   // starve NCCL's external communicator allocations before model admission.
-   c10::cuda::CUDACachingAllocator::emptyCache();
-   const auto& distributed_route = routes[route_index];
-   const auto distributed_output = root / ("distributed-route-" + std::to_string(route_index));
-   const auto store_path = distributed_output / "rendezvous";
-   std::filesystem::create_directories(distributed_output);
-   std::array<std::future<rfdetr::TrainRunResult>, 2> workers;
-   for (int ordinal = 0; ordinal < 2; ++ordinal) {
-    const int rank = route_index % 2 ? 1 - ordinal : ordinal;
-    workers[static_cast<std::size_t>(rank)] = std::async(std::launch::async, [&, rank] {
-     rfdetr::TrainRequest request;
-     request.source_transfer = transfer_choice;
-     request.train_compiled_path = std::filesystem::relative(compiled_path);
-     request.val_compiled_path = std::filesystem::path(".") / request.train_compiled_path;
-     request.weights_path = weights;
-     request.output_dir = distributed_output;
-     request.preset_name = config.preset_name;
-     request.batch_size = 1;
-     request.val_batch_size = 12;
-     request.num_queries = static_cast<std::size_t>(config.num_queries);
-     request.epochs = 1;
-     request.workers = 2;
-     request.lanes = 2;
-     request.compilation_mode = rfdetr::CompilationMode::kSelective;
-     request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
-     request.progress_bar = false;
-     request.training_supervision = distributed_route;
-     if (route_index < 2) {
-      request.lanes = 3;
-      request.lane_configuration.mode = route_index == 0 ? rfdetr::TrainLaneMode::Independent : rfdetr::TrainLaneMode::PeriodicAveraging;
-      request.lane_configuration.merge_cadence = rfdetr::TrainMergeCadence::Rounds;
-      request.lane_configuration.merge_rounds = 1;
-      request.lane_configuration.final_policy = rfdetr::TrainFinalPolicy::Off;
-      rfdetr::resize_training_models(request.lane_configuration, 3, request.recipe, request.seed);
-      request.lane_configuration.models[1].recipe.optimizer = rfdetr::TrainOptimizerKind::Muon;
-      request.lane_configuration.models[2].recipe.optimizer = rfdetr::TrainOptimizerKind::SGD;
-      if (route_index == 1) std::ranges::reverse(request.lane_configuration.models);
-     }
-     if (route_index == 0) { request.gpu_augmentation = rfdetr::test_support::isolated_augmentation_config(1.0F); }
-     request.distributed_worker = true;
-     request.distributed_rank = rank;
-     request.distributed_world_size = 2;
-     request.distributed_store_path = store_path;
-     // Rank order must not stand in for the selected CUDA device.
-     request.device_id = 1 - rank;
-     try {
-      return rfdetr::run_training(request);
-     } catch (const std::exception& error) {
-      std::fprintf(stderr, "distributed training fixture: rank %d, CUDA device %d failed: %s\n", rank, request.device_id, error.what());
-      throw;
-     }
-    });
+   CAPTURE(route_index, backend);
+   auto request = supervision_request(route_index, route_index < 2 ? 3 : 2);
+   request.output_dir = root / ("distributed-route-" + std::to_string(route_index));
+   std::filesystem::create_directories(request.output_dir);
+   request.device_ids = {1, 0};
+   request.batch_size = 1;  // Rank one has a neutral contribution to every global draw.
+   if (route_index < 2) {
+    request.lane_configuration.mode = route_index == 0 ? rfdetr::TrainLaneMode::Independent : rfdetr::TrainLaneMode::PeriodicAveraging;
+    request.lane_configuration.merge_cadence = rfdetr::TrainMergeCadence::Rounds;
+    request.lane_configuration.merge_rounds = 1;
+    request.lane_configuration.final_policy = rfdetr::TrainFinalPolicy::Off;
+    rfdetr::resize_training_models(request.lane_configuration, 3, request.recipe, request.seed);
+    request.lane_configuration.models[1].recipe.optimizer = rfdetr::TrainOptimizerKind::Muon;
+    request.lane_configuration.models[2].recipe.optimizer = rfdetr::TrainOptimizerKind::SGD;
+    if (route_index == 1) std::ranges::reverse(request.lane_configuration.models);
    }
-   for (std::size_t rank = 0; rank < workers.size(); ++rank) {
-    const auto result = workers[rank].get();
-    REQUIRE(result.last_epoch == 0);
-    if (rank == 0) {
-     REQUIRE(result.history.size() == (route_index == 0 ? 3 : 1));
-     REQUIRE(std::isfinite(result.history.front().train_loss));
-     if (route_index < 2) {
-      rfdetr::TrainingSessionAdmission distributed_state(result.checkpoint_path);
-      REQUIRE(distributed_state.model_count() == 3);
-      CHECK(distributed_state.manifest().models[0].model_id < distributed_state.manifest().models[1].model_id);
-      if (route_index == 1)
-       for (std::size_t i = 1; i < distributed_state.model_count(); ++i)
-        CHECK(rfdetr::native_state_fingerprint(distributed_state.model(i).entries()) == rfdetr::native_state_fingerprint(distributed_state.model(0).entries()));
-     }
+   const auto order = route_index % 2 ? std::array{1, 0} : std::array{0, 1};
+   auto workers = rfdetr::testsupport::start_distributed_workers(request.output_dir / "rendezvous", request, rfdetr::testsupport::kSupervisionRun, order);
+   std::array<int, 2> pids{};
+   rfdetr::testsupport::visit_distributed_results(workers, request.device_ids, [&](std::size_t rank, const rfdetr::testsupport::WorkerResult& result) {
+    const int exit_code = WIFEXITED(result.status) ? WEXITSTATUS(result.status) : -1;
+    if (!result.setup_failure && result.pid > 0 && result.pid != ::getpid() && exit_code == 0 && result.cause.empty() && result.retired) {
+     pids[rank] = result.pid;
+     return;
+    }
+    const int signal_number = WIFSIGNALED(result.status) ? WTERMSIG(result.status) : 0;
+    CAPTURE(result.status, exit_code, signal_number, result.cause);
+    INFO(result.output);
+    if (result.setup_failure) {
+     FAIL_CHECK("worker setup failed at " << mmltk::frameworks::process::child_setup_stage_label(result.setup_failure->stage) << ", errno " << result.setup_failure->error_number);
     } else {
-     REQUIRE(result.history.empty());
+     FAIL_CHECK("supervised training worker failed to complete and retire successfully");
+    }
+   });
+   REQUIRE(workers.size() == order.size());
+   REQUIRE((pids[0] > 0 && pids[1] > 0));
+   REQUIRE(pids[0] != pids[1]);
+   if (route_index < 2) {
+    // Rank zero checked its returned path before exit. Reopen the complete
+    // generation only once both authenticated borrowers have retired.
+    const rfdetr::TrainingSessionAdmission distributed_state(request.output_dir / "session.json");
+    REQUIRE(distributed_state.model_count() == 3);
+    const auto& models = distributed_state.manifest().models;
+    CHECK(models[0].model_id < models[1].model_id);
+    CHECK(models[1].model_id < models[2].model_id);
+    if (route_index == 1) {
+     const auto fingerprint = rfdetr::native_state_fingerprint(distributed_state.model(0).entries());
+     for (std::size_t i = 1; i < distributed_state.model_count(); ++i)
+      CHECK(rfdetr::native_state_fingerprint(distributed_state.model(i).entries()) == fingerprint);
     }
    }
   }
  }
 #endif
- std::filesystem::remove_all(root, ignored);
 }
 }  // namespace
 TEST_CASE("test_training_supervision_runtime_replication_is_one_shot", "[model][rfdetr][training][supervision][training_supervision]") { test_training_supervision_runtime_replication_is_one_shot(); }
