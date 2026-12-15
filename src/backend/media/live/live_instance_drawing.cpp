@@ -2,6 +2,8 @@
 #include "live_measurement.h"
 #include "live_analysis_measurement.h"
 #include "src/backend/imaging/raster/image_operations.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
+#include "src/frameworks/gpu/image/image_types.h"
 #include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/backend/imaging/raster/class_palette.h"
@@ -242,8 +244,8 @@ gpu::ImageSourceBinding LiveInstanceDrawing::RetainSource(const DeviceFrameLease
     window->copies[metric].add(sample.write_bytes,1);
    }};
  }
- const auto plane=result.clean();
- if (!result.valid() || plane.data!=frame->pixels || plane.descriptor.pitch_bytes!=frame->pitch_bytes)
+ gpu::ImagePlaneView plane{};
+ if (!result.valid(&plane) || plane.data!=frame->pixels || plane.descriptor.pitch_bytes!=frame->pitch_bytes)
   throw std::invalid_argument("Live source descriptor does not identify captured pixels");
  return result;
 }

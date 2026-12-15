@@ -12,10 +12,12 @@
 #include <span>
 #include <utility>
 #include "src/common/io/scoped_fd.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
 #include "src/frameworks/gpu/image/image_types.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
 namespace mmltk::frameworks::gpu {
 class DeviceContext;
+class DeviceDmaPool;
 class ImageStream;
 class ImageProductBuffer;
 class ImageProductRetirement;

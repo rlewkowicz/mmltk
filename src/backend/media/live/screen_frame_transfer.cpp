@@ -1,5 +1,7 @@
 #include "detail/screen_frame_transfer.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
 #include "src/backend/imaging/raster/image_operations.h"
 #include <cstdlib>
 #include <drm_fourcc.h>

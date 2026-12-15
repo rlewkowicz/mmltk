@@ -1,4 +1,5 @@
 #include "src/frameworks/gpu/image/image_product_pool.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
 #include <atomic>
 #include <mutex>
 #include <stdexcept>
@@ -177,6 +178,7 @@ void ImageProductPool::Candidate::BindSource(ImageSourceBinding source) {
  if (!slot_ || revision_ || source_.typed() || !source.valid()) throw std::invalid_argument("invalid retained image source reservation");
  source_=std::move(source);
 }
+void ImageProductPool::Candidate::ObserveRelease(ImageReadObserver observer) noexcept { source_.release_observer = std::move(observer); }
 void ImageProductPool::Candidate::RememberTransparentSemantic(ImagePlaneView plane) {
  if (!revision_ || !plane.valid() || plane.descriptor.kind != ImagePlaneKind::Semantic || !plane.allocation.identity || plane.allocation != allocations()[1])
   throw std::logic_error("transparent semantic plane does not belong to the completed candidate");

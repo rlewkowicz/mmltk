@@ -2,6 +2,7 @@
 #include "live_measurement.h"
 #include "src/backend/media/video/video_frame_convert.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include <algorithm>
 #include <mutex>
 #include <utility>

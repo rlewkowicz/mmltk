@@ -1,5 +1,9 @@
 #pragma once
 #include "analysis_frame.h"
+#include "live_device_types.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
+#include <cuda.h>
+#include <cuda_runtime_api.h>
 #include "src/backend/imaging/visual_geometry.h"
 #include "src/frameworks/gpu/cuda/cuda_high_water_allocation.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"

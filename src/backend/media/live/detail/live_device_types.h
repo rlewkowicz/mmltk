@@ -4,6 +4,8 @@
 #include "src/frameworks/gpu/cuda/cuda_device_scope.h"
 #include "src/frameworks/gpu/cuda/cuda_high_water_allocation.h"
 #include "src/frameworks/gpu/cuda/resource_owner_command_authority.h"
+#include "src/frameworks/gpu/image/image_geometry.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/backend/media/live/live_capture.h"
 #include <cuda.h>
 #include <cuda_runtime_api.h>

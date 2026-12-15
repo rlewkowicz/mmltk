@@ -1,9 +1,7 @@
 #pragma once
-#include <stop_token>
 #include <cuda.h>
-#include <cuda_runtime_api.h>
 #include <optional>
-#include <utility>
+#include "src/common/system/numa_topology.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
 #include <cstddef>
 #include <cstdint>
@@ -14,9 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <condition_variable>
-#include <stdexcept>
-#include "src/frameworks/gpu/image/image_geometry.h"
-#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
 #include "src/frameworks/gpu/image/image_failure.h"
 #include "src/frameworks/gpu/image/image_types.h"
 #include "src/frameworks/gpu/image/image_product_retirement.h"
@@ -131,62 +127,6 @@ private:
  std::shared_ptr<NotificationState> notification_;
  friend class ImageBuffer;
  friend class ImageProductBuffer;
-};
-// The preimage is an immutable, separately charged patch of a specific
-// source generation. Its pointer never serves as a DMA or graphics claim.
-struct ImagePreimage final {
- const std::shared_ptr<const void> storage;
- DeviceDmaPool* const pool;
- const DmaGrant original;
- const SourceImageView crop;
- const ImagePlaneView saved;
- ImagePreimage(const ImagePreimage&) = delete;
-private:
- friend class ImagePixelHistory;
- ImagePreimage(std::shared_ptr<const void> memory, DeviceDmaPool* owner, DmaGrant grant, SourceImageView view, ImagePlaneView plane)
-  : storage(std::move(memory)),pool(owner),original(grant),crop(view),saved(plane) {}
-};
-// Execution-owner storage. Reused only after settlement of the issuing stream.
-class ImageTransferTimer final {
-public:
- ImageTransferTimer()=default;
- ImageTransferTimer(const ImageTransferTimer&)=delete;
- ImageTransferTimer& operator=(const ImageTransferTimer&)=delete;
- ~ImageTransferTimer();
- void Begin(ImageTransferProbe,ImagePixelTransfer,std::uint64_t read,std::uint64_t write,std::uintptr_t stream,
-  std::uint32_t reserved_root=0,std::uint32_t secondary_resident=0) noexcept;
- void End(std::uintptr_t stream) noexcept;
- void Complete(bool settled) noexcept;
-private:
- ImageTransferProbe probe_{};
- ImageTransferSample sample_{};
- cudaEvent_t begin_{},end_{};
- bool started_{},timed_{};
-};
-class ImagePixelHistory final {
- struct State;
-public:
- enum class Snapshot : std::uint8_t { Unavailable, Pending, Ready, Failed };
- using Draw = std::function<void(ImagePlaneView,std::uintptr_t)>;
- using Observe = decltype(ImageSourceBinding::observe_transfer);
- explicit ImagePixelHistory(DeviceContext,std::size_t bytes,std::size_t patch_limit=kDmaSlotBytes);
- ~ImagePixelHistory() noexcept;
- ImagePixelHistory(const ImagePixelHistory&)=delete;
- ImagePixelHistory& operator=(const ImagePixelHistory&)=delete;
- // The rendering owner serializes edit and undo requests.
- // The mutable reader stays with that owner through Finish.
- [[nodiscard]] bool Begin(DmaImageRead&, ImageRegion damage, std::uintptr_t source_ready=0, Observe=nullptr,ImageTransferProbe={});
- [[nodiscard]] bool Finish(DmaImageRead&, const Draw&,std::stop_token cancel={});
- [[nodiscard]] bool Undo(DmaImageRead&);
- [[nodiscard]] Snapshot status() const noexcept;
- [[nodiscard]] bool rolled_back() const noexcept;
- [[nodiscard]] std::size_t resident_bytes() const noexcept;
- [[nodiscard]] std::size_t reserved_bytes() const noexcept;
- [[nodiscard]] std::size_t patch_bytes() const noexcept;
- [[nodiscard]] std::shared_ptr<const ImagePreimage> Original() const noexcept;
- [[nodiscard]] bool Reset() noexcept;
-private:
- std::unique_ptr<State> state_;
 };
 class BorrowedImageReadView final {
 public:

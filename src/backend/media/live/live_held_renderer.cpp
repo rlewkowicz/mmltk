@@ -1,4 +1,5 @@
 #include "live_held_renderer.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
 #include "live_skeleton_drawing.h"
 #include "detail/live_instance_drawing.h"
 #include "detail/live_decision_worker.h"

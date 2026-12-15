@@ -1,6 +1,12 @@
 #include "live_analysis_measurement.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
 #include "src/common/io/scoped_fd.h"
 #include <cstdio>
+#include <memory>
+#include <meta>
+#include <type_traits>
 #include <string>
 #include "src/common/system/time_utils.h"
 #include <cstdlib>
@@ -73,6 +79,46 @@ void AnalysisMeasurement::arrived(capture::SourceArrival arrival) noexcept {
 AnalysisMeasurement::Window* AnalysisMeasurement::source(capture::SourceArrival arrival) noexcept {
  auto* probe=LiveMeasurement::configured();
  return probe ? at(probe->at(arrival.ingress_ns?arrival.ingress_ns:arrival.monotonic_ns)) : nullptr;
+}
+frameworks::gpu::ImageReadObserver AnalysisMeasurement::read_observer(capture::SourceArrival arrival, std::uint64_t model, const frameworks::gpu::ImageSourceBinding& binding) noexcept {
+ if (!source(arrival)) return {};
+ Window::Release record{.arrival = arrival, .model = model};
+ if (binding.read) {
+  const auto& grant = binding.read->lease.grant();
+  record.source_epoch = grant.ticket.epoch;
+  record.source_generation = grant.ticket.generation;
+  record.slot = grant.ticket.slot;
+  record.useful = grant.request.key.useful_bytes;
+  record.padded = grant.request.padded_bytes;
+  record.initialized = grant.initialized_bytes;
+  record.source_aliases = binding.read.use_count();
+  record.independent = binding.read->lease.independently_charged();
+  record.callbacks = binding.pool()->available_callbacks();
+  record.pool_resident = binding.pool()->backing().resident_bytes;
+  record.offset = grant.offset + binding.view.offset;
+  record.span = binding.view.covered_bytes(grant.request.key.useful_bytes);
+ }
+ try {
+  // Keep only the scalar facts from capture, even across delayed release.
+  return std::make_shared<frameworks::gpu::ImageReadObserver::element_type>([record](frameworks::gpu::ImageReadReceipt receipt) noexcept {
+   if (auto* window = source(record.arrival)) window->observe_read(record, receipt, common::system::steady_clock_now_ns());
+  });
+ } catch (...) {
+  // Diagnostic storage loss leaves the product and all physical reads intact.
+  return {};
+ }
+}
+void AnalysisMeasurement::Window::observe_read(Release record, const frameworks::gpu::ImageReadReceipt& receipt, std::uint64_t stamp) noexcept {
+ template for (constexpr auto mapping : receipt_fields) {
+  constexpr auto field = mapping.first;
+  constexpr auto target = mapping.second;
+  using Value = typename[:std::meta::type_of(field):];
+  static_assert(std::is_arithmetic_v<Value> && std::is_same_v<Value, typename[:std::meta::type_of(target):]>, "incompatible mapped GPU read receipt field");
+  record.[:target:] = receipt.[:field:];
+ }
+ record.edited = receipt.sampled && receipt.edited;
+ record.settled = stamp;
+ (receipt.submission ? submissions : releases).add(record);
 }
 bool AnalysisMeasurement::Crop::record_ranking(const ml::runtime::AnalysisRankingWork& work) noexcept {
  return [this]<class Work>(const Work& ranking) {

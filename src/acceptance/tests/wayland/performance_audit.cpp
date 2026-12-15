@@ -1,5 +1,6 @@
 #include "performance_audit.h"
 #include "src/backend/media/live/live_analysis_measurement.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
 #include "src/backend/ml/runtime/analysis_ranking.h"
 #include "src/common/io/file_digest.h"
 #include "src/common/types/string_utils.h"

@@ -1,6 +1,8 @@
 #include "src/controller/subsystems/live/live_receiver_copy.h"
 #include <new>
 #include "src/backend/media/live/live_measurement.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
+#include "src/frameworks/gpu/image/image_types.h"
 #include <utility>
 namespace mmltk::controller::detail {
 namespace {
@@ -30,11 +32,12 @@ cudaError_t copy_live_receiver_frame(const mmltk::frameworks::gpu::ImagePlaneVie
  if (!clean.valid() || !semantic.valid() || clean.data == semantic.data || !lease || stream == 0U || !operations.valid()) return cudaErrorInvalidValue;
  const auto& source = lease.view();
  const bool retained=source.binding.typed();
- if (retained && (!source.binding.valid() || (source.binding.transparent && !source.semantic_transparent) || clean.descriptor!=source.binding.clean().descriptor || semantic.descriptor!=source.binding.semantic.descriptor || clean.data!=source.clean || semantic.data!=source.semantic || clean.descriptor.pitch_bytes!=source.clean_pitch_bytes ||
+ frameworks::gpu::ImagePlaneView bound{};
+ if (retained && (!source.binding.valid(&bound) || (source.binding.transparent && !source.semantic_transparent) || clean.descriptor!=bound.descriptor || semantic.descriptor!=source.binding.semantic.descriptor || clean.data!=source.clean || semantic.data!=source.semantic || clean.descriptor.pitch_bytes!=source.clean_pitch_bytes ||
       semantic.descriptor.pitch_bytes!=source.semantic_pitch_bytes || semantic.allocation.identity!=source.binding.semantic.allocation.identity ||
-      clean.allocation.identity!=source.binding.clean().allocation.identity || clean.data!=source.binding.clean().data || semantic.data!=source.binding.semantic.data)) return cudaErrorInvalidValue;
+      clean.allocation.identity!=bound.allocation.identity || clean.data!=bound.data || semantic.data!=source.binding.semantic.data)) return cudaErrorInvalidValue;
  if (clean.descriptor.kind != mmltk::frameworks::gpu::ImagePlaneKind::Clean || semantic.descriptor.kind != mmltk::frameworks::gpu::ImagePlaneKind::Semantic ||
-     clean.descriptor.format != (retained ? source.binding.clean().descriptor.format : frameworks::gpu::ImageFormat::Rgba8) || semantic.descriptor.format != mmltk::frameworks::gpu::ImageFormat::Rgba8 || source.width != clean.descriptor.width ||
+     clean.descriptor.format != (retained ? bound.descriptor.format : frameworks::gpu::ImageFormat::Rgba8) || semantic.descriptor.format != mmltk::frameworks::gpu::ImageFormat::Rgba8 || source.width != clean.descriptor.width ||
      source.height != clean.descriptor.height || source.width != semantic.descriptor.width || source.height != semantic.descriptor.height || source.ready_event != lease.frame_revision().ready_event ||
      source.clean_pitch_bytes < clean.descriptor.row_bytes() || source.semantic_pitch_bytes < semantic.descriptor.row_bytes() || !source.matches_analysis(lease.frame_revision().frame))
   return cudaErrorInvalidValue;

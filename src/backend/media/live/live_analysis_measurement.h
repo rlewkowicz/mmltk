@@ -1,6 +1,6 @@
 #pragma once
 #include "live_measurement.h"
-#include "src/frameworks/gpu/image/image_types.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
 #include "analysis_duration.h"
 #include "live_capture_geometry.h"
 #include "src/backend/imaging/visual_geometry.h"
@@ -8,6 +8,7 @@
 #include "src/backend/ml/runtime/analysis_ranking.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/common/io/file_digest.h"
+#include "mmltk/frameworks/reflection/materializer.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
 #include <algorithm>
 #include <array>
@@ -138,6 +139,32 @@ struct AnalysisMeasurement {
   };
   static_assert(sizeof(Presentation)==112 && offsetof(Presentation,model)==80);
   static_assert(sizeof(Release)==200 && offsetof(Release,pool_resident)==192 && offsetof(Release,model)==96 && offsetof(Release,sampled_epoch)==128);
+  // The version-6 mapping predates the GPU receipt. Only the submission flag
+  // selects an inventory instead of occupying a field in the mapped record.
+  static constexpr auto receipt_fields = frameworks::reflection::materialize<Release>([]<class, class Fields>() consteval {
+   using Receipt = frameworks::gpu::ImageReadReceipt;
+   static_assert(std::is_same_v<decltype(Receipt::submission), bool>);
+   static_assert(std::is_trivially_copyable_v<Release>);
+   constexpr auto target = [](std::meta::info field) consteval {
+    if (field == ^^Receipt::composition_ns) return ^^Release::composition;
+    if (field == ^^Receipt::device_incarnation) return ^^Release::device;
+    for (const auto member : Fields::members)
+     if (std::meta::identifier_of(member) == std::meta::identifier_of(field)) return member;
+    throw "unmapped GPU read receipt field";
+   };
+   constexpr auto fields = frameworks::gpu::kImageReadReceiptMembers;
+   std::array<std::pair<std::meta::info, std::meta::info>, fields.size() - 1> result{};
+   std::size_t count{};
+   for (const auto field : fields) {
+    if (field == ^^Receipt::submission) continue;
+    const auto member = target(field);
+    for (std::size_t i = 0; i < count; ++i)
+     if (result[i].second == member) throw "duplicate GPU read receipt destination";
+    result[count++] = {field, member};
+   }
+   if (count != result.size()) throw "incomplete GPU read receipt projection";
+   return result;
+  });
   Inventory<capture::SourceArrival> arrivals;
   Inventory<Ready> ready;
   Inventory<Provider> settled;
@@ -149,11 +176,13 @@ struct AnalysisMeasurement {
    frameworks::gpu::ImageTransferSample sample{};
   };
   Inventory<Operation,3*capacity> operations;
+  void observe_read(Release, const frameworks::gpu::ImageReadReceipt&, std::uint64_t stamp) noexcept;
   void observe(const Treatment& next, capture::SourceArrival arrival, std::uint64_t detector_end, std::uint64_t settled, bool complete) noexcept;
   void presented(Frame frame, std::uint64_t produced, std::uint64_t product, std::uint64_t stamp, bool estimated) noexcept;
  };
  std::array<Window, std::tuple_size_v<decltype(LiveMeasurement::windows)>> windows{};
  std::atomic<std::uint64_t> completed{};
+ [[nodiscard]] static frameworks::gpu::ImageReadObserver read_observer(capture::SourceArrival, std::uint64_t model, const frameworks::gpu::ImageSourceBinding&) noexcept;
  static void arrived(capture::SourceArrival) noexcept;
  [[nodiscard]] static Window* source(capture::SourceArrival) noexcept;
  [[nodiscard]] static AnalysisMeasurement* configured() noexcept;

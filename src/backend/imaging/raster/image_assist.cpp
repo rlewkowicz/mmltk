@@ -7,6 +7,8 @@
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
+#include "src/frameworks/gpu/image/image_types.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include "src/frameworks/gpu/image/image_failure.h"
 #include <cuda.h>
@@ -57,7 +59,8 @@ AssistImage AssistImage::FromCompletedClean(gpu::BorrowedImageProductReadView re
  const auto pitch = view.descriptor.pitch_bytes;
  const auto span=checked_add(checked_multiply(pitch,std::size_t(extent.height-1),overflow),view.descriptor.row_bytes(),overflow);
  const auto* source=clean.source();
- require(!retained || (source && source->valid() && source->clean().data==view.data && span<=source->view.bytes),"Completed assist crop exceeds its retained source");
+ gpu::ImagePlaneView bound{};
+ require(!retained || (source && source->valid(&bound) && bound.data==view.data && span<=source->view.bytes),"Completed assist crop exceeds its retained source");
  const auto bytes=retained ? span+2*view.descriptor.plane_bytes : checked_multiply(pitch,std::size_t(extent.height),overflow);
  return {
   reinterpret_cast<const std::uint8_t*>(view.data), pitch, bytes, extent, {0, 0, extent.width, extent.height}, view.descriptor.format, clean.device(), 0,

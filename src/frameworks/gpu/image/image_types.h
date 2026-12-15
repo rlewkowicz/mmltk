@@ -3,8 +3,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
-#include <memory>
-#include <functional>
 #include "src/frameworks/gpu/image/image_geometry.h"
 namespace mmltk::frameworks::gpu {
 struct ImageStreamSettlement final {
@@ -71,51 +69,6 @@ struct ImagePlaneView final {
  // changes even when an allocator reuses the same device address.
  ImageAllocation allocation{};
  [[nodiscard]] constexpr bool valid() const noexcept { return data != 0U && descriptor.valid(); }
-};
-struct DmaImageRead;
-struct ImagePreimage;
-class DeviceDmaPool;
-struct ImageReadReceipt final {
- std::uint64_t revision{},allocation{},output_bytes{};
- bool sampled{},edited{};
- std::uint64_t composition_ns{},device_incarnation{},transfer{};
- std::uint64_t sampled_epoch{},sampled_generation{},sampled_revision{},publication{};
- std::uint32_t sampled_slot{},sampled_offset{},sampled_span{};
- bool submission{};
-};
-enum class ImagePixelTransfer : std::uint8_t { Snapshot, Restore, InPlace, Output };
-// Observations carry only scalar correlation, never a physical lease. A
-// missing stream duration is distinct from a completed zero-byte operation.
-struct ImageTransferSample {
- std::uint64_t revision{},started{},completed{},gpu_ns{},read_bytes{},write_bytes{};
- ImagePixelTransfer operation{};
- std::uint32_t reserved_root{},secondary_resident{},events_created{};
-};
-struct ImageTransferProbe {
- std::uint64_t session{},ordinal{},origin_ns{},revision{};
- void (*record)(const ImageTransferProbe&,ImageTransferSample) noexcept{};
-};
-// Clean data remains in the physical pool. The optional drawing layer is
-// separately owned and may be finished by the exclusive receiver submission.
-struct ImageSourceBinding final {
- std::shared_ptr<const DmaImageRead> read;
- SourceImageView view{};
- std::shared_ptr<void> layer;
- ImagePlaneView semantic{};
- void (*convert)(ImagePlaneView,ImagePlaneView,std::uintptr_t){};
- void (*compose)(ImagePlaneView,ImagePlaneView,ImagePlaneView,std::uintptr_t){};
- bool transparent{};
- std::shared_ptr<const std::function<void(ImageReadReceipt)>> release_observer;
- std::shared_ptr<const ImagePreimage> preimage;
- SourceChannels requested_order=SourceChannels::Rgb;
- ImageTransferProbe probe{};
- void (*observe_transfer)(ImagePixelTransfer,std::size_t,std::uint32_t,std::uintptr_t,bool begin) noexcept{};
- [[nodiscard]] bool typed() const noexcept {return read || preimage;}
- [[nodiscard]] DeviceDmaPool* pool() const noexcept;
- [[nodiscard]] std::uint32_t extent_bytes() const noexcept;
- [[nodiscard]] ImagePlaneView clean() const noexcept;
- [[nodiscard]] bool sampleable() const noexcept;
- [[nodiscard]] bool valid() const noexcept;
 };
 enum class ImageCopyPath : std::uint8_t {
  SameDevice,

@@ -63,5 +63,5 @@ private:
  cudaError_t status_;
 };
 void ensure_cuda_ok(cudaError_t status, const char* context);
-void ensure_cuda_driver_ok(CUresult status, const char* operation);
+void ensure_cuda_driver_ok(CUresult status, const char* operation, const char* fallback = "CUDA driver failure");
 }  // namespace mmltk::frameworks::gpu

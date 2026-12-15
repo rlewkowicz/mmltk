@@ -27,6 +27,8 @@
 #include "src/controller/presentation/detail/workspace_surface_import_channel.h"
 #include "src/frameworks/gpu/image/external_graphics_timeline.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/frameworks/gpu/memory/device_dma_buffer.h"
@@ -156,11 +158,11 @@ native::detail::WorkspaceSourceView sampled_view(const gpu::ImageSourceBinding& 
  const auto& grant=sampled.read->lease.grant();
  const auto& view=sampled.view;
  const auto& shape=view.shape;
- if (!sampled.sampleable() || !grant.ticket.generation || grant.ticket.epoch!=allocation.source_epoch ||
-     !std::ranges::equal(sampled.pool()->backing().uuid,allocation.device_uuid) || sampled.pool()->backing().inode!=allocation.source_inode || grant.ticket.slot>=gpu::kDmaSlots ||
-     grant.offset || grant.request.padded_bytes!=gpu::kDmaSlotBytes || !view.fits(grant.request.key.useful_bytes))
+ gpu::ImageSourceBinding::SamplingRange range{};
+ if (!sampled.sampleable(&range) || !grant.ticket.generation || grant.ticket.epoch!=allocation.source_epoch ||
+     !std::ranges::equal(sampled.pool()->backing().uuid,allocation.device_uuid) || sampled.pool()->backing().inode!=allocation.source_inode || grant.ticket.slot>=gpu::kDmaSlots)
   throw std::runtime_error("direct presentation lost its checked physical source");
- return {grant.ticket.generation,grant.revision,grant.ticket.slot,view.offset,view.covered_bytes(grant.request.key.useful_bytes),shape.row_bytes,shape.plane_bytes,
+ return {grant.ticket.generation,grant.revision,grant.ticket.slot,view.offset,range.bytes,shape.row_bytes,shape.plane_bytes,
   shape.origin_x,shape.origin_y,static_cast<std::uint8_t>(shape.layout),static_cast<std::uint8_t>(shape.channels),static_cast<std::uint8_t>(shape.element),0,grant.request.view.offset,grant.request.view.offset+grant.initialized_bytes,grant.ticket.epoch};
 }
 struct Transfer final {

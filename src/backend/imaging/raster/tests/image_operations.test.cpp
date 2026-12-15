@@ -15,6 +15,7 @@
 #include "src/backend/imaging/raster/skeleton_projection.h"
 #include "src/backend/imaging/raster/training_sample_image.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
 #include "src/backend/imaging/raster/chw_image.h"
 import mmltk.backend.imaging.raster;
 namespace {

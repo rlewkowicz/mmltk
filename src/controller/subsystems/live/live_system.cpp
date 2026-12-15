@@ -34,6 +34,7 @@
 #include <spdlog/spdlog.h>
 #include "src/controller/presentation/visual_runtime_owner.h"
 #include "src/frameworks/gpu/image/image_failure.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
 #include <condition_variable>
 #include <thread>
@@ -298,46 +299,8 @@ bool LiveAlgorithm::Capture(frameworks::gpu::SystemImageRuntime& runtime, framew
  frameworks::gpu::ImagePlaneView transparent{};
  try {
   if (output.binding.typed()) candidate.BindSource(output.binding);
-  if (live::performance::AnalysisMeasurement::source(output.arrival)) {
-   live::performance::AnalysisMeasurement::Window::Release record{.arrival=output.arrival,.model=output.model_generation};
-   if (output.binding.read) {
-    const auto& grant=output.binding.read->lease.grant();
-    record.source_epoch=grant.ticket.epoch;
-    record.source_generation=grant.ticket.generation;
-    record.slot=grant.ticket.slot;
-    record.useful=grant.request.key.useful_bytes;
-    record.padded=grant.request.padded_bytes;
-    record.initialized=grant.initialized_bytes;
-    record.source_aliases=output.binding.read.use_count();
-    record.independent=output.binding.read->lease.independently_charged();
-    record.callbacks=output.binding.pool()->available_callbacks();
-    record.pool_resident=output.binding.pool()->backing().resident_bytes;
-    record.offset=grant.offset+output.binding.view.offset;
-    record.span=output.binding.view.covered_bytes(grant.request.key.useful_bytes);
-   }
-   candidate.ObserveRelease([record](frameworks::gpu::ImageReadReceipt receipt) noexcept {
-    if (auto* sample=live::performance::AnalysisMeasurement::source(record.arrival)) {
-     auto result=record;
-     result.revision=receipt.revision;
-     result.composition=receipt.composition_ns;
-     result.device=receipt.device_incarnation;
-     result.transfer=receipt.transfer;
-     result.sampled_epoch=receipt.sampled_epoch;
-     result.sampled_generation=receipt.sampled_generation;
-     result.sampled_revision=receipt.sampled_revision;
-     result.settled=common::system::steady_clock_now_ns();
-     result.allocation=receipt.allocation;
-     result.output_bytes=receipt.output_bytes;
-     result.sampled=receipt.sampled;
-     result.edited=receipt.sampled && receipt.edited;
-     result.publication=receipt.publication;
-     result.sampled_slot=receipt.sampled_slot;
-     result.sampled_offset=receipt.sampled_offset;
-     result.sampled_span=receipt.sampled_span;
-     (receipt.submission ? sample->submissions : sample->releases).add(result);
-    }
-   });
-  }
+  if (auto observer = live::performance::AnalysisMeasurement::read_observer(output.arrival, output.model_generation, output.binding))
+   candidate.ObserveRelease(std::move(observer));
   runtime.PublishRetained(candidate, output.extent.width, output.extent.height, [&](auto target, auto semantic, auto stream) {
    const bool already_transparent =
     previous.valid() && previous.allocation == semantic.allocation && previous.descriptor.width >= semantic.descriptor.width && previous.descriptor.height >= semantic.descriptor.height;

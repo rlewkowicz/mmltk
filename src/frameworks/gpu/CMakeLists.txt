@@ -24,8 +24,10 @@ mmltk_register_public_headers(mmltk_frameworks_gpu
         image/image_buffer.h
         image/image_failure.h
         image/image_geometry.h
+        image/image_pixel_history.h
         image/image_product_pool.h
         image/image_product_retirement.h
+        image/image_source_binding.h
         image/image_types.h
         image/image_workspace.h
         image/image_workspace_access.h
@@ -50,7 +52,10 @@ mmltk_register_ordinary_sources(
     cuda/terminal_cuda_retirement_owner.cpp
     image/external_graphics_timeline.cpp
     image/image_buffer.cpp
+    image/image_pixel_history.cpp
     image/image_product_pool.cpp
+    image/image_source_binding.cpp
+    image/image_transfer_timer.cpp
     image/image_workspace.cpp
     image/imported_image_buffer.cpp
     memory/detail/gdr_buffer_backend.cpp
@@ -66,6 +71,7 @@ mmltk_register_ordinary_sources(
 mmltk_register_private_headers(
     mmltk_frameworks_gpu
     cuda/opaque_cuda_memory.h
+    image/image_transfer_timer.h
     memory/detail/dma_receipt_watch.h
     memory/detail/gdr_buffer_backend.h
     memory/device_dma_buffer.h

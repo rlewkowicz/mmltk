@@ -5,6 +5,8 @@
 #include "src/frameworks/gpu/cuda/cuda_launch.cuh"
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/image/image_product_pool.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/frameworks/gpu/tests/device_execution_fixture.h"
 #include "src/test_support/async_test_utils.hpp"

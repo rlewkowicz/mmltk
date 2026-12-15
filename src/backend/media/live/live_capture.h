@@ -1,7 +1,7 @@
 #pragma once
 #include "src/backend/media/capture/video_device_link.h"
 #include "live_display_settings.h"
-#include "src/frameworks/gpu/image/image_types.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
 #include "src/backend/ml/runtime/analysis_catalog.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include "live_capture_geometry.h"

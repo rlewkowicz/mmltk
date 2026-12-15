@@ -13,6 +13,7 @@
 #include "src/controller/subsystems/annotation/detail/annotation_render_state.h"
 #include "src/controller/presentation/visual_runtime_owner.h"
 #include "src/frameworks/gpu/image/image_failure.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
 #include "src/frameworks/gpu/runtime/system_image_worker.h"
 #include <algorithm>
 #include <cmath>

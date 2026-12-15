@@ -1,5 +1,7 @@
 #pragma once
 #include "src/frameworks/gpu/memory/dma_capability.h"
+#include "src/frameworks/gpu/image/image_geometry.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/backend/media/live/live_capture.h"
 #include "src/backend/media/capture/capture_session.h"
 #include "src/backend/media/capture/screen_capture_session.h"

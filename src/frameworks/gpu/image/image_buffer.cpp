@@ -3,20 +3,22 @@
 #define CUDA_API_PER_THREAD_DEFAULT_STREAM
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
-#include "src/frameworks/gpu/cuda/cuda_context_scope.h"
+#include "src/frameworks/gpu/image/image_failure.h"
+#include "src/frameworks/gpu/image/image_pixel_history.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
 #include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
-#include "src/frameworks/gpu/memory/virtual_device_allocation.h"
+#include <cuda_runtime_api.h>
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include <algorithm>
 #include <atomic>
-#include <chrono>
+#include <stop_token>
 #include <limits>
 #include <mutex>
 #include <thread>
 #include <shared_mutex>
 #include <stdexcept>
-#include <string>
 #include <utility>
 #include <cstdio>
 #include <cstdlib>
@@ -74,16 +76,11 @@ void LogStaging(const DeviceContext& receiver, int source_device, std::size_t by
   source_device, receiver.device(), execution ? execution->placement.numa_node : -1, bytes);
  trace.Write(record, size, sizeof(record));
 }
-void CheckCuda(const char* operation, const CUresult result) {
- if (result == CUDA_SUCCESS) return;
- const char* detail = nullptr;
- static_cast<void>(cuGetErrorString(result, &detail));
- throw std::runtime_error(std::string{operation} + ": " + (detail == nullptr ? "unknown CUDA error" : detail));
-}
+constexpr char kUnknownCudaError[] = "unknown CUDA error";
 [[nodiscard]] std::exception_ptr CudaFailure(const char* operation, const CUresult result) noexcept {
  if (result == CUDA_SUCCESS) return {};
  try {
-  CheckCuda(operation, result);
+  ensure_cuda_driver_ok(result, operation, kUnknownCudaError);
  } catch (...) { return std::current_exception(); }
  return {};
 }
@@ -124,21 +121,21 @@ ImageCopyBackend::StreamSettlement RetainUnsettledRead(ImageStream& stream, Read
 class NativeImageCopyBackend final : public ImageCopyBackend {
 public:
  [[nodiscard]] CreatedContext CreateContext(const int device, const DeviceContextMode mode) override {
-  CheckCuda("initialize CUDA", cuInit(0U));
+  ensure_cuda_driver_ok(cuInit(0U), "initialize CUDA", kUnknownCudaError);
   CUdevice selected = 0;
-  CheckCuda("select CUDA device", cuDeviceGet(&selected, device));
+  ensure_cuda_driver_ok(cuDeviceGet(&selected, device), "select CUDA device", kUnknownCudaError);
   CUcontext context = nullptr;
   if (mode == DeviceContextMode::PrimaryInterop)
-   CheckCuda("retain CUDA primary context", cuDevicePrimaryCtxRetain(&context, selected));
+   ensure_cuda_driver_ok(cuDevicePrimaryCtxRetain(&context, selected), "retain CUDA primary context", kUnknownCudaError);
   else {
-   CheckCuda("create CUDA context", cuCtxCreate(&context, nullptr, CU_CTX_SCHED_AUTO, selected));
+   ensure_cuda_driver_ok(cuCtxCreate(&context, nullptr, CU_CTX_SCHED_AUTO, selected), "create CUDA context", kUnknownCudaError);
    try {
     // Creation pushes a stack entry, while every ordinary bind
     // replaces the top. Balance the push before leaving the new
     // owner current so later retirement cannot expose stale owners.
     CUcontext created = nullptr;
-    CheckCuda("detach new CUDA context", cuCtxPopCurrent(&created));
-    CheckCuda("bind new CUDA context", cuCtxSetCurrent(context));
+    ensure_cuda_driver_ok(cuCtxPopCurrent(&created), "detach new CUDA context", kUnknownCudaError);
+    ensure_cuda_driver_ok(cuCtxSetCurrent(context), "bind new CUDA context", kUnknownCudaError);
    } catch (...) {
     static_cast<void>(cuCtxDestroy(context));
     throw;
@@ -156,11 +153,11 @@ public:
   CUdevice selected = 0;
   if (cuDeviceGet(&selected, device) == CUDA_SUCCESS) static_cast<void>(cuDevicePrimaryCtxRelease(selected));
  }
- void BindContext(const std::uintptr_t context) override { CheckCuda("bind CUDA context", cuCtxSetCurrent(reinterpret_cast<CUcontext>(context))); }
+ void BindContext(const std::uintptr_t context) override { ensure_cuda_driver_ok(cuCtxSetCurrent(reinterpret_cast<CUcontext>(context)), "bind CUDA context", kUnknownCudaError); }
  [[nodiscard]] std::uintptr_t CreateStream(const std::uintptr_t context) override {
   BindContext(context);
   CUstream stream = nullptr;
-  CheckCuda("create CUDA stream", cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING));
+  ensure_cuda_driver_ok(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING), "create CUDA stream", kUnknownCudaError);
   return reinterpret_cast<std::uintptr_t>(stream);
  }
  void DestroyStream(const std::uintptr_t context, const std::uintptr_t stream) noexcept override {
@@ -173,7 +170,7 @@ public:
   BindContext(context);
   CUevent event = nullptr;
   // CLEANUP-IGNORE: CUDA events and streams have distinct driver types, flags, and destruction obligations.
-  CheckCuda("create CUDA event", cuEventCreate(&event, CU_EVENT_DISABLE_TIMING));
+  ensure_cuda_driver_ok(cuEventCreate(&event, CU_EVENT_DISABLE_TIMING), "create CUDA event", kUnknownCudaError);
   return reinterpret_cast<std::uintptr_t>(event);
  }
  void DestroyEvent(const std::uintptr_t context, const std::uintptr_t event) noexcept override {
@@ -186,7 +183,7 @@ public:
   BindContext(context);
   CUdeviceptr data = 0U;
   std::size_t pitch = 0U;
-  CheckCuda("allocate CUDA image plane", cuMemAllocPitch(&data, &pitch, static_cast<std::size_t>(width) * 4U, height, 16U));
+  ensure_cuda_driver_ok(cuMemAllocPitch(&data, &pitch, static_cast<std::size_t>(width) * 4U, height, 16U), "allocate CUDA image plane", kUnknownCudaError);
   return {
    .data = data,
    // CLEANUP-IGNORE: The real device allocator and the test backend separately construct the canonical plane descriptor for their own storage.
@@ -207,7 +204,7 @@ public:
  }
  void ClearPlane(const std::uintptr_t context, const std::uintptr_t stream, const ImagePlaneView& plane) override {
   BindContext(context);
-  CheckCuda("clear CUDA image plane", cuMemsetD2D8Async(plane.data, plane.descriptor.pitch_bytes, 0U, plane.descriptor.row_bytes(), plane.descriptor.height, reinterpret_cast<CUstream>(stream)));
+  ensure_cuda_driver_ok(cuMemsetD2D8Async(plane.data, plane.descriptor.pitch_bytes, 0U, plane.descriptor.row_bytes(), plane.descriptor.height, reinterpret_cast<CUstream>(stream)), "clear CUDA image plane", kUnknownCudaError);
  }
  [[nodiscard]] std::shared_ptr<void> AllocatePinned(const std::uintptr_t receiver_context, const mmltk::common::system::ExecutionPlacement* placement, const std::size_t bytes) override {
   if (!placement) throw std::invalid_argument("image staging requires receiver placement");
@@ -219,14 +216,14 @@ public:
   CUdevice receiver_device = 0;
   CUdevice source_device = 0;
   int accessible = 0;
-  CheckCuda("select receiver CUDA device", cuDeviceGet(&receiver_device, receiver));
-  CheckCuda("select source CUDA device", cuDeviceGet(&source_device, source));
-  CheckCuda("query CUDA peer access", cuDeviceCanAccessPeer(&accessible, receiver_device, source_device));
+  ensure_cuda_driver_ok(cuDeviceGet(&receiver_device, receiver), "select receiver CUDA device", kUnknownCudaError);
+  ensure_cuda_driver_ok(cuDeviceGet(&source_device, source), "select source CUDA device", kUnknownCudaError);
+  ensure_cuda_driver_ok(cuDeviceCanAccessPeer(&accessible, receiver_device, source_device), "query CUDA peer access", kUnknownCudaError);
   return accessible != 0;
  }
  void WaitEvent(const std::uintptr_t receiver_context, const std::uintptr_t receiver_stream, const std::uintptr_t source_event) override {
   BindContext(receiver_context);
-  CheckCuda("wait for source image", cuStreamWaitEvent(reinterpret_cast<CUstream>(receiver_stream), reinterpret_cast<CUevent>(source_event), 0U));
+  ensure_cuda_driver_ok(cuStreamWaitEvent(reinterpret_cast<CUstream>(receiver_stream), reinterpret_cast<CUevent>(source_event), 0U), "wait for source image", kUnknownCudaError);
  }
  void CopySameDevice(const std::uintptr_t context, const std::uintptr_t stream, const ImagePlaneView& destination, const std::uintptr_t source_context, const ImagePlaneView& source) override {
   CopyDevice(context, stream, destination, source_context, source, "copy same-device image");
@@ -246,7 +243,7 @@ public:
   copy.dstPitch = destination_pitch;
   copy.WidthInBytes = source.descriptor.row_bytes();
   copy.Height = source.descriptor.height;
-  CheckCuda("stage source image", cuMemcpy2D(&copy));
+  ensure_cuda_driver_ok(cuMemcpy2D(&copy), "stage source image", kUnknownCudaError);
  }
  void CopyHostToDevice(
   const std::uintptr_t receiver_context, const std::uintptr_t receiver_stream, const void* const source, const std::size_t source_pitch, const ImagePlaneView& destination) override {
@@ -260,20 +257,21 @@ public:
   copy.dstPitch = destination.descriptor.pitch_bytes;
   copy.WidthInBytes = destination.descriptor.row_bytes();
   copy.Height = destination.descriptor.height;
-  CheckCuda("copy staged image", cuMemcpy2DAsync(&copy, reinterpret_cast<CUstream>(receiver_stream)));
+  ensure_cuda_driver_ok(cuMemcpy2DAsync(&copy, reinterpret_cast<CUstream>(receiver_stream)), "copy staged image", kUnknownCudaError);
  }
  void RecordEvent(const std::uintptr_t context, const std::uintptr_t stream, const std::uintptr_t event) override {
   BindContext(context);
-  CheckCuda("record image completion", cuEventRecord(reinterpret_cast<CUevent>(event), reinterpret_cast<CUstream>(stream)));
+  ensure_cuda_driver_ok(cuEventRecord(reinterpret_cast<CUevent>(event), reinterpret_cast<CUstream>(stream)), "record image completion", kUnknownCudaError);
  }
  void SynchronizeEvent(const std::uintptr_t context, const std::uintptr_t event) override {
   BindContext(context);
-  CheckCuda("synchronize image event", cuEventSynchronize(reinterpret_cast<CUevent>(event)));
+  ensure_cuda_driver_ok(cuEventSynchronize(reinterpret_cast<CUevent>(event)), "synchronize image event", kUnknownCudaError);
  }
  void NotifyStream(std::uintptr_t context, std::uintptr_t stream, StreamNotification& notification) override {
   BindContext(context);
-  CheckCuda("enqueue image completion notification",
-   cuStreamAddCallback(reinterpret_cast<CUstream>(stream), [](CUstream, CUresult status, void* value) { static_cast<StreamNotification*>(value)->Notify(status); }, &notification, 0U));
+  ensure_cuda_driver_ok(
+   cuStreamAddCallback(reinterpret_cast<CUstream>(stream), [](CUstream, CUresult status, void* value) { static_cast<StreamNotification*>(value)->Notify(status); }, &notification, 0U),
+   "enqueue image completion notification", kUnknownCudaError);
  }
  StreamSettlement SettleStream(const std::uintptr_t context, const std::uintptr_t stream) noexcept override {
   const auto bound = cuCtxSetCurrent(reinterpret_cast<CUcontext>(context));
@@ -301,7 +299,7 @@ private:
   copy.WidthInBytes = source.descriptor.row_bytes();
   copy.Height = source.descriptor.height;
   copy.Depth = 1U;
-  CheckCuda(operation, cuMemcpy3DPeerAsync(&copy, reinterpret_cast<CUstream>(receiver_stream)));
+  ensure_cuda_driver_ok(cuMemcpy3DPeerAsync(&copy, reinterpret_cast<CUstream>(receiver_stream)), operation, kUnknownCudaError);
  }
 };
 }  // namespace
@@ -464,423 +462,6 @@ void ImageStream::RethrowAfterSettlement(std::exception_ptr submission) {
  const auto settled = Settle();
  if (!settled.completion_reached || settled.failure) ThrowExecutionFailure(settled, submission);
  std::rethrow_exception(submission);
-}
-namespace {
-std::uint64_t transfer_stamp() noexcept {
- return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-}
-ImageTransferTimer::~ImageTransferTimer() {
- if (begin_) static_cast<void>(cudaEventDestroy(begin_));
- if (end_) static_cast<void>(cudaEventDestroy(end_));
-}
-void ImageTransferTimer::Begin(ImageTransferProbe probe,ImagePixelTransfer kind,std::uint64_t read,std::uint64_t write,std::uintptr_t stream,
- std::uint32_t reserved_root,std::uint32_t secondary_resident) noexcept {
- if (!probe.record) return;
- if (probe_.record) Complete(false);
- probe_=probe;
- sample_={probe.revision,transfer_stamp(),0,0,read,write,kind,reserved_root,secondary_resident};
- const unsigned prior=unsigned(begin_!=nullptr)+unsigned(end_!=nullptr);
- timed_=false;
- started_=(begin_ || cudaEventCreate(&begin_)==cudaSuccess) && (end_ || cudaEventCreate(&end_)==cudaSuccess) &&
-  cudaEventRecord(begin_,reinterpret_cast<cudaStream_t>(stream))==cudaSuccess;
- sample_.events_created=unsigned(begin_!=nullptr)+unsigned(end_!=nullptr)-prior;
-}
-void ImageTransferTimer::End(std::uintptr_t stream) noexcept {
- if (probe_.record && started_) timed_=cudaEventRecord(end_,reinterpret_cast<cudaStream_t>(stream))==cudaSuccess;
-}
-void ImageTransferTimer::Complete(bool settled) noexcept {
- if (!probe_.record) return;
- if (settled) {
-  sample_.completed=transfer_stamp();
-  float ms{};
-  if (timed_ && cudaEventElapsedTime(&ms,begin_,end_)==cudaSuccess && ms>0)
-   sample_.gpu_ns=static_cast<std::uint64_t>(ms*1'000'000.0);
- }
- probe_.record(probe_,sample_);
- probe_={};
-}
-struct ImagePixelHistory::State {
- struct Storage final {
-  std::shared_ptr<VirtualDeviceAllocation> device=std::make_shared<VirtualDeviceAllocation>();
-  TerminalCudaRetirementOwner retirement{1};
-  TerminalCudaRetirementLease custody=ReserveTerminalCudaLease(retirement);
-  ~Storage() {
-   if (device && device->Release()!=CUDA_SUCCESS)
-    std::move(custody).Install(TerminalCudaCustody::Share(std::move(device)),cudaErrorUnknown);
-  }
- };
- struct Patch {
-  ImageRegion damage, coverage;
-  CUdeviceptr source{}, saved{};
-  std::size_t pitch{}, offset{};
-  [[nodiscard]] std::size_t row() const noexcept {return std::size_t(coverage.width)*3;}
- };
- explicit State(DeviceContext owner,std::size_t limit,std::size_t patches):context(std::move(owner)),budget(limit),patch_limit(patches){}
- DeviceContext context;
- const std::size_t budget,patch_limit;
- std::size_t granularity{};
- std::atomic_size_t secondary{};
- std::atomic<std::weak_ptr<const ImagePreimage>> retained_root;
- std::shared_ptr<Storage> storage;
- std::shared_ptr<DmaImageRead> clean;
- bool writing_clean{};
- std::optional<ImageStream> stream;
- TerminalCudaRetirementOwner retirement{1};
- TerminalCudaRetirementLease custody=ReserveTerminalCudaLease(retirement);
- std::shared_ptr<ImagePreimage> first;
- std::weak_ptr<const ImagePreimage> borrowed;
- std::array<Patch,64> patches{};
- std::size_t count{},used{};
- DmaTicket expected{};
- DmaImageRead* active{};
- Observe observe{};
- ImageTransferProbe probe{};
- ImageTransferTimer timer;
- void Settle() {
-  try {stream->Synchronize();}
-  catch (...) {timer.Complete(false);throw;}
-  timer.Complete(true);
- }
- Snapshot status=Snapshot::Unavailable;
- bool cancel=false;
- bool terminal=false;
- bool rolled_back=false;
-
- void Transfer(const Patch& patch,bool restore,ImageRegion region) {
-  const auto y=region.y-patch.coverage.y;
-  const auto x=(region.x-patch.coverage.x)*3U;
-  const auto device=patch.source+y*patch.pitch+x;
-  const auto backup=patch.saved+y*patch.row()+x;
-  const auto bytes=std::size_t(region.width)*3;
-  const auto kind=restore?ImagePixelTransfer::Restore:ImagePixelTransfer::Snapshot;
-  if (probe.record) timer.Begin(probe,kind,bytes*region.height,bytes*region.height,stream->native_handle(),
-    clean ? clean->lease.grant().request.padded_bytes : 0,static_cast<std::uint32_t>(secondary.load()));
-  if (observe) observe(kind,bytes,region.height,stream->native_handle(),true);
-  const auto result=cudaMemcpy2DAsync(reinterpret_cast<void*>(restore ? device : backup),restore ? patch.pitch : patch.row(),
-   reinterpret_cast<const void*>(restore ? backup : device),restore ? patch.row() : patch.pitch,bytes,region.height,
-   cudaMemcpyDeviceToDevice,reinterpret_cast<cudaStream_t>(stream->native_handle()));
-  ensure_cuda_ok(result,restore?"restore image patch":"snapshot image patch");
-  if (probe.record) timer.End(stream->native_handle());
-  if (observe) observe(kind,bytes,region.height,stream->native_handle(),false);
- }
- void RestoreClean(ImageRegion region) {
-  for (std::size_t i=count;i>0;--i) {
-   const auto& patch=patches[i-1];
-   const auto old=patch.coverage;
-   const auto x=std::max(old.x,region.x), y=std::max(old.y,region.y);
-   const auto right=std::min(old.x+old.width,region.x+region.width);
-   const auto bottom=std::min(old.y+old.height,region.y+region.height);
-   if (x<right && y<bottom) Transfer(patch,true,{x,y,right-x,bottom-y});
-  }
- }
- static constexpr DmaCompletion completed{.original=true,.visible=true,.valid_payload=true};
- void Poison() noexcept {
-  if (terminal) return;
-  terminal=true;
-  status=Snapshot::Failed;
-  if (active) {
-   active->lease.Quarantine();
-   active=nullptr;
-  }
-  if (clean && writing_clean) clean->lease.Quarantine();
-  if (storage) std::move(custody).Install(TerminalCudaCustody::Share(std::move(storage)),cudaErrorUnknown);
- }
- void Rollback(bool dirty) {
-  if (!active) return;
-  try {
-   if (stream) Settle();
-   if (dirty) {
-    Transfer(patches[count],true,patches[count].coverage);
-    Settle();
-   }
-   if (writing_clean) {
-    clean->lease.Complete({.original=true,.visible=true,.valid_payload=false});
-    clean.reset();
-    writing_clean=false;
-   }
-   if (!count) {first.reset();clean.reset();}
-   active->lease.RestoreEdit(completed);
-   active=nullptr;
-  } catch (...) { Poison(); throw; }
- }
- [[noreturn]] void Fail(bool dirty) {
-  auto cause=std::current_exception();
-  timer.Complete(false);
-  status=Snapshot::Failed;
-  const bool owned=active!=nullptr;
-  try { Rollback(dirty); }
-  catch (...) {throw ImageStreamExecutionFailure(combine_image_failures(cause,std::current_exception()));}
-  if (owned && !terminal && !is_image_execution_failure(cause) && !find_image_failure<CudaContextFailure>(cause)) {
-   rolled_back=true;
-   if (auto cuda=find_image_failure<CudaError>(cause)) {
-    try {std::rethrow_exception(cuda);} catch (const CudaError& error) {rolled_back=!error.shared_failure();}
-   }
-  }
-  std::rethrow_exception(cause);
- }
-};
-bool ImagePixelHistory::rolled_back() const noexcept {return state_->rolled_back;}
-ImagePixelHistory::ImagePixelHistory(DeviceContext owner,std::size_t bytes,std::size_t patch_limit) {
- if (!bytes || bytes>kDmaSlotBytes) throw std::invalid_argument("invalid image preimage budget");
- state_=std::make_unique<State>(std::move(owner),bytes,patch_limit);
-}
-ImagePixelHistory::~ImagePixelHistory() noexcept {
- if (state_->count && state_->first) state_->first->pool->Quarantine();
- if (state_->active) {
-  try { state_->Rollback(false); }
-  catch (...) { state_->Poison(); }
- }
-}
-bool ImagePixelHistory::Reset() noexcept {
- auto& s=*state_;
- if (s.terminal || s.active || s.count!=0 || !s.borrowed.expired() || s.first.use_count()>1) return false;
- s.first.reset();
- s.clean.reset();
- s.count=s.used=0;
- s.expected={};
- s.status=Snapshot::Unavailable;
- return true;
-}
-ImagePixelHistory::Snapshot ImagePixelHistory::status() const noexcept {return state_->status;}
-std::size_t ImagePixelHistory::reserved_bytes() const noexcept {
- const auto retained=state_->retained_root.load().lock();
- if (!retained) return 0;
- const auto& d=retained->saved.descriptor;
- return (d.pitch_bytes*d.height+4095U)&~std::size_t{4095U};
-}
-std::size_t ImagePixelHistory::patch_bytes() const noexcept {return state_->secondary.load();}
-std::size_t ImagePixelHistory::resident_bytes() const noexcept {return patch_bytes()+reserved_bytes();}
-std::shared_ptr<const ImagePreimage> ImagePixelHistory::Original() const noexcept {
- return state_->count ? state_->first : nullptr;
-}
-bool ImagePixelHistory::Begin(DmaImageRead& image,ImageRegion damage,std::uintptr_t source_ready,Observe observer,ImageTransferProbe probe) {
- auto& s=*state_;
- s.rolled_back=false;
- if (s.active || s.terminal || (!s.count && (!s.borrowed.expired() || s.first.use_count()>1))) return false;
- s.status=Snapshot::Unavailable;
- if (!image || !image.owner->current_context() || !s.context.SharesCudaContext(image.owner->context()) ||
-     s.count==s.patches.size() || !damage.valid()) return false;
- const auto grant=image.lease.grant();
- const auto& root=grant.request.view;
- const auto bytes=grant.request.key.useful_bytes;
- if ((s.count && grant.ticket!=s.expected) || root.shape.layout!=SourceLayout::Packed ||
-     (root.shape.channels!=SourceChannels::Bgr && root.shape.channels!=SourceChannels::Rgb) || root.shape.element!=SourceElement::U8 || !root.crop(damage,bytes)) return false;
- auto area=damage;
- if (s.count) {
-  const auto old=s.patches[s.count-1].damage;
-  const auto x=std::min(area.x,old.x),y=std::min(area.y,old.y);
-  area={x,y,std::max(area.x+area.width,old.x+old.width)-x,std::max(area.y+area.height,old.y+old.height)-y};
- }
- const auto crop=root.crop(area,bytes);
- const auto length=std::size_t(area.width)*area.height*3;
- const auto root_bytes=std::size_t(root.shape.width)*root.shape.height*3;
- const auto padded=(root_bytes+4095U)&~std::size_t{4095U};
- if (!crop || padded>s.budget) return false;
- const auto remaining=s.budget-padded;
- const auto capacity=std::min(remaining,s.patch_limit);
- if (s.count && (s.used<padded || s.used-padded>capacity || length>capacity-(s.used-padded))) return false;
- // The old root and all of its borrowers have retired before replacement.
- if (!s.count && s.storage && s.storage->device->resident_bytes()>remaining) {
-  CheckCuda("retire incompatible patch allocation",s.storage->device->Release());
-  s.storage.reset();
-  s.secondary=0;
- }
- if (!image.lease.TryEdit()) return false;
- s.active=&image;
- s.cancel=false;
- s.observe=observer;
- s.probe=probe;
- try {
-  if (!s.stream) s.stream.emplace(s.context);
-  if (s.count && s.secondary.load()<s.used-padded+length) {
-   // Existing secondary pixels cannot move during a patch chain.
-   if (s.used!=padded) {s.Rollback(false);return false;}
-   if (!s.granularity) {
-    CUmemAllocationProp properties{};
-    properties.type=CU_MEM_ALLOCATION_TYPE_PINNED;
-    properties.location={CU_MEM_LOCATION_TYPE_DEVICE,s.context.device()};
-    ensure_cuda_driver_ok(cuMemGetAllocationGranularity(&s.granularity,&properties,CU_MEM_ALLOC_GRANULARITY_MINIMUM),"query patch allocation granularity");
-   }
-   const auto available=s.granularity ? remaining/s.granularity*s.granularity : 0;
-   if (available<length) {s.Rollback(false);return false;}
-   if (s.storage) {
-    ensure_cuda_driver_ok(s.storage->device->Release(),"resize patch allocation");
-    s.storage.reset();
-    s.secondary=0;
-   }
-   auto storage=std::make_shared<State::Storage>();
-   const auto allocation=storage->device->Allocate(s.context.device(),std::min(available,capacity));
-   if (allocation==CUDA_ERROR_OUT_OF_MEMORY) {s.Rollback(false);return false;}
-   ensure_cuda_driver_ok(allocation,"reserve bounded image preimages");
-   const auto resident=storage->device->resident_bytes();
-   if (resident>remaining || resident<length) {s.Rollback(false);return false;}
-   s.storage=std::move(storage);
-   s.secondary=resident;
-  }
-  auto& patch=s.patches[s.count];
-  if (!s.count) {
-   s.first.reset();
-   const auto row=root.shape.width*3U;
-   const auto packed=row*root.shape.height;
-   auto request=grant.request;
-   request.producer=DmaProducer::Cuda;
-   request.producer_epoch=0;
-   request.cache=false;
-   request.view={root.shape,0,packed};
-   request.view.shape.row_bytes=row;
-   request.key.useful_bytes=packed;
-   request.alignment=4096;
-   request.padded_bytes=(packed+4095U)&~4095U;
-   {
-    s.clean.reset();
-    auto lease=image.owner->Reserve(request);
-    if (!lease) {s.Rollback(false); return false;}
-    s.clean=DmaImageRead::Retain<DmaImageRead>(image.owner,std::move(lease),0);
-   }
-   const auto backup=s.clean->lease.TrySubmitDeferred();
-   if (!backup) {
-    s.clean.reset();
-    s.Rollback(false);
-    return false;
-   }
-   s.writing_clean=true;
-   s.clean->address=backup->address;
-   const ImageRegion full{0,0,root.shape.width,root.shape.height};
-   patch={damage,full,image.address+root.offset,backup->address,root.shape.row_bytes,0};
-   const auto format=root.shape.channels==SourceChannels::Rgb ? ImageFormat::Rgb8 : ImageFormat::Bgr8;
-   s.first.reset(new ImagePreimage{s.clean,image.owner,grant,root,
-    {patch.saved,{ImagePlaneKind::Clean,format,full.width,full.height,row,0,packed},
-     {next_image_allocation_identity(),full.width,full.height,0}}});
-   s.retained_root.store(s.first);
-  } else patch={damage,area,image.address+crop->offset,s.storage->device->data()+s.used-padded,root.shape.row_bytes,s.used};
-  const auto access=image.lease.TrySubmitDeferred();
-  if (!access) {s.Rollback(false); return false;}
-  if (access->address!=image.address) throw std::invalid_argument("image edit does not match the exact source address");
-  if (source_ready) s.stream->AwaitEvent(source_ready);
-  s.Transfer(patch,false,patch.coverage);
-  s.status=Snapshot::Pending;
-  return true;
- } catch (...) { s.Fail(false); }
-}
-bool ImagePixelHistory::Finish(DmaImageRead& image,const Draw& draw,std::stop_token cancel) {
- auto& s=*state_;
- if (s.active!=&image || s.status!=Snapshot::Pending) throw std::logic_error("image edit has no pending snapshot");
- auto& patch=s.patches[s.count];
- bool dirty=false;
- try {
-  // A failed backup can never be followed by a destructive submission.
-  s.Settle();
-  if (s.writing_clean) {
-   s.clean->lease=s.clean->lease.PublishAndRead({.original=true,.visible=true,.valid_payload=true,.provenance=s.first->original.ticket});
-   s.writing_clean=false;
-  }
-  if (s.cancel || cancel.stop_requested()) {
-   s.Rollback(false);
-   s.status=s.count?Snapshot::Ready:Snapshot::Unavailable;
-   return false;
-  }
-  if (!draw) throw std::invalid_argument("missing image edit operation");
-  dirty=true;
-  s.RestoreClean(patch.coverage);
-  const auto draw_area=s.count ? patch.coverage : patch.damage;
-  const auto address=patch.source+(draw_area.y-patch.coverage.y)*patch.pitch+(draw_area.x-patch.coverage.x)*3U;
-  const ImagePlaneView target{address,{ImagePlaneKind::Clean,s.first->saved.descriptor.format,draw_area.width,draw_area.height,patch.pitch},
-   {image.lease.grant().ticket.generation,draw_area.width,draw_area.height,image.lease.grant().ticket.epoch}};
-  if (s.probe.record) {
-   const auto pixels=std::uint64_t{draw_area.width}*draw_area.height;
-   s.timer.Begin(s.probe,ImagePixelTransfer::InPlace,7*pixels,3*pixels,s.stream->native_handle(),
-    s.clean->lease.grant().request.padded_bytes,static_cast<std::uint32_t>(s.secondary.load()));
-  }
-  if (s.observe) s.observe(ImagePixelTransfer::InPlace,draw_area.width*3UL,draw_area.height,s.stream->native_handle(),true);
-  draw(target,s.stream->native_handle());
-  if (s.observe) s.observe(ImagePixelTransfer::InPlace,draw_area.width*3UL,draw_area.height,s.stream->native_handle(),false);
-  if (s.probe.record) s.timer.End(s.stream->native_handle());
-  s.Settle();
-  if (cancel.stop_requested()) {
-   s.Rollback(true);
-   s.status=s.count?Snapshot::Ready:Snapshot::Unavailable;
-   return false;
-  }
-  image.lease=image.lease.PublishAndRead({.original=true,.visible=true,.valid_payload=true,.presentation_only=true,.provenance=s.first->original.ticket,.clean=s.clean->lease.grant().ticket});
-  s.expected=image.lease.grant().ticket;
-  s.used+=s.count ? draw_area.width*3UL*draw_area.height : s.clean->lease.grant().request.padded_bytes;
-  ++s.count;
-  s.active=nullptr;
-  s.status=Snapshot::Ready;
-  return true;
- } catch (...) { s.Fail(dirty); }
-}
-bool ImagePixelHistory::Undo(DmaImageRead& image) {
- auto& s=*state_;
- if (s.active) {
-  if (s.active!=&image || s.status!=Snapshot::Pending) return false;
-  s.cancel=true;
-  return true;
- }
- if (!s.count || !image || !image.owner->current_context() || image.lease.grant().ticket!=s.expected ||
-    s.terminal || !image.lease.TryEdit()) return false;
- s.active=&image;
- try {
-  const auto& patch=s.patches[s.count-1];
-  // Restoration has no asynchronous handoff. The retained owner settles
-  // this stream before returning the ticket even when callbacks are full.
-  const auto access=image.lease.Submit();
-  if (access.address!=image.address) throw std::invalid_argument("undo source address changed");
-  s.Transfer(patch,true,patch.coverage);
-  s.Settle();
-  image.lease=image.lease.PublishAndRead({.original=true,.visible=true,.valid_payload=true,.presentation_only=s.count>1,.provenance=s.first->original.ticket,.clean=s.count>1 ? s.clean->lease.grant().ticket : DmaTicket{}});
-  s.expected=image.lease.grant().ticket;
-  s.used=patch.offset;
-  --s.count;
-  if (!s.count) {s.borrowed=s.first;s.first.reset();s.clean.reset();}
-  s.active=nullptr;
-  s.status=s.count?Snapshot::Ready:Snapshot::Unavailable;
-  return true;
- } catch (...) { s.Poison(); throw; }
-}
-DeviceDmaPool* ImageSourceBinding::pool() const noexcept {
- return read ? read->owner : preimage ? preimage->pool : nullptr;
-}
-std::uint32_t ImageSourceBinding::extent_bytes() const noexcept {
- return read ? read->lease.grant().request.key.useful_bytes : preimage ? preimage->original.request.key.useful_bytes : 0;
-}
-ImagePlaneView ImageSourceBinding::clean() const noexcept {
- if (preimage) {
-  const auto& old=preimage->crop;
-  if (!view.fits(extent_bytes())) return {};
-  if (read || !convert || !preimage->storage || !pool() || !preimage->saved.valid() ||
-      view.shape.origin_x<old.shape.origin_x || view.shape.origin_y<old.shape.origin_y) return {};
-  const ImageRegion relative{view.shape.origin_x-old.shape.origin_x,view.shape.origin_y-old.shape.origin_y,view.shape.width,view.shape.height};
-  if (old.crop(relative,extent_bytes())!=view) return {};
-  auto result=preimage->saved;
-  const auto delta=relative.y*result.descriptor.pitch_bytes+relative.x*3U;
-  result.data+=delta;
-  if (result.descriptor.available_bytes) result.descriptor.available_bytes-=delta;
-  result.descriptor.requested_order=requested_order;
-  result.descriptor.width=relative.width;
-  result.descriptor.height=relative.height;
-  return result;
- }
- if (!read || !*read || !convert) return {};
- const auto& grant=read->lease.grant();
- const auto& root=grant.request.view;
- const auto& shape=view.shape;
- if (shape.origin_x<root.shape.origin_x || shape.origin_y<root.shape.origin_y || shape.element!=SourceElement::U8 ||
-    (shape.layout!=SourceLayout::Packed && shape.layout!=SourceLayout::Planar)) return {};
- const auto expected=root.crop({shape.origin_x-root.shape.origin_x,shape.origin_y-root.shape.origin_y,shape.width,shape.height},grant.request.key.useful_bytes);
- if (!expected || *expected!=view) return {};
- const auto format=shape.layout==SourceLayout::Packed ? (shape.channels==SourceChannels::Bgr ? ImageFormat::Bgr8 : ImageFormat::Rgb8) :
-  (shape.channels==SourceChannels::Bgr ? ImageFormat::PlanarBgr : ImageFormat::PlanarRgb);
- return {read->address+view.offset,{ImagePlaneKind::Clean,format,shape.width,shape.height,shape.row_bytes,shape.plane_bytes,view.bytes,requested_order},
-  {grant.ticket.generation,shape.width,shape.height,grant.ticket.epoch}};
-}
-bool ImageSourceBinding::valid() const noexcept {
- const auto pixels=clean();
- if (!pixels.valid()) return false;
- if (!layer) return !semantic.data;
- return semantic.valid() && semantic.data!=pixels.data && semantic.descriptor.kind==ImagePlaneKind::Semantic &&
-  semantic.descriptor.width==pixels.descriptor.width && semantic.descriptor.height==pixels.descriptor.height;
 }
 struct ImageBuffer::State final {
  explicit State(DeviceContext selected) : context(std::move(selected)) {
@@ -1884,12 +1465,10 @@ void ImageProductBuffer::FinalizeWorkspace(ImageWorkspaceCoverage coverage,bool 
    auto& raw=*state_->planes_[0]->state_;
    auto& binding=raw.source;
    const auto& layout=state_->workspace_->layout();
-   if (binding.read==state_->private_read_ && !binding.transparent && binding.compose && binding.sampleable() &&
+   ImageSourceBinding::SamplingRange range{};
+   if (binding.read==state_->private_read_ && !binding.transparent && binding.compose && binding.sampleable(&range) &&
        binding.pool()->backing().uuid==layout.device_uuid && binding.view.shape.width<=layout.width && binding.view.shape.height<=layout.height) {
     state_->context_.Bind();
-    const auto& shape=binding.view.shape;
-    const auto& root=binding.read->lease.grant().request.view.shape;
-    const ImageRegion crop{shape.origin_x-root.origin_x,shape.origin_y-root.origin_y,shape.width,shape.height};
     if (!state_->edit_) {
      auto worker=std::make_shared<State::EditCompletion>(state_->context_,state_->retirement_);
      std::thread([worker]{worker->Run();}).detach();
@@ -1903,7 +1482,7 @@ void ImageProductBuffer::FinalizeWorkspace(ImageWorkspaceCoverage coverage,bool 
      work.failure={};
      bool started=false;
      try {
-      started=work.history.Begin(*state_->private_read_,crop,state_->completion_,binding.observe_transfer,binding.probe);
+      started=work.history.Begin(*state_->private_read_,range.crop,state_->completion_,binding.observe_transfer,binding.probe);
      } catch (...) {
       if (!work.history.rolled_back()) throw;
       state_->edit_refusal_=std::current_exception();

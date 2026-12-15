@@ -1,5 +1,10 @@
 #include "src/frameworks/gpu/tests/device_execution_fixture.h"
 #include "src/frameworks/gpu/image/image_product_pool.h"
+#include "src/frameworks/gpu/image/image_pixel_history.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
+#include "src/frameworks/gpu/image/image_types.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include "src/frameworks/gpu/tests/vulkan_workspace_fixture.h"
@@ -1531,10 +1536,6 @@ TEST_CASE("Workspace layout rejects overflow and inconsistent subresource bounds
 }
 TEST_CASE("Typed source display distinguishes shared clean reads, exclusive edits and final physical release", "[gpu][workspace][dma_edits][hardware]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA device unavailable");
- enum class Draw { Clean, Exclusive, Shared, Recovered, Refused };
- const auto draw=GENERATE(Draw::Clean,Draw::Exclusive,Draw::Shared,Draw::Recovered,Draw::Refused);
- static std::atomic_bool reject_in_place{};
- reject_in_place=draw==Draw::Recovered || draw==Draw::Refused;
  DeviceDmaSession session;
  auto* pool=session.Find(0);
  REQUIRE(pool);
@@ -1553,162 +1554,179 @@ TEST_CASE("Typed source display distinguishes shared clean reads, exclusive edit
   .key={.generation=17,.useful_bytes=128},
   .view={{SourceLayout::Packed,SourceChannels::Bgr,SourceElement::U8,8,4,32},0,128},
   .padded_bytes=kDmaSlotBytes,.producer=DmaProducer::Cuda,.producer_epoch=epoch};
+ const auto unexpected_conversion = [](ImagePlaneView, ImagePlaneView, std::uintptr_t) { FAIL("unexpected clean conversion"); };
  SECTION("Pitch padding requires initialized producer coverage") {
   auto padded=pool->Reserve(request);
   REQUIRE(padded);
   const auto submitted=padded.Submit();
   REQUIRE(cuMemsetD2D8(submitted.address,32,21,24,4)==CUDA_SUCCESS);
   REQUIRE(cuCtxSynchronize()==CUDA_SUCCESS);
-  ImageSourceBinding source{.read=std::make_shared<DmaImageRead>(pool,padded.PublishAndRead({.original=true,.visible=true,.valid_payload=true}),submitted.address),.view=request.view};
+  ImageSourceBinding source{
+   .read=std::make_shared<DmaImageRead>(pool,padded.PublishAndRead({.original=true,.visible=true,.valid_payload=true}),submitted.address),
+   .view=request.view,
+   .convert=unexpected_conversion};
   REQUIRE(source.valid());
   CHECK_FALSE(source.sampleable());
-  return;
  }
- auto writer=pool->Reserve(request);
- REQUIRE(writer);
- const auto access=writer.Submit();
- REQUIRE(cuMemsetD8(access.address,21,4096)==CUDA_SUCCESS);
- REQUIRE(cuCtxSynchronize()==CUDA_SUCCESS);
- auto reader=std::make_shared<DmaImageRead>(pool,writer.PublishAndRead({.original=true,.visible=true,.valid_payload=true,.initialized_bytes=128}),access.address);
- const auto ticket=reader->lease.grant().ticket;
- const auto crop=request.view.crop({2,1,4,3},request.key.useful_bytes);
- REQUIRE(crop);
- ImageStream stream(context);
- ImageProductPool products(context,ImageProductLayout::CleanAndSemantic,2);
- const auto blank=[&](std::uint64_t revision) {
-  auto next=products.Acquire();
-  products.PublishRetained(stream,next,4,3,revision,[&](auto pixels,auto layer,auto) {
-   stream.ClearPlane(pixels);
-   stream.ClearPlane(layer);
-  });
-  return products.Commit(std::move(next));
- };
- if (draw==Draw::Refused) {
-  auto initial=blank(97);
-  const auto clear=[](auto,auto,ImagePlaneView target,auto&,std::uintptr_t handle){
-   REQUIRE(cuMemsetD2D8Async(target.data,target.descriptor.pitch_bytes,0,target.descriptor.row_bytes(),target.descriptor.height,reinterpret_cast<CUstream>(handle))==CUDA_SUCCESS);
-  };
-  static_cast<void>(products.PrepareDisplay(stream,97,workspace,clear));
-  REQUIRE(products.SettleWorkspaces().completion_reached);
-  REQUIRE(products.PrepareDisplay(stream,97,workspace,clear));
-  REQUIRE(blank(98).revision()==98);
- }
- auto candidate=products.Acquire();
- candidate.BindSource({.read=reader,.view=*crop,
-  .convert=[](ImagePlaneView,ImagePlaneView,std::uintptr_t){FAIL("unexpected clean conversion");},
-  .compose=[](ImagePlaneView clean,ImagePlaneView,ImagePlaneView target,std::uintptr_t handle) {
-   if (clean.descriptor.format!=ImageFormat::Bgr8 || target.descriptor.format!=(clean.data==target.data?ImageFormat::Bgr8:ImageFormat::Rgba8))
-    throw std::runtime_error("wrong clean or edited color format");
-   if (cuMemsetD2D8Async(target.data,target.descriptor.pitch_bytes,83U,target.descriptor.row_bytes(),target.descriptor.height,reinterpret_cast<CUstream>(handle))!=CUDA_SUCCESS)
-    throw std::runtime_error("failed to submit workspace paint");
-   if (clean.data==target.data && reject_in_place.exchange(false)) throw std::length_error("reject submitted edit after paint");
-  }});
- std::uint64_t released{};
- candidate.ObserveRelease([&](ImageReadReceipt receipt){released=receipt.revision;});
- ImagePlaneView semantic;
- products.PublishRetained(stream,candidate,4,3,99,[&](ImagePlaneView clean,ImagePlaneView layer,std::uintptr_t handle) {
-  CHECK(clean.data==access.address+crop->offset);
-  semantic=layer;
-  REQUIRE(cuMemsetD2D8Async(layer.data,layer.descriptor.pitch_bytes,0,layer.descriptor.row_bytes(),layer.descriptor.height,reinterpret_cast<CUstream>(handle))==CUDA_SUCCESS);
- });
- if (draw==Draw::Clean) candidate.RememberTransparentSemantic(semantic);
- if (draw!=Draw::Shared) reader.reset();
- if (draw==Draw::Refused) {
-  products.FinalizeWorkspace(candidate,{});
-  const auto done=products.SettleWorkspaces();
-  REQUIRE(done.completion_reached);
-  REQUIRE_FALSE(done.failure);
-  REQUIRE_FALSE(reject_in_place.load());
-  REQUIRE(candidate.refusal());
-  CHECK_THROWS_AS(products.Commit(std::move(candidate)),std::length_error);
-  CHECK(products.SelectedFacts().revision==98);
-  candidate={};
-  REQUIRE(blank(100).revision()==100);
-  CHECK(products.SelectedFacts().revision==100);
-  return;
- }
- auto product=products.Commit(std::move(candidate));
- const auto legacy=[](auto,auto,auto,auto,auto){FAIL("unexpected legacy finalization");};
- if (!products.PrepareDisplay(stream,product.revision(),workspace,legacy)) {
-  const auto settled=products.SettleWorkspaces();
-  REQUIRE(settled.completion_reached);
-  REQUIRE_FALSE(settled.failure);
-  REQUIRE(products.PrepareDisplay(stream,product.revision(),workspace,legacy));
- }
- CHECK((products.StorageFootprint().preimage_reserved_bytes!=0)==(draw==Draw::Exclusive));
- context.Bind();
- auto first=[](CUdeviceptr address) {
-  std::uint8_t pixel{};
-  REQUIRE(cuMemcpyDtoH(&pixel,address,1)==CUDA_SUCCESS);
-  return pixel;
- };
- auto clean=product.Borrow();
- REQUIRE(clean.valid());
- REQUIRE(clean.plane(0).source());
- CHECK(first(clean.plane(0).plane().data)==21);
- CHECK(bool(clean.plane(0).source()->preimage)==(draw==Draw::Exclusive));
- if (draw==Draw::Exclusive) {
-  CHECK(clean.plane(0).source()->preimage->original.ticket==ticket);
-  CHECK_FALSE(pool->Acquire(ticket));
-  auto latest=pool->Latest();
-  REQUIRE(latest);
-  CHECK(latest.grant().provenance==ticket);
-  auto access_read=latest.Submit();
-  CHECK(first(access_read.address)==21);
-  CHECK(first(access_read.address+3*24+7*3)==21);
-  CHECK(first(access_read.address+24+6)==21);
-  latest.Complete({.original=true,.visible=true,.valid_payload=true});
- } else CHECK(pool->Acquire(ticket));
- auto sampled=workspace->SampledSource();
- if (draw==Draw::Shared || draw==Draw::Recovered) {
-  CHECK_FALSE(reject_in_place.load());
-  CHECK(products.SelectedFacts().revision==99);
-  CHECK_FALSE(sampled.typed());
-  CHECK(first(workspace->plane(4,3).data)==83);
-  CHECK(first(access.address+crop->offset)==21);
- } else {
-  REQUIRE(sampled.valid());
-  CHECK(sampled.clean().data==access.address+crop->offset);
-  CHECK(first(sampled.clean().data)==(draw==Draw::Exclusive ? 83 : 21));
-  if (draw==Draw::Exclusive) CHECK_FALSE(pool->Acquire(sampled.read->lease.grant().ticket));
- }
- WorkspaceAccessPeer peer(workspace);
- REQUIRE(peer.Acquire(peer.Access(),product.revision()));
- CHECK_FALSE(workspace->ReserveWrite());
- CHECK(released==0);
- if (draw==Draw::Exclusive) {
-  clean={};
-  auto next=products.Acquire();
-  products.PublishRetained(stream,next,4,3,100,[&](auto pixels,auto layer,auto) {
-   stream.ClearPlane(pixels);
-   stream.ClearPlane(layer);
-  });
-  auto replacement=products.Commit(std::move(next));
-  CHECK(replacement.revision()==100);
-  CHECK(first(access.address+crop->offset)==83);
- }
- peer.Release();
- CHECK(released==product.revision());
- if (draw==Draw::Exclusive) {
-  CHECK(first(access.address+crop->offset)==83);
-  auto independent=pool->AcquireDisplay(sampled.read->lease.grant().ticket);
-  REQUIRE(independent);
-  sampled={};
-  CHECK(products.SelectedFacts().revision==100);
-  CHECK(first(access.address+crop->offset)==83);
-  independent={};
-  for (;;) {
-   const auto progress=pool->progress();
-   auto current=pool->Latest();
-   if (current && current.grant().ticket.slot==ticket.slot) break;
-   current={};
-   REQUIRE(pool->WaitProgress(progress));
+ SECTION("Initialized source preserves each display and release treatment") {
+  enum class Draw { Clean, Exclusive, Shared, Recovered, Refused };
+  const auto draw=GENERATE(Draw::Clean,Draw::Exclusive,Draw::Shared,Draw::Recovered,Draw::Refused);
+  static std::atomic_bool reject_in_place{};
+  reject_in_place=draw==Draw::Recovered || draw==Draw::Refused;
+  auto writer=pool->Reserve(request);
+  REQUIRE(writer);
+  const auto access=writer.Submit();
+  REQUIRE(cuMemsetD8(access.address,21,4096)==CUDA_SUCCESS);
+  REQUIRE(cuCtxSynchronize()==CUDA_SUCCESS);
+  auto reader=std::make_shared<DmaImageRead>(pool,writer.PublishAndRead({.original=true,.visible=true,.valid_payload=true,.initialized_bytes=128}),access.address);
+  const auto ticket=reader->lease.grant().ticket;
+  const auto crop=request.view.crop({2,1,4,3},request.key.useful_bytes);
+  REQUIRE(crop);
+  {
+   const ImageSourceBinding source{.read=reader,.view=*crop,.convert=unexpected_conversion};
+   ImageSourceBinding::SamplingRange range{};
+   REQUIRE(source.sampleable(&range));
+   CHECK((range.crop==ImageRegion{2,1,4,3}));
+   CHECK(range.bytes==2*32+4*3);
   }
-  CHECK(first(access.address+crop->offset)==21);
-  auto restored=pool->Latest();
-  REQUIRE(restored);
-  CHECK(restored.grant().ticket.slot==ticket.slot);
-  CHECK(restored.grant().ticket.generation!=ticket.generation);
+  ImageStream stream(context);
+  ImageProductPool products(context,ImageProductLayout::CleanAndSemantic,2);
+  const auto blank=[&](std::uint64_t revision) {
+   auto next=products.Acquire();
+   products.PublishRetained(stream,next,4,3,revision,[&](auto pixels,auto layer,auto) {
+    stream.ClearPlane(pixels);
+    stream.ClearPlane(layer);
+   });
+   return products.Commit(std::move(next));
+  };
+  if (draw==Draw::Refused) {
+   auto initial=blank(97);
+   const auto clear=[](auto,auto,ImagePlaneView target,auto&,std::uintptr_t handle){
+    REQUIRE(cuMemsetD2D8Async(target.data,target.descriptor.pitch_bytes,0,target.descriptor.row_bytes(),target.descriptor.height,reinterpret_cast<CUstream>(handle))==CUDA_SUCCESS);
+   };
+   static_cast<void>(products.PrepareDisplay(stream,97,workspace,clear));
+   REQUIRE(products.SettleWorkspaces().completion_reached);
+   REQUIRE(products.PrepareDisplay(stream,97,workspace,clear));
+   REQUIRE(blank(98).revision()==98);
+  }
+  auto candidate=products.Acquire();
+  CHECK_THROWS_AS(candidate.BindSource({.read=reader,.view=*crop}), std::invalid_argument);
+  candidate.BindSource({.read=reader,.view=*crop,
+   .convert=unexpected_conversion,
+   .compose=[](ImagePlaneView clean,ImagePlaneView,ImagePlaneView target,std::uintptr_t handle) {
+    if (clean.descriptor.format!=ImageFormat::Bgr8 || target.descriptor.format!=(clean.data==target.data?ImageFormat::Bgr8:ImageFormat::Rgba8))
+     throw std::runtime_error("wrong clean or edited color format");
+    if (cuMemsetD2D8Async(target.data,target.descriptor.pitch_bytes,83U,target.descriptor.row_bytes(),target.descriptor.height,reinterpret_cast<CUstream>(handle))!=CUDA_SUCCESS)
+     throw std::runtime_error("failed to submit workspace paint");
+    if (clean.data==target.data && reject_in_place.exchange(false)) throw std::length_error("reject submitted edit after paint");
+   }});
+  std::uint64_t released{};
+  candidate.ObserveRelease(std::make_shared<ImageReadObserver::element_type>([&](ImageReadReceipt receipt){released=receipt.revision;}));
+  ImagePlaneView semantic;
+  products.PublishRetained(stream,candidate,4,3,99,[&](ImagePlaneView clean,ImagePlaneView layer,std::uintptr_t handle) {
+   CHECK(clean.data==access.address+crop->offset);
+   semantic=layer;
+   REQUIRE(cuMemsetD2D8Async(layer.data,layer.descriptor.pitch_bytes,0,layer.descriptor.row_bytes(),layer.descriptor.height,reinterpret_cast<CUstream>(handle))==CUDA_SUCCESS);
+  });
+  if (draw==Draw::Clean) candidate.RememberTransparentSemantic(semantic);
+  if (draw!=Draw::Shared) reader.reset();
+  if (draw==Draw::Refused) {
+   products.FinalizeWorkspace(candidate,{});
+   const auto done=products.SettleWorkspaces();
+   REQUIRE(done.completion_reached);
+   REQUIRE_FALSE(done.failure);
+   REQUIRE_FALSE(reject_in_place.load());
+   REQUIRE(candidate.refusal());
+   CHECK_THROWS_AS(products.Commit(std::move(candidate)),std::length_error);
+   CHECK(products.SelectedFacts().revision==98);
+   candidate={};
+   REQUIRE(blank(100).revision()==100);
+   CHECK(products.SelectedFacts().revision==100);
+   return;
+  }
+  auto product=products.Commit(std::move(candidate));
+  const auto legacy=[](auto,auto,auto,auto,auto){FAIL("unexpected legacy finalization");};
+  if (!products.PrepareDisplay(stream,product.revision(),workspace,legacy)) {
+   const auto settled=products.SettleWorkspaces();
+   REQUIRE(settled.completion_reached);
+   REQUIRE_FALSE(settled.failure);
+   REQUIRE(products.PrepareDisplay(stream,product.revision(),workspace,legacy));
+  }
+  CHECK((products.StorageFootprint().preimage_reserved_bytes!=0)==(draw==Draw::Exclusive));
+  context.Bind();
+  auto first=[](CUdeviceptr address) {
+   std::uint8_t pixel{};
+   REQUIRE(cuMemcpyDtoH(&pixel,address,1)==CUDA_SUCCESS);
+   return pixel;
+  };
+  auto clean=product.Borrow();
+  REQUIRE(clean.valid());
+  REQUIRE(clean.plane(0).source());
+  CHECK(first(clean.plane(0).plane().data)==21);
+  CHECK(bool(clean.plane(0).source()->preimage)==(draw==Draw::Exclusive));
+  if (draw==Draw::Exclusive) {
+   CHECK(clean.plane(0).source()->preimage->original.ticket==ticket);
+   CHECK_FALSE(pool->Acquire(ticket));
+   auto latest=pool->Latest();
+   REQUIRE(latest);
+   CHECK(latest.grant().provenance==ticket);
+   auto access_read=latest.Submit();
+   CHECK(first(access_read.address)==21);
+   CHECK(first(access_read.address+3*24+7*3)==21);
+   CHECK(first(access_read.address+24+6)==21);
+   latest.Complete({.original=true,.visible=true,.valid_payload=true});
+  } else CHECK(pool->Acquire(ticket));
+  auto sampled=workspace->SampledSource();
+  if (draw==Draw::Shared || draw==Draw::Recovered) {
+   CHECK_FALSE(reject_in_place.load());
+   CHECK(products.SelectedFacts().revision==99);
+   CHECK_FALSE(sampled.typed());
+   CHECK(first(workspace->plane(4,3).data)==83);
+   CHECK(first(access.address+crop->offset)==21);
+  } else {
+   REQUIRE(sampled.valid());
+   CHECK(sampled.clean().data==access.address+crop->offset);
+   CHECK(first(sampled.clean().data)==(draw==Draw::Exclusive ? 83 : 21));
+   if (draw==Draw::Exclusive) CHECK_FALSE(pool->Acquire(sampled.read->lease.grant().ticket));
+  }
+  WorkspaceAccessPeer peer(workspace);
+  REQUIRE(peer.Acquire(peer.Access(),product.revision()));
+  CHECK_FALSE(workspace->ReserveWrite());
+  CHECK(released==0);
+  if (draw==Draw::Exclusive) {
+   clean={};
+   auto next=products.Acquire();
+   products.PublishRetained(stream,next,4,3,100,[&](auto pixels,auto layer,auto) {
+    stream.ClearPlane(pixels);
+    stream.ClearPlane(layer);
+   });
+   auto replacement=products.Commit(std::move(next));
+   CHECK(replacement.revision()==100);
+   CHECK(first(access.address+crop->offset)==83);
+  }
+  peer.Release();
+  CHECK(released==product.revision());
+  if (draw==Draw::Exclusive) {
+   CHECK(first(access.address+crop->offset)==83);
+   auto independent=pool->AcquireDisplay(sampled.read->lease.grant().ticket);
+   REQUIRE(independent);
+   sampled={};
+   CHECK(products.SelectedFacts().revision==100);
+   CHECK(first(access.address+crop->offset)==83);
+   independent={};
+   for (;;) {
+    const auto progress=pool->progress();
+    auto current=pool->Latest();
+    if (current && current.grant().ticket.slot==ticket.slot) break;
+    current={};
+    REQUIRE(pool->WaitProgress(progress));
+   }
+   CHECK(first(access.address+crop->offset)==21);
+   auto restored=pool->Latest();
+   REQUIRE(restored);
+   CHECK(restored.grant().ticket.slot==ticket.slot);
+   CHECK(restored.grant().ticket.generation!=ticket.generation);
+  }
  }
 }
 TEST_CASE("Late workspace admission preserves raw storage then aliases the next clean publication", "[gpu][workspace][hardware]") {

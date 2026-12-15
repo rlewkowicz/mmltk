@@ -3,6 +3,7 @@
 #include "screen_audit.h"
 #include "performance_audit.h"
 #include "src/backend/media/live/live_analysis_measurement.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
 #include "src/backend/ml/runtime/analysis_terminal.h"
 #include "src/controller/contracts/visual_source.h"
 #include "src/controller/contracts/gui_settings.h"
@@ -449,13 +450,20 @@ TEST_CASE("Controlled products join exact operation windows and late physical re
   const backend::media::capture::SourceArrival a{7,i,100*i,100*i-1};
   w->arrivals.add(a);
   const auto stamp=100*i;
-  Window::Release receipt{.arrival=a,.revision=i,.settled=stamp+40,.allocation=i,.output_bytes=64,
-   .source_epoch=1,.source_generation=i,.span=48,.sampled=i!=2,.edited=i==3,.independent=i!=3 || fault!="no independent charge",
-   .composition=stamp+35,.device=1,.transfer=i,.sampled_epoch=1,.sampled_generation=i==3?9U:i,.sampled_revision=i==3?1U:0U,
-   .publication=i,.sampled_span=48,.useful=48,.padded=11059200,.initialized=48,.source_aliases=2,.pool_resident=110592000};
-  w->submissions.add(receipt);
-  receipt.settled=stamp+65;
-  w->releases.add(receipt);
+  const Window::Release capture{.arrival=a,.source_epoch=1,.source_generation=i,.span=48,.independent=i!=3 || fault!="no independent charge",
+   .useful=48,.padded=11059200,.initialized=48,.source_aliases=2,.pool_resident=110592000};
+  frameworks::gpu::ImageReadReceipt receipt{.revision=i,.allocation=i,.output_bytes=64,.sampled=i!=2,.edited=i!=1,
+   .composition_ns=stamp+35,.device_incarnation=1,.transfer=i,.sampled_epoch=1,.sampled_generation=i==3?9U:i,.sampled_revision=i==3?1U:0U,
+   .publication=i,.sampled_span=48,.submission=true};
+  w->observe_read(capture,receipt,stamp+40);
+  receipt.submission=false;
+  w->observe_read(capture,receipt,stamp+65);
+  CHECK(w->submissions.entries[i-1].settled==stamp+40);
+  const auto& released=w->releases.entries[i-1];
+  CHECK(released.settled==stamp+65);
+  CHECK(released.edited==(i==3));
+  CHECK(released.composition==stamp+35);
+  CHECK(released.device==1);
   w->physical.add({a,stamp+30,i,0,stamp+55,i,false,0,8,1,i==3 && fault=="other publication"?9U:i});
   if (i==2) w->operations.add({7,i,{i,stamp+5,stamp+25,12,112,64,Output}});
   if (i==3) {

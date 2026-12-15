@@ -1,6 +1,8 @@
 #include "src/backend/media/live/detail/screen_frame_transfer.h"
 #include "src/backend/media/live/detail/live_video_ingress.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
 #include "src/frameworks/gpu/memory/dma_capability.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/backend/media/live/tests/support/live_release_fault.h"

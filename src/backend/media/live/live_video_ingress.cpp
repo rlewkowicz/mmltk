@@ -5,6 +5,8 @@
 #include "src/common/math/checked_arithmetic.h"
 #include "src/frameworks/gpu/cuda/cuda_priority.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
 #include <cuda_runtime_api.h>
 #include <linux/videodev2.h>
 #include <atomic>

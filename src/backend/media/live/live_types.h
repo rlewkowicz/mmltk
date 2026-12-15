@@ -1,6 +1,8 @@
 #pragma once
 #include "src/backend/media/capture/capture_types.h"
 #include "src/backend/media/live/live_capture.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
+#include "src/frameworks/gpu/image/image_types.h"
 #include <cstddef>
 #include <cstdint>
 #include <condition_variable>
@@ -50,8 +52,8 @@ struct LiveOutputFrame final {
   if (!clean || !semantic || clean==semantic || !width || !height || !ready_event || semantic_pitch_bytes<std::size_t{width}*4U) return false;
   if (!binding.typed()) return !binding.layer && !binding.semantic.data && !binding.view.bytes && !binding.convert &&
     !binding.compose && clean_pitch_bytes>=std::size_t{width}*4U;
-  const auto plane=binding.clean();
-  return binding.valid() && binding.layer && binding.semantic.data==semantic && binding.semantic.descriptor.pitch_bytes==semantic_pitch_bytes &&
+  frameworks::gpu::ImagePlaneView plane{};
+  return binding.valid(&plane) && binding.layer && binding.semantic.data==semantic && binding.semantic.descriptor.pitch_bytes==semantic_pitch_bytes &&
    plane.data==clean && plane.allocation.identity && binding.semantic.allocation.identity &&
    plane.descriptor.kind==frameworks::gpu::ImagePlaneKind::Clean && plane.descriptor.pitch_bytes==clean_pitch_bytes &&
    plane.descriptor.width==width && plane.descriptor.height==height;

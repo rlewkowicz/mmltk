@@ -1,4 +1,6 @@
 #include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
+#include "src/frameworks/gpu/image/image_types.h"
 #include "detail/live_compositor_owner.h"
 #include <cuda.h>
 #include <cuda_runtime_api.h>
@@ -319,13 +321,14 @@ bool LiveCompositor::try_acquire(const PhysicalFrameRevision revision, LiveCompo
   return false;
  }
  gpu::ImageSourceBinding binding;
+ gpu::ImagePlaneView clean{};
  try {
   binding=LiveInstanceDrawing::RetainSource(slot.input().source());
   if (binding.read) {
    binding.layer=slot.layer.storage;
    binding.semantic={slot.overlay,{gpu::ImagePlaneKind::Semantic,gpu::ImageFormat::Rgba8,slot.metadata.region.width,slot.metadata.region.height,slot.overlay_pitch},
     {slot.layer.identity,width_,height_}};
-   if (!binding.valid()) throw std::invalid_argument("typed Live layer and source do not match");
+   if (!binding.valid(&clean)) throw std::invalid_argument("typed Live layer and source do not match");
    // The receiver may write skeletons under its exclusive candidate.
    // Never propagate the earlier transparency proof across that write.
   }
@@ -333,7 +336,6 @@ bool LiveCompositor::try_acquire(const PhysicalFrameRevision revision, LiveCompo
   relinquish();
   throw;
  }
- const auto clean=binding.clean();
  *output = LiveCompositeOutputLease::Create(callback_owner, on_complete, abandon,
   {.clean = binding.read ? clean.data : static_cast<std::uintptr_t>(slot.rgba),
    .clean_pitch_bytes = binding.read ? clean.descriptor.pitch_bytes : slot.rgba_pitch,

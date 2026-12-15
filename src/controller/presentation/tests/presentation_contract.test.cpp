@@ -18,6 +18,7 @@
 #include "src/controller/subsystems/explore/tests/support/explore_system_fixture.h"
 #include "src/controller/subsystems/upscale/upscale_system.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
 #include "src/frameworks/gpu/tests/fake_image_backend.h"
 #include "src/test_support/filesystem_test_utils.hpp"

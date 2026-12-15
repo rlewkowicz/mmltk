@@ -1,10 +1,12 @@
 #include "src/frameworks/gpu/image/image_workspace.h"
 #include "src/frameworks/gpu/image/image_workspace_access.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
+#include "src/frameworks/gpu/image/image_transfer_timer.h"
+#include "src/common/system/time_utils.h"
 #include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -305,8 +307,7 @@ struct ImageWorkspace::State final {
    width = pending_width;
    height = pending_height;
    content = pending_content;
-   if (sampled.release_observer)
-    composition_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+   if (sampled.release_observer) composition_ns = common::system::steady_clock_now_ns();
    content_valid = true;
    revision = content.revision;
    std::atomic_ref{access_signal->generation}.store(content.revision, std::memory_order_relaxed);
@@ -601,18 +602,6 @@ bool ImageWorkspace::TerminalReadComplete(std::uint64_t generation) const noexce
  const auto complete = std::atomic_ref{state_->access_signal->terminal_read_complete}.load(std::memory_order_acquire);
  return (complete & kWorkspaceAccessRevoked) != 0U && Acquired(generation) && complete == std::atomic_ref{state_->access_signal->access}.load(std::memory_order_acquire);
 }
-bool ImageSourceBinding::sampleable() const noexcept {
- if (!read || !valid()) return false;
- const auto& grant=read->lease.grant();
- const auto& root=grant.request.view;
- const auto bytes=view.covered_bytes(grant.request.key.useful_bytes);
- if (!bytes || !grant.initialized_bytes || grant.offset || grant.request.padded_bytes!=kDmaSlotBytes) return false;
- // Vulkan storage alignment is queried at import. Permit enough initialized
- // coverage for every supported alignment, then choose the smallest there.
- const auto start=view.offset&~255U;
- const auto end=(std::uint64_t{view.offset}+bytes+3U)&~3ULL;
- return start>=root.offset && end<=std::uint64_t{root.offset}+grant.initialized_bytes && end<=grant.request.padded_bytes;
-}
 ImageSourceBinding ImageWorkspace::SampledSource() const {
  std::scoped_lock lock(state_->access);
  if (!state_->content_valid) throw std::logic_error("image workspace has no completed physical product");
@@ -649,7 +638,7 @@ ImageReadReceipt ImageWorkspace::ReadReceipt(std::uint64_t transfer,std::uint64_
 }
 void ImageWorkspace::ObserveSubmission(std::uint64_t generation,std::uint64_t transfer,std::uint64_t publication) noexcept {
  try {
-  std::shared_ptr<const std::function<void(ImageReadReceipt)>> observer;
+  ImageReadObserver observer;
   ImageReadReceipt receipt{};
   {
    std::scoped_lock lock(state_->access);
@@ -663,7 +652,7 @@ void ImageWorkspace::ObserveSubmission(std::uint64_t generation,std::uint64_t tr
 }
 void ImageWorkspace::CompleteRead(std::uint64_t generation,std::uint64_t transfer,std::uint64_t publication) {
  ImageSourceBinding released;
- std::shared_ptr<const std::function<void(ImageReadReceipt)>> observer;
+ ImageReadObserver observer;
  ImageReadReceipt receipt{};
  {
   std::scoped_lock lock(state_->access);

@@ -10,6 +10,9 @@
 #include <stop_token>
 #include <vector>
 #include "src/frameworks/gpu/image/image_buffer.h"
+#include "src/frameworks/gpu/image/image_source_binding.h"
+#include "src/frameworks/gpu/image/image_types.h"
+#include "src/frameworks/gpu/image/image_workspace.h"
 namespace mmltk::frameworks::gpu {
 class ImageProductPool final {
  struct Admission;
@@ -94,9 +97,7 @@ public:
   [[nodiscard]] bool pending() const;
   [[nodiscard]] std::exception_ptr refusal() const noexcept;
   void BindSource(ImageSourceBinding);
-  void ObserveRelease(std::function<void(ImageReadReceipt)> observe) {
-   source_.release_observer=std::make_shared<const std::function<void(ImageReadReceipt)>>(std::move(observe));
-  }
+  void ObserveRelease(ImageReadObserver) noexcept;
   [[nodiscard]] ImageWorkspaceObservation ObserveWorkspace() const;
 
  private:
