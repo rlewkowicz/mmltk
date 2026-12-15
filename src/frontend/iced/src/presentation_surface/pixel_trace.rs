@@ -1,4 +1,4 @@
-use super::{SampleRead, Surface};
+use super::{SampleRead, Surface, metadata, renderer::{LinearBinding,SOURCE_PIXEL}};
 use iced::wgpu;
 use std::sync::{Arc, Mutex};
 
@@ -23,6 +23,7 @@ pub(super) struct PixelTrace {
 struct Request {
     surface: Surface,
     read: Arc<SampleRead>,
+    linear: Option<LinearBinding>,
 }
 
 struct Requests<T> {
@@ -81,6 +82,7 @@ struct Probe {
     buffer: wgpu::Buffer,
     requests: Mutex<Requests<Request>>,
     pipeline: wgpu::ComputePipeline,
+    view: wgpu::TextureView,
     bindings: wgpu::BindGroup,
     parameters: wgpu::Buffer,
     pixels: wgpu::Buffer,
@@ -99,7 +101,7 @@ impl PixelTrace {
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mmltk sample pixel evidence"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(PROBE)),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned([SOURCE_PIXEL,PROBE].concat())),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("mmltk sample pixel evidence"),
@@ -131,6 +133,7 @@ impl PixelTrace {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
+        let empty=buffer("mmltk empty probe geometry",32,wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE);
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("mmltk probe sample"),
             layout: &pipeline.get_bind_group_layout(0),
@@ -147,6 +150,8 @@ impl PixelTrace {
                     binding: 2,
                     resource: pixels.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry { binding:3,resource:empty.as_entire_binding() },
+                wgpu::BindGroupEntry { binding:4,resource:empty.as_entire_binding() },
             ],
         });
         let state = Arc::new(Probe {
@@ -154,6 +159,7 @@ impl PixelTrace {
             device: device.clone(),
             queue: queue.clone(),
             pipeline,
+            view,
             bindings,
             parameters,
             pixels,
@@ -175,7 +181,9 @@ impl PixelTrace {
         if frame.content_width == 0 || frame.content_height == 0 {
             return;
         }
-        let request = Request { surface, read };
+        let linear=metadata::linear_binding(frame,|sampling|
+            LinearBinding::new(&self.state.device,&self.state.queue,frame,sampling,&mut None));
+        let request = Request { surface, read, linear };
         let request = self
             .state
             .requests
@@ -299,13 +307,24 @@ impl Probe {
             parameters[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
         }
         self.queue.write_buffer(&self.parameters, 0, &parameters);
+        let typed=request.linear.as_ref().map(|binding|self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label:Some("mmltk occupied linear sample probe"),
+            layout:&self.pipeline.get_bind_group_layout(0),
+            entries:&[
+                wgpu::BindGroupEntry { binding:0,resource:wgpu::BindingResource::TextureView(&self.view) },
+                wgpu::BindGroupEntry { binding:1,resource:self.parameters.as_entire_binding() },
+                wgpu::BindGroupEntry { binding:2,resource:self.pixels.as_entire_binding() },
+                wgpu::BindGroupEntry { binding:3,resource:binding.pixels.as_entire_binding() },
+                wgpu::BindGroupEntry { binding:4,resource:binding.parameters.as_entire_binding() },
+            ],
+        }));
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("mmltk sample read evidence"),
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bindings, &[]);
+            pass.set_bind_group(0, typed.as_ref().unwrap_or(&self.bindings), &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
         // The external image remains a shader resource, including on hidden
@@ -342,9 +361,9 @@ impl Probe {
                         let rgba = word(0);
                         #[cfg(target_arch = "wasm32")]
                         super::emit_surface_trace(&format!(
-                            "{{\"event\":\"iced.surface.pixel\",{}, {},\"sample_index\":{index},\"sample_x\":{x},\"sample_y\":{y},\"sample_rgba\":{rgba},\"probe_stamp\":{},\"probe_width\":{},\"probe_height\":{},\"probe_layer\":{},\"texture_width\":{},\"texture_height\":{},\"texture_layers\":{},\"probe_request_word\":{}}}",
+                            "{{\"event\":\"iced.surface.pixel\",{}, {},\"sample_index\":{index},\"sample_x\":{x},\"sample_y\":{y},\"sample_rgba\":{rgba},\"typed_source\":{},\"probe_stamp\":{},\"probe_width\":{},\"probe_height\":{},\"probe_layer\":{},\"texture_width\":{},\"texture_height\":{},\"texture_layers\":{},\"probe_request_word\":{}}}",
                             super::surface_trace_fields(surface, surface),
-                            Self::bound_fields(bound), word(1), word(2), word(3), word(4),
+                            Self::bound_fields(bound), word(9)!=0, word(1), word(2), word(3), word(4),
                             word(5), word(6), word(7), word(8),
                         ));
                         #[cfg(not(target_arch = "wasm32"))]
@@ -410,7 +429,12 @@ fn coordinate(index: u32, size: u32) -> u32 {
 @compute @workgroup_size(25)
 fn probe(@builtin(local_invocation_index) index: u32) {
     let xy = vec2<i32>(i32(coordinate(index % 5u, parameters.x)), i32(coordinate(index / 5u, parameters.y)));
-    pixels[index * 64u] = pack4x8unorm(textureLoad(sample, xy, i32(parameters.z), 0));
+    if sampling.bytes!=0u {
+        pixels[index*64u]=pack4x8unorm(vec4<f32>(source_pixel(u32(xy.x),u32(xy.y)),1.0));
+    } else {
+        pixels[index * 64u] = pack4x8unorm(textureLoad(sample, xy, i32(parameters.z), 0));
+    }
+    pixels[index*64u+9u]=sampling.bytes;
     // Existing per-sample padding carries effect-only execution evidence.
     let dimensions = textureDimensions(sample, 0);
     pixels[index * 64u + 1u] = 0x4d4d4c54u;

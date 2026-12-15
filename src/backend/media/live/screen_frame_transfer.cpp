@@ -1,4 +1,8 @@
 #include "detail/screen_frame_transfer.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
+#include "src/backend/imaging/raster/image_operations.h"
+#include <cstdlib>
+#include <drm_fourcc.h>
 #include "detail/live_device_types.h"
 #include "detail/live_physical_retirement.h"
 #include "src/common/system/time_utils.h"
@@ -92,6 +96,7 @@ void main() {
 })";
 constexpr char fragment[] = R"(#version 330 core
 uniform sampler2D source;
+uniform bool rgbOrder;
 uniform ivec2 origin, dx, dy, region, extent;
 out vec4 pixel;
 void main() {
@@ -106,6 +111,7 @@ void main() {
   int nextX = (x + 1) * region.x / extent.x;
   second = nextX == sourceX ? first : texelFetch(source, rowOrigin + dx * nextX, 0).bgr;
  }
+ if (rgbOrder) { first=first.bgr; second=second.bgr; }
  int channel = byteOffset % 3;
  if (channel == 0) pixel = vec4(first, second.x);
  else if (channel == 1) pixel = vec4(first.yz, second.xy);
@@ -185,7 +191,12 @@ public:
  explicit ScreenCopyContext(std::shared_ptr<LiveCudaReleaseStatus> release) : release_(std::move(release)) {
   if (!release_) throw std::invalid_argument("screen execution requires a release authority");
  }
- void initialize(int device) {
+ void initialize(int device,bool primary) {
+  if (primary) {
+   frameworks::gpu::ensure_cuda_driver_ok(cuCtxGetCurrent(context_.get()),"select shared desktop pool context");
+   borrowed_=true;
+   return;
+  }
   frameworks::gpu::CudaContextScope current({this, [](void* owner) noexcept { static_cast<ScreenCopyContext*>(owner)->unproved_ = true; }});
   current.Run([&] {
    frameworks::gpu::ensure_cuda_driver_ok(cuCtxCreate(context_.get(), nullptr, CU_CTX_SCHED_AUTO, device), "create screen execution context");
@@ -196,7 +207,7 @@ public:
   });
  }
  ~ScreenCopyContext() {
-  const auto failure = unproved_ ? cudaErrorUnknown : context_ && *context_ ? static_cast<cudaError_t>(cuCtxDestroy(*context_)) : cudaSuccess;
+  const auto failure = unproved_ ? cudaErrorUnknown : !borrowed_ && context_ && *context_ ? static_cast<cudaError_t>(cuCtxDestroy(*context_)) : cudaSuccess;
   if (failure != cudaSuccess) {
    release_->record(failure);
    std::move(custody_).Install(frameworks::gpu::TerminalCudaCustody::Share(std::move(context_)), failure);
@@ -212,6 +223,7 @@ private:
  frameworks::gpu::TerminalCudaRetirementOwner retirement_{1};
  frameworks::gpu::TerminalCudaRetirementLease custody_ = frameworks::gpu::ReserveTerminalCudaLease(retirement_);
  std::shared_ptr<CUcontext> context_ = std::make_shared<CUcontext>();
+ bool borrowed_{};
  std::atomic_bool unproved_{};
 };
 class ScreenAllocation final {
@@ -244,11 +256,11 @@ public:
    std::move(custody_).Install(frameworks::gpu::TerminalCudaCustody::Share(std::move(handles_)), failure);
   }
  }
- void initialize(int device, imaging::VisualExtent extent, std::size_t pitch) {
+ void initialize(int device, imaging::VisualExtent extent, std::size_t pitch,bool direct) {
   auto& h = *handles_;
   frameworks::gpu::ensure_cuda_ok(frameworks::gpu::cuda_stream_create_with_highest_priority(&h.stream, cudaStreamNonBlocking), "create screen slot stream");
   frameworks::gpu::ensure_cuda_ok(cudaEventCreateWithFlags(&h.ready, cudaEventDisableTiming), "create screen slot event");
-  frameworks::gpu::ensure_cuda_ok(static_cast<cudaError_t>(h.pixels.Allocate(device, pitch * extent.height)), "allocate screen slot virtual memory");
+  if (!direct) frameworks::gpu::ensure_cuda_ok(static_cast<cudaError_t>(h.pixels.Allocate(device, pitch * extent.height)), "allocate screen slot virtual memory");
   view.emplace(reinterpret_cast<std::uint8_t*>(h.pixels.data()), pitch, extent.width, extent.height, h.stream, h.ready);
  }
  std::optional<ScreenCopyTarget::Allocation> view;
@@ -261,6 +273,12 @@ private:
 }  // namespace
 struct ScreenFrameTransfer::Impl {
  int device;
+ gpu::DeviceDmaPool* direct{};
+ std::optional<gpu::DeviceDmaPool::CaptureReservation> reservation;
+ std::uint64_t epoch{};
+ std::string pci;
+ cudaGraphicsResource_t input_registration{};
+ cudaTextureObject_t sampled{};
  EGLDisplay display = EGL_NO_DISPLAY;
  EGLContext context = EGL_NO_CONTEXT;
  EGLImageKHR imported = EGL_NO_IMAGE_KHR;
@@ -273,14 +291,16 @@ struct ScreenFrameTransfer::Impl {
  PackDrawTimer pack_timer;
  struct ImportedTexture {
   std::weak_ptr<const void> storage;
+  std::uint64_t epoch{};
   decltype(screen_egl::dma_attributes(ScreenFrame{})) attributes{};
   GLuint texture{};
   bool ready{};
+  cudaGraphicsResource_t registration{};
  };
  // Bounded by the source buffer pool. Weak identities survive descriptor/address
  // reuse without holding a PipeWire borrow or delaying producer recycling.
  std::vector<ImportedTexture> inputs;
- int origin_uniform{}, dx_uniform{}, dy_uniform{}, region_uniform{}, extent_uniform{};
+ int order_uniform{}, origin_uniform{}, dx_uniform{}, dy_uniform{}, region_uniform{}, extent_uniform{};
  unsigned width{}, height{};
  cudaGraphicsResource_t graphics{}, candidate_registration{};
  GLuint candidate_texture{};
@@ -289,7 +309,7 @@ struct ScreenFrameTransfer::Impl {
  cudaEvent_t done{}, destination_available{}, copy_done{};
  bool copy_pending{};
  std::optional<ScreenTransferTiming> timing;
- std::array<cudaEvent_t, 4> timing_events{};
+ std::array<cudaEvent_t, 5> timing_events{};
  bool timing_recorded{};
  void stamp(unsigned index, cudaStream_t stream) {
   if (!timing_recorded) return;
@@ -315,10 +335,18 @@ struct ScreenFrameTransfer::Impl {
   cuGetErrorString(value, &message);
   return {StatusCode::kCudaError, std::string(action) + ": " + (message ? message : "unknown CUDA driver error") + " (CUDA status " + std::to_string(static_cast<int>(value)) + ")"};
  }
- explicit Impl(int selected, std::shared_ptr<LiveCudaReleaseStatus> release) : device(selected), copy_context(std::make_shared<ScreenCopyContext>(std::move(release))) {
+ explicit Impl(int selected, std::shared_ptr<LiveCudaReleaseStatus> release,capture::DesktopTransport route,std::uint32_t windows,std::uint32_t independent) : device(selected), copy_context(std::make_shared<ScreenCopyContext>(std::move(release))) {
   int active{};
   if (cudaGetDevice(&active) != cudaSuccess || active != selected) throw std::runtime_error("screen transfer requires the active Live CUDA device");
-  copy_context->initialize(device);
+  if (route==capture::DesktopTransport::DesktopVramDma) {
+   direct=gpu::DeviceDmaSession::Application().Find(device);
+   if (!direct || !direct->current_context() || direct->Recheck().state!=gpu::DmaState::CheckPending ||
+       direct->backing().kind!=gpu::SourceBacking::ExporterDmaBuf) throw std::runtime_error("strict desktop DMA needs an enrolled local exporter");
+   pci=direct->capability().identity.pci;
+   reservation.emplace(direct->ReserveCapture(windows,independent,1));
+  }
+  copy_context->initialize(device,direct!=nullptr);
+  if (direct) epoch=direct->BeginProducer();
  }
  template <class Operation>
  Status with_copy_context(Operation operation) {
@@ -433,6 +461,7 @@ struct ScreenFrameTransfer::Impl {
     GLint linked_program{};
     if (program) glGetProgramiv(program, GL_LINK_STATUS, &linked_program);
     if (!linked_program) return {};
+    order_uniform=glGetUniformLocation(program,"rgbOrder");
     origin_uniform = glGetUniformLocation(program, "origin");
     dx_uniform = glGetUniformLocation(program, "dx");
     dy_uniform = glGetUniformLocation(program, "dy");
@@ -441,11 +470,12 @@ struct ScreenFrameTransfer::Impl {
     glGenVertexArrays(1, &vao);
     glGenFramebuffers(1, &framebuffer);
     // Check actual registration before advertising any producer-side allocation.
-    if (auto status = resize(1, 1, {}); !status.ok()) return release_failed ? status : Status{};
+    if (!direct) if (auto status = resize(1, 1, {}); !status.ok()) return release_failed ? status : Status{};
     if (!query_formats(display, 0, nullptr, &count) || count <= 0) return {};
     std::vector<EGLint> fourcc(count);
     if (!query_formats(display, count, fourcc.data(), &count)) return {};
     for (const EGLint format : fourcc) {
+     if (direct && format!=DRM_FORMAT_XRGB8888 && format!=DRM_FORMAT_ARGB8888 && format!=DRM_FORMAT_XBGR8888 && format!=DRM_FORMAT_ABGR8888) continue;
      for (const auto modifier : screen_egl::texture_modifiers(query_modifiers, display, format)) formats.push_back({static_cast<unsigned>(format), modifier});
     }
     return {};
@@ -571,18 +601,19 @@ struct ScreenFrameTransfer::Impl {
   const auto& plane = frame.planes[0];
   const auto step = [&](Point p) -> std::ptrdiff_t { return static_cast<std::ptrdiff_t>(p.y) * plane.stride + static_cast<std::ptrdiff_t>(p.x) * frame.bytes_per_pixel; };
   const auto dx = step(map.dx), dy = step(map.dy);
+  const bool same_order=frame.bgr==(target.order==gpu::SourceChannels::Bgr);
   const auto* origin = plane.first_row + step(map.origin);
   auto* pack_samples = performance::ScreenPackMeasurement::active();
   const auto pack_begin = pack_samples ? common::system::steady_clock_now_ns() : 0;
   for (unsigned y = 0; y < target.height; ++y) {
    const auto* line = origin + dy * static_cast<std::ptrdiff_t>(y * crop.height / target.height);
    auto* output = staging + y * row;
-   if (dx == 3 && frame.bgr && crop.width == target.width) {
+   if (dx == 3 && same_order && crop.width == target.width) {
     std::memcpy(output, line, row);
     continue;
    }
    if (frame.bytes_per_pixel == 4 && dx == 4 && crop.width == target.width && crop.height == target.height) {
-    if (frame.bgr)
+    if (same_order)
      pack_four_byte_row<true>(line, output, target.width);
     else
      pack_four_byte_row<false>(line, output, target.width);
@@ -590,9 +621,9 @@ struct ScreenFrameTransfer::Impl {
    }
    for (unsigned x = 0; x < target.width; ++x) {
     const auto* pixel = line + dx * static_cast<std::ptrdiff_t>(x * crop.width / target.width);
-    output[3 * x] = pixel[frame.bgr ? 0 : 2];
+    output[3 * x] = pixel[same_order ? 0 : 2];
     output[3 * x + 1] = pixel[1];
-    output[3 * x + 2] = pixel[frame.bgr ? 2 : 0];
+    output[3 * x + 2] = pixel[same_order ? 2 : 0];
    }
   }
   if (pack_samples) pack_samples->add(common::system::steady_clock_now_ns() - pack_begin);
@@ -608,14 +639,19 @@ struct ScreenFrameTransfer::Impl {
   const auto attributes = screen_egl::dma_attributes(frame);
   const auto identity = held.storage_identity();
   const auto same_storage = [&](const auto& entry) { return !entry.storage.owner_before(identity) && !identity.owner_before(entry.storage); };
-  if (const auto found = std::ranges::find_if(inputs, same_storage); found != inputs.end() && found->attributes == attributes && found->ready) {
+  if (const auto found = std::ranges::find_if(inputs, same_storage); found != inputs.end() && found->epoch==frame.format_epoch && found->attributes == attributes && found->ready) {
+   input_registration=found->registration;
    glBindTexture(GL_TEXTURE_2D, found->texture);
    if (timing) timing->image_begin = timing->image_created = timing->image_bound = common::system::steady_clock_now_ns();
    if (const auto error = glGetError(); error != GL_NO_ERROR) return graphics_error("bind retained screen input texture", error);
    return {};
   }
   for (auto it = inputs.begin(); it != inputs.end();) {
-   if (it->storage.expired() || same_storage(*it)) {
+   if (it->storage.expired() || it->epoch!=frame.format_epoch || same_storage(*it)) {
+    if (it->registration) {
+     auto result=checked(cudaGraphicsUnregisterResource(it->registration),"release retired desktop import");
+     if (!result.ok()) {release_failed=true;return result;}
+    }
     glDeleteTextures(1, &it->texture);
     if (const auto error = glGetError(); error != GL_NO_ERROR) {
      release_failed = true;
@@ -625,7 +661,16 @@ struct ScreenFrameTransfer::Impl {
    } else
     ++it;
   }
-  auto& input = inputs.emplace_back(identity, attributes);
+  if (direct) {
+   if (!frame.format_epoch || !frame.plane_count || frame.plane_count>frame.planes.size() || frame.format.modifier==DRM_FORMAT_MOD_INVALID)
+    return {StatusCode::kInternalError,"strict desktop DMA missing format epoch or modifier"};
+   try {
+    for (unsigned i=0;i<frame.plane_count;++i) gpu::require_local_dma_buffer(pci,frame.planes[i].fd);
+   } catch (const std::exception& error) {
+    return {StatusCode::kInternalError,std::string("desktop DMA foreign allocation or unproved local ownership, cross-card publication unavailable: ")+error.what()};
+   }
+  }
+  auto& input = inputs.emplace_back(identity, frame.format_epoch, attributes);
   glGenTextures(1, &input.texture);
   glBindTexture(GL_TEXTURE_2D, input.texture);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -651,18 +696,61 @@ struct ScreenFrameTransfer::Impl {
   }
   imported = EGL_NO_IMAGE_KHR;
   if (binding != GL_NO_ERROR) return graphics_error("bind screen DMA-BUF to 2D texture", binding, binding == GL_INVALID_OPERATION ? StatusCode::kUnsupported : StatusCode::kCudaError);
+  if (direct) {
+   auto result=checked(cudaGraphicsGLRegisterImage(&input.registration,input.texture,GL_TEXTURE_2D,cudaGraphicsRegisterFlagsReadOnly),"register borrowed desktop image");
+   if (!result.ok()) return result;
+   if (auto* window=performance::LiveMeasurement::active()) ++window->counters[performance::CounterMetric::desktop_registrations];
+   input_registration=input.registration;
+  }
   input.ready = true;
   return {};
+ }
+ Status sample(imaging::VisualRegion crop,const Sampling& map) {
+  if (!input_registration || !target.direct) return {StatusCode::kInternalError,"missing scoped desktop source or destination"};
+  pending=copy_pending=true;
+  auto status=checked(cudaStreamWaitEvent(copy_stream,destination_available,0),"order desktop slot");
+  if (!status.ok()) return status;
+  if (timing) {timing_recorded=true;stamp(0,copy_stream);}
+  status=checked(cudaGraphicsMapResources(1,&input_registration,copy_stream),"acquire borrowed desktop texture");
+  if (!status.ok()) return status;
+  mapped=drew=true;
+  stamp(1,copy_stream);
+  cudaArray_t array{};
+  status=checked(cudaGraphicsSubResourceGetMappedArray(&array,input_registration,0,0),"resolve borrowed desktop array");
+  if (!status.ok()) return status;
+  cudaChannelFormatDesc channels{};
+  status=checked(cudaGetChannelDesc(&channels,array),"inspect desktop channels");
+  if (!status.ok()) return status;
+  if (channels.f!=cudaChannelFormatKindUnsigned || channels.x!=8 || channels.y!=8 || channels.z!=8 || channels.w!=8)
+   return {StatusCode::kInternalError,"desktop DMA requires four byte channels"};
+  cudaResourceDesc resource{};
+  resource.resType=cudaResourceTypeArray;
+  resource.res.array.array=array;
+  cudaTextureDesc sampler{};
+  sampler.filterMode=cudaFilterModePoint;
+  sampler.readMode=cudaReadModeElementType;
+  status=checked(cudaCreateTextureObject(&sampled,&resource,&sampler,nullptr),"bind desktop sample");
+  if (!status.ok()) return status;
+  if (auto* window=performance::LiveMeasurement::active()) ++window->counters[performance::CounterMetric::desktop_texture_creations];
+  status=checked(static_cast<cudaError_t>(imaging::raster::sample_texture_packed(sampled,
+   {map.origin.x,map.origin.y,map.dx.x,map.dx.y,map.dy.x,map.dy.y,crop.width,crop.height,target.order},
+   target.direct,target.allocation->pitch,target.width,target.height,reinterpret_cast<std::uintptr_t>(copy_stream))),"pack desktop directly into source");
+  if (!status.ok()) return status;
+  if (auto* window=performance::LiveMeasurement::active()) window->copies[performance::CopyMetric::desktop_conversion].add(target.width*3UL,target.height);
+  stamp(2,copy_stream);
+  return checked(cudaEventRecord(copy_done,copy_stream),"record desktop source write");
  }
  Status draw(const ScreenFrame& frame, imaging::VisualRegion crop, const Sampling& map, std::stop_token stop) {
   const auto& dst = *target.allocation;
   if (timing) timing->import_begin = common::system::steady_clock_now_ns();
   if (auto status = bind_input(frame, stop); !status.ok()) return status;
   if (timing) timing->imported = common::system::steady_clock_now_ns();
+  if (direct) return sample(crop,map);
   glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
   glDisable(GL_DITHER);
   glViewport(0, 0, packed_width(target.width), target.height);
   glUseProgram(program);
+  glUniform1i(order_uniform,target.order==gpu::SourceChannels::Rgb);
   glUniform2i(origin_uniform, map.origin.x, map.origin.y);
   glUniform2i(dx_uniform, map.dx.x, map.dx.y);
   glUniform2i(dy_uniform, map.dy.x, map.dy.y);
@@ -729,6 +817,24 @@ struct ScreenFrameTransfer::Impl {
   // issuing stream before releasing either the producer or destination lease.
   if (copy_pending && !recorded) status = with_copy_context([&] { return checked(cudaStreamSynchronize(copy_stream), "settle rejected screen copy"); });
   if (pending && status.ok()) status = checked(recorded ? cudaEventSynchronize(done) : cudaStreamSynchronize(target.allocation->stream), "settle screen transfer");
+  if (direct && mapped) {
+   if (!status.ok()) return status;
+   status=with_context([&]() -> Status {
+    if (sampled) {
+     auto result=checked(cudaDestroyTextureObject(sampled),"retire desktop texture read");
+     if (!result.ok()) return result;
+     if (auto* window=performance::LiveMeasurement::active()) ++window->counters[performance::CounterMetric::desktop_texture_retirements];
+     sampled=0;
+    }
+    stamp(4,copy_stream);
+    auto result=checked(cudaGraphicsUnmapResources(1,&input_registration,copy_stream),"return mapped desktop source");
+    if (!result.ok()) return result;
+    stamp(3,copy_stream);
+    return checked(cudaStreamSynchronize(copy_stream),"settle desktop return");
+   });
+   if (!status.ok()) return status;
+   mapped=false;
+  }
   // A remaining unmap uses the issuing stream. Otherwise the destination is
   // independent of all later GL/source or local-handle retirement.
   if (status.ok() && !mapped) target = {};
@@ -769,7 +875,7 @@ struct ScreenFrameTransfer::Impl {
     status = with_copy_context([&]() -> Status {
      for (unsigned i = 0; i < timing->cuda_ms.size(); ++i) {
       float elapsed{};
-      if (cudaEventElapsedTime(&elapsed, timing_events[i], timing_events[i + 1]) == cudaSuccess) timing->cuda_ms[i] = elapsed;
+      if (cudaEventElapsedTime(&elapsed, timing_events[direct && i==2 ? 4 : i], timing_events[i + 1]) == cudaSuccess) timing->cuda_ms[i] = elapsed;
      }
      return {};
     });
@@ -792,6 +898,18 @@ struct ScreenFrameTransfer::Impl {
    if (!status.ok()) return status;
    graphics = nullptr;
   }
+  if (direct && !inputs.empty()) {
+   status=with_context([&]() -> Status {
+    for (auto& input:inputs) if (input.registration) {
+     auto retired=checked(cudaGraphicsUnregisterResource(input.registration),"retire desktop texture registration");
+     if (!retired.ok()) return retired;
+     input.registration=nullptr;
+    }
+    return {};
+   });
+   if (!status.ok()) return status;
+  }
+  if (direct && epoch && !direct->WithdrawProducer(std::exchange(epoch,0))) return {StatusCode::kInternalError,"desktop producer epoch changed"};
   // This private, unshared context owns every GL object, including objects
   // from an incomplete interop probe. CUDA registration is retired first.
   if (context != EGL_NO_CONTEXT) {
@@ -843,8 +961,8 @@ struct ScreenFrameTransfer::Impl {
   return {};
  }
 };
-ScreenFrameTransfer::ScreenFrameTransfer(int device, frameworks::gpu::TerminalCudaRetirementAuthority& retirement, std::shared_ptr<LiveCudaReleaseStatus> release)
-    : retirement_(frameworks::gpu::ReserveTerminalCudaLease(retirement)), impl_(std::make_shared<Impl>(device, std::move(release))) {
+ScreenFrameTransfer::ScreenFrameTransfer(int device, frameworks::gpu::TerminalCudaRetirementAuthority& retirement, std::shared_ptr<LiveCudaReleaseStatus> release,capture::DesktopTransport route,std::uint32_t windows,std::uint32_t independent)
+    : retirement_(frameworks::gpu::ReserveTerminalCudaLease(retirement)), impl_(std::make_shared<Impl>(device, std::move(release),route,windows,independent)) {
  try {
   if (const auto status = impl_->initialize_copy_context(); !status.ok()) {
    if (impl_->release_failed) quarantine(status);
@@ -855,6 +973,7 @@ ScreenFrameTransfer::ScreenFrameTransfer(int device, frameworks::gpu::TerminalCu
    quarantine(status);
    throw std::runtime_error(status.message);
   }
+  if (impl_->direct && (impl_->formats.empty() || !status.ok())) throw std::runtime_error("strict desktop DMA has no matching EGL format");
   impl_->last_error = cudaSuccess;
  } catch (...) {
   static_cast<void>(close());
@@ -891,6 +1010,8 @@ capture::Status ScreenFrameTransfer::close() {
  }
  return status;
 }
+gpu::DeviceDmaPool* ScreenFrameTransfer::direct_pool() const noexcept {return impl_?impl_->direct:nullptr;}
+std::uint64_t ScreenFrameTransfer::producer_epoch() const noexcept {return impl_?impl_->epoch:0;}
 const std::vector<capture::ScreenDmaFormat>& ScreenFrameTransfer::dma_formats() const {
  static const std::vector<capture::ScreenDmaFormat> empty;
  return impl_ ? impl_->formats : empty;
@@ -900,7 +1021,7 @@ std::shared_ptr<const ScreenCopyTarget::Allocation> ScreenFrameTransfer::allocat
   throw std::invalid_argument("invalid screen slot allocation");
  auto storage = std::make_shared<ScreenAllocation>(impl_->copy_context);
  const auto status = impl_->with_copy_context([&]() -> Status {
-  storage->initialize(impl_->device, extent, pitch);
+  storage->initialize(impl_->device, extent, pitch,impl_->direct!=nullptr);
   return {};
  });
  if (!status.ok()) {
@@ -926,6 +1047,11 @@ capture::Status ScreenFrameTransfer::reserve(capture::ScreenStorage storage, ima
  if (withdrawn.stop_requested()) return withdrawn_crop();
  impl_->last_error = cudaSuccess;
  Status status;
+ if (impl_->direct) {
+  if (storage!=capture::ScreenStorage::DmaBuf || !impl_->direct->available()) return {StatusCode::kInternalError,"strict desktop DMA unavailable or revoked"};
+  if (std::uint64_t{extent.width}*extent.height*3>gpu::kDmaSlotBytes) return {StatusCode::kCapacityRefused,"desktop BGR source exceeds fixed grant"};
+  return {};
+ }
  if (storage == capture::ScreenStorage::SharedMemory) {
   status = impl_->with_copy_context([&] { return impl_->prepare_pages(static_cast<std::size_t>(extent.width) * extent.height * 3U, withdrawn); });
  } else if (!impl_->graphics || extent.width > impl_->width || extent.height > impl_->height) {
@@ -938,13 +1064,25 @@ capture::Status ScreenFrameTransfer::submit(capture::ScreenFrameLease lease, ima
  if (auto status = settle(); !status.ok()) return status;
  if (!impl_) return {StatusCode::kNotRunning, "screen transfer is closed"};
  if (stop.stop_requested()) return cancelled_transfer();
- if (!lease || !dst.allocation || !dst.allocation->bgr || !dst.allocation->stream || !dst.width || !dst.height || dst.width > 32768 || dst.height > 32768 || dst.width > dst.allocation->width ||
+ if ((dst.order!=gpu::SourceChannels::Bgr && dst.order!=gpu::SourceChannels::Rgb) || !lease || !dst.allocation || (bool(dst.direct)!=(impl_->direct!=nullptr)) || !(impl_->direct ? dst.direct : dst.allocation->bgr) || !dst.allocation->stream || !dst.width || !dst.height || dst.width > 32768 || dst.height > 32768 || dst.width > dst.allocation->width ||
      dst.height > dst.allocation->height || dst.allocation->pitch < static_cast<std::size_t>(dst.width) * 3 || dst.allocation->pitch > std::numeric_limits<std::size_t>::max() / dst.height)
   return {StatusCode::kInvalidArgument, "invalid screen transfer destination"};
+ if (impl_->direct && (dst.allocation->pitch>gpu::kDmaSlotBytes ||
+     (dst.height-1U)*dst.allocation->pitch+std::size_t{dst.width}*3>gpu::kDmaSlotBytes))
+  return {StatusCode::kCapacityRefused,"pitched desktop conversion exceeds one source slot"};
  const auto& frame = lease.frame();
+ if (impl_->direct) {
+  if (frame.withdrawn.stop_requested() || frame.route_withdrawn.stop_requested()) return cancelled_transfer();
+  if (frame.storage!=capture::ScreenStorage::DmaBuf || !frame.format_epoch ||
+      std::ranges::find(impl_->formats,frame.format)==impl_->formats.end() || frame.format.modifier==DRM_FORMAT_MOD_INVALID)
+   return {StatusCode::kUnsupported,"desktop frame does not match an admitted local DMA modifier"};
+ }
  const auto& geometry = frame.geometry;
  if (!crop.fits_within({geometry.width(), geometry.height()})) return {StatusCode::kInvalidArgument, "screen crop exceeds source geometry"};
  if (auto status = reserve(frame.storage, {dst.width, dst.height}, {}); !status.ok()) return status;
+ if (impl_->direct && frame.proof && !frame.proof->current())
+  return {StatusCode::kPermissionCancelled,"desktop DMA admission withdrawn"};
+ if (stop.stop_requested() || frame.withdrawn.stop_requested() || frame.route_withdrawn.stop_requested()) return cancelled_transfer();
  Sampling mapping(geometry, crop);
  impl_->target = std::move(dst);
  const auto& target = impl_->target;
@@ -952,10 +1090,12 @@ capture::Status ScreenFrameTransfer::submit(capture::ScreenFrameLease lease, ima
  impl_->last_error = cudaSuccess;
  Status status;
  impl_->held = std::move(lease);
- if (common::logging::enabled(spdlog::level::trace)) impl_->timing.emplace();
+ if (common::logging::enabled(spdlog::level::trace) || performance::LiveMeasurement::active()) impl_->timing.emplace();
  if (frame.neutral) {
   impl_->pending = true;
-  status = impl_->checked(cudaMemset2DAsync(storage.bgr, storage.pitch, 0, static_cast<std::size_t>(target.width) * 3, target.height, storage.stream), "publish neutral screen");
+  if (target.direct)
+   if (auto* window=performance::LiveMeasurement::active()) window->copies[performance::CopyMetric::desktop_conversion].add(target.width*3UL,target.height);
+  status = impl_->checked(cudaMemset2DAsync(target.direct?target.direct:storage.bgr, storage.pitch, 0, static_cast<std::size_t>(target.width) * 3, target.height, storage.stream), "publish neutral screen");
  } else if (frame.storage == capture::ScreenStorage::SharedMemory)
   status = impl_->shm(frame, crop, mapping);
  else {
@@ -976,6 +1116,7 @@ capture::Status ScreenFrameTransfer::submit(capture::ScreenFrameLease lease, ima
   if (status.code == StatusCode::kUnsupported)
    common::logging::observe("live", spdlog::level::debug,
     [&](auto& log) { log.debug(R"({{"event":"live.screen.dma_rejected","fourcc":{},"modifier":{},"reason":"{}"}})", frame.format.fourcc, frame.format.modifier, status.message); });
+  if (impl_->direct && status.code==StatusCode::kUnsupported) status.code=StatusCode::kInternalError;
   auto settlement = impl_->settle(status.code == StatusCode::kUnsupported ? &status : nullptr);
   if (!settlement.ok()) {
    quarantine(settlement);

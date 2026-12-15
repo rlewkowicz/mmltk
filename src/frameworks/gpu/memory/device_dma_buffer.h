@@ -10,6 +10,7 @@
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "src/frameworks/gpu/memory/dma_backing.h"
 namespace mmltk::frameworks::gpu {
+[[nodiscard]] std::size_t dma_buffer_mapping_bytes() noexcept;
 class DeviceContext;
 class DeviceDmaPool;
 struct DmaCapability;

@@ -24,6 +24,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <limits>
+#include <format>
 #include <mutex>
 #include <string_view>
 #include <utility>
@@ -199,6 +200,13 @@ struct PipeWireStream::Impl {
  spa_video_info_raw raw{};
  const PackedFormat* packed{};
  bool dma{};
+ bool require_dma{}, bound_dma{};
+ std::stop_source epoch;
+ std::function<void(std::string)> bind_dma;
+ std::stop_token withdrawn;
+ std::optional<frameworks::gpu::CaptureDmaProof> proof;
+ ScreenFrame bound_frame{};
+ std::function<bool()> observing;
  std::optional<ScreenGeometry> geometry;
  ScreenDmaFormat delivered_format{};
  ScreenStorage delivered_storage{};
@@ -213,8 +221,9 @@ struct PipeWireStream::Impl {
        changed(options.changed),
        arrival(options.arrival),
        rate_cap(options.rate_cap.normalized_cap()),
-       requested_rate(rate_cap) {}
+       requested_rate(rate_cap),require_dma(options.require_dma),bind_dma(options.bind_dma),withdrawn(options.withdrawn),proof(options.proof),observing(options.observing) {}
  void fail(Status status) {
+  epoch.request_stop();
   if (stopping) return;
   stopping = true;
   {
@@ -233,6 +242,7 @@ struct PipeWireStream::Impl {
  }
  void unsupported_layout(const char* reason) {
   skipped(reason);
+  if (bound_dma) return fail(stream_error(reason));
   if (dma && packed)
    readers->reject(format_epoch, {packed->fourcc, raw.modifier}, {StatusCode::kUnsupported, reason});
   else
@@ -265,6 +275,7 @@ struct PipeWireStream::Impl {
   const spa_fraction rate{rate_cap.numerator, rate_cap.denominator}, low{0, 1};
   for (unsigned pass = 0; pass < (capped ? 2U : 1U); ++pass) {
    for (bool modifiers : {true, false}) {
+    if (require_dma && !modifiers) continue;
     for (const auto& format : formats) {
      auto matching = [&](const ScreenDmaFormat& f) { return f.fourcc == format.fourcc; };
      const auto first = std::ranges::find_if(offered, matching);
@@ -290,6 +301,7 @@ struct PipeWireStream::Impl {
     }
    }
   }
+  if (require_dma && !count) return -ENOTSUP;
   if (purpose == Offer::Inspect) {
    if (!monitor || !readable_formats) return 0;
    format_queries.clear();
@@ -312,6 +324,9 @@ struct PipeWireStream::Impl {
   return pw_stream_connect(stream, PW_DIRECTION_INPUT, serial ? PW_ID_ANY : node, static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_DONT_RECONNECT), params.data(), count);
  }
  void configure(const spa_pod* param) {
+  if (bound_dma) return fail(stream_error("admitted DMA format withdrawn or replaced"));
+  epoch.request_stop();
+  epoch=std::stop_source{};
   {
    std::lock_guard lock(readers->mutex);
    ++format_epoch;
@@ -343,6 +358,7 @@ struct PipeWireStream::Impl {
   }
   packed = found;
   dma = spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_modifier) != nullptr;
+  if (require_dma && !dma) return fail(stream_error("strict desktop DMA lost its modifier or memory type"));
   if (dma) {
    std::lock_guard lock(readers->mutex);
    if (!readers->offers({packed->fourcc, raw.modifier})) packed = nullptr;
@@ -388,6 +404,7 @@ struct PipeWireStream::Impl {
   for (unsigned i = 0; i < spa.n_datas; ++i) {
    const auto& data = spa.datas[i];
    auto& backing = buffer->backing[i];
+   if (require_dma && data.type!=SPA_DATA_DmaBuf) return fail(stream_error("desktop DMA producer changed memory type"));
    if (data.fd < 0 || data.fd > std::numeric_limits<int>::max() || (data.type != SPA_DATA_DmaBuf && data.type != SPA_DATA_MemFd)) return fail(stream_error("invalid negotiated plane descriptor"));
    backing.fd.reset(fcntl(static_cast<int>(data.fd), F_DUPFD_CLOEXEC, 0));
    if (backing.fd.get() < 0) return fail(stream_error("duplicate buffer FD: " + std::string(std::strerror(errno))));
@@ -448,6 +465,10 @@ struct PipeWireStream::Impl {
   }
   frame.storage = dma ? ScreenStorage::DmaBuf : ScreenStorage::SharedMemory;
   frame.format = {packed->fourcc, dma ? raw.modifier : DRM_FORMAT_MOD_INVALID};
+  frame.spa_format=static_cast<std::uint32_t>(raw.format);
+  frame.color={static_cast<unsigned>(raw.color_range),static_cast<unsigned>(raw.color_primaries),
+               static_cast<unsigned>(raw.transfer_function),static_cast<unsigned>(raw.color_matrix)};
+  frame.rate={raw.framerate.num,raw.framerate.denom};
   frame.bytes_per_pixel = packed->bytes;
   frame.bgr = packed->bgr;
   for (unsigned i = 0; i < spa.n_datas; ++i) {
@@ -493,6 +514,11 @@ struct PipeWireStream::Impl {
  }
  void process() {
   if (stopping) return;
+  struct ReturnBuffer {
+   pw_stream* stream;
+   pw_buffer* held{};
+   ~ReturnBuffer() { if (held) static_cast<void>(pw_stream_queue_buffer(stream,held)); }
+  } previous{stream};
   ScreenBuffer* buffer{};
   ScreenFrame frame{};
   const bool tracing = common::logging::enabled(spdlog::level::trace);
@@ -501,33 +527,61 @@ struct PipeWireStream::Impl {
   for (unsigned drained = 0; !stopping && drained < max_buffers; ++drained) {
    auto* handle = pw_stream_dequeue_buffer(stream);
    if (!handle) break;
+   ReturnBuffer current{stream,handle};
+   if (require_dma && proof && !proof->current()) return fail(stream_error("desktop DMA admission withdrawn"));
+   const auto entered=observing && observing() ? std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() : 0;
    auto* candidate = static_cast<ScreenBuffer*>(handle->user_data);
    ScreenFrame description{};
    if (!candidate || !packed || !describe(*candidate, description)) {
     if (!candidate || !packed) skipped(!candidate ? "unregistered buffer" : "format unavailable");
-    check(pw_stream_queue_buffer(stream, handle), "return skipped buffer");
+    check(pw_stream_queue_buffer(stream, std::exchange(current.held,nullptr)), "return skipped buffer");
     continue;
    }
+   if (require_dma && !bound_dma && !description.neutral) {
+    if (bind_dma) {
+     auto mode=std::format("{}/{}/{}x{}:{}:{}:{}/{}:{}:{}:{}:{}:{}:{}",node,serial.value_or(0),raw.size.width,raw.size.height,
+      packed->fourcc,raw.modifier,raw.framerate.num,raw.framerate.denom,static_cast<unsigned>(raw.color_range),
+      static_cast<unsigned>(raw.color_primaries),static_cast<unsigned>(raw.transfer_function),static_cast<unsigned>(raw.color_matrix),
+      description.geometry.transform,description.plane_count);
+     const auto& visible=description.geometry.visible;
+     mode+=std::format("/{}:{}:{}:{}",visible.x,visible.y,visible.width,visible.height);
+     for (unsigned p=0;p<description.plane_count;++p)
+      mode+=std::format("/{}:{}",description.planes[p].offset,description.planes[p].stride);
+     bind_dma(std::move(mode));
+    }
+    bound_frame=description;
+    bound_dma=true;
+   }
+   if (bound_dma && !description.neutral) {
+    bool valid=description.plane_count==bound_frame.plane_count && description.geometry.transform==bound_frame.geometry.transform &&
+     description.geometry.visible==bound_frame.geometry.visible && (!proof || proof->current());
+    for (unsigned p=0;valid && p<description.plane_count;++p)
+     valid=description.planes[p].offset==bound_frame.planes[p].offset && description.planes[p].stride==bound_frame.planes[p].stride;
+    if (!valid) {
+     return fail(stream_error("desktop DMA session, graphics admission or plane layout changed"));
+    }
+   }
    const auto observed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-   description.arrival = {session, ++arrival_ordinal, static_cast<std::uint64_t>(observed)};
+   description.arrival = {session, ++arrival_ordinal, static_cast<std::uint64_t>(observed),static_cast<std::uint64_t>(entered)};
    if (arrival) arrival(description.arrival);
    if (buffer) {
-    check(pw_stream_queue_buffer(stream, buffer->handle), "return superseded buffer");
+    check(pw_stream_queue_buffer(stream, std::exchange(previous.held,nullptr)), "return superseded buffer");
     if (tracing) ++superseded;
    }
+   previous.held=std::exchange(current.held,nullptr);
    buffer = candidate;
    frame = description;
   }
   if (!buffer) return;
   if (stopping || !rate_limit.admit()) {
-   check(pw_stream_queue_buffer(stream, buffer->handle), "return unadmitted buffer");
+   check(pw_stream_queue_buffer(stream, std::exchange(previous.held,nullptr)), "return unadmitted buffer");
    return;
   }
   {
    std::unique_lock lock(readers->mutex);
    if (dma && !readers->offers(frame.format)) {
     lock.unlock();
-    check(pw_stream_queue_buffer(stream, buffer->handle), "return withdrawn DMA format");
+    check(pw_stream_queue_buffer(stream, std::exchange(previous.held,nullptr)), "return withdrawn DMA format");
     return;
    }
    if (!frame.capture_ns) frame.capture_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -541,8 +595,14 @@ struct PipeWireStream::Impl {
    delivered_storage = frame.storage;
    frame.sequence = ++sequence;
    buffer->format_epoch = frame.format_epoch = format_epoch;
+   if (require_dma) {
+    frame.withdrawn=epoch.get_token();
+    frame.route_withdrawn=withdrawn;
+    frame.proof=proof;
+   }
    buffer->frame = frame;
    buffer->dequeued = true;
+   previous.held=nullptr;
    latest = buffer->shared_from_this();
    if (tracing) ingress_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
   }
@@ -586,6 +646,7 @@ struct PipeWireStream::Impl {
    }
    if (queue) check(pw_stream_queue_buffer(stream, b->handle), "return captured buffer");
   }
+  if (update && bound_dma) return fail(stream_error("admitted desktop DMA offer or rate changed"));
   if (update) check(enumerate(Offer::Update), "renegotiate monitor format");
  }
  void inspect_link(std::uint32_t id, std::uint32_t version, const spa_dict& props) {

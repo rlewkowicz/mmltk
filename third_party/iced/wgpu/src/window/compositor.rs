@@ -143,7 +143,17 @@ impl Compositor {
         log::info!("Selected format: {format:?} with alpha mode: {alpha_mode:?}");
 
         #[cfg(target_arch = "wasm32")]
-        let limits = [wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits())];
+        let limits = {
+            let mut limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
+            if adapter.get_info().backend == wgpu::Backend::BrowserWebGpu {
+                // A WebGPU fragment primitive can bind one read-only storage
+                // buffer. Keep the WebGL2 request unchanged on GL adapters.
+                limits.max_storage_buffers_per_shader_stage = 1;
+                limits.max_storage_buffer_binding_size =
+                    wgpu::Limits::downlevel_defaults().max_storage_buffer_binding_size;
+            }
+            [limits]
+        };
 
         #[cfg(not(target_arch = "wasm32"))]
         let limits = [

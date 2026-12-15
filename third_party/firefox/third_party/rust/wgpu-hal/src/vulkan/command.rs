@@ -201,7 +201,8 @@ impl crate::CommandEncoder for super::CommandEncoder {
             vk_barriers.push(
                 vk::BufferMemoryBarrier::default()
                     .buffer(bar.buffer.raw)
-                    .size(vk::WHOLE_SIZE)
+                    .offset(bar.buffer.external_slice.map_or(0,|range|range.0))
+                    .size(bar.buffer.external_slice.map_or(vk::WHOLE_SIZE,|range|range.1))
                     .src_access_mask(src_access)
                     .dst_access_mask(dst_access),
             )

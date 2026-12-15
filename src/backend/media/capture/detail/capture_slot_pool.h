@@ -25,8 +25,8 @@ inline std::uint32_t CaptureSlotPhaseValue(const CaptureSlotPhase state) { retur
 // A DMA completion may publish later. SourceArrival observes that original order.
 class CaptureSlotPool final {
  struct SourceFrame {
-  std::uint64_t order{}, received_ns{};
-  SourceArrival arrival(CaptureSessionIdentity identity) const noexcept { return {identity.session, order, received_ns}; }
+  std::uint64_t order{}, received_ns{}, ingress_ns{};
+  SourceArrival arrival(CaptureSessionIdentity identity) const noexcept { return {identity.session, order, received_ns, ingress_ns}; }
  };
 
 public:
@@ -39,6 +39,8 @@ public:
  };
  struct Slot {
   std::atomic<std::uint32_t> phase{CaptureSlotPhaseValue(CaptureSlotPhase::kHardwareQueued)};
+  frameworks::gpu::DmaImageRead retained{};
+  frameworks::gpu::DeviceDmaPool::Lease conversion;
   std::uint32_t index() const noexcept { return slot_index; }
   std::uint64_t sequence() const noexcept { return publication; }
   const std::uint8_t* data() const noexcept { return pixels; }
@@ -71,10 +73,15 @@ public:
  std::span<Slot> slots() const noexcept { return {records_.get(), count_}; }
  Slot& operator[](std::uint32_t i) const noexcept { return records_[i]; }
  std::uint32_t checked_out() const noexcept { return checked_out_; }
- void record_arrival(std::optional<std::uint32_t> target, std::uint64_t received_ns, const SourceArrivalListener& listener) {
-  const SourceFrame source{++source_order_, received_ns};
+ [[nodiscard]] SourceArrival arrival(std::uint32_t index) const noexcept {
+  return index<count_ ? records_[index].source.arrival(layout_.identity) : SourceArrival{};
+ }
+ SourceArrival record_arrival(std::optional<std::uint32_t> target, std::uint64_t received_ns, const SourceArrivalListener& listener, std::uint64_t ingress_ns = 0) {
+  const SourceFrame source{++source_order_, received_ns, ingress_ns};
   if (target) records_[*target].source = source;
-  if (listener) listener(source.arrival(layout_.identity));
+  const auto observed=source.arrival(layout_.identity);
+  if (listener) listener(observed);
+  return observed;
  }
  bool writable(std::uint32_t i) const noexcept {
   const auto phase = records_[i].phase.load(std::memory_order_acquire);
@@ -84,6 +91,10 @@ public:
  // A displaced slot is withdrawn before the transport releases the lock for QBUF.
  std::optional<std::uint32_t> withdraw() noexcept {
   auto old = std::exchange(filled_, std::nullopt);
+  if (old) {
+   records_[*old].retained = {};
+   records_[*old].conversion={};
+  }
   if (old) records_[*old].phase.store(CaptureSlotPhaseValue(CaptureSlotPhase::kRequeuePending), std::memory_order_release);
   return old;
  }
@@ -116,6 +127,7 @@ public:
   ++checked_out_;
   output = FilledCaptureSlotLeaseAuthority::Create(layout_.identity, slot.slot_index, slot.publication, slot.pixels, layout_.bytes, layout_.stride, layout_.format, layout_.region,
    slot.source.received_ns, slot.short_frame, slot.produced_ns, slot.source.arrival(layout_.identity), layout_.transport);
+  FilledCaptureSlotLeaseAuthority::Attach(output,std::move(slot.retained),std::move(slot.conversion));
   return {};
  }
  void finish_read(Slot& slot, CaptureSlotPhase next = CaptureSlotPhase::kRequeuePending) noexcept {

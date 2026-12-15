@@ -44,10 +44,17 @@ struct LiveOutputFrame final {
  LiveDisplaySettings display{};
  // Borrowed until the output lease completes; its frame equals the lease revision.
  const LiveAnalysisProduct* analysis = nullptr;
+ frameworks::gpu::ImageSourceBinding binding{};
  [[nodiscard]] bool matches_analysis(LiveFrameId) const noexcept;
  [[nodiscard]] bool valid() const noexcept {
-  return clean != 0U && semantic != 0U && clean != semantic && width != 0U && height != 0U && clean_pitch_bytes >= static_cast<std::size_t>(width) * 4U &&
-         semantic_pitch_bytes >= static_cast<std::size_t>(width) * 4U && ready_event != 0U;
+  if (!clean || !semantic || clean==semantic || !width || !height || !ready_event || semantic_pitch_bytes<std::size_t{width}*4U) return false;
+  if (!binding.typed()) return !binding.layer && !binding.semantic.data && !binding.view.bytes && !binding.convert &&
+    !binding.compose && clean_pitch_bytes>=std::size_t{width}*4U;
+  const auto plane=binding.clean();
+  return binding.valid() && binding.layer && binding.semantic.data==semantic && binding.semantic.descriptor.pitch_bytes==semantic_pitch_bytes &&
+   plane.data==clean && plane.allocation.identity && binding.semantic.allocation.identity &&
+   plane.descriptor.kind==frameworks::gpu::ImagePlaneKind::Clean && plane.descriptor.pitch_bytes==clean_pitch_bytes &&
+   plane.descriptor.width==width && plane.descriptor.height==height;
  }
 };
 struct LiveRawFrameReadback final {

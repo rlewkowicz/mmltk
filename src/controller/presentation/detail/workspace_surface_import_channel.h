@@ -139,7 +139,7 @@ public:
  [[nodiscard]] bool admit_arena(
   WorkspaceSurfaceImportId, std::uint64_t generation, std::uint32_t width, std::uint32_t height, std::uint64_t selection_generation = 0U, std::uint64_t frame_revision = 0U);
  [[nodiscard]] bool admit_source(
-  workspace_surface_import::Record, std::uint64_t generation, int frame_edge, int frame_signal, int access_signal, std::uint64_t selection_generation = 0U, std::uint64_t frame_revision = 0U);
+  workspace_surface_import::Record, std::uint64_t generation, int frame_edge, int frame_signal, int access_signal, std::uint64_t selection_generation = 0U, std::uint64_t frame_revision = 0U,int source=-1);
  [[nodiscard]] bool read_settled(WorkspaceSurfaceImportId, WorkspaceContentIdentity, std::uint64_t presentation_revision, std::uint64_t transfer_sequence);
  // Remove publications through this source cutoff while keeping the arena admitted.
  [[nodiscard]] bool withdraw_visible(PresentationSourceIdentity source, std::uint64_t withdrawn_product_revision);

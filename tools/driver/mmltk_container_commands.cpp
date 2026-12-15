@@ -1,4 +1,5 @@
 module;
+#include "platform/gpu-dma/usb/usb_vram_uapi.h"
 #include "src/backend/media/capture/capture_transport.h"
 export module mmltk.tools.container_commands;
 import std;
@@ -7,7 +8,7 @@ export {
  namespace mmltk::container_commands {
  inline std::string tool(tools::command::Command selected) { return tools::command::shell_invocation(selected, {}, {}, "/workspace/build/tools/mmltk"); }
  using tools::command::Command;
- inline void compiler_devices(std::vector<std::string>& args,bool graphical,bool capture_rt,const std::vector<std::string>& raw_endpoints,bool uvc) {
+ inline void compiler_devices(std::vector<std::string>& args,bool graphical,bool capture_rt,const std::vector<std::string>& raw_endpoints,bool uvc,bool usb_vram=false) {
   // The device controller enforces major/minor permissions even through
   // alternative names on the host tree. No block or misc-class wildcards.
   args.insert(args.end(),{"--security-opt","no-new-privileges","--security-opt","seccomp=unconfined","--cap-drop","ALL",
@@ -17,6 +18,8 @@ export {
    if (capture_rt) {
     for (const auto* capability:{"CHOWN","DAC_OVERRIDE","FOWNER","SETUID","SETGID","KILL","SYS_PTRACE"}) args.insert(args.end(),{"--cap-add",capability});
     args.insert(args.end(),{"--volume","/proc/irq:/proc/irq:rw"});
+    if (usb_vram && std::filesystem::is_character_file(USB_VRAM_NODE))
+     args.insert(args.end(),{"--env","MMLTK_CAPTURE_KERNEL_SESSION=1","--device",USB_VRAM_NODE ":" USB_VRAM_NODE ":rw"});
     if (uvc) args.insert(args.end(),{"--volume","/sys/bus/usb/drivers/uvcvideo:/sys/bus/usb/drivers/uvcvideo:rw"});
    }
   }
@@ -276,13 +279,17 @@ Test options:
   using backend::media::capture::CaptureTransport;
   std::string routes;
   for (const auto entry : frameworks::reflection::enum_entries<CaptureTransport>()) {
-   if (entry.value == CaptureTransport::V4l2) continue;
+   if (entry.value == CaptureTransport::V4l2 || entry.value==CaptureTransport::Auto) continue;
    if (!routes.empty()) routes += ", ";
    routes += entry.name;
   }
   return routes;
  }() + R"MMLTK(. Comparisons use isolated V4L2 as baseline.
-  --capture-rt[=NUMA_NODE]   Supervise isolated active camera readiness (--gui or workspace-wayland)
+  --capture-rt[=NUMA_NODE]   Supervise isolated active camera readiness
+  --qualify-capture          Attempt one explicitly selected VRAM transport without granting persistent admission
+  Packaged strict desktop pixels use --test workspace-wayland --headless-compositor [typed_desktop] --capture-desktop=DesktopVramDma --qualify-capture
+  Native USB qualification uses --test application-systems --executable mmltk_backend_media_live_tests
+    --env MMLTK_LIVE_CAMERA_PATH=/dev/videoN [usb_vram_physical] --capture-usb=UsbVramDma --qualify-capture
   --compare-rfdetr-selection=1|3  Compare stable and bounded selection on one or three crops with --compare-runtime ID (same image allowed)
   --compare-runtime ID       Five interleaved packaged performance pairs with the local sha256 baseline (requires headless)
   --resume-comparison DIR    Retain qualified pairs and immutable images from DIR; repeat the original treatment options and model path

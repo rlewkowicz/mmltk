@@ -120,7 +120,7 @@ public:
     context = placed;
    }
    try {
-    rgb = image->Prepare(raster::AssistImage::FromCompletedRgba(std::move(pixels)), geometry).rgb;
+    rgb = image->Prepare(raster::AssistImage::FromCompletedClean(std::move(pixels)), geometry).rgb;
    } catch (...) {
     image.reset();
     throw;

@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include "src/frameworks/gpu/memory/dma_capability.h"
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -45,10 +46,15 @@ struct ScreenFrame final {
  ScreenStorage storage{};
  std::uint64_t format_epoch{};
  ScreenDmaFormat format{};
+ std::uint32_t spa_format{};
+ std::array<std::uint32_t,4> color{}; // range, primaries, transfer, matrix
+ SourceRate rate{};
  std::uint8_t bytes_per_pixel{};
  bool bgr{}, neutral{};
  std::uint32_t plane_count{};
  std::array<ScreenPlane, 4> planes{};
+ std::stop_token withdrawn,route_withdrawn;
+ std::optional<frameworks::gpu::CaptureDmaProof> proof;
 };
 class ScreenFrameLease final {
 public:
@@ -83,6 +89,11 @@ struct ScreenCaptureOptions final {
  // Empty selects the desktop session bus. A private desktop can supply its own address.
  std::string bus_address;
  SourceArrivalListener arrival{};
+ bool require_dma{};
+ std::function<void(std::string)> bind_dma;
+ std::stop_token withdrawn;
+ std::optional<frameworks::gpu::CaptureDmaProof> proof;
+ std::function<bool()> observing;
 };
 // One authorized monitor and one owner thread. Start returns immediately. State/frame
 // changes wake the supplied listener; it must only signal its consumer. A zero sequence

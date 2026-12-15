@@ -112,6 +112,7 @@ void observe_input(const DeviceFrameView& frame, runtime::AnalysisTerminal termi
   const auto read = [&](unsigned x, unsigned y) {
    std::array<std::uint8_t, 3> bgr{};
    if (cudaMemcpy(bgr.data(), reinterpret_cast<void*>(frame.pixels + y * frame.pitch_bytes + 3 * x), 3, cudaMemcpyDeviceToHost) != cudaSuccess) return -1;
+   if (frame.clean_order==frameworks::gpu::SourceChannels::Rgb) std::swap(bgr[0],bgr[2]);
    return (bgr[2] << 16) | (bgr[1] << 8) | bgr[0];
   };
   log.trace(R"({{"event":"live.screen.model_input","session":{},"frame":{},"generation":{},"terminal":{},"size":[{},{}],"rgb":[{},{},{}]}})", frame.frame.session, frame.frame.sequence, generation,
@@ -444,20 +445,24 @@ void LiveAnalyzerWorker::configure_regions(std::span<const VisualRegion> regions
  for (const auto& region : regions) regions_.push_back({region.x - bounds.x, region.y - bounds.y, region.width, region.height});
 }
 void LiveAnalyzerWorker::offer(DeviceFrameLease frame) {
+ DeviceFrameLease replaced;
  {
   std::lock_guard lock(mutex_);
   if (release_ && release_->status() != cudaSuccess) return;
   latest_ = frame;
   if (!enabled_ || state_.phase == LiveModelPhase::Disabled || state_.phase == LiveModelPhase::Failed) return;
   if (pending_ && performance_) performance_->model_dropped();
-  if (pending_)
-   common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
-    const auto id = pending_->frame;
-    log.trace(R"({{"event":"live.analysis.replaced","session":{},"frame":{}}})", id.session, id.sequence);
-   });
-  pending_ = std::move(frame);
+  replaced=std::exchange(pending_,std::move(frame));
  }
  work_.notify_all();
+ if (replaced) common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
+  const auto id=replaced->frame;
+  replaced.reset();
+  auto* window=performance::AnalysisMeasurement::at(performance::LiveMeasurement::active());
+  const auto start=window?common::system::steady_clock_now_ns():0;
+  log.trace(R"({{"event":"live.analysis.replaced","session":{},"frame":{}}})", id.session,id.sequence);
+  if (window) window->durations[performance::AnalysisDuration::diagnostic_delivery].add(common::system::steady_clock_now_ns()-start);
+ });
 }
 LiveModelState LiveAnalyzerWorker::state() const {
  std::lock_guard lock(mutex_);
@@ -868,7 +873,7 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
      .captured_ns = input.captured_ns,
      .source =
       {{input.pixels, input.remaining_bytes(), {3, {input.height, input.width, DeviceFrameView::channels}}, runtime::AnalysisElementType::Uint8}, input.pitch_bytes, input.width, input.height,
-       DeviceFrameView::channels, device},
+       DeviceFrameView::channels, device,input.clean_order,input.requested_order},
      .source_ready = {device, reinterpret_cast<std::uintptr_t>(input.ready), reinterpret_cast<std::uintptr_t>(input.stream)},
      .regions = {},
      .annotations = {},
@@ -916,6 +921,11 @@ void LiveAnalyzerWorker::run(std::stop_token stop, const std::shared_ptr<LiveCud
     }
     if (physical != runtime::kRuntimeSuccess || (!released && terminal == runtime::AnalysisTerminal::Completed)) terminal = runtime::AnalysisTerminal::ExecutionFailure;
     const auto ended = common::system::steady_clock_now_ns();
+    if (base && terminal==runtime::AnalysisTerminal::Completed) {
+     if (auto* inventory=performance::AnalysisMeasurement::configured()) inventory->completed.fetch_add(1,std::memory_order_relaxed);
+     if (auto* source=performance::AnalysisMeasurement::source(input.arrival))
+      source->settled.add({{input.arrival,generation,measured?detector.end_ns:0},ended});
+    }
     if (auto* ended_window = base ? base->at(ended) : nullptr; ended_window && ended_window == sample_window)
      if (auto* analysis = performance::AnalysisMeasurement::at(ended_window))
       observe_treatment(*analysis, input, *lane, generation, installed, request.measure_detector, terminal == runtime::AnalysisTerminal::Completed && measured ? detector.end_ns : 0, ended);

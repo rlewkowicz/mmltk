@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <stop_token>
 #include <optional>
 #include <span>
 #include <string>
@@ -52,6 +53,7 @@ struct PresentationSnapshot final {
  std::uint64_t timeline_ready = 0U;
  std::uint64_t presentation_revision = 0U;
  PresentationCapability capability{};
+ std::stop_token withdrawn;
 };
 struct PresentationState final {
  std::uint64_t revision = 0U;

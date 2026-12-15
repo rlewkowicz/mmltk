@@ -11,8 +11,8 @@ function observe(name, ...args) {
     try { submissionObserver?.[name]?.(...args); } catch {}
 }
 export function observedWorkspaceProduct(control, arenaHigh, arenaLow, slot, sourceHigh, sourceLow,
-    kind, source, publication, run, sequence) {
-    observe("product", {control, arena: arenaHigh.toString(16).padStart(16, "0") + arenaLow.toString(16).padStart(16, "0"),
+    kind, source, publication, run, sequence, imports, uniforms, groups, textures) {
+    observe("product", {control, resources: {imports, uniforms, groups, textures}, arena: arenaHigh.toString(16).padStart(16, "0") + arenaLow.toString(16).padStart(16, "0"),
         slot, backing: sourceHigh.toString(16).padStart(16, "0") + sourceLow.toString(16).padStart(16, "0"),
         kind: String(kind), source: String(source), publication: String(publication), run: String(run), sequence: String(sequence)});
 }
@@ -33,14 +33,14 @@ export function setWorkspaceReceiptPeer(previous, next) {
     workspacePeer = next;
     if (submissionObserver) observe("peer", String(next));
 }
-export function markWorkspaceFrame(session, revision) {
+export function markWorkspaceFrame(session, revision, publication) {
     if (!session || !revision) { leave(); return; }
     if (!workspaceCanvas || document.hidden) return;
     if (!lastSession || lastSession !== session) ++surface;
     lastSession = session;
     lastRevision = revision;
     workspaceCanvas.markWorkspaceFrame?.(part(workspacePeer >> 32n), part(workspacePeer),
-        part(session >> 32n), part(session), part(revision >> 32n), part(revision), surface);
+        part(session >> 32n), part(session), part(revision >> 32n), part(revision), part(publication >> 32n), part(publication), surface);
     if (!workspacePeer) return;
     retainedProbe?.submitted(workspacePeer, session, revision, surface);
 }
@@ -62,11 +62,11 @@ export function bindWorkspace(arm, onBinding) {
         if (submissionObserver) observe("peer", String(workspacePeer));
     };
     document.addEventListener("mmltk-workspace-submission-observer", inspect);
-    const feedback = (ph, pl, sh, sl, rh, rl, th, tl, ih, il, fh, fl, lh, ll, lifetime, quality) => {
+    const feedback = (ph, pl, sh, sl, rh, rl, uh, ul, th, tl, ih, il, fh, fl, lh, ll, lifetime, quality) => {
         const peer = join(ph, pl), session = join(sh, sl), revision = join(rh, rl), stamp = join(th, tl);
         if (!peer || peer !== workspacePeer) return;
-        const matched = received?.(peer, session, revision, stamp, join(ih, il), join(fh, fl), join(lh, ll),
-            (BigInt(lifetime) << 8n) | BigInt(quality));
+        const matched = received?.(peer, session, revision, join(uh, ul), stamp, join(ih, il), join(fh, fl),
+            [lifetime, quality, lh, ll]);
         if (matched === true) retainedProbe?.presented(peer, session, revision, lifetime);
     };
     const visibility = () => { if (document.hidden) leave(); };

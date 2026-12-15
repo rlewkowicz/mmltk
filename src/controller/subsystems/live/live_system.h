@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/media/live/manual_overlay_document.h"
 #include "src/backend/media/live/live_detection_completion.h"
 #include "src/backend/media/live/live_collection_state.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
@@ -22,6 +23,8 @@
 #include <functional>
 #include <vector>
 #include "src/backend/media/capture/status.h"
+#include "src/backend/media/capture/capture_transport.h"
+#include "src/frameworks/gpu/memory/dma_capability.h"
 #include "src/backend/imaging/visual_geometry.h"
 #include "src/backend/imaging/resample/image_resize.h"
 #include "src/backend/media/live/live_capture.h"
@@ -71,11 +74,16 @@ struct LiveCaptureStart final : LiveStart {
  std::string video_device_path;
  VisualExtent preferred_crop = backend::media::live::kDefaultLiveCrop;
  std::vector<backend::media::live::LiveCropPlacement> crop_placements{};
+ backend::media::capture::CaptureSelection selection{};
 };
 struct LiveNativeConfiguration final {
+ // An integration reader may consume one normally acquired manual frame
+ // after the configured history has advanced. It has no admission authority.
+ std::shared_ptr<const backend::media::live::ManualOverlayDocumentSnapshot> retained_reader_document{};
  std::string screen_bus_address{};
  std::filesystem::path video_device_directory{"/dev"};
  mmltk::backend::media::capture::CaptureDeviceApi capture_api{};
+ std::function<frameworks::gpu::CaptureGraphics()> graphics_session;
  std::shared_ptr<void> capture_custody{};
  std::uint32_t capture_width = 1920U;
  std::uint32_t capture_height = 1080U;

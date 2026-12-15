@@ -179,7 +179,7 @@ Status CaptureSession::Impl::HandleDequeuedBuffer(const v4l2_buffer& buffer, con
   const auto height = published_height_.load(std::memory_order_acquire);
   return valid >= bytes_per_line_ * (height + height / 2 - 1) + width;
  }();
- if (usable) slots_.record_arrival(index, received_ns, config.arrival);
+ if (usable) slots_.record_arrival(index, received_ns, config.arrival, received_ns);
  if (!rate_limit_.admit()) {
   frames_dropped_.fetch_add(1U, std::memory_order_relaxed);
   return QueueV4l2Buffer(*index, true);
@@ -336,6 +336,7 @@ Status CaptureSession::Impl::retire_unconfirmed_h2d(FilledCaptureSlotLease&& lea
  }
  auto status = capture_internal::MakeCudaStatus(failure, transport_ == CaptureTransport::V4l2 ? "unconfirmed camera H2D" : "unconfirmed USB device-frame read");
  const auto identity = lease.identity();
+ if (auto source=lease.take_source();source.lease) source.lease.Quarantine(failure);
  QuarantinePixels(slot->index(), failure);
  CaptureSession::ConsumeFilledSlotLease(lease);
  auto delivered = report_failure(identity, std::move(status));
@@ -362,6 +363,7 @@ Status CaptureSession::Impl::report_failure(const CaptureSessionIdentity identit
  if (failure.ok()) failure = MakeStatus(StatusCode::kInternalError, "empty physical capture failure");
  RetainFirstFailure(identity, std::move(failure));
  stop_requested_.store(true, std::memory_order_release);
+ producer_stop_.request_stop();
  CloseFilledAdmission();
  const bool stop_signaled = mmltk::common::io::signal_event_fd(stop_event_fd_);
  const bool completion_signaled = mmltk::common::io::signal_event_fd(completion_event_fd_);

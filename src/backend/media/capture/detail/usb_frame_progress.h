@@ -68,7 +68,7 @@ public:
    static_cast<UsbCaptureFrames*>(p)->pixels(r, off, bytes, n);
   }, [](void* p, bool valid, const usb_frame_clock* clock) { static_cast<UsbCaptureFrames*>(p)->end(valid, *clock); }, [](void* p, std::size_t bytes, unsigned depth, bool ok, bool copied) {
    return static_cast<UsbCaptureFrames*>(p)->output_.reaped(bytes, depth, ok, copied);
-  }, [](void* p, std::uint64_t stamp) { static_cast<UsbCaptureFrames*>(p)->output_.delivered(stamp); }};
+  }, [](void* p, std::uint64_t stamp) { auto* frames=static_cast<UsbCaptureFrames*>(p); frames->delivered_=stamp; frames->output_.delivered(stamp); }};
  }
  bool reading(unsigned request) const { return readers_[request].load(std::memory_order_acquire) != 0; }
  bool busy() const {
@@ -141,6 +141,7 @@ public:
 
 private:
  bool begin() {
+  ingress_=delivered_;
   current_.reset();
   for (unsigned i = 0; i < count_; ++i) {
    if (progress_[i].active() || !slots_.writable(i) || !output_.acquire(i)) continue;
@@ -186,7 +187,7 @@ private:
   const bool eligible = current_ && progress_[*current_].eligible();
   bool admitted = false;
   if (!input_closed_) {
-   if (valid) slots_.record_arrival(current_, capture_internal::NowNs(), arrival_);
+   if (valid) slots_.record_arrival(current_, capture_internal::NowNs(), arrival_, ingress_);
    admitted = valid && rate_limit_.admit();
    output_.frame_ended(current_, eligible, valid, admitted, clock);
   }
@@ -199,6 +200,7 @@ private:
  const std::atomic<bool>& shutdown_;
  ArrivalRateLimit& rate_limit_;
  const SourceArrivalListener& arrival_;
+ std::uint64_t delivered_{},ingress_{};
  bool input_closed_{};
  std::size_t count_{}, rows_{}, stride_{};
  bool channels_{}, congested_{};

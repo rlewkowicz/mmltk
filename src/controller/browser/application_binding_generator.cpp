@@ -373,7 +373,7 @@ public:
   VisitBoundaryTypes();
   EmitType<mmltk::controller::browser::WorkspaceImageMetadata>();
   EmitImageMetadata();
-  output_ << "pub const WORKSPACE_METADATA_BYTE_CAPACITY: usize = " << mmltk::controller::presentation::detail::kWorkspaceMetadataByteCapacity << ";\n";
+  mmltk::controller::browser::ApplicationWorkspaceAbiEmitter(output_).EmitSampling();
   EmitType<mmltk::controller::contracts::AnnotationPointerTarget>();
   EmitRecordPreflight();
   EmitType<mmltk::controller::contracts::ModelSettingsProjection>();

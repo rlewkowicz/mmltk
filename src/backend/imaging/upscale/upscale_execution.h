@@ -1,4 +1,5 @@
 #pragma once
+#include "src/frameworks/gpu/image/image_types.h"
 #include <cstdint>
 #include <cstddef>
 #include <functional>
@@ -14,12 +15,9 @@ enum class ImageUpscalerKind : std::uint8_t { ShiftLUT, RealPLKSR, Count };
 enum class ImageUpscalerBackend : std::uint8_t { NisFallback, OnnxRuntime, TensorRt, Count };
 static_assert(static_cast<std::size_t>(ImageUpscalerKind::Count) == 2U);
 struct ImageUpscalerRequest {
- const std::uint8_t* device_pixels = nullptr;
- std::size_t source_pitch = 0U;
+ frameworks::gpu::ImagePlaneView source{};
  std::uint8_t* target_pixels = nullptr;
  std::size_t target_pitch = 0U;
- std::uint32_t source_width = 0U;
- std::uint32_t source_height = 0U;
  std::uint32_t crop_x = 0U;
  std::uint32_t crop_y = 0U;
  std::uint32_t crop_width = 0U;

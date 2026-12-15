@@ -158,7 +158,10 @@ public:
  void CancelWrite() noexcept;
  [[nodiscard]] bool Acquired(std::uint64_t generation) const noexcept;
  [[nodiscard]] bool TerminalReadComplete(std::uint64_t generation) const noexcept;
- void CompleteRead(std::uint64_t generation);
+ void ObserveSubmission(std::uint64_t generation,std::uint64_t transfer,std::uint64_t publication) noexcept;
+ void CompleteRead(std::uint64_t generation,std::uint64_t transfer,std::uint64_t publication=0);
+ [[nodiscard]] ImageSourceBinding SampledSource() const;
+ void RetireSample(ImageWorkspaceContent) noexcept;
  // Queue initialized backing without running GPU work. Withdrawal closes an
  // unconsumed descriptor; only the producer execution owner admits its mapping.
  [[nodiscard]] bool QueueAllocation(mmltk::common::io::ScopedFd);
@@ -171,12 +174,13 @@ public:
  [[nodiscard]] ImageWorkspaceContent Content() const noexcept;
  [[nodiscard]] ImageStreamSettlement Settle() noexcept;
  [[nodiscard]] ImagePlaneView plane(std::uint32_t width, std::uint32_t height) const;
- void Finalize(BorrowedImageProductReadView, ImageWorkspaceCoverage, const ImageWorkspaceFinalize&);
+ void Finalize(BorrowedImageProductReadView, ImageWorkspaceCoverage, const ImageWorkspaceFinalize&, ImageSourceBinding presentation={});
  // Owner-worker completion drain. A notification permits settlement, never
  // publication or resource destruction from inside the host callback.
  void Complete();
 
 private:
+ ImageReadReceipt ReadReceipt(std::uint64_t transfer,std::uint64_t publication) const;
  // Failure latch belongs only to this independent physical allocation.
  class Owner final {
  public:
@@ -252,5 +256,6 @@ struct ImageWorkspaceObservation final {
  std::uint64_t product_owner = 0U;
  std::uint64_t product_revision = 0U;
  std::shared_ptr<ImageWorkspace> workspace{};
+ DeviceDmaPool* source_pool{};
 };
 }  // namespace mmltk::frameworks::gpu

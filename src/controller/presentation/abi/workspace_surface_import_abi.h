@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include "src/frameworks/gpu/memory/dma_backing.h"
 #include <cstdint>
 #include <limits>
 #include <type_traits>
@@ -8,7 +9,7 @@
 // assertion into the build-owned graphics artifact consumed by Firefox.
 // kAbiVersion changes only when layout or opcode meaning changes.
 namespace mmltk::controller::presentation::detail::workspace_surface_import {
-inline constexpr std::uint32_t kAbiVersion = 17U;
+inline constexpr std::uint32_t kAbiVersion = 19U;
 // The underlying type is the wire type: the Rust half of this record declares
 // `u32` fields, and the static assertions below are what keep the two frozen
 // layouts identical, so this may not shrink to fit its value set.
@@ -78,6 +79,8 @@ inline constexpr std::size_t kAllocateFrameEdgeDescriptor = 0U;
 inline constexpr std::size_t kAllocateFrameSignalDescriptor = 1U;
 inline constexpr std::size_t kAllocateAccessDescriptor = 2U;
 inline constexpr std::uint32_t kAllocateDescriptorCount = 3U;
+inline constexpr std::size_t kAllocateSourceDescriptor=kAllocateDescriptorCount;
+inline constexpr std::uint32_t kMaximumDescriptorCount=kAllocateSourceDescriptor+1U;
 inline constexpr std::size_t kReadyMemoryDescriptor = 0U;
 inline constexpr std::size_t kReadyTimelineDescriptor = 1U;
 inline constexpr std::uint32_t kReadyDescriptorCount = 2U;
@@ -113,12 +116,15 @@ struct Record {
  std::uint64_t direct_sampling = 0U;
  // WithdrawVisible exclusively: inclusive native source-product revision cutoff.
  std::uint64_t withdrawn_product_revision = 0U;
+ // Allocate/Ready only. Zero epoch identifies a legacy RGBA allocation.
+ std::uint64_t source_epoch{},source_inode{},source_bytes{},source_buffer_bytes{},source_alignment{};
+ std::uint32_t source_memory_type{},source_usage{},source_dedicated{},source_version{};
  constexpr bool operator==(const Record&) const noexcept = default;
 };
 static_assert(std::is_standard_layout_v<Record>);
 static_assert(std::is_trivially_copyable_v<Record>);
 static_assert(alignof(Record) == 8U);
-static_assert(sizeof(Record) == 160U);
+static_assert(sizeof(Record) == 216U);
 static_assert(offsetof(Record, abi_version) == 0U);
 static_assert(offsetof(Record, opcode) == 4U);
 static_assert(offsetof(Record, id_high) == 8U);
@@ -142,6 +148,7 @@ struct LayoutPacket {
  std::uint32_t record_alignment = alignof(Record);
  std::uint32_t allocate_descriptor_count = kAllocateDescriptorCount;
  std::uint32_t ready_descriptor_count = kReadyDescriptorCount;
+ std::uint32_t maximum_descriptor_count=kMaximumDescriptorCount;
  std::uint32_t opcode_offset = offsetof(Record, opcode);
  std::uint32_t capability_offset = offsetof(Record, id_high);
  std::uint32_t presentation_revision_offset = offsetof(Record, presentation_revision);
@@ -151,14 +158,14 @@ static_assert(std::is_trivially_copyable_v<LayoutPacket>);
 [[nodiscard]] inline constexpr LayoutPacket layout_packet() noexcept { return {}; }
 [[nodiscard]] inline constexpr bool valid(const LayoutPacket& packet) noexcept {
  const LayoutPacket expected{};
- return packet.abi_version == expected.abi_version && packet.record_size == expected.record_size && packet.record_alignment == expected.record_alignment &&
+ return packet.maximum_descriptor_count==expected.maximum_descriptor_count && packet.abi_version == expected.abi_version && packet.record_size == expected.record_size && packet.record_alignment == expected.record_alignment &&
         packet.allocate_descriptor_count == expected.allocate_descriptor_count && packet.ready_descriptor_count == expected.ready_descriptor_count && packet.opcode_offset == expected.opcode_offset &&
         packet.capability_offset == expected.capability_offset && packet.presentation_revision_offset == expected.presentation_revision_offset;
 }
 // How many descriptors an opcode carries. A record that arrives with a
 // different count is a framing violation on either side.
-[[nodiscard]] inline constexpr std::uint32_t descriptor_count(const Opcode opcode) noexcept {
- if (opcode == Opcode::Allocate) { return kAllocateDescriptorCount; }
+[[nodiscard]] inline constexpr std::uint32_t descriptor_count(const Opcode opcode,bool source=false) noexcept {
+ if (opcode == Opcode::Allocate) { return source ? kMaximumDescriptorCount : kAllocateDescriptorCount; }
  return opcode == Opcode::Ready ? kReadyDescriptorCount : 0U;
 }
 [[nodiscard]] inline bool valid(const Record& record) noexcept {
@@ -166,10 +173,17 @@ static_assert(std::is_trivially_copyable_v<LayoutPacket>);
                     record.opcode == Opcode::Presented || record.opcode == Opcode::Completed || record.opcode == Opcode::Retired || record.opcode == Opcode::Arena ||
                     record.opcode == Opcode::ArenaReady || record.opcode == Opcode::ReadSettled || record.opcode == Opcode::Acquired || record.opcode == Opcode::ReleaseSubmitted ||
                     record.opcode == Opcode::BindingRetired || record.opcode == Opcode::WithdrawVisible;
- if (!known || record.abi_version != kAbiVersion || record.modifier != kModifierLinear || record.descriptors != descriptor_count(record.opcode) ||
+ if (!known || record.abi_version != kAbiVersion || record.modifier != kModifierLinear || record.descriptors != descriptor_count(record.opcode,record.source_epoch!=0) ||
      ((record.id_high == 0U && record.id_low == 0U) && record.opcode != Opcode::WithdrawVisible) || ((record.withdrawn_product_revision != 0U) != (record.opcode == Opcode::WithdrawVisible))) {
   return false;
  }
+ if (record.source_epoch) {
+  if ((record.opcode!=Opcode::Allocate && record.opcode!=Opcode::Ready) || !record.direct_sampling || !record.source_inode ||
+      record.source_buffer_bytes<frameworks::gpu::kDmaSourceBytes || record.source_buffer_bytes>record.source_bytes ||
+      record.source_bytes>(1ULL<<30) || !record.source_alignment || (record.source_alignment & (record.source_alignment-1)) ||
+      record.source_memory_type>=32 || !record.source_usage || record.source_dedicated>1 || record.source_version!=frameworks::gpu::DmaBacking{}.version) return false;
+ } else if (record.source_inode || record.source_bytes || record.source_buffer_bytes || record.source_alignment || record.source_memory_type ||
+            record.source_usage || record.source_dedicated || record.source_version) return false;
  const bool empty_extent = record.width == 0U && record.height == 0U && record.stride == 0U && record.size == 0U;
  bool uuid_valid = false;
  for (const auto byte : record.device_uuid) uuid_valid = uuid_valid || byte != 0U;

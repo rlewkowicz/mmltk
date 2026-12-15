@@ -1,4 +1,5 @@
 #pragma once
+#include "src/frameworks/gpu/image/image_types.h"
 // The launcher invocations are the single declaration list for the typed CUDA boundary.
 #include <cuda_runtime_api.h>
 #include <cstddef>
@@ -25,6 +26,7 @@ struct ScaleRgbaLaunch {
  MutableSurfaceU8 target;
  cudaStream_t stream = nullptr;
  bool bilinear = false;
+ frameworks::gpu::ImagePlaneDescriptor input{};
 };
 struct ProbeRgbaLaunch {
  ConstSurfaceU8 source;

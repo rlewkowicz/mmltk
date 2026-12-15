@@ -127,6 +127,7 @@ function(mmltk_add_controller_presentation_tests)
     target_link_libraries(
         mmltk_controller_visual_systems_tests PRIVATE
         mmltk_backend_data_test_support
+        mmltk::backend::imaging::raster
         mmltk_backend_media_live_test_support
         mmltk_controller_annotation_test_support
         mmltk_controller_visual_fixture
@@ -147,6 +148,7 @@ function(mmltk_add_controller_presentation_tests)
         mmltk_frameworks_gpu_test_support
         mmltk::backend::ml::runtime
         nlohmann_json)
+    target_link_options(mmltk_controller_visual_systems_tests PRIVATE "LINKER:--wrap=cudaMemcpy2DAsync_ptsz")
     catch_discover_tests(
         mmltk_controller_visual_systems_tests
         TEST_PREFIX "controller::visual-systems::"

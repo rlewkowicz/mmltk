@@ -28,6 +28,8 @@
 #include "src/frameworks/gpu/image/external_graphics_timeline.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/device_dma_buffer.h"
 import mmltk.backend.imaging.raster;
 namespace mmltk::controller {
 void PresentationAcceptanceGate::SetWake(std::function<void()> wake) {
@@ -149,12 +151,25 @@ struct Pending final {
  std::uint64_t requested_owner = 0U;
  AdmittedSource* destination = nullptr;
 };
+native::detail::WorkspaceSourceView sampled_view(const gpu::ImageSourceBinding& sampled,const abi::Record& allocation) {
+ if (!sampled.read) return {};
+ const auto& grant=sampled.read->lease.grant();
+ const auto& view=sampled.view;
+ const auto& shape=view.shape;
+ if (!sampled.sampleable() || !grant.ticket.generation || grant.ticket.epoch!=allocation.source_epoch ||
+     !std::ranges::equal(sampled.pool()->backing().uuid,allocation.device_uuid) || sampled.pool()->backing().inode!=allocation.source_inode || grant.ticket.slot>=gpu::kDmaSlots ||
+     grant.offset || grant.request.padded_bytes!=gpu::kDmaSlotBytes || !view.fits(grant.request.key.useful_bytes))
+  throw std::runtime_error("direct presentation lost its checked physical source");
+ return {grant.ticket.generation,grant.revision,grant.ticket.slot,view.offset,view.covered_bytes(grant.request.key.useful_bytes),shape.row_bytes,shape.plane_bytes,
+  shape.origin_x,shape.origin_y,static_cast<std::uint8_t>(shape.layout),static_cast<std::uint8_t>(shape.channels),static_cast<std::uint8_t>(shape.element),0,grant.request.view.offset,grant.request.view.offset+grant.initialized_bytes,grant.ticket.epoch};
+}
 struct Transfer final {
  AdmittedSource* source;
  Pending pending;
  PresentationPublication publication;
  gpu::ImagePlaneView plane;
  std::uint64_t physical_revision = 0U;
+ native::detail::WorkspaceSourceView sample{};
 };
 // Callback storage is stable until stream settlement, including callback
 // return. Notifications alone never discharge that destruction obligation.
@@ -500,7 +515,7 @@ private:
    if (!settled.completion_reached || settled.failure || (source->completion.ready.load(std::memory_order_acquire) && source->completion.status != cudaSuccess)) return Retirement::UnsafeFailure;
    if (acquired && !source->release_complete && (source->release_submitted || terminal_complete)) {
     try {
-     source->workspace->CompleteRead(source->transfer->physical_revision);
+     source->workspace->CompleteRead(source->transfer->physical_revision,source->transfer->publication.transfer_sequence,source->transfer->publication.presentation_revision);
      source->release_complete = true;
     } catch (...) { return Retirement::UnsafeFailure; }
    }
@@ -536,7 +551,7 @@ private:
    if (source->completion.ready.exchange(false, std::memory_order_acq_rel)) {
     if (source->completion.status != cudaSuccess) throw std::runtime_error("presentation asynchronous source release failed");
     ReportPixels(transfer, VisualDiagnosticOperation::PresentationPixelAfterRelease);
-    source->workspace->CompleteRead(transfer.physical_revision);
+    source->workspace->CompleteRead(transfer.physical_revision,transfer.publication.transfer_sequence,transfer.publication.presentation_revision);
     source->release_complete = true;
    }
    if (!source->release_complete) continue;
@@ -782,26 +797,54 @@ private:
   }
   auto* admitted = pending_->destination;
   if (!admitted) {
+   const auto* pool=observed.source_pool;
+   if (pool && (!pool->available() || !arena->layout.direct_sampling || pool->backing().kind!=gpu::SourceBacking::ExporterDmaBuf ||
+         !std::ranges::equal(pool->backing().uuid,arena->layout.device_uuid)))
+    throw std::runtime_error("typed Live presentation requires an available same-device DMA-BUF import");
+   const auto compatible=[&](const auto& source){
+    return !pool || (source->description.source_epoch==pool->backing().epoch && source->description.source_inode==pool->backing().inode);
+   };
    for (auto& source : sources_) {
-    if (source->workspace == observed.workspace && !source->withdrawing && source->arena() == arena->id && !source->exposed && !source->transfer &&
+    if (compatible(source) && source->workspace == observed.workspace && !source->withdrawing && source->arena() == arena->id && !source->exposed && !source->transfer &&
         !source->preparing->load(std::memory_order_acquire)) {
      admitted = source.get();
      break;
     }
    }
    for (auto& source : sources_)
-    if (!admitted && !source->withdrawing && source->arena() == arena->id && !source->exposed && !source->transfer && !source->preparing->load(std::memory_order_acquire)) {
+    if (!admitted && compatible(source) && !source->withdrawing && source->arena() == arena->id && !source->exposed && !source->transfer && !source->preparing->load(std::memory_order_acquire)) {
      admitted = source.get();
      break;
     }
    if (!admitted) {
     const auto count = std::ranges::count_if(sources_, [&](const auto& source) { return !source->withdrawing && source->arena() == arena->id; });
+    if (pool && count==2) {
+     for (auto& prior:sources_) {
+      if (prior->arena()==arena->id && !prior->withdrawing && !compatible(prior) && !prior->exposed && !prior->transfer &&
+          !prior->preparing->load(std::memory_order_acquire)) {
+       Withdraw(*prior);
+       break;
+      }
+     }
+    }
     if (count == 2 || sources_.size() == kSourceCapacity) return wait("shared_back_slot_unavailable", arena, &observed);
     const auto id = native::WorkspaceSurfaceImportId::generate();
     auto workspace = gpu::ImageWorkspace::Create(*arena->context, Layout(*arena));
     auto packet = arena->layout;
     packet.opcode = abi::Opcode::Allocate;
-    packet.descriptors = abi::kAllocateDescriptorCount;
+    packet.descriptors=abi::descriptor_count(packet.opcode,pool!=nullptr);
+    if (pool) {
+     const auto& physical=pool->backing();
+     packet.source_epoch=physical.epoch;
+     packet.source_inode=physical.inode;
+     packet.source_bytes=physical.resident_bytes;
+     packet.source_buffer_bytes=gpu::dma_buffer_mapping_bytes();
+     packet.source_alignment=physical.alignment;
+     packet.source_memory_type=physical.memory_type;
+     packet.source_usage=physical.usage;
+     packet.source_dedicated=physical.dedicated;
+     packet.source_version=physical.version;
+    }
     packet.id_high = id.high;
     packet.id_low = id.low;
     packet.arena_high = arena->id.high;
@@ -815,7 +858,7 @@ private:
     if (source->edge.get() < 0) throw std::runtime_error("native source eventfd creation failed");
     source->signal = native::WorkspaceSurfaceFrameSignal::create();
     auto access = source->workspace->ExportAccessDescriptor();
-    if (!channel_.admit_source(source->description, source->generation, source->edge.get(), source->signal.descriptor(), access.get(), pending_->submitted.selection_generation, frame.revision))
+    if (!channel_.admit_source(source->description, source->generation, source->edge.get(), source->signal.descriptor(), access.get(), pending_->submitted.selection_generation, frame.revision,pool ? pool->registration_fd() : -1))
      return wait("source_admission_backpressure", arena, &observed);
     admitted = source.get();
     sources_.push_back(std::move(source));
@@ -863,6 +906,7 @@ private:
   try {
    borrow_span.FinishWith([](auto& fact) { fact.context.outcome = 1U; });
    const auto transfer = mmltk::common::types::take_monotonic_identity(admitted->next_transfer);
+   const auto sampled=admitted->workspace->SampledSource();
    transfer_.emplace(Transfer{
     .source = admitted,
     .pending = std::move(*pending_),
@@ -871,8 +915,9 @@ private:
       .timeline_ready = native::detail::workspace_timeline_ready(transfer),
       .presentation_revision = mmltk::common::types::take_monotonic_identity(next_publication_),
       .transfer_sequence = transfer},
-    .plane = admitted->workspace->plane(frame.extent.width, frame.extent.height),
-    .physical_revision = admitted->workspace->revision()
+    .plane = sampled.read ? sampled.clean() : admitted->workspace->plane(frame.extent.width, frame.extent.height),
+    .physical_revision = admitted->workspace->revision(),
+    .sample = sampled_view(sampled,admitted->description)
    });
    diagnostics_.Emit([&] {
     auto fact = Fact(VisualDiagnosticOperation::PresentationSourceReadSubmitted, *transfer_, 0U);
@@ -908,7 +953,7 @@ private:
   static_cast<void>(channel_.take_capacity_wake());
   native::detail::publish_workspace_frame_signal(source.signal.mapping(), transfer.publication.timeline_ready, transfer.publication.transfer_sequence, native::WorkspacePresentationLayer::Primary,
    {presentation_source_session(frame.source.kind), frame.revision}, transfer.publication.presentation_revision, frame.extent.width, frame.extent.height, transfer.physical_revision,
-   transfer.source->metadata);
+   transfer.source->metadata,transfer.sample);
   source.workspace->CancelWrite();
   source.exposed = true;
   if (!mmltk::common::io::signal_event_fd(source.edge.get())) throw std::runtime_error("native source frame publication failed");
@@ -943,6 +988,7 @@ private:
   if (record.opcode == abi::Opcode::Acquired) {
    if (source.acquired) throw std::runtime_error("workspace acquisition is duplicate");
    source.acquired = true;
+   source.workspace->ObserveSubmission(transfer.physical_revision,transfer.publication.transfer_sequence,transfer.publication.presentation_revision);
    return;
   }
   if (record.opcode != abi::Opcode::ReleaseSubmitted || !source.acquired) throw std::runtime_error("workspace release submission has no acquisition");
@@ -981,6 +1027,25 @@ private:
    services::RuntimeDiagnosticSpan probe_span(diagnostics_, [&] {
     return visual_diagnostic_boundary(Fact(VisualDiagnosticOperation::PresentationPixelProbeStarted, transfer, 0U), VisualDiagnosticOperation::PresentationPixelProbeSubmitted);
    }, transfer.pending.link);
+   if (transfer.sample.generation) {
+    auto* pixels=static_cast<std::uint8_t*>(source.pixels->data());
+    const auto& sample=transfer.sample;
+    const bool planar=plane.descriptor.format==gpu::ImageFormat::PlanarRgb || plane.descriptor.format==gpu::ImageFormat::PlanarBgr;
+    const bool reverse=plane.descriptor.format==gpu::ImageFormat::PlanarBgr || plane.descriptor.format==gpu::ImageFormat::Bgr8;
+    for (std::size_t i=0;i<kPixelSampleCount;++i) {
+     const auto offset=coordinates[2*i+1]*plane.descriptor.pitch_bytes+coordinates[2*i]*(planar ? 1U : 3U);
+     pixels[i*4+3]=255;
+     for (unsigned c=0;c<3;++c) {
+      const auto channel=(reverse ? 2-c : c)*(planar ? sample.plane_bytes : 1U);
+      if (cudaMemcpyAsync(pixels+i*4+c,reinterpret_cast<const void*>(plane.data+offset+channel),1,cudaMemcpyDeviceToHost,
+             reinterpret_cast<cudaStream_t>(stream.native_handle()))!=cudaSuccess)
+       throw std::runtime_error("typed presentation probe submission failed");
+     }
+    }
+    source.probe_pending=true;
+    probe_span.FinishWith([](auto& fact){fact.context.outcome=1U;});
+    return;
+   }
    if (mmltk::backend::imaging::raster::probe_rgba(
         {reinterpret_cast<const std::uint8_t*>(plane.data), plane.descriptor.pitch_bytes, static_cast<int>(plane.descriptor.width), static_cast<int>(plane.descriptor.height)},
         source.pixel_device.get(), coordinates, stream.native_handle()) != cudaSuccess ||

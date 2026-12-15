@@ -25,6 +25,7 @@ inline constexpr auto capture_writer_roles = std::span{capture_worker_roles}.sub
 struct CaptureUsbFunction final {
  int selected_video_fd = -1;
  std::uint8_t control{}, stream{};
+ bool kernel_session{};
  [[nodiscard]] bool direct() const noexcept { return control != stream; }
 };
 struct CaptureWorkerScheduling final {

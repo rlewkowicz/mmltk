@@ -119,13 +119,19 @@ TEST_CASE("A stalled visual control consumer preserves native publication and re
   live(LiveSystem::event_type{output});
  }
  CHECK(wakes == 8U);
+ ApplicationEventPublisher<&ApplicationSystems::presentation> presentation(sink,{}, {},&delivery);
+ presentation(PresentationSystem::event_type{PresentationFailed{}});
  live(LiveSystem::event_type{LiveFailed{}});
  CHECK(wakes == 9U);
  delivery.EndPeer();
  live(LiveSystem::event_type{output});
  CHECK(wakes == 10U);
+ presentation(PresentationSystem::event_type{PresentationFailed{}});
  blocked.Release();
  CHECK(mmltk::testsupport::await_test_promise(loss, "essential control overflow") == 1U);
+ delivery.BeginPeer(2U);
+ CHECK(delivery.peer()==2U);
+ delivery.EndPeer();
 }
 TEST_CASE("host event identities derive from every application member") {
  STATIC_REQUIRE(reflected_application_ids_match_members<ApplicationSystems>());

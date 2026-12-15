@@ -155,6 +155,8 @@ struct DeviceFrameMetadata {
  capture::CaptureSessionIdentity capture_identity{};
  std::uint32_t capture_slot = 0U;
  std::uint32_t capture_pixel_format = 0U;
+ gpu::SourceChannels clean_order = gpu::SourceChannels::Bgr;
+ gpu::SourceChannels requested_order = gpu::SourceChannels::Bgr;
  capture::CaptureRegion region{};
  LiveFrameGeometry capture{};
  std::uint64_t captured_ns = 0U;
@@ -165,7 +167,7 @@ struct DeviceFrameMetadata {
  [[nodiscard]] static DeviceFrameMetadata From(const DeviceFrameView& view) noexcept;
  [[nodiscard]] DeviceFrameView View(std::uint32_t slot, CUdeviceptr pixels, std::size_t pitch_bytes, VisualExtent allocation, std::size_t bytes, cudaEvent_t ready, cudaStream_t stream) const noexcept;
 };
-// Clean interleaved BGR8. The allocation starts at the initialized image's
+// Clean byte pixels. The allocation starts at the initialized image's
 // top left; capture.sampled maps its visible pixels back to the full source.
 struct DeviceFrameView final : DeviceFrameMetadata {
  static constexpr std::size_t channels = 3;
@@ -176,22 +178,32 @@ struct DeviceFrameView final : DeviceFrameMetadata {
  std::uint32_t height = 0U;
  cudaEvent_t ready = nullptr;
  cudaStream_t stream = nullptr;
+ // Present only on directly addressable pool-backed images. The enclosing
+ // DeviceFrameLease, including any cropped alias, retains this exact reader.
+ const gpu::DmaImageRead* source{};
  CUdeviceptr allocation_base{};
  VisualExtent allocation_extent{}, initialized_extent{};
  std::size_t allocation_bytes{};
+ [[nodiscard]] std::size_t pixel_stride() const noexcept {
+  return source && source->lease.grant().request.view.shape.layout == gpu::SourceLayout::Planar ? 1U : channels;
+ }
  [[nodiscard]] std::size_t remaining_bytes() const noexcept {
   if (pixels < allocation_base || pixels - allocation_base >= allocation_bytes) return 0;
   return allocation_bytes - static_cast<std::size_t>(pixels - allocation_base);
  }
  [[nodiscard]] bool valid() const noexcept {
+  const auto stride = pixel_stride();
+  if ((requested_order!=gpu::SourceChannels::Rgb && requested_order!=gpu::SourceChannels::Bgr) ||
+      (clean_order!=gpu::SourceChannels::Rgb && clean_order!=gpu::SourceChannels::Bgr) ||
+      (source && (!*source || source->lease.grant().request.view.shape.channels!=clean_order))) return false;
   if (!frame.valid() || !capture_identity.valid() || !allocation_base || !ready || !pitch_bytes || !width || !height || !capture.sampled.fits_within(capture.source_extent) ||
-      initialized_extent.width > allocation_extent.width || initialized_extent.height > allocation_extent.height || std::size_t{allocation_extent.width} * channels > pitch_bytes)
+      initialized_extent.width > allocation_extent.width || initialized_extent.height > allocation_extent.height || std::size_t{allocation_extent.width} * stride > pitch_bytes)
    return false;
-  const auto span = common::math::pitched_span_bytes(height, pitch_bytes, std::size_t{width} * channels);
+  const auto span = common::math::pitched_span_bytes(height, pitch_bytes, std::size_t{width} * stride);
   if (!span || span > remaining_bytes() || span - 1 > std::numeric_limits<CUdeviceptr>::max() - pixels) return false;
   const auto offset = pixels - allocation_base;
   const auto col = offset % pitch_bytes;
-  return col % channels == 0 && col / channels + width <= initialized_extent.width && offset / pitch_bytes + height <= initialized_extent.height;
+  return col % stride == 0 && col / stride + width <= initialized_extent.width && offset / pitch_bytes + height <= initialized_extent.height;
  }
 };
 using DeviceFrameLease = std::shared_ptr<const DeviceFrameView>;
@@ -210,7 +222,7 @@ using DeviceFrameLease = std::shared_ptr<const DeviceFrameView>;
  };
  auto cropped = std::make_shared<Read>(Read{*source, source});
  auto& view = cropped->view;
- view.pixels += local.y * view.pitch_bytes + std::size_t{local.x} * DeviceFrameView::channels;
+ view.pixels += local.y * view.pitch_bytes + std::size_t{local.x} * view.pixel_stride();
  view.capture.sampled = sampled;
  view.capture.preview = false;
  view.region = {0, 0, local.width, local.height};

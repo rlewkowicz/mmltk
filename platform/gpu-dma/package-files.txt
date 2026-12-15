@@ -33,3 +33,6 @@ systemd/mmltk-dma-recovery.timer
 uapi/linux/io_uring.h
 uapi/linux/io_uring/zcrx.h
 uapi/nv_drm_common_ioctl.h
+usb/Makefile
+usb/usb_vram.c
+usb/usb_vram_uapi.h

@@ -3,6 +3,7 @@
 #include <cuda.h>
 #include <cuda_runtime_api.h>
 #include <atomic>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -22,7 +23,7 @@ namespace mmltk::backend::media::live {
 namespace raster = mmltk::backend::imaging::raster;
 namespace gpu = mmltk::frameworks::gpu;
 LiveCompositor::LiveCompositor(LiveAnalyzerWorker* analyzer, LiveManualOverlayWorker* manual_overlay, LiveCompletedFramePublication& publication, const std::uint32_t count, const std::uint32_t width,
- const std::uint32_t height, LivePhysicalCudaContext cuda)
+ const std::uint32_t height, LivePhysicalCudaContext cuda,std::optional<std::uint32_t> retained_layers)
     : analyzer_(analyzer),
       manual_overlay_(manual_overlay),
       publication_(publication),
@@ -35,18 +36,27 @@ LiveCompositor::LiveCompositor(LiveAnalyzerWorker* analyzer, LiveManualOverlayWo
  try {
   auto scope = cuda_.scope();
   if (!scope) throw std::runtime_error("enter Live compositor CUDA scope");
+  const auto allocate_layer=[&] {
+   DrawingLayer layer{std::make_shared<LiveRetainedCudaStorage>(cuda_.device(),cuda_.release_status()),0,gpu::next_image_allocation_identity()};
+   auto& allocation=layer.storage->handles().allocation;
+   const auto prepared=allocation.AllocateCandidate([&](void*& address){return cudaMallocPitch(&address,&layer.pitch,std::size_t{width}*4U,height);});
+   if (scope.Allocation(prepared.failure)!=cudaSuccess || scope.Record(allocation.PromoteCandidate(cudaFree).failure)!=cudaSuccess)
+    throw std::runtime_error("allocate Live overlay slot");
+   return layer;
+  };
+  if (retained_layers) {
+   spare_layers_.reserve(*retained_layers);
+   for (std::uint32_t index=0;index<*retained_layers;++index) spare_layers_.push_back(allocate_layer());
+  }
   for (std::uint32_t index = 0; index < count; ++index) {
    CompositeSlot& slot = slots_[index];
    slot.completed = completion_signal_;
    slot.index = index;
    if (scope.Allocation(cudaStreamCreateWithFlags(&slot.stream, cudaStreamNonBlocking)) != cudaSuccess) throw std::runtime_error("create Live compositor stream");
    if (scope.Allocation(cudaEventCreateWithFlags(&slot.ready, cudaEventDisableTiming)) != cudaSuccess) throw std::runtime_error("create Live compositor event");
-   if (scope.Allocation(cudaMallocPitch(reinterpret_cast<void**>(&slot.rgba), &slot.rgba_pitch, static_cast<std::size_t>(width) * 4U, height)) != cudaSuccess)
+   if (!retained_layers && scope.Allocation(cudaMallocPitch(reinterpret_cast<void**>(&slot.rgba), &slot.rgba_pitch, static_cast<std::size_t>(width) * 4U, height)) != cudaSuccess)
     throw std::runtime_error("allocate Live composite slot");
-   if (scope.Allocation(cudaMallocPitch(reinterpret_cast<void**>(&slot.overlay), &slot.overlay_pitch, static_cast<std::size_t>(width) * 4U, height)) != cudaSuccess)
-    // CLEANUP-IGNORE: This compositor retains disjoint physical slots and owns its own admission and
-    // teardown lifecycle.
-    throw std::runtime_error("allocate Live overlay slot");
+   slot.layer=allocate_layer();
   }
  } catch (...) {
   destroy();
@@ -94,7 +104,23 @@ void LiveCompositor::stop() noexcept {
  }
  publication_.clear();
 }
-LiveCompositor::CompositeSlot* LiveCompositor::reserve() noexcept { return reserve_live_slot(slots_.get(), slot_count_).slot; }
+LiveCompositor::CompositeSlot* LiveCompositor::reserve() noexcept {
+ auto* slot=reserve_live_slot(slots_.get(),slot_count_).slot;
+ if (!slot) return nullptr;
+ if (slot->layer.storage.use_count()!=1) {
+  const auto spare=std::ranges::find_if(spare_layers_,[](const DrawingLayer& layer){return layer.storage.use_count()==1;});
+  if (spare==spare_layers_.end()) {
+   publish_slot(*slot,SlotState::Free);
+   dropped_.fetch_add(1,std::memory_order_relaxed);
+   return nullptr;
+  }
+  std::swap(slot->layer,*spare);
+  slot->transparent_extent={};
+ }
+ slot->overlay=reinterpret_cast<CUdeviceptr>(slot->layer.storage->handles().allocation.active());
+ slot->overlay_pitch=slot->layer.pitch;
+ return slot;
+}
 bool LiveCompositor::process(LiveAnalyzedInput input, std::size_t* semantic_clear_bytes) {
  if (semantic_clear_bytes) *semantic_clear_bytes = 0U;
  if (!running_.load(std::memory_order_acquire) || !input.source() || (analyzer_ && !analyzer_->display(input))) return false;
@@ -120,6 +146,11 @@ bool LiveCompositor::process(LiveAnalyzedInput input, std::size_t* semantic_clea
   release_manual(*slot, true);
   publish_slot(*slot, SlotState::Terminal);
   return false;
+ }
+ if (!source.source && !slot->rgba && scope.Allocation(cudaMallocPitch(reinterpret_cast<void**>(&slot->rgba),&slot->rgba_pitch,std::size_t{width_}*4U,height_))!=cudaSuccess) {
+  release_manual(*slot,true);
+  publish_slot(*slot,SlotState::Free);
+  throw std::runtime_error("allocate converted Live clean plane");
  }
  if (slot->pending.completion) {
   std::string refusal;
@@ -187,7 +218,7 @@ bool LiveCompositor::process(LiveAnalyzedInput input, std::size_t* semantic_clea
   }
  }
  cudaError_t status =
-  scope.Record(slot->drawing.Enqueue(slot->input(), slot->rgba, slot->rgba_pitch, slot->overlay, slot->overlay_pitch, slot->stream, &slot->transparent_extent, semantic_clear_bytes));
+  scope.Record(slot->drawing.Enqueue(slot->input(), source.source ? source.pixels : slot->rgba, source.source ? source.pitch_bytes : slot->rgba_pitch, slot->overlay, slot->overlay_pitch, slot->stream, &slot->transparent_extent, semantic_clear_bytes));
  if (manual_overlay.has_content) slot->transparent_extent = {};
  if (status == cudaSuccess) status = scope.Record(LiveInstanceDrawing::DrawManual(source, manual_overlay, slot->overlay, slot->overlay_pitch, slot->stream));
  if (status == cudaSuccess) {
@@ -223,9 +254,16 @@ bool LiveCompositor::drain_completions() {
  bool progressed = false;
  for (std::uint32_t index = 0U; index < slot_count_; ++index) {
   CompositeSlot& slot = slots_[index];
-  if (!slot.producer_complete.exchange(false, std::memory_order_acq_rel)) continue;
-  complete(slot);
-  progressed = true;
+  if (slot.producer_complete.exchange(false, std::memory_order_acq_rel)) {
+   complete(slot);
+   progressed = true;
+  } else if (!spare_layers_.empty() && slot_state_is(slot.state,SlotState::Published) &&
+             publication_.snapshot().slot!=index && claim_live_slot(slot.state,SlotState::Published)) {
+   // A stale try-acquire may have been checking this slot when its
+   // successor completed. The composing worker alone advances publication.
+   publish_slot(slot,SlotState::Free);
+   progressed=true;
+  }
  }
  return progressed;
 }
@@ -250,10 +288,18 @@ void LiveCompositor::complete(CompositeSlot& slot) noexcept {
   return;
  }
  published_submission_ = slot.submission;
+ const bool typed=slot.input().source() && slot.input().source()->source;
+ const auto previous=publication_.snapshot();
  slot.revision = publication_.next_revision();
  revision_.store(slot.revision);
  publish_live_slot_state(slot.state, SlotState::Published);
  publication_.publish(PhysicalFrameRevision{slot.revision, slot.metadata.frame, slot.index, reinterpret_cast<std::uintptr_t>(slot.ready)});
+ // A completed successor supersedes the unclaimed physical offer. An
+ // acquired predecessor stays with its consumer until its actual return.
+ if (typed && previous.valid() && previous.slot!=slot.index && previous.slot<slot_count_) {
+  auto& prior=slots_[previous.slot];
+  if (claim_live_slot(prior.state,SlotState::Published)) publish_slot(prior,SlotState::Free);
+ }
  frames_.fetch_add(1U, std::memory_order_relaxed);
  revision_signal_.notify();
 }
@@ -262,14 +308,35 @@ bool LiveCompositor::try_acquire(const PhysicalFrameRevision revision, LiveCompo
  if (output == nullptr || static_cast<bool>(*output) || callback_owner == nullptr || on_complete == nullptr || abandon == nullptr || !revision.valid() || revision.slot >= slot_count_) return false;
  CompositeSlot& slot = slots_[revision.slot];
  if (!transition_slot_state(slot.state, SlotState::Published, SlotState::Acquired)) return false;
+ const auto relinquish=[&] {
+  const auto checked=slot.revision;
+  publish_live_slot_state(slot.state,SlotState::Published);
+  if (!spare_layers_.empty() && checked!=revision_.load()) completion_signal_->notify();
+ };
  if (slot.revision != revision.revision || slot.metadata.frame != revision.frame || reinterpret_cast<std::uintptr_t>(slot.ready) != revision.ready_event || !slot.analysis.ready() ||
      slot.analysis.frame() != revision.frame || (analyzer_ && !analyzer_->display(slot.input()))) {
-  publish_live_slot_state(slot.state, SlotState::Published);
+  relinquish();
   return false;
  }
+ gpu::ImageSourceBinding binding;
+ try {
+  binding=LiveInstanceDrawing::RetainSource(slot.input().source());
+  if (binding.read) {
+   binding.layer=slot.layer.storage;
+   binding.semantic={slot.overlay,{gpu::ImagePlaneKind::Semantic,gpu::ImageFormat::Rgba8,slot.metadata.region.width,slot.metadata.region.height,slot.overlay_pitch},
+    {slot.layer.identity,width_,height_}};
+   if (!binding.valid()) throw std::invalid_argument("typed Live layer and source do not match");
+   // The receiver may write skeletons under its exclusive candidate.
+   // Never propagate the earlier transparency proof across that write.
+  }
+ } catch (...) {
+  relinquish();
+  throw;
+ }
+ const auto clean=binding.clean();
  *output = LiveCompositeOutputLease::Create(callback_owner, on_complete, abandon,
-  {.clean = static_cast<std::uintptr_t>(slot.rgba),
-   .clean_pitch_bytes = slot.rgba_pitch,
+  {.clean = binding.read ? clean.data : static_cast<std::uintptr_t>(slot.rgba),
+   .clean_pitch_bytes = binding.read ? clean.descriptor.pitch_bytes : slot.rgba_pitch,
    .semantic = static_cast<std::uintptr_t>(slot.overlay),
    .semantic_pitch_bytes = slot.overlay_pitch,
    .semantic_transparent = slot.transparent_extent.valid(),
@@ -281,8 +348,10 @@ bool LiveCompositor::try_acquire(const PhysicalFrameRevision revision, LiveCompo
    .produced_ns = slot.metadata.produced_ns,
    .model_generation = slot.input().generation(),
    .display = slot.input().display,
-   .analysis = slot.metadata.capture.preview ? nullptr : &slot.analysis},
+   .analysis = slot.metadata.capture.preview ? nullptr : &slot.analysis,
+   .binding=std::move(binding)},
   revision);
+ if (clean.valid()) slot.transparent_extent={};
  return true;
 }
 void LiveCompositor::complete_output(const PhysicalFrameRevision frame_revision) noexcept { finish_output(frame_revision, true); }
@@ -360,7 +429,7 @@ void LiveCompositor::destroy() noexcept {
   destroy_live_cuda_event(scope, slot.ready);
   destroy_live_cuda_stream(scope, slot.stream);
   free_live_cuda_allocation(scope, slot.rgba);
-  free_live_cuda_allocation(scope, slot.overlay);
+  slot.layer.storage.reset();
  }
  // A late callback sees its detached signal. Failed handles and their backing
  // remain in the same slots that owned them at submission.

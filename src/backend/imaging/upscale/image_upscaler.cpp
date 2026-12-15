@@ -185,7 +185,7 @@ struct ImageUpscaler::Impl {
    ensure_cuda_ok(event_status, "create Basic completion event");
    return nullptr;
   }
-  [[nodiscard]] ImageUpscalerOutcome run(const std::uint8_t* source, const std::size_t source_pitch, const std::uint32_t width, const std::uint32_t height, std::uint8_t* target,
+  [[nodiscard]] ImageUpscalerOutcome run(frameworks::gpu::ImagePlaneDescriptor descriptor, const std::uint8_t* source, const std::size_t source_pitch, const std::uint32_t width, const std::uint32_t height, std::uint8_t* target,
    const std::size_t target_pitch, const cudaStream_t requested_stream, ImageUpscalerCurrent current, const ImageUpscalerExecutionCheckpoint& checkpoint) {
    std::lock_guard lock(mutex);
    if (failed || stream == nullptr || requested_stream != stream || owned_device < 0) {
@@ -205,6 +205,7 @@ struct ImageUpscaler::Impl {
      .crop_height = height,
      .output_width = width * 4U,
      .output_height = height * 4U,
+     .input = descriptor,
     };
     const auto required = image_upscaler_nis::scratch_requirements(config);
     if (!required) throw std::runtime_error("invalid Basic scratch extent");
@@ -617,21 +618,23 @@ void ImageUpscalerProcessOwner::release() noexcept {
  owner_.reset();
 }
 ImageUpscalerProcessOwner::operator bool() const noexcept { return owner_ != nullptr; }
-ImageUpscalerOutcome ImageUpscalerProcessOwner::run_rgba8(const ImageUpscalerModelHandle handle, const ImageUpscalerMode mode, const std::uint8_t* source, const std::size_t source_pitch,
- const std::uint32_t width, const std::uint32_t height, std::uint8_t* target, const std::size_t target_pitch, const std::uintptr_t stream_handle, ImageUpscalerCurrent current,
+ImageUpscalerOutcome ImageUpscalerProcessOwner::run_clean(const ImageUpscalerModelHandle handle, const ImageUpscalerMode mode, const frameworks::gpu::ImagePlaneView pixels, std::uint8_t* target, const std::size_t target_pitch, const std::uintptr_t stream_handle, ImageUpscalerCurrent current,
  const ImageUpscalerPurpose purpose) {
+ const auto* source = reinterpret_cast<const std::uint8_t*>(pixels.data);
+ const auto width = pixels.descriptor.width, height = pixels.descriptor.height;
+ const auto source_pitch = pixels.descriptor.pitch_bytes;
  const auto stream = reinterpret_cast<cudaStream_t>(stream_handle);
  if (source == nullptr || target == nullptr || stream == nullptr || width == 0U || height == 0U || width > std::numeric_limits<std::uint32_t>::max() / 4U ||
      height > std::numeric_limits<std::uint32_t>::max() / 4U)
   throw std::invalid_argument("invalid Upscale execution geometry");
- if (source_pitch < static_cast<std::size_t>(width) * 4U || target_pitch < static_cast<std::size_t>(width) * 16U || source_pitch > std::numeric_limits<std::size_t>::max() / height ||
+ if (!pixels.valid() || pixels.descriptor.kind != frameworks::gpu::ImagePlaneKind::Clean || target_pitch < static_cast<std::size_t>(width) * 16U || source_pitch > std::numeric_limits<std::size_t>::max() / height ||
      target_pitch > std::numeric_limits<std::size_t>::max() / (static_cast<std::size_t>(height) * 4U))
   throw std::invalid_argument("invalid Upscale execution pitch");
  if (owner_ == nullptr) throw std::invalid_argument("missing Upscale execution owner");
  if (!current()) return ImageUpscalerOutcome::Cancelled;
  auto* const owner = static_cast<ImageUpscaler::Impl*>(owner_.get());
  if (handle.device_id != owner->device_id || handle.backend_generation != owner->device_generation) throw std::invalid_argument("invalid Upscale execution identity");
- if (mode == ImageUpscalerMode::Basic) return owner->basic.run(source, source_pitch, width, height, target, target_pitch, stream, current, owner->checkpoint);
+ if (mode == ImageUpscalerMode::Basic) return owner->basic.run(pixels.descriptor, source, source_pitch, width, height, target, target_pitch, stream, current, owner->checkpoint);
  const ImageUpscalerKind kind = mode == ImageUpscalerMode::ShiftLUT ? ImageUpscalerKind::ShiftLUT : ImageUpscalerKind::RealPLKSR;
  ImageUpscaler::Impl::Slot& slot = owner->slot(kind);
  std::lock_guard lock(slot.mutex);
@@ -672,12 +675,9 @@ ImageUpscalerOutcome ImageUpscalerProcessOwner::run_rgba8(const ImageUpscalerMod
     static_cast<std::uint32_t>(mode), width, height, source_pitch, target_pitch, reinterpret_cast<std::uintptr_t>(source), reinterpret_cast<std::uintptr_t>(target), stream_handle);
   });
   const ImageUpscalerRequest request{
-   .device_pixels = source,
-   .source_pitch = source_pitch,
+   .source = pixels,
    .target_pixels = target,
    .target_pitch = target_pitch,
-   .source_width = width,
-   .source_height = height,
    .crop_x = 0U,
    .crop_y = 0U,
    .crop_width = width,

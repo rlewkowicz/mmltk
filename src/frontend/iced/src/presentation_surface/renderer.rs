@@ -13,6 +13,8 @@ use iced::{Rectangle, wgpu};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use texture_claim::TextureClaim;
+pub(super) use crate::generated::SourceSampling;
+use crate::generated::{SamplingIdentity,SAMPLING_TAG,SAMPLING_ENVELOPE_BYTES};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
 #[cfg(target_arch = "wasm32")]
@@ -864,7 +866,7 @@ pub struct FrameReady {
 }
 
 impl FrameReady {
-    fn texture_claim(self) -> TextureClaim {
+    pub(super) fn texture_claim(self) -> TextureClaim {
         let allocation = if self.direct_sampling {
             (self.source_high, self.source_low)
         } else {
@@ -1418,6 +1420,7 @@ fn frame_stream() -> impl iced::futures::Stream<Item = Notification> {
             }
         }
         let observe_submissions = Closure::<dyn FnMut(bool)>::new(|enabled| {
+            WORKSPACE_RESOURCES.with(|counts| counts.set([0;4]));
             OBSERVE_SUBMISSIONS.with(|armed| armed.set(enabled));
         });
         let pending = mailbox.clone();
@@ -1472,6 +1475,7 @@ fn frame_stream() -> impl iced::futures::Stream<Item = Notification> {
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
+    static WORKSPACE_RESOURCES: std::cell::Cell<[u32; 4]> = const { std::cell::Cell::new([0;4]) };
     static OBSERVE_SUBMISSIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -1502,11 +1506,15 @@ extern "C" {
         publication: u64,
         run: u64,
         sequence: u64,
+        imports: u32,
+        uniforms: u32,
+        groups: u32,
+        textures: u32,
     );
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = setWorkspaceReceiptPeer)]
     pub(crate) fn set_workspace_receipt_peer(previous: u64, next: u64);
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = markWorkspaceFrame)]
-    fn mark_workspace_frame(session: u64, revision: u64);
+    fn mark_workspace_frame(session: u64, revision: u64, publication: u64);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2144,8 +2152,49 @@ struct PreparedDraw {
     bindings: DrawBindings,
 }
 
+#[cfg(target_arch = "wasm32")]
+fn record_workspace_resource(index: usize) {
+    if OBSERVE_SUBMISSIONS.with(std::cell::Cell::get) {
+        WORKSPACE_RESOURCES.with(|value| {
+            let mut totals=value.get();
+            totals[index]=totals[index].saturating_add(1);
+            value.set(totals);
+        });
+    }
+}
+#[derive(Clone)]
+pub(super) struct LinearBinding {
+    pub(super) pixels:wgpu::Buffer,
+    pub(super) parameters:wgpu::Buffer,
+}
+impl LinearBinding {
+    pub(super) fn new(device:&wgpu::Device,queue:&wgpu::Queue,frame:FrameReady,sampling:SourceSampling,previous:&mut Option<(SourceSampling,wgpu::Buffer)>)->Self {
+        let label=frame.texture_claim().to_string();
+        #[cfg(target_arch = "wasm32")]
+        record_workspace_resource(0);
+        let pixels=device.create_buffer(&wgpu::BufferDescriptor{
+            label:Some(&label),size:sampling.binding_bytes(),usage:wgpu::BufferUsages::STORAGE,
+            mapped_at_creation:false,
+        });
+        let parameters=if let Some((_,buffer))=previous.as_ref().filter(|(args,_)|*args==sampling) {buffer.clone()} else {
+        #[cfg(target_arch = "wasm32")]
+        record_workspace_resource(1);
+        let parameters=device.create_buffer(&wgpu::BufferDescriptor{
+            label:Some("mmltk sampled source geometry"),size:std::mem::size_of::<SourceSampling>() as u64,
+            usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false,
+        });
+        queue.write_buffer(&parameters,0,&sampling.wire_bytes());
+        *previous=Some((sampling,parameters.clone()));
+        parameters
+        };
+        Self{pixels,parameters}
+    }
+}
 struct DrawBindings {
     uniform: wgpu::Buffer,
+    empty:wgpu::Buffer,
+    linear:[Option<FrameReady>;2],
+    parameters:[Option<(SourceSampling,wgpu::Buffer)>;2],
     uniform_read: std::sync::Arc<()>,
     groups: [wgpu::BindGroup; 2],
     views: [wgpu::TextureView; 2],
@@ -2168,11 +2217,18 @@ impl DrawBindings {
             mapped_at_creation: false,
         });
         write_content_geometry(queue, &uniform, key);
+        let empty=device.create_buffer(&wgpu::BufferDescriptor{
+            label:Some("mmltk RGBA sampling parameters"),size:32,
+            usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::STORAGE,mapped_at_creation:false,
+        });
         Self {
             groups: std::array::from_fn(|index| {
-                bind_group(device, layout, sampler, &uniform, &views[index])
+                bind_group(device,layout,sampler,&uniform,&views[index],&empty,None)
             }),
             views: views.clone(),
+            empty,
+            linear:[None,None],
+            parameters:[None,None],
             uniform,
             uniform_read: std::sync::Arc::new(()),
             key,
@@ -2188,12 +2244,21 @@ impl DrawBindings {
     ) {
         for (index, view) in views.iter().enumerate() {
             if self.views[index] != *view {
-                self.groups[index] = bind_group(device, layout, sampler, &self.uniform, view);
+                self.groups[index] = bind_group(device,layout,sampler,&self.uniform,view,&self.empty,None);
+                self.linear[index]=None;
                 self.views[index] = view.clone();
             }
         }
     }
 
+    fn sample(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,layout:&wgpu::BindGroupLayout,sampler:&wgpu::Sampler,frame:FrameReady) {
+        let index=frame.slot as usize;
+        let sampled=metadata::sampling(frame).map(|_|frame);
+        if self.linear[index]==sampled {return;}
+        let linear=metadata::linear_binding(frame,|args|LinearBinding::new(device,queue,frame,args,&mut self.parameters[index]));
+        self.groups[index]=bind_group(device,layout,sampler,&self.uniform,&self.views[index],&self.empty,linear.as_ref());
+        self.linear[index]=sampled;
+    }
     fn update_geometry(&mut self, queue: &wgpu::Queue, key: GeometryKey) {
         if self.key != key {
             write_content_geometry(queue, &self.uniform, key);
@@ -2293,6 +2358,24 @@ impl SurfaceRenderer {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
+                    binding:3,
+                    visibility:wgpu::ShaderStages::FRAGMENT,
+                    ty:wgpu::BindingType::Buffer{
+                        ty:wgpu::BufferBindingType::Storage{read_only:true},
+                        has_dynamic_offset:false,min_binding_size:None,
+                    },
+                    count:None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding:4,
+                    visibility:wgpu::ShaderStages::FRAGMENT,
+                    ty:wgpu::BindingType::Buffer{
+                        ty:wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset:false,min_binding_size:None,
+                    },
+                    count:None,
+                },
+                wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
@@ -2334,7 +2417,7 @@ impl SurfaceRenderer {
     ) -> wgpu::RenderPipeline {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mmltk presentation shader"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(SHADER)),
+            source: wgpu::ShaderSource::Wgsl(Cow::Owned([SOURCE_PIXEL,SHADER].concat())),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mmltk presentation pipeline layout"),
@@ -2618,7 +2701,7 @@ impl SurfaceRenderer {
             return None;
         };
         let (index, slot) = self.draws.claim(key);
-        let bindings = if let Some(previous) = slot.take() {
+        let mut bindings = if let Some(previous) = slot.take() {
             let mut bindings = previous.bindings;
             bindings.refresh_views(&self.device, &self.layout, &self.sampler, &imported.views);
             bindings.update_geometry(&self.queue, key);
@@ -2633,6 +2716,7 @@ impl SurfaceRenderer {
                 key,
             )
         };
+        bindings.sample(&self.device,&self.queue,&self.layout,&self.sampler,surface.frame?);
         *slot = Some(PreparedDraw {
             surface,
             requested,
@@ -2714,6 +2798,8 @@ impl SurfaceRenderer {
                 .clone()
         } else {
             trace_surface("texture_create", surface);
+            #[cfg(target_arch = "wasm32")]
+            record_workspace_resource(3);
             let label = first_read.0.texture_claim().to_string();
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(&label),
@@ -2873,6 +2959,7 @@ impl SurfaceRenderer {
             0.0,
             1.0,
         );
+        if draw.bindings.linear[frame.slot as usize]!=metadata::sampling(frame).map(|_|frame) {return;}
         pass.set_pipeline(&self.render);
         pass.set_bind_group(0, Some(&draw.bindings.groups[frame.slot as usize]), &[]);
         pass.draw(0..3, 0..1);
@@ -2888,6 +2975,7 @@ impl SurfaceRenderer {
                 mark_workspace_frame,
                 image.capture.identity.session,
                 image.frame.revision,
+                frame.presentation_revision,
             );
         }
         #[cfg(target_arch = "wasm32")]
@@ -2897,6 +2985,7 @@ impl SurfaceRenderer {
                     (image.captureframe.session, image.captureframe.sequence)
                 });
             resources.observe_submission(std::sync::Arc::new(move || {
+                let [imports,uniforms,groups,textures]=WORKSPACE_RESOURCES.with(std::cell::Cell::get);
                 observed_workspace_product(
                     control_id,
                     frame.high,
@@ -2909,6 +2998,7 @@ impl SurfaceRenderer {
                     frame.presentation_revision,
                     run,
                     sequence,
+                    imports,uniforms,groups,textures,
                 );
             }));
         }
@@ -3335,6 +3425,8 @@ impl Imported {
         let Some(read) = SampleRead::acquire(frame) else {
             return SourceViewChange::default();
         };
+        #[cfg(target_arch = "wasm32")]
+        record_workspace_resource(3);
         let label = read.0.texture_claim().to_string();
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(&label),
@@ -3548,7 +3640,11 @@ fn bind_group(
     sampler: &wgpu::Sampler,
     geometry: &wgpu::Buffer,
     view: &wgpu::TextureView,
+    empty:&wgpu::Buffer,
+    source:Option<&LinearBinding>,
 ) -> wgpu::BindGroup {
+    #[cfg(target_arch = "wasm32")]
+    record_workspace_resource(2);
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("mmltk presentation bind group"),
         layout,
@@ -3564,6 +3660,12 @@ fn bind_group(
             wgpu::BindGroupEntry {
                 binding: 2,
                 resource: geometry.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding:3,resource:source.map_or(empty,|source|&source.pixels).as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding:4,resource:source.map_or(empty,|source|&source.parameters).as_entire_binding(),
             },
         ],
     })
@@ -3690,6 +3792,28 @@ pub(crate) fn test_releases() -> Vec<FrameReady> {
     TEST_RELEASES.with(|released| released.borrow().clone())
 }
 
+pub(super) const SOURCE_PIXEL:&str = r#"
+struct Sampling {
+    offset:u32, pitch:u32, plane:u32, swap:u32,
+    bytes:u32, width:u32, height:u32, bound:u32,
+};
+@group(0) @binding(3) var<storage, read> source_words:array<u32>;
+@group(0) @binding(4) var<uniform> sampling:Sampling;
+
+fn channel(index:u32) -> f32 {
+    if index>=sampling.bytes { return 0.0; }
+    let address=sampling.offset+index;
+    let word=source_words[address>>2u];
+    return f32((word>>((address&3u)*8u))&255u)/255.0;
+}
+fn source_pixel(x:u32,y:u32) -> vec3<f32> {
+    let planar=sampling.plane!=0u;
+    let step=select(1u,sampling.plane,planar);
+    let index=y*sampling.pitch+x*select(3u,1u,planar);
+    let rgb=vec3<f32>(channel(index),channel(index+step),channel(index+2u*step));
+    return select(rgb,rgb.bgr,sampling.swap!=0u);
+}
+"#;
 const SHADER: &str = r#"
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var image_sampler: sampler;
@@ -3705,6 +3829,17 @@ struct Geometry {
     reserved: vec2<u32>,
 };
 @group(0) @binding(2) var<uniform> geometry: Geometry;
+fn sample_clean(uv:vec2<f32>) -> vec4<f32> {
+    let extent=vec2<u32>(sampling.width,sampling.height)-vec2<u32>(1u);
+    let center=clamp(uv*vec2<f32>(textureDimensions(image))-vec2<f32>(0.5),
+                     vec2<f32>(0.0),vec2<f32>(extent));
+    let left=vec2<u32>(floor(center));
+    let right=min(left+vec2<u32>(1u),extent);
+    let weight=fract(center);
+    let top=mix(source_pixel(left.x,left.y),source_pixel(right.x,left.y),weight.x);
+    let bottom=mix(source_pixel(left.x,right.y),source_pixel(right.x,right.y),weight.x);
+    return vec4<f32>(mix(top,bottom,weight.y),1.0);
+}
 
 struct Output {
     @builtin(position) position: vec4<f32>,
@@ -3740,7 +3875,12 @@ fn fs_main(input: Output) -> @location(0) vec4<f32> {
     }
     let uv = clamp(geometry.uv_offset + source_uv * geometry.uv_scale,
         geometry.uv_offset + half_texel, geometry.uv_offset + geometry.uv_scale - half_texel);
-    let sampled = textureSample(image, image_sampler, uv);
+    var sampled:vec4<f32>;
+    if sampling.bytes!=0u {
+        sampled=sample_clean(uv);
+    } else {
+        sampled=textureSampleLevel(image,image_sampler,uv,0.0);
+    }
     if geometry.gallery == 0u || geometry.grid.x == 0u || geometry.grid.y == 0u {
         return sampled;
     }
@@ -4880,10 +5020,10 @@ mod tests {
         // The GPU parent may receive a queued direct texture create before
         // release, after release but before native settlement, or after Drop
         // while the encoded page read still owns its exact source and slot.
-        for (index, slot) in [0, 1, 0].into_iter().enumerate() {
+        for (index, slot) in [0, 1, 0, 1, 0, 1, 0].into_iter().enumerate() {
             snapshot.frame.revision += 1;
             let physical = FrameReady {
-                high: fresh.high + 1,
+                high: fresh.high + if index>=3 {2} else {1},
                 low: fresh.low + 1,
                 source_high: 91,
                 source_low: 13,
@@ -4893,7 +5033,50 @@ mod tests {
                 presentation_revision: successor.presentation_revision + index as u64 + 1,
                 ..successor
             };
-            metadata::install_explore(physical, snapshot);
+            // The headless device cannot import a compositor FD. Supply
+            // initialized GPU bytes directly to the real graphics pipeline.
+            let typed=index>=3;
+            if typed {
+                let planar=index>=5;
+                let swap=(index%2)==0;
+                let (width,height)=(physical.content_width,physical.content_height);
+                let row=width*if planar {1} else {3};
+                let pitch=row+7;
+                let plane=if planar {pitch*height+5} else {0};
+                let bytes=plane*2+(height-1)*pitch+row;
+                let range=(bytes+9).next_multiple_of(4);
+                let args=SourceSampling{offset:9,pitch,plane,swap:u32::from(swap),bytes,width,height,range};
+                let mut envelope=Vec::new();
+                args.encode(&mut envelope,SamplingIdentity{tag:SAMPLING_TAG,layer:physical.layer,slot,
+                    high:physical.high,low:physical.low,source_high:physical.source_high,source_low:physical.source_low,
+                    session:physical.content_session,sequence:physical.content_sequence,publication:physical.presentation_revision,
+                    transfer:physical.presentation_revision,generation:index as u64,..Default::default()},
+                    &metadata::encode(snapshot.frame.clone(),metadata::encode_product(crate::generated::ApplicationSystem::Explore,snapshot.clone()),None));
+                metadata::install(physical,width,height,physical.presentation_revision,&envelope).unwrap();
+                metadata::select(physical);
+                let mut input=vec![0x47u8;range as usize];
+                for y in 0..height {
+                    for x in 0..width {
+                        for c in 0..3 {
+                            let offset=9+y*pitch+if planar {c*plane+x} else {3*x+c};
+                            let red = if swap { 2 } else { 0 };
+                            input[offset as usize] = if c == red { 255 } else { 0 };
+                        }
+                    }
+                }
+                metadata::linear_binding(physical,|layout|{
+                    let upload=|data:&[u8],usage| {
+                        let buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("typed shader input"),
+                            size:data.len() as u64,usage:usage|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+                        queue.write_buffer(&buffer,0,data);
+                        buffer
+                    };
+                    LinearBinding{pixels:upload(&input,wgpu::BufferUsages::STORAGE),
+                                  parameters:upload(&layout.wire_bytes(),wgpu::BufferUsages::UNIFORM)}
+                }).unwrap();
+            } else {
+                metadata::install_explore(physical, snapshot);
+            }
             assert!(accept_publication(physical));
             let offered = metadata::surface(physical).unwrap();
             reconcile_completed(offered, &model);
@@ -4901,7 +5084,7 @@ mod tests {
             renderer.reset(bounds);
             paint_widget(&mut renderer, &direct, &tree, &right, &bounds);
             let pixels = renderer.screenshot(&viewport, iced::Color::WHITE);
-            expect_rgb(&pixels, 70, 46, [0; 3]);
+            expect_rgb(&pixels, 70, 46, if typed {[255,0,0]} else {[0;3]});
             let encoder = renderer.draw(Some(iced::Color::WHITE), &target, &viewport);
             let (request, physical_receipt) = RENDERER.with_borrow(|owner| {
                 let imported = owner.as_ref().unwrap().imported.as_ref().unwrap();
@@ -4914,7 +5097,7 @@ mod tests {
                 )
             });
             let mut page = texture_claim::PageSlotClaim::Available;
-            if index == 2 {
+            if index == 2 || index==6 {
                 retire_destination((physical.high, physical.low));
                 assert!(has_live_read(physical));
             }
@@ -6120,6 +6303,48 @@ mod tests {
     }
 
     #[test]
+    fn linear_samples_are_checked_and_retire_with_their_occupied_page() {
+        reset_test_releases();
+        let (mut frame,metadata)=explore_frame_and_bytes();
+        metadata::retire(frame);
+        frame.direct_sampling=true;
+        let identity=SamplingIdentity{tag:SAMPLING_TAG,layer:frame.layer,slot:frame.slot,high:frame.high,low:frame.low,
+            source_high:frame.source_high,source_low:frame.source_low,session:frame.content_session,sequence:frame.content_sequence,
+            publication:frame.presentation_revision,transfer:1,generation:9,..Default::default()};
+        let packed=SourceSampling{offset:7,pitch:16,plane:0,swap:1,bytes:44,width:4,height:3,range:52};
+        let planar=SourceSampling{offset:3,pitch:6,plane:16,swap:0,bytes:48,..packed};
+        for source in [packed,planar] {
+            assert_eq!(source.checked(4,3),Some(source));
+            assert_eq!(source.binding_bytes(),52);
+            let mut bytes=Vec::new();
+            source.encode(&mut bytes,identity,b"metadata");
+            assert_eq!(SourceSampling::decode(&bytes,4,3,frame.texture_claim(),(frame.high,frame.low),1),Some((Some(source),&b"metadata"[..])));
+            assert_eq!(SourceSampling::decode(&bytes[..SAMPLING_ENVELOPE_BYTES-1],4,3,frame.texture_claim(),(frame.high,frame.low),1),None);
+            source.encode(&mut bytes,SamplingIdentity{generation:0,..identity},b"metadata");
+            assert_eq!(SourceSampling::decode(&bytes,4,3,frame.texture_claim(),(frame.high,frame.low),1),None);
+        }
+        for invalid in [SourceSampling{pitch:11,..packed},SourceSampling{bytes:43,..packed},SourceSampling{plane:15,..planar},
+                        SourceSampling{swap:2,..planar},SourceSampling{offset:u32::MAX,..packed},SourceSampling{range:56,..packed}] {
+            assert_eq!(invalid.checked(4,3),None);
+        }
+        let pitch=frame.content_width*3;
+        let span=pitch*frame.content_height;
+        let args=SourceSampling{offset:0,pitch,plane:0,swap:1,bytes:span,width:frame.content_width,height:frame.content_height,range:span.next_multiple_of(4)};
+        let mut bytes=Vec::new();
+        args.encode(&mut bytes,identity,&metadata);
+        assert!(metadata::install(frame,640,480,2,&bytes).is_err());
+        frame.direct_sampling=false;
+        assert!(metadata::install(frame,640,480,1,&bytes).is_err());
+        frame.direct_sampling=true;
+        metadata::install(frame,640,480,1,&bytes).unwrap();
+        assert_eq!(metadata::sampling(frame),Some(args));
+        let other=FrameReady{presentation_revision:frame.presentation_revision+1,..frame};
+        assert_eq!(metadata::sampling(other),None);
+        metadata::retire(frame);
+        assert_eq!(metadata::sampling(frame),None);
+    }
+
+    #[test]
     fn graphics_metadata_matches_exact_content_and_capacity() {
         reset_test_releases();
         let (frame, bytes) = explore_frame_and_bytes();
@@ -6371,7 +6596,7 @@ mod tests {
             .with(|slot| *slot.borrow_mut() = Some((std::rc::Rc::downgrade(&stream), wake)));
         let (mut connection, _capture) = crate::transport_connection::Connection::test_channel();
         let physical = |socket: &mut crate::transport_connection::Connection, peer| {
-            socket.canvas_presented(peer, 3, 7, 91, 8, 92, 92, 1 << 8)
+            socket.canvas_presented(peer, 3, 7, 41, 91, 8, 92, 92, 1 << 8)
         };
         assert!(physical(&mut connection, 1));
         assert!(stream.borrow_mut().next_notification().is_none());

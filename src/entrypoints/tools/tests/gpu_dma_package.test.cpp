@@ -55,6 +55,12 @@ TEST_CASE("DMA package source, donor and setup inventory remain coherent", "[dma
  const auto layout = read(directory / "storage-layout.json");
  CHECK(layout.at("compile_contract").at("raw_target_admitted") == false);
  CHECK(lock.at("sources").at("linux-dmabuf").at("empty_patch") == fs::is_empty(directory/"patches/linux-file-dmabuf.patch"));
+ const auto& camera=lock.at("producers").at("usb_vram");
+ REQUIRE(camera.at("abi")==2);
+ for (const auto* source:{"usb/usb_vram.c","usb/usb_vram_uapi.h"})
+  CHECK(digest(directory/source)==lock.at("input_sha256").at(std::string("platform/gpu-dma/")+source));
+ CHECK(camera.at("source")=="usb");
+ CHECK(camera.at("uapi")=="usb/usb_vram_uapi.h");
  const auto& producer=lock.at("producers").at("nvme_vram");
  REQUIRE(producer.at("abi")==3);
  CHECK(digest(directory/"nvme/nvme_vram.c")==lock.at("input_sha256").at("platform/gpu-dma/nvme/nvme_vram.c"));
@@ -329,6 +335,8 @@ TEST_CASE("the live DMA trial, recovery and receipts match the exact installed b
  REQUIRE(live.at("file_uapi")==digest(installed/"io_uring.h"));
  REQUIRE(live.at("file_uapi")==digest(checkout()/"platform/gpu-dma/uapi/linux/io_uring.h"));
  const auto& producers=manifest.at("producers");
+ REQUIRE_FALSE(live.at("modules").contains("usb_vram"));
+ REQUIRE(producers.at("usb_vram").at("uapi")==digest(installed/"usb/usb_vram_uapi.h"));
  REQUIRE(producers.at("nvme_vram").at("uapi")==digest(installed/"nvme/nvme_vram_uapi.h"));
  for (const auto& [name,module]:live.at("producers").items()) {
   REQUIRE(module==producers.at(name));

@@ -36,6 +36,18 @@ namespace tools = mmltk::tools;
 namespace sys = mmltk::common::system;
 using tools::testing::require;
 void video_driver_recovery() {
+ sys::CapturePlacementRequest request{};
+ request.usb={5,0,1,true};
+ require(sys::capture_reply_descriptors(request)==2,"Enter retains two migration descriptors",__LINE__);
+ request.operation=sys::CapturePlacementOperation::Ready;
+ require(sys::capture_reply_descriptors(request)==1,"kernel readiness owns one session",__LINE__);
+ for (const auto role:sys::capture_writer_roles) {
+  request.role=role;
+  require(!sys::capture_reply_descriptors(request),"writers cannot receive a kernel session",__LINE__);
+ }
+ request.role=sys::CaptureWorkerRole::Readiness;
+ request.usb.kernel_session=false;
+ require(!sys::capture_reply_descriptors(request),"legacy readiness receives no session",__LINE__);
  tools::TemporaryDirectory fixture("mmltk-video-recovery-");
  const auto usb = fixture.path() / "usb", uvc = fixture.path() / "uvcvideo", alsa = fixture.path() / "snd-usb-audio";
  const std::array interfaces{usb / "video-control", usb / "video-stream"};
@@ -299,11 +311,12 @@ struct FixturePolicy {
    if (fs::exists(dir / "reject-clock") && sys::read_kernel_value(dir / "clock") == "configured") throw std::runtime_error("fixture clock verification failed");
   });
  }
- void ready_device(const sys::CapturePlacementRequest& request) {
+ ScopedFd ready_device(const sys::CapturePlacementRequest& request) {
   if (request.role == sys::CaptureWorkerRole::Readiness && fs::exists(dir / "refuse-after-detach")) {
    tools::write_text(dir / "video-binding", "detached");
    throw std::runtime_error("fixture failed after detachment");
   }
+  return {};
  }
  void retire_stream() { streaming.reset(); }
  void release_device() {
@@ -370,6 +383,7 @@ struct FixtureWorker {
   request.locked_bytes = sizeof(request);
   sys::CapturePacketDescriptors received;
   const auto reply = exchange({}, received);
+  require(received.count==(reply.cpu<0?0:sys::capture_reply_descriptors(request)),"exact Ready descriptor count",__LINE__);
   if (expected_refusal.empty())
    require(reply.cpu == cpu, reply.error.data(), __LINE__);
   else
@@ -1148,6 +1162,37 @@ void comparison_evidence() {
   const auto historical = rt::analyzed_ages(nullptr);
   require(historical.size() == 5 && std::ranges::all_of(historical, [](const auto& sample) { return sample.is_null(); }), "explicit historical endpoint absence", __LINE__);
  }
+ {
+  const json route={{"known",true},{"changed",false},{"pitch",1920}};
+  json report;
+  auto& control=report["retained_reader"]={{"complete",true},{"pixel_error",""},{"stage","retained-reader"},{"capture_route",route}};
+  auto& source=control["native"]["source_to_display"]={{"overflow",false},{"stale",0},{"duplicates",0},{"invalid_clocks",0}};
+  auto& rows=source["operation_evidence"]=json::array();
+  for (const std::string name:{"direct_sample","final_output","exclusive_edit"}) {
+   const auto id=rows.size()+1;
+   auto ops=json::array();
+   for (const auto kind:{"snapshot","in_place","restore","output"}) {
+    if (name=="direct_sample" || (name=="final_output")!=(std::string_view(kind)=="output")) continue;
+    const auto begin=100+ops.size()*100;
+    ops.push_back({{"kind",kind},{"gpu_ns",10},{"wall_ns",15},{"read_bytes",21},{"write_bytes",9},{"begin_ns",begin},{"end_ns",begin+15}});
+   }
+   rows.push_back({{"complete",true},{"pixels_verified",true},{"independent",true},{"route",name},{"session",9},
+    {"ordinal",id},{"revision",id},{"publication",id},{"transfer",id},{"allocation",5},{"charged_bytes",11059200},
+    {"release_ns",250},{"operations",ops}});
+  }
+  const auto require_control=[&]{rt::require_retained_reader(report,route);};
+  require_control();
+  rows[2]["operations"][2]["gpu_ns"]=nullptr;
+  rejected(2,require_control);
+  rows[2]["operations"][2]["gpu_ns"]=10;
+  rows[2]["publication"]=2;
+  rejected(2,require_control);
+  rows[2]["publication"]=3;
+  rows[2]["pixels_verified"]=false;
+  rejected(2,require_control);
+  rows.erase(rows.begin()+2);
+  rejected(2,require_control);
+ }
  using Stage = mmltk::acceptance::wayland::WorkloadStage;
  for (const bool dma : {false, true}) {
   const json mode = {
@@ -1179,12 +1224,38 @@ void comparison_evidence() {
   }
   const auto used = dma ? "screen_dma_d2d" : "screen_shm_h2d", other = dma ? "screen_shm_h2d" : "screen_dma_d2d";
   const json copies = {{used, {{"bytes", 5400}, {"rectangles", 3}, {"mean_active_bytes_per_copy", 1800}}}, {other, {{"bytes", 0}, {"rectangles", 0}, {"mean_active_bytes_per_copy", nullptr}}}};
-  const json window = {{"screen_source", {{"begin", mode}, {"end", mode}}}, {"native", {{"copies", copies}}}};
+  const json layout={{"dma",dma},{"spa_video_format",8},{"modifier",mode.at("modifier")},{"planes",1},{"offsets",{0,0,0,0}},
+   {"strides",{5120,0,0,0}},{"visible",{0,0,1280,720}},{"buffer_extent",{1280,720}},{"color",{0,0,0,0}},
+   {"transform",0},{"bytes_per_pixel",4},{"bgr",true}};
+  const json window = {{"screen_source", {{"begin", mode}, {"end", mode}}}, {"native", {{"copies", copies}}},
+    {"capture_route",{{"known",true},{"changed",false},{"rate",mode.at("rate")},{"layout",layout}}}};
   json historical = window;
   historical["native"] = nullptr;
   for (const auto stage : {Stage::Preview, Stage::Analysis, Stage::Held}) {
    const auto family = rt::compare_screen_window(stage, fixture, historical, window);
    require(family && *family == used && historical.at("native").is_null(), "selected physical family and unavailable historical metrics", __LINE__);
+  }
+  if (dma) {
+   auto direct=window;
+   direct["capture_route"].update({{"desktop","DesktopVramDma"},{"verified",true},{"qualification_run",false}});
+   auto& operations=direct["native"]["copies"];
+   operations["desktop_conversion"]=copies.at(used);
+   operations[used]=copies.at(other);
+   const auto selected=rt::compare_screen_window(Stage::Analysis,fixture,window,direct);
+   require(selected && *selected=="desktop_conversion","direct conversion does not imply a screen copy",__LINE__);
+   direct["capture_route"]["layout"]["strides"][0]=5152;
+   rejected(3,[&]{rt::compare_screen_window(Stage::Analysis,fixture,window,direct);});
+   direct["capture_route"]["layout"]["strides"][0]=0;
+   rejected(2,[&]{rt::compare_screen_window(Stage::Analysis,fixture,window,direct);});
+   direct["capture_route"]["layout"]=layout;
+   operations[used]=copies.at(used);
+   rejected(3,[&]{rt::compare_screen_window(Stage::Analysis,fixture,window,direct);});
+   operations[used]=copies.at(other);
+   direct["capture_route"]["changed"]=true;
+   rejected(2,[&]{rt::compare_screen_window(Stage::Analysis,fixture,window,direct);});
+   direct["capture_route"]["changed"]=false;
+   direct["capture_route"]["desktop"]="PipeWire";
+   rejected(2,[&]{rt::compare_screen_window(Stage::Analysis,fixture,window,direct);});
   }
   rejected(1, [&] { rt::compare_screen_window(Stage::Analysis, fixture, historical, historical); });
   rejected(2, [&] { rt::compare_screen_window(Stage::Preview, fixture, historical, historical); });

@@ -12,7 +12,7 @@ namespace mmltk::backend::imaging::upscale::image_upscaler_cuda {
   .core_width = std::min(core_extent, request.crop_width - x),
   .core_height = std::min(core_extent, request.crop_height - y),
  };
- prepare_tile(request.device_pixels, request.source_pitch, request.source_width, request.source_height, request.crop_x, request.crop_y, request.crop_width, request.crop_height, tile,
+ prepare_tile(request.source, request.crop_x, request.crop_y, request.crop_width, request.crop_height, tile,
   kind == ImageUpscalerKind::ShiftLUT, halo, input, stream);
  return tile;
 }

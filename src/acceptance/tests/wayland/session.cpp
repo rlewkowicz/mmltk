@@ -213,7 +213,7 @@ public:
     *existing = std::move(entry);
   };
   if (!private_bus.empty()) configure("DBUS_SESSION_BUS_ADDRESS", private_bus.c_str());
-  if (viewer_scenario == "retained" || viewer_scenario == "performance" || viewer_scenario == "live-screen" || viewer_scenario == "live-screen-masks" || viewer_scenario == "workflows" ||
+  if (viewer_scenario == "retained" || viewer_scenario == "retained-reader" || viewer_scenario == "performance" || viewer_scenario == "live-screen" || viewer_scenario == "live-screen-masks" || viewer_scenario == "workflows" ||
       viewer_scenario == "status-clipboard") {
    ScopedFd reservation{::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)};
    sockaddr_in address{.sin_family = AF_INET, .sin_port = 0, .sin_addr = {.s_addr = htonl(INADDR_LOOPBACK)}, .sin_zero = {}};
@@ -228,7 +228,7 @@ public:
    configure("MMLTK_GUI_INSPECT_PORT", nullptr);
   }
   configure("MMLTK_RUN_WORKSPACE_WAYLAND_MODEL_PIXELS", private_bus.empty() || viewer_scenario == "performance" ? "0" : "1");
-  performance_observer_ = viewer_scenario == "performance";
+  performance_observer_ = viewer_scenario == "performance" || viewer_scenario=="retained-reader";
   if (performance_observer_) configure("MMLTK_LIVE_MEASUREMENT", (working_directory / "live-samples").c_str());
   if (viewer_scenario == "scratch") configure("MMLTK_REPO_ROOT", working_directory.c_str());
   configure("MMLTK_LOG_LEVEL", logging ? "trace" : nullptr);
@@ -1564,9 +1564,13 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   explore.custom_compiled_path = (working.path() / "truncated.bin").string();
   mmltk::testsupport::write_text_file(explore.custom_compiled_path, "short");
  }
- if (profile_ == "performance") {
+ if (profile_ == "performance" || profile_=="retained-reader") {
   performance_ = std::make_unique<PerformanceAudit>(working.path() / "live-samples");
   auto& live = initial_settings.workflows.live;
+  if (profile_=="retained-reader") {
+   live.enable_model=false;
+   live.capture_regions={kPerformanceCrop};
+  } else {
   if (const char* count = std::getenv("MMLTK_WAYLAND_SELECTION_CROPS")) {
    if (std::string_view(count) == "1")
     selection_crops_ = 1;
@@ -1597,6 +1601,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   }
   live.request.weights_path = artifact;
   if (selection_crops_) admitted_selection_ = testsupport::WorkflowWaylandInputs::ConfigureSelection(initial_settings, artifact, selection_crops_);
+  }
   performance_placements_ = live.capture_regions;
   if (const char* path = std::getenv("MMLTK_LIVE_CAMERA_PATH"); path && *path) {
    live.source = backend::media::live::LiveSource::VideoDevice;
@@ -1626,7 +1631,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
   live.model_input = controller::contracts::ModelArtifactInputKind::Weights;
   live.engine = backend::models::rfdetr::InferenceArtifactKind::Weights;
  }
- if ((profile_.starts_with("live-screen") && profile_ != "live-screen-host") || (profile_ == "performance" && initial_settings.workflows.live.source == backend::media::live::LiveSource::Screen)) {
+ if ((profile_.starts_with("live-screen") && profile_ != "live-screen-host") || (performance_ && initial_settings.workflows.live.source == backend::media::live::LiveSource::Screen)) {
   namespace fixture = backend::media::capture::test_support;
   fixture::ScreenFixtureOptions options;
   const auto dma_unavailable = [&](const char* reason, const char* pci = nullptr) {
@@ -1660,7 +1665,7 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
     SKIP("CUDA device has no matching DRM render node for the DMA-BUF producer");
    }
   }
-  if (profile_ == "live-screen" || profile_ == "performance") {
+  if (profile_ == "live-screen" || performance_) {
    monitor_.stationary = false;
    monitor_.sequence_marker = true;
    monitor_.marker_size = 8;
@@ -2414,6 +2419,11 @@ void WaylandSession::RunWorkflows() {
  CHECK_FALSE(native.worker_failed);
  CHECK_FALSE(browser_failed_);
  if (profile_.starts_with("live-screen")) {
+  if (pixel_probes && profile_=="live-screen-dma") {
+   INFO(pixel_audit.failure);
+   REQUIRE(pixel_audit.failure.empty());
+   REQUIRE(pixel_audit.typed_joined>0);
+  }
   screen_audit_.read_application(screen_log_, profile_ == "live-screen" || profile_ == "live-screen-masks" || profile_ == "live-screen-dma" ? &monitor_ : nullptr);
   screen_audit_.check(profile_, acceptance_log, surface_audit, monitor_, screen_ ? screen_->observations() : backend::media::capture::test_support::ScreenFixtureObservations{});
  }
@@ -2427,7 +2437,7 @@ nlohmann::json performance_layout(const BrowserHostProcess& process, const std::
   return (async () => {
    const ctx = document.querySelector("canvas")?.getContext("webgpu"), proto = window.GPUCanvasContext.prototype;
    const method = Object.getOwnPropertyDescriptor(proto, "markWorkspaceFrame");
-   const first = new Uint32Array(7), last = new Uint32Array(7);
+   const first = new Uint32Array(9), last = new Uint32Array(9);
    let count = 0, captureChanged = false, revisionChanged = false;
    if (method) Object.defineProperty(proto, "markWorkspaceFrame", {...method, value: function() {
     const result = Reflect.apply(method.value, this, arguments);
@@ -2455,12 +2465,12 @@ nlohmann::json performance_layout(const BrowserHostProcess& process, const std::
  return process.Inspect({"script", "--script", file.string()}, true, true);
 }
 }  // namespace
-void WaylandSession::RunPerformance() {
+void WaylandSession::RunPerformance(nlohmann::json& retained) {
  auto& process = *process_;
  namespace clock = common::system;
  const auto started = performance_launch_ns_;
  const bool full = std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT") != nullptr;
- const int duration_ms = full ? 5000 : 1100;
+ namespace perf=backend::media::live::performance;
  const auto observations = [&] { return screen_ ? screen_->observations() : backend::media::capture::test_support::ScreenFixtureObservations{}; };
  bool shutdown_requested = false;
  const auto shutdown = [&] {
@@ -2470,11 +2480,14 @@ void WaylandSession::RunPerformance() {
   arm_timerfd(deadline.get(), kWaylandShutdownDeadline, "performance fixture shutdown");
   return await_shutdown(process, deadline.get());
  };
+ const auto report_path=full ? configured_path("MMLTK_WAYLAND_PERFORMANCE_RESULT", {}) :
+   latest_wayland_artifact("capture-"+std::string(screen_ ? "desktop-" : "camera-")+std::to_string(::getpid())+"-"+std::to_string(started)+".json");
  const auto write_report = [&](const nlohmann::json& report) {
-  if (!full) return;
-  std::ofstream file(configured_path("MMLTK_WAYLAND_PERFORMANCE_RESULT", {}));
+  std::filesystem::create_directories(report_path.parent_path());
+  std::ofstream file(report_path);
   file.exceptions(std::ios::badbit | std::ios::failbit);
-  file << report.dump(2) << '\n';
+  file << report << '\n';
+  file.close();
  };
  const auto& placements = performance_placements_;
  nlohmann::json requested = nlohmann::json::array();
@@ -2516,7 +2529,7 @@ void WaylandSession::RunPerformance() {
   const auto cold_ready_ns = clock::steady_clock_now_ns() - started;
   const auto record = [&](nlohmann::json tree, bool expect_running) {
    nlohmann::json state;
-   auto issue = PerformanceAudit::observe_layout(tree, bool(screen_), true, expect_running, state);
+   auto issue = PerformanceAudit::observe_layout(tree, bool(screen_), profile_!="retained-reader", expect_running, state);
    if (!screen_) issue = WorkloadIssue::prefer(performance_->capture_failure(), std::move(issue));
    if (issue) {
     workload["terminal_layout"] = std::move(tree);
@@ -2541,6 +2554,7 @@ void WaylandSession::RunPerformance() {
   const auto run = [&](WorkloadStage stage) {
    measuring = stage;
    const auto required = requirements(stage);
+   const unsigned duration_ms=stage==WorkloadStage::Analysis ? 1000*perf::capture_analysis_seconds : full ? 5000 : 1100;
    const bool instrumented = required.instrumented();
    const auto card_before = timing_card(required.active_capture());
    const auto script = directory / "measure.js";
@@ -2551,14 +2565,26 @@ void WaylandSession::RunPerformance() {
    const auto epoch_ms =
     std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch() + arm.time_since_epoch() - std::chrono::steady_clock::now().time_since_epoch()).count();
    const std::string source = "const epoch=" + std::to_string(epoch_ms) + "; const observe=" + std::string(instrumented ? "true" : "false") + ", duration=" + std::to_string(duration_ms) + R"JS(;
-   return (async () => {
-    const restored = [], intervals = new Float64Array(8192);
-    const first = new Uint32Array(7), last = new Uint32Array(7);
+   if (window.__mmltkWindow) return {instrumentation_error:"Measurement still armed"};
+   const instance=window.__mmltkWindow={epoch};
+   instance.completion=(async () => {
+    const restored = [], intervals = new Float64Array()JS"+std::to_string(perf::analysis_inventory_capacity)+R"JS();
+    const cleanup=()=>{
+     while (restored.length) restored.pop()();
+     window.removeEventListener("MozAfterPaint",seenPaint);
+    };
+    const watchdog=setTimeout(cleanup,Math.max(1,epoch-Date.now()+duration+4500));
+    const boundedRedraw=()=>Promise.race([
+     window.mmltkInspector.layout().then(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))),
+     new Promise((_,reject)=>setTimeout(()=>reject(Error("WebGPU boundary redraw timeout")),2500))
+    ]);
+    const first = new Uint32Array(9), last = new Uint32Array(9);
     let marked = 0, changes = 0, sessionChanged = false, activeChanges = 0, canvasFrames = 0, lastCanvas = -1, maxCanvasGap = 0;
     const canvas = document.querySelector("canvas")?.getContext("webgpu");
     const lead = epoch - Date.now(), begin = performance.now() + lead, end = begin + duration;
     const active = now => now >= begin && now < end;
     let previous, observation, submits = 0, passes = 0, paints = 0;
+    const resources = {textures:0, buffers:0, bind_groups:0, sampled_uniforms:0, presentation_groups:0};
     const seenPaint = () => { if (active(performance.now())) ++paints; };
     function hook(prototype, key, count) {
      const old = Object.getOwnPropertyDescriptor(prototype, key);
@@ -2574,6 +2600,17 @@ void WaylandSession::RunPerformance() {
      if (lead <= 0) throw Error("Measurement fixture missed scheduled window setup");
      let activeHi, activeLo, activeAdvances = 0;
      if (observe) {
+      hook(window.GPUDevice.prototype,"createTexture",()=>{ if (active(performance.now())) ++resources.textures; });
+      hook(window.GPUDevice.prototype,"createBuffer",([description])=>{
+       if (!active(performance.now())) return;
+       ++resources.buffers;
+       if (description?.label==="mmltk sampled source geometry") ++resources.sampled_uniforms;
+      });
+      hook(window.GPUDevice.prototype,"createBindGroup",([description])=>{
+       if (!active(performance.now())) return;
+       ++resources.bind_groups;
+       if (description?.label==="mmltk presentation bind group") ++resources.presentation_groups;
+      });
       hook(window.GPUQueue.prototype, "submit", () => {
        const now = performance.now();
        if (!active(now)) return;
@@ -2603,8 +2640,7 @@ void WaylandSession::RunPerformance() {
       });
       window.addEventListener("MozAfterPaint", seenPaint);
       // Force an ordinary operation-tree redraw only before and after the interval.
-      await window.mmltkInspector.layout();
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await boundedRedraw();
      }
      const beforeStart = marked;
      const armed = begin - performance.now();
@@ -2614,8 +2650,7 @@ void WaylandSession::RunPerformance() {
      const beforeEnd = marked;
      const canvasGap = Math.max(maxCanvasGap, end - (lastCanvas < 0 ? begin : lastCanvas));
      if (observe) {
-      await window.mmltkInspector.layout();
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await boundedRedraw();
      }
      observation = {elapsed_ms: elapsed, setup_lead_ms: armed, hidden: document.hidden, submit_count: observe ? submits : null,
       workspace_marks: observe ? marked : null, workspace_changes: observe ? changes : null, active_workspace_changes: observe ? activeChanges : null,
@@ -2624,19 +2659,20 @@ void WaylandSession::RunPerformance() {
       first_workspace_mark: marked ? Array.from(first) : null, last_workspace_mark: marked ? Array.from(last) : null,
       marks_before_window_start: beforeStart, marks_before_window_end: beforeEnd, marks_after_window_end: marked - beforeEnd,
       canvas_frames: observe ? canvasFrames : null, longest_canvas_gap_ms: observe ? canvasGap : null,
-      render_passes: observe ? passes : null, after_paint_events: observe ? paints : null,
-      interval_count: observe ? Math.max(0, submits - 1) : null};
+      resource_creations: observe ? resources : null, render_passes: observe ? passes : null, after_paint_events: observe ? paints : null,
+      interval_count: observe ? Math.max(0, submits - 1) : null, interval_overflow: observe && submits>intervals.length+1};
     } catch (error) {
      return {instrumentation_error:String(error), capture_session_changed:sessionChanged, workspace_marks:marked, submit_count:submits, render_passes:passes, canvas_frames:canvasFrames,
       first_workspace_mark:marked ? Array.from(first) : null, last_workspace_mark:marked ? Array.from(last) : null};
     } finally {
-     for (const restore of restored.reverse()) restore();
-     window.removeEventListener("MozAfterPaint", seenPaint);
+     clearTimeout(watchdog);
+     cleanup();
     }
     const n = observation.interval_count;
     observation.submission_intervals_ms = n !== null && n <= intervals.length ? Array.from(intervals.subarray(0, n)) : [];
     return observation;
    })();
+   return {armed:epoch};
   )JS";
    mmltk::testsupport::write_text_file(script, source);
    const auto begin_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(arm.time_since_epoch()).count();
@@ -2653,6 +2689,15 @@ void WaylandSession::RunPerformance() {
    });
    auto browser_window = process.Inspect({"script", "--script", script.string()}, true, true);
    const auto [before, after] = monitor.get();
+   if (browser_window.value("armed",std::int64_t{})==epoch_ms) {
+    mmltk::testsupport::write_text_file(script,"const epoch="+std::to_string(epoch_ms)+R"JS(;
+     const instance=window.__mmltkWindow;
+     if (!instance || instance.epoch!==epoch) return {instrumentation_error:"Missing browser interval"};
+     return Promise.race([instance.completion,new Promise(resolve=>setTimeout(()=>resolve({instrumentation_error:"WebGPU measurement timeout"}),6000))])
+       .finally(()=>{ if (window.__mmltkWindow===instance) delete window.__mmltkWindow; });
+    )JS");
+    browser_window=process.Inspect({"script","--script",script.string()},true,true);
+   }
    const auto dispute = [&] {
     auto& disputed = workload["unexpected_window"];
     disputed = {{"stage", required.name}, {"browser", browser_window}, {"timing_card_before", card_before.raw}, {"preceding_ui", last}};
@@ -2692,7 +2737,11 @@ void WaylandSession::RunPerformance() {
    }
    measuring.reset();
   };
-  run(WorkloadStage::Static);
+  const bool companion=profile_=="retained-reader";
+  if (companion) {
+   const auto begin=clock::steady_clock_now_ns()+1'000'000ULL;
+   performance_->arm(WorkloadStage::RetainedReader,begin,begin+60'000'000'000ULL);
+  } else run(WorkloadStage::Static);
   const auto start_capture = clock::steady_clock_now_ns();
   record(click("live.primary.start"), false);
   const auto observe = [&] {
@@ -2711,7 +2760,7 @@ void WaylandSession::RunPerformance() {
    } while (clock::steady_clock_now_ns() < until);
    throw WorkloadIssue{kind, endpoint};
   };
-  while (last.at("model") != "Model ready") {
+  while (!companion && last.at("model") != "Model ready") {
    if (clock::steady_clock_now_ns() - start_capture >= 120'000'000'000ULL) { throw WorkloadIssue{WorkloadIssueKind::endpoint_missing, "Model ready endpoint did not appear"}; }
    std::this_thread::sleep_for(std::chrono::milliseconds(100));
    record(process.Inspect({"layout"}, true, true), ran);
@@ -2729,7 +2778,7 @@ void WaylandSession::RunPerformance() {
    }
    admitted_screen = preview.negotiation;
    workload["screen_source"] = PerformanceAudit::screen_mode(preview);
-   run(WorkloadStage::Preview);
+   if (!companion) run(WorkloadStage::Preview);
    observe();
   }
   auto& editor = workload["editor"] = last;
@@ -2751,6 +2800,56 @@ void WaylandSession::RunPerformance() {
    }
    return nlohmann::json(nullptr);
   };
+  if (companion) {
+   if (!click_crop("live.crop.apply").is_object()) throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"Manual reader could not apply its crop"};
+   const auto initial=capture;
+   auto previous=initial;
+   unsigned advances{};
+   await([&] {
+    const auto next=CanvasSubmission::from_words(last.at("submissions").at("last"));
+    if (last.at("editing")==false && initial.same_capture(next) && next.revision>previous.revision) {
+     previous=next;
+     ++advances;
+    }
+    return advances>=12;
+   },deadline_ns(),WorkloadIssueKind::endpoint_missing,"Retained manual products did not advance");
+   click("live.primary.stop");
+   const auto status=shutdown();
+   if (!status) throw WorkloadIssue{WorkloadIssueKind::capture_loss,"Retained reader shutdown timed out"};
+   if (auto issue=PerformanceAudit::process_issue(*status,shutdown_requested)) throw *issue;
+   if (!screen_ && !performance_->restored(std::getenv("MMLTK_LIVE_CAMERA_PATH")))
+    throw WorkloadIssue{WorkloadIssueKind::restoration_failure,"Camera driver did not return after the retained reader"};
+   ConsumeRecords(true);
+   retained=performance_->report(0).at(0);
+   if (screen_) retained["screen_source"]=workload.at("screen_source");
+   retained["pixel_error"]=pixel_audit.failure;
+   if (!retained.contains("native") || !retained.at("native").contains("source_to_display") ||
+       !retained.at("native").at("source_to_display").contains("operation_evidence"))
+    throw WorkloadIssue{WorkloadIssueKind::capture_loss,"Retained reader has no physical publication evidence"};
+   auto& evidence=retained.at("native").at("source_to_display");
+   auto& verified=retained["verified_treatments"]=nlohmann::json::object();
+   for (auto& cost:evidence.at("operation_evidence")) {
+    const auto name=cost.at("route").get<std::string>();
+    const bool direct=name=="direct_sample";
+    unsigned matches{};
+    for (const auto& [key,pub]:pixel_audit.samples) {
+     if (!pub.complete() || key.second!=cost.at("publication") || pub.forwarded.empty() ||
+         pub.forwarded.at("content_sequence")!=cost.at("revision") || pub.forwarded.at("transfer_sequence")!=cost.at("transfer") ||
+         pub.forwarded.value("typed_source",false)!=(name!="final_output")) continue;
+     const auto& center=pub.receivers[2].values[6];
+     if (center && (direct || (center->x==191 && center->y==191 && center->rgba==0xffd36711U))) ++matches;
+    }
+    const bool pixels=matches==1 && pixel_audit.failure.empty();
+    cost["pixels_verified"]=pixels;
+    if (pixels && cost.at("complete")==true) verified[name]=true;
+   }
+   retained["complete"]=!evidence.value("overflow",true) && !evidence.value("stale",1U) && !evidence.value("duplicates",1U) &&
+     !evidence.value("invalid_clocks",1U) && verified.value("direct_sample",false) &&
+     verified.value("final_output",false) && verified.value("exclusive_edit",false);
+   write_report(retained);
+   if (!full) REQUIRE(retained.at("complete")==true);
+   return;
+  }
   auto choices = click_crop("live.crop.select");
   if (!choices.is_object()) throw WorkloadIssue{WorkloadIssueKind::geometry_unverified, "Could not inspect the configured crop choices"};
   std::set<std::string> regions;
@@ -2852,19 +2951,27 @@ void WaylandSession::RunPerformance() {
   const auto& policy = platform.at("clock_policy");
   if (!screen_ && workload.at("editor_camera") != policy.at("camera")) throw WorkloadIssue{WorkloadIssueKind::mode_changed, "Camera mode changed between crop admission and measurement"};
   const bool direct = !screen_ && PerformanceAudit::direct_requested();
-  if (direct && (!platform.at("capture_scheduling").value("all_four_active", false) || !policy.at("camera").at("rate").is_array()))
-   throw WorkloadIssue{WorkloadIssueKind::endpoint_missing, "The direct camera did not admit its negotiated mode and all four workers"};
+  if (direct && (!platform.at("capture_scheduling").value("required_roles_active", false) || !policy.at("camera").at("rate").is_array()))
+   throw WorkloadIssue{WorkloadIssueKind::endpoint_missing, "The direct camera did not admit its negotiated mode and the required worker set"};
   const auto source_rate =
    admitted_screen ? nlohmann::json({admitted_screen->last_granted->format.rate.numerator, admitted_screen->last_granted->format.rate.denominator}) : policy.at("camera").at("rate");
   if (source_rate.size() != 2 || source_rate.at(0) == 0 || source_rate.at(1) == 0) throw WorkloadIssue{WorkloadIssueKind::endpoint_missing, "Negotiated delivery period unavailable"};
+  const auto warmed=performance_->completed()+perf::capture_warmup_operations;
+  if (performance_->attached())
+   await([&]{return performance_->completed()>=warmed;},deadline_ns(),WorkloadIssueKind::endpoint_missing,"Twenty physical analysis completions were not observed");
+  else {
+   // Uninstrumented historical packages support only advancing visible products.
+   for (unsigned i=0;i<perf::capture_warmup_operations;++i) verify_analysis("baseline_warmup");
+  }
+  workload["warmup_completed"]=performance_->completed();
   run(WorkloadStage::AnalysisControl);
   verify_analysis("before_analysis");
-  run(WorkloadStage::Analysis);
+  for (unsigned i=0;i<perf::capture_window_count;++i) run(WorkloadStage::Analysis);
   verify_analysis("after_analysis");
   const auto active_end = performance_->platform(process.pid());
   const auto& scheduling = platform.at("capture_scheduling");
   const auto& scheduling_end = active_end.at("capture_scheduling");
-  if (direct && !scheduling_end.value("all_four_active", false)) throw WorkloadIssue{WorkloadIssueKind::mode_changed, "Direct USB writer placement changed"};
+  if (direct && !scheduling_end.value("required_roles_active", false)) throw WorkloadIssue{WorkloadIssueKind::mode_changed, "Direct USB writer placement changed"};
   if (!screen_ && scheduling.at("mode") == "isolated-active") {
    if (scheduling.at("verified") != true || scheduling_end.at("verified") != true || scheduling.at("active_workers") != scheduling_end.at("active_workers") ||
        scheduling.at("reserved") != scheduling_end.at("reserved"))
@@ -2880,7 +2987,9 @@ void WaylandSession::RunPerformance() {
    }
    if (!progressed) throw WorkloadIssue{WorkloadIssueKind::endpoint_missing, "No observed xHCI interrupt progress under capture and inference load"};
   }
-  if (direct) {
+  const auto* selected_desktop=std::getenv("MMLTK_DESKTOP_TRANSPORT");
+  const bool control_delay=direct || (screen_ && selected_desktop && std::string_view(selected_desktop)=="DesktopVramDma");
+  if (control_delay) {
    // An independent functional interval, excluded from both treatment timings.
    const auto begin = std::chrono::steady_clock::now() + std::chrono::milliseconds(1100);
    const auto begin_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(begin.time_since_epoch()).count();
@@ -2960,9 +3069,9 @@ void WaylandSession::RunPerformance() {
    }
    const auto validated_frames = performance_->finish_control_delay();
    PerformanceAudit::finish_control_canvas(proof, capture);
-   proof["validated_usb_frames"] = validated_frames;
-   if (proof.at("control_progress_verified") != true || validated_frames < 3)
-    throw WorkloadIssue{WorkloadIssueKind::endpoint_missing, "Native USB frames and submitted canvas draws must advance through blocked writes, disconnection and reconnection", std::optional{proof}};
+   if (direct) proof["validated_usb_frames"] = validated_frames;
+   if (proof.at("control_progress_verified") != true || (direct && validated_frames < 3))
+    throw WorkloadIssue{WorkloadIssueKind::endpoint_missing, "Native capture and submitted canvas draws must advance through blocked writes, disconnection and reconnection", std::optional{proof}};
    capture = CanvasSubmission::from_words(proof.at("last"));
   }
   if (admitted_screen) {
@@ -3130,6 +3239,12 @@ void WaylandSession::RunPerformance() {
   const auto exit = shutdown();
   if (!exit) throw WorkloadIssue{WorkloadIssueKind::capture_loss, "Packaged browser host did not exit within the shutdown deadline"};
   if (auto issue = PerformanceAudit::process_issue(*exit, shutdown_requested)) throw *issue;
+  if (control_delay) {
+   auto& proof=workload.at("withheld_control");
+   performance_->reconcile_control_reads(proof);
+   if (proof.at("physical_progress_verified")!=true)
+    throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"Exact native read retirement did not advance across each control phase",std::optional{proof}};
+  }
   if (direct && !performance_->restored(std::getenv("MMLTK_LIVE_CAMERA_PATH")))
    throw WorkloadIssue{WorkloadIssueKind::restoration_failure, "The selected camera video driver did not return after direct capture"};
   const auto& model = performance_model_;
@@ -3210,6 +3325,12 @@ void WaylandSession::RunPerformance() {
                                 {"isolated_active_readiness", scheduling.at("mode") == "isolated-active" && scheduling.at("verified") == true}, {"direct_usb", direct},
                                 {"restoration_verified", direct ? nlohmann::json(true) : nlohmann::json(nullptr)}}}
   };
+  if (direct && policy.at("camera").at("transport")=="UsbVramDma") {
+   comparison["hardware_path"]="scoped USB VRAM on Linux xHCI";
+   comparison["usb_request_completion"]="kernel bulk callback and successful exact batch retirement";
+   comparison["availability"]["usb_request_completion"]=comparison.at("usb_request_completion");
+   comparison["transport_observability"]["usbfs_outstanding"]=nullptr;
+  }
   if (selection_crops_) {
    comparison["fixture"]["admitted_model"] = admitted_selection_;
    comparison["fixture"]["ordered_crops"] = ordered;
@@ -3218,11 +3339,54 @@ void WaylandSession::RunPerformance() {
   }
   if (admitted_screen) comparison["fixture"]["screen_source"] = workload.at("screen_source");
   REQUIRE_FALSE(comparison.at("windows").empty());
+  comparison["capture_targets"]=PerformanceAudit::capture_targets(comparison.at("windows"),source_rate,policy.at("wayland_current_outputs"));
+  if (!screen_) {
+   const auto& active=policy.at("camera").at("active_input");
+   comparison["capture_targets"]["active_external_input"]=active;
+   if (active!=true) comparison["capture_targets"]["met"]=false;
+  }
+  for (const auto& window:comparison.at("windows")) {
+   if (window.at("stage")!=requirements(WorkloadStage::Analysis).name) continue;
+   if (window.contains("capture_route") && window.at("capture_route").value("qualification_run",false))
+    comparison["capture_targets"]["qualification_attempt"]=true;
+  }
+  if (!retained.is_null()) comparison["retained_reader"]=retained;
+  write_report(comparison);
+  if (!screen_ && policy.at("camera").at("active_input")!=true)
+   throw WorkloadIssue{WorkloadIssueKind::endpoint_missing,"active external HDMI timing is unavailable"};
   if (!full) {
    REQUIRE(performance_->attached());
    const auto& windows = comparison.at("windows");
-   const auto active = std::ranges::find_if(windows, [](const auto& row) { return row.at("stage") == requirements(WorkloadStage::Analysis).name; });
-   REQUIRE(active != windows.end());
+   unsigned matched{};
+   for (auto active=windows.begin();active!=windows.end();++active) {
+   if (active->at("stage")!=requirements(WorkloadStage::Analysis).name) continue;
+   ++matched;
+   REQUIRE(active->at("capture_route").at("known")==true);
+   REQUIRE(active->at("capture_route").at("changed")==false);
+   REQUIRE(active->at("capture_route").at("width")>0);
+   REQUIRE(active->at("capture_route").at("height")>0);
+   REQUIRE(active->at("native_interval_ns")==std::uint64_t{perf::capture_analysis_seconds}*1'000'000'000);
+   REQUIRE(active->at("browser").at("interval_overflow")==false);
+   const auto& source=active->at("native").at("analysis").at("source_to_display");
+   if ((screen_ && active->at("capture_route").at("desktop")=="DesktopVramDma") ||
+       (!screen_ && active->at("capture_route").at("camera")=="UsbVramDma")) {
+    const auto& routes=source.at("physical_routes");
+    REQUIRE_FALSE(routes.empty());
+    REQUIRE_FALSE(routes.contains("rgba"));
+   }
+   REQUIRE(source.at("unique_sources")>0);
+   REQUIRE(source.at("overflow")==false);
+   REQUIRE(source.at("first_ingress_to_confirmed").is_object());
+   REQUIRE(source.at("distinct_confirmed_in_window")>0);
+   REQUIRE(source.at("unpaired_confirmations")==0);
+   REQUIRE(source.at("duplicates")==0);
+   REQUIRE(source.at("stale")==0);
+   REQUIRE(source.at("invalid_clocks")==0);
+   if (screen_) {
+    const auto route=active->at("capture_route").at("desktop");
+    REQUIRE(route!="Auto");
+    if (const auto* expected=std::getenv("MMLTK_DESKTOP_TRANSPORT");expected && std::string_view(expected)!="Auto") REQUIRE(route==expected);
+   } else if (direct) REQUIRE(active->at("capture_route").at("camera")==policy.at("camera").at("transport"));
    if (direct)
     REQUIRE(active->at("native").at("usb").at("final_request_to_ready").at("count").get<unsigned>() > 0);
    else
@@ -3231,10 +3395,13 @@ void WaylandSession::RunPerformance() {
    REQUIRE(active->at("display_evidence").is_object());
    REQUIRE(active->at("display_evidence").at("coverage_complete") == true);
    REQUIRE(active->at("display_evidence").at("observed") == true);
+   }
+   REQUIRE(matched==perf::capture_window_count);
+   REQUIRE(comparison.at("capture_targets").at("windows").size()==matched);
   }
-  write_report(comparison);
  } catch (const WorkloadIssue& issue) {
   nlohmann::json partial{{"last_observed", last}, {"workload", workload}};
+  if (!retained.is_null()) partial["retained_reader"]=retained;
   std::optional<WorkloadIssue> selected = issue;
   const auto consider = [&](const char* source, std::optional<WorkloadIssue> candidate) {
    if (!candidate) return;
@@ -3276,6 +3443,11 @@ void WaylandSession::RunPerformance() {
    failure["capture"] = partial;
    write_report(failure);
    if (!full) FAIL(failure.dump());
+  }
+  if (profile_=="retained-reader") {
+   retained=partial;
+   retained["complete"]=false;
+   if (selected->kind==WorkloadIssueKind::restoration_failure) FAIL(partial.dump());
   }
   if (!full && screen_ && selected->kind == WorkloadIssueKind::admission_unavailable) SKIP(partial.dump());
   if (!full) FAIL(partial.dump());

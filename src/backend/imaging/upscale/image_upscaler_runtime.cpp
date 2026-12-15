@@ -131,10 +131,10 @@ TiledImageUpscalerRuntimeState::~TiledImageUpscalerRuntimeState() {
 ImageUpscalerRuntimeOutput TiledImageUpscalerRuntimeState::enqueue(
  const ImageUpscalerRequest& request, const cudaStream_t consumer_stream, void* backend, const ImageUpscalerSubmitTiles submit_tiles, const ImageUpscalerExecutionCheckpoint& checkpoint) {
  std::lock_guard lock(mutex_);
- if (request.device_pixels == nullptr || request.target_pixels == nullptr || consumer_stream == nullptr || request.source_pitch < static_cast<std::size_t>(request.source_width) * 4U ||
-     request.target_pitch < static_cast<std::size_t>(request.crop_width) * 16U || request.crop_width == 0U || request.crop_height == 0U || request.source_width == 0U || request.source_height == 0U ||
-     request.crop_x > request.source_width || request.crop_width > request.source_width - request.crop_x || request.crop_y > request.source_height ||
-     request.crop_height > request.source_height - request.crop_y) {
+ if (!request.source.valid() || request.source.descriptor.kind != frameworks::gpu::ImagePlaneKind::Clean || request.target_pixels == nullptr || consumer_stream == nullptr || 
+     request.target_pitch < static_cast<std::size_t>(request.crop_width) * 16U || request.crop_width == 0U || request.crop_height == 0U || request.source.descriptor.width == 0U || request.source.descriptor.height == 0U ||
+     request.crop_x > request.source.descriptor.width || request.crop_width > request.source.descriptor.width - request.crop_x || request.crop_y > request.source.descriptor.height ||
+     request.crop_height > request.source.descriptor.height - request.crop_y) {
   throw std::invalid_argument("Image upscaler request has invalid source geometry");
  }
  if (awaiting_consumer_) { throw std::runtime_error("Image upscaler output was not consumed"); }
@@ -149,7 +149,7 @@ ImageUpscalerRuntimeOutput TiledImageUpscalerRuntimeState::enqueue(
  const std::uint32_t restored_width = request.crop_width * 4U;
  const std::uint32_t restored_height = request.crop_height * 4U;
  static_cast<void>(checked_upscaler_elements(restored_width, restored_height, 4U));
- if (request.source_pitch > std::numeric_limits<std::size_t>::max() / request.source_height || request.target_pitch > std::numeric_limits<std::size_t>::max() / restored_height)
+ if (request.source.descriptor.pitch_bytes > std::numeric_limits<std::size_t>::max() / request.source.descriptor.height || request.target_pitch > std::numeric_limits<std::size_t>::max() / restored_height)
   throw std::overflow_error("Image upscaler pitched image size overflow");
  if (!image_upscaler_admitted(checkpoint, ImageUpscalerExecutionStage::TargetAdmitted, request.current)) return {.outcome = ImageUpscalerOutcome::Cancelled};
  if (!request.current() || !submit_tiles(backend, request, consumer_stream, restored_width, restored_height)) return {.outcome = ImageUpscalerOutcome::Cancelled};

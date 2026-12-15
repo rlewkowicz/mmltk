@@ -41,6 +41,8 @@ struct LiveAnalyzedInput {
  std::shared_ptr<const LiveFrameDecisions> decisions{};
  std::shared_ptr<const LiveAssistPlane> preview{};
  std::shared_ptr<const LiveManualLayer> manual{};
+ // A rendered analysis carries permanent clean custody for Hold, assist
+ // and samples. Raw-only overlay work has no detector input to preserve.
  [[nodiscard]] const DeviceFrameLease& source() const noexcept { return completion ? completion->pixels_ : raw_frame; }
  [[nodiscard]] std::uint64_t generation() const noexcept { return completion ? completion->generation() : 0; }
  [[nodiscard]] const auto& origin() const noexcept { return completion->origin_; }

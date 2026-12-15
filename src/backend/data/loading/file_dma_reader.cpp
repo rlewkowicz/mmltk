@@ -295,7 +295,8 @@ struct FileDmaReader::State final {
  std::array<std::unique_ptr<Verification>,drive_count> checks;
  std::array<Worker*,drive_count> workers{};
  std::array<unsigned,kMaxTensorShards> registration{};
- bool flush{},raw{};
+ std::optional<gpu::DmaVisibility> visibility;
+ bool raw{};
  std::atomic<bool> admitted{},revoked{};
  explicit State(std::shared_ptr<const tensor::Object> owner, gpu::DeviceDmaPool& source, std::string consumers, DiskQueue config)
   : object(std::move(owner)), pool(source), options(config), live(source.Recheck()) {
@@ -307,7 +308,7 @@ struct FileDmaReader::State final {
   auto& id=live.identity;
   raw=manifest.control.backend==CompileBackend::RawRegion;
   id.route=raw?gpu::DmaRoute::RawRegion:gpu::DmaRoute::File;
-  id.producer=gpu::disk_dma_producer(id.route);
+  id.producer=gpu::verified_dma_producer(id.route);
   id.object=tensor::uuid_text(manifest.control.object)+"/"+common::io::sha256_hex(manifest.control.checksum);
   id.generation=manifest.control.generation;
   id.consumers=std::move(consumers);
@@ -363,14 +364,7 @@ struct FileDmaReader::State final {
   id.filesystem=common::io::sha256_hex(filesystems.Finish());
   id.mount=common::io::sha256_hex(mounts.Finish());
   bound([&] {
-   int ordering{}, visibility{};
-   const auto device=pool.context().device();
-   ensure_cuda_driver_ok(cuDeviceGetAttribute(&ordering,CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WRITES_ORDERING,device),"disk DMA write ordering");
-   flush=ordering < CU_GPU_DIRECT_RDMA_WRITES_ORDERING_OWNER;
-   if (flush) {
-    ensure_cuda_driver_ok(cuDeviceGetAttribute(&visibility,CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_FLUSH_WRITES_OPTIONS,device),"disk DMA flush options");
-    if (!(visibility & CU_FLUSH_GPU_DIRECT_RDMA_WRITES_OPTION_HOST)) throw std::runtime_error("no supported external DMA visibility operation");
-   }
+   visibility.emplace(pool.context().device());
    for (unsigned drive=0;drive<drive_count;++drive) if (workers[drive]) {
    auto& verification=checks[drive];
    verification=std::make_unique<Verification>();
@@ -661,8 +655,7 @@ struct FileDmaReader::State final {
     if (ready<work.count && ready-launched<Wave::batch) continue;
     if (queued) { transfer({ops.data(),queued},local,stop,cause); queued=0; }
     bound([&] {
-     if (flush) ensure_cuda_driver_ok(cuFlushGPUDirectRDMAWrites(CU_FLUSH_GPU_DIRECT_RDMA_WRITES_TARGET_CURRENT_CTX,
-      CU_FLUSH_GPU_DIRECT_RDMA_WRITES_TO_OWNER),"make tensor DMA writes visible");
+     visibility->AfterCompletion();
      Wave batch=work;
      batch.count=ready-launched;
      std::copy_n(work.jobs+launched,batch.count,batch.jobs);
@@ -880,7 +873,7 @@ void FileDmaReader::qualify(std::stop_token stop) {
  if (stop.stop_requested()) throw ReadCancelled();
  try {
  state.recheck();
- if (state.pool.Recheck().state==gpu::DmaState::Revoked || gpu::disk_dma_producer(state.live.identity.route)!=state.live.identity.producer)
+ if (state.pool.Recheck().state==gpu::DmaState::Revoked || gpu::verified_dma_producer(state.live.identity.route)!=state.live.identity.producer)
   state.live.state=gpu::DmaState::Revoked;
  auto result=gpu::evaluate_dma(state.live,proof,true,false);
  state.live=std::move(result.capability);

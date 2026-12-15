@@ -1,5 +1,6 @@
 #include "detail/live_video_ingress.h"
 #include "live_measurement.h"
+#include "live_analysis_measurement.h"
 #include "src/backend/media/capture/capture_types.h"
 #include "src/common/math/checked_arithmetic.h"
 #include "src/frameworks/gpu/cuda/cuda_priority.h"
@@ -27,7 +28,7 @@ void observe_screen_transfer(const LiveFrameId& frame, const char* stage, const 
 }
 constexpr std::uint32_t maximum_camera_staging = 2;
 std::uint32_t camera_credit_count(const capture::CaptureFormatInfo& format, std::uint32_t requested) noexcept {
- const auto available = std::min(requested, capture::maximum_host_reads(format.host_slots));
+ const auto available = std::min(requested, capture::maximum_host_reads(format.lease_slots));
  return format.pixel_format == V4L2_PIX_FMT_NV12 ? std::min(available, maximum_camera_staging) : available;
 }
 video::VideoColorConversion camera_color(const capture::CaptureFormatInfo& format) {
@@ -69,17 +70,18 @@ void* allocate_pitched(LiveCudaCommandScope& scope, LiveRetainedCudaStorage::Han
  return handles.allocation.active();
 }
 }  // namespace
-LiveVideoIngress::CameraTransfers::CameraTransfers(capture::CaptureSession& source, LivePhysicalCudaContext context, std::uint32_t ingress_depth, VisualExtent receiver, std::function<void()> wake)
+LiveVideoIngress::CameraTransfers::CameraTransfers(capture::CaptureSession& source, LivePhysicalCudaContext context, std::uint32_t ingress_depth, VisualExtent receiver, std::function<void()> wake, gpu::SourceChannels order)
     : format(source.snapshot_format()),
       camera(source),
       cuda(std::move(context)),
       depth(camera_credit_count(format, ingress_depth)),
-      staging_depth(format.pixel_format == V4L2_PIX_FMT_NV12 || format.width > receiver.width || format.height > receiver.height ? std::min(depth, maximum_camera_staging) : 0),
+      staging_depth(format.transport==capture::CaptureTransport::UsbVramDma ? 0 : format.pixel_format == V4L2_PIX_FMT_NV12 || format.width > receiver.width || format.height > receiver.height ? std::min(depth, maximum_camera_staging) : 0),
       credits(std::make_shared_for_overwrite<Credit[]>(depth)) {
- if (!depth || !format.width || !format.height) throw std::invalid_argument("Live camera transfer requires an admitted host layout");
+ if (!depth || !format.width || !format.height) throw std::invalid_argument("Live camera transfer requires an admitted frame layout");
  signal->set_listener(std::move(wake));
  const bool nv12 = format.pixel_format == V4L2_PIX_FMT_NV12;
  if (nv12) color = camera_color(format);
+ color.order=order;
  auto scope = cuda.scope();
  if (!scope) throw std::runtime_error("enter Live camera transfer CUDA scope");
  const auto rows = std::size_t{format.height} + (nv12 ? format.height / 2 : 0);
@@ -131,9 +133,10 @@ LiveVideoIngress::LiveVideoIngress(
     create_transfer_handles(scope, handles);
     slot.stream = handles.stream;
     slot.ready = handles.event;
-    slot.pixels = reinterpret_cast<CUdeviceptr>(allocate_pitched(scope, handles, slot.pitch_bytes, std::size_t(capacity.width) * 3, capacity.height));
+    if (camera->format.transport!=capture::CaptureTransport::UsbVramDma)
+     slot.pixels = reinterpret_cast<CUdeviceptr>(allocate_pitched(scope, handles, slot.pitch_bytes, std::size_t(capacity.width) * 3, capacity.height));
    } else {
-    slot.pitch_bytes = (std::size_t(capacity.width) * 3 + 255) & ~std::size_t{255};
+    slot.pitch_bytes = screen_transfer->direct_pool() ? std::size_t{capacity.width}*3 : (std::size_t(capacity.width) * 3 + 255) & ~std::size_t{255};
     try {
      slot.target = screen_transfer->allocate(capacity, slot.pitch_bytes);
     } catch (const gpu::CudaError& error) {
@@ -164,8 +167,20 @@ LiveVideoIngress::LiveVideoIngress(
  }
 }
 LiveVideoIngress::~LiveVideoIngress() { release_resources(); }
-void LiveVideoIngress::ScrubProduct(DeviceSlot& slot) noexcept { slot.metadata = {}; }
+void LiveVideoIngress::ScrubProduct(DeviceSlot& slot) noexcept {
+ slot.metadata = {};
+ if (slot.published.use_count()==1) slot.published->source={};
+}
 void LiveVideoIngress::publish_slot(DeviceSlot& slot, const SlotState published) noexcept {
+ slot.screen_proof.reset();
+ if (published==SlotState::Terminal) {
+  if (slot.writing) slot.writing.Quarantine();
+  if (slot.published->source.lease) slot.published->source.lease.Quarantine();
+ } else if (slot.writing) {
+  // The stream was settled by settle(), without publishing this frame.
+  try {slot.writing.Complete({.original=true});}
+  catch (...) {publish_live_slot_state(slot.state,SlotState::Terminal);return;}
+ }
  publish_latest_live_owner_slot(latest_, slot.index, slot.state, published, [&slot] noexcept { ScrubProduct(slot); });
 }
 void LiveVideoIngress::settle() noexcept {
@@ -191,16 +206,63 @@ void LiveVideoIngress::settle() noexcept {
 LiveVideoIngress::DeviceSlot* LiveVideoIngress::reserve() noexcept {
  for (std::uint32_t i = 0; i < slot_count_; ++i) {
   auto& slot = slots_[i];
-  if (slot.published.use_count() == 1 && transition_slot_state(slot.state, SlotState::Acquired, SlotState::Uploading)) return &slot;
+  if (slot.published.use_count() == 1 && transition_slot_state(slot.state, SlotState::Acquired, SlotState::Uploading)) {
+   ScrubProduct(slot);
+   return &slot;
+  }
  }
  const auto reserved = reserve_live_slot(slots_.get(), slot_count_, &latest_);
  if (reserved.replaced) {
+  ScrubProduct(*reserved.slot);
   if (performance_) performance_->ingress_dropped();
   if (auto* window = performance::LiveMeasurement::active()) ++window->counters[performance::CounterMetric::ingress_replaced];
  }
  return reserved.slot;
 }
-bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output, std::uint64_t ingress_wake_ns) {
+capture::Status LiveVideoIngress::DeviceSlot::reserve_conversion(gpu::DeviceDmaPool* pool,VisualExtent extent,
+ gpu::DmaSourceKey key,std::uint64_t epoch,std::stop_token stop,gpu::SourceChannels order) {
+ using capture::StatusCode;
+ if (!pool || !pool->current_context()) return {StatusCode::kInternalError,"lost local capture source mapping"};
+ const auto bytes=common::math::pitched_span_bytes(extent.height,pitch_bytes,std::size_t{extent.width}*3);
+ if (!bytes || bytes>gpu::kDmaSlotBytes) return {StatusCode::kUnsupported,"sampled BGR layout exceeds source capacity"};
+ key.useful_bytes=static_cast<std::uint32_t>(bytes);
+ // USB has already published its wire format. A required decode/resize has
+ // a distinct checked destination and must not supersede original arrival.
+ const gpu::DmaRequest request{.key=key,
+  .view={{gpu::SourceLayout::Packed,order,gpu::SourceElement::U8,extent.width,extent.height,static_cast<unsigned>(pitch_bytes)},0,key.useful_bytes},
+  .padded_bytes=gpu::kDmaSlotBytes,.producer=epoch ? gpu::DmaProducer::Desktop : gpu::DmaProducer::Cuda,.producer_epoch=epoch};
+ try {
+  while (!stop.stop_requested()) {
+   if (!epoch) {
+    if (!writing) return {StatusCode::kInternalError,"missing coupled conversion grant"};
+    writing.BindDestination(request);
+   } else writing=pool->Reserve(request);
+   if (!writing) {
+    // Avoid waiting for a logical reader with a dequeued source held.
+    if (pool->available()) return {StatusCode::kNotReady,{}};
+    return {StatusCode::kInternalError,"capture DMA admission lost"};
+   }
+   if (auto access=writing.TrySubmitDeferred()) {
+    pixels=access->address;
+    published->source.owner=pool;
+    return {};
+   }
+   // Return the dequeued producer before yielding to pressure. A later
+   // admission can retry once capacity changes, with no partial grant held.
+   writing={};
+   if (!pool->available()) break;
+   if (stop.stop_requested()) break;
+   return {StatusCode::kNotReady,{}};
+  }
+ } catch (const std::exception& error) {
+  writing={};
+  return {StatusCode::kInternalError,error.what()};
+ }
+ writing={};
+ if (!stop.stop_requested()) return {StatusCode::kInternalError,"capture DMA callback reservation revoked"};
+ return {StatusCode::kPermissionCancelled,{}};
+}
+bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output, std::uint64_t ingress_wake_ns,std::stop_token stop) {
  if (!running() || camera_->unconfirmed != cudaSuccess) return false;
  capture::FilledCaptureSlotLease lease;
  auto& camera = camera_->camera;
@@ -220,7 +282,8 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output, std::uint64_t in
  const VisualExtent source_extent{format.width, format.height};
  const bool reduced = output.extent != VisualExtent{region.width, region.height};
  const bool nv12 = format.pixel_format == V4L2_PIX_FMT_NV12;
- const bool staged = nv12 || reduced;
+ const bool vram=lease.transport()==capture::CaptureTransport::UsbVramDma;
+ const bool staged = !vram && (nv12 || reduced);
  auto credits = std::span(camera_->credits.get(), camera_->depth);
  if (staged && camera_->staging_depth) credits = credits.first(camera_->staging_depth);
  auto available = std::ranges::find(credits, nullptr, &CameraTransfers::Credit::graph);
@@ -233,7 +296,7 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output, std::uint64_t in
  if (!region.fits_within(source_extent) || !output.extent.valid() || output.extent.width > capacity_.width || output.extent.height > capacity_.height ||
      output.capture.source_extent != source_extent || output.capture.identity.session != lease.identity().session ||
      (reduced &&
-      (!output.capture.preview || region != VisualRegion{0, 0, format.width, format.height} || !available->upload || output.extent.width > region.width || output.extent.height > region.height))) {
+      (!output.capture.preview || region != VisualRegion{0, 0, format.width, format.height} || (!vram && !available->upload) || output.extent.width > region.width || output.extent.height > region.height))) {
   publish_failure(camera.return_after_h2d(std::move(lease)));
   publish_slot(*slot, SlotState::Free);
   publish_failure({capture::StatusCode::kUnsupported, "Live camera geometry exceeds its admitted source or receiver"});
@@ -245,6 +308,22 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output, std::uint64_t in
   publish_slot(*slot, SlotState::Free);
   return false;
  }
+ auto destination=lease.take_conversion();
+ if (vram && (nv12 || reduced)) {
+  slot->writing=std::move(destination);
+  slot->pitch_bytes=std::size_t(output.extent.width)*3;
+  auto status=slot->reserve_conversion(lease.source_pool(),output.extent,{.generation=lease.identity().generation,.sample=lease.sequence()},0,stop,camera_->color.order);
+  if (!status.ok()) {
+   publish_failure(camera.return_after_h2d(std::move(lease)));
+   publish_slot(*slot,SlotState::Free);
+   if (status.code==capture::StatusCode::kNotReady) {
+    if (performance_) performance_->ingress_dropped();
+    return true;
+   }
+   if (!stop.stop_requested()) publish_failure(std::move(status));
+   return false;
+  }
+ }
  auto& credit = *available;
  credit.host_ready = nullptr;
  credit.graph = this;
@@ -252,6 +331,8 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output, std::uint64_t in
  credit.check_upload.store(false, std::memory_order_relaxed);
  credit.host = std::move(lease);
  slot->metadata = DeviceFrameMetadata::Captured(credit.host);
+ slot->metadata.requested_order=camera_->color.order;
+ if (nv12 || reduced) slot->metadata.clean_order=camera_->color.order;
  slot->metadata.region = {0, 0, output.extent.width, output.extent.height};
  slot->metadata.capture = output.capture;
  credit.staged_upload = staged ? credit.upload->handles().stream : nullptr;
@@ -285,7 +366,31 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output, std::uint64_t in
   retire_output(credit);
   return false;
  }
- if (nv12) {
+ if (vram && !nv12 && !reduced) {
+  auto& read=slot->published->source;
+  read=credit.host.take_source();
+  const auto offset=std::size_t{region.y}*source_pitch+std::size_t{region.x}*3;
+  const auto span=common::math::pitched_span_bytes(region.height,source_pitch,std::size_t{region.width}*3);
+  if (!read || !span || offset>=credit.host.bytes() || span>credit.host.bytes()-offset) failure=scope.Record(cudaErrorInvalidValue);
+  else {
+   slot->pitch_bytes=source_pitch;
+   slot->pixels=read.address+offset;
+  }
+ } else if (vram) {
+  const auto* base=credit.host.data();
+  conversion.source_x=region.x;
+  conversion.source_y=region.y;
+  if (nv12) {
+   const auto* chroma=base+source_pitch*format.height;
+   conversion.planes[0]={base,source_pitch,1,0,0,8};
+   conversion.planes[1]={chroma,source_pitch,2,0,0,8};
+   conversion.planes[2]={chroma,source_pitch,2,1,0,8};
+  } else {
+   conversion.rgb=true;
+   conversion.chroma_x=conversion.chroma_y=0;
+   for (int i=0;i<3;++i) conversion.planes[i]={base,source_pitch,3,2-i,0,8};
+  }
+ } else if (nv12) {
   conversion.source_x = region.x & 1U;
   conversion.source_y = region.y & 1U;
   const auto width = (region.width + conversion.source_x + 1U) & ~1U;
@@ -317,11 +422,15 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output, std::uint64_t in
    failure = scope.Record(cudaStreamWaitEvent(slot->stream, event, 0));
   }
   if (failure == cudaSuccess) failure = scope.Record(cudaLaunchHostFunc(upload, CompleteUpload, &credit));
+ }
+ if (nv12 || reduced) {
   if (reduced) {
    conversion.source_width = region.width;
    conversion.source_height = region.height;
   }
-  if (failure == cudaSuccess) failure = scope.Record(video::convert_video_bgr(conversion, output.extent.width, output.extent.height, bgr, slot->pitch_bytes, slot->stream));
+  if (failure == cudaSuccess) failure = scope.Record(video::convert_video_packed(conversion, output.extent.width, output.extent.height, bgr, slot->pitch_bytes, slot->stream));
+  if (failure==cudaSuccess && vram)
+   if (auto* window=performance::LiveMeasurement::active()) window->copies[performance::CopyMetric::camera_conversion].add(output.extent.width*3UL,output.extent.height);
  }
  if (failure == cudaSuccess) failure = scope.Record(cudaEventRecord(slot->ready, slot->stream));
  if (failure == cudaSuccess) {
@@ -341,16 +450,22 @@ bool LiveVideoIngress::ingest_camera(LiveOutputGeometry output, std::uint64_t in
  }
  return true;
 }
-bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFrameTransfer& transfer, LiveOutputGeometry output, LiveFrameId frame, std::stop_token stop) {
+bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFrameTransfer& transfer, LiveOutputGeometry output, LiveFrameId frame, std::stop_token stop,gpu::SourceChannels order) {
  if (!running() || !lease || screen_slot_ || stop.stop_requested()) return false;
  auto* slot = reserve();
  if (!slot) return false;
  const auto& source = lease.frame();
+ slot->screen_epoch=source.withdrawn;
+ slot->screen_stop=stop;
+ slot->screen_route=source.route_withdrawn;
+ slot->screen_proof=source.proof;
  const auto extent = output.extent;
  slot->metadata = {
   .frame = frame,
   .capture_sequence = source.sequence,
   .capture_identity = source.geometry.identity,
+  .clean_order=order,
+  .requested_order=order,
   .region = {0, 0, extent.width, extent.height},
   .capture = output.capture,
   .captured_ns = source.capture_ns,
@@ -362,11 +477,37 @@ bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFram
   publish_slot(*slot, SlotState::Terminal);
   return true;
  }
- slot->screen_accepted_ns = common::logging::enabled(spdlog::level::trace) ? system::steady_clock_now_ns() : 0;
+ slot->screen_accepted_ns = (common::logging::enabled(spdlog::level::trace) || performance::LiveMeasurement::active()) ? system::steady_clock_now_ns() : 0;
  const auto sequence = source.sequence;
- auto status = transfer.submit(std::move(lease), output.capture.sampled, {slot->target, extent.width, extent.height}, stop);
+ std::uint8_t* destination{};
+ if (auto* pool=transfer.direct_pool()) {
+  auto grant=slot->reserve_conversion(pool,extent,{.generation=source.format_epoch,.sample=sequence},transfer.producer_epoch(),stop,order);
+  if (!grant.ok()) {
+   publish_slot(*slot,SlotState::Free);
+   if (grant.code==capture::StatusCode::kNotReady) {
+    if (performance_) performance_->ingress_dropped();
+   } else if (!stop.stop_requested()) publish_failure(std::move(grant));
+   return true;
+  }
+  destination=reinterpret_cast<std::uint8_t*>(slot->pixels);
+ }
+ if (slot->screen_proof && !slot->screen_proof->current()) {
+  publish_slot(*slot,SlotState::Free);
+  publish_failure({capture::StatusCode::kStreamError,"desktop DMA admission withdrawn"});
+  return true;
+ }
+ if (slot->screen_epoch.stop_requested() || slot->screen_route.stop_requested() || stop.stop_requested()) {
+  if (slot->writing) slot->writing.Complete({.original=true});
+  publish_slot(*slot,SlotState::Free);
+  return true;
+ }
+ auto status = transfer.submit(std::move(lease), output.capture.sampled, {slot->target, extent.width, extent.height,destination,order}, stop);
  if (!status.ok()) {
   observe_screen_transfer(frame, "submit", status);
+  if (slot->writing) {
+   if (status.code==capture::StatusCode::kPermissionCancelled) slot->writing.Complete({.original=true});
+   else slot->writing.Quarantine();
+  }
   publish_slot(*slot, SlotState::Free);
   if (status.code != capture::StatusCode::kUnsupported && !(status.code == capture::StatusCode::kPermissionCancelled && stop.stop_requested())) publish_failure(std::move(status));
   return true;
@@ -398,6 +539,19 @@ void LiveVideoIngress::complete_screen(ScreenFrameTransfer& transfer) {
   screen_slot_ = nullptr;
   publish_slot(slot, SlotState::Terminal);
   publish_failure(std::move(status));
+  return;
+ }
+ if (slot.writing && (slot.writing.grant().request.producer_epoch!=transfer.producer_epoch() ||
+     !transfer.producer_epoch() || (slot.screen_proof && !slot.screen_proof->current()))) {
+  screen_slot_=nullptr;
+  publish_slot(slot,SlotState::Free);
+  publish_failure({capture::StatusCode::kStreamError,"desktop DMA admission withdrawn"});
+  return;
+ }
+ if (slot.screen_epoch.stop_requested() || slot.screen_route.stop_requested() || slot.screen_stop.stop_requested()) {
+  if (slot.writing) slot.writing.Complete({.original=true,.visible=true});
+  screen_slot_=nullptr;
+  publish_slot(slot,SlotState::Free);
   return;
  }
  publish_ready(slot, timing ? &*timing : nullptr);
@@ -473,17 +627,38 @@ void LiveVideoIngress::complete_camera(bool finish_outputs) {
  }
 }
 void LiveVideoIngress::publish_ready(DeviceSlot& slot, const ScreenTransferTiming* timing) noexcept {
+ const bool desktop=screen_slot_==&slot;
+ if (!running_.load(std::memory_order_acquire) || slot.metadata.frame.sequence <= newest_sequence_ ||
+     (desktop && (slot.screen_epoch.stop_requested() || slot.screen_route.stop_requested() || slot.screen_stop.stop_requested()))) {
+  if (running_.load(std::memory_order_relaxed) && performance_) performance_->ingress_dropped();
+  if (desktop) screen_slot_=nullptr;
+  publish_slot(slot, SlotState::Free);
+  return;
+ }
+ if (slot.writing) {
+  try {
+   auto& output=slot.published->source;
+   if (desktop && slot.screen_proof && !slot.screen_proof->current()) {
+    screen_slot_=nullptr;
+    publish_slot(slot,SlotState::Free);
+    publish_failure({capture::StatusCode::kStreamError,"desktop DMA admission withdrawn"});
+    return;
+   }
+   output.lease=slot.writing.PublishAndRead({.original=true,.visible=true,.valid_payload=true});
+   output.address=slot.pixels;
+   slot.screen_proof.reset();
+  } catch (const std::exception& error) {
+   publish_slot(slot,SlotState::Terminal);
+   publish_failure({capture::StatusCode::kInternalError,error.what()});
+   return;
+  }
+ }
  if (auto* window = performance::LiveMeasurement::active()) {
   const auto occupied = std::ranges::count_if(std::span(slots_.get(), slot_count_),
    [](const auto& item) { return !slot_state_is(item.state, SlotState::Free) && !(slot_state_is(item.state, SlotState::Acquired) && item.published.use_count() == 1); });
   window->counters[performance::CounterMetric::ingress_occupancy_peak_at_publication].fetch_max(occupied, std::memory_order_relaxed);
  }
  std::uint64_t published_ns{};
- if (!running_.load(std::memory_order_acquire) || slot.metadata.frame.sequence <= newest_sequence_) {
-  if (running_.load(std::memory_order_relaxed) && performance_) performance_->ingress_dropped();
-  publish_slot(slot, SlotState::Free);
-  return;
- }
  newest_sequence_ = slot.metadata.frame.sequence;
  const auto previous = latest_.load(std::memory_order_acquire);
  if (previous >= 0 && previous != static_cast<int>(slot.index) && claim_live_slot(slots_[previous].state, SlotState::Published)) {
@@ -493,8 +668,22 @@ void LiveVideoIngress::publish_ready(DeviceSlot& slot, const ScreenTransferTimin
  }
  publish_live_slot_state(slot.state, SlotState::Published);
  latest_.store(static_cast<int>(slot.index), std::memory_order_release);
- if (timing) published_ns = system::steady_clock_now_ns();
+ if (timing) {
+  published_ns=system::steady_clock_now_ns();
+  if (auto* sample=performance::AnalysisMeasurement::source(slot.metadata.arrival)) {
+   using enum performance::AnalysisDuration;
+   if (timing->settling && timing->settled>=timing->settling)
+    sample->durations[desktop_return_wall].add(timing->settled-timing->settling);
+   if (timing->settled && published_ns>=timing->settled)
+    sample->durations[desktop_publication].add(published_ns-timing->settled);
+   constexpr std::array stages{desktop_map_gpu,desktop_sample_gpu,desktop_unmap_gpu};
+   for (unsigned i=0;i<stages.size();++i)
+    if (timing->cuda_ms[i]>0) sample->durations[stages[i]].add(static_cast<std::uint64_t>(timing->cuda_ms[i]*1'000'000.0));
+  }
+ }
  const auto received_ns = slot.metadata.capture.source == LiveSource::VideoDevice ? slot.metadata.captured_ns : 0;
+ if (auto* sample=performance::AnalysisMeasurement::source(slot.metadata.arrival))
+  sample->ready.add({slot.metadata.arrival,slot.metadata.produced_ns,slot.gpu_ready_ns});
  if (performance_) performance_->captured(slot.metadata.produced_ns, received_ns, slot.gpu_ready_ns);
  common::logging::observe("live", spdlog::level::trace, [&](auto& log) {
   log.trace(R"({{"event":"live.performance.capture","session":{},"frame":{},"produced_ns":{},"received_ns":{},"gpu_ready_ns":{}}})", slot.metadata.frame.session, slot.metadata.frame.sequence,
@@ -525,10 +714,30 @@ DeviceFrameLease LiveVideoIngress::take_latest() {
  if (!transition_slot_state(slot.state, SlotState::Published, SlotState::Acquired)) return {};
  if (screen_slot_ == &slot) screen_slot_ = nullptr;
  slot.published->view = slot.metadata.View(slot.index, slot.pixels, slot.pitch_bytes, capacity_, slot.pitch_bytes * capacity_.height, slot.ready, slot.stream);
- if (!slot.published->view.valid()) {
+ auto& view=slot.published->view;
+ auto& source=slot.published->source;
+ if (source.lease) {
+  view.source=&source;
+  const auto offset=slot.pixels-source.address;
+  const auto total=source.lease.grant().request.key.useful_bytes;
+  view.allocation_bytes=source && offset<total ? total-offset : 0;
+  view.allocation_extent=view.initialized_extent;
+ }
+ if (!view.valid()) {
   publish_slot(slot, SlotState::Free);
   publish_failure({capture::StatusCode::kInternalError, "Live frame exceeds its initialized BGR window"});
   return {};
+ }
+ if (source.lease) {
+  // Let the last real reader release pool capacity even if no new frame
+  // can enter reserve(). Keep the stream and ready event with the slot.
+  struct Reader {
+   std::shared_ptr<PublishedFrame> frame;
+   gpu::DmaImageRead read;
+  };
+  auto reader=gpu::DmaImageRead::Retain<Reader>(slot.published,std::move(source));
+  view.source=&reader->read;
+  return {std::move(reader),&view};
  }
  return {slot.published, &slot.published->view};
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "src/frameworks/gpu/image/image_types.h"
 #include <array>
 #include <concepts>
 #include <cstddef>
@@ -18,7 +19,7 @@ class DeviceContext;
 class BorrowedImageProductReadView;
 }  // namespace mmltk::frameworks::gpu
 namespace mmltk::backend::imaging::raster {
-enum class AssistPixelFormat { Bgr8, Rgba8 };
+using AssistPixelFormat = frameworks::gpu::ImageFormat;
 // Create, copy and release leases on the serialized borrowing worker, including
 // workspace destruction. Allocation owners retain physical storage/events only.
 // Use Read for owners with logical producer access. Their Quarantine operation
@@ -71,15 +72,16 @@ private:
 // A zero event means that the producer has already physically completed.
 struct AssistImage {
  // Takes the counted read on the borrowing worker after producer completion.
- [[nodiscard]] static AssistImage FromCompletedRgba(frameworks::gpu::BorrowedImageProductReadView);
+ [[nodiscard]] static AssistImage FromCompletedClean(frameworks::gpu::BorrowedImageProductReadView);
  const std::uint8_t* pixels{};
  std::size_t pitch_bytes{}, allocation_bytes{};
  VisualExtent extent{};
  VisualRegion crop{};
- AssistPixelFormat format{};
+ AssistPixelFormat format=AssistPixelFormat::Bgr8;
  int device{};
  std::uintptr_t ready_event{};
  AssistLease custody;
+ std::size_t plane_bytes{};
 };
 // Supply the layers applicable to this class, in recipe order, with a null
 // recipe for a disabled layer when preserving preview indices. Domain, seeds,

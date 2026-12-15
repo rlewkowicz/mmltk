@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <stop_token>
@@ -90,6 +91,12 @@ public:
   [[nodiscard]] std::array<ImageAllocation, 2U> allocations() const;
   [[nodiscard]] ImagePlaneView transparent_semantic() const noexcept;
   void RememberTransparentSemantic(ImagePlaneView);
+  [[nodiscard]] bool pending() const;
+  [[nodiscard]] std::exception_ptr refusal() const noexcept;
+  void BindSource(ImageSourceBinding);
+  void ObserveRelease(std::function<void(ImageReadReceipt)> observe) {
+   source_.release_observer=std::make_shared<const std::function<void(ImageReadReceipt)>>(std::move(observe));
+  }
   [[nodiscard]] ImageWorkspaceObservation ObserveWorkspace() const;
 
  private:
@@ -97,6 +104,8 @@ public:
   void Release() noexcept;
   std::shared_ptr<Slot> slot_;
   Product baseline_;
+  ImageSourceBinding source_;
+  bool settled_{};
   ImagePlanePreservation preservation_ = ImagePlanePreservation::All;
   std::uint64_t revision_ = 0U;
   friend class ImageProductPool;
@@ -128,6 +137,7 @@ public:
  [[nodiscard]] BorrowedImageWorkspace BorrowWorkspace() const;
  void FinalizeWorkspace(Candidate&, ImageWorkspaceCoverage);
  void CompleteWorkspaces();
+ void CancelEdits() noexcept;
  [[nodiscard]] ImageStreamSettlement SettleWorkspaces() noexcept;
  // Existing shared product/plane leases own delayed release. Counted
  // completion objects retain those leases beyond their GPU callback.

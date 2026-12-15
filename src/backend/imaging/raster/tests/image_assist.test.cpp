@@ -4,6 +4,8 @@
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include "src/frameworks/gpu/cuda/cuda_launch.cuh"
 #include "src/frameworks/gpu/image/image_buffer.h"
+#include "src/frameworks/gpu/image/image_product_pool.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/frameworks/gpu/tests/device_execution_fixture.h"
 #include "src/test_support/async_test_utils.hpp"
 #include "src/test_support/cuda_test_utils.hpp"
@@ -69,7 +71,7 @@ struct Fixture {
  void bind(unsigned width, unsigned height, const std::function<Rgb(unsigned, unsigned)>& color, raster::AssistPixelFormat format = raster::AssistPixelFormat::Bgr8,
   std::optional<img::VisualRegion> crop = {}) {
   gpu.context.Bind();
-  const auto channels = format == raster::AssistPixelFormat::Bgr8 ? 3U : 4U;
+  const auto channels = format == raster::AssistPixelFormat::Rgba8 ? 4U : 3U;
   const auto pitch = width * channels + (channels == 3 ? 13 : 23);
   auto input = std::make_shared<Upload>();
   input->bytes.resize(pitch * height, 207);
@@ -77,9 +79,9 @@ struct Fixture {
    for (unsigned x = 0; x < width; ++x) {
     const auto pixel = color(x, y);
     auto* target = input->bytes.data() + y * pitch + x * channels;
-    target[0] = pixel[channels == 3 ? 2 : 0];
+    target[0] = pixel[format == raster::AssistPixelFormat::Bgr8 ? 2 : 0];
     target[1] = pixel[1];
-    target[2] = pixel[channels == 3 ? 0 : 2];
+    target[2] = pixel[format == raster::AssistPixelFormat::Bgr8 ? 0 : 2];
    }
   REQUIRE(cudaMalloc(reinterpret_cast<void**>(&input->pixels), input->bytes.size()) == cudaSuccess);
   REQUIRE(cudaMemcpyAsync(input->pixels, input->bytes.data(), input->bytes.size(), cudaMemcpyHostToDevice, input->producer.get()) == cudaSuccess);
@@ -756,7 +758,7 @@ TEST_CASE("training mask preparation admits the last representable instance and 
 TEST_CASE("clean pitch crop and asymmetric HSV support drive independent signed evidence and previews", "[raster][assist][cuda]") {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("no CUDA device available");
  Fixture f;
- for (auto format : {raster::AssistPixelFormat::Bgr8, raster::AssistPixelFormat::Rgba8}) {
+ for (auto format : {raster::AssistPixelFormat::Bgr8, raster::AssistPixelFormat::Rgb8, raster::AssistPixelFormat::Rgba8}) {
   const std::array colors{red, Rgb{255, 0, 51}, Rgb{255, 51, 0}, Rgb{120, 120, 120}, Rgb{0, 255, 255}};
   f.bind(9, 5, [&](unsigned x, unsigned y) { return y == 2 && x >= 2 && x < 7 ? colors[x - 2] : black; }, format, img::VisualRegion{2, 2, 5, 2});
   const auto picked = f.workspace.Pick(f.frame, 1, 0);
@@ -1228,6 +1230,49 @@ TEST_CASE("frame bindings, cancellation and failed consumers retain CUDA custody
   CHECK(small.device_capacity_bytes() <= budget);
  }
 }
+TEST_CASE("Completed typed clean assist retains a nested crop through its last padded BGR pixel","[dma_edits][cuda]") {
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ gpu::DeviceDmaSession devices;
+ auto* pool=devices.Find(0);
+ REQUIRE(pool);
+ auto context=pool->context();
+ context.Bind();
+ const gpu::DmaRequest request{.key={.generation=1,.useful_bytes=124},
+  .view={{gpu::SourceLayout::Packed,gpu::SourceChannels::Bgr,gpu::SourceElement::U8,4,8,16},0,124},
+  .padded_bytes=4096,.producer=gpu::DmaProducer::Cuda};
+ auto write=pool->Reserve(request);
+ REQUIRE(write);
+ const auto access=write.Submit();
+ std::array<std::uint8_t,124> bytes{};
+ bytes[121]=255;
+ REQUIRE(cuMemcpyHtoD(access.address,bytes.data(),bytes.size())==CUDA_SUCCESS);
+ gpu::ImageSourceBinding source{
+  .read=std::make_shared<gpu::DmaImageRead>(pool,write.PublishAndRead({.original=true,.visible=true,.valid_payload=true}),access.address),
+  .view=request.view.crop({1,1,3,7},124)->crop({1,1,2,6},124).value(),
+  .convert=[](gpu::ImagePlaneView,gpu::ImagePlaneView,std::uintptr_t) {throw std::logic_error("assist requested a conversion");}};
+ REQUIRE(source.valid());
+ gpu::ImageStream stream(context);
+ gpu::ImageProductPool products(context,gpu::ImageProductLayout::CleanAndSemantic,2);
+ auto candidate=products.Acquire();
+ candidate.BindSource(std::move(source));
+ products.PublishRetained(stream,candidate,2,6,1,[&](auto,auto layer,auto){stream.ClearPlane(layer);});
+ auto product=products.Commit(std::move(candidate));
+ gpu::ImageProductBuffer receiver(context,gpu::ImageProductLayout::CleanAndSemantic);
+ const auto paths=receiver.CopyFrom(stream,product.Borrow());
+ REQUIRE(paths[0]==gpu::ImageCopyPath::Retained);
+ REQUIRE(paths[1]!=gpu::ImageCopyPath::Retained);
+ auto borrowed=receiver.Borrow();
+ REQUIRE(borrowed.plane(0).plane().data==access.address+38);
+ auto image=raster::AssistImage::FromCompletedClean(std::move(borrowed));
+ CHECK(image.format==raster::AssistPixelFormat::Bgr8);
+ CHECK(image.pitch_bytes==16);
+ CHECK(image.allocation_bytes==86);
+ CHECK(image.pixels==reinterpret_cast<const std::uint8_t*>(access.address+38));
+ raster::ImageAssistWorkspace workspace(context,1U<<20);
+ const auto frame=workspace.Bind(std::move(image));
+ const img::AnnotationColor expected{240,1,1};
+ CHECK(workspace.Pick(frame,1,5)==expected);
+}
 namespace {
 struct ReadFacts {
  gpu::ImageProductReadCompletion* access{};
@@ -1291,7 +1336,7 @@ TEST_CASE("assist retires counted image access and retains unproved physical rea
   const auto extent = img::VisualExtent{8, 8};
   const auto crop = img::VisualRegion{0, 0, 8, 8};
   const auto device_id = view.plane(0).device();
-  auto image = completed_rgba ? raster::AssistImage::FromCompletedRgba(std::move(view))
+  auto image = completed_rgba ? raster::AssistImage::FromCompletedClean(std::move(view))
                               : raster::AssistImage{
                                  reinterpret_cast<const std::uint8_t*>(plane.data), pitch, pitch * 8, extent, crop, raster::AssistPixelFormat::Rgba8, device_id, 0,
                                  raster::AssistLease::Read<ObservedProductRead>(std::move(view), source_read)

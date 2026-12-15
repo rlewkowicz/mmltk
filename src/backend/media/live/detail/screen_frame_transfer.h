@@ -1,5 +1,6 @@
 #pragma once
 #include "src/backend/media/capture/status.h"
+#include "src/backend/media/capture/capture_transport.h"
 #include "src/backend/imaging/visual_geometry.h"
 #include "src/backend/media/capture/screen_capture_session.h"
 #include <cuda_runtime_api.h>
@@ -10,6 +11,7 @@
 #include <memory>
 #include <stop_token>
 #include <vector>
+namespace mmltk::frameworks::gpu { class DeviceDmaPool; }
 namespace mmltk::backend::media::live {
 class LiveCudaReleaseStatus;
 struct ScreenTransferTiming final {
@@ -31,6 +33,8 @@ struct ScreenCopyTarget final {
  };
  std::shared_ptr<const Allocation> allocation;
  unsigned width{}, height{};
+ std::uint8_t* direct{};
+ frameworks::gpu::SourceChannels order=frameworks::gpu::SourceChannels::Bgr;
 };
 // One transfer owner per screen source, called in the Live command/device scope.
 // DMA import uses a private CUDA context; persistent events order its direct GPU
@@ -39,11 +43,13 @@ struct ScreenCopyTarget final {
 // settle() releases the preceding submission, including its exact source lease.
 class ScreenFrameTransfer final {
 public:
- ScreenFrameTransfer(int cuda_device, frameworks::gpu::TerminalCudaRetirementAuthority& retirement, std::shared_ptr<LiveCudaReleaseStatus> release);
+ ScreenFrameTransfer(int cuda_device, frameworks::gpu::TerminalCudaRetirementAuthority& retirement, std::shared_ptr<LiveCudaReleaseStatus> release,capture::DesktopTransport route=capture::DesktopTransport::PipeWire,std::uint32_t windows=3,std::uint32_t independent=1);
  ~ScreenFrameTransfer();
  ScreenFrameTransfer(const ScreenFrameTransfer&) = delete;
  ScreenFrameTransfer& operator=(const ScreenFrameTransfer&) = delete;
  const std::vector<capture::ScreenDmaFormat>& dma_formats() const;
+ [[nodiscard]] frameworks::gpu::DeviceDmaPool* direct_pool() const noexcept;
+ [[nodiscard]] std::uint64_t producer_epoch() const noexcept;
  // The slot retains its private execution context through escaped readers.
  [[nodiscard]] std::shared_ptr<const ScreenCopyTarget::Allocation> allocate(imaging::VisualExtent, std::size_t pitch);
  // Settle the issuing submission and reserve output storage for the negotiated transport.

@@ -520,7 +520,7 @@ private:
     auto read = product.Borrow();
     if (!read.valid()) throw std::runtime_error("Annotation assist image expired");
     auto context = read.plane(0).context();
-    auto image = raster::AssistImage::FromCompletedRgba(std::move(read));
+    auto image = raster::AssistImage::FromCompletedClean(std::move(read));
     const auto size = image.extent;
     if (!assist_workspace_ || !assist_stream_ || assist_context_ != context) {
      assist_stream_.reset();
@@ -697,6 +697,17 @@ private:
   }
   Publish(AnnotationChanged{std::move(next.event)});
  }
+ void BindClean(Runtime::OutputCandidate& candidate,const gpu::BorrowedImageReadView& input,VisualExtent target) const {
+  const auto* binding=input.source();
+  if (!binding || target.width!=input_crop_.width || target.height!=input_crop_.height) return;
+  auto retained=*binding;
+  // The input remains independently readable for picking and export.
+  retained.transparent=false;
+  const auto region=retained.view.crop({input_crop_.x,input_crop_.y,target.width,target.height},retained.extent_bytes());
+  if (!region) throw std::runtime_error("Annotation clean view exceeds its source grant");
+  retained.view=*region;
+  candidate.BindSource(std::move(retained));
+ }
  detail::VisualRuntimeOwner::Notification StageRefinement(Runtime& runtime, VisualTrainingDocumentRead source, AnnotationOpen request, std::unique_ptr<document::AnnotationDocument> prepared,
   std::shared_ptr<const VisualTrainingMeaning> training, std::optional<VisualTrainingSource> source_facts, std::stop_token stop) {
   try {
@@ -716,8 +727,10 @@ private:
    const auto clean = input.plane(0).plane();
    auto& algorithm = annotation_algorithm(runtime);
    algorithm.Open(clean, request.crop, target);
+   input_crop_=request.crop;
    auto out = runtime.AcquireOutput(stop);
    if (!out.valid()) throw contracts::InvalidIntentError("First refined image could not be reserved");
+   BindClean(out,input.plane(0),target);
    const auto baseline = out.ObserveWorkspace();
    runtime.PublishRetained(out, target.width, target.height, [&](auto pixels, auto overlay, auto stream) { algorithm.Render(first, clean, pixels, overlay, stream); });
    runtime.FinalizeWorkspace(out, algorithm.WorkspaceCoverage(baseline));
@@ -856,6 +869,7 @@ private:
    std::exception_ptr preparation_failure;
    try {
     algorithm.Open(plane, crop, target);
+    input_crop_=crop;
    } catch (...) { preparation_failure = std::current_exception(); }
    if (preparation_failure) return [this, preparation_failure] { Post([this, preparation_failure] { Failed(preparation_failure); }); };
    std::optional<mmltk::common::system::ExecutionPolicyRequest> policy;
@@ -1040,6 +1054,7 @@ private:
   const VisualExtent extent{description.scene->frame_width, description.scene->frame_height};
   const bool fresh_source = clean_epoch_ != description.document_epoch;
   const auto input = runtime.BorrowInput();
+  BindClean(output,input.plane(0),extent);
   const auto baseline = output.ObserveWorkspace();
   runtime.PublishRetained(output, extent.width, extent.height, [&](auto clean, auto semantic, auto stream) {
    annotation_algorithm(runtime).Render(description, input.plane(0U).plane(), clean, semantic, stream);
@@ -1137,6 +1152,7 @@ private:
  std::mutex render_mutex_;
  bool pending_render_ = false;
  Runtime::CompletedOutput pending_baseline_;
+ VisualRegion input_crop_{};
  std::uint64_t clean_epoch_ = 0U, clean_revision_ = 0U;
  std::shared_ptr<const VisualTrainingMeaning> training_;
  Runtime::CompletedOutput reviewed_pixels_;

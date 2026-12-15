@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <format>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -55,7 +56,13 @@ Status CaptureSession::Impl::CloseDevice() {
  if (::close(closing_fd) != 0) { return MakeErrnoStatus(StatusCode::kInternalError, "close capture device"); }
  return Status::Ok();
 }
+std::string CaptureConfig::usb_mode(const CaptureFormatInfo& f,std::uint32_t interval) const {
+ return std::format("{}/{}/{}/{}x{}:{}:{}:{}:{}:{}:{}:{}",f.link.usb_path,f.link.speed_mbps.value_or(0),hdmi_mode,
+  f.width,f.height,f.pixel_format,f.bytes_per_line,f.colorspace,f.ycbcr_encoding,f.quantization,f.transfer_function,interval);
+}
 Status CaptureSession::Impl::ConfigureDevice() {
+ if (!config.selection.valid_order())
+  return MakeStatus(StatusCode::kUnsupported,"unsupported clean capture order");
  const auto device = inspect_video_device(fd_, config.device_path, config.device_api);
  {
   std::lock_guard lock(filled_mutex_);
@@ -63,9 +70,40 @@ Status CaptureSession::Impl::ConfigureDevice() {
  }
  if (device.availability != VideoDeviceAvailability::Available)
   return MakeStatus(StatusCode::kUnsupported, config.device_path + " does not provide accessible single-plane NV12 or BGR streaming capture");
+ if (transport_==CaptureTransport::UsbVramDma) {
+  v4l2_dv_timings input{};
+  if (DeviceIoctl(VIDIOC_QUERY_DV_TIMINGS,&input)==0) {
+   if (input.type!=V4L2_DV_BT_656_1120 || !input.bt.width || !input.bt.height || !input.bt.pixelclock)
+    return MakeStatus(StatusCode::kUnsupported,"USB DMA input timing is incomplete");
+   config.hdmi_mode=std::format("{}x{}:{}:{}",input.bt.width,input.bt.height,input.bt.pixelclock,input.bt.interlaced);
+   std::lock_guard lock(filled_mutex_);
+   config.active_hdmi=true;
+  } else if (config.automatic_camera) {
+   transport_=CaptureTransport::V4l2;
+  } else if (errno!=ENOTTY && errno!=ENODATA && errno!=EINVAL) {
+   if (errno==ENOLINK) return MakeStatus(StatusCode::kNoDevice,"USB DMA input has no active HDMI signal");
+   if (errno==ENOLCK) return MakeStatus(StatusCode::kUnsupported,"USB DMA HDMI signal is unstable");
+   return MakeErrnoStatus(StatusCode::kUnsupported,"USB DMA HDMI timing query");
+  } else if (!config.qualification_requested) {
+   return MakeStatus(StatusCode::kUnsupported,"qualified USB DMA input timing cannot be reverified");
+  }
+ }
  Status status = ConfigureCaptureFormat();
  if (!status.ok()) { return status; }
- return ConfigureFrameRateAndBuffers();
+ status=ConfigureFrameRateAndBuffers();
+ if (status.ok() && transport_==CaptureTransport::UsbVramDma && !config.qualification_requested) {
+  const auto rate=negotiated_rate_.load();
+  if (!rate.numerator) return MakeStatus(StatusCode::kUnsupported,"camera DMA has no negotiated rate");
+  const auto ticks=(std::uint64_t{10000000}*rate.denominator+rate.numerator/2)/rate.numerator;
+  if (!ticks || ticks>UINT32_MAX) return MakeStatus(StatusCode::kUnsupported,"camera DMA rate is unrepresentable");
+  const auto& decision=config.camera.decision;
+  if (!decision.admitted || !config.camera.proof || !config.camera.proof->current() ||
+      config.usb_mode(snapshot_format(),static_cast<std::uint32_t>(ticks))!=decision.capability.identity.negotiated_format) {
+   if (config.automatic_camera) transport_=CaptureTransport::V4l2;
+   else return MakeStatus(StatusCode::kUnsupported,decision.admitted?"camera DMA mode or proof changed":decision.capability.reason);
+  }
+ }
+ return status;
 }
 Status CaptureSession::Impl::ConfigureCaptureFormat() {
  // Prefer full-color RGB/BGR at the requested geometry. NV12 remains the
@@ -218,7 +256,7 @@ Status CaptureSession::Impl::PrepareSlots() {
  return {};
 }
 void capture_internal::CaptureFramePages::allocate(CaptureTransport route, bool registered_ring, std::uint32_t slots, std::size_t frame_bytes) {
- if (route == CaptureTransport::UsbGdrRows || (route != CaptureTransport::V4l2 && registered_ring)) return;
+ if (route == CaptureTransport::UsbVramDma || route == CaptureTransport::UsbGdrRows || (route != CaptureTransport::V4l2 && registered_ring)) return;
  pages_.reserve(slots);
  for (std::uint32_t i = 0; i < slots; ++i) {
   auto pages = frameworks::gpu::PinnedHostBuffer::ForCurrentDevice();

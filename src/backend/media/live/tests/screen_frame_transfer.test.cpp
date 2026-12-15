@@ -1,4 +1,8 @@
 #include "src/backend/media/live/detail/screen_frame_transfer.h"
+#include "src/backend/media/live/detail/live_video_ingress.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
+#include "src/frameworks/gpu/memory/dma_capability.h"
+#include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/backend/media/live/tests/support/live_release_fault.h"
 #include "src/backend/media/live/live_session_controller.h"
 #include <cuda_gl_interop.h>
@@ -145,11 +149,24 @@ std::unique_ptr<ScreenCaptureFixture> dma_fixture(const MonitorPattern& pattern)
 }
 Allocation make_slot(ScreenFrameTransfer& transfer, unsigned width = slot_width, unsigned height = slot_height, unsigned stride = pitch) { return transfer.allocate({width, height}, stride); }
 void verify(
- ScreenFrameTransfer& transfer, const Allocation& slot, capture::ScreenFrameLease input, const MonitorPattern& pattern, VisualRegion crop, unsigned width, unsigned height, bool neutral = false) {
+ ScreenFrameTransfer& transfer, const Allocation& slot, capture::ScreenFrameLease input, const MonitorPattern& pattern, VisualRegion crop, unsigned width, unsigned height, bool neutral = false,gpu::SourceChannels order=gpu::SourceChannels::Bgr) {
  CUcontext caller{}, restored{};
  REQUIRE(cuCtxGetCurrent(&caller) == CUDA_SUCCESS);
- REQUIRE(cudaMemsetAsync(slot->bgr, 0xaa, sizeof(Rows), slot->stream) == cudaSuccess);
- const auto status = transfer.submit(std::move(input), crop, {slot, width, height});
+ gpu::DeviceDmaPool::Lease writer;
+ std::uint8_t* direct{};
+ if (auto* pool=transfer.direct_pool()) {
+  REQUIRE_FALSE(slot->bgr);
+  const gpu::DmaRequest request{
+   .key={.generation=input.frame().format_epoch,.sample=input.frame().sequence,.useful_bytes=sizeof(Rows)},
+   .view={{gpu::SourceLayout::Packed,order,gpu::SourceElement::U8,width,height,pitch},0,sizeof(Rows)},
+   .padded_bytes=gpu::kDmaSlotBytes,.producer=gpu::DmaProducer::Desktop,.producer_epoch=transfer.producer_epoch()};
+  writer=pool->Reserve(request);
+  REQUIRE(writer);
+  direct=reinterpret_cast<std::uint8_t*>(writer.Submit().address);
+ }
+ auto* pixels=direct?direct:slot->bgr;
+ REQUIRE(cudaMemsetAsync(pixels, 0xaa, sizeof(Rows), slot->stream) == cudaSuccess);
+ const auto status = transfer.submit(std::move(input), crop, {slot, width, height,direct,order});
  INFO(status.message);
  REQUIRE(status.ok());
  REQUIRE(cuCtxGetCurrent(&restored) == CUDA_SUCCESS);
@@ -158,8 +175,15 @@ void verify(
  REQUIRE(cuCtxGetCurrent(&restored) == CUDA_SUCCESS);
  REQUIRE(restored == caller);
  REQUIRE(slot.use_count() == 1);
+ if (writer) {
+  writer=writer.PublishAndRead({.original=true,.visible=true,.valid_payload=true});
+  REQUIRE(writer);
+  auto latest=transfer.direct_pool()->Latest();
+  REQUIRE(latest);
+  CHECK(latest.grant().ticket==writer.grant().ticket);
+ }
  Rows readback{};
- REQUIRE(cudaMemcpy(readback.data(), slot->bgr, readback.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
+ REQUIRE(cudaMemcpy(readback.data(), pixels, readback.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
  const unsigned w = pattern.width - 2 * pattern.inset, h = pattern.height - 2 * pattern.inset;
  // Forward-transform the producer grid to independently establish the expected
  // oriented pixels, then sample the requested crop at the destination extent.
@@ -179,7 +203,8 @@ void verify(
  for (unsigned y = 0; y < height; ++y) {
   for (unsigned x = 0; x < width; ++x) {
    const auto sx = crop.x + x * crop.width / width, sy = crop.y + y * crop.height / height;
-   const auto& expected = oriented[sy * rotated_width + sx];
+   auto expected = oriented[sy * rotated_width + sx];
+   if (order==gpu::SourceChannels::Rgb) std::swap(expected[0],expected[2]);
    REQUIRE(std::equal(expected.begin(), expected.end(), readback.begin() + y * pitch + 3 * x));
   }
   REQUIRE(std::all_of(readback.begin() + y * pitch + width * 3, readback.begin() + (y + 1) * pitch, [](auto byte) { return byte == 0xaa; }));
@@ -217,6 +242,7 @@ TEST_CASE("Pinned screen transfer samples exact pitched BGR crops and previews f
  const auto geometry = first.frame().geometry;
  const auto slot = make_slot(transfer);
  verify(transfer, slot, std::move(first), pattern, {2, 3, 7, 5}, 7, 5);
+ verify(transfer,slot,source.source.acquire(),pattern,{2,3,7,5},7,5,false,gpu::SourceChannels::Rgb);
  verify(transfer, slot, source.source.acquire(), pattern, {0, 0, geometry.width(), geometry.height()}, 6, 4);
  for (unsigned width = 4; width <= 6; ++width) verify(transfer, slot, source.source.acquire(), pattern, {geometry.width() - width, 0, width, 2}, width, 2);
 }
@@ -441,6 +467,128 @@ TEST_CASE("Continuous DMA monitor transfer preserves sequence-marked full and cr
  CHECK(late == 0);
  CHECK(stalled == 0);
  CHECK(skipped == 0);
+}
+TEST_CASE("Strict desktop uses one local grant and refuses host remapping","[live][screen][cuda][dma_capture]") {
+ if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for desktop capture");
+ auto* pool=gpu::DeviceDmaSession::Application().Find(0);
+ REQUIRE(pool);
+ pool->context().Bind();
+ gpu::TerminalCudaRetirementOwner retirement(1);
+ const auto open=[&]{
+  return ScreenFrameTransfer(0,retirement,std::make_shared<LiveCudaReleaseStatus>(gpu::CudaDeviceOwner{}),capture::DesktopTransport::DesktopVramDma);
+ };
+ if (pool->Recheck().state!=gpu::DmaState::CheckPending || pool->backing().kind!=gpu::SourceBacking::ExporterDmaBuf) {
+  CHECK_THROWS(open());
+  return;
+ }
+ SECTION("non-DMA backing and an unnegotiated modifier are independently refused") {
+  auto transfer=open();
+  ScreenCaptureFixture fixture({.pattern={.width=16,.height=12,.offers=FixtureFormats::NegotiationOnly,.select_modifier=true}});
+  ObservedScreen source(fixture,{{DRM_FORMAT_XRGB8888,DRM_FORMAT_MOD_INVALID},{DRM_FORMAT_XBGR8888,DRM_FORMAT_MOD_INVALID}});
+  auto frame=source.frame();
+  REQUIRE(frame.frame().format.modifier==DRM_FORMAT_MOD_INVALID);
+  REQUIRE_THROWS(gpu::require_local_dma_buffer(pool->capability().identity.pci,frame.frame().planes[0].fd));
+  auto slot=make_slot(transfer);
+  const gpu::DmaRequest request{.key={.generation=frame.frame().format_epoch,.sample=frame.frame().sequence,.useful_bytes=sizeof(Rows)},
+   .view={{gpu::SourceLayout::Packed,gpu::SourceChannels::Bgr,gpu::SourceElement::U8,7,6,pitch},0,sizeof(Rows)},
+   .padded_bytes=gpu::kDmaSlotBytes,.producer=gpu::DmaProducer::Desktop,.producer_epoch=transfer.producer_epoch()};
+  auto writer=pool->Reserve(request);
+  REQUIRE(writer);
+  auto* destination=reinterpret_cast<std::uint8_t*>(writer.Submit().address);
+  const auto refusal=transfer.submit(std::move(frame),{2,1,7,6},{slot,7,6,destination});
+  CHECK(refusal.code==capture::StatusCode::kUnsupported);
+  CHECK(refusal.message.find("modifier")!=std::string::npos);
+  writer.Complete({.original=true});
+  REQUIRE(transfer.close().ok());
+  return;
+ }
+ SECTION("restart after withdrawal with an outstanding producer read") {
+ const auto layout=monitor_layout_case();
+ if (layout.bytes!=4) return;
+ MonitorPattern pattern{.width=17,.height=15,.rgb=layout.rgb,.fourth=layout.fourth,.stationary=true,.inset=1,
+                        .select_modifier=true,.render_node=render_node(0)};
+ if (pattern.render_node.empty()) SKIP("Missing matching DRM render node");
+ for (unsigned run=0;run!=4;++run) {
+  if (run>=2 && !std::filesystem::exists("/host/run/mmltk-dma/desktop.json"))
+   SKIP("Desktop receipt watch unavailable for graphics withdrawal");
+  auto transfer=open();
+  REQUIRE(transfer.direct_pool()==pool);
+  CHECK_FALSE(transfer.prepare(capture::ScreenStorage::SharedMemory,{5,5}).ok());
+  CHECK_FALSE(transfer.prepare(capture::ScreenStorage::DmaBuf,{2560,1441}).ok());
+  REQUIRE(transfer.prepare(capture::ScreenStorage::DmaBuf,{2560,1440}).ok());
+  if (std::ranges::find(transfer.dma_formats(),layout.fourcc,&capture::ScreenDmaFormat::fourcc)==transfer.dma_formats().end())
+   SKIP("No matching four-channel DMA-BUF modifier");
+  auto fixture=dma_fixture(pattern);
+  testsupport::TestNotification changed;
+  std::stop_source graphics;
+  std::optional<gpu::CaptureDmaProof> proof;
+  if (run>=2) proof.emplace(gpu::DmaRoute::Desktop,gpu::CaptureGraphics{"withdrawal",graphics.get_token()},pool->revocation_fd());
+  capture::ScreenCaptureSession source({.dma_formats=transfer.dma_formats(),.changed=[&]{testsupport::TestNotification::Notify(&changed);},
+    .bus_address=fixture->bus_address(),.require_dma=true,.proof=proof});
+  capture::ScreenFrameLease input;
+  REQUIRE(changed.Wait([&] {input=source.acquire();return bool(input);},std::chrono::seconds(8)));
+  REQUIRE(input.frame().storage==capture::ScreenStorage::DmaBuf);
+  verify_negotiation(fixture->observations(),input.frame(),layout,pattern.rate);
+  if (proof) {
+   // No watcher is installed. Loss must be visible on the retained proof
+   // even while the notification token still reports a live route.
+   REQUIRE(input.frame().proof);
+   const auto retained=*input.frame().proof;
+   const auto notified=input.frame().route_withdrawn;
+   const auto id=input.frame().geometry.identity;
+   const auto& geometry=input.frame().geometry;
+   const LiveOutputGeometry output{{7,6},{LiveSource::Screen,{id.session,id.generation},{geometry.width(),geometry.height()},{2,1,7,6},true}};
+   cudaError_t failure=cudaSuccess;
+   gpu::ResourceOwnerCommandAuthority commands{gpu::ResourceOwnerWorkerCapability{&failure,1,
+    [](const void*,std::uintptr_t) noexcept {return true;},[](const void*,std::uintptr_t) noexcept {return true;}}};
+   LivePhysicalCudaContext context(commands.binding(),{0,&failure,[](void* p,cudaError_t s) noexcept {*static_cast<cudaError_t*>(p)=s;}},gpu::cuda_runtime_device_api());
+   std::atomic<bool> ready{};
+   unsigned failures{};
+   LiveVideoIngress ingress(nullptr,{7,6},1,context,&transfer);
+   ingress.set_ready_listener([&]{ready=true;testsupport::TestNotification::Notify(&changed);});
+   ingress.set_failure_listener([&](capture::Status status){if (status.code==capture::StatusCode::kStreamError) ++failures;});
+   ingress.start();
+   if (run==2) graphics.request_stop();
+   REQUIRE(ingress.ingest_screen(std::move(input),transfer,output,{id.session,1}));
+   if (run==3) {
+    graphics.request_stop();
+    REQUIRE(changed.Wait([&]{return ready.load();},std::chrono::seconds(8)));
+    ingress.complete_screen(transfer);
+   }
+   CHECK_FALSE(retained.current());
+   CHECK_FALSE(notified.stop_requested());
+   CHECK(failures==1);
+   CHECK_FALSE(ingress.take_latest());
+   CHECK_FALSE(pool->Latest());
+   ingress.settle();
+   CHECK(failure==cudaSuccess);
+   continue;
+  }
+  auto slot=make_slot(transfer);
+  verify(transfer,slot,std::move(input),pattern,{2,1,7,6},7,6);
+  verify(transfer,slot,source.acquire(),pattern,{2,1,7,6},5,5);
+  verify(transfer,slot,source.acquire(),pattern,{2,1,7,6},5,5,false,gpu::SourceChannels::Rgb);
+  auto delayed=source.acquire();
+  REQUIRE(delayed);
+  const auto epoch=delayed.frame().format_epoch;
+  const auto withdrawn=delayed.frame().withdrawn;
+  REQUIRE_FALSE(withdrawn.stop_requested());
+  std::stop_source cancelled;
+  cancelled.request_stop();
+  CHECK(transfer.submit(source.acquire(),{2,1,7,6},{slot,7,6},cancelled.get_token()).code==capture::StatusCode::kPermissionCancelled);
+  if (run==0) source.set_rate_cap(capture::SourceRate::from(1,1));
+  else fixture->remove_source();
+  REQUIRE(changed.Wait([&]{return !source.operation_status().ok();},std::chrono::seconds(8)));
+  CHECK_FALSE(source.terminal());
+  CHECK(delayed.frame().format_epoch==epoch);
+  CHECK(withdrawn.stop_requested());
+  delayed={};
+  REQUIRE(changed.Wait([&]{return source.terminal().has_value();},std::chrono::seconds(8)));
+  CHECK_FALSE(source.terminal()->ok());
+  REQUIRE(transfer.close().ok());
+  CHECK_FALSE(pool->Latest());
+ }
+ }
 }
 TEST_CASE("DMA packing preserves oriented source channels and the last partial texel", "[live][screen][cuda]") {
  if (!testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable for screen packing");

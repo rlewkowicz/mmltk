@@ -1,4 +1,5 @@
 #pragma once
+#include "src/frameworks/gpu/image/image_types.h"
 #include <cuda_runtime_api.h>
 #include <cstddef>
 #include <cstdint>
@@ -8,6 +9,7 @@ struct Image {
  const std::uint8_t* pixels;
  std::size_t pitch;
  int width, height, channels;
+ frameworks::gpu::ImagePlaneDescriptor descriptor{};
 };
 struct Rect {
  unsigned x, y, width, height;

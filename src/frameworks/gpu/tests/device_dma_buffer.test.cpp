@@ -1,4 +1,5 @@
 #include "src/common/io/scoped_fd.h"
+#include "src/test_support/async_test_utils.hpp"
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/image/image_geometry.h"
 #include "src/frameworks/gpu/memory/detail/dma_receipt_watch.h"
@@ -378,6 +379,321 @@ TEST_CASE("A displaced cached tail can be replaced only after its final reader",
  auto pool=measured_pool(session,std::make_shared<SliceCounters>());
  using Admission=DeviceDmaPool::Admission;
  const auto full=image(2560,1440);
+ SECTION("camera history, a distinct delayed read and coupled conversion reserve physical progress") {
+  std::array<Lease,4> held;
+  for (auto& read:held) read=write(*pool,full,0x29);
+  CHECK_THROWS(pool->ReserveCapture(7,1,2));
+  held.back()={};
+  auto capture=pool->ReserveCapture(7,1,2);
+  CHECK(pool->background_slots()==3U);
+  auto live=full;
+  live.producer=DmaProducer::Capture;
+  live.cache=false;
+  live.producer_epoch=pool->BeginProducer();
+  auto output=live;
+  output.producer=DmaProducer::Cuda;
+  output.producer_epoch=0;
+  std::array<Lease,3> history;
+  Lease held_product;
+  for (unsigned frame=0;frame<32;++frame) {
+   Lease original,destination;
+   REQUIRE(pool->ReservePair(live,original,destination));
+   CHECK(pool->available_callbacks()==DeviceDmaPool::kDeferredCapacity-2);
+   destination.BindDestination(output);
+   const auto src=deferred(original);
+   const auto dst=deferred(destination);
+   REQUIRE(cuMemsetD8(src.address,0x42,full.padded_bytes)==CUDA_SUCCESS);
+   REQUIRE(cuMemsetD8(dst.address,frame,full.padded_bytes)==CUDA_SUCCESS);
+   REQUIRE(cuCtxSynchronize()==CUDA_SUCCESS);
+   const auto wire_ticket=original.grant().ticket;
+   original.Complete(visible);
+   auto& recent=history[frame%history.size()];
+   recent=destination.PublishAndRead(visible);
+   if (!frame) {
+    held_product=pool->Acquire(recent.grant().ticket);
+    REQUIRE(held_product);
+    REQUIRE(pool->AcquireDisplay(held_product.grant().ticket));
+   } else CHECK_FALSE(pool->Acquire(recent.grant().ticket));
+   CHECK_FALSE(pool->Reserve(full));
+   if (frame==31) {
+    const auto old=held_product.Submit();
+    read_byte(old.address,0);
+    held_product.Complete(visible);
+    auto latest=pool->Latest();
+    REQUIRE(latest);
+    CHECK(latest.grant().ticket==wire_ticket);
+   }
+  }
+  CHECK(pool->available_callbacks()==DeviceDmaPool::kDeferredCapacity);
+  Lease wire,converted;
+  REQUIRE(pool->ReservePair(live,wire,converted));
+  CHECK(wire.grant().ticket.slot!=converted.grant().ticket.slot);
+  CHECK_FALSE(pool->Reserve(full));
+  auto target=live;
+  target.producer=DmaProducer::Cuda;
+  target.producer_epoch=0;
+  converted.BindDestination(target);
+  CHECK_THROWS(converted.BindDestination(target));
+  wire={};
+  converted={};
+  REQUIRE(pool->ReservePair(live,wire,converted));
+  REQUIRE(pool->WithdrawProducer(live.producer_epoch));
+ }
+ SECTION("desktop history rotates beside old model, held and physical display readers") {
+  auto capture=pool->ReserveCapture(7,3,1);
+  auto desktop=full;
+  desktop.cache=false;
+  desktop.producer=DmaProducer::Desktop;
+  desktop.producer_epoch=pool->BeginProducer();
+  std::array<Lease,3> obligations,history,background;
+  for (auto& reader:background) reader=write(*pool,full,0x29);
+  for (unsigned frame=0;frame<24;++frame) {
+   auto& recent=history[frame%history.size()];
+   recent=write(*pool,desktop,static_cast<unsigned char>(frame),true);
+   if (frame<obligations.size()) {
+    obligations[frame]=pool->AcquireDisplay(recent.grant().ticket);
+    REQUIRE(obligations[frame]);
+   } else CHECK_FALSE(pool->Acquire(recent.grant().ticket));
+  }
+  for (unsigned i=0;i<obligations.size();++i) {
+   read_byte(obligations[i].Submit().address,static_cast<unsigned char>(i));
+   obligations[i].Complete(visible);
+  }
+  REQUIRE(pool->WithdrawProducer(desktop.producer_epoch));
+ }
+ SECTION("withdrawn source and an ordinary reader survive default foreground replacement") {
+  const auto exercise=[&](bool desktop) {
+   const unsigned independent=desktop?5:3;
+   const unsigned callbacks=desktop?1:2;
+   auto source=full;
+   source.cache=false;
+   source.producer=desktop?DmaProducer::Desktop:DmaProducer::Capture;
+   auto converted=source;
+   converted.producer=DmaProducer::Cuda;
+   auto frame=[&](unsigned char value) {
+    if (desktop) return write(*pool,source,value,true);
+    Lease wire,destination;
+    REQUIRE(pool->ReservePair(source,wire,destination));
+    CHECK(pool->available_callbacks()==DeviceDmaPool::kDeferredCapacity-2);
+    destination.BindDestination(converted);
+    REQUIRE(cuMemsetD8(deferred(wire).address,0x41,full.padded_bytes)==CUDA_SUCCESS);
+    REQUIRE(cuMemsetD8(deferred(destination).address,value,full.padded_bytes)==CUDA_SUCCESS);
+    REQUIRE(cuCtxSynchronize()==CUDA_SUCCESS);
+    wire.Complete(visible);
+    return destination.PublishAndRead(visible);
+   };
+   auto ordinary=write(*pool,full,0x72);
+   const auto file=ordinary.grant().ticket;
+   Lease old,alias,origin;
+   {
+    auto capture=pool->ReserveCapture(9,independent,callbacks);
+    source.producer_epoch=pool->BeginProducer();
+    origin=frame(0x32);
+    old=pool->Acquire(origin.grant().ticket);
+    REQUIRE(old);
+    alias=pool->AcquireDisplay(old.grant().ticket);
+    REQUIRE(alias);
+    REQUIRE(pool->WithdrawProducer(source.producer_epoch));
+   }
+   const auto ticket=old.grant().ticket;
+   auto after_withdrawal=pool->Acquire(ticket);
+   REQUIRE(after_withdrawal.independently_charged());
+   alias={};
+   alias=std::move(after_withdrawal);
+   CHECK_FALSE(pool->Latest());
+   REQUIRE(file.slot!=ticket.slot);
+   const auto prior_epoch=source.producer_epoch;
+   {
+    auto first=write(*pool,image(432,432),0x17);
+    auto second=write(*pool,image(432,432),0x18);
+    REQUIRE(first.grant().ticket.slot==second.grant().ticket.slot);
+    REQUIRE(first.grant().ticket.range!=second.grant().ticket.range);
+    const auto before=pool->progress();
+    CHECK_THROWS(pool->ReserveCapture(9,independent,callbacks));
+    CHECK(pool->background_slots()==kDmaSlots);
+    CHECK(pool->progress()==before);
+    CHECK(pool->available_callbacks()==DeviceDmaPool::kDeferredCapacity);
+    first={};
+    CHECK_THROWS(pool->ReserveCapture(9,independent,callbacks));
+    CHECK(pool->Acquire(ticket));
+   }
+   {
+    auto writer=pool->Reserve(full);
+    REQUIRE(writer);
+    CHECK_THROWS(pool->ReserveCapture(9,independent,callbacks));
+    CHECK(pool->background_slots()==kDmaSlots);
+   }
+   auto capture=pool->ReserveCapture(9,independent,callbacks);
+   CHECK(pool->background_slots()==1);
+   CHECK_FALSE(pool->Reserve(full));
+   source.producer_epoch=pool->BeginProducer();
+   CHECK(source.producer_epoch!=prior_epoch);
+   CHECK_FALSE(pool->Latest());
+   std::array<Lease,3> history;
+   std::array<Lease,4> readers;
+   for (unsigned i=0;i<24;++i) {
+    auto& fresh=history[i%history.size()];
+    fresh=frame(static_cast<unsigned char>(i));
+    REQUIRE(fresh.grant().ticket.slot!=file.slot);
+    REQUIRE(fresh.grant().ticket.slot!=ticket.slot);
+    {
+     auto latest=pool->Latest();
+     REQUIRE(latest);
+     CHECK(latest.grant().request.producer_epoch==source.producer_epoch);
+     if (desktop) CHECK(latest.grant().ticket==fresh.grant().ticket);
+    }
+    if (i<independent-2) {
+     readers[i]=pool->Acquire(fresh.grant().ticket);
+     REQUIRE(readers[i]);
+    }
+    CHECK(pool->available_callbacks()==DeviceDmaPool::kDeferredCapacity);
+   }
+   readers[independent-2]=pool->Acquire(history[0].grant().ticket);
+   REQUIRE(readers[independent-2]);
+   const auto extra=history[1].grant().ticket;
+   CHECK_FALSE(pool->Acquire(extra));
+   CHECK(old.grant().ticket==ticket);
+   read_byte(old.Submit().address,0x32);
+   old.Complete(visible);
+   CHECK_FALSE(pool->Acquire(extra));
+   CHECK(ordinary.grant().ticket==file);
+   read_byte(ordinary.Submit().address,0x72);
+   ordinary.Complete(visible);
+
+   // The only charged alias now leaves via the actual stream callback.
+   // The independent place also covers the old uncharged ingress origin.
+   ImageStream delayed(pool->context()),signal(pool->context());
+   const auto stream=reinterpret_cast<CUstream>(delayed.native_handle());
+   const auto wake=reinterpret_cast<CUstream>(signal.native_handle());
+   CUdeviceptr scratch{};
+   REQUIRE(cuMemAlloc(&scratch,8)==CUDA_SUCCESS);
+   REQUIRE(cuMemsetD32(scratch,0,2)==CUDA_SUCCESS);
+   REQUIRE(cuCtxSynchronize()==CUDA_SUCCESS);
+   if (desktop) origin={};
+   const auto access=deferred(alias);
+   bool signalled=false;
+   const mmltk::testsupport::ScopedTestCleanup release([&]{
+    if (!signalled) static_cast<void>(cuStreamWriteValue32(wake,scratch,1,0));
+    static_cast<void>(cuStreamSynchronize(stream));
+    static_cast<void>(cuMemFree(scratch));
+   });
+   REQUIRE(cuStreamWaitValue32(stream,scratch,1,CU_STREAM_WAIT_VALUE_EQ)==CUDA_SUCCESS);
+   const auto copy=cuMemcpyDtoDAsync(scratch+4,access.address,1,stream);
+   alias.CompleteAfter(stream,visible);
+   const bool premature=bool(pool->Acquire(extra));
+   const auto available=pool->available_callbacks();
+   REQUIRE(cuStreamWriteValue32(wake,scratch,1,0)==CUDA_SUCCESS);
+   signalled=true;
+   delayed.Synchronize();
+   REQUIRE(copy==CUDA_SUCCESS);
+   CHECK_FALSE(premature);
+   CHECK(available==DeviceDmaPool::kDeferredCapacity-1);
+   CHECK(pool->available_callbacks()==DeviceDmaPool::kDeferredCapacity);
+   read_byte(scratch+4,0x32);
+   if (!desktop) CHECK_FALSE(pool->Acquire(extra));
+   origin={};
+   REQUIRE(pool->Acquire(extra));
+   REQUIRE(pool->WithdrawProducer(source.producer_epoch));
+   CHECK_FALSE(pool->Latest());
+  };
+  SECTION("original camera plus conversion") {exercise(false);}
+  SECTION("desktop destination") {exercise(true);}
+ }
+ SECTION("restart validates the actual edited generation and excludes a closed writer") {
+  auto ordinary=write(*pool,full,0x75);
+  Lease retained;
+  {
+   auto capture=pool->ReserveCapture(9,3,2);
+   auto source=full;
+   source.producer=DmaProducer::Capture;
+   source.cache=false;
+   source.producer_epoch=pool->BeginProducer();
+   auto origin=write(*pool,source,0x23);
+   retained=pool->Acquire(origin.grant().ticket);
+   REQUIRE(retained);
+   REQUIRE(pool->WithdrawProducer(source.producer_epoch));
+  }
+  const auto before=retained.grant().ticket;
+  REQUIRE(retained.TryEdit());
+  CHECK_THROWS(pool->ReserveCapture(9,3,2));
+  CHECK(pool->background_slots()==kDmaSlots);
+  retained.RestoreEdit(visible);
+  CHECK(retained.grant().ticket==before);
+  {
+   auto capture=pool->ReserveCapture(9,3,2);
+   auto editor=pool->BeginEdit(before);
+   REQUIRE(editor);
+   CHECK_FALSE(editor.ready());
+   retained={};
+   REQUIRE(editor.ready());
+   REQUIRE(cuMemsetD8(editor.Submit().address,0x58,1)==CUDA_SUCCESS);
+   REQUIRE(cuCtxSynchronize()==CUDA_SUCCESS);
+   retained=editor.PublishAndRead(visible);
+   CHECK(retained.independently_charged());
+  }
+  CHECK_FALSE(pool->Acquire(before));
+  REQUIRE(retained.grant().ticket.generation!=before.generation);
+  auto restarted=pool->ReserveCapture(9,3,2);
+  REQUIRE_FALSE(pool->Latest());
+  read_byte(retained.Submit().address,0x58);
+  retained.Complete(visible);
+  read_byte(ordinary.Submit().address,0x75);
+  ordinary.Complete(visible);
+ }
+ SECTION("charged fragments cannot represent a full independent source after withdrawal") {
+  auto ordinary=write(*pool,full,0x76);
+  Lease first,second;
+  {
+   auto capture=pool->ReserveCapture(9,5,1);
+   auto source=image(432,432);
+   source.producer=DmaProducer::Desktop;
+   source.cache=false;
+   source.producer_epoch=pool->BeginProducer();
+   auto a=write(*pool,source,0x11);
+   auto b=write(*pool,source,0x22);
+   REQUIRE(a.grant().ticket.slot==b.grant().ticket.slot);
+   first=pool->Acquire(a.grant().ticket);
+   second=pool->Acquire(b.grant().ticket);
+   REQUIRE(first);
+   REQUIRE(second);
+   REQUIRE(pool->WithdrawProducer(source.producer_epoch));
+  }
+  CHECK_THROWS(pool->ReserveCapture(9,5,1));
+  read_byte(first.Submit().address,0x11);
+  first.Complete(visible);
+  CHECK_THROWS(pool->ReserveCapture(9,5,1));
+  read_byte(second.Submit().address,0x22);
+  second.Complete(visible);
+  auto capture=pool->ReserveCapture(9,5,1);
+  REQUIRE(ordinary.ready());
+ }
+ SECTION("seven background reads cannot strand a three-frame history and its next conversion") {
+  std::array<Lease,7> background;
+  for (auto& read:background) read=write(*pool,full,0x31);
+  CHECK_THROWS(pool->ReserveCapture(5,1,2));
+  CHECK(pool->background_slots()==kDmaSlots);
+  background[6]={};
+  background[5]={};
+  auto capture=pool->ReserveCapture(5,1,2);
+  CHECK_FALSE(pool->Reserve(full));
+  auto request=full;
+  request.producer=DmaProducer::Capture;
+  request.cache=false;
+  std::array<Lease,3> history;
+  for (auto& frame:history) frame=write(*pool,request,0x42,true);
+  auto wire=write(*pool,request,0x53,true);
+  auto converted=write(*pool,request,0x64,true);
+  CHECK_FALSE(pool->Reserve(request));
+  const auto original=wire.Submit();
+  read_byte(original.address,0x53);
+  wire.Complete(visible);
+  REQUIRE(pool->Reserve(request));
+  for (auto& frame:history) {
+   const auto view=frame.Submit();
+   read_byte(view.address,0x42);
+   frame.Complete(visible);
+  }
+ }
  SECTION("capture starts after publication") {
   std::array<Lease,kDmaSlots-1> held;
   for (auto& grant:held) { grant=pool->Reserve(full); REQUIRE(grant); }

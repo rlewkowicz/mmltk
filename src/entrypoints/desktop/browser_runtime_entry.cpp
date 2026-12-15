@@ -1,3 +1,4 @@
+#include "src/backend/media/live/manual_overlay_document.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/common/system/runtime_paths.h"
 #include <Loop.h>
@@ -161,6 +162,8 @@ private:
 int main(int argc, char** argv) {
  using namespace mmltk::entrypoints::desktop;
  const bool integration = mmltk::controller::contracts::workspace_integration_requested();
+ const auto* scenario_name=integration ? std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_VIEWER_SCENARIO") : nullptr;
+ const bool retained_reader=scenario_name && std::string_view{scenario_name}=="retained-reader";
  const char* const integration_dpi = integration ? std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_DPI") : nullptr;
  const bool integration_high_dpi = integration_dpi != nullptr && std::string_view{integration_dpi} == "1.5";
  try {
@@ -218,6 +221,18 @@ int main(int argc, char** argv) {
     config.live.capture_api = input->api();
     config.live.capture_custody = std::move(input);
    }
+   if (retained_reader) {
+    namespace live=mmltk::backend::media::live;
+    auto document=std::make_shared<live::ManualOverlayDocumentSnapshot>();
+    document->capture_width=document->capture_height=640;
+    live::ManualOverlayInstance mask{};
+    mask.instance_id="retained";
+    mask.mask_region={188,188,8,8};
+    mask.mask.assign(64,1);
+    mask.style=live::ManualOverlayStyle{.r=17,.g=103,.b=211,.alpha=255};
+    document->instances.push_back(std::move(mask));
+    config.live.retained_reader_document=std::move(document);
+   }
    const int explore_control = integration_control_fd();
    if (explore_control < 0) {
     mmltk::common::logging::report_fatal("Explore acceptance control descriptor", "rejected");
@@ -245,7 +260,8 @@ int main(int argc, char** argv) {
   try {
    const std::filesystem::path assets = configured_root("MMLTK_BROWSER_APP_ASSET_ROOT_OVERRIDE", MMLTK_BROWSER_APP_ASSET_ROOT);
    std::string page_query;
-   if (integration) {
+   // The inspector owns this companion's input, not the scripted viewer.
+   if (integration && !retained_reader) {
     page_query = "mmltk_integration=1";
     if (const char* fixture = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_PIXEL_FIXTURE"); fixture != nullptr && std::string_view{fixture} == "1") page_query += "&mmltk_integration_pixel_fixture=1";
     if (const char* scenario = std::getenv("MMLTK_RUN_WORKSPACE_WAYLAND_VIEWER_SCENARIO"); scenario != nullptr) page_query += "&mmltk_integration_viewer_scenario=" + query_value(scenario);

@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <memory_resource>
+#include <utility>
 #include <optional>
 #include <span>
 #include <stop_token>
@@ -46,6 +48,8 @@ struct DmaGrant final {
  DmaRequest request{};
  std::uint32_t offset{};
  std::uint64_t revision{};
+ DmaTicket provenance{},clean{};
+ std::uint32_t initialized_bytes{};  // Contiguous from the root view offset, including attested padding.
  [[nodiscard]] constexpr std::uint32_t arena_offset() const noexcept { return ticket.slot * kDmaSlotBytes + offset; }
  [[nodiscard]] constexpr bool contains(std::uint32_t relative, std::uint32_t bytes) const noexcept {
   return bytes && relative < request.padded_bytes && bytes <= request.padded_bytes - relative;
@@ -67,16 +71,29 @@ struct DmaCompletion final {
  bool cancellation_drained{};
  bool visible{};
  bool valid_payload{};
+ // A presentation-only edit must never be discoverable as a clean frame.
+ bool presentation_only{};
+ DmaTicket provenance{},clean{};
+ std::uint32_t initialized_bytes{};  // Contiguous from the root view offset, including attested padding.
  [[nodiscard]] constexpr bool settled() const noexcept { return original && (!cancellation_requested || cancellation_drained); }
 };
 struct SliceObservation final {
- enum class Event : std::uint8_t { AdmissionWait, GroupPressure, CallbackPressure, Acquired, Submitted, Published, Resident, Evicted, Consumer, Retired, GdrWait, GdrPinned, ContextImported };
+ enum class Event : std::uint8_t { AdmissionWait, GroupPressure, CallbackPressure, Acquired, Submitted, Published, Resident, Evicted, Consumer, Retired, GdrWait, GdrPinned, ContextImported, AdmissionHold, ObserverDelay };
  using Clock=std::chrono::steady_clock;
  std::shared_ptr<void> context{};
  void (*report)(void*,Event,const DmaGrant*,std::chrono::nanoseconds) noexcept{};
  void emit(Event event,const DmaGrant* grant=nullptr,std::chrono::nanoseconds elapsed={}) const noexcept {
   if (report) report(context.get(),event,grant,elapsed);
  }
+};
+// Query while the consuming context is current. Original device completion
+// is a separate prerequisite for every visibility operation.
+class DmaVisibility final {
+public:
+ explicit DmaVisibility(int device);
+ void AfterCompletion() const;
+private:
+ bool flush_{};
 };
 class DeviceDmaSession;
 class DeviceDmaChild;
@@ -106,14 +123,21 @@ public:
   Lease(Lease&&) noexcept;
   Lease& operator=(Lease&&) noexcept;
   [[nodiscard]] explicit operator bool() const noexcept { return static_cast<bool>(state_); }
+  [[nodiscard]] bool independently_charged() const noexcept { return state_ && retained_; }
   [[nodiscard]] const DmaGrant& grant() const noexcept { return grant_; }
   // Keep a producer's host registration through physical reader retirement.
   // Destruction must not call CUDA. Releases on an issuer or at pool shutdown.
+  // An unsubmitted allocation may narrow its original checked range once.
+  void BindDestination(const DmaRequest&);
   void RetainRegistration(std::shared_ptr<const void>);
   [[nodiscard]] bool ready() const noexcept;
   [[nodiscard]] bool WaitReady(std::stop_token stop = {}) const;
   // Use explicit physical completion with Complete or PublishAndRead.
   [[nodiscard]] DmaAccess Submit();
+  // Replace exactly one private read by a closed write, with no admission
+  // gap. Refusal leaves this read and every other reader unchanged.
+  [[nodiscard]] bool TryEdit();
+  void RestoreEdit(DmaCompletion);
   // Reserve final-stream retirement before exposing the grant. An empty
   // result leaves this lease unsubmitted and retryable on the same ticket.
   [[nodiscard]] std::optional<DmaAccess> TrySubmitDeferred();
@@ -138,6 +162,7 @@ public:
   std::shared_ptr<const void> registration_;
   DmaGrant grant_{};
   Kind kind_{};
+  bool retained_{};
   bool deferred_{};
   std::uint8_t event_ = kDeferredCapacity;
   bool submitted_{};
@@ -150,10 +175,13 @@ public:
  [[nodiscard]] DmaCapability capability() const;
  [[nodiscard]] DmaCapability Recheck();
  [[nodiscard]] bool available() const noexcept;
- // Reserve capacity before scheduling a capture workload. Existing readers
- // keep their grants. Only new lower-priority submissions respect this budget.
- [[nodiscard]] CaptureReservation ReserveCapture(std::uint32_t windows);
+ // A producer reservation may include independently retained full source
+ // generations. Leave two fresh independent slots for overlapping replacement
+ // when requested, or the caller's single release-before-next credit.
+ // Retained generations keep their tickets, physical addresses and readers.
+ [[nodiscard]] CaptureReservation ReserveCapture(std::uint32_t windows,std::uint32_t independent=0,unsigned callbacks=0);
  [[nodiscard]] Lease Reserve(const DmaRequest&, bool preload = false);
+ [[nodiscard]] bool ReservePair(const DmaRequest& source,Lease& writer,Lease& destination);
  enum class Admission : std::uint8_t { Pressure, Impossible, Cached, Write };
  // One logical extent. The output must be empty and match the request count.
  [[nodiscard]] Admission AcquireGroup(std::span<const DmaRequest>,std::span<Lease>);
@@ -162,10 +190,12 @@ public:
  [[nodiscard]] Admission AcquireGroup(std::span<const DmaRequest>,std::span<Lease>,std::span<const unsigned> lengths,std::span<bool> writers);
  [[nodiscard]] unsigned background_slots() const noexcept;
  void ObserveResidency() const noexcept;
+ [[nodiscard]] unsigned available_callbacks() const noexcept;
  void ObserveConsumer(const DmaGrant& grant) const noexcept;
  // False means cancelled before exposing any addresses.
  [[nodiscard]] bool SubmitReaders(std::span<Lease* const>,std::span<DmaAccess>,std::stop_token={});
  [[nodiscard]] Lease Acquire(DmaTicket) const noexcept;
+ [[nodiscard]] Lease AcquireDisplay(DmaTicket) const noexcept;
  [[nodiscard]] std::uint64_t BeginProducer();
  [[nodiscard]] bool WithdrawProducer(std::uint64_t epoch) noexcept;
  [[nodiscard]] Lease Latest() const noexcept;
@@ -198,6 +228,7 @@ private:
  friend class DeviceDmaChild;
  DeviceDmaPool(int ordinal, DmaCapability facts, const DmaBacking* backing = nullptr, common::io::ScopedFd dma = {},
   common::io::ScopedFd control = {}, const DeviceContext* context = nullptr, std::shared_ptr<State> parent = {});
+ [[nodiscard]] Lease RetainLocked(const DmaGrant&) const noexcept;
  [[nodiscard]] Lease ReserveLocked(const DmaRequest&,bool);
  [[nodiscard]] Lease CachedLocked(const DmaRequest&) const noexcept;
  [[nodiscard]] bool Settle() noexcept;
@@ -206,5 +237,20 @@ private:
  std::shared_ptr<State> state_;
  std::shared_ptr<DeviceDmaPool> disk_owner_;
  std::array<unsigned,2> disk_devices_{};
+};
+// A retained producer view holds a physical reader independent of a capture
+// session. The application pool outlives every issued stream and browser.
+struct DmaImageRead final {
+ // The bounded set of physical readers also bounds live control blocks.
+ // Recycle their storage across workers, including the final alias return.
+ template<class T,class... Args>
+ [[nodiscard]] static std::shared_ptr<T> Retain(Args&&... args) {
+  static std::pmr::synchronized_pool_resource storage;
+  return std::allocate_shared<T>(std::pmr::polymorphic_allocator<T>{&storage},std::forward<Args>(args)...);
+ }
+ DeviceDmaPool* owner{};
+ DeviceDmaPool::Lease lease;
+ CUdeviceptr address{};
+ [[nodiscard]] explicit operator bool() const noexcept { return owner && lease && address && lease.ready(); }
 };
 }  // namespace mmltk::frameworks::gpu

@@ -120,6 +120,15 @@ backpressure. Continuous monitor capture at a known cadence targets a usable GPU
 input within one source period. Raw preview gives way to an immutable analyzed
 image paired with its exact source, original confidence and decisions.
 
+Camera and monitor capture select transport independently. Automatic selection
+requires exact route qualification for direct capture and can choose the ordinary
+route before admission. Strict capture reports any missing capability. A direct
+run ends on loss of its admitted route. USB publishes only complete, validated,
+device-visible frames. Monitor capture retains the producer's allocation until
+the last GPU read and returns it through the original stream. Same-device
+conversion writes the required destination once. Cross-device direct capture
+requires verified write-only publication and return.
+
 Screen and camera start with saved crop regions bounded by the source and
 receiver. Each region has independent retained inference execution and input
 storage. The regions share a captured frame; results join in common coordinates
@@ -299,15 +308,23 @@ completion. Uncertain retirement closes admission and retains the backing.
 Independent producers retain their products and reusable display resources.
 Exploration retains its preview sizing, progressive cache and independent final
 display allocation.
-Shared native rendering prepares final pixels from retained content; input and
-logical work progress independently of browser availability. Product handoffs
-retain borrowed reads until receiver-owned copies complete.
+Capture, inference, held images, samples and editing share checked views of the
+same clean generation. Input and logical work progress independently of browser
+availability. Product handoffs retain borrowed reads until physical completion.
+The native image owner preserves bounded GPU preimages before exclusive edits
+and orders restoration after the last edited read. The document and its journal
+retain immutable meaning and edit identity. Concurrent clean readers keep
+their generation while native rendering combines the drawing layers once
+into the required final display allocation.
 
-Firefox allocates and exports final RGBA display storage. Native CUDA owns imported access
-and producer completion. Persistent front/back buffers exchange roles after
-completed writes, with GPU semaphores ordering access. Image-dependent metadata
-travels with its image: Firefox transports it opaquely and Rust interprets the
-generated native types.
+Firefox allocates and exports final RGBA display storage. It can also sample
+a compatible native source range directly through a read-only buffer binding.
+The two presentation mailboxes refer to completed publications independently
+of the physical source slots. Native CUDA owns imported access and producer
+completion. Persistent front/back buffers exchange roles after completed
+writes, with GPU semaphores ordering access. Image-dependent metadata travels
+with its exact image. Firefox checks the graphics range and transports opaque
+application metadata. Rust interprets the generated native types.
 
 Firefox samples shared storage directly where supported and otherwise uses a
 bounded reusable GPU copy. The last completed image remains drawable through

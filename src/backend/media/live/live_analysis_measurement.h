@@ -1,5 +1,6 @@
 #pragma once
 #include "live_measurement.h"
+#include "src/frameworks/gpu/image/image_types.h"
 #include "analysis_duration.h"
 #include "live_capture_geometry.h"
 #include "src/backend/imaging/visual_geometry.h"
@@ -42,10 +43,9 @@ struct AnalysisReadbackTotals {
  }
 };
 struct AnalysisMeasurement {
- static constexpr std::uint64_t signature = 0x4d4d4c544b414e02ULL;
+ static constexpr std::uint64_t signature = 0x4d4d4c544b414e06ULL;
  std::uint64_t version = signature;
  std::atomic<bool> attached{};
- // Producer capability occupies a formerly zero padding byte of the original file.
  AnalysisCoverage coverage{};
  struct Crop {
   imaging::VisualRegion source{};
@@ -76,7 +76,7 @@ struct AnalysisMeasurement {
   struct Frame {
    capture::SourceArrival arrival{};
    std::uint64_t model{}, detector_end{};
-   [[nodiscard]] auto key() const noexcept { return std::tuple{arrival.session, arrival.ordinal, arrival.monotonic_ns, model, detector_end}; }
+   [[nodiscard]] auto key() const noexcept { return std::tuple{arrival.session, arrival.ordinal, arrival.monotonic_ns, arrival.ingress_ns, model, detector_end}; }
    [[nodiscard]] bool valid() const noexcept { return arrival.session && arrival.ordinal && arrival.monotonic_ns && model && detector_end >= arrival.monotonic_ns; }
    bool operator==(const Frame&) const = default;
   };
@@ -104,14 +104,63 @@ struct AnalysisMeasurement {
   std::uint64_t provider_frames{}, incomplete_frames{}, mismatched_frames{};
   std::uint64_t display_session{}, display_model{}, display_changes{}, missing_source{}, invalid_source{};
   std::uint64_t readback_failures{};
+  // Each stream appends independently. Every event is assigned to the original
+  // ingress interval, even if the physical reader finishes in a later one.
+  template<class T,std::size_t N=capacity>
+  struct Inventory {
+   std::atomic<std::uint32_t> count{};
+   std::array<T,N> entries{};
+   void add(T value) noexcept {
+    const auto index=count.fetch_add(1,std::memory_order_relaxed);
+    if (index<N) entries[index]=value;
+   }
+  };
+  struct Ready { capture::SourceArrival arrival{}; std::uint64_t origin{},gpu{}; };
+  struct Presentation {
+   capture::SourceArrival arrival{};
+   std::uint64_t product{},revision{},detector{},stamp{},texture{};
+   bool estimated{};
+   std::uint64_t model{},peer{};
+   std::uint32_t surface{};
+   std::uint64_t publication{};
+  };
+  struct Release {
+   capture::SourceArrival arrival{};
+   std::uint64_t revision{},settled{},allocation{},output_bytes{},source_epoch{},source_generation{};
+   std::uint32_t slot{},offset{},span{};
+   bool sampled{},edited{},independent{};
+   std::uint64_t model{},composition{},device{},transfer{};
+   std::uint64_t sampled_epoch{},sampled_generation{},sampled_revision{},publication{};
+   std::uint32_t sampled_slot{},sampled_offset{},sampled_span{};
+   std::uint32_t useful{},padded{},initialized{},source_aliases{},callbacks{};
+   std::uint64_t pool_resident{};
+   bool operator==(const Release&) const = default;
+  };
+  static_assert(sizeof(Presentation)==112 && offsetof(Presentation,model)==80);
+  static_assert(sizeof(Release)==200 && offsetof(Release,pool_resident)==192 && offsetof(Release,model)==96 && offsetof(Release,sampled_epoch)==128);
+  Inventory<capture::SourceArrival> arrivals;
+  Inventory<Ready> ready;
+  Inventory<Provider> settled;
+  Inventory<Presentation,2*capacity> physical;
+  Inventory<Release,2*capacity> submissions,releases;
+  Inventory<capture::SourceArrival,512> trailing;
+  struct Operation {
+   std::uint64_t session{},ordinal{};
+   frameworks::gpu::ImageTransferSample sample{};
+  };
+  Inventory<Operation,3*capacity> operations;
   void observe(const Treatment& next, capture::SourceArrival arrival, std::uint64_t detector_end, std::uint64_t settled, bool complete) noexcept;
   void presented(Frame frame, std::uint64_t produced, std::uint64_t product, std::uint64_t stamp, bool estimated) noexcept;
  };
  std::array<Window, std::tuple_size_v<decltype(LiveMeasurement::windows)>> windows{};
+ std::atomic<std::uint64_t> completed{};
+ static void arrived(capture::SourceArrival) noexcept;
+ [[nodiscard]] static Window* source(capture::SourceArrival) noexcept;
  [[nodiscard]] static AnalysisMeasurement* configured() noexcept;
  [[nodiscard]] static Window* at(const LiveMeasurement::Window*) noexcept;
 };
-static_assert(sizeof(AnalysisMeasurement) == 2801168 && alignof(AnalysisMeasurement) == 8 && offsetof(AnalysisMeasurement, version) == 0 && offsetof(AnalysisMeasurement, attached) == 8 &&
+static_assert(sizeof(AnalysisMeasurement::Window::Provider)==56 && sizeof(AnalysisMeasurement::Window::Commit)==80);
+static_assert(sizeof(AnalysisMeasurement) == 24 + sizeof(AnalysisMeasurement::windows) && alignof(AnalysisMeasurement) == 8 && offsetof(AnalysisMeasurement, version) == 0 && offsetof(AnalysisMeasurement, attached) == 8 &&
               offsetof(AnalysisMeasurement, coverage) == 9 && offsetof(AnalysisMeasurement, windows) == 16);
 // The mmap owns its text and three score extents. Other ranking fields retain the exact native scalar type.
 template <std::meta::info Field>

@@ -1,6 +1,8 @@
 #pragma once
 #include "src/backend/media/capture/video_device_link.h"
 #include "arrival_rate_limit.h"
+#include "src/common/io/scoped_fd.h"
+#include <stop_token>
 #include "capture_slot_pool.h"
 #include "capture_frame_pages.h"
 #include "src/common/system/capture_worker_role.h"
@@ -105,6 +107,8 @@ private:
  Status CloseDevice();
  struct Usb;
  std::shared_ptr<Usb> usb_;
+ common::io::ScopedFd producer_session_;
+ std::stop_source producer_stop_;
  CaptureTransport transport_{};
  std::atomic<CaptureTransport> admitted_transport_{};
  std::atomic<unsigned> usb_request_bytes_{};

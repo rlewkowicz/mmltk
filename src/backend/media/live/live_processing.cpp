@@ -1,11 +1,13 @@
 #include "detail/live_session_owner.h"
 #include "live_measurement.h"
+#include "live_analysis_measurement.h"
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include "src/common/types/generation.h"
 #include <algorithm>
 #include "src/common/system/execution_policy.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -13,6 +15,7 @@
 #include <spdlog/spdlog.h>
 #include <drm_fourcc.h>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::media::live {
@@ -37,7 +40,9 @@ LiveMediaDataPlane::Impl::Processing::Processing(
       manual_overlay(!editing ? std::make_unique<LiveManualOverlayWorker>(
                                  run.manual_document_, run.config_.manual_overlay_slots, size.width, size.height, run.config_.maximum_manual_instances, run.config_.manual_overlay_uploads, cuda)
                               : nullptr),
-      compositor(editing ? nullptr : &run.analyzer_, manual_overlay.get(), run.completed_frames_, run.config_.composite_slots, size.width, size.height, cuda) {
+      compositor(editing ? nullptr : &run.analyzer_, manual_overlay.get(), run.completed_frames_, run.config_.composite_slots, size.width, size.height, cuda,
+       (screen_transfer && screen_transfer->direct_pool()) || (camera && camera->format.transport==capture::CaptureTransport::UsbVramDma)
+        ? std::optional{run.config_.retained_analysis_slots}:std::nullopt) {
  auto wake = [this] { owner.wake(); };
  ingress.set_ready_listener(wake);
  ingress.set_failure_listener([this](capture::Status status) { owner.record_failure(std::move(status)); });
@@ -105,6 +110,7 @@ LiveMediaDataPlane::Impl::PhysicalResources::~PhysicalResources() {
 }
 capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::start(LiveAnalysisProviderFactory factory) {
  const auto& config = owner.config_;
+ if (!config.capture.selection.valid_order()) throw std::invalid_argument("unsupported clean channel request");
  {
   std::lock_guard changes(owner.model_changes_);
   owner.model_release_ = cuda.release_status();
@@ -114,14 +120,49 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
   std::lock_guard lock(owner.lifecycle_);
   if (owner.stop_requested_) return {capture::CaptureSessionStartPhase::NoCustody, {capture::StatusCode::kPermissionCancelled, "Live start cancelled"}, {}};
  }
+ // USB keeps the original Latest independently of converted history, and
+ // needs an original plus a possible conversion to receive the next frame.
+ // Desktop writes one destination. Reserve one ordinary slot for files or
+ // preimages. Remaining distinct generations are admitted as they escape
+ // history, including model, samples, Hold, candidate and display aliases.
+ const bool paired=config.source!=LiveSource::Screen;
+ const auto mandatory=std::uint64_t{config.raw_history_slots}+(paired ? 3U : 1U);
+ // Even a single compositor must acquire the next generation before
+ // replacing latest, also in preview and with the detector disabled.
+ const auto readers=std::max({2U,config.composite_slots,config.retained_analysis_slots});
+ const auto independent=static_cast<unsigned>(std::min<std::uint64_t>(readers,
+    mandatory+2<gpu::kDmaSlots ? gpu::kDmaSlots-1-mandatory : 2U));
+ const auto capture_windows=static_cast<unsigned>(std::min<std::uint64_t>(mandatory+independent,gpu::kDmaSlots+1U));
  auto arrived = [this](capture::SourceArrival arrival) {
+  performance::AnalysisMeasurement::arrived(arrival);
   owner.performance_.available(arrival);
   owner.publish_revision(false);
  };
  if (config.source == LiveSource::Screen) {
   auto scope = cuda.scope();
   if (!scope) throw std::runtime_error("enter Live screen transfer scope");
-  transfer = std::make_unique<ScreenFrameTransfer>(cuda.device(), retirement, cuda.release_status());
+  const auto route_override=std::getenv("MMLTK_DESKTOP_TRANSPORT");
+  auto route=capture::selected_transport(config.capture.selection.desktop,route_override);
+  const bool attempt=capture::qualification_attempt(route,std::getenv("MMLTK_QUALIFY_CAPTURE"));
+  std::optional<gpu::CaptureDmaProof> proof;
+  std::string expected_mode;
+  std::stop_source revoked;
+  if (route!=capture::DesktopTransport::PipeWire && !attempt) {
+   auto admission=config.capture.inspect(gpu::DmaRoute::Desktop,route!=capture::DesktopTransport::Auto);
+   const auto& decision=admission.decision;
+   if (decision.legacy_permitted) route=capture::DesktopTransport::PipeWire;
+   else if (!decision.admitted) throw std::runtime_error(decision.capability.reason);
+   else {
+    route=capture::DesktopTransport::DesktopVramDma;
+    proof=std::move(admission.proof);
+    expected_mode=decision.capability.identity.negotiated_format;
+    proof->Observe([run=&owner,revoked]() mutable {
+     revoked.request_stop();
+     run->record_failure({capture::StatusCode::kStreamError,"desktop DMA admission withdrawn"});
+    });
+   }
+  }
+  transfer = std::make_unique<ScreenFrameTransfer>(cuda.device(), retirement, cuda.release_status(),route,capture_windows,independent);
   common::logging::observe("live", spdlog::level::debug, [&](auto& log) {
    const auto& formats = transfer->dma_formats();
    log.debug(R"({{"event":"live.screen.dma_formats","device":{},"linear_xrgb":{},"pairs":{}}})", cuda.device(),
@@ -129,19 +170,27 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
   });
   screen = std::make_unique<capture::ScreenCaptureSession>(
    capture::ScreenCaptureOptions{
-    .rate_cap = config.capture.rate_cap, .dma_formats = transfer->dma_formats(), .changed = [this] { owner.wake(); }, .bus_address = config.screen_bus_address, .arrival = arrived
+    .rate_cap = config.capture.rate_cap, .dma_formats = transfer->dma_formats(), .changed = [this] { owner.wake(); }, .bus_address = config.screen_bus_address, .arrival = arrived, .require_dma=transfer->direct_pool()!=nullptr,
+    .bind_dma=[attempt,expected=std::move(expected_mode)](std::string mode) {
+     if (!attempt && mode!=expected) throw std::runtime_error("desktop DMA negotiation differs from installed proof");
+    },
+    .withdrawn=revoked.get_token(),
+    .proof=std::move(proof),
+    .observing=[] { return performance::LiveMeasurement::active()!=nullptr; }
    },
    owner.source_stop_.get_token());
   identity = screen->identity();
   return {capture::CaptureSessionStartPhase::Running, {}, identity};
  }
  auto camera_config = config.capture;
+ camera_config.capture_windows=capture_windows;
+ camera_config.independent_windows=independent;
  camera_config.arrival = std::move(arrived);
  if (auto* probe = performance::UsbCaptureMeasurement::configured()) {
   camera_config.observe_failure = [probe](const auto& status, bool admitted, bool restored) { probe->failed(status, admitted, restored); };
   camera_config.observe_admission = [probe](const auto& format) { probe->admit(format); };
   camera_config.observe_usb_work = [probe](auto kind, auto stamp, auto bytes, unsigned outstanding) { probe->work(kind, stamp, bytes, outstanding); };
-  camera_config.usb_observing = []() noexcept { return performance::LiveMeasurement::configured()->selected_window() != nullptr; };
+  camera_config.usb_observing = []() noexcept { return performance::LiveMeasurement::active()!=nullptr; };
   camera_config.observe_usb = [probe](const auto& receipt) { probe->observe(receipt); };
  }
  camera = std::make_unique<capture::CaptureSession>(std::move(camera_config));
@@ -317,6 +366,18 @@ void LiveMediaDataPlane::Impl::Processing::settle() noexcept {
 }
 void LiveMediaDataPlane::Impl::Processing::offer(DeviceFrameLease frame) {
  raw_cache.store(frame);
+ const auto& config=owner.config_;
+ if (config.history_inserted && !preview && config.raw_history_slots)
+  config.history_inserted(config.history_reader,frame->frame,frame->capture.identity);
+ if (frame->source) {
+  // The rolling cache retains the ingress reader. Only a checked independent
+  // read may outlive that rotation. All logical aliases share this read.
+  frame=LiveRawFrameCache::retain(std::move(frame));
+  if (!frame) {
+   owner.performance_.ingress_dropped();
+   return;
+  }
+ }
  if (!preview) owner.analyzer_.offer(frame);
  {
   std::lock_guard lock(signal->mutex);
@@ -398,7 +459,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::capture_step() {
   geometry_changed = lease && next.observe(lease.frame().geometry);
  } else {
   if (!camera->running()) return;
-  if (!camera_transfers) camera_transfers = std::make_unique<LiveVideoIngress::CameraTransfers>(*camera, cuda, owner.config_.ingress_slots, owner.config_.output_capacity, [this] { owner.wake(); });
+  if (!camera_transfers) camera_transfers = std::make_unique<LiveVideoIngress::CameraTransfers>(*camera, cuda, owner.config_.ingress_slots, owner.config_.output_capacity, [this] { owner.wake(); },owner.config_.capture.selection.clean_order);
   const auto& format = camera_transfers->format;
   geometry_changed = next.observe(identity, {format.width, format.height});
  }
@@ -430,7 +491,16 @@ void LiveMediaDataPlane::Impl::PhysicalResources::capture_step() {
     const auto& format = camera_transfers->format;
     owner.facts_.link = format.link;
     owner.facts_.transport = format.transport;
+    owner.facts_.qualification_run=format.qualification_run;
+    owner.facts_.active_hdmi=format.active_hdmi;
+    owner.facts_.route_verified=format.transport==capture::CaptureTransport::UsbVramDma && !format.qualification_run;
     for (unsigned i = 0; i < 4; ++i) owner.facts_.pixel_format.push_back(static_cast<char>((format.pixel_format >> (i * 8)) & 0xff));
+   }
+   if (screen) {
+    owner.facts_.desktop_transport=transfer->direct_pool()?capture::DesktopTransport::DesktopVramDma:capture::DesktopTransport::PipeWire;
+    const auto* requested=std::getenv("MMLTK_QUALIFY_CAPTURE");
+    owner.facts_.qualification_run=transfer->direct_pool() && requested && std::string_view(requested)=="DesktopVramDma";
+    owner.facts_.route_verified=transfer->direct_pool() && lease && !lease.frame().neutral && !owner.facts_.qualification_run;
    }
    if (command) {
     owner.pending_edit_->result = std::move(status);
@@ -469,8 +539,35 @@ void LiveMediaDataPlane::Impl::PhysicalResources::capture_step() {
    f.format.fourcc, f.format.modifier, f.geometry.transform, f.neutral, output.capture.preview, output.capture.source_extent.width, output.capture.source_extent.height, area.x, area.y, area.width,
    area.height);
  });
+ if (auto* window=performance::LiveMeasurement::active()) {
+  const auto& source=lease.frame();
+  if (!source.neutral && source.plane_count && source.plane_count<=source.planes.size()) {
+   const auto& geometry=source.geometry;
+   const auto& visible=geometry.visible;
+   const auto stride=static_cast<std::int64_t>(source.planes[0].stride);
+   performance::LiveMeasurement::Route route{
+    .width=geometry.width(),.height=geometry.height(),.pixel_format=source.format.fourcc,
+    .pitch=static_cast<unsigned>(stride<0 ? -stride : stride),
+    .numerator=source.rate.numerator,.denominator=source.rate.denominator,
+    .modifier=source.format.modifier,.color=source.color,.visible={visible.x,visible.y,visible.width,visible.height},
+    .buffer_width=geometry.buffer_width,.buffer_height=geometry.buffer_height,.transform=geometry.transform,
+    .plane_count=source.plane_count,.spa_format=source.spa_format,.dma=source.storage==capture::ScreenStorage::DmaBuf,
+    .bgr=source.bgr,.bytes_per_pixel=source.bytes_per_pixel,.received=true};
+   for (unsigned i=0;i<source.plane_count;++i) {
+    route.offsets[i]=source.planes[i].offset;
+    route.strides[i]=source.planes[i].stride;
+   }
+   {
+    std::lock_guard lock(owner.lifecycle_);
+    route.desktop=owner.facts_.desktop_transport.value_or(capture::DesktopTransport::Auto);
+    route.qualification_run=owner.facts_.qualification_run;
+    route.verified=owner.facts_.route_verified;
+   }
+   window->observe_route(route);
+  }
+ }
  const auto sequence = lease.frame().sequence;
- if (current->ingress.ingest_screen(std::move(lease), *transfer, region.output(), {identity.session, frame}, owner.source_stop_.get_token())) {
+ if (current->ingress.ingest_screen(std::move(lease), *transfer, region.output(), {identity.session, frame}, owner.source_stop_.get_token(),owner.config_.capture.selection.clean_order)) {
   next_frame = frame;
   last_input = sequence;
   if (sequence > last_sampled_screen) {
@@ -498,6 +595,14 @@ void LiveMediaDataPlane::Impl::PhysicalResources::drain(std::uint64_t ingress_wa
  {
   std::lock_guard lock(owner.lifecycle_);
   changed = std::exchange(owner.facts_.cadence, rates) != rates;
+  if (auto* window=performance::LiveMeasurement::active();window && current && camera_transfers) {
+   const auto& facts=owner.facts_;
+   const auto* format=camera_transfers?&camera_transfers->format:nullptr;
+   window->observe_route({facts.source_extent.width,facts.source_extent.height,format?format->pixel_format:0U,
+    format?format->bytes_per_line:0U,rates.negotiated.numerator,rates.negotiated.denominator,
+    facts.transport.value_or(capture::CaptureTransport::Auto),facts.desktop_transport.value_or(capture::DesktopTransport::Auto),
+    facts.qualification_run,facts.route_verified,facts.active_hdmi});
+  }
  }
  if (changed) owner.publish_revision();
  if (current) {
@@ -512,7 +617,7 @@ void LiveMediaDataPlane::Impl::PhysicalResources::drain(std::uint64_t ingress_wa
   if (camera) {
    // Leave time for ready slots and control even if the producer recycles
    // camera buffers as quickly as this worker returns them.
-   for (std::uint32_t i = 0; i < camera_transfers->format.host_slots && current->ingress.ingest_camera(region.output(), ingress_wake_ns); ++i) {}
+   for (std::uint32_t i = 0; i < camera_transfers->format.lease_slots && current->ingress.ingest_camera(region.output(), ingress_wake_ns,owner.source_stop_.get_token()); ++i) {}
   }
   current->drain();
  }

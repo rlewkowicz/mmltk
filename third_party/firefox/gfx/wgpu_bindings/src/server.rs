@@ -14,7 +14,8 @@ mod mmltk_workspace_channel;
 
 #[path = "mmltk_workspace_texture_claim.rs"]
 mod texture_claim;
-use texture_claim::{PageSlotClaim, TextureClaim};
+use texture_claim::{PageSlotClaim,TextureClaim};
+use mmltk_workspace_channel::{WorkspaceSourceView,SourceSampling,SamplingIdentity,SAMPLING_TAG,SAMPLING_ENVELOPE_BYTES};
 
 use nsstring::{nsACString, nsCString};
 
@@ -796,7 +797,7 @@ pub extern "C" fn wgpu_server_device_create_buffer(
         mapped_at_creation,
     };
 
-    let (_, error) = global.device_create_buffer(device_id, &desc, Some(buffer_id));
+    let error=global.create_page_buffer(device_id,buffer_id,&desc);
     if let Some(err) = error {
         error_buf.init(err, device_id);
     }
@@ -1900,6 +1901,103 @@ impl MmltkWorkspaceImportError {
 const MMLTK_WORKSPACE_DISPATCH_TIMEOUT: Duration = Duration::from_secs(6);
 const MMLTK_WORKSPACE_QUEUE_TIMEOUT_NS: u64 = 6_000_000_000;
 
+// An independent import of the exact physical source buffer. It is never
+// registered with WebGPU as an arena. Each occupied page can claim only
+// its checked range, and submission revocation precedes physical release.
+struct MmltkSourceBuffer {
+    alignment:u32,
+    epoch:u64,
+    device: ash::Device,
+    buffer: vk::Buffer,
+    memory: vk::DeviceMemory,
+    _device_custody: Arc<dyn std::any::Any + Send + Sync>,
+}
+impl Drop for MmltkSourceBuffer {
+    fn drop(&mut self) {
+        unsafe {
+            self.device.destroy_buffer(self.buffer,None);
+            if self.memory!=vk::DeviceMemory::null() { self.device.free_memory(self.memory,None); }
+        }
+    }
+}
+impl MmltkSourceBuffer {
+    fn import(hal:&wgh::vulkan::Device,layout:mmltk_workspace_channel::Record,fd:OwnedFd) -> Option<Arc<Self>> {
+        use mmltk_workspace_channel::SOURCE_SLOT_BYTES;
+        let extensions=hal.enabled_device_extensions();
+        if !extensions.contains(&khr::external_memory_fd::NAME) || !extensions.contains(&ash::ext::external_memory_dma_buf::NAME) {return None;}
+        let instance=hal.shared_instance().raw_instance();
+        let device=hal.raw_device();
+        let physical=hal.raw_physical_device();
+        let handle=vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
+        let usage=vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST;
+        if layout.source_usage!=usage.as_raw() {return None;}
+        let limits=unsafe {instance.get_physical_device_properties(physical)}.limits;
+        if !limits.min_storage_buffer_offset_alignment.is_power_of_two() || limits.min_storage_buffer_offset_alignment>256 ||
+            u64::from(SOURCE_SLOT_BYTES)%limits.min_storage_buffer_offset_alignment!=0 ||
+            limits.max_storage_buffer_range<SOURCE_SLOT_BYTES {return None;}
+        let mut stat:libc::stat=unsafe {mem::zeroed()};
+        if unsafe {libc::fstat(fd.as_raw_fd(),&mut stat)}!=0 || stat.st_ino!=layout.source_inode ||
+            unsafe {libc::lseek(fd.as_raw_fd(),0,libc::SEEK_END)}!=layout.source_bytes as libc::off_t ||
+            unsafe {libc::lseek(fd.as_raw_fd(),0,libc::SEEK_SET)}!=0 {return None;}
+        let mut external=vk::ExternalBufferProperties::default();
+        unsafe {instance.get_physical_device_external_buffer_properties(physical,
+            &vk::PhysicalDeviceExternalBufferInfo::default().usage(usage).handle_type(handle),&mut external);}
+        let properties=external.external_memory_properties;
+        if !properties.compatible_handle_types.contains(handle) ||
+            !properties.external_memory_features.contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE) {return None;}
+        let mut handles=vk::ExternalMemoryBufferCreateInfo::default().handle_types(handle);
+        let create=vk::BufferCreateInfo::default().size(layout.source_buffer_bytes)
+            .usage(usage).sharing_mode(vk::SharingMode::EXCLUSIVE).push_next(&mut handles);
+        let buffer=unsafe {device.create_buffer(&create,None)}.ok()?;
+        let mut source=Self{alignment:limits.min_storage_buffer_offset_alignment.max(4) as u32,epoch:layout.source_epoch,device:device.clone(),buffer,memory:vk::DeviceMemory::null(),_device_custody:hal.external_image_custody()};
+        let mut dedicated=vk::MemoryDedicatedRequirements::default();
+        let mut required=vk::MemoryRequirements2::default().push_next(&mut dedicated);
+        unsafe {device.get_buffer_memory_requirements2(&vk::BufferMemoryRequirementsInfo2::default().buffer(buffer),&mut required);}
+        let requirement=required.memory_requirements;
+        let mut allowed=vk::MemoryFdPropertiesKHR::default();
+        let loader=khr::external_memory_fd::Device::new(instance,device);
+        unsafe {loader.get_memory_fd_properties(handle,fd.as_raw_fd(),&mut allowed)}.ok()?;
+        let types=unsafe {instance.get_physical_device_memory_properties(physical)};
+        let ty=layout.source_memory_type;
+        if ty>=types.memory_type_count || requirement.memory_type_bits & allowed.memory_type_bits & (1u32.checked_shl(ty)?)==0 ||
+            requirement.size!=layout.source_bytes || requirement.alignment!=layout.source_alignment ||
+            ((dedicated.requires_dedicated_allocation!=0 || properties.external_memory_features.contains(vk::ExternalMemoryFeatureFlags::DEDICATED_ONLY)) && layout.source_dedicated==0) {return None;}
+        let flags=types.memory_types[ty as usize].property_flags;
+        if !flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL) || flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE) {return None;}
+        let mut allocation=vk::MemoryDedicatedAllocateInfo::default().buffer(buffer);
+        let mut imported=vk::ImportMemoryFdInfoKHR::default().handle_type(handle).fd(fd.as_raw_fd());
+        let mut info=vk::MemoryAllocateInfo::default().allocation_size(requirement.size).memory_type_index(ty).push_next(&mut imported);
+        if layout.source_dedicated!=0 {info=info.push_next(&mut allocation);}
+        source.memory=unsafe {device.allocate_memory(&info,None)}.ok()?;
+        let _=fd.into_raw_fd();
+        unsafe {device.bind_buffer_memory(buffer,source.memory,0)}.ok()?;
+        Some(Arc::new(source))
+    }
+}
+
+impl WorkspaceSourceView {
+    fn checked_sampling(self,frame:MmltkWorkspaceFrameSnapshot,storage:&MmltkSourceBuffer) -> Option<SourceSampling> {
+        use mmltk_workspace_channel::graphics_abi::*;
+        if self.generation==0 || self.slot>=SOURCE_SLOT_COUNT || self.element!=SOURCE_ELEMENT_U8 ||
+            self.reserved!=0 || self.offset.checked_add(self.bytes)?>SOURCE_SLOT_BYTES ||
+            self.origin_x.checked_add(frame.content_width).is_none() || self.origin_y.checked_add(frame.content_height).is_none() ||
+            !matches!(self.channels,SOURCE_CHANNELS_RGB | SOURCE_CHANNELS_BGR) ||
+            !matches!(self.layout,SOURCE_LAYOUT_PACKED | SOURCE_LAYOUT_PLANAR) ||
+            (self.plane_bytes!=0)!=(self.layout==SOURCE_LAYOUT_PLANAR) {return None;}
+        let base=self.offset & !(storage.alignment-1);
+        let end=self.offset.checked_add(self.bytes)?.checked_add(3)? & !3;
+        if self.epoch!=storage.epoch || self.epoch==0 || self.initialized_begin>base ||
+            self.initialized_end>SOURCE_SLOT_BYTES || end>self.initialized_end {return None;}
+        SourceSampling{offset:self.offset-base,pitch:self.pitch,plane:self.plane_bytes,
+            swap:u32::from(self.channels==SOURCE_CHANNELS_BGR),bytes:self.bytes,width:frame.content_width,
+            height:frame.content_height,range:end.checked_sub(base)?}.checked(frame.content_width,frame.content_height)
+    }
+    fn binding(self,sampling:SourceSampling) -> (u64,u64) {
+        let start=u64::from(self.slot)*u64::from(mmltk_workspace_channel::SOURCE_SLOT_BYTES)+u64::from(self.offset-sampling.offset);
+        (start,sampling.binding_bytes())
+    }
+}
+
 /// A registered private texture. All frame edges are consumed by the one
 /// bridge dispatcher; this handle only provides synchronous retirement before
 /// `wgpu` can destroy the destination image.
@@ -2110,6 +2208,7 @@ struct MmltkWorkspaceFrameOffer {
     sequence_lock: u64,
     snapshot: MmltkWorkspaceFrameSnapshot,
     physical_revision: u64,
+    source: WorkspaceSourceView,
     metadata_bytes: usize,
 }
 
@@ -2185,6 +2284,17 @@ struct MmltkWorkspacePageSlot {
     receipt: MmltkWorkspaceMailboxReceipt,
     backing: mmltk_workspace_channel::SurfaceId,
     claim: PageSlotClaim,
+    sampled: Option<WorkspaceSourceView>,
+    buffer: Option<Arc<wgc::resource::Buffer>>,
+}
+impl MmltkWorkspacePageSlot {
+    fn revoke(&mut self) -> bool {
+        if !self.claim.release() {return false;}
+        // Prevent commands recorded before page release from being submitted
+        // after it. Already submitted reads still retire on the Vulkan queue.
+        if let Some(buffer)=self.buffer.take() {buffer.destroy();}
+        true
+    }
 }
 
 #[derive(Default)]
@@ -2217,7 +2327,7 @@ impl MmltkWorkspaceMailboxes {
 
     fn release_page(&mut self, identity: MmltkWorkspaceFrameIdentity, slot: u32) -> bool {
         self.occupied.get_mut(identity.layer as usize).and_then(|layer| layer.get_mut(slot as usize))
-            .and_then(Option::as_mut).is_some_and(|page| page.receipt.identity == identity && page.claim.release())
+            .and_then(Option::as_mut).is_some_and(|page| page.receipt.identity == identity && page.revoke())
     }
 
     fn already_presented(&self, identity: MmltkWorkspaceFrameIdentity) -> bool {
@@ -2243,7 +2353,7 @@ impl MmltkWorkspaceMailboxes {
         if self.already_presented(identity) || self.occupied[layer][slot].is_some() {
             return false;
         }
-        self.occupied[layer][slot] = Some(MmltkWorkspacePageSlot { receipt, backing, claim: PageSlotClaim::Available });
+        self.occupied[layer][slot] = Some(MmltkWorkspacePageSlot { receipt, backing, claim: PageSlotClaim::Available,sampled:None,buffer:None });
         // Transfer retries can arrive after a page release. Publication revisions
         // remain monotonic for this surface even when no slot is occupied.
         self.latest_presented_revision[layer] = identity.presentation_revision;
@@ -2259,7 +2369,7 @@ impl MmltkWorkspaceMailboxes {
         if occupied.as_ref().map(|page| page.receipt.identity) != Some(identity) {
             return None;
         }
-        occupied.take().map(|page| page.receipt)
+        occupied.take().map(|mut page| {page.revoke();page.receipt})
     }
 
     fn note_capacity_exhausted(&mut self, identity: MmltkWorkspaceFrameIdentity) -> bool {
@@ -2281,7 +2391,8 @@ impl MmltkWorkspaceMailboxes {
     fn drain(&mut self, mut release: impl FnMut(MmltkWorkspaceFrameIdentity, u32)) {
         for (layer, slots) in self.occupied.iter_mut().enumerate() {
             for (slot, occupied) in slots.iter_mut().enumerate() {
-                if let Some(page) = occupied.take() {
+                if let Some(mut page) = occupied.take() {
+                    page.revoke();
                     let identity = page.receipt.identity;
                     debug_assert_eq!(identity.layer as usize, layer);
                     release(identity, slot as u32);
@@ -2439,6 +2550,13 @@ impl MmltkWorkspaceFrameSignal {
             let content_height = unsafe { AtomicU32::from_ptr(ptr::addr_of_mut!((*self.mapping).content_height)).load(Ordering::SeqCst) };
             let physical_revision = unsafe { AtomicU64::from_ptr(ptr::addr_of_mut!((*self.mapping).physical_revision)).load(Ordering::SeqCst) };
             let metadata_bytes = unsafe { AtomicU32::from_ptr(ptr::addr_of_mut!((*self.mapping).metadata_bytes)).load(Ordering::SeqCst) } as usize;
+            // The native writer publishes a padding-free generated record
+            // using the same fixed-width atomic words under this seqlock.
+            let mut source_words = MmltkWorkspaceFrameSignalLayout::default().source;
+            for (index, word) in source_words.iter_mut().enumerate() {
+                *word=unsafe {AtomicU64::from_ptr(ptr::addr_of_mut!((*self.mapping).source[index])).load(Ordering::SeqCst)};
+            }
+            let source:WorkspaceSourceView=unsafe {mem::transmute(source_words)};
             let end = unsafe { AtomicU64::from_ptr(ptr::addr_of_mut!((*self.mapping).sequence_lock)).load(Ordering::SeqCst) };
             if begin == end
                 && end & 1 == 0
@@ -2457,6 +2575,7 @@ impl MmltkWorkspaceFrameSignal {
                         content_height,
                     },
                     physical_revision,
+                    source,
                     metadata_bytes,
                 });
             }
@@ -2597,6 +2716,9 @@ impl Drop for MmltkWorkspaceDispatchEntry {
         if let Some(receipt) = self.physical_read.take() {
             // Runs on the existing retirement worker, after its registry locks
             // are released. A queued Acquired is never evidence of GPU safety.
+            if let Some((slot,frame))=receipt.mailbox {
+                self.arena.mailboxes.lock().unwrap().release_page(frame.identity,slot);
+            }
             self.blit.retire();
             self.frame_signal.complete_terminal_read(receipt.access);
             self.arena.channel.complete_terminal_read(self.surface_id);
@@ -2618,6 +2740,7 @@ fn trace_mmltk_workspace_release_only(
 fn release_mmltk_workspace_transfer(
     entry: &mut MmltkWorkspaceDispatchEntry, offer: MmltkWorkspaceFrameOffer,
 ) -> Result<bool, vk::Result> {
+    entry.blit.select_buffer(None)?;
     let Some(access) = entry.acquire_offer(offer) else { return Ok(false); };
     let snapshot = offer.snapshot;
     let submitted = match entry.blit.submission().release_completed(snapshot.timeline_ready, entry.blit.direct.then_some(entry.blit.copy_commands[0])) {
@@ -2662,6 +2785,13 @@ fn submit_mmltk_workspace_transfer(
     let arena = entry.arena.clone();
     let mut mailboxes = arena.mailboxes.lock().unwrap();
     let direct = entry.blit.direct;
+    let sampling=if offer.source==WorkspaceSourceView::default() {None} else {
+        if !direct || offer.metadata_bytes.checked_add(SAMPLING_ENVELOPE_BYTES)
+            .is_none_or(|length| length>mmltk_workspace_channel::GRAPHICS_METADATA_BYTE_CAPACITY) {
+            return Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED);
+        }
+        Some(offer.source.checked_sampling(snapshot,entry.blit.linear.as_deref().ok_or(vk::Result::ERROR_FORMAT_NOT_SUPPORTED)?).ok_or(vk::Result::ERROR_FORMAT_NOT_SUPPORTED)?)
+    };
     let active = vk::Extent3D { width: snapshot.content_width, height: snapshot.content_height, depth: 1 };
     let fits = |capacity: vk::Extent3D| active.width <= capacity.width && active.height <= capacity.height;
     if arena.retiring.load(Ordering::Acquire) || arena.closed.load(Ordering::Acquire) || !arena.binding.active.load(Ordering::Acquire)
@@ -2678,6 +2808,7 @@ fn submit_mmltk_workspace_transfer(
     };
     let release = snapshot.timeline_ready.checked_add(1).ok_or(vk::Result::ERROR_UNKNOWN)?;
     let index = identity.copy_index(slot).ok_or(vk::Result::ERROR_UNKNOWN)?;
+    entry.blit.select_buffer(sampling.map(|args|offer.source.binding(args)))?;
     let Some(access) = entry.acquire_offer(offer) else { return Ok(false); };
     let padding = (!direct).then(|| entry.frame_signal.padding_generation(active)).flatten()
         .map(|generation| (entry.surface_id, generation));
@@ -2720,6 +2851,16 @@ fn submit_mmltk_workspace_transfer(
     }
     // ReleaseSubmitted permits native reuse as soon as the GPU finishes.
     // The outgoing message must own its bytes before native can write the next offer.
+    let application=unsafe {std::slice::from_raw_parts(entry.frame_signal.mapping.add(1).cast::<u8>(),offer.metadata_bytes)};
+    let metadata=if let Some(sampling)=sampling {
+        sampling.encode(&mut entry.blit.metadata,SamplingIdentity{
+            tag:SAMPLING_TAG,layer:identity.layer,slot,reserved:0,high:arena.surface_id.high,low:arena.surface_id.low,
+            source_high:entry.surface_id.high,source_low:entry.surface_id.low,session:identity.session,
+            sequence:identity.sequence,publication:identity.presentation_revision,transfer:snapshot.transfer_sequence,
+            generation:offer.source.generation,revision:offer.source.revision,
+        },application);
+        entry.blit.metadata.as_slice()
+    } else {application};
     let frame = MmltkPreparedWorkspaceFrame(unsafe {
         wgpu_parent_prepare_external_texture_frame(
             entry.device_id,
@@ -2740,8 +2881,8 @@ fn submit_mmltk_workspace_transfer(
             arena.extent.width,
             arena.extent.height,
             snapshot.transfer_sequence,
-            entry.frame_signal.mapping.add(1).cast::<u8>(),
-            offer.metadata_bytes,
+            metadata.as_ptr(),
+            metadata.len(),
         )
     });
     if mmltk_workspace_acceptance_trace_enabled() {
@@ -2759,6 +2900,10 @@ fn submit_mmltk_workspace_transfer(
     let backing = if direct { entry.surface_id } else { arena.surface_id };
     if !mailboxes.occupy(receipt, slot, backing) {
         return Err(vk::Result::ERROR_UNKNOWN);
+    }
+    if sampling.is_some() {
+        mailboxes.occupied[identity.layer as usize][slot as usize].as_mut()
+            .ok_or(vk::Result::ERROR_UNKNOWN)?.sampled=Some(offer.source);
     }
     entry.arena.channel.send_mailbox_presented(
         arena.surface_id,
@@ -2785,6 +2930,9 @@ fn submit_mmltk_workspace_transfer(
             submitted.ready(),
             submitted.ready() + 1,
             pixels.is_some(), direct)?;
+            if let Some(sample)=sampling {
+                write!(line,",\"typed_source\":true,\"source_epoch\":{},\"source_generation\":{},\"source_revision\":{},\"sample_pitch\":{},\"sample_plane\":{},\"sample_swap\":{},\"sample_bias\":{},\"sample_range\":{}",offer.source.epoch,offer.source.generation,offer.source.revision,sample.pitch,sample.plane,sample.swap,sample.offset,sample.range)?;
+            }
             write!(line, ",\"copy_width\":{},\"copy_height\":{},\"copy_layer\":{},\"padding_generation\":{},\"full_fallback\":{},\"command_buffer\":\"{command:?}\"",
                 copied.width, copied.height, if direct { 0 } else { index }, padding.map_or(0, |(_, generation)| generation), !direct && copied != required)?;
             if let Some(facts) = &entry.blit.storage.direct_memory {
@@ -4201,6 +4349,9 @@ struct MmltkWorkspaceBlit {
     submission: Option<Arc<wgh::vulkan::ExternalTimelineQueueSubmission>>,
     source: vk::Image,
     storage: Arc<MmltkWorkspaceImage>,
+    linear: Option<Arc<MmltkSourceBuffer>>,
+    recorded_range: Cell<Option<(u64,u64)>>,
+    metadata:Vec<u8>,
     direct: bool,
     pixels: Option<MmltkWorkspacePixels>,
     destination: vk::Image,
@@ -4224,6 +4375,33 @@ impl MmltkWorkspaceBlit {
             snapshot.map_or(0, |frame| frame.content_session), snapshot.map_or(0, |frame| frame.content_sequence),
             snapshot.map_or(0, |frame| frame.presentation_revision), outcome));
     }
+    fn select_buffer(&self,slot:Option<(u64,u64)>) -> Result<(),vk::Result> {
+        if slot==self.recorded_range.get() {return Ok(());}
+        if !self.direct || self.linear.is_none() {return Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED);}
+        // No prior physical read remains on this exact timeline. Commands
+        // never span unrelated capture slots, including release-only offers.
+        unsafe {
+            self.device.reset_command_buffer(self.copy_commands[0],vk::CommandBufferResetFlags::empty())?;
+            self.device.reset_command_buffer(self.release_commands,vk::CommandBufferResetFlags::empty())?;
+        }
+        self.recorded_range.set(slot);
+        self.record_acquire()?;
+        self.record_read_release()
+    }
+
+    fn buffer_barrier(&self,acquire:bool)->Option<vk::BufferMemoryBarrier<'static>> {
+        let (offset,bytes)=self.recorded_range.get()?;
+        let buffer=self.linear.as_ref()?.buffer;
+        let operation=vk::BufferMemoryBarrier::default().buffer(buffer).offset(offset).size(bytes);
+        Some(if acquire {
+            operation.src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL).dst_queue_family_index(self.queue_family_index)
+                .dst_access_mask(vk::AccessFlags::SHADER_READ)
+        } else {
+            operation.src_queue_family_index(self.queue_family_index).dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+                .src_access_mask(vk::AccessFlags::SHADER_READ)
+        })
+    }
+
     fn record_acquire(&self) -> Result<(), vk::Result> {
         let range = vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR)
             .level_count(1).layer_count(1);
@@ -4234,7 +4412,7 @@ impl MmltkWorkspaceBlit {
         unsafe {
             self.device.begin_command_buffer(command, &vk::CommandBufferBeginInfo::default())?;
             self.device.cmd_pipeline_barrier(command, vk::PipelineStageFlags::ALL_COMMANDS,
-                vk::PipelineStageFlags::ALL_COMMANDS, vk::DependencyFlags::empty(), &[], &[], &[barrier]);
+                vk::PipelineStageFlags::ALL_COMMANDS, vk::DependencyFlags::empty(), &[], self.buffer_barrier(true).as_slice(), &[barrier]);
             self.device.end_command_buffer(command)
         }
     }
@@ -4268,6 +4446,8 @@ impl MmltkWorkspaceBlit {
         snapshot: MmltkWorkspaceFrameSnapshot)
         -> Result<(MmltkWorkspaceReadCommand<'_>, vk::Extent3D, Option<MmltkWorkspacePixelReceipt>), vk::Result> {
         use MmltkWorkspaceReadCommand::{Direct, FullCopy, MutableCopy};
+        // Image probes cannot be used as evidence for an external buffer.
+        if self.recorded_range.get().is_some() {return Ok((Direct(self.copy_commands[0]),vk::Extent3D::default(),None));}
         let physical_slot = if self.direct { 0 } else { slot };
         if let Some(probe) = &self.pixels {
             let receipt = MmltkWorkspacePixelReceipt { snapshot, coordinates: std::array::from_fn(|index| (
@@ -4503,7 +4683,7 @@ impl MmltkWorkspaceBlit {
                 vk::PipelineStageFlags::ALL_COMMANDS,
                 vk::DependencyFlags::empty(),
                 &[],
-                &[],
+                self.buffer_barrier(false).as_slice(),
                 &release,
             );
             self.device.end_command_buffer(self.release_commands)
@@ -4634,6 +4814,44 @@ impl Global {
         });
         shared.register_arena(arena);
         Ok(())
+    }
+
+    fn create_page_buffer(&self,device_id:id::DeviceId,buffer_id:id::BufferId,
+        desc:&wgc::resource::BufferDescriptor) -> Option<wgc::resource::CreateBufferError> {
+        let Some(label)=desc.label.as_deref().filter(|label|label.starts_with(texture_claim::PREFIX)) else {
+            return self.device_create_buffer(device_id,desc,Some(buffer_id)).1;
+        };
+        let import=|| -> Option<Option<wgc::resource::CreateBufferError>> {
+            if desc.mapped_at_creation || desc.usage!=wgt::BufferUsages::STORAGE {return None;}
+            let claim=label.parse::<TextureClaim>().ok()?;
+            let shared=&self.mmltk_workspace_dispatcher.get()?.shared;
+            let entries=shared.entries.lock().ok()?;
+            let source=entries.values().find(|entry|entry.device_id==device_id && entry.blit.direct &&
+                (entry.surface_id.high,entry.surface_id.low)==claim.allocation)?;
+            let arena=source.arena.clone();
+            let storage=source.blit.linear.clone()?;
+            let mut pages=arena.mailboxes.lock().ok()?;
+            let page=pages.occupied.get_mut(claim.layer as usize)?.get_mut(claim.slot as usize)?.as_mut()?;
+            let sampled=page.sampled?;
+            let receipt=source.physical_read.as_ref()?;
+            let binding=sampled.binding(sampled.checked_sampling(receipt.snapshot,&storage)?);
+            if arena.closed.load(Ordering::Acquire) || !arena.binding.active.load(Ordering::Acquire)
+                || page.buffer.is_some() || page.claim==PageSlotClaim::Released
+                || page.receipt.identity.texture_claim(page.backing,claim.slot)!=claim
+                || receipt.snapshot.identity()!=Some(page.receipt.identity)
+                || source.blit.recorded_range.get()!=Some(binding)
+                || binding.1!=desc.size {return None;}
+            drop(entries);
+            let buffer=unsafe {wgh::vulkan::Buffer::from_external_storage_range(
+                storage.buffer,binding.0,binding.1,Box::new(move ||drop(storage)))};
+            let (_,object,error)=unsafe {self.register_hal_buffer::<wgc::api::Vulkan>(
+                buffer,device_id,desc,Some(buffer_id),true)};
+            page.buffer=Some(object);
+            Some(error)
+        };
+        if let Some(result)=import() {return result;}
+        self.create_buffer_error(device_id,Some(buffer_id),desc);
+        Some(wgc::resource::CreateBufferError::InvalidUsage(desc.usage))
     }
 
     fn create_mmltk_workspace_texture(
@@ -4884,6 +5102,12 @@ impl Global {
             Ok(storage) => storage,
             Err(error) => return Err(error),
         };
+        let linear=match admission.source.take() {
+            Some(descriptor)=>Some(MmltkSourceBuffer::import(&hal,described,descriptor)
+                .ok_or_else(|| MmltkWorkspaceImportError::code(mmltk_workspace_channel::FAILED_IMPORT))?),
+            None if described.source_epoch==0=>None,
+            None=>return Err(invalid()),
+        };
         let edge = admission.take_frame_edge();
         let signal = admission.take_frame_signal().zip(admission.take_access_signal())
             .and_then(|(signal, access)| MmltkWorkspaceFrameSignal::map(signal, access, described.allocation_identity));
@@ -4893,7 +5117,7 @@ impl Global {
         if !valid_mmltk_workspace_eventfd(edge.as_raw_fd()) {
             return Err(invalid());
         }
-        self.start_mmltk_workspace_mirror(&hal, arena, id, storage, allocation, edge, signal, reservation)
+        self.start_mmltk_workspace_mirror(&hal, arena, id, storage, linear, allocation, edge, signal, reservation)
             .ok_or_else(|| MmltkWorkspaceImportError::code(mmltk_workspace_channel::FAILED_IMPORT))
     }
 
@@ -4961,6 +5185,7 @@ impl Global {
         arena: Arc<MmltkWorkspaceArena>,
         surface_id: mmltk_workspace_channel::SurfaceId,
         storage: MmltkWorkspaceImage,
+        linear:Option<Arc<MmltkSourceBuffer>>,
         allocation: mmltk_workspace_channel::Allocation,
         frame_edge: OwnedFd,
         frame_signal: MmltkWorkspaceFrameSignal,
@@ -5075,6 +5300,7 @@ impl Global {
                 )),
                 source,
                 storage: Arc::new(storage),
+                linear,recorded_range:Cell::new(None),metadata:Vec::new(),
                 direct: arena.layout.direct_sampling != 0,
                 pixels,
                 destination,
@@ -5561,7 +5787,7 @@ impl Global {
                     }
                 }
 
-                let (_, error) = self.device_create_buffer(device_id, &desc, Some(buffer_id));
+                let error=self.create_page_buffer(device_id,buffer_id,&desc);
                 if let Some(err) = error {
                     error_buf.init(err, device_id);
                 }

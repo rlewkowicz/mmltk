@@ -67,7 +67,22 @@ ScopedFd render_node(const std::string& pci) {
  }
  throw std::runtime_error("no matching DRM render node for " + pci);
 }
+void import_local(int render,int fd,std::uint32_t& gem) {
+ drm_prime_handle prime{0,0,fd};
+ checked_ioctl(render,DRM_IOCTL_PRIME_FD_TO_HANDLE,&prime,"DMA-BUF PRIME import");
+ gem=prime.handle;
+ drm_nvidia_gem_identify_object_params object{gem,NV_GEM_OBJECT_UNKNOWN};
+ static_assert(sizeof(object)==8 && sizeof(drm_nvidia_gem_export_nvkms_memory_params)==24);
+ checked_ioctl(render,DRM_IOCTL_NVIDIA_GEM_IDENTIFY_OBJECT,&object,"NVIDIA GEM identify");
+ require(object.object_type==NV_GEM_OBJECT_NVKMS,"DMA descriptor is not a local NVIDIA NVKMS object");
+}
 }  // namespace
+void require_local_dma_buffer(const std::string& pci,int descriptor) {
+ auto render=render_node(pci);
+ std::uint32_t gem{};
+ import_local(render.get(),descriptor,gem);
+ // Closing our independent DRM file releases this temporary GEM handle.
+}
 
 struct DeviceDmaBuffer::State final {
  DmaBacking identity{};
@@ -265,13 +280,7 @@ struct DeviceDmaBuffer::State final {
    if (line == "exp_name:\tnvidia_drm" || line == "exp_name:\tnvidia-drm") exporter = true;
   require(exporter, "descriptor is not a peer video-memory DMA-BUF");
   render = render_node(pci);
-  drm_prime_handle prime{0, 0, dma.get()};
-  checked_ioctl(render.get(), DRM_IOCTL_PRIME_FD_TO_HANDLE, &prime, "DMA-BUF PRIME import");
-  gem = prime.handle;
-  drm_nvidia_gem_identify_object_params object{gem, NV_GEM_OBJECT_UNKNOWN};
-  static_assert(sizeof(object) == 8 && sizeof(drm_nvidia_gem_export_nvkms_memory_params) == 24);
-  checked_ioctl(render.get(), DRM_IOCTL_NVIDIA_GEM_IDENTIFY_OBJECT, &object, "NVIDIA GEM identify");
-  require(object.object_type == NV_GEM_OBJECT_NVKMS, "DMA descriptor is not a local NVIDIA NVKMS object");
+  import_local(render.get(),dma.get(),gem);
   ScopedFd opaque(::open("/dev/nvidiactl", O_RDWR | O_CLOEXEC));
   require(opaque.get() >= 0, "cannot open empty RM descriptor");
   // NvKmsExportMemoryParams from the pinned local-owner adapter. The RM
@@ -407,6 +416,7 @@ DeviceDmaBuffer::~DeviceDmaBuffer() noexcept {
 void DeviceDmaBuffer::Quarantine(cudaError_t cause) noexcept { terminal_.CloseAdmission(cause); }
 bool DeviceDmaBuffer::available() const noexcept { return terminal_.admission_open(); }
 const DmaBacking& DeviceDmaBuffer::backing() const noexcept { return state_->identity; }
+std::size_t dma_buffer_mapping_bytes() noexcept {return kMapped;}
 int DeviceDmaBuffer::descriptor() const noexcept { return state_->dma.get(); }
 const DeviceContext& DeviceDmaBuffer::context() const { return state_->context.value(); }
 CUdeviceptr DeviceDmaBuffer::Address(std::uint32_t slot, std::uint32_t offset, std::uint32_t bytes, std::uint32_t alignment) const noexcept {

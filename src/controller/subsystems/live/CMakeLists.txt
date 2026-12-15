@@ -48,6 +48,7 @@ function(mmltk_add_controller_live_tests)
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/live_system.test.cpp)
     target_link_libraries(mmltk_controller_live_tests PRIVATE
         mmltk_controller_live_test_support
+        mmltk_frameworks_gpu_hardware_test_support
         mmltk_screen_capture_fixture
         mmltk_backend_media_live_capture_fixture
         mmltk_backend_models_rfdetr_class_artifact_test_support

@@ -228,10 +228,29 @@ TEST_CASE("Direct neural tile preparation preserves FP32 lookup decisions and pi
  const auto crop_height = height - crop_y;
  const auto origin = crop_width > 192 ? 192U : 0U;
  const tiles::Tile tile{.origin_x = origin, .origin_y = 0, .core_width = std::min(192U, crop_width - origin), .core_height = crop_height};
- tiles::prepare_tile(device_source.as<std::uint8_t>(), pitch, width, height, crop_x, crop_y, crop_width, crop_height, tile, lut, halo, device_tile.as<float>(), stream.get());
+ tiles::prepare_tile({reinterpret_cast<CUdeviceptr>(device_source.as<std::uint8_t>()), {.width=width, .height=height, .pitch_bytes=pitch}}, crop_x, crop_y, crop_width, crop_height, tile, lut, halo, device_tile.as<float>(), stream.get());
  REQUIRE(cudaStreamSynchronize(stream.get()) == cudaSuccess);
  std::vector<float> actual(3U * 256U * 256U);
  REQUIRE(cudaMemcpy(actual.data(), device_tile.as<void>(), actual.size() * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess);
+ using Format = mmltk::frameworks::gpu::ImageFormat;
+ for (const auto format : {Format::Rgb8, Format::Bgr8, Format::PlanarRgb, Format::PlanarBgr}) {
+  const auto plane = format == Format::PlanarRgb || format == Format::PlanarBgr ? pitch * height : 0U;
+  std::vector<std::uint8_t> encoded(2*plane + pitch*height, 0xBC);
+  for (unsigned y=0; y<height; ++y)
+   for (unsigned x=0; x<width; ++x)
+    for (unsigned c=0; c<3; ++c) {
+     const auto index = format == Format::Bgr8 || format == Format::PlanarBgr ? 2U-c : c;
+     encoded[y*pitch+(plane ? x+plane*index : 3*x+index)] = source[y*pitch+x*4+c];
+    }
+  DeviceBuffer typed(encoded.size());
+  REQUIRE(cudaMemcpy(typed.as<void>(),encoded.data(),encoded.size(),cudaMemcpyHostToDevice)==cudaSuccess);
+  tiles::prepare_tile({reinterpret_cast<CUdeviceptr>(typed.as<void>()), {.format=format,.width=width,.height=height,.pitch_bytes=pitch,
+   .plane_bytes=plane,.available_bytes=encoded.size()}},crop_x,crop_y,crop_width,crop_height,tile,lut,halo,device_tile.as<float>(),stream.get());
+  REQUIRE(cudaStreamSynchronize(stream.get())==cudaSuccess);
+  std::vector<float> compared(actual.size());
+  REQUIRE(cudaMemcpy(compared.data(),device_tile.as<void>(),compared.size()*sizeof(float),cudaMemcpyDeviceToHost)==cudaSuccess);
+  REQUIRE(compared == actual);
+ }
  std::vector<float> reference(static_cast<std::size_t>(3U) * width * height);
  REQUIRE(cudaMemcpy(reference.data(), device_reference.as<void>(), reference.size() * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess);
  constexpr std::array means{0.485F, 0.456F, 0.406F};
@@ -342,7 +361,7 @@ TEST_CASE("Resident ShiftLUT tiled RGBA matches independent upstream oracles acr
     for (std::uint32_t y = 0; y < height; y += 192U) {
      for (std::uint32_t x = 0; x < width; x += 192U) {
       const tiles::Tile tile{.origin_x = x, .origin_y = y, .core_width = std::min(192U, width - x), .core_height = std::min(192U, height - y)};
-      tiles::prepare_tile(source.as<std::uint8_t>(), source_pitch, width, height, 0, 0, width, height, tile, true, 32U, input.as<float>(), stream.get());
+      tiles::prepare_tile({reinterpret_cast<CUdeviceptr>(source.as<std::uint8_t>()), {.width=width, .height=height, .pitch_bytes=source_pitch}}, 0, 0, width, height, tile, true, 32U, input.as<float>(), stream.get());
       session.Run(run, binding);
       tiles::stitch_tile(output.as<float>(), tile, true, 32U, target.as<std::uint8_t>(), target_pitch, width * 4U, height * 4U, stream.get());
      }

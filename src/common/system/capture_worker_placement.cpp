@@ -32,7 +32,7 @@ int exchange(int fd, const CapturePlacementRequest& request, CapturePacketDescri
   if (request.operation == CapturePlacementOperation::Enter || request.operation == CapturePlacementOperation::Ready) throw std::system_error(ENOTSUP, std::generic_category(), reason);
   throw std::runtime_error(reason);
  }
- if (received.count != (request.operation == CapturePlacementOperation::Enter ? 2U : 0U)) throw std::runtime_error("capture migration descriptors unavailable");
+ if (received.count != capture_reply_descriptors(request)) throw std::runtime_error("capture migration descriptors unavailable");
  return reply.cpu;
 }
 }  // namespace
@@ -86,7 +86,7 @@ CaptureWorkerPlacement::CaptureWorkerPlacement(CaptureWorkerRole role, int node,
   throw;
  }
 }
-void CaptureWorkerPlacement::ready(std::uint64_t locked_bytes) {
+io::ScopedFd CaptureWorkerPlacement::ready(std::uint64_t locked_bytes) {
  auto& request_ = state_->request;
  if (!locked_bytes || !state_->stack || request_.tid != ::gettid()) throw std::logic_error("capture worker must admit its own locked working storage");
  request_.operation = CapturePlacementOperation::Ready;
@@ -95,6 +95,7 @@ void CaptureWorkerPlacement::ready(std::uint64_t locked_bytes) {
  request_.locked_bytes = locked_bytes + state_->stack->bytes();
  CapturePacketDescriptors received;
  if (exchange(state_->socket.get(), request_, received) != cpu_) throw std::runtime_error("capture worker changed assigned CPU");
+ return std::move(received.files[0]);
 }
 void CaptureWorkerPlacement::retire_stream() {
  auto& request = state_->request;

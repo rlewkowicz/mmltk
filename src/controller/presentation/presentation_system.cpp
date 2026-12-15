@@ -137,6 +137,7 @@ public:
  void CloseAdmission() noexcept {
   {
    std::scoped_lock lock(mutex_);
+   graphics_.request_stop();
    stopping_ = true;
    pending_.reset();
   }
@@ -153,6 +154,7 @@ public:
    if (!browser_terminal_) return PresentationShutdownResult::BrowserTerminalRequired;
    if (shutdown_started_) return PresentationShutdownResult::Stopped;
    shutdown_started_ = true;
+   graphics_.request_stop();
    stopping_ = true;
    pending_.reset();
   }
@@ -206,6 +208,7 @@ private:
     const auto issuer = std::ranges::find_if(sources_, [](const auto& reader) { return reader.source.kind == PresentationSourceKind::Explore; });
     if (issuer != sources_.end()) withdrawal_check_ = issuer->source;
     restart_completed_ = true;
+    graphics_.request_stop();
     state_.capability = {};
     AdvanceRevision();
     if (state_.selected.valid() && !stopping_) pending_ = Pending{.source = state_.selected, .generation = selection_generation_};
@@ -337,6 +340,9 @@ private:
    if (stopping_) return;
    const auto capability = outcome.progress == PresentationNativeProgress::Published ? outcome.publication.capability : outcome.capability;
    if (state_.capability != capability) {
+    graphics_.request_stop();
+    graphics_ = std::stop_source{};
+    state_.withdrawn = graphics_.get_token();
     state_.capability = capability;
     AdvanceRevision();
     capability_snapshot = state_;
@@ -455,6 +461,7 @@ private:
    std::scoped_lock lock(mutex_);
    pending_.reset();
    in_flight_.reset();
+   graphics_.request_stop();
    stopping_ = true;
    if (!terminal_failure_) terminal_failure_ = detail;
    publish = !failure_published_;
@@ -499,6 +506,7 @@ private:
  VisualDiagnosticSink diagnostics_{};
  PresentationNativeWriterFactory factory_;
  mutable std::mutex mutex_;
+ std::stop_source graphics_;
  PresentationSnapshot state_;
  VisualSourceObservation published_source_{};
  std::array<std::uint64_t, presentation_source_metadata.size()> withdrawal_frontier_{};

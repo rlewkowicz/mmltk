@@ -46,6 +46,8 @@ struct LiveDataPlaneConfig final {
  // can retain the shared source, candidate and decision products independently.
  std::shared_ptr<LiveSampleCollector> samples;
  LiveDetectionCallback detection_completed;
+ void* history_reader{};
+ void (*history_inserted)(void*,LiveFrameId,LiveGeometryIdentity) noexcept{};
 };
 struct LiveRevisionListener final {
  void* context = nullptr;

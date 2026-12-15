@@ -1086,6 +1086,7 @@ impl Device {
         let buffer = Buffer {
             state: ResourceState::Valid(BufferState {
                 raw: Snatchable::new(buffer),
+                external_read_only: false,
             }),
             device: self.clone(),
             usage: desc.usage,
@@ -1294,7 +1295,16 @@ impl Device {
         hal_buffer: Box<dyn hal::DynBuffer>,
         desc: &resource::BufferDescriptor,
     ) -> (Arc<Buffer>, Option<resource::CreateBufferError>) {
-        let (buffer, error) = match unsafe { self.create_buffer_from_hal_inner(hal_buffer, desc) } {
+        unsafe { self.import_hal_buffer(hal_buffer,desc,false) }
+    }
+
+    pub(crate) unsafe fn import_hal_buffer(
+        self: &Arc<Self>,
+        hal_buffer: Box<dyn hal::DynBuffer>,
+        desc: &resource::BufferDescriptor,
+        external_read_only: bool,
+    ) -> (Arc<Buffer>, Option<resource::CreateBufferError>) {
+        let (buffer, error) = match unsafe { self.create_buffer_from_hal_inner(hal_buffer, desc, external_read_only) } {
             Ok(buffer) => (buffer, None),
             Err(e) => (Buffer::invalid(Arc::clone(self), desc), Some(e)),
         };
@@ -1314,11 +1324,15 @@ impl Device {
     /// - `hal_buffer` must have been created respecting `desc` (in particular, the size).
     /// - `hal_buffer` must be initialized.
     /// - `hal_buffer` must not have zero size.
-    pub(crate) unsafe fn create_buffer_from_hal_inner(
+    unsafe fn create_buffer_from_hal_inner(
         self: &Arc<Self>,
         hal_buffer: Box<dyn hal::DynBuffer>,
         desc: &resource::BufferDescriptor,
+        external_read_only: bool,
     ) -> Result<Arc<Buffer>, resource::CreateBufferError> {
+        if external_read_only && (desc.usage!=wgt::BufferUsages::STORAGE || desc.mapped_at_creation || desc.size==0 || desc.size%4!=0) {
+            return Err(resource::CreateBufferError::InvalidUsage(desc.usage));
+        }
         let timestamp_normalization_bind_group = Snatchable::new(unsafe {
             self.timestamp_normalizer
                 .get()
@@ -1343,6 +1357,7 @@ impl Device {
         let buffer = Buffer {
             state: ResourceState::Valid(BufferState {
                 raw: Snatchable::new(hal_buffer),
+                external_read_only,
             }),
             device: self.clone(),
             usage: desc.usage,
@@ -3230,6 +3245,13 @@ impl Device {
         buffer.same_device(self)?;
 
         buffer.check_usage(pub_usage)?;
+        if buffer.state()?.external_read_only &&
+            (internal_use!=wgt::BufferUses::STORAGE_READ_ONLY || dynamic || bb.offset!=0 ||
+             bb.size.is_some_and(|size|size!=buffer.size)) {
+            return Err(Error::WrongBindingType {
+                binding, actual:decl.ty, expected:"exact read-only external storage range",
+            });
+        }
 
         let req_size = match bb.size.map(wgt::BufferSize::new) {
             Some(non_zero @ Some(_)) => non_zero,

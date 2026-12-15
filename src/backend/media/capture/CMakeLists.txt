@@ -29,6 +29,8 @@ mmltk_register_ordinary_sources(
     capture_types.cpp
     capture_session_core.cpp
     usb_capture.c
+    usb_vram_session.cpp
+    usb_vram_frames.cu
     usb_rgb_writers.c
     capture_session_usb.cpp
     capture_session_device.cpp
@@ -37,7 +39,7 @@ mmltk_register_ordinary_sources(
 mmltk_register_retained_module_importers(mmltk_backend_media_capture
     capture_session_preview.cpp screen_capture_session.cpp detail/pipewire_stream.cpp detail/screencast_portal.cpp)
 mmltk_register_private_headers(mmltk_backend_media_capture
-    detail/capture_frame_pages.h detail/capture_slot_pool.h detail/usb_capture.h detail/usb_rgb_writers.h detail/usb_pixel_upload.h detail/usb_frame_progress.h detail/usb_frame_storage.h
+    detail/usb_vram_session.h detail/capture_frame_pages.h detail/capture_slot_pool.h detail/usb_capture.h detail/usb_rgb_writers.h detail/usb_pixel_upload.h detail/usb_frame_progress.h detail/usb_frame_storage.h
     detail/arrival_rate_limit.h detail/capture_session_impl.hpp detail/pipewire_support.h detail/pipewire_stream.h detail/screencast_portal.h)
 target_include_directories(mmltk_backend_media_capture PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -46,7 +48,7 @@ target_link_libraries(mmltk_backend_media_capture
     PUBLIC mmltk::backend::media::declarations mmltk::frameworks::gpu
     PRIVATE
     PkgConfig::MMLTK_SCREEN_BUS PkgConfig::MMLTK_SCREEN_PW
-    CUDA::cudart
+    CUDA::cudart CUDA::cuda_driver
     Threads::Threads
     mmltk::common::concurrency
     mmltk::common::io
@@ -56,6 +58,7 @@ target_link_libraries(mmltk_backend_media_capture
     mmltk::common::types
 )
 
+mmltk_target_cuda_architectures(mmltk_backend_media_capture)
 mmltk_register_header_isolation(mmltk_backend_media_capture)
 
 add_library(mmltk_screen_capture_fixture STATIC EXCLUDE_FROM_ALL)

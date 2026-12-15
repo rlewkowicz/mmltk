@@ -1,6 +1,9 @@
 #pragma once
+#include <functional>
+#include <stop_token>
 #include <cstdint>
 #include <optional>
+#include <memory>
 #include <string>
 #include "src/frameworks/gpu/memory/dma_backing.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
@@ -56,6 +59,7 @@ struct DmaEvidence final {
  bool explicit_raw_authority{};
  bool unlock_boot_verified{};
 };
+MMLTK_REFLECT_FIELDS(DmaEvidence)
 struct DmaAdmission final {
  DmaCapability capability;
  bool admitted{};
@@ -65,7 +69,28 @@ MMLTK_REFLECT_FIELDS(DmaAdmission)
 // The producer re-reads its live endpoints at admission and on invalidation.
 // A lost admission never returns a pre-start legacy decision.
 [[nodiscard]] DmaAdmission evaluate_dma(DmaCapability live, const std::optional<DmaEvidence>& verified, bool strict, bool active);
+namespace detail { class DmaReceiptWatch; }
+struct CaptureGraphics final {
+ std::string identity;
+ std::stop_token withdrawn;
+};
+class CaptureDmaProof final {
+public:
+ CaptureDmaProof(DmaRoute, CaptureGraphics, int exporter);
+ void Observe(std::function<void()>);
+ [[nodiscard]] const std::string& graphics() const noexcept;
+ [[nodiscard]] bool current() const noexcept;
+private:
+ struct State;
+ std::shared_ptr<State> state_;
+};
+// Only a trusted, route-specific receipt may nominate a negotiated mode.
+// Selection is provisional until the producer independently supplies its actual mode.
+[[nodiscard]] DmaAdmission inspect_capture_dma(DmaCapability live, DmaRoute route, std::string graphics,
+ std::string consumers, std::string negotiated, bool strict, bool active);
 // Authenticate the live producer separately from the four exporter modules.
-[[nodiscard]] std::string disk_dma_producer(DmaRoute route);
+[[nodiscard]] std::string verified_dma_producer(DmaRoute route);
+// Reject PRIME imports that do not resolve to a native NVKMS allocation on the consuming GPU.
+void require_local_dma_buffer(const std::string& pci,int descriptor);
 [[nodiscard]] DmaCapability inspect_dma_exporter(int device);
 }  // namespace mmltk::frameworks::gpu

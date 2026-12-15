@@ -2,6 +2,7 @@
 #include "src/controller/presentation/visual_training_document.h"
 #include "src/controller/shell/application_system_storage.h"
 #include <array>
+#include <format>
 #include <algorithm>
 #include <stdexcept>
 #include <type_traits>
@@ -105,6 +106,14 @@ ApplicationSystemStorage::ApplicationSystemStorage(
  upscale_ = std::make_unique<UpscaleSystem>(configuration.output_visual, make_native_upscale_runtime_factory(configuration.output_visual, std::move(upscale_checkpoint)), borrow_exact,
   browser::ApplicationEventPublisher<&ApplicationSystems::upscale>(events_, continuity_, source_changed, delivery), diagnostics);
  explore_ = make_shell_explore_system(*settings_, configuration, *compute.execution, make_explore_upscale_event_sink(events_, *upscale_, continuity_, source_changed, delivery), diagnostics);
+ configuration.live.graphics_session=[this]() -> frameworks::gpu::CaptureGraphics {
+  const auto* owner=presentation_notifications_.load(std::memory_order_acquire);
+  if (!owner) return {};
+  const auto snapshot=owner->snapshot();
+  const auto& surface=snapshot.capability;
+  if (!surface.valid()) return {};
+  return {std::format("{:016x}{:016x}/{}",surface.surface_high,surface.surface_low,surface.generation),snapshot.withdrawn};
+ };
  live_ =
   std::make_unique<LiveSystem>(configuration.base_visual, make_native_live_runtime, browser::ApplicationEventPublisher<&ApplicationSystems::live>(events_, continuity_, source_changed, delivery),
    diagnostics, settings_.get(), model_.get(), std::move(configuration.live), dataset_.get());
@@ -126,7 +135,7 @@ ApplicationSystemStorage::ApplicationSystemStorage(
  source_readers_ = browser::materialize_visual_source_readers(systems_);
  presentation_ =
   std::make_unique<PresentationSystem>(configuration.output_visual, make_native_presentation_writer_factory(configuration.output_visual, std::move(configuration.presentation), diagnostics),
-   source_readers_, browser::ApplicationEventPublisher<&ApplicationSystems::presentation>(events_, continuity_), diagnostics);
+   source_readers_, browser::ApplicationEventPublisher<&ApplicationSystems::presentation>(events_, continuity_, {}, delivery), diagnostics);
  systems_.presentation = presentation_.get();
  presentation_notifications_.store(presentation_.get(), std::memory_order_release);
 }

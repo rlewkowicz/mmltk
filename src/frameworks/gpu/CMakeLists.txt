@@ -92,7 +92,7 @@ endforeach()
 string(SHA256 _dma_selection "${_dma_inputs}")
 string(JSON _dma_driver GET "${_dma_lock}" sources exporter version)
 foreach(_input IN ITEMS docker/nvidia-payload.json platform/gpu-dma/uapi/nv_drm_common_ioctl.h
-        platform/gpu-dma/uapi/linux/io_uring.h platform/gpu-dma/uapi/linux/io_uring/zcrx.h platform/gpu-dma/nvme/nvme_vram_uapi.h)
+        platform/gpu-dma/uapi/linux/io_uring.h platform/gpu-dma/uapi/linux/io_uring/zcrx.h platform/gpu-dma/nvme/nvme_vram_uapi.h platform/gpu-dma/usb/usb_vram_uapi.h)
     string(JSON _expected GET "${_dma_lock}" input_sha256 "${_input}")
     file(SHA256 "${CMAKE_SOURCE_DIR}/${_input}" _digest)
     if(NOT _digest STREQUAL _expected)
@@ -101,10 +101,12 @@ foreach(_input IN ITEMS docker/nvidia-payload.json platform/gpu-dma/uapi/nv_drm_
 endforeach()
 string(JSON _dma_uapi GET "${_dma_lock}" input_sha256 platform/gpu-dma/uapi/nv_drm_common_ioctl.h)
 string(JSON _file_uapi GET "${_dma_lock}" input_sha256 platform/gpu-dma/uapi/linux/io_uring.h)
+string(JSON _usb_uapi GET "${_dma_lock}" input_sha256 platform/gpu-dma/usb/usb_vram_uapi.h)
 string(JSON _raw_uapi GET "${_dma_lock}" input_sha256 platform/gpu-dma/nvme/nvme_vram_uapi.h)
 string(JSON _dma_donor GET "${_dma_lock}" input_sha256 docker/nvidia-payload.json)
 set_property(SOURCE memory/dma_capability.cpp APPEND PROPERTY COMPILE_DEFINITIONS
     MMLTK_FILE_DMA_UAPI="${_file_uapi}"
+    MMLTK_USB_DMA_UAPI="${_usb_uapi}"
     MMLTK_RAW_DMA_UAPI="${_raw_uapi}"
     MMLTK_DMA_SELECTION="${_dma_selection}"
     MMLTK_DMA_DRIVER="${_dma_driver}"
@@ -122,6 +124,7 @@ target_link_libraries(mmltk_frameworks_gpu
     PRIVATE
         CUDA::cuda_driver
         Vulkan::Vulkan
+        mmltk::frameworks::serialization
         nlohmann_json
         ${CMAKE_DL_LIBS}
         mmltk_gdrcopy

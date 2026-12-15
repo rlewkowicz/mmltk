@@ -47,31 +47,37 @@ VisualRegion filter_area(VisualRegion area, const AssistEdgeSelection& edge, Vis
  return {x, y, std::min(extent.width, area.x + area.width + halo) - x, std::min(extent.height, area.y + area.height + halo) - y};
 }
 }  // namespace
-AssistImage AssistImage::FromCompletedRgba(gpu::BorrowedImageProductReadView read) {
+AssistImage AssistImage::FromCompletedClean(gpu::BorrowedImageProductReadView read) {
  require(read.valid(), "Completed assist image is unavailable");
  const auto& clean = read.plane(0);
  const auto view = clean.plane();
- require(view.valid() && view.descriptor.kind == gpu::ImagePlaneKind::Clean, "Completed assist image requires a clean RGBA plane");
+ require(view.valid() && view.descriptor.kind == gpu::ImagePlaneKind::Clean, "Completed assist image requires a clean plane");
+ const bool retained=view.descriptor.format!=gpu::ImageFormat::Rgba8;
  const VisualExtent extent{view.descriptor.width, view.descriptor.height};
  const auto pitch = view.descriptor.pitch_bytes;
- const auto bytes = checked_multiply(pitch, std::size_t(extent.height), overflow);
+ const auto span=checked_add(checked_multiply(pitch,std::size_t(extent.height-1),overflow),view.descriptor.row_bytes(),overflow);
+ const auto* source=clean.source();
+ require(!retained || (source && source->valid() && source->clean().data==view.data && span<=source->view.bytes),"Completed assist crop exceeds its retained source");
+ const auto bytes=retained ? span+2*view.descriptor.plane_bytes : checked_multiply(pitch,std::size_t(extent.height),overflow);
  return {
-  reinterpret_cast<const std::uint8_t*>(view.data), pitch, bytes, extent, {0, 0, extent.width, extent.height}, AssistPixelFormat::Rgba8, clean.device(), 0,
-  AssistLease::Read<gpu::ImageProductReadCompletion>(std::move(read))
+  reinterpret_cast<const std::uint8_t*>(view.data), pitch, bytes, extent, {0, 0, extent.width, extent.height}, view.descriptor.format, clean.device(), 0,
+  AssistLease::Read<gpu::ImageProductReadCompletion>(std::move(read)),view.descriptor.plane_bytes
  };
 }
 namespace detail {
 device::Image plane(const AssistImage& source, int device_id) {
  require(source.device == device_id && source.custody && source.pixels && source.crop.fits_within(source.extent), "image assist source custody, device or crop is invalid");
- require(source.format == AssistPixelFormat::Bgr8 || source.format == AssistPixelFormat::Rgba8, "unsupported image assist pixel format");
- const int channels = source.format == AssistPixelFormat::Bgr8 ? 3 : 4;
+ const gpu::ImagePlaneDescriptor descriptor{gpu::ImagePlaneKind::Clean,source.format,source.extent.width,source.extent.height,
+    source.pitch_bytes,source.plane_bytes,source.allocation_bytes};
+ require(descriptor.valid(),"unsupported image assist layout");
+ const int channels = source.plane_bytes ? 1 : source.format==AssistPixelFormat::Rgba8 ? 4 : 3;
  const auto row = checked_multiply<std::size_t>(source.extent.width, channels, overflow);
  const auto before_last = checked_multiply<std::size_t>(source.extent.height - 1U, source.pitch_bytes, overflow);
  require(source.pitch_bytes >= row && checked_add(before_last, row, overflow) <= source.allocation_bytes, "image assist source exceeds its allocation");
  const auto crop = source.crop;
  // NPP takes signed byte strides. CUDA linear indices and signed seed addresses fit in int.
  require(crop.width <= std::numeric_limits<int>::max() / sizeof(unsigned) && std::uint64_t(crop.width) * crop.height <= std::numeric_limits<int>::max(), overflow);
- return {source.pixels + crop.y * source.pitch_bytes + std::size_t(crop.x) * channels, source.pitch_bytes, int(crop.width), int(crop.height), channels};
+ return {source.pixels + crop.y * source.pitch_bytes + std::size_t(crop.x) * channels, source.pitch_bytes, int(crop.width), int(crop.height), channels, descriptor};
 }
 device::Candidate candidate(const AssistInstance& instance, VisualExtent extent) {
  device::Candidate c{};

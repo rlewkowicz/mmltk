@@ -96,6 +96,7 @@ function observeWorkspace(frames,restore,result,marked,physical=false) {
      peer:peer=>result.peer_history.push(peer),
      product:product=>{
       if(!submitted) return;
+      if(product.resources) result.resource_totals_at_last_submission=product.resources;
       const passes=submitted.pass_records;
       while(nextPass<passes.length && passes[nextPass].products.length===passes[nextPass].image_draws) ++nextPass;
       const pass=passes[nextPass];
@@ -187,7 +188,7 @@ function observeWorkspace(frames,restore,result,marked,physical=false) {
      if (awaitingMark) queueMicrotask(() => { awaitingMark = undefined; submitted = undefined; });
     });
     if (typeof contextProto.markWorkspaceFrame === "function") hook(contextProto, "markWorkspaceFrame", (context, words) => {
-     if (context === canvas && awaitingMark) {awaitingMark.canvas_mark = Array.from(words);marked(awaitingMark);}
+     if (context === canvas && awaitingMark && words.length === 9) {awaitingMark.canvas_mark = Array.from(words);marked(awaitingMark);}
      awaitingMark = undefined;
     });
  }

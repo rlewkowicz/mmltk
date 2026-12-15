@@ -1,4 +1,5 @@
 #pragma once
+#include "src/frameworks/gpu/image/image_geometry.h"
 #include <cstddef>
 #include <cstdint>
 #include <cuda_runtime_api.h>
@@ -23,9 +24,10 @@ struct VideoColorConversion final {
  bool full_range = false;
  float kr = 0.299F;
  float kb = 0.114F;
+ frameworks::gpu::SourceChannels order=frameworks::gpu::SourceChannels::Bgr;
 };
 [[nodiscard]] int convert_video_chw(VideoColorConversion, std::uint32_t width, std::uint32_t height, float* target, cudaStream_t stream) noexcept;
-[[nodiscard]] int convert_video_bgr(VideoColorConversion, std::uint32_t width, std::uint32_t height, std::uint8_t* target, std::size_t pitch, cudaStream_t stream) noexcept;
+[[nodiscard]] int convert_video_packed(VideoColorConversion, std::uint32_t width, std::uint32_t height, std::uint8_t* target, std::size_t pitch, cudaStream_t stream) noexcept;
 }  // namespace mmltk::backend::media::video
 namespace mmltk::backend::media::video {
 [[nodiscard]] int convert_video_nv12(

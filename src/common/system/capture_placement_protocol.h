@@ -22,6 +22,11 @@ struct CapturePlacementRequest final {
  std::uint64_t locked_bytes{};
  CaptureUsbFunction usb{};
 };
+[[nodiscard]] constexpr std::size_t capture_reply_descriptors(const CapturePlacementRequest& request) noexcept {
+ if (request.operation == CapturePlacementOperation::Enter) return 2;
+ return request.operation == CapturePlacementOperation::Ready && request.role == CaptureWorkerRole::Readiness &&
+        request.usb.direct() && request.usb.kernel_session ? 1 : 0;
+}
 struct CapturePlacementReply final {
  int cpu = -1;
  std::array<char, 224> error{};

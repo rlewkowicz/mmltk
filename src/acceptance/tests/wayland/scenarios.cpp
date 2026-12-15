@@ -7,7 +7,10 @@
 #include <string_view>
 #include <catch2/catch_test_macros.hpp>
 #include "session.h"
+#include "src/test_support/environment_test_utils.hpp"
 #include "performance_audit.h"
+#include "src/frameworks/gpu/memory/dma_capability.h"
+#include <cuda.h>
 #include "src/controller/contracts/integration_control.h"
 namespace mmltk::acceptance::wayland {
 void workspace_wayland_retained() {
@@ -89,31 +92,86 @@ TEST_CASE("workspace_wayland_screen_portal", "[.][interactive][screen_portal]") 
  WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, "live-screen-host", true, false, true, {}, false};
  session.RunScenario("live-screen-host", true);
 }
+TEST_CASE("Strict desktop renders the admitted typed source", "[workspace_hardware][workspace_wayland_integration][typed_desktop]") {
+ const auto* route=std::getenv("MMLTK_DESKTOP_TRANSPORT");
+ if (!route || std::string_view(route)!="DesktopVramDma") SKIP("Strict desktop admission requires the scoped DesktopVramDma treatment");
+ WaylandSession session{wayland_inputs(false),TerminationMode::SignalInterrupt,"live-screen-dma",true,false,true,{},true,nullptr,{60000,1001}};
+ session.RunScenario("live-screen-dma",true);
+}
 TEST_CASE("workspace_wayland_performance", "[workspace_hardware][workspace_wayland_integration][performance]") {
- const char* path = std::getenv("MMLTK_LIVE_CAMERA_PATH");
- const bool camera = path && *path;
- if (camera && (PerformanceAudit::direct_requested() ? !PerformanceAudit::v4l2_camera_mode(path).contains("identity") : ::access(path, R_OK | W_OK) != 0)) {
-  const std::string reason = PerformanceAudit::direct_requested() ? "selected V4L2 camera has no observable physical USB identity before direct admission" : std::generic_category().message(errno);
-  PerformanceAudit::unavailable({{"unavailable", reason}, {"camera", path}});
-  SKIP("Camera unavailable: " << path << " (" << reason << ")");
- }
  using backend::media::capture::SourceRate;
- const auto run = [&](SourceRate rate) {
+ const auto run = [](SourceRate rate) {
   CAPTURE(rate.numerator, rate.denominator);
+  const auto selected=[](const char* name,std::string_view expected){
+   const char* value=std::getenv(name);
+   return value && std::string_view{value}==expected;
+  };
+  nlohmann::json retained;
+  if (selected("MMLTK_CAPTURE_TRANSPORT","UsbVramDma") || selected("MMLTK_DESKTOP_TRANSPORT","DesktopVramDma")) {
+   WaylandSession companion{wayland_inputs(false),TerminationMode::SignalInterrupt,"retained-reader",true,false,true,{},true,nullptr,rate};
+   companion.RunPerformance(retained);
+  }
   WaylandSession session{wayland_inputs(false), TerminationMode::SignalInterrupt, "performance", false, false, true, {}, false, nullptr, rate};
-  session.RunPerformance();
+  session.RunPerformance(retained);
  };
- if (const char* rate = std::getenv("MMLTK_WAYLAND_SCREEN_DMA_RATE")) {
-  REQUIRE_FALSE(camera);
-  const std::string_view value(rate);
-  REQUIRE((value == "60000/1001" || value == "120/1"));
-  run(value == "120/1" ? SourceRate{120, 1} : SourceRate{60000, 1001});
- } else if (camera || std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT")) {
+ const auto camera=[&] {
+  const auto* path=std::getenv("MMLTK_LIVE_CAMERA_PATH");
+  if (!path || !*path) {
+   if (PerformanceAudit::direct_requested()) FAIL("Explicit camera treatment has no authorized MMLTK_LIVE_CAMERA_PATH");
+   SKIP("Active external HDMI and an authorized MMLTK_LIVE_CAMERA_PATH are required for the camera treatment");
+  }
+  if (PerformanceAudit::direct_requested() ? !PerformanceAudit::v4l2_camera_mode(path).contains("identity") : ::access(path, R_OK | W_OK) != 0) {
+   const std::string reason = PerformanceAudit::direct_requested() ? "selected V4L2 camera has no observable physical USB identity before direct admission" : std::generic_category().message(errno);
+   PerformanceAudit::unavailable({{"unavailable", reason}, {"camera", path}});
+   if (PerformanceAudit::direct_requested()) FAIL("Requested camera unavailable: "<<reason);
+   SKIP("Camera unavailable: " << path << " (" << reason << ")");
+  }
   run({});
+ };
+ const auto desktop=[&](SourceRate rate) {
+  testsupport::ScopedEnvironmentVariable no_camera("MMLTK_LIVE_CAMERA_PATH"),no_usb("MMLTK_CAPTURE_TRANSPORT"),no_comparison("MMLTK_COMPARE_USB");
+  run(rate);
+ };
+ const auto* path=std::getenv("MMLTK_LIVE_CAMERA_PATH");
+ const auto* rate=std::getenv("MMLTK_WAYLAND_SCREEN_DMA_RATE");
+ const auto selected=rate?std::string_view(rate):std::string_view{};
+ REQUIRE((selected.empty() || selected=="60000/1001" || selected=="120/1" || selected=="240/1"));
+ const auto requested=selected=="240/1" ? SourceRate{240,1} : selected=="120/1" ? SourceRate{120,1} : SourceRate{60000,1001};
+ if (std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT")) {
+  // Paired wrapper calls each own exactly one result file and one source.
+  if (PerformanceAudit::direct_requested() || (path && *path && selected.empty())) camera();
+  else desktop(selected.empty()?SourceRate{}:requested);
+  return;
+ }
+ if (!selected.empty()) {
+  SECTION("selected DMA-BUF rate") {desktop(requested);}
  } else {
-  SECTION("shared-memory") { run({}); }
-  SECTION("dma-buf 60000/1001") { run({60000, 1001}); }
-  SECTION("dma-buf 120/1") { run({120, 1}); }
+  SECTION("shared-memory") {
+   testsupport::ScopedEnvironmentVariable shm("MMLTK_DESKTOP_TRANSPORT","PipeWire");
+   desktop({});
+  }
+  SECTION("dma-buf 60000/1001") {desktop({60000,1001});}
+  SECTION("dma-buf 120/1") {desktop({120,1});}
+  SECTION("dma-buf 240/1") {desktop({240,1});}
+  SECTION("dma-buf 240/1 matched crops") {
+   const auto* crops=GENERATE("1","3");
+   const bool strict=GENERATE(false,true);
+   CAPTURE(crops,strict);
+   if (strict) {
+    REQUIRE(cuInit(0)==CUDA_SUCCESS);
+    const auto memory=frameworks::gpu::inspect_dma_exporter(0);
+    if (memory.state!=frameworks::gpu::DmaState::CheckPending) SKIP("Strict desktop exporter unavailable: "<<memory.reason);
+   }
+   testsupport::ScopedEnvironmentVariable count("MMLTK_WAYLAND_SELECTION_CROPS",crops);
+   testsupport::ScopedEnvironmentVariable route("MMLTK_DESKTOP_TRANSPORT",strict?"DesktopVramDma":"PipeWire");
+   desktop({240,1});
+  }
+ }
+ SECTION("external HDMI") {
+  const auto* crops=GENERATE("1","3");
+  CAPTURE(crops);
+  testsupport::ScopedEnvironmentVariable count("MMLTK_WAYLAND_SELECTION_CROPS",crops);
+  camera();
  }
 }
 TEST_CASE("workspace_wayland_dpi", "[workspace_hardware][workspace_wayland_integration][dpi]") { workspace_wayland_dpi(); }

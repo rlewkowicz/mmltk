@@ -2,12 +2,18 @@
 // especially while TensorRT builds or captures a graph in the source context.
 #define CUDA_API_PER_THREAD_DEFAULT_STREAM
 #include "src/frameworks/gpu/image/image_buffer.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/frameworks/gpu/cuda/cuda_context_scope.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
+#include "src/frameworks/gpu/memory/virtual_device_allocation.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <limits>
 #include <mutex>
+#include <thread>
 #include <shared_mutex>
 #include <stdexcept>
 #include <string>
@@ -459,6 +465,423 @@ void ImageStream::RethrowAfterSettlement(std::exception_ptr submission) {
  if (!settled.completion_reached || settled.failure) ThrowExecutionFailure(settled, submission);
  std::rethrow_exception(submission);
 }
+namespace {
+std::uint64_t transfer_stamp() noexcept {
+ return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}
+ImageTransferTimer::~ImageTransferTimer() {
+ if (begin_) static_cast<void>(cudaEventDestroy(begin_));
+ if (end_) static_cast<void>(cudaEventDestroy(end_));
+}
+void ImageTransferTimer::Begin(ImageTransferProbe probe,ImagePixelTransfer kind,std::uint64_t read,std::uint64_t write,std::uintptr_t stream,
+ std::uint32_t reserved_root,std::uint32_t secondary_resident) noexcept {
+ if (!probe.record) return;
+ if (probe_.record) Complete(false);
+ probe_=probe;
+ sample_={probe.revision,transfer_stamp(),0,0,read,write,kind,reserved_root,secondary_resident};
+ const unsigned prior=unsigned(begin_!=nullptr)+unsigned(end_!=nullptr);
+ timed_=false;
+ started_=(begin_ || cudaEventCreate(&begin_)==cudaSuccess) && (end_ || cudaEventCreate(&end_)==cudaSuccess) &&
+  cudaEventRecord(begin_,reinterpret_cast<cudaStream_t>(stream))==cudaSuccess;
+ sample_.events_created=unsigned(begin_!=nullptr)+unsigned(end_!=nullptr)-prior;
+}
+void ImageTransferTimer::End(std::uintptr_t stream) noexcept {
+ if (probe_.record && started_) timed_=cudaEventRecord(end_,reinterpret_cast<cudaStream_t>(stream))==cudaSuccess;
+}
+void ImageTransferTimer::Complete(bool settled) noexcept {
+ if (!probe_.record) return;
+ if (settled) {
+  sample_.completed=transfer_stamp();
+  float ms{};
+  if (timed_ && cudaEventElapsedTime(&ms,begin_,end_)==cudaSuccess && ms>0)
+   sample_.gpu_ns=static_cast<std::uint64_t>(ms*1'000'000.0);
+ }
+ probe_.record(probe_,sample_);
+ probe_={};
+}
+struct ImagePixelHistory::State {
+ struct Storage final {
+  std::shared_ptr<VirtualDeviceAllocation> device=std::make_shared<VirtualDeviceAllocation>();
+  TerminalCudaRetirementOwner retirement{1};
+  TerminalCudaRetirementLease custody=ReserveTerminalCudaLease(retirement);
+  ~Storage() {
+   if (device && device->Release()!=CUDA_SUCCESS)
+    std::move(custody).Install(TerminalCudaCustody::Share(std::move(device)),cudaErrorUnknown);
+  }
+ };
+ struct Patch {
+  ImageRegion damage, coverage;
+  CUdeviceptr source{}, saved{};
+  std::size_t pitch{}, offset{};
+  [[nodiscard]] std::size_t row() const noexcept {return std::size_t(coverage.width)*3;}
+ };
+ explicit State(DeviceContext owner,std::size_t limit,std::size_t patches):context(std::move(owner)),budget(limit),patch_limit(patches){}
+ DeviceContext context;
+ const std::size_t budget,patch_limit;
+ std::size_t granularity{};
+ std::atomic_size_t secondary{};
+ std::atomic<std::weak_ptr<const ImagePreimage>> retained_root;
+ std::shared_ptr<Storage> storage;
+ std::shared_ptr<DmaImageRead> clean;
+ bool writing_clean{};
+ std::optional<ImageStream> stream;
+ TerminalCudaRetirementOwner retirement{1};
+ TerminalCudaRetirementLease custody=ReserveTerminalCudaLease(retirement);
+ std::shared_ptr<ImagePreimage> first;
+ std::weak_ptr<const ImagePreimage> borrowed;
+ std::array<Patch,64> patches{};
+ std::size_t count{},used{};
+ DmaTicket expected{};
+ DmaImageRead* active{};
+ Observe observe{};
+ ImageTransferProbe probe{};
+ ImageTransferTimer timer;
+ void Settle() {
+  try {stream->Synchronize();}
+  catch (...) {timer.Complete(false);throw;}
+  timer.Complete(true);
+ }
+ Snapshot status=Snapshot::Unavailable;
+ bool cancel=false;
+ bool terminal=false;
+ bool rolled_back=false;
+
+ void Transfer(const Patch& patch,bool restore,ImageRegion region) {
+  const auto y=region.y-patch.coverage.y;
+  const auto x=(region.x-patch.coverage.x)*3U;
+  const auto device=patch.source+y*patch.pitch+x;
+  const auto backup=patch.saved+y*patch.row()+x;
+  const auto bytes=std::size_t(region.width)*3;
+  const auto kind=restore?ImagePixelTransfer::Restore:ImagePixelTransfer::Snapshot;
+  if (probe.record) timer.Begin(probe,kind,bytes*region.height,bytes*region.height,stream->native_handle(),
+    clean ? clean->lease.grant().request.padded_bytes : 0,static_cast<std::uint32_t>(secondary.load()));
+  if (observe) observe(kind,bytes,region.height,stream->native_handle(),true);
+  const auto result=cudaMemcpy2DAsync(reinterpret_cast<void*>(restore ? device : backup),restore ? patch.pitch : patch.row(),
+   reinterpret_cast<const void*>(restore ? backup : device),restore ? patch.row() : patch.pitch,bytes,region.height,
+   cudaMemcpyDeviceToDevice,reinterpret_cast<cudaStream_t>(stream->native_handle()));
+  ensure_cuda_ok(result,restore?"restore image patch":"snapshot image patch");
+  if (probe.record) timer.End(stream->native_handle());
+  if (observe) observe(kind,bytes,region.height,stream->native_handle(),false);
+ }
+ void RestoreClean(ImageRegion region) {
+  for (std::size_t i=count;i>0;--i) {
+   const auto& patch=patches[i-1];
+   const auto old=patch.coverage;
+   const auto x=std::max(old.x,region.x), y=std::max(old.y,region.y);
+   const auto right=std::min(old.x+old.width,region.x+region.width);
+   const auto bottom=std::min(old.y+old.height,region.y+region.height);
+   if (x<right && y<bottom) Transfer(patch,true,{x,y,right-x,bottom-y});
+  }
+ }
+ static constexpr DmaCompletion completed{.original=true,.visible=true,.valid_payload=true};
+ void Poison() noexcept {
+  if (terminal) return;
+  terminal=true;
+  status=Snapshot::Failed;
+  if (active) {
+   active->lease.Quarantine();
+   active=nullptr;
+  }
+  if (clean && writing_clean) clean->lease.Quarantine();
+  if (storage) std::move(custody).Install(TerminalCudaCustody::Share(std::move(storage)),cudaErrorUnknown);
+ }
+ void Rollback(bool dirty) {
+  if (!active) return;
+  try {
+   if (stream) Settle();
+   if (dirty) {
+    Transfer(patches[count],true,patches[count].coverage);
+    Settle();
+   }
+   if (writing_clean) {
+    clean->lease.Complete({.original=true,.visible=true,.valid_payload=false});
+    clean.reset();
+    writing_clean=false;
+   }
+   if (!count) {first.reset();clean.reset();}
+   active->lease.RestoreEdit(completed);
+   active=nullptr;
+  } catch (...) { Poison(); throw; }
+ }
+ [[noreturn]] void Fail(bool dirty) {
+  auto cause=std::current_exception();
+  timer.Complete(false);
+  status=Snapshot::Failed;
+  const bool owned=active!=nullptr;
+  try { Rollback(dirty); }
+  catch (...) {throw ImageStreamExecutionFailure(combine_image_failures(cause,std::current_exception()));}
+  if (owned && !terminal && !is_image_execution_failure(cause) && !find_image_failure<CudaContextFailure>(cause)) {
+   rolled_back=true;
+   if (auto cuda=find_image_failure<CudaError>(cause)) {
+    try {std::rethrow_exception(cuda);} catch (const CudaError& error) {rolled_back=!error.shared_failure();}
+   }
+  }
+  std::rethrow_exception(cause);
+ }
+};
+bool ImagePixelHistory::rolled_back() const noexcept {return state_->rolled_back;}
+ImagePixelHistory::ImagePixelHistory(DeviceContext owner,std::size_t bytes,std::size_t patch_limit) {
+ if (!bytes || bytes>kDmaSlotBytes) throw std::invalid_argument("invalid image preimage budget");
+ state_=std::make_unique<State>(std::move(owner),bytes,patch_limit);
+}
+ImagePixelHistory::~ImagePixelHistory() noexcept {
+ if (state_->count && state_->first) state_->first->pool->Quarantine();
+ if (state_->active) {
+  try { state_->Rollback(false); }
+  catch (...) { state_->Poison(); }
+ }
+}
+bool ImagePixelHistory::Reset() noexcept {
+ auto& s=*state_;
+ if (s.terminal || s.active || s.count!=0 || !s.borrowed.expired() || s.first.use_count()>1) return false;
+ s.first.reset();
+ s.clean.reset();
+ s.count=s.used=0;
+ s.expected={};
+ s.status=Snapshot::Unavailable;
+ return true;
+}
+ImagePixelHistory::Snapshot ImagePixelHistory::status() const noexcept {return state_->status;}
+std::size_t ImagePixelHistory::reserved_bytes() const noexcept {
+ const auto retained=state_->retained_root.load().lock();
+ if (!retained) return 0;
+ const auto& d=retained->saved.descriptor;
+ return (d.pitch_bytes*d.height+4095U)&~std::size_t{4095U};
+}
+std::size_t ImagePixelHistory::patch_bytes() const noexcept {return state_->secondary.load();}
+std::size_t ImagePixelHistory::resident_bytes() const noexcept {return patch_bytes()+reserved_bytes();}
+std::shared_ptr<const ImagePreimage> ImagePixelHistory::Original() const noexcept {
+ return state_->count ? state_->first : nullptr;
+}
+bool ImagePixelHistory::Begin(DmaImageRead& image,ImageRegion damage,std::uintptr_t source_ready,Observe observer,ImageTransferProbe probe) {
+ auto& s=*state_;
+ s.rolled_back=false;
+ if (s.active || s.terminal || (!s.count && (!s.borrowed.expired() || s.first.use_count()>1))) return false;
+ s.status=Snapshot::Unavailable;
+ if (!image || !image.owner->current_context() || !s.context.SharesCudaContext(image.owner->context()) ||
+     s.count==s.patches.size() || !damage.valid()) return false;
+ const auto grant=image.lease.grant();
+ const auto& root=grant.request.view;
+ const auto bytes=grant.request.key.useful_bytes;
+ if ((s.count && grant.ticket!=s.expected) || root.shape.layout!=SourceLayout::Packed ||
+     (root.shape.channels!=SourceChannels::Bgr && root.shape.channels!=SourceChannels::Rgb) || root.shape.element!=SourceElement::U8 || !root.crop(damage,bytes)) return false;
+ auto area=damage;
+ if (s.count) {
+  const auto old=s.patches[s.count-1].damage;
+  const auto x=std::min(area.x,old.x),y=std::min(area.y,old.y);
+  area={x,y,std::max(area.x+area.width,old.x+old.width)-x,std::max(area.y+area.height,old.y+old.height)-y};
+ }
+ const auto crop=root.crop(area,bytes);
+ const auto length=std::size_t(area.width)*area.height*3;
+ const auto root_bytes=std::size_t(root.shape.width)*root.shape.height*3;
+ const auto padded=(root_bytes+4095U)&~std::size_t{4095U};
+ if (!crop || padded>s.budget) return false;
+ const auto remaining=s.budget-padded;
+ const auto capacity=std::min(remaining,s.patch_limit);
+ if (s.count && (s.used<padded || s.used-padded>capacity || length>capacity-(s.used-padded))) return false;
+ // The old root and all of its borrowers have retired before replacement.
+ if (!s.count && s.storage && s.storage->device->resident_bytes()>remaining) {
+  CheckCuda("retire incompatible patch allocation",s.storage->device->Release());
+  s.storage.reset();
+  s.secondary=0;
+ }
+ if (!image.lease.TryEdit()) return false;
+ s.active=&image;
+ s.cancel=false;
+ s.observe=observer;
+ s.probe=probe;
+ try {
+  if (!s.stream) s.stream.emplace(s.context);
+  if (s.count && s.secondary.load()<s.used-padded+length) {
+   // Existing secondary pixels cannot move during a patch chain.
+   if (s.used!=padded) {s.Rollback(false);return false;}
+   if (!s.granularity) {
+    CUmemAllocationProp properties{};
+    properties.type=CU_MEM_ALLOCATION_TYPE_PINNED;
+    properties.location={CU_MEM_LOCATION_TYPE_DEVICE,s.context.device()};
+    ensure_cuda_driver_ok(cuMemGetAllocationGranularity(&s.granularity,&properties,CU_MEM_ALLOC_GRANULARITY_MINIMUM),"query patch allocation granularity");
+   }
+   const auto available=s.granularity ? remaining/s.granularity*s.granularity : 0;
+   if (available<length) {s.Rollback(false);return false;}
+   if (s.storage) {
+    ensure_cuda_driver_ok(s.storage->device->Release(),"resize patch allocation");
+    s.storage.reset();
+    s.secondary=0;
+   }
+   auto storage=std::make_shared<State::Storage>();
+   const auto allocation=storage->device->Allocate(s.context.device(),std::min(available,capacity));
+   if (allocation==CUDA_ERROR_OUT_OF_MEMORY) {s.Rollback(false);return false;}
+   ensure_cuda_driver_ok(allocation,"reserve bounded image preimages");
+   const auto resident=storage->device->resident_bytes();
+   if (resident>remaining || resident<length) {s.Rollback(false);return false;}
+   s.storage=std::move(storage);
+   s.secondary=resident;
+  }
+  auto& patch=s.patches[s.count];
+  if (!s.count) {
+   s.first.reset();
+   const auto row=root.shape.width*3U;
+   const auto packed=row*root.shape.height;
+   auto request=grant.request;
+   request.producer=DmaProducer::Cuda;
+   request.producer_epoch=0;
+   request.cache=false;
+   request.view={root.shape,0,packed};
+   request.view.shape.row_bytes=row;
+   request.key.useful_bytes=packed;
+   request.alignment=4096;
+   request.padded_bytes=(packed+4095U)&~4095U;
+   {
+    s.clean.reset();
+    auto lease=image.owner->Reserve(request);
+    if (!lease) {s.Rollback(false); return false;}
+    s.clean=DmaImageRead::Retain<DmaImageRead>(image.owner,std::move(lease),0);
+   }
+   const auto backup=s.clean->lease.TrySubmitDeferred();
+   if (!backup) {
+    s.clean.reset();
+    s.Rollback(false);
+    return false;
+   }
+   s.writing_clean=true;
+   s.clean->address=backup->address;
+   const ImageRegion full{0,0,root.shape.width,root.shape.height};
+   patch={damage,full,image.address+root.offset,backup->address,root.shape.row_bytes,0};
+   const auto format=root.shape.channels==SourceChannels::Rgb ? ImageFormat::Rgb8 : ImageFormat::Bgr8;
+   s.first.reset(new ImagePreimage{s.clean,image.owner,grant,root,
+    {patch.saved,{ImagePlaneKind::Clean,format,full.width,full.height,row,0,packed},
+     {next_image_allocation_identity(),full.width,full.height,0}}});
+   s.retained_root.store(s.first);
+  } else patch={damage,area,image.address+crop->offset,s.storage->device->data()+s.used-padded,root.shape.row_bytes,s.used};
+  const auto access=image.lease.TrySubmitDeferred();
+  if (!access) {s.Rollback(false); return false;}
+  if (access->address!=image.address) throw std::invalid_argument("image edit does not match the exact source address");
+  if (source_ready) s.stream->AwaitEvent(source_ready);
+  s.Transfer(patch,false,patch.coverage);
+  s.status=Snapshot::Pending;
+  return true;
+ } catch (...) { s.Fail(false); }
+}
+bool ImagePixelHistory::Finish(DmaImageRead& image,const Draw& draw,std::stop_token cancel) {
+ auto& s=*state_;
+ if (s.active!=&image || s.status!=Snapshot::Pending) throw std::logic_error("image edit has no pending snapshot");
+ auto& patch=s.patches[s.count];
+ bool dirty=false;
+ try {
+  // A failed backup can never be followed by a destructive submission.
+  s.Settle();
+  if (s.writing_clean) {
+   s.clean->lease=s.clean->lease.PublishAndRead({.original=true,.visible=true,.valid_payload=true,.provenance=s.first->original.ticket});
+   s.writing_clean=false;
+  }
+  if (s.cancel || cancel.stop_requested()) {
+   s.Rollback(false);
+   s.status=s.count?Snapshot::Ready:Snapshot::Unavailable;
+   return false;
+  }
+  if (!draw) throw std::invalid_argument("missing image edit operation");
+  dirty=true;
+  s.RestoreClean(patch.coverage);
+  const auto draw_area=s.count ? patch.coverage : patch.damage;
+  const auto address=patch.source+(draw_area.y-patch.coverage.y)*patch.pitch+(draw_area.x-patch.coverage.x)*3U;
+  const ImagePlaneView target{address,{ImagePlaneKind::Clean,s.first->saved.descriptor.format,draw_area.width,draw_area.height,patch.pitch},
+   {image.lease.grant().ticket.generation,draw_area.width,draw_area.height,image.lease.grant().ticket.epoch}};
+  if (s.probe.record) {
+   const auto pixels=std::uint64_t{draw_area.width}*draw_area.height;
+   s.timer.Begin(s.probe,ImagePixelTransfer::InPlace,7*pixels,3*pixels,s.stream->native_handle(),
+    s.clean->lease.grant().request.padded_bytes,static_cast<std::uint32_t>(s.secondary.load()));
+  }
+  if (s.observe) s.observe(ImagePixelTransfer::InPlace,draw_area.width*3UL,draw_area.height,s.stream->native_handle(),true);
+  draw(target,s.stream->native_handle());
+  if (s.observe) s.observe(ImagePixelTransfer::InPlace,draw_area.width*3UL,draw_area.height,s.stream->native_handle(),false);
+  if (s.probe.record) s.timer.End(s.stream->native_handle());
+  s.Settle();
+  if (cancel.stop_requested()) {
+   s.Rollback(true);
+   s.status=s.count?Snapshot::Ready:Snapshot::Unavailable;
+   return false;
+  }
+  image.lease=image.lease.PublishAndRead({.original=true,.visible=true,.valid_payload=true,.presentation_only=true,.provenance=s.first->original.ticket,.clean=s.clean->lease.grant().ticket});
+  s.expected=image.lease.grant().ticket;
+  s.used+=s.count ? draw_area.width*3UL*draw_area.height : s.clean->lease.grant().request.padded_bytes;
+  ++s.count;
+  s.active=nullptr;
+  s.status=Snapshot::Ready;
+  return true;
+ } catch (...) { s.Fail(dirty); }
+}
+bool ImagePixelHistory::Undo(DmaImageRead& image) {
+ auto& s=*state_;
+ if (s.active) {
+  if (s.active!=&image || s.status!=Snapshot::Pending) return false;
+  s.cancel=true;
+  return true;
+ }
+ if (!s.count || !image || !image.owner->current_context() || image.lease.grant().ticket!=s.expected ||
+    s.terminal || !image.lease.TryEdit()) return false;
+ s.active=&image;
+ try {
+  const auto& patch=s.patches[s.count-1];
+  // Restoration has no asynchronous handoff. The retained owner settles
+  // this stream before returning the ticket even when callbacks are full.
+  const auto access=image.lease.Submit();
+  if (access.address!=image.address) throw std::invalid_argument("undo source address changed");
+  s.Transfer(patch,true,patch.coverage);
+  s.Settle();
+  image.lease=image.lease.PublishAndRead({.original=true,.visible=true,.valid_payload=true,.presentation_only=s.count>1,.provenance=s.first->original.ticket,.clean=s.count>1 ? s.clean->lease.grant().ticket : DmaTicket{}});
+  s.expected=image.lease.grant().ticket;
+  s.used=patch.offset;
+  --s.count;
+  if (!s.count) {s.borrowed=s.first;s.first.reset();s.clean.reset();}
+  s.active=nullptr;
+  s.status=s.count?Snapshot::Ready:Snapshot::Unavailable;
+  return true;
+ } catch (...) { s.Poison(); throw; }
+}
+DeviceDmaPool* ImageSourceBinding::pool() const noexcept {
+ return read ? read->owner : preimage ? preimage->pool : nullptr;
+}
+std::uint32_t ImageSourceBinding::extent_bytes() const noexcept {
+ return read ? read->lease.grant().request.key.useful_bytes : preimage ? preimage->original.request.key.useful_bytes : 0;
+}
+ImagePlaneView ImageSourceBinding::clean() const noexcept {
+ if (preimage) {
+  const auto& old=preimage->crop;
+  if (!view.fits(extent_bytes())) return {};
+  if (read || !convert || !preimage->storage || !pool() || !preimage->saved.valid() ||
+      view.shape.origin_x<old.shape.origin_x || view.shape.origin_y<old.shape.origin_y) return {};
+  const ImageRegion relative{view.shape.origin_x-old.shape.origin_x,view.shape.origin_y-old.shape.origin_y,view.shape.width,view.shape.height};
+  if (old.crop(relative,extent_bytes())!=view) return {};
+  auto result=preimage->saved;
+  const auto delta=relative.y*result.descriptor.pitch_bytes+relative.x*3U;
+  result.data+=delta;
+  if (result.descriptor.available_bytes) result.descriptor.available_bytes-=delta;
+  result.descriptor.requested_order=requested_order;
+  result.descriptor.width=relative.width;
+  result.descriptor.height=relative.height;
+  return result;
+ }
+ if (!read || !*read || !convert) return {};
+ const auto& grant=read->lease.grant();
+ const auto& root=grant.request.view;
+ const auto& shape=view.shape;
+ if (shape.origin_x<root.shape.origin_x || shape.origin_y<root.shape.origin_y || shape.element!=SourceElement::U8 ||
+    (shape.layout!=SourceLayout::Packed && shape.layout!=SourceLayout::Planar)) return {};
+ const auto expected=root.crop({shape.origin_x-root.shape.origin_x,shape.origin_y-root.shape.origin_y,shape.width,shape.height},grant.request.key.useful_bytes);
+ if (!expected || *expected!=view) return {};
+ const auto format=shape.layout==SourceLayout::Packed ? (shape.channels==SourceChannels::Bgr ? ImageFormat::Bgr8 : ImageFormat::Rgb8) :
+  (shape.channels==SourceChannels::Bgr ? ImageFormat::PlanarBgr : ImageFormat::PlanarRgb);
+ return {read->address+view.offset,{ImagePlaneKind::Clean,format,shape.width,shape.height,shape.row_bytes,shape.plane_bytes,view.bytes,requested_order},
+  {grant.ticket.generation,shape.width,shape.height,grant.ticket.epoch}};
+}
+bool ImageSourceBinding::valid() const noexcept {
+ const auto pixels=clean();
+ if (!pixels.valid()) return false;
+ if (!layer) return !semantic.data;
+ return semantic.valid() && semantic.data!=pixels.data && semantic.descriptor.kind==ImagePlaneKind::Semantic &&
+  semantic.descriptor.width==pixels.descriptor.width && semantic.descriptor.height==pixels.descriptor.height;
+}
 struct ImageBuffer::State final {
  explicit State(DeviceContext selected) : context(std::move(selected)) {
   completion = context.state_->backend->CreateEvent(context.state_->owned.handle);
@@ -466,7 +889,7 @@ struct ImageBuffer::State final {
  }
  ~State() {
   std::unique_lock lock(access);
-  if (plane.data != 0U && !external_storage) context.state_->backend->FreePlane(context.state_->owned.handle, plane.data);
+  if (plane.data != 0U && !external_storage && !source.typed()) context.state_->backend->FreePlane(context.state_->owned.handle, plane.data);
   if (reusable_plane.data != 0U) context.state_->backend->FreePlane(context.state_->owned.handle, reusable_plane.data);
   staging_owner.reset();
   context.state_->backend->DestroyEvent(context.state_->owned.handle, completion);
@@ -478,8 +901,31 @@ struct ImageBuffer::State final {
   revision = 0U;
   return next;
  }
+ void Bind(ImagePlaneView image,ImageSourceBinding read={},std::shared_ptr<void> layer={}) {
+  if (unavailable.load(std::memory_order_acquire) || !image.valid() || (!read.typed() && !layer)) throw std::runtime_error("invalid external image plane");
+  if (plane.data && !source.typed() && !external_storage) context.state_->backend->FreePlane(context.state_->owned.handle,plane.data);
+  source=std::move(read);
+  external_storage=std::move(layer);
+  borrowed=true;
+  image.allocation.owner=allocation_owner;
+  plane=image;
+  capacity_width=image.descriptor.width;
+  capacity_height=image.descriptor.height;
+  external_bytes=external_storage ? image.descriptor.pitch_bytes*capacity_height : 0;
+ }
+ void ReleaseBorrowed() noexcept {
+  if (borrowed) {
+   plane={};
+   source={};
+   external_storage.reset();
+   borrowed=false;
+   external_bytes=capacity_width=capacity_height=0;
+  }
+ }
  void EnsurePlane(const ImagePlaneKind kind, const std::uint32_t width, const std::uint32_t height) {
   if (unavailable.load(std::memory_order_acquire)) throw std::runtime_error("image storage is quarantined");
+  ReleaseBorrowed();
+  source={};
   if (plane.data != 0U && capacity_width >= width && capacity_height >= height && plane.descriptor.kind == kind) {
    plane.descriptor.width = width;
    plane.descriptor.height = height;
@@ -516,6 +962,8 @@ struct ImageBuffer::State final {
  std::atomic_bool unavailable{false};
  ImagePlaneView plane{};
  ImagePlaneView reusable_plane{};
+ ImageSourceBinding source{};
+ bool borrowed{};
  std::shared_ptr<void> external_storage;
  std::shared_ptr<void> unsettled_external_storage;
  std::size_t external_bytes = 0U;
@@ -571,7 +1019,15 @@ DeviceContext BorrowedImageReadView::context() const {
 }
 std::uint64_t BorrowedImageReadView::revision() const noexcept { return valid() ? lease_->revision : 0U; }
 ImagePlaneView BorrowedImageReadView::plane() const noexcept { return valid() ? lease_->state->plane : ImagePlaneView{}; }
+const ImageSourceBinding* BorrowedImageReadView::source() const noexcept {
+ return valid() && lease_->state->source.typed() ? &lease_->state->source : nullptr;
+}
+const ImageSourceBinding& BorrowedImageReadView::binding() const {
+ if (!valid()) throw std::invalid_argument("image binding expired");
+ return lease_->state->source;
+}
 void BorrowedImageReadView::Quarantine() noexcept {
+ if (auto* binding=source()) binding->pool()->Quarantine();
  if (!lease_) return;
  lease_->state->unavailable.store(true, std::memory_order_release);
  if (lease_->lock.owns_lock()) lease_->lock.unlock();
@@ -623,7 +1079,14 @@ ImageCopyPath ImageBuffer::CopyFrom(ImageStream& stream, BorrowedImageReadView s
   const int source_device = source.device();
   ImageCopyPath path = ImageCopyPath::SameDevice;
   const bool same_device = receiver_device == source_device;
-  if (same_device || backend.CanAccessPeer(receiver_device, source_device)) {
+  if (const auto* binding=source.source()) {
+   if (!same_device || !binding->valid() || !binding->pool()->current_context())
+    throw std::runtime_error("typed image consumer requires the admitted local context");
+   backend.WaitEvent(state_->context.state_->owned.handle,stream.stream_,source.lease_->completion);
+   reads_submitted=true;
+   binding->convert(source_plane,state_->plane,stream.stream_);
+   path=ImageCopyPath::Conversion;
+  } else if (same_device || backend.CanAccessPeer(receiver_device, source_device)) {
    backend.WaitEvent(state_->context.state_->owned.handle, stream.stream_, source.lease_->completion);
    reads_submitted = true;
    if (same_device) {
@@ -727,6 +1190,105 @@ void ImageProductRetirement::Notify() const noexcept {
  }
 }
 struct ImageProductBuffer::State final {
+ // One reusable execution owner per editing product slot. It retains its
+ // context until shutdown AND the last independent physical read.
+ struct EditCompletion {
+  enum class Phase {Idle, Draw, Display, Restore, Closed};
+  DeviceContext context;
+  std::shared_ptr<ImageProductRetirement> retirement;
+  std::shared_ptr<const std::function<void()>> wake;
+  std::shared_ptr<DmaImageRead> reader;
+  std::shared_ptr<State> owner;
+  ImagePixelHistory history;
+  ImagePlaneView semantic;
+  decltype(ImageSourceBinding::compose) compose{};
+  std::stop_source cancel;
+  std::atomic<Phase> phase{Phase::Idle};
+  std::atomic_bool closing{};
+  TerminalCudaRetirementOwner terminal{1};
+  TerminalCudaRetirementLease unsafe=ReserveTerminalCudaLease(terminal);
+  std::exception_ptr failure;
+  bool committed{};
+  explicit EditCompletion(DeviceContext selected,std::shared_ptr<ImageProductRetirement> products)
+   :context(std::move(selected)),retirement(std::move(products)),history(context,kDmaSlotBytes) {}
+  void Signal(Phase next) noexcept {
+   phase.store(next,std::memory_order_release);
+   phase.notify_all();
+  }
+  void Wake() noexcept {
+   try { if (wake) (*wake)(); } catch (...) {}
+  }
+  void Close() noexcept {
+   closing.store(true);
+   auto idle=Phase::Idle;
+   if (phase.compare_exchange_strong(idle,Phase::Closed)) phase.notify_all();
+  }
+  void Run() noexcept {
+   for (;;) {
+    const auto current=phase.load(std::memory_order_acquire);
+    if (current==Phase::Closed) return;
+    if (current==Phase::Idle || current==Phase::Display) {
+     phase.wait(current,std::memory_order_acquire);
+     continue;
+    }
+    if (current==Phase::Draw) {
+     try {
+      context.Bind();
+      committed=history.Finish(*reader,[this](ImagePlaneView target,std::uintptr_t stream) {
+       compose(target,semantic,target,stream);
+      },cancel.get_token());
+     } catch (...) {
+      failure=std::current_exception();
+      if (history.status()==ImagePixelHistory::Snapshot::Pending) {
+       reader->lease.Quarantine();
+       // Retain the pending source together with the stream if context binding failed.
+       std::move(unsafe).Install(TerminalCudaCustody::Share(std::shared_ptr{owner}),cudaErrorUnknown);
+      }
+     }
+     Signal(Phase::Display);
+     Wake();
+     owner.reset();
+     continue;
+    }
+    ImageStreamSettlement result{.completion_reached=true};
+    try {
+     if (committed) {
+      context.Bind();
+      auto& pool=*reader->owner;
+      for (;;) {
+       const auto observed=pool.progress();
+       if (history.Undo(*reader)) break;
+       if (!pool.available() || !pool.WaitProgress(observed)) throw std::runtime_error("image restoration lost physical source custody");
+      }
+     }
+    } catch (...) {
+     result={.completion_reached=false,.failure=std::current_exception()};
+     reader->lease.Quarantine();
+    }
+    if (failure && history.status()==ImagePixelHistory::Snapshot::Pending) {
+     result={.completion_reached=false,.failure=failure};
+    } else reader.reset();
+    if (retirement) retirement->Released(result);
+    if (!result.completion_reached) {
+     failure=result.failure;
+     Signal(Phase::Closed);
+     Wake();
+     return;
+    }
+    Wake();
+    Signal(Phase::Idle);
+    if (closing.load()) Close();
+   }
+  }
+ };
+ struct DisplayEdit {
+  std::shared_ptr<EditCompletion> completion;
+  bool started{};
+  explicit DisplayEdit(std::shared_ptr<EditCompletion> value):completion(std::move(value)) {}
+  ~DisplayEdit() noexcept {
+   if (started) completion->Signal(EditCompletion::Phase::Restore);
+  }
+ };
  State(DeviceContext selected, const ImageProductLayout selected_layout, std::shared_ptr<ImageProductRetirement> retirement)
      : context_(std::move(selected)), layout_(selected_layout), plane_count_(selected_layout == ImageProductLayout::CleanAndSemantic ? 2U : 1U), retirement_(std::move(retirement)) {
   planes_[0U] = std::make_unique<ImageBuffer>(context_);
@@ -751,6 +1313,11 @@ struct ImageProductBuffer::State final {
    settled.failure = combine_image_failures(settled.failure, result.failure);
    workspace->Detach(owner);
   }
+  for (auto& workspace:workspaces)
+   if (workspace && display_.read) workspace->RetireSample({owner,generation_});
+  if (edit_) edit_->Close();
+  pending_edit_.reset();
+  display_={};
   for (auto& plane : planes_) plane.reset();
   context_.state_->backend->DestroyEvent(context_.state_->owned.handle, completion_);
   for (auto& workspace : workspaces) workspace.reset();
@@ -831,6 +1398,13 @@ struct ImageProductBuffer::State final {
    if (workspace_reserved_ != workspace_) workspace_reserved_->InvalidateWrite();
   }
   generation_ = 0U;
+  edit_refusal_={};
+  // Detached workspaces and their physical aliases share DisplayEdit.
+  // The last return restores the exact source, even after slot reuse.
+  private_read_.reset();
+  discard_requested_.store(false);
+  display_={};
+  retire_edit_.store(false,std::memory_order_release);
   return generation_sequence_ + 1U;
  }
  void AwaitReceiverReads() const noexcept {
@@ -867,6 +1441,15 @@ struct ImageProductBuffer::State final {
  std::shared_ptr<ImageWorkspace> raw_workspace_;
  ImageWorkspaceFinalize finalize_;
  ImageWorkspaceDamage damage_;
+ std::atomic_bool edit_pending_{};
+ std::shared_ptr<DmaImageRead> private_read_;
+ ImageSourceBinding display_;
+ std::shared_ptr<EditCompletion> edit_;
+ std::shared_ptr<DisplayEdit> pending_edit_;
+ bool cancelling_edit_{},candidate_edit_{};
+ std::exception_ptr edit_refusal_;
+ std::atomic_bool discard_requested_{};
+ std::atomic_bool retire_edit_{};
  ImageProductLayout layout_;
  std::array<std::unique_ptr<ImageBuffer>, 2U> planes_{};
  std::size_t plane_count_;
@@ -992,13 +1575,23 @@ void ImageProductBuffer::Publish(ImageStream& stream, const std::uint32_t width,
  }
  PublishAs(stream, width, height, next_generation, false, std::move(submit));
 }
-void ImageProductBuffer::PublishAs(ImageStream& stream, const std::uint32_t width, const std::uint32_t height, const std::uint64_t revision, const bool initialize, ProductSubmit submit) {
+void ImageProductBuffer::MarkTransparent(std::uint64_t generation) {
+ std::unique_lock transaction(state_->transaction_);
+ if (!generation || state_->generation_!=generation) throw std::logic_error("transparency proof requires the selected submission");
+ auto& plane=*state_->planes_[0U]->state_;
+ std::unique_lock access(plane.access);
+ plane.source.transparent=true;
+}
+void ImageProductBuffer::PublishAs(ImageStream& stream, const std::uint32_t width, const std::uint32_t height, const std::uint64_t revision, const bool initialize, ProductSubmit submit,ImageSourceBinding source) {
  if (width == 0U || height == 0U || !submit) throw std::invalid_argument("image product submit is empty");
  if (revision == 0U) throw std::invalid_argument("image product revision is invalid");
  if (stream.context_.state_ != state_->context_.state_) throw std::invalid_argument("image stream does not belong to the product context");
  std::unique_lock transaction(state_->transaction_);
  static_cast<void>(state_->BeginWrite(stream));
  const auto plane_locks = state_->LockPlanes();
+ if (source.typed() && (initialize || state_->plane_count_!=2U || !source.valid() || !source.pool()->current_context() ||
+     source.view.shape.width!=width || source.view.shape.height!=height))
+  throw std::invalid_argument("typed clean plane does not match the retained product");
  if (state_->workspace_ && state_->workspace_->admitted() && state_->plane_count_ == 1U && state_->workspace_->layout().device == state_->context_.device() &&
      width <= state_->workspace_->layout().width && height <= state_->workspace_->layout().height) {
   auto& raw = *state_->planes_[0U]->state_;
@@ -1007,13 +1600,16 @@ void ImageProductBuffer::PublishAs(ImageStream& stream, const std::uint32_t widt
    // A late alias cutover preserves the old authoritative plane before
    // releasing it. Already borrowed raw pointers cannot reach this lock.
    if (raw.plane.valid() && !initialize && raw.plane.descriptor.width == width && raw.plane.descriptor.height == height) {
-    state_->context_.state_->backend->CopySameDevice(state_->context_.state_->owned.handle, stream.native_handle(), destination, state_->context_.state_->owned.handle, raw.plane);
+    if (raw.source.typed()) raw.source.convert(raw.plane,destination,stream.native_handle());
+    else state_->context_.state_->backend->CopySameDevice(state_->context_.state_->owned.handle, stream.native_handle(), destination, state_->context_.state_->owned.handle, raw.plane);
     stream.Synchronize();
    }
-   if (raw.plane.data != 0U && !raw.external_storage) {
+   if (raw.plane.data != 0U && !raw.external_storage && !raw.borrowed) {
     if (raw.reusable_plane.data != 0U) state_->context_.state_->backend->FreePlane(state_->context_.state_->owned.handle, raw.reusable_plane.data);
     raw.reusable_plane = raw.plane;
    }
+   raw.source={};
+   raw.borrowed=false;
    raw.external_storage = state_->workspace_;
    state_->ReplaceWorkspace(state_->raw_workspace_, state_->workspace_);
    raw.external_bytes = state_->workspace_->allocation_bytes();
@@ -1023,10 +1619,30 @@ void ImageProductBuffer::PublishAs(ImageStream& stream, const std::uint32_t widt
    raw.capacity_height = state_->workspace_->layout().height;
   }
  }
- state_->planes_[0U]->state_->EnsurePlane(ImagePlaneKind::Clean, width, height);
+ auto& raw_plane=*state_->planes_[0U]->state_;
+ if (source.typed()) {
+  // Each product owns a physical read independent of every DeviceFrameLease
+  // alias. Only the primary reader created here is eligible for promotion.
+  if (source.read) {
+   auto* pool=source.read->owner;
+   auto lease=pool->Acquire(source.read->lease.grant().ticket);
+   if (!lease) throw std::runtime_error("retained source ticket expired");
+   state_->private_read_=DmaImageRead::Retain<DmaImageRead>(pool,std::move(lease),source.read->address);
+   source.read=state_->private_read_;
+  }
+  if (source.probe.record) source.probe.revision=revision;
+  const auto clean=source.clean();
+  raw_plane.Bind(clean,std::move(source));
+ } else {
+  raw_plane.EnsurePlane(ImagePlaneKind::Clean,width,height);
+  raw_plane.source=std::move(source);
+ }
  ImagePlaneView semantic;
  if (state_->plane_count_ == 2U) {
-  state_->planes_[1U]->state_->EnsurePlane(ImagePlaneKind::Semantic, width, height);
+  if (raw_plane.source.layer) {
+   state_->planes_[1U]->state_->Bind(raw_plane.source.semantic,{},std::move(raw_plane.source.layer));
+   raw_plane.source.semantic={};
+  } else state_->planes_[1U]->state_->EnsurePlane(ImagePlaneKind::Semantic, width, height);
   semantic = state_->planes_[1U]->state_->plane;
  }
  if (initialize) {
@@ -1064,6 +1680,8 @@ std::array<ImageCopyPath, 2U> ImageProductBuffer::CopyFromAs(ImageStream& stream
  const auto& source_product = *source.lease_->product;
  const int receiver_device = state_->context_.device();
  const int source_device = source_product.context_.device();
+ if (source.planes_[0].source() && receiver_device!=source_device)
+  throw std::runtime_error("typed cross-device image publication unavailable");
  const bool staged = receiver_device != source_device && !backend.CanAccessPeer(receiver_device, source_device);
  if (staged)
   backend.SynchronizeEvent(source_product.context_.state_->owned.handle, source_product.completion_);
@@ -1085,7 +1703,28 @@ std::array<ImageCopyPath, 2U> ImageProductBuffer::CopyFromAs(ImageStream& stream
   for (std::size_t index = preserve_clean ? 1U : 0U; index < copied_planes; ++index) {
    auto& receiver = *state_->planes_[index]->state_;
    const ImagePlaneView source_plane = source.planes_[index].plane();
+   // Clean-only inputs consume the original pitch and exact frame lease.
+   // Semantic storage is independent even when the receiver has two planes.
+   const auto* binding=source.planes_[index].source();
+   if (binding && index==0 && !revision && !display_coverage) {
+    if (!binding->valid() || !binding->pool()->current_context())
+     throw std::runtime_error("typed clean input cannot access the selected context");
+    auto retained=*binding;
+    retained.release_observer.reset();
+    retained.probe={};
+    receiver.Bind(source_plane,std::move(retained));
+    paths[index]=ImageCopyPath::Retained;
+    continue;
+   }
    receiver.EnsurePlane(source_plane.descriptor.kind, source_plane.descriptor.width, source_plane.descriptor.height);
+   if (binding) {
+    if (!binding->valid() || !binding->pool()->current_context())
+     throw std::runtime_error("typed conversion cannot access the selected context");
+    reads_submitted=true;
+    binding->convert(source_plane,receiver.plane,stream.native_handle());
+    paths[index]=ImageCopyPath::Conversion;
+    continue;
+   }
    // Keep original coordinates/pitches in storage and finalizer views.
    // Only the backend transfer descriptors are cropped.
    const auto visit = [&](const auto& copy) {
@@ -1168,6 +1807,7 @@ BorrowedImageProductReadView ImageProductBuffer::CopyDisplayFrom(ImageStream& st
 }
 BorrowedImageProductReadView ImageProductBuffer::Borrow() const {
  BorrowedImageProductReadView result{std::make_shared<BorrowedImageProductReadView::Lease>(state_)};
+ if (state_->pending_edit_) return {};
  result.count_ = state_->plane_count_;
  for (std::size_t index = 0U; index != state_->plane_count_; ++index)
   result.planes_[index] = BorrowedImageReadView{std::make_unique<BorrowedImageReadView::Lease>(
@@ -1192,6 +1832,7 @@ bool ImageProductBuffer::DetachWorkspace(ImageStream& stream, const std::shared_
  std::unique_lock transaction(state_->transaction_, std::try_to_lock);
  if (!transaction.owns_lock()) return false;
  if (state_->workspace_ != workspace && state_->raw_workspace_ != workspace) return true;
+ if (state_->pending_edit_) {state_->cancelling_edit_=true; state_->edit_->cancel.request_stop(); return false;}
  if (state_->receiver_reads_.load(std::memory_order_acquire) != 0U || state_->workspace_reserved_) return false;
  if (workspace->FinalizationPending()) return false;
  state_->DetachDisplay(stream, workspace);
@@ -1201,7 +1842,7 @@ bool ImageProductBuffer::ConfigureWorkspace(std::shared_ptr<ImageWorkspace> work
  if (!workspace || !workspace->admitted() || !finalize) throw std::invalid_argument("workspace configuration is incomplete");
  std::unique_lock transaction(state_->transaction_, std::try_to_lock);
  if (!transaction.owns_lock() || state_->receiver_reads_.load(std::memory_order_acquire) != 0U) return false;
- if (state_->workspace_ && state_->workspace_->FinalizationPending()) return false;
+ if (state_->pending_edit_ || (state_->workspace_ && state_->workspace_->FinalizationPending())) return false;
  const bool reserved_replacement = workspace != state_->workspace_ && state_->workspace_reserved_;
  if (reserved_replacement) {
   if (!workspace->ReserveWrite()) return false;
@@ -1222,23 +1863,151 @@ bool ImageProductBuffer::ConfigureWorkspace(std::shared_ptr<ImageWorkspace> work
  state_->workspace_->CheckOwner();
  return true;
 }
-void ImageProductBuffer::FinalizeWorkspace(ImageWorkspaceCoverage coverage) {
+std::exception_ptr ImageProductBuffer::EditRefusal() const noexcept {return state_->edit_refusal_;}
+void ImageProductBuffer::FinalizeWorkspace(ImageWorkspaceCoverage coverage,bool candidate) {
  CompleteWorkspace();
  {
   std::shared_lock transaction(state_->transaction_);
+  if (state_->pending_edit_) return;
   state_->damage_.Record({state_->planes_[0U]->state_->allocation_owner, state_->generation_}, coverage);
   if (!state_->workspace_ || state_->workspace_->Contains({state_->planes_[0U]->state_->allocation_owner, state_->generation_})) return;
+ }
+ if (coverage.full_image) {
+  // The transaction excludes new borrows. Binding aliases count against
+  // private_read_, while independent leases are excluded by TryEdit.
+  std::unique_lock transaction(state_->transaction_,std::try_to_lock);
+  if (transaction.owns_lock() && !state_->edit_refusal_ && state_->workspace_ && state_->workspace_->admitted() &&
+      state_->workspace_->layout().direct_sampling && state_->private_read_ &&
+      state_->private_read_.use_count()==2 &&
+      !state_->receiver_reads_.load(std::memory_order_acquire)) {
+   const auto locks=state_->LockPlanes();
+   auto& raw=*state_->planes_[0]->state_;
+   auto& binding=raw.source;
+   const auto& layout=state_->workspace_->layout();
+   if (binding.read==state_->private_read_ && !binding.transparent && binding.compose && binding.sampleable() &&
+       binding.pool()->backing().uuid==layout.device_uuid && binding.view.shape.width<=layout.width && binding.view.shape.height<=layout.height) {
+    state_->context_.Bind();
+    const auto& shape=binding.view.shape;
+    const auto& root=binding.read->lease.grant().request.view.shape;
+    const ImageRegion crop{shape.origin_x-root.origin_x,shape.origin_y-root.origin_y,shape.width,shape.height};
+    if (!state_->edit_) {
+     auto worker=std::make_shared<State::EditCompletion>(state_->context_,state_->retirement_);
+     std::thread([worker]{worker->Run();}).detach();
+     state_->edit_=std::move(worker);
+    }
+    auto& work=*state_->edit_;
+    if (work.phase.load()==State::EditCompletion::Phase::Idle && work.history.Reset()) {
+     auto operation=DmaImageRead::Retain<State::DisplayEdit>(state_->edit_);
+     work.cancel=std::stop_source{};
+     work.committed=false;
+     work.failure={};
+     bool started=false;
+     try {
+      started=work.history.Begin(*state_->private_read_,crop,state_->completion_,binding.observe_transfer,binding.probe);
+     } catch (...) {
+      if (!work.history.rolled_back()) throw;
+      state_->edit_refusal_=std::current_exception();
+      if (candidate) return;
+     }
+     if (started) {
+      state_->candidate_edit_=candidate;
+      work.reader=state_->private_read_;
+      work.semantic=state_->planes_[1]->state_->plane;
+      work.compose=binding.compose;
+      work.wake=state_->availability_sink_;
+      work.owner=state_;
+      if (work.retirement) work.retirement->Acquire();
+      operation->started=true;
+      state_->pending_edit_=std::move(operation);
+      state_->edit_pending_.store(true,std::memory_order_release);
+      state_->cancelling_edit_=false;
+      work.Signal(State::EditCompletion::Phase::Draw);
+      return;
+     }
+    }
+   }
+  }
  }
  auto source = Borrow();
  if (!source.valid() || !state_->workspace_ || state_->workspace_->Contains({source.plane(0U).plane().allocation.owner, source.plane(0U).revision()})) return;
  const auto extent = source.plane(0U).plane().descriptor;
  if (extent.width > state_->workspace_->layout().width || extent.height > state_->workspace_->layout().height) return;
  coverage = state_->damage_.Since(state_->workspace_->Content(), {source.plane(0U).plane().allocation.owner, source.plane(0U).revision()}, state_->workspace_->identity());
- state_->workspace_->Finalize(std::move(source), coverage, state_->finalize_);
+ state_->workspace_->Finalize(std::move(source), coverage, state_->finalize_,state_->display_);
  CancelWorkspaceWrite();
 }
+void ImageProductBuffer::CompleteEdit(bool wait) {
+ if (!state_->edit_pending_.load(std::memory_order_acquire)) return;
+ std::unique_lock transaction(state_->transaction_,std::defer_lock);
+ if (wait) transaction.lock();
+ else if (!transaction.try_lock()) return;
+ const auto operation=state_->pending_edit_;
+ if (!operation) return;
+ auto& work=*operation->completion;
+ using Phase=State::EditCompletion::Phase;
+ if (wait) work.phase.wait(Phase::Draw,std::memory_order_acquire);
+ if (work.phase.load(std::memory_order_acquire)!=Phase::Display) return;
+ auto& raw=*state_->planes_[0]->state_;
+ auto& binding=raw.source;
+ state_->pending_edit_.reset();
+ state_->edit_pending_.store(false,std::memory_order_release);
+ if (work.failure) {
+  if (!work.history.rolled_back() || !work.reader || !work.reader->lease.ready()) std::rethrow_exception(work.failure);
+  state_->edit_refusal_=std::exchange(work.failure,{});
+  // A previously selected product can still use its immutable clean input.
+  // An unpublished candidate must report the refusal before selection.
+  const bool fallback=!state_->candidate_edit_ && !state_->cancelling_edit_ && !work.cancel.stop_requested();
+  transaction.unlock();
+  if (fallback) FinalizeWorkspace();
+  return;
+ }
+ if (!work.committed) return;
+ const bool current=!state_->retire_edit_.load(std::memory_order_acquire) && !state_->cancelling_edit_ &&
+  state_->workspace_ && state_->workspace_->admitted() && binding.read==work.reader && !work.cancel.stop_requested();
+ if (current) {
+  state_->display_=binding;
+  state_->display_.read={operation,work.reader.get()};
+  state_->display_.transparent=true;
+ }
+ binding.preimage=work.history.Original();
+ binding.read.reset();
+ raw.plane=binding.clean();
+ raw.plane.allocation.owner=raw.allocation_owner;
+ state_->private_read_.reset();
+ transaction.unlock();
+ if (current) {
+  try {FinalizeWorkspace();}
+  catch (const std::bad_alloc&) {state_->edit_refusal_=std::current_exception();}
+  catch (const std::length_error&) {state_->edit_refusal_=std::current_exception();}
+  catch (const CudaError& error) {
+   if (error.status()!=cudaErrorMemoryAllocation) throw;
+   state_->edit_refusal_=std::current_exception();
+  }
+ }
+}
+bool ImageProductBuffer::EditPending() const noexcept {return state_->edit_pending_.load(std::memory_order_acquire);}
+void ImageProductBuffer::RetireEdit() noexcept {
+ state_->retire_edit_.store(true,std::memory_order_release);
+ ImageSourceBinding previous;
+ std::unique_lock transaction(state_->transaction_,std::try_to_lock);
+ if (!transaction.owns_lock()) return;
+ state_->retire_edit_.store(false,std::memory_order_release);
+ if (state_->pending_edit_) {
+  state_->cancelling_edit_=true;
+  state_->edit_->cancel.request_stop();
+ }
+ previous=std::move(state_->display_);
+ const auto workspace=state_->workspace_;
+ const ImageWorkspaceContent content{state_->planes_[0]->state_->allocation_owner,state_->generation_};
+ transaction.unlock();
+ if (previous.read && workspace) workspace->RetireSample(content);
+}
 void ImageProductBuffer::CompleteWorkspace() {
+ if (state_->edit_ && state_->edit_->phase.load()==State::EditCompletion::Phase::Closed && state_->edit_->failure) std::rethrow_exception(state_->edit_->failure);
+ if (state_->retire_edit_.load(std::memory_order_acquire)) RetireEdit();
+ CompleteEdit(false);
  if (state_->workspace_) state_->workspace_->Complete();
+ if (state_->discard_requested_.load()) DiscardSource();
 }
 BorrowedImageWorkspace ImageProductBuffer::BorrowWorkspace() const {
  std::shared_lock transaction(state_->transaction_, std::try_to_lock);
@@ -1256,9 +2025,13 @@ BorrowedImageWorkspace ImageProductBuffer::BorrowWorkspace() const {
 ImageWorkspaceObservation ImageProductBuffer::ObserveWorkspace() const {
  std::shared_lock lock(state_->transaction_, std::try_to_lock);
  if (!lock.owns_lock() || state_->generation_ == 0U) return {};
- return {state_->planes_[0U]->state_->allocation_owner, state_->generation_, state_->workspace_};
+ return {state_->planes_[0U]->state_->allocation_owner, state_->generation_, state_->workspace_,state_->planes_[0U]->state_->source.pool()};
 }
-ImageStreamSettlement ImageProductBuffer::SettleWorkspace() noexcept { return state_->workspace_ ? state_->workspace_->Settle() : ImageStreamSettlement{.completion_reached = true}; }
+ImageStreamSettlement ImageProductBuffer::SettleWorkspace() noexcept {
+ try {CompleteEdit(true);}
+ catch (...) {return {.completion_reached=false,.failure=std::current_exception()};}
+ return state_->workspace_ ? state_->workspace_->Settle() : ImageStreamSettlement{.completion_reached = true};
+}
 ImageProductLayout ImageProductBuffer::layout() const noexcept { return state_->layout_; }
 std::uint32_t ImageProductBuffer::capacity_width() const noexcept { return state_->planes_[0U]->capacity_width(); }
 std::uint32_t ImageProductBuffer::capacity_height() const noexcept { return state_->planes_[0U]->capacity_height(); }
@@ -1268,16 +2041,22 @@ std::size_t ImageProductBuffer::staging_capacity_bytes() const noexcept {
  return result;
 }
 ImageStorageFootprint ImageProductBuffer::StorageFootprint() const noexcept {
+ std::shared_lock transaction(state_->transaction_);
  ImageStorageFootprint result;
  for (std::size_t index = 0U; index != state_->plane_count_; ++index) {
   const auto& plane = *state_->planes_[index]->state_;
   std::shared_lock lock(plane.access);
   if (plane.external_storage) {
    if (plane.external_storage != state_->workspace_) result.device_bytes += plane.external_bytes;
-  } else if (plane.plane.data != 0U)
+  } else if (plane.plane.data != 0U && !plane.source.typed())
    result.device_bytes += plane.plane.descriptor.pitch_bytes * plane.capacity_height;
   result.pinned_bytes += plane.staging_bytes;
   if (plane.reusable_plane.data != 0U) result.device_bytes += plane.reusable_plane.descriptor.pitch_bytes * plane.reusable_plane.allocation.height;
+ }
+ if (state_->edit_) {
+  result.preimage_reserved_bytes=state_->edit_->history.reserved_bytes();
+  result.patch_resident_bytes=state_->edit_->history.patch_bytes();
+  result.device_bytes+=result.patch_resident_bytes;
  }
  if (state_->workspace_) {
   const auto workspace = state_->workspace_->StorageFootprint();
@@ -1294,7 +2073,7 @@ bool ImageProductBuffer::writable() const {
  if (terminal()) throw std::runtime_error("image product storage is quarantined");
  std::unique_lock transaction(state_->transaction_, std::try_to_lock);
  if (!transaction.owns_lock()) return false;
- if (state_->receiver_reads_.load(std::memory_order_acquire) != 0U) return false;
+ if (state_->pending_edit_ || state_->receiver_reads_.load(std::memory_order_acquire) != 0U) return false;
  // A cross-device copy may release the raw read before final display work
  // settles. Keep its workspace attached to this completion-draining owner.
  if (state_->workspace_ && state_->workspace_->FinalizationPending()) return false;
@@ -1314,6 +2093,23 @@ bool ImageProductBuffer::ReserveWorkspaceWrite() {
  if (state_->workspace_ && !state_->workspace_->WriteAvailable()) return true;
  if (state_->raw_workspace_ && !state_->raw_workspace_->WriteAvailable()) return true;
  return state_->ReservePhysicalWork();
+}
+void ImageProductBuffer::DiscardSource() noexcept {
+ state_->discard_requested_.store(true);
+ try {
+  std::unique_lock transaction(state_->transaction_,std::try_to_lock);
+  if (!transaction.owns_lock() || state_->pending_edit_ || state_->display_.read || terminal() ||
+      state_->unsettled_source_ || state_->receiver_reads_.load(std::memory_order_acquire) ||
+      (state_->workspace_ && state_->workspace_->FinalizationPending())) return;
+  const auto locks=state_->LockPlanes();
+  state_->discard_requested_.store(false);
+  if (!state_->planes_[0]->state_->source.typed()) return;
+  for (auto& plane:state_->planes_) if (plane) plane->state_->ReleaseBorrowed();
+  state_->private_read_.reset();
+  state_->generation_=0;
+ } catch (...) {
+  if (state_->private_read_) state_->private_read_->lease.Quarantine();
+ }
 }
 void ImageProductBuffer::CancelWorkspaceWrite() noexcept {
  std::unique_lock transaction(state_->transaction_);

@@ -72,6 +72,7 @@ struct Client {
  fs::path task_path() const { return fs::path("/proc/self/fd") / std::to_string(task.get()); }
  int pid = -1, tid = -1;
  sys::CaptureWorkerRole role{};
+ sys::CaptureUsbFunction function{};
  Admission admission = Admission::Connected;
  bool registered() const noexcept { return admission != Admission::Connected; }
  bool resolving() const noexcept { return admission == Admission::ResolvingEntered || admission == Admission::ResolvingReady; }
@@ -445,6 +446,7 @@ private:
      require(!exited(client.thread.get()) && !exited(client.process.get()) && fs::exists(client.task_path() / "status"), "capture task exited during admission");
      if (role != sys::CaptureWorkerRole::Readiness) require(readiness_alive(), "stream no longer accepts worker registrations");
      if (role == sys::CaptureWorkerRole::Readiness) process_watch_ = std::move(client.offered_watch);
+     client.function=request.usb;
      client.role = role;
      client.admission = Admission::Entered;
      break;
@@ -467,7 +469,10 @@ private:
      require(std::stoull(status_field(client.task_path(), "VmLck")) * 1024 >= request.locked_bytes, "capture process locked pages below admitted working set");
      require(!exited(client.thread.get()) && partition_.membership(client.task_path()) == partition_.path(), "capture task identity expired during verification");
      require(readiness_alive(), "stream no longer accepts ready workers");
-     policy_.ready_device(request);
+     require(request.usb.kernel_session==client.function.kernel_session && request.usb.control==client.function.control &&
+             request.usb.stream==client.function.stream,"capture producer changed between Enter and Ready");
+     controls[0] = policy_.ready_device(request);
+     require((controls[0].get() >= 0) == (sys::capture_reply_descriptors(request) == 1), "capture session descriptor mismatch");
      client.locked = request.locked_bytes;
      client.admission = Admission::Ready;
      break;
@@ -495,7 +500,7 @@ private:
   const std::array files{controls[0].get(), controls[1].get()};
   try {
    sys::send_capture_packet(
-    client.socket.get(), std::as_bytes(std::span(&reply, 1)), reply.cpu >= 0 && request.operation == sys::CapturePlacementOperation::Enter ? std::span<const int>(files) : std::span<const int>{});
+    client.socket.get(), std::as_bytes(std::span(&reply, 1)), std::span<const int>(files).first(reply.cpu < 0 ? 0 : sys::capture_reply_descriptors(request)));
   } catch (const std::exception&) { return disconnected(client); }
   return !finished;
  }

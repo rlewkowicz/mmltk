@@ -1,4 +1,5 @@
 #pragma once
+#include "src/frameworks/gpu/memory/dma_capability.h"
 #include "src/backend/media/live/live_capture.h"
 #include "src/backend/media/capture/capture_session.h"
 #include "src/backend/media/capture/screen_capture_session.h"
@@ -14,6 +15,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stop_token>
 #include "live_device_types.h"
 #include "live_state_signal.h"
@@ -32,7 +34,7 @@ public:
  // processing graphs. Only the ingress worker assigns and retires credits.
  class CameraTransfers final {
  public:
-  CameraTransfers(capture::CaptureSession&, LivePhysicalCudaContext, std::uint32_t ingress_depth, VisualExtent receiver, std::function<void()> wake);
+  CameraTransfers(capture::CaptureSession&, LivePhysicalCudaContext, std::uint32_t ingress_depth, VisualExtent receiver, std::function<void()> wake, gpu::SourceChannels order=gpu::SourceChannels::Bgr);
   ~CameraTransfers();
   CameraTransfers(const CameraTransfers&) = delete;
   CameraTransfers& operator=(const CameraTransfers&) = delete;
@@ -70,8 +72,8 @@ public:
  LiveVideoIngress& operator=(const LiveVideoIngress&) = delete;
  void start() noexcept { running_.store(true); }
  void settle() noexcept;
- [[nodiscard]] bool ingest_camera(LiveOutputGeometry, std::uint64_t ingress_wake_ns = 0);
- [[nodiscard]] bool ingest_screen(capture::ScreenFrameLease, ScreenFrameTransfer&, LiveOutputGeometry, LiveFrameId, std::stop_token stop = {});
+ [[nodiscard]] bool ingest_camera(LiveOutputGeometry, std::uint64_t ingress_wake_ns = 0, std::stop_token stop = {});
+ [[nodiscard]] bool ingest_screen(capture::ScreenFrameLease, ScreenFrameTransfer&, LiveOutputGeometry, LiveFrameId, std::stop_token stop = {},gpu::SourceChannels order=gpu::SourceChannels::Bgr);
  void complete_screen(ScreenFrameTransfer&);
  void settle_camera_hosts() noexcept;
  void complete_camera(bool finish_outputs = false);
@@ -84,10 +86,13 @@ public:
 private:
  struct PublishedFrame {
   DeviceFrameView view;
+  gpu::DmaImageRead source;
   std::shared_ptr<const void> allocation;
  };
  struct DeviceSlot final {
   std::shared_ptr<PublishedFrame> published;
+  gpu::DeviceDmaPool::Lease writing;
+  [[nodiscard]] capture::Status reserve_conversion(gpu::DeviceDmaPool*,VisualExtent,gpu::DmaSourceKey,std::uint64_t,std::stop_token,gpu::SourceChannels order=gpu::SourceChannels::Bgr);
   std::shared_ptr<const ScreenCopyTarget::Allocation> target;
   std::atomic<std::uint32_t> state{slot_state_value(SlotState::Free)};
   CUdeviceptr pixels = 0U;
@@ -96,6 +101,8 @@ private:
   cudaEvent_t ready = nullptr;
   DeviceFrameMetadata metadata{};
   std::shared_ptr<LiveStateSignal> completed;
+  std::stop_token screen_epoch,screen_stop,screen_route;
+  std::optional<gpu::CaptureDmaProof> screen_proof;
   std::uint64_t screen_accepted_ns{}, gpu_ready_ns{};
   std::uint32_t index = 0U;
  };

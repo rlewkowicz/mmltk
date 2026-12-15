@@ -1,5 +1,6 @@
 #include "detail/capture_session_impl.hpp"
 #include "detail/usb_capture.h"
+#include "detail/usb_vram_session.h"
 #include "detail/usb_frame_progress.h"
 #include "detail/usb_frame_storage.h"
 #include "src/common/io/event_fd.h"
@@ -133,8 +134,8 @@ Status capture_internal::UsbCaptureStorage::release(usb_file file, sys::CaptureU
  // Explicitly release both video interfaces even if a pending reader keeps
  // an mmap-backed request ring and its open file description alive.
  if (file.fd >= 0 && function.direct()) {
-  const int stream_error = ring ? usb_capture_release_stream(ring, function.stream) : usb_video_release_interface(file, function.stream);
-  if (!stream_error) kernel_settled = true;
+  const int stream_error = function.kernel_session ? 0 : ring ? usb_capture_release_stream(ring, function.stream) : usb_video_release_interface(file, function.stream);
+  if (!function.kernel_session && !stream_error) kernel_settled = true;
   const int control_error = usb_video_release_interface(file, function.control);
   for (auto error : {stream_error, control_error}) {
    if (error && error != EINVAL && error != ENODEV) RetainFirstError(failure, MakeErrnoStatus(StatusCode::kInternalError, "release selected USB video interface", error));
@@ -319,6 +320,7 @@ struct CaptureSession::Impl::Usb final {
  common::io::ScopedFd file;
  sys::CaptureUsbFunction function{};
  usb_video_mode mode{};
+ std::unique_ptr<capture_internal::UsbVramSession> vram;
  std::shared_ptr<capture_internal::UsbCaptureStorage> storage = std::make_shared<capture_internal::UsbCaptureStorage>();
  bool submitted{};
  std::size_t rows{}, frame_count{};
@@ -328,6 +330,18 @@ struct CaptureSession::Impl::Usb final {
  UsbCaptureFrames<Usb> pipeline{*this, session.slots_, session.filled_mutex_, session.shutdown_, session.rate_limit_, session.config.arrival};
  std::atomic<bool> enabled{}, stopping{};
  bool notify{};
+ void verify_mode(std::uint32_t interval,bool active) {
+  auto& config=session.config;
+  if (config.qualification_requested) return;
+  const auto& decision=config.camera.decision;
+  if (!config.camera.proof || !config.camera.proof->current() ||
+      config.usb_mode(session.snapshot_format(),interval)!=decision.capability.identity.negotiated_format)
+   throw std::system_error(ENOTSUP,std::generic_category(),"camera DMA mode or proof changed");
+  if (!active) config.camera.proof->Observe([owner=&session,identity=session.active_identity()] {
+   owner->RetainFirstFailure(identity,capture_internal::MakeStatus(StatusCode::kUnsupported,"camera DMA admission withdrawn"));
+   static_cast<void>(owner->request_stop(identity));
+  });
+ }
  std::uint64_t reaped_ns{};
  explicit Usb(Impl& owner, const gpu::DeviceExecution& device) : session(owner), execution(device) {}
  usb_file opened() const { return {file.get(), session.config.device_api.context, session.config.device_api.ioctl}; }
@@ -369,6 +383,15 @@ struct CaptureSession::Impl::Usb final {
   session.source_rate_.store(SourceRate::from(10000000, fastest));
   mode.interval = usb_video_interval(&mode, session.applied_rate_.numerator, session.applied_rate_.denominator);
   function = {session.fd_, mode.control, mode.stream};
+  if (session.transport_==CaptureTransport::UsbVramDma) {
+   verify_mode(mode.interval,false);
+   function.kernel_session=true;
+   vram=std::make_unique<capture_internal::UsbVramSession>(session.config.cuda_device_index,mode,session.bytes_per_line_,session.config.capture_windows,session.config.independent_windows);
+   session.usb_locked_bytes_=vram->locked_bytes();
+   session.usb_request_bytes_.store(USB_VRAM_CHUNK);
+   session.usb_persistent_.store(true);
+   return;
+  }
   frame_count = session.slots_.size();
   frames = std::make_unique<Frame[]>(frame_count);
   storage->frames = std::make_unique<capture_internal::UsbFrameStorage[]>(frame_count);
@@ -447,7 +470,58 @@ struct CaptureSession::Impl::Usb final {
    if (valid && admit) ++session.active_occupancy_drops_;
   }
  }
+ void receive_vram() {
+  const bool sample=observing();
+  const auto& proof=session.config.camera.proof;
+  if (proof && !proof->current())
+   throw std::runtime_error("camera graphics admission ended");
+  auto frame=vram->receive(session.producer_stop_.get_token(),session.stop_event_fd_,proof ? &*proof : nullptr,sample ? &session.config : nullptr);
+  auto& observed=frame.observation;
+  if (session.stop_requested_.load(std::memory_order_acquire)) return;
+  if (observed.discarded) {
+   session.usb_corrupt_frames_+=observed.discarded;
+   session.frames_dropped_+=observed.discarded;
+  }
+  if (!frame.image) {
+   ++session.usb_corrupt_frames_;
+   ++session.frames_dropped_;
+   if (sample) session.config.observe_usb(observed);
+   return;
+  }
+  const auto count=session.slots_.size();
+  std::optional<unsigned> slot;
+  for (unsigned i=0;i<count;++i) if (session.slots_.writable(i)) {slot=i;break;}
+  observed.arrival=session.slots_.record_arrival(slot,observed.ready_ns,session.config.arrival,observed.first_chunk_ns);
+  session.bytes_captured_+=observed.dispatched_bytes;
+  const auto admit=session.rate_limit_.admit();
+  if (admit && slot) {
+   std::lock_guard lock(session.filled_mutex_);
+   if (session.shutdown_.load(std::memory_order_acquire)) return;
+   if (proof && !proof->current()) throw std::runtime_error("camera DMA admission withdrawn before publication");
+   const auto accepted=session.slots_.publish(*slot,0,false,[&]{return reinterpret_cast<const std::uint8_t*>(frame.image.address);},
+    [](unsigned){return Status::Ok();});
+   if (!accepted.status.ok()) throw std::runtime_error(accepted.status.message);
+   if (accepted.outcome==SlotPool::Publication::Accepted || accepted.outcome==SlotPool::Publication::Replaced) {
+    session.slots_[*slot].retained=std::move(frame.image);
+    session.slots_[*slot].conversion=std::move(frame.conversion);
+   }
+   published(accepted.outcome);
+  } else if (admit) published(SlotPool::Publication::Occupied);
+  if (sample) {
+   observed.dropped=!notify;
+   session.config.observe_usb(observed);
+  }
+  if (std::exchange(notify,false)) session.NotifyFilledFramePublished();
+ }
  void activate() {
+  if (vram) {
+   verify_mode(mode.interval,true);
+   vram->start(std::move(session.producer_session_),mode);
+   verify_mode(mode.interval,true);
+   set_actual_rate();
+   session.streaming_.store(true,std::memory_order_release);
+   return;
+  }
   check_usb(usb_video_commit(opened(), &mode), "probe and commit exact USB video mode");
   set_actual_rate();
   enabled.store(true, std::memory_order_release);
@@ -470,6 +544,19 @@ struct CaptureSession::Impl::Usb final {
  void change_rate(SourceRate cap) {
   const auto source = session.source_rate_.load();
   const auto target = source.numerator && (!cap.numerator || faster_rate(cap, source)) ? source : cap;
+  if (vram) {
+   const auto interval=usb_video_interval(&mode,target.numerator,target.denominator);
+   if (interval!=mode.interval) {
+    verify_mode(interval,true);
+    mode.interval=interval;
+    vram->change_rate(mode);
+   }
+   session.applied_rate_=cap;
+   set_actual_rate();
+   if (session.config.observe_admission) session.config.observe_admission(session.snapshot_format());
+   session.NotifyState();
+   return;
+  }
   const auto error = pipeline.change_rate(storage->ring, opened(), mode, target.numerator, target.denominator, [&] {
    for (auto& worker : workers)
     if (worker.failed.load(std::memory_order_acquire)) throw std::runtime_error(worker.error);
@@ -503,6 +590,7 @@ struct CaptureSession::Impl::Usb final {
     receipt.device_scr = clock.source_clock;
     receipt.device_sof = clock.sof;
    }
+   receipt.arrival=session.slots_.arrival(i);
    session.config.observe_usb(receipt);
   }
  }
@@ -528,11 +616,19 @@ struct CaptureSession::Impl::Usb final {
   notify = true;
  }
  int drain() {
+  if (vram) {receive_vram(); return 0;}
   if (int error = pipeline.drain(storage->ring)) return error;
   if (std::exchange(notify, false)) session.NotifyFilledFramePublished();
   return 0;
  }
  Status stop() {
+  if (vram) {
+   session.producer_session_.reset();
+   auto status=vram->stop();
+   session.streaming_.store(false,std::memory_order_release);
+   storage->kernel_settled=status.ok();
+   return status;
+  }
   pipeline.close_input();
   stopping.store(true, std::memory_order_release);
   enabled.store(true, std::memory_order_release);
@@ -594,7 +690,8 @@ void CaptureSession::Impl::RetainUsbCudaFailure(cudaError_t cause, std::string m
  RetainFirstFailure(active_identity(), {StatusCode::kCudaError, std::move(message)});
 }
 void CaptureSession::Impl::QuarantinePixels(std::uint32_t slot, cudaError_t failure) noexcept {
- if (usb_)
+ if (usb_ && usb_->vram) usb_->vram->quarantine(failure);
+ else if (usb_)
   usb_->storage->remember_cuda_failure(failure);
  else
   frame_pages_.quarantine(slot, failure);
@@ -603,6 +700,6 @@ cudaError_t CaptureSession::Impl::wait_for_pixels(const FilledCaptureSlotLease& 
  std::lock_guard lock(filled_mutex_);
  auto* slot = FindLeaseSlot(lease);
  if (!slot || slot->sequence() != lease.sequence()) return cudaErrorInvalidValue;
- return usb_ ? usb_->storage->frames[slot->index()].wait_for_pixels(downstream) : cudaSuccess;
+ return usb_ && !usb_->vram ? usb_->storage->frames[slot->index()].wait_for_pixels(downstream) : cudaSuccess;
 }
 }  // namespace mmltk::backend::media::capture

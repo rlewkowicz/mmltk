@@ -1,4 +1,5 @@
 #pragma once
+#include "src/frameworks/gpu/image/image_geometry.h"
 #include "src/common/math/checked_arithmetic.h"
 #include <cstddef>
 #include <cstdint>
@@ -27,6 +28,12 @@ struct AnalysisImageView final {
  std::uint32_t height = 0U;
  std::uint8_t channels = 0U;
  std::int32_t device = -1;
+ frameworks::gpu::SourceChannels order=frameworks::gpu::SourceChannels::Bgr;
+ frameworks::gpu::SourceChannels requested_order=frameworks::gpu::SourceChannels::Bgr;
+ // Return the physical index of a component in the requested clean view.
+ [[nodiscard]] constexpr unsigned component(unsigned channel) const noexcept {
+  return channel<3 && order!=requested_order ? 2U-channel : channel;
+ }
 };
 struct AnalysisCompletion final {
  std::int32_t device = -1;
@@ -212,7 +219,9 @@ private:
   Closed,
  };
  [[nodiscard]] static bool ValidateRequest(const AnalysisRequest& request) noexcept {
-  if (!request.identity.valid() || request.source.device < 0 || request.source.width == 0U || request.source.height == 0U || (request.source.channels != 3U && request.source.channels != 4U) ||
+  if ((request.source.requested_order!=frameworks::gpu::SourceChannels::Bgr && request.source.requested_order!=frameworks::gpu::SourceChannels::Rgb) ||
+      (request.source.order!=frameworks::gpu::SourceChannels::Bgr && request.source.order!=frameworks::gpu::SourceChannels::Rgb) ||
+      !request.identity.valid() || request.source.device < 0 || request.source.width == 0U || request.source.height == 0U || (request.source.channels != 3U && request.source.channels != 4U) ||
       !request.source_ready.valid() || request.source_ready.device != request.source.device || request.regions.empty() || request.regions.size() > kMaximumAnalysisRegions ||
       request.annotations.size() != request.regions.size()) {
    return false;

@@ -55,6 +55,25 @@ AnalysisMeasurement::Window* AnalysisMeasurement::at(const LiveMeasurement::Wind
  auto* mapping = window ? configured() : nullptr;
  return mapping ? &mapping->windows[window - LiveMeasurement::configured()->windows.data()] : nullptr;
 }
+void AnalysisMeasurement::arrived(capture::SourceArrival arrival) noexcept {
+ auto* probe=LiveMeasurement::configured();
+ if (!probe) return;
+ auto* primary=probe->at(arrival.ingress_ns?arrival.ingress_ns:arrival.monotonic_ns);
+ if (auto* sample=at(primary)) sample->arrivals.add(arrival);
+ // Keep a bounded tail of validated arrivals even after the inspector
+ // disarms collection. The last observed source bounds known drain time.
+ for (auto i=probe->published_count();i>0;--i) {
+  const auto& window=probe->windows[i-1];
+  if (window.end_ns>arrival.monotonic_ns) continue;
+  if (arrival.monotonic_ns-window.end_ns>1'000'000'000ULL) break;
+  if (&window!=primary && window.instrumented)
+   if (auto* sample=at(&window)) sample->trailing.add(arrival);
+ }
+}
+AnalysisMeasurement::Window* AnalysisMeasurement::source(capture::SourceArrival arrival) noexcept {
+ auto* probe=LiveMeasurement::configured();
+ return probe ? at(probe->at(arrival.ingress_ns?arrival.ingress_ns:arrival.monotonic_ns)) : nullptr;
+}
 bool AnalysisMeasurement::Crop::record_ranking(const ml::runtime::AnalysisRankingWork& work) noexcept {
  return [this]<class Work>(const Work& ranking) {
   bool complete = ranking.scores.rank == scores.size() && ranking.input_resolution != 0;
@@ -148,7 +167,8 @@ void UsbCaptureMeasurement::admit(const capture::CaptureFormatInfo& f) noexcept 
   .request_bytes = f.usb_request_bytes,
   .depth = f.usb_request_depth,
   .persistent = f.usb_dma_mapping,
-  .registered = f.usb_cuda_registered
+  .registered = f.usb_cuda_registered,
+  .active_hdmi=f.active_hdmi,.qualification_run=f.qualification_run
  };
  f.link.usb_path.copy(m.port.data(), m.port.size() - 1);
  published.store(i + 1, std::memory_order_release);
@@ -174,14 +194,24 @@ void UsbCaptureMeasurement::work(capture::UsbWork kind, std::uint64_t stamp, std
 }
 void UsbCaptureMeasurement::observe(const capture::UsbFrameObservation& observation) noexcept {
  auto* probe = LiveMeasurement::configured();
- if (!probe || !probe->selected_window()) return;
+ if (!probe) return;
  const auto& o = observation;
- auto* w = probe->at(o.ready_ns ? o.ready_ns : o.last_request_ns);
- if (!w || o.last_request_ns < w->begin_ns) return;
+ auto* w = probe->at(o.arrival.ingress_ns ? o.arrival.ingress_ns : o.arrival.monotonic_ns ? o.arrival.monotonic_ns : o.ready_ns ? o.ready_ns : o.last_request_ns);
+ if (!w) return;
  windows[w - probe->windows.data()].record(o, w->begin_ns);
 }
 void UsbCaptureMeasurement::Window::record(const capture::UsbFrameObservation& o, std::uint64_t window_begin) noexcept {
- if (o.corrupt) ++corrupt;
+ const auto index=clock_count.fetch_add(1,std::memory_order_relaxed);
+ if (index<clocks.size()) clocks[index]={o.arrival,o.ready_ns,o.last_request_ns,o.device_pts.value_or(0),o.device_scr.value_or(0),o.discarded,
+   o.device_sof,o.device_pts.has_value(),o.device_scr.has_value(),o.corrupt,o.dropped,o.batches,o.rounds,o.peak_queued};
+ if (o.batches) {
+  timing[UsbDuration::queue_empty_after_reap].add(o.queue_gap_ns);
+  timing[UsbDuration::reap].add(o.reap_ns);
+  timing[UsbDuration::visibility].add(o.visibility_ns);
+  timing[UsbDuration::assembly_wall].add(o.assembly_ns);
+  if (o.assembly_timed) timing[UsbDuration::assembly_gpu].add(o.assembly_gpu_ns);
+ }
+ corrupt.fetch_add(std::uint64_t{o.discarded}+o.corrupt,std::memory_order_relaxed);
  if (o.dropped) {
   ++drops;
   return;

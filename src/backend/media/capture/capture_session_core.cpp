@@ -1,4 +1,6 @@
 #include "detail/capture_session_impl.hpp"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
+#include <string_view>
 #include "src/common/io/event_fd.h"
 #include "src/backend/media/capture/capture_session.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
@@ -97,6 +99,7 @@ CaptureSessionStartResult CaptureSession::Impl::prepare_start() {
  }
  terminal_published_.store(false, std::memory_order_release);
  terminal_delivered_.store(false, std::memory_order_release);
+ producer_stop_ = {};
  stop_requested_.store(false, std::memory_order_release);
  camera_fault_.store(false, std::memory_order_release);
  shutdown_.store(false, std::memory_order_release);
@@ -108,6 +111,26 @@ void CaptureSession::Impl::cancel_prepared_start() noexcept {
  shutdown_.store(true, std::memory_order_release);
  finalized_.store(true, std::memory_order_release);
  terminal_storage_.reset();
+}
+CaptureConfig::Admission CaptureConfig::inspect(frameworks::gpu::DmaRoute route,bool strict) const {
+ namespace gpu=frameworks::gpu;
+ auto* pool=gpu::DeviceDmaSession::Application().Find(cuda_device_index);
+ Admission result;
+ gpu::DmaCapability live;
+ try {
+  if (!pool || !graphics_session) throw std::runtime_error("capture exporter or graphics owner unavailable");
+  result.proof.emplace(route,graphics_session(),pool->revocation_fd());
+  live=pool->Recheck();
+  std::string consumers="ingress/crop/normalize/model/assist/hold/sample/annotation/upscale/export/composite/restore/firefox";
+  consumers+=selection.clean_order==gpu::SourceChannels::Rgb ? "/rgb" : "/bgr";
+  result.decision=gpu::inspect_capture_dma(live,route,result.proof->graphics(),std::move(consumers),{},strict,false);
+  if (!result.proof->current()) throw std::runtime_error("capture proof changed during admission");
+ } catch (const std::exception& error) {
+  live.reason=error.what();
+  result.decision=gpu::evaluate_dma(std::move(live),{},strict,false);
+ }
+ if (!result.decision.admitted) result.proof.reset();
+ return result;
 }
 void CaptureSession::Impl::capture_owner_main() {
  std::optional<common::system::CaptureWorkerPlacement> reservation;
@@ -121,14 +144,23 @@ void CaptureSession::Impl::capture_owner_main() {
   const auto advance_startup = [this, &status](const auto operation) {
    if (status.ok() && !stop_requested_.load(std::memory_order_acquire)) { status = (this->*operation)(); }
   };
-  transport_ = CaptureTransport::V4l2;
-  if (const char* selection = std::getenv("MMLTK_CAPTURE_TRANSPORT"); selection && *selection) {
-   const auto selected = frameworks::reflection::try_enum_from_name<CaptureTransport>(selection);
-   if (!selected) throw std::system_error(ENOTSUP, std::generic_category(), "unsupported capture transport " + std::string(selection));
-   transport_ = *selected;
+  const auto* selection=std::getenv("MMLTK_CAPTURE_TRANSPORT");
+  try { transport_=selected_transport(config.selection.camera,selection); }
+  catch (const std::exception&) { throw std::system_error(ENOTSUP,std::generic_category(),"unsupported capture transport "+std::string(selection)); }
+  const auto* attempt=std::getenv("MMLTK_QUALIFY_CAPTURE");
+  config.automatic_camera=transport_==CaptureTransport::Auto;
+  {
+   std::lock_guard lock(filled_mutex_);
+   config.qualification_requested=qualification_attempt(transport_,attempt);
+   config.active_hdmi=false;
   }
-  const bool direct = transport_ != CaptureTransport::V4l2;
-  if (direct && !active_readiness_) throw std::system_error(ENOTSUP, std::generic_category(), "direct USB capture requires supervised four-worker placement");
+  config.hdmi_mode.clear();
+  config.camera={};
+  if (active_readiness_ && (config.automatic_camera || transport_==CaptureTransport::UsbVramDma) && !config.qualification_requested)
+   config.camera=config.inspect(frameworks::gpu::DmaRoute::Usb,!config.automatic_camera);
+  if (config.automatic_camera) transport_=config.camera.decision.admitted ? CaptureTransport::UsbVramDma : CaptureTransport::V4l2;
+  bool direct = transport_ != CaptureTransport::V4l2;
+  if (direct && !active_readiness_) throw std::system_error(ENOTSUP, std::generic_category(), "direct USB capture requires supervised readiness placement");
   advance_startup(&Impl::InitializeCuda);
   if (active_readiness_) advance_startup(&Impl::OpenDevice);
   if (status.ok() && !stop_requested_.load(std::memory_order_acquire)) {
@@ -149,6 +181,7 @@ void CaptureSession::Impl::capture_owner_main() {
   }
   if (!active_readiness_) advance_startup(&Impl::OpenDevice);
   advance_startup(&Impl::ConfigureDevice);
+  direct=transport_!=CaptureTransport::V4l2;
   if (status.ok() && !stop_requested_.load(std::memory_order_acquire)) { packed_region_.store(PackRegion(NormalizeRegion(config.initial_region)), std::memory_order_release); }
   advance_startup(&Impl::PrepareSlots);
   if (isolated_device && status.ok() && !stop_requested_.load(std::memory_order_acquire)) {
@@ -162,7 +195,7 @@ void CaptureSession::Impl::capture_owner_main() {
      status = CloseDevice();
      if (!status.ok()) throw std::runtime_error(status.message);
     }
-    reservation->ready(bytes);
+    producer_session_ = reservation->ready(bytes);
    }
   }
   if (direct)
@@ -220,6 +253,7 @@ void CaptureSession::Impl::capture_owner_main() {
   result.teardown = setup_complete && !camera_fault_.load(std::memory_order_acquire) ? CaptureTeardownDisposition::kRequeueThenStreamOff : CaptureTeardownDisposition::kNoStreamOrDeviceLost;
   SetLastError(result.status.message);
  }
+ config.camera.proof.reset();
  running_.store(false, std::memory_order_release);
  CloseFilledAdmission();
  RetainFirstFailure(active_identity(), result.status);
@@ -265,6 +299,7 @@ Status CaptureSession::Impl::request_stop(const CaptureSessionIdentity identity)
  if (!identity.valid() || identity != active_identity()) { return MakeStatus(StatusCode::kInvalidArgument, "capture stop identity does not match the active owner"); }
  if (terminal_published_.load(std::memory_order_acquire)) { return Status::Ok(); }
  stop_requested_.store(true, std::memory_order_release);
+ producer_stop_.request_stop();
  CloseFilledAdmission();
  if (!mmltk::common::io::signal_event_fd(stop_event_fd_)) {
   const Status status = MakeErrnoStatus(StatusCode::kInternalError, "capture stop eventfd write");
@@ -315,6 +350,8 @@ CaptureFormatInfo CaptureSession::Impl::snapshot_format() const {
   .usb_request_depth = admitted_transport_.load() != CaptureTransport::V4l2 ? static_cast<unsigned>(USB_CAPTURE_DEPTH) : 0u,
   .usb_dma_mapping = usb_persistent_.load(),
   .usb_cuda_registered = usb_registered_.load(),
+  .qualification_run = admitted_transport_.load()==CaptureTransport::UsbVramDma && config.qualification_requested,
+  .active_hdmi = admitted_transport_.load()==CaptureTransport::UsbVramDma && config.active_hdmi,
   .width = published_width_.load(std::memory_order_acquire),
   .height = published_height_.load(std::memory_order_acquire),
   .bytes_per_line = published_bytes_per_line_.load(std::memory_order_acquire),
@@ -325,7 +362,8 @@ CaptureFormatInfo CaptureSession::Impl::snapshot_format() const {
   .transfer_function = published_transfer_function_.load(),
   .cadence = cadence(),
   .link = link_,
-  .host_slots = published_host_slots_.load(),
+  .host_slots = admitted_transport_.load()==CaptureTransport::UsbVramDma ? 0U : published_host_slots_.load(),
+  .lease_slots = published_host_slots_.load(),
   .size_image = published_size_image_.load(),
   .registered_bytes_per_slot = published_registered_bytes_.load(),
  };

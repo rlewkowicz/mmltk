@@ -237,16 +237,16 @@ void CanvasContext::SetWorkspacePresentationCallback(dom::GPUWorkspacePresentati
   if (aCallback) sWorkspaceCanvas = this;
   else if (sWorkspaceCanvas == this) sWorkspaceCanvas = nullptr;
 }
-void CanvasContext::MarkWorkspaceFrame(uint32_t aPeerHigh, uint32_t aPeerLow, uint32_t aSessionHigh, uint32_t aSessionLow, uint32_t aRevisionHigh, uint32_t aRevisionLow, uint32_t aSurface) {
+void CanvasContext::MarkWorkspaceFrame(uint32_t aPeerHigh, uint32_t aPeerLow, uint32_t aSessionHigh, uint32_t aSessionLow, uint32_t aRevisionHigh, uint32_t aRevisionLow, uint32_t aPublicationHigh, uint32_t aPublicationLow, uint32_t aSurface) {
   if (sWorkspaceCanvas != this || !mWorkspaceCallback || !mPendingSwapChainPresent || !mCurrentTexture || !mCanvasElement || mCanvasElement->OwnerDoc()->Hidden()) return;
   mPendingWorkspaceFrame = {0, (uint64_t(aSessionHigh) << 32) | aSessionLow, (uint64_t(aRevisionHigh) << 32) | aRevisionLow,
-                            (uint64_t(aPeerHigh) << 32) | aPeerLow, aSurface};
+                            (uint64_t(aPeerHigh) << 32) | aPeerLow, aSurface, (uint64_t(aPublicationHigh) << 32) | aPublicationLow};
 }
 void CanvasContext::ReportWorkspaceFrame(const WorkspaceFrame& aFrame, uint64_t aNs, uint8_t aQuality, uint64_t aFirst, uint64_t aLast) {
   RefPtr callback = mWorkspaceCallback;
   if (!callback || !aFrame.session) return;
   callback->Call(uint32_t(aFrame.peer >> 32), uint32_t(aFrame.peer), uint32_t(aFrame.session >> 32), uint32_t(aFrame.session),
-                 uint32_t(aFrame.revision >> 32), uint32_t(aFrame.revision), uint32_t(aNs >> 32), uint32_t(aNs),
+                 uint32_t(aFrame.revision >> 32), uint32_t(aFrame.revision), uint32_t(aFrame.publication >> 32), uint32_t(aFrame.publication), uint32_t(aNs >> 32), uint32_t(aNs),
                  uint32_t(aFrame.texture >> 32), uint32_t(aFrame.texture), uint32_t(aFirst >> 32), uint32_t(aFirst),
                  uint32_t(aLast >> 32), uint32_t(aLast), aFrame.surface, aQuality);
 }

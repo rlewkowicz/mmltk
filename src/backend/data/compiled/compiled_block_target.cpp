@@ -112,7 +112,7 @@ Destinations::Destinations(const CompileOutputOptions& options) : admission_(std
   if (target.backend == CompileBackend::RawRegion) {
    if (target.path.parent_path() != "/dev" || !target.path.filename().native().starts_with("mmltk-nvme-"))
     throw std::invalid_argument("no dedicated raw target authority");
-   (void)frameworks::gpu::disk_dma_producer(frameworks::gpu::DmaRoute::RawRegion);
+   (void)frameworks::gpu::verified_dma_producer(frameworks::gpu::DmaRoute::RawRegion);
    target.directory = checked_open(target.path, O_RDWR);
    const auto info = raw_info(target.directory.get(), target.path,&target.device);
    target.filesystem = raw_identity(info);
@@ -238,7 +238,7 @@ BlockTarget BlockTarget::open(const fs::path& path, CompileBackend backend, cons
  if (fs::canonical(path) != path) throw std::runtime_error("aliased tensor target");
  opened.file_ = checked_open(path, O_RDONLY);
  if (opened.raw()) {
-  (void)frameworks::gpu::disk_dma_producer(frameworks::gpu::DmaRoute::RawRegion);
+  (void)frameworks::gpu::verified_dma_producer(frameworks::gpu::DmaRoute::RawRegion);
   opened.raw_generation(NVME_VRAM_PIN);
  }
  opened.require_unchanged();

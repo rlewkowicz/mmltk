@@ -95,6 +95,9 @@ bool DisplayTiming::presented(const LiveTiming& timing, const LivePresentationFe
  }
  const bool estimated = status == LivePresentationStatus::Estimated;
  const bool current_generation = commit.generation == generation_;
+ if (current_generation)
+  if (auto* sample=AnalysisMeasurement::source(product.arrival))
+   sample->physical.add({product.arrival,product.product_ns,product.revision,commit.detector_end,feedback.monotonic_ns,feedback.texture,estimated,product.model_generation,feedback.peer_epoch==product.peer ? product.peer : 0U,feedback.surface,feedback.publication});
  const bool first_screen = current_generation && source.screen.generation != generation_;
  const bool analyzed = product.model_generation && commit.detector_end;
  if (current_generation && (first_screen || commit.pending_model_proof || analyzed)) {

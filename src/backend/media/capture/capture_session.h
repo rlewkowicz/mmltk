@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include "src/frameworks/gpu/cuda/device_execution.h"
+#include "src/frameworks/gpu/memory/dma_capability.h"
 #include <string>
 #include <vector>
 #include "src/backend/media/capture/capture_types.h"
@@ -16,6 +17,19 @@ namespace mmltk::backend::media::capture {
 struct CaptureConfig final : LiveVideoSourceOptions {
  int cuda_device_index = 0;
  CaptureDeviceApi device_api{};
+ std::function<frameworks::gpu::CaptureGraphics()> graphics_session;
+ bool qualification_requested{};
+ bool automatic_camera{};
+ std::uint32_t capture_windows=4, independent_windows=1;
+ [[nodiscard]] std::string usb_mode(const CaptureFormatInfo&,std::uint32_t interval) const;
+ bool active_hdmi{};
+ std::string hdmi_mode;
+ struct Admission {
+  frameworks::gpu::DmaAdmission decision;
+  std::optional<frameworks::gpu::CaptureDmaProof> proof;
+ };
+ Admission camera;
+ [[nodiscard]] Admission inspect(frameworks::gpu::DmaRoute, bool strict) const;
  std::optional<mmltk::frameworks::gpu::DeviceExecution> execution;
  // Ordinary event-driven V4L2 keeps its capture/upload affinity. In supervised
  // mode the upload worker stays on housekeeping CPUs.

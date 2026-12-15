@@ -487,6 +487,7 @@ impl Connection {
         peer: u64,
         session: u64,
         revision: u64,
+        publication: u64,
         stamp: u64,
         texture: u64,
         first: u64,
@@ -509,6 +510,7 @@ impl Connection {
         self.observe_presentation(crate::generated::LivePresentationFeedback {
             capturesession: session,
             productrevision: revision,
+            publication,
             monotonicns: stamp,
             status,
             peerepoch: peer,
@@ -555,7 +557,7 @@ struct Socket {
     writable: wasm_bindgen::closure::Closure<dyn FnMut()>,
     stop_receipts: js_sys::Function,
     _presentation:
-        wasm_bindgen::closure::Closure<dyn FnMut(u64, u64, u64, u64, u64, u64, u64, u64) -> bool>,
+        wasm_bindgen::closure::Closure<dyn FnMut(u64, u64, u64, u64, u64, u64, u64, js_sys::Array) -> bool>,
     _departure: wasm_bindgen::closure::Closure<dyn FnMut(u64, u64, u64, u32)>,
     _open: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
     _message: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::MessageEvent)>,
@@ -611,17 +613,24 @@ impl Socket {
         socket.set_onclose(Some(close.as_ref().unchecked_ref()));
         let mut physical = connection.clone();
         let presentation = Closure::wrap(Box::new(
-            move |peer, session, revision, stamp, texture, first, last, scope| {
+            move |peer, session, revision, publication, stamp, texture, first, scope: js_sys::Array| {
+                let Some(surface) = scope.get(0).as_f64() else { return false };
+                let Some(quality) = scope.get(1).as_f64() else { return false };
+                let Some(high) = scope.get(2).as_f64() else { return false };
+                let Some(low) = scope.get(3).as_f64() else { return false };
+                let last = ((high as u64) << 32) | low as u64;
+                let scope = ((surface as u64) << 8) | quality as u64;
                 physical
-                    .canvas_presented(peer, session, revision, stamp, texture, first, last, scope)
+                    .canvas_presented(peer, session, revision, publication, stamp, texture, first, last, scope)
             },
         )
-            as Box<dyn FnMut(u64, u64, u64, u64, u64, u64, u64, u64) -> bool>);
+            as Box<dyn FnMut(u64, u64, u64, u64, u64, u64, u64, js_sys::Array) -> bool>);
         let mut retired = connection.clone();
         let departure = Closure::wrap(Box::new(move |peer, session, revision, surface| {
             retired.observe_presentation(crate::generated::LivePresentationFeedback {
                 capturesession: session,
                 productrevision: revision,
+                publication: 0,
                 monotonicns: 0,
                 status: crate::generated::LivePresentationStatus::Hidden,
                 peerepoch: peer,

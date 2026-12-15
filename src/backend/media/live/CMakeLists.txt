@@ -107,7 +107,8 @@ function(mmltk_add_backend_media_live_tests)
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/live_output_lease.test.cpp)
     mmltk_register_ordinary_sources(mmltk_backend_media_live_tests
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/screen_frame_transfer.test.cpp
-        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../capture/tests/screen_capture.test.cpp)
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../capture/tests/screen_capture.test.cpp
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../capture/tests/usb_vram_capture.test.cpp)
     mmltk_register_private_headers(mmltk_backend_media_live_tests
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/support/uvc_metadata.h
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/support/live_release_fault.h

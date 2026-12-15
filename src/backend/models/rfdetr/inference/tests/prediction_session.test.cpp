@@ -548,7 +548,7 @@ struct AnalysisTestFrame {
   REQUIRE(cudaEventRecord(ready, stream) == cudaSuccess);
   return provider.Analyze(
    {.identity = {++frame, 1},
-    .source = {runtime::AnalysisDeviceBuffer::describe({3, {32, 32, 3}}, runtime::AnalysisElementType::Uint8, reinterpret_cast<std::uintptr_t>(pixels.data_ptr())), 96, 32, 32, 3, 0},
+    .source = {runtime::AnalysisDeviceBuffer::describe({3, {32, 32, 3}}, runtime::AnalysisElementType::Uint8, reinterpret_cast<std::uintptr_t>(pixels.data_ptr())), 96, 32, 32, 3, 0,stored,requested},
     .source_ready = {0, reinterpret_cast<std::uintptr_t>(ready), reinterpret_cast<std::uintptr_t>(stream)},
     .regions = regions,
     .annotations = annotations});
@@ -560,6 +560,7 @@ struct AnalysisTestFrame {
  }
  cudaStream_t stream;
  torch::Tensor pixels;
+ mmltk::frameworks::gpu::SourceChannels stored=mmltk::frameworks::gpu::SourceChannels::Bgr,requested=mmltk::frameworks::gpu::SourceChannels::Bgr;
  cudaEvent_t ready{};
  std::uint64_t frame{};
  runtime::AnalysisAnnotationStorage output;
@@ -4129,6 +4130,20 @@ TEST_CASE("Analysis providers distinguish empty known and pending counts", "[mod
   REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
   return result;
  };
+ SECTION("provider accepts both clean orders and refuses unconverted YUV") {
+  using Order=mmltk::frameworks::gpu::SourceChannels;
+  for (auto order : {Order::Bgr,Order::Rgb}) {
+   request.source.order=order;
+   request.source.requested_order=Order::Rgb;
+   CHECK(request.source.component(0)==(order==Order::Rgb ? 0 : 2));
+   CHECK(request.source.component(1)==1);
+   CHECK(request.source.component(2)==(order==Order::Rgb ? 2 : 0));
+   auto completion=analyze_completed();
+   CHECK(completion.terminal()==runtime::AnalysisTerminal::Completed);
+  }
+  request.source.order=Order::Yuv;
+  CHECK(provider->Analyze(request).terminal()!=runtime::AnalysisTerminal::Completed);
+ }
  SECTION("an unmanaged provider refuses without attributing an earlier execution") {
   Provider unmanaged;
   output.ranking.emplace().operation = "previous";
@@ -4837,6 +4852,7 @@ static void check_provider_inputs(std::optional<bool> backend) {
  std::unique_ptr<data::CompiledSourceReader> reader;
  gpu::DeviceDmaPool::Lease bgr;
  AnalysisTestFrame frame(stream.get());
+ frame.requested=GENERATE(gpu::SourceChannels::Bgr,gpu::SourceChannels::Rgb);
  if (backend) {
   targets.emplace(*backend,root.path());
   const data::testsupport::FixtureSpec fixture{.root_dir=(root.path()/"source").string(),.width=32,.height=32,.num_images=8,.background_images=2,.pixel_evidence=true};

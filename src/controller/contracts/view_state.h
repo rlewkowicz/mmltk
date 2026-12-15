@@ -5,6 +5,7 @@
 #include "prediction_output.h"
 #include "src/controller/contracts/source_selection.h"
 #include "src/backend/media/live/live_capture_geometry.h"
+#include "src/backend/media/capture/capture_transport.h"
 #include "src/backend/media/live/live_display_settings.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/media/live/live_detection_policy.h"
@@ -184,6 +185,7 @@ struct LiveViewState {
  backend::media::live::LiveSource source = backend::media::live::LiveSource::Screen;
  [[= reflection::PersistenceMetadata{}]] bool reuse_spatial_bindings = false;
  MMLTK_MAX_PATH_BYTES std::string video_device_path = "/dev/video0";
+ backend::media::capture::CaptureSelection capture_transport{};
  ModelSelectionSource model_source = ModelSelectionSource::Canonical;
  ModelArtifactInputKind model_input = ModelArtifactInputKind::Weights;
  backend::models::rfdetr::InferenceArtifactKind engine = backend::models::rfdetr::InferenceArtifactKind::TensorRt;

@@ -1,4 +1,6 @@
 #include "detail/live_raw_frame_cache.h"
+#include "live_measurement.h"
+#include "src/backend/media/video/video_frame_convert.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include <algorithm>
 #include <mutex>
@@ -6,7 +8,8 @@
 namespace mmltk::backend::media::live {
 struct LiveRawFrameCache::Readback {
  DeviceFrameLease input;
- std::size_t bytes{};
+ std::size_t bytes{},capacity{};
+ gpu::CudaHighWaterAllocation<void*> output;
  cudaStream_t stream{};
  std::unique_ptr<gpu::PinnedHostBuffer> pinned = gpu::PinnedHostBuffer::ForCurrentDevice();
  std::atomic_bool complete{};
@@ -24,6 +27,7 @@ LiveRawFrameCache::~LiveRawFrameCache() {
  auto scope = cuda_.scope();
  if (scope) synchronize_live_cuda_stream(scope, read.stream);
  if (scope) {
+  static_cast<void>(scope.Record(read.output.ReleaseAll(cudaFree).failure));
   static_cast<void>(scope.Record(static_cast<cudaError_t>(read.pinned->ReleaseSettled())));
   destroy_live_cuda_stream(scope, read.stream);
  }
@@ -34,13 +38,29 @@ void LiveRawFrameCache::store(DeviceFrameLease input) {
  history_[next_] = std::move(input);
  next_ = (next_ + 1) % history_.size();
 }
+DeviceFrameLease LiveRawFrameCache::retain(DeviceFrameLease frame) {
+ if (!frame || !frame->source) return frame;
+ const auto& source=*frame->source;
+ auto read=source.owner->Acquire(source.lease.grant().ticket);
+ if (!read) return {};
+ struct Reader {
+  DeviceFrameLease origin;
+  gpu::DmaImageRead source;
+  DeviceFrameView view;
+ };
+ auto reader=gpu::DmaImageRead::Retain<Reader>(frame,gpu::DmaImageRead{source.owner,std::move(read),source.address},*frame);
+ reader->view.source=&reader->source;
+ const auto* view=&reader->view;
+ return {std::move(reader),view};
+}
 void LiveRawFrameCache::clear() noexcept { std::ranges::fill(history_, DeviceFrameLease{}); }
 bool LiveRawFrameCache::begin_raw_readback(LiveRawFrameReadbackWork work) {
  if (!work.valid() || (readback_ && readback_->input)) return false;
  if (!work.input) {
   auto found = std::ranges::find_if(history_, [&](const auto& input) { return input && input->frame == work.frame; });
   if (found == history_.end()) return false;
-  work.input = *found;
+  work.input = retain(*found);
+  if (!work.input) return false;
  }
  const auto& input = *work.input;
  const std::size_t pitch = std::size_t(input.width) * 3;
@@ -57,12 +77,34 @@ bool LiveRawFrameCache::begin_raw_readback(LiveRawFrameReadbackWork work) {
  auto& read = *readback_;
  if (!scope.TryPrepareSettledPinned(*read.pinned, bytes)) return false;
  if (!read.stream && scope.Record(cudaStreamCreateWithFlags(&read.stream, cudaStreamNonBlocking)) != cudaSuccess) return false;
+ const bool convert=input.clean_order==gpu::SourceChannels::Rgb;
+ if (convert && bytes>read.capacity) {
+  if (scope.Allocation(read.output.AllocateCandidate([bytes](void*& output){return cudaMalloc(&output,bytes);}).failure)!=cudaSuccess) return false;
+  if (scope.Record(read.output.PromoteCandidate(cudaFree).failure)!=cudaSuccess) return false;
+  read.capacity=bytes;
+ }
  read.input = std::move(work.input);
  read.bytes = bytes;
  auto status = scope.Record(cudaStreamWaitEvent(read.stream, input.ready, 0));
+ const auto* pixels=reinterpret_cast<const std::uint8_t*>(input.pixels);
+ if (status==cudaSuccess && convert) {
+  video::VideoColorConversion conversion;
+  conversion.rgb=true;
+  conversion.chroma_x=conversion.chroma_y=0;
+  for (int channel=0;channel<3;++channel) conversion.planes[channel]={pixels,input.pitch_bytes,3,channel};
+  auto* destination=static_cast<std::uint8_t*>(read.output.active());
+  status=scope.Record(video::convert_video_packed(conversion,input.width,input.height,destination,pitch,read.stream));
+  if (status==cudaSuccess) {
+   pixels=destination;
+   if (auto* window=performance::LiveMeasurement::active()) window->copies[performance::CopyMetric::clean_conversion].add(pitch,input.height);
+  }
+ }
  if (status == cudaSuccess)
-  status = scope.Record(cudaMemcpy2DAsync(read.pinned->data(), pitch, reinterpret_cast<void*>(input.pixels), input.pitch_bytes, pitch, input.height, cudaMemcpyDeviceToHost, read.stream));
- if (status == cudaSuccess) status = scope.Record(cudaLaunchHostFunc(read.stream, ReadbackComplete, &read));
+  status = scope.Record(cudaMemcpy2DAsync(read.pinned->data(), pitch, pixels, convert?pitch:input.pitch_bytes, pitch, input.height, cudaMemcpyDeviceToHost, read.stream));
+ if (status == cudaSuccess) {
+  if (auto* window=performance::LiveMeasurement::active()) window->copies[performance::CopyMetric::output_readback].add(pitch,input.height);
+  status = scope.Record(cudaLaunchHostFunc(read.stream, ReadbackComplete, &read));
+ }
  if (status == cudaSuccess) return true;
  if (scope.Record(cudaStreamSynchronize(read.stream)) == cudaSuccess) read.input.reset();
  return false;

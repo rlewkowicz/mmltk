@@ -71,7 +71,7 @@ public:
   std::string fault = {}, bool pixels_enabled = true, const mmltk::backend::data::testsupport::FixtureSpec* ordinary_fixture = nullptr, backend::media::capture::SourceRate dma_rate = {60000, 1001},
   bool prefer_copy = false);
  ~WaylandSession();
- void RunPerformance();
+ void RunPerformance(nlohmann::json& retained);
  void RunScenario(const std::string& viewer_scenario, bool last, bool dark = false, bool pending_reconstruction = false);
 
 private:

@@ -24,8 +24,7 @@ __device__ AreaPixel area_pixel(Rect area) {
  return {i, area.x + i % area.width, area.y + i / area.width, true};
 }
 __device__ uchar3 rgb(Image image, unsigned x, unsigned y) {
- const auto* pixel = math::pitched_pixel_ptr(image.pixels, image.pitch, static_cast<int>(x), static_cast<int>(y), image.channels);
- return image.channels == 4 ? make_uchar3(pixel[0], pixel[1], pixel[2]) : make_uchar3(pixel[2], pixel[1], pixel[0]);
+ return make_uchar3(image.descriptor.channel(image.pixels,x,y,0),image.descriptor.channel(image.pixels,x,y,1),image.descriptor.channel(image.pixels,x,y,2));
 }
 __device__ Hsv hsv(uchar3 pixel) {
  const float r = pixel.x, g = pixel.y, b = pixel.z;

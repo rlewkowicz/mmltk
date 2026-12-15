@@ -11,6 +11,7 @@
 namespace mmltk::backend::media::live {
 struct LiveDetectionGroup;
 struct LiveInstanceDrawing final {
+ [[nodiscard]] static gpu::ImageSourceBinding RetainSource(const DeviceFrameLease&);
  [[nodiscard]] cudaError_t Release() noexcept;
  void Prepare(const LiveAnalyzedInput&);
  [[nodiscard]] static cudaError_t DrawManual(const DeviceFrameView&, const OverlayView&, CUdeviceptr, std::size_t, cudaStream_t) noexcept;

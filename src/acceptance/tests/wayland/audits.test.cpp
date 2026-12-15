@@ -124,11 +124,11 @@ TEST_CASE("Packaged selector settings reload the saved model and exact crop plac
   }
  }
 }
-TEST_CASE("Packaged measurement report reads the v2 file with its original field layout", "[workspace][audit][performance]") {
+TEST_CASE("Packaged measurement report reads the v3 capture interval and rejects overflow", "[workspace][audit][performance]") {
  using Json = nlohmann::json;
  testsupport::ScopedEnvironmentVariable screen("MMLTK_LIVE_CAMERA_PATH");
  testsupport::ScopedEnvironmentVariable ordinary("MMLTK_CAPTURE_TRANSPORT");
- testsupport::ScopedTempDir directory{"v2-live-measurement"};
+ testsupport::ScopedTempDir directory{"v3-live-measurement"};
  const auto path = directory.path() / "measurement";
  PerformanceAudit audit(path);
  constexpr auto end = std::numeric_limits<std::uint64_t>::max();
@@ -142,25 +142,25 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
  CHECK(historical.at(0).at("stage") == "analysis");
  CHECK(historical.at(1).at("stage") == "analysis-control");
  CHECK(historical.at(0).at("native").is_null());
- // Write the same offsets as an exited v2 package, independently of the current C++ declarations.
+ // Write the same offsets as an exited v6 package, independently of the current C++ declarations.
  std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
  const auto write = [](std::fstream& output, std::streamoff offset, const auto& value) {
   output.seekp(offset);
   output.write(reinterpret_cast<const char*>(&value), sizeof(value));
  };
- REQUIRE(std::filesystem::file_size(path) == 919960);
+ REQUIRE(std::filesystem::file_size(path) == 9180904);
  std::uint64_t signature{};
  file.read(reinterpret_cast<char*>(&signature), sizeof(signature));
- REQUIRE(signature == 0x4d4d4c544b4d5302ULL);
+ REQUIRE(signature == 0x4d4d4c544b4d5306ULL);
  write(file, 8, true);
- constexpr std::streamoff window_offset = 24, series = window_offset + 24, stride = 16392;
+ constexpr std::streamoff window_offset = 24, series = window_offset + 24, stride = 131080;
  write(file, series, std::uint32_t{4});
  write(file, series + 8, std::array<std::uint64_t, 4>{900, 500, 100, 500});
- write(file, series + stride, std::uint32_t{2049});
+ write(file, series + stride, std::uint32_t{16385});
  write(file, series + 6 * stride, std::uint32_t{1});
  write(file, series + 6 * stride + 8, std::uint64_t{900});
- write(file, window_offset + 114768 + 17 * 8, std::uint64_t{12});
- write(file, window_offset + 114912 + 4 * 16, std::array<std::uint64_t, 2>{512, 2});
+ write(file, window_offset + 917584 + 17 * 8, std::uint64_t{12});
+ write(file, window_offset + 917752 + 4 * 16, std::array<std::uint64_t, 2>{512, 2});
  file.close();
  REQUIRE(file.good());
  using Packing = backend::media::live::performance::ScreenPackMeasurement;
@@ -181,18 +181,30 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
  using Analysis = backend::media::live::performance::AnalysisMeasurement;
  const auto coverage = measured ? GENERATE(0U, 1U, 9U) : 0U;
  const auto analysis_path = path.string() + ".analysis";
- REQUIRE(std::filesystem::file_size(analysis_path) == 2801168);
+ REQUIRE(std::filesystem::file_size(analysis_path) == sizeof(Analysis));
  static_assert(sizeof(Analysis::Crop) == 344 && alignof(Analysis::Crop) == 8);
  if (measured) {
   auto sidecar = measurement_file(analysis_path);
   std::uint64_t version{};
   sidecar.read(reinterpret_cast<char*>(&version), sizeof(version));
-  REQUIRE(version == 0x4d4d4c544b414e02ULL);
+  REQUIRE(version == 0x4d4d4c544b414e06ULL);
   const bool attached = true;
   sidecar.seekp(offsetof(Analysis, attached));
   sidecar.write(reinterpret_cast<const char*>(&attached), sizeof(attached));
-  Analysis::Window window{};
+  auto owned=std::make_unique<Analysis::Window>();
+  auto& window=*owned;
   const Analysis::Treatment treatment{.session = 7, .model = 3, .count = 1};
+  const backend::media::capture::SourceArrival arrival{7,1,100,90};
+  window.arrivals.add(arrival);
+  window.ready.add({arrival,80,101});
+  window.settled.add({{arrival,3,111},115});
+  window.physical.add({arrival,120,42,111,147,74,false,3,7,1,51});
+  window.physical.add({arrival,120,42,111,130,72,true,3,7,1,51});
+  window.physical.add({arrival,120,42,111,135,73,false,3,7,1,51});
+  Analysis::Window::Release sample{.arrival=arrival,.revision=42,.settled=140,.allocation=14,.model=3,.composition=125,.device=2,.transfer=7,.publication=51};
+  window.releases.add(sample);
+  sample.settled=129;
+  window.submissions.add(sample);
   window.observe(treatment, {7, 1, 100}, 111, 115, true);
   window.observe(treatment, {7, 1, 100}, 131, 135, true);  // Stationary source inferred again.
   window.observe(treatment, {7, 2, 150}, 154, 157, true);
@@ -225,7 +237,7 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
   if (coverage == 0) {
    // Original producer bytes: the duration count and its payload in each of the four fixed slots.
    const auto historical_samples = [&](unsigned slot, const auto& samples) {
-    const auto offset = 16 + slot * 16392;
+    const auto offset = 16 + slot * 131080;
     write(sidecar, offset, static_cast<std::uint32_t>(samples.size()));
     write(sidecar, offset + 8, samples);
    };
@@ -235,12 +247,13 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
    historical_samples(3, std::array<std::uint64_t, 1>{50});
   }
   for (std::uint32_t slot : {4U, 5U}) {
-   const auto offset = 16 + slot * 16392;
+   const auto offset = 16 + slot * 131080;
    write(sidecar, offset, std::uint32_t{1});
    write(sidecar, offset + 8, std::uint64_t{20 + slot});
   }
   // Write an original analysis crop at the physical mapping, window, and treatment offsets.
-  constexpr std::streamoff crop = 16 + 344480 + 88;
+  static_assert(offsetof(Analysis::Window,treatment)==3932632 && offsetof(Analysis::Treatment,crops)==88);
+  constexpr std::streamoff crop = 16 + 3932632 + 88;
   write(sidecar, crop, std::array<std::uint32_t, 4>{5, 8, 320, 192});
   write(sidecar, crop + 16, "Bounded");
   write(sidecar, crop + 48, "weights");
@@ -259,7 +272,7 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
  }
  const auto report = audit.report(500);
  const auto& native = report.at(0).at("native");
- CHECK(native.size() == 7 + 18 + 4);  // v2 copies and the three independently admitted measurement extensions.
+ CHECK(native.size() == 7 + 21 + 4);  // v4 copies and the three independently admitted measurement extensions.
  if (!measured)
   CHECK(native.at("analysis").is_null());
  else {
@@ -273,6 +286,20 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
   CHECK(a.at("crops") == Json::array({expected_crop}));
   CHECK(a.at("readback_submission").at("p50_ns") == 24);
   CHECK(a.at("readback_physical_settlement").at("p50_ns") == 25);
+  const auto& correlated=a.at("source_to_display");
+  CHECK(correlated.at("unique_sources")==1);
+  CHECK(correlated.at("repeats")==1);
+  CHECK(correlated.at("overflow")==true);
+  CHECK(correlated.at("budget_pass")==false);
+  const auto& observation=correlated.at("frames").front();
+  CHECK(observation.at("source_origin_ns")==80);
+  CHECK(observation.at("first_ingress_ns")==90);
+  CHECK(observation.at("validated_ns")==100);
+  CHECK(observation.at("external_release_ns")==140);
+  CHECK(observation.at("estimated_ns")==130);
+  CHECK(observation.at("confirmed_ns")==135);
+  CHECK(observation.at("latency_ns")==45);
+  CHECK(observation.at("analyzed_latency_ns")==45);
   const auto& joined = a.at("matched_provider_commits");
   if (coverage == 9) {
    CHECK(joined.at("scope").is_null());
@@ -323,14 +350,150 @@ TEST_CASE("Packaged measurement report reads the v2 file with its original field
  } else
   CHECK(native.at("screen_pack").is_null());
  CHECK(native.at("source_timestamp_to_gpu") == Json{{"count", 4}, {"overflow", false}, {"maximum_observed_ns", 900}, {"p50_ns", 500}, {"older_than_period", 1}});
- CHECK(native.at("arrival_to_visible_commit") == Json{{"count", 2049}, {"overflow", true}});
+ CHECK(native.at("arrival_to_visible_commit") == Json{{"count", 16385}, {"overflow", true}});
  CHECK(native.at("source_timestamp_to_visible_commit") == Json{{"count", 0}, {"overflow", false}});
  CHECK(native.at("physical_detector_span") == Json{{"count", 1}, {"overflow", false}, {"maximum_observed_ns", 900}, {"p50_ns", 900}});
  CHECK(native.at("ingress_replaced") == 12);
- CHECK(native.at("copies").size() == 5);
+ CHECK(native.at("copies").size() == 13);
  CHECK(native.at("copies").at("receiver_semantic") == Json{{"bytes", 512}, {"rectangles", 2}});
  CHECK(report.at(1).at("native").is_null());
  CHECK(report.at(1).at("display_evidence").is_null());
+}
+TEST_CASE("Physical evidence pairs preview and analyzed revisions with independent transfers","[workspace][audit][performance]") {
+ namespace perf=backend::media::live::performance;
+ using Window=perf::AnalysisMeasurement::Window;
+ auto measurement=std::make_unique<Window>();
+ auto interval=std::make_unique<perf::LiveMeasurement::Window>();
+ interval->observe_route({.width=1280,.height=720});
+ interval->observe_route({.width=1920,.height=1080});
+ CHECK(interval->route_changed.load());
+ CHECK(interval->route.width==1280);
+ auto next=std::make_unique<perf::LiveMeasurement::Window>();
+ next->observe_route({.width=1920,.height=1080});
+ CHECK_FALSE(next->route_changed.load());
+ CHECK(next->route.width==1920);
+ interval->begin_ns=10;
+ interval->end_ns=1000;
+ const backend::media::capture::SourceArrival arrival{7,1,100,90};
+ measurement->arrivals.add(arrival);
+ measurement->ready.add({arrival,80,101});
+ measurement->settled.add({{arrival,3,111},115});
+ measurement->physical.add({arrival,105,40,0,113,72,false,0,7,1,50});
+ measurement->physical.add({arrival,120,42,111,135,73,false,3,7,1,51});
+ Window::Release preview{.arrival=arrival,.revision=40,.settled=118,.allocation=13,.composition=110,.device=2,.transfer=6,.publication=50};
+ measurement->releases.add(preview);
+ preview.settled=112;
+ measurement->submissions.add(preview);
+ Window::Release analyzed{.arrival=arrival,.revision=42,.settled=140,.allocation=14,.model=3,.composition=125,.device=2,.transfer=7,.publication=51};
+ auto submitted=analyzed;
+ submitted.settled=129;
+ measurement->submissions.add(submitted);
+ auto another=analyzed;
+ another.publication=52;
+ another.transfer=8;
+ another.settled=137;
+ measurement->submissions.add(another);
+ another.settled=1100;
+ measurement->releases.add(another);
+ measurement->physical.add({arrival,120,42,111,146,75,false,3,7,1,52});
+ measurement->physical.add({arrival,120,42,111,147,75,false,3,7,1,52});
+ const auto fault=GENERATE("none","missing","stale","duplicate","wrong model","lost clock","wrong allocation","wrong transfer","wrong sample revision","wrong incarnation");
+ const auto mode=std::string_view(fault);
+ CAPTURE(mode);
+ if (mode=="stale") --analyzed.revision;
+ if (mode=="wrong model") ++analyzed.model;
+ if (mode=="wrong allocation") ++analyzed.allocation;
+ if (mode=="wrong transfer") analyzed.transfer=9;
+ if (mode=="wrong sample revision") ++analyzed.sampled_revision;
+ if (mode=="wrong incarnation") ++analyzed.device;
+ if (mode=="lost clock") analyzed.composition=0;
+ if (mode!="missing") measurement->releases.add(analyzed);
+ if (mode=="duplicate") measurement->releases.add(analyzed);
+ const auto result=PerformanceAudit::report_source_frames(*measurement,*interval);
+ const auto& frame=result.at("frames").front();
+ CHECK(frame.at("external_release_ns")==118);
+ CHECK(frame.at("composition_ns")==110);
+ CHECK(frame.at("analyzed_revision")==42);
+ CHECK(result.at("coverage_complete")==bool(mode=="none"));
+ if (mode=="none") {
+  CHECK(frame.at("analyzed_transfer")==7);
+  CHECK(frame.at("analyzed_release_ns")==140);
+  CHECK(frame.at("analyzed_composition_ns")==125);
+  measurement->physical.entries[1].stamp=1200;
+  measurement->physical.entries[2].stamp=1201;
+  measurement->physical.entries[3].stamp=1202;
+  const auto censored=PerformanceAudit::report_source_frames(*measurement,*interval);
+  CHECK(censored.at("frames").front().at("newer_at_analysis_display").is_null());
+  CHECK_FALSE(censored.at("budget_pass").get<bool>());
+  measurement->trailing.add({7,2,1100,1090});
+  measurement->trailing.add({7,3,1100,1090});
+  measurement->trailing.add({8,1,1110,1100});
+  measurement->trailing.add({7,4,1300,1290});
+  const auto drained=PerformanceAudit::report_source_frames(*measurement,*interval);
+  CHECK(drained.at("frames").front().at("newer_at_analysis_display")==2);
+  CHECK(drained.at("newer_unknown")==0);
+ } else CHECK(result.at("budget_pass")==false);
+}
+TEST_CASE("Controlled products join exact operation windows and late physical restoration","[workspace][audit][performance]") {
+ namespace perf=backend::media::live::performance;
+ using Window=perf::AnalysisMeasurement::Window;
+ using enum frameworks::gpu::ImagePixelTransfer;
+ auto w=std::make_unique<Window>();
+ auto bounds=std::make_unique<perf::LiveMeasurement::Window>();
+ bounds->begin_ns=10;
+ bounds->end_ns=1000;
+ const auto fault=std::string_view{GENERATE("none","no edit","no timing","other source","other publication","no independent charge")};
+ CAPTURE(fault);
+ for (std::uint64_t i=1;i<=3;++i) {
+  if (fault=="no edit" && i==3) break;
+  const backend::media::capture::SourceArrival a{7,i,100*i,100*i-1};
+  w->arrivals.add(a);
+  const auto stamp=100*i;
+  Window::Release receipt{.arrival=a,.revision=i,.settled=stamp+40,.allocation=i,.output_bytes=64,
+   .source_epoch=1,.source_generation=i,.span=48,.sampled=i!=2,.edited=i==3,.independent=i!=3 || fault!="no independent charge",
+   .composition=stamp+35,.device=1,.transfer=i,.sampled_epoch=1,.sampled_generation=i==3?9U:i,.sampled_revision=i==3?1U:0U,
+   .publication=i,.sampled_span=48,.useful=48,.padded=11059200,.initialized=48,.source_aliases=2,.pool_resident=110592000};
+  w->submissions.add(receipt);
+  receipt.settled=stamp+65;
+  w->releases.add(receipt);
+  w->physical.add({a,stamp+30,i,0,stamp+55,i,false,0,8,1,i==3 && fault=="other publication"?9U:i});
+  if (i==2) w->operations.add({7,i,{i,stamp+5,stamp+25,12,112,64,Output}});
+  if (i==3) {
+   w->operations.add({7,i,{i,stamp+5,stamp+10,3,48,48,Snapshot,4096}});
+   w->operations.add({7,i,{i,stamp+11,stamp+26,9,112,48,InPlace,4096}});
+   w->operations.add({7,fault=="other source"?4U:i,{i,1200,1230,fault=="no timing"?0U:13U,48,48,Restore,4096}});
+  }
+ }
+ const auto report=PerformanceAudit::report_source_frames(*w,*bounds);
+ const auto& evidence=report.at("treatment_evidence");
+ CHECK(evidence.at("direct_sample")=="measured");
+ CHECK(evidence.at("final_output")=="measured");
+ CHECK((evidence.at("exclusive_edit")=="measured")== (fault=="none"));
+ if (fault=="none") CHECK(report.at("operation_evidence").back().at("operations").back().at("end_ns")==1230);
+ if (fault=="other publication") CHECK(report.at("unpaired_confirmations")>0);
+}
+TEST_CASE("Capture target requires matched rates and confirmed distinct frames in every analysis window","[workspace][audit][performance]") {
+ using Json=nlohmann::json;
+ const Json outputs=Json::array({{{"current_mode","width: 2560 px, height: 1440 px, refresh: 240.000 Hz"}}});
+ const Json source{{"useful_completions",14400},{"mean_useful_interval_ns",4166666.0},{"unique_sources",14400},{"unique_origin_stamps",14400},{"distinct_confirmed_in_window",14400},{"distinct_confirmation_stamps",14400},{"budget_pass",true}};
+ const Json interval{{"capture_route",{{"known",true},{"changed",false},{"rate",{240,1}}}},{"stage","analysis"},{"native_interval_ns",60'000'000'000ULL},{"browser",{{"interval_overflow",false},{"product",{{"display_clock","confirmed"}}}}},
+                     {"display_evidence",{{"coverage_complete",true}}},{"native",{{"analysis",{{"source_to_display",source}}}}}};
+ auto windows=Json::array({interval,interval,interval});
+ const auto result=[&]{return PerformanceAudit::capture_targets(windows,{240,1},outputs);};
+ CHECK(result().at("met")==true);
+ CHECK(PerformanceAudit::capture_targets(windows,{60000,1001},outputs).at("source_rate_supported")==false);
+ CHECK(PerformanceAudit::capture_targets(windows,{240,1},Json::array()).at("display_rate_supported").is_null());
+ CHECK(PerformanceAudit::capture_targets(windows,{240,1},Json::array({{{"current_mode","refresh: 120.000 Hz"}}})).at("met")==false);
+ SECTION("different negotiated window"){windows[1]["capture_route"]["rate"]={120,1};}
+ SECTION("useful throughput below cadence"){windows[1]["native"]["analysis"]["source_to_display"]["mean_useful_interval_ns"]=4200000.0;}
+ SECTION("missing source stamp"){windows[1]["native"]["analysis"]["source_to_display"]["unique_origin_stamps"]=14399;}
+ SECTION("same presentation stamp"){windows[2]["native"]["analysis"]["source_to_display"]["distinct_confirmation_stamps"]=14399;}
+ SECTION("lost observations"){windows[1]["native"]["analysis"]=nullptr;}
+ SECTION("incomplete window"){windows.erase(windows.begin());}
+ SECTION("estimated feedback"){windows[0]["browser"]["product"]["display_clock"]="estimated";}
+ SECTION("missing or late frame"){windows[0]["native"]["analysis"]["source_to_display"]["budget_pass"]=false;}
+ SECTION("browser overflow"){windows[2]["browser"]["interval_overflow"]=true;}
+ CHECK(result().at("met")==false);
 }
 TEST_CASE("Packaged crop admission resolves exact field values against the observed source and drawn selection", "[workspace][audit][performance]") {
  const auto screen = PerformanceAudit::source_extent("Screen · 1025 × 769", true);
@@ -368,7 +531,7 @@ TEST_CASE("Packaged crop admission resolves exact field values against the obser
  CHECK(PerformanceAudit::observed_crop(editor).is_null());
 }
 TEST_CASE("Quiet packaged analysis pairs advancing canvas submissions with independent analyzed controls", "[workspace][audit][performance]") {
- const nlohmann::json mark = {0x80000000U, 1U, 1U, 23U, 0x80000000U, UINT32_MAX, 1U};
+ const nlohmann::json mark = {0x80000000U, 1U, 1U, 23U, 0x80000000U, UINT32_MAX, 0U, 99U, 1U};
  const nlohmann::json initial{
   {"model", "Model ready"}, {"running", true}, {"editing", false}, {"processing", true}, {"hold_drawn_enabled", true}, {"submissions", {{"first", mark}, {"last", mark}, {"capture_changed", false}}},
   {"source_extent", {1024, 768}}, {"initial_decision_fps", 24.0}, {"producer_ready_fps", 23.5}
@@ -398,7 +561,7 @@ TEST_CASE("Quiet packaged analysis pairs advancing canvas submissions with indep
  CHECK_FALSE(PerformanceAudit::advancing_analysis(initial, next));
 }
 TEST_CASE("Hold requires a selected analyzed result and the same submission around its layout", "[workspace][audit][performance]") {
- const nlohmann::json mark = {0, 12, 0, 23, 0, 45, 1};
+ const nlohmann::json mark = {0, 12, 0, 23, 0, 45, 0U, 99U, 1};
  const auto capture = CanvasSubmission::from_words(mark);
  nlohmann::json state{
   {"running", true}, {"processing", true}, {"held", true}, {"resume_enabled", true}, {"waiting_for_held_draw", false},
@@ -415,7 +578,7 @@ TEST_CASE("Hold requires a selected analyzed result and the same submission arou
 }
 TEST_CASE("Packaged workspace drawing follows the submitted pass attachment and held canvas mark", "[workspace][audit][performance]") {
  using Json = nlohmann::json;
- const Json mark = {0x80000001U, 1U, 0x80000002U, 2U, 0x80000003U, 3U, 1U};
+ const Json mark = {0x80000001U, 1U, 0x80000002U, 2U, 0x80000003U, 3U, 0U, 15U, 1U};
  std::optional<CanvasSubmission> held = CanvasSubmission::from_words(mark);
  const Json target{{"texture", 7}, {"view", 9}, {"attachment", "color"}};
  const Json pass{{"label", "iced_wgpu render pass"}, {"canvas_target", target}, {"image_draws", 1}};
@@ -461,6 +624,7 @@ TEST_CASE("Packaged workspace drawing follows the submitted pass attachment and 
    else if (index >= 4U)
     words[1] = 2U;
    words[5] = 3U + index;
+   words[7] = index + 1U;
    sample["product"] = {
     {"kind", std::to_string(mmltk::controller::presentation_source_session(mmltk::controller::PresentationSourceKind::Live))}, {"run", std::to_string(held->session)},
     {"sequence", std::to_string(index + 10U)}, {"publication", std::to_string(index + 1U)}, {"source", std::to_string(held->revision + index)}, {"arena", "00000000000000000000000000000002"},
@@ -557,7 +721,8 @@ TEST_CASE("Packaged workspace drawing follows the submitted pass attachment and 
   SECTION("capture sequence regresses") { proof["frames"][5]["product"]["sequence"] = "1"; }
   SECTION("old peer after recovery") { proof["frames"][5]["canvas_mark"][1] = 1U; }
   SECTION("unexpected replacement") { proof["peer_history"][2] = "77"; }
-  SECTION("surface lifetime replaced") { proof["frames"][3]["canvas_mark"][6] = 2U; }
+  SECTION("different physical publication") { proof["frames"][3]["canvas_mark"][7] = 123U; }
+  SECTION("surface lifetime replaced") { proof["frames"][3]["canvas_mark"][8] = 2U; }
   SECTION("physical arena churn exceeds native capacity") {
    for (unsigned index = 0U; index < 6U; ++index) proof["frames"][index]["product"]["arena"] = std::string(31U, '1') + std::to_string(index);
   }
@@ -830,11 +995,38 @@ TEST_CASE("Camera observations retain the negotiated USB backing and link speed"
  CHECK(camera.at("cuda_registered") == registered);
  CHECK(camera.at("usb_mbps") == (mbps ? nlohmann::json(mbps) : nlohmann::json(nullptr)));
 }
+TEST_CASE("USB measurement retains frame-specific raw clocks without assuming host correlation","[workspace][audit][performance]") {
+ namespace perf=backend::media::live::performance;
+ auto window=std::make_unique<perf::UsbCaptureMeasurement::Window>();
+ window->record({.first_chunk_ns=10,.last_request_ns=15,.ready_ns=25,.discarded=2,.device_pts=0,.device_scr=UINT32_MAX,.device_sof=33,.arrival={4,8,25,10},
+  .queue_gap_ns=9,.reap_ns=11,.visibility_ns=7,.assembly_ns=8,.assembly_gpu_ns=5,.assembly_timed=true,.batches=3,.rounds=2,.peak_queued=4},1);
+ window->record({.ready_ns=33,.arrival={4,9,33,0}},1);
+ CHECK(window->clock_count.load()==2);
+ const auto& first=window->clocks.front();
+ CHECK(first.arrival.ordinal==8);
+ CHECK(first.pts_present);
+ CHECK(first.pts==0);
+ CHECK(first.scr_present);
+ CHECK(first.scr==UINT32_MAX);
+ CHECK(first.sof==33);
+ CHECK(first.batches==3);
+ CHECK(first.rounds==2);
+ CHECK(first.peak_queued==4);
+ CHECK(window->timing[perf::UsbDuration::queue_empty_after_reap].ns.front()==9);
+ CHECK(window->timing[perf::UsbDuration::assembly_gpu].count.load()==1);
+ CHECK(window->timing[perf::UsbDuration::assembly_gpu].ns.front()==5);
+ CHECK(window->timing[perf::UsbDuration::assembly_wall].ns.front()==8);
+ CHECK(window->corrupt.load()==2);
+ CHECK_FALSE(window->clocks[1].pts_present);
+ CHECK_FALSE(window->clocks[1].scr_present);
+ CHECK(window->frames.load()==2);
+ CHECK(window->timing[perf::UsbDuration::final_request_to_ready].count.load()==0);
+}
 TEST_CASE("Wayland camera selection follows the native transport declaration", "[workspace][audit][performance]") {
  using backend::media::capture::CaptureTransport;
  for (const auto entry : frameworks::reflection::enum_entries<CaptureTransport>()) {
   testsupport::ScopedEnvironmentVariable selected("MMLTK_CAPTURE_TRANSPORT", entry.name);
-  CHECK(PerformanceAudit::direct_requested() == (entry.value != CaptureTransport::V4l2));
+  CHECK(PerformanceAudit::direct_requested() == (entry.value != CaptureTransport::V4l2 && entry.value!=CaptureTransport::Auto));
  }
  {
   testsupport::ScopedEnvironmentVariable ordinary("MMLTK_CAPTURE_TRANSPORT");
@@ -970,7 +1162,7 @@ TEST_CASE("Screen performance windows retain negotiated transport, pixel format,
 }
 TEST_CASE("Measured workload observations distinguish missing progress from capture loss and inspection failure", "[workspace][audit][performance]") {
  const auto active_stage = GENERATE(WorkloadStage::Analysis, WorkloadStage::Preview);
- const nlohmann::json mark = {0, 12, 0, 23, 0, 45, 1};
+ const nlohmann::json mark = {0, 12, 0, 23, 0, 45, 0U, 99U, 1};
  const auto capture = CanvasSubmission::from_words(mark);
  nlohmann::json browser{
   {"workspace_marks", 2}, {"first_workspace_mark", mark}, {"last_workspace_mark", mark}, {"capture_session_changed", false}, {"marks_before_window_start", 1}, {"marks_after_window_end", 1},
@@ -991,6 +1183,7 @@ TEST_CASE("Measured workload observations distinguish missing progress from capt
   };
   for (const auto& entry :
    {StageCase{WorkloadStage::Static, "static", false, false, true, true}, StageCase{WorkloadStage::Preview, "preview", true, true, true, true},
+    StageCase{WorkloadStage::RetainedReader,"retained-reader",true,true,true,true},
     StageCase{WorkloadStage::AnalysisControl, "analysis-control", true, false, false, true}, StageCase{WorkloadStage::Analysis, "analysis", true, true, true, true},
     StageCase{WorkloadStage::WithheldControl, "withheld-control", false, false, true, false}, StageCase{WorkloadStage::Held, "held", true, false, true, true},
     StageCase{WorkloadStage::Stopped, "stopped", false, false, true, true}, StageCase{WorkloadStage::StoppedWithMeter, "stopped-with-meter", false, false, true, true}}) {
@@ -1414,8 +1607,26 @@ TEST_CASE("pixel evidence joins exact physical samples and includes alpha", "[wo
   forwarded["event"] = "firefox.workspace.frame_forwarded";
   forwarded["presentation_revision"] = publication;
   forwarded["direct_sampling"] = direct;
+  if (changed.value("typed_source",false)) {
+   forwarded.update({{"typed_source",true},{"source_generation",15},{"source_epoch",33},{"sample_pitch",1216},
+                    {"sample_plane",changed.at("sample_plane")},{"sample_swap",changed.at("sample_swap")},{"sample_bias",9},{"sample_range",1400832}});
+  }
   if (missing_owner != "firefox.workspace.frame_forwarded") audit.consume(forwarded);
  };
+ for (unsigned plane:{0U,466944U}) for (unsigned swap:{0U,1U}) {
+  auto typed=owned;
+  typed.update({{"typed_source",true},{"probe_stamp",0x4d4d4c54U},{"probe_width",384},{"probe_height",384},
+                {"probe_request_word",7},{"sample_plane",plane},{"sample_swap",swap}});
+  PixelBoundaryAudit exact;
+  fill(exact,typed,false,false,{},7,true);
+  CHECK(exact.failure.empty());
+  CHECK(exact.direct_joined==1);
+  CHECK(exact.typed_joined==1);
+  typed["probe_request_word"]=6;
+  PixelBoundaryAudit stale;
+  fill(stale,typed,false,false,{},7,true);
+  CHECK_FALSE(stale.failure.empty());
+ }
  PixelBoundaryAudit valid;
  fill(valid, owned);
  CHECK(valid.failure.empty());

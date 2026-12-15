@@ -20,6 +20,7 @@ struct StageRequirements {
 };
 enum class WorkloadStage : std::uint8_t {
  Static[[= StageRequirements{"static", ProductObservation::Idle}]],
+ RetainedReader[[= StageRequirements{"retained-reader", ProductObservation::Advancing}]],
  Preview[[= StageRequirements{"preview", ProductObservation::Advancing}]],
  AnalysisControl[[= StageRequirements{"analysis-control", ProductObservation::ActiveControl}]],
  Analysis[[= StageRequirements{"analysis", ProductObservation::Advancing}]],

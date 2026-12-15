@@ -1,6 +1,7 @@
 #pragma once
 #include "performance_workload.h"
 #include "src/backend/media/live/live_measurement.h"
+#include "src/backend/media/live/live_analysis_measurement.h"
 #include "src/backend/media/capture/tests/support/screen_capture_fixture.h"
 #include <cstdint>
 #include <filesystem>
@@ -11,12 +12,9 @@
 #include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
-namespace mmltk::backend::media::live::performance {
-struct AnalysisMeasurement;
-}
 namespace mmltk::acceptance::wayland {
 struct CanvasSubmission {
- std::uint64_t peer{}, session{}, revision{};
+ std::uint64_t peer{}, session{}, revision{}, publication{};
  static CanvasSubmission from_words(const nlohmann::json& words);
  bool same_capture(const CanvasSubmission& other) const { return peer && session && peer == other.peer && session == other.session; }
 };
@@ -45,12 +43,15 @@ class PerformanceAudit final {
 public:
  explicit PerformanceAudit(const std::filesystem::path& file);
  ~PerformanceAudit();
+ [[nodiscard]] std::uint64_t completed() const noexcept;
  PerformanceAudit(const PerformanceAudit&) = delete;
  PerformanceAudit& operator=(const PerformanceAudit&) = delete;
  struct TimingCard {
   nlohmann::json raw, values, counters;
   std::string_view display_clock;
  };
+ static nlohmann::json report_source_frames(const backend::media::live::performance::AnalysisMeasurement::Window&,const Measurement::Window&);
+ static nlohmann::json capture_targets(const nlohmann::json& windows,const nlohmann::json& source_rate,const nlohmann::json& outputs);
  static nlohmann::json common(const TimingCard& before, const TimingCard& after);
  static nlohmann::json source_extent(std::string_view label, bool screen);
  static nlohmann::json screen_mode(const backend::media::capture::test_support::ScreenFixtureObservations&);
@@ -76,6 +77,7 @@ public:
  bool attached() const;
  void arm_control_delay(std::uint64_t begin_ns, std::uint64_t end_ns);
  std::uint64_t finish_control_delay();
+ void reconcile_control_reads(nlohmann::json& observation) const;
  static bool direct_requested();
  static void observe_usb_mode(nlohmann::json&, const backend::media::live::performance::UsbCaptureMeasurement::Mode&);
  static nlohmann::json v4l2_camera_mode(const char* path);

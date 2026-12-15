@@ -79,6 +79,10 @@ void LiveHeldRenderer::Render(gpu::SystemImageRuntime& receiver, gpu::SystemImag
    r.instances.Prepare(input);
    result.Bind(r.submitting);
    const auto& source = *input.source();
+   if (source.source) {
+    if (!direct) throw std::runtime_error("held direct source requires the admitted CUDA device");
+    candidate.BindSource(LiveInstanceDrawing::RetainSource(input.source()));
+   }
    const auto draw = [&](auto clean, auto semantic, auto stream) {
     gpu::ensure_cuda_ok(
      r.instances.Enqueue(input, clean.data, clean.descriptor.pitch_bytes, semantic.data, semantic.descriptor.pitch_bytes, reinterpret_cast<cudaStream_t>(stream)), "render held Live decisions");

@@ -1027,6 +1027,7 @@ impl crate::Device for super::Device {
 
         Ok(super::Buffer {
             raw,
+            external_slice: None,
             ownership: super::BufferOwnership::Managed(Mutex::new(
                 super::BufferMemoryBacking::Managed(allocation),
             )),
@@ -1718,12 +1719,12 @@ impl crate::Device for super::Device {
                     (buffer_infos, local_buffer_infos) =
                         buffer_infos.extend(desc.buffers[start as usize..end as usize].iter().map(
                             |binding| {
+                                let (base,limit)=binding.buffer.external_slice.unwrap_or((0,vk::WHOLE_SIZE));
+                                let remaining=if limit==vk::WHOLE_SIZE {limit} else {limit-binding.offset};
                                 vk::DescriptorBufferInfo::default()
                                     .buffer(binding.buffer.raw)
-                                    .offset(binding.offset)
-                                    .range(
-                                        binding.size.map_or(vk::WHOLE_SIZE, wgt::BufferSize::get),
-                                    )
+                                    .offset(base + binding.offset)
+                                    .range(binding.size.map_or(remaining, wgt::BufferSize::get))
                             },
                         ));
                     writes.push(

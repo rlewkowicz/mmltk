@@ -33,11 +33,9 @@ constexpr std::uint32_t kThreads = 256U;
  constexpr std::uint64_t kMaxLaunchElements = static_cast<std::uint64_t>(std::numeric_limits<unsigned int>::max()) * kThreads;
  return horizontal_elements <= kMaxLaunchElements && output_elements <= kMaxLaunchElements;
 }
-__device__ __forceinline__ float3 source_pixel(const void* source, const std::size_t pitch, const std::uint32_t x, const std::uint32_t y) {
- const auto* row = static_cast<const std::uint8_t*>(source) + static_cast<std::size_t>(y) * pitch;
- const auto* value = row + static_cast<std::size_t>(x) * 4U;
+__device__ __forceinline__ float3 source_pixel(const void* source, const frameworks::gpu::ImagePlaneDescriptor input, const std::uint32_t x, const std::uint32_t y) {
  constexpr float kByteScale = 1.0F / 255.0F;
- return make_float3(static_cast<float>(value[0]) * kByteScale, static_cast<float>(value[1]) * kByteScale, static_cast<float>(value[2]) * kByteScale);
+ return make_float3(input.channel(source,x,y,0)*kByteScale, input.channel(source,x,y,1)*kByteScale, input.channel(source,x,y,2)*kByteScale);
 }
 struct PixelThread {
  std::uint64_t index;
@@ -58,8 +56,9 @@ __device__ __forceinline__ std::uint32_t nearest_source_coordinate(const std::ui
 __device__ __forceinline__ std::uint8_t source_alpha_byte(const void* source, const std::size_t pitch, const Configuration config, const std::uint32_t x, const std::uint32_t y) {
  const std::uint32_t source_x = config.crop_x + nearest_source_coordinate(x, config.crop_width, config.output_width);
  const std::uint32_t source_y = config.crop_y + nearest_source_coordinate(y, config.crop_height, config.output_height);
- const auto* row = static_cast<const std::uint8_t*>(source) + static_cast<std::size_t>(source_y) * pitch;
- return row[static_cast<std::size_t>(source_x) * 4U + 3U];
+ auto input = config.input;
+ input.pitch_bytes = pitch;
+ return input.channel(source,source_x,source_y,3);
 }
 __global__ void horizontal_kernel(const void* source, const std::size_t source_pitch, HalfRgba* horizontal, const Configuration config) {
  PixelThread pixel;
@@ -72,7 +71,9 @@ __global__ void horizontal_kernel(const void* source, const std::size_t source_p
  for (std::uint32_t tap = 0U; tap < device::kFilterTaps; ++tap) {
   const auto crop_x = static_cast<std::uint32_t>(max(0, min(static_cast<int>(config.crop_width) - 1, base + static_cast<int>(tap))));
   const float coefficient = device::kScaleCoefficients.values[source_phase][tap];
-  const float3 sample = source_pixel(source, source_pitch, config.crop_x + crop_x, config.crop_y + pixel.y);
+  auto input = config.input;
+  input.pitch_bytes = source_pitch;
+  const float3 sample = source_pixel(source, input, config.crop_x + crop_x, config.crop_y + pixel.y);
   device::accumulate_rgb(color, coefficient, sample);
  }
  horizontal[pixel.index] = HalfRgba{__float2half_rn(color.x), __float2half_rn(color.y), __float2half_rn(color.z), __float2half_rn(0.0F)};
@@ -144,7 +145,7 @@ std::optional<ScratchRequirements> scratch_requirements(const Configuration& con
 // CLEANUP-IGNORE: Scale and sharpen admit different scratch/target pointers at their public boundaries; complete configuration policy already belongs to valid_configuration.
 cudaError_t launch_scale(const void* source, const std::size_t source_pitch, void* horizontal, void* scaled, const Configuration& config, const cudaStream_t stream) noexcept {
  if (source == nullptr || horizontal == nullptr || scaled == nullptr || stream == nullptr || !valid_configuration(config)) return cudaErrorInvalidValue;
- if (source_pitch < static_cast<std::size_t>(config.source_width) * 4U) return cudaErrorInvalidPitchValue;
+ if (!config.accepts(source_pitch)) return cudaErrorInvalidPitchValue;
  // CUDA launch status is host-thread local.  This public algorithm boundary
  // must report its own kernels rather than inherit an inspected error left
  // by an unrelated caller on the same executor thread.
@@ -158,7 +159,7 @@ cudaError_t launch_scale(const void* source, const std::size_t source_pitch, voi
 cudaError_t launch_sharpen(
  const void* source, const std::size_t source_pitch, const void* scaled, std::uint8_t* target, const std::size_t target_pitch, const Configuration& config, const cudaStream_t stream) noexcept {
  if (source == nullptr || scaled == nullptr || target == nullptr || stream == nullptr || !valid_configuration(config)) return cudaErrorInvalidValue;
- if (source_pitch < static_cast<std::size_t>(config.source_width) * 4U) return cudaErrorInvalidPitchValue;
+ if (!config.accepts(source_pitch)) return cudaErrorInvalidPitchValue;
  if (target_pitch < static_cast<std::size_t>(config.output_width) * 4U) return cudaErrorInvalidPitchValue;
  static_cast<void>(cudaGetLastError());
  const std::uint64_t output_elements = static_cast<std::uint64_t>(config.output_width) * config.output_height;

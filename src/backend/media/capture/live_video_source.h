@@ -10,5 +10,6 @@ struct LiveVideoSourceOptions {
  SourceRate rate_cap{};
  std::uint32_t v4l2_buffer_count = 4U;
  CaptureRegion initial_region{};
+ CaptureSelection selection{};
 };
 }  // namespace mmltk::backend::media::capture

@@ -46,6 +46,7 @@ impl PresentationReceipts {
             }
             loss.status = crate::generated::LivePresentationStatus::Lost;
             loss.monotonicns = 0;
+            loss.publication = 0;
             self.0.push_back(loss);
         }
         self.0.push_back(receipt);
@@ -543,6 +544,7 @@ pub(crate) fn presentation_fixture(index: u64) -> crate::generated::LivePresenta
     crate::generated::LivePresentationFeedback {
         capturesession: 8,
         productrevision: index,
+        publication: index + 100,
         monotonicns: index * 10,
         status: crate::generated::LivePresentationStatus::Presented,
         peerepoch: 3,
@@ -585,6 +587,7 @@ mod tests {
         };
         assert_eq!(count, 47);
         assert_eq!(first.status, LivePresentationStatus::Lost);
+        assert_eq!(first.publication, 0);
         assert_eq!((first.firstobservedns, first.lastobservedns), (10, 2551));
         sent.clear();
         connection
@@ -611,6 +614,7 @@ mod tests {
         let largest = LivePresentationFeedback {
             capturesession: u64::MAX,
             productrevision: u64::MAX,
+            publication: u64::MAX,
             monotonicns: u64::MAX,
             peerepoch: u64::MAX,
             texture: u64::MAX,

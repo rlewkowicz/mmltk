@@ -97,7 +97,7 @@ class CanvasContext final : public nsICanvasRenderingContextInternal,
   void GetConfiguration(dom::Nullable<dom::GPUCanvasConfiguration>& aRv);
   RefPtr<Texture> GetCurrentTexture(ErrorResult& aRv);
   void SetWorkspacePresentationCallback(dom::GPUWorkspacePresentationCallback* aCallback);
-  void MarkWorkspaceFrame(uint32_t aPeerHigh, uint32_t aPeerLow, uint32_t aSessionHigh, uint32_t aSessionLow, uint32_t aRevisionHigh, uint32_t aRevisionLow, uint32_t aSurface);
+  void MarkWorkspaceFrame(uint32_t aPeerHigh, uint32_t aPeerLow, uint32_t aSessionHigh, uint32_t aSessionLow, uint32_t aRevisionHigh, uint32_t aRevisionLow, uint32_t aPublicationHigh, uint32_t aPublicationLow, uint32_t aSurface);
   static void NotifyWorkspacePresentation(uint64_t aTexture, uint64_t aNs, uint8_t aQuality, uint64_t aFirst, uint64_t aLast);
   void MaybeQueueSwapChainPresent();
   Maybe<layers::SurfaceDescriptor> SwapChainPresent();

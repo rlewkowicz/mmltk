@@ -73,7 +73,7 @@ test('submitted workspace products retain their own draws and canvas attachments
   render(unsubmitted, {view, storeOp: 'store'}, 1);
   unsubmitted.finish();
   assert.equal(queue.submit([buffer.finish()]), 'submitted');
-  context.markWorkspaceFrame(1, 2);
+  context.markWorkspaceFrame(0, 1, 0, 2, 0, 3, 0, 4, 1);
   product('10', true); product('11', true); product('12', false); product('13', true);
   assert.deepEqual(submitted, [[1, '10', 0, 0, true], [1, '11', 1, 0, true], [1, '12', 1, 1, false], [1, '13', 2, 0, true]]);
   const passes = marks[0].pass_records;

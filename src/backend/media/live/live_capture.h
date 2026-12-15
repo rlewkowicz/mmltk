@@ -1,6 +1,7 @@
 #pragma once
 #include "src/backend/media/capture/video_device_link.h"
 #include "live_display_settings.h"
+#include "src/frameworks/gpu/image/image_types.h"
 #include "src/backend/ml/runtime/analysis_catalog.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include "live_capture_geometry.h"
@@ -33,6 +34,7 @@ struct LivePresentationFeedback final {
  LivePresentationStatus status{};
  std::uint64_t peer_epoch{}, texture{}, first_observed_ns{}, last_observed_ns{};
  std::uint32_t surface{};
+ std::uint64_t publication{};
 };
 MMLTK_REFLECT_FIELDS(LivePresentationFeedback)
 struct LiveTiming final {
@@ -88,6 +90,8 @@ struct LiveCaptureFacts final {
  capture::SourceCadence cadence{};
  capture::VideoDeviceLink link{};
  std::optional<capture::CaptureTransport> transport{};
+ std::optional<capture::DesktopTransport> desktop_transport{};
+ bool qualification_run{}, route_verified{}, active_hdmi{};
  MMLTK_MAX_NAME_BYTES std::string pixel_format{};
  MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> regions {};
  MMLTK_MAX_ITEMS(ml::runtime::kMaximumAnalysisRegions) std::vector<VisualRegion> default_regions {};
@@ -106,6 +110,7 @@ struct LiveOutputGeometry final {
  LiveDisplaySettings display{};
  mmltk::backend::media::capture::SourceArrival arrival{};
  std::uint64_t produced_ns{};
+ frameworks::gpu::ImageSourceBinding binding{};
 };
 MMLTK_REFLECT_ENUM(LiveModelPhase)
 MMLTK_REFLECT_ENUM(LivePresentationStatus)

@@ -363,17 +363,24 @@ impl Global {
         desc: &resource::BufferDescriptor,
         id_in: Option<id::BufferId>,
     ) -> (id::BufferId, Option<CreateBufferError>) {
+        let (id,_,err)=unsafe { self.register_hal_buffer::<A>(hal_buffer,device_id,desc,id_in,false) };
+        (id,err)
+    }
 
-        let hub = &self.hub;
-        let fid = hub.buffers.prepare(id_in);
-
+    /// Retain the exact object so the external owner can revoke subsequent
+    /// submissions before queueing release, even after ID recycling.
+    ///
+    /// # Safety
+    /// Same conditions as create_buffer_from_hal. An external read-only
+    /// range must remain immutable through the final physical queue release.
+    pub unsafe fn register_hal_buffer<A:hal::Api>(
+        &self, hal_buffer:A::Buffer,device_id:DeviceId,desc:&resource::BufferDescriptor,
+        id_in:Option<id::BufferId>,external_read_only:bool,
+    ) -> (id::BufferId,Arc<resource::Buffer>,Option<CreateBufferError>) {
+        let fid = self.hub.buffers.prepare(id_in);
         let device = self.hub.devices.get(device_id);
-
-        let (buffer, err) = unsafe { device.create_buffer_from_hal(Box::new(hal_buffer), desc) };
-
-        let id = fid.assign(buffer);
-
-        (id, err)
+        let (buffer,err)=unsafe { device.import_hal_buffer(Box::new(hal_buffer),desc,external_read_only) };
+        (fid.assign(Arc::clone(&buffer)),buffer,err)
     }
 
     pub fn texture_destroy(&self, texture_id: id::TextureId) {

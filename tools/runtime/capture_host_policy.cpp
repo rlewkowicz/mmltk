@@ -1,4 +1,5 @@
 module;
+#include "platform/gpu-dma/usb/usb_vram_uapi.h"
 #include "src/common/system/capture_placement_protocol.h"
 #include "src/common/system/cpu_partition.h"
 #include "src/common/system/cpu_affinity.h"
@@ -299,6 +300,9 @@ public:
   const auto camera = fs::canonical(number);
   FileDescriptor video_identity(::open(camera.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC));
   const bool direct = request.usb.direct();
+  if (request.usb.kernel_session && (!direct || request.role!=sys::CaptureWorkerRole::Readiness ||
+      env("MMLTK_CAPTURE_KERNEL_SESSION")!="1"))
+   throw ToolError("USB DMA session was not selected for this supervised readiness owner");
   if (fs::canonical(camera / "subsystem").filename() != (direct ? "usb" : "video4linux")) throw ToolError("capture file subsystem differs from selected transport");
   auto usb = camera;
   while (usb != usb.root_path() && !fs::exists(usb / "idVendor")) usb = usb.parent_path();
@@ -321,7 +325,7 @@ public:
   if (video_identity.get() < 0 || usb_identity.get() < 0 || !connected() || !fs::equivalent(number, pin(video_identity.get())) || !fs::equivalent(usb, pin(usb_identity.get())))
    throw ToolError("opened capture interface disappeared or was replaced");
   if (!gpu_.empty()) {
-   if (direct != direct_ || (direct && (function_.control != request.usb.control || function_.stream != request.usb.stream)) ||
+   if (direct != direct_ || function_.kernel_session!=request.usb.kernel_session || (direct && (function_.control != request.usb.control || function_.stream != request.usb.stream)) ||
        ::syscall(SYS_kcmp, ::getpid(), ::getpid(), KCMP_FILE, static_cast<unsigned long>(opened), static_cast<unsigned long>(camera_.get())) != 0 || gpu_ != gpu ||
        !fs::equivalent(pin(usb_identity_.get()), pin(usb_identity.get())) || !fs::equivalent(pin(video_identity_.get()), pin(video_identity.get())))
     throw ToolError("capture worker device ownership differs");
@@ -350,7 +354,7 @@ public:
     facts["usb_stream_interface"] = function_.stream;
    }
    facts["controller"] = pci.filename().string();
-   facts["uvc_completion"] = direct ? "usbfs bulk request reaped by readiness worker" : "kernel uvcvideo deferred work; individual workqueue execution CPU unavailable";
+   facts["uvc_completion"] = request.usb.kernel_session ? "supervised xHCI DMA-BUF completion" : direct ? "usbfs bulk request reaped by readiness worker" : "kernel uvcvideo deferred work; individual workqueue execution CPU unavailable";
    facts["gpu_pci"] = gpu;
    facts["usb_device"] = usb.filename().string();
    facts["gpu_application_clocks_mhz"] = nullptr;
@@ -399,8 +403,19 @@ public:
   }
   controls.collect(Device, [](json& facts) { facts["gpu_locked_clock_range"] = "no restorable configured range readback"; });
  }
- void ready_device(const sys::CapturePlacementRequest& request) {
-  if (!direct_ || request.role != sys::CaptureWorkerRole::Readiness) return;
+ common::io::ScopedFd ready_device(const sys::CapturePlacementRequest& request) {
+  if (!direct_ || request.role != sys::CaptureWorkerRole::Readiness) return {};
+  if (function_.kernel_session != request.usb.kernel_session || request.usb.control != function_.control || request.usb.stream != function_.stream)
+   throw ToolError("capture function changed before Ready");
+  common::io::ScopedFd session;
+  if (function_.kernel_session) {
+   session.reset(::open(USB_VRAM_NODE, O_RDWR | O_CLOEXEC | O_NOFOLLOW));
+   if (session.get() < 0) throw std::system_error(errno, std::generic_category(), "open supervised USB DMA producer");
+   struct stat node{};
+   if (::fstat(session.get(), &node) || !S_ISCHR(node.st_mode) ||
+       read_kernel_value("/sys/class/misc/mmltk-usb-vram/dev") != std::format("{}:{}", major(node.st_rdev), minor(node.st_rdev)))
+    throw ToolError("USB DMA producer endpoint changed");
+  }
   // Client closed its original V4L2 fd between Enter and Ready. Drop every
   // supervisor queue/selection reference before disconnecting the control.
   old_video_.clear();
@@ -411,7 +426,18 @@ public:
   video_drivers_.detach([&] {
    usbdevfs_disconnect_claim ctrl{.interface = function_.control, .flags = USBDEVFS_DISCONNECT_CLAIM_IF_DRIVER, .driver = "uvcvideo"};
    if (::ioctl(camera_.get(), USBDEVFS_DISCONNECT_CLAIM, &ctrl) < 0) throw std::system_error(errno, std::generic_category(), "claim USB video control");
-  }, [&] { claim_stream(camera_.get()); }, [&] { return selected_live(true); });
+  }, [&] {
+   if (!function_.kernel_session) return claim_stream(camera_.get());
+   const auto usb = fs::path("/proc/self/fd") / std::to_string(usb_identity_.get());
+   usb_vram_binding binding{.abi=USB_VRAM_ABI, .bus=static_cast<unsigned>(std::stoul(read_kernel_value(usb/"busnum"))),
+     .device=static_cast<unsigned>(std::stoul(read_kernel_value(usb/"devnum"))), .control=function_.control, .stream=function_.stream};
+   if (gpu_.size() >= sizeof(binding.gpu_pci)) throw ToolError("USB DMA device address too long");
+   gpu_.copy(binding.gpu_pci, gpu_.size());
+   if (::ioctl(session.get(), USB_VRAM_BIND, &binding) < 0) throw std::system_error(errno, std::generic_category(), "claim selected USB DMA interface");
+   usbdevfs_connectinfo identity{};
+   if (::ioctl(camera_.get(), USBDEVFS_CONNECTINFO, &identity) || identity.devnum != binding.device) throw ToolError("USB device changed during DMA binding");
+  }, [&] { return selected_live(true); });
+  return session;
  }
  void retire_stream() noexcept {
   old_video_.clear();
@@ -444,7 +470,7 @@ public:
     if (query("persistence_mode") != "Disabled") throw ToolError("GPU persistence restore failed");
    });
   video_drivers_.release([&](unsigned i) {
-   if (camera_.get() < 0) return;
+   if (camera_.get() < 0 || (i && function_.kernel_session)) return;
    unsigned number = i ? function_.stream : function_.control;
    if (::ioctl(camera_.get(), USBDEVFS_RELEASEINTERFACE, &number) < 0 && errno != ENODEV && errno != EINVAL) errors += "release USB video interface: " + std::generic_category().message(errno) + "\n";
   });

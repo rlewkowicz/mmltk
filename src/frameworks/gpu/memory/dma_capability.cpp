@@ -1,5 +1,8 @@
+#include "platform/gpu-dma/usb/usb_vram_uapi.h"
 #include "platform/gpu-dma/nvme/nvme_vram_uapi.h"
 #include "dma_capability.h"
+#include "detail/dma_receipt_watch.h"
+#include "src/frameworks/serialization/reflected_json.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -14,6 +17,9 @@
 #include <utility>
 #include <map>
 #include <mutex>
+#include <thread>
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <sstream>
 #include <sys/sysmacros.h>
 #include "src/common/io/file_digest.h"
@@ -117,7 +123,76 @@ DmaAdmission evaluate_dma(DmaCapability live, const std::optional<DmaEvidence>& 
  }
  return {std::move(live), match, !match && !strict && !active};
 }
-std::string disk_dma_producer(DmaRoute route) {
+namespace {
+const char* capture_receipt(DmaRoute route) {
+ if (route==DmaRoute::Usb) return "/host/run/mmltk-dma/usb.json";
+ if (route==DmaRoute::Desktop) return "/host/run/mmltk-dma/desktop.json";
+ throw std::invalid_argument("expected capture route");
+}
+}
+struct CaptureDmaProof::State {
+ detail::DmaReceiptWatch receipt;
+ CaptureGraphics graphics;
+ int exporter;
+ common::io::ScopedFd interrupt;
+ std::jthread watcher;
+ State(DmaRoute route,CaptureGraphics surface,int fd)
+  :receipt(capture_receipt(route)),graphics(std::move(surface)),exporter(fd),interrupt(::eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK)) {
+  if (interrupt.get()<0 || exporter<0 || !graphics.withdrawn.stop_possible()) throw std::runtime_error("capture revocation unavailable");
+ }
+ bool current() const noexcept {
+  pollfd event{exporter,POLLIN,0};
+  return !graphics.withdrawn.stop_requested() && !receipt.changed() && ::poll(&event,1,0)==0;
+ }
+};
+CaptureDmaProof::CaptureDmaProof(DmaRoute route,CaptureGraphics surface,int fd)
+ :state_(std::make_shared<State>(route,std::move(surface),fd)) {}
+const std::string& CaptureDmaProof::graphics() const noexcept {return state_->graphics.identity;}
+bool CaptureDmaProof::current() const noexcept { return state_->current(); }
+void CaptureDmaProof::Observe(std::function<void()> lose) {
+ auto* state=state_.get();
+ state->watcher=std::jthread([state,lose=std::move(lose)](std::stop_token stop) {
+  const auto wake=[state] { while (::eventfd_write(state->interrupt.get(),1)<0 && errno==EINTR) {} };
+  std::stop_callback done(stop,wake);
+  std::stop_callback changed(state->graphics.withdrawn,wake);
+  pollfd events[]={{state->receipt.descriptor(),POLLIN,0},{state->exporter,POLLIN,0},{state->interrupt.get(),POLLIN,0}};
+  int status;
+  do {status=::poll(events,3,-1);} while(status<0 && errno==EINTR);
+  if (!stop.stop_requested()) lose();
+ });
+}
+DmaAdmission inspect_capture_dma(DmaCapability live, DmaRoute route, std::string graphics, std::string consumers,
+ std::string negotiated, bool strict, bool active) {
+ if (route!=DmaRoute::Usb && route!=DmaRoute::Desktop) throw std::invalid_argument("expected capture route");
+ auto& id=live.identity;
+ id.route=route;
+ id.graphics_session=std::move(graphics);
+ id.consumers=std::move(consumers);
+ id.negotiated_format=std::move(negotiated);
+ std::optional<DmaEvidence> proof;
+ try {
+  if (live.state!=DmaState::CheckPending) throw std::runtime_error(live.reason.empty()?"capture exporter unavailable":live.reason);
+  if (route==DmaRoute::Usb) id.producer=verified_dma_producer(route);
+  if (id.graphics_session.empty()) throw std::runtime_error("capture graphics session unavailable");
+  const auto path=capture_receipt(route);
+  auto candidate=serialization::decode_reflected_json<DmaEvidence>(trusted_file(path),{16384,256});
+  if (candidate.fixture_only || !candidate.installed) throw std::runtime_error("capture proof is a fixture or is not installed");
+  if (candidate.identity.route!=route) throw std::runtime_error("capture proof belongs to a different producer");
+  if (id.negotiated_format.empty() && !active) {
+   // Only nominate a candidate. The actual producer must bind the full
+   // mode before any stream is accepted.
+   id.negotiated_format=candidate.identity.negotiated_format;
+  }
+  if (candidate.identity!=id) live.reason="changed capture package, device, topology, mode, graphics session or consumers";
+  else if (!candidate.physical_transfer || !candidate.visible || !candidate.final_release ||
+           !candidate.exact_result || !candidate.all_consumers) live.reason="incomplete capture transfer, visibility, result or retirement proof";
+  proof.emplace(std::move(candidate));
+ } catch (const std::exception& error) {
+  live.reason=std::string(error.what()).substr(0,512);
+ }
+ return evaluate_dma(std::move(live),proof,strict,active);
+}
+std::string verified_dma_producer(DmaRoute route) {
  const auto receipt = nlohmann::json::parse(trusted_file("/host/run/mmltk-dma/verified.json"));
  const auto bytes = trusted_file("/host/usr/local/lib/mmltk-dma/manifest.json", 32U << 20);
  const auto manifest = nlohmann::json::parse(bytes);
@@ -126,18 +201,22 @@ std::string disk_dma_producer(DmaRoute route) {
  if (::uname(&kernel) || receipt.at("boot") != text("/proc/sys/kernel/random/boot_id") || receipt.at("kernel") != std::string(kernel.release) ||
      receipt.at("package") != package || trusted_file("/host/var/lib/mmltk-dma/enrolled",65) != package + "\n" ||
      manifest.at("selection") != MMLTK_DMA_SELECTION || receipt.at("selection") != MMLTK_DMA_SELECTION ||
-     manifest.at("files").at("kernel.notes") != receipt.at("kernel_notes")) throw std::runtime_error("disk DMA package or boot changed");
+     manifest.at("files").at("kernel.notes") != receipt.at("kernel_notes")) throw std::runtime_error("DMA package or boot changed");
  if (route == DmaRoute::File) {
   if (receipt.at("file_uapi") != MMLTK_FILE_DMA_UAPI || manifest.at("files").at("io_uring.h") != MMLTK_FILE_DMA_UAPI)
    throw std::runtime_error("unverified file DMA UAPI");
   return receipt.at("kernel_notes").get<std::string>() + "/" + MMLTK_FILE_DMA_UAPI;
  }
- if (route != DmaRoute::RawRegion) throw std::invalid_argument("expected disk DMA producer");
- const auto& module = manifest.at("producers").at("nvme_vram");
- if (module.at("abi") != NVME_VRAM_ABI || module != receipt.at("producers").at("nvme_vram") || module.at("uapi") != MMLTK_RAW_DMA_UAPI)
-  throw std::runtime_error("unverified dedicated NVMe producer");
- require_live_module("nvme_vram", module, std::to_string(module.at("abi").get<unsigned>()));
- return module.at("note").get<std::string>() + "/" + MMLTK_RAW_DMA_UAPI;
+ if (route != DmaRoute::RawRegion && route != DmaRoute::Usb) throw std::invalid_argument("expected installed DMA producer");
+ const bool usb = route == DmaRoute::Usb;
+ const auto name = usb ? "usb_vram" : "nvme_vram";
+ const auto abi = usb ? USB_VRAM_ABI : NVME_VRAM_ABI;
+ const auto uapi = usb ? MMLTK_USB_DMA_UAPI : MMLTK_RAW_DMA_UAPI;
+ const auto& module = manifest.at("producers").at(name);
+ if (module.at("abi") != abi || module != receipt.at("producers").at(name) || module.at("uapi") != uapi)
+  throw std::runtime_error(std::string("unverified DMA producer ") + name);
+ require_live_module(name, module, std::to_string(abi));
+ return module.at("note").get<std::string>() + "/" + uapi;
 }
 DmaCapability inspect_dma_exporter(int device) {
  DmaCapability result;

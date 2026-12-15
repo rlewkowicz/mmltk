@@ -86,7 +86,10 @@
     "platform/gpu-dma/uapi/linux/io_uring.h": "45010f492e87b6729406ca32a8225cd40f065398d0cfbff0b19c3f0def5d5bbc",
     "platform/gpu-dma/uapi/linux/io_uring/zcrx.h": "820d8642160740bff5ba1d8d12d5d0464d0e3a765a7e454b901d134bf4b94ec0",
     "platform/gpu-dma/patches/linux-file-dmabuf.patch": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "platform/gpu-dma/storage-format.md": "42a7d9447e43ff3159e5831ff4d3dabd901afb6e0bd7e41a459955c4f09801c4"
+    "platform/gpu-dma/storage-format.md": "42a7d9447e43ff3159e5831ff4d3dabd901afb6e0bd7e41a459955c4f09801c4",
+    "platform/gpu-dma/usb/Makefile": "752f2b2cc88feaff353c0922db18a3032c6259a77c559d90b59d9cad63a6d851",
+    "platform/gpu-dma/usb/usb_vram.c": "3897e36b2f0d1bab481356c1f099abbd85285911e6ca4d45abba4edc57af7511",
+    "platform/gpu-dma/usb/usb_vram_uapi.h": "aa6a7c4d6e02923f73604ac86b6359954e1b303700a5744b3452cc0f9bad7083"
   },
   "patched_sha256": {
     "nvidia-drm/nvidia-drm-gem-nvkms-memory.c": "338f6b22cb2052b395fd346bfbede5e1ca8c474f294cce76282c703a111ab57c",
@@ -113,6 +116,11 @@
       "abi": 3,
       "source": "nvme",
       "uapi": "nvme/nvme_vram_uapi.h"
+    },
+    "usb_vram": {
+      "abi": 2,
+      "source": "usb",
+      "uapi": "usb/usb_vram_uapi.h"
     }
   }
 }

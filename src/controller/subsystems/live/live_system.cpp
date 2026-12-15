@@ -25,6 +25,7 @@
 #include "src/backend/imaging/raster/training_sample_image.h"
 #include "src/backend/media/live/live_training_sample.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include <cmath>
 #include <concepts>
@@ -296,6 +297,47 @@ bool LiveAlgorithm::Capture(frameworks::gpu::SystemImageRuntime& runtime, framew
  const auto previous = candidate.transparent_semantic();
  frameworks::gpu::ImagePlaneView transparent{};
  try {
+  if (output.binding.typed()) candidate.BindSource(output.binding);
+  if (live::performance::AnalysisMeasurement::source(output.arrival)) {
+   live::performance::AnalysisMeasurement::Window::Release record{.arrival=output.arrival,.model=output.model_generation};
+   if (output.binding.read) {
+    const auto& grant=output.binding.read->lease.grant();
+    record.source_epoch=grant.ticket.epoch;
+    record.source_generation=grant.ticket.generation;
+    record.slot=grant.ticket.slot;
+    record.useful=grant.request.key.useful_bytes;
+    record.padded=grant.request.padded_bytes;
+    record.initialized=grant.initialized_bytes;
+    record.source_aliases=output.binding.read.use_count();
+    record.independent=output.binding.read->lease.independently_charged();
+    record.callbacks=output.binding.pool()->available_callbacks();
+    record.pool_resident=output.binding.pool()->backing().resident_bytes;
+    record.offset=grant.offset+output.binding.view.offset;
+    record.span=output.binding.view.covered_bytes(grant.request.key.useful_bytes);
+   }
+   candidate.ObserveRelease([record](frameworks::gpu::ImageReadReceipt receipt) noexcept {
+    if (auto* sample=live::performance::AnalysisMeasurement::source(record.arrival)) {
+     auto result=record;
+     result.revision=receipt.revision;
+     result.composition=receipt.composition_ns;
+     result.device=receipt.device_incarnation;
+     result.transfer=receipt.transfer;
+     result.sampled_epoch=receipt.sampled_epoch;
+     result.sampled_generation=receipt.sampled_generation;
+     result.sampled_revision=receipt.sampled_revision;
+     result.settled=common::system::steady_clock_now_ns();
+     result.allocation=receipt.allocation;
+     result.output_bytes=receipt.output_bytes;
+     result.sampled=receipt.sampled;
+     result.edited=receipt.sampled && receipt.edited;
+     result.publication=receipt.publication;
+     result.sampled_slot=receipt.sampled_slot;
+     result.sampled_offset=receipt.sampled_offset;
+     result.sampled_span=receipt.sampled_span;
+     (receipt.submission ? sample->submissions : sample->releases).add(result);
+    }
+   });
+  }
   runtime.PublishRetained(candidate, output.extent.width, output.extent.height, [&](auto target, auto semantic, auto stream) {
    const bool already_transparent =
     previous.valid() && previous.allocation == semantic.allocation && previous.descriptor.width >= semantic.descriptor.width && previous.descriptor.height >= semantic.descriptor.height;
@@ -367,7 +409,7 @@ LiveAssistClickResult LiveAlgorithm::PickAssist(const LiveAssistClick& click, co
   assist_context_ = context;
  }
  LiveAssistClickResult result{.request = click};
- const auto frame = assist_workspace_->Bind(raster::AssistImage::FromCompletedRgba(std::move(image)));
+ const auto frame = assist_workspace_->Bind(raster::AssistImage::FromCompletedClean(std::move(image)));
  try {
   if (!click.seed)
    result.swatch = assist_workspace_->Pick(frame, click.x, click.y);
@@ -527,7 +569,7 @@ public:
   }
   LiveCaptureStart capture{
    request, std::move(live_settings.video_device_path), live_settings.capture_crop,
-   application_settings_ ? std::move(live_settings.capture_regions) : std::vector<backend::media::live::LiveCropPlacement>{}
+   application_settings_ ? std::move(live_settings.capture_regions) : std::vector<backend::media::live::LiveCropPlacement>{},live_settings.capture_transport
   };
   const auto initial_capture = LiveCaptureFacts::initial(request.source);
   std::scoped_lock state_lock(mutex_);
@@ -1263,10 +1305,9 @@ private:
   if (!output) return performance_update();
   const auto extent = output->extent;
   if (!extent.valid() || extent.width > settings_.maximum_width || extent.height > settings_.maximum_height) throw std::runtime_error("Live output exceeds receiver capacity");
-  const auto refuse_capacity = [&](std::string_view reason) -> detail::VisualRuntimeOwner::Notification {
-   if (!selected) algorithm->DiscardOutput();
+  const auto refuse_capacity = [this,selected,selection_epoch,view_revision=request.revision](std::string_view reason) -> detail::VisualRuntimeOwner::Notification {
    std::lock_guard lock(mutex_);
-   if (state_.cancellation_requested || (selected && (!held_ || state_.view != request || held_ != selected))) return {};
+   if (state_.cancellation_requested || selection_epoch!=selection_epoch_ || (selected && (state_.view.revision!=view_revision || held_!=selected))) return {};
    reason = reason.substr(0, kVisualFailureByteCapacity);
    if (state_.view_failure == reason) return {};
    std::string failure_detail(reason);
@@ -1279,17 +1320,28 @@ private:
    state_.revision = state_.lifecycle_revision = revision;
    return notify;
   };
+  const auto capacity_failure=[refuse_capacity](std::exception_ptr cause,LiveAlgorithm* unconsumed=nullptr) -> detail::VisualRuntimeOwner::Notification {
+   std::string_view reason;
+   try { std::rethrow_exception(cause); }
+   catch (const std::bad_alloc&) {reason="Live output storage is occupied";}
+   catch (const std::length_error& error) {reason=error.what();}
+   catch (const frameworks::gpu::CudaError& error) {
+    if (error.status()!=cudaErrorMemoryAllocation) throw;
+    reason=error.what();
+   }
+   if (unconsumed) unconsumed->DiscardOutput();
+   return refuse_capacity(reason);
+  };
+  bool acquired=!selected;
   try {
    // Every retained semantic read holds an image slot. Thus this reusable pool
    // grows only with the image slots actually owned by this runtime and readers,
    // plus the unpublished replacement; it never accumulates per-frame products.
-   auto available = std::ranges::find_if(analysis_slots_, [](const auto& slot) { return slot.use_count() == 1; });
-   if (available == analysis_slots_.end()) {
-    analysis_slots_.push_back(std::make_shared<mmltk::backend::media::live::LiveAnalysisProduct>());
-    available = std::prev(analysis_slots_.end());
-   }
-   auto analysis = *available;
-   analysis->Reset();
+   auto available = std::ranges::find_if(analysis_slots_, [](const auto& slot) { return slot->idle.load(std::memory_order_acquire); });
+   if (available == analysis_slots_.end()) available = analysis_slots_.insert(available, std::make_shared<AnalysisSlot>());
+   auto frame_read = frameworks::gpu::DmaImageRead::Retain<AnalysisCheckout>(*available);
+   (*available)->idle.store(false, std::memory_order_relaxed);
+   std::shared_ptr<live::LiveAnalysisProduct> analysis{std::move(frame_read), &(*available)->product};
    bool captured = false;
    std::exception_ptr render_refusal;
    if (selected) {
@@ -1305,6 +1357,7 @@ private:
     } catch (const std::exception& e) { return refuse_capacity(e.what()); }
    } else
     captured = algorithm->Capture(runtime, candidate, *output, *analysis, render_refusal, run_stop);
+   acquired=false;
    if (!captured || run_stop.stop_requested()) {
     static_cast<void>(worker_.NotifyContinuation());
     return {};
@@ -1367,7 +1420,24 @@ private:
     }
    }
    if (!visual_metadata_admitted(*metadata)) return refuse("Live image metadata exceeds the aggregate publication capacity");
+   // Only the settled transfer alias ends here. Raw history and retained
+   // detector completions still veto mutation until their own last read.
+   output->binding={};
    runtime.FinalizeWorkspace(candidate, {});
+   auto install=[this,&runtime,algorithm,selection_epoch,run_stop,frame,observed_screen_frame,refuse_capacity,capacity_failure,
+     identity=facts.identity,selected=std::move(selected),analysis=std::move(analysis),request=std::move(request),
+     metadata=std::move(metadata),document=std::move(document),output=std::move(output),rendered_policy=std::move(rendered_policy)]
+     (frameworks::gpu::SystemImageRuntime::OutputCandidate& candidate) mutable -> detail::VisualRuntimeOwner::Notification {
+   if (run_stop.stop_requested() || candidate.revision()!=frame.revision) return {};
+   if (auto failure=candidate.refusal())
+    return refuse_capacity(common::types::exception_message(failure,{},"Live edit rolled back"));
+   try {
+   const auto current=algorithm->CaptureFacts();
+   if (!current || current->identity!=identity) {
+    static_cast<void>(worker_.NotifyContinuation());
+    return {};
+   }
+   const auto& facts=*current;
    auto publication = output->capture.preview ? nullptr : std::make_shared<LivePublishedSample>();
    auto latest_model = !selected && output->model_generation ? algorithm->ModelState() : LiveModelState{};
    detail::VisualRuntimeOwner::Notification publish_frame;
@@ -1495,7 +1565,7 @@ private:
      } else {
       preview_.emplace(std::move(pixels), std::move(*metadata));
      }
-     receiver_timing_.committed({output->arrival, frame.revision, product_ns, output->model_generation, output->produced_ns}, detector_end, !selected);
+     receiver_timing_.committed({output->arrival, frame.revision, product_ns, output->model_generation, output->produced_ns,peer_}, detector_end, !selected);
      receiver_timing_.merge(state_.performance);
      event_performance = state_.performance;
     };
@@ -1533,11 +1603,16 @@ private:
     };
    });
    return publish_frame;
-  } catch (const std::bad_alloc&) { return refuse_capacity("Live output storage is occupied"); } catch (const std::length_error& e) {
-   return refuse_capacity(e.what());
-  } catch (const frameworks::gpu::CudaError& e) {
-   if (e.status() != cudaErrorMemoryAllocation) throw;
-   return refuse_capacity(e.what());
+   } catch (...) {
+    if (!candidate.valid()) throw;
+    return capacity_failure(std::current_exception());
+   }
+   };
+   if (!candidate.pending()) return install(candidate);
+   worker_.DeferPublication(runtime,std::move(candidate),std::move(install));
+   return {};
+  } catch (...) {
+   return capacity_failure(std::current_exception(),acquired?algorithm:nullptr);
   }
   // CLEANUP-OFF: Live and Predict separately snapshot their own mutex-protected state; borrowing is already shared. The detector span includes this preceding closing delimiter.
  }
@@ -1618,7 +1693,23 @@ private:
  live::LiveDisplaySettings desired_display_{}, applied_display_{};
  bool applied_enabled_{}, following_refresh_{};
  std::uint64_t selection_epoch_{};
- std::vector<std::shared_ptr<mmltk::backend::media::live::LiveAnalysisProduct>> analysis_slots_;
+ // The receiver is the only checkout thread. Frame-specific control blocks
+ // let weak reads expire even while a slot is reused for a later frame.
+ struct AnalysisSlot final {
+  live::LiveAnalysisProduct product;
+  std::atomic_bool idle{true};
+ };
+ struct AnalysisCheckout final {
+  explicit AnalysisCheckout(std::shared_ptr<AnalysisSlot> storage) noexcept : slot(std::move(storage)) {}
+  AnalysisCheckout(const AnalysisCheckout&)=delete;
+  AnalysisCheckout& operator=(const AnalysisCheckout&)=delete;
+  std::shared_ptr<AnalysisSlot> slot;
+  ~AnalysisCheckout() {
+   slot->product.Reset();
+   slot->idle.store(true,std::memory_order_release);
+  }
+ };
+ std::vector<std::shared_ptr<AnalysisSlot>> analysis_slots_;
  VisualDeviceSettings settings_;
  SettingsSystem* application_settings_ = nullptr;
  ModelSystem* model_ = nullptr;

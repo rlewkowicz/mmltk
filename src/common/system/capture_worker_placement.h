@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <memory>
+#include "src/common/io/scoped_fd.h"
 #include <string>
 #include "src/common/system/capture_worker_role.h"
 namespace mmltk::common::system {
@@ -14,7 +15,7 @@ public:
  CaptureWorkerPlacement(const CaptureWorkerPlacement&) = delete;
  CaptureWorkerPlacement& operator=(const CaptureWorkerPlacement&) = delete;
  [[nodiscard]] int cpu() const noexcept { return cpu_; }
- void ready(std::uint64_t locked_bytes);
+ io::ScopedFd ready(std::uint64_t locked_bytes);
  // Seal device admission and release every supervisor reference before last close.
  void retire_stream();
  void leave();

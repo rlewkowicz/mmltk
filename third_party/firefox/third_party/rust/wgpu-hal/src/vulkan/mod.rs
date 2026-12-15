@@ -1371,10 +1371,24 @@ enum BufferOwnership {
 #[derive(Debug)]
 pub struct Buffer {
     raw: vk::Buffer,
+    // The external allocation may be dedicated to the full VkBuffer.
+    // Only this checked range participates in descriptor and barrier setup.
+    external_slice: Option<(u64,u64)>,
 
     ownership: BufferOwnership,
 }
 impl Buffer {
+    /// # Safety
+    /// Caller owns an initialized, storage-aligned read-only subrange and
+    /// keeps the complete allocation alive until all submitted reads retire.
+    pub unsafe fn from_external_storage_range(
+        vk_buffer: vk::Buffer, offset:u64, bytes:u64, drop_callback:crate::DropCallback,
+    ) -> Self {
+        let mut buffer=unsafe { Self::from_raw_externally_owned(vk_buffer,drop_callback) };
+        buffer.external_slice=Some((offset,bytes));
+        buffer
+    }
+
     /// # Safety
     ///
     /// - `vk_buffer`'s memory must be managed by the caller
@@ -1382,6 +1396,7 @@ impl Buffer {
     pub unsafe fn from_raw(vk_buffer: vk::Buffer) -> Self {
         Self {
             raw: vk_buffer,
+            external_slice: None,
             ownership: BufferOwnership::RawHandle,
         }
     }
@@ -1397,6 +1412,7 @@ impl Buffer {
     ) -> Self {
         Self {
             raw: vk_buffer,
+            external_slice: None,
             ownership: BufferOwnership::External(crate::DropGuard::new(drop_callback)),
         }
     }
@@ -1413,6 +1429,7 @@ impl Buffer {
     ) -> Self {
         Self {
             raw: vk_buffer,
+            external_slice: None,
             ownership: BufferOwnership::Managed(Mutex::new(BufferMemoryBacking::VulkanMemory {
                 memory,
                 offset,

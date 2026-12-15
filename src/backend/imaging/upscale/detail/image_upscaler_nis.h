@@ -1,4 +1,5 @@
 #pragma once
+#include "src/frameworks/gpu/image/image_types.h"
 #include <cuda_runtime_api.h>
 #include <cstddef>
 #include <cstdint>
@@ -16,6 +17,14 @@ struct Configuration final {
  std::uint32_t crop_height = 0U;
  std::uint32_t output_width = 0U;
  std::uint32_t output_height = 0U;
+ frameworks::gpu::ImagePlaneDescriptor input{};
+ [[nodiscard]] bool accepts(std::size_t pitch) const noexcept {
+  auto descriptor = input;
+  descriptor.width = source_width;
+  descriptor.height = source_height;
+  descriptor.pitch_bytes = pitch;
+  return descriptor.valid() && descriptor.kind == frameworks::gpu::ImagePlaneKind::Clean;
+ }
 };
 struct ScratchRequirements final {
  std::size_t horizontal_bytes = 0U;

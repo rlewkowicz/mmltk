@@ -6,7 +6,43 @@
 #include <cstdint>
 #include <limits>
 #include "detail/image_operations_cuda.h"
+#include "detail/raster_math.cuh"
 namespace mmltk::backend::imaging::raster::detail {
+namespace {
+__global__ void compose_pixels(BgrComposition work) {
+ const auto x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
+ if (x>=work.width || y>=work.height) return;
+ const auto input=work.input;
+ const auto result=math::composite_rgba_over_rgba({input.channel(work.clean,x,y,0),input.channel(work.clean,x,y,1),input.channel(work.clean,x,y,2),255U},math::load_rgba_pixel(work.semantic,work.semantic_pitch,x,y));
+ if (work.destination==work.clean) {
+  auto* dst=work.destination+y*work.pitch+3U*x;
+  const bool bgr=input.format==frameworks::gpu::ImageFormat::Bgr8;
+  dst[bgr ? 0 : 2]=result.b;
+  dst[1]=result.g;
+  dst[bgr ? 2 : 0]=result.r;
+ } else math::store_rgba_pixel(work.destination,work.pitch,x,y,result);
+}
+__global__ void sample_texture(cudaTextureObject_t texture,TextureSampling sampling,std::uint8_t* output,std::size_t pitch,unsigned width,unsigned height) {
+ const auto x=blockIdx.x*blockDim.x+threadIdx.x, y=blockIdx.y*blockDim.y+threadIdx.y;
+ if (x>=width || y>=height) return;
+ const int col=x*sampling.region_width/width, row=y*sampling.region_height/height;
+ const auto value=tex2D<uchar4>(texture,sampling.x+col*sampling.dx_x+row*sampling.dy_x+0.5F,
+                                sampling.y+col*sampling.dx_y+row*sampling.dy_y+0.5F);
+ auto* target=output+y*pitch+3*x;
+ const bool rgb=sampling.order==frameworks::gpu::SourceChannels::Rgb;
+ target[rgb?2:0]=value.z;
+ target[1]=value.y;
+ target[rgb?0:2]=value.x;
+}
+}
+cudaError_t compose_bgr(BgrComposition work,cudaStream_t stream) {
+ compose_pixels<<<dim3((work.width+31)/32,(work.height+7)/8),dim3(32,8),0,stream>>>(work);
+ return cudaGetLastError();
+}
+cudaError_t sample_texture_packed(cudaTextureObject_t texture,TextureSampling sampling,std::uint8_t* output,std::size_t pitch,unsigned width,unsigned height,cudaStream_t stream) {
+ sample_texture<<<dim3((width+31)/32,(height+7)/8),dim3(32,8),0,stream>>>(texture,sampling,output,pitch,width,height);
+ return cudaGetLastError();
+}
 namespace {
 [[nodiscard]] constexpr std::uint32_t divide_rounding_up(const std::uint32_t value, const std::uint32_t divisor) noexcept { return value / divisor + static_cast<std::uint32_t>(value % divisor != 0); }
 [[nodiscard]] bool bgr_maximum_byte_offset_fits(const std::size_t pitch_bytes, const std::uint32_t width, const std::uint32_t height) noexcept {
@@ -23,7 +59,7 @@ namespace {
 }
 template <class Output, bool Normalize>
 __global__ void resize_bgr_to_planar_kernel(const std::uint8_t* src, std::size_t src_pitch_bytes, std::uint32_t src_width, std::uint32_t src_height, Output* dst, std::uint32_t dst_width,
- std::uint32_t dst_height, float scale_x, float scale_y, std::uint32_t edge, float3 mean, float3 stddev) {
+ std::uint32_t dst_height, float scale_x, float scale_y, std::uint32_t edge, float3 mean, float3 stddev, bool rgb) {
  const std::uint32_t position = blockDim.x * blockIdx.x + threadIdx.x;
  if (position >= edge) { return; }
  const std::uint32_t dx = position % dst_width;
@@ -52,6 +88,11 @@ __global__ void resize_bgr_to_planar_kernel(const std::uint8_t* src, std::size_t
  float b = w1 * static_cast<float>(p1[0]) + w2 * static_cast<float>(p2[0]) + w3 * static_cast<float>(p3[0]) + w4 * static_cast<float>(p4[0]);
  float g = w1 * static_cast<float>(p1[1]) + w2 * static_cast<float>(p2[1]) + w3 * static_cast<float>(p3[1]) + w4 * static_cast<float>(p4[1]);
  float r = w1 * static_cast<float>(p1[2]) + w2 * static_cast<float>(p2[2]) + w3 * static_cast<float>(p3[2]) + w4 * static_cast<float>(p4[2]);
+ if (rgb) {
+  const float first=b;
+  b=r;
+  r=first;
+ }
  r /= 255.0f;
  g /= 255.0f;
  b /= 255.0f;
@@ -105,7 +146,8 @@ const char* validate_bgr_split_to_planar_float_args(
  return nullptr;
 }
 cudaError_t launch_bgr_to_planar(const std::uint8_t* src, std::size_t src_pitch_bytes, std::uint32_t src_width, std::uint32_t src_height, void* dst, std::uint32_t dst_width, std::uint32_t dst_height,
- PlanarRgbType type, const PlanarRgbNormalization* normalization, cudaStream_t stream) {
+ PlanarRgbType type, const PlanarRgbNormalization* normalization, cudaStream_t stream, frameworks::gpu::SourceChannels order) {
+ if (order!=frameworks::gpu::SourceChannels::Bgr && order!=frameworks::gpu::SourceChannels::Rgb) return cudaErrorInvalidValue;
  if (src == nullptr || dst == nullptr || src_width == 0U || src_height == 0U || dst_width == 0U || dst_height == 0U) { return cudaErrorInvalidValue; }
  if (validate_bgr_split_to_planar_float_args(src_pitch_bytes, src_width, src_height, dst_width, dst_height, stream) != nullptr) { return cudaErrorInvalidValue; }
  const float scale_x = static_cast<float>(src_width) / static_cast<float>(dst_width);
@@ -116,7 +158,7 @@ cudaError_t launch_bgr_to_planar(const std::uint8_t* src, std::size_t src_pitch_
  float3 mean{}, stddev{};
  const auto launch = [&]<class Output, bool Normalize>() {
   resize_bgr_to_planar_kernel<Output, Normalize>
-   <<<blocks, kThreads, 0, stream>>>(src, src_pitch_bytes, src_width, src_height, static_cast<Output*>(dst), dst_width, dst_height, scale_x, scale_y, jobs, mean, stddev);
+   <<<blocks, kThreads, 0, stream>>>(src, src_pitch_bytes, src_width, src_height, static_cast<Output*>(dst), dst_width, dst_height, scale_x, scale_y, jobs, mean, stddev, order==frameworks::gpu::SourceChannels::Rgb);
  };
  if (normalization) {
   const auto m = normalization->mean, s = normalization->stddev;

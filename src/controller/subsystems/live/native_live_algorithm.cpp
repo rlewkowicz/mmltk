@@ -11,6 +11,7 @@
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
 #include <cuda_runtime_api.h>
 #include <optional>
+#include <mutex>
 #include <new>
 #include <atomic>
 #include <stdexcept>
@@ -26,7 +27,8 @@ namespace {
 namespace capture = mmltk::backend::media::capture;
 namespace media = mmltk::backend::media::live;
 namespace gpu = mmltk::frameworks::gpu;
-// An external reader, committed crop, drawable preview and unpublished replacement.
+// Logical product slots can alias one generation. Physical retention is
+// admitted separately by Live before offering frames to these receivers.
 constexpr std::uint32_t kLiveReceiverSlots = 5;
 class NativeLiveAlgorithm final : public LiveAlgorithm {
 public:
@@ -45,6 +47,8 @@ public:
   if (request.source == LiveSource::VideoDevice && !capture::video_device_node(request.video_device_path, configuration_.video_device_directory))
    throw contracts::InvalidIntentError("Invalid Live video device path: " + request.video_device_path);
   config.capture.device_path = request.video_device_path;
+  config.capture.selection=request.selection;
+  config.capture.graphics_session=configuration_.graphics_session;
   config.capture.device_api = configuration_.capture_api;
   config.capture.cuda_device_index = settings_.device;
   config.capture.execution = execution_;
@@ -62,9 +66,29 @@ public:
   config.maximum_manual_instances = configuration_.maximum_manual_instances;
   config.samples = configuration_.samples;
   config.detection_completed = configuration_.detection_completed;
+  if (configuration_.retained_reader_document) {
+   config.history_reader=this;
+   config.history_inserted=[](void* reader,media::LiveFrameId frame,media::LiveGeometryIdentity epoch) noexcept {
+    auto& self=*static_cast<NativeLiveAlgorithm*>(reader);
+    {
+     std::lock_guard lock(self.reader_mutex_);
+     if (!self.remaining_) return;
+     if (epoch!=self.reader_epoch_ || frame.session!=self.successor_.session) self.withdrawn_=true;
+     else {
+      if (frame.sequence<=self.successor_.sequence) return;
+      self.successor_=frame;
+      if (--self.remaining_) return;
+     }
+    }
+    self.Notify();
+   };
+  }
   plane_ = std::make_unique<media::LiveMediaDataPlane>(config);
   failed_.store(false, std::memory_order_release);
   last_revision_ = 0U;
+  delay_next_=false;
+  if (configuration_.retained_reader_document)
+   plane_->publish_manual_overlay(*configuration_.retained_reader_document);
   plane_->set_revision_listener({
    .context = this,
    .notify = &NativeLiveAlgorithm::RevisionReady,
@@ -116,6 +140,7 @@ public:
  }
  capture::Status Edit(LiveCropCommand command, std::stop_token withdrawn) override {
   if (!plane_) return {capture::StatusCode::kNotRunning, "Live screen capture is unavailable"};
+  if (configuration_.retained_reader_document) DiscardOutput();
   return plane_->edit(std::move(command), withdrawn);
  }
  std::optional<LiveOutputGeometry> AcquireOutput(LiveFrameId* observed_screen_frame) override {
@@ -124,12 +149,38 @@ public:
    if (!observed || observed->revision <= last_revision_) return {};
    if (!media::try_acquire_live_output(plane_.get(), *observed, &NativeLiveAlgorithm::AcquireMediaOutput, &lease_)) return {};
    last_revision_ = observed->revision;
+   if (configuration_.retained_reader_document && !lease_.view().capture.preview &&
+       !lease_.view().semantic_transparent && !lease_.view().model_generation) {
+    delay_next_=!delay_next_;
+    if (!delay_next_) {
+     std::lock_guard lock(reader_mutex_);
+     reader_epoch_=lease_.view().capture.identity;
+     remaining_=configuration_.raw_history_slots;
+     successor_=observed->frame;
+    }
+   }
+  }
+  if (configuration_.retained_reader_document) {
+   bool expired=plane_->capture_facts().identity!=lease_.view().capture.identity;
+   {
+    std::lock_guard lock(reader_mutex_);
+    expired=expired || withdrawn_ || failed_.load(std::memory_order_acquire);
+    if (!expired && remaining_) return {};
+   }
+   if (expired) { DiscardOutput(); return {}; }
   }
   const auto& output = lease_.view();
   if (observed_screen_frame && output.capture.source == LiveSource::Screen) *observed_screen_frame = lease_.frame_revision().frame;
-  return LiveOutputGeometry{{output.width, output.height}, output.capture, output.model_generation, output.display, output.arrival, output.produced_ns};
+  return LiveOutputGeometry{{output.width, output.height}, output.capture, output.model_generation, output.display, output.arrival, output.produced_ns,output.binding};
  }
- void DiscardOutput() noexcept override { std::move(lease_).Complete(); }
+ void DiscardOutput() noexcept override {
+  if (configuration_.retained_reader_document) {
+   std::lock_guard lock(reader_mutex_);
+   remaining_=0;
+   withdrawn_=false;
+  }
+  std::move(lease_).Complete();
+ }
  bool EnqueueCapture(const mmltk::frameworks::gpu::ImagePlaneView target, mmltk::frameworks::gpu::ImagePlaneView semantic, const std::uintptr_t stream_value, media::LiveCompositeOutputLease& read,
   media::LiveAnalysisProduct& analysis, const std::stop_token stop, bool semantic_already_transparent) override {
   if (stop.stop_requested()) {
@@ -155,7 +206,7 @@ public:
  }
  LiveStopResult CloseCapture() noexcept override {
   if (!plane_) return {};
-  std::move(lease_).Complete();
+  DiscardOutput();
   LiveStopResult stopped{.operation = plane_->stop()};
   const auto terminal = plane_->admitted_run_terminal();
   stopped.retirement = terminal ? terminal->cleanup_status() : plane_->no_custody_start_settlement();
@@ -210,6 +261,11 @@ private:
  std::unique_ptr<media::LiveMediaDataPlane> plane_;
  std::shared_ptr<const LiveAnalysisConfiguration> analysis_;
  media::LiveCompositeOutputLease lease_;
+ std::mutex reader_mutex_;
+ media::LiveGeometryIdentity reader_epoch_{};
+ media::LiveFrameId successor_{};
+ std::uint32_t remaining_{};
+ bool delay_next_{},withdrawn_{};
  std::uint64_t last_revision_ = 0U;
  std::atomic_bool failed_{false};
  std::function<void()> ready_;

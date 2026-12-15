@@ -8,6 +8,36 @@ use std::fmt;
 use std::str::FromStr;
 
 pub const PREFIX: &str = "mmltk-surface-v4/";
+use super::{SourceSampling,SamplingIdentity,SAMPLING_TAG,SAMPLING_ENVELOPE_BYTES};
+
+impl SourceSampling {
+    pub fn binding_bytes(self) -> u64 { u64::from(self.range) }
+    pub fn checked(self,width:u32,height:u32) -> Option<Self> {
+        let row=width.checked_mul(if self.plane==0 {3} else {1})?;
+        let span=height.checked_sub(1)?.checked_mul(self.pitch)?.checked_add(row)?;
+        let needed=self.plane.checked_mul(2)?.checked_add(span)?;
+        let range=self.offset.checked_add(self.bytes)?.checked_add(3)? & !3;
+        (self.width==width && self.height==height && row!=0 && self.pitch>=row &&
+            (self.plane==0 || self.plane>=span) && self.swap<=1 && needed==self.bytes && range==self.range).then_some(self)
+    }
+    #[cfg(not(target_arch="wasm32"))]
+    pub fn encode(self, out:&mut Vec<u8>, identity:SamplingIdentity,metadata:&[u8]) {
+        out.clear();
+        out.reserve(metadata.len()+SAMPLING_ENVELOPE_BYTES);
+        out.extend_from_slice(&identity.wire_bytes());
+        out.extend_from_slice(&self.wire_bytes());
+        out.extend_from_slice(metadata);
+    }
+    pub fn decode(bytes:&[u8],width:u32,height:u32,claim:TextureClaim,arena:(u64,u64),transfer:u64) -> Option<(Option<Self>,&[u8])> {
+        if !bytes.starts_with(&SAMPLING_TAG.to_le_bytes()) {return Some((None,bytes));}
+        let id=SamplingIdentity::from_wire(bytes)?;
+        if id.reserved!=0 || id.generation==0 || (id.high,id.low)!=arena || id.transfer!=transfer ||
+            (id.source_high,id.source_low)!=claim.allocation || id.layer!=claim.layer || id.slot!=claim.slot ||
+            id.session!=claim.session || id.sequence!=claim.sequence || id.publication!=claim.publication {return None;}
+        let sampling=Self::from_wire(bytes.get(std::mem::size_of::<SamplingIdentity>()..SAMPLING_ENVELOPE_BYTES)?)?;
+        Some((Some(sampling.checked(width,height)?),bytes.get(SAMPLING_ENVELOPE_BYTES..)?))
+    }
+}
 pub const LAYERS: u32 = 1;
 pub const SLOTS: u32 = 2;
 

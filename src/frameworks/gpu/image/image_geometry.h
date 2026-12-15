@@ -62,6 +62,25 @@ struct SourceImageView final {
   }
   return false;
  }
+ // Dense original completion proves every byte in the root. Pitched
+ // gaps and a partial final word need explicit producer initialization.
+ [[nodiscard]] constexpr std::uint32_t dense_bytes(std::uint32_t extent) const noexcept {
+  if (!fits(extent) || shape.element!=SourceElement::U8) return 0;
+  const auto plane=std::uint64_t{shape.width}*shape.height;
+  if (shape.layout==SourceLayout::Packed && shape.row_bytes==3ULL*shape.width) return static_cast<std::uint32_t>(plane*3);
+  if (shape.layout==SourceLayout::Planar && shape.row_bytes==shape.width && shape.plane_bytes==plane) return static_cast<std::uint32_t>(plane*3);
+  return 0;
+ }
+ // Minimal span of the validated rows, including inter-row and inter-plane
+ // gaps but excluding any unused tail of the original grant.
+ [[nodiscard]] constexpr std::uint32_t covered_bytes(std::uint32_t extent) const noexcept {
+  if (!fits(extent)) return 0;
+  const auto& s=shape;
+  const auto channels=s.layout==SourceLayout::Packed ? 3U : 1U;
+  const auto rows=s.layout==SourceLayout::Nv12 ? s.height/2U : s.height;
+  const auto planes=s.layout==SourceLayout::Planar ? 2U : s.layout==SourceLayout::Nv12 ? 1U : 0U;
+  return planes*s.plane_bytes+(rows-1)*s.row_bytes+channels*s.width*s.element_bytes();
+ }
  [[nodiscard]] constexpr std::optional<SourceImageView> crop(ImageRegion region, std::uint32_t extent) const noexcept {
   if (!fits(extent) || !region.valid() || region.x + region.width > shape.width || region.y + region.height > shape.height ||
       shape.layout == SourceLayout::Packet || shape.layout == SourceLayout::Numeric) return {};

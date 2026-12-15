@@ -1279,7 +1279,7 @@ enum GPUQueryType {
 
 callback GPUWorkspacePresentationCallback = undefined (
     unsigned long peerHigh, unsigned long peerLow, unsigned long sessionHigh, unsigned long sessionLow,
-    unsigned long revisionHigh, unsigned long revisionLow, unsigned long stampHigh, unsigned long stampLow,
+    unsigned long revisionHigh, unsigned long revisionLow, unsigned long publicationHigh, unsigned long publicationLow, unsigned long stampHigh, unsigned long stampLow,
     unsigned long textureHigh, unsigned long textureLow, unsigned long firstHigh, unsigned long firstLow,
     unsigned long lastHigh, unsigned long lastLow, unsigned long surface, octet outcome);
 
@@ -1287,7 +1287,7 @@ callback GPUWorkspacePresentationCallback = undefined (
  Exposed=(Window, Worker), SecureContext]
 interface GPUCanvasContext {
     undefined setWorkspacePresentationCallback(GPUWorkspacePresentationCallback? callback);
-    undefined markWorkspaceFrame(unsigned long peerHigh, unsigned long peerLow, unsigned long sessionHigh, unsigned long sessionLow, unsigned long revisionHigh, unsigned long revisionLow, unsigned long surface);
+    undefined markWorkspaceFrame(unsigned long peerHigh, unsigned long peerLow, unsigned long sessionHigh, unsigned long sessionLow, unsigned long revisionHigh, unsigned long revisionLow, unsigned long publicationHigh, unsigned long publicationLow, unsigned long surface);
     readonly attribute (HTMLCanvasElement or OffscreenCanvas) canvas;
 
     [Throws]

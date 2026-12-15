@@ -360,7 +360,7 @@ void LiveAnalysisProduct::CopyFrom(const LiveAnalysisProduct& source) {
  }
  owned_.CopyFrom(*source.values_);
  values_ = &owned_;
- rendering_ = source.rendering_;
+ rendering_ = source.completion() ? source.rendering_ : nullptr;
 }
 void LiveAnalysisProduct::Bind(std::shared_ptr<const LiveAnalyzedInput> input) {
  if (!input || !input->HasFinalDecisions()) throw std::invalid_argument("Live rendered analysis requires final decisions for its exact frame");

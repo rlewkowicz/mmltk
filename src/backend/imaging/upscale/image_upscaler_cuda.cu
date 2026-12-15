@@ -1,6 +1,7 @@
 #include "detail/image_normalization.cuh"
 #include "detail/image_upscaler_cuda.h"
 #include <cuda_runtime.h>
+#include <stdexcept>
 #include <cstddef>
 #include <cstdint>
 namespace mmltk::backend::imaging::upscale::image_upscaler_cuda {
@@ -15,19 +16,18 @@ __device__ __forceinline__ std::uint32_t reflect_coordinate(const int coordinate
  if (reflected >= static_cast<int>(extent)) { reflected = period - reflected; }
  return static_cast<std::uint32_t>(reflected);
 }
-__global__ void prepare_tile_kernel(const std::uint8_t* source, const std::size_t source_pitch, const std::uint32_t source_width, const std::uint32_t source_height, const std::uint32_t crop_x,
+__global__ void prepare_tile_kernel(const frameworks::gpu::ImagePlaneView source, const std::uint32_t crop_x,
  const std::uint32_t crop_y, const std::uint32_t crop_width, const std::uint32_t crop_height, const Tile tile, const bool shift_lut, const std::uint32_t halo, float* input) {
  const std::uint32_t index = blockIdx.x * blockDim.x + threadIdx.x;
  constexpr std::uint32_t kPlane = kInputExtent * kInputExtent;
  if (index >= kPlane) { return; }
  const int content_x = static_cast<int>(tile.origin_x) + static_cast<int>(index % kInputExtent) - static_cast<int>(halo);
  const int content_y = static_cast<int>(tile.origin_y) + static_cast<int>(index / kInputExtent) - static_cast<int>(halo);
- const std::uint32_t source_x = min(source_width - 1U, crop_x + reflect_coordinate(content_x, crop_width));
- const std::uint32_t source_y = min(source_height - 1U, crop_y + reflect_coordinate(content_y, crop_height));
- const auto* rgba = source + static_cast<std::size_t>(source_y) * source_pitch + static_cast<std::size_t>(source_x) * 4U;
+ const std::uint32_t source_x = min(source.descriptor.width - 1U, crop_x + reflect_coordinate(content_x, crop_width));
+ const std::uint32_t source_y = min(source.descriptor.height - 1U, crop_y + reflect_coordinate(content_y, crop_height));
 #pragma unroll
  for (std::uint32_t channel = 0U; channel < 3U; ++channel) {
-  const auto byte = static_cast<float>(rgba[channel]);
+  const auto byte = static_cast<float>(source.descriptor.channel(reinterpret_cast<const void*>(source.data), source_x, source_y, channel));
   // Retain NVCC's contracted multiply/subtract from the former normalization
   // kernel, the rounded division, and the restoration FMA. Replacing this
   // round trip with byte RGB changes decisions at LUT thresholds.
@@ -61,13 +61,17 @@ __global__ void stitch_tile_kernel(const float* output, const Tile tile, const b
  rgba[3] = 255U;
 }
 }  // namespace
-void prepare_tile(const std::uint8_t* source, const std::size_t source_pitch, const std::uint32_t source_width, const std::uint32_t source_height, const std::uint32_t crop_x,
+void prepare_tile(const frameworks::gpu::ImagePlaneView source, const std::uint32_t crop_x,
  const std::uint32_t crop_y, const std::uint32_t crop_width, const std::uint32_t crop_height, const Tile tile, const bool shift_lut, const std::uint32_t halo, float* input,
  const cudaStream_t stream) {
  constexpr std::uint32_t kElements = kInputExtent * kInputExtent;
  constexpr std::uint32_t kThreads = 256U;
+ if (!source.valid() || source.descriptor.kind != frameworks::gpu::ImagePlaneKind::Clean || !crop_width || !crop_height ||
+     crop_x >= source.descriptor.width || crop_width > source.descriptor.width-crop_x ||
+     crop_y >= source.descriptor.height || crop_height > source.descriptor.height-crop_y)
+  throw std::invalid_argument("invalid Upscale tile input");
  prepare_tile_kernel<<<(kElements + kThreads - 1U) / kThreads, kThreads, 0U, stream>>>(
-  source, source_pitch, source_width, source_height, crop_x, crop_y, crop_width, crop_height, tile, shift_lut, halo, input);
+  source, crop_x, crop_y, crop_width, crop_height, tile, shift_lut, halo, input);
 }
 void stitch_tile(const float* output, const Tile tile, const bool shift_lut, const std::uint32_t halo, std::uint8_t* restored, const std::size_t restored_pitch, const std::uint32_t restored_width,
  const std::uint32_t restored_height, const cudaStream_t stream) {

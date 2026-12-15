@@ -265,6 +265,10 @@ void require_camera(const json& camera, CaptureTransport route) {
  const auto& rate = camera.at("rate");
  observed(rate.is_array() && rate.size() == 2 && std::ranges::all_of(rate, positive_integer), "negotiated rational cadence unavailable");
  matching(camera.at("transport") == frameworks::reflection::enum_name(route), "observed transport differs from requested route");
+ if (route==CaptureTransport::UsbVramDma) {
+  observed(camera.contains("active_input") && camera.at("active_input")==true,"active external HDMI timing is unverified");
+  observed(camera.at("persistent_dma")==true && camera.at("cuda_registered")==false,"scoped USB DMA registration is unavailable");
+ }
  if (route != CaptureTransport::V4l2) {
   for (auto key : {"request_bytes", "request_depth"}) observed(positive_integer(camera.at(key)), std::string("USB request geometry unavailable: ") + key);
   for (auto key : {"persistent_dma", "cuda_registered"}) observed(camera.at(key).is_boolean(), std::string("USB request backing unavailable: ") + key);
@@ -313,7 +317,7 @@ json usb_placement(const json& platform, CaptureTransport route, json& ids) {
   for (auto key : {"core", "package", "siblings"}) observed(nonempty_string(topology.at(key)), std::string("reserved CPU topology unavailable: ") + key);
  }
  const bool direct = route != CaptureTransport::V4l2;
- const auto expected_roles = direct ? capture_worker_roles.size() : 1U;
+ const auto expected_roles = direct && route!=CaptureTransport::UsbVramDma ? capture_worker_roles.size() : 1U;
  const auto& active = scheduling.at("active_workers");
  observed(active.is_array() && active.size() == expected_roles, "required isolated capture workers unavailable");
  json workers = json::array();
@@ -325,7 +329,7 @@ json usb_placement(const json& platform, CaptureTransport route, json& ids) {
   workers[role] = {{"role", role}, {"cpu", worker.at("cpu")}, {"numa_node", node}, {"scheduler", worker.at("scheduler")}, {"priority", worker.at("priority")}};
   ids[role] = {worker.at("pid"), worker.at("tid")};
  }
- observed(scheduling.at("verified") == true && (!direct || scheduling.at("all_four_active") == true), "verified isolated capture roles unavailable");
+ observed(scheduling.at("verified") == true && (expected_roles==1 || scheduling.at("all_four_active") == true), "verified isolated capture roles unavailable");
  const auto& controller = scheduling.at("controller_observed");
  const auto& irqs = controller.at("irqs");
  observed(nonempty_string(controller.at("pci")) && nonempty_string(controller.at("usb")) && irqs.is_array() && !irqs.empty(), "observed capture controller unavailable");
@@ -397,6 +401,45 @@ void require_screen_mode(const json& mode) {
  matching(transport != "shm" || modifier.is_null(), "private monitor transport and modifier disagree");
 }
 }  // namespace
+export void require_retained_reader(const json& report,const json& route) try {
+ const auto& control=report.at("retained_reader");
+ observed(control.at("stage")=="retained-reader" && control.at("pixel_error")=="" && control.at("complete")==true,
+          "controlled retained capture lacks physical pixel or operation evidence");
+ const auto& actual=control.at("capture_route");
+ observed(actual.value("known",false) && !actual.value("changed",true),"controlled capture route unavailable");
+ matching(actual==route,"controlled capture layout or admission differs from the sustained treatment");
+ const auto& source=control.at("native").at("source_to_display");
+ observed(source.at("overflow")==false && source.at("stale")==0 && source.at("duplicates")==0 && source.at("invalid_clocks")==0,
+          "ambiguous controlled capture observations");
+ std::set<std::uint64_t> publications;
+ std::set<std::string> measured;
+ for (const auto& row:source.at("operation_evidence")) {
+  if (!row.value("complete",false) || !row.value("pixels_verified",false)) continue;
+  const auto name=row.at("route").get<std::string>();
+  const bool direct=name=="direct_sample",edit=name=="exclusive_edit";
+  observed((direct || edit || name=="final_output") && row.at("independent")==true &&
+    positive_integer(row.at("session")) && positive_integer(row.at("ordinal")) && positive_integer(row.at("revision")) &&
+    positive_integer(row.at("publication")) && positive_integer(row.at("allocation")) && positive_integer(row.at("transfer")) &&
+    positive_integer(row.at("release_ns")) && positive_integer(row.at("charged_bytes")) &&
+    publications.insert(row.at("publication").get<std::uint64_t>()).second,"ambiguous controlled publication or source charge");
+  const auto& ops=row.at("operations");
+  observed(ops.is_array() && ops.size()==(direct?0U:edit?3U:1U),"missing physical operation");
+  std::uint64_t previous{};
+  for (std::size_t i=0;i<ops.size();++i) {
+   const auto& op=ops.at(i);
+   const auto expected=edit ? i==0?"snapshot":i==1?"in_place":"restore" : "output";
+   observed(op.at("kind")==expected && positive_integer(op.at("gpu_ns")) && positive_integer(op.at("wall_ns")) &&
+     positive_integer(op.at("read_bytes")) && positive_integer(op.at("write_bytes")) &&
+     positive_integer(op.at("begin_ns")) && positive_integer(op.at("end_ns")) &&
+     op.at("begin_ns")>=previous && op.at("end_ns")>op.at("begin_ns") &&
+     op.at("end_ns").get<std::uint64_t>()-op.at("begin_ns").get<std::uint64_t>()==op.at("wall_ns"),
+     "missing or inconsistent controlled GPU operation timing");
+   previous=op.at("end_ns").get<std::uint64_t>();
+  }
+  measured.insert(name);
+ }
+ observed(measured.size()==3,"direct, shared and restored exclusive publications must each be independently observed");
+} catch (const json::exception& error) { throw ToolError(std::string("retained capture evidence unavailable: ")+error.what(),2); }
 export void compare_screen_admission(const json& baseline, const json& candidate, const json* reference) try {
  for (const auto* fixture : {&baseline, &candidate, reference})
   if (fixture) require_screen_mode(fixture->at("screen_source"));
@@ -418,7 +461,32 @@ export std::optional<std::string_view> compare_screen_window(acceptance::wayland
  matching(first.at("begin") == admitted && first.at("end") == admitted, "active private monitor differs from preview admission");
  if (!required.instrumented()) return {};
  const bool dma = fixture.at("screen_source").at("transport") == "dma-buf";
- const auto selected = dma ? "screen_dma_d2d" : "screen_shm_h2d";
+ const auto family=[&](const json& native) {
+  return dma && native.contains("copies") && native.at("copies").contains("desktop_conversion") &&
+   native.at("copies").at("desktop_conversion").at("rectangles")!=0 ? "desktop_conversion" : dma?"screen_dma_d2d":"screen_shm_h2d";
+ };
+ const auto selected=family(candidate.at("native"));
+ if (selected==std::string_view("desktop_conversion")) {
+  const auto& route=candidate.at("capture_route");
+  const auto& layout=route.at("layout");
+  observed(layout.is_object() && layout.value("dma",false) && positive_integer(layout.at("planes")) &&
+           layout.at("planes")<=4 && layout.at("strides").size()==4 && layout.at("offsets").size()==4 &&
+           layout.at("visible").size()==4 && layout.at("color").size()==4 && positive_integer(layout.at("bytes_per_pixel")) &&
+           positive_integer(layout.at("visible")[2]) && positive_integer(layout.at("visible")[3]) &&
+           layout.at("transform").is_number_integer() && layout.at("transform")<=7 && layout.at("bgr").is_boolean(),
+           "incomplete received monitor layout");
+  for (unsigned i=0;i<layout.at("planes").get<unsigned>();++i)
+   observed(positive_integer(layout.at("strides")[i]) && layout.at("offsets")[i].is_number_integer() && layout.at("offsets")[i]>=0,
+            "monitor plane offset or stride unavailable");
+  matching(layout.at("spa_video_format")==admitted.at("spa_video_format") && layout.at("planes")==admitted.at("planes") &&
+           layout.at("modifier")==admitted.at("modifier") && layout.at("buffer_extent")==admitted.at("geometry") &&
+           route.at("rate")==admitted.at("rate"),"monitor descriptor differs from independent fixture observations");
+  const auto& prior=baseline.at("capture_route");
+  observed(prior.value("known",false) && !prior.value("changed",true) && prior.contains("layout"),"baseline received monitor layout unavailable");
+  matching(prior.at("layout")==layout && prior.at("rate")==route.at("rate"),"received monitor layouts differ between treatments");
+  observed(route.at("desktop")=="DesktopVramDma" && route.value("known",false) && !route.value("changed",true) &&
+           (route.value("verified",false)!=route.value("qualification_run",false)),"desktop conversion lacks a stable physical DMA route");
+ }
  if (required.advancing_product()) {
   for (const auto& [row, candidate_role] : {std::pair{&baseline, false}, std::pair{&candidate, true}}) {
    const auto& native = row->at("native");
@@ -426,7 +494,9 @@ export std::optional<std::string_view> compare_screen_window(acceptance::wayland
    if (candidate_role && stage == acceptance::wayland::WorkloadStage::Analysis && !native.is_object()) throw ToolError("no candidate observation in the active window", 1);
    observed(native.is_object(), "active screen transfer has no native copy observation");
    const auto& copies = native.at("copies");
-   const auto& used = copies.at(selected);
+   const auto& used = copies.at(family(native));
+   if (copies.contains("desktop_conversion") && copies.at("desktop_conversion").at("rectangles")!=0)
+    matching(dma && copies.at("screen_dma_d2d").at("rectangles")==0,"a direct desktop conversion also copied source pixels");
    const auto& other = copies.at(dma ? "screen_shm_h2d" : "screen_dma_d2d");
    const auto& count = used.at("rectangles");
    const auto& bytes = used.at("bytes");
@@ -486,7 +556,7 @@ export bool compare_usb_treatment(
   workload = {{"fixture", fixture}, {"placement", placement}};
   auto& camera = workload.at("fixture").at("clock_policy").at("camera");
   for (auto& driver : camera.at("video_drivers")) driver = nullptr;
-  for (auto key : {"transport", "request_bytes", "request_depth", "persistent_dma", "cuda_registered"}) camera.erase(key);
+  for (auto key : {"transport", "request_bytes", "request_depth", "persistent_dma", "cuda_registered", "qualification_run"}) camera.erase(key);
   workload.at("fixture").at("older_than_period").erase("origin");
   auto& scheduling = workload.at("placement");
   scheduling["workers"] = json::array({placement.at("workers").front()});

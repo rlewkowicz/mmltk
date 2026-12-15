@@ -34,6 +34,7 @@ struct ImageProductPool::Slot final {
  std::size_t products = 0U;
  bool reserved = false;
  bool selected = false;
+ bool retained_source = false;
 };
 ImageProductPool::Availability::Availability(std::shared_ptr<Admission> admission) noexcept : admission_(std::move(admission)), epoch_(admission_->epoch.load(std::memory_order_acquire)) {}
 bool ImageProductPool::Availability::Wait(std::stop_token stop) const {
@@ -51,6 +52,8 @@ ImageStorageFootprint ImageProductPool::StorageFootprint() const noexcept {
  for (const auto& slot : slots_) {
   const auto physical = slot->buffer.StorageFootprint();
   result.device_bytes += physical.device_bytes;
+  result.preimage_reserved_bytes += physical.preimage_reserved_bytes;
+  result.patch_resident_bytes += physical.patch_resident_bytes;
   result.pinned_bytes += physical.pinned_bytes;
  }
  return result;
@@ -138,6 +141,8 @@ ImageProductPool::Candidate::~Candidate() { Release(); }
 ImageProductPool::Candidate::Candidate(Candidate&& other) noexcept
     : slot_(std::move(other.slot_)),
       baseline_(std::move(other.baseline_)),
+      source_(std::move(other.source_)),
+      settled_(std::exchange(other.settled_,false)),
       // CLEANUP-IGNORE: Candidate preservation and revision complete reservation transfer; Product has no rollback baseline.
       preservation_(other.preservation_),
       revision_(std::exchange(other.revision_, 0U)) {}
@@ -149,6 +154,8 @@ ImageProductPool::Candidate& ImageProductPool::Candidate::operator=(Candidate&& 
  Release();
  slot_ = std::move(other.slot_);
  baseline_ = std::move(other.baseline_);
+ source_=std::move(other.source_);
+ settled_=std::exchange(other.settled_,false);
  preservation_ = other.preservation_;
  revision_ = std::exchange(other.revision_, 0U);
  return *this;
@@ -157,18 +164,35 @@ bool ImageProductPool::Candidate::valid() const noexcept { return slot_ != nullp
 std::uint64_t ImageProductPool::Candidate::revision() const noexcept { return revision_; }
 std::array<ImageAllocation, 2U> ImageProductPool::Candidate::allocations() const { return slot_ ? slot_->buffer.Allocations() : std::array<ImageAllocation, 2U>{}; }
 ImagePlaneView ImageProductPool::Candidate::transparent_semantic() const noexcept { return slot_ ? slot_->transparent_semantic : ImagePlaneView{}; }
+std::exception_ptr ImageProductPool::Candidate::refusal() const noexcept {
+ return slot_ ? slot_->buffer.EditRefusal() : std::exception_ptr{};
+}
+bool ImageProductPool::Candidate::pending() const {
+ if (!slot_) return false;
+ if (slot_->buffer.EditPending()) return true;
+ const auto workspace=slot_->buffer.ObserveWorkspace().workspace;
+ return workspace && workspace->FinalizationPending();
+}
+void ImageProductPool::Candidate::BindSource(ImageSourceBinding source) {
+ if (!slot_ || revision_ || source_.typed() || !source.valid()) throw std::invalid_argument("invalid retained image source reservation");
+ source_=std::move(source);
+}
 void ImageProductPool::Candidate::RememberTransparentSemantic(ImagePlaneView plane) {
  if (!revision_ || !plane.valid() || plane.descriptor.kind != ImagePlaneKind::Semantic || !plane.allocation.identity || plane.allocation != allocations()[1])
   throw std::logic_error("transparent semantic plane does not belong to the completed candidate");
+ slot_->buffer.MarkTransparent(revision_);
  slot_->transparent_semantic = plane;
 }
 ImageWorkspaceObservation ImageProductPool::Candidate::ObserveWorkspace() const { return slot_ ? slot_->buffer.ObserveWorkspace() : ImageWorkspaceObservation{}; }
 void ImageProductPool::Candidate::Release() noexcept {
  if (!slot_) return;
  auto slot = std::move(slot_);
+ slot->buffer.CancelWorkspaceWrite();
+ if (revision_) slot->buffer.RetireEdit();
+ if (settled_ || slot->buffer.EditPending()) slot->buffer.DiscardSource();
+ source_={};
  {
   std::scoped_lock lock(slot->admission->mutex);
-  slot->buffer.CancelWorkspaceWrite();
   slot->reserved = false;
  }
  baseline_ = {};
@@ -253,6 +277,7 @@ void ImageProductPool::Publish(ImageStream& stream, Candidate& candidate, std::u
   std::scoped_lock lock(admission_->mutex);
   slot.selected = false;
   slot.facts.revision = 0U;
+  slot.retained_source = false;
  }
  try {
   slot.buffer.PublishAs(stream, width, height, revision, !initialized, std::move(submit));
@@ -269,11 +294,21 @@ void ImageProductPool::PublishRetained(
   std::scoped_lock lock(admission_->mutex);
   slot.selected = false;
   slot.facts.revision = 0U;
+  slot.retained_source = candidate.source_.typed();
  }
  try {
-  slot.buffer.PublishAs(stream, width, height, revision, false, std::move(submit));
-  if (submission == ImageSubmission::Complete) stream.Synchronize();
- } catch (...) { stream.RethrowAfterSettlement(std::current_exception()); }
+  slot.buffer.PublishAs(stream, width, height, revision, false, std::move(submit),std::move(candidate.source_));
+  if (submission == ImageSubmission::Complete) {
+   stream.Synchronize();
+   candidate.settled_=true;
+  }
+ } catch (...) {
+  const auto failure=std::current_exception();
+  const auto settled=stream.Settle();
+  candidate.settled_=settled.completion_reached;
+  if (!settled.completion_reached || settled.failure) stream.RethrowAfterSettlement(failure);
+  std::rethrow_exception(failure);
+ }
  candidate.revision_ = revision;
 }
 void ImageProductPool::ValidateCopySource(const BorrowedImageProductReadView& source, std::uint64_t revision) const {
@@ -300,6 +335,7 @@ std::array<ImageCopyPath, 2U> ImageProductPool::CopyFrom(ImageStream& stream, Ca
   std::scoped_lock lock(admission_->mutex);
   slot.selected = false;
   slot.facts.revision = 0U;
+  slot.retained_source = false;
  }
  auto paths = slot.buffer.CopyFromAs(stream, std::move(source), {}, revision);
  candidate.revision_ = revision;
@@ -344,16 +380,40 @@ BorrowedImageWorkspace ImageProductPool::BorrowWorkspace() const {
 }
 void ImageProductPool::FinalizeWorkspace(Candidate& candidate, ImageWorkspaceCoverage coverage) {
  if (!candidate.slot_ || candidate.slot_->admission != admission_ || candidate.revision_ == 0U) throw std::invalid_argument("workspace candidate has no completed raw product");
- candidate.slot_->buffer.FinalizeWorkspace(coverage);
+ candidate.slot_->buffer.FinalizeWorkspace(coverage,true);
 }
 void ImageProductPool::CompleteWorkspaces() {
  std::exception_ptr failure;
  for (const auto& slot : slots_) {
   try {
    slot->buffer.CompleteWorkspace();
+   ImageWorkspaceObservation observed;
+   {
+    std::scoped_lock lock(admission_->mutex);
+    if (!slot->retained_source || slot->selected || slot->reserved || slot->products ||
+        !slot->Readable() || !slot->buffer.writable()) continue;
+    observed=slot->buffer.ObserveWorkspace();
+    if (!observed.source_pool || observed.product_revision!=slot->facts.revision) continue;
+    // Exactly as for a replacement candidate, exclude weak upgrades until
+    // custody is detached. The workspace owns any outstanding display read.
+    slot->reserved=true;
+    slot->facts.revision=0;
+   }
+   slot->buffer.RetireEdit();
+   if (observed.workspace) observed.workspace->RetireSample({observed.product_owner,observed.product_revision});
+   slot->buffer.DiscardSource();
+   {
+    std::scoped_lock lock(admission_->mutex);
+    slot->reserved=false;
+    slot->retained_source=false;
+   }
+   admission_->Available();
   } catch (...) { failure = combine_image_failures(failure, std::current_exception()); }
  }
  if (failure) std::rethrow_exception(failure);
+}
+void ImageProductPool::CancelEdits() noexcept {
+ for (const auto& slot:slots_) slot->buffer.RetireEdit();
 }
 ImageStreamSettlement ImageProductPool::SettleWorkspaces() noexcept {
  ImageStreamSettlement result{.completion_reached = true};
@@ -365,12 +425,17 @@ ImageStreamSettlement ImageProductPool::SettleWorkspaces() noexcept {
  return result;
 }
 void ImageProductPool::ReleaseForRetirement() noexcept {
- for (const auto& slot : slots_) slot->buffer.DeferReleaseToReaders();
+ for (const auto& slot : slots_) {
+  slot->buffer.RetireEdit();
+  slot->buffer.DeferReleaseToReaders();
+ }
  slots_.clear();
 }
 ImageProductPool::Product ImageProductPool::Commit(Candidate&& candidate) {
  if (!candidate.slot_ || candidate.slot_->admission != admission_ || candidate.revision_ == 0U) throw std::invalid_argument("image product candidate is incomplete");
- const auto& buffer = candidate.slot_->buffer;
+ auto& buffer = candidate.slot_->buffer;
+ if (auto refusal=candidate.refusal()) std::rethrow_exception(refusal);
+ if (buffer.EditPending()) throw std::logic_error("image edit is not complete");
  if (buffer.terminal()) throw std::invalid_argument("image product candidate is quarantined");
  const Facts facts{candidate.revision_, buffer.capacity_width(), buffer.capacity_height(), buffer.staging_capacity_bytes()};
  Product completed;
@@ -383,6 +448,7 @@ ImageProductPool::Product ImageProductPool::Commit(Candidate&& candidate) {
   ++candidate.slot_->products;
   completed = Product{candidate.slot_, candidate.revision_};
  }
+ for (const auto& prior:slots_) if (prior!=candidate.slot_) prior->buffer.RetireEdit();
  candidate.slot_.reset();
  candidate.baseline_ = {};
  candidate.revision_ = 0U;
@@ -396,6 +462,7 @@ void ImageProductPool::Select(const Product& product) {
   if (!product.slot_->Readable() || product.slot_->facts.revision != product.revision_) throw std::invalid_argument("completed image product is unavailable");
   for (const auto& slot : slots_) slot->selected = slot == product.slot_;
  }
+ for (const auto& prior:slots_) if (prior!=product.slot_) prior->buffer.RetireEdit();
  admission_->Available();
 }
 ImageProductPool::Product ImageProductPool::Selected() const {

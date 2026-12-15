@@ -1,4 +1,14 @@
+#include "src/backend/media/live/manual_overlay_document.h"
+#include "src/backend/media/live/live_session_controller.h"
+#include "src/backend/media/live/live_types.h"
 #include <cstring>
+#include <string_view>
+#include <iostream>
+#include <cstdlib>
+#include "src/frameworks/gpu/image/image_product_pool.h"
+#include "src/frameworks/gpu/tests/vulkan_workspace_fixture.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
+#include "src/backend/media/live/detail/live_instance_drawing.h"
 #include "src/controller/services/tests/support/settings_test_fixture.h"
 #include "src/backend/media/live/live_sample_collector.h"
 #include "src/backend/media/live/live_training_sample.h"
@@ -81,6 +91,37 @@ using media::test_support::LiveAnalysisFixture;
 using mmltk::frameworks::gpu::test_support::FakeImageBackend;
 using mmltk::frameworks::gpu::test_support::RuntimeFactory;
 using namespace std::chrono_literals;
+TEST_CASE("Live launch selection preserves saved transport and requires separate qualification","[live][dma_capture]") {
+ using namespace backend::media::capture;
+ const CaptureSelection saved{CaptureTransport::UsbVramDma,DesktopTransport::PipeWire};
+ CHECK(selected_transport(saved.camera,nullptr)==saved.camera);
+ CHECK_FALSE(qualification_attempt(saved.camera,nullptr));
+ CHECK_FALSE(qualification_attempt(saved.desktop,"DesktopVramDma"));
+ CHECK(qualification_attempt(saved.camera,"UsbVramDma"));
+ CHECK(selected_transport(saved.camera,"UsbGdrRows")==CaptureTransport::UsbGdrRows);
+ CHECK(selected_transport(saved.desktop,"DesktopVramDma")==DesktopTransport::DesktopVramDma);
+ CHECK_THROWS(selected_transport(saved.camera,"Unknown"));
+}
+TEST_CASE("Live DMA requires exact current evidence through physical retirement","[live][dma_capture]") {
+ using namespace frameworks::gpu;
+ DmaCapability live{};
+ live.state=DmaState::CheckPending;
+ live.resident_bytes=kDmaSourceBytes;
+ live.identity={.route=GENERATE(DmaRoute::Usb,DmaRoute::Desktop),.package=std::string(64,'1'),
+  .application=std::string(64,'2'),.runtime=std::string(64,'3'),.trial="trial",.boot="boot",.gpu_uuid="gpu",.pci="pci",
+  .producer="producer",.negotiated_format="1920x1080 60/1",.topology="local",.consumers="live",.graphics_session="current"};
+ DmaEvidence evidence{.identity=live.identity,.installed=true,.physical_transfer=true,.visible=true,.final_release=true,.exact_result=true,.all_consumers=true};
+ CHECK(evaluate_dma(live,{},false,false).legacy_permitted);
+ CHECK_FALSE(evaluate_dma(live,{},true,false).legacy_permitted);
+ CHECK(evaluate_dma(live,evidence,false,false).admitted);
+ evidence.fixture_only=true;
+ CHECK_FALSE(evaluate_dma(live,evidence,false,false).admitted);
+ evidence.fixture_only=false;
+ live.identity.graphics_session="new";
+ const auto lost=evaluate_dma(live,evidence,false,true);
+ CHECK_FALSE(lost.legacy_permitted);
+ CHECK(lost.capability.state==DmaState::Revoked);
+}
 auto await_frame(LiveSystem& live, EventGate& events, std::uint64_t completed) {
  const bool ready = events.Wait([&] { return live.snapshot().completed_frames == completed; });
  const auto actual = live.snapshot();
@@ -162,6 +203,546 @@ constexpr detail::LiveReceiverCopyOperations kLiveReceiverCopyProbe{
  .wait = &LiveReceiverCopyProbe::Wait,
  .copy = &LiveReceiverCopyProbe::Copy,
 };
+TEST_CASE("Live physical capture retains charged products across history rotation and workspace reuse","[live][cuda][live_retained_physical]") {
+ namespace gpu=frameworks::gpu;
+ namespace camera=backend::media::capture;
+ namespace fixture=camera::test_support;
+ const auto* attempt=std::getenv("MMLTK_QUALIFY_CAPTURE");
+ if (!attempt) SKIP("Requires an explicitly scoped native capture qualification");
+ const bool desktop=std::string_view{attempt}=="DesktopVramDma";
+ const auto* selection=std::getenv(desktop?"MMLTK_DESKTOP_TRANSPORT":"MMLTK_CAPTURE_TRANSPORT");
+ REQUIRE(selection);
+ REQUIRE(std::string_view{selection}==attempt);
+ REQUIRE((desktop || std::string_view{selection}=="UsbVramDma"));
+ REQUIRE(testsupport::checked_cuda_device_count());
+ auto* pool=gpu::DeviceDmaSession::Application().Find(0);
+ REQUIRE(pool);
+ auto context=pool->context();
+ context.Bind();
+ fixture::ScreenFixtureOptions options;
+ std::unique_ptr<fixture::ScreenCaptureFixture> monitor;
+ LiveCaptureStart start;
+ LiveNativeConfiguration config;
+ start.source=desktop?LiveSource::Screen:LiveSource::VideoDevice;
+ start.preferred_crop={640,640};
+ start.crop_placements={{0,0,start.preferred_crop}};
+ if (desktop) {
+  CUdevice device{};
+  char pci[32]{};
+  REQUIRE(cuDeviceGet(&device,0)==CUDA_SUCCESS);
+  REQUIRE(cuDeviceGetPCIBusId(pci,sizeof(pci),device)==CUDA_SUCCESS);
+  options.pattern.width=1280;
+  options.pattern.height=720;
+  options.pattern.stationary=false;
+  options.pattern.select_modifier=true;
+  options.pattern.render_node=fixture::monitor_render_node(pci);
+  REQUIRE_FALSE(options.pattern.render_node.empty());
+  monitor=std::make_unique<fixture::ScreenCaptureFixture>(options);
+  config.screen_bus_address=monitor->bus_address();
+  start.selection.desktop=camera::DesktopTransport::DesktopVramDma;
+ } else {
+  const auto* path=std::getenv("MMLTK_LIVE_CAMERA_PATH");
+  REQUIRE((path && *path));
+  start.video_device_path=path;
+  start.extent={config.capture_width,config.capture_height};
+  start.selection.camera=camera::CaptureTransport::UsbVramDma;
+ }
+ if (GENERATE(false,true)) {
+  // Exercise the independent data-plane configuration before the normal
+  // controller schedule. Keep the stopped result and one ordinary full slot.
+  struct Worker {
+   std::thread::id owner=std::this_thread::get_id();
+   std::atomic_bool failed{};
+  } worker;
+  gpu::DeviceDmaPool::Lease retained,background;
+  std::array<std::uint8_t,3> expected{};
+  gpu::DmaTicket previous{};
+  std::uint64_t session{},offset{};
+  constexpr gpu::DmaCompletion settled{.original=true,.visible=true,.valid_payload=true};
+  for (const bool restart:{false,true}) {
+   if (restart && desktop) {
+    monitor.reset();
+    monitor=std::make_unique<fixture::ScreenCaptureFixture>(options);
+    config.screen_bus_address=monitor->bus_address();
+   }
+   media::LiveDataPlaneConfig settings;
+   settings.source=start.source;
+   settings.preferred_crop=start.preferred_crop;
+   settings.crop_placements=start.crop_placements;
+   settings.screen_bus_address=config.screen_bus_address;
+   settings.output_capacity={1920,1080};
+   settings.capture.device_path=start.video_device_path;
+   settings.capture.selection=start.selection;
+   settings.capture.cuda_device_index=0;
+   settings.capture.width=config.capture_width;
+   settings.capture.height=config.capture_height;
+   settings.composite_slots=restart?3U:1U;
+   settings.retained_analysis_slots=restart?5U:0U;
+   settings.resource_worker=gpu::ResourceOwnerWorkerCapability{&worker,1,
+    [](const void* context,std::uintptr_t) noexcept {return static_cast<const Worker*>(context)->owner==std::this_thread::get_id();},
+    [](const void* context,std::uintptr_t) noexcept {
+     const_cast<Worker*>(static_cast<const Worker*>(context))->failed=true;
+     return true;
+    }};
+   testsupport::TestNotification changed;
+   media::LiveMediaDataPlane plane(settings);
+   plane.set_revision_listener({&changed,&testsupport::TestNotification::Notify});
+   const auto started=plane.start();
+   REQUIRE(started.running());
+   const testsupport::ScopedTestCleanup close([&]{static_cast<void>(plane.stop());});
+   REQUIRE(started.identity.session!=session);
+   session=started.identity.session;
+   CHECK(pool->background_slots()==(restart?1U:desktop?4U:2U));
+   plane.configure_model(false,{});
+   media::LiveFrameId prior{};
+   for (const bool preview:{true,false}) {
+    if (!preview) REQUIRE(plane.edit(media::CancelLiveCrop{}).ok());
+    for (unsigned i=0;i<6;++i) {
+     media::LiveCompositeOutputLease output;
+     const testsupport::ScopedTestCleanup release([&]{if(output) std::move(output).Complete();});
+     REQUIRE(changed.Wait([&] {
+      const auto newest=plane.newest_revision();
+      return newest && newest->frame.sequence>prior.sequence && plane.try_acquire_output(*newest,&output);
+     },10s));
+     const auto& view=output.view();
+     REQUIRE(view.valid());
+     REQUIRE(view.capture.preview==preview);
+     REQUIRE_FALSE(view.model_generation);
+     REQUIRE(view.binding.read);
+     REQUIRE(view.binding.read->lease.independently_charged());
+     const auto& grant=view.binding.read->lease.grant();
+     REQUIRE(grant.ticket!=previous);
+     previous=grant.ticket;
+     prior=output.frame_revision().frame;
+     REQUIRE(prior.session==session);
+     const auto facts=plane.capture_facts();
+     REQUIRE(facts.qualification_run);
+     CHECK_FALSE(facts.route_verified);
+     if (desktop) REQUIRE(facts.desktop_transport==camera::DesktopTransport::DesktopVramDma);
+     else {
+      REQUIRE(facts.transport==camera::CaptureTransport::UsbVramDma);
+      REQUIRE(facts.active_hdmi);
+     }
+     if (!restart && !preview && i==5) {
+      retained=pool->Acquire(previous);
+      REQUIRE(retained);
+      offset=view.clean-view.binding.read->address;
+      REQUIRE(cuMemcpyDtoH(expected.data(),view.clean,expected.size())==CUDA_SUCCESS);
+      auto file=grant.request;
+      file.producer=gpu::DmaProducer::File;
+      file.producer_epoch=0;
+      file.alignment=4096;
+      file.key.extent=0;
+      file.key.object[0]=1;
+      file.cache=true;
+      auto writer=pool->Reserve(file);
+      REQUIRE(writer);
+      gpu::ImageStream upload(context);
+      REQUIRE(cudaMemsetAsync(reinterpret_cast<void*>(writer.Submit().address),0x39,file.padded_bytes,
+                              reinterpret_cast<cudaStream_t>(upload.native_handle()))==cudaSuccess);
+      upload.Synchronize();
+      background=writer.PublishAndRead(settled);
+     }
+     if (restart) {
+      CHECK(grant.ticket.slot!=retained.grant().ticket.slot);
+      CHECK(grant.ticket.slot!=background.grant().ticket.slot);
+     }
+    }
+   }
+   REQUIRE(plane.stop().ok());
+   REQUIRE_FALSE(worker.failed.load());
+   REQUIRE_FALSE(pool->Latest());
+   auto old=pool->Acquire(retained.grant().ticket);
+   REQUIRE(old);
+   std::array<std::uint8_t,3> actual{};
+   REQUIRE(cuMemcpyDtoH(actual.data(),old.Submit().address+offset,actual.size())==CUDA_SUCCESS);
+   old.Complete(settled);
+   CHECK(actual==expected);
+  }
+  std::uint8_t ordinary{};
+  REQUIRE(cuMemcpyDtoH(&ordinary,background.Submit().address,1)==CUDA_SUCCESS);
+  background.Complete(settled);
+  CHECK(ordinary==0x39);
+  return;
+ }
+ auto manual=std::make_shared<media::ManualOverlayDocumentSnapshot>();
+ manual->capture_width=manual->capture_height=640;
+ auto& mark=manual->instances.emplace_back();
+ mark.instance_id="opaque marker";
+ mark.mask_region={10,10,12,12};
+ mark.mask.assign(144,1);
+ mark.style=media::ManualOverlayStyle{.r=71,.g=125,.b=229};
+ config.retained_reader_document=std::move(manual);
+ gpu::test_support::VulkanWorkspaceFixture first(0,1920,1080),second(0,1920,1080);
+ const auto admit=[&](auto& allocation){
+  auto layout=allocation.layout();
+  layout.direct_sampling=true;
+  auto workspace=gpu::ImageWorkspace::Create(context,layout);
+  REQUIRE(workspace->QueueAllocation(allocation.Export()));
+  workspace->Admit(workspace->identity(),layout.device_incarnation);
+  return workspace;
+ };
+ const std::array workspaces{admit(first),admit(second)};
+ auto ready=std::make_shared<testsupport::TestNotification>();
+ auto revision=std::make_shared<std::atomic_uint64_t>();
+ const auto notify=[ready,revision]{++*revision;testsupport::TestNotification::Notify(ready.get());};
+ auto runtime=make_native_live_runtime({.device=0,.maximum_width=1920,.maximum_height=1080},config,std::make_shared<gpu::ImageProductRevisionSequence>());
+ runtime->BeginWork();
+ runtime->SetOutputAvailableSink(notify);
+ auto& algorithm=dynamic_cast<LiveAlgorithm&>(*runtime->model());
+ algorithm.SetOutputAvailableSink(notify);
+ algorithm.Start(start,{},{});
+ const testsupport::ScopedTestCleanup stop([&]{static_cast<void>(algorithm.Stop());});
+ algorithm.ConfigureModel(false,{});
+ const auto until=std::chrono::steady_clock::now()+30s;
+ const auto progress=[&](auto operation) {
+  while (std::chrono::steady_clock::now()<until) {
+   const auto old=revision->load();
+   if (operation()) return true;
+   if (!ready->Wait([&]{return revision->load()!=old;},std::chrono::duration_cast<std::chrono::milliseconds>(until-std::chrono::steady_clock::now()))) return false;
+  }
+  return false;
+ };
+ gpu::SystemImageRuntime::CompletedOutput retained;
+ bool direct{},shared{},edited{},early{},late{},reclaimed{};
+ for (unsigned frame=0;frame<24 && !(direct && shared && edited && early && late && reclaimed);++frame) {
+  std::optional<LiveOutputGeometry> input;
+  REQUIRE(progress([&]{input=algorithm.AcquireOutput(nullptr);return input.has_value();}));
+  const auto facts=algorithm.CaptureFacts();
+  REQUIRE(facts);
+  REQUIRE(facts->qualification_run);
+  CHECK_FALSE(facts->route_verified);
+  if (desktop) REQUIRE(facts->desktop_transport==camera::DesktopTransport::DesktopVramDma);
+  else {
+   REQUIRE(facts->transport==camera::CaptureTransport::UsbVramDma);
+   REQUIRE(facts->active_hdmi);
+  }
+  REQUIRE(input->binding.read);
+  REQUIRE(input->binding.read->lease.independently_charged());
+  const auto ticket=input->binding.read->lease.grant().ticket;
+  gpu::SystemImageRuntime::CompletedOutput previous;
+  auto candidate=runtime->TryAcquireOutput(previous);
+  REQUIRE(candidate.valid());
+  media::LiveAnalysisProduct analysis;
+  std::exception_ptr refusal;
+  REQUIRE(algorithm.Capture(*runtime,candidate,*input,analysis,refusal,{}));
+  REQUIRE_FALSE(refusal);
+  input->binding={};
+  auto workspace=candidate.ObserveWorkspace().workspace;
+  const bool attached=bool(workspace);
+  if (!workspace) workspace=workspaces[frame%2];
+  runtime->FinalizeWorkspace(candidate);
+  REQUIRE(progress([&]{runtime->CompleteWorkspaces();return !candidate.pending();}));
+  auto product=runtime->CommitFinalizedOutput(std::move(candidate));
+  if (retained.valid()) {
+   const auto prior=retained.Observe();
+   auto planes=retained.Borrow();
+   REQUIRE(planes.valid());
+   retained={};
+   runtime->CompleteWorkspaces();
+   REQUIRE(planes.valid());
+   REQUIRE(planes.plane(0).source());
+   REQUIRE(prior.Lock().valid());
+   planes={};
+   runtime->CompleteWorkspaces();
+   CHECK_FALSE(prior.Lock().valid());
+   REQUIRE(product.valid());
+   reclaimed=true;
+  }
+  REQUIRE(progress([&]{runtime->CompleteWorkspaces();return runtime->PrepareDisplay(product.revision(),workspace);}));
+  early|=attached;
+  late|=!attached;
+  auto sampled=workspace->SampledSource();
+  auto pristine=product.Borrow();
+  REQUIRE(pristine.valid());
+  const auto* source=pristine.plane(0).source();
+  REQUIRE(source);
+  if (input->capture.preview) {
+   REQUIRE(sampled.read);
+   REQUIRE(sampled.read->lease.grant().ticket==ticket);
+   direct=true;
+   REQUIRE(algorithm.Edit(media::CancelLiveCrop{},{}).ok());
+   continue;
+  }
+  const bool modified=bool(source->preimage);
+  if (sampled.read && !modified) continue; // Manual worker has not published yet.
+  const auto plane=sampled.read ? sampled.clean() : workspace->plane(input->extent.width,input->extent.height);
+  const auto stride=sampled.read?3U:4U;
+  std::array<unsigned char,4> color{};
+  REQUIRE(cuMemcpyDtoH(color.data(),plane.data+15*plane.descriptor.pitch_bytes+15*stride,stride)==CUDA_SUCCESS);
+  const bool bgr=plane.descriptor.format==gpu::ImageFormat::Bgr8;
+  REQUIRE(color[bgr?2:0]==71);
+  REQUIRE(color[1]==125);
+  REQUIRE(color[bgr?0:2]==229);
+  if (modified) {
+   REQUIRE(sampled.read);
+   CHECK(source->preimage->original.ticket==ticket);
+   auto delayed=pool->AcquireDisplay(sampled.read->lease.grant().ticket);
+   REQUIRE(delayed);
+   sampled={};
+   CHECK(delayed.independently_charged());
+   edited=true;
+  } else {
+   REQUIRE_FALSE(sampled.read);
+   CHECK(color[3]==255);
+   REQUIRE(source->read);
+   CHECK(source->read->lease.grant().ticket==ticket);
+   shared=true;
+   if (!reclaimed) retained=product;
+  }
+ }
+ REQUIRE((direct && shared && edited && reclaimed));
+ REQUIRE((early && late));
+ REQUIRE(algorithm.Stop().retirement.ok());
+}
+TEST_CASE("Live manual output retains pristine pixels through direct, shared and exclusive physical products","[live][dma_edits][cuda]") {
+ namespace gpu=frameworks::gpu;
+ if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
+ enum class Treatment { Direct,Shared,Exclusive };
+ const auto treatment=GENERATE(Treatment::Direct,Treatment::Shared,Treatment::Exclusive);
+ const auto order=GENERATE(gpu::SourceChannels::Bgr,gpu::SourceChannels::Rgb);
+ using Charge=gpu::SliceObservation::Event;
+ struct Cost {
+  std::uint64_t imports{},pins{},wait{},hold{},observer{},pressure{},callback{},admissions{},live{},peak{},peak_slots{};
+  std::array<std::uint64_t,gpu::kDmaSlots> slots{};
+ };
+ static std::mutex cost_mutex;
+ auto cost=std::make_shared<Cost>();
+ const auto snapshot=[&]{std::lock_guard lock(cost_mutex);return *cost;};
+ gpu::DeviceDmaSession devices;
+ auto* owner=devices.Find(0);
+ REQUIRE(owner);
+ auto context=owner->context();
+ context.Bind();
+ auto mapping=owner->ImportContext(context,{cost,[](void* data,Charge event,const gpu::DmaGrant* grant,std::chrono::nanoseconds delay) noexcept {
+  std::lock_guard lock(cost_mutex);
+  auto& c=*static_cast<Cost*>(data);
+  if (event==Charge::ContextImported) ++c.imports;
+  if (event==Charge::GdrPinned) ++c.pins;
+  if (event==Charge::AdmissionWait) c.wait+=delay.count();
+  if (event==Charge::AdmissionHold) c.hold+=delay.count();
+  if (event==Charge::ObserverDelay) c.observer+=delay.count();
+  if (event==Charge::GroupPressure) ++c.pressure;
+  if (event==Charge::CallbackPressure) ++c.callback;
+  if (event==Charge::Acquired) ++c.admissions;
+  if (event==Charge::Resident && grant->request.producer==gpu::DmaProducer::Cuda) {
+   c.live+=grant->request.padded_bytes;
+   c.slots[grant->ticket.slot]+=grant->request.padded_bytes;
+   c.peak=std::max(c.peak,c.live);
+   c.peak_slots=std::max(c.peak_slots,static_cast<std::uint64_t>(std::ranges::count_if(c.slots,[](auto used){return used!=0;})));
+  }
+ }});
+ auto* pool=mapping.get();
+ context.Bind();
+ const bool desktop=GENERATE(false,true);
+ auto capture=pool->ReserveCapture(9U,desktop ? 5U : 3U,desktop ? 1U : 2U);
+ const auto epoch=pool->BeginProducer();
+ testsupport::ScopedTestCleanup stop([&]{static_cast<void>(pool->WithdrawProducer(epoch));});
+ constexpr unsigned width=432,height=432,row=3*width,bytes=row*height;
+ const gpu::DmaRequest request{.key={.generation=7,.sample=1,.useful_bytes=bytes},
+  .view={{gpu::SourceLayout::Packed,order,gpu::SourceElement::U8,width,height,row},0,bytes},
+  .padded_bytes=gpu::kDmaSlotBytes,.producer=gpu::DmaProducer::Cuda,.producer_epoch=epoch};
+ static std::array<std::atomic_uint64_t,4> writes{};
+ struct Operation {
+  cudaEvent_t begin{},end{};
+  std::atomic<unsigned> count{};
+  std::atomic<bool> failed{};
+ };
+ static std::array<Operation,4> operations{};
+ testsupport::ScopedTestCleanup release_events([&]{
+  for (auto& op:operations) {
+   if (op.begin) static_cast<void>(cudaEventDestroy(op.begin));
+   if (op.end) static_cast<void>(cudaEventDestroy(op.end));
+   op.begin=op.end=nullptr;
+  }
+ });
+ gpu::test_support::VulkanWorkspaceFixture allocation(0,width,height);
+ auto layout=allocation.layout();
+ layout.direct_sampling=true;
+ auto workspace=gpu::ImageWorkspace::Create(context,layout);
+ REQUIRE(workspace->QueueAllocation(allocation.Export()));
+ workspace->Admit(workspace->identity(),layout.device_incarnation);
+ context.Bind();
+ gpu::ImageProductPool products(context,gpu::ImageProductLayout::CleanAndSemantic,2);
+ gpu::ImageStream stream(context);
+ auto event=context.CreateEvent();
+ cudaEvent_t start{},end{};
+ testsupport::ScopedTestCleanup destroy([&]{
+  context.DestroyEvent(event);
+  if (start) static_cast<void>(cudaEventDestroy(start));
+  if (end) static_cast<void>(cudaEventDestroy(end));
+ });
+ const auto* cost_setting=std::getenv("MMLTK_CAPTURE_ROUTE_COST");
+ const bool report=cost_setting && std::string_view(cost_setting)=="1";
+ if (report) {
+  REQUIRE(cudaEventCreate(&start)==cudaSuccess);
+  REQUIRE(cudaEventCreate(&end)==cudaSuccess);
+ }
+ using Layer=std::array<std::uint32_t,width*height>;
+ auto layer=std::shared_ptr<Layer>(testsupport::allocate_cuda_test_object<Layer>());
+ const auto queue=reinterpret_cast<cudaStream_t>(stream.native_handle());
+ const auto workspace_identity=workspace->identity();
+ if (report) for (auto& op:operations) {
+  REQUIRE(cudaEventCreate(&op.begin)==cudaSuccess);
+  REQUIRE(cudaEventCreate(&op.end)==cudaSuccess);
+ }
+ const auto trials=report ? 21U : 1U;
+ std::size_t peak_bytes{};
+ for (unsigned trial=1;trial<=trials;++trial) {
+ for (auto& count:writes) count.store(0);
+ for (auto& op:operations) { op.failed=false;op.count=0; }
+ const auto before=snapshot();
+ const auto prior_storage=products.StorageFootprint();
+ auto write=pool->Reserve(request);
+ REQUIRE(write);
+ const auto address=write.Submit().address;
+ REQUIRE(cuMemsetD8(address,37,bytes)==CUDA_SUCCESS);
+ REQUIRE(cuCtxSynchronize()==CUDA_SUCCESS);
+ struct Raw {gpu::DmaImageRead lease; media::DeviceFrameView view;};
+ auto raw=std::make_shared<Raw>();
+ raw->lease={pool,write.PublishAndRead({.original=true,.visible=true,.valid_payload=true}),address};
+ const auto ticket=raw->lease.lease.grant().ticket;
+ media::DeviceFrameMetadata facts{.frame={1,1},.capture_sequence=1,.capture_identity={1,1},.clean_order=order,.requested_order=gpu::SourceChannels::Rgb,
+  .region={0,0,width,height},.capture={.identity={1,1},.source_extent={width,height},.sampled={0,0,width,height}}};
+ raw->view=facts.View(0,address,row,{width,height},bytes,reinterpret_cast<cudaEvent_t>(event),reinterpret_cast<cudaStream_t>(stream.native_handle()));
+ raw->view.source=&raw->lease;
+ media::DeviceFrameLease history{raw,&raw->view};
+ raw.reset();
+ auto binding=media::LiveInstanceDrawing::RetainSource(history);
+ CHECK(binding.clean().descriptor.stored_component(0)==(order==gpu::SourceChannels::Rgb ? 0U : 2U));
+ binding.observe_transfer=[](gpu::ImagePixelTransfer operation,std::size_t size,std::uint32_t rows,std::uintptr_t stream,bool begin) noexcept {
+  const auto index=static_cast<unsigned>(operation);
+  auto& op=operations[index];
+  if (op.begin && cudaEventRecord(begin?op.begin:op.end,reinterpret_cast<cudaStream_t>(stream))!=cudaSuccess) op.failed=true;
+  if (!begin) {
+   writes[index]+=size*rows;
+   ++op.count;
+  }
+ };
+ REQUIRE(cuMemsetD32Async(reinterpret_cast<CUdeviceptr>(layer.get()),treatment==Treatment::Direct ? 0 : 0xff335577U,
+   width*height,reinterpret_cast<CUstream>(stream.native_handle()))==CUDA_SUCCESS);
+ stream.Record(event);
+ binding.layer=layer;
+ binding.semantic={reinterpret_cast<CUdeviceptr>(layer.get()),{gpu::ImagePlaneKind::Semantic,gpu::ImageFormat::Rgba8,width,height,4*width},
+   {gpu::next_image_allocation_identity(),width,height}};
+ media::LiveAnalysisProduct analysis;
+ LiveReceiverCopyProbe::Reset();
+ auto output=media::LiveCompositeOutputLease::Create(pool,&LiveReceiverCopyProbe::Complete,&LiveReceiverCopyProbe::Abandon,
+   {.clean=address,.clean_pitch_bytes=row,.semantic=binding.semantic.data,.semantic_pitch_bytes=width*4U,
+    .semantic_transparent=treatment==Treatment::Direct,.width=width,.height=height,.ready_event=event,
+    .capture=facts.capture,.binding=std::move(binding)}, {.revision=1,.frame=facts.frame,.ready_event=event});
+ REQUIRE(output);
+ const auto begin=std::chrono::steady_clock::now();
+ if (report) REQUIRE(cudaEventRecord(start,queue)==cudaSuccess);
+ auto candidate=products.Acquire();
+ candidate.BindSource(output.view().binding);
+ gpu::ImagePlaneView overlay;
+ products.PublishRetained(stream,candidate,width,height,trial,[&](auto clean,auto semantic,auto queue) {
+  CHECK(clean.data==address);
+  overlay=semantic;
+  REQUIRE(detail::copy_live_receiver_frame(clean,semantic,output,analysis,queue,detail::native_live_receiver_copy_operations(),false)==cudaSuccess);
+ });
+ if (output.view().semantic_transparent) candidate.RememberTransparentSemantic(overlay);
+ std::move(output).Complete();
+ REQUIRE(LiveReceiverCopyProbe::completions==1);
+ if (treatment!=Treatment::Shared) history.reset();
+ auto product=products.Commit(std::move(candidate));
+ const auto reject=[](auto,auto,auto,auto,auto){FAIL("unexpected RGBA receiver");};
+ if (!products.PrepareDisplay(stream,trial,workspace,reject)) {
+  auto settled=products.SettleWorkspaces();
+  REQUIRE(settled.completion_reached);
+  REQUIRE_FALSE(settled.failure);
+  REQUIRE(products.PrepareDisplay(stream,trial,workspace,reject));
+ }
+ {
+  std::lock_guard lock(cost_mutex);
+  cost->slots={};
+  cost->live=0;
+ }
+ pool->ObserveResidency();
+ const auto footprint=products.StorageFootprint();
+ peak_bytes=std::max(peak_bytes,footprint.device_bytes);
+ auto sampled=workspace->SampledSource();
+ const auto aliases=sampled.read.use_count();
+ CHECK(sampled.typed()==(treatment!=Treatment::Shared));
+ auto clean=product.Borrow();
+ REQUIRE(clean.valid());
+ CHECK(bool(clean.plane(0).source()->preimage)==(treatment==Treatment::Exclusive));
+ const auto read=[](CUdeviceptr ptr) {
+  std::array<std::uint8_t,3> pixel{};
+  REQUIRE(cuMemcpyDtoH(pixel.data(),ptr,3)==CUDA_SUCCESS);
+  return pixel;
+ };
+ const std::array<std::uint8_t,3> pristine{37,37,37},rgb{119,85,51},bgr{51,85,119};
+ CHECK(read(clean.plane(0).plane().data)==pristine);
+ if (treatment==Treatment::Shared) CHECK(read(workspace->plane(width,height).data)==rgb);
+ if (treatment==Treatment::Exclusive) {
+  CHECK(read(address)==(order==gpu::SourceChannels::Rgb ? rgb : bgr));
+  auto original=pool->Latest();
+  REQUIRE(original);
+  CHECK(original.grant().provenance==ticket);
+  original={};
+  clean={};
+  products.CancelEdits();
+  CHECK(read(address)!=pristine);
+  auto delayed=pool->AcquireDisplay(sampled.read->lease.grant().ticket);
+  REQUIRE(delayed);
+  sampled={};
+  products.CompleteWorkspaces();
+  CHECK(read(address)!=pristine);
+  delayed={};
+  for (;;) {
+   const auto progress=pool->progress();
+   auto current=pool->Latest();
+   if (current && current.grant().ticket.slot==ticket.slot) break;
+   current={};
+   REQUIRE(pool->WaitProgress(progress));
+  }
+  CHECK(read(address)==pristine);
+ } else CHECK(read(address)==pristine);
+ const bool edited=treatment==Treatment::Exclusive;
+ CHECK(writes[0]==(edited?bytes:0U));
+ CHECK(writes[1]==(edited?bytes:0U));
+ CHECK(writes[2]==(edited?bytes:0U));
+ CHECK(writes[3]==(treatment==Treatment::Shared?4UL*width*height:0U));
+ CHECK(workspace->identity()==workspace_identity);
+ if (report) {
+  REQUIRE(cudaEventRecord(end,queue)==cudaSuccess);
+  REQUIRE(cudaEventSynchronize(end)==cudaSuccess);
+  float elapsed{};
+  REQUIRE(cudaEventElapsedTime(&elapsed,start,end)==cudaSuccess);
+  const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-begin).count();
+  nlohmann::json timings;
+  constexpr std::array names{"snapshot","restore","in_place","final_output"};
+  for (unsigned i=0;i<operations.size();++i) {
+   auto& op=operations[i];
+   const auto count=op.count.load();
+   auto& measure=timings[names[i]];
+   const auto write=writes[i].load();
+   const auto read=i<2 ? write : count*(bytes+4UL*width*height);
+   measure={{"launches",count},{"read_bytes",read},{"write_bytes",write},{"issuing_stream_ms",nullptr}};
+   if (count==1 && !op.failed) {
+    REQUIRE(cudaEventQuery(op.end)==cudaSuccess);
+    float ms{};
+    if (cudaEventElapsedTime(&ms,op.begin,op.end)==cudaSuccess) measure["issuing_stream_ms"]=ms;
+   }
+  }
+  const auto after=snapshot();
+  std::cout<<nlohmann::json{{"benchmark","live_receiver_gpu"},{"operations",timings},{"route",edited?"exclusive_edit":treatment==Treatment::Shared?"final_output":"direct_sample"},
+   {"trial",trial},{"warm",trial>2},{"width",width},{"height",height},{"bgr",order==gpu::SourceChannels::Bgr},
+   {"snapshot_bytes",writes[0].load()},{"restored_bytes",writes[1].load()},{"edited_bytes",writes[2].load()},{"output_written_bytes",writes[3].load()},
+   {"gpu_event_interval_including_host_checks_ms",elapsed},{"receiver_through_check_ns",ns},{"useful_bytes",bytes},
+   {"useful_bytes_per_second",ns>0?nlohmann::json(bytes*1e9/ns):nlohmann::json(nullptr)},
+   {"physical_presentation_ns",nullptr},{"workspace",workspace_identity},{"workspace_bytes",workspace->allocation_bytes()},
+   {"source_slot",ticket.slot},{"source_generation",ticket.generation},{"source_aliases",aliases},{"occupied_bytes_by_slot",after.slots},
+   {"source_pool_admissions",after.admissions-before.admissions},{"pool_peak_bytes",after.peak},{"peak_slots",after.peak_slots},
+   {"product_peak_bytes",peak_bytes},{"preimage_reserved_bytes",footprint.preimage_reserved_bytes},{"patch_resident_bytes",footprint.patch_resident_bytes},{"product_pinned_bytes",footprint.pinned_bytes},
+   {"context_imports",after.imports},{"new_context_imports",after.imports-before.imports},{"new_pins",after.pins-before.pins},
+   {"device_bytes_growth",footprint.device_bytes-std::min(footprint.device_bytes,prior_storage.device_bytes)},{"callback_pressure",after.callback-before.callback},
+   {"admission_pressure",after.pressure-before.pressure},{"admission_hold_ns",after.hold-before.hold},{"admission_observer_ns",after.observer-before.observer},{"admission_wait_ns",after.wait-before.wait}}.dump()<<'\n';
+ }
+ }
+}
 struct ReceiverCopyFixture final : CameraTestAlgorithm {
  std::shared_ptr<FakeImageBackend> backend = std::make_shared<FakeImageBackend>();
  frameworks::gpu::SystemImageRuntime runtime{{.device = 0, .backend = backend, .output_layout = frameworks::gpu::ImageProductLayout::CleanAndSemantic, .output_buffer_count = 2}};
@@ -326,6 +907,7 @@ struct ControlledLiveCapture final {
  bool result = true;
  std::function<void()> after_capture;
  std::string started_path;
+ backend::media::capture::CaptureSelection started_selection{};
  VisualExtent started_crop{};
  std::function<void(std::shared_ptr<const LiveAnalysisConfiguration>, std::stop_token)> on_start;
  std::function<void(std::shared_ptr<const LiveAnalysisConfiguration>)> on_replace;
@@ -384,6 +966,7 @@ public:
  void OpenCapture(const LiveCaptureStart& request, std::shared_ptr<const LiveAnalysisConfiguration> configuration, std::stop_token stop) override {
   CameraTestAlgorithm::OpenCapture(request, configuration, stop);
   state_->started_path = request.video_device_path;
+  state_->started_selection=request.selection;
   state_->started_crop = request.preferred_crop;
   if (state_->on_start) state_->on_start(std::move(configuration), stop);
  }
@@ -520,6 +1103,9 @@ void exercise_live_selection(SelectionCase selection_case) {
  draft.workflows.live.request.onnx_path = original;
  draft.workflows.live.request.device_id = gpu_source ? 0 : 1;
  draft.workflows.live.video_device_path = "/dev/video23";
+ const backend::media::capture::CaptureSelection selection{
+  backend::media::capture::CaptureTransport::UsbVramDma,backend::media::capture::DesktopTransport::DesktopVramDma,frameworks::gpu::SourceChannels::Rgb};
+ draft.workflows.live.capture_transport=selection;
  draft.workflows.live.capture_crop = {240, 190};
  draft.workflows.live.samples.size = media::LiveSaveSize::Custom;
  draft.workflows.live.samples.resize = media::LiveResizePreference::Letterbox;
@@ -603,6 +1189,8 @@ void exercise_live_selection(SelectionCase selection_case) {
  std::optional<media::LivePerformance> replacement_performance;
  std::promise<LiveSnapshot> final_stop;
  std::atomic_uint64_t physical_sequence{1};
+ std::array<std::weak_ptr<const media::LiveDetectionCompletion>,10> completed_reads;
+ std::atomic_bool observed_candidate{},stop_delivered{};
  state->observe_capture = [capture = state.get(), &capture_generation, gpu_source](LiveCaptureFacts& facts) {
   if (gpu_source) {
    facts.identity = {1, 1};
@@ -625,13 +1213,14 @@ void exercise_live_selection(SelectionCase selection_case) {
    std::fill_n(reinterpret_cast<std::uint8_t*>(target.data), 4, 255);
   };
  }
- state->fill_analysis = [capture = state.get(), &admission, &source_execution, &source_stream, sample_policies, populated_keep, inspection, raw_slots, producer_case, &physical_sequence](
+ state->fill_analysis = [capture = state.get(), &admission, &source_execution, &source_stream, sample_policies, populated_keep, inspection, raw_slots, producer_case, &physical_sequence, &completed_reads](
                          media::LiveAnalysisProduct& product, std::uint64_t value) {
   if (capture->ready_generation && !capture->model_failed) {
    if (source_execution) {
     const auto display = [&](std::shared_ptr<const LivePolicyRead> initial, std::span<const LiveAnalysisFixture::RuntimeAnnotation> regions = {}) {
      auto completed = LiveAnalysisFixture::WhitePixelCompletion({1, value}, {7, 3}, source_stream->get(), *source_execution, sample_policies, std::move(initial), capture->ready_generation.load(),
       capture->catalog, regions, 1, producer_case ? physical_sequence.load() : value);
+     if (producer_case) completed_reads.at(value)=completed;
      LiveAnalysisFixture::Display(product, std::move(completed), admission.policy);
     };
     if (populated_keep || inspection) {
@@ -745,7 +1334,7 @@ void exercise_live_selection(SelectionCase selection_case) {
    }
   }
   // Stop at delivery, before the serial worker can observe the model again.
-  if (producer_case && compact && compact->completed_frames == final_producer_frame) final_stop.set_value(live.Stop());
+  if (producer_case && compact && compact->completed_frames == final_producer_frame && !stop_delivered.exchange(true)) final_stop.set_value(live.Stop());
   events.Advance();
  }, {}, &settings, &model, {}, inspection ? &dataset : nullptr};
  const testsupport::ScopedTestCleanup release_observer([&] { collecting_event.Release(); });
@@ -785,6 +1374,7 @@ void exercise_live_selection(SelectionCase selection_case) {
  CHECK(state->applied_rate.load() == backend::media::capture::SourceRate{30, 1});
  CHECK(state->rate_sets == 1);
  CHECK(state->started_path == "/dev/video23");
+ CHECK(state->started_selection==selection);
  CHECK(state->started_crop == VisualExtent{240, 190});
  CHECK(live.BorrowFrame().plane(0).device() == draft.workflows.live.request.device_id);
  CHECK(numa_node == -1);
@@ -893,14 +1483,69 @@ void exercise_live_selection(SelectionCase selection_case) {
    CHECK(paired.analysis().completion()->capture_frame().sequence == sequence);
    return delivered;
   };
+  testsupport::TestGate release_first("caller retains the first semantic checkout across two replacements");
+  auto caller=std::async(std::launch::async,[&] {
+   auto read=live.ReadAnalysis(retained.frame);
+   release_first.receipt().ArriveAndWait();
+   return read.valid() && read.analysis().completion()==completed_reads[2].lock();
+  });
+  testsupport::AwaitedTestGate acquired_first(release_first,2s);
   static_cast<void>(live.Resume());
-  const auto repeated = offer(1, 3);
-  CHECK(repeated.performance == retained.performance);
-  const auto fresh = offer(2, 4);
-  CHECK(fresh.performance.producer_samples == 2);
+  const bool consecutive=GENERATE(false,true);
+  const auto second = offer(consecutive?2:1, 3);
+  REQUIRE_FALSE(completed_reads[3].expired());
+  if (consecutive) CHECK(second.performance.producer_samples==2);
+  else CHECK(second.performance == retained.performance);
+  const auto fresh = offer(consecutive?3:2, 4);
+  CHECK(fresh.performance.producer_samples == (consecutive?3:2));
   CHECK(fresh.performance.producer_ms > 0);
   CHECK(fresh.performance.producer_fps > 0);
   CHECK(original_read.analysis().completion()->capture_frame().sequence == 1);
+  original_read={};
+  CHECK_FALSE(completed_reads[2].expired());
+  CHECK(completed_reads[3].expired());
+  release_first.Release();
+  REQUIRE(testsupport::await_test_future(caller,"final semantic return on reader thread"));
+  CHECK(completed_reads[2].expired());
+  REQUIRE_FALSE(completed_reads[4].expired());
+  {
+   auto current=live.ReadAnalysis(fresh.frame);
+   REQUIRE(current.valid());
+   CHECK(current.analysis().completion()==completed_reads[4].lock());
+  }
+  if (consecutive) {
+   physical_sequence=4;
+   {
+    std::lock_guard lock(state->mutex);
+    state->after_capture=[&] {
+     observed_candidate=!completed_reads[5].expired();
+     throw std::length_error("refused completed analysis");
+    };
+   }
+   state->Offer();
+   REQUIRE(events.Wait([&]{return live.snapshot().view_failure=="refused completed analysis";}));
+   CHECK(observed_candidate.load());
+   CHECK(completed_reads[5].expired());
+   CHECK(live.snapshot().frame==fresh.frame);
+   {
+    std::lock_guard lock(state->mutex);
+    state->after_capture={};
+   }
+   state->Offer();
+   auto resumed=await_frame(live,events,5);
+   REQUIRE_FALSE(completed_reads[6].expired());
+   auto late=live.ReadAnalysis(resumed.frame);
+   REQUIRE(late.valid());
+   CHECK(completed_reads[4].expired());
+   stop();
+   live.Shutdown();
+   REQUIRE(late.valid());
+   REQUIRE_FALSE(completed_reads[6].expired());
+   CHECK(late.analysis().completion()==completed_reads[6].lock());
+   late={};
+   CHECK(completed_reads[6].expired());
+   return;
+  }
   const auto preceding_frame = fresh.frame;
   const auto preceding_observation = live.ObserveSource();
   CHECK(preceding_observation == LiveSystem::visual_source::Observe(live.snapshot()));
@@ -912,6 +1557,7 @@ void exercise_live_selection(SelectionCase selection_case) {
   {
    std::lock_guard lock(state->mutex);
    state->after_capture = [&, preceding_frame] {
+    observed_candidate=!completed_reads[5].expired();
     // The next captured candidate loses publication to a hold of the preceding pixels.
     static_cast<void>(live.Hold({preceding_frame}));
     admission.capture_samples = 2;
@@ -926,6 +1572,9 @@ void exercise_live_selection(SelectionCase selection_case) {
   }
   const auto stage = live.snapshot();
   CHECK(state->captures.load() == 5);
+  CHECK(observed_candidate.load());
+  CHECK(completed_reads[5].expired());
+  CHECK_FALSE(completed_reads[4].expired());
   CHECK(stage.completed_frames == 4);
   CHECK(stage.held_frame == preceding_frame);
   CHECK(stage.frame == preceding_frame);
@@ -974,6 +1623,17 @@ void exercise_live_selection(SelectionCase selection_case) {
      measured->producer_samples, measured->producer_ms, measured->producer_fps));
   }
   CHECK(stopped.performance == final.performance);
+  auto stopped_read=live.ReadAnalysis(final.frame);
+  REQUIRE(stopped_read.valid());
+  CHECK(stopped_read.analysis().completion()==completed_reads[8].lock());
+  start();
+  auto restarted=await_frame(live,events,final_producer_frame+1);
+  REQUIRE(restarted.frame!=final.frame);
+  REQUIRE(live.ReadAnalysis(restarted.frame).valid());
+  CHECK(stopped_read.analysis().completion()==completed_reads[8].lock());
+  stopped_read={};
+  CHECK(completed_reads[8].expired());
+  stop();
   return;
  }
  if (inspection) {
@@ -1294,6 +1954,7 @@ void exercise_live_selection(SelectionCase selection_case) {
  CHECK(live.snapshot().running);
  CHECK(live.snapshot().model_phase == LiveModelPhase::Failed);
  CHECK(state->started_path == "/dev/video72");
+ CHECK(state->started_selection==selection);
  CHECK(live.BorrowFrame().plane(0).device() == 0);
  CHECK(numa_node == launch.numa_node);
  CHECK_FALSE(live.snapshot().admitted_model);

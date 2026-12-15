@@ -58,7 +58,7 @@ struct PixelBoundaryAudit final {
  [[nodiscard]] bool copy_probe_omission_proven() const;
  [[nodiscard]] bool probe_failure_complete(std::string_view expected) const;
  std::array<std::size_t, 3> joined{};
- std::size_t direct_joined = 0U;
+ std::size_t direct_joined = 0U,typed_joined = 0U;
  struct Composition final {
   nlohmann::json identity;
   std::map<std::uint64_t, std::array<std::optional<nlohmann::json>, 4>> cards;

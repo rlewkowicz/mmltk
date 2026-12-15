@@ -32,6 +32,7 @@ public:
  LiveRawFrameCache(std::uint32_t history, LivePhysicalCudaContext, std::function<void()> ready);
  ~LiveRawFrameCache();
  void store(DeviceFrameLease);
+ [[nodiscard]] static DeviceFrameLease retain(DeviceFrameLease);
  [[nodiscard]] bool begin_raw_readback(LiveRawFrameReadbackWork);
  [[nodiscard]] std::optional<LiveRawFrameReadbackResult> take_raw_readback_result() noexcept;
  [[nodiscard]] std::optional<LiveRawFrameReadbackResult> settle_raw_readback() noexcept;

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 pub struct Resources {
     holds: Vec<Arc<dyn Any + Send + Sync>>,
     pool: ResourcePool,
-    canvas: Option<(fn(u64, u64), u64, u64)>,
+    canvas: Option<(fn(u64, u64, u64), u64, u64, u64)>,
     observers: Vec<Box<dyn FnOnce(Settlement) + Send>>,
     submissions: Vec<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -22,19 +22,19 @@ pub struct Resources {
 /// Optional observers of actual queue submission, independent of work completion.
 #[derive(Default)]
 pub struct Submissions {
-    canvas: Option<(fn(u64, u64), u64, u64)>,
+    canvas: Option<(fn(u64, u64, u64), u64, u64, u64)>,
     observers: Vec<Arc<dyn Fn() + Send + Sync>>,
     pool: Option<ResourcePool>,
 }
 
 impl Submissions {
     /// Only a submitted swapchain encoder can describe a canvas frame.
-    pub(crate) fn canvas_submitted(mut self, previous: &mut Option<fn(u64, u64)>) {
-        if let Some((observe, first, second)) = self.canvas.take() {
-            observe(first, second);
+    pub(crate) fn canvas_submitted(mut self, previous: &mut Option<fn(u64, u64, u64)>) {
+        if let Some((observe, first, second, third)) = self.canvas.take() {
+            observe(first, second, third);
             *previous = Some(observe);
         } else if let Some(departed) = previous.take() {
-            departed(0, 0);
+            departed(0, 0, 0);
         }
         self.submitted();
     }
@@ -88,9 +88,9 @@ pub enum Settlement {
 }
 
 impl Resources {
-    /// Keep a pair of scalar application facts on this encoder until its window submission.
-    pub fn observe_canvas(&mut self, observe: fn(u64, u64), first: u64, second: u64) {
-        self.canvas = Some((observe, first, second));
+    /// Keep scalar application facts on this encoder until its window submission.
+    pub fn observe_canvas(&mut self, observe: fn(u64, u64, u64), first: u64, second: u64, third: u64) {
+        self.canvas = Some((observe, first, second, third));
     }
 
     /// Register an observer once for this encoder, after encoding its drawing.

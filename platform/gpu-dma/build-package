@@ -172,7 +172,7 @@ def build(work, stage, sources):
     run("sha256sum", "--check", "--status", inventory, cwd=transport)
     run("tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "-czf", stage / "nccl-source.tar.gz", "-C", transport, ".")
     shutil.copyfile("/usr/share/licenses/xorg-x11-drv-nvidia/LICENSE", stage / "licenses/NVIDIA")
-    for name in ("host", "systemd", "uapi", "patches", "licenses", "provenance", "nvme"):
+    for name in ("host", "systemd", "uapi", "patches", "licenses", "provenance", *(producer["source"] for producer in LOCK["producers"].values())):
         shutil.copytree(PACKAGE / name, stage / name, dirs_exist_ok=True)
     for name in ("sources.lock.json", "storage-layout.json", "storage-format.md", "package-files.txt"):
         shutil.copyfile(PACKAGE / name, stage / name)

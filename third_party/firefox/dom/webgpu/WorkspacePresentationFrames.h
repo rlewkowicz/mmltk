@@ -19,6 +19,7 @@ class WorkspacePresentationFrames final {
   struct Frame {
     uint64_t texture{}, session{}, revision{}, peer{};
     uint32_t surface{};
+    uint64_t publication{};
   };
   struct Observation {
     Frame frame;
@@ -45,6 +46,7 @@ class WorkspacePresentationFrames final {
     if (aTexture < mFirstTexture || aTexture > mLast.texture) return std::nullopt;
     auto expired = mLast;
     expired.texture = aTexture;
+    expired.publication = 0;
     return Observation{expired, true};
   }
 

@@ -240,13 +240,16 @@ RfdetrAnalysisProvider::ProviderWorkResult RfdetrAnalysisProvider::DoAnalyze(con
   namespace raster = mmltk::backend::imaging::raster;
   const auto type = impl_->half ? raster::PlanarRgbType::Float16 : raster::PlanarRgbType::Float32;
   const auto raster_stream = impl_->stream ? impl_->stream : cudaStreamLegacy;
+  using Order=mmltk::frameworks::gpu::SourceChannels;
+  const auto red=request.source.component(request.source.requested_order==Order::Rgb ? 0U : 2U);
+  const auto stored=red==0U ? Order::Rgb : Order::Bgr;
   for (std::size_t index = 0U; index < count; ++index) {
    const runtime::AnalysisRegion& region = request.regions[index];
    const auto* source = reinterpret_cast<const std::uint8_t*>(request.source.pixels.address) + static_cast<std::size_t>(region.y) * request.source.pitch_bytes +
                         static_cast<std::size_t>(region.x) * request.source.channels;
    mmltk::frameworks::gpu::ensure_cuda_ok(
     static_cast<cudaError_t>(raster::launch_bgr_to_normalized_planar_rgb(source, request.source.pitch_bytes, region.width, region.height, destination + index * image_bytes, impl_->resolution,
-     impl_->resolution, type, {kModelRgbMean, kModelRgbStd}, reinterpret_cast<std::uintptr_t>(raster_stream))),
+     impl_->resolution, type, {kModelRgbMean, kModelRgbStd}, reinterpret_cast<std::uintptr_t>(raster_stream),stored)),
     "RF-DETR analysis preprocessing");
   }
   auto event = reinterpret_cast<std::uintptr_t>(impl_->ready);

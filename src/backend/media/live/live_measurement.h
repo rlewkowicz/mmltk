@@ -1,5 +1,6 @@
 #pragma once
 #include "src/backend/media/capture/capture_types.h"
+#include "analysis_duration.h"
 #include "src/backend/media/capture/status.h"
 #include <array>
 #include <atomic>
@@ -9,7 +10,7 @@
 #include <tuple>
 #include "src/frameworks/reflection/reflection_metadata.h"
 namespace mmltk::backend::media::live::performance {
-// These ordinals are physical slots in the v2 mapping. Their names are report keys.
+// These ordinals are physical slots in the v5 mapping. Their names are report keys.
 enum class DurationMetric : std::uint8_t {
  source_timestamp_to_gpu = 0,
  arrival_to_visible_commit = 1,
@@ -42,6 +43,9 @@ enum class CounterMetric : std::uint8_t {
  ingress_slot_allocations = 15,
  ingress_occupancy_peak_at_publication = 16,
  ingress_replaced = 17,
+ desktop_registrations = 18,
+ desktop_texture_creations = 19,
+ desktop_texture_retirements = 20,
 };
 MMLTK_REFLECT_ENUM(CounterMetric)
 enum class CopyMetric : std::uint8_t {
@@ -50,6 +54,14 @@ enum class CopyMetric : std::uint8_t {
  screen_dma_d2d = 2,
  receiver_clean = 3,
  receiver_semantic = 4,
+ camera_conversion = 5,
+ desktop_conversion = 6,
+ output_readback = 7,
+ composition = 8,
+ preimage = 9,
+ restoration = 10,
+ in_place = 11,
+ clean_conversion = 12,
 };
 MMLTK_REFLECT_ENUM(CopyMetric)
 template <class Metric, class Value>
@@ -75,7 +87,7 @@ public:
 struct LiveMeasurement final {
  struct Samples {
   std::atomic<std::uint32_t> count{};
-  std::array<std::uint64_t, 2048> ns{};
+  std::array<std::uint64_t, analysis_inventory_capacity> ns{};
   void add(std::uint64_t value) noexcept {
    const auto index = count.fetch_add(1, std::memory_order_relaxed);
    if (index < ns.size()) ns[index] = value;
@@ -88,18 +100,44 @@ struct LiveMeasurement final {
    count.fetch_add(1, std::memory_order_relaxed);
   }
  };
+ struct Route {
+  std::uint32_t width{},height{},pixel_format{},pitch{},numerator{},denominator{};
+  capture::CaptureTransport camera{capture::CaptureTransport::Auto};
+  capture::DesktopTransport desktop{capture::DesktopTransport::Auto};
+  bool qualification_run{},verified{},active_hdmi{};
+  std::uint64_t modifier{};
+  std::array<std::uint32_t,4> offsets{};
+  std::array<std::int32_t,4> strides{};
+  std::array<std::uint32_t,4> color{},visible{};
+  std::uint32_t buffer_width{},buffer_height{},transform{},plane_count{},spa_format{};
+  bool dma{},bgr{};
+  std::uint8_t bytes_per_pixel{};
+  bool received{};
+  bool operator==(const Route&) const = default;
+ };
+ static_assert(sizeof(Route)==128);
  struct Window {
   std::uint64_t begin_ns{}, end_ns{};
   bool instrumented{};
+  std::atomic<bool> route_known{},route_changed{};
   MetricValues<DurationMetric, Samples> durations;
   MetricValues<CounterMetric, std::atomic<std::uint64_t>> counters;
   MetricValues<CopyMetric, Rectangles> copies;
+  Route route{};
+  void observe_route(Route current) noexcept {
+   if (route_known.load(std::memory_order_acquire)) {
+    if (route!=current) route_changed.store(true,std::memory_order_release);
+   } else {
+    route=current;
+    route_known.store(true,std::memory_order_release);
+   }
+  }
  };
- static constexpr std::uint64_t signature = 0x4d4d4c544b4d5302ULL;
+ static constexpr std::uint64_t signature = 0x4d4d4c544b4d5306ULL;
  std::uint64_t version = signature;
  std::atomic<bool> attached{};
  std::atomic<unsigned> published{}, selected{};  // one-based, zero outside a window
- std::array<Window, 8> windows{};
+ std::array<Window, 7 + capture_window_count> windows{};
  [[nodiscard]] unsigned published_count() const noexcept {
   const auto count = published.load(std::memory_order_acquire);
   return count <= windows.size() ? count : 0;
@@ -129,10 +167,9 @@ struct LiveMeasurement final {
  [[nodiscard]] static LiveMeasurement* configured() noexcept;
  [[nodiscard]] static Window* active() noexcept;
 };
-// Independent extension leaves the immutable v2 mapping byte-for-byte usable.
 // A sample joins userspace DQBUF to acquisition of that exact V4L2 lease.
 struct CaptureNotificationMeasurement final {
- static constexpr std::uint64_t signature = 0x4d4d4c544b434e01ULL;
+ static constexpr std::uint64_t signature = 0x4d4d4c544b434e02ULL;
  std::uint64_t version = signature;
  std::array<LiveMeasurement::Samples, std::tuple_size_v<decltype(LiveMeasurement::windows)>> windows;
  [[nodiscard]] static CaptureNotificationMeasurement* configured() noexcept;
@@ -141,7 +178,7 @@ struct CaptureNotificationMeasurement final {
 // A window samples the packing operation on its executing processor. The
 // producer's negotiated transport identifies CPU SHM and GPU DMA-BUF time.
 struct ScreenPackMeasurement final {
- static constexpr std::uint64_t signature = 0x4d4d4c544b535001ULL;
+ static constexpr std::uint64_t signature = 0x4d4d4c544b535002ULL;
  std::uint64_t version = signature;
  std::array<LiveMeasurement::Samples, std::tuple_size_v<decltype(LiveMeasurement::windows)>> windows{};
  [[nodiscard]] static LiveMeasurement::Samples* active() noexcept;
@@ -152,12 +189,12 @@ enum class UsbDuration : std::uint8_t {
  final_request_to_ready,
  first_chunk_to_physical_completion,
  physical_completion_before_final_request,
- first_mapped_store_wall
+ first_mapped_store_wall, queue_empty_after_reap, reap, visibility, assembly_wall, assembly_gpu
 };
 MMLTK_REFLECT_ENUM(UsbDuration)
 // Admission records are immutable to fixture readers after the video node detaches.
 struct UsbCaptureMeasurement final {
- static constexpr std::uint64_t signature = 0x4d4d4c544b554202ULL;
+ static constexpr std::uint64_t signature = 0x4d4d4c544b554205ULL;
  std::uint64_t version = signature;
  struct Mode {
   capture::CaptureTransport transport{};
@@ -166,9 +203,20 @@ struct UsbCaptureMeasurement final {
   std::array<char, 64> port{};
   double speed{};
   std::uint32_t request_bytes{}, depth{};
-  bool persistent{}, registered{};
+  bool persistent{}, registered{}, active_hdmi{}, qualification_run{};
  };
  struct Window {
+  struct Clock {
+   capture::SourceArrival arrival{};
+   std::uint64_t ready_ns{},last_request_ns{};
+   std::uint32_t pts{},scr{},discarded{};
+   std::uint16_t sof{};
+   bool pts_present{},scr_present{},corrupt{},dropped{};
+   std::uint32_t batches{},rounds{},peak_queued{};
+  };
+  static_assert(sizeof(Clock)==80 && offsetof(Clock,batches)==68 && offsetof(Clock,pts)==48 && offsetof(Clock,sof)==60);
+  std::array<Clock,analysis_inventory_capacity> clocks{};
+  std::atomic<std::uint32_t> clock_count{};
   MetricValues<UsbDuration, LiveMeasurement::Samples> timing;
   std::atomic<std::uint64_t> frames{}, corrupt{}, drops{}, bytes{};
   std::atomic<std::uint64_t> early_submissions{}, early_completions{};
@@ -192,17 +240,17 @@ struct UsbCaptureMeasurement final {
 };
 static_assert(
  std::atomic<std::uint64_t>::is_always_lock_free && std::atomic<std::uint32_t>::is_always_lock_free && std::atomic<unsigned>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
-// ABI of the v2 file shared with immutable packages. The dense ordinals above
-// index contiguous elements with the following legacy offsets and strides.
+// v5 shared measurement ABI. Older mappings fail size and signature checks.
 static_assert(std::is_standard_layout_v<LiveMeasurement>);
 static_assert(sizeof(std::atomic<bool>) == 1 && sizeof(bool) == 1 && sizeof(std::atomic<unsigned>) == 4 && sizeof(std::atomic<std::uint32_t>) == 4);
-static_assert(sizeof(LiveMeasurement::Samples) == 16392 && alignof(LiveMeasurement::Samples) == 8 && offsetof(LiveMeasurement::Samples, count) == 0 && offsetof(LiveMeasurement::Samples, ns) == 8);
+static_assert(sizeof(LiveMeasurement::Samples) == 131080 && alignof(LiveMeasurement::Samples) == 8 && offsetof(LiveMeasurement::Samples, count) == 0 && offsetof(LiveMeasurement::Samples, ns) == 8);
 static_assert(sizeof(std::atomic<std::uint64_t>) == 8 && alignof(std::atomic<std::uint64_t>) == 8);
 static_assert(
  sizeof(LiveMeasurement::Rectangles) == 16 && alignof(LiveMeasurement::Rectangles) == 8 && offsetof(LiveMeasurement::Rectangles, bytes) == 0 && offsetof(LiveMeasurement::Rectangles, count) == 8);
-static_assert(sizeof(LiveMeasurement::Window) == 114992 && alignof(LiveMeasurement::Window) == 8 && offsetof(LiveMeasurement::Window, begin_ns) == 0 &&
+static_assert(sizeof(LiveMeasurement::Window) == 918088 && alignof(LiveMeasurement::Window) == 8 && offsetof(LiveMeasurement::Window, begin_ns) == 0 &&
               offsetof(LiveMeasurement::Window, end_ns) == 8 && offsetof(LiveMeasurement::Window, instrumented) == 16 && offsetof(LiveMeasurement::Window, durations) == 24 &&
-              offsetof(LiveMeasurement::Window, counters) == 114768 && offsetof(LiveMeasurement::Window, copies) == 114912);
-static_assert(sizeof(LiveMeasurement) == 919960 && alignof(LiveMeasurement) == 8 && offsetof(LiveMeasurement, version) == 0 && offsetof(LiveMeasurement, attached) == 8 &&
+              offsetof(LiveMeasurement::Window, counters) == 917584 && offsetof(LiveMeasurement::Window, copies) == 917752);
+static_assert(sizeof(LiveMeasurement) == 9180904 && alignof(LiveMeasurement) == 8 && offsetof(LiveMeasurement, version) == 0 && offsetof(LiveMeasurement, attached) == 8 &&
+              offsetof(LiveMeasurement::Window,route)==917960 &&
               offsetof(LiveMeasurement, published) == 12 && offsetof(LiveMeasurement, selected) == 16 && offsetof(LiveMeasurement, windows) == 24);
 }  // namespace mmltk::backend::media::live::performance

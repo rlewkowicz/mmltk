@@ -1,6 +1,7 @@
 #include "src/controller/presentation/workspace_input.h"
 #include "src/controller/subsystems/upscale/upscale_system.h"
 #include "src/backend/imaging/visual_geometry.h"
+#include "src/backend/imaging/raster/image_operations.h"
 #include "src/controller/presentation/visual_runtime_owner.h"
 #include "src/frameworks/gpu/image/image_failure.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
@@ -232,7 +233,7 @@ public:
     throw native_upscale::ImageUpscalerInitializationFailure(failure);
    }
    stream_bridge_->AwaitSource(stream, model_stream);
-   const auto outcome = operation.run_rgba8(models_[index], mode, reinterpret_cast<const std::uint8_t*>(source.data), source.descriptor.pitch_bytes, source.descriptor.width, source.descriptor.height,
+   const auto outcome = operation.run_clean(models_[index], mode, source,
     reinterpret_cast<std::uint8_t*>(target.data), target.descriptor.pitch_bytes, model_stream, still_current, purpose);
    stream_bridge_->JoinModel(stream, model_stream);
    if (outcome == native_upscale::ImageUpscalerOutcome::Cancelled) return;
@@ -253,6 +254,15 @@ public:
 private:
  static void Scale(
   const mmltk::frameworks::gpu::ImagePlaneView source, const mmltk::frameworks::gpu::ImagePlaneView target, const std::uintptr_t stream, const bool bilinear, const char* const operation) {
+  if (source.descriptor.format!=frameworks::gpu::ImageFormat::Rgba8) {
+   const auto& input=source.descriptor;
+   const auto& output=target.descriptor;
+   const auto status=backend::imaging::raster::scale_bgr_to_rgba(reinterpret_cast<const std::uint8_t*>(source.data),input.pitch_bytes,
+    static_cast<int>(input.width),static_cast<int>(input.height),reinterpret_cast<std::uint8_t*>(target.data),output.pitch_bytes,
+    static_cast<int>(output.width),static_cast<int>(output.height),stream,input,bilinear);
+   frameworks::gpu::ensure_cuda_ok(static_cast<cudaError_t>(status),operation);
+   return;
+  }
   const auto status = mmltk::backend::imaging::raster::scale_rgba(
    {reinterpret_cast<const std::uint8_t*>(source.data), source.descriptor.pitch_bytes, static_cast<int>(source.descriptor.width), static_cast<int>(source.descriptor.height)},
    {reinterpret_cast<std::uint8_t*>(target.data), target.descriptor.pitch_bytes, static_cast<int>(target.descriptor.width), static_cast<int>(target.descriptor.height)}, stream, bilinear);

@@ -12,12 +12,22 @@
 #include "src/controller/presentation/abi/workspace_frame_signal.h"
 #include "src/controller/presentation/workspace_presentation_types.h"
 #include "src/frameworks/gpu/image/image_workspace_access.h"
+#include "src/frameworks/gpu/image/image_geometry.h"
 namespace mmltk::controller::browser {
 // This projection deliberately has no application codec vocabulary. Untrusted
 // enum fields use their integer wire representation, never Rust discriminants.
 class ApplicationWorkspaceAbiEmitter final {
 public:
  explicit ApplicationWorkspaceAbiEmitter(std::ostream& output) : output_(output) {}
+ void EmitSampling() {
+  namespace graphics=presentation::detail;
+  Constant("WORKSPACE_METADATA_BYTE_CAPACITY","usize",graphics::kWorkspaceMetadataByteCapacity);
+  Constant("GRAPHICS_METADATA_BYTE_CAPACITY","usize",graphics::kGraphicsMetadataByteCapacity);
+  Constant("SAMPLING_TAG","u32",graphics::kSamplingTag);
+  Constant("SAMPLING_ENVELOPE_BYTES","usize",graphics::kSamplingEnvelopeBytes);
+  SamplingRecord<graphics::SourceSampling>();
+  SamplingRecord<graphics::SamplingIdentity>();
+ }
  void Emit() {
   namespace abi = presentation::detail::workspace_surface_import;
   output_ << "// Generated from native graphics declarations. Do not edit.\n";
@@ -28,6 +38,15 @@ public:
   Constant("ALLOCATE_FRAME_SIGNAL_DESCRIPTOR", "usize", abi::kAllocateFrameSignalDescriptor);
   Constant("ALLOCATE_ACCESS_DESCRIPTOR", "usize", abi::kAllocateAccessDescriptor);
   Constant("ALLOCATE_DESCRIPTOR_COUNT", "usize", abi::kAllocateDescriptorCount);
+  Constant("ALLOCATE_SOURCE_DESCRIPTOR","usize",abi::kAllocateSourceDescriptor);
+  Constant("MAXIMUM_DESCRIPTOR_COUNT","usize",abi::kMaximumDescriptorCount);
+  Constant("SOURCE_SLOT_COUNT","u32",frameworks::gpu::kDmaSlots);
+  Constant("SOURCE_SLOT_BYTES","u32",frameworks::gpu::kDmaSlotBytes);
+  Constant("SOURCE_BUFFER_VERSION","u32",frameworks::gpu::DmaBacking{}.version);
+  Enum<frameworks::gpu::SourceLayout>("SOURCE_LAYOUT_");
+  Enum<frameworks::gpu::SourceChannels>("SOURCE_CHANNELS_");
+  Enum<frameworks::gpu::SourceElement>("SOURCE_ELEMENT_");
+  Record<presentation::detail::WorkspaceSourceView>();
   Constant("READY_TIMELINE_DESCRIPTOR", "usize", abi::kReadyTimelineDescriptor);
   Constant("READY_DESCRIPTOR_COUNT", "usize", abi::kReadyDescriptorCount);
   Enum<abi::Opcode>("OPCODE_");
@@ -37,7 +56,7 @@ public:
   Record<abi::LayoutPacket>();
   Record<presentation::WorkspaceContentIdentity>();
   Record<presentation::detail::WorkspaceFrameSignal>();
-  Constant("WORKSPACE_METADATA_BYTE_CAPACITY", "usize", presentation::detail::kWorkspaceMetadataByteCapacity);
+  EmitSampling();
   Constant("WORKSPACE_FRAME_MAPPING_BYTES", "usize", presentation::detail::kWorkspaceFrameMappingBytes);
   namespace gpu = frameworks::gpu;
   Constant("WORKSPACE_ACCESS_EMPTY", "u64", gpu::kWorkspaceAccessEmpty);
@@ -101,7 +120,7 @@ private:
   constexpr auto name = std::meta::identifier_of(^^T);
   static constexpr auto members = std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::current()));
   Reserve(name);
-  output_ << "#[repr(C, align(" << alignof(T) << "))]\n#[derive(Clone, Copy, Default)]\npub struct " << name << " {\n";
+  output_ << "#[repr(C, align(" << alignof(T) << "))]\n#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]\npub struct " << name << " {\n";
   template for (constexpr auto member : members) {
    using Field = [:std::meta::type_of(member):];
    output_ << "pub " << std::meta::identifier_of(member) << ": " << WireType<Field>() << ",\n";
@@ -111,6 +130,25 @@ private:
   template for (constexpr auto member : members) {
    output_ << "const _: () = assert!(std::mem::offset_of!(" << name << ", " << std::meta::identifier_of(member) << ") == " << std::meta::offset_of(member).bytes << ");\n";
   }
+ }
+ template<class T>
+ void SamplingRecord() {
+  Record<T>();
+  constexpr auto name=std::meta::identifier_of(^^T);
+  static constexpr auto fields=std::define_static_array(std::meta::nonstatic_data_members_of(^^T,std::meta::access_context::current()));
+  output_<<"impl "<<name<<" {\npub fn wire_bytes(self) -> [u8;"<<sizeof(T)<<"] { let mut bytes=[0u8;"<<sizeof(T)<<"];\n";
+  template for (constexpr auto field:fields) {
+   constexpr auto offset=std::meta::offset_of(field).bytes;
+   using Field=[:std::meta::type_of(field):];
+   output_<<"bytes["<<offset<<".."<<offset+sizeof(Field)<<"].copy_from_slice(&self."<<std::meta::identifier_of(field)<<".to_le_bytes());\n";
+  }
+  output_<<"bytes }\npub fn from_wire(bytes:&[u8]) -> Option<Self> { Some(Self {\n";
+  template for (constexpr auto field:fields) {
+   using Field=[:std::meta::type_of(field):];
+   constexpr auto offset=std::meta::offset_of(field).bytes;
+   output_<<std::meta::identifier_of(field)<<":"<<WireType<Field>()<<"::from_le_bytes(bytes.get("<<offset<<".."<<offset+sizeof(Field)<<")?.try_into().ok()?),\n";
+  }
+  output_<<"}) } }\n";
  }
  std::ostream& output_;
  std::set<std::string, std::less<>> symbols_;

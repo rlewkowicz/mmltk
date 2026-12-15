@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <vector>
 #include "analysis_frame.h"
 #include "live_instance_drawing.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
@@ -31,7 +32,7 @@ public:
  // CLEANUP-IGNORE: Its constructor and lifecycle are independent from manual-overlay worker ownership.
  LiveCompositor(LiveAnalyzerWorker* analyzer, LiveManualOverlayWorker* manual_overlay, LiveCompletedFramePublication& publication, std::uint32_t slot_count, std::uint32_t width,
   // CLEANUP-IGNORE: Physical compositor dimensions and CUDA context are explicit construction facts.
-  std::uint32_t height, LivePhysicalCudaContext cuda);
+  std::uint32_t height, LivePhysicalCudaContext cuda,std::optional<std::uint32_t> retained_layers={});
  ~LiveCompositor();
  LiveCompositor(const LiveCompositor&) = delete;
  LiveCompositor& operator=(const LiveCompositor&) = delete;
@@ -53,11 +54,18 @@ public:
  [[nodiscard]] LiveCompositorTelemetry status() const noexcept;
 
 private:
+ struct DrawingLayer {
+  std::shared_ptr<LiveRetainedCudaStorage> storage;
+  std::size_t pitch{};
+  std::uint64_t identity{};
+ };
+ std::vector<DrawingLayer> spare_layers_;
  struct CompositeSlot final {
   std::atomic<std::uint32_t> state{slot_state_value(SlotState::Free)};
   // Capture and semantics share this slot and its completion/output lease.
   CUdeviceptr rgba = 0U;
   std::size_t rgba_pitch = 0U;
+  DrawingLayer layer;
   CUdeviceptr overlay = 0U;
   std::size_t overlay_pitch = 0U;
   imaging::VisualExtent transparent_extent{};

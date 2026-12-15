@@ -1,8 +1,10 @@
 #include "src/frameworks/gpu/image/image_workspace.h"
 #include "src/frameworks/gpu/image/image_workspace_access.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -201,7 +203,12 @@ struct ImageWorkspace::State final {
   if (producer_context) producer_context->DestroyEvent(producer_completion);
   if (access_signal) static_cast<void>(::munmap(access_signal, sizeof(ImageWorkspaceAccessSignal)));
  }
+ ImageSourceBinding sampled;
+ bool sampled_edit{},retire_sample{};
+ std::uint64_t composition_ns{};
  void InvalidateContent() noexcept {
+  sampled={};
+  sampled_edit=retire_sample=false;
   write_invalidated = true;
   content_valid = false;
   revision = 0U;
@@ -281,10 +288,12 @@ struct ImageWorkspace::State final {
  std::optional<BorrowedImageProductReadView> unsettled_source;
  std::optional<ImageProductReadCompletion> pending_source;
  ImageStream* pending_execution = nullptr;
+ ImageTransferTimer transfer_timer;
  ImageWorkspaceContent pending_content{};
  std::uint32_t pending_width = 0U, pending_height = 0U;
  std::atomic_bool completion_notified{false};
  void FinishPending(const ImageStreamSettlement& settled, bool publish) noexcept {
+  transfer_timer.Complete(settled.completion_reached && !settled.failure && publish);
   if (!pending_source) return;
   if (!settled.completion_reached) {
    InvalidatePadding();
@@ -292,15 +301,18 @@ struct ImageWorkspace::State final {
    owner->Failed(settled.failure ? settled.failure : workspace_release_failure("workspace completion was not established"));
    return;
   }
-  if (publish && !settled.failure) {
+  if (publish && !settled.failure && !retire_sample) {
    width = pending_width;
    height = pending_height;
    content = pending_content;
+   if (sampled.release_observer)
+    composition_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
    content_valid = true;
    revision = content.revision;
    std::atomic_ref{access_signal->generation}.store(content.revision, std::memory_order_relaxed);
   } else {
    InvalidatePadding();
+   if (sampled.read) InvalidateContent();
    content = {};
    content_valid = false;
    revision = 0U;
@@ -523,10 +535,13 @@ void ImageWorkspace::InvalidateWrite() noexcept {
  state_->InvalidateContent();
 }
 void ImageWorkspace::CancelWrite() noexcept {
+ ImageWorkspaceContent expired;
  {
   std::scoped_lock lock(state_->access);
   if (!state_->CancelPhysicalWrite()) return;
+  if (state_->retire_sample) expired=state_->content;
  }
+ if (expired.valid()) RetireSample(expired);
  State::InvokeWake(state_->availability_sink);
  state_->NotifyDisplayAvailable();
 }
@@ -556,6 +571,11 @@ void ImageWorkspace::CancelDisplayWrite() noexcept {
  // the slot. Releasing that hold publishes availability to both owners.
  if (cancelled) State::InvokeWake(state_->availability_sink);
  if (held) state_->display_held.store(false, std::memory_order_release);
+ if (held) {
+  ImageWorkspaceContent expired;
+  {std::scoped_lock lock(state_->access); if (state_->retire_sample) expired=state_->content;}
+  if (expired.valid()) RetireSample(expired);
+ }
  State::InvokeWake(state_->availability_sink);
  state_->NotifyDisplayAvailable();
 }
@@ -581,16 +601,90 @@ bool ImageWorkspace::TerminalReadComplete(std::uint64_t generation) const noexce
  const auto complete = std::atomic_ref{state_->access_signal->terminal_read_complete}.load(std::memory_order_acquire);
  return (complete & kWorkspaceAccessRevoked) != 0U && Acquired(generation) && complete == std::atomic_ref{state_->access_signal->access}.load(std::memory_order_acquire);
 }
-void ImageWorkspace::CompleteRead(std::uint64_t generation) {
+bool ImageSourceBinding::sampleable() const noexcept {
+ if (!read || !valid()) return false;
+ const auto& grant=read->lease.grant();
+ const auto& root=grant.request.view;
+ const auto bytes=view.covered_bytes(grant.request.key.useful_bytes);
+ if (!bytes || !grant.initialized_bytes || grant.offset || grant.request.padded_bytes!=kDmaSlotBytes) return false;
+ // Vulkan storage alignment is queried at import. Permit enough initialized
+ // coverage for every supported alignment, then choose the smallest there.
+ const auto start=view.offset&~255U;
+ const auto end=(std::uint64_t{view.offset}+bytes+3U)&~3ULL;
+ return start>=root.offset && end<=std::uint64_t{root.offset}+grant.initialized_bytes && end<=grant.request.padded_bytes;
+}
+ImageSourceBinding ImageWorkspace::SampledSource() const {
+ std::scoped_lock lock(state_->access);
+ if (!state_->content_valid) throw std::logic_error("image workspace has no completed physical product");
+ return state_->sampled;
+}
+void ImageWorkspace::RetireSample(ImageWorkspaceContent requested) noexcept {
+ ImageSourceBinding released;
+ std::scoped_lock lock(state_->access);
+ if (!state_->sampled.read || (state_->pending_source?state_->pending_content:state_->content)!=requested) return;
+ state_->retire_sample=true;
+ if (state_->pending_source || state_->write_reserved || state_->display_held.load(std::memory_order_acquire)) return;
+ auto access=std::atomic_ref{state_->access_signal->access};
+ auto expected=access.load(std::memory_order_acquire);
+ if ((expected&kWorkspaceAccessMask)==kWorkspaceAccessAvailable &&
+     !access.compare_exchange_strong(expected,(expected&~kWorkspaceAccessMask)|kWorkspaceAccessEmpty,std::memory_order_acq_rel)) return;
+ if ((expected&kWorkspaceAccessMask)==kWorkspaceAccessReading) return;
+ released=std::move(state_->sampled);
+ state_->InvalidateContent();
+}
+ImageReadReceipt ImageWorkspace::ReadReceipt(std::uint64_t transfer,std::uint64_t publication) const {
+ const auto& binding=state_->sampled;
+ ImageReadReceipt receipt{state_->content.revision,identity(),allocation_bytes(),bool(binding.read),state_->sampled_edit,state_->composition_ns,layout().device_incarnation,transfer};
+ receipt.publication=publication;
+ if (binding.read) {
+  const auto& grant=binding.read->lease.grant();
+  receipt.sampled_epoch=grant.ticket.epoch;
+  receipt.sampled_generation=grant.ticket.generation;
+  receipt.sampled_revision=grant.revision;
+  receipt.sampled_slot=grant.ticket.slot;
+  receipt.sampled_offset=grant.offset+binding.view.offset;
+  receipt.sampled_span=binding.view.covered_bytes(grant.request.key.useful_bytes);
+ }
+ return receipt;
+}
+void ImageWorkspace::ObserveSubmission(std::uint64_t generation,std::uint64_t transfer,std::uint64_t publication) noexcept {
+ try {
+  std::shared_ptr<const std::function<void(ImageReadReceipt)>> observer;
+  ImageReadReceipt receipt{};
+  {
+   std::scoped_lock lock(state_->access);
+   observer=state_->sampled.release_observer;
+   if (!observer || !Acquired(generation)) return;
+   receipt=ReadReceipt(transfer,publication);
+   receipt.submission=true;
+  }
+  (*observer)(receipt);
+ } catch (...) {}
+}
+void ImageWorkspace::CompleteRead(std::uint64_t generation,std::uint64_t transfer,std::uint64_t publication) {
+ ImageSourceBinding released;
+ std::shared_ptr<const std::function<void(ImageReadReceipt)>> observer;
+ ImageReadReceipt receipt{};
  {
   std::scoped_lock lock(state_->access);
   if (!Acquired(generation)) throw std::runtime_error("workspace read settlement generation mismatch");
   auto access = std::atomic_ref{state_->access_signal->access};
   auto expected = access.load(std::memory_order_acquire);
-  const auto role = (expected & kWorkspaceAccessRevoked) != 0U ? kWorkspaceAccessEmpty : kWorkspaceAccessAvailable;
+  const auto role = state_->retire_sample || (expected & kWorkspaceAccessRevoked) != 0U ? kWorkspaceAccessEmpty : kWorkspaceAccessAvailable;
   if ((expected & kWorkspaceAccessMask) != kWorkspaceAccessReading || !access.compare_exchange_strong(expected, (expected & ~kWorkspaceAccessMask) | role, std::memory_order_release))
    throw std::runtime_error("workspace read settlement lost physical custody");
   state_->display_held.store(false, std::memory_order_release);
+  observer=state_->sampled.release_observer;
+  if (observer) {
+   try { receipt=ReadReceipt(transfer,publication); } catch (...) { observer.reset(); }
+  }
+  if (state_->sampled.read && role==kWorkspaceAccessEmpty) {
+   released=std::move(state_->sampled);
+   state_->InvalidateContent();
+  }
+ }
+ if (observer) {
+  try { (*observer)(receipt); } catch (...) {}
  }
  State::InvokeWake(state_->availability_sink);
 }
@@ -682,12 +776,17 @@ void ImageWorkspace::Complete() {
  if (settled.failure) std::rethrow_exception(settled.failure);
  if (!settled.completion_reached) CheckOwner();
 }
-void ImageWorkspace::Finalize(BorrowedImageProductReadView source, ImageWorkspaceCoverage coverage, const ImageWorkspaceFinalize& finalize) {
+void ImageWorkspace::Finalize(BorrowedImageProductReadView source, ImageWorkspaceCoverage coverage, const ImageWorkspaceFinalize& finalize,ImageSourceBinding presentation) {
  CheckOwner();
  std::unique_lock lock(state_->access);
  if (state_->pending_source) return;
  if (!admitted() || !source.valid() || state_->unsettled_source) throw std::invalid_argument("workspace source is unavailable");
  const auto clean = source.plane(0U).plane();
+ const bool edited=bool(presentation.read);
+ const auto binding=presentation.read ? std::move(presentation) : source.plane(0U).binding();
+ if (binding.typed() && (!binding.valid() || source.plane(0).device()!=layout().device ||
+      binding.pool()->backing().uuid!=layout().device_uuid || !layout().direct_sampling))
+  throw std::invalid_argument("typed source requires local direct graphics sampling");
  const ImageWorkspaceContent content{clean.allocation.owner, source.plane(0U).revision()};
  const bool expands_initialized = clean.descriptor.width > state_->width || clean.descriptor.height > state_->height;
  if (!coverage.baseline.valid() || coverage.baseline != state_->content || coverage.baseline.owner != content.owner || expands_initialized || coverage.allocation_identity != identity())
@@ -732,7 +831,31 @@ void ImageWorkspace::Finalize(BorrowedImageProductReadView source, ImageWorkspac
   }
   const auto input = source.plane(0U).plane();
   ImageWorkspaceFinalizeCoverage finalization{coverage};
-  if (!aliases_destination && input.data != destination.data) {
+  state_->sampled.release_observer=binding.release_observer;
+  if (binding.typed()) {
+   if (!binding.pool()->current_context()) throw std::runtime_error("typed finalization lost its CUDA context");
+   if (binding.sampleable() && (binding.transparent || source.plane_count()==1)) {
+    // The external timeline protects the immutable buffer itself. There
+    // is no semantic image or converted clean copy on this path.
+    state_->sampled=binding;
+    state_->sampled_edit=edited;
+   } else {
+    if (edited) throw std::logic_error("an edited source lost its graphics range");
+    if (binding.probe.record) {
+     const auto pixels=std::uint64_t{destination.descriptor.width}*destination.descriptor.height;
+     state_->transfer_timer.Begin(binding.probe,ImagePixelTransfer::Output,
+      pixels*((source.plane_count()==1 || binding.transparent) ? 3 : 7),4*pixels,execution->native_handle());
+    }
+    if (binding.observe_transfer) binding.observe_transfer(ImagePixelTransfer::Output,destination.descriptor.row_bytes(),destination.descriptor.height,execution->native_handle(),true);
+    if (source.plane_count()==1 || binding.transparent) binding.convert(input,destination,execution->native_handle());
+    else {
+     if (!binding.compose) throw std::invalid_argument("typed image has no native composition operation");
+     binding.compose(input,source.plane(1).plane(),destination,execution->native_handle());
+    }
+    if (binding.probe.record) state_->transfer_timer.End(execution->native_handle());
+    if (binding.observe_transfer) binding.observe_transfer(ImagePixelTransfer::Output,destination.descriptor.row_bytes(),destination.descriptor.height,execution->native_handle(),false);
+   }
+  } else if (!aliases_destination && input.data != destination.data) {
    if (!finalize) throw std::invalid_argument("workspace finalization policy is unavailable");
    finalize(input, source.plane_count() == 2U ? source.plane(1U).plane() : ImagePlaneView{}, destination, finalization, execution->native_handle());
   } else {
@@ -793,7 +916,8 @@ BorrowedImageWorkspace& BorrowedImageWorkspace::operator=(BorrowedImageWorkspace
 BorrowedImageWorkspace::BorrowedImageWorkspace(BorrowedImageProductReadView source, std::shared_ptr<ImageWorkspace> workspace) {
  if (!source.valid() || !workspace || !workspace->Contains({source.plane(0U).plane().allocation.owner, source.plane(0U).revision()})) return;
  const auto descriptor = source.plane(0U).plane().descriptor;
- const auto plane = workspace->plane(descriptor.width, descriptor.height);
+ const auto sampled=workspace->SampledSource();
+ const auto plane = sampled.typed() ? sampled.clean() : workspace->plane(descriptor.width, descriptor.height);
  const auto revision = workspace->revision();
  lease_ = std::make_unique<Lease>(std::move(source), std::move(workspace), plane, revision);
 }

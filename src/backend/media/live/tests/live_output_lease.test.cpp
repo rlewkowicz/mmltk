@@ -1269,7 +1269,8 @@ TEST_CASE("Settled RF-DETR treatment preserves transient changes and confirmed o
  work.scores.rank = 3;
  work.input_resolution = 0;
  CHECK_FALSE(crop.record_ranking(work));
- Analysis::Window w{};
+ auto owned_window=std::make_unique<Analysis::Window>();
+ auto& w=*owned_window;
  Analysis::Treatment t{.model = 8, .installation = 6, .count = 1};
  w.observe(t, {4, 1, 10}, 14, 15, true);
  auto changed = t;
@@ -1674,16 +1675,17 @@ TEST_CASE("Coalesced canvas candidates preserve measured presentation until an a
   REQUIRE(observation);
   const auto& frame = observation->frame;
   const auto status = observation->expired ? LivePresentationStatus::Lost : LivePresentationStatus::Presented;
-  display.presented(timing, {frame.session, frame.revision, stamp, status, frame.peer, frame.texture, 5 * ms, 6 * ms, frame.surface}, 7 * ms);
+  display.presented(timing, {frame.session, frame.revision, stamp, status, frame.peer, frame.texture, 5 * ms, 6 * ms, frame.surface, frame.publication}, 7 * ms);
+  CHECK(frame.publication==(observation->expired ? 0U : texture+1000U));
   display.merge(facts);
  };
- frames.Remember({1, 4, 8, 2, 1});
+ frames.Remember({1, 4, 8, 2, 1, 1001});
  physical(1, 3 * ms);
  CHECK(timing.display_frames_behind == 0);
  CHECK_FALSE(frames.Observe(1, 3 * ms));
  // Only the selected wrapper reaches Wayland. More than one table of ready
  // candidates can coalesce without producing a physical observation.
- for (std::uint64_t id = 2; id <= 140; ++id) frames.Remember({id, 4, 8, 2, 1});
+ for (std::uint64_t id = 2; id <= 140; ++id) frames.Remember({id, 4, 8, 2, 1, id+1000});
  physical(140, 4 * ms);
  CHECK(timing.screen.samples == 1);
  CHECK_FALSE(timing.screen_window_incomplete);
@@ -1873,6 +1875,7 @@ TEST_CASE("Camera prefers full-color BGR when both BGR and NV12 are available", 
  } driver{camera.api()};
  StartupOwner owner;
  auto config = owner.Configuration(&camera);
+ config.capture.selection.clean_order=GENERATE(gpu::SourceChannels::Bgr,gpu::SourceChannels::Rgb);
  config.capture.rate_cap = {cap, 1};
  config.capture.device_api = {&driver, [](void* context, int fd, unsigned long operation, void* argument) noexcept {
   auto& device = *static_cast<Driver*>(context);
@@ -1920,6 +1923,7 @@ TEST_CASE("NV12 capture negotiates the fastest mode and reuses pinned USERPTRs t
  } driver{camera.api()};
  StartupOwner owner;
  auto config = owner.Configuration(&camera);
+ config.capture.selection.clean_order=GENERATE(gpu::SourceChannels::Bgr,gpu::SourceChannels::Rgb);
  const auto topology = common::system::NumaTopology::Capture();
  config.capture.execution = gpu::resolve_device_execution(0, topology);
  if (cpus != CpuSet::Available) {

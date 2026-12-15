@@ -173,6 +173,7 @@ SystemImageRuntime::Retirement SystemImageRuntime::Retire(std::exception_ptr unp
  }
  auto settled = state_->stream ? state_->stream->Settle() : ImageCopyBackend::StreamSettlement{.completion_reached = true};
  if (state_->output) {
+  state_->output->CancelEdits();
   const auto display = state_->output->SettleWorkspaces();
   settled.completion_reached = settled.completion_reached && display.completion_reached;
   settled.failure = combine_image_failures(settled.failure, display.failure);

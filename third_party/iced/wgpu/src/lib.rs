@@ -66,7 +66,7 @@ pub struct Renderer {
 
     staging_belt: wgpu::util::StagingBelt,
     primitive_resources: primitive::ResourcePool,
-    previous_canvas: Option<fn(u64, u64)>,
+    previous_canvas: Option<fn(u64, u64, u64)>,
 }
 
 impl Renderer {

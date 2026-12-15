@@ -219,7 +219,8 @@ pub(super) mod graphics_abi {
 pub use graphics_abi::*;
 
 /// An `Allocate`'s descriptors are the most any record carries.
-const CONTROL_BYTES: usize = 32;
+const CONTROL_BYTES: usize = mem::size_of::<libc::cmsghdr>() +
+    (MAXIMUM_DESCRIPTOR_COUNT * mem::size_of::<RawFd>()).next_multiple_of(mem::size_of::<usize>());
 const PENDING_RECORD_CAPACITY: usize = 256;
 
 const RECORD_BYTES: usize = mem::size_of::<Record>();
@@ -251,12 +252,26 @@ impl fmt::Display for SurfaceId {
 }
 
 /// How many descriptors an opcode carries.
-fn descriptor_count(opcode: u32) -> usize {
+fn descriptor_count(opcode: u32, typed: bool) -> usize {
     match opcode {
+        OPCODE_ALLOCATE if typed => MAXIMUM_DESCRIPTOR_COUNT,
         OPCODE_ALLOCATE => ALLOCATE_DESCRIPTOR_COUNT,
         OPCODE_READY => READY_DESCRIPTOR_COUNT,
         _ => 0,
     }
+}
+
+fn valid_source_layout(record: &Record) -> bool {
+    if record.source_epoch == 0 {
+        return record.source_inode == 0 && record.source_bytes == 0 && record.source_buffer_bytes == 0
+            && record.source_alignment == 0 && record.source_memory_type == 0 && record.source_usage == 0
+            && record.source_dedicated == 0 && record.source_version == 0;
+    }
+    record.opcode == OPCODE_ALLOCATE && record.direct_sampling == 1 && record.source_inode != 0
+        && record.source_buffer_bytes >= u64::from(SOURCE_SLOT_BYTES) * u64::from(SOURCE_SLOT_COUNT)
+        && record.source_buffer_bytes <= record.source_bytes && record.source_bytes <= 1 << 30
+        && record.source_alignment.is_power_of_two() && record.source_memory_type < 32
+        && record.source_usage != 0 && record.source_dedicated <= 1 && record.source_version == SOURCE_BUFFER_VERSION
 }
 
 fn valid_allocation_shape(record: &Record) -> bool {
@@ -316,6 +331,7 @@ pub struct Admission {
     frame_edge: Option<OwnedFd>,
     frame_signal: Option<OwnedFd>,
     access_signal: Option<OwnedFd>,
+    pub source: Option<OwnedFd>,
 }
 
 impl Admission {
@@ -700,8 +716,9 @@ impl Channel {
             if read as usize != RECORD_BYTES
                 || message.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0
                 || record.abi_version != ABI_VERSION
+                || !valid_source_layout(&record)
                 || record.modifier != MODIFIER_LINEAR
-                || record.descriptors as usize != descriptor_count(record.opcode)
+                || record.descriptors as usize != descriptor_count(record.opcode, record.source_epoch != 0)
                 || descriptors.len() != record.descriptors as usize
                 || (!id.valid() && record.opcode != OPCODE_WITHDRAW_VISIBLE)
                 || (record.withdrawn_product_revision != 0) != (record.opcode == OPCODE_WITHDRAW_VISIBLE)
@@ -725,11 +742,13 @@ impl Channel {
                     let mut frame_edge = None;
                     let mut frame_signal = None;
                     let mut access_signal = None;
+                    let mut source = None;
                     for (index, descriptor) in descriptors.into_iter().enumerate() {
                         match index {
                             ALLOCATE_FRAME_EDGE_DESCRIPTOR => frame_edge = Some(descriptor),
                             ALLOCATE_FRAME_SIGNAL_DESCRIPTOR => frame_signal = Some(descriptor),
                             ALLOCATE_ACCESS_DESCRIPTOR => access_signal = Some(descriptor),
+                            ALLOCATE_SOURCE_DESCRIPTOR => source = Some(descriptor),
                             _ => {}
                         }
                     }
@@ -753,6 +772,7 @@ impl Channel {
                             frame_edge: Some(frame_edge),
                             frame_signal: Some(frame_signal),
                             access_signal: Some(access_signal),
+                            source,
                         },
                     );
                     self.sources.insert(id, None);
@@ -771,7 +791,7 @@ impl Channel {
                     }
                     self.admitted.insert(id, Admission { width: record.width, height: record.height,
                         stride: 0, size: 0, layout: record,
-                        frame_edge: None, frame_signal: None, access_signal: None });
+                        frame_edge: None, frame_signal: None, access_signal: None, source: None });
                     write_diagnostic(|line| write!(line,
                         "{{\"event\":\"firefox.workspace.admitted\",\"surface\":\"{id}\",\"width\":{},\"height\":{}}}",
                         record.width, record.height));
@@ -857,7 +877,7 @@ impl Channel {
             return;
         }
         let descriptors = usize::from(descriptor.is_some());
-        if descriptors != descriptor_count(opcode) {
+        if descriptors != descriptor_count(opcode, false) {
             self.fail();
             return;
         }
@@ -1011,7 +1031,7 @@ impl Channel {
             message.msg_iov = &mut payload;
             message.msg_iovlen = 1;
             let count = descriptors.iter().flatten().count();
-            if count != descriptor_count(record.opcode) { self.fail(); return; }
+            if count != descriptor_count(record.opcode, record.source_epoch != 0) { self.fail(); return; }
             if count != 0 {
                 message.msg_control = control.as_mut_ptr() as *mut libc::c_void;
                 let bytes = count * mem::size_of::<RawFd>();

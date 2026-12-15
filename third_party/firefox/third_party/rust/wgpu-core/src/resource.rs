@@ -442,6 +442,7 @@ pub type BufferDescriptor<'a> = wgt::BufferDescriptor<Label<'a>>;
 
 #[derive(Debug)]
 pub(crate) struct BufferState {
+    pub(crate) external_read_only: bool,
     pub(crate) raw: Snatchable<Box<dyn hal::DynBuffer>>,
 }
 
