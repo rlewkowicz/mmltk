@@ -14,6 +14,7 @@ namespace mmltk::frameworks::gpu {
 class DeviceContext;
 class DeviceDmaPool;
 struct DmaCapability;
+inline constexpr std::uint32_t kDmaRangesPerSlot=16;
 class DeviceDmaBuffer final {
  friend class DeviceDmaPool;
  DeviceDmaBuffer();
@@ -30,7 +31,10 @@ class DeviceDmaBuffer final {
  [[nodiscard]] cudaError_t Failure() const noexcept { return terminal_.fact().first_failure; }
  [[nodiscard]] bool Close() noexcept;
  void Retain(std::shared_ptr<void> resources) noexcept;
- void Open(int device, const DmaCapability&, const DmaBacking* borrowed, common::io::ScopedFd descriptor, const DeviceContext* context);
+ void Open(int device, const DmaCapability&, const DmaBacking* borrowed, common::io::ScopedFd descriptor, const DeviceContext* context, bool foreign_write=false);
+ [[nodiscard]] std::uint64_t* PublicationObservation() const noexcept;
+ [[nodiscard]] CUevent PublicationEvent() const noexcept;
+ [[nodiscard]] CUdeviceptr PublicationWord(std::uint32_t index) const noexcept;
  [[nodiscard]] CUdeviceptr Address(std::uint32_t slot, std::uint32_t offset, std::uint32_t bytes, std::uint32_t alignment) const noexcept;
  struct State;
  std::shared_ptr<State> state_;

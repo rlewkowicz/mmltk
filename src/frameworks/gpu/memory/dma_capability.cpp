@@ -41,12 +41,17 @@ std::string text(const fs::path& path) {
  if (!(stream >> result)) throw std::runtime_error("missing DMA identity " + path.string());
  return result;
 }
-std::string runtime_identity() {
+std::string runtime_identity(const nlohmann::json& manifest) {
  constexpr auto payload = "/usr/share/mmltk/nvidia-payload.json";
  static const auto source = common::io::FileSnapshot::Read(payload);
  static const auto record = nlohmann::json::parse(trusted_file(payload, 64U << 20));
  source.RequireUnchanged(payload);
  if (record.at("selection_sha256") != MMLTK_DMA_DONOR) throw std::runtime_error("wrong runtime payload");
+ const auto& nccl=record.at("nccl");
+ if (nccl.at("probe")!="/opt/nvidia/libexec/mmltk-nccl-check" || record.at("artifacts").at(nccl.at("probe").get<std::string>())!=nccl.at("probe_sha256"))
+  throw std::runtime_error("wrong publication probe selection");
+ if (manifest.at("nccl")!=nccl || record.at("artifacts").at(nccl.at("path").get<std::string>())!=nccl.at("sha256"))
+  throw std::runtime_error("distributed NCCL package differs from the selected object");
  std::ifstream maps("/proc/self/maps");
  std::map<std::string, common::io::FileSnapshot> selected;
  common::io::Sha256Hasher digest;
@@ -61,6 +66,7 @@ std::string runtime_identity() {
   const auto file = fs::path(path).filename().string();
   if (!record.at("artifacts").contains(path) && !file.starts_with("libtorch") && !file.starts_with("libc10") &&
       !file.starts_with("libnccl.so") && !file.starts_with("libnvinfer") && !file.starts_with("libcudart.so")) continue;
+  if (file.starts_with("libnccl.so") && nccl.at("path")!=path) throw std::runtime_error("substituted NCCL mapping " + path);
   const auto snapshot = common::io::FileSnapshot::Read(path);
   if (snapshot.inode != inode || snapshot.device != makedev(major_id, minor_id) || !record.at("artifacts").contains(path))
    throw std::runtime_error("substituted GPU mapping " + path);
@@ -297,7 +303,7 @@ DmaCapability inspect_dma_exporter(int device) {
   application_file.RequireUnchanged(application);
   id.application = application_hash;
   id.producer = MMLTK_DMA_DRIVER;
-  id.runtime = runtime_identity();
+  id.runtime = runtime_identity(manifest);
   id.topology = std::format("{}:{}:{}:{}", id.pci, target.at("bar_start").get<std::uint64_t>(),
      target.at("bar_bytes").get<std::uint64_t>(), target.at("domain").get<std::string>());
   result.state = DmaState::CheckPending;

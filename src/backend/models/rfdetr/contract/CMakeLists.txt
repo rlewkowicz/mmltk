@@ -53,6 +53,7 @@ target_link_libraries(mmltk_backend_models_rfdetr_contract
     PRIVATE
         mmltk::frameworks::serialization
         mmltk::common::io
+        mmltk::common::system
         mmltk::common::types
         mmltk::common::math
 )

@@ -89,7 +89,10 @@
     "platform/gpu-dma/storage-format.md": "42a7d9447e43ff3159e5831ff4d3dabd901afb6e0bd7e41a459955c4f09801c4",
     "platform/gpu-dma/usb/Makefile": "752f2b2cc88feaff353c0922db18a3032c6259a77c559d90b59d9cad63a6d851",
     "platform/gpu-dma/usb/usb_vram.c": "3897e36b2f0d1bab481356c1f099abbd85285911e6ca4d45abba4edc57af7511",
-    "platform/gpu-dma/usb/usb_vram_uapi.h": "aa6a7c4d6e02923f73604ac86b6359954e1b303700a5744b3452cc0f9bad7083"
+    "platform/gpu-dma/usb/usb_vram_uapi.h": "aa6a7c4d6e02923f73604ac86b6359954e1b303700a5744b3452cc0f9bad7083",
+    "platform/gpu-dma/nccl_source.py": "6602034767b088c70bb3e0a391e5122c5328ec51b55625e37c97b9fea5ed8d82",
+    "platform/gpu-dma/patches/nccl-distributed.patch": "1c55ec40a1abaae9ec9346a0c33eab2700d3c887122b17106edc902836a52655",
+    "platform/gpu-dma/nccl_publication_check.cpp": "83664827ab28fb257accd820e6c75e813ac45826acd7292d0fad2e48c044f970"
   },
   "patched_sha256": {
     "nvidia-drm/nvidia-drm-gem-nvkms-memory.c": "338f6b22cb2052b395fd346bfbede5e1ca8c474f294cce76282c703a111ab57c",
@@ -122,5 +125,16 @@
       "source": "usb",
       "uapi": "usb/usb_vram_uapi.h"
     }
+  },
+  "distributed_sha256": {
+    "src/enqueue/enqueue.cc": "a6f09e5020e1de4abc7e5c29c00d901d76b7a72b9b48e29fc6bbb467eea91b90",
+    "src/include/comm.h": "490341d235589640044a9a7bbc7d8142a6095469b5d6425886038996147c7122",
+    "src/nccl.h.in": "836a4b52309e31bb8b130a4be0b636acff30372130b847d7c8b32d675ac43cde",
+    "src/transport.cc": "bc1d4537e0d7d5dec26d9c635a2f6883a3f6f72796899ca23badecd3b7405fb4",
+    "src/transport/vramshare.cc": "1934bb76f31d7dfa6d045092b903c488af7dbda8718d714ee51a08f0ff885f5e",
+    "src/transport/vramshare_ce_publication.cu": "b2221896863e78dd1eacdb63c3f85df0d8a1982808bf7dd51ca04e4c932abc8b",
+    "src/transport/vramshare_ce_publication_vulkan.h": "5b120f3af52a7520e3e6dadec4d36d19740d550c903feba97da5249c10d96513",
+    "src/transport/vramshare_publication.cu": "39ab1d1423c5a6b775faed7c46d06d694dd526146bfeb9286d9afadf7ce9e8f9",
+    "src/transport/vramshare_publication_vulkan.h": "e4e16f20c91d6ff09bbdb1087c59bfa079d14ec02dff8be71b6c86ec304b688d"
   }
 }

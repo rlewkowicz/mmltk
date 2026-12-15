@@ -16,6 +16,7 @@ void SettingsSystem::RestoreTrainingCheckpoint(mmltk::backend::models::rfdetr::T
   std::scoped_lock mutation_lock(mutation_mutex_);
   if (training_locked_) throw contracts::BusyError("training configuration is locked during an admitted run");
   auto candidate = mutation_candidate();
+  request=mmltk::backend::models::rfdetr::reusable_train_request(std::move(request));
   request.output_dir.clear();
   mmltk::backend::models::rfdetr::normalize_train_resume_request(request, checkpoint);
   // Worker launch coordinates are process state, not a reusable GUI run.

@@ -503,14 +503,10 @@ bool LiveVideoIngress::ingest_screen(capture::ScreenFrameLease lease, ScreenFram
   publish_slot(*slot,SlotState::Free);
   return true;
  }
- auto status = transfer.submit(std::move(lease), output.capture.sampled, {slot->target, extent.width, extent.height,destination,order}, stop);
+ auto [status,disposition] = transfer.submit(std::move(lease), output.capture.sampled, {slot->target, extent.width, extent.height,destination,order,destination?&slot->writing:nullptr}, stop);
  if (!status.ok()) {
   observe_screen_transfer(frame, "submit", status);
-  if (slot->writing) {
-   if (status.code==capture::StatusCode::kPermissionCancelled) slot->writing.Complete({.original=true});
-   else slot->writing.Quarantine();
-  }
-  publish_slot(*slot, SlotState::Free);
+  publish_slot(*slot, disposition==ScreenDisposition::Uncertain ? SlotState::Terminal : SlotState::Free);
   if (status.code != capture::StatusCode::kUnsupported && !(status.code == capture::StatusCode::kPermissionCancelled && stop.stop_requested())) publish_failure(std::move(status));
   return true;
  }
@@ -544,7 +540,7 @@ void LiveVideoIngress::complete_screen(ScreenFrameTransfer& transfer) {
   return;
  }
  if (slot.writing && (slot.writing.grant().request.producer_epoch!=transfer.producer_epoch() ||
-     !transfer.producer_epoch() || (slot.screen_proof && !slot.screen_proof->current()))) {
+     !transfer.producer_epoch() || !transfer.publication_current() || (slot.screen_proof && !slot.screen_proof->current()))) {
   screen_slot_=nullptr;
   publish_slot(slot,SlotState::Free);
   publish_failure({capture::StatusCode::kStreamError,"desktop DMA admission withdrawn"});

@@ -192,6 +192,11 @@ struct TrainRequest : mmltk::backend::data::DataLoadingOptions, TrainHyperparame
  MMLTK_MINIMUM(int, 0) int resolution = 0;
  MMLTK_MINIMUM(int, 0) int device_id = 0;
  MMLTK_MAX_ITEMS(mmltk::backend::models::rfdetr::kMaximumTrainingDevices) std::vector<int> device_ids;
+ // Empty requests use one worker per selected GPU. The launcher binds
+ // resolved identities before exec and rechecks them in each worker.
+ MMLTK_MAX_ITEMS(kMaximumTrainingDevices) std::vector<int> worker_devices;
+ MMLTK_MAX_ITEMS(kMaximumTrainingDevices) std::vector<TrainingWorker> worker_plan;
+ TrainingTransport transport = TrainingTransport::Ordinary;
  MMLTK_MINIMUM(int, 0) int distributed_rank = 0;
  MMLTK_MINIMUM(int, 1) int distributed_world_size = 1;
  TrainRecipeSettings recipe;

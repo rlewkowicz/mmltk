@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <optional>
 #include <vector>
+#include <string>
+#include <span>
 #include "src/backend/models/rfdetr/contract/train_recipe.h"
 namespace mmltk::backend::models::rfdetr {
 inline constexpr std::size_t kMaximumTrainingModels = 16;
@@ -48,7 +50,35 @@ struct ExecutionFacts final {
  ExecutionLimitation limitation = ExecutionLimitation::None;
  bool operator==(const ExecutionFacts&) const = default;
 };
+enum class TrainingTransport : std::uint8_t { CudaStore, VulkanTransfer, NativeMultiRank, Ordinary };
+MMLTK_REFLECT_ENUM(TrainingTransport)
+inline constexpr int kPublicationCards=2;
+inline constexpr int kWorkersPerCard=2;
+[[nodiscard]] constexpr TrainingTransport training_transport(TrainingTransport selected,std::size_t cards,bool paired) noexcept {
+ if (cards!=kPublicationCards) return TrainingTransport::Ordinary;
+ if (paired && selected==TrainingTransport::Ordinary) return TrainingTransport::CudaStore;
+ if (!paired && selected==TrainingTransport::NativeMultiRank) return TrainingTransport::Ordinary;
+ return selected;
+}
+[[nodiscard]] constexpr int training_worker_budget(int budget,int rank,int world) noexcept {
+ return budget/world+(rank<budget%world);
+}
+// A complete launch is persisted with the session. A rank-local request
+// selects its own entry without losing the other workers' physical identity.
+struct TrainingWorker final {
+ int rank{};
+ int world_size{1};
+ int device_id{};
+ int worker_budget{};
+ int numa_node{-1};
+ int local_rank{};
+ MMLTK_MAX_BYTES(64U) std::string gpu_uuid;
+ MMLTK_MAX_NAME_BYTES std::string cpu_affinity;
+ bool operator==(const TrainingWorker&) const = default;
+};
+MMLTK_REFLECT_FIELDS(TrainingWorker)
 struct TrainRequest;
+[[nodiscard]] std::span<const int> training_devices(const TrainRequest&) noexcept;
 struct ValidateRequest;
 struct PredictRequest;
 struct TrainingBatchDistribution final {

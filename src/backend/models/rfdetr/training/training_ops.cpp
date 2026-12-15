@@ -197,7 +197,7 @@ void TrainingTargetCounts::State::fail(std::exception_ptr failure) noexcept {
   }
  }
  condition_.notify_all();
- if (abort) distributed_abort(distributed_);
+ if (abort) distributed_abort(distributed_,failure);
 }
 void TrainingTargetCounts::State::rethrow_failure_locked() const {
  if (failure_) std::rethrow_exception(failure_);

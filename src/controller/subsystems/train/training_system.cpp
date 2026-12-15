@@ -74,7 +74,7 @@ contracts::ComputeTerminal NativeTrainingRuntime::Train(
   if (config_.training_executable.empty()) throw contracts::UnavailableError("local training executable is unavailable");
   auto process = services::TrainProcessClient::launch(request, config_.training_executable, {}, {.diagnostics = config_.diagnostics, .source_memory = config_.source_memory});
   if (config_.diagnostics.valid()) {
-   const std::span<const int> ranks = request.device_ids.empty() ? std::span<const int>{&request.device_id, 1U} : std::span<const int>{request.device_ids};
+   const auto ranks = mmltk::backend::models::rfdetr::training_devices(request);
    for (std::size_t rank = 0; rank < ranks.size(); ++rank)
     config_.diagnostics.Emit([&] {
      return services::RuntimeDiagnosticFact{

@@ -288,6 +288,7 @@ Test options:
   --capture-rt[=NUMA_NODE]   Supervise isolated active camera readiness
   --qualify-capture          Attempt one explicitly selected VRAM transport without granting persistent admission
   Packaged strict desktop pixels use --test workspace-wayland --headless-compositor [typed_desktop] --capture-desktop=DesktopVramDma --qualify-capture
+  Loaded PCIe path and one-way publication measurements use --test rfdetr --executable mmltk_backend_models_rfdetr_training_tests -- [dma_p2p]
   Native USB qualification uses --test application-systems --executable mmltk_backend_media_live_tests
     --env MMLTK_LIVE_CAMERA_PATH=/dev/videoN [usb_vram_physical] --capture-usb=UsbVramDma --qualify-capture
   --compare-rfdetr-selection=1|3  Compare stable and bounded selection on one or three crops with --compare-runtime ID (same image allowed)
@@ -333,6 +334,7 @@ The source mounts are read-only. Producer timeout: 48 hours (172800 seconds); si
 )MMLTK";
  inline constexpr std::string_view gpu_dma_help = R"MMLTK(Usage: ./mmltk --gpu-dma status|preflight|build|check|install|trial|verify|restore|qualify
        ./mmltk --gpu-dma enroll MANIFEST_SHA256
+       ./mmltk --gpu-dma peer-path SOURCE_BDF DESTINATION_BDF
        ./mmltk --gpu-dma storage
        ./mmltk --gpu-dma admit-raw-target PARTUUID
 Storage checks the configured filesystems without writing.

@@ -22,6 +22,20 @@ def main():
     for name, digest in record["artifacts"].items():
         if file_sha256(name) != digest:
             raise RuntimeError(f"vendor artifact identity mismatch: {name}")
+    selected = record["nccl"]
+    if selected["path"] != manifest["native_root"] + "/lib/" + selected["library"] or (
+            selected["sha256"] != record["artifacts"][selected["path"]] or
+            selected["sha256"] == selected["donor"]["sha256"]):
+        raise RuntimeError("distributed NCCL identity mismatch")
+    probe = Path(manifest["native_root"]) / "libexec/mmltk-nccl-check"
+    if (str(probe) != selected["probe"] or not os.access(probe, os.X_OK)
+            or selected["probe_sha256"] != record["artifacts"][str(probe)]):
+        raise RuntimeError("unexpected publication probe")
+    expected = Path(selected["path"])
+    if {p.resolve(strict=True) for p in expected.parent.glob("libnccl.so*")} != {expected}:
+        raise RuntimeError("ambiguous NCCL library")
+    if args.mode == "development" and selected["header"] != record["artifacts"][manifest["native_root"] + "/include/nccl.h"]:
+        raise RuntimeError("distributed NCCL header mismatch")
     if record["mode"] != args.mode:
         raise RuntimeError("payload mode mismatch")
     if os.uname().machine != "x86_64" or f'VERSION_ID="{manifest["ubuntu"]}"' not in Path("/etc/os-release").read_text():
@@ -91,6 +105,10 @@ def main():
                     "assert importlib.metadata.version('torch') == "
                     f"{manifest['donor_metadata']['torch_distribution_version']!r}; "
                     "assert torch.distributed.is_nccl_available(); "
+                    "from pathlib import Path; "
+                    "assert {line.split()[-1] for line in Path('/proc/self/maps').read_text().splitlines() "
+                    f"if '/libnccl.so' in line}} == {{{selected['path']!r}}}; "
+                    "assert torch.distributed.FileStore and torch.distributed.ProcessGroupNCCL; "
                     "assert torch._C._GLIBCXX_USE_CXX11_ABI; "
                     "assert torch.from_numpy(numpy.zeros((1,),dtype=numpy.float32)).numel() == 1; "
                     "x = torch.linspace(-1, 1, 1024); "
@@ -106,6 +124,16 @@ def main():
         getattr(module, symbol)
         loaded = {line.split()[-1] for line in Path("/proc/self/maps").read_text().splitlines()
                   if "/" + soname in line}
+        if soname == "libnccl.so.2":
+            for entrypoint in ("ncclMmltkPublicationCheck","ncclMmltkPublicationObserve","ncclMmltkWriteTail","ncclMmltkWriteRectangle"):
+                getattr(module, entrypoint)
+            version = ctypes.c_int()
+            expected = tuple(map(int, selected["version"].split(".")))
+            if module.ncclGetVersion(ctypes.byref(version)) or expected != (
+                    version.value // 10000, version.value // 100 % 100, version.value % 100):
+                raise RuntimeError("unexpected NCCL ABI version")
+            if loaded != {selected["path"]}:
+                raise RuntimeError("wrong mapped NCCL object")
         if len(loaded) != 1 or loaded.pop() not in record["artifacts"]:
             raise RuntimeError(f"unexpected loaded object for {soname}")
     print(json.dumps({"payload_verified": args.mode, "donor": manifest["donor"], "versions": manifest["versions"]}))

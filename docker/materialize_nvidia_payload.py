@@ -334,6 +334,50 @@ class Payload:
         require(not errors, "native dependency closure failed:\n" + "\n".join(sorted(set(errors))))
 
 
+def select_nccl(payload, lock, package):
+    build = Path("/opt/mmltk-nccl")
+    selected = json.loads((build / "selection.json").read_text())
+    source = lock["sources"]["nccl-vramshare"]
+    require(selected["sources"] == lock["distributed_sha256"] and selected["commit"] == source["commit"]
+            and selected["version"] == source["version"] and selected["patch"] ==
+            lock["input_sha256"]["platform/gpu-dma/patches/nccl-distributed.patch"],
+            "wrong distributed NCCL source")
+    prefix = payload.output / payload.manifest["native_root"].lstrip("/")
+    lib = prefix / "lib"
+    donor = (lib / "libnccl.so.2").resolve(strict=True)
+    selected["donor"] = dict(library=donor.name, sha256=file_sha256(donor))
+    require(donor.parent == lib and selected["donor"]["sha256"] ==
+            lock["donor_sha256"]["/usr/lib/x86_64-linux-gnu/" + donor.name], "unexpected NCCL donor")
+    aliases = list(lib.glob("libnccl.so*"))
+    require(all(path.resolve(strict=True) == donor for path in aliases), "ambiguous NCCL donor library")
+    for path in aliases:
+        source_path = payload.sources.get(path)
+        if payload.discovery.bytes.get(source_path) == path:
+            del payload.discovery.bytes[source_path]
+        path.unlink()
+    target = lib / selected["library"]
+    shutil.copyfile(build / "lib" / target.name, target)
+    require(file_sha256(target) == selected["sha256"], "wrong NCCL library")
+    selected["path"] = "/" + target.relative_to(payload.output).as_posix()
+    probe = prefix / "libexec/mmltk-nccl-check"
+    require(selected["probe"] == "/" + probe.relative_to(payload.output).as_posix(), "wrong probe path")
+    probe.parent.mkdir(exist_ok=True)
+    shutil.copy2(build / probe.name, probe)
+    require(file_sha256(probe) == selected["probe_sha256"], "wrong publication probe")
+    for name in ("libnccl.so.2", "libnccl.so"):
+        (lib / name).symlink_to(target.name)
+    if payload.mode == "development":
+        header = prefix / "include/nccl.h"
+        require(file_sha256(header) == lock["donor_sha256"]["/usr/include/nccl.h"], "unexpected NCCL donor header")
+        header.unlink()
+        shutil.copyfile(build / "include/nccl.h", header)
+        require(file_sha256(header) == selected["header"], "wrong NCCL header")
+    for name in ("NCCL", "NCCL-ThirdParty", "VRAMShare"):
+        payload.copy_notices(package / "licenses" / name,
+                             payload.output / payload.manifest["notice_root"].lstrip("/") / name)
+    return selected
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--manifest", type=Path, required=True)
@@ -400,6 +444,7 @@ def main():
         packages = payload.python_packages()
         payload.audited_native_libraries()
         payload.closure()
+        nccl = select_nccl(payload, lock, args.manifest.parent)
         record = payload.output / "usr/share/mmltk/nvidia-payload.json"
         record.parent.mkdir(parents=True, exist_ok=True)
         artifacts = {}
@@ -409,12 +454,12 @@ def main():
                     continue
                 if root == "notice_root" or ".so" in path.name or path.name in {
                         "cuda.h", "cuda_runtime_api.h", "nccl.h", "ProcessGroupNCCL.hpp",
-                        "NvInferVersion.h", "nvcc", "FileStore.hpp"}:
+                        "NvInferVersion.h", "nvcc", "FileStore.hpp", "mmltk-nccl-check"}:
                     artifacts["/" + path.relative_to(payload.output).as_posix()] = file_sha256(path)
         require(any(name.startswith(manifest["notice_root"] + "/") for name in artifacts),
                 "empty donor notice inventory")
         record.write_text(json.dumps({"manifest": manifest, "selection_sha256": file_sha256(args.manifest),
-                                      "artifacts": artifacts, "mode": mode, "components": payload.components,
+                                      "artifacts": artifacts, "nccl": nccl, "mode": mode, "components": payload.components,
                                       "python_packages": packages,
                                       "deb_packages": sorted(payload.packages)}, indent=2) + "\n")
 

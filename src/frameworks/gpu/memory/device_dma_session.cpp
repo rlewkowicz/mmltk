@@ -13,6 +13,7 @@
 #include <stop_token>
 #include <utility>
 #include <sys/random.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/uio.h>
@@ -28,8 +29,9 @@ namespace {
 using common::io::ScopedFd;
 struct Header final {
  std::uint64_t incarnation{};
- std::uint32_t version = 1;
+ std::uint32_t version = 3;
  std::uint32_t count{};
+ std::uint32_t adjacent{},result{},stage{};
  bool operator==(const Header&) const = default;
 };
 void require(bool value, const char* reason) {
@@ -50,7 +52,8 @@ T number(std::string_view value) {
 void send_packet(int fd, const Header& header) {
  require(::send(fd, &header, sizeof(header), MSG_NOSIGNAL) == sizeof(header), "DMA child packet failed");
 }
-void offer(int socket, DmaBacking backing, std::array<int, 2> descriptors) {
+template <class Record, std::size_t N>
+void offer(int socket, Record backing, std::array<int, N> descriptors) {
  alignas(cmsghdr) std::array<std::byte, CMSG_SPACE(sizeof(descriptors))> ancillary{};
  iovec vector{&backing, sizeof(backing)};
  msghdr message{};
@@ -61,9 +64,10 @@ void offer(int socket, DmaBacking backing, std::array<int, 2> descriptors) {
  common::io::write_socket_descriptors(*CMSG_FIRSTHDR(&message), descriptors);
  require(::sendmsg(socket, &message, MSG_NOSIGNAL) == sizeof(backing), "DMA backing exchange failed");
 }
-std::array<ScopedFd, 2> receive(int socket, DmaBacking& backing) {
- std::array<ScopedFd, 2> result;
- alignas(cmsghdr) std::array<std::byte, CMSG_SPACE(2 * sizeof(int))> ancillary{};
+template<std::size_t N, class Record>
+std::array<ScopedFd, N> receive(int socket, Record& backing) {
+ std::array<ScopedFd, N> result;
+ alignas(cmsghdr) std::array<std::byte, CMSG_SPACE(N * sizeof(int))> ancillary{};
  iovec vector{&backing, sizeof(backing)};
  msghdr message{};
  message.msg_iov = &vector;
@@ -109,7 +113,8 @@ void authenticate(int socket, int pid, std::uint64_t incarnation) {
 }  // namespace
 
 struct DeviceDmaChild::State final {
- ScopedFd owner, child;
+ ScopedFd owner, child, adjacent, result,failed;
+ bool retired{};
  std::uint64_t incarnation{};
  std::vector<std::shared_ptr<DeviceDmaPool>> pools;
  std::jthread supervision;
@@ -125,19 +130,39 @@ struct DeviceDmaChild::State final {
   bool sent = false;
   try {
    authenticate(owner.get(), pid, incarnation);
-   const Header header{incarnation, 1, static_cast<std::uint32_t>(pools.size())};
+   Header header{incarnation, 3, static_cast<std::uint32_t>(pools.size()), adjacent.get()>=0,result.get()>=0};
    send_packet(owner.get(), header);
+   if (header.adjacent) {
+    offer(owner.get(),header,std::array{adjacent.get()});
+    adjacent.reset();
+   }
+   if (header.result) {
+    offer(owner.get(),header,std::array{result.get()});
+    result.reset();
+   }
    for (const auto& pool : pools) {
-    offer(owner.get(), pool->backing(), {pool->ShareDescriptor(), pool->ControlDescriptor()});
+    offer(owner.get(), pool->backing(), std::array{pool->ShareDescriptor(), pool->ControlDescriptor()});
     sent = true;
    }
+   const auto expect=[&](std::uint32_t stage) {
+    header.stage=stage;
+    Header packet{};
+    ssize_t bytes;
+    do { bytes=::recv(owner.get(),&packet,sizeof(packet),MSG_TRUNC); } while (bytes<0 && errno==EINTR);
+    require(bytes==sizeof(packet) && packet==header,"missing DMA borrower acknowledgment");
+   };
+   expect(1); // Import is bounded. No clock runs while the job owns its grants.
    const timeval indefinite{};
    require(!::setsockopt(owner.get(), SOL_SOCKET, SO_RCVTIMEO, &indefinite, sizeof(indefinite)), "DMA retirement wait failed");
-   Header settled{};
-   ssize_t bytes;
-   do { bytes = ::recv(owner.get(), &settled, sizeof(settled), MSG_TRUNC); } while (bytes < 0 && errno == EINTR);
-   require(bytes == sizeof(settled) && settled == header, "DMA borrower exited without retirement");
+   expect(2);
+   limit(owner.get());
+   expect(3); // Retirement is separately bounded.
+   retired=true;
   } catch (...) {
+   result.reset();
+   adjacent.reset();
+   const std::uint64_t one=1;
+   (void)::write(failed.get(),&one,sizeof(one));
    ::shutdown(owner.get(), SHUT_RDWR);
    if (sent) for (const auto& pool : pools) pool->Quarantine();
   }
@@ -148,6 +173,7 @@ DeviceDmaChild::DeviceDmaChild(DeviceDmaChild&&) noexcept = default;
 DeviceDmaChild& DeviceDmaChild::operator=(DeviceDmaChild&&) noexcept = default;
 DeviceDmaChild::~DeviceDmaChild() = default;
 int DeviceDmaChild::descriptor() const noexcept { return state_ ? state_->child.get() : -1; }
+int DeviceDmaChild::failure_fd() const noexcept {return state_?state_->failed.get():-1;}
 void DeviceDmaChild::Attach(int pid) {
  if (!state_) return;
  require(pid > 0 && descriptor() >= 0, "invalid DMA child attachment");
@@ -155,14 +181,24 @@ void DeviceDmaChild::Attach(int pid) {
  state_->supervision = std::jthread([state = state_.get(), pid] { state->Serve(pid); });
 }
 
-DeviceDmaChild DeviceDmaSession::PrepareChild(std::vector<std::string>& argv) const {
+bool DeviceDmaChild::Retired() noexcept {
+ if (!state_) return true;
+ if (state_->supervision.joinable()) state_->supervision.join();
+ return state_->retired;
+}
+ScopedFd DeviceDmaSession::TakeLocalChannel() noexcept { return std::move(adjacent_); }
+DeviceDmaChild DeviceDmaSession::PrepareChild(std::vector<std::string>& argv,ScopedFd adjacent,ScopedFd result) const {
  require(!argv.empty(), "empty DMA child command");
  DeviceDmaChild child;
  auto& state = *(child.state_ = std::make_unique<DeviceDmaChild::State>());
  int sockets[2]{};
  require(!::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets), "DMA child socketpair failed");
+ state.adjacent=std::move(adjacent);
+ state.result=std::move(result);
  state.owner.reset(sockets[0]);
  state.child.reset(sockets[1]);
+ state.failed.reset(::eventfd(0,EFD_NONBLOCK|EFD_CLOEXEC));
+ require(state.failed.get()>=0,"DMA failure notification unavailable");
  limit(sockets[0]);
  limit(sockets[1]);
  const int enabled = 1;
@@ -202,7 +238,20 @@ DeviceDmaSession::DeviceDmaSession(std::string_view inherited) {
           peer.uid == ::geteuid() && peer.gid == ::getegid(), "DMA parent credentials changed");
   send_packet(fd, Header{incarnation_});
   require(::recv(fd, &header, sizeof(header), MSG_TRUNC) == sizeof(header) && header.incarnation == incarnation_ &&
-          header.version == 1 && header.count <= kCudaDeviceCapacity, "invalid DMA offer");
+          header.version == 3 && header.count <= kCudaDeviceCapacity && header.adjacent<=1 && header.result<=1 && !header.stage, "invalid DMA offer");
+  if (header.adjacent) {
+   Header packet;
+   auto peer_channel=receive<1>(fd,packet);
+   require(packet==header,"local worker channel belongs to another invitation");
+   adjacent_=std::move(peer_channel.front());
+   has_adjacent_=true;
+  }
+  if (header.result) {
+   Header packet;
+   auto result=receive<1>(fd,packet);
+   require(packet==header,"worker result channel belongs to another invitation");
+   result_=std::move(result.front());
+  }
  }
  std::vector<CudaDeviceFact> devices;
  try {
@@ -231,7 +280,7 @@ DeviceDmaSession::DeviceDmaSession(std::string_view inherited) {
  } else {
   for (std::uint32_t i = 0; i < header.count; ++i) {
    DmaBacking backing;
-   auto descriptors = receive(parent_.get(), backing);
+   auto descriptors = receive<2>(parent_.get(), backing);
    const auto ordinal = resolve_device_uuid(backing.uuid);
    auto& facts = facts_.at(static_cast<std::size_t>(ordinal));
    require((backing.kind==SourceBacking::CudaAllocation || facts.state==DmaState::CheckPending) && unique.insert(facts.identity.gpu_uuid).second,"unverified or duplicate DMA offer");
@@ -248,6 +297,8 @@ DeviceDmaSession::DeviceDmaSession(std::string_view inherited) {
     facts.state = DmaState::Refused;
     facts.reason = "parent did not admit this physical device";
    }
+  header.stage=1;
+  send_packet(parent_.get(),header);
   // Endpoint loss cannot prove retirement. Revoke every local alias while
   // retaining physical custody, even if this borrower is a nested launcher.
   const timeval indefinite{};
@@ -256,7 +307,10 @@ DeviceDmaSession::DeviceDmaSession(std::string_view inherited) {
    char byte{};
    ssize_t count;
    do { count = ::recv(parent_.get(), &byte, sizeof(byte), 0); } while (count < 0 && errno == EINTR);
-   if (!stop.stop_requested()) for (const auto& pool : pools_) pool->Quarantine();
+   if (!stop.stop_requested()) {
+    lost_.request_stop();
+    for (const auto& pool : pools_) pool->Quarantine();
+   }
   });
  }
  if (!pools_.empty()) {
@@ -272,9 +326,10 @@ DeviceDmaSession::~DeviceDmaSession() noexcept {
   ::shutdown(parent_.get(), SHUT_RD);
   watch_parent_.join();
  }
- const Header settled{incarnation_, 1, static_cast<std::uint32_t>(pools_.size())};
+ Header settled{incarnation_, 3, static_cast<std::uint32_t>(pools_.size()),has_adjacent_,result_.get()>=0,2};
  bool complete = true;
  if (parent_.get() >= 0) {
+  complete=::send(parent_.get(),&settled,sizeof(settled),MSG_NOSIGNAL)==sizeof(settled);
   // Borrowers on other devices hold the common controller budget. Settle
   // them first and relinquish only these internal references before
   // testing exclusive ownership of the first device.
@@ -288,6 +343,7 @@ DeviceDmaSession::~DeviceDmaSession() noexcept {
   }
  }
  pools_.clear();
+ settled.stage=3;
  if (parent_.get() >= 0 && complete) static_cast<void>(::send(parent_.get(), &settled, sizeof(settled), MSG_NOSIGNAL));
 }
 std::vector<DmaCapability> DeviceDmaSession::devices() const {

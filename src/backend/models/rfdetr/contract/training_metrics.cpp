@@ -4,6 +4,10 @@
 #include "src/frameworks/serialization/reflected_json.h"
 namespace mmltk::backend::models::rfdetr {
 namespace {
+void migrate_training_execution(nlohmann::json& parent) {
+ auto entry=parent.find("execution");
+ if (entry!=parent.end() && entry->is_object() && !entry->contains("worker_plan")) (*entry)["worker_plan"]=nlohmann::json::array();
+}
 void migrate_attempt_configuration(nlohmann::json& record) {
  if (auto config = record.find("attempt_configuration"); config != record.end() && !config->is_null()) migrate_train_request_record(*config);
 }
@@ -13,6 +17,7 @@ TrainingRun decode_training_run_json(std::string_view text) {
  constexpr serial::wire::Limits limits{.max_bytes = kTrainingManifestBytes, .max_items = 65536, .max_depth = 32};
  auto document = serial::parse_bounded_json(text, limits);
  migrate_train_request_record(document.at("configuration"));
+ migrate_training_execution(document);
  auto result = serial::decode_reflected_json<TrainingRun>(document.dump(), limits);
  if (result.encoder_pretraining && !encoder_pretraining_provenance_valid(*result.encoder_pretraining)) throw std::invalid_argument("invalid training run encoder provenance");
  return result;
@@ -35,6 +40,7 @@ std::optional<TrainingProgressDocument> decode_training_progress_document_json(s
  if (!document.is_object()) return std::nullopt;
  migrate_attempt_configuration(document.at("record"));
  auto& sources = document.at("sources");
+ migrate_training_execution(sources);
  if (!sources.contains("deployment")) sources["deployment"] = nullptr;
  return serial::decode_reflected_json<TrainingProgressDocument>(document.dump(), limits);
 }

@@ -130,6 +130,8 @@ target_link_libraries(mmltk_frameworks_gpu
     PRIVATE
         CUDA::cuda_driver
         Vulkan::Vulkan
+        "${MMLTK_NVIDIA_native_ROOT}/lib/libnccl.so"
+        mmltk::frameworks::process
         mmltk::frameworks::serialization
         nlohmann_json
         ${CMAKE_DL_LIBS}

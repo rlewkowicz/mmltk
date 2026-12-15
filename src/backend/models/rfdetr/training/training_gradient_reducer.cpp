@@ -397,7 +397,7 @@ void TrainingGradientReducer::abort(std::exception_ptr error) noexcept {
   if (p.failure) return;
   p.failure = error;
  }
- distributed_abort(p.distributed);
+ distributed_abort(p.distributed,error);
 }
 std::size_t TrainingGradientReducer::launched_buckets() const {
  std::lock_guard lock(impl_->mutex);

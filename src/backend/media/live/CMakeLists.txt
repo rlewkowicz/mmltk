@@ -124,6 +124,7 @@ function(mmltk_add_backend_media_live_tests)
         mmltk::backend::imaging::raster
         CUDA::cudart CUDA::cuda_driver)
     target_link_options(mmltk_backend_media_live_tests PRIVATE
+        "LINKER:--wrap=fexecve" "LINKER:--wrap=ncclMmltkWriteTail"
         "LINKER:--wrap=pw_stream_dequeue_buffer"
         "LINKER:--wrap=cuMemAllocPitch_v2" "LINKER:--wrap=cuMemcpy3DPeerAsync" "LINKER:--wrap=cuStreamSynchronize" "LINKER:--wrap=cuCtxSetCurrent"
         "LINKER:--wrap=cuMemcpy2D_v2" "LINKER:--wrap=cuMemcpy2DAsync_v2"

@@ -14,6 +14,7 @@ mmltk_register_public_headers(mmltk_common_system
         cpu_partition.h
         execution_policy.h
         numa_topology.h
+        pcie_path.h
         numa_memory.h
         time_utils.h
         runtime_paths.h

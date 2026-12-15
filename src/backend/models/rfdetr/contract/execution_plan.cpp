@@ -48,8 +48,13 @@ TrainingRankSlice training_rank_slice(std::uint64_t batch, std::uint32_t rank, s
  if (!batch || !world || rank >= world) throw std::invalid_argument("invalid training rank slice");
  return {batch / world * rank + std::min<std::uint64_t>(rank, batch % world), batch / world + (rank < batch % world)};
 }
+std::span<const int> training_devices(const TrainRequest& request) noexcept {
+ if (!request.worker_devices.empty()) return request.worker_devices;
+ if (!request.device_ids.empty()) return request.device_ids;
+ return {&request.device_id,1U};
+}
 TrainingBatchDistribution derive_training_batch_distribution(const TrainRequest& request) {
- const auto ranks = request.device_ids.empty() ? 1U : static_cast<std::uint32_t>(request.device_ids.size());
+ const auto ranks = request.distributed_worker ? static_cast<std::uint32_t>(request.distributed_world_size) : static_cast<std::uint32_t>(training_devices(request).size());
  return {ranks, training_rank_slice(request.batch_size, ranks - 1, ranks).count, training_rank_slice(request.batch_size, 0, ranks).count};
 }
 ExecutionFacts derive_execution_facts(const TrainRequest& request, const std::uint64_t revision) {

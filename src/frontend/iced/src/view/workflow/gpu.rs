@@ -8,6 +8,8 @@ use iced::widget::{checkbox, column, container, text};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Message {
     Device(i32),
+    Paired(bool),
+    Transport(generated::TrainingTransport),
     Precision(generated::ComputePrecision),
     Ignore,
 }
@@ -19,6 +21,18 @@ pub fn update(
 ) -> Result<EditSchedule, String> {
     let device = match message {
         Message::Device(device) => device,
+        Message::Paired(paired) => {
+            let request = &settings.draft.as_ref().ok_or("Settings unavailable")?.workflows.train.request;
+            let workers = generated::training_worker_devices(&request.deviceids, paired);
+            let transport = generated::training_transport(request.transport, request.deviceids.len(), paired);
+            return settings.edit_group(EditCadence::Immediate, |draft| [
+                generated::edit_workflowstrainrequestworkerdevices(draft, workers),
+                generated::edit_workflowstrainrequesttransport(draft, transport),
+            ]);
+        }
+        Message::Transport(transport) => {
+            return settings.edit(EditCadence::Immediate, |draft| generated::edit_workflowstrainrequesttransport(draft, transport));
+        }
         Message::Precision(precision) => {
             return settings.edit(EditCadence::Immediate, |draft| match feature {
                 FeatureId::Train => {
@@ -76,11 +90,15 @@ pub fn update(
             devices.push(device);
             nodes.push(-1);
         }
+        let workers = generated::training_worker_devices(&devices, !request.workerdevices.is_empty());
+        let transport = generated::training_transport(request.transport, devices.len(), !workers.is_empty());
         return settings.edit_group(EditCadence::Immediate, |draft| {
             [
                 generated::edit_workflowstrainrequestdeviceids(draft, devices),
                 generated::edit_workflowstrainrequestnumanodes(draft, nodes),
                 generated::edit_workflowstrainrequestnumanode(draft, -1),
+                generated::edit_workflowstrainrequestworkerdevices(draft, workers),
+                generated::edit_workflowstrainrequesttransport(draft, transport),
             ]
         });
     }
@@ -116,7 +134,8 @@ pub fn view<'a>(
         .as_ref()
         .map(|state| state.cudadevices.as_slice())
         .unwrap_or_default();
-    let enabled = model.settings_edit_available() && !model.primary_action_active(feature);
+    let enabled = model.settings_edit_available() && !model.primary_action_active(feature)
+        && !(feature == FeatureId::Train && settings.training_membership_pending());
     let mut content = column![].spacing(super::FIELD_SPACING);
     if inventory.is_empty() {
         content = content.push(text("No CUDA GPUs available"));
@@ -154,11 +173,38 @@ pub fn view<'a>(
             );
         }
     }
-    if feature == FeatureId::Train {
+    if let Some(draft) = settings.draft.as_ref().filter(|_| feature == FeatureId::Train) {
+        let request = &draft.workflows.train.request;
+        let paired = !request.workerdevices.is_empty();
+        if generated::training_pair_available(selection.len()) {
+            content = content.push(checkbox(paired)
+                .focusable()
+                .id("train.gpu.paired")
+                .label("Two workers per GPU")
+                .on_toggle_maybe(enabled.then_some(Message::Paired)));
+        }
+        if generated::training_pair_available(selection.len()) {
+            let active = generated::training_transport(request.transport, selection.len(), paired);
+            for &transport in generated::TRAINING_TRANSPORT_VALUES.iter() {
+                if generated::training_transport(transport, selection.len(), paired) != transport { continue; }
+                let label = match transport {
+                    generated::TrainingTransport::Ordinary => "Ordinary",
+                    generated::TrainingTransport::CudaStore => "CUDA writes",
+                    generated::TrainingTransport::VulkanTransfer => "Vulkan transfers",
+                    generated::TrainingTransport::NativeMultiRank => "Native multi-rank (experimental)",
+                };
+                content = content.push(checkbox(active == transport)
+                    .focusable()
+                    .id(format!("train.gpu.transport.{transport:?}"))
+                    .label(label)
+                    .on_toggle_maybe((enabled && active != transport).then_some(move |_| Message::Transport(transport))));
+            }
+        }
+        let ranks = if paired { request.workerdevices.as_slice() } else { selection };
         content = content.push(
             text(format!(
                 "Rank order: {}",
-                selection
+                ranks
                     .iter()
                     .map(i32::to_string)
                     .collect::<Vec<_>>()

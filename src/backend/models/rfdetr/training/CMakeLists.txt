@@ -41,6 +41,7 @@ mmltk_register_retained_module_importers(
 mmltk_register_ordinary_sources(
     mmltk_backend_models_rfdetr_training
     compiled_target_dma.cu
+    training_card_exchange.cpp
     training_distributed.cpp
     training_session_checkpoint.cpp
     training_artifact.cpp
@@ -58,6 +59,7 @@ mmltk_register_ordinary_sources(
     telemetry_writer.cpp)
 mmltk_register_private_headers(
     mmltk_backend_models_rfdetr_training
+    detail/training_card_exchange.h
     detail/training_distributed.h
     detail/training_model.h
     detail/model_merging.h
@@ -170,6 +172,8 @@ function(mmltk_add_backend_models_rfdetr_training_tests)
         mmltk_backend_models_rfdetr_training_tests PRIVATE_DECLARATIONS)
     mmltk_register_private_headers(
         mmltk_backend_models_rfdetr_training_tests
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/session_fixture.h
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/distributed_launch.h
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/model_state_fixture.h
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/training_continuation_fixture.h
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/training_gradient_fixture.h)
@@ -181,6 +185,8 @@ function(mmltk_add_backend_models_rfdetr_training_tests)
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/training_gradient_fixture.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/training_gradient_reducer.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/distributed_training.test.cpp
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/distributed_dma.test.cpp
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/distributed_launch.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/execution_policy.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/evaluation_runtime.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/telemetry_writer.test.cpp
@@ -201,6 +207,8 @@ function(mmltk_add_backend_models_rfdetr_training_tests)
         mmltk_backend_models_rfdetr_class_artifact_test_support
         mmltk_backend_models_rfdetr_encoder_training_test_support
         mmltk_backend_models_rfdetr_training_fixture
+        mmltk_entrypoints_cli_test_support
+        mmltk::common::io
         mmltk::backend::models::rfdetr::export
         mmltk_backend_ml_torch_test_support
         mmltk::backend::ml::torch_archive_cbor
@@ -210,6 +218,9 @@ function(mmltk_add_backend_models_rfdetr_training_tests)
         mmltk::backend::ml::torch_dependencies
         mmltk::common::system
         mmltk::frameworks::process
+        mmltk::frameworks::gpu
+        nlohmann_json
+        CUDA::cuda_driver
         mmltk_backend_data_test_support
         CUDA::cudart)
     if(BUILD_RFDETR_PYTHON_CHECKPOINT_LOADER)
@@ -233,11 +244,24 @@ function(mmltk_add_backend_models_rfdetr_training_tests)
     mmltk_configure_component(mmltk_rfdetr_distributed_training_worker PRIVATE_DECLARATIONS)
     mmltk_register_ordinary_sources(mmltk_rfdetr_distributed_training_worker
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/distributed_training_worker.cpp
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/distributed_dma_worker.cpp
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/distributed_launch.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/training_gradient_fixture.cpp)
     mmltk_register_private_headers(mmltk_rfdetr_distributed_training_worker
-        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/training_gradient_fixture.h)
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/training_gradient_fixture.h
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/distributed_launch.h)
+    target_compile_definitions(mmltk_rfdetr_distributed_training_worker PRIVATE MMLTK_DISTRIBUTED_TRAINING_WORKER="/proc/self/exe")
     target_include_directories(mmltk_rfdetr_distributed_training_worker PRIVATE ${CMAKE_SOURCE_DIR})
+    target_include_directories(mmltk_rfdetr_distributed_training_worker SYSTEM PRIVATE "${MMLTK_NVIDIA_native_ROOT}/include")
     target_link_libraries(mmltk_rfdetr_distributed_training_worker PRIVATE
+        mmltk::controller::direct_services
+        "${MMLTK_NVIDIA_native_ROOT}/lib/libnccl.so"
+        mmltk::frameworks::process
+        mmltk::common::system
+        CUDA::cuda_driver
+        mmltk::frameworks::gpu
+        CUDA::cudart
+        nlohmann_json
         mmltk_backend_data_test_support
         mmltk::backend::models::rfdetr::training
         mmltk::backend::ml::cuda

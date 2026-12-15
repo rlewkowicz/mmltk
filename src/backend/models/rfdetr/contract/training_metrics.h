@@ -163,6 +163,7 @@ struct TrainingExecutionFacts final {
  ExecutionFacts training;
  ExecutionFacts validation;
  TrainingDatasetLimits dataset_limits;
+ MMLTK_MAX_ITEMS(kMaximumTrainingDevices) std::vector<TrainingWorker> worker_plan;
 };
 MMLTK_REFLECT_FIELDS(TrainingExecutionFacts)
 // Stable selectable identities are native policy; UI selection is presentation state.

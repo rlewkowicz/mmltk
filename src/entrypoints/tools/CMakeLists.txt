@@ -91,6 +91,7 @@ if(BUILD_RFDETR_NATIVE)
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR})
         target_link_libraries(mmltk_entrypoints_tools_tests PRIVATE
             mmltk_test_support
+            mmltk::frameworks::process
             mmltk::common::io
             ${CMAKE_DL_LIBS}
             mmltk::backend::data

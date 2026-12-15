@@ -16,6 +16,7 @@ struct TrainingDistributedTestAccess final {
  static bool terminal(const TrainingTargetCounts&);
  static bool terminal(const TrainingMetricHandoff&);
 };
+void exercise_peer_bandwidth(const DistributedContext&,const TrainRequest&,std::string_view);
 void exercise_training_initialization(const DistributedContext&, int device);
 void exercise_gradient_trajectory(const DistributedContext&, int device);
 void exercise_early_bucket_overlap(const DistributedContext&, int device, bool abort_after_launch = false);

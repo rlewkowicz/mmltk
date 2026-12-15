@@ -26,6 +26,35 @@ r::TrainingRun finish_and_read_run(r::TrainingTelemetryWriter& writer, const std
  std::ifstream file(directory / "run.json");
  return r::decode_training_run_json(std::string{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()});
 }
+TEST_CASE("Training telemetry publishes only the admitted attempt placement and reads historical progress","[training][placement]") {
+ mmltk::testsupport::ScopedTempDir directory("training-placement-telemetry");
+ r::TrainingRun run;
+ run.configuration.output_dir=directory.path();
+ run.configuration.device_ids={0,1};
+ run.configuration.workers=2;
+ run.configuration.worker_plan={{0,2,0,1,0,0,"GPU-A","0"},{1,2,1,1,1,0,"GPU-B","1"}};
+ r::TrainingTelemetryWriter writer(run);
+ const auto saved=finish_and_read_run(writer,directory.path());
+ CHECK(saved.execution.worker_plan==run.configuration.worker_plan);
+ const auto previous=[&](const char* name) {
+  std::ifstream input(directory.path()/name);
+  return nlohmann::json::parse(input);
+ };
+ auto progress=previous("progress.json");
+ const auto current=r::decode_training_progress_document_json(progress.dump());
+ REQUIRE(current);
+ REQUIRE(current->sources.execution);
+ CHECK(current->record.attempt_id==saved.attempt_id);
+ CHECK(current->sources.execution->worker_plan==saved.execution.worker_plan);
+ progress["sources"]["execution"].erase("worker_plan");
+ const auto legacy=r::decode_training_progress_document_json(progress.dump());
+ REQUIRE(legacy);
+ REQUIRE(legacy->sources.execution);
+ CHECK(legacy->sources.execution->worker_plan.empty());
+ auto old=previous("run.json");
+ old["execution"].erase("worker_plan");
+ CHECK(r::decode_training_run_json(old.dump()).execution.worker_plan.empty());
+}
 void test_telemetry_persistence_failure_is_nonfatal() {
  mmltk::testsupport::ScopedTempDir temp{"mmltk-telemetry-failure"};
  r::TrainingRun run;

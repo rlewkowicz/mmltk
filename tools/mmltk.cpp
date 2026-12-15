@@ -1092,9 +1092,11 @@ class Wrapper {
  }
  void ensure_payload() {
   nvidia_inputs();
-  const auto input = fingerprint({"nvidia-payload", donor}, {"docker/Dockerfile.nvidia", "docker/nvidia-payload.json", "platform/gpu-dma/sources.lock.json", "docker/materialize_nvidia_payload.py", "docker/nvidia_payload.py"});
-  cached_image(builder, "payload", payload_image, repo + "/docker/Dockerfile.nvidia", "nvidia-payload", input, repo,
-   {"--platform", manifest_value("platform"), "--build-arg", "MMLTK_NVIDIA_DONOR_IMAGE=" + donor});
+  const auto gcc=image_id(gcc_image), alias=image_alias("gcc16",gcc);
+  const auto input = fingerprint({"nvidia-payload", donor, gcc}, {"docker/Dockerfile.nvidia", "docker/patches/gcc16-nvcc-string-substr.patch", "platform/gpu-dma/licenses/NCCL", "platform/gpu-dma/licenses/NCCL-ThirdParty", "platform/gpu-dma/licenses/VRAMShare", "docker/nvidia-payload.json", "platform/gpu-dma/sources.lock.json", "platform/gpu-dma/nccl_source.py", "platform/gpu-dma/nccl_publication_check.cpp", "platform/gpu-dma/patches/nccl-distributed.patch", "platform/gpu-dma/patches/nccl-write-publication.patch", "platform/gpu-dma/provenance/nccl-source.sha256", "docker/materialize_nvidia_payload.py", "docker/nvidia_payload.py"});
+  cached_image("default", "payload", payload_image, repo + "/docker/Dockerfile.nvidia", "nvidia-payload", input, repo,
+   {"--platform", manifest_value("platform"), "--build-context", "mmltk_gcc16=docker-image://" + alias, "--build-arg", "MMLTK_NVIDIA_DONOR_IMAGE=" + donor});
+  verify_alias(alias,gcc);
   verify_payload();
  }
  void ensure_gcc() {
@@ -1159,16 +1161,17 @@ class Wrapper {
   ensure_builder();
   ensure_builder(true);
   ensure_ubuntu();
-  task([&] { traced("nvidia_payload", [&] { ensure_payload(); }); });
-  task([&] { traced("gcc16", [&] { ensure_gcc(); }); });
-  wait_tasks();
+  traced("gcc16", [&] { ensure_gcc(); });
   task([&] {
    traced("host_dependencies", [&] {
     ensure_toolchain_base();
     ensure_dependencies();
    });
   });
-  task([&] { traced("onnxruntime", [&] { ensure_ort(); }); });
+  task([&] {
+   traced("nvidia_payload", [&] { ensure_payload(); });
+   traced("onnxruntime", [&] { ensure_ort(); });
+  });
   wait_tasks();
  }
  void ensure_build_image() {
@@ -1232,6 +1235,10 @@ class Wrapper {
   if (arguments.empty() || first(arguments) == "--help" || first(arguments) == "-h") {
    std::cout << commands::gpu_dma_help;
    return arguments.empty() ? 2 : 0;
+  }
+  if (first(arguments)=="peer-path") {
+   require(arguments.size()==3,"peer-path requires two PCI BDFs");
+   return run(tool_arguments(Command::diagnose_gpu_dma,arguments,self)).status;
   }
   if (first(arguments)=="storage") {
    require(arguments.size()==1,"storage takes no arguments");

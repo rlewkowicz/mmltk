@@ -1059,6 +1059,15 @@ void test_gui_json_persistence_enforces_reflected_field_policies() {
   for (std::size_t index = 0U; index <= mmltk::backend::models::rfdetr::kMaximumTrainingDevices; ++index) { ids.push_back(index); }
  }, false, false
   },
+  PersistenceCase{"transport must not wrap into the native experiment",[](nlohmann::json& document) {
+   auto& selection=document["workflows"]["train"]["training"];
+   selection["local_device_ids"]={0,1};
+   selection["worker_devices"]={0,0,1,1};
+   selection["transport"]=258;
+  },false,false},
+  PersistenceCase{"unregistered training transport",[](nlohmann::json& document) {
+   document["workflows"]["train"]["training"]["transport"]=4;
+  },false,false},
   PersistenceCase{"container element conversion overflow", [](nlohmann::json& document) {
   document["workflows"]["train"]["training"]["local_device_ids"] = nlohmann::json::array({static_cast<std::uint64_t>(std::numeric_limits<int>::max()) + 1U});
  }, false, false},
@@ -1553,6 +1562,12 @@ TEST_CASE("checkpoint restore preserves output policy and installs explicit inhe
    request.output_dir = "/saved/old-output";
    request.from_scratch = true;
    request.encoder_weights_path = "/removed/base.safetensors";
+   request.device_ids={0,1};
+   request.worker_devices={0,0,1,1};
+   request.batch_size=8;
+   request.workers=4;
+   request.transport=mmltk::backend::models::rfdetr::TrainingTransport::VulkanTransfer;
+   request.worker_plan={{0,4,0,1,0,0,"GPU-A","0"},{1,4,0,1,0,1,"GPU-A","1"},{2,4,1,1,1,0,"GPU-B","2"},{3,4,1,1,1,1,"GPU-B","3"}};
    settings.RestoreTrainingCheckpoint(request, "/saved/checkpoint.pt");
    const auto verify = [&](const auto& snapshot) {
     const auto& train = snapshot.settings_state.workflows.train;
@@ -1561,6 +1576,9 @@ TEST_CASE("checkpoint restore preserves output policy and installs explicit inhe
     CHECK(train.request.encoder_weights_path.empty());
     CHECK(train.request.class_layout_path.empty());
     CHECK(train.request.resume_path == "/saved/checkpoint.pt");
+    CHECK(train.request.worker_plan==request.worker_plan);
+    CHECK(train.request.worker_devices==request.worker_devices);
+    CHECK(train.request.transport==request.transport);
     CHECK(train.request.weights_path == "/saved/checkpoint.pt");
     CHECK(train.request.train_compiled_path == request.train_compiled_path);
     CHECK(train.request.val_compiled_path == request.val_compiled_path);

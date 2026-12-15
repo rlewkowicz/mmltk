@@ -54,6 +54,11 @@ json candidate(const fs::path& root, bool preflight) {
    if (!record.at("sources").contains(file)) throw ToolError("missing DMA source " + file);
   if (count != record.at("sources").size() || !record.at("sources").contains("builder") || !record.at("sources").contains("development"))
    throw ToolError("incomplete DMA source inventory");
+  const auto& nccl=record.at("nccl");
+  if (nccl.at("patch")!=lock.at("input_sha256").at("platform/gpu-dma/patches/nccl-distributed.patch") ||
+      nccl.at("sources")!=lock.at("distributed_sha256") || nccl.at("sha256")==nccl.at("donor").at("sha256") ||
+      nccl!=read_json(path.parent_path()/"development.json").at("nccl")) throw ToolError("stale distributed NCCL selection");
+  result["nccl"]=nccl;
   result["manifest_sha256"] = hash(path);
  }
  return result;

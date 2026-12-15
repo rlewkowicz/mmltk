@@ -562,6 +562,7 @@ pub(crate) fn saved_training_run(
                 }],
             },
             execution: TrainingExecutionFacts {
+                workerplan: Vec::new(),
                 training: execution.clone(),
                 validation: execution,
                 datasetlimits: TrainingDatasetLimits {

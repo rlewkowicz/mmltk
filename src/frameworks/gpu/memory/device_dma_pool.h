@@ -114,6 +114,7 @@ public:
   explicit CaptureReservation(std::shared_ptr<State> state) noexcept;
   std::shared_ptr<State> state_;
  };
+ class PeerWriter;
  class Lease final {
  public:
   Lease() noexcept = default;
@@ -153,6 +154,7 @@ public:
  private:
   friend class DeviceDmaPool;
   friend struct State;
+  friend class PeerWriter;
   enum class Kind : std::uint8_t { Read, Write, Edit };
   Lease(std::shared_ptr<State> state, DmaGrant grant, Kind kind) noexcept;
   [[nodiscard]] std::optional<DmaAccess> BeginSubmission(bool deferred);
@@ -168,6 +170,31 @@ public:
   bool submitted_{};
  };
 
+ // One persistent foreign write-only mapping. Begin checks a currently
+ // submitted producer or editor lease. Its owner keeps that exact lease
+ // through the stream handoff and Acknowledge on the receiver.
+ class PeerWriter final {
+ public:
+  PeerWriter(DeviceDmaPool& source,DeviceDmaPool& destination);
+  ~PeerWriter() noexcept;
+  PeerWriter(const PeerWriter&)=delete;
+  PeerWriter& operator=(const PeerWriter&)=delete;
+  [[nodiscard]] CUdeviceptr Begin(const Lease&,CUdeviceptr local,std::uint32_t bytes,CUstream destination);
+  void WriteRows(const Lease& source,std::uint32_t offset,std::uint32_t pitch,std::uint32_t row_bytes,std::uint32_t rows,CUstream);
+  void Publish(CUstream source);
+  // Joins the sender and records completion after observing the receiver's
+  // generation. Keep the supplied event unchanged through Acknowledge.
+  void Observe(CUstream destination,CUevent completion);
+  void Acknowledge();
+  // After both issuing and receiving streams have drained a rejected turn.
+  void DiscardSettled() noexcept;
+  void Quarantine() noexcept;
+  [[nodiscard]] bool current() const noexcept;
+  [[nodiscard]] bool Close() noexcept;
+ private:
+  struct Mapping;
+  std::unique_ptr<Mapping> mapping_;
+ };
  DeviceDmaPool(const DeviceDmaPool&) = delete;
  DeviceDmaPool& operator=(const DeviceDmaPool&) = delete;
  ~DeviceDmaPool();

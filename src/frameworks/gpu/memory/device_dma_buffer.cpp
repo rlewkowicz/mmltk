@@ -1,4 +1,5 @@
 #include "device_dma_buffer.h"
+#include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -67,20 +68,21 @@ ScopedFd render_node(const std::string& pci) {
  }
  throw std::runtime_error("no matching DRM render node for " + pci);
 }
-void import_local(int render,int fd,std::uint32_t& gem) {
+void import_checked(int render,int fd,std::uint32_t& gem,bool foreign) {
  drm_prime_handle prime{0,0,fd};
  checked_ioctl(render,DRM_IOCTL_PRIME_FD_TO_HANDLE,&prime,"DMA-BUF PRIME import");
  gem=prime.handle;
  drm_nvidia_gem_identify_object_params object{gem,NV_GEM_OBJECT_UNKNOWN};
  static_assert(sizeof(object)==8 && sizeof(drm_nvidia_gem_export_nvkms_memory_params)==24);
  checked_ioctl(render,DRM_IOCTL_NVIDIA_GEM_IDENTIFY_OBJECT,&object,"NVIDIA GEM identify");
- require(object.object_type==NV_GEM_OBJECT_NVKMS,"DMA descriptor is not a local NVIDIA NVKMS object");
+ require(object.object_type==(foreign?NV_GEM_OBJECT_DMABUF:NV_GEM_OBJECT_NVKMS),
+   foreign?"unproved foreign DMA-BUF mapping":"DMA descriptor is not a local NVIDIA NVKMS object");
 }
 }  // namespace
 void require_local_dma_buffer(const std::string& pci,int descriptor) {
  auto render=render_node(pci);
  std::uint32_t gem{};
- import_local(render.get(),descriptor,gem);
+ import_checked(render.get(),descriptor,gem,false);
  // Closing our independent DRM file releases this temporary GEM handle.
 }
 
@@ -100,6 +102,8 @@ struct DeviceDmaBuffer::State final {
  ScopedFd render;
  std::uint32_t gem{};
  CUexternalMemory memory{};
+ CUevent publication{};
+ std::unique_ptr<PinnedHostBuffer> observation;
  CUdeviceptr base{};
  VirtualDeviceAllocation legacy;
  std::unique_ptr<GdrMappedBuffer> gdr;
@@ -267,7 +271,7 @@ struct DeviceDmaBuffer::State final {
   pending = false;
  }
 
- void Import(const std::string& pci, bool borrower) {
+ void Import(const std::string& pci, bool borrower,bool foreign) {
   struct stat info{};
   require(!::fstat(dma.get(), &info) && info.st_ino && (!borrower || identity.inode == info.st_ino), "substituted DMA descriptor");
   identity.inode = info.st_ino;
@@ -280,7 +284,7 @@ struct DeviceDmaBuffer::State final {
    if (line == "exp_name:\tnvidia_drm" || line == "exp_name:\tnvidia-drm") exporter = true;
   require(exporter, "descriptor is not a peer video-memory DMA-BUF");
   render = render_node(pci);
-  import_local(render.get(),dma.get(),gem);
+  import_checked(render.get(),dma.get(),gem,foreign);
   ScopedFd opaque(::open("/dev/nvidiactl", O_RDWR | O_CLOEXEC));
   require(opaque.get() >= 0, "cannot open empty RM descriptor");
   // NvKmsExportMemoryParams from the pinned local-owner adapter. The RM
@@ -288,7 +292,9 @@ struct DeviceDmaBuffer::State final {
   struct ExportParameters { int memory_fd; } params{opaque.get()};
   static_assert(sizeof(params) == 4);
   drm_nvidia_gem_export_nvkms_memory_params target{gem, 0, reinterpret_cast<std::uint64_t>(&params), sizeof(params)};
-  checked_ioctl(render.get(), DRM_IOCTL_NVIDIA_GEM_EXPORT_NVKMS_MEMORY, &target, "export local NVKMS memory");
+  static_assert(sizeof(drm_nvidia_gem_export_dmabuf_memory_params)==sizeof(target));
+  checked_ioctl(render.get(),foreign?DRM_IOCTL_NVIDIA_GEM_EXPORT_DMABUF_MEMORY:DRM_IOCTL_NVIDIA_GEM_EXPORT_NVKMS_MEMORY,&target,
+                foreign?"export foreign write mapping":"export local NVKMS memory");
   // The pinned RM adapter exports a fresh non-dedicated opaque CUDA handle
   // regardless of how Vulkan bound its own export allocation.
   check_driver(import_opaque_cuda_memory(opaque, identity.resident_bytes, false, memory), "import RM opaque FD");
@@ -305,6 +311,10 @@ struct DeviceDmaBuffer::State final {
  }
 
  void Release() {
+  if (observation) {
+   check_driver(observation->ReleaseSettled(),"retire peer observation");
+   observation.reset();
+  }
   if (gdr) {
    gdr->close();
    gdr.reset();
@@ -316,6 +326,8 @@ struct DeviceDmaBuffer::State final {
   }
   if (memory) {
    context->Bind();
+   if (publication) check_driver(cuEventDestroy(publication),"retire peer publication event");
+   publication=nullptr;
    if (base) check_driver(cuMemFree(base), "retire CUDA DMA mapping");
    base = 0;
    check_driver(cuDestroyExternalMemory(memory), "retire CUDA DMA memory");
@@ -337,13 +349,18 @@ struct DeviceDmaBuffer::State final {
  }
 };
 DeviceDmaBuffer::DeviceDmaBuffer() : state_(std::make_shared<State>()) {}
-void DeviceDmaBuffer::Open(int device, const DmaCapability& capability, const DmaBacking* borrowed, ScopedFd descriptor, const DeviceContext* context) {
+void DeviceDmaBuffer::Open(int device, const DmaCapability& capability, const DmaBacking* borrowed, ScopedFd descriptor, const DeviceContext* context,bool foreign_write) {
  const bool legacy=borrowed ? borrowed->kind==SourceBacking::CudaAllocation : capability.state!=DmaState::CheckPending;
  require(legacy || capability.state == DmaState::CheckPending, "unverified DMA exporter");
+ require(!foreign_write || (borrowed && !legacy && context),"invalid foreign write backing");
  auto& state = *state_;
  CudaContextScope scope({nullptr, nullptr});
  try {
  scope.Run([&] {
+  if (foreign_write) {
+   state.observation=PinnedHostBuffer::ForCurrentDevice();
+   state.observation->ensure_bytes(sizeof(std::uint64_t));
+  }
   if (context) state.context.emplace(*context);
   else state.context.emplace(device, cuda_image_copy_backend(), DeviceContextMode::PrimaryInterop);
   state.context->Bind();
@@ -354,14 +371,15 @@ void DeviceDmaBuffer::Open(int device, const DmaCapability& capability, const Dm
    state.identity = *borrowed;
    require(state.identity.version == DmaBacking{}.version && state.identity.dedicated <= 1 && state.identity.epoch && state.identity.alignment &&
            (legacy || (state.identity.kind==SourceBacking::ExporterDmaBuf && state.identity.usage==kUsage)) && state.identity.resident_bytes >= kDmaSourceBytes &&
-           state.identity.resident_bytes <= (1ULL << 30) && !std::memcmp(uuid.bytes, borrowed->uuid.data(), borrowed->uuid.size()), "foreign or invalid DMA backing");
+           state.identity.resident_bytes <= (1ULL << 30) && (foreign_write==bool(std::memcmp(uuid.bytes, borrowed->uuid.data(), borrowed->uuid.size()))), "foreign or invalid DMA backing");
    state.dma = std::move(descriptor);
   } else {
    std::memcpy(state.identity.uuid.data(), uuid.bytes, state.identity.uuid.size());
    if (!legacy) state.Allocate(capability.identity.pci);
   }
   if (legacy) state.OpenLegacy(borrowed!=nullptr);
-  else state.Import(capability.identity.pci, borrowed != nullptr);
+  else state.Import(capability.identity.pci, borrowed != nullptr,foreign_write);
+  if (foreign_write) check_driver(cuEventCreate(&state.publication,CU_EVENT_DISABLE_TIMING),"create peer publication event");
  });
  } catch (...) {
   if (scope.status() != CUDA_SUCCESS) Quarantine(static_cast<cudaError_t>(scope.status()));
@@ -419,6 +437,20 @@ const DmaBacking& DeviceDmaBuffer::backing() const noexcept { return state_->ide
 std::size_t dma_buffer_mapping_bytes() noexcept {return kMapped;}
 int DeviceDmaBuffer::descriptor() const noexcept { return state_->dma.get(); }
 const DeviceContext& DeviceDmaBuffer::context() const { return state_->context.value(); }
+std::uint64_t* DeviceDmaBuffer::PublicationObservation() const noexcept {
+ return static_cast<std::uint64_t*>(state_->observation->data());
+}
+CUevent DeviceDmaBuffer::PublicationEvent() const noexcept { return state_->publication; }
+CUdeviceptr DeviceDmaBuffer::PublicationWord(std::uint32_t index) const noexcept {
+ // The tail lives strictly beyond every payload and within the original
+ // page-rounded allocation. This space is never grantable to readers.
+ constexpr std::size_t width=sizeof(std::uint64_t);
+ constexpr auto words=kDmaSlots*kDmaRangesPerSlot;
+ static_assert(words*width<=kMapped-kDmaSourceBytes);
+ if (!available() || backing().kind!=SourceBacking::ExporterDmaBuf || backing().resident_bytes<kMapped ||
+     index>=words) return 0;
+ return VirtualDeviceAllocation::CheckedAddress(state_->base,kMapped,kDmaSourceBytes+width*index,width,width);
+}
 CUdeviceptr DeviceDmaBuffer::Address(std::uint32_t slot, std::uint32_t offset, std::uint32_t bytes, std::uint32_t alignment) const noexcept {
  if (!available() || slot >= kDmaSlots || offset >= kDmaSlotBytes || bytes > kDmaSlotBytes - offset) return 0;
  return VirtualDeviceAllocation::CheckedAddress(state_->base, kDmaSourceBytes, slot * kDmaSlotBytes + offset, bytes, alignment);

@@ -20,7 +20,8 @@ constexpr std::size_t kProgressEdgeReadBudget = std::size_t{16U} * 1024U;
 [[nodiscard]] std::string bounded_error(std::string value) { return mmltk::controller::contracts::bounded_compute_error(std::move(value)); }
 [[nodiscard]] std::string failure_text(std::string_view cause) {
  std::string text;
- const bool oom = cause.starts_with("CUDA out of memory");
+ const bool oom = cause.starts_with("CUDA out of memory") ||
+  (cause.starts_with("training rank ") && cause.contains(" | CUDA out of memory"));
  if (oom) {
   const auto advice = cause.find(" If reserved");
   if (advice != std::string_view::npos) cause = cause.substr(0, advice);
@@ -160,6 +161,9 @@ void TrainProcessClient::State::finish_failure_line() {
  // Concrete failures outrank the globally agreed nonfinite symptom; its
  // rank-local detail outranks healthy ranks' generic report. Parent envelopes
  // add no cause. Break ties by text so worker scheduling cannot select a cause.
+ constexpr std::string_view retained_prefix="training first cause: ";
+ const bool original=cause.starts_with(retained_prefix);
+ if (original) cause.remove_prefix(retained_prefix.size());
  enum class Specificity { Parent, Nonfinite, NonfiniteDetail, Concrete };
  const auto specificity = [](std::string_view value) {
   if (value == "local training exited unsuccessfully" || value == "distributed training failed") return Specificity::Parent;
@@ -170,7 +174,8 @@ void TrainProcessClient::State::finish_failure_line() {
  };
  if (!cause.empty()) {
   const auto incoming = specificity(cause), retained = specificity(failure_cause);
-  if (failure_cause.empty() || incoming > retained || (incoming == retained && cause < failure_cause)) {
+  if (!claimed_failure && (original || failure_cause.empty() || incoming > retained || (incoming == retained && cause < failure_cause))) {
+   claimed_failure=original;
    // A failed rank can leave peers inside GPU work. Publish its cause now and
    // bound physical cleanup even if the launcher cannot finish normally.
    if (failure_cause.empty() && !reaped && !term_sent && !kill_sent) arm_escalation(escalation_fd.get(), escalation_delay);
@@ -255,6 +260,15 @@ bool TrainProcessClient::State::consume_lifecycle() {
   if (count == 0) break;
   for (int i = 0; i < count; ++i) {
    const auto id = events[static_cast<std::size_t>(i)].data.u64;
+   if (id==std::numeric_limits<std::uint64_t>::max()) {
+    mmltk::common::io::drain_event_fd(source_memory.failure_fd());
+    if (!reaped && !term_sent && !kill_sent) {
+     signal_group(group,SIGTERM);
+     term_sent=true;
+     arm_escalation(escalation_fd.get(),escalation_delay);
+    }
+    continue;
+   }
    if (id == 0U) {
     mmltk::common::io::drain_event_fd(escalation_fd.get());
     if (!kill_sent) signal_group(group, SIGKILL);
@@ -304,6 +318,7 @@ TrainProcessClient TrainProcessClient::launch(
   State state;
   state.pid = child_pid;
   state.group = child_pid;
+  state.nested_launcher=!request.distributed_worker && request.device_ids.size()>1;
   state.pidfd.reset(child.release_pidfd());
   state.stdout_fd.reset(child.release_stdout_fd());
   state.setup_fd.reset(child.release_setup_error_fd());
@@ -320,6 +335,11 @@ TrainProcessClient TrainProcessClient::launch(
   state.refresh_group_members();
   source_memory.Attach(child_pid);
   state.source_memory = std::move(source_memory);
+  if (state.source_memory.failure_fd()>=0) {
+   epoll_event failed{.events=EPOLLIN,.data={.u64=std::numeric_limits<std::uint64_t>::max()}};
+   if (::epoll_ctl(state.lifecycle_fd.get(),EPOLL_CTL_ADD,state.source_memory.failure_fd(),&failed))
+    throw std::system_error(errno,std::generic_category(),"register training source supervision");
+  }
   static_cast<void>(child.release_pid());
   return TrainProcessClient{std::move(state)};
  } catch (...) {
@@ -350,7 +370,8 @@ bool TrainProcessClient::consume_stop_request() {
   if (!state_->kill_sent) signal_group(state_->group, SIGKILL);
   state_->kill_sent = true;
  } else if (!state_->term_sent) {
-  signal_group(state_->group, SIGTERM);
+  if (state_->nested_launcher && state_->pid>0) (void)::kill(state_->pid,SIGTERM);
+  else signal_group(state_->group, SIGTERM);
   state_->term_sent = true;
  }
  arm_escalation(state_->escalation_fd.get(), state_->escalation_delay);
@@ -589,7 +610,7 @@ std::optional<TrainProcessExit> TrainProcessClient::consume_exit(std::string* re
   if (result == 0) return std::nullopt;
   if (result != state_->pid) throw std::system_error(errno, std::generic_category(), "failed to reap train process");
   state_->reaped = true;
-  state_->stop_explains_exit = state_->stop_requested && ((WIFEXITED(status) && WEXITSTATUS(status) == 0) ||
+  state_->stop_explains_exit = state_->stop_requested && ((WIFEXITED(status) && (WEXITSTATUS(status) == 0 || (state_->nested_launcher && state_->term_sent && WEXITSTATUS(status)==128+SIGTERM))) ||
                                                           (WIFSIGNALED(status) && ((state_->term_sent && WTERMSIG(status) == SIGTERM) || (state_->kill_sent && WTERMSIG(status) == SIGKILL))));
   state_->wait_status = status;
   state_->pid = -1;
@@ -622,12 +643,16 @@ std::optional<TrainProcessExit> TrainProcessClient::consume_exit(std::string* re
  }
  exit.exit_code = WIFEXITED(state_->wait_status) ? WEXITSTATUS(state_->wait_status) : 128 + WTERMSIG(state_->wait_status);
  exit.signal_number = WIFSIGNALED(state_->wait_status) ? WTERMSIG(state_->wait_status) : 0;
+ const bool retired=state_->source_memory.Retired();
  if (setup) exit.error = bounded_error(mmltk::frameworks::process::format_child_setup_failure(*setup, "local training") + " (exit status " + std::to_string(exit.exit_code) + ")");
  if (setup)
   exit.outcome = TrainProcessExitOutcome::Failed;
  else if (state_->stop_explains_exit && state_->failure_cause.empty())
   exit.outcome = TrainProcessExitOutcome::Cancelled;
- else if (WIFEXITED(state_->wait_status) && WEXITSTATUS(state_->wait_status) == 0 && state_->failure_cause.empty())
+ else if (!retired && state_->failure_cause.empty() && exit.exit_code==0) {
+  exit.outcome=TrainProcessExitOutcome::Failed;
+  exit.error="training exited without physical source release";
+ } else if (WIFEXITED(state_->wait_status) && WEXITSTATUS(state_->wait_status) == 0 && state_->failure_cause.empty())
   exit.outcome = TrainProcessExitOutcome::Succeeded;
  else {
   exit.outcome = TrainProcessExitOutcome::Failed;

@@ -2,6 +2,7 @@
 #include "src/backend/models/rfdetr/contract/deployment.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include <algorithm>
+#include "src/common/system/cpu_affinity.h"
 #include <array>
 #include <cctype>
 #include "src/frameworks/serialization/reflected_json.h"
@@ -98,6 +99,71 @@ void validate_validate_request(const ValidateRequest& request) {
   throw std::runtime_error("rfdetr validate requires compiled input and a model artifact");
 }
 void validate_train_placement(const TrainRequest& request) {
+ const auto ranks=training_devices(request);
+ if (!frameworks::reflection::enum_contains(request.transport) || !frameworks::reflection::unique_nonnegative_identifiers(request.device_ids) ||
+     request.device_id<0 || ranks.size()>kMaximumTrainingDevices || request.workers<0)
+  throw std::invalid_argument("invalid training device set or worker budget");
+ const bool repeated=!request.worker_devices.empty();
+ if (repeated) {
+  if (ranks.size()!=kPublicationCards*kWorkersPerCard || (!request.distributed_worker && request.device_ids.size()!=kPublicationCards))
+   throw std::invalid_argument("the worker hierarchy requires two workers per selected GPU");
+  for (std::size_t rank=0;rank<ranks.size();++rank) {
+   const auto card=rank/kWorkersPerCard;
+   if (ranks[rank]<0 || ranks[rank]!=ranks[card*kWorkersPerCard] || ranks.front()==ranks.back() ||
+       (!request.distributed_worker && request.device_ids[card]!=ranks[rank]))
+   throw std::invalid_argument("worker devices must name each of the two selected GPUs twice, in device order");
+  }
+ } else if (request.transport!=training_transport(request.transport,request.distributed_worker?request.distributed_world_size:ranks.size(),false)) {
+  throw std::invalid_argument("transport is incompatible with the selected training placement");
+ }
+ if (request.distributed_worker && (request.distributed_rank<0 || request.distributed_rank>=request.distributed_world_size ||
+     request.distributed_world_size<2 || request.distributed_world_size>static_cast<int>(kMaximumTrainingDevices) ||
+     (repeated && (request.distributed_world_size!=4 || ranks[request.distributed_rank]!=request.device_id))))
+  throw std::invalid_argument("inconsistent training worker coordinates");
+ if (!request.worker_plan.empty()) {
+  if (request.worker_plan.size()!=(request.distributed_worker?static_cast<std::size_t>(request.distributed_world_size):ranks.size()))
+   throw std::invalid_argument("incomplete worker placement");
+  const auto allowed=request.distributed_worker || request.cpu_affinity.empty() ? std::vector<int>{} : common::system::parse_cpu_list(request.cpu_affinity);
+  std::vector<int> previous_mask;
+  std::uint64_t budget{};
+  for (std::size_t i=0;i<request.worker_plan.size();++i) {
+   const auto& worker=request.worker_plan[i];
+   if (worker.rank!=static_cast<int>(i) || worker.world_size!=static_cast<int>(request.worker_plan.size()) ||
+       worker.local_rank!=(repeated?static_cast<int>(i%2):0) || worker.worker_budget<0 || worker.numa_node<0 || worker.cpu_affinity.empty() ||
+       worker.gpu_uuid.empty() || worker.device_id<0 || ((!request.distributed_worker || repeated) && worker.device_id!=ranks[i]))
+    throw std::invalid_argument("invalid resolved worker placement");
+   const auto mask=common::system::parse_cpu_list(worker.cpu_affinity);
+   if ((!allowed.empty() && !std::ranges::includes(allowed,mask)) ||
+       (worker.local_rank && std::ranges::any_of(mask,[&](int cpu){return std::ranges::binary_search(previous_mask,cpu);})))
+    throw std::invalid_argument("worker affinity overlaps or exceeds its requested CPUs");
+   previous_mask=mask;
+   if (!request.distributed_worker) {
+    const auto card=repeated?i/kWorkersPerCard:i;
+    if (!request.numa_nodes.empty() && card>=request.numa_nodes.size()) throw std::invalid_argument("missing GPU NUMA placement");
+    const auto node=request.numa_nodes.empty()?request.numa_node:request.numa_nodes[card];
+    if (node>=0 && worker.numa_node!=node) throw std::invalid_argument("worker contradicts selected NUMA node");
+   }
+   budget+=static_cast<unsigned>(worker.worker_budget);
+   for (std::size_t j=0;j<i;++j) {
+    const auto& previous=request.worker_plan[j];
+    const bool same=repeated && i/2==j/2;
+    if ((worker.device_id==previous.device_id)!=same || (worker.gpu_uuid==previous.gpu_uuid)!=same ||
+        (same && (worker.numa_node!=previous.numa_node || worker.cpu_affinity==previous.cpu_affinity)))
+     throw std::invalid_argument("inconsistent worker GPU identity");
+   }
+  }
+  if (budget>std::numeric_limits<int>::max()) throw std::invalid_argument("aggregate worker budget exceeds limits");
+  for (const auto& worker:request.worker_plan)
+   if (worker.worker_budget!=training_worker_budget(static_cast<int>(budget),worker.rank,worker.world_size))
+    throw std::invalid_argument("worker budget differs from rank partition");
+  if (!request.distributed_worker && budget!=static_cast<std::uint64_t>(request.workers))
+   throw std::invalid_argument("worker budgets differ from the saved launch");
+  if (request.distributed_worker) {
+   const auto& local=request.worker_plan[request.distributed_rank];
+   if (local.device_id!=request.device_id || local.worker_budget!=request.workers || local.cpu_affinity!=request.cpu_affinity || local.numa_node!=request.numa_node)
+    throw std::invalid_argument("rank-local request differs from agreed placement");
+  }
+ }
  if (request.numa_node < -1 || (!request.numa_nodes.empty() && (request.numa_nodes.size() != request.device_ids.size() || request.numa_node != -1)) ||
      (request.device_ids.size() > 1 && request.numa_node != -1) || std::ranges::any_of(request.numa_nodes, [](int node) { return node < -1; }))
   throw std::invalid_argument("use --numa-nodes with one node per --device-ids rank; --numa-node is single-device only");
@@ -157,6 +223,14 @@ void migrate_deployment_record(nlohmann::json& deployment) {
 void migrate_train_request_record(nlohmann::json& record) {
  if (!record.is_object()) throw std::invalid_argument("training request must be an object");
  const data::DataLoadingOptions defaults{};
+ using frameworks::reflection::materialized_member_name;
+ const auto complete=[&]<auto Field>(auto value) {
+  constexpr auto key=materialized_member_name<Field>();
+  if (!record.contains(key)) record[key]=std::move(value);
+ };
+ complete.operator()<&TrainRequest::worker_devices>(nlohmann::json::array());
+ complete.operator()<&TrainRequest::worker_plan>(nlohmann::json::array());
+ complete.operator()<&TrainRequest::transport>(frameworks::reflection::enum_name(TrainRequest{}.transport));
  auto preference=defaults.legacy_preference;
  if (const auto legacy=record.find("h2d_dataloader"); legacy!=record.end()) {
   if (!legacy->is_boolean()) throw std::invalid_argument("historical h2d_dataloader must be Boolean");
@@ -186,6 +260,27 @@ TrainRequest reusable_train_request(TrainRequest request, const TrainRequest* or
   request.weights_path = original->weights_path;
   request.class_layout_path = original->class_layout_path;
   request.resume_path = original->resume_path;
+ }
+ if (request.distributed_worker && !request.worker_plan.empty()) {
+  validate_train_placement(request);
+  request.device_ids.clear();
+  request.numa_nodes.clear();
+  request.workers=0;
+  request.cpu_affinity.clear();
+  for (const auto& worker:request.worker_plan) {
+   if (worker.local_rank==0) {
+    request.device_ids.push_back(worker.device_id);
+    request.numa_nodes.push_back(worker.numa_node);
+   }
+   if (worker.worker_budget>std::numeric_limits<int>::max()-request.workers) throw std::overflow_error("worker budget overflows");
+   request.workers+=worker.worker_budget;
+  }
+  request.numa_node=-1;
+  request.device_id=request.device_ids.front();
+  request.distributed_worker=false;
+  request.distributed_world_size=1;
+  request.distributed_rank=0;
+  request.distributed_store_path.clear();
  }
  request.encoder_weights_path.clear();
  return request;

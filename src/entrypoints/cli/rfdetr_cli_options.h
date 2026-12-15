@@ -259,7 +259,7 @@ std::expected<void, reflection::ParseError> assign_train_integer_list(TrainCliRe
   const auto [end, error] = std::from_chars(item.data(), item.data() + item.size(), id);
   if (item.empty() || error != std::errc{} || end != item.data() + item.size() || id < (Unique ? 0 : -1) || (Unique && std::find(ids.begin(), ids.begin() + count, id) != ids.begin() + count)) {
    return std::unexpected(
-    reflection::ParseError{reflection::ParseErrorCode::InvalidValue, text, Unique ? "--device-ids requires unique non-negative integers" : "--numa-nodes requires integers >= -1"});
+    reflection::ParseError{reflection::ParseErrorCode::InvalidValue, text, Unique ? "--device-ids requires unique non-negative integers" : "expected a signed integer list with entries >= -1"});
   }
   ids[count++] = id;
   if (comma == std::string_view::npos) break;
@@ -324,6 +324,9 @@ inline constexpr auto kTrainOptions = with_deployment_options<Train>(std::array{
  MMLTK_CLI_OPTION(Train, numa_node, "GPU-local NUMA node override (-1 selects known locality)", "Execution"), MMLTK_CLI_OPTION(Train, device_id, "Single CUDA device", "Execution", "--gpu"),
  custom_option<TrainCliRequest, Train::path<&TrainRequest::device_ids>, &assign_train_integer_list<&TrainRequest::device_ids, true>, &emit_train_integer_list<&TrainRequest::device_ids>>(
   "--device-ids", "Comma-separated CUDA device ids", "Execution"),
+ custom_option<TrainCliRequest, Train::path<&TrainRequest::worker_devices>, &assign_train_integer_list<&TrainRequest::worker_devices, false>, &emit_train_integer_list<&TrainRequest::worker_devices>>(
+  "--worker-devices", "Rank-to-device mapping in selected GPU order, e.g. 0,0,1,1", "Execution"),
+ MMLTK_CLI_OPTION(Train, transport, "Ordinary, CudaStore, VulkanTransfer or experimental NativeMultiRank", "Execution"),
  MMLTK_CLI_OPTION(Train, workers, "Dataset worker count", "Execution"), MMLTK_CLI_OPTION(Train, lanes, "Parallel backend lanes", "Execution"),
  MMLTK_CLI_OPTION(Train, validation_lanes, "Parallel training validation lanes", "Execution"),
  MMLTK_CLI_OPTION(Train, unfreeze_encoder_last_epochs, "Unfreeze the encoder for the final epochs", "Optimization"),
@@ -381,6 +384,7 @@ static_assert((reflection::audit_descriptors(kEvaluateOptions), true));
 static_assert((reflection::audit_descriptors(kPredictOptions, kPredictUnexposed), true));
 static_assert((reflection::audit_descriptors(kValidateOptions), true));
 inline constexpr std::array kTrainUnexposed{
+ reflection::unexposed<TrainCliRequest, Train::path<&TrainRequest::worker_plan>>("the native parent resolves worker placement before exec"),
  reflection::unexposed<TrainCliRequest, Train::path<&TrainRequest::encoder_weights_path>>("acquisition resolves the internal encoder path; request JSON carries it to workers"),
  reflection::unexposed<TrainCliRequest, Train::path<&TrainRequest::lane_configuration, &TrainLaneConfiguration::models>>("--request-json owns the complete model recipes and identities"),
  reflection::unexposed<TrainCliRequest, Train::path<&TrainRequest::lane_configuration, &TrainLaneConfiguration::next_model_id>>("--request-json owns the model identity frontier"),

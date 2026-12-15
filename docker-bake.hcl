@@ -37,6 +37,7 @@ target "nvidia-configuration" {
 }
 
 target "nvidia-payload" {
+  contexts = { mmltk_gcc16 = "target:gcc16" }
   context = "."
   dockerfile = "docker/Dockerfile.nvidia"
   tags = [MMLTK_NVIDIA_PAYLOAD_IMAGE]

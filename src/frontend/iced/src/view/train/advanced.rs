@@ -238,6 +238,12 @@ pub fn view<'a>(
             }),
     );
     let divider = || crate::view::shared::card_section_divider().padding([DIVIDER_SPACING, 0.0]);
+    let current = model.current_native_operation(crate::generated::FeatureId::Train);
+    let admitted = current.and_then(|operation| {
+        let facts = model.workflow.training.as_ref()?.sources.execution.as_ref()?;
+        (operation.active && facts.training.operationgeneration == operation.generationfrontier)
+            .then_some(facts.workerplan.as_slice())
+    });
     let mut distribution = column![].spacing(6);
     if let Some(training) = &model.workflow.training {
         for facts in &training.sources.distributions {
@@ -251,7 +257,7 @@ pub fn view<'a>(
     card(
         column![
             card_section("Training batches and lanes", CardHeading::H2, column![
-            super::lanes::execution(request, settings, enabled).map(Message::Lanes),
+            super::lanes::execution(request, settings, enabled, admitted).map(Message::Lanes),
             crate::view::shared::identified(super::TRAINING_FIELDS_ID, controls::grid(124.0, 7)
                 .push(fields::number_u64(
                     "Global batch (all GPUs)",

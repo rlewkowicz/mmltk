@@ -12,12 +12,15 @@ licenses/Linux
 licenses/NCCL
 licenses/NCCL-ThirdParty
 licenses/VRAMShare
+nccl_publication_check.cpp
+nccl_source.py
 nvme/Makefile
 nvme/nvme_vram.c
 nvme/nvme_vram_uapi.h
 nvme/nvme_vram_records.h
 package-files.txt
 patches/linux-file-dmabuf.patch
+patches/nccl-distributed.patch
 patches/nccl-write-publication.patch
 patches/nvidia-build-compat.patch
 patches/nvidia-peer-dmabuf.patch

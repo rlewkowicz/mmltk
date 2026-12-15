@@ -180,7 +180,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
  // request-only admission remains in the runtime boundary.
  validate_train_request(options);
  TrainingPreparationWriter preparation(options);
- if (!options.distributed_worker && options.device_ids.size() > 1) { throw std::runtime_error("multi-GPU RF-DETR training requires one materialized worker request per selected partition"); }
+ if (!options.distributed_worker && training_devices(options).size() > 1) { throw std::runtime_error("multi-GPU RF-DETR training requires one materialized worker request per selected partition"); }
  const int requested_train_lanes = effective_train_lanes(options);
  auto runtime_config = resolve_runtime_config(options.workers, requested_train_lanes, options.prefetch_factor, options.cpu_affinity, options.device_id, options.numa_node);
  RuntimeContext train_runtime(runtime_config, ObjectiveWorkspaces::Required);
@@ -216,9 +216,16 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
  };
  TrainRunResult result;
  std::uint64_t active_model = 0;
+ const auto activate=[&](std::uint64_t id) {active_model=id;distributed.SetOrigin(session.session_id,id);};
  try {
   if (options.from_scratch && options.encoder_weights_path.empty()) throw std::invalid_argument("scratch training requires a resolved encoder path");
   agree_training_topology(distributed, options.device_id);
+  if (distributed.enabled) mmltk::common::logging::log_if_enabled("rfdetr.training",spdlog::level::trace,[&](auto& log) {
+   const auto& member=options.worker_plan.at(distributed.rank);
+   log.trace(R"({{"event":"training.worker","rank":{},"local_rank":{},"world_size":{},"device":{},"uuid":"{}","numa_node":{},"affinity":"{}","workers":{},"transport":"{}"}})",
+    member.rank,member.local_rank,member.world_size,member.device_id,member.gpu_uuid,member.numa_node,member.cpu_affinity,member.worker_budget,
+    mmltk::frameworks::reflection::enum_name(options.transport));
+  });
   agree_training_request(distributed, options);
   // The launcher selects local GPUs and shares these exact files. Agree the
   // complete inode/version identity, then require it unchanged after admission;
@@ -551,6 +558,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
   session = resumed ? resumed->manifest() : TrainingSessionManifest{};
   if (!resumed) {
    session.session_id = share_identity(main_process ? training_artifact_identity() : std::string{}, 32);
+   distributed.SetOrigin(session.session_id,active_model);
    session.initialization = initialization;
    session.configuration = configuration_fingerprint;
    session.validation = validation_fingerprint;
@@ -590,7 +598,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
    models.reserve(data_plan.shards().size());
    const auto detection = make_detection_config(artifacts.config, distributed.world_size, options.compilation_mode);
    for (std::size_t index = 0; index < data_plan.shards().size(); ++index) {
-    active_model = data_plan.shards()[index].model_id;
+    activate(data_plan.shards()[index].model_id);
     // All trajectories start from the exact complete common state; stochastic
     // seeds are used only by each trajectory's immutable logical data identities.
     auto native = index == 0 ? common : make_train_lane_model(*common, options.device_id);
@@ -609,14 +617,14 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
    if (resumed) resumed->require_unchanged();
    // No live model/optimizer commit occurs until every trajectory passed staging.
    for (auto& trajectory : models) {
-    active_model = trajectory->id();
+    activate(trajectory->id());
     trajectory->commit_resume();
    }
    if (resumed) last_checkpoint_path = std::filesystem::absolute(options.resume_path);
    auto physical_workers = std::make_shared<mmltk::common::concurrency::WorkerPool>(
     static_cast<std::size_t>(train_lane_count), train_runtime.lane_cpus(), "rfdtrtlane", static_cast<std::size_t>(train_lane_count), &train_runtime.execution().placement, false);
    for (auto& trajectory : models) {
-    active_model = trajectory->id();
+    activate(trajectory->id());
     trajectory->start(physical_workers);
    }
    if (transferred) transferred->model_state.release_admission();
@@ -648,6 +656,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
     run.execution.training = execution_facts;
     run.execution.validation = validation->execution_facts();
     run.execution.dataset_limits = dataset_limits;
+    run.execution.worker_plan=options.worker_plan;
     run.class_layout = artifacts.class_layout;
     run.evaluated_weights = options.use_ema ? EvaluatedWeights::Ema : EvaluatedWeights::Ordinary;
     run.source_checkpoint_attempt_id = resume_attempt;
@@ -756,7 +765,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
     // Admit every model's complete window before entering any model's epoch.
     for (std::size_t i = 0; i < models.size(); ++i) admit_schedule(i, epoch);
     for (std::size_t i = 0; i < models.size(); ++i) {
-     active_model = models[i]->id();
+     activate(models[i]->id());
      agree_training_text(distributed, "epoch-model", std::to_string(active_model) + ":" + std::to_string(schedules[i]->microbatches));
      models[i]->begin_epoch(schedules[i]);
     }
@@ -778,7 +787,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
      // Current-turn capacity is exclusive: its P slots are reserved. There is
      // no speculative spare admission, so a peer can never starve its counts.
      for (std::size_t i = 0; i < models.size(); ++i) {
-      active_model = models[i]->id();
+      activate(models[i]->id());
       if (models[i]->exhausted()) continue;  // deterministic idle slot on every rank
       attempted = true;
       const auto images = models[i]->attempt();
@@ -822,7 +831,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
      publications.reserve(models.size());
      std::optional<TrainingArtifactCandidate> synchronized;
      for (auto& model : models) {
-      active_model = model->id();
+      activate(model->id());
       publications.push_back(model->begin_publication());
       const auto update_evaluated_progress = [&](const auto& artifact, const auto& evaluated) {
        latest = model->progress(TrainingPhase::EpochComplete);

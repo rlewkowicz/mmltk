@@ -110,6 +110,7 @@ private:
   mmltk::frameworks::gpu::DeviceDmaChild source_memory;
   std::size_t fatal_marker = 0;
   bool capturing_failure = false;
+  bool claimed_failure = false;
   bool failure_line_start = true;
   pid_t pid = -1;
   pid_t group = -1;
@@ -135,6 +136,7 @@ private:
   bool persistence_failed = false;
   bool status_dirty = false;
   int wait_status = 0;
+  bool nested_launcher = false;
   bool stop_requested = false;
   bool force_requested = false;
   bool reaped = false;

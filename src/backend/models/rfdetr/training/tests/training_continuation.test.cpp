@@ -46,6 +46,7 @@
 #include "src/backend/models/rfdetr/core/encoder_pretraining.h"
 #include "src/frameworks/serialization/reflected_json.h"
 #include "model_state_fixture.h"
+#include "session_fixture.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/test_support/cuda_test_utils.hpp"
 #include "src/test_support/async_test_utils.hpp"
@@ -984,34 +985,12 @@ TEST_CASE("PE Base and keypoint sessions retain shared independent and averaged 
  for (const auto preset : {"rf-detr-femto", "rf-detr-xlarge", "rf-detr-keypoint-preview"}) DYNAMIC_SECTION(preset) {
    CAPTURE(preset);
    const mmltk::testsupport::ScopedTempDir root("family-session");
-   auto config = r::native_config_from_preset(*r::find_preset_catalog_entry(preset));
-   config.resolution = config.patch_size * config.num_windows * 2;
-   config.num_queries = config.num_select = 8;
-   config.group_detr = 2;
-   data::testsupport::FixtureSpec spec{.root_dir = root.path().string(), .width = config.resolution, .height = config.resolution, .num_images = 4, .background_images = 0};
-   data::testsupport::create_compiled_fixture(spec, config.has_keypoints());
-   auto source = data::CompiledDataset::open(data::testsupport::compiled_bin_path(spec));
-   config.num_classes = static_cast<int>(source.class_catalog()->size()) + 1;
-   if (config.has_keypoints()) config.keypoints_per_class = r::native_training_keypoint_counts(*source.class_catalog());
-   const auto seed_path = root.path() / "seed.pt";
-   {
-    torch::manual_seed(123);
-    r::NativeRfDetrModel model(config, r::native_training_class_layout(*source.class_catalog()));
-    r::DecodedNativeModelState seed;
-    seed.metadata = r::testsupport::model_checkpoint_metadata(model, "native-fixture", "seed.pt");
-    seed.replace_entries(r::testsupport::clone_normalized_model_state(model));
-    r::save_native_checkpoint(seed_path, seed);
-   }
+   const auto [config,family]=r::testsupport::prepare_training_family(root.path(),preset);
    for (const auto mode : {r::TrainLaneMode::SharedGradients, r::TrainLaneMode::Independent, r::TrainLaneMode::PeriodicAveraging}) DYNAMIC_SECTION("mode=" << static_cast<int>(mode)) {
      CAPTURE(mode);
-     r::TrainRequest request;
-     request.preset_name = preset;
-     request.weights_path = seed_path;
-     request.train_compiled_path = request.val_compiled_path = request.test_compiled_path = data::testsupport::compiled_bin_path(spec);
+     auto request=family;
      request.output_dir = root.path() / std::to_string(static_cast<int>(mode)) / "initial";
-     request.num_queries = config.num_queries;
      request.lanes = 2;
-     request.workers = 4;
      if (mode != r::TrainLaneMode::SharedGradients && std::string_view(preset) == "rf-detr-femto") {
       SECTION("one contribution per model turn") { request.grad_accum_steps = 1; }
       SECTION("two accumulation waves on one worker per model turn") {
@@ -1021,11 +1000,6 @@ TEST_CASE("PE Base and keypoint sessions retain shared independent and averaged 
      }
      request.batch_size = 1;
      request.val_batch_size = 3;
-     request.compilation_mode = r::CompilationMode::kNone;
-     request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
-     request.fused_optimizer = request.progress_bar = false;
-     request.use_ema = true;
-     request.freeze_encoder = true;
      request.lane_configuration.mode = mode;
      r::resize_training_models(request.lane_configuration, mode == r::TrainLaneMode::SharedGradients ? 1 : 2, request.recipe, request.seed);
      request.lane_configuration.final_policy = mode == r::TrainLaneMode::Independent ? r::TrainFinalPolicy::Uniform : r::TrainFinalPolicy::Off;

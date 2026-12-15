@@ -1,10 +1,12 @@
 #pragma once
 #include "src/backend/models/rfdetr/core/model_fwd.h"
 #include "src/backend/models/rfdetr/contract/precision.h"
+#include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <span>
@@ -22,6 +24,14 @@ struct TrainRequest;
 struct TrainingFailure;
 namespace detail {
 struct TrainingContinuationValues;
+struct WorkerAdmission final {
+ TrainingWorker worker;
+ int pid{};
+ std::uint64_t epoch{},inode{};
+ TrainingTransport transport{};
+ bool operator==(const WorkerAdmission&) const=default;
+};
+MMLTK_REFLECT_FIELDS(WorkerAdmission)
 }
 namespace testsupport {
 struct TrainingDistributedTestAccess;
@@ -38,6 +48,7 @@ struct DistributedContext final {
  int rank = 0;
  int world_size = 1;
  int device_id = 0;
+ void SetOrigin(std::string_view session,std::uint64_t model) const;
 
 private:
  struct Transport;
@@ -47,16 +58,15 @@ private:
  [[nodiscard]] c10::intrusive_ptr<c10d::Backend> backend() const;
  friend struct testsupport::TrainingDistributedTestAccess;
  friend class TrainingCollectiveWork;
- friend DistributedContext make_distributed_context(const std::filesystem::path&, int, int, int, std::optional<std::chrono::milliseconds>);
+ friend DistributedContext make_distributed_context(const TrainRequest&, std::optional<std::chrono::milliseconds>);
  friend void distributed_shutdown(const DistributedContext&);
- friend void distributed_abort(const DistributedContext&) noexcept;
+ friend void distributed_abort(const DistributedContext&,std::exception_ptr) noexcept;
  friend void agree_training_topology(const DistributedContext&, int);
  friend TrainingFailure claim_training_failure(const DistributedContext&, const TrainingFailure&);
 };
-[[nodiscard]] DistributedContext make_distributed_context(const TrainRequest&);
-[[nodiscard]] DistributedContext make_distributed_context(const std::filesystem::path& store, int rank, int world, int device, std::optional<std::chrono::milliseconds> timeout = {});
+[[nodiscard]] DistributedContext make_distributed_context(const TrainRequest&, std::optional<std::chrono::milliseconds> timeout = {});
 void distributed_shutdown(const DistributedContext&);
-void distributed_abort(const DistributedContext&) noexcept;
+void distributed_abort(const DistributedContext&,std::exception_ptr cause=std::current_exception()) noexcept;
 // Failure settlement uses the already-owned rendezvous store after ordinary
 // turns fail. The first concrete cause is claimed before peer cancellation.
 [[nodiscard]] TrainingFailure claim_training_failure(const DistributedContext&, const TrainingFailure&);

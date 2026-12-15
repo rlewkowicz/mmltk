@@ -25,10 +25,16 @@
 #include "src/frameworks/gpu/memory/detail/dma_receipt_watch.h"
 #include "src/frameworks/gpu/memory/device_dma_buffer.h"
 #include "src/frameworks/gpu/memory/dma_capability.h"
+#include <sys/wait.h>
+#include <nlohmann/json.hpp>
+#include "src/common/io/file_digest.h"
+#include "src/frameworks/process/subprocess_utils.h"
+extern "C" cudaError_t ncclMmltkWriteRectangle(const std::uint8_t*,std::uint8_t*,unsigned,unsigned,unsigned,cudaStream_t);
+extern "C" cudaError_t ncclMmltkWriteTail(std::uint64_t*,std::uint64_t,cudaStream_t);
 namespace mmltk::frameworks::gpu {
 namespace {
 using common::io::ScopedFd;
-constexpr std::uint32_t kRanges = 16;
+constexpr std::uint32_t kRanges = kDmaRangesPerSlot;
 constexpr std::uint32_t kWriting = 1U << 31;
 constexpr std::uint32_t kPublished = 1U << 30;
 constexpr std::uint32_t kReaders = kPublished - 1;
@@ -690,6 +696,161 @@ void DeviceDmaPool::PrepareGdr() {
   throw;
  }
 }
+namespace {
+// A failed validator can call _Exit on unsafe scratch. No application
+// mappings are exposed until the isolated process exits successfully.
+void qualify_peer_publication(int source,int destination) {
+ namespace process=frameworks::process;
+ constexpr auto path="/opt/nvidia/libexec/mmltk-nccl-check";
+ ScopedFd executable(::open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW));
+ if (executable.get()<0) throw std::runtime_error("missing CUDA publication validator");
+ const auto snapshot=common::io::FileSnapshot::Read(executable.get(),path);
+ std::string manifest;
+ static_cast<void>(common::io::FileSnapshot::ReadContents("/usr/share/mmltk/nvidia-payload.json",manifest,64U<<20));
+ const auto selected=nlohmann::json::parse(manifest).at("nccl");
+ if (selected.at("probe")!=path || selected.at("probe_sha256")!=common::io::sha256_hex(common::io::sha256_file(path)))
+  throw std::runtime_error("substituted CUDA publication validator");
+ snapshot.RequireUnchanged(executable.get(),path);
+ process::ArgvBuffer args({path,std::to_string(source),std::to_string(destination),"0"});
+ const auto result=process::run_captured_child_process("CUDA publication CHECK","publication validator",[&](int output,int errors) {
+  process::prepare_captured_output_child(output,errors);
+  ::fexecve(executable.get(),args.data(),environ);
+  process::fail_child_setup(errors,process::ChildSetupStage::Exec);
+ },{},std::chrono::seconds(90),-1,false);
+ if (result.setup_failure) throw std::runtime_error(process::format_child_setup_failure(*result.setup_failure,"CUDA publication CHECK"));
+ if (!WIFEXITED(result.status) || WEXITSTATUS(result.status)!=0) {
+  const auto reason=WIFSIGNALED(result.status)?"signal "+std::to_string(WTERMSIG(result.status)):"exit "+std::to_string(WEXITSTATUS(result.status));
+  throw std::runtime_error("CUDA publication CHECK "+reason+" "+result.output);
+ }
+ snapshot.RequireUnchanged(executable.get(),path);
+}
+}  // namespace
+struct DeviceDmaPool::PeerWriter::Mapping final {
+ std::shared_ptr<State> sender,receiver;
+ DeviceDmaBuffer foreign;
+ CUdeviceptr local_tail{},remote_tail{},payload{};
+ std::uint32_t bytes{};
+ std::uint64_t turn{};
+ CUstream issuing{},receiving{};
+ CUevent completion{};
+ bool closed{};
+};
+DeviceDmaPool::PeerWriter::PeerWriter(DeviceDmaPool& source,DeviceDmaPool& destination)
+ :mapping_(std::make_unique<Mapping>()) {
+ auto& map=*mapping_;
+ const auto from=source.Recheck(),to=destination.Recheck();
+ if (from.state!=DmaState::CheckPending || to.state!=DmaState::CheckPending ||
+     from.identity.gpu_uuid==to.identity.gpu_uuid || from.identity.boot!=to.identity.boot ||
+     from.identity.package!=to.identity.package || from.identity.runtime!=to.identity.runtime || !destination.current_context())
+  throw std::runtime_error("peer publication requires two verified local exporters");
+ map.sender=source.state_;
+ map.receiver=destination.state_;
+ qualify_peer_publication(source.context().device(),destination.context().device());
+ if (source.Recheck()!=from || destination.Recheck()!=to || !map.sender->Current() || !map.receiver->Current())
+  throw std::runtime_error("peer qualification changed during CHECK");
+ try {
+  map.foreign.Open(source.context().device(),from,&destination.backing(),duplicate(destination.ShareDescriptor()),&source.context(),true);
+  if (map.foreign.backing()!=destination.backing() || !current()) throw std::runtime_error("peer publication backing changed during import");
+ } catch (...) {
+  if (!map.foreign.Close()) Quarantine();
+  throw;
+ }
+}
+bool DeviceDmaPool::PeerWriter::current() const noexcept {
+ return !mapping_->closed && mapping_->sender->Current() && mapping_->receiver->Current() && mapping_->foreign.available();
+}
+CUdeviceptr DeviceDmaPool::PeerWriter::Begin(const Lease& lease,CUdeviceptr local,std::uint32_t bytes,CUstream destination) {
+ auto& map=*mapping_;
+ const auto& grant=lease.grant_;
+ const auto& ticket=grant.ticket;
+ CUcontext context{};
+ if (!current() || map.turn || !destination || !lease.submitted_ || lease.state_!=map.receiver || lease.kind_==Lease::Kind::Read ||
+     cuCtxGetCurrent(&context)!=CUDA_SUCCESS || context!=map.receiver->event_context || ticket.epoch!=map.foreign.backing().epoch ||
+     ticket.slot>=kDmaSlots || ticket.range>=kRanges || !ticket.generation)
+  throw std::runtime_error("peer publication requires a live exclusive receiver grant");
+ const auto base=map.receiver->buffer.Address(ticket.slot,grant.offset,grant.request.padded_bytes,grant.request.placement_alignment());
+ if (!base || local<base || local-base>=grant.request.padded_bytes || !grant.contains(static_cast<std::uint32_t>(local-base),bytes))
+  throw std::runtime_error("peer publication outside receiver grant");
+ const auto payload=map.foreign.Address(ticket.slot,grant.offset+static_cast<std::uint32_t>(local-base),bytes,1);
+ const auto index=ticket.slot*kRanges+ticket.range;
+ map.local_tail=map.receiver->buffer.PublicationWord(index);
+ map.remote_tail=map.foreign.PublicationWord(index);
+ if (!payload || !map.local_tail || !map.remote_tail) throw std::runtime_error("missing bounded peer control storage");
+ // The destination stream precedes the foreign writer. A failed or stale
+ // generation can never satisfy this turn, even on a retried private edit.
+ ensure_cuda_driver_ok(cuMemsetD32Async(map.local_tail,0,2,destination),"initialize peer acknowledgment");
+ map.receiving=destination;
+ map.payload=payload;
+ map.bytes=bytes;
+ map.turn=ticket.generation;
+ return payload;
+}
+void DeviceDmaPool::PeerWriter::WriteRows(const Lease& source,std::uint32_t offset,std::uint32_t pitch,std::uint32_t row_bytes,
+                                          std::uint32_t rows,CUstream stream) {
+ const auto& map=*mapping_;
+ const auto& grant=source.grant_;
+ const std::uint64_t extent=rows ? std::uint64_t{rows-1}*pitch+row_bytes : 0;
+ CUcontext context{};
+ if (!current() || !map.turn || map.issuing || !stream || !source.submitted_ || source.kind_!=Lease::Kind::Read || source.state_!=map.sender ||
+     !rows || !row_bytes || pitch<row_bytes || offset>=map.bytes || extent>map.bytes-offset || extent+offset>grant.initialized_bytes ||
+     cuCtxGetCurrent(&context)!=CUDA_SUCCESS || context!=map.sender->event_context)
+  throw std::runtime_error("peer rectangle exceeds the scoped initialized source or destination");
+ const auto start=grant.request.view.offset;
+ if (!grant.contains(start,static_cast<std::uint32_t>(extent+offset))) throw std::runtime_error("peer rectangle exceeds physical coverage");
+ const auto input=map.sender->buffer.Address(grant.ticket.slot,grant.offset+start+offset,static_cast<std::uint32_t>(extent),1);
+ ensure_cuda_ok(ncclMmltkWriteRectangle(reinterpret_cast<const std::uint8_t*>(input),
+  reinterpret_cast<std::uint8_t*>(map.payload+offset),pitch,row_bytes,rows,stream),"write producer-known peer rectangle");
+}
+void DeviceDmaPool::PeerWriter::Publish(CUstream source) {
+ auto& map=*mapping_;
+ CUcontext context{};
+ if (!current() || !map.turn || !source || map.issuing || cuCtxGetCurrent(&context)!=CUDA_SUCCESS || context!=map.sender->event_context)
+  throw std::runtime_error("peer publication on unadmitted stream");
+ ensure_cuda_ok(ncclMmltkWriteTail(reinterpret_cast<std::uint64_t*>(map.remote_tail),map.turn,source),"publish peer generation");
+ const auto event=map.foreign.PublicationEvent();
+ ensure_cuda_driver_ok(cuEventRecord(event,source),"record peer payload and epoch");
+ map.issuing=source;
+}
+void DeviceDmaPool::PeerWriter::Observe(CUstream destination,CUevent completion) {
+ auto& map=*mapping_;
+ CUcontext context{};
+ if (!current() || !map.turn || !map.issuing || map.completion || !completion || map.receiving!=destination ||
+     cuCtxGetCurrent(&context)!=CUDA_SUCCESS || context!=map.receiver->event_context)
+  throw std::runtime_error("invalid peer observation stream or generation");
+ auto* observed=map.foreign.PublicationObservation();
+ ensure_cuda_driver_ok(cuStreamWaitEvent(destination,map.foreign.PublicationEvent(),0),"join peer payload and epoch");
+ ensure_cuda_driver_ok(cuMemcpyDtoHAsync(observed,map.local_tail,sizeof(*observed),destination),"observe local peer generation");
+ ensure_cuda_driver_ok(cuEventRecord(completion,destination),"record peer observation");
+ map.completion=completion;
+}
+void DeviceDmaPool::PeerWriter::Acknowledge() {
+ auto& map=*mapping_;
+ CUcontext context{};
+ if (!current() || !map.turn || !map.completion || cuCtxGetCurrent(&context)!=CUDA_SUCCESS || context!=map.receiver->event_context)
+  throw std::runtime_error("peer receiver lost publication authority");
+ ensure_cuda_driver_ok(cuEventQuery(map.completion),"peer observation must settle before acknowledgment");
+ if (*map.foreign.PublicationObservation()!=map.turn || !current()) throw std::runtime_error("stale or withdrawn peer publication");
+ DiscardSettled();
+}
+void DeviceDmaPool::PeerWriter::DiscardSettled() noexcept {
+ mapping_->turn=0;
+ mapping_->issuing=nullptr;
+ mapping_->receiving=nullptr;
+ mapping_->completion=nullptr;
+}
+void DeviceDmaPool::PeerWriter::Quarantine() noexcept {
+ auto& map=*mapping_;
+ map.sender->Fail(cudaErrorUnknown);
+ map.receiver->Fail(cudaErrorUnknown);
+ map.foreign.Quarantine(cudaErrorUnknown);
+}
+bool DeviceDmaPool::PeerWriter::Close() noexcept {
+ auto& map=*mapping_;
+ if (map.turn || !map.foreign.Close()) {Quarantine();return false;}
+ map.closed=true;
+ return true;
+}
+DeviceDmaPool::PeerWriter::~PeerWriter() noexcept {static_cast<void>(Close());}
 std::unique_ptr<DeviceDmaPool> DeviceDmaPool::ImportContext(const DeviceContext& context,SliceObservation observer) const {
  if (!available()) throw std::runtime_error("DMA context import after revocation");
  auto result = std::unique_ptr<DeviceDmaPool>(new DeviceDmaPool(context.device(), state_->facts, &backing(), duplicate(ShareDescriptor()), duplicate(ControlDescriptor()), &context, state_));

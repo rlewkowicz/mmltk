@@ -86,6 +86,25 @@ TEST_CASE("training child carries the complete canonical request including topol
  value.distributed_store_path = "/tmp/distributed-store";
  CHECK(child_request(value) == value);
 }
+TEST_CASE("training child and Resume retain the complete repeated worker plan","[gui][train_command][dma_distributed]") {
+ auto value=request();
+ value.device_ids={3,1};
+ value.worker_devices={3,3,1,1};
+ value.batch_size=8;
+ value.workers=6;
+ value.worker_plan={{0,4,3,2,0,0,"GPU-A","1"},{1,4,3,2,0,1,"GPU-A","2"},{2,4,1,1,1,0,"GPU-B","3"},{3,4,1,1,1,1,"GPU-B","4"}};
+ value.transport=r::TrainingTransport::VulkanTransfer;
+ CHECK(child_request(value)==value);
+ auto prior=nlohmann::json::parse(r::encode_train_request_json(value));
+ prior.erase("worker_devices");
+ prior.erase("worker_plan");
+ prior.erase("transport");
+ const auto migrated=r::decode_train_request_json(prior.dump());
+ CHECK(migrated.worker_plan.empty());
+ CHECK(migrated.worker_devices.empty());
+ CHECK(migrated.transport==r::TrainingTransport::Ordinary);
+ CHECK(migrated.device_ids==value.device_ids);
+}
 TEST_CASE("every optimizer recipe retains complete JSON command and checkpoint configuration values", "[gui][train_command]") {
  namespace reflection = mmltk::frameworks::reflection;
  namespace serialization = mmltk::frameworks::serialization;

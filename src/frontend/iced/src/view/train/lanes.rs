@@ -138,6 +138,7 @@ pub fn execution<'a>(
     request: &'a TrainRequest,
     settings: &SettingsModel,
     enabled: bool,
+    admitted: Option<&[TrainingWorker]>,
 ) -> Element<'a, Message> {
     let configuration = &request.laneconfiguration;
     let enabled = enabled && !settings.training_membership_pending();
@@ -155,7 +156,17 @@ pub fn execution<'a>(
             enabled.then_some(Message::Mode(*mode)),
         ));
     }
-    modes.into()
+    let mut execution = column![modes].spacing(4);
+    for worker in admitted.unwrap_or_default() {
+        execution = execution.push(
+            text(format!(
+                "Rank {} of {} · GPU {} · local rank {} · NUMA {} · CPUs {} · loader workers {}\n{}",
+                worker.rank, worker.worldsize, worker.deviceid, worker.localrank,
+                worker.numanode, worker.cpuaffinity, worker.workerbudget, worker.gpuuuid
+            )).size(12)
+        );
+    }
+    execution.into()
 }
 
 pub fn recipe_scope<'a>(

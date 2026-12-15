@@ -1122,6 +1122,12 @@ TEST_CASE("CLI GPU selection preserves training request exclusivity", "[core][cl
   CHECK(result.stderr_text.find(std::string_view(option) == "--device-ids" ? "accepts only one of" : "mutually exclusive") != std::string::npos);
  }
 }
+TEST_CASE("CLI training distinguishes physical selection and paired worker order","[core][cli][dma_distributed]") {
+ const auto result=run_subprocess_capture_output({mmltk_cli_path(),"rfdetr","train","--device-ids=0,1","--worker-devices=0,1,0,1","--transport=CudaStore"});
+ INFO(result.output_text);
+ CHECK(result.exit_code!=0);
+ CHECK(result.stderr_text.contains("worker devices"));
+}
 TEST_CASE("CLI rejects invalid resize modes through ordinary option parsing", "[core][cli][rfdetr][data]") {
  for (auto command : std::vector<std::vector<std::string>>{{"compile"}, {"rfdetr", "compile"}, {"rfdetr", "validate"}}) {
   command.insert(command.begin(), mmltk_cli_path());

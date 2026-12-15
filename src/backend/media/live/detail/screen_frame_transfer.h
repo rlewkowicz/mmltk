@@ -6,6 +6,7 @@
 #include <cuda_runtime_api.h>
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_authority.h"
 #include "src/frameworks/gpu/image/image_geometry.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -36,6 +37,12 @@ struct ScreenCopyTarget final {
  unsigned width{}, height{};
  std::uint8_t* direct{};
  frameworks::gpu::SourceChannels order=frameworks::gpu::SourceChannels::Bgr;
+ const frameworks::gpu::DeviceDmaPool::Lease* writer{};
+};
+enum class ScreenDisposition : std::uint8_t { Untouched, Settled, Pending, Uncertain };
+struct ScreenSubmission final {
+ capture::Status status;
+ ScreenDisposition disposition=ScreenDisposition::Untouched;
 };
 // One transfer owner per screen source, called in the Live command/device scope.
 // DMA import uses a private CUDA context; persistent events order its direct GPU
@@ -51,6 +58,7 @@ public:
  const std::vector<capture::ScreenDmaFormat>& dma_formats() const;
  [[nodiscard]] frameworks::gpu::DeviceDmaPool* direct_pool() const noexcept;
  [[nodiscard]] std::uint64_t producer_epoch() const noexcept;
+ [[nodiscard]] bool publication_current() const noexcept;
  // The slot retains its private execution context through escaped readers.
  [[nodiscard]] std::shared_ptr<const ScreenCopyTarget::Allocation> allocate(imaging::VisualExtent, std::size_t pitch);
  // Settle the issuing submission and reserve output storage for the negotiated transport.
@@ -58,8 +66,8 @@ public:
  // On kUnsupported the settled lease has already requested renegotiation.
  // Cancellation before submission or during input import returns kPermissionCancelled
  // only after releasing the read safely. Physical retirement failures stay terminal.
- // Operational and settlement failures are terminal.
- capture::Status submit(capture::ScreenFrameLease, imaging::VisualRegion, ScreenCopyTarget, std::stop_token stop = {});
+ // Only Uncertain requires retaining the grant in terminal custody.
+ [[nodiscard]] ScreenSubmission submit(capture::ScreenFrameLease, imaging::VisualRegion, ScreenCopyTarget, std::stop_token stop = {});
  capture::Status settle(ScreenTransferTiming* timing = nullptr);
  // Final physical release in the same Live CUDA scope. Repeated close returns
  // the original retirement result, including any installed terminal custody.

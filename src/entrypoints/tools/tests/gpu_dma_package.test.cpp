@@ -1,4 +1,8 @@
 #include "src/common/io/file_digest.h"
+#include "src/frameworks/process/subprocess_utils.h"
+#include <csignal>
+#include <chrono>
+#include <unistd.h>
 #include "src/test_support/subprocess_test_utils.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
@@ -386,6 +390,36 @@ TEST_CASE("the live DMA trial, recovery and receipts match the exact installed b
 TEST_CASE("the donor loader resolves its recorded Torch, CUDA, NCCL and TensorRT objects", "[dma_package]") {
  const auto payload = read("/usr/share/mmltk/nvidia-payload.json");
  const auto& artifacts = payload.at("artifacts");
+ const auto& selected=payload.at("nccl");
+ const auto lock=read(checkout()/"platform/gpu-dma/sources.lock.json");
+ CHECK(selected.at("sources")==lock.at("distributed_sha256"));
+ CHECK(selected.at("patch")==digest(checkout()/"platform/gpu-dma/patches/nccl-distributed.patch"));
+ CHECK(selected.at("donor").at("sha256")==lock.at("donor_sha256").at("/usr/lib/x86_64-linux-gnu/libnccl.so.2.32.6"));
+ CHECK(selected.at("sha256")!=selected.at("donor").at("sha256"));
+ const auto probe=selected.at("probe").get<std::string>();
+ REQUIRE(probe=="/opt/nvidia/libexec/mmltk-nccl-check");
+ REQUIRE(artifacts.at(probe)==digest(probe));
+ REQUIRE(selected.at("probe_sha256")==artifacts.at(probe));
+ for (const auto* source:{"-1","0","1x","2147483648"}) {
+  const auto result=mmltk::testsupport::run_subprocess_capture_output({probe,source,"0","0"});
+  CHECK(result.exit_code==2);
+  CHECK(result.output_text.contains("invalid publication coordinates"));
+ }
+ const auto refused=mmltk::testsupport::run_subprocess_capture_output({probe,"10000","10001","0"});
+ CHECK(refused.exit_code!=0);
+ CHECK(refused.output_text.contains("publication CHECK"));
+ namespace process=mmltk::frameworks::process;
+ try {
+  (void)process::run_captured_child_process("CUDA publication CHECK","validator",[&](int output,int errors) {
+   process::prepare_captured_output_child(output,errors);
+   (void)::kill(::getpid(),SIGSTOP);
+   ::execl(probe.c_str(),probe.c_str(),"0","1","0",nullptr);
+   process::fail_child_setup(errors,process::ChildSetupStage::Exec);
+  },{},std::chrono::milliseconds(200));
+  FAIL("a stopped publication child lacked a deadline");
+ } catch(const process::CapturedChildAborted& failure) {
+  CHECK(failure.reason()==process::CapturedChildAbortReason::TimedOut);
+ }
  for (const auto* library : {"libtorch.so", "libtorch_cpu.so", "libtorch_cuda.so", "libcudart.so.13", "libnvinfer.so.11", "libnccl.so.2"}) {
   INFO(library);
   const auto close = [](void* handle) { ::dlclose(handle); };
@@ -395,6 +429,11 @@ TEST_CASE("the donor loader resolves its recorded Torch, CUDA, NCCL and TensorRT
   REQUIRE(::dlinfo(handle.get(), RTLD_DI_LINKMAP, &mapping) == 0);
   const auto file = fs::canonical(mapping->l_name);
   REQUIRE(artifacts.at(file.string()) == digest(file));
+  if (std::string_view(library)=="libnccl.so.2") {
+   REQUIRE(selected.at("path")==file.string());
+   CHECK(selected.at("sha256")==digest(file));
+   for (const auto* symbol : {"ncclMmltkPublicationCheck","ncclMmltkPublicationObserve","ncclMmltkWriteTail","ncclMmltkWriteRectangle"}) CHECK(::dlsym(handle.get(),symbol)!=nullptr);
+  }
  }
 }
 }  // namespace

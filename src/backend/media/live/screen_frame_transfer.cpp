@@ -1,6 +1,7 @@
 #include "detail/screen_frame_transfer.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/memory/dma_backing.h"
 #include "src/backend/imaging/raster/image_operations.h"
 #include <cstdlib>
@@ -276,6 +277,10 @@ private:
 struct ScreenFrameTransfer::Impl {
  int device;
  gpu::DeviceDmaPool* direct{};
+ std::shared_ptr<LiveCudaReleaseStatus> release_status;
+ std::shared_ptr<Impl> foreign;
+ std::unique_ptr<gpu::DeviceDmaPool::PeerWriter> publisher;
+ bool foreign_active{};
  std::optional<gpu::DeviceDmaPool::CaptureReservation> reservation;
  std::uint64_t epoch{};
  std::string pci;
@@ -319,6 +324,8 @@ struct ScreenFrameTransfer::Impl {
   if ((!event && cudaEventCreate(&event) != cudaSuccess) || cudaEventRecord(event, stream) != cudaSuccess) timing_recorded = false;
  }
  ScreenCopyTarget target{};
+ // For a peer, pending spans Begin through physical source return. A
+ // generation acknowledgment clears the writer turn before this can clear.
  bool pending{}, recorded{}, mapped{}, drew{};
  bool release_failed{};
  capture::ScreenFrameLease held;
@@ -337,14 +344,25 @@ struct ScreenFrameTransfer::Impl {
   cuGetErrorString(value, &message);
   return {StatusCode::kCudaError, std::string(action) + ": " + (message ? message : "unknown CUDA driver error") + " (CUDA status " + std::to_string(static_cast<int>(value)) + ")"};
  }
- explicit Impl(int selected, std::shared_ptr<LiveCudaReleaseStatus> release,capture::DesktopTransport route,std::uint32_t windows,std::uint32_t independent) : device(selected), copy_context(std::make_shared<ScreenCopyContext>(std::move(release))) {
+ explicit Impl(int selected,std::shared_ptr<LiveCudaReleaseStatus> release,capture::DesktopTransport route,std::uint32_t windows,
+               std::uint32_t independent,gpu::DeviceDmaPool* origin=nullptr)
+  : device(origin?origin->context().device():selected),release_status(release),copy_context(std::make_shared<ScreenCopyContext>(std::move(release))) {
   int active{};
   if (cudaGetDevice(&active) != cudaSuccess || active != selected) throw std::runtime_error("screen transfer requires the active Live CUDA device");
   if (route==capture::DesktopTransport::DesktopVramDma) {
-   direct=gpu::DeviceDmaSession::Application().Find(device);
+   direct=gpu::DeviceDmaSession::Application().Find(selected);
    if (!direct || !direct->current_context() || direct->Recheck().state!=gpu::DmaState::CheckPending ||
        direct->backing().kind!=gpu::SourceBacking::ExporterDmaBuf) throw std::runtime_error("strict desktop DMA needs an enrolled local exporter");
-   pci=direct->capability().identity.pci;
+   pci=(origin?origin:direct)->capability().identity.pci;
+   if (origin) {
+    publisher=std::make_unique<gpu::DeviceDmaPool::PeerWriter>(*origin,*direct);
+    gpu::CudaContextScope current({nullptr,nullptr});
+    current.Run([&] {
+     origin->context().Bind();
+     copy_context->initialize(device,true);
+    });
+    return;
+   }
    reservation.emplace(direct->ReserveCapture(windows,independent,1));
   }
   copy_context->initialize(device,direct!=nullptr);
@@ -372,13 +390,20 @@ struct ScreenFrameTransfer::Impl {
   }
  }
  Status initialize_copy_context() {
-  return with_copy_context([&]() -> Status {
+  // Completion belongs to the receiving device, even for foreign draws.
+  const auto initialize_receiver=[&]() -> Status {
    auto result = checked(cudaEventCreateWithFlags(&done, cudaEventDisableTiming), "create screen completion event");
    if (!result.ok()) return result;
    result = checked(cudaEventCreateWithFlags(&destination_available, cudaEventDisableTiming), "create screen destination ordering event");
    if (!result.ok()) return result;
-   result = checked(frameworks::gpu::cuda_stream_create_with_highest_priority(&copy_stream, cudaStreamNonBlocking), "create screen copy stream");
+   return result;
+  };
+  const auto receiver=publisher?initialize_receiver():with_copy_context(initialize_receiver);
+  if (!receiver.ok()) return receiver;
+  return with_copy_context([&]() -> Status {
+   auto result = checked(frameworks::gpu::cuda_stream_create_with_highest_priority(&copy_stream, cudaStreamNonBlocking), "create screen copy stream");
    if (!result.ok()) return result;
+   if (publisher) return {};
    return checked(cudaEventCreateWithFlags(&copy_done, cudaEventDisableTiming), "create screen copy event");
   });
  }
@@ -636,6 +661,55 @@ struct ScreenFrameTransfer::Impl {
   }
   return uploaded;
  }
+ bool recognized(const capture::ScreenFrameLease& lease) const {
+  const auto identity=lease.storage_identity();
+  const auto& frame=lease.frame();
+  const auto attributes=screen_egl::dma_attributes(frame);
+  return std::ranges::any_of(inputs,[&](const auto& input) {
+   return input.ready && input.epoch==frame.format_epoch && !input.storage.expired() &&
+    !input.storage.owner_before(identity) && !identity.owner_before(input.storage) && input.attributes==attributes;
+  });
+ }
+ Status select_producer(const capture::ScreenFrameLease& lease) {
+  const auto& frame=lease.frame();
+  foreign_active=false;
+  if (frame.neutral) return {};
+  if (!frame.plane_count || frame.plane_count>frame.planes.size()) return {StatusCode::kInternalError,"invalid desktop plane count"};
+  if (recognized(lease)) return {};
+  if (foreign && foreign->recognized(lease)) {
+   if (!foreign->publisher->current()) return {StatusCode::kInternalError,"desktop peer proof withdrawn"};
+   foreign_active=true;
+   return {};
+  }
+  // A PRIME failure on the receiver is insufficient evidence of a foreign
+  // producer. Require one unique native NVIDIA owner for every plane.
+  auto& session=gpu::DeviceDmaSession::Application();
+  gpu::DeviceDmaPool* origin=nullptr;
+  const auto facts=session.devices();
+  for (std::size_t i=0;i<facts.size();++i) {
+   auto* candidate=session.Find(static_cast<int>(i));
+   if (!candidate || facts[i].state!=gpu::DmaState::CheckPending) continue;
+   try {
+    for(unsigned plane=0;plane<frame.plane_count;++plane)
+     gpu::require_local_dma_buffer(facts[i].identity.pci,frame.planes[plane].fd);
+   } catch (const std::exception&) {continue;}
+   if (origin) return {StatusCode::kInternalError,"ambiguous desktop DMA producer"};
+   origin=candidate;
+  }
+  if (!origin) return {StatusCode::kInternalError,"unknown or mixed desktop DMA plane ownership"};
+  if (origin==direct) return {};
+  if (!foreign) {
+   foreign=std::make_shared<Impl>(device,release_status,capture::DesktopTransport::DesktopVramDma,0,0,origin);
+   auto status=foreign->initialize_copy_context();
+   if (status.ok()) status=foreign->probe();
+   if (!status.ok()) return status;
+  }
+  if (foreign->device!=origin->context().device() || !foreign->publisher->current() ||
+      std::ranges::find(foreign->formats,frame.format)==foreign->formats.end())
+   return {StatusCode::kInternalError,"unqualified desktop peer or incompatible exporter format"};
+  foreign_active=true;
+  return {};
+ }
  Status bind_input(const ScreenFrame& frame, std::stop_token stop) {
   if (stop.stop_requested()) return cancelled_transfer();
   const auto attributes = screen_egl::dma_attributes(frame);
@@ -669,7 +743,7 @@ struct ScreenFrameTransfer::Impl {
    try {
     for (unsigned i=0;i<frame.plane_count;++i) gpu::require_local_dma_buffer(pci,frame.planes[i].fd);
    } catch (const std::exception& error) {
-    return {StatusCode::kInternalError,std::string("desktop DMA foreign allocation or unproved local ownership, cross-card publication unavailable: ")+error.what()};
+    return {StatusCode::kInternalError,std::string("desktop DMA owner changed before texture import: ")+error.what()};
    }
   }
   auto& input = inputs.emplace_back(identity, frame.format_epoch, attributes);
@@ -740,6 +814,10 @@ struct ScreenFrameTransfer::Impl {
   if (!status.ok()) return status;
   if (auto* window=performance::LiveMeasurement::active()) window->copies[performance::CopyMetric::desktop_conversion].add(target.width*3UL,target.height);
   stamp(2,copy_stream);
+  if (publisher) {
+   try {publisher->Publish(copy_stream);return {};}
+   catch (const std::exception& error) {return {StatusCode::kCudaError,error.what()};}
+  }
   return checked(cudaEventRecord(copy_done,copy_stream),"record desktop source write");
  }
  Status draw(const ScreenFrame& frame, imaging::VisualRegion crop, const Sampling& map, std::stop_token stop) {
@@ -819,6 +897,12 @@ struct ScreenFrameTransfer::Impl {
   // issuing stream before releasing either the producer or destination lease.
   if (copy_pending && !recorded) status = with_copy_context([&] { return checked(cudaStreamSynchronize(copy_stream), "settle rejected screen copy"); });
   if (pending && status.ok()) status = checked(recorded ? cudaEventSynchronize(done) : cudaStreamSynchronize(target.allocation->stream), "settle screen transfer");
+  if (publisher && pending && status.ok()) {
+   if (recorded) {
+    try {publisher->Acknowledge();}
+    catch(const std::exception& error) {return {StatusCode::kCudaError,error.what()};}
+   } else publisher->DiscardSettled();
+  }
   if (direct && mapped) {
    if (!status.ok()) return status;
    status=with_context([&]() -> Status {
@@ -872,7 +956,11 @@ struct ScreenFrameTransfer::Impl {
    if (!completed.reject_dma(*rejected)) *rejected = {StatusCode::kNotRunning, "screen source closed during input rejection: " + rejected->message};
   } else if (recorded)
    completed.confirm_transfer();
-  if (timing && observation && recorded) {
+  // Timing reads cannot extend a completed physical handoff.
+  pending=false;
+  copy_pending=false;
+  const bool observed=std::exchange(recorded,false);
+  if (timing && observation && observed) {
    if (timing_recorded) {
     status = with_copy_context([&]() -> Status {
      for (unsigned i = 0; i < timing->cuda_ms.size(); ++i) {
@@ -887,9 +975,6 @@ struct ScreenFrameTransfer::Impl {
   }
   timing.reset();
   timing_recorded = false;
-  pending = false;
-  copy_pending = false;
-  recorded = false;
   return {};
  }
  Status close() {
@@ -910,6 +995,12 @@ struct ScreenFrameTransfer::Impl {
     return {};
    });
    if (!status.ok()) return status;
+  }
+  if (publisher) {
+   if (!publisher->Close()) return {StatusCode::kCudaError,"failed to retire peer desktop import"};
+   // Input registration and the foreign mapping have both retired. A
+   // subsequent event or context error cannot invalidate that release.
+   publisher.reset();
   }
   if (direct && epoch && !direct->WithdrawProducer(std::exchange(epoch,0))) return {StatusCode::kInternalError,"desktop producer epoch changed"};
   // This private, unshared context owns every GL object, including objects
@@ -941,7 +1032,7 @@ struct ScreenFrameTransfer::Impl {
      if (!released.ok()) return released;
      event = nullptr;
     }
-    if (copy_done) {
+    if (copy_done && !publisher) {
      const auto released = checked(cudaEventDestroy(copy_done), "release screen copy event");
      if (!released.ok()) return released;
      copy_done = nullptr;
@@ -960,6 +1051,17 @@ struct ScreenFrameTransfer::Impl {
    if (!status.ok()) return status;
    destination_available = nullptr;
   }
+  return {};
+ }
+ Status retire_foreign() {
+  if (!foreign) return {};
+  auto status=foreign->close();
+  if (!status.ok()) {
+   foreign->release_failed=true;
+   return status;
+  }
+  foreign_active=false;
+  foreign.reset();
   return {};
  }
 };
@@ -984,8 +1086,21 @@ ScreenFrameTransfer::ScreenFrameTransfer(int device, frameworks::gpu::TerminalCu
 }
 void ScreenFrameTransfer::quarantine(Status failure) {
  failure_ = std::move(failure);
+ auto cause=impl_->last_error;
+ auto& peer=impl_->foreign;
+ if (peer && (peer->pending || peer->release_failed)) {
+  if (cause==cudaSuccess) cause=peer->last_error;
+ } else if (peer && !impl_->release_failed) {
+  // A receiver-only fault can leave a settled issuer cached. Release it
+  // while command authority is intact, preserving the original failure.
+  static_cast<void>(impl_->retire_foreign());
+ }
+ if (peer) {
+  if (peer->publisher && (peer->pending || peer->release_failed)) peer->publisher->Quarantine();
+  if (peer->held) peer->unsafe_source=std::move(peer->held).quarantine(failure_);
+ }
  if (impl_->held) impl_->unsafe_source = std::move(impl_->held).quarantine(failure_);
- auto cause = impl_->last_error == cudaSuccess ? cudaErrorUnknown : impl_->last_error;
+ if (cause==cudaSuccess) cause=cudaErrorUnknown;
  std::move(retirement_).Install(frameworks::gpu::TerminalCudaCustody::Share(std::move(impl_)), cause);
 }
 ScreenFrameTransfer::~ScreenFrameTransfer() {
@@ -994,8 +1109,13 @@ ScreenFrameTransfer::~ScreenFrameTransfer() {
 capture::Status ScreenFrameTransfer::lose_authority(cudaError_t failure) {
  if (impl_) {
   impl_->last_error = failure;
+  // No driver entry, even to close a dormant import. Retain that mapping
+  // with this owner without revoking a sender with no outstanding read.
+  impl_->release_failed=true;
   // CPU sampling and neutral fills have no outstanding source read.
   if (!impl_->drew) impl_->held = {};
+  if (impl_->foreign && !impl_->foreign->drew) impl_->foreign->held={};
+  if (impl_->foreign) impl_->foreign->last_error=failure;
   quarantine({StatusCode::kCudaError, "cannot enter screen transfer retirement scope: " + std::to_string(static_cast<int>(failure))});
  }
  return failure_;
@@ -1003,7 +1123,8 @@ capture::Status ScreenFrameTransfer::lose_authority(cudaError_t failure) {
 capture::Status ScreenFrameTransfer::close() {
  if (!impl_) return failure_;
  impl_->last_error = cudaSuccess;
- auto status = impl_->close();
+ auto status=impl_->retire_foreign();
+ if (status.ok()) status=impl_->close();
  if (!status.ok())
   quarantine(status);
  else {
@@ -1013,6 +1134,9 @@ capture::Status ScreenFrameTransfer::close() {
  return status;
 }
 gpu::DeviceDmaPool* ScreenFrameTransfer::direct_pool() const noexcept {return impl_?impl_->direct:nullptr;}
+bool ScreenFrameTransfer::publication_current() const noexcept {
+ return impl_ && impl_->direct && impl_->direct->available() && (!impl_->foreign_active || impl_->foreign->publisher->current());
+}
 std::uint64_t ScreenFrameTransfer::producer_epoch() const noexcept {return impl_?impl_->epoch:0;}
 const std::vector<capture::ScreenDmaFormat>& ScreenFrameTransfer::dma_formats() const {
  static const std::vector<capture::ScreenDmaFormat> empty;
@@ -1035,7 +1159,7 @@ std::shared_ptr<const ScreenCopyTarget::Allocation> ScreenFrameTransfer::allocat
 }
 capture::Status ScreenFrameTransfer::settle(ScreenTransferTiming* timing) {
  if (!impl_) return failure_;
- auto status = impl_->settle(nullptr, timing);
+ auto status = (impl_->foreign_active?impl_->foreign:impl_)->settle(nullptr, timing);
  if (!status.ok()) quarantine(status);
  return status;
 }
@@ -1062,55 +1186,79 @@ capture::Status ScreenFrameTransfer::reserve(capture::ScreenStorage storage, ima
  if (impl_->release_failed) quarantine(status);
  return status;
 }
-capture::Status ScreenFrameTransfer::submit(capture::ScreenFrameLease lease, imaging::VisualRegion crop, ScreenCopyTarget dst, std::stop_token stop) {
- if (auto status = settle(); !status.ok()) return status;
- if (!impl_) return {StatusCode::kNotRunning, "screen transfer is closed"};
- if (stop.stop_requested()) return cancelled_transfer();
+ScreenSubmission ScreenFrameTransfer::submit(capture::ScreenFrameLease lease, imaging::VisualRegion crop, ScreenCopyTarget dst, std::stop_token stop) {
+ if (auto status = settle(); !status.ok()) return {status};
+ if (!impl_) return {{StatusCode::kNotRunning, "screen transfer is closed"}};
+ if (stop.stop_requested()) return {cancelled_transfer()};
  if ((dst.order!=gpu::SourceChannels::Bgr && dst.order!=gpu::SourceChannels::Rgb) || !lease || !dst.allocation || (bool(dst.direct)!=(impl_->direct!=nullptr)) || !(impl_->direct ? dst.direct : dst.allocation->bgr) || !dst.allocation->stream || !dst.width || !dst.height || dst.width > 32768 || dst.height > 32768 || dst.width > dst.allocation->width ||
      dst.height > dst.allocation->height || dst.allocation->pitch < static_cast<std::size_t>(dst.width) * 3 || dst.allocation->pitch > std::numeric_limits<std::size_t>::max() / dst.height)
-  return {StatusCode::kInvalidArgument, "invalid screen transfer destination"};
+  return {{StatusCode::kInvalidArgument, "invalid screen transfer destination"}};
  if (impl_->direct && (dst.allocation->pitch>gpu::kDmaSlotBytes ||
      (dst.height-1U)*dst.allocation->pitch+std::size_t{dst.width}*3>gpu::kDmaSlotBytes))
-  return {StatusCode::kCapacityRefused,"pitched desktop conversion exceeds one source slot"};
+  return {{StatusCode::kCapacityRefused,"pitched desktop conversion exceeds one source slot"}};
  const auto& frame = lease.frame();
  if (impl_->direct) {
-  if (frame.withdrawn.stop_requested() || frame.route_withdrawn.stop_requested()) return cancelled_transfer();
+  if (frame.withdrawn.stop_requested() || frame.route_withdrawn.stop_requested()) return {cancelled_transfer()};
   if (frame.storage!=capture::ScreenStorage::DmaBuf || !frame.format_epoch ||
       std::ranges::find(impl_->formats,frame.format)==impl_->formats.end() || frame.format.modifier==DRM_FORMAT_MOD_INVALID)
-   return {StatusCode::kUnsupported,"desktop frame does not match an admitted local DMA modifier"};
+   return {{StatusCode::kUnsupported,"desktop frame does not match an admitted local DMA modifier"}};
  }
  const auto& geometry = frame.geometry;
- if (!crop.fits_within({geometry.width(), geometry.height()})) return {StatusCode::kInvalidArgument, "screen crop exceeds source geometry"};
- if (auto status = reserve(frame.storage, {dst.width, dst.height}, {}); !status.ok()) return status;
+ if (!crop.fits_within({geometry.width(), geometry.height()})) return {{StatusCode::kInvalidArgument, "screen crop exceeds source geometry"}};
+ if (auto status = reserve(frame.storage, {dst.width, dst.height}, {}); !status.ok()) return {status};
  if (impl_->direct && frame.proof && !frame.proof->current())
-  return {StatusCode::kPermissionCancelled,"desktop DMA admission withdrawn"};
- if (stop.stop_requested() || frame.withdrawn.stop_requested() || frame.route_withdrawn.stop_requested()) return cancelled_transfer();
+  return {{StatusCode::kPermissionCancelled,"desktop DMA admission withdrawn"}};
+ if (stop.stop_requested() || frame.withdrawn.stop_requested() || frame.route_withdrawn.stop_requested()) return {cancelled_transfer()};
  Sampling mapping(geometry, crop);
- impl_->target = std::move(dst);
- const auto& target = impl_->target;
+ Impl* issuer=impl_.get();
+ if (impl_->direct) {
+  try {
+   if (auto selected=impl_->select_producer(lease);!selected.ok())
+    return {std::move(selected),impl_->direct->available()?ScreenDisposition::Untouched:ScreenDisposition::Uncertain};
+   if (impl_->foreign_active) {
+    issuer=impl_->foreign.get();
+    if (!dst.writer || dst.writer->grant().request.producer_epoch!=impl_->epoch ||
+        dst.writer->grant().request.key.generation!=frame.format_epoch || dst.writer->grant().request.key.sample!=frame.sequence)
+     return {{StatusCode::kInvalidArgument,"foreign desktop write lacks its exact capture grant"}};
+    if (stop.stop_requested() || frame.withdrawn.stop_requested() || frame.route_withdrawn.stop_requested() ||
+        (frame.proof && !frame.proof->current())) return {cancelled_transfer()};
+    const auto extent=(dst.height-1U)*dst.allocation->pitch+std::size_t{dst.width}*3;
+    dst.direct=reinterpret_cast<std::uint8_t*>(issuer->publisher->Begin(*dst.writer,reinterpret_cast<CUdeviceptr>(dst.direct),
+      static_cast<std::uint32_t>(extent),dst.allocation->stream));
+    issuer->pending=true;
+   }
+  } catch (const std::exception& error) {
+   return {{StatusCode::kInternalError,error.what()},impl_->direct->available()?ScreenDisposition::Untouched:ScreenDisposition::Uncertain};
+  }
+ }
+ issuer->target = std::move(dst);
+ const auto& target = issuer->target;
  const auto& storage = *target.allocation;
- impl_->last_error = cudaSuccess;
+ issuer->last_error = cudaSuccess;
  Status status;
- impl_->held = std::move(lease);
- if (common::logging::enabled(spdlog::level::trace) || performance::LiveMeasurement::active()) impl_->timing.emplace();
+ issuer->held = std::move(lease);
+ if (common::logging::enabled(spdlog::level::trace) || performance::LiveMeasurement::active()) issuer->timing.emplace();
  if (frame.neutral) {
-  impl_->pending = true;
+  issuer->pending = true;
   if (target.direct)
    if (auto* window=performance::LiveMeasurement::active()) window->copies[performance::CopyMetric::desktop_conversion].add(target.width*3UL,target.height);
-  status = impl_->checked(cudaMemset2DAsync(target.direct?target.direct:storage.bgr, storage.pitch, 0, static_cast<std::size_t>(target.width) * 3, target.height, storage.stream), "publish neutral screen");
+  status = issuer->checked(cudaMemset2DAsync(target.direct?target.direct:storage.bgr, storage.pitch, 0, static_cast<std::size_t>(target.width) * 3, target.height, storage.stream), "publish neutral screen");
  } else if (frame.storage == capture::ScreenStorage::SharedMemory)
-  status = impl_->shm(frame, crop, mapping);
+  status = issuer->shm(frame, crop, mapping);
  else {
-  status = impl_->checked(cudaEventRecord(impl_->destination_available, storage.stream), "record screen destination availability");
-  if (status.ok()) status = impl_->with_context([&] { return impl_->draw(frame, crop, mapping, stop); });
-  if (impl_->timing) impl_->timing->restored = common::system::steady_clock_now_ns();
-  if (status.ok()) status = impl_->checked(cudaStreamWaitEvent(storage.stream, impl_->copy_done, 0), "receive screen GPU copy");
-  if (impl_->timing) impl_->timing->joined = common::system::steady_clock_now_ns();
+  status = issuer->checked(cudaEventRecord(issuer->destination_available, storage.stream), "record screen destination availability");
+  if (status.ok()) status = issuer->with_context([&] { return issuer->draw(frame, crop, mapping, stop); });
+  if (issuer->timing) issuer->timing->restored = common::system::steady_clock_now_ns();
+  if (status.ok() && issuer->publisher) {
+   try {issuer->publisher->Observe(storage.stream,issuer->done);}
+   catch (const std::exception& error) {status={StatusCode::kCudaError,error.what()};}
+  } else if (status.ok()) status = issuer->checked(cudaStreamWaitEvent(storage.stream, issuer->copy_done, 0), "receive screen GPU copy");
+  if (issuer->timing) issuer->timing->joined = common::system::steady_clock_now_ns();
  }
  if (status.ok()) {
-  status = impl_->checked(cudaEventRecord(impl_->done, storage.stream), "record screen completion");
-  impl_->recorded = status.ok();
-  if (impl_->timing) impl_->timing->recorded = common::system::steady_clock_now_ns();
+  if (!issuer->publisher) status = issuer->checked(cudaEventRecord(issuer->done, storage.stream), "record screen completion");
+  issuer->recorded = status.ok();
+  if (issuer->timing) issuer->timing->recorded = common::system::steady_clock_now_ns();
  }
  if (!status.ok()) {
   // Keep the issuing lease until the last device read settles. Only then
@@ -1118,14 +1266,18 @@ capture::Status ScreenFrameTransfer::submit(capture::ScreenFrameLease lease, ima
   if (status.code == StatusCode::kUnsupported)
    common::logging::observe("live", spdlog::level::debug,
     [&](auto& log) { log.debug(R"({{"event":"live.screen.dma_rejected","fourcc":{},"modifier":{},"reason":"{}"}})", frame.format.fourcc, frame.format.modifier, status.message); });
-  if (impl_->direct && status.code==StatusCode::kUnsupported) status.code=StatusCode::kInternalError;
-  auto settlement = impl_->settle(status.code == StatusCode::kUnsupported ? &status : nullptr);
+  if (issuer->direct && status.code==StatusCode::kUnsupported) status.code=StatusCode::kInternalError;
+  auto settlement = issuer->settle(status.code == StatusCode::kUnsupported ? &status : nullptr);
   if (!settlement.ok()) {
    quarantine(settlement);
-   return settlement;
-  } else if (impl_->release_failed)
+   return {std::move(settlement),ScreenDisposition::Uncertain};
+  }
+  if (issuer->release_failed) {
    quarantine(status);
+   return {std::move(status),ScreenDisposition::Uncertain};
+  }
+  return {std::move(status),ScreenDisposition::Settled};
  }
- return status;
+ return {std::move(status),ScreenDisposition::Pending};
 }
 }  // namespace mmltk::backend::media::live

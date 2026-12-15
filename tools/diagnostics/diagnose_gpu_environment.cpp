@@ -225,6 +225,12 @@ json library_version(const VersionQuery& query, const std::string& requested) {
   json version;
   json raw;
   if (query.kind == VersionKind::nccl) {
+   for (const char* symbol:{"ncclMmltkPublicationCheck","ncclMmltkPublicationObserve","ncclMmltkWriteTail","ncclMmltkWriteRectangle"}) {
+    try { result["publication"][symbol]=loaded_object(library.symbol(symbol,true)); }
+    catch (const support::ToolError& error) { result["publication"][symbol]=unavailable(error.what()); }
+   }
+   std::ifstream selection("/usr/share/mmltk/nvidia-payload.json");
+   if (selection) result["selection"]=json::parse(selection).at("nccl");
    int value = 0;
    status = reinterpret_cast<int (*)(int*)>(address)(&value);
    raw = value;

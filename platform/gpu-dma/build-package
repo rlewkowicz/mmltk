@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -159,18 +160,19 @@ def build(work, stage, sources):
         artifact = stage_module(source, name, str(producer["abi"]), "GPL")
         producers[name] = dict(artifact, abi=producer["abi"], uapi=digest(PACKAGE / producer["uapi"]))
     run("depmod", "-b", stage, release)
-    # Prepare the complete publication fork. The later transport target owns its compilation and selection.
-    nccl = pinned_checkout("nccl-vramshare")
-    transport = work / "nccl"
-    shutil.copytree(nccl, transport, ignore=shutil.ignore_patterns(".git"), symlinks=True)
-    run("git", "apply", PACKAGE / "patches/nccl-write-publication.patch", cwd=transport)
-    inventory = PACKAGE / "provenance/nccl-source.sha256"
-    expected = {line.split("  ", 1)[1] for line in inventory.read_text().splitlines()}
-    actual = {str(path.relative_to(transport)) for path in transport.rglob("*") if not path.is_dir()}
-    require(expected == actual and os.readlink(transport / "pkg/debian/copyright") == "../../LICENSE.txt",
-            "NCCL source inventory differs from the complete frozen archive")
-    run("sha256sum", "--check", "--status", inventory, cwd=transport)
-    run("tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "-czf", stage / "nccl-source.tar.gz", "-C", transport, ".")
+    prepare = runpy.run_path(str(PACKAGE / "nccl_source.py"))["prepare"]
+    comparison, product = prepare(PACKAGE, pinned_checkout("nccl-vramshare"), work, LOCK)
+    for tree, name in ((comparison, "nccl-source.tar.gz"), (product, "nccl-distributed.tar.gz")):
+        run("tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "-czf", stage / name, "-C", tree, ".")
+    selection = json.loads(Path("/usr/share/mmltk/nvidia-payload.json").read_text())["nccl"]
+    library = Path(selection["path"])
+    require(selection["sources"] == LOCK["distributed_sha256"] and selection["sha256"] == digest(library)
+            and selection["patch"] == digest(PACKAGE / "patches/nccl-distributed.patch")
+            and selection["header"] == digest(Path("/opt/nvidia/include/nccl.h")),
+            "distributed NCCL selection differs from verified source or payload")
+    require(selection["probe_sha256"] == digest(Path(selection["probe"])), "wrong publication probe")
+    for source_name in ("nccl_source.py", "nccl_publication_check.cpp"):
+        shutil.copyfile(PACKAGE / source_name, stage / source_name)
     shutil.copyfile("/usr/share/licenses/xorg-x11-drv-nvidia/LICENSE", stage / "licenses/NVIDIA")
     for name in ("host", "systemd", "uapi", "patches", "licenses", "provenance", *(producer["source"] for producer in LOCK["producers"].values())):
         shutil.copytree(PACKAGE / name, stage / name, dirs_exist_ok=True)
@@ -181,7 +183,7 @@ def build(work, stage, sources):
     require(not any(path.is_symlink() for path in stage.rglob("*")), "symlink in package")
     (stage / "manifest.json").write_text(json.dumps(dict(schema=1, sources=sources, release=release,
         selection=hashlib.sha256("".join(sources[name] for name in (PACKAGE / "package-files.txt").read_text().splitlines()).encode()).hexdigest(),
-        driver=DRIVER, modules=identities, producers=producers, files=files), sort_keys=True) + "\n")
+        driver=DRIVER, nccl=selection, modules=identities, producers=producers, files=files), sort_keys=True) + "\n")
 
 
 inputs = check_inputs()

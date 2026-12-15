@@ -1,6 +1,6 @@
 #include "src/backend/ml/torch/tests/catch_support.h"
-#include <c10/cuda/CUDACachingAllocator.h>
 #include "src/frameworks/process/subprocess_utils.h"
+#include "distributed_launch.h"
 #include "src/test_support/cuda_test_utils.hpp"
 #include <array>
 #include <chrono>
@@ -16,7 +16,7 @@
 #include "encoder_training_fixture.h"
 #include "detail/training_session_checkpoint.h"
 #include "src/test_support/filesystem_test_utils.hpp"
-namespace {
+namespace mmltk::backend::models::rfdetr::testsupport {
 namespace process = mmltk::frameworks::process;
 std::array<int, 2> selected_devices(int count) {
  std::array<int, 2> devices{0, 1};
@@ -33,24 +33,8 @@ std::array<int, 2> selected_devices(int count) {
  REQUIRE(devices[0] != devices[1]);
  return devices;
 }
-auto start_distributed_workers(const std::filesystem::path& store, const std::array<int, 2>& devices, const std::string& scenario) {
- // Earlier in-process cases retain idle device allocations. Return those
- // reservations before the independent ranks need the same GPUs.
- c10::cuda::CUDACachingAllocator::emptyCache();
- std::array<std::future<process::CapturedChildProcessResult>, 2> children;
- for (std::size_t rank = 0; rank < children.size(); ++rank)
-  children[rank] = std::async(std::launch::async, [store, devices, scenario, rank] {
-   process::ArgvBuffer arguments({MMLTK_DISTRIBUTED_TRAINING_WORKER, store.string(), std::to_string(rank), std::to_string(devices[rank]), scenario});
-   return process::run_captured_child_process("training-nccl", "distributed training helper", [&](int output, int errors) {
-    process::prepare_captured_output_child(output, errors);
-    ::execv(arguments.program(), arguments.data());
-    process::fail_child_setup(errors, process::ChildSetupStage::Exec);
-   }, {}, std::chrono::seconds(600));
-  });
- return children;
-}
 template <class Visit>
-void visit_distributed_results(std::array<std::future<process::CapturedChildProcessResult>, 2>& children, Visit visit) {
+void visit_distributed_results(Workers& children,Visit visit) {
  for (std::size_t rank = 0; rank < children.size(); ++rank) {
   CAPTURE(rank);
   process::CapturedChildProcessResult result;
@@ -63,7 +47,9 @@ void visit_distributed_results(std::array<std::future<process::CapturedChildProc
   visit(rank, result);
  }
 }
-}  // namespace
+}  // namespace mmltk::backend::models::rfdetr::testsupport
+using namespace mmltk::backend::models::rfdetr::testsupport;
+namespace process=mmltk::frameworks::process;
 TEST_CASE("Two selected GPUs retain the global training objective and early NCCL overlap", "[rfdetr][training][distributed][nccl]") {
  const auto count = mmltk::testsupport::checked_cuda_device_count();
  if (count < 2) SKIP("Two CUDA devices unavailable; NCCL training coverage unverified");
@@ -82,7 +68,7 @@ TEST_CASE("Two selected GPUs retain the global training objective and early NCCL
  SECTION("cancellation retains a real in-flight metric collective") { scenario = "cancel-metric"; }
  SECTION("cancellation retains real in-flight coalesced broadcasts") { scenario = "cancel-broadcast"; }
  CAPTURE(scenario);
- auto children = start_distributed_workers(store, devices, scenario);
+ auto children = start_distributed_workers(store, devices, scenario,false,mmltk::backend::models::rfdetr::TrainingTransport::Ordinary);
  visit_distributed_results(children, [&](std::size_t rank, process::CapturedChildProcessResult& result) {
   INFO(result.output);
   CHECK_FALSE(result.setup_failure.has_value());
