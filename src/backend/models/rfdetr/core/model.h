@@ -7,13 +7,13 @@
 #include <vector>
 #include <utility>
 #include "src/backend/models/rfdetr/contract/model_config.h"
+#include "src/backend/models/rfdetr/core/batch_norm_layer.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"
 #include "model_state_load.h"
 #include "src/backend/models/rfdetr/core/detection_types.h"
 #include "src/backend/models/rfdetr/contract/training_supervision.h"
 #include <torch/ordered_dict.h>
 namespace mmltk::backend::models::rfdetr {
-namespace detail { struct BatchNormLayer; }
 namespace test_support {
 struct FullTraceTestAccess;
 }

@@ -1,8 +1,22 @@
+#include "src/backend/models/rfdetr/core/model.h"
+// Exercise destruction at the public model boundary before including any
+// definition of the borrowed module.
+namespace {
+namespace rf=mmltk::backend::models::rfdetr;
+bool has_batch_norm(rf::NativeRfDetrModel& model) {
+ const auto inventory=model.batch_norm_inventory();
+ static_assert(sizeof(rf::detail::BatchNormLayer)>0);
+ return !inventory.empty();
+}
+}  // namespace
+
 #include "src/backend/ml/torch/tests/catch_support.h"
+#include "src/backend/models/rfdetr/core/batch_moments.h"
 #include "src/backend/models/rfdetr/core/detail/synchronized_batch_norm.h"
 #include <ATen/ops/var_mean.h>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 #include <utility>
@@ -11,7 +25,7 @@ namespace {
 namespace core=mmltk::backend::models::rfdetr::detail;
 struct Local final:core::BatchNormExchange {
  core::BatchMoments forward_statistics(core::SynchronizedBatchNormImpl& layer,const torch::Tensor& features) override {
-  auto packet=torch::zeros({1,1+2*layer.options.num_features()},torch::kDouble);
+  auto packet=torch::zeros({1,core::BatchMoments::row_width(layer.options.num_features())},torch::kDouble);
   core::write_batch_moments(packet[0],features,1);
   return core::merge_batch_moments(packet,1);
  }
@@ -19,6 +33,30 @@ struct Local final:core::BatchNormExchange {
   return torch::stack({sum,projection}).to(torch::kDouble);
  }
 };
+TEST_CASE("Native LayerNorm training has an empty BatchNorm inventory in eager and trace modes","[rfdetr][training][dma_bn]") {
+ rf::NativeRfDetrModel model;
+ for (auto mode:{rf::CompilationMode::kNone,rf::CompilationMode::kSelective,rf::CompilationMode::kFullTrace}) {
+  model.optimize_for_inference(1,true,mode);
+  CHECK_FALSE(has_batch_norm(model));
+ }
+}
+TEST_CASE("BatchNorm packets preserve exact rows across reuse and reject invalid extents","[rfdetr][training][dma_bn]") {
+ using core::BatchMoments;
+ CHECK(BatchMoments::row_width(2)==5);
+ CHECK_THROWS(BatchMoments::row_width(0));
+ CHECK_THROWS(BatchMoments::row_width(std::numeric_limits<std::int64_t>::max()));
+ auto rows=torch::tensor({7.,1.,-3.,4.,6.},torch::kDouble).view({1,5});
+ BatchMoments::require_rows(rows,1);
+ CHECK_THROWS(BatchMoments::require_rows(rows,2));
+ CHECK_THROWS(BatchMoments::require_rows(rows.to(torch::kFloat),1));
+ CHECK_THROWS(BatchMoments::require_rows(rows.narrow(1,0,4),1));
+ const auto snapshot=core::merge_batch_moments(rows,1);
+ auto expected=rows.clone();
+ rows.zero_();
+ snapshot.store(rows[0]);
+ CHECK(torch::equal(rows,expected));
+ CHECK_THROWS(snapshot.store(rows[0].narrow(0,0,3)));
+}
 TEST_CASE("BatchNorm merges ordered unequal feature counts including empty cards","[rfdetr][training][normalization][dma_bn]") {
  auto rows=torch::zeros({4,5},torch::kDouble);
  auto input=torch::arange(144,torch::kDouble).reshape({12,2,2,3})*.125+1.e6;
@@ -126,6 +164,13 @@ TEST_CASE("Running inventory rejects mixed unowned buffers and respects recursiv
  for (auto& parameter:stage.fixed->parameters()) parameter.set_requires_grad(false);
  const auto inventory=core::batch_norm_inventory(stage);
  REQUIRE(inventory.size()==2);
+ CHECK(core::batch_norm_buffer(inventory,"fixed.running_mean")==core::BatchNormBuffer::Mean);
+ CHECK(core::batch_norm_buffer(inventory,"active.running_var")==core::BatchNormBuffer::Variance);
+ CHECK(core::batch_norm_buffer(inventory,"active.num_batches_tracked")==core::BatchNormBuffer::Batches);
+ for (const auto* key:{"active.child.running_mean","inactive.running_var","active.num_batches_tracked_copy","running_mean"}) {
+  CHECK(core::batch_norm_buffer(inventory,key)==core::BatchNormBuffer::None);
+  CHECK(core::contains_batch_norm_field(key));
+ }
  REQUIRE_FALSE(inventory.front().module->active());
  for (auto& layer:inventory) layer.module->bind(&exchange);
  auto x=torch::arange(12,torch::kFloat).view({1,3,2,2});

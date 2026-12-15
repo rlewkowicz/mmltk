@@ -1,6 +1,7 @@
 #include "src/backend/ml/torch/tests/catch_support.h"
 #include "src/backend/models/rfdetr/training/detail/training_artifact.h"
 #include "src/backend/models/rfdetr/training/detail/model_merging.h"
+#include "src/backend/models/rfdetr/core/detail/synchronized_batch_norm.h"
 #include "src/backend/models/rfdetr/training/detail/training_session_checkpoint.h"
 #include "src/backend/models/rfdetr/training/detail/checkpoint_private.h"
 #include "src/backend/models/rfdetr/training/detail/native_optimizer_private.h"
@@ -12,11 +13,13 @@
 #include "src/test_support/filesystem_test_utils.hpp"
 #include "training_continuation_fixture.h"
 #include <array>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <vector>
 namespace {
 namespace r = mmltk::backend::models::rfdetr;
 namespace io = mmltk::common::io;
@@ -173,6 +176,33 @@ TEST_CASE("merge clocks preserve nonzero resumed rounds and retire zero and part
  CHECK(epoch.pending());
  epoch.retire_interval();
  CHECK(epoch.state().merge == 1);
+}
+TEST_CASE("Native averaging isolates owned running fields and validates every ingredient","[rfdetr][training][merge][dma_bn]") {
+ r::detail::SynchronizedBatchNorm layer(1);
+ std::array layers{r::detail::BatchNormLayer{"stage.bn",layer.get()}};
+ const auto make_state=[](float value,std::int64_t age) {
+  return std::vector<r::NormalizedModelStateEntry>{
+   {"stage.bn.running_mean",torch::tensor({-value})},{"stage.bn.running_var",torch::tensor({value})},
+   {"stage.bn.num_batches_tracked",torch::tensor(age,torch::kInt64)},{"stage.bn.extra.running_mean",torch::tensor({value})},
+   {"stage.bn.extra.num_batches_tracked",torch::tensor(4,torch::kInt64)}};
+ };
+ auto a=make_state(2.F,3);
+ auto b=make_state(6.F,7);
+ const std::array inputs{&a,&b};
+ r::NativeModelAverage average;
+ const auto prepare=[&]{average.prepare(inputs,std::array{1.,1.},layers);};
+ prepare();
+ const auto& values=average.values();
+ REQUIRE(values.size()==5);
+ CHECK(values[0].tensor.item<float>()==-2.F);
+ CHECK(values[1].tensor.item<float>()==2.F);
+ CHECK(values[2].tensor.item<std::int64_t>()==3);
+ CHECK(values[3].tensor.item<float>()==4.F);
+ for (const auto i:{1,2,4}) {
+  b[i].tensor.fill_(i==4?5:-1);
+  CHECK_THROWS(prepare());
+  b=make_state(6.F,7);
+ }
 }
 TEST_CASE("Selection recalibrates unequal running ages before validating the immutable trial","[rfdetr][training][merge][dma_bn]") {
  mmltk::testsupport::ScopedTempDir temp("selection-banks");

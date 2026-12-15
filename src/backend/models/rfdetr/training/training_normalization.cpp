@@ -1,19 +1,141 @@
 #include "detail/training_normalization.h"
+#include "detail/training_collective.h"
+#include "src/backend/models/rfdetr/contract/workflow_requests.h"
+#include "src/frameworks/reflection/reflected_field_policy.h"
 #include <algorithm>
 #include <cmath>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <unordered_set>
 #include <utility>
-#include "src/backend/ml/cuda/torch_cuda_utils.h"
+#include <torch/utils.h>
 namespace mmltk::backend::models::rfdetr::detail {
+namespace {
+NormalizationContinuation describe_layers(std::span<const BatchNormLayer> layers) {
+ NormalizationContinuation state;
+ state.layers.reserve(layers.size());
+ for (const auto& [name,module]:layers) {
+  if (!module) throw std::invalid_argument("missing normalization module");
+  const auto channels=module->options.num_features();
+  if (module->running_mean.dim()!=1 || module->running_mean.numel()!=channels || module->running_var.sizes()!=module->running_mean.sizes() ||
+      module->num_batches_tracked.dim()!=0)
+   throw std::invalid_argument("normalization buffers differ from layer width");
+  state.layers.push_back({name,channels});
+ }
+ return state;
+}
+void require_values(std::span<const double> values,const NormalizationBankLayout::Layer& layer,double age) {
+ if (!(age>=0 && age<(std::int64_t{1}<<53)) || age!=std::trunc(age)) throw std::runtime_error("BatchNorm age out of range");
+ for (std::size_t i=0;i<layer.channels;++i) {
+  const auto variance=values[layer.variance()+i];
+  if (!std::isfinite(values[layer.mean+i]) || !std::isfinite(variance)) throw std::runtime_error("invalid BatchNorm running state");
+  if (variance<0) throw std::runtime_error("negative normalization running variance");
+ }
+}
+}  // namespace
+NormalizationBankLayout::NormalizationBankLayout(TrainingNormalization policy,const TrainingWorkerRole& role,std::span<const NormalizationLayer> layers)
+ : banks_(policy==TrainingNormalization::AlternateCardGlobal?1+role.card_count():1) {
+ using frameworks::reflection::policy_of_member;
+ if (banks_>1 && !role.local_exchange()) throw std::invalid_argument("normalization group membership differs from launch");
+ if (layers.size()>policy_of_member<&NormalizationContinuation::layers>().maximum_items ||
+     layers.size()>policy_of_member<&NormalizationContinuation::batches>().maximum_items/banks_)
+  throw std::runtime_error("invalid normalization layer count");
+ // The archive budget bounds all offsets, including the interleaved ages.
+ const auto limit=policy_of_member<&NormalizationContinuation::moments>().maximum_items/banks_;
+ std::unordered_set<std::string_view> keys;
+ layers_.reserve(layers.size());
+ for (const auto& layer:layers) {
+  if (layer.key.empty() || layer.key.size()>policy_of_member<&NormalizationLayer::key>().maximum_bytes || !keys.insert(layer.key).second ||
+      layer.channels<=0 || std::cmp_greater(layer.channels,(limit-width_)/2))
+   throw std::runtime_error("invalid normalization layer identity");
+  const auto channels=static_cast<std::size_t>(layer.channels);
+  layers_.push_back({width_,channels,layers_.size()});
+  width_+=2*channels;
+ }
+}
+bool NormalizationBankLayout::card_scope(std::uint64_t epoch) const noexcept { return banks_>1 && epoch%2==0; }
+int NormalizationBankLayout::scopes(bool local) const noexcept { return local?static_cast<int>(banks_-1):1; }
+std::size_t NormalizationBankLayout::bank(bool local,int card) const {
+ if (!local) return 0;
+ if (card<0 || card>=scopes(true)) throw std::invalid_argument("invalid normalization card");
+ return 1+card;
+}
+std::int64_t NormalizationBankLayout::row_width() const noexcept { return static_cast<std::int64_t>(width_+layers_.size()); }
+NormalizationBankLayout::Layer NormalizationBankLayout::transfer(std::size_t layer) const {
+ auto range=layers_.at(layer);
+ range.mean+=layer;
+ range.age=range.variance()+range.channels;
+ return range;
+}
+NormalizationBankLayout::Layer NormalizationBankLayout::stored(std::size_t bank,std::size_t layer) const {
+ if (bank>=banks_) throw std::invalid_argument("invalid normalization bank");
+ auto range=layers_.at(layer);
+ range.mean+=bank*width_;
+ range.age+=bank*layers_.size();
+ return range;
+}
+void NormalizationBankLayout::require_storage(const NormalizationContinuation& state) const {
+ if (state.layers.size()!=layers_.size() || state.batches.size()!=banks_*layers_.size() || state.moments.size()!=banks_*width_)
+  throw std::runtime_error("invalid normalization running banks");
+}
+void NormalizationBankLayout::validate(const NormalizationContinuation& state,std::span<const int> members,std::uint64_t epoch) const {
+ if (state.version!=NormalizationContinuation{}.version) throw std::runtime_error("unsupported normalization bank version");
+ if (!enabled()) {
+  if (state!=NormalizationContinuation{}) throw std::runtime_error("unexpected normalization state without active layers");
+  return;
+ }
+ if (state.epoch!=epoch || state.card_scope!=card_scope(epoch) || !std::ranges::equal(state.members,members))
+  throw std::runtime_error("checkpoint normalization membership or epoch differs");
+ require_storage(state);
+ for (std::size_t b=0;b<banks_;++b) for (std::size_t i=0;i<layers_.size();++i) {
+  const auto layer=stored(b,i);
+  require_values(state.moments,layer,static_cast<double>(state.batches[layer.age]));
+ }
+}
+void NormalizationBankLayout::capture(NormalizationContinuation& state,std::span<const double> rows) const {
+ const auto count=scopes(state.card_scope);
+ const auto row_size=static_cast<std::size_t>(row_width());
+ const bool initial=state.moments.empty() && state.batches.empty();
+ if (count<=0 || rows.size()!=count*row_size || state.layers.size()!=layers_.size() || (initial && state.card_scope))
+  throw std::logic_error("invalid normalization capture");
+ if (!initial) require_storage(state);
+ // Check every contributor before replacing any saved training value.
+ for (int scope=0;scope<count;++scope) {
+  const auto row=rows.subspan(scope*row_size,row_size);
+  for (std::size_t i=0;i<layers_.size();++i) {
+   const auto layer=transfer(i);
+   require_values(row,layer,row[layer.age]);
+  }
+ }
+ if (initial) {
+  state.moments.resize(banks_*width_);
+  state.batches.resize(banks_*layers_.size());
+ }
+ for (int scope=0;scope<count;++scope) {
+  const auto row=rows.subspan(scope*row_size,row_size);
+  const auto destination=bank(state.card_scope,scope);
+  for (std::size_t i=0;i<layers_.size();++i) {
+   const auto from=transfer(i);
+   const auto to=stored(destination,i);
+   std::copy_n(row.data()+from.mean,2*from.channels,state.moments.data()+to.mean);
+   state.batches[to.age]=static_cast<std::int64_t>(row[from.age]);
+  }
+ }
+ if (initial) for (std::size_t b=1;b<banks_;++b) {
+  std::copy_n(state.moments.begin(),width_,state.moments.begin()+b*width_);
+  std::copy_n(state.batches.begin(),layers_.size(),state.batches.begin()+b*layers_.size());
+ }
+}
 TrainingNormalizationOwner::TrainingNormalizationOwner(std::vector<BatchNormLayer> layers, const TrainRequest& request, const TrainingBatchPartition& partition,
  const DistributedContext& group, std::size_t contributions)
- : layers_(std::move(layers)), group_(group), role_(partition.role()), alternate_(request.normalization==TrainingNormalization::AlternateCardGlobal) {
- if (request.distributed_rank!=group_.rank || role_.world_size()!=group_.world_size || (alternate_ && !role_.local_exchange()))
+ : layers_(std::move(layers)), group_(group), role_(partition.role()), banks_(describe_layers(layers_)), layout_(request.normalization,role_,banks_.layers) {
+ if (request.distributed_rank!=group_.rank || role_.world_size()!=group_.world_size)
   throw std::invalid_argument("normalization group membership differs from launch");
  active_.reserve(layers_.size());
  refresh_active();
- if (has_banks() || alternate_) {
+ if (layout_.enabled()) {
   if (request.worker_plan.empty()) banks_.members.assign_range(training_devices(request));
   else for (const auto& worker:request.worker_plan) banks_.members.push_back(worker.device_id);
  }
@@ -21,12 +143,16 @@ TrainingNormalizationOwner::TrainingNormalizationOwner(std::vector<BatchNormLaye
   single_global_=request.batch_size==1;
   single_card_=role_.paired() && partition.card_totals()[role_.card()]==1;
   work_=std::make_unique<TrainingCollectiveWork>(group.device_id,checked_training_product(2*layers_.size(),contributions));
-  for (const auto& [name,module]:layers_) {
-   const auto channels=module->options.num_features();
+  const auto rows=role_.local_exchange()?HierarchicalMomentRows::count:group_.world_size;
+  momentum_.reserve(layers_.size());
+  packets_.reserve(layers_.size());
+  derivatives_.reserve(layers_.size());
+  for (std::size_t i=0;i<layers_.size();++i) {
+   auto* module=layers_[i].module;
+   const auto channels=banks_.layers[i].channels;
    const auto options=module->running_mean.options().dtype(torch::kDouble);
-   banks_.layers.push_back({name,channels});
    momentum_.push_back(module->options.momentum());
-   packets_.push_back(torch::empty({group.world_size,1+2*channels},options));
+   packets_.push_back(torch::empty({rows,BatchMoments::row_width(channels)},options));
    derivatives_.push_back(torch::empty({2,channels},options));
   }
  }
@@ -38,14 +164,15 @@ TrainingNormalizationOwner::~TrainingNormalizationOwner() {
  }
 }
 bool TrainingNormalizationOwner::owns_buffer(const std::string& name) const {
- return std::ranges::any_of(layers_,[&](const auto& layer){return layer.owns_buffer(name);});
+ return batch_norm_buffer(layers_,name)!=BatchNormBuffer::None;
 }
 void TrainingNormalizationOwner::require_drained() const {
  if (open_ || windows_) throw std::logic_error("normalization scope changed before collective retirement");
 }
-void TrainingNormalizationOwner::admit(const NormalizationContinuation& resume) const {
+void TrainingNormalizationOwner::admit(const NormalizationContinuation& resume,std::uint64_t epoch) const {
  if (resume.version!=banks_.version || resume.members!=banks_.members || resume.layers!=banks_.layers)
   throw std::invalid_argument("normalization layer order or membership differs from Resume");
+ layout_.validate(resume,banks_.members,epoch);
 }
 void TrainingNormalizationOwner::refresh_active() {
  active_.clear();
@@ -58,42 +185,31 @@ void TrainingNormalizationOwner::start(const NormalizationContinuation* resume) 
  for (const auto& layer:banks_.layers) order+=layer.key+"="+std::to_string(layer.channels)+"\n";
  agree_training_text(group_,"normalization-order",order.empty()?"none":order);
  if (resume) {
-  admit(*resume);
+  admit(*resume,resume->epoch);
   banks_=*resume;
  }
  refresh_active();
  started_=true;
  for (const auto& entry:layers_) entry.module->bind(this);
- if (layers_.size() && !resume) {
-  // Capture the common pretrained buffers once before any local forward.
-  NormalizationContinuation initial;
-  capture(initial);
-  for (int i=0;i<(alternate_?role_.card_count():0);++i) {
-   banks_.moments.append_range(initial.moments);
-   banks_.batches.append_range(initial.batches);
-  }
- }
+ // Seed all banks from the common pretrained buffers in one global turn.
+ if (has_banks() && !resume) capture_running_state();
 }
-void TrainingNormalizationOwner::install(std::size_t bank) {
+void TrainingNormalizationOwner::install() {
  torch::NoGradGuard guard;
- const auto n=alternate_?role_.card_count()+1:1;
- std::size_t cursor=bank*(banks_.moments.size()/n);
- auto count=bank*layers_.size();
- for (const auto& layer:layers_) {
-  auto& module=*layer.module;
-  module.num_batches_tracked.fill_(banks_.batches.at(count++));
-  for (auto* target:{&module.running_mean,&module.running_var}) {
-   const auto width=static_cast<std::size_t>(target->numel());
-   if (cursor>banks_.moments.size() || width>banks_.moments.size()-cursor) throw std::invalid_argument("truncated normalization bank");
-   target->copy_(torch::from_blob(banks_.moments.data()+cursor,{target->numel()},torch::kDouble));
-   cursor+=width;
-  }
+ const auto bank=layout_.bank(banks_.card_scope,role_.card());
+ for (std::size_t i=0;i<layers_.size();++i) {
+  auto& module=*layers_[i].module;
+  const auto layer=layout_.stored(bank,i);
+  const auto channels=static_cast<std::int64_t>(layer.channels);
+  module.num_batches_tracked.fill_(banks_.batches[layer.age]);
+  module.running_mean.copy_(torch::from_blob(banks_.moments.data()+layer.mean,{channels},torch::kDouble));
+  module.running_var.copy_(torch::from_blob(banks_.moments.data()+layer.variance(),{channels},torch::kDouble));
  }
 }
 void TrainingNormalizationOwner::begin_epoch(std::uint64_t epoch) {
  require_drained();
  if (!started_ || calibrating_) throw std::logic_error("normalization is unavailable");
- if (!layers_.size() && !alternate_) return;
+ if (!layout_.enabled()) return;
  if (has_banks()) {
   refresh_active();
   std::string order;
@@ -101,8 +217,8 @@ void TrainingNormalizationOwner::begin_epoch(std::uint64_t epoch) {
   agree_training_text(group_,"normalization-activation",order.empty()?"fixed":order);
  }
  banks_.epoch=epoch;
- card_=banks_.card_scope=alternate_ && epoch%2==0;
- if (layers_.size()) install(card_?1+role_.card():0);
+ banks_.card_scope=layout_.card_scope(epoch);
+ if (has_banks()) install();
 }
 void TrainingNormalizationOwner::begin_window() {
  if (!started_ || open_ || active_.empty()) throw std::logic_error("invalid normalization window");
@@ -110,7 +226,7 @@ void TrainingNormalizationOwner::begin_window() {
  forward_=backward_=0;
 }
 void TrainingNormalizationOwner::exchange(const torch::Tensor& value) {
- work_->join(card_ && !calibrating_ ? work_->card_sum(group_,value) : work_->all_reduce(group_,value));
+ work_->join(local_statistics()?work_->card_sum(group_,value):work_->all_reduce(group_,value));
 }
 BatchMoments TrainingNormalizationOwner::forward_statistics(SynchronizedBatchNormImpl& module,const torch::Tensor& features) {
  if (!open_ || backward_ || layers_.at(active_.at(forward_)).module!=&module) throw std::logic_error("BatchNorm forward outside agreed order");
@@ -119,21 +235,21 @@ BatchMoments TrainingNormalizationOwner::forward_statistics(SynchronizedBatchNor
  const auto checked=[&](BatchMoments moments) {
   // Empty peers in a one-image scope must observe a singleton error too.
   // No host check is necessary on ordinary multi-image windows.
-  if (!features.defined() && (card_ && !calibrating_?single_card_:single_global_) && moments.count.item<double>()==1.)
+  if (!features.defined() && (local_statistics()?single_card_:single_global_) && moments.count.item<double>()==1.)
    throw std::invalid_argument("Expected more than 1 value per channel when training BatchNorm");
   return moments;
  };
- if (role_.local_exchange() && (!card_ || calibrating_)) {
-  write_batch_moments(packet[role_.local_rank()],features,group_.world_size);
+ if (role_.local_exchange() && !local_statistics()) {
+  write_batch_moments(HierarchicalMomentRows::workers(packet)[role_.local_rank()],features,group_.world_size);
   work_->join(work_->hierarchical_moments(group_,packet,role_.card()));
-  return checked(merge_batch_moments(packet.narrow(0,kWorkersPerCard,kPublicationCards),1));
+  return checked(merge_batch_moments(HierarchicalMomentRows::cards(packet),1));
  }
  write_batch_moments(packet[group_.rank],features,group_.world_size);
  exchange(packet);
  // Nonoverlapping packed rows retain exact counts and avoid subtraction of
  // raw squared means for a single card or the direct comparison route.
  const auto local=role_.paired()?kWorkersPerCard:1;
- auto rows=card_ && !calibrating_?packet.narrow(0,role_.first_rank(),local):packet;
+ auto rows=local_statistics()?packet.narrow(0,role_.first_rank(),local):packet;
  return checked(merge_batch_moments(rows,local));
 }
 torch::Tensor TrainingNormalizationOwner::backward_statistics(SynchronizedBatchNormImpl& module,const torch::Tensor& sum,const torch::Tensor& projected) {
@@ -167,50 +283,27 @@ void TrainingNormalizationOwner::finalize_attempt() {
 void TrainingNormalizationOwner::capture(NormalizationContinuation& out) {
  require_drained();
  if (!started_ || calibrating_) throw std::logic_error("cannot snapshot normalization now");
- if (layers_.size()) {
-  torch::NoGradGuard guard;
-  const auto scopes=card_?role_.card_count():1;
-  int64_t width=0;
-  for (const auto& layer:banks_.layers) width+=2*layer.channels;
-  // The running-state handoff occurs only after the last consumer. Exactly
-  // one contributor publishes each scope. No variance ever enters a mean.
-  auto packet=torch::zeros({scopes,width+static_cast<int64_t>(layers_.size())},packets_.front().options());
-  if (card_?role_.local_rank()==0:group_.rank==0) {
-   auto row=packet[card_?role_.card():0];
-   int64_t offset=0;
-   for (const auto& layer:layers_) {
-    const auto& module=*layer.module;
-    for (const auto* source:{&module.running_mean,&module.running_var}) {
-     row.narrow(0,offset,source->numel()).copy_(*source);
-     offset+=source->numel();
-    }
-    row[offset++].copy_(module.num_batches_tracked);
-   }
-  }
-  distributed_all_reduce_tensor(group_,packet);
-  auto host=packet.cpu();
-  if (banks_.moments.empty()) {
-   banks_.moments.resize(width);
-   banks_.batches.resize(layers_.size());
-  }
-  for (int scope=0;scope<scopes;++scope) {
-   const auto* values=host[scope].const_data_ptr<double>();
-   const auto bank=card_?1+scope:0;
-   std::size_t offset=0;
-   for (std::size_t i=0;i<layers_.size();++i) {
-    const auto channels=static_cast<std::size_t>(banks_.layers[i].channels);
-    for (std::size_t j=0;j<2*channels;++j) {
-     const auto value=*values++;
-     if (!std::isfinite(value) || (j>=channels && value<0)) throw std::runtime_error("invalid BatchNorm running state");
-     banks_.moments.at(bank*width+offset++)=value;
-    }
-    const auto count=*values++;
-    if (!(count>=0 && count<(int64_t{1}<<53)) || count!=std::trunc(count)) throw std::runtime_error("BatchNorm age out of range");
-    banks_.batches.at(bank*layers_.size()+i)=static_cast<int64_t>(count);
-   }
+ if (has_banks()) capture_running_state();
+ out=banks_;
+}
+void TrainingNormalizationOwner::capture_running_state() {
+ torch::NoGradGuard guard;
+ const auto local=banks_.card_scope;
+ // Exactly one contributor publishes each scope. No variance enters a mean.
+ auto packet=torch::zeros({layout_.scopes(local),layout_.row_width()},packets_.front().options());
+ if (local?role_.local_rank()==0:group_.rank==0) {
+  auto row=packet[local?role_.card():0];
+  for (std::size_t i=0;i<layers_.size();++i) {
+   const auto& module=*layers_[i].module;
+   const auto layer=layout_.transfer(i);
+   row.narrow(0,layer.mean,layer.channels).copy_(module.running_mean);
+   row.narrow(0,layer.variance(),layer.channels).copy_(module.running_var);
+   row[layer.age].copy_(module.num_batches_tracked);
   }
  }
- out=banks_;
+ distributed_all_reduce_tensor(group_,packet);
+ const auto host=packet.cpu();
+ layout_.capture(banks_,{host.const_data_ptr<double>(),static_cast<std::size_t>(host.numel())});
 }
 void TrainingNormalizationOwner::recalibrate(std::function_ref<void()> forward) {
  try {
@@ -223,7 +316,7 @@ void TrainingNormalizationOwner::recalibrate(std::function_ref<void()> forward) 
   if (calibrating_) {
    for (std::size_t i=0;i<layers_.size();++i) layers_[i].module->options.momentum(momentum_[i]);
    calibrating_=false;
-   if (!open_ && !windows_) try {install(card_?1+role_.card():0);} catch (...) {}
+   if (!open_ && !windows_) try {install();} catch (...) {}
   }
   throw;
  }

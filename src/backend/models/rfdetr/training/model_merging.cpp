@@ -24,15 +24,14 @@ void accumulate_check(std::vector<torch::Tensor>& checks, const torch::Tensor& c
  }
  found->logical_and_(condition);
 }
-bool calibrated_buffer(std::span<const detail::BatchNormLayer> layers,const std::string& name) {
- return std::ranges::any_of(layers,[&](const auto& layer){return layer.owns_buffer(name);});
-}
 void check_values(std::span<const NormalizedModelStateEntry> first, std::span<const NormalizedModelStateEntry> next, std::vector<torch::Tensor>& checks,
  std::span<const detail::BatchNormLayer> layers) {
  for (std::size_t index = 0; index < first.size(); ++index) {
   const auto& tensor = next[index].tensor;
-  if (calibrated_buffer(layers,next[index].name)) {
-   if (!tensor.is_floating_point() || next[index].name.ends_with(".running_var")) accumulate_check(checks,tensor.ge(0).all());
+  const auto field=detail::batch_norm_buffer(layers,next[index].name);
+  if (field!=detail::BatchNormBuffer::None) {
+   if (!tensor.is_floating_point() || field==detail::BatchNormBuffer::Variance || field==detail::BatchNormBuffer::Batches)
+    accumulate_check(checks,tensor.ge(0).all());
    if (!tensor.is_floating_point()) continue;
   }
   accumulate_check(checks, tensor.is_floating_point() ? torch::isfinite(tensor).all() : tensor.eq(first[index].tensor).all());
@@ -91,7 +90,7 @@ void NativeModelAverage::prepare(std::span<const std::vector<NormalizedModelStat
   const auto dtype = source.tensor.is_floating_point() && source.tensor.scalar_type() != torch::kFloat64 ? torch::kFloat32 : source.tensor.scalar_type();
   if (!destination.tensor.defined() || destination.tensor.sizes() != source.tensor.sizes() || destination.tensor.scalar_type() != dtype || destination.tensor.device() != source.tensor.device())
    destination.tensor = torch::empty_like(source.tensor, source.tensor.options().dtype(dtype));
-  if (!source.tensor.is_floating_point() || calibrated_buffer(layers,source.name)) {
+  if (!source.tensor.is_floating_point() || detail::batch_norm_buffer(layers,source.name)!=detail::BatchNormBuffer::None) {
    destination.tensor.copy_(source.tensor);
    continue;
   }

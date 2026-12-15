@@ -5,10 +5,10 @@
 #include "training_epoch_policy.h"
 #include "training_data_state.h"
 #include "training_metric_state.h"
+#include "training_normalization_state.h"
 #include <optional>
 #include <string>
 #include <string_view>
-#include <vector>
 #include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/backend/models/rfdetr/contract/model_config.h"
@@ -23,25 +23,6 @@ struct ResumeContinuationManifest {
 };
 void validate_resume_continuation_manifest(const ResumeContinuationManifest& manifest);
 namespace detail {
-struct NormalizationLayer final {
- MMLTK_MAX_BYTES(1024U) std::string key;
- std::int64_t channels{};
- bool operator==(const NormalizationLayer&) const=default;
-};
-MMLTK_REFLECT_FIELDS(NormalizationLayer)
-// Scope zero is global. Subsequent banks follow the persisted card order.
-// Each ordered layer occupies one counter and mean/variance pair per scope.
-struct NormalizationContinuation final {
- std::uint32_t version=1;
- std::uint64_t epoch{};
- bool card_scope{};
- MMLTK_MAX_ITEMS(kMaximumTrainingDevices) std::vector<int> members;
- MMLTK_MAX_ITEMS(1024U) std::vector<NormalizationLayer> layers;
- MMLTK_MAX_ITEMS(3072U) std::vector<std::int64_t> batches;
- MMLTK_MAX_ITEMS(4194304U) std::vector<double> moments;
- bool operator==(const NormalizationContinuation&) const=default;
-};
-MMLTK_REFLECT_FIELDS(NormalizationContinuation)
 // These are the continuation values distinct from the canonical request.
 // Member names are the current native archive keys, including provenance.
 struct TrainingContinuationValues {

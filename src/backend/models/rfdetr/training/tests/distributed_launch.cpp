@@ -1,4 +1,5 @@
 #include "distributed_launch.h"
+#include "src/backend/models/rfdetr/training/detail/training_collective.h"
 #include "src/common/concurrency/event_cancellation.h"
 #include <sstream>
 #include <exception>

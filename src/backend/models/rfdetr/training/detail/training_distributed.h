@@ -1,4 +1,5 @@
 #pragma once
+#include "training_collective.h"
 #include "src/backend/models/rfdetr/core/model_fwd.h"
 #include "src/backend/models/rfdetr/contract/precision.h"
 #include "src/backend/models/rfdetr/contract/execution_plan.h"
@@ -103,8 +104,7 @@ public:
  [[nodiscard]] bool uncertain() const noexcept;
 
 private:
- enum class Operation { Sum, Broadcast, CardSum };
- std::size_t submit(const DistributedContext&, const torch::Tensor&, Operation,detail::TrainingPublicationTiming* timing=nullptr,int moment_card=-1);
+ std::size_t submit(const DistributedContext&, const torch::Tensor&, detail::TrainingCollective,detail::TrainingPublicationTiming* timing=nullptr);
  void clear_completed();
  struct Owner;
  std::unique_ptr<Owner> owner_;

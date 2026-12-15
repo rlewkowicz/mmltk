@@ -4,7 +4,9 @@
 #include "src/backend/models/rfdetr/training/detail/training_ops_private.h"
 #include "src/backend/models/rfdetr/training/detail/model_ema.h"
 #include "src/backend/ml/torch/archive_cbor.h"
+#include "src/backend/models/rfdetr/core/detail/synchronized_batch_norm.h"
 #include "src/backend/models/rfdetr/training/detail/training_normalization.h"
+#include "src/backend/models/rfdetr/training/detail/training_normalization_state.h"
 #include "src/backend/models/rfdetr/training/detail/training_batch_balance.h"
 #include "src/backend/models/rfdetr/training/detail/training_distributed.h"
 #include "src/backend/models/rfdetr/training/detail/training_gradient_reducer.h"
@@ -402,6 +404,44 @@ void exercise_normalization(const r::TrainRequest& request,const r::DistributedC
    }
    for (const auto& item:pair.named_buffers()) check(item.value(),buffers[item.key()]);
   }
+ }
+ // Reject a damaged last bank before binding or installing even the first
+ // layer. The same owner can then start from the intact continuation.
+ {
+  Fixture changed;
+  changed.to(device);
+  for (auto& parameter:changed.frozen->parameters()) parameter.set_requires_grad(false);
+  r::detail::TrainingNormalizationOwner owner(r::detail::batch_norm_inventory(changed),request,partition,group,1);
+  const auto before=changed.active->running_mean.clone();
+  auto invalid=saved;
+  invalid.moments.pop_back();
+  try {
+   owner.start(&invalid);
+   throw std::logic_error("accepted truncated BatchNorm banks");
+  } catch (const std::runtime_error& error) {
+   if (std::string_view(error.what())!="invalid normalization running banks") throw;
+  }
+  if (!torch::equal(before,changed.active->running_mean) || changed.active->num_batches_tracked.item<int64_t>()!=0)
+   throw std::runtime_error("invalid normalization state partially installed");
+  owner.start(&saved);
+  owner.begin_epoch(4);
+  // Keep the active count fixed while changing the ordered module identity.
+  for (auto& parameter:changed.active->parameters()) parameter.set_requires_grad(false);
+  for (auto& parameter:changed.frozen->parameters()) parameter.set_requires_grad(true);
+  changed.train();
+  owner.begin_epoch(5);
+  if (owner.size()!=1) throw std::runtime_error("normalization activation did not follow the epoch");
+  const auto prior=changed.active->num_batches_tracked.clone();
+  owner.begin_window();
+  if (slice.count) {
+   auto features=torch::ones({static_cast<int64_t>(slice.count),3,2,2},options).set_requires_grad(true);
+   changed.frozen->forward(features).sum().backward();
+  } else owner.empty_window();
+  owner.finish_window();
+  tc::getCurrentCUDAStream(tc::checked_device_index(request.device_id)).synchronize();
+  owner.finalize_attempt();
+  if (!torch::equal(prior,changed.active->num_batches_tracked) || changed.frozen->num_batches_tracked.item<int64_t>()!=1)
+   throw std::runtime_error("normalization window updated the wrong layer");
  }
  // Every peer must reach the same singleton outcome without entering
  // backward on an empty replica.

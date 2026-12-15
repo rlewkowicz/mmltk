@@ -3,7 +3,7 @@
 #include <filesystem>
 #include <memory>
 #include "training_artifact.h"
-#include "src/backend/models/rfdetr/core/detail/synchronized_batch_norm.h"
+#include "src/backend/models/rfdetr/core/batch_norm_layer.h"
 #include <functional>
 #include <span>
 #include <string>

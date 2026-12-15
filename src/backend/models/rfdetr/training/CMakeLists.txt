@@ -62,7 +62,9 @@ mmltk_register_ordinary_sources(
 mmltk_register_private_headers(
     mmltk_backend_models_rfdetr_training
     detail/training_card_exchange.h
+    detail/training_collective.h
     detail/training_normalization.h
+    detail/training_normalization_state.h
     detail/training_batch_balance.h
     detail/training_distributed.h
     detail/training_model.h
@@ -217,6 +219,7 @@ function(mmltk_add_backend_models_rfdetr_training_tests)
         mmltk_backend_models_rfdetr_encoder_training_test_support
         mmltk_backend_models_rfdetr_training_fixture
         mmltk_entrypoints_cli_test_support
+        mmltk::common::concurrency
         mmltk::common::io
         mmltk::backend::models::rfdetr::export
         mmltk_backend_ml_torch_test_support
@@ -264,6 +267,8 @@ function(mmltk_add_backend_models_rfdetr_training_tests)
     target_include_directories(mmltk_rfdetr_distributed_training_worker PRIVATE ${CMAKE_SOURCE_DIR})
     target_include_directories(mmltk_rfdetr_distributed_training_worker SYSTEM PRIVATE "${MMLTK_NVIDIA_native_ROOT}/include")
     target_link_libraries(mmltk_rfdetr_distributed_training_worker PRIVATE
+        mmltk::backend::ml::torch_archive_cbor
+        mmltk::common::concurrency
         mmltk::controller::direct_services
         "${MMLTK_NVIDIA_native_ROOT}/lib/libnccl.so"
         mmltk::frameworks::process

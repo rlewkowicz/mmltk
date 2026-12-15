@@ -1,6 +1,7 @@
 #include "src/frameworks/reflection/reflected_field_policy.h"
 
 #include "detail/training_continuation.h"
+#include "detail/training_normalization_state.h"
 #include "src/common/io/file_digest.h"
 #include "src/frameworks/serialization/reflected_json.h"
 #include "src/pch_std.h"
@@ -73,7 +74,6 @@ void validate_values(const TrainingContinuationValues& values, const TrainReques
      values.execution.configured_capacity != expected.configured_capacity)
   throw std::runtime_error("checkpoint execution products differ from saved request");
  const auto& normalization=values.normalization;
- const bool alternate=request.normalization==TrainingNormalization::AlternateCardGlobal;
  const auto role=TrainingWorkerRole(request,request.distributed_rank);
  const auto& peaks=values.batch_grant.card_peak_bytes;
  const auto& baseline=values.batch_grant.card_baseline_bytes;
@@ -91,30 +91,8 @@ void validate_values(const TrainingContinuationValues& values, const TrainReques
  }
  for (std::size_t card=0;card<peaks.size();++card)
   if (!baseline[card] || peaks[card]<=baseline[card]) throw std::runtime_error("invalid training memory grant");
- if (normalization.version!=1) throw std::runtime_error("unsupported normalization bank version");
- if (!normalization.layers.empty() || alternate) {
-  const auto devices=training_devices(request);
-  if (normalization.epoch!=static_cast<std::uint64_t>(values.epoch) ||
-      normalization.card_scope!=(alternate && values.epoch%2==0) ||
-      !std::ranges::equal(normalization.members,devices))
-   throw std::runtime_error("checkpoint normalization membership or epoch differs");
-  const auto banks=alternate?1U+kPublicationCards:1U;
-  std::size_t channels=0;
-  for (const auto& layer:normalization.layers) {
-   if (layer.key.empty() || layer.channels<=0 || layer.channels>4194304) throw std::runtime_error("invalid normalization layer identity");
-   channels+=layer.channels;
-  }
-  if (normalization.batches.size()!=banks*normalization.layers.size() || normalization.moments.size()!=banks*channels*2 ||
-      std::ranges::any_of(normalization.batches,[](auto n){return n<0 || n>=(std::int64_t{1}<<53);}) ||
-      std::ranges::any_of(normalization.moments,[](double value){return !std::isfinite(value);}))
-   throw std::runtime_error("invalid normalization running banks");
-  auto cursor=normalization.moments.begin();
-  for (unsigned i=0;i<banks;++i) for (const auto& layer:normalization.layers) {
-   cursor+=layer.channels;
-   if (std::any_of(cursor,cursor+layer.channels,[](double v){return v<0;})) throw std::runtime_error("negative normalization running variance");
-   cursor+=layer.channels;
-  }
- } else if (normalization!=NormalizationContinuation{}) throw std::runtime_error("unexpected normalization state without active layers");
+ const NormalizationBankLayout layout(request.normalization,role,normalization.layers);
+ layout.validate(normalization,training_devices(request),static_cast<std::uint64_t>(values.epoch));
  const auto donor_streams = request.lane_configuration.mode == TrainLaneMode::SharedGradients ? request.lanes : 1;
  if (!values.data.plan_hash || values.data.donors.size() != checked_training_product(request.batch_size, donor_streams) || values.data.epoch < static_cast<std::uint64_t>(values.epoch) ||
      values.data.epoch > static_cast<std::uint64_t>(values.epoch) + 1 || (values.data.epoch > static_cast<std::uint64_t>(values.epoch) && values.data.next_microbatch != 0) ||

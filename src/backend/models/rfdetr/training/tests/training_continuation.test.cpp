@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <ATen/Context.h>
 #include "src/backend/data/compiled/compiled_dataset.h"
@@ -32,6 +33,8 @@
 #include "detail/checkpoint_private.h"
 #include "detail/model_ema.h"
 #include "detail/training_continuation.h"
+#include "detail/training_collective.h"
+#include "detail/training_normalization_state.h"
 #include "detail/training_data_plan.h"
 #include "src/backend/data/loading/dataset_index_schedule.h"
 #include "src/backend/data/loading/dataset_loader.h"
@@ -89,7 +92,24 @@ torch::serialize::InputArchive weights_only_fixture() {
  mmltk::backend::ml::serialization::write_string(weights, "source_kind", "weights-only");
  return r::testsupport::checkpoint_input(weights);
 }
-TEST_CASE("Normalization continuation retains every card bank, absolute scope and grant","[rfdetr][training][normalization]") {
+TEST_CASE("BatchNorm publication separates worker and card views of a checked packet","[rfdetr][training][dma_bn][dma_distributed]") {
+ using Rows=r::detail::HierarchicalMomentRows;
+ using Operation=r::detail::TrainingCollective;
+ auto packet=torch::zeros({4,7},torch::kDouble);
+ Rows::require(packet);
+ Rows::workers(packet).fill_(2.);
+ Rows::cards(packet)[Operation::moments(1).card()].fill_(3.);
+ CHECK(packet[0].eq(2.).all().item<bool>());
+ CHECK(packet[1].eq(2.).all().item<bool>());
+ CHECK(packet[2].eq(0.).all().item<bool>());
+ CHECK(packet[3].eq(3.).all().item<bool>());
+ CHECK_THROWS(Rows::require(packet.narrow(0,0,3)));
+ CHECK_THROWS(Rows::require(packet.narrow(1,0,6)));
+ CHECK_THROWS(Operation::moments(-1));
+ CHECK_THROWS(Operation::moments(2));
+ CHECK_THROWS(Operation::card_sum().card());
+}
+TEST_CASE("Normalization continuation retains every card bank, absolute scope and grant","[rfdetr][training][normalization][dma_bn]") {
  auto request=saved_request();
  request.device_ids={2,0};
  request.worker_devices={2,2,0,0};
@@ -111,6 +131,26 @@ TEST_CASE("Normalization continuation retains every card bank, absolute scope an
  const auto decoded=r::detail::read_training_continuation(archive);
  REQUIRE(decoded);
  CHECK(decoded->values.normalization==banks);
+ const auto reject_bank=[&](auto change) {
+  auto candidate=values;
+  change(candidate.normalization);
+  CHECK_THROWS(continuation_fixture(request,candidate));
+ };
+ reject_bank([](auto& state){state.moments.pop_back();});
+ reject_bank([](auto& state){state.batches.pop_back();});
+ reject_bank([](auto& state){state.batches.back()=std::int64_t{1}<<53;});
+ reject_bank([](auto& state){state.batches.back()=-1;});
+ reject_bank([](auto& state){state.moments.front()=std::numeric_limits<double>::infinity();});
+ reject_bank([](auto& state){state.layers.front().channels=std::numeric_limits<std::int64_t>::max();});
+ reject_bank([](auto& state){state.epoch+=2;});
+ // Forge a well-formed CBOR record outside the writer's admission path.
+ torch::serialize::OutputArchive malformed;
+ r::testsupport::copy_checkpoint_archive(archive,malformed,"normalization");
+ auto incomplete=banks;
+ incomplete.moments.pop_back();
+ mmltk::backend::ml::serialization::write_cbor_record(malformed,"normalization",incomplete,{4096,32},"normalization fixture");
+ auto truncated=r::testsupport::checkpoint_input(malformed);
+ CHECK_THROWS(r::detail::read_training_continuation(truncated));
  CHECK(decoded->values.batch_grant==values.batch_grant);
  CHECK(decoded->configuration.rank_batches==request.rank_batches);
  auto grant=values.batch_grant;
@@ -118,6 +158,33 @@ TEST_CASE("Normalization continuation retains every card bank, absolute scope an
  active.output_dir="another-run";
  ++active.epochs;
  const r::TrainingBatchPartition partition(active);
+ SECTION("Interleaved unequal widths seed once and retain separate global and card state") {
+  r::detail::NormalizationContinuation state;
+  state.layers={{"first",1},{"second",2}};
+  state.members=request.worker_devices;
+  const r::detail::NormalizationBankLayout layout(request.normalization,partition.role(),state.layers);
+  REQUIRE(layout.row_width()==8);
+  layout.capture(state,std::array{1.,2.,3.,4.,5.,6.,7.,8.});
+  CHECK(state.batches==std::vector<std::int64_t>{3,8,3,8,3,8});
+  CHECK(state.moments==std::vector<double>{1.,2.,4.,5.,6.,7.,1.,2.,4.,5.,6.,7.,1.,2.,4.,5.,6.,7.});
+  state.card_scope=layout.card_scope(0);
+  REQUIRE(state.card_scope);
+  auto cards=std::array{9.,10.,11.,12.,13.,14.,15.,16.,17.,18.,19.,20.,21.,22.,23.,24.};
+  layout.capture(state,cards);
+  CHECK(state.batches==std::vector<std::int64_t>{3,8,11,16,19,24});
+  CHECK(state.moments==std::vector<double>{1.,2.,4.,5.,6.,7.,9.,10.,12.,13.,14.,15.,17.,18.,20.,21.,22.,23.});
+  const auto saved=state;
+  cards.front()=-2.;
+  cards.back()=1.5;
+  CHECK_THROWS(layout.capture(state,cards));
+  CHECK(state==saved);
+  state.card_scope=layout.card_scope(++state.epoch);
+  REQUIRE_FALSE(state.card_scope);
+  layout.capture(state,std::array{-1.,1.,2.,-2.,3.,4.,5.,9007199254740991.});
+  CHECK(state.batches==std::vector<std::int64_t>{2,(std::int64_t{1}<<53)-1,11,16,19,24});
+  CHECK_NOTHROW(layout.validate(state,request.worker_devices,1));
+  CHECK(layout.card_scope(2));
+ }
  CHECK_NOTHROW(r::detail::require_active_training_continuation(*decoded,active,partition));
  CHECK(std::ranges::equal(partition.card_totals(),std::array{1,0}));
  auto shifted=active;

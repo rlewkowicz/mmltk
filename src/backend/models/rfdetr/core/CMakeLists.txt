@@ -42,6 +42,8 @@ mmltk_register_public_headers(
     BASE_DIRS ${CMAKE_SOURCE_DIR}
     FILES
         artifact_publication.h
+        batch_moments.h
+        batch_norm_layer.h
         class_artifact.h
         class_layout.h
         evaluation.h
@@ -281,7 +283,6 @@ function(mmltk_add_backend_models_rfdetr_core_tests)
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/evaluator.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/matcher_workspace.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/native_ops.test.cpp
-        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/synchronized_batch_norm.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/class_layout.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/training_supervision.test.cpp)
     if(BUILD_RFDETR_PYTHON_CHECKPOINT_LOADER)
@@ -294,6 +295,7 @@ function(mmltk_add_backend_models_rfdetr_core_tests)
     mmltk_configure_component(
         mmltk_backend_models_rfdetr_core_tests PRIVATE_DECLARATIONS)
     mmltk_register_ordinary_sources(mmltk_backend_models_rfdetr_core_tests
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/synchronized_batch_norm.test.cpp
         ${CMAKE_SOURCE_DIR}/tools/oracle/native_catalog.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/oracle_archive.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/encoder_pretraining.test.cpp

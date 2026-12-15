@@ -2,6 +2,9 @@
 #include "detail/training_batch_balance.h"
 #include "train.h"
 #include "detail/training_normalization.h"
+#include "detail/training_continuation.h"
+#include "src/backend/models/rfdetr/core/detail/synchronized_batch_norm.h"
+#include "src/backend/models/rfdetr/core/model.h"
 #include "src/backend/models/rfdetr/core/gpu_batch_preprocessor.h"
 #include "detail/training_snapshot.h"
 #include "detail/training_data_plan.h"
@@ -160,7 +163,7 @@ void TrainingModel::stage_resume(const DecodedNativeModelState& state, const det
  // The manifest still records the requested preference before fallback.
  if (!saved.values.batch_grant.card_peak_bytes.empty() && saved.configuration.fused_optimizer!=p.options.fused_optimizer)
   throw std::invalid_argument("Resume optimizer differs from the profiled training memory grant");
- p.normalization->admit(saved.values.normalization);
+ p.normalization->admit(saved.values.normalization,static_cast<std::uint64_t>(saved.values.epoch));
  if (saved.values.data.model_id != p.shard.model_id || saved.values.data.plan_hash != p.data_plan.hash()) throw std::invalid_argument("resume model/data identity differs");
  if (!admitted || admitted->model_id != p.shard.model_id || !std::cmp_equal(admitted->epoch, saved.values.epoch)) throw std::invalid_argument("resume schedule epoch differs");
  p.donors.restore(*p.loader, saved.values.data.donors);

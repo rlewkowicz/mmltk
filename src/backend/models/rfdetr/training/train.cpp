@@ -27,6 +27,7 @@
 #include "src/backend/models/rfdetr/core/detection_types.h"
 #include "src/backend/models/rfdetr/core/model_state.h"
 #include "src/backend/models/rfdetr/core/model.h"
+#include "src/backend/models/rfdetr/core/detail/synchronized_batch_norm.h"
 #include "src/backend/models/rfdetr/core/encoder_pretraining.h"
 #include "src/backend/data/compiled/compiled_file_utils.h"
 #include "src/backend/data/loading/dataset_loader.h"

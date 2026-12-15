@@ -6,6 +6,7 @@
 #include "detail/target_builder_private.h"
 #include "detail/gpu_augment_private.h"
 #include "src/backend/models/rfdetr/core/dataset_batch_lease.h"
+#include "src/backend/models/rfdetr/core/batch_norm_layer.h"
 #include <deque>
 #include <limits>
 #include "src/backend/models/rfdetr/core/detection_ops.h"
@@ -183,7 +184,7 @@ std::vector<torch::Tensor> lane_grad_parameters(const NativeRfDetrModel& lane_mo
 }
 std::optional<std::string> first_running_stats_buffer_name(NativeRfDetrModel& model) {
  for (const auto& item : model.named_buffers(true)) {
-  if (item.key().find("running_mean") != std::string::npos || item.key().find("running_var") != std::string::npos || item.key().find("num_batches_tracked") != std::string::npos) { return item.key(); }
+  if (detail::contains_batch_norm_field(item.key())) return item.key();
  }
  return std::nullopt;
 }

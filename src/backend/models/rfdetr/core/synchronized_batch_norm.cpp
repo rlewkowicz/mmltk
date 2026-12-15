@@ -1,7 +1,12 @@
 #include "detail/synchronized_batch_norm.h"
+#include "batch_moments.h"
+#include "batch_norm_layer.h"
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <limits>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <ATen/ops/var_mean.h>
@@ -15,6 +20,16 @@ using torch::Tensor;
 constexpr std::array<int64_t,3> axes{0,2,3};
 Tensor channel(const Tensor& v) { return v.view({1,-1,1,1}); }
 auto accumulation_type(const Tensor& x) { return x.scalar_type()==at::kDouble?at::kDouble:at::kFloat; }
+int64_t channels_in_row(const Tensor& packet, int dimensions) {
+ if (!packet.defined() || packet.dim()!=dimensions || packet.scalar_type()!=at::kDouble)
+  throw std::invalid_argument("invalid BatchNorm statistics layout");
+ const auto width=packet.size(dimensions-1);
+ if (width<3 || width%2!=1) throw std::invalid_argument("invalid BatchNorm row width");
+ return (width-1)/2;
+}
+BatchMoments row_views(const Tensor& row, int64_t channels) {
+ return {row[0],row.narrow(0,1,channels),row.narrow(0,1+channels,channels)};
+}
 BatchMoments combine(BatchMoments a,BatchMoments b) {
  const auto count=a.count+b.count;
  const auto fraction=b.count/count.clamp_min(1);
@@ -55,30 +70,43 @@ public:
  }
 };
 }  // namespace
+int64_t BatchMoments::row_width(int64_t channels) {
+ if (channels<=0 || channels>(std::numeric_limits<int64_t>::max()-1)/2) throw std::invalid_argument("invalid BatchNorm channel count");
+ return 1+2*channels;
+}
+void BatchMoments::require_rows(const Tensor& rows, int64_t expected) {
+ (void)channels_in_row(rows,2);
+ if (expected<=0 || rows.size(0)!=expected) throw std::invalid_argument("invalid BatchNorm row count");
+}
+void BatchMoments::store(Tensor row) const {
+ const auto channels=channels_in_row(row,1);
+ if (count.dim()!=0 || mean.dim()!=1 || mean.numel()!=channels || m2.sizes()!=mean.sizes())
+  throw std::invalid_argument("invalid merged BatchNorm contribution");
+ auto target=row_views(row,channels);
+ target.count.copy_(count);
+ target.mean.copy_(mean);
+ target.m2.copy_(m2);
+}
 void write_batch_moments(Tensor row,const Tensor& features,int workers) {
- if (row.dim()!=1 || row.scalar_type()!=at::kDouble || row.numel()<3 || row.numel()%2!=1 || workers<=0)
-  throw std::invalid_argument("invalid BatchNorm contribution layout");
- const auto channels=(row.numel()-1)/2;
+ const auto channels=channels_in_row(row,1);
+ if (workers<=0) throw std::invalid_argument("invalid BatchNorm contribution layout");
  if (!features.defined() || !features.numel()) { row.zero_(); return; }
  if (features.dim()!=4 || features.size(1)!=channels) throw std::invalid_argument("BatchNorm expects NCHW features");
  const auto count=features.numel()/channels;
  if (count>(int64_t{1}<<53)/workers) throw std::overflow_error("BatchNorm channel count exceeds exact communication range");
  const auto [variance,mean]=at::var_mean(features.detach().to(accumulation_type(features)),axes,false,false);
- row[0].fill_(count);
- row.narrow(0,1,channels).copy_(mean);
- row.narrow(0,1+channels,channels).copy_(variance).mul_(count);
+ auto target=row_views(row,channels);
+ target.count.fill_(count);
+ target.mean.copy_(mean);
+ target.m2.copy_(variance).mul_(count);
 }
 BatchMoments merge_batch_moments(const Tensor& rows,int per_card) {
- if (rows.dim()!=2 || rows.scalar_type()!=at::kDouble || rows.size(1)<3 || rows.size(1)%2!=1 || per_card<1 || !rows.size(0) || rows.size(0)%per_card)
+ const auto channels=channels_in_row(rows,2);
+ if (per_card<1 || !rows.size(0) || rows.size(0)%per_card)
   throw std::invalid_argument("invalid BatchNorm statistics layout");
- const auto channels=(rows.size(1)-1)/2;
- const auto read=[&](int64_t i) {
-  const auto row=rows[i];
-  return BatchMoments{row[0],row.narrow(0,1,channels),row.narrow(0,1+channels,channels)};
- };
  const auto card=[&](int64_t first) {
-  auto result=read(first);
-  for (int i=1;i<per_card;++i) result=combine(result,read(first+i));
+  auto result=row_views(rows[first],channels);
+  for (int i=1;i<per_card;++i) result=combine(result,row_views(rows[first+i],channels));
   return result;
  };
  auto result=card(0);
@@ -120,10 +148,34 @@ Tensor SynchronizedBatchNormImpl::forward(const Tensor& input) {
  return Normalize::apply(input,weight,bias,this);
 }
 void SynchronizedBatchNormImpl::neutral_backward() { (void)exchange().backward_statistics(*this,{},{}); }
-bool BatchNormLayer::owns_buffer(const std::string& key) const {
- if (!key.starts_with(name) || key.size()<=name.size() || key[name.size()]!='.') return false;
- const auto field=std::string_view(key).substr(name.size()+1);
- return field=="running_mean" || field=="running_var" || field=="num_batches_tracked";
+namespace {
+// Torch owns these external state keys. Only exact leaf names in an
+// inventoried module are calibrated buffers.
+constexpr std::string_view kMean="running_mean", kVariance="running_var", kBatches="num_batches_tracked";
+struct RunningField {
+ std::string_view owner;
+ BatchNormBuffer field;
+ [[nodiscard]] bool owned_by(std::span<const BatchNormLayer> layers) const {
+  return !owner.empty() && std::ranges::find(layers,owner,&BatchNormLayer::name)!=layers.end();
+ }
+};
+RunningField running_field(std::string_view key) {
+ const auto separator=key.rfind('.');
+ const auto owner=separator==key.npos?std::string_view{}:key.substr(0,separator);
+ const auto name=separator==key.npos?key:key.substr(separator+1);
+ if (name==kMean) return {owner,BatchNormBuffer::Mean};
+ if (name==kVariance) return {owner,BatchNormBuffer::Variance};
+ if (name==kBatches) return {owner,BatchNormBuffer::Batches};
+ return {owner,BatchNormBuffer::None};
+}
+}  // namespace
+BatchNormBuffer batch_norm_buffer(std::span<const BatchNormLayer> layers,std::string_view key) {
+ if (layers.empty()) return BatchNormBuffer::None;
+ const auto match=running_field(key);
+ return match.field!=BatchNormBuffer::None && match.owned_by(layers)?match.field:BatchNormBuffer::None;
+}
+bool contains_batch_norm_field(std::string_view key) {
+ return key.contains(kMean) || key.contains(kVariance) || key.contains(kBatches);
 }
 std::vector<BatchNormLayer> batch_norm_inventory(torch::nn::Module& model) {
  std::vector<BatchNormLayer> layers;
@@ -137,9 +189,8 @@ std::vector<BatchNormLayer> batch_norm_inventory(torch::nn::Module& model) {
  }
  for (const auto& item:model.named_buffers(true)) {
   const auto& key=item.key();
-  if ((key.ends_with(".running_mean") || key.ends_with(".running_var") || key.ends_with(".num_batches_tracked") ||
-       key=="running_mean" || key=="running_var" || key=="num_batches_tracked") &&
-      std::ranges::none_of(layers,[&](const auto& layer){return layer.owns_buffer(key);}))
+  const auto match=running_field(key);
+  if (match.field!=BatchNormBuffer::None && !match.owned_by(layers))
    throw std::invalid_argument("no synchronized running-state owner for "+key);
  }
  return layers;

@@ -3,7 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
-#include "src/backend/models/rfdetr/training/detail/training_card_exchange.h"
+#include "src/backend/models/rfdetr/training/detail/training_collective.h"
 #include <filesystem>
 #include <functional>
 #include <future>

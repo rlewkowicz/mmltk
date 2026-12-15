@@ -1,8 +1,8 @@
 #pragma once
+#include "training_collective.h"
 #include <chrono>
 #include <exception>
 #include <functional>
-#include <cstdint>
 #include <memory>
 #include <vector>
 #include <torch/types.h>
@@ -25,15 +25,6 @@ struct TrainingPublicationTiming final {
   if (recorded) try {end.record(stream);} catch (...) {recorded=false;}
  }
 };
-enum class CardPhase : std::uint32_t { Contribution, Consumed, Result, Released, Drained, Closed };
-struct CardTurn final {
- std::uint64_t epoch{},bytes{},offset{};
- CardPhase phase{};
- std::int32_t dtype{};
- bool broadcast{},card_only{};
- std::int32_t moment_card{-1};
- bool operator==(const CardTurn&) const = default;
-};
 // One same-card IPC allocation. The representative alone has a cross-card
 // communicator. The socket only carries recorded event epochs and metadata.
 class TrainingCardExchange final {
@@ -43,7 +34,7 @@ public:
  ~TrainingCardExchange();
  TrainingCardExchange(const TrainingCardExchange&)=delete;
  TrainingCardExchange& operator=(const TrainingCardExchange&)=delete;
- void Submit(std::vector<torch::Tensor>&,bool broadcast,bool card_only,int moment_card,c10d::Backend*,c10::intrusive_ptr<c10d::Work>&,
+ void Submit(std::vector<torch::Tensor>&,TrainingCollective,c10d::Backend*,c10::intrusive_ptr<c10d::Work>&,
              at::cuda::CUDAEvent& input,at::cuda::CUDAEvent& output,void (*complete)(void*),void* pending,TrainingPublicationTiming* timing);
  void Shutdown();
  void Abort() noexcept;
