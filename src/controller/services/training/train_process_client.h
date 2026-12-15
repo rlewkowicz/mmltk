@@ -18,6 +18,7 @@
 #include "src/controller/contracts/compute.h"
 #include "src/controller/services/diagnostics/runtime_diagnostics.h"
 #include "src/frameworks/process/subprocess_utils.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 namespace mmltk::controller::services {
 inline constexpr std::size_t kTrainProcessReadBudget = std::size_t{64U} * 1024U;
 struct TrainProcessProgress final {
@@ -43,6 +44,7 @@ struct TrainProcessExit final {
 struct TrainProcessOptions final {
  std::chrono::milliseconds escalation_delay{std::chrono::seconds{5}};
  RuntimeDiagnosticTarget diagnostics{};
+ const mmltk::frameworks::gpu::DeviceDmaSession* source_memory{};
 };
 // A stop capability is minted with its token for one run.  The source may be
 // retained by a system; the token is consumed exclusively by the process work.
@@ -105,6 +107,7 @@ private:
   std::string failure_line;
   std::string failure_cause;
   RuntimeDiagnosticTarget diagnostics;
+  mmltk::frameworks::gpu::DeviceDmaChild source_memory;
   std::size_t fatal_marker = 0;
   bool capturing_failure = false;
   bool failure_line_start = true;

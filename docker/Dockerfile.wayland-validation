@@ -26,6 +26,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=seat-builder /tmp/weston-stage/lib/weston/mmltk-headless-seat.so /usr/lib/weston/mmltk-headless-seat.so
 
+RUN python3 /usr/local/libexec/mmltk/verify_nvidia_payload.py --mode runtime --packaged
+
 ARG MMLTK_IMAGE_FINGERPRINT=unlabeled
 ARG MMLTK_RUNTIME_IDENTITY
 ARG MMLTK_BUILD_IDENTITY

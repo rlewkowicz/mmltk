@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <exception>
 #include <memory>
+#include <optional>
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include <span>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
@@ -24,13 +26,14 @@
 import mmltk.common.logging.mmltk_logging;
 #include "src/common/system/execution_policy.h"
 #include "src/frameworks/reflection/reflected_descriptors.h"
+namespace gpu = mmltk::frameworks::gpu;
 namespace data = mmltk::backend::data;
 namespace logging = mmltk::common::logging;
 namespace reflection = mmltk::frameworks::reflection;
 namespace common_system = mmltk::common::system;
 #if MMLTK_BUILD_RFDETR_NATIVE
 namespace mmltk::entrypoints::cli {
-int handle_rfdetr_cli(std::span<const std::string_view> arguments, const logging::CliOverrides& logging_options);
+int handle_rfdetr_cli(std::span<const std::string_view> arguments, const logging::CliOverrides& logging_options, gpu::DeviceDmaSession* sources);
 }
 #endif
 namespace {
@@ -133,13 +136,14 @@ void run_bench(const BenchCommandRequest& request) {
   std::printf("Epoch %d: %zu images in %.2f sec (%.0f img/sec)\n", epoch, total, seconds, seconds > 0.0 ? static_cast<double>(total) / seconds : 0.0);
  }
 }
-using RootCommandHandler = int (*)(std::span<const std::string_view>, const logging::CliOverrides&, bool);
+using RootCommandHandler = int (*)(std::span<const std::string_view>, const logging::CliOverrides&, bool, gpu::DeviceDmaSession*);
 struct RootCommand final {
  std::string_view name;
  std::string_view description;
  RootCommandHandler handler;
+ bool starts_gpu_session = true;
 };
-int handle_compile(const std::span<const std::string_view> arguments, const logging::CliOverrides&, const bool help_requested) {
+int handle_compile(const std::span<const std::string_view> arguments, const logging::CliOverrides&, const bool help_requested, gpu::DeviceDmaSession*) {
  if (help_requested) {
   std::puts(reflection::help("mmltk compile [options]", "Compile a raw dataset split", kCompileOptions).c_str());
   return 0;
@@ -151,7 +155,7 @@ int handle_compile(const std::span<const std::string_view> arguments, const logg
  run_compile(parsed.request);
  return 0;
 }
-int handle_bench(const std::span<const std::string_view> arguments, const logging::CliOverrides&, const bool help_requested) {
+int handle_bench(const std::span<const std::string_view> arguments, const logging::CliOverrides&, const bool help_requested, gpu::DeviceDmaSession*) {
  if (help_requested) {
   std::puts(reflection::help("mmltk bench [options]", "Benchmark streaming throughput", kBenchOptions).c_str());
   return 0;
@@ -159,7 +163,7 @@ int handle_bench(const std::span<const std::string_view> arguments, const loggin
  run_bench(parse_bench_request(arguments));
  return 0;
 }
-int handle_info(const std::span<const std::string_view> arguments, const logging::CliOverrides&, const bool help_requested) {
+int handle_info(const std::span<const std::string_view> arguments, const logging::CliOverrides&, const bool help_requested, gpu::DeviceDmaSession*) {
  if (help_requested) {
   std::puts(reflection::help("mmltk info [options]", "Inspect compiled metadata", kInfoOptions).c_str());
   return 0;
@@ -167,7 +171,7 @@ int handle_info(const std::span<const std::string_view> arguments, const logging
  run_info(parse_info_request(arguments).compiled_path);
  return 0;
 }
-int handle_dataset_export(const std::span<const std::string_view> arguments, const logging::CliOverrides&, const bool help_requested) {
+int handle_dataset_export(const std::span<const std::string_view> arguments, const logging::CliOverrides&, const bool help_requested, gpu::DeviceDmaSession*) {
  if (help_requested) {
   std::puts(reflection::help("mmltk export-dataset [options]", "Export a class from a compiled dataset", kDatasetExportOptions).c_str());
   return 0;
@@ -200,17 +204,17 @@ int handle_dataset_export(const std::span<const std::string_view> arguments, con
  return 0;
 }
 #if MMLTK_BUILD_RFDETR_NATIVE
-int handle_rfdetr(const std::span<const std::string_view> arguments, const logging::CliOverrides& logging_options, bool) {
- return mmltk::entrypoints::cli::handle_rfdetr_cli(arguments, logging_options);
+int handle_rfdetr(const std::span<const std::string_view> arguments, const logging::CliOverrides& logging_options, bool, gpu::DeviceDmaSession* sources) {
+ return mmltk::entrypoints::cli::handle_rfdetr_cli(arguments, logging_options, sources);
 }
 #endif
 inline constexpr std::array kRootCommands{
  RootCommand{"compile", "Compile a raw dataset split", &handle_compile},
  RootCommand{"bench", "Benchmark a compiled dataset", &handle_bench},
- RootCommand{"info", "Inspect compiled metadata", &handle_info},
+ RootCommand{"info", "Inspect compiled metadata", &handle_info, false},
  RootCommand{"export-dataset", "Export a class and annotation types from a compiled dataset", &handle_dataset_export},
 #if MMLTK_BUILD_RFDETR_NATIVE
- RootCommand{"rfdetr", "RF-DETR model tooling, inference, evaluation, and training", &handle_rfdetr},
+ RootCommand{"rfdetr", "RF-DETR model tooling, inference, evaluation, and training", &handle_rfdetr, false},
 #endif
 };
 consteval bool root_commands_are_valid() {
@@ -241,7 +245,9 @@ int main(const int argc, char** argv) {
   logging::CliOverrides logging_options;
   logging::initialize(logging::merge(logging::config_from_env("mmltk"), logging_options = logging::scan_cli_overrides(argc, argv)));
   (void)common_system::apply_process_execution_policy();
-  const auto filtered = non_logging_arguments(argc, argv, 1);
+  const std::string_view first = argc > 1 ? argv[1] : "";
+  const bool borrower = first.starts_with(gpu::DeviceDmaSession::kInheritance);
+  const auto filtered = non_logging_arguments(argc, argv, borrower ? 2 : 1);
   if (filtered.empty() || filtered.front() == "--help" || filtered.front() == "-h") {
    print_root_help();
    return 0;
@@ -250,7 +256,13 @@ int main(const int argc, char** argv) {
   if (command == nullptr) { throw std::runtime_error("unknown command: " + std::string(filtered.front())); }
   const std::span<const std::string_view> arguments{filtered.begin() + 1, filtered.end()};
   const bool help_requested = std::ranges::find(arguments, std::string_view{"--help"}) != arguments.end() || std::ranges::find(arguments, std::string_view{"-h"}) != arguments.end();
-  return command->handler(arguments, logging_options, help_requested);
+  std::optional<gpu::DeviceDmaSession> sources;
+  if (borrower) {
+   const auto inherited = first.substr(gpu::DeviceDmaSession::kInheritance.size());
+   if (inherited.empty()) throw std::invalid_argument("missing DMA parent invitation");
+   sources.emplace(inherited);
+  } else if (!help_requested && command->starts_gpu_session) sources.emplace();
+  return command->handler(arguments, logging_options, help_requested, sources ? &*sources : nullptr);
  } catch (const std::exception& error) { logging::report_fatal("mmltk error", error.what()); } catch (...) {
   logging::report_fatal("mmltk error", "unknown exception");
  }

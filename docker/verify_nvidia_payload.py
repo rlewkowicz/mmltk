@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from nvidia_payload import elf_environment, library_directories, payload_file
+from nvidia_payload import file_sha256, elf_environment, library_directories, payload_file
 
 
 def main():
@@ -17,6 +17,11 @@ def main():
     args = parser.parse_args()
     record = json.loads(Path("/usr/share/mmltk/nvidia-payload.json").read_text())
     manifest = record["manifest"]
+    if record["selection_sha256"] != Path("/usr/share/mmltk/nvidia-selection.sha256").read_text().strip():
+        raise RuntimeError("wrong donor selection digest")
+    for name, digest in record["artifacts"].items():
+        if file_sha256(name) != digest:
+            raise RuntimeError(f"vendor artifact identity mismatch: {name}")
     if record["mode"] != args.mode:
         raise RuntimeError("payload mode mismatch")
     if os.uname().machine != "x86_64" or f'VERSION_ID="{manifest["ubuntu"]}"' not in Path("/etc/os-release").read_text():
@@ -85,11 +90,24 @@ def main():
                     f"assert torch.__version__ == {manifest['donor_metadata']['torch_runtime_version']!r}; "
                     "assert importlib.metadata.version('torch') == "
                     f"{manifest['donor_metadata']['torch_distribution_version']!r}; "
+                    "assert torch.distributed.is_nccl_available(); "
+                    "assert torch._C._GLIBCXX_USE_CXX11_ABI; "
                     "assert torch.from_numpy(numpy.zeros((1,),dtype=numpy.float32)).numel() == 1; "
                     "x = torch.linspace(-1, 1, 1024); "
                     "assert torch.isfinite(torch.nn.functional.gelu(x)).all(); "
                     "assert torch.isfinite(torch.linalg.svdvals(torch.eye(8))).all()"],
                    env=python_environment, check=True)
+    # Resolve the exact selected objects and the native symbols used by this image.
+    import ctypes
+    for soname, symbol in (("libcudart.so.13", "cudaImportExternalMemory"),
+                           ("libnccl.so.2", "ncclGetVersion"),
+                           ("libnvinfer.so.11", "getInferLibVersion")):
+        module = ctypes.CDLL(soname)
+        getattr(module, symbol)
+        loaded = {line.split()[-1] for line in Path("/proc/self/maps").read_text().splitlines()
+                  if "/" + soname in line}
+        if len(loaded) != 1 or loaded.pop() not in record["artifacts"]:
+            raise RuntimeError(f"unexpected loaded object for {soname}")
     print(json.dumps({"payload_verified": args.mode, "donor": manifest["donor"], "versions": manifest["versions"]}))
 
 

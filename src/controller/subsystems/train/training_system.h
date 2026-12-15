@@ -1,4 +1,5 @@
 #pragma once
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include <filesystem>
 #include "src/backend/models/rfdetr/training/checkpoint.h"
 #include "src/common/system/execution_policy.h"
@@ -46,6 +47,7 @@ struct NativeTrainingConfiguration final {
  services::VastProviderClient provider{};
  std::filesystem::path training_executable;
  services::RuntimeDiagnosticTarget diagnostics{};
+ const mmltk::frameworks::gpu::DeviceDmaSession* source_memory{};
 };
 class NativeTrainingRuntime final : public TrainingRuntime {
 public:

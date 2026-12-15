@@ -1,0 +1,429 @@
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/virtual_device_allocation.h"
+#include "src/frameworks/gpu/cuda/cuda_context_scope.h"
+#include "src/frameworks/gpu/image/image_buffer.h"
+#include <catch2/catch_test_macros.hpp>
+#include <array>
+#include <cerrno>
+#include <cstdlib>
+#include <cstdio>
+#include <limits>
+#include <set>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace mmltk::frameworks::gpu {
+namespace {
+using Lease = DeviceDmaPool::Lease;
+constexpr DmaCompletion visible{.original = true, .visible = true, .valid_payload = true};
+DmaRequest image(std::uint32_t width, std::uint32_t height, bool planar = false) {
+ const auto pixels = width * height;
+ const auto bytes = pixels * (planar ? 12U : 3U);
+ return {
+  .key = {.object = {1}, .generation = 1, .useful_bytes = bytes},
+  .view = {{planar ? SourceLayout::Planar : SourceLayout::Packed, SourceChannels::Rgb, planar ? SourceElement::F32 : SourceElement::U8,
+           width, height, width * (planar ? 4U : 3U), planar ? pixels * 4U : 0U}, 0, bytes},
+  .padded_bytes = (bytes + 4095U) & ~4095U,
+  .producer = DmaProducer::File, .cache = true
+ };
+}
+TEST_CASE("device source views include pitch, plane spacing, nested origins and alignment in a single grant", "[dma_slots]") {
+ auto full = image(2560, 1440);
+ REQUIRE(full.valid());
+ CHECK(full.padded_bytes == 11059200);
+ ++full.padded_bytes;
+ CHECK_FALSE(full.valid());
+ auto packed = image(432, 432);
+ REQUIRE(packed.valid());
+ CHECK(packed.key.useful_bytes == 559872);
+ packed.view.shape.channels = SourceChannels::Bgr;
+ auto cropped = packed.view.crop({16, 8, 400, 400}, packed.padded_bytes);
+ REQUIRE(cropped);
+ const auto nested = cropped->crop({16, 16, 320, 320}, packed.padded_bytes);
+ REQUIRE(nested);
+ CHECK(nested->offset == 24 * 432 * 3 + 32 * 3);
+ CHECK(nested->shape.origin_x == 32);
+ CHECK_FALSE(cropped->crop({399, 1, 2, 2}, packed.padded_bytes));
+ auto planar = image(432, 432, true);
+ REQUIRE(planar.valid());
+ CHECK(planar.padded_bytes == 2240512);
+ CHECK(kDmaSlotBytes - 4 * planar.padded_bytes == 2097152);
+ --planar.view.shape.plane_bytes;
+ CHECK_FALSE(planar.valid());
+ SourceImageView yuv{{SourceLayout::Nv12, SourceChannels::Yuv, SourceElement::U8, 1920, 1080, 2048, 2048 * 1080}, 0, 2048 * 1620};
+ REQUIRE(yuv.fits(yuv.bytes));
+ CHECK(yuv.crop({12, 18, 320, 320}, yuv.bytes));
+ CHECK_FALSE(yuv.crop({1, 1, 320, 320}, yuv.bytes));
+ packed.alignment = 65536;
+ CHECK_FALSE(packed.valid());
+ CHECK_FALSE(VirtualDeviceAllocation::CheckedAddress(std::numeric_limits<CUdeviceptr>::max() - 1, 16, 3, 1, 1));
+ CHECK_FALSE(VirtualDeviceAllocation::CheckedAddress(4096, kDmaSourceBytes, kDmaSourceBytes, 1, 1));
+ CHECK_THROWS(DeviceDmaSession("3,0"));
+}
+TEST_CASE("removing or replacing a verified DMA receipt latches revocation", "[dma_slots][dma_fault]") {
+ char path[] = "/tmp/mmltk-dma-receipt-XXXXXX";
+ common::io::ScopedFd file(::mkstemp(path));
+ REQUIRE(file.get() >= 0);
+ DmaReceiptWatch watch(path);
+ REQUIRE_FALSE(watch.changed());
+ char next[] = "/tmp/mmltk-dma-receipt-XXXXXX";
+ common::io::ScopedFd replacement(::mkstemp(next));
+ REQUIRE(replacement.get() >= 0);
+ REQUIRE(::rename(next, path) == 0);
+ REQUIRE(watch.changed());
+ DmaReceiptWatch current(path);
+ REQUIRE_FALSE(current.changed());
+ REQUIRE(::unlink(path) == 0);
+ CHECK(current.changed());
+ CHECK(watch.changed());
+}
+TEST_CASE("DMA admission requires current full-route evidence and distinguishes active loss", "[dma_slots][dma_fault]") {
+ DmaCapability live;
+ live.state = DmaState::CheckPending;
+ live.resident_bytes = kDmaSourceBytes;
+ live.identity = {.route = DmaRoute::File, .package = std::string(64, '1'), .application = std::string(64, '2'),
+  .runtime = std::string(64, '3'), .trial = "trial", .boot = "boot", .gpu_uuid = "gpu", .pci = "pci", .producer = "nvme",
+  .filesystem = "fs", .mount = "mount", .object = "split", .generation = 1, .topology = "path", .consumers = "cuda"};
+ DmaEvidence receipt{.identity = live.identity, .installed = true, .fixture_only = true, .physical_transfer = true,
+  .visible = true, .final_release = true, .exact_result = true, .all_consumers = true};
+ CHECK_FALSE(evaluate_dma(live, receipt, true, false).admitted);
+ CHECK(evaluate_dma(live, {}, false, false).legacy_permitted);
+ receipt.fixture_only = false;
+ REQUIRE(evaluate_dma(live, receipt, true, false).admitted);
+ for (auto member : {&DmaIdentity::runtime, &DmaIdentity::trial, &DmaIdentity::package}) {
+  auto changed = live;
+  (changed.identity.*member)[0] = 'z';
+  CHECK_FALSE(evaluate_dma(changed, receipt, false, true).admitted);
+  CHECK_FALSE(evaluate_dma(changed, receipt, false, true).legacy_permitted);
+ }
+ auto unlocked = live;
+ unlocked.identity.unlock = true;
+ CHECK_FALSE(evaluate_dma(unlocked, receipt, true, false).admitted);
+ ++live.identity.generation;
+ auto lost = evaluate_dma(live, receipt, false, true);
+ CHECK(lost.capability.state == DmaState::Revoked);
+ CHECK_FALSE(lost.legacy_permitted);
+ receipt.identity = live.identity;
+ receipt.final_release = false;
+ CHECK_FALSE(evaluate_dma(live, receipt, true, false).admitted);
+ receipt.final_release = true;
+ live.identity.route = receipt.identity.route = DmaRoute::RawRegion;
+ CHECK_FALSE(evaluate_dma(live, receipt, true, false).admitted);
+}
+void check_packing(DeviceDmaPool& pool, bool planar) {
+ auto request = image(432, 432, planar);
+ std::array<Lease, 15> holds{};
+ const auto stride = planar ? 4U : 15U;
+ for (std::uint32_t i = 0; i < holds.size(); ++i) {
+  request.key.sample = i;
+  auto& lease = holds[i];
+  lease = pool.Reserve(request, true);
+  REQUIRE(lease);
+  CHECK(lease.grant().ticket.slot == i / stride);
+  CHECK(lease.grant().offset == i % stride * request.padded_bytes);
+  CHECK(lease.grant().contains(0, request.padded_bytes));
+  CHECK_FALSE(lease.grant().contains(request.padded_bytes, 1));
+ }
+}
+Lease write(DeviceDmaPool& pool, const DmaRequest& request, unsigned char value) {
+ auto writer = pool.Reserve(request);
+ REQUIRE(writer);
+ pool.context().Bind();
+ const auto access = writer.Submit();
+ REQUIRE(access.dma_buf == pool.registration_fd());
+ REQUIRE(cuMemsetD8(access.address, value, request.padded_bytes) == CUDA_SUCCESS);
+ REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
+ return writer.PublishAndRead(visible);
+}
+void read_byte(CUdeviceptr pointer, unsigned char expected) {
+ unsigned char value{};
+ REQUIRE(cuMemcpyDtoH(&value, pointer, 1) == CUDA_SUCCESS);
+ REQUIRE(value == expected);
+}
+TEST_CASE("ten persistent windows per UUID survive load, context imports, edit and physical retirement", "[dma_slots][dma_memory]") {
+ DeviceDmaSession session;
+ auto devices = session.devices();
+ REQUIRE(devices.size() == 2);
+ std::set<std::array<std::uint8_t, 16>> uuids;
+ std::set<std::uint64_t> inodes;
+ for (int ordinal = 0; ordinal < 2; ++ordinal) {
+  INFO(devices.at(ordinal).reason);
+  auto* pool = session.Find(ordinal);
+  REQUIRE(pool);
+  REQUIRE(pool->Recheck().state == DmaState::CheckPending);
+  const auto backing = pool->backing();
+  REQUIRE(uuids.insert(backing.uuid).second);
+  REQUIRE(inodes.insert(backing.inode).second);
+  REQUIRE(backing.resident_bytes >= 110592000);
+  check_packing(*pool, false);
+  check_packing(*pool, true);
+  auto full = image(2560, 1440);
+  {
+   auto capture = pool->ReserveCapture(2);
+   CHECK_THROWS(pool->ReserveCapture(1));
+   std::array<Lease, 8> ordinary;
+   for (auto& held : ordinary) {
+    held = pool->Reserve(full);
+    REQUIRE(held);
+   }
+   CHECK_FALSE(pool->Reserve(full));
+   auto camera = full;
+   camera.producer = DmaProducer::Capture;
+   camera.cache = false;
+   REQUIRE(pool->Reserve(camera));
+  }
+  auto oversize = full;
+  oversize.padded_bytes += 4096;
+  CHECK_THROWS(pool->Reserve(oversize));
+  std::array<Lease, 10> holds{};
+  std::array<DmaTicket, 10> tickets{};
+  CUdeviceptr first{};
+  for (std::uint32_t i = 0; i < holds.size(); ++i) {
+   full.key.sample = i;
+   if (i == 9) CHECK_FALSE(pool->Reserve(full, true));
+   holds[i] = write(*pool, full, static_cast<unsigned char>(i + 1));
+   tickets[i] = holds[i].grant().ticket;
+   const auto access = holds[i].Submit();
+   if (!i) first = access.address;
+   CHECK(access.address == first + i * 11059200ULL);
+   REQUIRE(pool->Cached(full));
+  }
+  CHECK_FALSE(pool->Reserve(full));
+  full.key.generation++;
+  CHECK_FALSE(pool->Cached(full));
+  for (std::uint32_t i = 0; i < holds.size(); ++i) {
+   read_byte(first + i * 11059200ULL + 11059199, static_cast<unsigned char>(i + 1));
+   holds[i].Complete(visible);
+  }
+  DeviceContext isolated(ordinal, cuda_image_copy_backend());
+  auto other = pool->ImportContext(isolated);
+  REQUIRE(other->backing() == backing);
+  auto alias = other->Acquire(tickets[0]);
+  REQUIRE(alias);
+  auto editor = pool->BeginEdit(tickets[0]);
+  REQUIRE(editor);
+  CHECK_FALSE(editor.ready());
+  std::stop_source stop;
+  stop.request_stop();
+  CHECK_FALSE(editor.WaitReady(stop.get_token()));
+  CHECK_FALSE(pool->Acquire(tickets[0]));
+  isolated.Bind();
+  ImageStream stream(isolated);
+  read_byte(alias.Submit().address, 1);
+  alias.CompleteAfter(reinterpret_cast<CUstream>(stream.native_handle()), visible);
+  REQUIRE(editor.WaitReady());
+  other.reset();
+  REQUIRE(editor.ready());
+  pool->context().Bind();
+  auto edited = editor.Submit();
+  REQUIRE(cuMemsetD8(edited.address, 47, 1) == CUDA_SUCCESS);
+  REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
+  auto dirty = editor.PublishAndRead(visible);
+  CHECK(dirty.grant().revision == 1);
+  CHECK_FALSE(pool->Acquire(tickets[0]));
+  CHECK_FALSE(pool->Cached(edited.grant.request));
+  auto live = full;
+  live.producer = DmaProducer::Capture;
+  live.cache = false;
+  live.producer_epoch = pool->BeginProducer();
+  auto cancelled = pool->Reserve(live);
+  REQUIRE(cancelled);
+  const auto cancelled_ticket = cancelled.Submit().grant.ticket;
+  cancelled.Complete({.original = true, .cancellation_requested = true, .cancellation_drained = true});
+  CHECK_FALSE(pool->Acquire(cancelled_ticket));
+  CHECK_FALSE(pool->Latest());
+  auto newest = write(*pool, live, 51);
+  REQUIRE(pool->Latest().grant().ticket == newest.grant().ticket);
+  CHECK_FALSE(pool->Acquire(tickets.back()));
+  CHECK(pool->backing() == backing);
+  read_byte(dirty.Submit().address, 47);
+  dirty.Complete(visible);
+  auto retained = pool->Latest();
+  REQUIRE(retained);
+  auto revoked = pool->ImportContext(isolated);
+  revoked->Quarantine(cudaErrorInvalidDevice);
+  CHECK_FALSE(pool->available());
+  CHECK_THROWS(retained.Submit());
+  CHECK_FALSE(pool->Reserve(full));
+  CHECK_FALSE(evaluate_dma(pool->capability(), {}, false, true).legacy_permitted);
+ }
+}
+TEST_CASE("publication follows capture order across edits, withdrawal and replacement", "[dma_slots][dma_memory]") {
+ DeviceDmaSession session;
+ auto* pool = session.Find(0);
+ REQUIRE(pool);
+ auto frame = image(432, 432);
+ frame.producer = DmaProducer::Capture;
+ frame.cache = false;
+ frame.producer_epoch = pool->BeginProducer();
+ auto a = write(*pool, frame, 1);
+ auto pending = pool->Reserve(frame);
+ REQUIRE(pending);
+ auto edit = pool->BeginEdit(a.grant().ticket);
+ a = {};
+ REQUIRE(edit.WaitReady());
+ auto submit = [](Lease& lease) {
+  REQUIRE(cuMemsetD8(lease.Submit().address, 2, 1) == CUDA_SUCCESS);
+  REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
+ };
+ submit(edit);
+ a = edit.PublishAndRead(visible);
+ CHECK(pool->Latest().grant().ticket == a.grant().ticket);
+ submit(pending);
+ auto b = pending.PublishAndRead(visible);
+ CHECK(pool->Latest().grant().ticket == b.grant().ticket);
+ edit = pool->BeginEdit(a.grant().ticket);
+ a = {};
+ REQUIRE(edit.WaitReady());
+ submit(edit);
+ edit.Complete(visible);
+ CHECK(pool->Latest().grant().ticket == b.grant().ticket);
+ auto late = pool->Reserve(frame);
+ auto newer = write(*pool, frame, 3);
+ auto delayed = pool->Reserve(frame);
+ submit(late);
+ late.Complete(visible);
+ CHECK(pool->Latest().grant().ticket == newer.grant().ticket);
+ REQUIRE(pool->WithdrawProducer(frame.producer_epoch));
+ CHECK_FALSE(pool->Latest());
+ CHECK(pool->Acquire(newer.grant().ticket));
+ CHECK_FALSE(pool->Reserve(frame));
+ const auto old = frame.producer_epoch;
+ frame.producer_epoch = pool->BeginProducer();
+ auto replacement = write(*pool, frame, 4);
+ submit(delayed);
+ delayed.Complete(visible);
+ CHECK_FALSE(pool->WithdrawProducer(old));
+ CHECK(pool->Latest().grant().ticket == replacement.grant().ticket);
+ REQUIRE(pool->WithdrawProducer(frame.producer_epoch));
+ const auto ticket = replacement.grant().ticket;
+ replacement = {};
+ b = {};
+ newer = {};
+ std::array<Lease, kDmaSlots> windows;
+ for (auto& held : windows) {
+  held = pool->Reserve(image(2560, 1440));
+  REQUIRE(held);
+ }
+ CHECK_FALSE(pool->Acquire(ticket));
+ windows = {};
+ DmaRequest packet{.key = {.generation = 1, .useful_bytes = 1},
+  .view = {{SourceLayout::Packet, SourceChannels::Scalar, SourceElement::U8, 1, 1, 1}, 0, 1},
+  .padded_bytes = 1, .alignment = 1, .producer = DmaProducer::Cuda};
+ auto byte = pool->Reserve(packet);
+ REQUIRE(byte);
+ packet.view = {{SourceLayout::Numeric, SourceChannels::Scalar, SourceElement::F32, 1, 1, 4}, 0, 4};
+ packet.padded_bytes = packet.key.useful_bytes = 4;
+ auto scalar = pool->Reserve(packet);
+ REQUIRE(scalar);
+ CHECK(scalar.grant().offset == 4);
+ CHECK(scalar.Submit().address % 4 == 0);
+ scalar.NotSubmitted();
+}
+TEST_CASE("a delayed CUDA reader blocks only its editor until its own final operation", "[dma_slots][dma_memory][dma_fault]") {
+ DeviceDmaSession session;
+ auto* pool = session.Find(0);
+ REQUIRE(pool);
+ auto first = write(*pool, image(432, 432), 21);
+ auto second = write(*pool, image(432, 432), 22);
+ auto blocked = pool->BeginEdit(first.grant().ticket);
+ auto ready = pool->BeginEdit(second.grant().ticket);
+ ImageStream slow(pool->context()), fast(pool->context());
+ auto delayed = reinterpret_cast<CUstream>(slow.native_handle());
+ auto independent = reinterpret_cast<CUstream>(fast.native_handle());
+ CUdeviceptr scratch{};
+ REQUIRE(cuMemAlloc(&scratch, 8) == CUDA_SUCCESS);
+ REQUIRE(cuMemsetD32(scratch, 0, 2) == CUDA_SUCCESS);
+ REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
+ REQUIRE(cuStreamWaitValue32(delayed, scratch, 1, CU_STREAM_WAIT_VALUE_EQ) == CUDA_SUCCESS);
+ REQUIRE(cuMemcpyDtoDAsync(scratch + 4, first.Submit().address, 1, delayed) == CUDA_SUCCESS);
+ first.CompleteAfter(delayed, {.original=true, .cancellation_requested=true, .cancellation_drained=true});
+ REQUIRE(cuMemcpyDtoDAsync(scratch + 5, second.Submit().address, 1, independent) == CUDA_SUCCESS);
+ second.CompleteAfter(independent, visible);
+ REQUIRE(ready.WaitReady());
+ CHECK_FALSE(blocked.ready());
+ std::stop_source cancelled;
+ cancelled.request_stop();
+ CHECK_FALSE(blocked.WaitReady(cancelled.get_token()));
+ REQUIRE(cuStreamWriteValue32(independent, scratch, 1, 0) == CUDA_SUCCESS);
+ REQUIRE(blocked.WaitReady());
+ read_byte(scratch + 4, 21);
+ read_byte(scratch + 5, 22);
+ REQUIRE(cuMemFree(scratch) == CUDA_SUCCESS);
+ DeviceContext different(1, cuda_image_copy_backend());
+ CHECK_THROWS(pool->ImportContext(different));
+ REQUIRE(pool->available());
+ DeviceContext foreign(0, cuda_image_copy_backend());
+ ImageStream wrong(foreign);
+ auto alias = pool->ImportContext(foreign);
+ REQUIRE(alias);
+ static_cast<void>(ready.Submit());
+ CHECK_THROWS(ready.CompleteAfter(reinterpret_cast<CUstream>(wrong.native_handle()), visible));
+ const auto reason = pool->capability().reason;
+ CHECK(reason.ends_with(std::to_string(static_cast<int>(CUDA_ERROR_INVALID_CONTEXT))));
+ alias->Quarantine(cudaErrorUnknown);
+ CHECK(pool->capability().reason == reason);
+ CHECK_FALSE(alias->available());
+}
+void run_borrower(DeviceDmaSession& parent, std::string_view mode) {
+   std::vector<std::string> args{"/proc/self/exe", "[dma_borrower]"};
+   auto control = parent.PrepareChild(args);
+   std::string invitation = "MMLTK_TEST_DMA_PARENT=" + args[1].substr(DeviceDmaSession::kInheritance.size());
+   std::string unsettled = "MMLTK_TEST_DMA_UNSETTLED=" + std::string(mode);
+   std::vector<char*> environment;
+   for (auto p = environ; *p; ++p) if (!std::string_view(*p).starts_with("MMLTK_TEST_DMA_")) environment.push_back(*p);
+   environment.push_back(invitation.data());
+   if (!mode.empty()) environment.push_back(unsettled.data());
+   environment.push_back(nullptr);
+   char* command[] = {args[0].data(), args[2].data(), nullptr};
+   posix_spawn_file_actions_t actions;
+   REQUIRE(::posix_spawn_file_actions_init(&actions) == 0);
+   REQUIRE(::posix_spawn_file_actions_adddup2(&actions, control.descriptor(), control.descriptor()) == 0);
+   pid_t child{};
+   const int status = ::posix_spawn(&child, command[0], &actions, nullptr, command, environment.data());
+   ::posix_spawn_file_actions_destroy(&actions);
+   REQUIRE(status == 0);
+   control.Attach(child);
+   int result{};
+   pid_t reaped;
+   do { reaped = ::waitpid(child, &result, 0); } while (reaped == -1 && errno == EINTR);
+   REQUIRE(reaped == child);
+   REQUIRE(WIFEXITED(result));
+   CHECK(WEXITSTATUS(result) == (mode == "exit" ? 29 : 0));
+}
+TEST_CASE("an authenticated fresh worker imports the same generation and loss closes admission", "[dma_slots][dma_memory][dma_borrower]") {
+ if (const auto* inherited = std::getenv("MMLTK_TEST_DMA_PARENT")) {
+  DeviceDmaSession borrowed(inherited);
+  auto* pool = borrowed.Find(0);
+  REQUIRE(pool);
+  auto latest = pool->Latest();
+  REQUIRE(latest);
+  pool->context().Bind();
+  read_byte(latest.Submit().address, 53);
+  if (const auto* mode = std::getenv("MMLTK_TEST_DMA_UNSETTLED")) {
+   if (std::string_view(mode) == "exit") std::_Exit(29);
+   latest.Complete(visible);
+   run_borrower(borrowed, "exit");
+   REQUIRE_FALSE(pool->available());
+   return;
+  }
+  latest.Complete(visible);
+  return;
+ }
+ DeviceDmaSession parent;
+ auto* pool = parent.Find(0);
+ REQUIRE(pool);
+ auto frame = image(432, 432);
+ frame.producer = DmaProducer::Capture;
+ frame.cache = false;
+ frame.producer_epoch = pool->BeginProducer();
+ auto held = write(*pool, frame, 53);
+ for (bool abandon : {false, true}) {
+  run_borrower(parent, abandon ? "nested" : "");
+  CHECK(pool->available() == !abandon);
+  CHECK(static_cast<bool>(pool->Acquire(held.grant().ticket)) == !abandon);
+ }
+}
+}  // namespace
+}  // namespace mmltk::frameworks::gpu

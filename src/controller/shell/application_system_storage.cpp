@@ -69,11 +69,12 @@ ApplicationSystemStorage::ApplicationSystemStorage(
   .storage_worker = true,
  };
  training_ = std::make_unique<TrainingSystem>(
-  *settings_, *dataset_, *model_, inspection_policy, [provider = configuration.provider, executable = std::move(configuration.training_executable), diagnostics = configuration.runtime_diagnostics] {
+  *settings_, *dataset_, *model_, inspection_policy, [provider = configuration.provider, executable = std::move(configuration.training_executable), diagnostics = configuration.runtime_diagnostics, source_memory = configuration.source_memory] {
   return std::make_unique<NativeTrainingRuntime>(NativeTrainingConfiguration{
    .provider = provider,
    .training_executable = executable,
    .diagnostics = diagnostics,
+   .source_memory = source_memory,
   });
  }, browser::ApplicationEventPublisher<&ApplicationSystems::training>(events_, continuity_), configuration.runtime_diagnostics);
  validation_ = std::make_unique<ValidationSystem>(*settings_, *dataset_, *model_, [diagnostics = configuration.runtime_diagnostics](DirectComputeConfiguration selected) {

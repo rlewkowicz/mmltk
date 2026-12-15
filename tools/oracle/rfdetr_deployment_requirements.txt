@@ -8,6 +8,5 @@ protobuf==6.33.5 --hash=sha256:cbf16ba3350fb7b889fca858fb215967792dc125b35c7976c
 flatbuffers==25.12.19 --hash=sha256:7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4
 onnxconverter-common==1.16.0 --hash=sha256:df39ee96f17fff119dff10dd245467651b60b9e8a96020eb93402239794852f7
 polygraphy==0.53.6 --hash=sha256:539095f64054823aabac5d4c8d64875b5a1542b71ca76443e218a01fdc1a4e03
-tensorrt-cu13-bindings==11.2.1.2 --hash=sha256:b3ba3b47a13b8c37c6f55e72502ddc2b369adc7f4c3e49eb9398836a204669ae
-# NVIDIA publishes the genuine pure-Python tensorrt import front end only as an sdist.
-tensorrt-cu13==11.2.1.2 --hash=sha256:5a15c04615c59338d8f95205f5a24e7dfe18086d4a3449ddd5992e75f0f829b9
+# TensorRT and its bindings come from the immutable NGC donor. The deployment
+# import inventory checks both the frontend and native extension.

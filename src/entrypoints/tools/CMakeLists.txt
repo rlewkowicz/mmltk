@@ -83,6 +83,7 @@ if(BUILD_RFDETR_NATIVE)
             mmltk_entrypoints_tools_tests
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/onnx_tool_main.test.cpp)
         mmltk_register_ordinary_sources(mmltk_entrypoints_tools_tests
+            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/gpu_dma_package.test.cpp
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/benchmark_image_diagnostic.test.cpp)
         mmltk_configure_component(
             mmltk_entrypoints_tools_tests PRIVATE_DECLARATIONS)
@@ -90,6 +91,8 @@ if(BUILD_RFDETR_NATIVE)
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR})
         target_link_libraries(mmltk_entrypoints_tools_tests PRIVATE
             mmltk_test_support
+            mmltk::common::io
+            ${CMAKE_DL_LIBS}
             mmltk::backend::data
             Arrow::arrow_static
             Parquet::parquet_static

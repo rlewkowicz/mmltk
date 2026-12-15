@@ -12,7 +12,7 @@ import subprocess
 
 from packaging.requirements import Requirement
 
-from nvidia_payload import elf_environment, excluded_components, library_directories, load_manifest, payload_file, require
+from nvidia_payload import file_sha256, elf_environment, excluded_components, library_directories, load_manifest, payload_file, require
 
 
 class Discovery:
@@ -344,6 +344,11 @@ def main():
     require(args.donor == manifest["donor"], "donor override disagrees with canonical immutable manifest")
     require(os.uname().machine == "x86_64", "payload requires Linux/amd64")
     require(f'VERSION_ID="{manifest["ubuntu"]}"' in Path("/etc/os-release").read_text(), "donor Ubuntu mismatch")
+    lock = json.loads((Path(args.manifest).parent / "sources.lock.json").read_text())
+    require(file_sha256(args.manifest) == lock["input_sha256"]["docker/nvidia-payload.json"],
+            "donor digest changed")
+    for name, expected in lock["donor_sha256"].items():
+        require(file_sha256(name) == expected, f"donor artifact differs: {name}")
     cuda = Path(manifest["cuda_source"])
     expected = manifest["donor_metadata"]
     # NGC records the toolkit release in its immutable environment; this donor
@@ -397,7 +402,19 @@ def main():
         payload.closure()
         record = payload.output / "usr/share/mmltk/nvidia-payload.json"
         record.parent.mkdir(parents=True, exist_ok=True)
-        record.write_text(json.dumps({"manifest": manifest, "mode": mode, "components": payload.components,
+        artifacts = {}
+        for root in ("cuda_root", "torch_root", "native_root", "tensorrt_root", "notice_root"):
+            for path in sorted((payload.output / manifest[root].lstrip("/")).rglob("*")):
+                if path.is_symlink() or not path.is_file():
+                    continue
+                if root == "notice_root" or ".so" in path.name or path.name in {
+                        "cuda.h", "cuda_runtime_api.h", "nccl.h", "ProcessGroupNCCL.hpp",
+                        "NvInferVersion.h", "nvcc", "FileStore.hpp"}:
+                    artifacts["/" + path.relative_to(payload.output).as_posix()] = file_sha256(path)
+        require(any(name.startswith(manifest["notice_root"] + "/") for name in artifacts),
+                "empty donor notice inventory")
+        record.write_text(json.dumps({"manifest": manifest, "selection_sha256": file_sha256(args.manifest),
+                                      "artifacts": artifacts, "mode": mode, "components": payload.components,
                                       "python_packages": packages,
                                       "deb_packages": sorted(payload.packages)}, indent=2) + "\n")
 

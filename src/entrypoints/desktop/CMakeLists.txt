@@ -45,6 +45,7 @@ if(BUILD_MMLTK_BROWSER_HOST OR BUILD_TESTS)
         mmltk::common::types
         mmltk::controller::direct_services
         mmltk::controller::shell
+        mmltk::frameworks::gpu
     )
     set_target_properties(mmltk_entrypoints_desktop_host PROPERTIES
         OUTPUT_NAME "mmltk-browser-host")

@@ -1,0 +1,16 @@
+[Unit]
+Description=Authenticated mmltk DMA package request
+
+[Service]
+Type=exec
+StandardInput=socket
+ExecStart=/usr/bin/python3 -I /usr/local/lib/mmltk-dma/host/helper
+ExecStopPost=/usr/bin/python3 -I /usr/local/lib/mmltk-dma/host/helper disarm-uncertain
+TimeoutStopSec=180
+RuntimeMaxSec=900
+NoNewPrivileges=yes
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+UMask=0022

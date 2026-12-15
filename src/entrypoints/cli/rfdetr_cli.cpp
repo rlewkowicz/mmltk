@@ -2,6 +2,8 @@
 #include "src/common/concurrency/event_cancellation.h"
 #include "src/common/io/scoped_fd.h"
 #include <sys/eventfd.h>
+#include <spawn.h>
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include <poll.h>
 #include <stop_token>
 #include <thread>
@@ -51,6 +53,7 @@ import mmltk.backend.models.rfdetr.inference.analysis_provider;
 import mmltk.backend.models.rfdetr.inference.prediction;
 import mmltk.backend.models.rfdetr.inference.runtime_backend;
 import mmltk.common.logging.mmltk_logging;
+namespace gpu = mmltk::frameworks::gpu;
 namespace data = mmltk::backend::data;
 namespace logging = mmltk::common::logging;
 namespace reflection = mmltk::frameworks::reflection;
@@ -271,7 +274,7 @@ void apply_train_presence(TrainCliRequest& state, const reflection::PresenceSet&
 }
 class DistributedTrainingProcess final {
 public:
- static int Run(const TrainRequest& request, const logging::CliOverrides& logging_options) {
+ static int Run(const TrainRequest& request, const logging::CliOverrides& logging_options, gpu::DeviceDmaSession& sources) {
   const auto partitions = rfdetr::select_distributed_training_partitions(request);
   if (partitions.size() < 2U) throw std::logic_error("distributed training requires multiple partitions");
   const auto logging_config = logging::merge(logging::config_from_env("mmltk"), logging_options);
@@ -279,6 +282,8 @@ public:
   std::filesystem::remove(store);
   std::vector<pid_t> children;
   children.reserve(partitions.size());
+  std::vector<gpu::DeviceDmaChild> controls;
+  controls.reserve(partitions.size());
   try {
    for (const auto& partition : partitions) {
     auto worker = request;
@@ -297,14 +302,20 @@ public:
     }
     append_logging_arguments(arguments, worker_logging);
     arguments.insert(arguments.begin(), mmltk::common::system::runtime_paths::current_executable_path().string());
-    const pid_t pid = ::fork();
-    if (pid < 0) throw std::system_error(errno, std::generic_category(), "failed to fork RF-DETR worker");
-    if (pid == 0) {
-     const mmltk::frameworks::process::ArgvBuffer argv(std::move(arguments));
-     ::execv(argv.program(), argv.data());
-     std::_Exit(127);
-    }
+    auto control = sources.PrepareChild(arguments);
+    const mmltk::frameworks::process::ArgvBuffer argv(std::move(arguments));
+    posix_spawn_file_actions_t actions;
+    int error = ::posix_spawn_file_actions_init(&actions);
+    if (error) throw std::system_error(error, std::generic_category(), "initialize RF-DETR worker");
+    const auto descriptor = control.descriptor();
+    error = ::posix_spawn_file_actions_adddup2(&actions, descriptor, descriptor);
+    pid_t pid{};
+    if (!error) error = ::posix_spawn(&pid, argv.program(), &actions, nullptr, argv.data(), environ);
+    ::posix_spawn_file_actions_destroy(&actions);
+    if (error) throw std::system_error(error, std::generic_category(), "start RF-DETR worker");
     children.push_back(pid);
+    control.Attach(pid);
+    controls.push_back(std::move(control));
    }
   } catch (...) {
    for (const pid_t child : children) (void)::kill(child, SIGTERM);
@@ -336,7 +347,10 @@ public:
   return result;
  }
 };
-int dispatch_command(const rfdetr::RfdetrCommandDescriptor& descriptor, const std::span<const std::string_view> arguments, const bool help_requested, const logging::CliOverrides& logging_options) {
+int dispatch_command(const rfdetr::RfdetrCommandDescriptor& descriptor, const std::span<const std::string_view> arguments, const bool help_requested, const logging::CliOverrides& logging_options, gpu::DeviceDmaSession* sources) {
+ std::optional<gpu::DeviceDmaSession> standalone;
+ if (!help_requested && !sources && descriptor.command != rfdetr::RfdetrCommand::Info && descriptor.command != rfdetr::RfdetrCommand::Train)
+  sources = &standalone.emplace();
  switch (descriptor.command) {
   case rfdetr::RfdetrCommand::Compile: {
    if (help_requested) {
@@ -427,12 +441,16 @@ int dispatch_command(const rfdetr::RfdetrCommandDescriptor& descriptor, const st
    }
    auto state = parse_train_request(arguments);
    auto request = rfdetr::finalize_train_request(std::move(state.request));
+   if (!sources) {
+    if (request.distributed_worker) throw std::invalid_argument("distributed worker requires its launching parent");
+    sources = &standalone.emplace();
+   }
    if (request.from_scratch) {
     auto cancellation = services::ArtifactCancellationSource::Mint();
     CliSignalScope signals(cancellation.second.descriptor());
     services::prepare_train_encoder(request, services::ArtifactStore{}, cancellation.second);
    }
-   if (!request.distributed_worker && request.device_ids.size() > 1U) { return DistributedTrainingProcess::Run(request, logging_options); }
+   if (!request.distributed_worker && request.device_ids.size() > 1U) { return DistributedTrainingProcess::Run(request, logging_options, *sources); }
    std::optional<CliSignalScope> deployment_signals;
    std::stop_source deployment_stop;
    std::optional<std::jthread> observer;
@@ -480,7 +498,7 @@ void print_rfdetr_help() {
  std::fputc('\n', stdout);
 }
 }  // namespace
-int handle_rfdetr_cli(const std::span<const std::string_view> arguments, const logging::CliOverrides& logging_options) {
+int handle_rfdetr_cli(const std::span<const std::string_view> arguments, const logging::CliOverrides& logging_options, gpu::DeviceDmaSession* sources) {
  if (arguments.empty() || arguments.front() == "--help" || arguments.front() == "-h") {
   print_rfdetr_help();
   return 0;
@@ -496,7 +514,7 @@ int handle_rfdetr_cli(const std::span<const std::string_view> arguments, const l
  const bool help_requested =
   std::ranges::find(command_arguments, std::string_view{"--help"}) != command_arguments.end() || std::ranges::find(command_arguments, std::string_view{"-h"}) != command_arguments.end();
  try {
-  return dispatch_command(*descriptor, command_arguments, help_requested, logging_options);
+  return dispatch_command(*descriptor, command_arguments, help_requested, logging_options, sources);
  } catch (const rfdetr::TrainingPeerCancelled&) {
   // The session's rank-zero terminal owns the already-claimed first cause.
   return 1;

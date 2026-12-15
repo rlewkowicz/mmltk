@@ -5,6 +5,7 @@ module;
 export module mmltk.tools.diagnose_nvidia_payload;
 import std;
 import mmltk.tools.cpp_linux;
+import mmltk.tools.cpp_digest;
 import mmltk.tools.cpp_support;
 import mmltk.tools.cpp_text;
 namespace {
@@ -164,6 +165,16 @@ json includes(const fs::path& path) {
  for (std::sregex_iterator match(text.begin(), text.end(), pattern), end; match != end; ++match) result.push_back((*match)[1].str());
  return result;
 }
+json declarations(const fs::path& path) {
+ static const std::regex selected(
+  R"(^\s*(#define (CUDA_VERSION|NV_TENSORRT_|TRT_.*_ENTERPRISE|NCCL_(MAJOR|MINOR|PATCH)|VK_HEADER_VERSION)|CUresult .*cu(StreamGetCtx|CtxGetCurrent|ImportExternalMemory|DeviceGetUuid|ExternalMemoryGetMappedBuffer|PointerGetAttribute|FlushGPUDirectRDMAWrites|LaunchHostFunc)|.*(ProcessGroupNCCL|vkGetMemoryFdKHR|vkGetPhysicalDeviceExternalBufferProperties)\())");
+ json records = json::array();
+ std::ifstream input(path);
+ for (std::string line; records.size() < 64U && std::getline(input, line);) {
+  if (line.size() <= 512U && std::regex_search(line, selected)) records.push_back(line);
+ }
+ return records;
+}
 json headers(const std::set<std::string>& wanted, DevelopmentSelection& selected) {
  json records = json::object();
  for (const auto& name : wanted) records[name] = json::array();
@@ -193,7 +204,7 @@ json headers(const std::set<std::string>& wanted, DevelopmentSelection& selected
    const auto package = capture({"dpkg-query", "-S", resolved.string()});
    if (package.exec_errno) throw std::system_error(package.exec_errno, std::generic_category(), "dpkg-query");
    records[path.filename().string()].push_back(
-    {{"path", path.string()}, {"resolved", resolved.string()}, {"development_selected", selected(resolved)}, {"package", trim(package.out)}, {"includes", includes(path)}});
+    {{"path", path.string()}, {"resolved", resolved.string()}, {"development_selected", selected(resolved)}, {"package", trim(package.out)}, {"includes", includes(path)}, {"sha256", FileHasher{}(path)}, {"declarations", declarations(path)}});
   }
   pending.insert(pending.end(), directories.rbegin(), directories.rend());
  }

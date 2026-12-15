@@ -55,6 +55,21 @@ auto retire_with_retained_custody(SystemImageRuntime& runtime) {
  CHECK(retirement.custody.valid());
  return retirement;
 }
+TEST_CASE("terminal closure preserves the first fault and reserved physical custody", "[dma_slots][dma_fault]") {
+ TerminalCudaRetirementOwner owner(1);
+ auto lease = ReserveTerminalCudaLease(owner);
+ auto memory = std::make_shared<int>(17);
+ std::weak_ptr<int> lifetime = memory;
+ owner.CloseAdmission(cudaErrorInvalidDevice);
+ owner.CloseAdmission(cudaErrorUnknown);
+ REQUIRE_FALSE(owner.Reserve().has_value());
+ CHECK(owner.fact().reservations == 1);
+ std::move(lease).Install(TerminalCudaCustody::Share(std::move(memory)), cudaErrorUnknown);
+ CHECK(owner.fact().occupancy == 1);
+ CHECK(owner.fact().reservations == 0);
+ CHECK(owner.fact().first_failure == cudaErrorInvalidDevice);
+ CHECK_FALSE(lifetime.expired());
+}
 TEST_CASE("failed external timeline import closes its owned descriptor") {
  int descriptors[2]{-1, -1};
  REQUIRE(::pipe2(descriptors, O_CLOEXEC) == 0);
@@ -577,7 +592,7 @@ TEST_CASE("canonical adoption validates ownership before changing the caller bin
 }  // namespace
 }  // namespace mmltk::frameworks::gpu
 namespace mmltk::frameworks::gpu {
-TEST_CASE("exact CUDA context transactions restore or retain their physical owner once", "[gpu][context]") {
+TEST_CASE("exact CUDA context transactions restore or retain their physical owner once", "[gpu][context][dma_fault]") {
  enum class Failure { None, Query, Bind, RestoreOnce, RestoreAlways, BindAndRestore, LostRestore };
  const auto failure = GENERATE(Failure::None, Failure::Query, Failure::Bind, Failure::RestoreOnce, Failure::RestoreAlways, Failure::BindAndRestore, Failure::LostRestore);
  const bool same_context = GENERATE(false, true);
@@ -622,7 +637,12 @@ TEST_CASE("exact CUDA context transactions restore or retain their physical owne
  CHECK(driver.work == (failure != Failure::Query && failure != Failure::Bind && failure != Failure::BindAndRestore));
  const bool terminal = failure == Failure::Query || failure == Failure::RestoreAlways || failure == Failure::BindAndRestore || failure == Failure::LostRestore;
  CHECK(scope.terminal() == terminal);
- if (failure == Failure::LostRestore) CHECK(driver.restores == 1U);
+ if (failure == Failure::LostRestore) {
+  CHECK(driver.restores == 1U);
+  CHECK(scope.status() == CUDA_ERROR_CONTEXT_IS_DESTROYED);
+ }
+ if (failure == Failure::Query || failure == Failure::RestoreAlways)
+  CHECK(scope.status() == CUDA_ERROR_INVALID_CONTEXT);
  CHECK(driver.terminal == (terminal ? 1U : 0U));
  if (!terminal) CHECK(driver.current == driver.caller);
  if (terminal) {

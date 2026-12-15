@@ -54,6 +54,7 @@ __pycache__/
 *.jsonl
 !CMakePresets.json
 !docker/nvidia-payload.json
+!platform/gpu-dma/sources.lock.json
 
 # Large archives
 *.tar

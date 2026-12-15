@@ -173,9 +173,9 @@
       "tail latency and drops",
       "current-mode parity and performance"
     ],
-    "buffer_policy": "prefer one physical payload slot shared by DMA, CUDA and Vulkan/Firefox when qualified; count subregions as slots; otherwise explain and measure the minimum persistent depth",
+    "buffer_policy": "ten persistent source, preload and cache slots per physical GPU UUID shared across application workflows and children, 11059200 usable bytes each",
     "composition_policy": "persistent draw scratch; one final fused in-place composition and completed revision publication; no model/export overlay contamination",
-    "default_transport": "prefer qualified DMA; preserve explicit legacy modes",
+    "default_transport": "Auto prefers verified DMA over migrated preferences. Honor explicit comparisons. Strict or admitted DMA never retries through host payloads.",
     "edit_policy": "asynchronous logical acceptance; old-value capture before overlapping writes; persistent bounded preimage patches; truthful pending/ready/failed snapshots",
     "graphics_sharing": "planned; qualify physical backing, typed view, GPU identity, visibility and final-reader retirement",
     "host_payload_staging": "none for qualified image and numeric-target DMA; bounded control metadata reported separately",
@@ -186,11 +186,12 @@
       "Gb/s"
     ],
     "objective": "maximum sustained useful tensor/frame throughput within measured storage, PCIe, chipset and USB limits",
-    "single_payload_mode": "strict admission; never silently add a second slot or overwrite a live reader",
-    "source_view_policy": "one high-water source backing; pitched crop views and channel-order descriptors; generation/lease-checked readers",
+    "single_payload_mode": "one landing per range with physical reader retirement, bounded waves and no spill",
+    "source_view_policy": "typed byte ranges with checked pitch and crop views, generation leases and exact clean cache identity",
     "target_status": "not-yet-measured-by-application-DMA",
     "target_useful_bytes_per_second_four_drives": 6000000000,
-    "target_useful_bytes_per_second_per_drive": 1500000000
+    "target_useful_bytes_per_second_per_drive": 1500000000,
+    "explore": "preserve progressive sizing, cached products and independent final display allocation"
   },
   "physical_capacity_bytes": 1980340633600,
   "protected_paths": [

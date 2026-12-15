@@ -1,4 +1,5 @@
 #pragma once
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include <sys/types.h>
 #include <atomic>
@@ -44,6 +45,7 @@ struct ApplicationShellConfig final {
  bool pending_supersession_acceptance = false;
  std::shared_ptr<PresentationAcceptanceGate> completion_acceptance{};
  std::filesystem::path training_executable{};
+ std::unique_ptr<mmltk::frameworks::gpu::DeviceDmaSession> source_memory{};
 };
 MMLTK_REFLECT_FIELDS(ApplicationShellConfig::PresentationConfig)
 class ApplicationShell final {
@@ -80,6 +82,7 @@ private:
  services::VastProviderOwner provider_owner_;
  ApplicationShellConfig::PresentationConfig presentation_config_{};
  LiveNativeConfiguration live_configuration_{};
+ std::unique_ptr<mmltk::frameworks::gpu::DeviceDmaSession> source_memory_;
  std::unique_ptr<ApplicationSystemStorage> systems_;
  std::optional<services::FirefoxProcessOwner> firefox_process_;
  std::atomic_bool shutdown_requested_ = false;

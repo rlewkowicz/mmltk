@@ -3,6 +3,7 @@
 #include "src/controller/services/diagnostics/runtime_diagnostic_span.h"
 #include "src/common/types/utf8.h"
 #include <dirent.h>
+#include <fcntl.h>
 #include "src/pch_linux.h"
 #include <sys/epoll.h>
 #include <sys/inotify.h>
@@ -287,9 +288,13 @@ TrainProcessClient TrainProcessClient::launch(
  argv_storage.push_back(cli_path.string());
  // CLEANUP-IGNORE: Different process protocols append their own arguments before using the shared owning ArgvBuffer; prefixes and launch contracts differ.
  argv_storage.insert(argv_storage.end(), arguments.begin(), arguments.end());
+ auto source_memory = options.source_memory ? options.source_memory->PrepareChild(argv_storage) : mmltk::frameworks::gpu::DeviceDmaChild{};
+ const auto control = source_memory.descriptor();
  const mmltk::frameworks::process::ArgvBuffer argv(std::move(argv_storage));
  auto child = mmltk::frameworks::process::spawn_captured_child_process("local training", [&](const int output, const int setup) {
   mmltk::frameworks::process::prepare_captured_output_child(output, setup);
+  if (control >= 0)
+   mmltk::frameworks::process::require_child_setup_step(::fcntl(control, F_SETFD, 0) == 0, setup, mmltk::frameworks::process::ChildSetupStage::PreserveDescriptor);
   ::execv(argv.program(), argv.data());
   mmltk::frameworks::process::fail_child_setup(setup, mmltk::frameworks::process::ChildSetupStage::Exec);
  });
@@ -313,6 +318,8 @@ TrainProcessClient TrainProcessClient::launch(
   state.lifecycle_fd.reset(lifecycle_descriptor(state.escalation_fd.get()));
   state.escalation_delay = options.escalation_delay;
   state.refresh_group_members();
+  source_memory.Attach(child_pid);
+  state.source_memory = std::move(source_memory);
   static_cast<void>(child.release_pid());
   return TrainProcessClient{std::move(state)};
  } catch (...) {

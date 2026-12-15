@@ -17,6 +17,7 @@ target_link_libraries(mmltk_entrypoints_cli PRIVATE
     mmltk::common::system
     mmltk::controller::contracts
     mmltk::controller::direct_services
+    mmltk::frameworks::gpu
     mmltk::frameworks::reflection
 )
 if(BUILD_RFDETR_NATIVE)

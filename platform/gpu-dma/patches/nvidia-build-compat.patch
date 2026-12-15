@@ -1,0 +1,318 @@
+--- a/kernel-open/nvidia-drm/nvidia-drm-gem-nvkms-memory.c
++++ b/kernel-open/nvidia-drm/nvidia-drm-gem-nvkms-memory.c
+@@ -790,6 +790,27 @@
+ #include <linux/slab.h>
+ #include <linux/moduleparam.h>
+ 
++#include <linux/string.h>
++static char *nv_drm_peer_vidmem_target = "0000:01:00.0";
++module_param_named(peer_vidmem_target, nv_drm_peer_vidmem_target, charp, 0400);
++MODULE_PARM_DESC(peer_vidmem_target, "Comma-separated PCI devices allowed to use the experimental exporter");
++static bool nv_drm_peer_vidmem_selected(const char *name)
++{
++    const char *entry = nv_drm_peer_vidmem_target;
++    size_t name_len = strlen(name);
++    if (!entry || !*entry)
++        return false;
++    while (*entry) {
++        const char *end = strchr(entry, ',');
++        size_t len = end ? (size_t)(end - entry) : strlen(entry);
++        if (len == name_len && !strncmp(entry, name, len))
++            return true;
++        if (!end)
++            break;
++        entry = end + 1;
++    }
++    return false;
++}
+ static bool nv_drm_peer_vidmem_dmabuf;
+ module_param_named(peer_vidmem_dmabuf, nv_drm_peer_vidmem_dmabuf, bool, 0400);
+ MODULE_PARM_DESC(peer_vidmem_dmabuf,
+@@ -894,6 +915,7 @@
+     struct nv_drm_gem_object *nv_gem = to_nv_gem_object(gem);
+ 
+     if (nv_drm_peer_vidmem_dmabuf &&
++        nv_drm_peer_vidmem_selected(dev_name(gem->dev->dev)) &&
+         nv_gem->ops == &nv_gem_nvkms_memory_ops &&
+         nv_gem->pMemory != NULL &&
+         nvKms->isVidmem(nv_gem->pMemory)) {
+--- a/kernel-open/nvidia-drm/nvidia-drm.Kbuild
++++ b/kernel-open/nvidia-drm/nvidia-drm.Kbuild
+@@ -31,3 +31,277 @@
+ $(call ASSIGN_PER_OBJ_CFLAGS, $(NVIDIA_DRM_OBJECTS), $(NVIDIA_DRM_CFLAGS))
+ 
+ NV_OBJECTS_DEPEND_ON_CONFTEST += $(NVIDIA_DRM_OBJECTS)
++NV_CONFTEST_FUNCTION_COMPILE_TESTS +=
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += acpi_video_backlight_use_native
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += acpi_video_register_backlight
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += add_memory_driver_managed
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += aperture_remove_conflicting_devices
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += aperture_remove_conflicting_pci_devices
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += assign_str
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += cc_attr_guest_sev_snp
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += cc_platform_has
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += crypto_tfm_ctx_aligned
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += cxl_init_supported
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += devm_clk_bulk_get_all
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += devm_of_icc_get
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += dma_buf_attachment_has_peer2peer
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += dma_buf_ops_has_map
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += dma_buf_ops_has_map_atomic
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += dma_fence_chain_alloc
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += dma_map_ops_has_map_phys
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_aperture_remove_conflicting_framebuffers
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_aperture_remove_conflicting_pci_framebuffers
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_atomic_helper_legacy_gamma_set
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_client_setup
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_connector_attach_content_protection_property
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_connector_attach_hdr_output_metadata_property
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_connector_for_each_possible_encoder
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_connector_funcs_have_mode_in_name
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_connector_has_vrr_capable_property
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_driver_has_gem_prime_res_obj
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_fbdev_generic_setup
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_fbdev_ttm_setup
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_gem_object_put_unlocked
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_gem_prime_mmap
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_hdcp_update_content_protection
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_plane_create_color_properties
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_sysfs_connector_property_event
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += drm_sysfs_connector_status_event
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += flush_cache_all
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += folio_test_swapcache
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += follow_pfn
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += for_each_sgtable_dma_page
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += get_backlight_device_by_name
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += get_dev_pagemap_has_pgmap_arg
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += get_task_ioprio
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += get_user_pages
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += get_user_pages_remote
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += hv_get_isolation_type
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += i2c_new_client_device
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += icc_get
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += icc_put
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += icc_set_bw
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += ioasid_get
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += iommu_is_dma_domain
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += iommu_sva_bind_device_has_drvdata_arg
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += ioremap_cache
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += ioremap_wc
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += jiffies_to_timespec
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += ktime_get_raw_ts64
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += list_is_first
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += mdev_set_iommu_device
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += mm_pasid_drop
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += nvhost_dma_fence_unpack
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += of_dma_configure
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += offline_and_remove_memory
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += page_pgmap
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += pci_enable_atomic_ops_to_root
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += pci_rebar_get_possible_sizes
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += pcie_is_cxl
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += pde_data
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += pfn_is_map_memory
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += phys_to_dma
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += pin_user_pages
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += pin_user_pages_remote
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += ptep_get
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += seq_read_iter
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += set_memory_array_uc
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += set_memory_uc
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += set_pages_array_uc
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += set_pages_uc
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += sg_alloc_table_from_pages_segment
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += shrinker_alloc
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += stack_trace
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += thermal_bind_cdev_to_trip
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += thermal_unbind_cdev_from_trip
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += thermal_zone_for_each_trip
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += update_devfreq
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += use_dma_iommu
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += vga_tryget
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += vm_flags_set
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += vma_flags_set_word
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += vma_is_hugetlb
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += vmf_insert_mixed
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += vmf_insert_pfn
++NV_CONFTEST_FUNCTION_COMPILE_TESTS += xen_ioemu_inject_msi
++NV_CONFTEST_GENERIC_COMPILE_TESTS += cmd_uphy_display_port_init
++NV_CONFTEST_GENERIC_COMPILE_TESTS += cmd_uphy_display_port_off
++NV_CONFTEST_GENERIC_COMPILE_TESTS += device_vm_build
++NV_CONFTEST_GENERIC_COMPILE_TESTS += dom0_kernel_present
++NV_CONFTEST_GENERIC_COMPILE_TESTS += drm_alpha_blending_available
++NV_CONFTEST_GENERIC_COMPILE_TESTS += get_user_pages
++NV_CONFTEST_GENERIC_COMPILE_TESTS += get_user_pages_remote
++NV_CONFTEST_GENERIC_COMPILE_TESTS += ib_peer_memory_symbols
++NV_CONFTEST_GENERIC_COMPILE_TESTS += is_export_symbol_gpl___vma_start_write
++NV_CONFTEST_GENERIC_COMPILE_TESTS += is_export_symbol_gpl_refcount_dec_and_test
++NV_CONFTEST_GENERIC_COMPILE_TESTS += is_export_symbol_gpl_refcount_inc
++NV_CONFTEST_GENERIC_COMPILE_TESTS += is_export_symbol_present_drm_gem_prime_fd_to_handle
++NV_CONFTEST_GENERIC_COMPILE_TESTS += is_export_symbol_present_drm_gem_prime_handle_to_fd
++NV_CONFTEST_GENERIC_COMPILE_TESTS += is_export_symbol_present_timer_delete_sync
++NV_CONFTEST_GENERIC_COMPILE_TESTS += memory_failure_mf_sw_simulated_defined
++NV_CONFTEST_GENERIC_COMPILE_TESTS += module_import_ns_takes_constant
++NV_CONFTEST_GENERIC_COMPILE_TESTS += nvidia_grid_build
++NV_CONFTEST_GENERIC_COMPILE_TESTS += nvidia_grid_csp_build
++NV_CONFTEST_GENERIC_COMPILE_TESTS += nvidia_vgpu_kvm_build
++NV_CONFTEST_GENERIC_COMPILE_TESTS += pci_class_multimedia_hd_audio
++NV_CONFTEST_GENERIC_COMPILE_TESTS += pcie_reset_flr
++NV_CONFTEST_GENERIC_COMPILE_TESTS += pin_user_pages
++NV_CONFTEST_GENERIC_COMPILE_TESTS += pin_user_pages_remote
++NV_CONFTEST_GENERIC_COMPILE_TESTS += pm_domain_available
++NV_CONFTEST_GENERIC_COMPILE_TESTS += pm_runtime_available
++NV_CONFTEST_GENERIC_COMPILE_TESTS += vfio_pci_core_available
++NV_CONFTEST_GENERIC_COMPILE_TESTS += vm_fault_t
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += crypto
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += crypto_akcipher_verify
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += dma_buf_ops_attach_has_arg_dev
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += ecc_digits_from_bytes
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += follow_pte_arg_vma
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl___platform_driver_register
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl___vma_start_write
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl_cc_mkenc
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl_dma_iova_try_alloc
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl_iommu_dev_disable_feature
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl_iommu_dev_enable_feature
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl_mutex_destroy
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl_pci_ats_supported
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl_pci_find_dvsec_capability
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl_platform_device_put
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl_screen_info
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl_set_memory_decrypted
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl_set_memory_encrypted
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl_sme_active
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl_sysfb_primary_display
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_gpl_vmap_pfn
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present___close_fd
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present___iowrite64_lo_hi
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present___platform_driver_register
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_cc_mkenc
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_close_fd
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_follow_pfnmap_start
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_follow_pte
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_hrtimer_setup
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_i2c_bus_status
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_int_active_memcg
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_lockdep_register_key
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_make_device_exclusive
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_memory_block_size_bytes
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_migrate_vma_setup
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_pci_find_host_bridge
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_pxm_to_node
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_screen_info
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_shmem_kernel_file_setup
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_swiotlb_dma_ops
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_swiotlb_map_sg_attrs
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_sysfb_primary_display
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_tegra_fuse_control_read
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_timer_delete_sync
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_tsec_comms_alloc_mem_from_gscco
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_tsec_comms_clear_init_cb
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_tsec_comms_free_gscco_mem
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_tsec_comms_send_cmd
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_tsec_comms_set_init_cb
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_vmap_pfn
++NV_CONFTEST_SYMBOL_COMPILE_TESTS += is_export_symbol_present_wait_for_device_probe
++NV_CONFTEST_TYPE_COMPILE_TESTS +=
++NV_CONFTEST_TYPE_COMPILE_TESTS += add_memory_driver_managed_has_mhp_flags_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += bpmp_mrq_has_strap_set
++NV_CONFTEST_TYPE_COMPILE_TESTS += bus_type_has_iommu_ops
++NV_CONFTEST_TYPE_COMPILE_TESTS += class_create_has_no_owner_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += class_devnode_has_const_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += dev_pagemap_ops_has_folio_free
++NV_CONFTEST_TYPE_COMPILE_TESTS += devfreq_dev_profile_has_is_cooling_device
++NV_CONFTEST_TYPE_COMPILE_TESTS += devfreq_has_freq_table
++NV_CONFTEST_TYPE_COMPILE_TESTS += devfreq_has_governor_data
++NV_CONFTEST_TYPE_COMPILE_TESTS += devfreq_has_suspend_freq
++NV_CONFTEST_TYPE_COMPILE_TESTS += device_has_tdi_enabled
++NV_CONFTEST_TYPE_COMPILE_TESTS += dma_addr_unencrypted
++NV_CONFTEST_TYPE_COMPILE_TESTS += dma_attr_require_coherent
++NV_CONFTEST_TYPE_COMPILE_TESTS += dma_buf_supports_dynamic_importer
++NV_CONFTEST_TYPE_COMPILE_TESTS += dma_resv_add_fence
++NV_CONFTEST_TYPE_COMPILE_TESTS += dma_resv_reserve_fences
++NV_CONFTEST_TYPE_COMPILE_TESTS += dmem_cgroup_register_region_has_init_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += dmem_cgrp_id
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_aperture_remove_conflicting_framebuffers_has_driver_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_aperture_remove_conflicting_framebuffers_has_no_primary_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_aperture_remove_conflicting_pci_framebuffers_has_driver_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_atomic_commit_struct_present
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_atomic_helper_connector_state_init
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_atomic_helper_crtc_state_init
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_atomic_helper_plane_state_init
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_color_ctm_3x4_present
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_color_lut32_present
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_colorop_has_funcs
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_connector_funcs_has_atomic_create_state
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_connector_has_override_edid
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_connector_helper_funcs_mode_valid_has_const_mode_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_crtc_atomic_check_has_atomic_state_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_crtc_funcs_has_atomic_create_state
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_crtc_funcs_has_get_vblank_timestamp
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_crtc_state_has_async_flip
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_crtc_state_has_no_vblank
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_crtc_state_has_pageflip_flags
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_crtc_state_has_vrr_enabled
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_device_has_pdev
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_display_mode_has_vrefresh
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_driver_has_date
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_driver_has_dumb_destroy
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_driver_has_gem_free_object
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_driver_has_gem_prime_callbacks
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_driver_has_gem_prime_mmap
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_driver_has_legacy_dev_list
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_driver_master_set_has_int_return_type
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_driver_prime_flag_present
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_fb_create_takes_format_info
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_file_get_master
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_format_info_has_is_yuv
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_gem_object_has_resv
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_gem_object_vmap_has_map_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_has_hdr_output_metadata
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_mode_config_has_allow_fb_modifiers
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_mode_create_dp_colorspace_property_has_supported_colorspaces_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_modeset_lock_all_end
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_output_poll_changed
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_plane_atomic_check_has_atomic_state_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_plane_funcs_has_atomic_create_state
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_prime_pages_to_sg_has_drm_device_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_syncobj_features_present
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_unlocked_ioctl_flag_present
++NV_CONFTEST_TYPE_COMPILE_TESTS += drm_vma_offset_node_has_readonly
++NV_CONFTEST_TYPE_COMPILE_TESTS += fence_ops_use_64bit_seqno
++NV_CONFTEST_TYPE_COMPILE_TESTS += foll_longterm_present
++NV_CONFTEST_TYPE_COMPILE_TESTS += handle_mm_fault_has_pt_regs_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += has_enum_pidtype_tgid
++NV_CONFTEST_TYPE_COMPILE_TESTS += is_vma_write_locked_has_mm_lock_seq_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += memory_device_coherent_present
++NV_CONFTEST_TYPE_COMPILE_TESTS += memory_failure_queue_has_trapno_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += mempolicy_has_home_node
++NV_CONFTEST_TYPE_COMPILE_TESTS += mempolicy_has_unified_nodes
++NV_CONFTEST_TYPE_COMPILE_TESTS += migrate_device_range
++NV_CONFTEST_TYPE_COMPILE_TESTS += migrate_vma_added_flags
++NV_CONFTEST_TYPE_COMPILE_TESTS += misc_cgrp_id
++NV_CONFTEST_TYPE_COMPILE_TESTS += mm_has_mmap_lock
++NV_CONFTEST_TYPE_COMPILE_TESTS += mmu_interval_notifier
++NV_CONFTEST_TYPE_COMPILE_TESTS += mmu_notifier_ops_arch_invalidate_secondary_tlbs
++NV_CONFTEST_TYPE_COMPILE_TESTS += mpol_preferred_many_present
++NV_CONFTEST_TYPE_COMPILE_TESTS += nr_kernel_misc_reclaimable
++NV_CONFTEST_TYPE_COMPILE_TESTS += num_registered_fb
++NV_CONFTEST_TYPE_COMPILE_TESTS += of_property_for_each_u32_has_internal_args
++NV_CONFTEST_TYPE_COMPILE_TESTS += pci_channel_state
++NV_CONFTEST_TYPE_COMPILE_TESTS += pci_driver_has_driver_managed_dma
++NV_CONFTEST_TYPE_COMPILE_TESTS += pci_resize_resource_has_exclude_bars_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += percpu_mm_counter
++NV_CONFTEST_TYPE_COMPILE_TESTS += pgprot_encrypted
++NV_CONFTEST_TYPE_COMPILE_TESTS += platform_driver_struct_remove_returns_void
++NV_CONFTEST_TYPE_COMPILE_TESTS += pm_qos_read_value_supported
++NV_CONFTEST_TYPE_COMPILE_TESTS += proc_ops
++NV_CONFTEST_TYPE_COMPILE_TESTS += register_shrinker_has_format_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += remove_memory_has_nid_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += reservation_object_reserve_shared_has_num_fences_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += sg_dma_page_iter
++NV_CONFTEST_TYPE_COMPILE_TESTS += struct_page_has_zone_device_data
++NV_CONFTEST_TYPE_COMPILE_TESTS += sysfs_slab_unlink
++NV_CONFTEST_TYPE_COMPILE_TESTS += vm_fault_t
++NV_CONFTEST_TYPE_COMPILE_TESTS += vm_ops_fault_removed_vma_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += vmalloc_has_pgprot_t_arg
++NV_CONFTEST_TYPE_COMPILE_TESTS += vmf_insert_pfn_prot
++NV_CONFTEST_TYPE_COMPILE_TESTS += zone_device_page_init_has_pgmap_and_order_args

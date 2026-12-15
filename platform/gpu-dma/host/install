@@ -1,0 +1,109 @@
+#!/usr/bin/python3 -I
+"""The initial root enrollment takes a reviewed digest. Subsequent actions use only enrolled files."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def enroll():
+    _, _, expected = sys.argv
+    if os.geteuid() or not re.fullmatch("[a-f0-9]{64}", expected):
+        raise RuntimeError("enrollment requires root and the reviewed manifest SHA-256")
+    os.umask(0o022)
+    cache = Path(__file__).resolve().parents[3] / "build/gpu-dma"
+    name = (cache / "current").read_text().strip()
+    if not re.fullmatch("[a-f0-9]{64}", name):
+        raise RuntimeError("invalid package identifier")
+    source = cache / name
+    raw = (source / "manifest.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise RuntimeError("DMA package differs from approved digest")
+    globals()["IDENTITY"] = expected
+    exec((Path(__file__).parent / "check").read_text(), globals())
+    BASE.mkdir(mode=0o755, exist_ok=True)
+    trusted(BASE)
+    files = json.loads(raw)["files"]
+    units = {Path("/etc/systemd/system") / Path(name).name: name for name in files if name.startswith("systemd/")}
+    units[Path("/usr/share/polkit-1/actions/org.mmltk.dma.policy")] = "host/org.mmltk.dma.policy"
+    marker = BASE / "enrolled"
+
+    def prepare(stage):
+        stage.mkdir()
+        for relative, checksum in files.items():
+            require(not Path(relative).is_absolute() and ".." not in Path(relative).parts, "invalid package path")
+            path = stage / relative
+            path.parent.mkdir(exist_ok=True, parents=True)
+            with (source / relative).open("rb") as src, path.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+            require(digest(path) == checksum, "modified artifact " + relative)
+        (stage / "manifest.json").write_bytes(raw)
+
+    with exclusive():
+        record = transaction("enrolling", [PREFIX, *units, marker])
+        place(record, PREFIX, prepare)
+        for target, relative in units.items():
+            place(record, target, lambda stage: shutil.copyfile(PREFIX / relative, stage))
+        run("systemctl", "daemon-reload")
+        package(active=False)
+        run("systemctl", "enable", "--now", "mmltk-dma-helper.socket", "mmltk-dma-recovery.timer")
+        operative(active=True)
+        place(record, marker, lambda stage: stage.write_text(expected + "\n"))
+        print(json.dumps({"enrolled": expected, "reboot": False}))
+
+
+def install():
+    state = preflight()
+    manifest = package()
+    release = manifest["release"]
+    modules = Path("/usr/lib/modules") / release
+    kernel = Path("/boot") / ("vmlinuz-" + release)
+    image = Path("/boot") / ("initramfs-" + release + ".img")
+    record = transaction("install-started", [modules, kernel, image, TRIAL_ENTRY], stock=state)
+    if not image.exists():
+        require(shutil.disk_usage("/boot").free > (PREFIX / "vmlinuz").stat().st_size + (128 << 20),
+                "insufficient room for a separate boot image")
+    # depmod indices are already included in the reviewed module tree.
+    place(record, modules, lambda stage: shutil.copytree(PREFIX / "lib/modules" / release, stage))
+    place(record, kernel, lambda stage: shutil.copyfile(PREFIX / "vmlinuz", stage))
+    place(record, image, lambda stage: run("dracut", "--hostonly", "--add-drivers",
+          "nvidia nvidia-modeset nvidia-uvm nvidia-drm", "--kver", release, str(stage), seconds=360))
+    targets = ",".join(manifest["driver"]["pci"])
+    options = (state["options"] + " mmltk_dma=" + IDENTITY + " nvidia-drm.peer_vidmem_dmabuf=1"
+               " nvidia-drm.peer_vidmem_target=" + targets + " panic_on_oops=1 panic=30")
+    place(record, TRIAL_ENTRY, lambda stage: stage.write_text(f"title mmltk DMA diagnostic\nversion {release}\nlinux /{kernel.name}\ninitrd /{image.name}\noptions {options}\n"))
+    os.sync()
+    require(stock() == state and not selection().get("next_entry"), "stock boot changed during install")
+    return receipt("install", stock=state, files={str(f): digest(f) for f in (image, kernel, TRIAL_ENTRY)},
+                   reboot_required=True)
+
+
+def arm(nonce):
+    require(not ARMING.exists(), "uncertain one-shot must be restored")
+    state = preflight()
+    require(not trial_boot(), "arm only from the verified stock boot")
+    verify_files()
+    require(read_receipt("install")["stock"] == state, "stock path changed")
+    direct_resume()
+    entry = fingerprint(TRIAL_ENTRY)
+    require(entry == read_receipt("install-started")["owned"][str(TRIAL_ENTRY)], "unowned trial entry")
+    receipt("trial-pending", stock=state, entry=entry, nonce=nonce)
+    receipt("arming", nonce=nonce)
+    try:
+        run("grub2-reboot", TRIAL)
+        require(selection().get("next_entry") == TRIAL and stock() == state, "one-shot selection failed")
+        return dict(stock=state, reboot_required=True)
+    except BaseException:
+        restore_selection()
+        ARMING.unlink(missing_ok=True)
+        raise
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["enroll"]:
+    enroll()

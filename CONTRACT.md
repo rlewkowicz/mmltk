@@ -34,7 +34,8 @@ mutation remains with the owner.
 | Navigation, drafts, modal visibility, scroll, selection, and typed event reduction | Rust presentation model and the component owning each UI fact |
 | Widgets, view transforms, styling, image metadata interpretation, and retained redraw images | Owning Rust/Iced components |
 | Firefox process lifetime and Linux process registrations | Firefox process owner |
-| Vulkan source images, independent backing allocations, views, external timelines, browser sample storage, graphics queues, swapchain, compositor cadence, and Wayland presentation | Firefox graphics integration |
+| Persistent source storage per physical GPU, disjoint grants, clean cache and physical retirement across local workers | Native application or standalone CLI parent |
+| Final Vulkan display images, independent backing allocations, views, external timelines, browser sample storage, graphics queues, swapchain, compositor cadence, and Wayland presentation | Firefox graphics integration |
 
 Shared input and rendering facilities serve every workspace source. Product
 systems retain domain interaction and content ownership; the common renderer
@@ -277,7 +278,7 @@ Visibility changes preserve underlying objects.
 ## GPU buffer flow
 
 ```text
-Independent producers: raw products + reusable final display workspaces
+Shared native source storage → independent products and display workspaces
                       │ completed image, attached metadata, ready semaphore
                       ▼
 FD graphics connection: Vulkan allocations and CUDA/Vulkan handoffs
@@ -288,12 +289,21 @@ Iced workspace drawing → Firefox swapchain/compositor → Wayland
                       └──────────────────────→ producer back-buffer reuse
 ```
 
-Independent producers retain raw products and reusable display resources.
+The native parent retains ten source slots of 11,059,200 bytes per physical
+GPU throughout the application lifetime. Local jobs, nested workers, preloads
+and cached inputs share that capacity across context and browser replacement.
+Each grant fits one slot. Admitted producers place payloads directly in device
+memory. Readers acquire a completed generation and retain it through physical
+completion. Uncertain retirement closes admission and retains the backing.
+
+Independent producers retain their products and reusable display resources.
+Exploration retains its preview sizing, progressive cache and independent final
+display allocation.
 Shared native rendering prepares final pixels from retained content; input and
 logical work progress independently of browser availability. Product handoffs
 retain borrowed reads until receiver-owned copies complete.
 
-Firefox allocates and exports Vulkan storage; native CUDA owns imported access
+Firefox allocates and exports final RGBA display storage. Native CUDA owns imported access
 and producer completion. Persistent front/back buffers exchange roles after
 completed writes, with GPU semaphores ordering access. Image-dependent metadata
 travels with its image: Firefox transports it opaquely and Rust interprets the

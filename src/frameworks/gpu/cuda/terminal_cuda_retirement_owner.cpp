@@ -52,6 +52,11 @@ void TerminalCudaRetirementOwner::Install(const std::size_t index, const std::ui
  if (first_failure_ == cudaSuccess && failure != cudaSuccess) first_failure_ = failure;
  terminal_.store(true, std::memory_order_release);
 }
+void TerminalCudaRetirementOwner::CloseAdmission(cudaError_t failure) noexcept {
+ std::lock_guard lock(mutex_);
+ if (first_failure_ == cudaSuccess) first_failure_ = failure == cudaSuccess ? cudaErrorUnknown : failure;
+ terminal_.store(true, std::memory_order_release);
+}
 TerminalCudaRetirementFact TerminalCudaRetirementOwner::fact() const noexcept {
  std::lock_guard lock(mutex_);
  return {.terminal = terminal_.load(std::memory_order_acquire), .occupancy = occupancy_, .reservations = reservations_, .first_failure = first_failure_};

@@ -1,0 +1,101 @@
+{
+  "schema": 2,
+  "sources": {
+    "p2p-guide": {
+      "url": "https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus.git",
+      "commit": "aa43123657c4a25d996d26e016b6e4418559d18d"
+    },
+    "p2p-driver": {
+      "url": "https://github.com/Cinderella-Man/geforce-dynbar1-p2p.git",
+      "commit": "cfcccdcdfaaf35382aaf445d849cee5285ba4913"
+    },
+    "vramshare": {
+      "url": "https://github.com/Cinderella-Man/vramshare.git",
+      "commit": "b9886573f529a01a6a1b2f4b6290c9b5261c5f99"
+    },
+    "nccl-vramshare": {
+      "url": "https://github.com/Cinderella-Man/nccl-vramshare.git",
+      "commit": "ddf53fbbd75e6db644efbca80c26e5b58dabbec5",
+      "version": "2.32.7",
+      "frozen_archive_sha256": "f6dce025bb917a081e77bdc16d2d6f31d2c0994b849635b8e05890cd7281e59b",
+      "frozen_library_sha256": "822be0ab7cf3e1dcfaaaf9a0b59c86e0520d31cf68f350ae724ba5ffc8cd8eea",
+      "changed": [
+        "src/Makefile",
+        "src/transport/vramshare.cc"
+      ],
+      "added": [
+        "src/transport/vramshare_publication.cu",
+        "src/transport/vramshare_publication_vulkan.h",
+        "src/transport/vramshare_ce_publication.cu",
+        "src/transport/vramshare_ce_publication_vulkan.h"
+      ]
+    },
+    "linux-dmabuf": {
+      "url": "https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git",
+      "branch": "dmabuf-size-ceiling-v7.3-rc3",
+      "commit": "856b6583ab2f4581e81670845eadb69de7a68b30",
+      "status": "requires complete pinned source and independent boot verification",
+      "tree": "d21159a38820cf2334b628d097a63b7970d25288",
+      "release": "7.3.0-rc3-mmltk"
+    },
+    "exporter": {
+      "version": "620.73.04",
+      "source": "RPM Fusion xorg-x11-drv-nvidia-kmodsrc, kernel-open",
+      "frozen_build_drm_sha256": "47a7ac57a4c73e7c29832d9358d788e332c9ef9dc71617316264388a3a2ff5aa",
+      "frozen_drm_sha256": "d4e0872b2c6be015e5374c4ee36c277530ea8f324d0014699e8da293ef185d1a",
+      "pci": [
+        "0000:01:00.0",
+        "0000:09:00.0"
+      ],
+      "abi": 1
+    }
+  },
+  "policy": "Review/build inputs only. Exclude optional unlock. Admission requires a content-verified package, exact live exporters, boot and end-to-end qualification.",
+  "optional_service_dropin": {
+    "/usr/lib/systemd/system/service.d/10-timeout-abort.conf": "ae6b234f92bc22f1201a7572b59b454c9809f33c80d13f361b9674e1801acc37"
+  },
+  "prerequisites": {
+    "/usr/share/nvidia-kmod-620.73.04/nvidia-kmod-620.73.04-x86_64.tar.xz": "6d4822fa08501868011a564f53712ae96f98f333ff2b7da2aed3c0514b53a444",
+    "/usr/share/licenses/xorg-x11-drv-nvidia/LICENSE": "c692fb14ad4f499c6aee1b9e144e6905148c420e6225b17cb2937366c1e507ad",
+    "/boot/config-7.3.6-200.fc44.x86_64": "ead2e9b0c75ae9ba09b109da26a3cfb17aa84644f807bdadfa09be0718972eb4"
+  },
+  "baseline": {
+    "application": "af30420fa8cc4055a7bb5ce92f026c8f50dce5f9",
+    "development": "sha256:f5a120784ded14448bb69b373d577b92a636863ee088a8eada0c5882456b284d",
+    "runtime": "sha256:4f59ea70f6405a087a49761c28bb3c1506174810584448b67317a7139c94a15d"
+  },
+  "input_sha256": {
+    "docker/nvidia-payload.json": "49bbf67dca9a6ec08b537f1a8394905ffe62febf424b0d91245e7c9c5274dbb9",
+    "docker/patches/gcc16-nvcc-string-substr.patch": "627c50f631ff0c9f6f034837902966f7ff9dd7ba1d45091461ab015b78b21f36",
+    "platform/gpu-dma/licenses/Linux": "fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0",
+    "platform/gpu-dma/licenses/NCCL": "c1f53beabe4dbf05bd87c00f7ca6084c0cb541c3f7bf8edab7913f266018b7be",
+    "platform/gpu-dma/licenses/NCCL-ThirdParty": "afc433a3b9262c3266f5e683e017fb6a44687c5098967928e478be6614e77df6",
+    "platform/gpu-dma/licenses/VRAMShare": "8132b43ab89e68ecdb90f4680ed529efa368deaf2ca7e870a678237e0231385b",
+    "platform/gpu-dma/patches/nccl-write-publication.patch": "3d3ec6d90e21996529a00eeb497e6c14b6a2f43a07498c59324b712b31198f97",
+    "platform/gpu-dma/patches/nvidia-build-compat.patch": "522efa5687a1ea2389330e832b0ed57b44dea1a69124daa39587fdd0224692ea",
+    "platform/gpu-dma/patches/nvidia-peer-dmabuf.patch": "256558d2172d793272bf11b2f799105b1ff7ffe29aa8bb765c1c49e487b84114",
+    "platform/gpu-dma/uapi/nv_drm_common_ioctl.h": "bcf9aaf04f7ee3bd700563cd53222fec14bcb9bba6692c7fad40fe69dbe13a19",
+    "platform/gpu-dma/provenance/nccl-source.sha256": "ac230c565997293cbe66856eb5c1d1ece9f32e4edae6c0bbd9c5c7041de5cc8c",
+    "platform/gpu-dma/provenance/nvidia-payload-26.08.json": "75942a4d0d17e356017a8475d87dd9787dfee008abb748b09891798ccf0b237a"
+  },
+  "patched_sha256": {
+    "nvidia-drm/nvidia-drm-gem-nvkms-memory.c": "338f6b22cb2052b395fd346bfbede5e1ca8c474f294cce76282c703a111ab57c",
+    "nvidia-drm/nvidia-drm-gem-nvkms-memory.h": "51b23e9740bc79534f465a8f94d45f424a63e8b94b2b65e610df83f16439e4e1",
+    "nvidia-drm/nvidia-drm-gem.c": "cdd37f620d2fbcab9b6120273b64de0850b96c98e9e04948cf017b0d165e1987",
+    "nvidia-drm/nvidia-drm.Kbuild": "395b2abfaf845fe16de35224e86f005fee4cb3f5496b350e6190f88d512eb2ce"
+  },
+  "donor_sha256": {
+    "/usr/local/cuda/include/cuda.h": "f4250132eae986e244c693f562f81bdaa919c378665228bece23182da33a39b0",
+    "/usr/include/x86_64-linux-gnu/NvInferVersion.h": "911e6d5495986a19325dd996683d53390e190a8193ddb2b0f19a280da0b95741",
+    "/usr/include/nccl.h": "930deaa30eada3914cd2666a3dcf30cdd2b6603e9da6da41370e5783ed928f1f",
+    "/usr/local/lib/python3.12/dist-packages/torch/include/torch/csrc/distributed/c10d/ProcessGroupNCCL.hpp": "8a82136e6663c56230cdfce9908c163aba2bf1782eedeba7a5f0afcf9bf1a5d8",
+    "/usr/lib/x86_64-linux-gnu/libnvinfer.so.11.5.0": "7fcc6a9646efd1887437086d16636810d6a1beebe4c8cef50c5cd51a68bc662c",
+    "/usr/lib/x86_64-linux-gnu/libnccl.so.2.32.6": "f567b7aa83bc1ccb123fd873a3a6d838410240763e12e1577c7b77adeea9ac8d",
+    "/usr/local/cuda/lib64/libcudart.so.13": "be114eaabb3f3251cf30b6e334be5e8c3cf1b12c0a11c17295a810dd83cc141a",
+    "/usr/local/cuda/bin/nvcc": "7b478439de1eab664b8a3b98f2ba2653bcf2de892c44af472b5ee8a1366e9cd7",
+    "/usr/local/lib/python3.12/dist-packages/torch/lib/libtorch.so": "149d21a0e3d4c5b8a693aedc9be185ddfc6e9e00237e7d140c5b1f03112dbd40",
+    "/usr/local/lib/python3.12/dist-packages/torch/lib/libtorch_cpu.so": "f0fe937305b430e76d96a747d61ac7d9940b390a6e70eb0a3e1cbfa1977ed64d",
+    "/usr/local/lib/python3.12/dist-packages/torch/lib/libtorch_cuda.so": "3526a336b044f54d0c0d2115058d382f79849466b3a665a52fb8968f260517d8",
+    "/usr/local/cuda/include/cuda_runtime_api.h": "f342678b8b0946910724763f45c33539a496257eebd38065465db8ab0b0737e3"
+  }
+}

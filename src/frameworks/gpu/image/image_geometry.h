@@ -2,6 +2,8 @@
 #include <cstdint>
 #include <limits>
 #include <numeric>
+#include <optional>
+#include "src/frameworks/gpu/image/image_types.h"
 namespace mmltk::frameworks::gpu {
 struct ImageRegion final {
  std::uint32_t x = 0U;
@@ -13,6 +15,49 @@ struct ImageRegion final {
          static_cast<std::uint64_t>(y) + height <= std::numeric_limits<std::uint32_t>::max();
  }
  constexpr bool operator==(const ImageRegion&) const noexcept = default;
+};
+struct SourceImageView final {
+ SourceImageLayout shape{};
+ std::uint32_t offset{};
+ std::uint32_t bytes{};
+ [[nodiscard]] constexpr bool fits(std::uint32_t extent) const noexcept {
+  const auto& s = shape;
+  const std::uint64_t element = s.element_bytes();
+  if (!element || !s.width || !s.height || !s.row_bytes || s.row_bytes % element || offset % element ||
+      offset > extent || bytes > extent - offset || !ImageRegion{s.origin_x, s.origin_y, s.width, s.height}.valid()) return false;
+  const bool rgb = s.channels == SourceChannels::Rgb || s.channels == SourceChannels::Bgr;
+  const auto row = element * s.width * (s.layout == SourceLayout::Packed ? 3U : 1U);
+  if (row > s.row_bytes) return false;
+  const auto plane = std::uint64_t{s.height - 1} * s.row_bytes + row;
+  if (plane > bytes) return false;
+  switch (s.layout) {
+   case SourceLayout::Packed: return rgb && !s.plane_bytes;
+   case SourceLayout::Planar: return rgb && s.plane_bytes >= plane && s.plane_bytes % element == 0 && 2ULL * s.plane_bytes + plane <= bytes;
+   case SourceLayout::Nv12: return s.channels == SourceChannels::Yuv && element == 1 && !((s.origin_x | s.origin_y | s.width | s.height) & 1U) &&
+    s.plane_bytes >= plane && s.plane_bytes + std::uint64_t{s.height / 2 - 1} * s.row_bytes + row <= bytes;
+   case SourceLayout::Numeric: return s.channels == SourceChannels::Scalar && !s.plane_bytes;
+   case SourceLayout::Packet: return s.channels == SourceChannels::Scalar && !s.plane_bytes && element == 1;
+  }
+  return false;
+ }
+ [[nodiscard]] constexpr std::optional<SourceImageView> crop(ImageRegion region, std::uint32_t extent) const noexcept {
+  if (!fits(extent) || !region.valid() || region.x + region.width > shape.width || region.y + region.height > shape.height ||
+      shape.layout == SourceLayout::Packet || shape.layout == SourceLayout::Numeric) return {};
+  const auto horizontal = std::uint64_t{region.x} * shape.element_bytes() * (shape.layout == SourceLayout::Packed ? 3U : 1U);
+  const auto delta = horizontal + std::uint64_t{region.y} * shape.row_bytes;
+  if (delta >= bytes) return {};
+  auto child = *this;
+  child.offset += static_cast<std::uint32_t>(delta);
+  child.bytes -= static_cast<std::uint32_t>(delta);
+  child.shape.origin_x += region.x;
+  child.shape.origin_y += region.y;
+  child.shape.width = region.width;
+  child.shape.height = region.height;
+  if (shape.layout == SourceLayout::Nv12) child.shape.plane_bytes -= (region.y / 2) * shape.row_bytes;
+  if (!child.fits(extent)) return {};
+  return child;
+ }
+ constexpr bool operator==(const SourceImageView&) const noexcept = default;
 };
 struct ImageAxisScale final {
  std::uint32_t backing_pixels = 1U;

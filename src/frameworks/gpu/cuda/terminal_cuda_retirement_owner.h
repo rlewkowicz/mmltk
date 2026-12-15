@@ -22,6 +22,9 @@ public:
  ~TerminalCudaRetirementOwner() noexcept;
  [[nodiscard]] bool admission_open() const noexcept override;
  [[nodiscard]] std::optional<TerminalCudaRetirementLease> Reserve() noexcept override;
+ // Allow a physical owner to close admission immediately while a worker still
+ // drains known completions. Existing reservations can install their full custody.
+ void CloseAdmission(cudaError_t failure) noexcept;
  [[nodiscard]] TerminalCudaRetirementFact fact() const noexcept override;
 
 private:

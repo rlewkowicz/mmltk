@@ -20,6 +20,7 @@ enum class Command {
  configure_cmake_graph[[= ProgramName{"configure_cmake_graph.sh"}]],
  diagnose_benchmark_image[[= ProgramName{"diagnose_benchmark_image.py"}]],
  diagnose_dataset_io[[= ProgramName{"diagnose_dataset_io.py"}]],
+ diagnose_gpu_dma[[= ProgramName{"diagnose_gpu_dma"}]],
  diagnose_gpu_environment[[= ProgramName{"diagnose_gpu_environment.py"}]],
  diagnose_usb[[= ProgramName{"diagnose_usb"}]],
  diagnose_native_link[[= ProgramName{"diagnose_native_link.py"}]],

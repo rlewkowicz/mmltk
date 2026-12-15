@@ -1,0 +1,119 @@
+#!/usr/bin/python3 -I
+def verify_files():
+    manifest = package()
+    installed = read_receipt("install")
+    require(installed["stock"] == stock(), "stock selection or boot artifacts changed")
+    started = read_receipt("install-started")
+    for name in started["paths"]:
+        require(fingerprint(Path(name)) == started["owned"][name], "changed installed path " + name)
+    for name, expected in installed["files"].items():
+        require(digest(Path(name)) == expected, "boot file changed: " + name)
+    for name, module in manifest["modules"].items():
+        path = Path(run("modinfo", "-k", manifest["release"], "-n", name))
+        require(digest(path) == module["sha256"], "unexpected installed module " + name)
+        require(run("modinfo", "-F", "signer", path) == module["signer"], "module signature changed")
+    return manifest
+
+
+def direct_resume():
+    config_path = Path("/etc/optimize-drivers/review-session.json")
+    info = config_path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o077, "unsafe resume config")
+    config = json.loads(config_path.read_text())
+    require(config["launch_mode"] == "direct-root", "indirect review session")
+    require(config["directory"] == "/optimize-drivers" and all(Path(config[key]).is_absolute() and Path(config[key]).exists()
+            for key in ("codex", "node_directory", "rollout")), "incomplete direct resume configuration")
+    session = str(uuid.UUID(config["session_id"]))
+    for directory in Path("/proc").iterdir():
+        if not directory.name.isdigit():
+            continue
+        try:
+            if directory.stat().st_uid != 0:
+                continue
+            arguments = (directory / "cmdline").read_bytes().split(b"\0")
+            if (b"resume" in arguments and session.encode() in arguments
+                    and (directory / "cwd").resolve() == Path(config["directory"]).resolve()
+                    and os.readlink(directory / "fd/0").startswith("/dev/pts/")):
+                return int(directory.name)
+        except (OSError, ValueError):
+            continue
+    raise RuntimeError("direct-root review session is not active in the configured desktop terminal")
+
+
+def health():
+    require(run("systemctl", "is-active", "display-manager") == "active", "desktop failed to return")
+    require(not int(Path("/proc/sys/kernel/tainted").read_text()) & ((1 << 7) | (1 << 9)), "kernel Oops or warning")
+    return direct_resume()
+
+
+def current_trial():
+    trial = read_receipt("trial")
+    require(trial_boot() and trial["boot"] != BOOT and trial["stock"] == stock() and
+            trial["nonce"] == read_receipt("trial-pending")["nonce"] and not ARMING.exists(), "unacknowledged trial")
+    if (BASE / "closed.json").exists():
+        require(read_receipt("closed")["nonce"] != trial["nonce"], "closed trial")
+    if (BASE / "active.json").exists():
+        active = read_receipt("active")
+        if active["nonce"] == trial["nonce"]:
+            require(active["boot"] == BOOT, "stale trial")
+            return trial
+    require(run("journalctl", "--list-boots", "--no-pager", "-n", "2").splitlines()[-2].split()[1] ==
+            trial["boot"].replace("-", ""), "not the next boot")
+    receipt("active", nonce=trial["nonce"])
+    return trial
+
+
+def baseline(manifest, notes, unlock):
+    require(notes == manifest["files"]["kernel.notes"], "running kernel build differs")
+    require(not unlock, "optional GPU unlock requires separate boot qualification")
+
+
+def verify():
+    revoke()
+    manifest = verify_files()
+    require(trial_boot() and os.uname().release == manifest["release"], "reboot into the reviewed trial first")
+    require(not selection().get("next_entry"), "nonstock next entry")
+    trial = current_trial()
+    notes = digest(Path("/sys/kernel/notes"))
+    unlock = Path("/sys/module/gpu_unlock").exists() or any(
+        word.startswith(("gpu_unlock.", "gpu-unlock.")) for word in Path("/proc/cmdline").read_text().split())
+    baseline(manifest, notes, unlock)
+    for name, module in manifest["modules"].items():
+        directory = Path("/sys/module") / name
+        require(digest(directory / "notes/.note.gnu.build-id") == module["note"], "loaded module mismatch: " + name)
+        require((directory / "version").read_text().strip() == manifest["driver"]["version"], "wrong live driver")
+        require("E" not in (directory / "taint").read_text(), "unsigned module " + name)
+    parameters = Path("/sys/module/nvidia_drm/parameters")
+    require((parameters / "peer_vidmem_dmabuf").read_text().strip() == "Y", "exporter inactive")
+    targets = manifest["driver"]["pci"]
+    require((parameters / "peer_vidmem_target").read_text().strip().split(",") == targets, "exporter allowlist mismatch")
+    devices = {}
+    for target in targets:
+        pci = Path("/sys/bus/pci/devices") / target
+        resource = (pci / "resource").read_text().splitlines()[1].split()
+        first, last = (int(value, 16) for value in resource[:2])
+        require(first and last > first, "missing PCI BAR1")
+        group = pci / "iommu_group"
+        domain = (group / "type").read_text().strip() if group.exists() else "none"
+        require(domain in ("identity", "none"), "unverified translated IOMMU path")
+        identity = Path("/proc/driver/nvidia/gpus") / target / "information"
+        match = re.search(r"GPU UUID:\s+(GPU-[0-9a-f-]+)", identity.read_text())
+        require(match, "missing physical GPU UUID")
+        devices[target] = {"uuid": match[1], "bar_start": first, "bar_bytes": last - first + 1, "domain": domain}
+    lock = json.loads((PREFIX / "sources.lock.json").read_text())
+    return prepare_receipt("verify", trial=trial["nonce"], desktop=True, direct_root_pid=health(), devices=devices,
+                    kernel=manifest["release"], kernel_notes=notes, selection=manifest["selection"], unlock=unlock, modules=manifest["modules"], driver=manifest["driver"]["version"],
+                    uapi=lock["input_sha256"]["platform/gpu-dma/uapi/nv_drm_common_ioctl.h"],
+                    donor=lock["input_sha256"]["docker/nvidia-payload.json"], watchdog_reset_observed=False)
+
+
+def confirm_result(connection, request, same_peer, result):
+    acknowledge(connection, request, same_peer)
+    if request["action"] == "verify":
+        intent = read_receipt("checking")
+        require(intent["operation"] == result["action"] == "verify" and
+                intent["nonce"] == request["nonce"] and intent["boot"] == result["boot"] == BOOT and
+                result["package"] == IDENTITY and intent["trial"] == result["trial"] == current_trial()["nonce"],
+                "verification request changed before commit")
+        commit_receipt(result)
+        publish(LIVE / "verified.json", json.dumps(result) + "\n")

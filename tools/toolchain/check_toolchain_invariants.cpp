@@ -218,7 +218,8 @@ json payload_manifest() {
 }
 class CompilerPolicy {
 public:
- explicit CompilerPolicy(const json& manifest) : cuda_root_(manifest.at("cuda_root").get<std::string>()), cuda_version_(manifest.at("versions").at("cuda").get<std::string>()) {
+ explicit CompilerPolicy(const json& manifest) : cuda_root_(manifest.at("cuda_root").get<std::string>()), cuda_version_(manifest.at("versions").at("cuda").get<std::string>()),
+   nvcc_version_(manifest.at("donor_metadata").at("nvcc_version").get<std::string>()) {
   const auto last_dot = cuda_version_.rfind('.');
   if (last_dot != std::string::npos) cuda_version_.resize(last_dot);
  }
@@ -239,7 +240,7 @@ public:
     break;
    }
   }
-  require(release, compiler.string() + " is not NVCC " + cuda_version_);
+  require(release && text.find("V" + nvcc_version_ + "\n") != std::string::npos, compiler.string() + " is not NVCC " + nvcc_version_);
  }
  void cache(const fs::path& build_dir) {
   const auto values = cmake_cache(build_dir);
@@ -341,6 +342,7 @@ private:
  }
  fs::path cuda_root_;
  std::string cuda_version_;
+ std::string nvcc_version_;
  std::optional<fs::path> nasm_compiler_;
  std::map<std::pair<fs::path, bool>, std::string> versions_;
 };

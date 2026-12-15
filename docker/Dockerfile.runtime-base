@@ -74,6 +74,7 @@ RUN chmod 0755 /usr/local/bin/mmltk-entrypoint
 ARG MMLTK_CUDA_ROOT
 ARG MMLTK_PYTHON_ROOT
 ARG MMLTK_NVIDIA_LIBRARY_PATH
+ARG MMLTK_NVCC_VERSION
 ARG MMLTK_CUDA_VERSION
 ARG MMLTK_TORCH_VERSION
 ARG MMLTK_TENSORRT_VERSION
@@ -101,6 +102,7 @@ LABEL com.mmltk.input-fingerprint="${MMLTK_IMAGE_FINGERPRINT}" \
       com.mmltk.nvidia-donor="${MMLTK_NVIDIA_DONOR_IMAGE}" \
       com.mmltk.ubuntu-identity="${MMLTK_UBUNTU_IDENTITY}" \
       com.mmltk.payload-mode="runtime" \
+      com.mmltk.nvcc-version="${MMLTK_NVCC_VERSION}" \
       com.mmltk.cuda-version="${MMLTK_CUDA_VERSION}" \
       com.mmltk.torch-version="${MMLTK_TORCH_VERSION}" \
       com.mmltk.tensorrt-version="${MMLTK_TENSORRT_VERSION}"

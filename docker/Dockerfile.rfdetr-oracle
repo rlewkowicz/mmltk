@@ -31,7 +31,7 @@ RUN /opt/rfdetr-oracle/mmltk-rfdetr-upstream-oracle --payload-snapshot /opt/rfde
  && python3 -m pip install --target /opt/rfdetr-oracle/python --no-cache-dir --no-deps --only-binary=:all: -r /opt/rfdetr-oracle/requirements.txt \
  && /opt/rfdetr-oracle/mmltk-rfdetr-upstream-oracle --check-environment
 RUN python3 -m pip install --target /opt/rfdetr-oracle/deployment --no-cache-dir --no-deps --no-build-isolation \
-        --require-hashes --only-binary=:all: --no-binary=tensorrt-cu13 -r /opt/rfdetr-oracle/deployment-requirements.txt \
+        --require-hashes --only-binary=:all: -r /opt/rfdetr-oracle/deployment-requirements.txt \
  && echo '65b1334d628cd87299eb1f05ad5d8d6c31c096cb37ed44d972e4edfdd8a74600  /opt/rfdetr-oracle/deployment/onnxconverter_common/float16.py' | sha256sum -c -
 ENV PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 

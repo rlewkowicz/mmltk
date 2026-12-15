@@ -1,6 +1,12 @@
 #include "virtual_device_allocation.h"
 #include <limits>
+#include <bit>
 namespace mmltk::frameworks::gpu {
+CUdeviceptr VirtualDeviceAllocation::CheckedAddress(CUdeviceptr base, std::size_t capacity, std::size_t offset, std::size_t bytes, std::size_t alignment) noexcept {
+ if (!base || !bytes || offset > capacity || bytes > capacity - offset || !std::has_single_bit(alignment) ||
+     capacity - 1 > std::numeric_limits<CUdeviceptr>::max() - base || (base + offset) % alignment) return 0;
+ return base + offset;
+}
 CUresult VirtualDeviceAllocation::Allocate(int device, std::size_t bytes) noexcept {
  if (!empty() || !bytes || device < 0) return CUDA_ERROR_INVALID_VALUE;
  CUmemAllocationProp properties{};

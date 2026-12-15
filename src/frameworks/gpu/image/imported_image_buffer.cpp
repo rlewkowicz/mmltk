@@ -112,6 +112,17 @@ void observe(
  errno = saved_errno;
 }
 }  // namespace
+CUresult import_opaque_cuda_memory(mmltk::common::io::ScopedFd& opaque, std::size_t bytes, bool dedicated, CUexternalMemory& memory) noexcept {
+ if (!bytes || opaque.get() < 0 || memory) return CUDA_ERROR_INVALID_VALUE;
+ CUDA_EXTERNAL_MEMORY_HANDLE_DESC descriptor{};
+ descriptor.type = CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD;
+ descriptor.handle.fd = opaque.get();
+ descriptor.size = bytes;
+ descriptor.flags = dedicated ? CUDA_EXTERNAL_MEMORY_DEDICATED : 0U;
+ const auto status = cuImportExternalMemory(&memory, &descriptor);
+ if (status == CUDA_SUCCESS) static_cast<void>(opaque.release());
+ return status;
+}
 ImportedImageBuffer::ImportedImageBuffer() : resources_(std::make_shared<Resources>()) {}
 ImportedImageBuffer::~ImportedImageBuffer() noexcept { static_cast<void>(Release()); }
 CUdeviceptr ImportedImageBuffer::data() const noexcept { return resources_ ? resources_->data : 0U; }
@@ -146,14 +157,8 @@ bool ImportedImageBuffer::Import(DeviceContext context, mmltk::common::io::Scope
  resource.backing = std::move(backing);
  resource.identity = identity;
  resource.layout = layout;
- CUDA_EXTERNAL_MEMORY_HANDLE_DESC descriptor{};
- descriptor.type = CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD;
- descriptor.handle.fd = consumed.get();
- descriptor.size = layout.required_allocation_bytes;
- descriptor.flags = layout.dedicated ? CUDA_EXTERNAL_MEMORY_DEDICATED : 0U;
  observe("memory_import_started", identity, resource.backing.get(), nullptr, 0U, layout, CUDA_SUCCESS, consumed.get());
- status = cuImportExternalMemory(&resource.memory, &descriptor);
- if (status == CUDA_SUCCESS) static_cast<void>(consumed.release());
+ status = import_opaque_cuda_memory(consumed, layout.required_allocation_bytes, layout.dedicated, resource.memory);
  observe("memory_import", identity, resource.backing.get(), resource.memory, 0U, layout, status);
  if (status != CUDA_SUCCESS) return fail("cuImportExternalMemory", status);
  CUDA_EXTERNAL_MEMORY_BUFFER_DESC mapping{};

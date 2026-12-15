@@ -32,7 +32,7 @@ constexpr std::array environment_names{
  "LD_LIBRARY_PATH", "LD_PRELOAD", "CUDA_HOME", "CUDA_PATH", "CUDA_VISIBLE_DEVICES", "NVIDIA_VISIBLE_DEVICES", "NVIDIA_DRIVER_CAPABILITIES", "VK_DRIVER_FILES", "VK_ICD_FILENAMES",
  "VK_ADD_DRIVER_FILES", "VK_LAYER_PATH", "VK_LOADER_DRIVERS_SELECT", "VK_LOADER_DRIVERS_DISABLE", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_HOME", "XDG_DATA_DIRS"
 };
-enum class VersionKind { driver, runtime, vulkan };
+enum class VersionKind { driver, runtime, vulkan, nccl, tensorrt };
 struct VersionQuery {
  VersionKind kind;
  const char* name;
@@ -41,6 +41,8 @@ struct VersionQuery {
 };
 constexpr std::array version_queries{
  VersionQuery{VersionKind::driver, "cuda_driver", "libcuda.so.1", "cuDriverGetVersion"}, VersionQuery{VersionKind::runtime, "cuda_runtime", "libcudart.so", "cudaRuntimeGetVersion"},
+ VersionQuery{VersionKind::nccl, "nccl", "libnccl.so.2", "ncclGetVersion"},
+ VersionQuery{VersionKind::tensorrt, "tensorrt", "libnvinfer.so.11", "getInferLibVersion"},
  VersionQuery{VersionKind::vulkan, "vulkan_loader", "libvulkan.so.1", "vkEnumerateInstanceVersion"}
 };
 // Match Python's UTF-8 replacement decoding before parsing manifests or
@@ -222,7 +224,15 @@ json library_version(const VersionQuery& query, const std::string& requested) {
   int status = 0;
   json version;
   json raw;
-  if (query.kind == VersionKind::vulkan) {
+  if (query.kind == VersionKind::nccl) {
+   int value = 0;
+   status = reinterpret_cast<int (*)(int*)>(address)(&value);
+   raw = value;
+   version = {{"major", value / 10000}, {"minor", (value / 100) % 100}, {"patch", value % 100}};
+  } else if (query.kind == VersionKind::tensorrt) {
+   raw = reinterpret_cast<int (*)()>(address)();
+   version = raw;
+  } else if (query.kind == VersionKind::vulkan) {
    std::uint32_t value = 0;
    status = static_cast<int>(reinterpret_cast<PFN_vkEnumerateInstanceVersion>(address)(&value));
    raw = value;

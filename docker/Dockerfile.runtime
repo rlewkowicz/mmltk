@@ -21,7 +21,8 @@ RUN firefox_root=/opt/mmltk/lib/mmltk/firefox \
             /lib64/ld-linux-x86-64.so.2 --list "${firefox_root}/${firefox_object}" || exit $?; \
     done
 
-RUN python3 /usr/local/libexec/mmltk/verify_nvidia_payload.py --mode runtime --packaged
+RUN test -s /usr/share/mmltk/nvidia-selection.sha256 \
+    && python3 /usr/local/libexec/mmltk/verify_nvidia_payload.py --mode runtime --packaged
 
 LABEL com.mmltk.input-fingerprint="${MMLTK_IMAGE_FINGERPRINT}" \
       com.mmltk.release-fingerprint="${MMLTK_RELEASE_FINGERPRINT}" \

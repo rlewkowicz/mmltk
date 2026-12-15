@@ -13,6 +13,7 @@
 #include "src/controller/presentation/visual_runtime.h"
 #include "src/controller/services/diagnostics/runtime_diagnostics.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 namespace mmltk::controller::browser {
 class VisualControlDelivery;
 }
@@ -30,6 +31,7 @@ struct ApplicationSystemConfiguration final {
  services::VastProviderClient provider{};
  std::filesystem::path training_executable{};
  services::RuntimeDiagnosticTarget runtime_diagnostics{};
+ const mmltk::frameworks::gpu::DeviceDmaSession* source_memory{};
 };
 [[nodiscard]] std::unique_ptr<ExploreSystem> make_shell_explore_system(
  SettingsSystem&, const ApplicationSystemConfiguration&, const mmltk::frameworks::gpu::DeviceExecution&, SystemEventSink<ExploreSystem::event_type> = {}, VisualDiagnosticSink = {});

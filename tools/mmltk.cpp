@@ -28,6 +28,7 @@ import mmltk.tools.container_commands;
 import mmltk.tools.tool_command;
 import mmltk.tools.tool_dispatch;
 import mmltk.tools.runtime_package;
+import mmltk.tools.gpu_dma_package;
 namespace {
 namespace fs = std::filesystem;
 namespace support = mmltk::tools;
@@ -1033,30 +1034,27 @@ class Wrapper {
   verify_label(tag, "input-fingerprint", input);
   write_text(stamp, input + "\n");
  }
- Args manifest_fields(const std::regex& pattern) {
-  Args values;
-  for (const auto& line : support::lines(read_text(repo + "/docker/nvidia-payload.json"))) {
-   std::smatch match;
-   if (std::regex_match(line, match, pattern)) values.push_back(match[1].str());
-  }
-  return values;
+ const support::json& payload_manifest() {
+  static const auto manifest = support::json::parse(read_text(repo + "/docker/nvidia-payload.json"));
+  return manifest;
  }
  std::string manifest_value(const std::string& key) {
-  const auto values = manifest_fields(std::regex(".*\"" + key + "\": \"([^\"]*)\".*"));
-  require(values.size() == 1 && !values[0].empty(), "manifest key '" + key + "' is missing or ambiguous");
-  return values[0];
+  const auto& manifest = payload_manifest();
+  const auto& source = manifest.at("versions").contains(key) ? manifest.at("versions") : manifest;
+  return source.at(key).get<std::string>();
  }
  void nvidia_inputs() {
   const auto canonical = manifest_value("donor");
   donor = env("MMLTK_NVIDIA_DONOR_IMAGE", canonical);
   require(donor == canonical && std::regex_search(donor, std::regex("@sha256:[[:xdigit:]]{64}$")), "MMLTK_NVIDIA_DONOR_IMAGE must match the canonical immutable donor in docker/nvidia-payload.json");
   require(manifest_value("platform") == "linux/amd64", "NVIDIA payload requires Linux/amd64");
-  const auto orders = manifest_fields(std::regex(R"MMLTK(.*"library_order": \[(.*)\].*)MMLTK"));
-  require(orders.size() == 1 && !orders[0].empty(), "missing or ambiguous NVIDIA library order");
-  auto order = replace(replace(orders[0], "\"", ""), ",", " ");
+  const auto order = payload_manifest().at("library_order").get<Args>();
+  require(order.size() == 4 && std::set<std::string>(order.begin(), order.end()) == std::set<std::string>{"cuda_root", "torch_root", "native_root", "tensorrt_root"},
+   "unexpected NVIDIA library order");
   Args roots;
-  for (const auto& key : words(order)) roots.push_back(manifest_value(key) + (key == "cuda_root" ? "/lib64" : "/lib"));
+  for (const auto& key : order) roots.push_back(manifest_value(key) + (key == "cuda_root" ? "/lib64" : "/lib"));
   nvidia_configuration = {
+   "--build-arg", "MMLTK_NVCC_VERSION=" + payload_manifest().at("donor_metadata").at("nvcc_version").get<std::string>(),
    "--build-arg", "MMLTK_CUDA_ROOT=" + manifest_value("cuda_root"), "--build-arg", "MMLTK_PYTHON_ROOT=" + manifest_value("python_root"), "--build-arg",
    "MMLTK_NVIDIA_LIBRARY_PATH=" + joined(roots, ":"), "--build-arg", "MMLTK_CUDA_VERSION=" + manifest_value("cuda"), "--build-arg", "MMLTK_TORCH_VERSION=" + manifest_value("torch"), "--build-arg",
    "MMLTK_TENSORRT_VERSION=" + manifest_value("tensorrt")
@@ -1070,10 +1068,11 @@ class Wrapper {
   verify_label(image, "nvidia-donor", donor);
   verify_label(image, "payload-mode", payload_mode);
   for (const auto* component : {"cuda", "torch", "tensorrt"}) verify_label(image, std::string(component) + "-version", manifest_value(component));
+  verify_label(image, "nvcc-version", payload_manifest().at("donor_metadata").at("nvcc_version").get<std::string>());
  }
  void ensure_payload() {
   nvidia_inputs();
-  const auto input = fingerprint({"nvidia-payload", donor}, {"docker/Dockerfile.nvidia", "docker/nvidia-payload.json", "docker/materialize_nvidia_payload.py", "docker/nvidia_payload.py"});
+  const auto input = fingerprint({"nvidia-payload", donor}, {"docker/Dockerfile.nvidia", "docker/nvidia-payload.json", "platform/gpu-dma/sources.lock.json", "docker/materialize_nvidia_payload.py", "docker/nvidia_payload.py"});
   cached_image(builder, "payload", payload_image, repo + "/docker/Dockerfile.nvidia", "nvidia-payload", input, repo,
    {"--platform", manifest_value("platform"), "--build-arg", "MMLTK_NVIDIA_DONOR_IMAGE=" + donor});
   verify_payload();
@@ -1183,6 +1182,60 @@ class Wrapper {
        })
    verify_label(build_image, key, id);
   verify_nvidia(build_image, "development");
+ }
+ void build_dma_package() {
+  const auto lock = support::dma::sources(repo);
+  const auto base = image_id(build_image);
+  const auto alias = image_alias("dma-development", base);
+  const auto builder_image = build_image + "-dma";
+  const auto input = fingerprint({"dma-builder", base}, {"platform/gpu-dma/Dockerfile"});
+  cached_image("default", "-", builder_image, repo + "/platform/gpu-dma/Dockerfile", "dma-builder", input, repo,
+   {"--build-context", "mmltk_build=docker-image://" + alias});
+  verify_alias(alias, base);
+  const auto output = repo + "/build/gpu-dma";
+  owned_dirs({output});
+  const auto name = release_container + "-dma";
+  Args args{"run", "--rm", "--init", "--name", name, "--user", user(), "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp:exec,nosuid,nodev",
+   "--env", "HOME=/tmp", "--volume", output + ":/output:rw", "--volume", repo + "/platform/gpu-dma:/source/platform/gpu-dma:ro", "--volume", repo + "/docker:/source/docker:ro"};
+  for (const auto& [path, expected] : lock.at("prerequisites").items()) {
+   require(fs::is_regular_file(path) && fs::canonical(path) == path, "missing DMA build input " + path);
+   append(args, {"--volume", path + ":" + path + ":ro"});
+  }
+  labels(args, "gpu-dma-build");
+  const auto id = image_id(builder_image);
+  append(args, {id, std::to_string(jobs), id});
+  const auto status = owned_docker(name, args).status;
+  if (status) throw Exit{status};
+ }
+ int gpu_dma(const Args& arguments) {
+  using support::dma::Action;
+  if (arguments.empty() || first(arguments) == "--help" || first(arguments) == "-h") {
+   std::cout << commands::gpu_dma_help;
+   return arguments.empty() ? 2 : 0;
+  }
+  const auto action = support::dma::parse(first(arguments));
+  require(arguments.size() == (action == Action::enroll ? 2U : 1U), "unexpected GPU DMA setup argument");
+  if (action == Action::enroll) {
+   require(geteuid() == 0 && matches(arguments[1], "[a-f0-9]{64}"), "root and reviewed package digest required");
+   return run(timeout({"/usr/bin/python3", "-I", repo + "/platform/gpu-dma/host/install", "enroll", arguments[1]}, 600)).status;
+  }
+  if (action == Action::build) {
+   acquire_mutation();
+   ensure_docker();
+   cache_layout();
+   ensure_build_image();
+   build_dma_package();
+   release_mutation();
+   return 0;
+  }
+  if (action == Action::qualify) {
+   const auto result = support::dma::request(action, repo, [&] {
+   return run(timeout({self, "--test", "application-systems", "--executable", "mmltk_frameworks_gpu_tests", "--", "[dma_slots][dma_memory]"}, 600)).status;
+   });
+   std::cout << result.dump() << "\n";
+   return 0;
+  }
+  return run(tool_arguments(Command::diagnose_gpu_dma, {first(arguments), repo}, self)).status;
  }
  void ensure_runtime_base() {
   nvidia_inputs();
@@ -1855,6 +1908,7 @@ class Wrapper {
    task([&] { traced("runtime_base", [&] { ensure_runtime_base(); }); });
    wait_tasks();
    traced("package", [&] { stage_release(); });
+   traced("gpu_dma_package", [&] { build_dma_package(); });
    release_mutation();
    trace_event("build", "finish", "success");
   } catch (const Exit& error) {
@@ -4088,6 +4142,10 @@ public:
  int execute() {
   const auto initial = first(original);
   const auto arguments = tail(original);
+  if (initial == "--gpu-dma") {
+   mode = "gpu-dma";
+   return gpu_dma(arguments);
+  }
   if (initial == "--logs") {
    mode = "logs";
    return log_tool(false, arguments);

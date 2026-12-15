@@ -309,6 +309,15 @@ Retry comparisons with --test ... --env MMLTK_RFDETR_UPSTREAM_ORACLE_DIR=PATH.
 MMLTK_RFDETR_ORACLE_TRACE=1 enables opt-in JSONL producer stages.
 The source mounts are read-only. Producer timeout: 48 hours (172800 seconds); signals use bounded wrapper cancellation.
 )MMLTK";
+ inline constexpr std::string_view gpu_dma_help = R"MMLTK(Usage: ./mmltk --gpu-dma status|preflight|build|check|install|trial|verify|restore|qualify
+       ./mmltk --gpu-dma enroll MANIFEST_SHA256
+Preflight checks the pinned files without changing host settings. Build prepares a private package.
+Enroll requires root and the reviewed package digest. Install stages a separate boot entry.
+Trial arms it once and leaves the saved stock entry intact. No command reboots or unloads DRM.
+Verify checks the live driver, boot, desktop and resume. Restore disarms the trial and revokes admission.
+Retry interrupted enrollment or installation with the same digest and verified stock boot.
+Qualify records a bounded memory fixture outcome. Failure revokes live verification. It grants no production admission.
+)MMLTK";
  inline const std::string gpu_environment_help = R"MMLTK(Usage: ./mmltk --diagnose-gpu-environment [runtime|wayland-validation|development]
 Default: runtime (MMLTK_IMAGE). Other selections reuse existing wrapper images.
 Print bounded JSON for the container, kernel, NVIDIA driver/GPU identities,

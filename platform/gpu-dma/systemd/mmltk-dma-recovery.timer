@@ -1,0 +1,11 @@
+[Unit]
+Description=Inspect the DMA trial ten minutes after boot
+
+[Timer]
+OnBootSec=10min
+OnUnitInactiveSec=10min
+AccuracySec=1s
+Unit=mmltk-dma-recovery.service
+
+[Install]
+WantedBy=timers.target

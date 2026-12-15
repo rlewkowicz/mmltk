@@ -59,6 +59,7 @@ target_link_libraries(mmltk_controller_direct_services
         mmltk::controller::runtime
         mmltk::controller::application_boundary
         mmltk::controller::contracts
+        mmltk::frameworks::gpu
         mmltk::frameworks::process
         mmltk::frameworks::reflection
         mmltk::frameworks::serialization

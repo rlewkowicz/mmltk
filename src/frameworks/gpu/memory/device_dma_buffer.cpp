@@ -1,0 +1,346 @@
+#include "device_dma_buffer.h"
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <sys/random.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unistd.h>
+#include <vulkan/vulkan.h>
+#include "platform/gpu-dma/uapi/nv_drm_common_ioctl.h"
+#include "src/frameworks/gpu/cuda/cuda_context_scope.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/frameworks/gpu/image/image_buffer.h"
+#include "src/frameworks/gpu/image/imported_image_buffer.h"
+#include "src/frameworks/gpu/memory/virtual_device_allocation.h"
+namespace mmltk::frameworks::gpu {
+namespace {
+using common::io::ScopedFd;
+namespace fs = std::filesystem;
+constexpr VkBufferUsageFlags kUsage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+constexpr auto kHandle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+void require(bool value, const char* reason) {
+ if (!value) throw std::runtime_error(reason);
+}
+void check_driver(CUresult result, const char* operation) {
+ if (result != CUDA_SUCCESS) throw CudaError(static_cast<cudaError_t>(result), operation);
+}
+void check(VkResult status, const char* name) {
+ if (status != VK_SUCCESS) throw std::runtime_error(std::format("GPU DMA {} failed ({})", name, static_cast<int>(status)));
+}
+template <class T> T structure(VkStructureType type) {
+ T result{};
+ result.sType = type;
+ return result;
+}
+void checked_ioctl(int fd, unsigned long request, void* argument, const char* operation) {
+ if (::ioctl(fd, request, argument) < 0) throw std::system_error(errno, std::generic_category(), operation);
+}
+ScopedFd render_node(const std::string& pci) {
+ for (auto& entry : fs::directory_iterator("/sys/class/drm")) {
+  const auto name = entry.path().filename().string();
+  if (!name.starts_with("renderD") || fs::canonical(entry.path() / "device").filename() != pci) continue;
+  ScopedFd render(::open(("/dev/dri/" + name).c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW));
+  struct stat info{};
+  if (render.get() >= 0 && !::fstat(render.get(), &info) && S_ISCHR(info.st_mode) &&
+      fs::canonical(std::format("/sys/dev/char/{}:{}/device", major(info.st_rdev), minor(info.st_rdev))).filename() == pci) return render;
+ }
+ throw std::runtime_error("no matching DRM render node for " + pci);
+}
+}  // namespace
+
+struct DeviceDmaBuffer::State final {
+ DmaBacking identity{};
+ std::shared_ptr<void> quarantine;
+ bool closed{};
+ std::optional<DeviceContext> context;
+ VkInstance instance{};
+ VkDevice device{};
+ VkBuffer buffer{};
+ VkDeviceMemory allocation{};
+ VkCommandPool commands{};
+ VkFence handoff{};
+ bool pending{};
+ ScopedFd dma;
+ ScopedFd render;
+ std::uint32_t gem{};
+ CUexternalMemory memory{};
+ CUdeviceptr base{};
+
+ void Allocate(const std::string& pci) {
+  auto app = structure<VkApplicationInfo>(VK_STRUCTURE_TYPE_APPLICATION_INFO);
+  app.apiVersion = VK_API_VERSION_1_1;
+  auto create = structure<VkInstanceCreateInfo>(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO);
+  create.pApplicationInfo = &app;
+  check(vkCreateInstance(&create, nullptr, &instance), "create instance");
+  std::uint32_t count{};
+  check(vkEnumeratePhysicalDevices(instance, &count, nullptr), "device count");
+  std::vector<VkPhysicalDevice> devices(count);
+  check(vkEnumeratePhysicalDevices(instance, &count, devices.data()), "enumerate devices");
+  VkPhysicalDevice selected{};
+  for (auto physical : devices) {
+   auto bus = structure<VkPhysicalDevicePCIBusInfoPropertiesEXT>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PCI_BUS_INFO_PROPERTIES_EXT);
+   auto identifier = structure<VkPhysicalDeviceIDProperties>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES);
+   auto properties = structure<VkPhysicalDeviceProperties2>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2);
+   properties.pNext = &identifier;
+   identifier.pNext = &bus;
+   vkGetPhysicalDeviceProperties2(physical, &properties);
+   if (std::memcmp(identifier.deviceUUID, identity.uuid.data(), identity.uuid.size()) ||
+       std::format("{:04x}:{:02x}:{:02x}.{}", bus.pciDomain, bus.pciBus, bus.pciDevice, bus.pciFunction) != pci) continue;
+   require(!selected && properties.properties.limits.maxStorageBufferRange >= kDmaSourceBytes &&
+           properties.properties.limits.minStorageBufferOffsetAlignment && kDmaSlotBytes % properties.properties.limits.minStorageBufferOffsetAlignment == 0, "ambiguous GPU or insufficient storage-buffer range");
+   selected = physical;
+  }
+  require(selected, "no matching Vulkan DMA UUID and PCI function");
+  const char* extensions[] = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
+   VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME, VK_EXT_PCI_BUS_INFO_EXTENSION_NAME};
+  check(vkEnumerateDeviceExtensionProperties(selected, nullptr, &count, nullptr), "extension count");
+  std::vector<VkExtensionProperties> supported(count);
+  check(vkEnumerateDeviceExtensionProperties(selected, nullptr, &count, supported.data()), "extensions");
+  for (auto name : extensions)
+   require(std::ranges::any_of(supported, [name](const auto& item) { return std::strcmp(name, item.extensionName) == 0; }), name);
+  auto query = structure<VkPhysicalDeviceExternalBufferInfo>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO);
+  query.usage = kUsage;
+  query.handleType = kHandle;
+  auto support = structure<VkExternalBufferProperties>(VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES);
+  vkGetPhysicalDeviceExternalBufferProperties(selected, &query, &support);
+  const auto& external = support.externalMemoryProperties;
+  require((external.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) && (external.compatibleHandleTypes & kHandle),
+   "device cannot export DMA-BUF storage and transfer buffers");
+  vkGetPhysicalDeviceQueueFamilyProperties(selected, &count, nullptr);
+  std::vector<VkQueueFamilyProperties> families(count);
+  vkGetPhysicalDeviceQueueFamilyProperties(selected, &count, families.data());
+  const auto family = std::ranges::find_if(families, [](const auto& item) { return item.queueCount && (item.queueFlags & VK_QUEUE_TRANSFER_BIT); });
+  require(family != families.end(), "missing DMA transfer family");
+  auto queue = structure<VkDeviceQueueCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO);
+  queue.queueFamilyIndex = static_cast<std::uint32_t>(family - families.begin());
+  queue.queueCount = 1;
+  const float priority = 1;
+  queue.pQueuePriorities = &priority;
+  auto device_info = structure<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
+  device_info.queueCreateInfoCount = 1;
+  device_info.pQueueCreateInfos = &queue;
+  device_info.enabledExtensionCount = std::size(extensions);
+  device_info.ppEnabledExtensionNames = extensions;
+  check(vkCreateDevice(selected, &device_info, nullptr, &device), "create device");
+  auto mode = structure<VkExternalMemoryBufferCreateInfo>(VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO);
+  mode.handleTypes = kHandle;
+  auto info = structure<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
+  info.pNext = &mode;
+  info.size = kDmaSourceBytes;
+  info.usage = kUsage;
+  info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  check(vkCreateBuffer(device, &info, nullptr, &buffer), "create source buffer");
+  auto requirements = structure<VkMemoryRequirements2>(VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2);
+  auto dedicated = structure<VkMemoryDedicatedRequirements>(VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS);
+  requirements.pNext = &dedicated;
+  auto request = structure<VkBufferMemoryRequirementsInfo2>(VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2);
+  request.buffer = buffer;
+  vkGetBufferMemoryRequirements2(device, &request, &requirements);
+  const auto& limits = requirements.memoryRequirements;
+  require(limits.size >= kDmaSourceBytes && limits.size <= (1ULL << 30) && limits.alignment, "invalid or unsupported DMA backing size");
+  VkPhysicalDeviceMemoryProperties types{};
+  vkGetPhysicalDeviceMemoryProperties(selected, &types);
+  std::uint32_t type = 0;
+  for (; type < types.memoryTypeCount; ++type) {
+   const auto flags = types.memoryTypes[type].propertyFlags;
+   if ((limits.memoryTypeBits & (1U << type)) && (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) && !(flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) break;
+  }
+  require(type < types.memoryTypeCount, "no device-local non-host-visible DMA backing");
+  identity.memory_type = type;
+  identity.resident_bytes = limits.size;
+  identity.alignment = limits.alignment;
+  identity.usage = kUsage;
+  // Physical allocation is independent. Vulkan's dedicated binding applies
+  // only when required by the external buffer or by this device.
+  identity.dedicated = dedicated.requiresDedicatedAllocation ||
+   (external.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT);
+  auto binding = structure<VkMemoryDedicatedAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO);
+  binding.buffer = buffer;
+  auto external_info = structure<VkExportMemoryAllocateInfo>(VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO);
+  external_info.handleTypes = kHandle;
+  if (identity.dedicated) external_info.pNext = &binding;
+  auto allocation_info = structure<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
+  allocation_info.pNext = &external_info;
+  allocation_info.memoryTypeIndex = type;
+  allocation_info.allocationSize = limits.size;
+  check(vkAllocateMemory(device, &allocation_info, nullptr, &allocation), "allocate source arena");
+  check(vkBindBufferMemory(device, buffer, allocation, 0), "bind source arena");
+  ReleaseForeign(queue.queueFamilyIndex);
+  auto get = reinterpret_cast<PFN_vkGetMemoryFdKHR>(vkGetDeviceProcAddr(device, "vkGetMemoryFdKHR"));
+  require(get, "vkGetMemoryFdKHR unavailable");
+  auto handle = structure<VkMemoryGetFdInfoKHR>(VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR);
+  handle.handleType = kHandle;
+  handle.memory = allocation;
+  int fd = -1;
+  check(get(device, &handle, &fd), "export DMA-BUF");
+  dma.reset(fd);
+  require(::fcntl(fd, F_SETFD, FD_CLOEXEC) == 0, "DMA descriptor is not close-on-exec");
+  require(::getrandom(&identity.epoch, sizeof(identity.epoch), 0) == sizeof(identity.epoch) && identity.epoch, "DMA epoch generation failed");
+ }
+
+ void ReleaseForeign(std::uint32_t family) {
+  VkQueue queue{};
+  vkGetDeviceQueue(device, family, 0, &queue);
+  auto pool = structure<VkCommandPoolCreateInfo>(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO);
+  pool.queueFamilyIndex = family;
+  check(vkCreateCommandPool(device, &pool, nullptr, &commands), "create handoff pool");
+  auto request = structure<VkCommandBufferAllocateInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO);
+  request.commandBufferCount = 1;
+  request.commandPool = commands;
+  VkCommandBuffer command{};
+  check(vkAllocateCommandBuffers(device, &request, &command), "allocate ownership transfer");
+  auto begin = structure<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
+  check(vkBeginCommandBuffer(command, &begin), "begin ownership transfer");
+  auto barrier = structure<VkBufferMemoryBarrier>(VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER);
+  barrier.srcQueueFamilyIndex = family;
+  barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT;
+  barrier.buffer = buffer;
+  barrier.size = kDmaSourceBytes;
+  vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 1, &barrier, 0, nullptr);
+  check(vkEndCommandBuffer(command), "finish ownership transfer");
+  auto fence = structure<VkFenceCreateInfo>(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
+  check(vkCreateFence(device, &fence, nullptr, &handoff), "create handoff fence");
+  auto submit = structure<VkSubmitInfo>(VK_STRUCTURE_TYPE_SUBMIT_INFO);
+  submit.commandBufferCount = 1;
+  submit.pCommandBuffers = &command;
+  pending = true;
+  check(vkQueueSubmit(queue, 1, &submit, handoff), "submit ownership transfer");
+  check(vkWaitForFences(device, 1, &handoff, VK_TRUE, 10000000000ULL), "wait for initial ownership transfer");
+  pending = false;
+ }
+
+ void Import(const std::string& pci, bool borrower) {
+  struct stat info{};
+  require(!::fstat(dma.get(), &info) && info.st_ino && (!borrower || identity.inode == info.st_ino), "substituted DMA descriptor");
+  identity.inode = info.st_ino;
+  const auto length = ::lseek(dma.get(), 0, SEEK_END);
+  require(length > 0 && !::lseek(dma.get(), 0, SEEK_SET) && static_cast<std::uint64_t>(length) == identity.resident_bytes, "wrong DMA-BUF extent");
+  std::ifstream details("/proc/self/fdinfo/" + std::to_string(dma.get()));
+  std::string line;
+  bool exporter = false;
+  while (std::getline(details, line))
+   if (line == "exp_name:\tnvidia_drm" || line == "exp_name:\tnvidia-drm") exporter = true;
+  require(exporter, "descriptor is not a peer video-memory DMA-BUF");
+  render = render_node(pci);
+  drm_prime_handle prime{0, 0, dma.get()};
+  checked_ioctl(render.get(), DRM_IOCTL_PRIME_FD_TO_HANDLE, &prime, "DMA-BUF PRIME import");
+  gem = prime.handle;
+  drm_nvidia_gem_identify_object_params object{gem, NV_GEM_OBJECT_UNKNOWN};
+  static_assert(sizeof(object) == 8 && sizeof(drm_nvidia_gem_export_nvkms_memory_params) == 24);
+  checked_ioctl(render.get(), DRM_IOCTL_NVIDIA_GEM_IDENTIFY_OBJECT, &object, "NVIDIA GEM identify");
+  require(object.object_type == NV_GEM_OBJECT_NVKMS, "DMA descriptor is not a local NVIDIA NVKMS object");
+  ScopedFd opaque(::open("/dev/nvidiactl", O_RDWR | O_CLOEXEC));
+  require(opaque.get() >= 0, "cannot open empty RM descriptor");
+  // NvKmsExportMemoryParams from the pinned local-owner adapter. The RM
+  // allocation is exported into this new FD, never into the PRIME handle.
+  struct ExportParameters { int memory_fd; } params{opaque.get()};
+  static_assert(sizeof(params) == 4);
+  drm_nvidia_gem_export_nvkms_memory_params target{gem, 0, reinterpret_cast<std::uint64_t>(&params), sizeof(params)};
+  checked_ioctl(render.get(), DRM_IOCTL_NVIDIA_GEM_EXPORT_NVKMS_MEMORY, &target, "export local NVKMS memory");
+  // The pinned RM adapter exports a fresh non-dedicated opaque CUDA handle
+  // regardless of how Vulkan bound its own export allocation.
+  check_driver(import_opaque_cuda_memory(opaque, identity.resident_bytes, false, memory), "import RM opaque FD");
+  CUDA_EXTERNAL_MEMORY_BUFFER_DESC mapping{};
+  mapping.size = kDmaSourceBytes;
+  check_driver(cuExternalMemoryGetMappedBuffer(&base, memory, &mapping), "map DMA source arena");
+  int ordinal = -1;
+  CUmemorytype kind{};
+  check_driver(cuPointerGetAttribute(&ordinal, CU_POINTER_ATTRIBUTE_DEVICE_ORDINAL, base), "DMA address ordinal");
+  check_driver(cuPointerGetAttribute(&kind, CU_POINTER_ATTRIBUTE_MEMORY_TYPE, base), "DMA address type");
+  require(ordinal == context->device() && kind == CU_MEMORYTYPE_DEVICE &&
+          VirtualDeviceAllocation::CheckedAddress(base, kDmaSourceBytes, 0, kDmaSourceBytes, 4096), "invalid CUDA device mapping");
+ }
+
+ void Release() {
+  if (memory) {
+   context->Bind();
+   if (base) check_driver(cuMemFree(base), "retire CUDA DMA mapping");
+   base = 0;
+   check_driver(cuDestroyExternalMemory(memory), "retire CUDA DMA memory");
+   memory = nullptr;
+  }
+  if (gem) {
+   drm_gem_close close{gem, 0};
+   checked_ioctl(render.get(), DRM_IOCTL_GEM_CLOSE, &close, "close DMA GEM");
+   gem = 0;
+  }
+  render.reset();
+  dma.reset();
+  if (handoff) vkDestroyFence(device, handoff, nullptr);
+  if (commands) vkDestroyCommandPool(device, commands, nullptr);
+  if (buffer) vkDestroyBuffer(device, buffer, nullptr);
+  if (allocation) vkFreeMemory(device, allocation, nullptr);
+  if (device) vkDestroyDevice(device, nullptr);
+  if (instance) vkDestroyInstance(instance, nullptr);
+ }
+};
+DeviceDmaBuffer::DeviceDmaBuffer() : state_(std::make_shared<State>()) {}
+void DeviceDmaBuffer::Open(int device, const DmaCapability& capability, const DmaBacking* borrowed, ScopedFd descriptor, const DeviceContext* context) {
+ require(capability.state == DmaState::CheckPending, "unverified DMA exporter");
+ auto& state = *state_;
+ CudaContextScope scope({nullptr, nullptr});
+ try {
+ scope.Run([&] {
+  if (context) state.context.emplace(*context);
+  else state.context.emplace(device, cuda_image_copy_backend(), DeviceContextMode::PrimaryInterop);
+  state.context->Bind();
+  CUuuid uuid{};
+  check_driver(cuDeviceGetUuid(&uuid, device), "GPU DMA import UUID");
+  require(state.context->device() == device, "wrong DMA import context");
+  if (borrowed) {
+   state.identity = *borrowed;
+   require(state.identity.version == 1 && state.identity.dedicated <= 1 && state.identity.epoch && state.identity.alignment &&
+           state.identity.usage == kUsage && state.identity.resident_bytes >= kDmaSourceBytes &&
+           state.identity.resident_bytes <= (1ULL << 30) && !std::memcmp(uuid.bytes, borrowed->uuid.data(), borrowed->uuid.size()), "foreign or invalid DMA backing");
+   state.dma = std::move(descriptor);
+  } else {
+   std::memcpy(state.identity.uuid.data(), uuid.bytes, state.identity.uuid.size());
+   state.Allocate(capability.identity.pci);
+  }
+  state.Import(capability.identity.pci, borrowed != nullptr);
+ });
+ } catch (...) {
+  if (scope.status() != CUDA_SUCCESS) Quarantine(static_cast<cudaError_t>(scope.status()));
+  throw;
+ }
+}
+void DeviceDmaBuffer::Retain(std::shared_ptr<void> resources) noexcept { state_->quarantine = std::move(resources); }
+bool DeviceDmaBuffer::Close() noexcept {
+ if (state_->closed) return available();
+ if (state_->pending) Quarantine(cudaErrorUnknown);
+ if (available()) {
+  CudaContextScope scope({nullptr, nullptr});
+  try {
+   scope.Run([&] { state_->Release(); });
+   state_->closed = true;
+  } catch (const CudaError& error) { Quarantine(error.status()); }
+  catch (...) { Quarantine(scope.status() == CUDA_SUCCESS ? cudaErrorUnknown : static_cast<cudaError_t>(scope.status())); }
+ }
+ return available();
+}
+DeviceDmaBuffer::~DeviceDmaBuffer() noexcept {
+ if (!Close()) std::move(custody_).Install(TerminalCudaCustody::Share(std::move(state_)), terminal_.fact().first_failure);
+}
+void DeviceDmaBuffer::Quarantine(cudaError_t cause) noexcept { terminal_.CloseAdmission(cause); }
+bool DeviceDmaBuffer::available() const noexcept { return terminal_.admission_open(); }
+const DmaBacking& DeviceDmaBuffer::backing() const noexcept { return state_->identity; }
+int DeviceDmaBuffer::descriptor() const noexcept { return state_->dma.get(); }
+const DeviceContext& DeviceDmaBuffer::context() const { return state_->context.value(); }
+CUdeviceptr DeviceDmaBuffer::Address(std::uint32_t slot, std::uint32_t offset, std::uint32_t bytes, std::uint32_t alignment) const noexcept {
+ if (!available() || slot >= kDmaSlots || offset >= kDmaSlotBytes || bytes > kDmaSlotBytes - offset) return 0;
+ return VirtualDeviceAllocation::CheckedAddress(state_->base, kDmaSourceBytes, slot * kDmaSlotBytes + offset, bytes, alignment);
+}
+}  // namespace mmltk::frameworks::gpu

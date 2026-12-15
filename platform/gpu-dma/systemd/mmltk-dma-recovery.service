@@ -1,0 +1,12 @@
+[Unit]
+Description=Check the one-shot DMA trial and retain the saved stock boot
+ConditionPathExists=/var/lib/mmltk-dma/enrolled
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/mmltk-dma/host/helper recover
+TimeoutStartSec=180
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes

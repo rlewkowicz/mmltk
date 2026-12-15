@@ -88,6 +88,7 @@ file(READ "${CMAKE_SOURCE_DIR}/docker/nvidia-payload.json" _mmltk_nvidia_manifes
 foreach(_mmltk_root IN ITEMS cuda torch python native tensorrt)
     string(JSON MMLTK_NVIDIA_${_mmltk_root}_ROOT GET "${_mmltk_nvidia_manifest}" "${_mmltk_root}_root")
 endforeach()
+string(JSON _mmltk_nvcc_version GET "${_mmltk_nvidia_manifest}" donor_metadata nvcc_version)
 string(JSON _mmltk_cuda_version GET "${_mmltk_nvidia_manifest}" versions cuda)
 string(REGEX REPLACE "\\.[0-9]+$" "" _mmltk_cuda_version "${_mmltk_cuda_version}")
 set(MMLTK_CUDA_VERSION "${_mmltk_cuda_version}" CACHE STRING "Pinned CUDA toolkit version" FORCE)
@@ -305,6 +306,9 @@ else()
 endif()
 
 find_package(CUDAToolkit REQUIRED)
+if(NOT CUDAToolkit_VERSION VERSION_EQUAL _mmltk_nvcc_version)
+    message(FATAL_ERROR "Expected NVCC ${_mmltk_nvcc_version}, resolved ${CUDAToolkit_VERSION}")
+endif()
 if(NOT "${CUDAToolkit_VERSION}" MATCHES "^${MMLTK_CUDA_VERSION}(\\.|$)")
     message(FATAL_ERROR
         "Expected CUDA ${MMLTK_CUDA_VERSION}.x from ${MMLTK_CUDA_TOOLKIT_ROOT}, "

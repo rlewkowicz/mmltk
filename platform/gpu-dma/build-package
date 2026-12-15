@@ -1,0 +1,182 @@
+#!/usr/bin/python3 -I
+"""Build in the pinned development image. The output contains no signing key."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path("/source")
+PACKAGE = ROOT / "platform/gpu-dma"
+CACHE = Path("/output")
+LOCK = json.loads((PACKAGE / "sources.lock.json").read_text())
+KERNEL = LOCK["sources"]["linux-dmabuf"]
+DRIVER = LOCK["sources"]["exporter"]
+JOBS = int(sys.argv[1])
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def run(*args, cwd=CACHE, capture=False):
+    result = subprocess.run(args, cwd=cwd, check=True, text=True, stdout=subprocess.PIPE if capture else None,
+                            timeout=3 * 60 * 60)
+    return result.stdout.strip() if capture else None
+
+
+def pinned_checkout(name):
+    source = LOCK["sources"][name]
+    checkout = CACHE / (name + "-" + source["commit"])
+    if not (checkout / ".git").is_dir():
+        run("git", "init", "-q", checkout)
+    def git(*args):
+        return run("git", "-C", checkout, *args, capture=True)
+    if not (checkout / ".git/mmltk-source").exists():
+        git("fetch", "--depth=1", "--no-tags", source["url"], source["commit"])
+        git("checkout", "--detach", source["commit"])
+        git("fsck", "--full")
+        (checkout / ".git/mmltk-source").touch()
+    require(git("rev-parse", "HEAD") == source["commit"] and not git("status", "--porcelain"),
+            "pinned checkout changed: " + name)
+    if "tree" in source:
+        require(git("rev-parse", "HEAD^{tree}") == source["tree"], "wrong Linux tree")
+    require(not (checkout / ".git/info/sparse-checkout").exists(), "sparse kernel checkout refused")
+    return checkout
+
+
+def check_inputs():
+    for name, expected in (LOCK["input_sha256"] | LOCK["prerequisites"]).items():
+        require(digest(ROOT / name) == expected, "source identity mismatch: " + name)
+    vendor = Path("/usr/share/mmltk/nvidia-payload.json")
+    selected = json.loads(vendor.read_text())
+    require(selected["mode"] == "development" and selected["manifest"] == json.loads((ROOT / "docker/nvidia-payload.json").read_text()),
+            "development payload differs from locked donor")
+    inventory = (PACKAGE / "package-files.txt").read_text().splitlines()
+    require(set(inventory) == {str(path.relative_to(PACKAGE)) for path in PACKAGE.rglob("*") if path.is_file()},
+            "package source inventory is incomplete")
+    inputs = {name: digest(PACKAGE / name) for name in inventory}
+    inputs["development"] = digest(vendor)
+    inputs["builder"] = sys.argv[2]
+    return inputs
+
+
+def build(work, stage, sources):
+    linux = pinned_checkout("linux-dmabuf")
+    out = work / "kernel"
+    out.mkdir()
+    config = out / ".config"
+    shutil.copyfile(next(Path(name) for name in LOCK["prerequisites"] if name.startswith("/boot/config-")), config)
+    run(linux / "scripts/config", "--file", config, "--disable", "LOCALVERSION_AUTO",
+        "--set-str", "LOCALVERSION", "-mmltk", "--enable", "MODULE_SIG_KEY_TYPE_RSA",
+        "--disable", "MODULE_SIG_KEY_TYPE_MLDSA_87", "--disable", "DEBUG_INFO_BTF",
+        "--disable", "RUST", "--disable", "DEBUG_INFO_DWARF5", "--disable", "MODULE_COMPRESS",
+        "--enable", "DEBUG_INFO_NONE", "--enable", "MODULE_COMPRESS_NONE",
+        "--disable", "MODULE_COMPRESS_XZ", "--set-str", "SYSTEM_TRUSTED_KEYS", "",
+        "--set-str", "SYSTEM_REVOCATION_KEYS", "")
+    def make(*args, **kwargs):
+        return run("make", "-s", "-C", linux, f"O={out}", f"-j{JOBS}", "CC=gcc", "LOCALVERSION=", *args, **kwargs)
+    make("olddefconfig")
+    release = make("kernelrelease", capture=True)
+    require(release == KERNEL["release"], "unexpected kernel release " + release)
+    for option in ("DMA_SHARED_BUFFER", "IO_URING", "PCI_P2PDMA", "MODULE_SIG"):
+        require(f"CONFIG_{option}=y" in config.read_text().splitlines(), "missing kernel prerequisite " + option)
+    make("bzImage", "modules")
+    run("objcopy", "--dump-section", f".notes={stage / 'kernel.notes'}", out / "vmlinux", work / "notes-copy")
+    require((stage / "kernel.notes").stat().st_size > 0, "missing kernel build notes")
+    make("modules_install", "INSTALL_MOD_STRIP=1", f"INSTALL_MOD_PATH={stage}")
+    tree = stage / "lib/modules" / release
+    for name in ("source", "build"):
+        if (tree / name).is_symlink():
+            (tree / name).unlink()
+    for source, target in ((out / "arch/x86/boot/bzImage", "vmlinuz"), (config, "config"),
+                           (out / "Module.symvers", "Module.symvers"), (out / "System.map", "System.map"),
+                           (linux / "include/uapi/linux/io_uring.h", "io_uring.h")):
+        shutil.copyfile(source, stage / target)
+    shutil.copytree(linux / "LICENSES", stage / "licenses/Linux-kernel")
+    archive = next(Path(name) for name in LOCK["prerequisites"] if name.endswith(".tar.xz"))
+    run("tar", "-xJf", archive, "-C", work, "kernel-open")
+    nv = work / "kernel-open"
+    for patch in ("nvidia-peer-dmabuf.patch", "nvidia-build-compat.patch"):
+        run("patch", "--batch", "--fuzz=0", "-p1", "-i", PACKAGE / "patches" / patch, cwd=work)
+    for name, expected in LOCK["patched_sha256"].items():
+        require(digest(nv / name) == expected, "exporter source differs from reviewed build: " + name)
+    require(digest(nv / "nvidia-drm/nv_drm_common_ioctl.h") == digest(PACKAGE / "uapi/nv_drm_common_ioctl.h"),
+            "NVIDIA DRM UAPI drift")
+    modules = ("nvidia", "nvidia-modeset", "nvidia-uvm", "nvidia-drm")
+    run("make", "-C", nv, f"-j{JOBS}", f"SYSSRC={linux}", f"SYSOUT={out}", "CC=gcc", "LOCALVERSION=",
+        "NV_KERNEL_MODULES=" + " ".join(modules), "modules")
+    directory = tree / "extra"
+    directory.mkdir(exist_ok=True)
+    symbols = {line.split()[1] for file in (out / "Module.symvers", nv / "Module.symvers")
+               for line in file.read_text().splitlines()}
+    identities = {}
+    for name in modules:
+        module = directory / (name + ".ko")
+        shutil.copyfile(nv / module.name, module)
+        def info(key):
+            return run("modinfo", "-F", key, module, capture=True)
+        require(info("version") == DRIVER["version"] and info("vermagic").split()[0] == release
+                and info("license") == "Dual MIT/GPL", "incompatible open module " + name)
+        if name == "nvidia-drm":
+            require(all(param + ":" in info("parm") for param in ("peer_vidmem_target", "peer_vidmem_dmabuf")),
+                    "exporter parameters missing")
+        unresolved = {line.split()[-1] for line in run("nm", "-u", module, capture=True).splitlines()
+                      if line.split()[0] == "U"} - symbols
+        require(not unresolved, f"{name}: unresolved symbols {unresolved}")
+        note = work / (name + ".build-id")
+        run("objcopy", "--dump-section", f".note.gnu.build-id={note}", module)
+        run(out / "scripts/sign-file", "sha512", out / "certs/signing_key.pem", out / "certs/signing_key.x509", module)
+        require(info("signer") and info("sig_id") == "PKCS#7", "unsigned module")
+        identities[name.replace("-", "_")] = {"sha256": digest(module), "note": digest(note),
+                                               "signer": info("signer"), "vermagic": info("vermagic")}
+    run("depmod", "-b", stage, release)
+    # Prepare the complete publication fork. The later transport target owns its compilation and selection.
+    nccl = pinned_checkout("nccl-vramshare")
+    transport = work / "nccl"
+    shutil.copytree(nccl, transport, ignore=shutil.ignore_patterns(".git"), symlinks=True)
+    run("git", "apply", PACKAGE / "patches/nccl-write-publication.patch", cwd=transport)
+    inventory = PACKAGE / "provenance/nccl-source.sha256"
+    expected = {line.split("  ", 1)[1] for line in inventory.read_text().splitlines()}
+    actual = {str(path.relative_to(transport)) for path in transport.rglob("*") if not path.is_dir()}
+    require(expected == actual and os.readlink(transport / "pkg/debian/copyright") == "../../LICENSE.txt",
+            "NCCL source inventory differs from the complete frozen archive")
+    run("sha256sum", "--check", "--status", inventory, cwd=transport)
+    run("tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "-czf", stage / "nccl-source.tar.gz", "-C", transport, ".")
+    shutil.copyfile("/usr/share/licenses/xorg-x11-drv-nvidia/LICENSE", stage / "licenses/NVIDIA")
+    for name in ("host", "systemd", "uapi", "patches", "licenses", "provenance"):
+        shutil.copytree(PACKAGE / name, stage / name, dirs_exist_ok=True)
+    for name in ("sources.lock.json", "storage-layout.json", "package-files.txt"):
+        shutil.copyfile(PACKAGE / name, stage / name)
+    shutil.copyfile("/usr/share/mmltk/nvidia-payload.json", stage / "development.json")
+    files = {str(path.relative_to(stage)): digest(path) for path in sorted(stage.rglob("*")) if path.is_file()}
+    require(not any(path.is_symlink() for path in stage.rglob("*")), "symlink in package")
+    (stage / "manifest.json").write_text(json.dumps(dict(schema=1, sources=sources, release=release,
+        selection=hashlib.sha256("".join(sources[name] for name in (PACKAGE / "package-files.txt").read_text().splitlines()).encode()).hexdigest(),
+        driver=DRIVER, modules=identities, files=files), sort_keys=True) + "\n")
+
+
+inputs = check_inputs()
+target = CACHE / hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+if not target.exists():
+    with tempfile.TemporaryDirectory(dir=CACHE) as temporary:
+        workspace = Path(temporary)
+        destination = workspace / "package"
+        destination.mkdir()
+        build(workspace, destination, inputs)
+        destination.rename(target)
+record = json.loads((target / "manifest.json").read_text())
+require(record["sources"] == inputs and all(digest(target / f) == h for f, h in record["files"].items()),
+        "cached DMA package differs from verified artifacts")
+(CACHE / "current.new").write_text(target.name + "\n")
+(CACHE / "current.new").replace(CACHE / "current")
+print(json.dumps({"directory": target.name, "manifest_sha256": digest(target / "manifest.json"), "qualified": False}))

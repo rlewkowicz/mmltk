@@ -1,4 +1,5 @@
 """Canonical NVIDIA payload metadata and component-aware mode policy."""
+import hashlib
 import json
 from functools import cache
 from pathlib import Path
@@ -27,9 +28,20 @@ def excluded_components(manifest, name):
     return set(_excluded_name_pattern(names).findall(str(name).lower())) if names else set()
 
 
+def file_sha256(path):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def load_manifest(path):
     manifest = json.loads(Path(path).read_text())
+    require(re.fullmatch(r"nvcr\.io/nvidia/pytorch:[0-9]+\.[0-9]+-py3@sha256:[a-f0-9]{64}", manifest["donor"]),
+            "payload requires one immutable NGC donor")
     metadata = manifest["donor_metadata"]
+    series = ".".join(manifest["versions"]["cuda"].split(".")[:2])
+    require(metadata["nvcc_version"].startswith(series + ".")
+            and manifest["cuda_source"] == manifest["cuda_root"] == f"/usr/local/cuda-{series}",
+            "CUDA compiler and normalized roots must share the selected series")
     require(metadata["cuda_version"].rsplit(".", 1)[0] == manifest["versions"]["cuda"],
             "CUDA donor build does not match the required toolkit release")
     for key in ("torch_distribution_version", "torch_runtime_version"):

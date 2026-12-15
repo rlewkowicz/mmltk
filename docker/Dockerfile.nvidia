@@ -3,10 +3,14 @@
 ARG MMLTK_NVIDIA_DONOR_IMAGE
 FROM ${MMLTK_NVIDIA_DONOR_IMAGE} AS donor
 ARG MMLTK_NVIDIA_DONOR_IMAGE
+COPY platform/gpu-dma/sources.lock.json /mmltk-extraction/
 COPY docker/nvidia-payload.json docker/materialize_nvidia_payload.py docker/nvidia_payload.py /mmltk-extraction/
 RUN python3 /mmltk-extraction/materialize_nvidia_payload.py \
     --manifest /mmltk-extraction/nvidia-payload.json --output /mmltk-payload \
-    --donor "${MMLTK_NVIDIA_DONOR_IMAGE}"
+    --donor "${MMLTK_NVIDIA_DONOR_IMAGE}" \
+    && for mode in development runtime; do \
+        sha256sum /mmltk-extraction/nvidia-payload.json | cut -d' ' -f1 >"/mmltk-payload/${mode}/usr/share/mmltk/nvidia-selection.sha256"; \
+       done
 
 FROM scratch AS payload
 COPY --from=donor /mmltk-payload/ /

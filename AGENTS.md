@@ -106,7 +106,7 @@ Do not infer architecture or behavior from old prose.
 
 ## Building
 
-First-party C++ uses GCC 16.2 and C++26 reflection. CUDA uses NVCC 13.4,
+First-party C++ uses GCC 16.2 and C++26 reflection. CUDA uses NVCC 13.5,
 CUDA C++23, and GCC 16.2 as its host compiler with the unsupported-host
 override. GCC 14 only bootstraps GCC 16.2. Explicit ONNX, simdjson, and cppcheck
 source builds use GCC 16.2 while retaining their dependency language policies.

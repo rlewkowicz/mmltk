@@ -68,6 +68,7 @@ if(MMLTK_TOOLS_BUILD_DRIVER)
         toolchain/configure_cmake_graph.cpp
         diagnostics/diagnose_benchmark_image.cpp
         diagnostics/diagnose_dataset_io.cpp
+        diagnostics/diagnose_gpu_dma.cpp
         diagnostics/diagnose_gpu_environment.cpp
         diagnostics/diagnose_usb.cpp
         diagnostics/diagnose_native_link.cpp
@@ -79,6 +80,7 @@ if(MMLTK_TOOLS_BUILD_DRIVER)
         cleanup/generate_cleanup_json.cpp
         runtime/capture_comparison.cpp
         runtime/capture_run.cpp
+        runtime/gpu_dma_package.cpp
         runtime/capture_host_policy.cpp
         runtime/capture_isolation.cpp
         wayland/headless_compositor.cpp

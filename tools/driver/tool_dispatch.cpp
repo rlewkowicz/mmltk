@@ -12,6 +12,7 @@ import mmltk.tools.configure_cmake_graph;
 import mmltk.tools.capture_isolation;
 import mmltk.tools.diagnose_benchmark_image;
 import mmltk.tools.diagnose_dataset_io;
+import mmltk.tools.diagnose_gpu_dma;
 import mmltk.tools.diagnose_gpu_environment;
 import mmltk.tools.diagnose_usb;
 import mmltk.tools.diagnose_native_link;
@@ -54,6 +55,8 @@ constexpr auto implementation() {
   return &mmltk_tool_diagnose_benchmark_image;
  else if constexpr (Selected == Command::diagnose_dataset_io)
   return &mmltk_tool_diagnose_dataset_io;
+ else if constexpr (Selected == Command::diagnose_gpu_dma)
+  return &mmltk_tool_diagnose_gpu_dma;
  else if constexpr (Selected == Command::diagnose_gpu_environment)
   return &mmltk_tool_diagnose_gpu_environment;
  else if constexpr (Selected == Command::diagnose_usb)

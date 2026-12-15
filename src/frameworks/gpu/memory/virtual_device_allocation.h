@@ -12,6 +12,8 @@ public:
  VirtualDeviceAllocation& operator=(const VirtualDeviceAllocation&) = delete;
  [[nodiscard]] CUresult Allocate(int device, std::size_t bytes) noexcept;
  [[nodiscard]] CUresult Release() noexcept;
+ [[nodiscard]] static CUdeviceptr CheckedAddress(CUdeviceptr base, std::size_t capacity, std::size_t offset, std::size_t bytes, std::size_t alignment = 1) noexcept;
+ [[nodiscard]] std::size_t resident_bytes() const noexcept { return backing_ ? bytes_ : 0; }
  [[nodiscard]] CUdeviceptr data() const noexcept { return address_; }
  [[nodiscard]] bool empty() const noexcept { return !address_ && !backing_; }
 

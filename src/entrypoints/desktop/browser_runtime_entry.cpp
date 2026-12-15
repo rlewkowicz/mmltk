@@ -1,3 +1,4 @@
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/common/system/runtime_paths.h"
 #include <Loop.h>
 #include <spdlog/spdlog.h>
@@ -238,6 +239,7 @@ int main(int argc, char** argv) {
    if (integration) config.diagnostic_delivery = mmltk::controller::services::RuntimeDiagnosticDelivery::Complete;
   }
   config.settings_location = production_settings_location();
+  config.source_memory = std::make_unique<mmltk::frameworks::gpu::DeviceDmaSession>();
   const int diagnostics_terminal = config.diagnostic_delivery == mmltk::controller::services::RuntimeDiagnosticDelivery::Complete ? config.diagnostics.terminal_fd() : -1;
   mmltk::controller::shell::ApplicationShell shell{std::move(config)};
   try {

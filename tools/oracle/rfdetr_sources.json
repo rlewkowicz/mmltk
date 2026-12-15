@@ -204,19 +204,19 @@
       "sha256": "401c92792572a507982791f9c379db15363cbc3ff31d17771ed28060a65198b9"
     },
     "tensorrt": {
-      "distribution": "tensorrt-cu13",
-      "overlay": "deployment",
+      "distribution": "tensorrt",
+      "overlay": "/usr/local/lib/python3.12/dist-packages",
       "file": "tensorrt/__init__.py",
-      "sha256": "f8f020799b2a1280bef47cc66ae1243dce6041e5fee7036b29bce7a2328c49df",
+      "sha256": "c0b7db611881a8ee4febe20b569753a50aa1a4c75058b006627e340a88183a04",
       "license_sha256": [
         "64bd290f0251405f783ba1d2e155c500542be69795e51147a1d9f11a57bda8cc"
       ]
     },
-    "tensorrt_bindings": {
-      "distribution": "tensorrt-cu13-bindings",
-      "overlay": "deployment",
-      "file": "tensorrt_bindings/__init__.py",
-      "sha256": "ab77dc4a6a60da541c90ec483ff6c61ca469f49b00790ac214e9ca46dc2afeac",
+    "tensorrt.tensorrt": {
+      "distribution": "tensorrt",
+      "overlay": "/usr/local/lib/python3.12/dist-packages",
+      "file": "tensorrt/tensorrt.so",
+      "sha256": "b25d3d7130e7f358f7f919cb1deb38edc90f2bfe743c94778c9eb649516d37fa",
       "license_sha256": [
         "64bd290f0251405f783ba1d2e155c500542be69795e51147a1d9f11a57bda8cc"
       ]

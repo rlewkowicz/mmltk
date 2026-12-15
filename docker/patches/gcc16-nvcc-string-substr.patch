@@ -1,4 +1,4 @@
-NVCC 13.4 rejects GCC 16.2's mixed unqualified/ref-qualified substr overload
+NVCC compatibility guard for GCC 16.2's mixed unqualified/ref-qualified substr overload
 set. Keep the original ABI and substring results in CUDA host code by omitting
 only the new rvalue storage-reuse overloads there. Ordinary C++ retains them.
 The constructor implementations and the selected C++23 dialect stay intact.
