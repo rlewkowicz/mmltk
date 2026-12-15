@@ -255,10 +255,8 @@ struct JsonFieldReader {
   if (found->is_null())
    value.reset();
   else {
-   auto deployment=*found;
-   auto source=deployment.find("calibration");
-   if (source!=deployment.end() && source->is_object() && !source->contains("source_transfer"))
-    (*source)["source_transfer"]=frameworks::reflection::enum_name(rfdetr::DeploymentCalibration{}.source_transfer);
+   auto deployment = *found;
+   rfdetr::migrate_deployment_record(deployment);
    value = frameworks::serialization::decode_reflected_json<rfdetr::DeploymentBuild>(deployment.dump(), record_limits<rfdetr::DeploymentBuild>);
   }
  }

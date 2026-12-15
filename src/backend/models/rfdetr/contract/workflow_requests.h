@@ -216,6 +216,7 @@ inline constexpr void apply_preset_training_defaults(TrainRequest& request, cons
 [[nodiscard]] std::string encode_train_request_json(const TrainRequest&);
 [[nodiscard]] TrainRequest decode_train_request_json(std::string_view);
 // Migrate prior request fields at owned persistence boundaries.
+void migrate_deployment_record(nlohmann::json& deployment);
 void migrate_train_request_record(nlohmann::json&);
 [[nodiscard]] TrainRequest reusable_train_request(TrainRequest, const TrainRequest* original = nullptr);
 void normalize_train_resume_request(TrainRequest&, const std::filesystem::path&);

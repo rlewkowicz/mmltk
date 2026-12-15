@@ -1,21 +1,13 @@
 use crate::fluent_theme::Element;
-use crate::generated::{FeatureId, SourceTransfer, SOURCE_TRANSFER_VALUES, data_loading_binding as binding};
+use crate::generated::{FeatureId, SourceTransfer, data_loading_binding as binding};
 use crate::view::settings::{EditCadence, EditSchedule, SettingsModel};
+use crate::view::shared::{controls, source_transfer};
 use iced::widget::{column, container, space, text};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Message {
     Transfer(SourceTransfer),
     NumaNode(i32),
-}
-
-pub(crate) fn transfer_label(transfer: SourceTransfer) -> &'static str {
-    match transfer {
-        SourceTransfer::Auto => "Automatic",
-        SourceTransfer::DmaRequired => "Require DMA",
-        SourceTransfer::H2d => "Host to device",
-        SourceTransfer::GdrCopy => "GDRCopy",
-    }
 }
 
 pub fn update(
@@ -53,17 +45,16 @@ pub fn view<'a>(
     else {
         return space::vertical().height(0).into();
     };
-    let selection = fields.sourcetransfer;
-    let mut choices = crate::view::shared::controls::grid(116.0, 2);
-    for &transfer in SOURCE_TRANSFER_VALUES {
-        let label = transfer_label(transfer);
-        choices = choices.push(crate::view::shared::controls::selected_cell(
-            format!("{}.{transfer:?}", selection.constraint.stable_field_id),
+    let selection = &fields.sourcetransfer;
+    let choices = source_transfer::choices(selection, |id, label, selected, transfer| {
+        controls::selected_cell(
+            id,
             label,
-            selection.value == transfer,
+            selected,
             enabled.then_some(Message::Transfer(transfer)),
-        ));
-    }
+        )
+        .into()
+    });
     column![
         crate::view::shared::card_header(text("Data loading & execution").size(18)),
         container(choices).id(selection.constraint.stable_field_id.to_string()),
@@ -107,6 +98,10 @@ mod tests {
             ));
             let after = binding(feature, settings.draft.as_ref().unwrap()).unwrap();
             assert_eq!(after.sourcetransfer.value, SourceTransfer::GdrCopy);
+            assert_eq!(
+                after.sourcetransfer.constraint.stable_field_id,
+                before.sourcetransfer.constraint.stable_field_id
+            );
             assert_eq!(after.numanode.value, 3);
             assert_eq!(
                 after.numanode.constraint.stable_field_id,

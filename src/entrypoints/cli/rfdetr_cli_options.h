@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <concepts>
 #include <cstddef>
 #include <expected>
 #include <filesystem>
@@ -10,16 +11,19 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 #include "mmltk/frameworks/reflection/member_relation.h"
 #include "src/backend/data/compiled/compiled_format.h"
 #include "src/backend/imaging/resample/image_resize.h"
+#include "src/backend/models/rfdetr/contract/deployment.h"
 #include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/backend/models/rfdetr/contract/train_recipe.h"
 #include "src/backend/models/rfdetr/contract/training_supervision.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/backend/models/rfdetr/inference/evaluation.h"
+#include "src/entrypoints/source_transfer_options.h"
 #include "src/frameworks/reflection/cli_declarations.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "src/frameworks/reflection/reflected_descriptors.h"
@@ -154,7 +158,7 @@ consteval auto with_deployment_options(Options options) {
    deployment_option<Scope, &B::maximum_batch_size>(explicit_build ? "--maximum-batch-size" : "--deployment-maximum-batch-size", "Maximum batch for a dynamic input"),
    deployment_option<Scope, &B::calibration, &C::source>("--calibration-source", "Representative image directory, normalized array, compiled dataset or selected training split"),
    deployment_option<Scope, &B::calibration, &C::path>("--calibration-path", "Representative samples"),
-   deployment_option<Scope, &B::calibration, &C::source_transfer>("--calibration-transfer", "Compiled calibration transfer (Auto, DmaRequired, H2d, GdrCopy)"),
+   deployment_option<Scope, &B::calibration, &C::source_transfer>("--calibration-transfer", source_transfer_help("Compiled calibration transfer")),
    deployment_option<Scope, &B::calibration, &C::image_limit>("--calibration-limit", "Maximum selected directory images or compiled slots")
   };
  }, options);
@@ -178,8 +182,7 @@ inline constexpr auto kExportOnnxOptions = with_deployment_options<Export>(std::
 });
 inline constexpr std::array kEvaluateOptions{
  MMLTK_CLI_NAMED(Evaluate, class_layout_path, "--class-layout", "Digest-bound class descriptor", "Model input"),
- mmltk::frameworks::reflection::option_with_flag_alias<EvaluateRequest, &EvaluateRequest::source_transfer, mmltk::backend::data::SourceTransfer::GdrCopy, mmltk::backend::data::SourceTransfer::H2d>(
-  "--source-transfer","Compiled inputs (Auto, DmaRequired, H2d, GdrCopy)","Execution","--gdrcopy"),
+ source_transfer_option<EvaluateRequest>(),
  MMLTK_CLI_OPTION(Evaluate, numa_node, "GPU-local NUMA node (-1 automatic)", "Execution"), MMLTK_CLI_NAMED(Evaluate, compiled_path, "--compiled", "Compiled dataset split", "Dataset"),
  MMLTK_CLI_NAMED(Evaluate, weights_path, "--weights", "RF-DETR checkpoint path", "Model input"), MMLTK_CLI_NAMED(Evaluate, onnx_path, "--onnx", "ONNX model path", "Model input"),
  MMLTK_CLI_NAMED(Evaluate, tensorrt_path, "--tensorrt", "TensorRT engine path", "Model input"), MMLTK_CLI_NAMED(Evaluate, preset_name, "--preset", "Declared preset", "Model input"),
@@ -205,8 +208,7 @@ inline void emit_predict_backend(std::vector<std::string>& arguments, const Pred
 inline constexpr auto kPredictOptions = with_deployment_options<Predict>(std::array{
  MMLTK_CLI_OPTION(Predict, resize_method, "Image-file RGB resampling: Native, TorchBilinear or TorchBilinearAntialias", "Input"),
  MMLTK_CLI_NAMED(Predict, class_layout_path, "--class-layout", "Digest-bound class descriptor", "Model input"), MMLTK_CLI_OPTION(Predict, numa_node, "GPU-local NUMA node (-1 automatic)", "Execution"),
- mmltk::frameworks::reflection::option_with_flag_alias<PredictCliRequest, Predict::path<&PredictRequest::source_transfer>, mmltk::backend::data::SourceTransfer::GdrCopy, mmltk::backend::data::SourceTransfer::H2d>(
-  "--source-transfer","Compiled inputs (Auto, DmaRequired, H2d, GdrCopy)","Execution","--gdrcopy"),
+ source_transfer_option<PredictCliRequest, Predict::path<&PredictRequest::source_transfer>>(),
  MMLTK_CLI_NAMED(Predict, compiled_path, "--compiled", "Compiled dataset split (.bin)", "Dataset"),
  option_with_item_policy<PredictCliRequest, &PredictCliRequest::image_paths, &rfdetr::PredictImageInput::image_path>("--image", "Input image path; repeat for multiple images", "Dataset"),
  MMLTK_CLI_NAMED(Predict, output_path, "--output", "Prediction JSON output path", "Dataset"), MMLTK_CLI_NAMED(Predict, weights_path, "--weights", "RF-DETR checkpoint path", "Model input"),
@@ -225,8 +227,7 @@ inline constexpr auto kValidateOptions = with_deployment_options<Validate>(std::
  MMLTK_CLI_NAMED(Validate, compile_resize_method, "--resize-method", "Recompile RGB resampling: Native, TorchBilinear or TorchBilinearAntialias", "Dataset"),
  MMLTK_CLI_NAMED(Validate, compile_resize_mode, "--resize-mode", "Compile image geometry: Stretch or Letterbox", "Dataset"),
  MMLTK_CLI_NAMED(Validate, class_layout_path, "--class-layout", "Digest-bound class descriptor", "Model input"),
- mmltk::frameworks::reflection::option_with_flag_alias<ValidateRequest, &ValidateRequest::source_transfer, mmltk::backend::data::SourceTransfer::GdrCopy, mmltk::backend::data::SourceTransfer::H2d>(
-  "--source-transfer","Compiled inputs (Auto, DmaRequired, H2d, GdrCopy)","Execution","--gdrcopy"),
+ source_transfer_option<ValidateRequest>(),
  MMLTK_CLI_OPTION(Validate, numa_node, "GPU-local NUMA node (-1 automatic)", "Execution"), MMLTK_CLI_NAMED(Validate, compiled_path, "--compiled", "Compiled dataset split (.bin)", "Dataset"),
  MMLTK_CLI_NAMED(Validate, source_dir, "--source", "Source dataset root", "Dataset"), MMLTK_CLI_OPTION(Validate, split, "Source split", "Dataset"),
  MMLTK_CLI_OPTION(Validate, resolution, "Square resolution", "Dataset"), MMLTK_CLI_OPTION(Validate, recompile, "Recompile source dataset", "Dataset"),
@@ -287,8 +288,7 @@ inline constexpr auto kTrainOptions = with_deployment_options<Train>(std::array{
  MMLTK_CLI_OPTION(TrainInput, request_json, "Complete canonical training request (maximum 64 KiB)", "Training"),
  MMLTK_CLI_OPTION(Recipe, nesterov, "SGD Nesterov momentum", "Optimization", {}, "--no-nesterov"), MMLTK_CLI_OPTION(Recipe, warmup_bias_lr, "Absolute SGD bias warmup learning rate", "Optimization"),
  MMLTK_CLI_NAMED(Train, class_layout_path, "--class-layout", "Digest-bound class descriptor", "Model input"),
- mmltk::frameworks::reflection::option_with_flag_alias<TrainCliRequest, Train::path<&TrainRequest::source_transfer>, mmltk::backend::data::SourceTransfer::GdrCopy, mmltk::backend::data::SourceTransfer::H2d>(
-  "--source-transfer","Compiled inputs (Auto, DmaRequired, H2d, GdrCopy)","Execution","--gdrcopy"),
+ source_transfer_option<TrainCliRequest, Train::path<&TrainRequest::source_transfer>>(),
  custom_option<TrainCliRequest, Train::path<&TrainRequest::numa_nodes>, &assign_train_integer_list<&TrainRequest::numa_nodes, false>, &emit_train_integer_list<&TrainRequest::numa_nodes>>(
   "--numa-nodes", "Comma-separated NUMA overrides in selected device order (-1 automatic)", "Execution"),
  MMLTK_CLI_NAMED(Train, train_compiled_path, "--train-compiled", "Compiled training split", "Dataset"),

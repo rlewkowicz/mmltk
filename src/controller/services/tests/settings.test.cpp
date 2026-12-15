@@ -1,4 +1,6 @@
 #include "src/controller/services/tests/support/settings_test_fixture.h"
+#include "src/backend/data/loading/data_loading_options.h"
+#include "src/backend/models/rfdetr/contract/deployment.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include <algorithm>
 #include <array>
@@ -1295,10 +1297,17 @@ void test_schema_v9_training_supervision_round_trip_defaults_and_atomic_rejectio
  }
 }
 void test_startup_transport_override_is_session_local_in_both_directions() {
+ namespace rf = mmltk::backend::models::rfdetr;
+ using mmltk::backend::data::SourceTransfer;
  for (const bool h2d : {false, true}) {
   mmltk::testsupport::ScopedTempDir persistence_root{"mmltk-startup-transport-settings"};
   const SettingsLocation location{(persistence_root.path() / "gui.json").string()};
   auto persisted_state = default_gui_settings_state();
+  rf::DeploymentBuild build{
+   .precision = rf::DeploymentPrecision::MixedInt8Float16,
+   .calibration = rf::DeploymentCalibration{.source = rf::CalibrationSource::TrainingSplit, .path = {}, .source_transfer = SourceTransfer::DmaRequired}
+  };
+  persisted_state.workflows.train.request.deployment = build;
   persisted_state.workflows.train.request.source_transfer = mmltk::backend::data::legacy_transfer(!h2d);
   persisted_state.workflows.validate.request.source_transfer = mmltk::backend::data::legacy_transfer(!h2d);
   persisted_state.workflows.predict.request.source_transfer = mmltk::backend::data::legacy_transfer(!h2d);
@@ -1309,15 +1318,20 @@ void test_startup_transport_override_is_session_local_in_both_directions() {
   mmltk::controller::SettingsSystem persisted;
   REQUIRE(persisted.Load(location).applied());
   persisted_state = persisted.snapshot().settings_state;
+  CHECK(persisted_state.workflows.train.request.deployment == build);
   mmltk::controller::SettingsSystem overridden;
   REQUIRE(overridden.Load(location, mmltk::backend::data::legacy_transfer(h2d)).applied());
   const auto selected = overridden.snapshot().settings_state;
+  build.calibration->source_transfer = mmltk::backend::data::legacy_transfer(h2d);
+  CHECK(selected.workflows.train.request.deployment == build);
+  CHECK_FALSE(selected.workflows.predict.request.deployment);
   CHECK(selected.workflows.train.request.source_transfer == mmltk::backend::data::legacy_transfer(h2d));
   CHECK(selected.workflows.validate.request.source_transfer == mmltk::backend::data::legacy_transfer(h2d));
   CHECK(selected.workflows.predict.request.source_transfer == mmltk::backend::data::legacy_transfer(h2d));
   CHECK(selected.workflows.explore.source_transfer == mmltk::backend::data::legacy_transfer(h2d));
   CHECK(overridden.explore_settings_candidate().loading.source_transfer == mmltk::backend::data::legacy_transfer(h2d));
   const auto facts = overridden.materialization_facts();
+  CHECK(facts.settings.workflows.train.request.deployment == build);
   CHECK(facts.settings.workflows.train.request.source_transfer == mmltk::backend::data::legacy_transfer(h2d));
   SettingsUpdateRequest edit;
   edit.updates.push_back({.path = "ui.dark_mode", .value = mmltk::frameworks::serialization::wire::FlatValue{false}});
@@ -1922,6 +1936,16 @@ TEST_CASE("Deployment recipes round trip independently of native workflow precis
  CHECK(restored.workflows.predict.request.threshold == 0.5F);
  CHECK(restored.workflows.export_state.simplify);
  check_export(restored.workflows.export_state);
+ auto& deployment = workflows["train"]["training"]["deployment"];
+ deployment = json.at("workflows").at("train").at("training").at("deployment");
+ auto& calibration = deployment.at("calibration");
+ CHECK(calibration.at("source_transfer") == "Auto");
+ calibration.erase("source_transfer");
+ apply_gui_settings(partial, restored);
+ check_deployments();
+ calibration["source_transfer"] = static_cast<int>(mmltk::backend::data::SourceTransfer::H2d);
+ CHECK_THROWS(apply_gui_settings(partial, restored));
+ check_deployments();
  workflows["train"]["training"]["deployment"] = nullptr;
  workflows["predict"]["predict"]["deployment"] = nullptr;
  workflows["validate"]["validation"]["deployment"] = nullptr;

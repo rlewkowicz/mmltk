@@ -28,7 +28,10 @@ if(BUILD_MMLTK_BROWSER_HOST OR BUILD_TESTS)
         mmltk_entrypoints_desktop_host PRIVATE_DECLARATIONS)
     mmltk_register_retained_module_importers(
         mmltk_entrypoints_desktop_host browser_runtime_entry.cpp)
-    mmltk_register_private_headers(mmltk_entrypoints_desktop_host browser_runtime_options.h)
+    mmltk_register_private_headers(mmltk_entrypoints_desktop_host
+        browser_runtime_options.h ../source_transfer_options.h)
+    mmltk_link_declarations(mmltk_entrypoints_desktop_host PRIVATE
+        mmltk::backend::data mmltk::frameworks::reflection)
     target_link_libraries(mmltk_entrypoints_desktop_host PRIVATE mmltk_backend_media_live_capture_fixture)
     target_include_directories(mmltk_entrypoints_desktop_host
         SYSTEM PRIVATE
@@ -49,6 +52,7 @@ if(BUILD_MMLTK_BROWSER_HOST OR BUILD_TESTS)
     )
     set_target_properties(mmltk_entrypoints_desktop_host PROPERTIES
         OUTPUT_NAME "mmltk-browser-host")
+    mmltk_register_header_isolation(mmltk_entrypoints_desktop_host)
     add_dependencies(mmltk_entrypoints_desktop_host mmltk_entrypoints_cli)
     mmltk_enable_native_runtime_rpath(
         mmltk_entrypoints_desktop_host)
@@ -130,6 +134,8 @@ function(mmltk_add_entrypoints_desktop_tests)
     )
     mmltk_configure_component(
         mmltk_entrypoints_desktop_tests PRIVATE_DECLARATIONS)
+    mmltk_link_declarations(mmltk_entrypoints_desktop_tests PRIVATE
+        mmltk::backend::data mmltk::frameworks::reflection)
     target_include_directories(mmltk_entrypoints_desktop_tests PRIVATE
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}
         ${CMAKE_SOURCE_DIR}/src/controller/shell/tests

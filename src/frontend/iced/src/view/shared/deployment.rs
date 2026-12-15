@@ -1,11 +1,11 @@
-use crate::fluent_theme::Element;
+use super::{controls, source_transfer};
+use crate::fluent_theme::{Element, FIELD_SPACING};
 use crate::generated::{
     self, CalibrationSource, DeploymentPrecision, FeatureId, InferenceArtifactKind,
     ModelArtifactInputKind, ModelSelectionSource,
 };
 use crate::view::settings::{EditCadence, EditSchedule, SettingsModel};
-use crate::view::shared::controls;
-use crate::view::workflow::{FIELD_SPACING, fields};
+use crate::view::workflow::fields;
 use iced::widget::{column, text};
 
 #[derive(Debug, Clone)]
@@ -201,18 +201,16 @@ pub fn view<'a>(
             ));
         }
         body = body.push(text("Calibration source")).push(sources);
-        if matches!(calibration.source.value, CalibrationSource::CompiledDataset | CalibrationSource::TrainingSplit) {
-            let selection = calibration.sourcetransfer;
-            let mut transfers = controls::grid(116.0, 2);
-            for &transfer in generated::SOURCE_TRANSFER_VALUES {
-                transfers = transfers.push(choice(
-                    format!("{}.{transfer:?}", selection.constraint.stable_field_id),
-                    crate::view::workflow::loading::transfer_label(transfer),
-                    selection.value == transfer,
-                    editable,
-                    Message::Transfer(transfer),
-                ));
-            }
+        if matches!(
+            calibration.source.value,
+            CalibrationSource::CompiledDataset | CalibrationSource::TrainingSplit
+        ) {
+            let transfers = source_transfer::choices(
+                &calibration.sourcetransfer,
+                |id, label, selected, transfer| {
+                    choice(id, label, selected, editable, Message::Transfer(transfer))
+                },
+            );
             body = body.push(text("Calibration transfer")).push(transfers);
         }
         if calibration.source.value != CalibrationSource::TrainingSplit {
@@ -348,6 +346,46 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calibration_edits_keep_independent_transfer_ids_across_settings_transport() {
+        use crate::application_codec::{FromApplicationValue, IntoApplicationValue};
+        use crate::generated::{GuiSettingsState, SettingsFieldValue, SourceTransfer};
+
+        let feature = FeatureId::Train;
+        let mut settings = crate::view::settings::installed_settings_model();
+        let draft = settings.draft.as_ref().unwrap();
+        let loading = generated::data_loading_binding(feature, draft)
+            .unwrap()
+            .sourcetransfer;
+        let calibration = generated::calibration_binding(feature, draft)
+            .unwrap()
+            .sourcetransfer;
+        let input_id = loading.constraint.stable_field_id;
+        let calibration_id = calibration.constraint.stable_field_id;
+        assert_ne!(input_id, calibration_id);
+        for message in [
+            Message::Enabled(true),
+            Message::Precision(DeploymentPrecision::MixedInt8Float16),
+            Message::Transfer(SourceTransfer::DmaRequired),
+        ] {
+            assert_eq!(
+                update(feature, &mut settings, message),
+                Ok(EditSchedule::FlushNow)
+            );
+        }
+        let encoded = settings.draft.unwrap().into_application_transport_value();
+        let restored = GuiSettingsState::from_application_transport_value(encoded).unwrap();
+        for (id, value) in [
+            (input_id, loading.value),
+            (calibration_id, SourceTransfer::DmaRequired),
+        ] {
+            assert_eq!(
+                generated::read_settings_field(&restored, id),
+                Ok(SettingsFieldValue::SourceTransfer(value))
+            );
+        }
+    }
 
     #[test]
     fn live_precision_edits_prepare_automatically_and_preserve_supplied_models() {

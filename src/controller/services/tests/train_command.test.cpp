@@ -1,4 +1,6 @@
 #include "src/controller/services/training/train_command.h"
+#include "src/backend/data/loading/data_loading_options.h"
+#include "src/backend/models/rfdetr/contract/deployment.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/frameworks/serialization/reflected_cbor.h"
 #include "src/frameworks/serialization/reflected_json.h"
@@ -8,6 +10,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <concepts>
 #include <limits>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <type_traits>
 namespace {
@@ -51,12 +54,29 @@ TEST_CASE("training child carries the complete canonical request including topol
  using Relation = mmltk::frameworks::reflection::catalog_provider_relation<r::TrainRecipeCatalog>;
  Relation::set_override<mmltk::frameworks::reflection::member_path<&r::TrainRecipeSettings::lr>>(value.lane_configuration.models[1].recipe.overrides);
  value.data_policy.balancing = r::TrainBalancing::RareRepeatsStratified;
+ value.deployment.emplace();
+ auto floating = nlohmann::json::parse(r::encode_train_request_json(value));
+ CHECK_FALSE(floating.at("deployment").contains("calibration"));
+ CHECK(r::decode_train_request_json(floating.dump()) == value);
+ floating.at("deployment")["calibration"] = nullptr;
+ CHECK(r::decode_train_request_json(floating.dump()) == value);
  value.deployment =
   r::DeploymentBuild{.precision = r::DeploymentPrecision::MixedInt8Float16, .calibration = r::DeploymentCalibration{r::CalibrationSource::CompiledDataset, "/remote/calibration.bin", 37}};
  value.validation_lanes = 3;
  value.unfreeze_encoder_last_epochs = 4;
  value.disable_augmentation_last_epochs = 7;
  CHECK(child_request(value) == value);
+ auto historical = nlohmann::json::parse(r::encode_train_request_json(value));
+ historical["h2d_dataloader"] = false;
+ auto& calibration = historical.at("deployment").at("calibration");
+ REQUIRE(calibration.erase("source_transfer") == 1U);
+ CHECK(r::decode_train_request_json(historical.dump()) == value);
+ calibration["source_transfer"] = nullptr;
+ CHECK_THROWS(r::decode_train_request_json(historical.dump()));
+ calibration["source_transfer"] = "DmaRequired";
+ auto explicit_transfer = value;
+ explicit_transfer.deployment->calibration->source_transfer = mmltk::backend::data::SourceTransfer::DmaRequired;
+ CHECK(r::decode_train_request_json(historical.dump()) == explicit_transfer);
  value.weights_path.clear();
  value.resume_path = "/tmp/resume.pt";
  CHECK(child_request(value) == value);

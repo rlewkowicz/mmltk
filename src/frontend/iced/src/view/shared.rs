@@ -5,6 +5,7 @@ pub(crate) mod icons;
 pub(crate) mod image_assist;
 pub(crate) mod scroll;
 pub(crate) mod separator;
+pub(crate) mod source_transfer;
 pub mod status_text;
 pub(crate) mod tooltip;
 pub use status_text::status_text;

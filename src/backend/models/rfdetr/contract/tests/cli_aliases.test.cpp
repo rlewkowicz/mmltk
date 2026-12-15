@@ -6,8 +6,10 @@
 #include <string_view>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
+#include "src/backend/data/loading/data_loading_options.h"
 #include "src/entrypoints/cli/tests/support/cli_path.h"
 #include "src/entrypoints/cli/rfdetr_cli_options.h"
+#include "src/frameworks/reflection/reflected_descriptors.h"
 #include "src/test_support/subprocess_test_utils.hpp"
 namespace {
 using namespace mmltk::testsupport;
@@ -390,10 +392,30 @@ TEST_CASE("Native workflow precision and optional graph preparation have indepen
  namespace reflect = mmltk::frameworks::reflection;
  namespace rf = mmltk::backend::models::rfdetr;
  const auto check = []<class Request>(const auto& options, auto request) {
+  using mmltk::backend::data::SourceTransfer;
+  CHECK(reflect::help({}, {}, options).contains("--calibration-transfer  Compiled calibration transfer (Auto, DmaRequired, H2d, GdrCopy)"));
   const auto ordinary = reflect::parse<Request>(std::array<std::string_view, 2>{"--precision", "Float32"}, options);
   REQUIRE(ordinary);
   CHECK_FALSE(request(ordinary->request).deployment);
   CHECK(request(ordinary->request).precision == rf::ComputePrecision::Float32);
+  std::vector<std::string> emitted;
+  reflect::emit(emitted, ordinary->request, options);
+  CHECK_FALSE(std::ranges::contains(emitted, "--calibration-transfer"));
+  const auto transfers = reflect::parse<Request>(std::array<std::string_view, 2>{"--calibration-transfer=DmaRequired", "--gdrcopy=false"}, options);
+  REQUIRE(transfers);
+  const auto& selected = request(transfers->request);
+  CHECK(selected.source_transfer == SourceTransfer::H2d);
+  REQUIRE(selected.deployment);
+  REQUIRE(selected.deployment->calibration);
+  CHECK(selected.deployment->calibration->source_transfer == SourceTransfer::DmaRequired);
+  emitted.clear();
+  reflect::emit(emitted, transfers->request, options);
+  CHECK_FALSE(std::ranges::contains(emitted, "--gdrcopy"));
+  CHECK(std::ranges::contains_subrange(emitted, std::array<std::string_view, 2>{"--source-transfer", "h2d"}));
+  CHECK(std::ranges::contains_subrange(emitted, std::array<std::string_view, 2>{"--calibration-transfer", "dma-required"}));
+  const auto conflict = reflect::parse<Request>(std::array<std::string_view, 2>{"--source-transfer=Auto", "--gdrcopy"}, options);
+  REQUIRE_FALSE(conflict);
+  CHECK(conflict.error().code == reflect::ParseErrorCode::DuplicateOption);
   const auto fp = reflect::parse<Request>(std::array<std::string_view, 2>{"--deployment-precision", "Float16"}, options);
   REQUIRE(fp);
   REQUIRE(request(fp->request).deployment);

@@ -1,4 +1,5 @@
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
+#include "src/backend/models/rfdetr/contract/deployment.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include <algorithm>
 #include <array>
@@ -145,6 +146,14 @@ std::string encode_train_request_json(const TrainRequest& request) {
  if (text.size() > kMaximumTrainRequestJsonBytes) throw std::invalid_argument("training request JSON exceeds 64 KiB");
  return text;
 }
+void migrate_deployment_record(nlohmann::json& deployment) {
+ using frameworks::reflection::materialized_member_name;
+ constexpr auto transfer = materialized_member_name<&DeploymentCalibration::source_transfer>();
+ auto calibration = deployment.find(materialized_member_name<&DeploymentBuild::calibration>());
+ if (calibration != deployment.end() && calibration->is_object() && !calibration->contains(transfer)) {
+  (*calibration)[transfer] = frameworks::reflection::enum_name(DeploymentCalibration{}.source_transfer);
+ }
+}
 void migrate_train_request_record(nlohmann::json& record) {
  if (!record.is_object()) throw std::invalid_argument("training request must be an object");
  const data::DataLoadingOptions defaults{};
@@ -157,11 +166,7 @@ void migrate_train_request_record(nlohmann::json& record) {
  using frameworks::reflection::enum_name;
  if (!record.contains("legacy_preference")) record["legacy_preference"]=enum_name(preference);
  if (!record.contains("source_transfer")) record["source_transfer"]=enum_name(defaults.source_transfer);
- if (auto deployment=record.find("deployment");deployment!=record.end() && deployment->is_object()) {
-  auto source=deployment->find("calibration");
-  if (source!=deployment->end() && source->is_object() && !source->contains("source_transfer"))
-   (*source)["source_transfer"]=enum_name(DeploymentCalibration{}.source_transfer);
- }
+ if (auto deployment = record.find("deployment"); deployment != record.end()) migrate_deployment_record(*deployment);
  if (const auto legacy = record.find("validation_loss"); legacy != record.end()) {
   if (!legacy->is_boolean()) throw std::invalid_argument("historical validation_loss must be boolean");
   record.erase(legacy);
