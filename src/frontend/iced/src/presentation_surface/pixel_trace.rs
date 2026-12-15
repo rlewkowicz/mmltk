@@ -1,4 +1,5 @@
-use super::{SampleRead, Surface, metadata, renderer::{LinearBinding,SOURCE_PIXEL}};
+use super::renderer::{LinearBinding, sampling_shader};
+use super::{SampleRead, Surface, metadata};
 use iced::wgpu;
 use std::sync::{Arc, Mutex};
 
@@ -101,7 +102,7 @@ impl PixelTrace {
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mmltk sample pixel evidence"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned([SOURCE_PIXEL,PROBE].concat())),
+            source: sampling_shader(PROBE),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("mmltk sample pixel evidence"),
@@ -133,7 +134,11 @@ impl PixelTrace {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        let empty=buffer("mmltk empty probe geometry",32,wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE);
+        let empty = buffer(
+            "mmltk empty probe geometry",
+            LinearBinding::PARAMETER_BYTES,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE,
+        );
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("mmltk probe sample"),
             layout: &pipeline.get_bind_group_layout(0),
@@ -429,12 +434,12 @@ fn coordinate(index: u32, size: u32) -> u32 {
 @compute @workgroup_size(25)
 fn probe(@builtin(local_invocation_index) index: u32) {
     let xy = vec2<i32>(i32(coordinate(index % 5u, parameters.x)), i32(coordinate(index / 5u, parameters.y)));
-    if sampling.bytes!=0u {
+    if sampling.src_bytes!=0u {
         pixels[index*64u]=pack4x8unorm(vec4<f32>(source_pixel(u32(xy.x),u32(xy.y)),1.0));
     } else {
         pixels[index * 64u] = pack4x8unorm(textureLoad(sample, xy, i32(parameters.z), 0));
     }
-    pixels[index*64u+9u]=sampling.bytes;
+    pixels[index*64u+9u]=sampling.src_bytes;
     // Existing per-sample padding carries effect-only execution evidence.
     let dimensions = textureDimensions(sample, 0);
     pixels[index * 64u + 1u] = 0x4d4d4c54u;

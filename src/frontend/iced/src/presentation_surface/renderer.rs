@@ -2168,6 +2168,8 @@ pub(super) struct LinearBinding {
     pub(super) parameters:wgpu::Buffer,
 }
 impl LinearBinding {
+    pub(super) const PARAMETER_BYTES: u64 = std::mem::size_of::<SourceSampling>() as u64;
+
     pub(super) fn new(device:&wgpu::Device,queue:&wgpu::Queue,frame:FrameReady,sampling:SourceSampling,previous:&mut Option<(SourceSampling,wgpu::Buffer)>)->Self {
         let label=frame.texture_claim().to_string();
         #[cfg(target_arch = "wasm32")]
@@ -2180,7 +2182,8 @@ impl LinearBinding {
         #[cfg(target_arch = "wasm32")]
         record_workspace_resource(1);
         let parameters=device.create_buffer(&wgpu::BufferDescriptor{
-            label:Some("mmltk sampled source geometry"),size:std::mem::size_of::<SourceSampling>() as u64,
+            label: Some("mmltk sampled source geometry"),
+            size: Self::PARAMETER_BYTES,
             usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false,
         });
         queue.write_buffer(&parameters,0,&sampling.wire_bytes());
@@ -2218,7 +2221,8 @@ impl DrawBindings {
         });
         write_content_geometry(queue, &uniform, key);
         let empty=device.create_buffer(&wgpu::BufferDescriptor{
-            label:Some("mmltk RGBA sampling parameters"),size:32,
+            label: Some("mmltk RGBA sampling parameters"),
+            size: LinearBinding::PARAMETER_BYTES,
             usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::STORAGE,mapped_at_creation:false,
         });
         Self {
@@ -2417,7 +2421,7 @@ impl SurfaceRenderer {
     ) -> wgpu::RenderPipeline {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mmltk presentation shader"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Owned([SOURCE_PIXEL,SHADER].concat())),
+            source: sampling_shader(SHADER),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mmltk presentation pipeline layout"),
@@ -3792,26 +3796,28 @@ pub(crate) fn test_releases() -> Vec<FrameReady> {
     TEST_RELEASES.with(|released| released.borrow().clone())
 }
 
-pub(super) const SOURCE_PIXEL:&str = r#"
-struct Sampling {
-    offset:u32, pitch:u32, plane:u32, swap:u32,
-    bytes:u32, width:u32, height:u32, bound:u32,
-};
+pub(super) fn sampling_shader(stage: &str) -> wgpu::ShaderSource<'static> {
+    wgpu::ShaderSource::Wgsl(Cow::Owned(
+        [SourceSampling::WGSL, SOURCE_PIXEL, stage].concat(),
+    ))
+}
+
+const SOURCE_PIXEL: &str = r#"
 @group(0) @binding(3) var<storage, read> source_words:array<u32>;
-@group(0) @binding(4) var<uniform> sampling:Sampling;
+@group(0) @binding(4) var<uniform> sampling:SourceSampling;
 
 fn channel(index:u32) -> f32 {
-    if index>=sampling.bytes { return 0.0; }
-    let address=sampling.offset+index;
+    if index>=sampling.src_bytes { return 0.0; }
+    let address=sampling.src_offset+index;
     let word=source_words[address>>2u];
     return f32((word>>((address&3u)*8u))&255u)/255.0;
 }
 fn source_pixel(x:u32,y:u32) -> vec3<f32> {
-    let planar=sampling.plane!=0u;
-    let step=select(1u,sampling.plane,planar);
-    let index=y*sampling.pitch+x*select(3u,1u,planar);
+    let planar=sampling.src_plane!=0u;
+    let step=select(1u,sampling.src_plane,planar);
+    let index=y*sampling.src_pitch+x*select(3u,1u,planar);
     let rgb=vec3<f32>(channel(index),channel(index+step),channel(index+2u*step));
-    return select(rgb,rgb.bgr,sampling.swap!=0u);
+    return select(rgb,rgb.bgr,sampling.src_swap!=0u);
 }
 "#;
 const SHADER: &str = r#"
@@ -3830,7 +3836,7 @@ struct Geometry {
 };
 @group(0) @binding(2) var<uniform> geometry: Geometry;
 fn sample_clean(uv:vec2<f32>) -> vec4<f32> {
-    let extent=vec2<u32>(sampling.width,sampling.height)-vec2<u32>(1u);
+    let extent=vec2<u32>(sampling.src_width,sampling.src_height)-vec2<u32>(1u);
     let center=clamp(uv*vec2<f32>(textureDimensions(image))-vec2<f32>(0.5),
                      vec2<f32>(0.0),vec2<f32>(extent));
     let left=vec2<u32>(floor(center));
@@ -3876,7 +3882,7 @@ fn fs_main(input: Output) -> @location(0) vec4<f32> {
     let uv = clamp(geometry.uv_offset + source_uv * geometry.uv_scale,
         geometry.uv_offset + half_texel, geometry.uv_offset + geometry.uv_scale - half_texel);
     var sampled:vec4<f32>;
-    if sampling.bytes!=0u {
+    if sampling.src_bytes!=0u {
         sampled=sample_clean(uv);
     } else {
         sampled=textureSampleLevel(image,image_sampler,uv,0.0);

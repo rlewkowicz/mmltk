@@ -27,6 +27,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <meta>
 #include <ranges>
 #include <set>
 #include <sstream>
@@ -38,6 +39,7 @@
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/controller/contracts/gui_settings_states.h"
 #include "src/controller/contracts/model_selection.h"
+#include "src/controller/presentation/abi/workspace_frame_signal.h"
 #include "src/controller/presentation/abi/workspace_surface_import_abi.h"
 #include "src/controller/services/file_dialog/file_dialog_catalog.h"
 #include "src/controller/presentation/tests/support/allocation_tracking.h"
@@ -1617,6 +1619,31 @@ TEST_CASE("Workspace graphics projection derives every native field offset witho
  CHECK(generated.find("Atomic") == std::string::npos);
  CHECK(generated.find("cbor") == std::string::npos);
  CHECK(generated.find("application_bindings") == std::string::npos);
+ CHECK_FALSE(generated.contains("WGSL"));
+
+ using mmltk::controller::presentation::detail::SourceSampling;
+ std::ostringstream application;
+ mmltk::controller::browser::ApplicationWorkspaceAbiEmitter(application).EmitApplicationSampling();
+ const auto sampling = application.view();
+ const auto shader = sampling.find("impl SourceSampling {\npub const WGSL:");
+ REQUIRE(shader != std::string_view::npos);
+ const auto records = sampling.substr(0, shader);
+ CHECK(records.contains("pub struct SamplingIdentity"));
+ CHECK(generated.contains(records));
+
+ std::ostringstream rust;
+ std::ostringstream wgsl;
+ rust << "pub struct SourceSampling {\n";
+ wgsl << "impl SourceSampling {\npub const WGSL: &'static str = r#\"struct SourceSampling {\n";
+ template for (constexpr auto field : std::define_static_array(std::meta::nonstatic_data_members_of(^^SourceSampling, std::meta::access_context::current()))) {
+  constexpr auto name = std::meta::identifier_of(field);
+  rust << "pub " << name << ": u32,\n";
+  wgsl << "    src_" << name << ": u32,\n";
+ }
+ rust << "}\n";
+ wgsl << "}\n\"#;\n}\n";
+ CHECK(records.contains(rust.view()));
+ CHECK(sampling.substr(shader) == wgsl.view());
 }
 TEST_CASE("Maximum Annotation logical and distinct Upscale facts retain the existing wire budgets", "[browser][annotation][capacity]") {
  using namespace mmltk::controller;

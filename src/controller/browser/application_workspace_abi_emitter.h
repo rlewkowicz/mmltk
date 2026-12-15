@@ -1,6 +1,8 @@
 #pragma once
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <meta>
 #include <ostream>
 #include <set>
@@ -13,20 +15,40 @@
 #include "src/controller/presentation/workspace_presentation_types.h"
 #include "src/frameworks/gpu/image/image_workspace_access.h"
 #include "src/frameworks/gpu/image/image_geometry.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
 namespace mmltk::controller::browser {
 // This projection deliberately has no application codec vocabulary. Untrusted
 // enum fields use their integer wire representation, never Rust discriminants.
 class ApplicationWorkspaceAbiEmitter final {
+ template <class T>
+ static constexpr auto kMembers = std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::current()));
+
 public:
  explicit ApplicationWorkspaceAbiEmitter(std::ostream& output) : output_(output) {}
- void EmitSampling() {
-  namespace graphics=presentation::detail;
-  Constant("WORKSPACE_METADATA_BYTE_CAPACITY","usize",graphics::kWorkspaceMetadataByteCapacity);
-  Constant("GRAPHICS_METADATA_BYTE_CAPACITY","usize",graphics::kGraphicsMetadataByteCapacity);
-  Constant("SAMPLING_TAG","u32",graphics::kSamplingTag);
-  Constant("SAMPLING_ENVELOPE_BYTES","usize",graphics::kSamplingEnvelopeBytes);
-  SamplingRecord<graphics::SourceSampling>();
-  SamplingRecord<graphics::SamplingIdentity>();
+ void EmitApplicationSampling() {
+  SamplingRecords();
+  using presentation::detail::SourceSampling;
+  constexpr auto name = std::meta::identifier_of(^^SourceSampling);
+  // WGSL lays out scalar u32 fields at consecutive four-byte offsets.
+  static_assert([]() consteval {
+   std::size_t offset = 0;
+   for (const auto field : kMembers<SourceSampling>) {
+    if (static_cast<std::size_t>(std::meta::offset_of(field).bytes) != offset) return false;
+    offset += sizeof(std::uint32_t);
+   }
+   return alignof(SourceSampling) == 4U && sizeof(SourceSampling) == offset;
+  }(), "SourceSampling must have the exact packed WGSL uniform layout");
+  output_ << "impl " << name << " {\npub const WGSL: &'static str = r#\"struct " << name << " {\n";
+  template for (constexpr auto field : kMembers<SourceSampling>) {
+   using Field = [:std::meta::type_of(field):];
+   static_assert(std::is_same_v<Field, std::uint32_t> && sizeof(Field) == 4U && !std::meta::is_bit_field(field) && std::meta::alignment_of(field) == 4U,
+                 "SourceSampling fields must be naturally aligned WGSL u32 scalars");
+   constexpr auto identifier = std::meta::identifier_of(field);
+   static_assert(identifier.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == std::string_view::npos,
+                 "SourceSampling requires portable shader field names");
+   output_ << "    src_" << identifier << ": u32,\n";
+  }
+  output_ << "}\n\"#;\n}\n";
  }
  void Emit() {
   namespace abi = presentation::detail::workspace_surface_import;
@@ -56,7 +78,7 @@ public:
   Record<abi::LayoutPacket>();
   Record<presentation::WorkspaceContentIdentity>();
   Record<presentation::detail::WorkspaceFrameSignal>();
-  EmitSampling();
+  SamplingRecords();
   Constant("WORKSPACE_FRAME_MAPPING_BYTES", "usize", presentation::detail::kWorkspaceFrameMappingBytes);
   namespace gpu = frameworks::gpu;
   Constant("WORKSPACE_ACCESS_EMPTY", "u64", gpu::kWorkspaceAccessEmpty);
@@ -69,6 +91,15 @@ public:
  }
 
 private:
+ void SamplingRecords() {
+  namespace graphics = presentation::detail;
+  Constant("WORKSPACE_METADATA_BYTE_CAPACITY", "usize", graphics::kWorkspaceMetadataByteCapacity);
+  Constant("GRAPHICS_METADATA_BYTE_CAPACITY", "usize", graphics::kGraphicsMetadataByteCapacity);
+  Constant("SAMPLING_TAG", "u32", graphics::kSamplingTag);
+  Constant("SAMPLING_ENVELOPE_BYTES", "usize", graphics::kSamplingEnvelopeBytes);
+  SamplingRecord<graphics::SourceSampling>();
+  SamplingRecord<graphics::SamplingIdentity>();
+ }
  static std::string UpperSnake(std::string_view name) {
   std::string result;
   for (const char character : name) {
@@ -118,16 +149,15 @@ private:
  void Record() {
   static_assert(std::is_standard_layout_v<T> && std::is_trivially_copyable_v<T>);
   constexpr auto name = std::meta::identifier_of(^^T);
-  static constexpr auto members = std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::current()));
   Reserve(name);
   output_ << "#[repr(C, align(" << alignof(T) << "))]\n#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]\npub struct " << name << " {\n";
-  template for (constexpr auto member : members) {
+  template for (constexpr auto member : kMembers<T>) {
    using Field = [:std::meta::type_of(member):];
    output_ << "pub " << std::meta::identifier_of(member) << ": " << WireType<Field>() << ",\n";
   }
   output_ << "}\nconst _: () = assert!(std::mem::size_of::<" << name << ">() == " << sizeof(T) << ");\n"
           << "const _: () = assert!(std::mem::align_of::<" << name << ">() == " << alignof(T) << ");\n";
-  template for (constexpr auto member : members) {
+  template for (constexpr auto member : kMembers<T>) {
    output_ << "const _: () = assert!(std::mem::offset_of!(" << name << ", " << std::meta::identifier_of(member) << ") == " << std::meta::offset_of(member).bytes << ");\n";
   }
  }
@@ -135,15 +165,14 @@ private:
  void SamplingRecord() {
   Record<T>();
   constexpr auto name=std::meta::identifier_of(^^T);
-  static constexpr auto fields=std::define_static_array(std::meta::nonstatic_data_members_of(^^T,std::meta::access_context::current()));
   output_<<"impl "<<name<<" {\npub fn wire_bytes(self) -> [u8;"<<sizeof(T)<<"] { let mut bytes=[0u8;"<<sizeof(T)<<"];\n";
-  template for (constexpr auto field:fields) {
+  template for (constexpr auto field : kMembers<T>) {
    constexpr auto offset=std::meta::offset_of(field).bytes;
    using Field=[:std::meta::type_of(field):];
    output_<<"bytes["<<offset<<".."<<offset+sizeof(Field)<<"].copy_from_slice(&self."<<std::meta::identifier_of(field)<<".to_le_bytes());\n";
   }
   output_<<"bytes }\npub fn from_wire(bytes:&[u8]) -> Option<Self> { Some(Self {\n";
-  template for (constexpr auto field:fields) {
+  template for (constexpr auto field : kMembers<T>) {
    using Field=[:std::meta::type_of(field):];
    constexpr auto offset=std::meta::offset_of(field).bytes;
    output_<<std::meta::identifier_of(field)<<":"<<WireType<Field>()<<"::from_le_bytes(bytes.get("<<offset<<".."<<offset+sizeof(Field)<<")?.try_into().ok()?),\n";

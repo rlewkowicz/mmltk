@@ -373,7 +373,7 @@ public:
   VisitBoundaryTypes();
   EmitType<mmltk::controller::browser::WorkspaceImageMetadata>();
   EmitImageMetadata();
-  mmltk::controller::browser::ApplicationWorkspaceAbiEmitter(output_).EmitSampling();
+  mmltk::controller::browser::ApplicationWorkspaceAbiEmitter(output_).EmitApplicationSampling();
   EmitType<mmltk::controller::contracts::AnnotationPointerTarget>();
   EmitRecordPreflight();
   EmitType<mmltk::controller::contracts::ModelSettingsProjection>();

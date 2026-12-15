@@ -119,7 +119,9 @@ add_custom_command(
         ${CMAKE_SOURCE_DIR}/src/controller/presentation/abi/workspace_surface_import_abi.h
         ${CMAKE_SOURCE_DIR}/src/controller/presentation/abi/workspace_frame_signal.h
         ${CMAKE_SOURCE_DIR}/src/controller/presentation/workspace_presentation_types.h
+        ${CMAKE_SOURCE_DIR}/src/frameworks/gpu/image/image_geometry.h
         ${CMAKE_SOURCE_DIR}/src/frameworks/gpu/image/image_workspace_access.h
+        ${CMAKE_SOURCE_DIR}/src/frameworks/gpu/memory/dma_backing.h
         application_materializer.h
         ${CMAKE_SOURCE_DIR}/src/controller/contracts/application_systems.h
     VERBATIM)
