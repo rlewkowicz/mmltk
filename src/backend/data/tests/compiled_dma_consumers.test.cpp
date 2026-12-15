@@ -4,7 +4,22 @@
 #include "src/backend/data/compiled/compiled_object_manifest.h"
 #include "src/backend/data/loading/dataset_index_schedule.h"
 #include "src/backend/data/loading/dataset_loader.h"
-#include "src/backend/data/loading/file_dma_reader.h"
+#include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/data/compiled/compiled_file_layout.h"
+#include "src/backend/data/compiled/compiled_format.h"
+#include "src/backend/data/compiler/compile_output_options.h"
+#include "src/backend/data/loading/compiled_slice.h"
+#include "src/backend/data/loading/compiled_slice_integrity.h"
+#include "src/backend/data/loading/compiled_source_reader.h"
+#include "src/backend/data/loading/compiled_transfer.h"
+#include "src/backend/data/loading/data_loading_options.h"
+#include "src/common/io/file_digest.h"
+#include "src/common/io/file_memory.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
+#include <chrono>
+#include <cstddef>
+#include <span>
 #include "src/backend/data/tests/test_fixture.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
@@ -16,13 +31,79 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <stop_token>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 namespace mmltk::backend::data {
 namespace {
 namespace gpu=frameworks::gpu;
+TEST_CASE("Compiled slice integrity follows logical rows across partial SHA blocks", "[data][dma_consumers]") {
+ const mmltk::testsupport::ScopedTempDir root("compiled-slice-integrity");
+ const auto path = root.path() / "samples.bin";
+ const std::array pixels{std::array{.25F, std::numeric_limits<float>::infinity(), .5F}, std::array{.5F, .75F, 1.F}};
+ const auto layout = compute_file_layout(pixels.size(), sizeof(pixels.front()));
+ const std::array<std::string, 1> names{"background"};
+ const auto header = make_file_header({2, 1, 1, 3, 0, layout.image_stride}, names, layout);
+ {
+  const auto file = testsupport::create_compiled_fixture_file(path, header);
+  std::array<ImageEntry, 2> entries{};
+  for (unsigned i = 0; i < entries.size(); ++i) {
+   entries[i] = {.status = ImageStatus::Eligible, .original_width = 1, .original_height = 1, .pixel_offset = layout.dense_pixel_offset(i)};
+   file.pwrite_all(pixels[i].data(), layout.image_stride, entries[i].pixel_offset);
+  }
+  file.pwrite_all(entries.data(), layout.index_size, layout.index_offset);
+ }
+ const auto source = CompiledDataset::open(path);
+ auto* pool = gpu::DeviceDmaSession::Application().Find(0);
+ REQUIRE(pool);
+ pool->context().Bind();
+ gpu::ImageStream stream(pool->context());
+ const auto native = reinterpret_cast<cudaStream_t>(stream.native_handle());
+ std::optional<CompiledTransferWindow> initial(std::in_place);
+ CompiledSourceReader reader(source, *pool, data_loading_options(SourceTransfer::H2d));
+ const auto& retained = initial->counts();
+ initial.reset();  // The reader retains this counter storage through its last use.
+ CompiledTransferWindow independent;
+ struct Result {
+  CalibrationHash hash;
+  unsigned first_bad;
+ };
+ Result* device = nullptr;
+ REQUIRE(cudaMalloc(&device, sizeof(Result)) == cudaSuccess);
+ const std::unique_ptr<Result, decltype(&cudaFree)> storage(device, &cudaFree);
+ REQUIRE(cudaMemsetAsync(&device->first_bad, 0xff, sizeof(unsigned), native) == cudaSuccess);
+ const std::array draws{TensorDraw{1}, TensorDraw{0}, TensorDraw{0}};
+ common::io::Sha256Hasher expected;
+ reader.together(draws, native, [&](std::span<const CompiledSlice> slices) {
+  REQUIRE(slices.size() == draws.size());
+  CHECK(slices[1].fragments[0] == slices[2].fragments[0]);
+  // The last partial block has 60 bytes and needs a second padding block.
+  constexpr auto capacity = static_cast<unsigned>(sizeof(CalibrationPrefix::bytes));
+  constexpr std::array lengths{capacity, 19U, 5U};
+  REQUIRE(append_calibration(&device->hash, {.count = capacity + 1}, slices[0], true, false, native) == cudaErrorInvalidValue);
+  for (unsigned i = 0; i < draws.size(); ++i) {
+   CalibrationPrefix prefix{.count = lengths[i]};
+   prefix.bytes[prefix.count - 1] = static_cast<std::uint8_t>(i + 1);
+   expected.Update({prefix.bytes, prefix.count});
+   expected.Update({reinterpret_cast<const std::uint8_t*>(pixels[draws[i].sample].data()), layout.image_stride});
+   REQUIRE(append_calibration(&device->hash, prefix, slices[i], i == 0, i + 1 == draws.size(), native) == cudaSuccess);
+   REQUIRE(check_calibration(slices[i], i, &device->first_bad, native) == cudaSuccess);
+  }
+ });
+ stream.Synchronize();
+ Result result{};
+ REQUIRE(cudaMemcpy(&result, device, sizeof(result), cudaMemcpyDeviceToHost) == cudaSuccess);
+ CHECK(std::ranges::equal(result.hash.digest, expected.Finish()));
+ CHECK(result.first_bad == 1);
+ CHECK(retained.host.load() == 2 * layout.image_stride);
+ CHECK(retained.aliases.load() == 1);
+ CHECK(independent.counts().host.load() == 0);
+ CHECK(independent.counts().aliases.load() == 0);
+}
 TEST_CASE("Discarded compact epochs return every unused writer and align following rows","[data][dma_consumers]") {
  const mmltk::testsupport::ScopedTempDir root("compact-epochs");
  const testsupport::FixtureSpec spec{.root_dir=(root.path()/"input").string(),.width=11,.height=7,.num_images=4,.background_images=2};

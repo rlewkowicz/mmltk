@@ -72,8 +72,10 @@ mmltk_register_public_headers(
         compiled/compiled_block_target.h
         compiled/compiled_migration.h
         compiler/compile_output_options.h
-        loading/file_dma_reader.h
         loading/compiled_slice.h
+        loading/compiled_slice_integrity.h
+        loading/compiled_source_reader.h
+        loading/compiled_transfer.h
         compiled/compiled_file_layout.h
         compiled_file.h
         compiled/compiled_format.h
@@ -106,6 +108,7 @@ mmltk_register_ordinary_sources(mmltk_backend_data
     compiled/compiled_migration.cpp
     compiled/compiled_publication.cpp
     compiled/tensor_integrity.cu
+    loading/compiled_source_reader.cpp
     loading/file_dma_reader.cpp
     benchmark/benchmark_json.cpp
     benchmark/benchmark_annotations.cpp
@@ -161,6 +164,7 @@ set_source_files_properties(loading/file_dma_reader.cpp PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/gpu-dma/uapi" SKIP_PRECOMPILE_HEADERS ON)
 install(FILES "${CMAKE_SOURCE_DIR}/platform/gpu-dma/storage-layout.json" DESTINATION share/mmltk)
 mmltk_register_private_headers(mmltk_backend_data
+    loading/file_dma_reader.h
     detail/disk_ring.h
     detail/tensor_integrity.h
     detail/tensor_compilation.h

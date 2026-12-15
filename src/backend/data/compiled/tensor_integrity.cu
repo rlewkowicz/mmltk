@@ -1,6 +1,10 @@
 #include "src/backend/data/detail/tensor_integrity.h"
+#include "src/backend/data/loading/compiled_slice.h"
+#include "src/backend/data/loading/compiled_slice_integrity.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
+#include <cstdint>
 #include <cuda_runtime.h>
-namespace mmltk::backend::data::detail {
+namespace mmltk::backend::data {
 namespace {
 using Word = std::uint32_t;
 __constant__ Word rounds[] = {
@@ -55,7 +59,7 @@ __global__ void finite_row(CompiledSlice image,unsigned row,unsigned* result) {
 }
 // SHA-256 is serial within a message. Give independent extents independent
 // warps so that a short target need not wait behind a multi-slot image.
-__global__ void check(const __grid_constant__ IntegrityWave wave, Word* verified) {
+__global__ void check(const __grid_constant__ detail::IntegrityWave wave, Word* verified) {
  const auto id=blockIdx.x;
  const auto& job=wave.jobs[id];
  Word state[8]={0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
@@ -90,6 +94,7 @@ cudaError_t check_calibration(CompiledSlice image,unsigned row,unsigned* result,
  finite_row<<<(image.bytes/4+255)/256,256,0,stream>>>(image,row,result);
  return cudaGetLastError();
 }
+namespace detail {
 cudaError_t verify_integrity(IntegrityWave wave, Word* verified, cudaStream_t stream) noexcept {
  if (!wave.count || wave.count>IntegrityWave::capacity || !verified || !stream) return cudaErrorInvalidValue;
  for (unsigned i=0;i<wave.count;++i) {
@@ -103,4 +108,5 @@ cudaError_t verify_integrity(IntegrityWave wave, Word* verified, cudaStream_t st
  check<<<wave.count,1,0,stream>>>(wave,verified);
  return cudaGetLastError();
 }
-}  // namespace mmltk::backend::data::detail
+}  // namespace detail
+}  // namespace mmltk::backend::data

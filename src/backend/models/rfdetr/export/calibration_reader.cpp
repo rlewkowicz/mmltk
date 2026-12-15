@@ -1,8 +1,27 @@
 // RF-DETR calibration source selection. Copyright (c) 2025 Roboflow. Apache-2.0, see NOTICE.
 #include "calibration_reader.h"
 #include "calibration_image.h"
-#include "src/backend/data/loading/file_dma_reader.h"
-#include "src/backend/data/detail/tensor_integrity.h"
+#include "src/backend/data/compiler/compile_output_options.h"
+#include "src/backend/data/loading/compiled_slice.h"
+#include "src/backend/data/loading/compiled_slice_integrity.h"
+#include "src/backend/data/loading/compiled_source_reader.h"
+#include "src/backend/data/loading/compiled_transfer.h"
+#include "src/backend/data/loading/data_loading_options.h"
+#include "src/common/io/file_digest.h"
+#include "src/common/types/cancellation_observation.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include <cstddef>
+#include <cstdint>
+#include <cuda_runtime_api.h>
+#include <exception>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <span>
+#include <stop_token>
+#include <string>
+#include <vector>
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
@@ -414,7 +433,7 @@ DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) 
  auto* direct = state.reader && state.reader->actual() == data::SourceTransfer::DmaRequired ? state.reader.get() : nullptr;
  if (state.fact) return *state.fact;
  common::io::Sha256Hasher hash;
- data::detail::CalibrationPrefix prefix{};
+ data::CalibrationPrefix prefix{};
  const auto update=[&](std::span<const std::uint8_t> bytes) {
   if (!direct) { hash.Update(bytes); return; }
   if (bytes.size()>sizeof(prefix.bytes)-prefix.count) throw std::logic_error("calibration metadata exceeds CUDA argument");
@@ -519,14 +538,14 @@ DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) 
    frameworks::gpu::TerminalCudaRetirementOwner retirement{1};
    auto lease=frameworks::gpu::ReserveTerminalCudaLease(retirement);
    auto storage=std::make_shared<HashStorage>();
-   storage->bytes=at::empty({static_cast<std::int64_t>(sizeof(data::detail::CalibrationHash))},at::TensorOptions().dtype(at::kByte).device(ml::cuda::cuda_device(state.reader_device)));
-   auto* result=reinterpret_cast<data::detail::CalibrationHash*>(storage->bytes.data_ptr());
+   storage->bytes=at::empty({static_cast<std::int64_t>(sizeof(data::CalibrationHash))},at::TensorOptions().dtype(at::kByte).device(ml::cuda::cuda_device(state.reader_device)));
+   auto* result=reinterpret_cast<data::CalibrationHash*>(storage->bytes.data_ptr());
    try {
     direct->images(state.slots,stream,[&](std::size_t row,const data::CompiledSlice& image) {
      check_calibration_stop(stop);
      append_metadata(state.slots[row]);
      number(image.bytes);
-     frameworks::gpu::ensure_cuda_ok(data::detail::append_calibration(result,prefix,image,row==0,row+1==state.slots.size(),stream),"GPU calibration SHA-256");
+     frameworks::gpu::ensure_cuda_ok(data::append_calibration(result,prefix,image,row==0,row+1==state.slots.size(),stream),"GPU calibration SHA-256");
      prefix.count=0;
     },stop);
     frameworks::gpu::ensure_cuda_ok(cudaMemcpyAsync(storage->result.data(),result->digest,digest.size(),cudaMemcpyDeviceToHost,stream),"calibration digest result");

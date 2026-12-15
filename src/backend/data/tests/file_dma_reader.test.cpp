@@ -44,10 +44,29 @@
 #include "src/backend/data/compiled/compiled_block_target.h"
 #include "src/backend/data/compiled/compiled_object_manifest.h"
 #include "src/backend/data/loading/file_dma_reader.h"
+#include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/data/compiled/compiled_tensor_format.h"
+#include "src/backend/data/compiler/compile_output_options.h"
+#include "src/backend/data/loading/compiled_slice.h"
+#include "src/backend/data/loading/compiled_source_reader.h"
+#include "src/backend/data/loading/compiled_transfer.h"
+#include "src/backend/data/loading/data_loading_options.h"
+#include "src/frameworks/gpu/image/image_geometry.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
+#include "src/frameworks/gpu/memory/dma_capability.h"
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <stdexcept>
+#include <stop_token>
+#include <string>
+#include <utility>
 #include "src/backend/data/tests/test_fixture.h"
 #include "src/common/io/file_digest.h"
 #include "src/common/io/file_memory.h"
 #include "src/common/io/staging_directory.h"
+#include "src/common/types/cancellation_observation.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/test_support/filesystem_test_utils.hpp"
@@ -225,7 +244,7 @@ void physical_consumer(bool raw,int side) {
   auto& t=*static_cast<Trace*>(data);
   if (t.count<t.grants.size()) t.grants[t.count++]=grant;
  }};
- FileDmaReader reader(object,pool,"compiled-cuda-ranges-v1",options);
+ FileDmaReader reader(object,pool,FileDmaReader::application_consumer,options);
  const std::array draws{TensorDraw{3},TensorDraw{3}};
  const auto cold=reader.probe(draws);
  REQUIRE(cold.draws==2);

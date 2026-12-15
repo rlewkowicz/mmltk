@@ -46,6 +46,22 @@
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "src/backend/data/compiler/dataset_compiler.h"
+#include "src/backend/data/catalog/class_catalog.h"
+#include "src/backend/data/catalog/keypoint_schema.h"
+#include "src/backend/data/catalog/keypoint_visibility.h"
+#include "src/backend/data/compiled/compiled_file_layout.h"
+#include "src/backend/data/loading/compiled_source_reader.h"
+#include "src/backend/data/loading/data_loading_options.h"
+#include "src/backend/data/mask_run.h"
+#include "src/common/system/numa_topology.h"
+#include "src/common/types/cancellation_observation.h"
+#include "src/frameworks/gpu/cuda/device_execution.h"
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <stdexcept>
+#include <stop_token>
+#include <utility>
 #include "src/backend/data/loading/dataset_index_schedule.h"
 #include "src/backend/data/loading/dataset_loader.h"
 #include "src/common/concurrency/concurrency.h"
@@ -57,7 +73,6 @@ import mmltk.common.logging.profile_utils;
 #include "src/common/system/execution_policy.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/memory/gdr_mapped_buffer.h"
-#include "src/backend/data/loading/file_dma_reader.h"
 namespace fs = std::filesystem;
 using namespace mmltk::backend::data;
 using namespace mmltk::common::concurrency;

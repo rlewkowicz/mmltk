@@ -1,4 +1,13 @@
-#include "src/backend/data/loading/file_dma_reader.h"
+#include "src/backend/data/compiled/compiled_format.h"
+#include "src/backend/data/loading/compiled_source_reader.h"
+#include "src/backend/data/loading/data_loading_options.h"
+#include "src/backend/data/mask_run.h"
+#include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
+#include "src/frameworks/gpu/image/image_buffer.h"
+#include <cstddef>
+#include <cuda_runtime_api.h>
+#include <memory>
+#include <utility>
 #include "src/backend/data/loading/compiled_slice.h"
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_cuda.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"

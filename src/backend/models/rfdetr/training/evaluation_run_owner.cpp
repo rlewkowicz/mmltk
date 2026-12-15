@@ -1,4 +1,8 @@
-#include "src/backend/data/loading/file_dma_reader.h"
+#include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/data/loading/compiled_slice.h"
+#include "src/backend/data/loading/compiled_source_reader.h"
+#include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
+#include <cstddef>
 #include "src/backend/models/rfdetr/core/gpu_batch_preprocessor.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include "src/backend/models/rfdetr/core/execution_precision.h"

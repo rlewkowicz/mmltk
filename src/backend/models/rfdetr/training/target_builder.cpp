@@ -24,7 +24,15 @@
 #include "src/backend/data/compiled/compiled_format.h"
 #include "src/backend/data/loading/dataset_loader.h"
 #include "src/backend/data/loading/compiled_slice.h"
-#include "src/backend/data/loading/file_dma_reader.h"
+#include "src/backend/data/catalog/class_catalog.h"
+#include "src/backend/data/catalog/keypoint_schema.h"
+#include "src/backend/data/loading/compiled_source_reader.h"
+#include "src/backend/data/loading/data_loading_options.h"
+#include "src/backend/data/mask_run.h"
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
 #include "detail/compiled_target_dma.h"
 #include "src/backend/models/rfdetr/augmentation/compiled_annotation.h"
 #include "src/backend/models/rfdetr/augmentation/gpu_augment.h"

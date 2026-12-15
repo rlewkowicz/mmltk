@@ -1,4 +1,12 @@
-#include "src/backend/data/loading/file_dma_reader.h"
+#include "src/backend/data/loading/compiled_transfer.h"
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <stop_token>
+#include <string>
+#include <string_view>
+#include <vector>
 #include "src/controller/presentation/workspace_input.h"
 #include "src/controller/subsystems/explore/explore_system.h"
 #include "src/controller/presentation/visual_runtime_owner.h"

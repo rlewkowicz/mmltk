@@ -35,7 +35,10 @@
 #include "src/backend/data/compiler/dataset_compiler.h"
 #include "src/backend/data/compiled/compiled_file_utils.h"
 #include "src/backend/data/loading/dataset_loader.h"
-#include "src/backend/data/loading/file_dma_reader.h"
+#include "src/backend/data/loading/compiled_slice.h"
+#include "src/backend/data/loading/compiled_source_reader.h"
+#include <cstddef>
+#include <exception>
 #include "src/backend/data/tests/test_fixture.h"
 import mmltk.common.logging.mmltk_logging;
 import mmltk.common.logging.profile_utils;

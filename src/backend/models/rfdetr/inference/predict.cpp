@@ -1,5 +1,10 @@
 module;
-#include "src/backend/data/loading/file_dma_reader.h"
+#include "src/backend/data/catalog/class_catalog.h"
+#include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/data/loading/compiled_transfer.h"
+#include "src/frameworks/gpu/memory/pinned_host_buffer.h"
+#include <stop_token>
+#include <string_view>
 #include "runtime_input.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <ATen/cuda/CUDAContext.h>

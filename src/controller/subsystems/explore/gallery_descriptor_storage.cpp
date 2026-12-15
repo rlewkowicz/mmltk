@@ -3,7 +3,12 @@
 #include <algorithm>
 #include <optional>
 #include "src/backend/data/loading/compiled_slice.h"
-#include "src/backend/data/loading/file_dma_reader.h"
+#include "src/backend/data/catalog/class_catalog.h"
+#include "src/backend/data/loading/compiled_source_reader.h"
+#include "src/backend/data/mask_run.h"
+#include <cstddef>
+#include <cstdint>
+#include <cuda_runtime_api.h>
 #include "src/backend/models/rfdetr/augmentation/compiled_annotation.h"
 #include "src/backend/imaging/explore/detail/explore_render_cuda_abi.h"
 #include <stdexcept>

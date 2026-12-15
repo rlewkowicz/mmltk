@@ -46,7 +46,6 @@ MMLTK_REFLECT_FIELDS(Coordinator)
 MMLTK_REFLECT_FIELDS(Membership)
 MMLTK_REFLECT_FIELDS(SourceRecord)
 static_assert(width<Coordinator>() == 144 && width<Membership>() == 28 && width<SourceRecord>() == 64);
-enum class Payload : std::uint8_t { Image, Numeric, Semantics };
 struct Extent final {
  std::uint32_t shard{};
  std::uint64_t offset{}, useful{}, padded{};

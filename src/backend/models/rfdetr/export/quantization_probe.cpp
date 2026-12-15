@@ -3,8 +3,17 @@
 #include "onnx_graph.h"
 #include "precision_graph.h"
 #include "quantization_probe_ort.h"
-#include "src/backend/data/loading/file_dma_reader.h"
-#include "src/backend/data/detail/tensor_integrity.h"
+#include "src/backend/data/loading/compiled_slice.h"
+#include "src/backend/data/loading/compiled_slice_integrity.h"
+#include "src/backend/data/loading/compiled_source_reader.h"
+#include "src/backend/data/loading/compiled_transfer.h"
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <span>
+#include <stop_token>
+#include <string>
+#include <vector>
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_cuda.h"
 #include "src/backend/ml/cuda/numa_host_tensor.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
@@ -285,7 +294,7 @@ void run_calibration_probe(
     ensure_cuda_ok(cudaMemsetAsync(invalid,0xff,sizeof(unsigned),stream),"clear calibration finite check");
     route.images(rows.subspan(first,real),stream,[&](std::size_t row,const data::CompiledSlice& image) {
      check_calibration_stop(stop);
-     ensure_cuda_ok(data::detail::check_calibration(image,static_cast<unsigned>(row),invalid,stream),"check compiled calibration values");
+     ensure_cuda_ok(data::check_calibration(image,static_cast<unsigned>(row),invalid,stream),"check compiled calibration values");
      const auto end=row+1==real?static_cast<std::size_t>(input.graph_batch):row+1;
      for (auto i=row;i<end;++i)
       normalize_gpu_batch(nullptr,output[static_cast<std::int64_t>(i)].data_ptr(),1,1,input.height,input.width,GpuPreprocessOutputType::Float32,stream,image);

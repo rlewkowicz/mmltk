@@ -1,4 +1,11 @@
-#include "src/backend/data/loading/file_dma_reader.h"
+#include "src/backend/data/catalog/class_catalog.h"
+#include "src/backend/data/catalog/keypoint_schema.h"
+#include "src/backend/data/compiler/compile_output_options.h"
+#include "src/backend/data/loading/compiled_source_reader.h"
+#include "src/backend/data/loading/data_loading_options.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include <memory>
+#include <optional>
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/backend/data/compiled/compiled_migration.h"
