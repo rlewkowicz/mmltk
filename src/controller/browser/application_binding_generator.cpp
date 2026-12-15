@@ -1601,7 +1601,7 @@ private:
   namespace r = mmltk::backend::models::rfdetr;
   symbols_.Reserve("module", "TRAINING_MODEL_CAPACITY", "native model admission");
   output_ << "pub const TRAINING_MODEL_CAPACITY: usize = " << r::kMaximumTrainingModels << ";\n";
-  for (const auto* name:{"training_pair_available","training_worker_devices","training_transport"})
+  for (const auto* name:{"training_pair_available","training_worker_devices","training_transport","training_local_exchange"})
    symbols_.Reserve("module",name,"native training worker placement");
   output_ << "pub fn training_pair_available(cards: usize) -> bool { cards == " << r::kPublicationCards << " }\n"
              "pub fn training_worker_devices(devices: &[i32], paired: bool) -> Vec<i32> { if paired && training_pair_available(devices.len()) {"
@@ -1616,6 +1616,13 @@ private:
     output_ << "(TrainingTransport::" << rust_identifier(reflect::enum_name(entry.value),true) << ", " << (paired?"true":"false")
             << ") => TrainingTransport::" << rust_identifier(reflect::enum_name(admitted),true) << ",\n";
    }
+  }
+  output_ << "} }\n";
+  output_ << "pub fn training_local_exchange(selected: TrainingTransport, paired: bool) -> bool { match (selected, paired) {\n";
+  for (const auto entry:reflect::enum_entries<r::TrainingTransport>()) {
+   for (bool paired:{false,true})
+    output_ << "(TrainingTransport::" << rust_identifier(reflect::enum_name(entry.value),true) << ", " << (paired?"true":"false")
+            << ") => " << (r::training_local_exchange(entry.value,paired)?"true":"false") << ",\n";
   }
   output_ << "} }\n";
   symbols_.Reserve("module", "train_scheduler_available", "native recipe admission");

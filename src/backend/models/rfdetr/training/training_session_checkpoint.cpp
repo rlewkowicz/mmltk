@@ -67,7 +67,7 @@ void cancel(std::stop_token stop) {
  if (stop.stop_requested()) throw ArtifactPublicationCancelled{};
 }
 detail::TrainingContinuation admit_model(
- const DecodedNativeModelState& model, const std::filesystem::path& file, const TrainingSessionManifest& manifest, const TrainingPlanState& plan, std::size_t index, std::stop_token stop = {}) {
+ const DecodedNativeModelState& model, const std::filesystem::path& file, const TrainingSessionManifest& manifest, const TrainingPlanState& plan, std::size_t index, std::optional<TrainingBatchGrant>& grant, std::stop_token stop = {}) {
  const auto& entry = manifest.models[index];
  if (index >= plan.shards.size() || entry.model_id != plan.shards[index].model_id || !model.admitted_archive()) throw std::runtime_error("missing or mixed training generation");
  auto continuation = detail::read_training_continuation(*model.admitted_archive());
@@ -87,6 +87,8 @@ detail::TrainingContinuation admit_model(
   expected.recipe = recipe->recipe;
  }
  detail::require_active_training_continuation(*continuation, expected);
+ if (grant && *grant!=values.batch_grant) throw std::runtime_error("session models disagree on training memory grant");
+ if (!grant) grant=values.batch_grant;
  (void)detail::inspect_training_model_checkpoint(model, file, stop);
  return std::move(*continuation);
 }
@@ -176,13 +178,14 @@ TrainingSessionAdmission::TrainingSessionAdmission(const std::filesystem::path& 
   {std::span(reinterpret_cast<const std::byte*>(plan_file.data()), plan_file.size()), {}}, {.max_bytes = plan_bound, .max_items = std::numeric_limits<std::uint64_t>::max(), .max_depth = 32});
  if (!decoded || !decoded->plan_hash || decoded->shards.size() != manifest_.models.size()) throw std::runtime_error("invalid session data plan");
  plan_ = std::make_shared<const TrainingPlanState>(std::move(*decoded));
+ std::optional<TrainingBatchGrant> grant;
  for (std::size_t index = 0; index < manifest_.models.size(); ++index) {
   cancel(stop);
   const auto& entry = manifest_.models[index];
   const auto file = root / entry.path;
   auto model = decode_native_model_state(file, stop);
   if (entry.model_id != plan_->shards[index].model_id || io::sha256_hex(model.class_artifact->file()->sha256) != entry.sha256) throw std::runtime_error("missing or mixed training generation");
-  auto continuation = admit_model(model, file, manifest_, *plan_, index, stop);
+  auto continuation = admit_model(model, file, manifest_, *plan_, index, grant, stop);
   if (index && !same_native_model_semantics(model.metadata, models_.front().metadata)) throw std::runtime_error("session model semantics differ");
   lease_->evidence.push_back(model.class_artifact);
   models_.push_back(std::move(model));
@@ -265,6 +268,7 @@ void TrainingSessionCheckpoint::publish(TrainingSessionManifest& value, const Tr
   observe(TrainingPublicationStep::PlanWritten);
   if (!plan.plan_hash || plan.shards.size() != next.models.size()) throw std::runtime_error("invalid session data plan");
   std::optional<NativeCheckpointMetadata> semantics;
+  std::optional<TrainingBatchGrant> grant;
   std::vector<std::shared_ptr<const ClassArtifactAdmission>> model_evidence;
   model_evidence.reserve(next.models.size());
   for (std::size_t index = 0; index < next.models.size(); ++index) {
@@ -274,7 +278,7 @@ void TrainingSessionCheckpoint::publish(TrainingSessionManifest& value, const Tr
    serialize(path, index);
    observe(TrainingPublicationStep::ModelWritten);
    auto decoded = decode_native_model_state(path);
-   (void)admit_model(decoded, path, next, plan, index);
+   (void)admit_model(decoded, path, next, plan, index, grant);
    if (semantics && !same_native_model_semantics(decoded.metadata, *semantics)) throw std::runtime_error("session model semantics differ");
    if (!semantics) semantics = decoded.metadata;
    model.sha256 = io::sha256_hex(decoded.class_artifact->file()->sha256);

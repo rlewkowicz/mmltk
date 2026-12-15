@@ -1,6 +1,15 @@
 #include "src/backend/ml/torch/tests/catch_support.h"
 #include "distributed_launch.h"
 #include "session_fixture.h"
+#include "training_continuation_fixture.h"
+#include "detail/training_artifact.h"
+#include "detail/training_batch_balance.h"
+#include "src/frameworks/reflection/reflected_field_policy.h"
+#include <cmath>
+#include "detail/training_session_checkpoint.h"
+#include "src/backend/models/rfdetr/contract/training_metrics.h"
+#include "src/backend/data/loading/data_loading_options.h"
+#include "src/backend/data/tests/test_fixture.h"
 #include "src/entrypoints/cli/tests/support/cli_path.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include "src/common/system/pcie_path.h"
@@ -26,6 +35,8 @@
 #include <chrono>
 #include <cstdint>
 #include <iostream>
+#include <optional>
+#include <utility>
 #include <set>
 #include <sstream>
 #include <string>
@@ -93,6 +104,300 @@ TEST_CASE("Guarded interprocess publications retain all ranks, scalar flags and 
  CAPTURE(route,paired);
  rank_case(paired,route,"publication");
 }
+TEST_CASE("Hierarchical SyncBatchNorm matches each concatenated oracle across drained scope changes","[training][dma_distributed][normalization][dma_bn]") {
+ const auto selected=devices();
+ const support::ScopedTempDir root("distributed-normalization");
+ const auto policy=GENERATE(r::TrainingNormalization::Global,r::TrainingNormalization::AlternateCardGlobal);
+ const auto transport=GENERATE(TrainingTransport::CudaStore,TrainingTransport::VulkanTransfer);
+ r::TrainRequest request;
+ request.device_ids.assign_range(selected);
+ request.worker_devices={selected[0],selected[0],selected[1],selected[1]};
+ request.train_compiled_path=request.val_compiled_path=request.weights_path=root.path()/"fixture";
+ request.output_dir=root.path();
+ request.normalization=policy;
+ request.transport=transport;
+ request.batch_size=30;
+ int test=0;
+ for (const auto& counts:{std::vector{10,10,5,5},std::vector{5,5,10,10},std::vector{0,0,30,0}}) {
+  CAPTURE(counts,policy,transport);
+  request.rank_batches=counts;
+  auto workers=r::testsupport::start_distributed_workers(root.path()/std::to_string(test++),request,r::testsupport::kNormalizationRun,std::array{3,1,2,0});
+  r::testsupport::require_successful_workers(workers,request.worker_devices);
+ }
+}
+TEST_CASE("Hierarchical gradient SUM and clocks follow the same global objective at B30","[training][dma_distributed][unequal_batch][dma_parity]") {
+ const auto selected=devices();
+ const support::ScopedTempDir root("distributed-fixed-work");
+ r::TrainRequest request;
+ request.device_ids.assign_range(selected);
+ request.train_compiled_path=request.val_compiled_path=request.weights_path=root.path()/"fixture";
+ request.output_dir=root.path();
+ request.transport=TrainingTransport::CudaStore;
+ request.batch_size=30;
+ int case_id=0;
+ const std::vector<std::vector<int>> placements{{20,10},{10,10,5,5},{8,8,7,7},{5,5,10,10},{0,18,12,0}};
+ for (const auto& counts:placements) {
+  if (counts.size()==4) request.worker_devices={selected[0],selected[0],selected[1],selected[1]};
+  request.rank_batches=counts;
+  for (const auto [lanes,accumulation]:{std::pair{1,1},std::pair{2,1},std::pair{1,2}}) {
+   CAPTURE(counts,lanes,accumulation);
+   request.lanes=lanes;
+   request.grad_accum_steps=accumulation;
+   auto workers=r::testsupport::start_distributed_workers(root.path()/std::to_string(case_id++),request,r::testsupport::kBalanceRun,{});
+   r::testsupport::require_successful_workers(workers,r::training_devices(request));
+  }
+ }
+}
+void require_same_trajectory(const r::TrainingSessionAdmission& control,const r::TrainingSessionAdmission& candidate,bool exact) {
+ const auto& left=control.continuation(0).values;
+ const auto& right=candidate.continuation(0).values;
+ REQUIRE(control.manifest().initialization==candidate.manifest().initialization);
+ REQUIRE(control.manifest().configuration==candidate.manifest().configuration);
+ REQUIRE(control.manifest().validation==candidate.manifest().validation);
+ REQUIRE(control.plan()==candidate.plan());
+ REQUIRE(left.schedule==right.schedule);
+ REQUIRE(left.data==right.data);
+ REQUIRE(left.epoch_policy==right.epoch_policy);
+ REQUIRE(left.ema_completed_updates==right.ema_completed_updates);
+ REQUIRE(left.grad_scaler_scale==right.grad_scaler_scale);
+ REQUIRE(left.grad_scaler_growth_tracker==right.grad_scaler_growth_tracker);
+ REQUIRE(left.epoch_metrics.microbatches==right.epoch_metrics.microbatches);
+ const auto scalar=[&](double expected,double actual) {
+  REQUIRE(std::abs(expected-actual)<=(exact?0.:2.e-6+2.e-5*std::abs(expected)));
+ };
+ scalar(left.epoch_metrics.loss_sum,right.epoch_metrics.loss_sum);
+ scalar(left.epoch_metrics.class_loss_sum,right.epoch_metrics.class_loss_sum);
+ scalar(left.epoch_metrics.box_loss_sum,right.epoch_metrics.box_loss_sum);
+ mmltk::frameworks::reflection::visit_materialized_members<r::TrainingScalars>([&]<class Field>(const auto& field) {
+  const auto& a=left.epoch_metrics.scalar_sums.*Field::pointer;
+  const auto& b=right.epoch_metrics.scalar_sums.*Field::pointer;
+  CAPTURE(field.member_name);
+  REQUIRE(a.has_value()==b.has_value());
+  if (a) scalar(*a,*b);
+ });
+ for (const auto* key:{"state","optimizer","ema_state"}) {
+  CAPTURE(key);
+  torch::serialize::InputArchive expected,actual;
+  control.model(0).admitted_archive()->read(key,expected);
+  candidate.model(0).admitted_archive()->read(key,actual);
+  r::testsupport::compare_checkpoint_archive(expected,actual,[&](const auto& name,const auto& a,const auto& b) {
+   CAPTURE(name);
+   REQUIRE(a.sizes()==b.sizes());
+   REQUIRE(a.scalar_type()==b.scalar_type());
+   if (exact || !a.is_floating_point()) REQUIRE(torch::equal(a,b));
+   else REQUIRE(torch::allclose(b,a,2.e-5,2.e-6));
+  });
+ }
+}
+TEST_CASE("Real file DMA training keeps the same draws, suffix and grant across four-worker placement and Resume","[training][dma_distributed][dma_parity]") {
+ namespace data=mmltk::backend::data;
+ namespace fixture=r::testsupport;
+ const auto selected=devices();
+ const support::ScopedTempDir root("four-worker-draws");
+ const data::testsupport::PhysicalTargets targets(false,root.path());
+ auto base=fixture::prepare_training_family(root.path()/"source","rf-detr-seg-nano",131,39).second;
+ base.device_ids.assign_range(selected);
+ base.worker_devices={selected[0],selected[0],selected[1],selected[1]};
+ base.train_compiled_path=targets.publish(base.train_compiled_path,root.path()/"compiled");
+ base.val_compiled_path=base.train_compiled_path;
+ base.test_compiled_path=base.train_compiled_path;
+ base.transport=TrainingTransport::CudaStore;
+ base.source_transfer=data::SourceTransfer::DmaRequired;
+ base.batch_size=30;
+ base.workers=8;
+ base.lanes=2;
+ base.epochs=1;
+ base.gpu_augmentation.enabled=true;
+ base.gpu_augmentation.copy_paste_probability=.5F;
+ std::optional<r::TrainingDataContinuation> reference;
+ std::optional<r::TrainingSessionAdmission> solo;
+ json reference_draws;
+ int number=0;
+ const auto launch=[&](const r::TrainRequest& request) {
+  std::filesystem::create_directories(request.output_dir);
+  return fixture::start_distributed_workers(request.output_dir/"rendezvous",request,fixture::kScratchRun,{});
+ };
+ const auto run=[&](const r::TrainRequest& request) {
+  auto workers=launch(request);
+  const auto placement=r::training_devices(request);
+  fixture::require_successful_workers(workers,placement);
+  for (std::size_t rank=0;rank<placement.size();++rank) {
+   const auto draws=json::parse(support::read_text_file(request.output_dir/("draws-"+std::to_string(rank)+".json")));
+   REQUIRE(draws.size()==1);
+   REQUIRE(draws.front().at("images")==120);
+   REQUIRE(draws.front().at("unused")==11);
+   if (request.epochs==1) {
+    if (reference_draws.is_null()) reference_draws=draws;
+    REQUIRE(draws==reference_draws);
+   }
+  }
+  const r::TrainingSessionAdmission session(request.output_dir/"session.json");
+  const auto& stored=session.continuation(0);
+  const auto& saved=stored.values;
+  const auto telemetry=r::decode_training_run_json(support::read_text_file(request.output_dir/"run.json"));
+  CHECK(telemetry.execution.active_batch_norm==0);
+  CHECK(telemetry.execution.rank_batches==stored.configuration.rank_batches);
+  CHECK(static_cast<const r::TrainingBatchGrant&>(telemetry.execution)==saved.batch_grant);
+  CHECK(saved.batch_grant.rank_workers.size()==placement.size());
+  CHECK(saved.batch_grant.test_identity==(request.test_compiled_path.empty()?std::string{}:session.manifest().validation));
+  REQUIRE(saved.batch_grant.card_peak_bytes.size()==request.device_ids.size());
+  REQUIRE(saved.batch_grant.card_baseline_bytes.size()==request.device_ids.size());
+  REQUIRE(telemetry.execution.training.admitted_capacity==r::training_execution_lanes(request));
+  if (request.rank_batches==std::vector<int>{10,10,5,5} && !request.automatic_batches)
+   REQUIRE(telemetry.execution.card_batches==std::vector<int>{20,10});
+  CHECK(saved.schedule.consumed_attempts==2U*request.epochs);
+  CHECK(saved.schedule.consumed_microbatches==4U*request.epochs);
+  CHECK(saved.schedule.successful_updates==saved.schedule.consumed_attempts);
+  CHECK(saved.ema_completed_updates==static_cast<std::int64_t>(saved.schedule.consumed_attempts));
+  CHECK(session.plan().shards.front().images.size()==131);
+  if (request.epochs==1) {
+   if (!reference) reference=saved.data;
+   CHECK(saved.data==*reference);
+   if (solo) require_same_trajectory(*solo,session,false);
+  }
+  if (request.normalization==r::TrainingNormalization::AlternateCardGlobal) {
+   CHECK(saved.normalization.layers.empty());
+   CHECK(saved.normalization.members==request.worker_devices);
+   CHECK(saved.normalization.card_scope==(request.epochs%2==1));
+  }
+  return std::pair{stored.configuration.rank_batches,saved.batch_grant};
+ };
+ // Single-device and two-worker controls admit two actual physical lanes.
+ // Paired placements keep L=2, A=1, K=2 with one execution lane each.
+ for (const auto& counts:{std::vector{30},std::vector{20,10},std::vector{15,15}}) {
+  auto request=base;
+  request.worker_devices.clear();
+  request.execution_lanes=2;
+  request.rank_batches=counts;
+  if (counts.size()==1) {
+   request.device_ids.resize(1);
+   request.device_id=selected.front();
+   request.transport=TrainingTransport::Ordinary;
+  }
+  request.output_dir=root.path()/std::to_string(number++);
+  REQUIRE(run(request).first==counts);
+  if (counts.size()==1) {
+   solo.emplace(request.output_dir/"session.json");
+   // A profiled cohort without a final test cannot spend the same grant
+   // on another validation runtime after Resume.
+   request.output_dir=root.path()/"no-test";
+   request.test_compiled_path.clear();
+   const auto covered=run(request);
+   REQUIRE(covered.second.test_identity.empty());
+   r::normalize_train_resume_request(request,request.output_dir/"session.json");
+   request.output_dir=root.path()/"uncovered-test";
+   request.test_compiled_path=request.val_compiled_path;
+   request.epochs=2;
+   auto workers=launch(request);
+   std::size_t returned{};
+   fixture::visit_distributed_results(workers,r::training_devices(request),[&](std::size_t rank,const fixture::WorkerResult& result) {
+    CAPTURE(rank,result.status,result.output,result.cause);
+    ++returned;
+    CHECK_FALSE(result.setup_failure);
+    CHECK(result.retired);
+    CHECK(WIFEXITED(result.status));
+    if (WIFEXITED(result.status)) CHECK(WEXITSTATUS(result.status)!=0);
+    CHECK((result.cause+result.output).contains("training memory grant does not cover the active final test"));
+   });
+   REQUIRE(returned==1);
+   for (const auto* name:{"draws-0.json","run.json","session.json"}) CHECK_FALSE(std::filesystem::exists(request.output_dir/name));
+  }
+ }
+ base.execution_lanes=1;
+ for (const auto& counts:{std::vector{10,10,5,5},std::vector{8,8,7,7},std::vector{5,5,10,10},std::vector{0,15,15,0}}) {
+  CAPTURE(counts);
+  auto request=base;
+  request.output_dir=root.path()/std::to_string(number++);
+  request.rank_batches=counts;
+  if (!counts.front()) request.transport=TrainingTransport::VulkanTransfer;
+  if (counts.front()==5) request.rank_caps={5,5,10,10};
+  CHECK(run(request).first==counts);
+ }
+ {
+  // Exercise two real zero-BN trajectories, each with an EMA backup,
+  // periodic averaging, post-validation training and selected final test.
+  auto periodic=base;
+  periodic.worker_devices.clear();
+  periodic.rank_batches={20,10};
+  periodic.epochs=2;
+  periodic.val_batch_size=6;
+  periodic.validation_lanes=2;
+  periodic.lane_configuration.mode=r::TrainLaneMode::PeriodicAveraging;
+  periodic.lane_configuration.final_policy=r::TrainFinalPolicy::Uniform;
+  r::resize_training_models(periodic.lane_configuration,2,periodic.recipe,periodic.seed);
+  periodic.output_dir=root.path()/"periodic";
+  auto workers=launch(periodic);
+  fixture::require_successful_workers(workers,r::training_devices(periodic));
+  const r::TrainingSessionAdmission session(periodic.output_dir/"session.json");
+  REQUIRE(session.model_count()==2);
+  REQUIRE(session.manifest().merge==2);
+  const auto& grant=session.continuation(0).values.batch_grant;
+  REQUIRE(grant.rank_workers.size()==2);
+  CHECK(grant.test_identity==session.manifest().validation);
+  const auto telemetry=r::decode_training_run_json(support::read_text_file(periodic.output_dir/"run.json"));
+  CHECK(telemetry.execution.active_batch_norm==0);
+  CHECK(telemetry.execution.validation.admitted_capacity>0);
+  CHECK(telemetry.execution.rank_batches==periodic.rank_batches);
+  CHECK(static_cast<const r::TrainingBatchGrant&>(telemetry.execution)==grant);
+  for (std::size_t i=0;i<session.model_count();++i) {
+   const auto& saved=session.continuation(i).values;
+   CHECK(saved.batch_grant==grant);
+   REQUIRE(session.manifest().models[i].best);
+   CHECK(session.manifest().models[i].best->weights==r::EvaluatedWeights::Ema);
+   CHECK(saved.schedule.consumed_attempts>0);
+   CHECK(saved.schedule.successful_updates==saved.schedule.consumed_attempts);
+   CHECK(saved.ema_completed_updates==static_cast<std::int64_t>(saved.schedule.consumed_attempts));
+  }
+  CHECK(r::native_state_fingerprint(session.model(0).entries())==r::native_state_fingerprint(session.model(1).entries()));
+  // Bound the joint allocation from actual model/EMA tensor inventories.
+  // Credit neither the common initializer nor optimizer/activation storage.
+  std::uint64_t model_bytes{},ema_bytes{};
+  for (const auto& entry:session.model(0).entries()) model_bytes+=entry.tensor.nbytes();
+  torch::serialize::InputArchive first,second;
+  session.model(0).admitted_archive()->read("ema_state",first);
+  session.model(1).admitted_archive()->read("ema_state",second);
+  fixture::compare_checkpoint_archive(first,second,[&](const auto&,const auto& a,const auto& b) {
+   REQUIRE(a.sizes()==b.sizes());
+   ema_bytes+=a.nbytes();
+  });
+  REQUIRE(ema_bytes>0);
+  const auto baseline=grant.card_baseline_bytes.at(0);
+  const auto peak=grant.card_peak_bytes.at(0);
+  REQUIRE(peak>baseline);
+  // Two models, persistent average, validation clone, deployment and
+  // test clone, plus a shadow and backup per trajectory.
+  const auto demand=peak-baseline;
+  REQUIRE(demand>=6*model_bytes+4*ema_bytes);
+  const auto reserve=static_cast<std::uint64_t>(periodic.desktop_reserve_mib)<<20;
+  const auto limited=peak+reserve-1;
+  CHECK(r::detail::training_memory_fits(baseline,limited,reserve,demand-2*ema_bytes));
+  CHECK_FALSE(r::detail::training_memory_fits(baseline,limited,reserve,demand));
+ }
+ base.rank_batches={10,10,5,5};
+ base.automatic_batches=true;
+ base.normalization=r::TrainingNormalization::AlternateCardGlobal;
+ base.output_dir=root.path()/"auto";
+ const auto grant=run(base);
+ const auto checkpoint=base.output_dir/"session.json";
+ // Publication retains the immediately preceding generation. Admit the
+ // original pre-draw grants from beside the live descriptor without replacing it.
+ const auto head=r::read_training_manifest(checkpoint);
+ REQUIRE_FALSE(head.previous_generation.empty());
+ const auto pre_draw=base.output_dir/"before-first-draw.json";
+ std::filesystem::copy_file(base.output_dir/"generations"/head.previous_generation/"manifest.json",pre_draw);
+ const r::TrainingSessionAdmission before(pre_draw);
+ REQUIRE(before.manifest().epoch==0);
+ REQUIRE(before.continuation(0).values.schedule.consumed_attempts==0);
+ REQUIRE(before.continuation(0).values.batch_grant==grant.second);
+ auto replay=base;
+ replay.output_dir=root.path()/"restored-initial-grant";
+ r::normalize_train_resume_request(replay,pre_draw);
+ REQUIRE(run(replay)==grant);
+ require_same_trajectory(r::TrainingSessionAdmission(checkpoint),r::TrainingSessionAdmission(replay.output_dir/"session.json"),true);
+ r::normalize_train_resume_request(base,checkpoint);
+ base.epochs=2;
+ CHECK(run(base)==grant);
+}
 TEST_CASE("Native four-rank communication remains an explicit comparison","[dma_distributed][nccl][native_multi_rank]") {
  rank_case(true,TrainingTransport::NativeMultiRank,"publication");
 }
@@ -102,7 +407,7 @@ TEST_CASE("Lost, stale and withheld card turns preserve custody through real wor
  const auto edge=GENERATE(std::pair{Mode::Stale,Phase::Contribution},std::pair{Mode::Stale,Phase::Consumed},
   std::pair{Mode::Stale,Phase::Result},std::pair{Mode::Stale,Phase::Released},std::pair{Mode::Stale,Phase::Drained},
   std::pair{Mode::Withhold,Phase::Released},std::pair{Mode::Death,Phase::Consumed},std::pair{Mode::Stall,Phase::Released},
-  std::pair{Mode::Blocked,Phase::Released});
+  std::pair{Mode::Blocked,Phase::Released},std::pair{Mode::Setup,Phase::Contribution});
  CAPTURE(edge.first,edge.second);
  namespace process=mmltk::frameworks::process;
  const int count=support::checked_cuda_device_count();

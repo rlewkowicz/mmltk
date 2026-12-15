@@ -214,6 +214,18 @@ The session shares each model's admitted epoch schedule across its consumers.
 Workers may prepare the next input while committed work runs. Model execution
 follows the admitted draw order, parameter version and distributed dependencies.
 Logical batches and training semantics survive changes in physical concurrency.
+Each draw has one global sample order. Workers own contiguous shares, including
+empty shares, while every contribution uses the same global supervision counts.
+Automatic placement measures full training turns with isolated state. All
+workers agree on the counts and joint device budgets before the session
+persists them and releases the first draw.
+
+Model layers own normalization math and ordinary running buffers. Training
+orders statistics and derivatives within each logical draw. Trainable
+BatchNorm uses global statistics by default. Experimental alternating scope
+retains independent card and global banks across epoch boundaries and Resume.
+Representative training draws recalibrate the evaluation and export buffers
+after card-local training. Gradients remain global in both scopes.
 Periodic averaging weights models by images in successful updates. Validation
 and final selection use a common evaluation context independently of merge
 cadence. Each validation pass runs inference and computes evaluation metrics from

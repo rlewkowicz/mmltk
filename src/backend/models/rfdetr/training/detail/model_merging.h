@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <memory>
 #include "training_artifact.h"
+#include "src/backend/models/rfdetr/core/detail/synchronized_batch_norm.h"
 #include <functional>
 #include <span>
 #include <string>
@@ -15,7 +16,7 @@ namespace mmltk::backend::models::rfdetr {
 // enter this owner. A prepared candidate is independent of all input storage.
 class NativeModelAverage final {
 public:
- void prepare(std::span<const std::vector<NormalizedModelStateEntry>* const>, std::span<const double> coefficients);
+ void prepare(std::span<const std::vector<NormalizedModelStateEntry>* const>, std::span<const double> coefficients, std::span<const detail::BatchNormLayer> layers={});
  void install(std::span<const std::vector<NormalizedModelStateEntry>* const> receivers) const;
  [[nodiscard]] const std::vector<NormalizedModelStateEntry>& values() const noexcept { return values_; }
 
@@ -50,8 +51,12 @@ struct TrainingSelectionCandidate final {
  double coefficient = 1;
  std::shared_ptr<const TrainingArtifactAdmission> admission;
 };
+struct SelectionNormalization final {
+ std::span<const detail::BatchNormLayer> layers;
+ std::function<void(std::vector<NormalizedModelStateEntry>&)> recalibrate;
+};
 // The evaluator sees the exact saved native artifact. Publication of the small
 // selected descriptor is the final operation and never replaces an ingredient.
 [[nodiscard]] TrainingSelection select_training_artifact(
- std::span<const TrainingSelectionCandidate>, TrainFinalPolicy, ModelTask task, const std::filesystem::path& output, std::function_ref<EvalSummary(const std::filesystem::path&)> evaluate);
+ std::span<const TrainingSelectionCandidate>, TrainFinalPolicy, ModelTask task, const std::filesystem::path& output, std::function_ref<EvalSummary(const std::filesystem::path&)> evaluate, SelectionNormalization normalization={});
 }  // namespace mmltk::backend::models::rfdetr

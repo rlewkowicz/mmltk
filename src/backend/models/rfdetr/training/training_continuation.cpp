@@ -1,5 +1,7 @@
+#include "src/frameworks/reflection/reflected_field_policy.h"
 
 #include "detail/training_continuation.h"
+#include "src/common/io/file_digest.h"
 #include "src/frameworks/serialization/reflected_json.h"
 #include "src/pch_std.h"
 #include "src/backend/ml/torch/archive.h"
@@ -57,7 +59,7 @@ auto read_scalar(torch::serialize::InputArchive& archive, const char* key) {
    archive_serialization::require_tensor(archive, key), kContinuationCborBudget, "invalid continuation structure", "invalid continuation values", {.require_contiguous = true, .allow_empty = true});
  }
 }
-void validate_values(const TrainingContinuationValues& values, const TrainRequest& request, bool present_ema) {
+void validate_values(const TrainingContinuationValues& values, const TrainRequest& request, bool present_ema,bool legacy=false) {
  const bool requested_ema = request.use_ema;
  if (values.epoch < 0 || values.epoch >= std::numeric_limits<int>::max()) throw std::runtime_error("invalid checkpoint epoch");
  if (values.ema_completed_updates < 0 || values.ema_completed_updates == std::numeric_limits<int64_t>::max() || (!requested_ema && values.ema_completed_updates != 0))
@@ -70,6 +72,49 @@ void validate_values(const TrainingContinuationValues& values, const TrainReques
      values.execution.effective_batch_per_model != expected.effective_batch_per_model || values.execution.aggregate_round_images != expected.aggregate_round_images ||
      values.execution.configured_capacity != expected.configured_capacity)
   throw std::runtime_error("checkpoint execution products differ from saved request");
+ const auto& normalization=values.normalization;
+ const bool alternate=request.normalization==TrainingNormalization::AlternateCardGlobal;
+ const auto role=TrainingWorkerRole(request,request.distributed_rank);
+ const auto& peaks=values.batch_grant.card_peak_bytes;
+ const auto& baseline=values.batch_grant.card_baseline_bytes;
+ if ((!legacy && requires_training_grant(request))!=!peaks.empty() || peaks.size()!=baseline.size() ||
+     (!peaks.empty() && (peaks.size()!=static_cast<std::size_t>(role.card_count()) || request.rank_batches.empty())))
+  throw std::runtime_error("missing or inconsistent training memory grant");
+ const auto& grant=values.batch_grant;
+ if (peaks.empty()) {
+  if (!grant.rank_workers.empty() || !grant.test_identity.empty()) throw std::runtime_error("capacity without a training memory grant");
+ } else {
+  if (grant.rank_workers.size()!=static_cast<std::size_t>(role.world_size()) || std::ranges::any_of(grant.rank_workers,[](int n){return n<=0;}))
+   throw std::runtime_error("invalid training worker capacity");
+  if (!request.test_compiled_path.empty() && grant.test_identity.empty()) throw std::runtime_error("missing training test capacity");
+  if (!grant.test_identity.empty()) (void)common::io::parse_sha256_hex(grant.test_identity);
+ }
+ for (std::size_t card=0;card<peaks.size();++card)
+  if (!baseline[card] || peaks[card]<=baseline[card]) throw std::runtime_error("invalid training memory grant");
+ if (normalization.version!=1) throw std::runtime_error("unsupported normalization bank version");
+ if (!normalization.layers.empty() || alternate) {
+  const auto devices=training_devices(request);
+  if (normalization.epoch!=static_cast<std::uint64_t>(values.epoch) ||
+      normalization.card_scope!=(alternate && values.epoch%2==0) ||
+      !std::ranges::equal(normalization.members,devices))
+   throw std::runtime_error("checkpoint normalization membership or epoch differs");
+  const auto banks=alternate?1U+kPublicationCards:1U;
+  std::size_t channels=0;
+  for (const auto& layer:normalization.layers) {
+   if (layer.key.empty() || layer.channels<=0 || layer.channels>4194304) throw std::runtime_error("invalid normalization layer identity");
+   channels+=layer.channels;
+  }
+  if (normalization.batches.size()!=banks*normalization.layers.size() || normalization.moments.size()!=banks*channels*2 ||
+      std::ranges::any_of(normalization.batches,[](auto n){return n<0 || n>=(std::int64_t{1}<<53);}) ||
+      std::ranges::any_of(normalization.moments,[](double value){return !std::isfinite(value);}))
+   throw std::runtime_error("invalid normalization running banks");
+  auto cursor=normalization.moments.begin();
+  for (unsigned i=0;i<banks;++i) for (const auto& layer:normalization.layers) {
+   cursor+=layer.channels;
+   if (std::any_of(cursor,cursor+layer.channels,[](double v){return v<0;})) throw std::runtime_error("negative normalization running variance");
+   cursor+=layer.channels;
+  }
+ } else if (normalization!=NormalizationContinuation{}) throw std::runtime_error("unexpected normalization state without active layers");
  const auto donor_streams = request.lane_configuration.mode == TrainLaneMode::SharedGradients ? request.lanes : 1;
  if (!values.data.plan_hash || values.data.donors.size() != checked_training_product(request.batch_size, donor_streams) || values.data.epoch < static_cast<std::uint64_t>(values.epoch) ||
      values.data.epoch > static_cast<std::uint64_t>(values.epoch) + 1 || (values.data.epoch > static_cast<std::uint64_t>(values.epoch) && values.data.next_microbatch != 0) ||
@@ -106,7 +151,7 @@ void write_training_configuration(torch::serialize::OutputArchive& archive, cons
  archive_serialization::write_cbor_record(
   archive, "training_configuration_cbor", reusable_train_request(request), kTrainingConfigurationCborBudget, "training configuration violates its checkpoint schema");
 }
-TrainRequest read_training_configuration(torch::serialize::InputArchive& archive) {
+static TrainRequest read_configuration(torch::serialize::InputArchive& archive, bool& legacy) {
  torch::Tensor configuration;
  if (!archive.try_read("training_configuration_cbor", configuration)) throw std::runtime_error("full checkpoint is missing current saved training configuration");
  constexpr auto limits = archive_serialization::cbor_archive_limits<TrainRequest>(kTrainingConfigurationCborBudget);
@@ -122,6 +167,12 @@ TrainRequest read_training_configuration(torch::serialize::InputArchive& archive
  const auto bytes_in = std::span(reinterpret_cast<const std::byte*>(configuration.const_data_ptr()), static_cast<std::size_t>(configuration.numel()));
  auto document = serialization::json_from_cbor({bytes_in, {}}, input_limits);
  if (bytes_in.size() > limits.max_bytes && !document.contains(retired_field)) throw std::runtime_error("invalid checkpoint training configuration");
+ bool present=false,absent=false;
+ frameworks::reflection::visit_materialized_members<TrainingBatchPolicy>([&]<class Field>(const auto& field) {
+  (document.contains(field.member_name)?present:absent)=true;
+ });
+ if (present && absent) throw std::runtime_error("incomplete checkpoint placement policy");
+ legacy=absent;
  migrate_train_request_record(document);
  auto migration_limits = limits;
  migration_limits.max_bytes *= 6U;
@@ -130,6 +181,10 @@ TrainRequest read_training_configuration(torch::serialize::InputArchive& archive
  if (!request) throw std::runtime_error("invalid checkpoint training configuration values");
  validate_train_request(*request);
  return *request;
+}
+TrainRequest read_training_configuration(torch::serialize::InputArchive& archive) {
+ bool legacy{};
+ return read_configuration(archive,legacy);
 }
 void write_training_continuation(torch::serialize::OutputArchive& archive, const TrainRequest& request, const TrainingContinuationValues& values) {
  validate_train_request(request);
@@ -146,19 +201,50 @@ std::optional<TrainingContinuation> read_training_continuation(torch::serialize:
   return std::nullopt;
  }
  TrainingContinuation result;
- result.configuration = read_training_configuration(archive);
- visit_continuation_values(result.values, [&]<class T>(const char* key, T& value) { value = read_scalar<T>(archive, key); });
+ bool legacy{};
+ result.configuration = read_configuration(archive,legacy);
+ visit_continuation_values(result.values, [&]<class T>(const char* key, T& value) {
+  if constexpr (std::same_as<T,NormalizationContinuation> || std::same_as<T,TrainingBatchGrant>) {
+   if (legacy) {
+    c10::IValue unexpected;
+    if (archive.try_read(key,unexpected)) throw std::runtime_error("mixed checkpoint physical schemas");
+    return;
+   }
+  }
+  value=read_scalar<T>(archive,key);
+ });
  require_resume_training_supervision_config(archive, result.configuration.training_supervision);
  c10::IValue ema_value;
  const bool has_ema = archive.try_read("ema_state", ema_value);
  torch::serialize::InputArchive ema;
  if (has_ema && !archive.try_read("ema_state", ema)) throw std::runtime_error("checkpoint EMA continuation is not an archive");
- validate_values(result.values, result.configuration, has_ema);
+ validate_values(result.values, result.configuration, has_ema,legacy);
  return result;
+}
+void require_training_capacity(const TrainingBatchGrant& grant,int rank,int workers,std::string_view test_identity) {
+ // The requested lanes and prefetch settings are pinned by continuation
+ // admission. The resolved worker budget also bounds actual lane and matching
+ // capacity, even for a lone worker with automatically selected CPU affinity.
+ if (rank<0 || static_cast<std::size_t>(rank)>=grant.rank_workers.size() || workers<=0 || workers>grant.rank_workers[rank])
+  throw std::runtime_error("training memory grant does not cover the active worker capacity");
+ if (!test_identity.empty() && grant.test_identity!=test_identity)
+  throw std::runtime_error("training memory grant does not cover the active final test");
 }
 void require_active_training_continuation(const TrainingContinuation& saved, const TrainRequest& active) {
  if (active.epochs < saved.configuration.epochs) throw std::runtime_error("Resume cannot shorten the epoch horizon");
  const auto& prior = saved.configuration;
+ if (!saved.values.batch_grant.card_peak_bytes.empty() &&
+     ((!active.test_compiled_path.empty() && saved.values.batch_grant.test_identity.empty()) || prior.prefetch_factor!=active.prefetch_factor ||
+      prior.eval_max_dets!=active.eval_max_dets || prior.source_transfer!=active.source_transfer || prior.comparison()!=active.comparison() ||
+      (!prior.validation_profile && active.validation_profile)))
+  throw std::runtime_error("Resume capacity differs from the profiled training memory grant");
+ if (requires_training_grant(prior)!=requires_training_grant(active) || prior.normalization!=active.normalization || prior.automatic_batches!=active.automatic_batches ||
+     ((requires_training_grant(prior) || !saved.values.normalization.members.empty()) &&
+      (prior.rank_caps!=active.rank_caps || training_rank_batches(prior)!=training_rank_batches(active) || prior.worker_devices!=active.worker_devices ||
+       prior.val_batch_size!=active.val_batch_size || prior.validation_lanes!=active.validation_lanes || prior.compilation_mode!=active.compilation_mode ||
+       prior.worker_plan!=active.worker_plan || prior.desktop_reserve_mib!=active.desktop_reserve_mib ||
+       prior.execution_lanes!=active.execution_lanes || prior.transport!=active.transport)))
+  throw std::runtime_error("Resume batch grant or normalization policy differs from saved configuration");
  if (prior.recipe != active.recipe || prior.lane_configuration != active.lane_configuration || prior.data_policy != active.data_policy || prior.batch_size != active.batch_size ||
      prior.grad_accum_steps != active.grad_accum_steps || prior.lanes != active.lanes || prior.seed != active.seed || prior.unfreeze_encoder_last_epochs != active.unfreeze_encoder_last_epochs ||
      prior.disable_augmentation_last_epochs != active.disable_augmentation_last_epochs || prior.freeze_encoder != active.freeze_encoder || prior.gpu_augmentation != active.gpu_augmentation)

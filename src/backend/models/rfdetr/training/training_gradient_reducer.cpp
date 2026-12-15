@@ -1,4 +1,7 @@
 #include "detail/training_gradient_reducer.h"
+#include "detail/training_card_exchange.h"
+#include "train.h"
+#include <chrono>
 #include "detail/training_distributed.h"
 #include <torch/csrc/distributed/c10d/reducer.hpp>
 #include <ATen/cuda/CUDAEvent.h>
@@ -140,8 +143,14 @@ struct TrainingGradientReducer::Impl final {
    auto& bucket = buckets[next_bucket];
    bucket.ready.block(launch);
    bucket.values.record_stream(launch);
-   if (work) bucket.work_slot = work->all_reduce(distributed, bucket.values);
+   if (work) bucket.work_slot = work->all_reduce(distributed,bucket.values,observation?&timings[next_bucket]:nullptr);
    ++next_bucket;
+  }
+ }
+ void mark_ready() noexcept {
+  if (observation) {
+   try { gradients_ready.record(accumulation); ready_recorded=true; }
+   catch (...) { ready_recorded=false; }
   }
  }
  void close(Slot& slot, std::size_t ordinal) {
@@ -166,7 +175,10 @@ struct TrainingGradientReducer::Impl final {
   destinations.clear();
   slot.closed[ordinal] = true;
   ++bucket.closed;
-  if (bucket.closed == expected) bucket.ready.record(accumulation);
+  if (bucket.closed == expected) {
+   mark_ready();
+   bucket.ready.record(accumulation);
+  }
   launch_ready();
  }
  void hook(std::size_t s, std::size_t i, const torch::Tensor& gradient) {
@@ -195,6 +207,10 @@ struct TrainingGradientReducer::Impl final {
  std::vector<Bucket> buckets;
  std::vector<Slot> slots;
  at::cuda::CUDAEvent optimizer_done, completed;
+ at::cuda::CUDAEvent gradients_ready{cudaEventDefault};
+ std::vector<detail::TrainingPublicationTiming> timings;
+ TrainingRunObservation* observation{};
+ bool ready_recorded{};
  std::vector<torch::Tensor> sources, destinations, finite_gradients;
  torch::Tensor usage, host_usage;
  std::unique_ptr<TrainingCollectiveWork> work;
@@ -245,12 +261,18 @@ void TrainingGradientReducer::retire() noexcept {
 void TrainingGradientReducer::rebuild(const std::vector<std::string>& names, const std::vector<torch::Tensor>& master, const std::vector<std::vector<torch::Tensor>>& leaves) {
  impl_->rebuild(names, master, leaves);
 }
-void TrainingGradientReducer::begin_attempt(std::size_t count) {
+void TrainingGradientReducer::begin_attempt(std::size_t count,TrainingRunObservation* observation) {
  auto& p = *impl_;
  std::lock_guard lock(p.mutex);
  p.check();
  if (p.active || !count) throw std::logic_error("invalid gradient attempt admission");
  torch::NoGradGuard no_grad;
+ p.observation=p.work?observation:nullptr;
+ p.ready_recorded=false;
+ if (p.observation) {
+  try { p.timings.resize(p.buckets.size()); }
+  catch (...) { ++p.observation->missing_publications; p.observation=nullptr; }
+ }
  p.direct = !p.distributed.enabled && count == 1 && p.slots.size() == 1 && p.direct_layout;
  // The optimizer's preceding reads/writes must finish before bucket reuse.
  p.optimizer_done.record(tc::getCurrentCUDAStream(tc::checked_device_index(p.device)));
@@ -336,7 +358,10 @@ void TrainingGradientReducer::contribute_empty() {
  ++p.finished;
  tc::TorchCudaStreamGuard guard(p.accumulation);
  for (auto& bucket : p.buckets)
-  if (++bucket.closed == p.expected) bucket.ready.record(p.accumulation);
+  if (++bucket.closed == p.expected) {
+   p.mark_ready();
+   bucket.ready.record(p.accumulation);
+  }
  p.launch_ready();
 }
 void TrainingGradientReducer::enable_gradient_launch_after_counts() {
@@ -385,6 +410,24 @@ void TrainingGradientReducer::finalize_attempt() {
  p.check();
  if (!p.active || !p.handed_off) throw std::logic_error("gradient usage projection before device handoff");
  if (p.work && !p.work->release_completed()) throw std::logic_error("gradient usage projection before metric completion");
+ if (p.observation) {
+  // Ordinary stream and metric fences have already released the transport.
+  // This CPU wait retires only our disjoint observation events. No production
+  // stream consumes an observation or relies on it for transport custody.
+  const auto started=std::chrono::steady_clock::now();
+  for (auto& timing:p.timings) {
+   if (!timing.recorded || !p.ready_recorded) { ++p.observation->missing_publications; continue; }
+   try {
+    timing.end.synchronize();
+    const auto published=timing.begin.elapsed_time(timing.end);
+    p.observation->publication_ms+=published;
+    p.observation->overlap_ms+=std::clamp(timing.begin.elapsed_time(p.gradients_ready),0.F,published);
+    ++p.observation->publication_samples;
+   } catch (...) { ++p.observation->missing_publications; }
+   timing.recorded=false;
+  }
+  p.observation->observation_wait_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+ }
  const auto* used = p.host_usage.const_data_ptr<std::int32_t>();
  for (std::size_t i = 0; i < p.parameters.size(); ++i)
   if (used[i]) p.parameters[i].master.mutable_grad() = p.parameters[i].gradient;

@@ -5,6 +5,7 @@
 #include <optional>
 #include <vector>
 #include <string>
+#include <string_view>
 #include <span>
 #include "src/backend/models/rfdetr/contract/train_recipe.h"
 namespace mmltk::backend::models::rfdetr {
@@ -50,6 +51,15 @@ struct ExecutionFacts final {
  ExecutionLimitation limitation = ExecutionLimitation::None;
  bool operator==(const ExecutionFacts&) const = default;
 };
+enum class TrainingNormalization : std::uint8_t { Global, AlternateCardGlobal };
+MMLTK_REFLECT_ENUM(TrainingNormalization)
+[[nodiscard]] constexpr std::string_view cli_enum_spelling(TrainingNormalization mode) noexcept {
+ switch (mode) {
+  case TrainingNormalization::Global: return "global";
+  case TrainingNormalization::AlternateCardGlobal: return "alternate-card-global";
+ }
+ return {};
+}
 enum class TrainingTransport : std::uint8_t { CudaStore, VulkanTransfer, NativeMultiRank, Ordinary };
 MMLTK_REFLECT_ENUM(TrainingTransport)
 inline constexpr int kPublicationCards=2;
@@ -74,6 +84,19 @@ struct TrainingWorker final {
  bool operator==(const TrainingWorker&) const = default;
 };
 MMLTK_REFLECT_FIELDS(TrainingWorker)
+struct TrainingBatchGrant {
+ MMLTK_MAX_ITEMS(kMaximumTrainingDevices) std::vector<std::uint64_t> card_peak_bytes;
+ MMLTK_MAX_ITEMS(kMaximumTrainingDevices) std::vector<std::uint64_t> card_baseline_bytes;
+ // Runtime worker limits bound training, validation and test lanes and
+ // matching slots. A final test adds an owner beside warmed validation.
+ MMLTK_MAX_ITEMS(kMaximumTrainingDevices) std::vector<int> rank_workers;
+ MMLTK_MAX_BYTES(64) std::string test_identity;
+ bool operator==(const TrainingBatchGrant&) const=default;
+};
+MMLTK_REFLECT_FIELDS(TrainingBatchGrant)
+[[nodiscard]] constexpr bool training_local_exchange(TrainingTransport transport,bool paired) noexcept {
+ return paired && transport!=TrainingTransport::NativeMultiRank;
+}
 struct TrainRequest;
 [[nodiscard]] std::span<const int> training_devices(const TrainRequest&) noexcept;
 // Card indices follow the selected order, independently of CUDA ordinals.
@@ -94,7 +117,7 @@ public:
  [[nodiscard]] bool paired() const noexcept { return per_card_ > 1; }
  [[nodiscard]] int worker_budget(int total) const noexcept { return total / world_ + (rank_ < total % world_); }
  [[nodiscard]] TrainingTransport transport() const noexcept { return transport_; }
- [[nodiscard]] bool local_exchange() const noexcept { return paired() && transport_ != TrainingTransport::NativeMultiRank; }
+ [[nodiscard]] bool local_exchange() const noexcept { return training_local_exchange(transport_,paired()); }
  [[nodiscard]] std::optional<Communicator> communicator() const noexcept;
 
 private:
@@ -110,11 +133,16 @@ struct TrainingBatchDistribution final {
  bool operator==(const TrainingBatchDistribution&) const = default;
 };
 MMLTK_REFLECT_FIELDS(TrainingBatchDistribution)
+// Physical scheduling never changes the logical lane or accumulation count.
+[[nodiscard]] bool requires_training_grant(const TrainRequest&);
+[[nodiscard]] int training_execution_lanes(const TrainRequest&);
+[[nodiscard]] std::vector<int> training_rank_batches(const TrainRequest&);
 [[nodiscard]] TrainingBatchDistribution derive_training_batch_distribution(const TrainRequest&);
 struct TrainingRankSlice final {
  std::uint64_t begin = 0;
  std::uint64_t count = 0;
 };
+[[nodiscard]] TrainingRankSlice training_rank_slice(const TrainRequest&);
 [[nodiscard]] TrainingRankSlice training_rank_slice(std::uint64_t batch, std::uint32_t rank, std::uint32_t world);
 [[nodiscard]] std::uint64_t checked_training_product(std::uint64_t, std::uint64_t);
 [[nodiscard]] std::uint64_t training_stochastic_key(std::uint64_t seed, std::uint64_t model, std::uint64_t epoch, std::uint64_t occurrence, std::uint64_t purpose = 0) noexcept;

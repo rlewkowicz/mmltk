@@ -94,15 +94,26 @@ TEST_CASE("training child and Resume retain the complete repeated worker plan","
  value.workers=6;
  value.worker_plan={{0,4,3,2,0,0,"GPU-A","1"},{1,4,3,2,0,1,"GPU-A","2"},{2,4,1,1,1,0,"GPU-B","3"},{3,4,1,1,1,1,"GPU-B","4"}};
  value.transport=r::TrainingTransport::VulkanTransfer;
+ value.rank_batches={3,3,1,1};
+ value.rank_caps={4,4,2,2};
+ value.normalization=r::TrainingNormalization::AlternateCardGlobal;
+ value.execution_lanes=1;
+ value.desktop_reserve_mib=768;
+ value.automatic_batches=true;
  CHECK(child_request(value)==value);
  auto prior=nlohmann::json::parse(r::encode_train_request_json(value));
  prior.erase("worker_devices");
  prior.erase("worker_plan");
  prior.erase("transport");
+ for (const auto* key:{"rank_batches","rank_caps","normalization","execution_lanes","desktop_reserve_mib","automatic_batches"}) prior.erase(key);
  const auto migrated=r::decode_train_request_json(prior.dump());
  CHECK(migrated.worker_plan.empty());
  CHECK(migrated.worker_devices.empty());
  CHECK(migrated.transport==r::TrainingTransport::Ordinary);
+ CHECK(migrated.rank_batches.empty());
+ CHECK(migrated.rank_caps.empty());
+ CHECK_FALSE(migrated.automatic_batches);
+ CHECK(migrated.normalization==r::TrainingNormalization::Global);
  CHECK(migrated.device_ids==value.device_ids);
 }
 TEST_CASE("every optimizer recipe retains complete JSON command and checkpoint configuration values", "[gui][train_command]") {

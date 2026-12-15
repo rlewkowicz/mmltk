@@ -8,6 +8,7 @@
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/test_support/filesystem_test_utils.hpp"
 #include "mmltk/frameworks/reflection/member_relation.h"
+#include "src/frameworks/reflection/reflected_field_policy.h"
 #include <catch2/catch_test_macros.hpp>
 #include <atomic>
 #include <array>
@@ -27,6 +28,8 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <initializer_list>
+#include <vector>
 using namespace mmltk::controller::test_support;
 namespace mmltk::controller {
 namespace {
@@ -41,6 +44,53 @@ void queue_failed_dark_mode_update(SettingsSystem& settings, const std::filesyst
  });
  CHECK_THROWS_AS(settings.Update(std::move(request)), contracts::FailedError);
  CHECK_FALSE(settings.snapshot().settings_state.ui.dark_mode);
+}
+TEST_CASE("Unequal worker placement and normalization persist as one validated training edit", "[controller][settings][training]") {
+ using Value=mmltk::frameworks::serialization::wire::FlatValue;
+ namespace r=mmltk::backend::models::rfdetr;
+ const mmltk::testsupport::ScopedTempDir root("training-worker-settings");
+ const auto location=install_settings(root.path());
+ SettingsSystem settings;
+ REQUIRE(settings.Load(location).applied());
+ const auto integers=[](std::initializer_list<int> values) {
+  std::vector<Value> items;
+  for (const auto n:values) items.emplace_back(std::int64_t{n});
+  auto result=Value::array(items,{.max_bytes=64U,.max_items=values.size(),.max_depth=1U});
+  REQUIRE(result);
+  return *result;
+ };
+ contracts::SettingsUpdateRequest edit;
+ const auto add=[&](const char* field,Value value) {
+  edit.updates.push_back({std::string("workflows.train.request.")+field,std::move(value)});
+ };
+ add("batch_size",Value{std::uint64_t{30}});
+ add("device_ids",integers({0,1}));
+ add("worker_devices",integers({0,0,1,1}));
+ add("transport",Value{static_cast<std::uint64_t>(r::TrainingTransport::CudaStore)});
+ add("rank_batches",integers({10,10,5,5}));
+ add("rank_caps",integers({12,12,7,7}));
+ add("automatic_batches",Value{true});
+ add("normalization",Value{static_cast<std::uint64_t>(r::TrainingNormalization::AlternateCardGlobal)});
+ add("desktop_reserve_mib",Value{std::int64_t{1024}});
+ add("execution_lanes",Value{std::int64_t{1}});
+ const auto saved=settings.Update(edit).settings_state.workflows.train.request;
+ REQUIRE(saved.rank_batches==std::vector<int>{10,10,5,5});
+ REQUIRE(saved.rank_caps==std::vector<int>{12,12,7,7});
+ REQUIRE(saved.normalization==r::TrainingNormalization::AlternateCardGlobal);
+ edit.updates.clear();
+ add("rank_caps",integers({9,12,7,7}));
+ CHECK_THROWS_AS(settings.Update(edit),contracts::InvalidIntentError);
+ SettingsSystem restored;
+ REQUIRE(restored.Load(location).applied());
+ CHECK(restored.snapshot().settings_state.workflows.train.request==saved);
+ auto old=contracts::snapshot_gui_settings(restored.snapshot().settings_state);
+ auto& training=old.at("workflows").at("train").at("training");
+ mmltk::frameworks::reflection::visit_materialized_members<r::TrainingBatchPolicy>([&]<class Field>(const auto&) {
+  REQUIRE(training.erase(std::string(mmltk::frameworks::reflection::materialized_member_name<Field::pointer>()))==1);
+ });
+ auto migrated=contracts::default_gui_settings_state();
+ contracts::apply_gui_settings(old,migrated);
+ CHECK(static_cast<const r::TrainingBatchPolicy&>(migrated.workflows.train.request)==r::TrainingBatchPolicy{});
 }
 TEST_CASE("loading Train models applies catalog hyperparameters while later edits and Resume retain their settings", "[controller][settings][model_defaults]") {
  namespace r = mmltk::backend::models::rfdetr;
@@ -532,7 +582,9 @@ TEST_CASE("Admitted training rejects queued execution changes but preserves inde
  using Value = mmltk::frameworks::serialization::wire::FlatValue;
  for (const auto& update : std::array{
        contracts::SettingsValueUpdate{"workflows.train.compiled_dataset_dir", *Value::text("/next/dataset", mmltk::frameworks::reflection::kMaximumPathBytes)},
-       contracts::SettingsValueUpdate{"workflows.train.model_source", Value{std::int64_t{0}}}, contracts::SettingsValueUpdate{"workflows.train.request.from_scratch", Value{true}}
+       contracts::SettingsValueUpdate{"workflows.train.model_source", Value{std::int64_t{0}}}, contracts::SettingsValueUpdate{"workflows.train.request.from_scratch", Value{true}},
+       contracts::SettingsValueUpdate{"workflows.train.request.automatic_batches", Value{true}},
+       contracts::SettingsValueUpdate{"workflows.train.request.execution_lanes",Value{std::int64_t{1}}}
       }) {
   contracts::SettingsUpdateRequest locked;
   locked.updates.push_back(update);

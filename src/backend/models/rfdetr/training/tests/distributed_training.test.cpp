@@ -12,6 +12,7 @@
 #include <functional>
 #include <future>
 #include <span>
+#include <set>
 #include <string>
 #include <utility>
 #include <sys/wait.h>
@@ -37,26 +38,24 @@ std::array<int, 2> selected_devices(int count) {
  REQUIRE(devices[0] != devices[1]);
  return devices;
 }
-void visit_distributed_results(Workers& children, std::span<const int> devices, std::function_ref<void(std::size_t, WorkerResult&)> visit) {
- CHECK(children.size() == devices.size());
- for (std::size_t rank = 0; rank < children.size(); ++rank) {
-  const bool requested = rank < devices.size();
-  const int cuda_device = requested ? devices[rank] : -1;
-  CAPTURE(rank, cuda_device);
-  WorkerResult result;
-  try {
-   result = children[rank].get();
-  } catch (const std::exception& error) {
-   FAIL_CHECK(error.what());
-   continue;
-  } catch (...) {
-   FAIL_CHECK("unknown distributed worker exception");
-   continue;
+void require_successful_workers(Workers& workers,std::span<const int> devices) {
+ std::set<int> pids;
+ visit_distributed_results(workers,devices,[&](std::size_t rank,const WorkerResult& result) {
+  CAPTURE(rank,result.assigned_device,result.pid,result.retired);
+  const int exit_code=WIFEXITED(result.status)?WEXITSTATUS(result.status):-1;
+  if (!result.setup_failure && result.pid>0 && result.pid!=::getpid() && exit_code==0 && result.cause.empty() && result.retired) {
+   CHECK(pids.insert(result.pid).second);
+   return;
   }
-  CAPTURE(result.pid, result.retired);
-  CHECK(result.pid > 0);
-  if (requested) visit(rank, result);
- }
+  const int signal_number=WIFSIGNALED(result.status)?WTERMSIG(result.status):0;
+  CAPTURE(result.status,exit_code,signal_number,result.cause);
+  INFO(result.output);
+  if (result.setup_failure)
+   FAIL_CHECK("worker setup failed at " << process::child_setup_stage_label(result.setup_failure->stage) << ", errno " << result.setup_failure->error_number);
+  else FAIL_CHECK("training worker failed to complete and retire successfully");
+ });
+ REQUIRE(workers.size()==devices.size());
+ REQUIRE(pids.size()==devices.size());
 }
 }  // namespace mmltk::backend::models::rfdetr::testsupport
 using namespace mmltk::backend::models::rfdetr::testsupport;

@@ -10,14 +10,14 @@
 #include <utility>
 #include <torch/utils.h>
 namespace mmltk::backend::models::rfdetr::testsupport {
-inline auto prepare_training_family(const std::filesystem::path& directory,const char* preset) {
+inline auto prepare_training_family(const std::filesystem::path& directory,const char* preset,int images=4,int background_images=0) {
  namespace r=mmltk::backend::models::rfdetr;
  namespace data=mmltk::backend::data;
    auto config = r::native_config_from_preset(*r::find_preset_catalog_entry(preset));
    config.resolution = config.patch_size * config.num_windows * 2;
    config.num_queries = config.num_select = 8;
    config.group_detr = 2;
-   data::testsupport::FixtureSpec spec{.root_dir = directory.string(), .width = config.resolution, .height = config.resolution, .num_images = 4, .background_images = 0};
+   data::testsupport::FixtureSpec spec{.root_dir = directory.string(), .width = config.resolution, .height = config.resolution, .num_images = images, .background_images = background_images};
    data::testsupport::create_compiled_fixture(spec, config.has_keypoints());
    auto source = data::CompiledDataset::open(data::testsupport::compiled_bin_path(spec));
    config.num_classes = static_cast<int>(source.class_catalog()->size()) + 1;

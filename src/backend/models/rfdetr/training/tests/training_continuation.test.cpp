@@ -1,3 +1,4 @@
+#include "src/frameworks/reflection/reflected_field_policy.h"
 #include "src/backend/data/compiled/compiled_migration.h"
 #include "src/backend/data/compiled/compiled_object_manifest.h"
 #include "src/backend/ml/torch/tests/catch_support.h"
@@ -87,6 +88,75 @@ torch::serialize::InputArchive weights_only_fixture() {
  mmltk::backend::ml::serialization::write_string(weights, "source_kind", "weights-only");
  return r::testsupport::checkpoint_input(weights);
 }
+TEST_CASE("Normalization continuation retains every card bank, absolute scope and grant","[rfdetr][training][normalization]") {
+ auto request=saved_request();
+ request.device_ids={2,0};
+ request.worker_devices={2,2,0,0};
+ request.transport=r::TrainingTransport::CudaStore;
+ request.normalization=r::TrainingNormalization::AlternateCardGlobal;
+ request.automatic_batches=true;
+ request.rank_batches={1,0,0,0};
+ auto values=r::testsupport::continuation_values(request,{.training_attempt_id="attempt"});
+ values.batch_grant.card_peak_bytes={4000000000,5000000000};
+ values.batch_grant.card_baseline_bytes={2000000000,2500000000};
+ values.batch_grant.rank_workers={6,5,4,3};
+ auto& banks=values.normalization;
+ banks.members=request.worker_devices;
+ banks.card_scope=true;
+ banks.layers={{"branch.bn",2}};
+ banks.batches={9,19,27};
+ banks.moments={1.,2.,3.,4.,5.,6.,7.,8.,9.,10.,11.,12.};
+ auto archive=continuation_fixture(request,values);
+ const auto decoded=r::detail::read_training_continuation(archive);
+ REQUIRE(decoded);
+ CHECK(decoded->values.normalization==banks);
+ CHECK(decoded->values.batch_grant==values.batch_grant);
+ CHECK(decoded->configuration.rank_batches==request.rank_batches);
+ auto grant=values.batch_grant;
+ auto active=request;
+ active.output_dir="another-run";
+ ++active.epochs;
+ CHECK_NOTHROW(r::detail::require_active_training_continuation(*decoded,active));
+ CHECK_NOTHROW(r::detail::require_training_capacity(grant,1,5,{}));
+ CHECK_NOTHROW(r::detail::require_training_capacity(grant,1,4,{}));
+ CHECK_THROWS(r::detail::require_training_capacity(grant,1,6,{}));
+ active.test_compiled_path=active.val_compiled_path;
+ CHECK_THROWS(r::detail::require_active_training_continuation(*decoded,active));
+ CHECK_THROWS(continuation_fixture(active,values));
+ const auto identity=std::string(64,'a');
+ values.batch_grant.test_identity=identity;
+ auto covered=continuation_fixture(active,values);
+ const auto admitted=r::detail::read_training_continuation(covered);
+ REQUIRE(admitted);
+ active.test_compiled_path="relocated/val.bin";
+ CHECK_NOTHROW(r::detail::require_active_training_continuation(*admitted,active));
+ CHECK_NOTHROW(r::detail::require_training_capacity(admitted->values.batch_grant,0,6,identity));
+ CHECK_THROWS(r::detail::require_training_capacity(admitted->values.batch_grant,0,6,std::string(64,'b')));
+ ++active.prefetch_factor;
+ CHECK_THROWS(r::detail::require_active_training_continuation(*admitted,active));
+ values.batch_grant.test_identity="invalid";
+ CHECK_THROWS(continuation_fixture(request,values));
+ values.batch_grant=grant;
+ values.batch_grant.rank_workers.pop_back();
+ CHECK_THROWS(continuation_fixture(request,values));
+ values.batch_grant={};
+ CHECK_THROWS(continuation_fixture(request,values));
+ values.batch_grant=grant;
+ values.batch_grant.card_baseline_bytes[0]=grant.card_peak_bytes[0];
+ CHECK_THROWS(continuation_fixture(request,values));
+ values.batch_grant=grant;
+ banks.card_scope=false;
+ CHECK_THROWS(continuation_fixture(request,values));
+ banks.card_scope=true;
+ banks.moments.back()=-1.;
+ CHECK_THROWS(continuation_fixture(request,values));
+ banks.moments.back()=1.;
+ banks.members[0]=0;
+ CHECK_THROWS(continuation_fixture(request,values));
+ banks.members=request.worker_devices;
+ banks.version++;
+ CHECK_THROWS(continuation_fixture(request,values));
+}
 void test_current_continuation_required_fields() {
  auto source = continuation_fixture(saved_request());
  const auto loaded = r::detail::read_training_continuation(source);
@@ -135,6 +205,39 @@ auto corrupted_continuation(const std::string& key, Value value) {
  r::testsupport::copy_checkpoint_archive(source, output, key);
  output.write(key, std::move(value));
  return r::testsupport::checkpoint_input(output);
+}
+TEST_CASE("Physical checkpoint fields migrate together and legacy sessions retain the ordinary route","[training][continuation][dma_balance]") {
+ auto request=saved_request();
+ auto document=nlohmann::json::parse(r::encode_train_request_json(request));
+ auto original=continuation_fixture(request);
+ torch::serialize::OutputArchive excluded;
+ r::testsupport::copy_checkpoint_archive(original,excluded,"normalization");
+ auto without_norm=r::testsupport::checkpoint_input(excluded);
+ torch::serialize::OutputArchive no_grant;
+ r::testsupport::copy_checkpoint_archive(without_norm,no_grant,"batch_grant");
+ auto without_banks=r::testsupport::checkpoint_input(no_grant);
+ const auto read=[&](torch::serialize::InputArchive& from) {
+  torch::serialize::OutputArchive copy;
+  r::testsupport::copy_checkpoint_archive(from,copy,"training_configuration_cbor");
+  copy.write("training_configuration_cbor",saved_request_bytes(document));
+  auto input=r::testsupport::checkpoint_input(copy);
+  return r::detail::read_training_continuation(input);
+ };
+ document.erase("normalization");
+ CHECK_THROWS(read(without_banks));
+ mmltk::frameworks::reflection::visit_materialized_members<r::TrainingBatchPolicy>([&]<class Field>(const auto& field) {
+  document.erase(std::string(field.member_name));
+ });
+ CHECK_THROWS(read(original));
+ const auto legacy=read(without_banks);
+ REQUIRE(legacy);
+ CHECK(legacy->configuration==request);
+ CHECK_NOTHROW(r::detail::require_active_training_continuation(*legacy,request));
+ request.test_compiled_path=request.val_compiled_path;
+ CHECK_NOTHROW(r::detail::require_active_training_continuation(*legacy,request));
+ request.test_compiled_path.clear();
+ request.rank_batches={static_cast<int>(request.batch_size)};
+ CHECK_THROWS(r::detail::require_active_training_continuation(*legacy,request));
 }
 void test_current_continuation_scalar_boundaries() {
  const auto invalid = std::to_array<std::pair<std::string, c10::IValue>>(

@@ -411,7 +411,7 @@ void TrainingLanes::discard_prepared() {
 std::future<TrainLaneResult> TrainingLanes::enqueue(DatasetBatchLease checkout, const mmltk::backend::ml::cuda::CudaEventPool::Lease* params_ready, std::size_t admitted_microbatches,
  double gradient_scale, size_t parameter_version, const DetectionConfig& detection_config, int device_id, std::uint64_t seed, int epoch, int rank, std::uint64_t augmentation_sequence,
  bool amp_enabled, at::ScalarType autocast_dtype, TrainingSupervisionRoute route, std::shared_ptr<TrainingTargetCounts> normalizer, TrainingGradientReducer& reducer, std::size_t lane_index,
- std::span<const TrainingDonorDescriptor> donors) {
+ std::span<const TrainingDonorDescriptor> donors, bool synchronized_normalization) {
  auto& lane = impl_->lanes.at(lane_index);
  auto& loader = *impl_->loader;
  const auto& admitted_batch = checkout.batch(loader);
@@ -421,7 +421,7 @@ std::future<TrainLaneResult> TrainingLanes::enqueue(DatasetBatchLease checkout, 
  auto& lane_pool = *impl_->pool;
  auto submitted = lane_pool.enqueue([this, failure = impl_->failure, runtime = impl_->runtime, &loader, &lane, submitted_checkout = std::move(checkout), params_ready, admitted_microbatches,
                                      gradient_scale, parameter_version, &detection_config, device_id, seed, epoch, rank, augmentation_sequence, amp_enabled, autocast_dtype, route,
-                                     normalizer = std::move(normalizer), &reducer, lane_index, reservation = std::move(reservation)]() mutable {
+                                     normalizer = std::move(normalizer), &reducer, lane_index, synchronized_normalization, reservation = std::move(reservation)]() mutable {
   // The packaged callable can outlive its invocation. Keep the checkout on
   // the worker stack through first-error publication and release it on return.
   auto lease = std::move(submitted_checkout);
@@ -468,6 +468,10 @@ std::future<TrainLaneResult> TrainingLanes::enqueue(DatasetBatchLease checkout, 
     SupervisionTimingLease step_timing(lane_owner, route_is_active(route), SupervisionTimingLease::Kind::Step);
     const TrainingStep step(admitted_microbatches, gradient_scale, amp_enabled, autocast_dtype);
     step.forward([&] {
+     // A synchronized layer must follow its global target count. On the
+     // ordinary path the count still overlaps the entire forward pass.
+     std::optional<DeviceLossNormalizer> global_count;
+     if (synchronized_normalization) global_count.emplace(normalizer->consume(lane_index,lane.stream.stream()));
      ModelOutputs outputs;
      if (route_uses_denoising(route)) {
       mmltk::common::logging::ScopedProfile profile_rfdetr_train_parallel_targets_handoff{"rfdetr.train.parallel.targets_handoff"};
@@ -484,9 +488,9 @@ std::future<TrainLaneResult> TrainingLanes::enqueue(DatasetBatchLease checkout, 
       mmltk::common::logging::ScopedProfile profile_rfdetr_train_parallel_targets_handoff{"rfdetr.train.parallel.targets_handoff"};
       target_consumer.handoff();
      }
-     auto global_count = normalizer->consume(lane_index, lane.stream.stream());
+     if (!global_count) global_count.emplace(normalizer->consume(lane_index,lane.stream.stream()));
      SupervisionTimingLease criterion_timing(lane_owner, route_is_active(route), SupervisionTimingLease::Kind::Criterion);
-     loss_result = compute_routed_training_loss(*lane.model, route, outputs, prepared, global_count, detection_config);
+     loss_result = compute_routed_training_loss(*lane.model, route, outputs, prepared, *global_count, detection_config);
      criterion_timing.finish();
     });
     {

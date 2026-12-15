@@ -279,9 +279,10 @@ public:
  [[nodiscard]] EvaluationCudaTimingLease acquire_timing();
  [[nodiscard]] PredictionBufferLease acquire_next_prediction_slot();
  void submit(mmltk::common::concurrency::WorkerPool& lane_pool, EvaluationLaneWork work, EvaluationCudaTimingLease timing);
- void drain_lane(mmltk::common::concurrency::WorkerPool& cpu_pool);
+ void drain_lane(mmltk::common::concurrency::WorkerPool& cpu_pool,std::vector<PredictionBufferLease>* capacity_slots=nullptr);
  [[nodiscard]] std::size_t drain_encoding();
- [[nodiscard]] EvalSummary evaluate(std::size_t max_dets_per_image, mmltk::common::concurrency::WorkerPool& cpu_pool);
+ [[nodiscard]] EvalSummary evaluate(std::size_t max_dets_per_image, mmltk::common::concurrency::WorkerPool& cpu_pool,
+  std::vector<EvaluationMetricDetail>* details=nullptr);
  void settle(EvalSummary summary);
 
 private:
@@ -298,7 +299,7 @@ public:
  TrainingValidationRuntime(const TrainRequest& options, RuntimeContext& runtime, std::unique_ptr<mmltk::backend::data::DatasetLoader> loader, size_t batch_size, EvaluationMetricSet metric_set,
   int64_t prediction_capacity, bool query_count_automatic);
  ~TrainingValidationRuntime();
- void begin_pass();
+ void begin_pass(bool capacity_only=false);
  void bind_model(const NativeRfDetrModel&, std::optional<std::uint64_t> version, EvaluatedWeights);
  [[nodiscard]] std::size_t admitted_images() const noexcept;
  [[nodiscard]] std::size_t lane_capacity() const noexcept;
@@ -323,6 +324,7 @@ public:
  torch::Tensor nested_mask() const;
  mmltk::common::concurrency::WorkerPool& lane_pool();
  TrainingEvaluationRunOwner& evaluation_run() noexcept;
+ std::vector<EvaluationMetricDetail>* held_out=nullptr;
  void sample_pixels(const mmltk::backend::data::Batch&, std::int64_t row);
  void sample_outputs(const PostprocessedBatch&, std::int64_t row);
  void draw_sample(const RenderSampleOptions&);
@@ -340,7 +342,7 @@ private:
  std::shared_ptr<Impl> impl_;
 };
 EvalPassResult evaluate_model(const TrainRequest& options, TrainingValidationRuntime& validation, NativeRfDetrModel& model, EvaluationPurpose purpose, EvaluatedWeights evaluated_weights,
- std::optional<int> current_epoch, std::optional<std::uint64_t> parameter_version = std::nullopt, const std::function<void(const PhaseTiming&, std::size_t)>& progress = {});
+ std::optional<int> current_epoch, std::optional<std::uint64_t> parameter_version = std::nullopt, const std::function<void(const PhaseTiming&, std::size_t)>& progress = {},bool capacity_only=false);
 mmltk::backend::data::DatasetLoader::Config make_loader_config(const std::string& compiled_path, size_t batch_size, bool shuffle, int prefetch_factor, int gather_workers,
  const std::string& cpu_affinity, int device_id, uint64_t seed, uint32_t batch_shard_rank = 0, uint32_t batch_shard_count = 1);
 }  // namespace mmltk::backend::models::rfdetr

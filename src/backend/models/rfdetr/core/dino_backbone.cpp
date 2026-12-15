@@ -1,5 +1,6 @@
 #include "detail/export_trace.h"
 #include "detail/backbone.h"
+#include "detail/synchronized_batch_norm.h"
 #include "detail/modules_technical.h"
 #include "detail/decoder_attention.h"
 #include "detail/linear.h"
@@ -35,7 +36,7 @@ public:
   if (use_layer_norm_) {
    ln = register_module("bn", LayerNorm2d(out_planes));
   } else {
-   bn = register_module("bn", torch::nn::BatchNorm2d(out_planes));
+   bn = register_module("bn", detail::SynchronizedBatchNorm(out_planes));
   }
  }
  torch::Tensor forward(const torch::Tensor& x) {
@@ -48,7 +49,7 @@ public:
 private:
  bool use_layer_norm_ = false;
  LayerNorm2d ln{nullptr};
- torch::nn::BatchNorm2d bn{nullptr};
+ detail::SynchronizedBatchNorm bn{nullptr};
 };
 TORCH_MODULE(ConvX);
 class BottleneckImpl : public torch::nn::Module {
@@ -71,8 +72,10 @@ public:
  C2fImpl(int64_t c1, int64_t c2, int64_t num_blocks, bool layer_norm = false)
      : c_(c2 / 2),
        cv1(register_module("cv1", ConvX(c1, 2 * c_, 1, 1, 1, layer_norm))),
-       cv2(register_module("cv2", ConvX((2 + num_blocks) * c_, c2, 1, 1, 1, layer_norm))),
+       cv2(layer_norm ? register_module("cv2", ConvX((2 + num_blocks) * c_, c2, 1, 1, 1, true)) : ConvX(nullptr)),
        m(register_module("m", torch::nn::ModuleList())) {
+  // A BN-bearing stage registers children in forward order for neutral ranks.
+  if (!layer_norm) cv2=register_module("cv2",ConvX((2+num_blocks)*c_,c2,1,1,1,false));
   for (int64_t index = 0; index < num_blocks; ++index) { m->push_back(Bottleneck(c_, c_, false, 1, layer_norm)); }
  }
  torch::Tensor forward(const torch::Tensor& x) {

@@ -18,6 +18,48 @@ pub enum EditSchedule {
     FlushNow,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+enum WorkerSplits {
+    Inferred(String),
+    Explicit { train: String, validation: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct WorkerSelection {
+    source: crate::generated::ModelSelectionSource,
+    splits: WorkerSplits,
+    paths: [String; 5],
+    devices: Vec<i32>,
+    workers: Vec<i32>,
+}
+impl WorkerSelection {
+    fn capture(settings: &GuiSettingsState) -> Self {
+        let train = &settings.workflows.train;
+        let request = &train.request;
+        Self {
+            source: train.modelsource,
+            splits: if train.usecompileddirectorydefaults {
+                WorkerSplits::Inferred(train.compileddatasetdir.clone())
+            } else {
+                WorkerSplits::Explicit {
+                    train: request.traincompiledpath.clone(),
+                    validation: request.valcompiledpath.clone(),
+                }
+            },
+            // The optional test remains independently selected in both modes.
+            paths: [
+                request.testcompiledpath.clone(),
+                request.presetname.clone(),
+                request.weightspath.clone(),
+                request.resumepath.clone(),
+                request.outputdir.clone(),
+            ],
+            devices: request.deviceids.clone(),
+            workers: request.workerdevices.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SettingsModel {
     pub open: bool,
@@ -28,6 +70,10 @@ pub struct SettingsModel {
     queued_model_count: Option<u32>,
     model_count_in_flight: bool,
     pub recipe_model: Option<u64>,
+    pub worker_counts: Option<String>,
+    pub worker_caps: Option<String>,
+    worker_selection: Option<WorkerSelection>,
+    worker_submitted: bool,
     pub execution_edit_locked: [bool; 3],
     pub(crate) debounce: TrailingDebounce,
     update_in_flight: bool,
@@ -46,6 +92,10 @@ impl Default for SettingsModel {
             queued_model_count: None,
             model_count_in_flight: false,
             recipe_model: None,
+            worker_counts: None,
+            worker_caps: None,
+            worker_selection: None,
+            worker_submitted: false,
             execution_edit_locked: [false; 3],
             debounce: TrailingDebounce::default(),
             update_in_flight: false,
@@ -60,6 +110,9 @@ impl SettingsModel {
         self.debounce.disarm();
         *self = Self {
             debounce: self.debounce,
+            worker_selection: self.worker_selection.take(),
+            worker_counts: self.worker_counts.take(),
+            worker_caps: self.worker_caps.take(),
             ..Self::default()
         };
     }
@@ -96,12 +149,80 @@ impl SettingsModel {
             })
     }
 
+    pub(crate) fn edit_worker_text(&mut self, counts: bool, value: String) -> Result<(), String> {
+        if self.execution_edit_locked[0] {
+            return Err("Worker settings are locked during training.".into());
+        }
+        let draft = self.draft.as_ref().ok_or("Settings unavailable")?;
+        self.worker_selection.get_or_insert_with(|| WorkerSelection::capture(draft));
+        self.worker_submitted = false;
+        if counts { self.worker_counts = Some(value); } else { self.worker_caps = Some(value); }
+        Ok(())
+    }
+
+    pub(crate) fn submitted_workers(&mut self) {
+        self.worker_submitted = self.worker_selection.is_some();
+    }
+
+    fn clear_worker_draft(&mut self) {
+        self.worker_selection = None;
+        self.worker_counts = None;
+        self.worker_caps = None;
+        self.worker_submitted = false;
+    }
+
+    fn reconcile_workers(&mut self, candidate: Option<&GuiSettingsState>, saved: bool) {
+        if (saved && self.worker_submitted)
+            || self.worker_selection.as_ref().is_some_and(|selection| {
+                candidate.is_some_and(|settings| *selection != WorkerSelection::capture(settings))
+            })
+        {
+            self.clear_worker_draft();
+        }
+    }
+
+    fn accept_edit(&mut self, candidate: GuiSettingsState) -> Result<(), String> {
+        self.require_worker_policy(&candidate)?;
+        // A direct local override can precede the native reply switching
+        // mode. Only a reply may refresh derived paths for the same directory.
+        let next = &candidate.workflows.train;
+        if next.usecompileddirectorydefaults && self.draft.as_ref().is_some_and(|before| {
+            let prior = &before.workflows.train.request;
+            prior.traincompiledpath != next.request.traincompiledpath
+                || prior.valcompiledpath != next.request.valcompiledpath
+        }) {
+            self.clear_worker_draft();
+        } else {
+            self.reconcile_workers(Some(&candidate), false);
+        }
+        self.draft = Some(candidate);
+        Ok(())
+    }
+
+    fn require_worker_policy(&self, candidate: &GuiSettingsState) -> Result<(), String> {
+        let next = &candidate.workflows.train.request;
+        let current = &self.draft.as_ref().ok_or("Settings unavailable")?.workflows.train.request;
+        if (next.deviceids != current.deviceids || next.workerdevices != current.workerdevices || next.batchsize != current.batchsize)
+            && (!next.rankbatches.is_empty() || !next.rankcaps.is_empty() || (self.worker_selection.is_some() && !self.worker_submitted)) {
+            return Err("Clear both worker fields and apply before changing the batch or GPU membership.".into());
+        }
+        if next.normalization == crate::generated::TrainingNormalization::AlternateCardGlobal
+            && !crate::generated::training_local_exchange(next.transport, !next.workerdevices.is_empty()) {
+            return Err("Turn off alternating BatchNorm before changing the workers or transport.".into());
+        }
+        if next.executionlanes < 0 || next.executionlanes > next.lanes {
+            return Err("Set execution lanes between zero and the logical lane count.".into());
+        }
+        Ok(())
+    }
+
     pub fn install(&mut self, snapshot: &SettingsUiState) {
         if !self.update_in_flight
             && (self.queued.is_empty()
                 && self.queued_lanes.is_none()
                 && self.queued_model_count.is_none())
         {
+            self.reconcile_workers(Some(&snapshot.settingsstate), false);
             self.draft = Some(snapshot.settingsstate.clone());
             self.reconcile_recipe_scope();
         }
@@ -156,7 +277,7 @@ impl SettingsModel {
         if self.queued.len() + additions > self.queue_capacity() {
             return Err("settings edit queue capacity exceeded".to_owned());
         }
-        self.draft = Some(candidate);
+        self.accept_edit(candidate)?;
         for update in updates {
             if let Some(queued) = self
                 .queued
@@ -257,7 +378,7 @@ impl SettingsModel {
                 queued.push(update);
             }
         }
-        self.draft = Some(candidate);
+        self.accept_edit(candidate)?;
         self.queued = queued;
         Ok(self.schedule(cadence))
     }
@@ -329,6 +450,9 @@ impl SettingsModel {
             .draft
             .as_mut()
             .ok_or("settings draft is not installed")?;
+        if draft.workflows.train.request.executionlanes > count as i32 {
+            return Err("Reduce the execution lane count before removing models.".into());
+        }
         // Membership, seeds, IDs and recipe copies arrive only in the native reply.
         draft.workflows.train.request.lanes = count as i32;
         self.queued
@@ -402,6 +526,7 @@ impl SettingsModel {
             && self.queued_lanes.is_none()
             && self.queued_model_count.is_none()
         {
+            self.reconcile_workers(Some(&authoritative.settingsstate), true);
             self.draft = Some(authoritative.settingsstate.clone());
         }
         self.reconcile_recipe_scope();
@@ -416,6 +541,8 @@ impl SettingsModel {
         self.queued_model_count = None;
         self.model_count_in_flight = false;
         self.debounce.disarm();
+        self.worker_submitted = false;
+        self.reconcile_workers(authoritative.map(|snapshot| &snapshot.settingsstate), false);
         self.draft = authoritative.map(|snapshot| snapshot.settingsstate.clone());
         self.reconcile_recipe_scope();
     }

@@ -321,6 +321,10 @@ struct TrainingCollectiveWork::Owner final {
   State(int device_id, std::size_t capacity) : device(device_id), stream(tc::getCurrentCUDAStream(tc::checked_device_index(device_id))), slots(capacity) {}
   int device;
   tc::TorchCudaStream stream;
+  // Keep telemetry off the Torch pool. A producer or the accumulation
+  // stream could otherwise borrow the same stream and inherit these waits.
+  cudaStream_t observation{};
+  ~State() { if (observation) (void)cudaStreamDestroy(observation); }
   std::vector<Slot> slots;
   std::size_t used = 0;
   std::vector<torch::Tensor> retained;
@@ -347,7 +351,7 @@ TrainingCollectiveWork& TrainingCollectiveWork::operator=(TrainingCollectiveWork
  }
  return *this;
 }
-std::size_t TrainingCollectiveWork::submit(const DistributedContext& group, const torch::Tensor& tensor, Operation operation) {
+std::size_t TrainingCollectiveWork::submit(const DistributedContext& group, const torch::Tensor& tensor, Operation operation,detail::TrainingPublicationTiming* timing,int moment_card) {
  auto& state = *owner_->state;
  if (state.failure != cudaSuccess) throw std::runtime_error("training collective owner cannot admit unsettled failure");
  if (state.used == state.slots.size()) throw std::logic_error("training collective capacity exhausted before settlement");
@@ -355,7 +359,8 @@ std::size_t TrainingCollectiveWork::submit(const DistributedContext& group, cons
  if (group.enabled && group.device_id != state.device) throw std::invalid_argument("training collective transport uses a different CUDA device");
  if (group.enabled && (!group.transport_ || (!group.transport_->backend && !group.transport_->local) || group.transport_->aborted || group.transport_->shutdown))
   throw std::runtime_error("training collective transport is unavailable");
- if (group.enabled && operation==Operation::Sum && (tensor.scalar_type()==at::kByte || tensor.scalar_type()==at::kChar || tensor.scalar_type()==at::kBool))
+ if (operation==Operation::CardSum && (!group.enabled || !group.transport_->local)) throw std::invalid_argument("BatchNorm card sum requires local transport");
+ if (group.enabled && operation!=Operation::Broadcast && (tensor.scalar_type()==at::kByte || tensor.scalar_type()==at::kChar || tensor.scalar_type()==at::kBool))
   throw std::invalid_argument("8-bit reductions are outside the qualified training profile");
  const auto stream = tc::getCurrentCUDAStream(tc::checked_device_index(state.device));
  if (state.used && stream != state.stream) throw std::logic_error("collective operation changed its launch stream before settlement");
@@ -378,8 +383,21 @@ std::size_t TrainingCollectiveWork::submit(const DistributedContext& group, cons
   CommunicationDeadlines::Scope submission(group.transport_->deadlines.get());
   if (group.transport_->local) {
    slot.publication.arm(group.transport_->deadlines.get());
-   group.transport_->local->Submit(slot.tensors,operation==Operation::Broadcast,group.transport_->backend.get(),slot.work,slot.input,slot.output,CommunicationDeadlines::Pending::complete,&slot.publication);
+   group.transport_->local->Submit(slot.tensors,operation==Operation::Broadcast,operation==Operation::CardSum,moment_card,group.transport_->backend.get(),slot.work,slot.input,slot.output,CommunicationDeadlines::Pending::complete,&slot.publication,timing);
    return index;
+  }
+  if (timing) {
+   // Serialize only observation events. The ordinary launch stream is free
+   // to submit later ready buckets before this publication completes.
+   timing->recorded=false;
+   try {
+    if (state.observation || cudaStreamCreateWithFlags(&state.observation,cudaStreamNonBlocking)==cudaSuccess) {
+     const auto observer=tc::getStreamFromExternal(state.observation,tc::checked_device_index(state.device));
+     slot.input.record(stream);
+     slot.input.block(observer);
+     timing->start(observer);
+    }
+   } catch (...) { timing->recorded=false; }
   }
   if (operation == Operation::Sum)
    slot.work = group.transport_->backend->allreduce(slot.tensors);
@@ -390,6 +408,14 @@ std::size_t TrainingCollectiveWork::submit(const DistributedContext& group, cons
    slot.work = group.transport_->backend->broadcast(slot.tensors, options);
   }
   if (!slot.work) throw std::runtime_error("training collective returned no Work handle");
+  if (timing && timing->recorded) {
+   try {
+    const auto observer=tc::getStreamFromExternal(state.observation,tc::checked_device_index(state.device));
+    tc::TorchCudaStreamGuard guard(observer);
+    if (slot.work->wait()) timing->finish(observer);
+    else timing->recorded=false;
+   } catch (...) { timing->recorded=false; }
+  }
  } catch (...) {
   state.failure = cudaErrorUnknown;
   distributed_abort(group);
@@ -397,7 +423,14 @@ std::size_t TrainingCollectiveWork::submit(const DistributedContext& group, cons
  }
  return index;
 }
-std::size_t TrainingCollectiveWork::all_reduce(const DistributedContext& group, const torch::Tensor& tensor) { return submit(group, tensor, Operation::Sum); }
+std::size_t TrainingCollectiveWork::all_reduce(const DistributedContext& group, const torch::Tensor& tensor,detail::TrainingPublicationTiming* timing) { return submit(group, tensor, Operation::Sum,timing); }
+std::size_t TrainingCollectiveWork::hierarchical_moments(const DistributedContext& group,const torch::Tensor& packet,int card) {
+ if (!group.enabled || !group.transport_ || !group.transport_->local || card<0 || card>=kPublicationCards ||
+     packet.dim()!=2 || packet.size(0)!=kWorkersPerCard+kPublicationCards || packet.scalar_type()!=at::kDouble)
+  throw std::invalid_argument("invalid hierarchical BatchNorm contribution");
+ return submit(group,packet,Operation::Sum,nullptr,card);
+}
+std::size_t TrainingCollectiveWork::card_sum(const DistributedContext& group,const torch::Tensor& tensor) { return submit(group,tensor,Operation::CardSum); }
 std::size_t TrainingCollectiveWork::broadcast(const DistributedContext& group, const torch::Tensor& tensor) { return submit(group, tensor, Operation::Broadcast); }
 void TrainingCollectiveWork::retain(std::span<const torch::Tensor> tensors) {
  auto& state = *owner_->state;

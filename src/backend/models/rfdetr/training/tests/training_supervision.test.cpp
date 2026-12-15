@@ -1999,6 +1999,7 @@ void test_all_supervision_routes_execute_fixture_backed_training(std::optional<b
    std::filesystem::create_directories(request.output_dir);
    request.device_ids = {1, 0};
    request.batch_size = 1;  // Rank one has a neutral contribution to every global draw.
+   request.rank_batches={1,0};
    if (route_index < 2) {
     request.lane_configuration.mode = route_index == 0 ? rfdetr::TrainLaneMode::Independent : rfdetr::TrainLaneMode::PeriodicAveraging;
     request.lane_configuration.merge_cadence = rfdetr::TrainMergeCadence::Rounds;
@@ -2011,30 +2012,14 @@ void test_all_supervision_routes_execute_fixture_backed_training(std::optional<b
    }
    const auto order = route_index % 2 ? std::array{1, 0} : std::array{0, 1};
    auto workers = rfdetr::testsupport::start_distributed_workers(request.output_dir / "rendezvous", request, rfdetr::testsupport::kSupervisionRun, order);
-   std::array<int, 2> pids{};
-   rfdetr::testsupport::visit_distributed_results(workers, request.device_ids, [&](std::size_t rank, const rfdetr::testsupport::WorkerResult& result) {
-    const int exit_code = WIFEXITED(result.status) ? WEXITSTATUS(result.status) : -1;
-    if (!result.setup_failure && result.pid > 0 && result.pid != ::getpid() && exit_code == 0 && result.cause.empty() && result.retired) {
-     pids[rank] = result.pid;
-     return;
-    }
-    const int signal_number = WIFSIGNALED(result.status) ? WTERMSIG(result.status) : 0;
-    CAPTURE(result.status, exit_code, signal_number, result.cause);
-    INFO(result.output);
-    if (result.setup_failure) {
-     FAIL_CHECK("worker setup failed at " << mmltk::frameworks::process::child_setup_stage_label(result.setup_failure->stage) << ", errno " << result.setup_failure->error_number);
-    } else {
-     FAIL_CHECK("supervised training worker failed to complete and retire successfully");
-    }
-   });
-   REQUIRE(workers.size() == order.size());
-   REQUIRE((pids[0] > 0 && pids[1] > 0));
-   REQUIRE(pids[0] != pids[1]);
+   rfdetr::testsupport::require_successful_workers(workers,request.device_ids);
    if (route_index < 2) {
     // Rank zero checked its returned path before exit. Reopen the complete
     // generation only once both authenticated borrowers have retired.
     const rfdetr::TrainingSessionAdmission distributed_state(request.output_dir / "session.json");
     REQUIRE(distributed_state.model_count() == 3);
+    CHECK(distributed_state.manifest().request.rank_batches==request.rank_batches);
+    CHECK(distributed_state.continuation(0).values.batch_grant.card_peak_bytes.size()==2);
     const auto& models = distributed_state.manifest().models;
     CHECK(models[0].model_id < models[1].model_id);
     CHECK(models[1].model_id < models[2].model_id);

@@ -1,4 +1,6 @@
 #include "detail/training_card_exchange.h"
+#include "src/backend/models/rfdetr/core/detail/synchronized_batch_norm.h"
+#include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include <torch/csrc/distributed/c10d/Backend.hpp>
@@ -94,7 +96,7 @@ struct TrainingCardExchange::State final {
  // Each event is recorded again only after the peer queued its wait and
  // acknowledged that generation with the opposite event. One issuing stream
  // per rank orders reuse across caller streams, buckets and scalar types.
- void move(torch::Tensor& flat,bool result,bool broadcast) {
+ void move(torch::Tensor& flat,bool result,bool broadcast,bool card_only,int moment_card) {
   const auto width=static_cast<std::int64_t>(flat.element_size());
   const auto total=flat.numel();
   const auto chunk=kCapacity/width;
@@ -105,7 +107,7 @@ struct TrainingCardExchange::State final {
    const auto elements=std::min(chunk,total-start);
    auto slice=flat.narrow(0,start,elements);
    auto view=torch::from_blob(scratch,{elements},flat.options().requires_grad(false));
-   Turn turn{epoch,flat.nbytes(),static_cast<std::uint64_t>(start),data,static_cast<std::int32_t>(flat.scalar_type()),broadcast};
+   Turn turn{epoch,flat.nbytes(),static_cast<std::uint64_t>(start),data,static_cast<std::int32_t>(flat.scalar_type()),broadcast,card_only,moment_card};
    if (writer) {
     view.copy_(slice,true);
     notify(turn);
@@ -171,8 +173,8 @@ void TrainingCardExchange::Shutdown() {
  std::lock_guard lock(state_->issue);
  state_->close();
 }
-void TrainingCardExchange::Submit(std::vector<torch::Tensor>& tensors,bool broadcast,c10d::Backend* backend,c10::intrusive_ptr<c10d::Work>& work,
-                                  at::cuda::CUDAEvent& input,at::cuda::CUDAEvent& output,void (*complete)(void*),void* pending) {
+void TrainingCardExchange::Submit(std::vector<torch::Tensor>& tensors,bool broadcast,bool card_only,int moment_card,c10d::Backend* backend,c10::intrusive_ptr<c10d::Work>& work,
+                                  at::cuda::CUDAEvent& input,at::cuda::CUDAEvent& output,void (*complete)(void*),void* pending,TrainingPublicationTiming* timing) {
  auto& state=*state_;
  std::lock_guard lock(state.issue);
  auto& tensor=tensors.front();
@@ -185,14 +187,32 @@ void TrainingCardExchange::Submit(std::vector<torch::Tensor>& tensors,bool broad
  input.record(caller);
  tc::TorchCudaStreamGuard guard(state.stream);
  input.block(state.stream);
- auto flat=tensor.view({-1});
- if (!broadcast) state.move(flat,false,false);
- if (state.leader) {
+ if (timing) timing->start(state.stream);
+ // Statistics use two disjoint local rows and two disjoint card rows in
+ // one retained allocation. Only the two merged card rows cross the link.
+ const bool moments=moment_card>=0;
+ auto contributions=moments?tensor.narrow(0,0,kWorkersPerCard):tensor;
+ auto flat=contributions.view({-1});
+ if (!broadcast) state.move(flat,false,false,card_only,moment_card);
+ if (moments) {
+  tensor=tensor.narrow(0,kWorkersPerCard,kPublicationCards);
+  if (state.leader) {
+   const auto merged=merge_batch_moments(contributions,kWorkersPerCard);
+   auto row=tensor[moment_card];
+   const auto channels=merged.mean.numel();
+   row[0].copy_(merged.count);
+   row.narrow(0,1,channels).copy_(merged.mean);
+   row.narrow(0,1+channels,channels).copy_(merged.m2);
+  }
+  flat=tensor.view({-1});
+ }
+ if (state.leader && !card_only) {
   if (broadcast) work=backend->broadcast(tensors);
   else work=backend->allreduce(tensors);
   if (!work || !work->wait()) throw std::runtime_error("representative publication did not join its CUDA stream");
  }
- state.move(flat,true,broadcast);
+ state.move(flat,true,broadcast,card_only,moment_card);
+ if (timing) timing->finish(state.stream);
  ensure_cuda_ok(cudaLaunchHostFunc(state.stream.stream(),complete,pending),"record physical local publication release");
  output.record(state.stream);
 }

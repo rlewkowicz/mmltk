@@ -12,6 +12,7 @@ namespace testsupport {
 struct TrainingGradientReducerTestAccess;
 }
 struct DistributedContext;
+struct TrainingRunObservation;
 // One trajectory's gradients. The session supplies its sole collective launch
 // stream and drains an attempt before admitting another model's communication.
 class TrainingGradientReducer final {
@@ -22,7 +23,7 @@ public:
  TrainingGradientReducer(const TrainingGradientReducer&) = delete;
  TrainingGradientReducer& operator=(const TrainingGradientReducer&) = delete;
  void rebuild(const std::vector<std::string>& names, const std::vector<torch::Tensor>& master, const std::vector<std::vector<torch::Tensor>>& leaves);
- void begin_attempt(std::size_t logical_contributions);
+ void begin_attempt(std::size_t logical_contributions,TrainingRunObservation* timing=nullptr);
  void arm(std::size_t slot);
  // Call only after autograd::grad returns; closes unused parameters and releases
  // the slot. Hooks close fully used buckets earlier, during backward itself.

@@ -9,7 +9,7 @@ use iced::widget::{column, container, text};
 mod advanced;
 pub(crate) use advanced::RECIPE_OPTIONS_ID;
 pub(crate) mod dataset;
-mod lanes;
+pub(crate) mod lanes;
 pub mod output;
 pub(crate) mod progress;
 

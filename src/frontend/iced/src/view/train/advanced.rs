@@ -238,12 +238,7 @@ pub fn view<'a>(
             }),
     );
     let divider = || crate::view::shared::card_section_divider().padding([DIVIDER_SPACING, 0.0]);
-    let current = model.current_native_operation(crate::generated::FeatureId::Train);
-    let admitted = current.and_then(|operation| {
-        let facts = model.workflow.training.as_ref()?.sources.execution.as_ref()?;
-        (operation.active && facts.training.operationgeneration == operation.generationfrontier)
-            .then_some(facts.workerplan.as_slice())
-    });
+    let admitted = fields::admitted_training(model, settings);
     let mut distribution = column![].spacing(6);
     if let Some(training) = &model.workflow.training {
         for facts in &training.sources.distributions {
@@ -275,7 +270,7 @@ pub fn view<'a>(
                     Message::GradientAccumulation,
                 ))
                 .push(fields::effective_batch(crate::generated::FeatureId::Train, false, model, settings))
-                .push(fields::number_i32("Training lanes", request.lanes, crate::generated::constraint_workflowstrainrequestlanes(), enabled, |value| Message::Lanes(super::lanes::Message::Count(value))))
+                .push(fields::number_i32("Logical training lanes", request.lanes, crate::generated::constraint_workflowstrainrequestlanes(), enabled, |value| Message::Lanes(super::lanes::Message::Count(value))))
                 .push(fields::number_i32(
                     "Epochs",
                     request.epochs,

@@ -156,8 +156,20 @@ struct GpuAugmentationConfig {
  MMLTK_MINIMUM(float, kAugmentationScalarMinimum)
  MMLTK_MAXIMUM(float, kAugmentationScalarMaximum) MMLTK_FINITE MMLTK_PRESENTATION(mmltk::frameworks::reflection::PresentationKind::UnitInterval) float copy_paste_probability = 0.80F;
 };
+// Reflected as flat request members so legacy paths and edit identities remain stable.
+struct TrainingBatchPolicy {
+ // Empty vectors select balanced counts and no per-worker cap respectively.
+ MMLTK_MAX_ITEMS(kMaximumTrainingDevices) std::vector<int> rank_batches;
+ MMLTK_MAX_ITEMS(kMaximumTrainingDevices) std::vector<int> rank_caps;
+ bool automatic_batches = false;
+ MMLTK_MINIMUM(int, 0) int execution_lanes = 0;
+ MMLTK_MINIMUM(int, 0) int desktop_reserve_mib = 512;
+ TrainingNormalization normalization = TrainingNormalization::Global;
+ bool operator==(const TrainingBatchPolicy&) const=default;
+};
+MMLTK_REFLECT_FIELDS(TrainingBatchPolicy)
 // CLEANUP-IGNORE: Train is the canonical reflected training request; coincident field shapes remain domain-named.
-struct TrainRequest : mmltk::backend::data::DataLoadingOptions, TrainHyperparameters, OptionalDeploymentRequest {
+struct TrainRequest : mmltk::backend::data::DataLoadingOptions, TrainHyperparameters, OptionalDeploymentRequest, TrainingBatchPolicy {
  bool operator==(const TrainRequest&) const = default;
  // Rank-ordered overrides correspond exactly to device_ids; -1 selects automatic locality.
  MMLTK_MAX_ITEMS(mmltk::backend::models::rfdetr::kMaximumTrainingDevices)

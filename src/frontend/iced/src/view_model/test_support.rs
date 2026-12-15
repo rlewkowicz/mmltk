@@ -548,7 +548,7 @@ pub(crate) fn saved_training_run(
             attemptid: "saved-attempt".into(),
             checkpointattemptid: String::new(),
             sourcecheckpointattemptid: String::new(),
-            configuration,
+            configuration: configuration.clone(),
             sources: TrainingSourceCatalog {
                 defaultsource: Some(TrainingMetricSource {
                     scope: TrainingRecordScope::Model,
@@ -562,7 +562,15 @@ pub(crate) fn saved_training_run(
                 }],
             },
             execution: TrainingExecutionFacts {
-                workerplan: Vec::new(),
+                workerplan: configuration.workerplan.clone(),
+                rankbatches: configuration.rankbatches.clone(),
+                cardbatches: Vec::new(),
+                cardbaselinebytes: Vec::new(),
+                cardpeakbytes: Vec::new(),
+                rankworkers: Vec::new(),
+                testidentity: String::new(),
+                activebatchnorm: 0,
+                normalization: configuration.normalization,
                 training: execution.clone(),
                 validation: execution,
                 datasetlimits: TrainingDatasetLimits {

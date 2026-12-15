@@ -326,8 +326,16 @@ inline constexpr auto kTrainOptions = with_deployment_options<Train>(std::array{
   "--device-ids", "Comma-separated CUDA device ids", "Execution"),
  custom_option<TrainCliRequest, Train::path<&TrainRequest::worker_devices>, &assign_train_integer_list<&TrainRequest::worker_devices, false>, &emit_train_integer_list<&TrainRequest::worker_devices>>(
   "--worker-devices", "Rank-to-device mapping in selected GPU order, e.g. 0,0,1,1", "Execution"),
+ custom_option<TrainCliRequest, Train::path<&TrainRequest::rank_batches>, &assign_train_integer_list<&TrainRequest::rank_batches, false>, &emit_train_integer_list<&TrainRequest::rank_batches>>(
+  "--rank-batches", "Images per worker in rank order, summing to batch size. Seeds automatic balancing if selected", "Execution"),
+ custom_option<TrainCliRequest, Train::path<&TrainRequest::rank_caps>, &assign_train_integer_list<&TrainRequest::rank_caps, false>, &emit_train_integer_list<&TrainRequest::rank_caps>>(
+  "--rank-caps", "Maximum images per worker in rank order", "Execution"),
+ MMLTK_CLI_NAMED(Train, automatic_batches, "--automatic-batches", "Measure concurrent batches before training", "Execution", {}, "--no-automatic-batches"),
+ MMLTK_CLI_OPTION(Train, execution_lanes, "Physical lanes per worker (0 selects from placement)", "Execution"),
+ MMLTK_CLI_OPTION(Train, desktop_reserve_mib, "Minimum additional free MiB per GPU for batch admission", "Execution"),
+ MMLTK_CLI_OPTION(Train, normalization, "Active BatchNorm policy (global or experimental alternate-card-global)", "Execution"),
  MMLTK_CLI_OPTION(Train, transport, "Ordinary, CudaStore, VulkanTransfer or experimental NativeMultiRank", "Execution"),
- MMLTK_CLI_OPTION(Train, workers, "Dataset worker count", "Execution"), MMLTK_CLI_OPTION(Train, lanes, "Parallel backend lanes", "Execution"),
+ MMLTK_CLI_OPTION(Train, workers, "Dataset worker count", "Execution"), MMLTK_CLI_OPTION(Train, lanes, "Logical training lanes", "Execution"),
  MMLTK_CLI_OPTION(Train, validation_lanes, "Parallel training validation lanes", "Execution"),
  MMLTK_CLI_OPTION(Train, unfreeze_encoder_last_epochs, "Unfreeze the encoder for the final epochs", "Optimization"),
  MMLTK_CLI_OPTION(Train, disable_augmentation_last_epochs, "Disable augmentation for the final epochs", "Optimization"), MMLTK_CLI_OPTION(Train, cpu_affinity, "Linux CPU list", "Execution"),

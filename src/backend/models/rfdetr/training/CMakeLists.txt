@@ -42,6 +42,8 @@ mmltk_register_ordinary_sources(
     mmltk_backend_models_rfdetr_training
     compiled_target_dma.cu
     training_card_exchange.cpp
+    training_normalization.cpp
+    training_batch_balance.cpp
     training_distributed.cpp
     training_session_checkpoint.cpp
     training_artifact.cpp
@@ -60,6 +62,8 @@ mmltk_register_ordinary_sources(
 mmltk_register_private_headers(
     mmltk_backend_models_rfdetr_training
     detail/training_card_exchange.h
+    detail/training_normalization.h
+    detail/training_batch_balance.h
     detail/training_distributed.h
     detail/training_model.h
     detail/model_merging.h
@@ -191,6 +195,8 @@ function(mmltk_add_backend_models_rfdetr_training_tests)
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/distributed_dma.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/distributed_launch.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/execution_policy.test.cpp
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/training_batch_balance.test.cpp
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/training_quality.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/evaluation_runtime.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/telemetry_writer.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/training_continuation.test.cpp
@@ -252,6 +258,7 @@ function(mmltk_add_backend_models_rfdetr_training_tests)
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/training_gradient_fixture.cpp)
     mmltk_register_private_headers(mmltk_rfdetr_distributed_training_worker
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/training_gradient_fixture.h
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/training_continuation_fixture.h
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/distributed_launch.h)
     target_compile_definitions(mmltk_rfdetr_distributed_training_worker PRIVATE MMLTK_DISTRIBUTED_TRAINING_WORKER="/proc/self/exe")
     target_include_directories(mmltk_rfdetr_distributed_training_worker PRIVATE ${CMAKE_SOURCE_DIR})
@@ -273,6 +280,7 @@ function(mmltk_add_backend_models_rfdetr_training_tests)
     mmltk_enable_native_runtime_rpath(mmltk_rfdetr_distributed_training_worker)
     add_dependencies(mmltk_backend_models_rfdetr_training_tests mmltk_rfdetr_distributed_training_worker)
     target_compile_definitions(mmltk_backend_models_rfdetr_training_tests PRIVATE
+        MMLTK_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
         MMLTK_DISTRIBUTED_TRAINING_WORKER="$<TARGET_FILE:mmltk_rfdetr_distributed_training_worker>")
 
     add_executable(mmltk_rfdetr_train_profile_runner EXCLUDE_FROM_ALL)

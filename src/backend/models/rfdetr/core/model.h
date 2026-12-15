@@ -13,6 +13,7 @@
 #include "src/backend/models/rfdetr/contract/training_supervision.h"
 #include <torch/ordered_dict.h>
 namespace mmltk::backend::models::rfdetr {
+namespace detail { struct BatchNormLayer; }
 namespace test_support {
 struct FullTraceTestAccess;
 }
@@ -44,6 +45,8 @@ public:
  // Cloning a mutable model takes one detached snapshot; cloning an immutable
  // model shares that snapshot. Execution and compilation caches always differ.
  void freeze_inference_weights();
+ // Borrowed module identities stay valid only while this model is alive.
+ [[nodiscard]] std::vector<detail::BatchNormLayer> batch_norm_inventory();
  [[nodiscard]] std::shared_ptr<NativeRfDetrModel> make_inference_clone(std::int32_t batch_size, CompilationMode mode) const;
  void invalidate_compilation();
  void optimize_for_inference(std::int32_t batch_size = 1, bool for_training = false, CompilationMode mode = CompilationMode::kSelective);

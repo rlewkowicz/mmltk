@@ -1,4 +1,14 @@
 #include "training_gradient_fixture.h"
+#include "training_continuation_fixture.h"
+#include "src/backend/models/rfdetr/training/detail/training_step.h"
+#include "src/backend/models/rfdetr/training/detail/training_ops_private.h"
+#include "src/backend/models/rfdetr/training/detail/model_ema.h"
+#include "src/backend/ml/torch/archive_cbor.h"
+#include "src/backend/models/rfdetr/training/detail/training_normalization.h"
+#include "src/backend/models/rfdetr/training/detail/training_gradient_reducer.h"
+#include <vector>
+#include <memory>
+#include <algorithm>
 #include "distributed_launch.h"
 #include "src/controller/services/training/train_process_client.h"
 #include "src/common/system/cpu_affinity.h"
@@ -20,7 +30,12 @@
 #include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include <chrono>
+#include <ATen/Context.h>
 #include <cmath>
+#include <numeric>
+#include <optional>
+#include "src/frameworks/reflection/reflection_metadata.h"
+#include <nlohmann/json.hpp>
 #include <filesystem>
 #include <semaphore>
 #include <csignal>
@@ -40,7 +55,7 @@ namespace r=mmltk::backend::models::rfdetr;
 void verify_supervision(const r::TrainRequest& request, const r::TrainRunResult& result) {
  const int rank = request.distributed_rank;
  if (request.distributed_world_size != 2 || request.workers != 2 || request.batch_size != 1 ||
-     r::training_rank_slice(request.batch_size, rank, request.distributed_world_size).count != (rank == 0 ? 1U : 0U))
+     r::training_rank_slice(request).count != (rank == 0 ? 1U : 0U))
   throw std::runtime_error("supervision requires one global image and an empty second rank");
  if (result.last_epoch != 0) throw std::runtime_error("supervision did not finish epoch zero");
  if (rank != 0) {
@@ -52,6 +67,318 @@ void verify_supervision(const r::TrainRequest& request, const r::TrainRunResult&
   throw std::runtime_error("rank zero returned incorrect supervision history or nonfinite loss");
  if (mode != r::TrainLaneMode::SharedGradients && result.checkpoint_path != std::filesystem::absolute(request.output_dir) / "session.json")
   throw std::runtime_error("rank zero returned the wrong supervision session: " + result.checkpoint_path.string());
+}
+nlohmann::json draw_receipt(const r::TrainingRunObservation& evidence) {
+ auto records=nlohmann::json::array();
+ for (const auto& schedule:evidence.schedules)
+  records.push_back({{"epoch",schedule.epoch},{"model",schedule.model},{"images",schedule.images},{"unused",schedule.unused},{"sha256",schedule.sha256}});
+ return records;
+}
+void measure_training(const r::TrainRequest& request) {
+ using namespace std::chrono;
+ using nlohmann::json;
+ const auto begin=steady_clock::now();
+ r::TrainingRunObservation evidence;
+ const auto result=r::run_training(request,[]{return std::stop_token{};},&evidence);
+ const auto finished=steady_clock::now();
+ const auto seconds=duration<double>(finished-begin).count();
+ json record{
+  {"finished_ns",duration_cast<nanoseconds>(finished.time_since_epoch()).count()},
+  {"rank",request.distributed_rank},{"gpu",request.device_id},{"seconds",seconds},{"images",evidence.images},
+  {"launch_request",json::parse(r::encode_train_request_json(request))},
+  {"attempts",evidence.attempts},{"successful_updates",evidence.successful_updates},{"input_wait_seconds",evidence.input_wait_seconds},
+  {"completion_wait_seconds",evidence.completion_wait_seconds},{"training_seconds",evidence.training_seconds},{"barrier_seconds",evidence.barrier_seconds},
+  {"model_setup_seconds",evidence.model_setup_seconds},{"first_attempt_including_specialization_seconds",evidence.first_attempt_seconds},
+  {"admitted_lanes",evidence.admitted_lanes},{"observed_card_used_bytes",evidence.sampled_card_used_bytes},
+  {"observed_allocator_reserved_peak_bytes",evidence.allocator_reserved_peak_bytes},{"observation_wait_seconds",evidence.observation_wait_seconds},
+  {"missing_publications",evidence.missing_publications},{"calibration_seconds",evidence.calibration_seconds},
+  {"recalibration_seconds",evidence.recalibration_seconds},{"warm_allocations",evidence.warm_allocations},{"warm_segments",evidence.warm_segments},
+  {"warm_pinned_requests",evidence.warm_pinned_requests},{"warm_pinned_blocks",evidence.warm_pinned_blocks},
+  {"publication_samples",evidence.publication_samples},{"publication_ms",evidence.publication_ms},{"overlap_ms",evidence.overlap_ms}
+ };
+ const auto intervals=[](const auto& values) {
+  auto result=json::array();
+  for (const auto& item:values)
+   result.push_back({{"first_attempt",item.first_attempt},{"past_attempt",item.past_attempt},{"images",item.images},{"successful_updates",item.updates},
+    {"start_ns",item.start_ns},{"finish_ns",item.finish_ns}});
+  return result;
+ };
+ record["draws"]=draw_receipt(evidence);
+ record["training_intervals"]=intervals(evidence.epochs);
+ record["warm_intervals"]=intervals(evidence.warm_intervals);
+ record["attempt_history"]=json::array();
+ for (const auto& step:evidence.chronology)
+  record["attempt_history"].push_back({{"model",step.model},{"epoch",step.epoch},{"attempt",step.consumed},{"microbatches",step.microbatches},
+   {"successful",step.successful},{"ema_age",step.ema_age},{"scale",step.scale},{"growth",step.growth},{"lr",step.rates},{"momentum",step.momentum}});
+ if (!request.distributed_rank) {
+  if (result.completed_epochs!=static_cast<std::uint64_t>(request.epochs) || result.history.empty() || !result.history.back().val)
+   throw std::runtime_error("incomplete scheduled quality evaluation");
+  const auto& summary=*result.history.back().val;
+  const auto metric=[&](r::EvaluationMetricKind kind,const r::MetricSummary& value) {
+   if (!value.available || !std::isfinite(value.ap)) throw std::runtime_error("unavailable required task AP");
+   auto& task=record["held_out"][std::string(mmltk::frameworks::reflection::enum_name(kind))];
+   task["ap"]=value.ap*100.;
+   auto& classes=task["classes"];
+   classes=json::array();
+   for (const auto& row:evidence.held_out) {
+    if (row.kind!=kind || row.area!=r::EvaluationArea::All || !row.category) continue;
+    const auto ap=100.*std::accumulate(row.average_precision.begin(),row.average_precision.end(),0.)/row.average_precision.size();
+    const auto& label=result.artifacts.class_layout.foreground.names.at(*row.category).value;
+    if (row.category_name && row.category_name->value!=label) throw std::runtime_error("validation class identity differs");
+    classes.push_back({{"category",*row.category},{"label",label},{"ground_truth",row.ground_truth_count},{"ap",row.available?json(ap):json(nullptr)}});
+   }
+   if (classes.empty()) throw std::runtime_error("missing per-class AP evidence");
+  };
+  metric(r::EvaluationMetricKind::Box,summary.bbox);
+  if (summary.mask) metric(r::EvaluationMetricKind::Mask,*summary.mask);
+  if (summary.keypoint) metric(r::EvaluationMetricKind::Keypoint,*summary.keypoint);
+ }
+ std::ofstream output(request.output_dir/("measurement-"+std::to_string(request.distributed_rank)+".json"));
+ output.exceptions(std::ios::failbit|std::ios::badbit);
+ output<<record.dump()<<'\n';
+ output.close();
+}
+void exercise_normalization(const r::TrainRequest& request,const r::DistributedContext& group) {
+ namespace tc=mmltk::backend::ml::cuda;
+ const auto device=tc::cuda_device(request.device_id);
+ const auto options=torch::TensorOptions().device(device).dtype(torch::kFloat);
+ const auto slice=r::training_rank_slice(request);
+ const r::TrainingWorkerRole role(request,group.rank);
+ const auto counts=r::training_rank_batches(request);
+ const auto check=[](const torch::Tensor& actual,const torch::Tensor& expected) {
+  if (!torch::allclose(actual,expected,2e-5,2e-6)) throw std::runtime_error("synchronized BatchNorm differs from concatenated oracle");
+ };
+ struct Fixture final:torch::nn::Module {
+  r::detail::SynchronizedBatchNorm active{register_module("active",r::detail::SynchronizedBatchNorm(3))};
+  r::detail::SynchronizedBatchNorm frozen{register_module("frozen",r::detail::SynchronizedBatchNorm(3))};
+ } fixture;
+ auto& layer=fixture.active;
+ fixture.frozen->eval();
+ for (auto& parameter:fixture.frozen->parameters()) parameter.set_requires_grad(false);
+ fixture.to(device);
+ std::vector<torch::nn::BatchNorm2d> references;
+ for (int i=0;i<=role.card_count();++i) {
+  references.emplace_back(3);
+  references.back()->to(device);
+ }
+ r::detail::NormalizationContinuation saved;
+ const bool alternate=request.normalization==r::TrainingNormalization::AlternateCardGlobal;
+ for (std::uint64_t epoch=0;epoch<4;++epoch) {
+  // Recreate the owner across both absolute parity transitions and restore
+  // the saved in-scope bank again before the second microbatch.
+  for (int window=0;window<2;++window) {
+   r::detail::TrainingNormalizationOwner owner(r::detail::batch_norm_inventory(fixture),request,group,1);
+   if (owner.size()!=1) throw std::runtime_error("frozen BatchNorm was admitted");
+   owner.start(epoch || window?&saved:nullptr);
+   owner.begin_epoch(epoch);
+   const bool local=alternate && epoch%2==0;
+   const auto first=local?role.first_rank():0;
+   const auto last=local?role.first_rank()+r::kWorkersPerCard:group.world_size;
+   int begin=0,width=0;
+   for (int i=0;i<last;++i) (i<first?begin:width)+=counts[i];
+   auto& oracle=*references[local?1+role.card():0];
+   auto input=torch::arange(request.batch_size*12,options).reshape({-1,3,2,2});
+   input=(input*.013).sin()+static_cast<double>(epoch)+window*.125;
+   auto gradient=(input*2.75).cos();
+   auto all=input.narrow(0,begin,width).detach().clone().set_requires_grad(true);
+   oracle.zero_grad();
+   layer->zero_grad();
+   auto correct=oracle.forward(all);
+   correct.backward(gradient.narrow(0,begin,width));
+   owner.begin_window();
+   torch::Tensor x,y;
+   if (slice.count) {
+    x=input.narrow(0,slice.begin,slice.count).detach().clone().set_requires_grad(true);
+    y=layer->forward(x);
+    y.backward(gradient.narrow(0,slice.begin,slice.count));
+   } else owner.empty_window();
+   owner.finish_window();
+   tc::getCurrentCUDAStream(tc::checked_device_index(request.device_id)).synchronize();
+   owner.finalize_attempt();
+   if (slice.count) {
+    check(y,correct.narrow(0,slice.begin-begin,slice.count));
+    check(x.grad(),all.grad().narrow(0,slice.begin-begin,slice.count));
+   }
+   check(layer->running_mean,oracle.running_mean);
+   check(layer->running_var,oracle.running_var);
+   if (!torch::equal(layer->num_batches_tracked,oracle.num_batches_tracked)) throw std::runtime_error("running BatchNorm clock changed");
+   // The oracle on each card contains that card's affine SUM. Publish
+   // exactly one copy of each oracle contribution and compare global SUM.
+   for (const auto& [actual,expected]:{std::pair{layer->weight,oracle.weight},std::pair{layer->bias,oracle.bias}}) {
+    auto result=actual.grad().defined()?actual.grad().clone():torch::zeros_like(actual);
+    auto reference=(group.rank==first && expected.grad().defined())?expected.grad().clone():torch::zeros_like(expected);
+    r::distributed_all_reduce_tensor(group,result);
+    r::distributed_all_reduce_tensor(group,reference);
+    check(result,reference);
+   }
+   owner.capture(saved);
+   if (saved.epoch!=epoch || saved.card_scope!=local || saved.batches.size()!=(alternate?6U:2U))
+    throw std::runtime_error("wrong ordered normalization scope");
+   if (local && window) {
+    const auto before=saved;
+    owner.begin_recalibration();
+    owner.begin_window();
+    torch::NoGradGuard guard;
+    if (slice.count) (void)layer->forward(x);
+    else owner.empty_window();
+    owner.finish_window();
+    owner.finish_recalibration();
+    torch::nn::BatchNorm2d canonical(torch::nn::BatchNorm2dOptions(3).momentum(std::nullopt));
+    canonical->to(device);
+    (void)canonical->forward(input);
+    check(layer->running_mean,canonical->running_mean);
+    check(layer->running_var,canonical->running_var);
+    layer->eval();
+    canonical->eval();
+    check(layer->forward(input),canonical->forward(input));
+    layer->train();
+    if (saved!=before) throw std::runtime_error("recalibration changed a training bank");
+   }
+  }
+ }
+ // Two ordered active layers and two simultaneous logical windows per
+ // attempt. Use the real count, autograd hooks, SUM and serialization.
+ {
+  namespace archive=mmltk::backend::ml::serialization;
+  constexpr archive::CborArchiveBudget budget{4096,32};
+  const auto stream=tc::getCurrentCUDAStream(tc::checked_device_index(request.device_id));
+  constexpr int k=2;
+  struct Pair final:torch::nn::Module {
+   r::detail::SynchronizedBatchNorm first{register_module("first",r::detail::SynchronizedBatchNorm(3))};
+   r::detail::SynchronizedBatchNorm second{register_module("second",r::detail::SynchronizedBatchNorm(3))};
+   torch::Tensor run(const torch::Tensor& x) {return second->forward(first->forward(x).sin());}
+  };
+  struct Reference final:torch::nn::Module {
+   torch::nn::BatchNorm2d first{register_module("first",torch::nn::BatchNorm2d(3))};
+   torch::nn::BatchNorm2d second{register_module("second",torch::nn::BatchNorm2d(3))};
+  };
+  std::array<Reference,3> oracles;
+  for (auto& oracle:oracles) oracle.to(device);
+  r::detail::NormalizationContinuation restored;
+  for (int epoch=0;epoch<3;++epoch) for (int turn=0;turn<2;++turn) {
+   Pair pair;
+   pair.to(device);
+   auto inventory=r::detail::batch_norm_inventory(pair);
+   r::detail::TrainingNormalizationOwner owner(inventory,request,group,k);
+   owner.start(epoch || turn?&restored:nullptr);
+   owner.begin_epoch(epoch);
+   const bool local=alternate && epoch%2==0;
+   auto& expected=oracles[local?1+role.card():0];
+   const auto first=local?role.first_rank():0;
+   const auto last=local?first+r::kWorkersPerCard:group.world_size;
+   const auto begin=std::accumulate(counts.begin(),counts.begin()+first,0);
+   const auto width=std::accumulate(counts.begin()+first,counts.begin()+last,0);
+   expected.zero_grad();
+   auto params=pair.parameters();
+   r::TrainingGradientReducer reducer(group,request.device_id,stream,pair.named_parameters().keys(),params,{params});
+   r::TrainingTargetCounts targets(1,k,request.device_id,group);
+   r::TrainingStep step(k,1.,false,at::kFloat);
+   targets.begin_attempt();
+   reducer.begin_attempt(k);
+   for (int i=0;i<k;++i) {
+    targets.begin_wave(1);
+    targets.publish(0,slice.count);
+    targets.resolve();
+    auto total=targets.consume(0,stream.stream()).target_count;
+    auto input=(torch::arange(request.batch_size*12,options)*.25).cos().view({-1,3,2,2})+epoch*.2+i*.125+turn*.5;
+    auto gradient=(input*1.5).cos();
+    auto all=input.narrow(0,begin,width).detach().clone().set_requires_grad(true);
+    auto y=expected.second->forward(expected.first->forward(all).sin());
+    step.backward((y*gradient.narrow(0,begin,width)).sum()/request.batch_size);
+    owner.begin_window();
+    if (slice.count) {
+     auto x=input.narrow(0,slice.begin,slice.count).detach().clone().set_requires_grad(true);
+     auto output=pair.run(x);
+     auto leaves=params;
+     leaves.push_back(x);
+     reducer.arm(0);
+     const auto derivatives=step.gradients((output*gradient.narrow(0,slice.begin,slice.count)).sum()/total,leaves);
+     reducer.collect(0);
+     check(output,y.narrow(0,slice.begin-begin,slice.count));
+     check(derivatives.back(),all.grad().narrow(0,slice.begin-begin,slice.count));
+    } else {
+     reducer.contribute_empty();
+     owner.empty_window();
+    }
+    owner.finish_window();
+    targets.end_wave();
+   }
+   reducer.enable_gradient_launch_after_counts();
+   targets.finish_attempt();
+   (void)reducer.finish_attempt();
+   stream.synchronize();
+   targets.finalize_attempt();
+   owner.finalize_attempt();
+   reducer.finalize_attempt();
+   auto oracle_params=expected.parameters();
+   for (std::size_t i=0;i<params.size();++i) {
+    auto sum=group.rank==first && oracle_params[i].grad().defined()?oracle_params[i].grad().clone():torch::zeros_like(params[i]);
+    r::distributed_all_reduce_tensor(group,sum);
+    check(params[i].grad(),sum);
+   }
+   const auto buffers=expected.named_buffers();
+   for (const auto& item:pair.named_buffers()) check(item.value(),buffers[item.key()]);
+   r::detail::NormalizationContinuation snapshot;
+   owner.capture(snapshot);
+   torch::serialize::OutputArchive output;
+   archive::write_cbor_record(output,"normalization",snapshot,budget,"normalization save failed");
+   auto input=r::testsupport::checkpoint_input(output);
+   torch::Tensor bytes;
+   input.read("normalization",bytes);
+   restored=archive::read_cbor_record<r::detail::NormalizationContinuation>(bytes,budget,"normalization payload","normalization load");
+   if (restored!=snapshot) throw std::runtime_error("normalization banks changed during serialization");
+   torch::NoGradGuard guard;
+   auto upstream=torch::full({},2.,options);
+   r::ModelEma ema({upstream},.5,0.);
+   ema.update();
+   upstream.fill_(6.);
+   ema.update();
+   auto calibrate=[&](const torch::Tensor& weight) {
+    auto features=torch::arange(request.batch_size*12,options).view({-1,3,2,2})*.01*weight;
+    owner.recalibrate([&]{
+     owner.begin_window();
+     if (slice.count) (void)pair.run(features.narrow(0,slice.begin,slice.count));
+     else owner.empty_window();
+     owner.finish_window();
+    });
+    check(pair.first->running_mean,features.mean({0,2,3}));
+    return pair.first->running_mean.clone();
+   };
+   const auto ordinary=calibrate(upstream);
+   const auto selected=calibrate(ema.shadow_params().front());
+   if (torch::equal(ordinary,selected) || ema.completed_updates()!=2) throw std::runtime_error("ordinary and EMA calibration shared an upstream weight");
+   try {
+    owner.recalibrate([] {throw std::runtime_error("stop calibration");});
+    throw std::logic_error("failed recalibration was admitted");
+   } catch (const std::runtime_error& failure) {
+    if (std::string_view(failure.what())!="stop calibration") throw;
+   }
+   for (const auto& item:pair.named_buffers()) check(item.value(),buffers[item.key()]);
+  }
+ }
+ // Every peer must reach the same singleton outcome without entering
+ // backward on an empty replica.
+ {
+  auto singleton=request;
+  singleton.batch_size=1;
+  singleton.rank_batches={0,0,0,1};
+  singleton.normalization=r::TrainingNormalization::Global;
+  r::detail::TrainingNormalizationOwner owner(r::detail::batch_norm_inventory(fixture),singleton,group,1);
+  owner.start(nullptr);
+  owner.begin_epoch(0);
+  owner.begin_window();
+  bool rejected=false;
+  try {
+   if (r::training_rank_slice(singleton).count) (void)layer->forward(torch::ones({1,3,1,1},options));
+   else owner.empty_window();
+  } catch (const std::invalid_argument&) {rejected=true;}
+  if (!rejected) throw std::runtime_error("BatchNorm singleton was admitted");
+ }
+ auto invalid=saved;
+ invalid.layers.front().key="other";
+ r::detail::TrainingNormalizationOwner rejected(r::detail::batch_norm_inventory(fixture),request,group,1);
+ try { rejected.start(&invalid); } catch (const std::invalid_argument&) {return;}
+ throw std::runtime_error("accepted incompatible normalization continuation");
 }
 void exercise_launcher(const char* cli,std::string_view scenario,const r::TrainRequest& request) {
  using Outcome=services::TrainProcessExitOutcome;
@@ -173,6 +500,17 @@ int main(int argc, char** argv) {
    const std::array<int,2> devices{std::stoi(argv[3]),std::stoi(argv[4])};
    using Mode=testsupport::FailureMode;
    testsupport::Fault fault{static_cast<Mode>(std::stoi(argv[5])),static_cast<detail::CardPhase>(std::stoi(argv[6]))};
+   if (fault.mode==Mode::Setup) {
+    try {
+     (void)testsupport::start_distributed_workers(argv[2],devices,"turn-failure",true,TrainingTransport::CudaStore,&fault);
+    } catch (const std::exception& error) {
+     const std::string_view detail=error.what();
+     if (fault.injected && detail.starts_with("injected partial launch after first attachment") &&
+         detail.contains("rank=0 device=") && detail.contains(" pid=") && detail.contains(" retired=") && detail.contains("not launched")) return 0;
+     throw;
+    }
+    throw std::runtime_error("partial worker launch admitted artifacts");
+   }
    const auto scenario=fault.mode==Mode::Blocked?"blocked-claim":fault.mode==Mode::Stall?"stall":"turn-failure";
    auto workers=testsupport::start_distributed_workers(argv[2],devices,scenario,true,TrainingTransport::CudaStore,&fault);
    bool observed=false;
@@ -210,18 +548,44 @@ int main(int argc, char** argv) {
   const auto request=decode_train_request_json(argv[5]);
   rank=std::stoi(argv[2]);
   device=std::stoi(argv[3]);
-  if (request.device_id!=device || request.distributed_rank!=rank || request.distributed_store_path!=argv[1]) throw std::runtime_error("wrong worker launch projection");
+  if (request.device_id!=device || request.distributed_rank!=rank || (request.distributed_worker && request.distributed_store_path!=argv[1])) throw std::runtime_error("wrong worker launch projection");
   mmltk::backend::ml::cuda::TorchCudaDeviceGuard guard(mmltk::backend::ml::cuda::checked_device_index(device));
   const std::string_view scenario=argv[4];
+  if (scenario==testsupport::kQualityRun) {
+   measure_training(request);
+   return 0;
+  }
   if (scenario == testsupport::kScratchRun || scenario == testsupport::kSupervisionRun) {
-   const auto result = run_training(request);
+   const bool trajectory=scenario==testsupport::kScratchRun && !request.rank_batches.empty();
+   if (trajectory) {
+    at::globalContext().setDeterministicCuDNN(true);
+    at::globalContext().setBenchmarkCuDNN(false);
+   }
+   TrainingRunObservation observed;
+   const auto result = run_training(request,[]{return std::stop_token{};},trajectory?&observed:nullptr);
+   if (trajectory) {
+    if (observed.admitted_lanes!=static_cast<std::size_t>(training_execution_lanes(request)))
+     throw std::runtime_error("worker did not admit the requested physical lanes");
+    std::ofstream output(request.output_dir/("draws-"+std::to_string(rank)+".json"));
+    output.exceptions(std::ios::failbit|std::ios::badbit);
+    output<<draw_receipt(observed).dump()<<'\n';
+    output.close();
+   }
    if (scenario == testsupport::kSupervisionRun) verify_supervision(request, result);
+   if (!rank && !request.test_compiled_path.empty() && (!result.test_summary || !result.selected)) throw std::runtime_error("missing selected final test");
    return 0;
   }
   namespace system=mmltk::common::system;
   system::set_thread_affinity(system::resolve_cpu_affinity(request.cpu_affinity));
   group=make_distributed_context(request,std::chrono::seconds(45));
   agree_training_topology(group,device);
+  if (scenario==testsupport::kNormalizationRun || scenario==testsupport::kBalanceRun) {
+   agree_training_request(group,request);
+   if (scenario==testsupport::kNormalizationRun) exercise_normalization(request,group);
+   else testsupport::exercise_gradient_trajectory(group,device,&request);
+   distributed_shutdown(group);
+   return 0;
+  }
   if (scenario.starts_with("peer-")) {
    testsupport::exercise_peer_bandwidth(group,request,scenario);
    distributed_shutdown(group);
@@ -290,7 +654,7 @@ int main(int argc, char** argv) {
   if (std::string_view(argv[4]).starts_with("cancel-")) testsupport::exercise_collective_cancellation(group, device, std::string_view(argv[4]).substr(7));
   if (std::string_view(argv[4]) == "early-failure") testsupport::exercise_early_bucket_overlap(group, device, true);
   if (std::string_view(argv[4]).starts_with("family-")) {
-   testsupport::exercise_prepared_training(group, device, std::string_view(argv[4]).substr(7));
+   testsupport::exercise_prepared_training(group, device, std::string_view(argv[4]).substr(7),false,&request);
    distributed_shutdown(group);
    return 0;
   }
@@ -298,8 +662,8 @@ int main(int argc, char** argv) {
   testsupport::exercise_early_bucket_overlap(group, device);
   testsupport::exercise_gradient_trajectory(group, device);
   testsupport::exercise_target_count_handoff(group, device);
-  testsupport::exercise_prepared_training(group, device);
-  testsupport::exercise_prepared_training(group, device, {}, true);
+  testsupport::exercise_prepared_training(group, device,{},false,&request);
+  testsupport::exercise_prepared_training(group, device, {}, true,&request);
   distributed_shutdown(group);
   return 0;
  } catch (const std::exception& error) {

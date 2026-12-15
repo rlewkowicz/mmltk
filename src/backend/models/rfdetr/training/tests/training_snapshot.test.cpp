@@ -416,26 +416,6 @@ const torch::Tensor& entry(const r::DecodedNativeModelState& state, std::string_
  REQUIRE(found != state.entries().end());
  return found->tensor;
 }
-void require_archive_equal(torch::serialize::InputArchive& left, torch::serialize::InputArchive& right) {
- REQUIRE(left.keys() == right.keys());
- for (const auto& key : left.keys()) {
-  torch::serialize::InputArchive child;
-  if (left.try_read(key, child)) {
-   torch::serialize::InputArchive other;
-   REQUIRE(right.try_read(key, other));
-   require_archive_equal(child, other);
-  } else {
-   c10::IValue value, other;
-   left.read(key, value);
-   right.read(key, other);
-   if (value.isTensor()) {
-    REQUIRE(other.isTensor());
-    REQUIRE(torch::equal(value.toTensor(), other.toTensor()));
-   } else
-    REQUIRE(value == other);
-  }
- }
-}
 }  // namespace
 extern "C" cudaError_t __real_cudaMemcpyAsync(void*, const void*, std::size_t, cudaMemcpyKind, cudaStream_t);
 extern "C" cudaError_t __wrap_cudaMemcpyAsync(void* destination, const void* source, std::size_t bytes, cudaMemcpyKind kind, cudaStream_t stream) {
@@ -445,6 +425,25 @@ extern "C" cudaError_t __wrap_cudaMemcpyAsync(void* destination, const void* sou
   active_copies->bytes += bytes;
  }
  return status;
+}
+TEST_CASE("Selected EMA archive freezes its calibrated buffers apart from ordinary and Resume","[rfdetr][training][snapshot][dma_bn]") {
+ mmltk::testsupport::ScopedTempDir directory("training-buffer-snapshot");
+ SnapshotFixture fixture(directory.path(),false);
+ fixture.ordinary.push_back({"branch.running_mean",torch::tensor({1.F})});
+ std::array calibrated{r::NormalizedModelStateEntry{"branch.running_mean",torch::tensor({8.F})}};
+ auto publication=fixture.snapshot.begin(fixture.ordinary,fixture.built.optimizer.eligible_parameter_names(),&fixture.ema,calibrated);
+ calibrated[0].tensor.zero_();
+ fixture.ordinary.back().tensor.zero_();
+ const auto metadata=r::testsupport::synthetic_training_metadata();
+ for (bool selected:{false,true}) {
+  const auto path=directory.path()/(selected?"ema.pt":"ordinary.pt");
+  fixture.snapshot.save_weights(path,metadata,selected,{});
+  const auto restored=r::decode_native_model_state(path);
+  REQUIRE(entry(restored,"branch.running_mean").item<float>()==(selected?8.F:1.F));
+ }
+ fixture.resume(directory.path()/"resume.pt");
+ publication.finish();
+ REQUIRE(entry(r::decode_native_model_state(directory.path()/"resume.pt"),"branch.running_mean").item<float>()==1.F);
 }
 TEST_CASE("one publication reuses ordinary EMA and Resume values and appends only optimizer slots", "[rfdetr][training][snapshot][cuda]") {
  const bool cuda = GENERATE(false, true);
@@ -494,7 +493,10 @@ TEST_CASE("one publication reuses ordinary EMA and Resume values and appends onl
  REQUIRE(torch::equal(entry(resume, "value"), expected_ordinary));
  REQUIRE(torch::equal(entry(ordinary, "counter"), entry(selected, "counter")));
  REQUIRE(torch::equal(entry(ordinary, "counter"), entry(resume, "counter")));
- require_archive_equal(*resume.admitted_archive(), *repeated.admitted_archive());
+ r::testsupport::compare_checkpoint_archive(*resume.admitted_archive(),*repeated.admitted_archive(),[](const auto& name,const auto& left,const auto& right) {
+  CAPTURE(name);
+  REQUIRE(torch::equal(left,right));
+ });
  const auto continuation = r::detail::read_training_continuation(*resume.admitted_archive());
  REQUIRE(continuation);
  REQUIRE(continuation->values.schedule == fixture.values.schedule);

@@ -102,6 +102,11 @@ void validate_validate_request(const ValidateRequest& request) {
 }
 void validate_train_placement(const TrainRequest& request) {
  const TrainingWorkerRole selected(request, request.distributed_rank);
+ (void)training_rank_batches(request);
+ (void)training_execution_lanes(request);
+ if (!frameworks::reflection::enum_contains(request.normalization) ||
+     (request.normalization == TrainingNormalization::AlternateCardGlobal && !selected.local_exchange()))
+  throw std::invalid_argument("alternate-card-global requires paired workers with hierarchical transport");
  const auto ranks = training_devices(request);
  if (!frameworks::reflection::unique_nonnegative_identifiers(request.device_ids) || request.device_id < 0 || request.workers < 0)
   throw std::invalid_argument("invalid training device set or worker budget");
@@ -222,6 +227,12 @@ void migrate_train_request_record(nlohmann::json& record) {
  complete.operator()<&TrainRequest::worker_devices>(nlohmann::json::array());
  complete.operator()<&TrainRequest::worker_plan>(nlohmann::json::array());
  complete.operator()<&TrainRequest::transport>(frameworks::reflection::enum_name(TrainRequest{}.transport));
+ const TrainingBatchPolicy policy;
+ frameworks::reflection::visit_materialized_members<TrainingBatchPolicy>([&]<class Field>(const auto&) {
+  const auto& value=policy.*Field::pointer;
+  if constexpr (std::is_enum_v<typename Field::member_type>) complete.operator()<Field::pointer>(frameworks::reflection::enum_name(value));
+  else complete.operator()<Field::pointer>(value);
+ });
  auto preference=defaults.legacy_preference;
  if (const auto legacy=record.find("h2d_dataloader"); legacy!=record.end()) {
   if (!legacy->is_boolean()) throw std::invalid_argument("historical h2d_dataloader must be Boolean");

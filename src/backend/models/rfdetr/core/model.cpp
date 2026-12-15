@@ -26,6 +26,7 @@
 #include <vector>
 #include "model.h"
 #include "detail/export_trace.h"
+#include "detail/synchronized_batch_norm.h"
 #include "detail/class_tensor_axes.h"
 #include "detail/backbone.h"
 #include "detail/keypoint_head.h"
@@ -1319,8 +1320,13 @@ void NativeRfDetrModel::Impl::commit_normalized_state(detail::NormalizedModelSta
 void NativeRfDetrModel::Impl::optimize_for_inference(int batch_size, bool for_training, CompilationMode mode) {
  this->train(for_training);
  const bool selective = mode == CompilationMode::kSelective;
+ // This region contains the only qualified running layers. Their host
+ // order and communication must run even on repeated calls of one shape.
+ const bool requires_eager_backbone=for_training && !detail::batch_norm_inventory(*this).empty();
+ if (requires_eager_backbone && mode==CompilationMode::kFullTrace)
+  throw std::invalid_argument("full-trace training cannot replay synchronized BatchNorm callbacks");
  if (training_supervision_) training_supervision_->configure_compilation(for_training, selective);
- backbone_region_.prepare(for_training, selective, batch_size);
+ backbone_region_.prepare(for_training, selective && !requires_eager_backbone, batch_size);
  for (const auto& module : modules(false)) {
   if (auto* layer = dynamic_cast<NativeDecoderLayerImpl*>(module.get())) layer->prepare_selective(for_training, selective, batch_size);
   if (auto* head = dynamic_cast<SegmentationHeadImpl*>(module.get())) head->prepare_selective(for_training, selective, batch_size);
@@ -1343,6 +1349,10 @@ const NativeRfDetrConfig& NativeRfDetrModel::config() const noexcept { return im
 void NativeRfDetrModel::optimize_for_inference(const std::int32_t batch_size, const bool for_training, const CompilationMode mode) {
  if (for_training) impl_->require_mutable();
  impl_->optimize_for_inference(batch_size, for_training, mode);
+}
+std::vector<detail::BatchNormLayer> NativeRfDetrModel::batch_norm_inventory() {
+ impl_->require_mutable();
+ return detail::batch_norm_inventory(*impl_);
 }
 void NativeRfDetrModel::train(bool enabled) {
  if (enabled) impl_->require_mutable();

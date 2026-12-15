@@ -48,15 +48,18 @@ ModelEma ModelEma::from_cpu_shadow(const std::vector<torch::Tensor>& parameters,
  for (std::size_t index = 0; index < parameters.size(); ++index) candidate.tensors.push_back(cpu_shadow[index].to(parameters[index].device(), cpu_shadow[index].scalar_type(), false, true));
  return ModelEma(parameters, std::move(candidate), decay, tau, completed_updates);
 }
+void ModelEma::reserve_selection() {
+ if (!backup_.empty()) return;
+ torch::NoGradGuard guard;
+ std::vector<torch::Tensor> candidate;
+ candidate.reserve(source_.size());
+ for (const auto& parameter : source_) candidate.push_back(torch::empty_like(parameter));
+ backup_.swap(candidate);
+}
 ModelEma::Selection::Selection(ModelEma& owner, NativeRfDetrModel& module) : owner_(&owner), module_(&module), training_(module.is_training()) {
  if (owner.selected_) throw std::logic_error("EMA weights already selected");
+ owner.reserve_selection();
  torch::NoGradGuard guard;
- if (owner.backup_.empty()) {
-  std::vector<torch::Tensor> candidate;
-  candidate.reserve(owner.source_.size());
-  for (const auto& parameter : owner.source_) candidate.push_back(torch::empty_like(parameter));
-  owner.backup_.swap(candidate);
- }
  for (std::size_t index = 0; index < owner.source_.size(); ++index) owner.backup_[index].copy_(owner.source_[index]);
  owner.selected_ = true;
  try {

@@ -1395,6 +1395,7 @@ mod tests {
             let _rendered = fixture.view();
         }
 
+        exercise_worker_controls(fixture.model.clone());
         // Standalone fixture controls and plots are located in their own tree,
         // without requiring the ordinary workflow's page scroll containers.
         use iced::futures::{StreamExt, executor::block_on};
@@ -1460,6 +1461,221 @@ mod tests {
             );
             assert!(block_on(actions.next()).is_none());
         }
+    }
+
+    fn exercise_worker_controls(mut model: crate::view_model::ApplicationModel) {
+        use crate::generated::*;
+        use crate::view::{
+            settings::{EditCadence, SettingsModel},
+            train::{dataset, lanes},
+            workflow::{fields, gpu},
+        };
+        use iced::advanced::{Layout, Shell, layout, renderer::Headless, widget};
+        use iced::{Event, Rectangle, Size, mouse, keyboard};
+        struct Target(widget::Id, Option<Rectangle>);
+        impl widget::Operation for Target {
+            fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn widget::Operation)) { visit(self); }
+            fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
+                if id == Some(&self.0) { self.1 = Some(bounds); }
+            }
+            fn text_input(&mut self, id: Option<&widget::Id>, bounds: Rectangle, _: &mut dyn widget::operation::TextInput) {
+                self.container(id, bounds);
+            }
+        }
+        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            Default::default(), Some("wgpu"),
+        )).expect("worker input requires the container renderer");
+        let snapshot = model.settings_snapshot.as_mut().unwrap();
+        let request = &mut snapshot.settingsstate.workflows.train.request;
+        request.deviceids = vec![0,1];
+        request.workerdevices = training_worker_devices(&request.deviceids,true);
+        request.transport = TrainingTransport::CudaStore;
+        request.batchsize = 30;
+        request.rankbatches.clear();
+        request.rankcaps.clear();
+        request.automaticbatches = false;
+        request.normalization = TrainingNormalization::Global;
+        let mut settings = crate::view::settings::SettingsModel::default();
+        settings.install(snapshot);
+        let input = |settings: &mut crate::view::settings::SettingsModel, id: &str, replacement: Option<&str>| -> Result<(), String> {
+            let request = &settings.draft.as_ref().unwrap().workflows.train.request;
+            let enabled = !settings.execution_edit_locked[0];
+            let mut element = lanes::execution(request,settings,enabled,None);
+            let mut tree = widget::Tree::new(&element);
+            let size = Size::new(650.0,1150.0);
+            let node = element.as_widget_mut().layout(&mut tree,&renderer,&layout::Limits::new(Size::ZERO,size));
+            let mut target = Target(widget::Id::from(id.to_owned()),None);
+            element.as_widget_mut().operate(&mut tree,Layout::new(&node),&renderer,&mut target);
+            let bounds = target.1.ok_or("Not available")?;
+            let mut messages = Vec::new();
+            let mut events = vec![
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ];
+            if let Some(value) = replacement {
+                for (index,character) in std::iter::once('a').chain(value.chars()).enumerate() {
+                    let text = character.to_string();
+                    let modifiers = if index == 0 { keyboard::Modifiers::CTRL } else { keyboard::Modifiers::default() };
+                    events.push(Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)));
+                    let key = keyboard::Key::Character(text.as_str().into());
+                    events.push(Event::Keyboard(keyboard::Event::KeyPressed {
+                        key: key.clone(), modified_key: key, location: keyboard::Location::Standard,
+                        physical_key: keyboard::key::Physical::Code(keyboard::key::Code::KeyA),
+                        modifiers, text: modifiers.is_empty().then(||text.as_str().into()), repeat: false,
+                    }));
+                }
+            }
+            for event in events {
+                element.as_widget_mut().update(&mut tree,&event,Layout::new(&node),mouse::Cursor::Available(bounds.center()),
+                    &renderer,&mut Shell::new(&iced::window::Headless,iced_runtime::core::shell::Waker::noop(),&mut messages),
+                    &Rectangle::with_size(size));
+            }
+            drop(element);
+            let message = messages.pop().ok_or("Locked")?;
+            lanes::update(settings,message).map(|_| ())
+        };
+        input(&mut settings,"train.batch.counts",Some("10,?,5,5")).unwrap();
+        assert!(input(&mut settings,"train.batch.apply",None).is_err());
+        assert!(!settings.has_local_edits());
+        input(&mut settings,"train.batch.counts",Some("10,10,5,5")).unwrap();
+        input(&mut settings,"train.batch.caps",Some("11,11,6,6")).unwrap();
+        input(&mut settings,"train.batch.apply",None).unwrap();
+        settings.settle_failure(Some(snapshot));
+        assert_eq!(settings.worker_counts.as_deref(),Some("10,10,5,5"));
+        input(&mut settings,"train.batch.apply",None).unwrap();
+        input(&mut settings,"train.batch.automatic",None).unwrap();
+        input(&mut settings,"train.batch.alternate",None).unwrap();
+        assert!(gpu::update(FeatureId::Train,&mut settings,gpu::Message::Paired(false)).is_err());
+        assert!(gpu::update(FeatureId::Train,&mut settings,gpu::Message::Transport(TrainingTransport::NativeMultiRank)).is_err());
+        let changes = settings.take_request([true;3]).unwrap();
+        assert_eq!(changes.updates.len(),4);
+        snapshot.settingsstate = settings.draft.clone().unwrap();
+        snapshot.revision += 1;
+        settings.settle_success(snapshot);
+        settings.install(snapshot);
+        let restored = &settings.draft.as_ref().unwrap().workflows.train.request;
+        assert_eq!(restored.rankbatches,[10,10,5,5]);
+        assert_eq!(restored.rankcaps,[11,11,6,6]);
+        assert!(restored.automaticbatches);
+        assert_eq!(restored.normalization,TrainingNormalization::AlternateCardGlobal);
+        settings.execution_edit_locked[0] = true;
+        assert!(input(&mut settings,"train.batch.apply",None).is_err());
+        let training = model.workflow.training.as_mut().unwrap();
+        training.local.active = true;
+        training.local.generationfrontier = 17;
+        let facts = training.sources.execution.as_mut().unwrap();
+        facts.training.operationgeneration = 17;
+        facts.training.settingsrevision = snapshot.revision;
+        facts.rankbatches = vec![11,9,6,4];
+        facts.cardbatches = vec![20,10];
+        let admitted = fields::admitted_training(&model,&settings).unwrap();
+        assert_eq!(admitted.rankbatches,[11,9,6,4]);
+        assert_eq!(admitted.cardbatches,[20,10]);
+        model.settings_snapshot.as_mut().unwrap().revision += 1;
+        assert!(fields::admitted_training(&model,&settings).is_none());
+        model.settings_snapshot.as_mut().unwrap().revision -= 1;
+        model.workflow.training.as_mut().unwrap().local.generationfrontier += 1;
+        assert!(fields::admitted_training(&model,&settings).is_none());
+        settings.execution_edit_locked[0] = false;
+        let snapshot = model.settings_snapshot.as_mut().unwrap();
+        let edited = |source: &SettingsUiState| {
+            let mut controls = SettingsModel::default();
+            controls.install(source);
+            input(&mut controls, "train.batch.counts", Some("9,11,5,5")).unwrap();
+            input(&mut controls, "train.batch.caps", Some("10,12,7,7")).unwrap();
+            controls
+        };
+        let assert_retained = |controls: &SettingsModel| {
+            assert_eq!(controls.worker_counts.as_deref(), Some("9,11,5,5"));
+            assert_eq!(controls.worker_caps.as_deref(), Some("10,12,7,7"));
+        };
+        let assert_installed = |controls: &mut SettingsModel| {
+            assert!(controls.worker_counts.is_none());
+            assert!(controls.worker_caps.is_none());
+            let installed = &controls.draft.as_ref().unwrap().workflows.train.request;
+            assert_eq!(installed.rankbatches, [10,10,5,5]);
+            assert_eq!(installed.rankcaps, [11,11,6,6]);
+            input(controls, "train.batch.apply", None).unwrap();
+            let changes = controls.take_request([true; 3]).unwrap();
+            assert!(changes.updates.contains(&update_workflowstrainrequestrankbatches(vec![10,10,5,5])));
+            assert!(changes.updates.contains(&update_workflowstrainrequestrankcaps(vec![11,11,6,6])));
+        };
+        let mut explicit = snapshot.clone();
+        let train = &mut explicit.settingsstate.workflows.train;
+        train.usecompileddirectorydefaults = false;
+        train.request.traincompiledpath = "/a/train.bin".into();
+        train.request.valcompiledpath = "/a/val.bin".into();
+        train.request.testcompiledpath = "/a/test.bin".into();
+        let mut unchanged = edited(&explicit);
+        explicit.revision += 1;
+        explicit.settingsstate.workflows.train.overwritecompileddataset = true;
+        unchanged.install(&explicit);
+        assert_retained(&unchanged);
+        dataset::update(&mut unchanged, dataset::Message::TrainSplitChanged("/a/train.bin".into())).unwrap();
+        assert_retained(&unchanged);
+        let mut inferred = explicit.clone();
+        inferred.settingsstate.workflows.train.usecompileddirectorydefaults = true;
+        let mut refreshed = inferred.clone();
+        refreshed.revision += 1;
+        refreshed.settingsstate.workflows.train.request.traincompiledpath = "/derived/train.bin".into();
+        refreshed.settingsstate.workflows.train.request.valcompiledpath = "/derived/val.bin".into();
+        let mut pending = edited(&inferred);
+        pending.install(&refreshed);
+        assert_retained(&pending);
+        input(&mut pending, "train.batch.apply", None).unwrap();
+        let submitted = pending.take_request([true; 3]).unwrap();
+        assert_eq!(submitted.updates, vec![
+            update_workflowstrainrequestrankbatches(vec![9,11,5,5]),
+            update_workflowstrainrequestrankcaps(vec![10,12,7,7]),
+        ]);
+        pending.settle_failure(Some(&refreshed));
+        assert_retained(&pending);
+        // A later successful unrelated revision cannot acknowledge rejected text.
+        dataset::update(&mut pending, dataset::Message::OverwriteChanged(false)).unwrap();
+        pending.take_request([true; 3]).unwrap();
+        refreshed.revision += 1;
+        refreshed.settingsstate.workflows.train.overwritecompileddataset = false;
+        pending.settle_success(&refreshed);
+        assert_retained(&pending);
+        pending.edit_fields(EditCadence::Debounced, [(
+            constraint_workflowstrainrequesttraincompiledpath().stable_field_id,
+            SettingsFieldValue::String("/b/train.bin".into()),
+        )]).unwrap();
+        assert_installed(&mut pending);
+
+        for (source, change) in [
+            (&explicit, dataset::Message::TrainSplitChanged("/b/train.bin".into())),
+            (&explicit, dataset::Message::ValidationSplitChanged("/b/val.bin".into())),
+            (&explicit, dataset::Message::TestSplitChanged("/b/test.bin".into())),
+            (&explicit, dataset::Message::InferSplitsChanged(true)),
+            (&inferred, dataset::Message::InferSplitsChanged(false)),
+            (&inferred, dataset::Message::TestSplitChanged(String::new())),
+        ] {
+            let mut local = edited(source);
+            dataset::update(&mut local, change).unwrap();
+            let mut replacement = source.clone();
+            replacement.revision += 1;
+            replacement.settingsstate = local.draft.clone().unwrap();
+            assert_eq!(replacement.settingsstate.workflows.train.compileddatasetdir,
+                       source.settingsstate.workflows.train.compileddatasetdir);
+            assert_installed(&mut local);
+            let mut remote = edited(source);
+            remote.install(&replacement);
+            assert_installed(&mut remote);
+            let mut rejected = edited(source);
+            input(&mut rejected, "train.batch.apply", None).unwrap();
+            rejected.take_request([true; 3]).unwrap();
+            rejected.settle_failure(Some(&replacement));
+            assert_installed(&mut rejected);
+        }
+        input(&mut settings,"train.batch.counts",Some("unsaved")).unwrap();
+        snapshot.settingsstate.workflows.train.request.weightspath = "another.pt".into();
+        settings.install(snapshot);
+        assert!(settings.worker_counts.is_none());
+        let request = &mut settings.draft.as_mut().unwrap().workflows.train.request;
+        request.transport = TrainingTransport::NativeMultiRank;
+        request.normalization = TrainingNormalization::Global;
+        assert_eq!(input(&mut settings,"train.batch.alternate",None).unwrap_err(),"Not available");
     }
 
     #[test]

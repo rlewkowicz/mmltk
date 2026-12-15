@@ -164,7 +164,11 @@ std::shared_ptr<const TrainingEpochDraws> TrainingDataPlan::epoch(std::size_t mo
 }
 TrainingRankSlice TrainingDataPlan::rank_slice(std::uint32_t rank, std::uint32_t world) const { return training_rank_slice(batch_, rank, world); }
 std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule> TrainingDataPlan::rank_schedule(const TrainingEpochDraws& global, std::uint32_t rank, std::uint32_t world) const {
- const auto [begin, count] = rank_slice(rank, world);
+ return rank_schedule(global, rank_slice(rank, world));
+}
+std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule> TrainingDataPlan::rank_schedule(const TrainingEpochDraws& global, TrainingRankSlice slice) const {
+ const auto [begin,count]=slice;
+ if (begin>batch_ || count>batch_-begin) throw std::invalid_argument("worker batch crosses global draw");
  if (begin == 0 && count == batch_) return global.schedule;
  auto local = std::make_shared<mmltk::backend::data::DatasetIndexSchedule>();
  if (!count) return local;

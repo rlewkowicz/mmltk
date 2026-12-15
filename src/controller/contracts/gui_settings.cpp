@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <concepts>
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -235,11 +236,12 @@ struct JsonFieldReader {
    get_optional(json, key, value);
   }
  }
- void operator()(const char* key,rfdetr::TrainingTransport& value) const {
+ template<class T> requires (std::same_as<T, rfdetr::TrainingTransport> || std::same_as<T,rfdetr::TrainingNormalization>)
+ void operator()(const char* key,T& value) const {
   if (const auto found=json.find(key);found!=json.end()) {
-   using Index=std::underlying_type_t<rfdetr::TrainingTransport>;
-   const auto selection=static_cast<rfdetr::TrainingTransport>(frameworks::serialization::decode_json_integer_exact<Index>(*found));
-   if (!frameworks::reflection::enum_contains(selection)) throw std::invalid_argument("invalid training transport");
+   using Index=std::underlying_type_t<T>;
+   const auto selection=static_cast<T>(frameworks::serialization::decode_json_integer_exact<Index>(*found));
+   if (!frameworks::reflection::enum_contains(selection)) throw std::invalid_argument("invalid training execution setting");
    value=selection;
   }
  }
@@ -455,6 +457,7 @@ constexpr auto train_training_fields = [](auto& state, const auto& visit) {
  visit("worker_devices", request.worker_devices);
  visit("worker_plan", request.worker_plan);
  visit("transport", request.transport);
+ visit_record_fields<rfdetr::TrainingBatchPolicy>(request,visit);
  visit.nested("training_supervision", request.training_supervision, [](auto& supervision, const auto& nested) {
   nested("assignment", supervision.assignment);
   nested.nested("match_free", supervision.match_free, [](auto& match_free, const auto& field) {

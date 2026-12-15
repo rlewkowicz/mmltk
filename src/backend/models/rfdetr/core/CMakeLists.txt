@@ -30,7 +30,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     # LTO can merge its inline definitions with differently diagnosed consumers,
     # so keep these custom Function instantiations outside cross-unit LTO as
     # well as suppressing the vendor false positive in their own compilation.
-    set_source_files_properties(linear.cpp segmentation_depthwise.cpp PROPERTIES
+    set_source_files_properties(linear.cpp segmentation_depthwise.cpp synchronized_batch_norm.cpp PROPERTIES
         COMPILE_OPTIONS "-Wno-stringop-overflow;-Wno-null-dereference;-fno-lto")
 endif()
 mmltk_configure_component(
@@ -56,6 +56,7 @@ mmltk_register_public_headers(
         criterion_terms.h
         detection_types.h
         detection_statistics.h
+        detail/synchronized_batch_norm.h
         reflected_tensor_packet.h
         keypoint_prediction.h
         keypoint_layout.h
@@ -95,6 +96,7 @@ mmltk_register_retained_module_importers(
 mmltk_register_ordinary_sources(
     mmltk_backend_models_rfdetr_core
     dino_backbone.cpp
+    synchronized_batch_norm.cpp
     pe_core_backbone.cpp
     position_embedding.cpp
     keypoint_head.cpp
@@ -279,6 +281,7 @@ function(mmltk_add_backend_models_rfdetr_core_tests)
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/evaluator.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/matcher_workspace.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/native_ops.test.cpp
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/synchronized_batch_norm.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/class_layout.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/training_supervision.test.cpp)
     if(BUILD_RFDETR_PYTHON_CHECKPOINT_LOADER)

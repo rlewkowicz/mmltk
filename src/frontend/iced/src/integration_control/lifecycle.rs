@@ -2027,7 +2027,7 @@ impl State {
                 None
             }
             Phase::AdvancedLayout(index) => {
-                driver.phase = if index + 1 < 25 + AUGMENTATION_FIELDS.len() {
+                driver.phase = if index + 1 < 29 + AUGMENTATION_FIELDS.len() {
                     Phase::AdvancedLayout(index + 1)
                 } else {
                     Phase::CompileOptionsVisible { clicked: false }
@@ -2330,9 +2330,13 @@ pub(super) fn advanced_layout_field(index: usize) -> (String, String) {
             "validation-lanes".into(),
         ),
         24 => (train::TRAINING_FIELDS_ID.into(), "training-grid".into()),
+        25 => ("train.batch.automatic".into(), "batch-automatic".into()),
+        26 => ("train.batch.counts".into(), "worker-counts".into()),
+        27 => ("train.batch.caps".into(), "worker-caps".into()),
+        28 => ("train.batch.apply".into(), "worker-apply".into()),
         _ => (
-            AUGMENTATION_FIELDS[index - 25].stable_field_id.to_string(),
-            format!("augmentation-{}", index - 25),
+            AUGMENTATION_FIELDS[index - 29].stable_field_id.to_string(),
+            format!("augmentation-{}", index - 29),
         ),
     }
 }

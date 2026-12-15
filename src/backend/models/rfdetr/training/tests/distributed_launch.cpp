@@ -1,4 +1,7 @@
 #include "distributed_launch.h"
+#include "src/common/concurrency/event_cancellation.h"
+#include <sstream>
+#include <exception>
 #include "src/backend/models/rfdetr/training/training_partition.h"
 #include "src/common/io/scoped_fd.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
@@ -76,6 +79,36 @@ public:
  ~CardRelay(){close();if (relay_.joinable()) relay_.join();}
 };
 }  // namespace
+void visit_distributed_results(Workers& children,std::span<const int> devices,std::function_ref<void(std::size_t, WorkerResult&)> visit) {
+ std::ostringstream failures;
+ if (children.size()!=devices.size()) failures<<"worker count differs from launch plan\n";
+ for (std::size_t rank=0;rank<children.size();++rank) {
+  const int device=rank<devices.size()?devices[rank]:-1;
+  try {
+   if (!children[rank].valid()) {failures<<"rank="<<rank<<" device="<<device<<" not launched\n";continue;}
+   auto result=children[rank].get();
+   if (result.pid<=0 || result.assigned_device!=device)
+    failures<<"rank="<<rank<<" expected device="<<device<<" assigned="<<result.assigned_device<<" pid="<<result.pid<<'\n';
+   if (rank<devices.size()) visit(rank,result);
+  } catch (const std::exception& error) { failures<<"rank="<<rank<<" device="<<device<<" "<<error.what()<<'\n'; }
+    catch (...) { failures<<"rank="<<rank<<" device="<<device<<" unknown worker failure\n"; }
+ }
+ if (!failures.view().empty()) throw std::runtime_error(failures.str());
+}
+[[noreturn]] void abort_worker_setup(std::exception_ptr cause,std::stop_source& cancellation,Workers& workers,std::span<const int> devices) {
+ cancellation.request_stop();
+ std::ostringstream detail;
+ try {std::rethrow_exception(cause);} catch (const std::exception& error) {detail<<error.what();}
+ catch (...) {detail<<"unknown worker setup failure";}
+ try {
+  visit_distributed_results(workers,devices,[&](std::size_t rank,const WorkerResult& result) {
+   detail<<"\nrank="<<rank<<" device="<<result.assigned_device<<" pid="<<result.pid<<" retired="<<result.retired<<" status="<<result.status;
+   if (result.setup_failure) detail<<" setup="<<process::child_setup_stage_label(result.setup_failure->stage)<<" errno="<<result.setup_failure->error_number;
+   detail<<" "<<result.cause<<" "<<result.output;
+  });
+ } catch (const std::exception& error) {detail<<'\n'<<error.what();}
+ throw std::runtime_error(detail.str());
+}
 Workers start_distributed_workers(const std::filesystem::path& store,const std::array<int,2>& devices,const std::string& scenario,
                                bool paired,r::TrainingTransport selected,Fault* fault) {
  r::TrainRequest launch;
@@ -89,7 +122,7 @@ Workers start_distributed_workers(const std::filesystem::path& store,const std::
  launch.transport=selected;
  return start_distributed_workers(store, std::move(launch), scenario, {}, fault);
 }
-Workers start_distributed_workers(const std::filesystem::path& store, TrainRequest launch, const std::string& scenario, std::span<const int> launch_order, Fault* fault) {
+Workers start_distributed_workers(const std::filesystem::path& store, TrainRequest launch, const std::string& scenario, std::span<const int> launch_order, Fault* fault,std::stop_source cancellation) {
  const auto expected = TrainingWorkerRole(launch, 0).transport();
  // Other fixture routes can leave idle reservations that starve external
  // communicator allocations in the new rank processes.
@@ -107,12 +140,20 @@ Workers start_distributed_workers(const std::filesystem::path& store, TrainReque
  }
  auto channels=r::training_worker_channels(launch);
  std::shared_ptr<CardRelay> relay;
- if (fault && fault->mode!=FailureMode::Stall && fault->mode!=FailureMode::Blocked) relay=std::make_shared<CardRelay>(channels.at(1),*fault);
- const bool supervision = scenario == kSupervisionRun;
+ if (fault && fault->mode!=FailureMode::Setup && fault->mode!=FailureMode::Stall && fault->mode!=FailureMode::Blocked) relay=std::make_shared<CardRelay>(channels.at(1),*fault);
+ const bool quality=scenario==kQualityRun;
+ const bool supervision = scenario == kScratchRun || scenario == kSupervisionRun || quality || scenario==kBalanceRun || scenario==kNormalizationRun;
  Workers children(world);
+ std::vector<std::future<void>> attached(world);
+ try {
  for (std::size_t index = 0; index < world; ++index) {
+  if (fault && fault->mode==FailureMode::Setup && index==1) {
+   fault->injected=true;
+   throw std::runtime_error("injected partial launch after first attachment");
+  }
   const int rank = launch_order.empty() ? static_cast<int>(index) : launch_order[index];
-  const auto request = training_rank_request(launch, rank, store);
+  auto request=world==1?launch:training_rank_request(launch,rank,store);
+  if (world==1) apply_training_partition(request,launch.worker_plan.front());
   std::vector<std::string> args{MMLTK_DISTRIBUTED_TRAINING_WORKER,store.string(),std::to_string(rank),std::to_string(request.device_id),scenario,r::encode_train_request_json(request)};
   common::io::ScopedFd receive,report;
   if (fault || supervision) {
@@ -123,34 +164,42 @@ Workers start_distributed_workers(const std::filesystem::path& store, TrainReque
    report.reset(sockets[1]);
   }
   auto control=gpu::DeviceDmaSession::Application().PrepareChild(args,std::move(channels.at(rank)),std::move(report));
-  std::optional<std::promise<void>> start;
-  std::future<void> attached;
-  if (index + 1 < launch_order.size()) attached = start.emplace().get_future();
-  children[rank] = std::async(std::launch::async, [relay, supervision, blocked=scenario=="blocked-claim" && rank==1, receive=std::move(receive), rank,
-      args=std::move(args), control=std::move(control), selected=launch.transport, throughput=scenario.starts_with("peer-"), start=std::move(start)]() mutable {
+  std::promise<void> start;
+  attached[rank]=start.get_future();
+  children[rank] = std::async(std::launch::async, [relay, supervision,quality, blocked=scenario=="blocked-claim" && rank==1, receive=std::move(receive), rank,
+      args=std::move(args), control=std::move(control), selected=launch.transport, throughput=scenario.starts_with("peer-"), start=std::move(start), device=request.device_id,stop=cancellation.get_token()]() mutable {
    // A setup exception must release the wait even if the future retains the callable.
    auto started = std::move(start);
    process::ArgvBuffer arguments(std::move(args)),environment(r::training_rank_environment(selected));
    const int fd=control.descriptor();
    int launched=-1;
-   auto result=process::run_captured_child_process("training-nccl","distributed training helper",[&](int output,int errors) {
+   using Cancellation=common::concurrency::EventCancellationSource<WorkerResult,false>;
+   common::concurrency::ScopedEventCancellation<Cancellation> cancel(stop);
+   process::CapturedChildProcessResult result;
+   std::string supervision_error;
+   try {
+   result=process::run_captured_child_process("training-nccl","distributed training helper",[&](int output,int errors) {
     process::prepare_captured_output_child(output,errors);
     process::require_child_setup_step(::fcntl(fd,F_SETFD,0)==0,errors,process::ChildSetupStage::PreserveDescriptor);
     ::execve(arguments.program(),arguments.data(),environment.data());
     process::fail_child_setup(errors,process::ChildSetupStage::Exec);
-   },{},std::chrono::seconds(throughput?900:600),-1,false,process::kCapturedChildReadBudget,[&](int pid) {
+   },{},std::chrono::seconds(quality?86400:throughput?900:600),cancel.token().descriptor(),false,process::kCapturedChildReadBudget,[&](int pid) {
     launched = pid;
     if (relay && rank == 1) relay->follower = pid;
     control.Attach(pid);
-    if (started) started->set_value();
+    started.set_value();
    });
+   } catch (const std::exception& error) {
+    supervision_error=error.what();
+    result.output=supervision_error;
+   }
    const auto until=std::chrono::steady_clock::now();
    const auto retired=control.Retired();
    // Supervision reports a missing release with the full result from each rank.
    if (!supervision && !retired && WIFEXITED(result.status) && !WEXITSTATUS(result.status)) throw std::runtime_error("rank exited before release");
    std::string cause;
    std::chrono::nanoseconds blocked_for{};
-   if (blocked) {
+   if (blocked && supervision_error.empty()) {
     // Leave this endpoint full until the worker is gone. Its first packet
     // timestamps the attempt to make an ordinary claim against the lock.
     std::int64_t started{};
@@ -163,9 +212,19 @@ Workers start_distributed_workers(const std::filesystem::path& store, TrainReque
      if (supervision && cause.empty()) cause = "rank reported a failure without detail";
     }
    }
-   return WorkerResult{std::move(result),launched,retired,std::move(cause),blocked_for};
+   if (!supervision_error.empty()) {
+    if (!cause.empty()) cause+='\n';
+    cause+=supervision_error;
+   }
+   return WorkerResult{std::move(result),launched,retired,std::move(cause),blocked_for,device};
   });
-  if (attached.valid()) attached.wait();
+  if (!launch_order.empty() || (fault && fault->mode==FailureMode::Setup)) attached[rank].get();
+ }
+ for (auto& ready:attached) if (ready.valid()) ready.get();
+ } catch (...) {
+  channels.clear();
+  relay.reset();
+  abort_worker_setup(std::current_exception(),cancellation,children,training_devices(launch));
  }
  return children;
 }

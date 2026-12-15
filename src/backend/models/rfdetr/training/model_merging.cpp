@@ -24,9 +24,17 @@ void accumulate_check(std::vector<torch::Tensor>& checks, const torch::Tensor& c
  }
  found->logical_and_(condition);
 }
-void check_values(std::span<const NormalizedModelStateEntry> first, std::span<const NormalizedModelStateEntry> next, std::vector<torch::Tensor>& checks) {
+bool calibrated_buffer(std::span<const detail::BatchNormLayer> layers,const std::string& name) {
+ return std::ranges::any_of(layers,[&](const auto& layer){return layer.owns_buffer(name);});
+}
+void check_values(std::span<const NormalizedModelStateEntry> first, std::span<const NormalizedModelStateEntry> next, std::vector<torch::Tensor>& checks,
+ std::span<const detail::BatchNormLayer> layers) {
  for (std::size_t index = 0; index < first.size(); ++index) {
   const auto& tensor = next[index].tensor;
+  if (calibrated_buffer(layers,next[index].name)) {
+   if (!tensor.is_floating_point() || next[index].name.ends_with(".running_var")) accumulate_check(checks,tensor.ge(0).all());
+   if (!tensor.is_floating_point()) continue;
+  }
   accumulate_check(checks, tensor.is_floating_point() ? torch::isfinite(tensor).all() : tensor.eq(first[index].tensor).all());
  }
 }
@@ -55,7 +63,7 @@ private:
  std::vector<std::filesystem::path> paths_;
 };
 }  // namespace
-void NativeModelAverage::prepare(std::span<const std::vector<NormalizedModelStateEntry>* const> inputs, std::span<const double> coefficients) {
+void NativeModelAverage::prepare(std::span<const std::vector<NormalizedModelStateEntry>* const> inputs, std::span<const double> coefficients,std::span<const detail::BatchNormLayer> layers) {
  prepared_ = false;
  if (inputs.empty() || coefficients.size() != inputs.size()) throw std::invalid_argument("native merge needs complete coefficients");
  if (!inputs.front()) throw std::invalid_argument("invalid native merge input");
@@ -68,7 +76,7 @@ void NativeModelAverage::prepare(std::span<const std::vector<NormalizedModelStat
  if (!(total > 0) || !std::isfinite(total)) throw std::invalid_argument("native merge requires positive finite coefficient sum");
  torch::NoGradGuard guard;
  for (auto& check : checks_) check.fill_(true);
- for (const auto* input : inputs) check_values(*inputs.front(), *input, checks_);
+ for (const auto* input : inputs) check_values(*inputs.front(), *input, checks_,layers);
  const auto& reference = *inputs.front();
  if (reference.empty()) throw std::invalid_argument("native merge has no tensor values");
  if (values_.size() != reference.size()) {
@@ -83,7 +91,7 @@ void NativeModelAverage::prepare(std::span<const std::vector<NormalizedModelStat
   const auto dtype = source.tensor.is_floating_point() && source.tensor.scalar_type() != torch::kFloat64 ? torch::kFloat32 : source.tensor.scalar_type();
   if (!destination.tensor.defined() || destination.tensor.sizes() != source.tensor.sizes() || destination.tensor.scalar_type() != dtype || destination.tensor.device() != source.tensor.device())
    destination.tensor = torch::empty_like(source.tensor, source.tensor.options().dtype(dtype));
-  if (!source.tensor.is_floating_point()) {
+  if (!source.tensor.is_floating_point() || calibrated_buffer(layers,source.name)) {
    destination.tensor.copy_(source.tensor);
    continue;
   }
@@ -127,7 +135,7 @@ void TrainingMergeSchedule::retire_interval() {
  state_.interval_rounds = 0;
 }
 TrainingSelection select_training_artifact(std::span<const TrainingSelectionCandidate> candidates, TrainFinalPolicy policy, ModelTask task, const std::filesystem::path& output,
- std::function_ref<EvalSummary(const std::filesystem::path&)> evaluate) {
+ std::function_ref<EvalSummary(const std::filesystem::path&)> evaluate,SelectionNormalization normalization) {
  switch (policy) {
   case TrainFinalPolicy::Off:
   case TrainFinalPolicy::Uniform:
@@ -199,7 +207,7 @@ TrainingSelection select_training_artifact(std::span<const TrainingSelectionCand
     if (!state) state = admission->decode();
     const auto& first = decoded(0);
     compatible(first.entries(), state->entries());
-    check_values(first.entries(), state->entries(), compatibility_checks);
+    check_values(first.entries(), state->entries(), compatibility_checks,normalization.layers);
    }
    admitted.push_back(admission);
    states.push_back(std::move(state));
@@ -230,7 +238,7 @@ TrainingSelection select_training_artifact(std::span<const TrainingSelectionCand
    inputs.push_back(&decoded(index).entries());
    weights.push_back(explicit_weights ? candidates[index].coefficient : 1.0);
   }
-  average.prepare(inputs, weights);
+  average.prepare(inputs, weights,normalization.layers);
   DecodedNativeModelState state;
   const auto first_contributor = static_cast<std::size_t>(std::ranges::find_if(weights, [](double value) { return value > 0; }) - weights.begin());
   state.metadata = admitted.front()->metadata();
@@ -241,6 +249,14 @@ TrainingSelection select_training_artifact(std::span<const TrainingSelectionCand
   std::vector<NormalizedModelStateEntry> values = average.values();
   const auto& source = decoded(0).entries();
   for (std::size_t index = 0; index < values.size(); ++index) values[index].tensor = values[index].tensor.to(source[index].tensor.scalar_type());
+  if (!normalization.layers.empty()) {
+   if (!normalization.recalibrate) throw std::invalid_argument("missing running-state calibration for model selection");
+   normalization.recalibrate(values);
+   compatible(source,values);
+   std::vector<torch::Tensor> checked;
+   check_values(source,values,checked,normalization.layers);
+   require_checks(checked);
+  }
   state.replace_entries(std::move(values));
   // Every trial owns a fresh immutable path. Rejected trials are not selections.
   const auto path = std::filesystem::absolute(output) / ("selection-" + training_artifact_identity() + ".pt");

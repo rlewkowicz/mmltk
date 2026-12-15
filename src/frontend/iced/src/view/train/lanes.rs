@@ -3,12 +3,19 @@ use crate::generated::*;
 use crate::view::settings::{EditCadence, EditSchedule, SettingsModel};
 use crate::view::shared::{CardHeading, card_section, controls};
 use crate::view::workflow::fields;
-use iced::widget::{column, text};
+use iced::widget::{button, checkbox, column, text, text_input};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Message {
     Count(i32),
     ValidationCount(i32),
+    ExecutionLanes(i32),
+    Reserve(i32),
+    Automatic(bool),
+    Normalization(TrainingNormalization),
+    Counts(String),
+    Caps(String),
+    ApplyWorkers,
     Mode(TrainLaneMode),
     Scope(Option<u64>),
     Seed(u64),
@@ -62,6 +69,54 @@ pub fn update(
                 })?
             }));
         }
+        Message::Counts(value) => {
+            settings.edit_worker_text(true, value)?;
+            return Ok(None);
+        }
+        Message::Caps(value) => {
+            settings.edit_worker_text(false, value)?;
+            return Ok(None);
+        }
+        Message::ApplyWorkers => {
+            let request = &settings.draft.as_ref().ok_or("Settings unavailable")?.workflows.train.request;
+            let parse = |value: Option<&str>, installed: &[i32]| -> Result<Vec<i32>, String> {
+                match value {
+                    None => Ok(installed.to_vec()),
+                    Some(value) if value.trim().is_empty() => Ok(Vec::new()),
+                    Some(value) => value.split(',').map(|part| {
+                        part.trim().parse::<i32>().map_err(|_| "Enter worker values as comma-separated integers.".to_string())
+                    }).collect(),
+                }
+            };
+            let counts = parse(settings.worker_counts.as_deref(), &request.rankbatches)?;
+            let caps = parse(settings.worker_caps.as_deref(), &request.rankcaps)?;
+            let workers = if request.workerdevices.is_empty() {
+                request.deviceids.len().max(1)
+            } else { request.workerdevices.len() };
+            for vector in [&counts, &caps] {
+                if (!vector.is_empty() && vector.len() != workers) || vector.iter().any(|v| *v < 0) {
+                    return Err(format!("Enter {workers} nonnegative values in worker order or clear the field."));
+                }
+            }
+            let total = |values: &[i32]| values.iter().map(|v| *v as u64).sum::<u64>();
+            if !counts.is_empty() && total(&counts) != request.batchsize {
+                return Err(format!("Worker counts must total {} images.", request.batchsize));
+            }
+            if (!caps.is_empty() && total(&caps) < request.batchsize)
+                || counts.iter().zip(&caps).any(|(count, cap)| count > cap) {
+                return Err("Raise the worker caps to admit all requested images.".into());
+            }
+            let edit = settings.edit_group(EditCadence::Immediate, |draft| [
+                edit_workflowstrainrequestrankbatches(draft, counts),
+                edit_workflowstrainrequestrankcaps(draft, caps),
+            ])?;
+            settings.submitted_workers();
+            return Ok(Some(edit));
+        }
+        Message::ExecutionLanes(value) => return settings.edit(cadence, |draft| edit_workflowstrainrequestexecutionlanes(draft, value)).map(Some),
+        Message::Reserve(value) => return settings.edit(cadence, |draft| edit_workflowstrainrequestdesktopreservemib(draft, value)).map(Some),
+        Message::Automatic(value) => return settings.edit(cadence, |draft| edit_workflowstrainrequestautomaticbatches(draft, value)).map(Some),
+        Message::Normalization(value) => return settings.edit(cadence, |draft| edit_workflowstrainrequestnormalization(draft, value)).map(Some),
         Message::ValidationCount(value) => {
             return settings
                 .edit(cadence, |draft| {
@@ -138,7 +193,7 @@ pub fn execution<'a>(
     request: &'a TrainRequest,
     settings: &SettingsModel,
     enabled: bool,
-    admitted: Option<&[TrainingWorker]>,
+    admitted: Option<&TrainingExecutionFacts>,
 ) -> Element<'a, Message> {
     let configuration = &request.laneconfiguration;
     let enabled = enabled && !settings.training_membership_pending();
@@ -156,8 +211,29 @@ pub fn execution<'a>(
             enabled.then_some(Message::Mode(*mode)),
         ));
     }
-    let mut execution = column![modes].spacing(4);
-    for worker in admitted.unwrap_or_default() {
+    let display = |values: &[i32]| values.iter().map(i32::to_string).collect::<Vec<_>>().join(", ");
+    let counts = display(&request.rankbatches);
+    let caps = display(&request.rankcaps);
+    let mut execution = column![
+        modes,
+        fields::numeric_grid()
+            .push(fields::number_i32("Execution lanes per worker (0 for default)", request.executionlanes, constraint_workflowstrainrequestexecutionlanes(), enabled, Message::ExecutionLanes))
+            .push(fields::number_i32("Desktop reserve per GPU (MiB)", request.desktopreservemib, constraint_workflowstrainrequestdesktopreservemib(), enabled, Message::Reserve)),
+        checkbox(request.automaticbatches).focusable().id("train.batch.automatic").label("Allow measured redistribution from the starting counts").on_toggle_maybe(enabled.then_some(Message::Automatic)),
+        text("Enter comma-separated values in rank order. Counts must add up to the global batch. Clear both fields for equal shares without caps.").size(12),
+        text_input("Images per worker", settings.worker_counts.as_deref().unwrap_or(&counts)).id("train.batch.counts").on_input_maybe(enabled.then_some(Message::Counts)),
+        text_input("Maximum images per worker", settings.worker_caps.as_deref().unwrap_or(&caps)).id("train.batch.caps").on_input_maybe(enabled.then_some(Message::Caps)),
+        button("Apply counts and caps").id("train.batch.apply").on_press_maybe(enabled.then_some(Message::ApplyWorkers)),
+    ].spacing(6);
+    if training_local_exchange(request.transport, !request.workerdevices.is_empty()) {
+        let alternating = request.normalization == TrainingNormalization::AlternateCardGlobal;
+        execution = execution.push(checkbox(alternating).focusable().id("train.batch.alternate")
+            .label("Alternate per-GPU and global BatchNorm by epoch (experimental)")
+            .on_toggle_maybe(enabled.then_some(|selected| Message::Normalization(if selected { TrainingNormalization::AlternateCardGlobal } else { TrainingNormalization::Global }))));
+    }
+    let Some(facts) = admitted else { return execution.into() };
+    execution = execution.push(text(format!("Admitted images per worker {:?} · Per GPU {:?} · Active BatchNorm layers {} · {:?}", facts.rankbatches, facts.cardbatches, facts.activebatchnorm, facts.normalization)).size(12));
+    for worker in &facts.workerplan {
         execution = execution.push(
             text(format!(
                 "Rank {} of {} · GPU {} · local rank {} · NUMA {} · CPUs {} · loader workers {}\n{}",

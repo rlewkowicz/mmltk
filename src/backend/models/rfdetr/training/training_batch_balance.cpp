@@ -1,0 +1,331 @@
+#include "detail/training_batch_balance.h"
+#include "src/common/math/checked_arithmetic.h"
+#include "detail/training_data_plan.h"
+#include "detail/training_distributed.h"
+#include "src/backend/data/loading/dataset_index_schedule.h"
+#include "src/backend/ml/cuda/torch_cuda_utils.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
+#include <ATen/CPUGeneratorImpl.h>
+#include <ATen/cuda/CUDAGeneratorImpl.h>
+#include <c10/cuda/CUDACachingAllocator.h>
+#include <cuda_runtime_api.h>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <numeric>
+#include <stdexcept>
+#include <utility>
+
+namespace mmltk::backend::models::rfdetr::detail {
+namespace {
+namespace tc=mmltk::backend::ml::cuda;
+namespace gpu=mmltk::frameworks::gpu;
+using Clock=std::chrono::steady_clock;
+constexpr std::size_t maximum_vectors=16;
+constexpr auto maximum_duration=std::chrono::seconds(60);
+
+std::vector<int> proportional(const TrainRequest& request,const std::vector<int>& counts,const TrainingBatchMeasurement& sample) {
+ const auto width=counts.size();
+ std::vector<double> capacity(width);
+ std::vector<int> limits=request.rank_caps;
+ if (limits.empty()) limits.assign(width,static_cast<int>(request.batch_size));
+ for (std::size_t i=0;i<width;++i) {
+  const auto& times=sample.input_and_compute[i];
+  capacity[i]=counts[i]*static_cast<double>(times.size())/std::accumulate(times.begin(),times.end(),0.);
+ }
+ std::vector<int> result(width);
+ int left=static_cast<int>(request.batch_size);
+ while (left) {
+  const auto total=std::accumulate(capacity.begin(),capacity.end(),0.);
+  if (!(total>0) || !std::isfinite(total)) throw std::runtime_error("missing concurrent training capacity");
+  std::vector<std::pair<double,std::size_t>> fractions;
+  const int remaining=left;
+  for (std::size_t i=0;i<width;++i) {
+   if (capacity[i]==0) continue;
+   const double share=remaining*(capacity[i]/total);
+   const int add=std::min(limits[i]-result[i],static_cast<int>(share));
+   result[i]+=add;
+   left-=add;
+   if (result[i]==limits[i]) capacity[i]=0;
+   else fractions.emplace_back(-(share-std::floor(share)),i);
+  }
+  std::ranges::sort(fractions);
+  for (const auto& fraction:fractions) {
+   if (!left) break;
+   const auto i=fraction.second;
+   if (++result[i]==limits[i]) capacity[i]=0;
+   --left;
+  }
+ }
+ return result;
+}
+std::pair<std::uint64_t,std::uint64_t> device_memory() {
+ std::size_t free{},total{};
+ gpu::ensure_cuda_ok(cudaMemGetInfo(&free,&total),"measure joint training memory");
+ if (!total || free>total) throw std::runtime_error("missing training device capacity");
+ return {total-free,total};
+}
+std::uint64_t additional_reserve(const TrainRequest& request) {
+ // The session owns one arena per physical device. cudaMemGetInfo already
+ // includes live arenas and external allocations. Keep the full reservation
+ // in the grant even on a control route without a resident DMA arena.
+ const auto* pool=gpu::DeviceDmaSession::Application().Find(request.device_id);
+ const auto extra=pool && pool->available()?0U:gpu::kDmaSourceBytes;
+ return (static_cast<std::uint64_t>(request.desktop_reserve_mib)<<20)+extra;
+}
+}  // namespace
+
+TrainingBatchAdmission search_training_batches(const TrainRequest& request,std::function_ref<TrainingBatchMeasurement(const TrainRequest&)> measure) {
+ auto candidate=request;
+ const auto initial=training_rank_batches(request);
+ const auto cards=static_cast<std::size_t>(TrainingWorkerRole(request,request.distributed_rank).card_count());
+ std::vector<std::vector<int>> visited;
+ visited.reserve(maximum_vectors);
+ TrainingBatchAdmission best;
+ std::vector<int> proportional_counts;
+ bool stop=false;
+ const auto visit=[&](const std::vector<int>& counts) {
+  if (stop || std::ranges::find(visited,counts)!=visited.end()) return;
+  candidate.rank_batches=counts;
+  (void)training_rank_batches(candidate);
+  visited.push_back(counts);
+  auto sample=measure(candidate);
+  if (sample.elapsed.size()!=counts.size() || sample.input_and_compute.size()!=counts.size() || sample.grant.card_peak_bytes.size()!=cards || sample.grant.card_baseline_bytes.size()!=cards ||
+      sample.grant.rank_workers.size()!=counts.size() || std::ranges::any_of(sample.grant.rank_workers,[](int n){return n<=0;}) ||
+      std::ranges::find(sample.grant.card_peak_bytes,0U)!=sample.grant.card_peak_bytes.end())
+   throw std::runtime_error("incomplete concurrent training measurement");
+  for (const auto& worker:sample.input_and_compute)
+   for (auto value:worker) if (!(value>0) || !std::isfinite(value)) throw std::runtime_error("missing measured worker capacity");
+  TrainingBatchWindows slowest{};
+  for (const auto& worker:sample.elapsed)
+   for (std::size_t i=0;i<slowest.size();++i) {
+    if (!(worker[i]>0) || !std::isfinite(worker[i])) throw std::runtime_error("invalid training completion time");
+    slowest[i]=std::max(slowest[i],worker[i]);
+   }
+  bool improves=true;
+  for (std::size_t i=0;i<slowest.size();++i) improves&=slowest[i]<best.slowest[i]*.95;
+  if (sample.feasible && (best.counts.empty() || improves)) {
+   best.counts=counts;
+   best.slowest=slowest;
+   best.grant=std::move(sample.grant);
+  }
+  stop=sample.deadline || visited.size()>=maximum_vectors || !request.automatic_batches;
+  if (!stop && visited.size()<=2) proportional_counts=proportional(request,counts,sample);
+ };
+ visit(initial);
+ candidate.rank_batches.clear();
+ visit(training_rank_batches(candidate));
+ if (!stop) {
+  const auto proposal=proportional_counts;
+  visit(proposal);
+ }
+ while (!stop) {
+  const auto center=best.counts.empty()?initial:best.counts;
+  for (std::size_t from=0;from<center.size() && !stop;++from)
+   for (std::size_t to=0;to<center.size() && !stop;++to) {
+    if (from==to || !center[from] || (!request.rank_caps.empty() && center[to]>=request.rank_caps[to])) continue;
+    auto next=center;
+    --next[from];
+    ++next[to];
+    visit(next);
+   }
+  if (best.counts.empty() || center==best.counts) break;
+ }
+ if (best.counts.empty()) throw std::runtime_error("no training placement preserves card and desktop reserves");
+ best.candidates=visited.size();
+ return best;
+}
+std::shared_ptr<const TrainingEpochDraws> batch_trial_draws(const TrainingEpochDraws& original,std::size_t batch) {
+ if (!original.attempts || !original.microbatches || !original.schedule || original.microbatches%original.attempts)
+  throw std::invalid_argument("training calibration requires complete admitted draws");
+ auto trial=std::make_shared<TrainingEpochDraws>(original);
+ auto subset=std::make_shared<data::DatasetIndexSchedule>();
+ trial->attempts=1+kMeasuredBatchWindows;
+ trial->microbatches=checked_training_product(trial->attempts,original.microbatches/original.attempts);
+ trial->unused_tail=0;
+ const auto length=checked_training_product(trial->microbatches,batch);
+ subset->draw_keys.reserve(length);
+ subset->image_indices.reserve(length);
+ subset->microbatch_keys.reserve(trial->microbatches);
+ for (std::size_t i=0;i<trial->microbatches;++i) {
+  const auto index=i%original.microbatches;
+  const auto draw=original.schedule->draw_range(index,batch,0,batch);
+  if (!draw) throw std::invalid_argument("missing training calibration draw");
+  subset->draw_keys.append_range(draw->global.draw_keys);
+  subset->image_indices.append_range(draw->global.image_indices);
+  subset->microbatch_keys.push_back(original.schedule->microbatch_keys.at(index));
+ }
+ trial->schedule=std::move(subset);
+ return trial;
+}
+TrainingBatchTrial::TrainingBatchTrial(const TrainRequest& request,const DistributedContext& group):request_(request),group_(group) {
+ // Start each isolated vector with only live allocations and shared arenas.
+ c10::cuda::CUDACachingAllocator::emptyCache();
+ distributed_barrier(group_);
+ baseline_=device_memory().first;
+ distributed_barrier(group_);
+ c10::cuda::CUDACachingAllocator::resetPeakStats(tc::checked_device_index(request.device_id));
+}
+void TrainingBatchTrial::local_ready() {
+ // The optimizer stream has joined every admitted lane at this point.
+ // Mark readiness before joining the final cross-rank gradient handoff.
+ ready_.record(tc::getCurrentCUDAStream(tc::checked_device_index(request_.device_id)));
+ marked_=true;
+}
+void TrainingBatchTrial::sample_memory() {
+ const auto [used,total]=device_memory();
+ if (physical_total_ && total!=physical_total_) throw std::runtime_error("training device capacity changed during calibration");
+ physical_peak_=std::max(physical_peak_,used);
+ physical_total_=total;
+}
+void TrainingBatchTrial::measure(std::function_ref<void()> attempt,std::function_ref<void()> after_warmup) {
+ if (physical_total_) throw std::logic_error("batch trial already sampled");
+ const auto stream=tc::getCurrentCUDAStream(tc::checked_device_index(request_.device_id));
+ for (std::size_t window=0;window<=elapsed_.size();++window) {
+  distributed_barrier(group_);
+  marked_=false;
+  const auto begin=Clock::now();
+  start_.record(stream);
+  attempt();
+  gpu::ensure_cuda_ok(cudaStreamSynchronize(stream.stream()),"drain calibration optimizer and EMA");
+  if (!marked_) throw std::logic_error("missing calibration completion mark");
+  if (window) {
+   elapsed_[window-1]=std::chrono::duration<double>(Clock::now()-begin).count();
+   input_and_compute_[window-1]=start_.elapsed_time(ready_)*.001;
+  }
+  // Run periodic exchange and warm validation outside the timed windows.
+  // Every rank enters the same turn and retains its resources while peers
+  // sample the shared device, including a rank with an empty draw.
+  if (!window) after_warmup();
+  distributed_barrier(group_);
+  sample_memory();
+ }
+}
+void TrainingBatchTrial::finish(int workers) {
+ if (workers<=0 || workers_ || !physical_total_) throw std::logic_error("invalid training calibration completion");
+ distributed_barrier(group_);
+ sample_memory();
+ // Read while replicas, all trajectories, optimizer and admission pools
+ // are still jointly resident. Only unobserved transient excess is additive.
+ const auto stats=c10::cuda::CUDACachingAllocator::getDeviceStats(tc::checked_device_index(request_.device_id));
+ const auto& reserved=stats.reserved_bytes[static_cast<std::size_t>(c10::CachingAllocator::StatType::AGGREGATE)];
+ if (reserved.peak<=0 || reserved.current<0 || reserved.peak<reserved.current) throw std::runtime_error("missing training allocator high water");
+ transient_peak_=static_cast<std::uint64_t>(reserved.peak-reserved.current);
+ workers_=workers;
+ // Prevent an early rank from destroying a test owner or releasing the
+ // cohort before the other worker on that card has read the same peak.
+ distributed_barrier(group_);
+}
+TrainingBatchMeasurement TrainingBatchTrial::result(Clock::time_point deadline) const {
+ if (!workers_) throw std::logic_error("missing batch calibration observations");
+ constexpr std::size_t base=2*kMeasuredBatchWindows;
+ constexpr std::size_t fields=base+7;
+ auto host=torch::zeros({group_.world_size,static_cast<int64_t>(fields)},torch::kDouble);
+ auto* row=host[group_.rank].data_ptr<double>();
+ std::ranges::copy(elapsed_,row);
+ std::ranges::copy(input_and_compute_,row+kMeasuredBatchWindows);
+ row[base]=static_cast<double>(physical_peak_);
+ row[base+1]=static_cast<double>(physical_total_);
+ row[base+2]=static_cast<double>(transient_peak_);
+ row[base+3]=Clock::now()>=deadline;
+ row[base+4]=static_cast<double>(baseline_);
+ row[base+5]=static_cast<double>(additional_reserve(request_));
+ row[base+6]=workers_;
+ auto observations=host.to(tc::cuda_device(request_.device_id));
+ distributed_all_reduce_tensor(group_,observations);
+ host=observations.cpu();
+ const TrainingWorkerRole local(request_,group_.rank);
+ TrainingBatchMeasurement measurement;
+ measurement.elapsed.resize(group_.world_size);
+ measurement.input_and_compute.resize(group_.world_size);
+ measurement.grant.card_peak_bytes.resize(local.card_count());
+ measurement.grant.rank_workers.reserve(group_.world_size);
+ measurement.grant.card_baseline_bytes.resize(local.card_count(),std::numeric_limits<std::uint64_t>::max());
+ std::vector<std::uint64_t> transient(local.card_count()),capacity(local.card_count()),reserve(local.card_count());
+ for (int i=0;i<group_.world_size;++i) {
+  const auto* data=host[i].const_data_ptr<double>();
+  std::copy_n(data,kMeasuredBatchWindows,measurement.elapsed[i].begin());
+  std::copy_n(data+kMeasuredBatchWindows,kMeasuredBatchWindows,measurement.input_and_compute[i].begin());
+  const auto card=TrainingWorkerRole(request_,i).card();
+  auto& peak=measurement.grant.card_peak_bytes[card];
+  peak=std::max(peak,static_cast<std::uint64_t>(data[base]));
+  const auto total=static_cast<std::uint64_t>(data[base+1]);
+  if (!total || (capacity[card] && capacity[card]!=total)) throw std::runtime_error("inconsistent training GPU capacity");
+  capacity[card]=total;
+  auto& baseline=measurement.grant.card_baseline_bytes[card];
+  baseline=std::min(baseline,static_cast<std::uint64_t>(data[base+4]));
+  reserve[card]=std::max(reserve[card],static_cast<std::uint64_t>(data[base+5]));
+  transient[card]=common::math::checked_add(transient[card],static_cast<std::uint64_t>(data[base+2]),"training transient peak overflow");
+  measurement.grant.rank_workers.push_back(static_cast<int>(data[base+6]));
+  measurement.deadline|=data[base+3]!=0;
+ }
+ for (int card=0;card<local.card_count();++card) {
+  auto& peak=measurement.grant.card_peak_bytes[card];
+  peak=common::math::checked_add(peak,transient[card],"training joint peak overflow");
+  const auto baseline=measurement.grant.card_baseline_bytes[card];
+  if (!baseline || peak<=baseline) throw std::runtime_error("missing incremental training memory demand");
+  measurement.feasible&=training_memory_fits(baseline,capacity[card],reserve[card],peak-baseline);
+ }
+ return measurement;
+}
+void with_preserved_training_generators(int device,std::function_ref<void()> work) {
+ auto cpu=at::detail::getDefaultCPUGenerator();
+ auto cuda=at::cuda::detail::getDefaultCUDAGenerator(tc::checked_device_index(device));
+ const auto cpu_state=cpu.get_state();
+ const auto cuda_state=cuda.get_state();
+ const auto restore=[&]{cpu.set_state(cpu_state); cuda.set_state(cuda_state);};
+ try {work();} catch (...) {restore();throw;}
+ restore();
+}
+TrainingBatchAdmission calibrate_training_batches(const TrainRequest& request,const DistributedContext& group,
+ std::function_ref<void(const TrainRequest&,TrainingBatchTrial&)> run) {
+ const auto deadline=Clock::now()+maximum_duration;
+ auto admitted=search_training_batches(request,[&](const TrainRequest& candidate) {
+   TrainingBatchMeasurement sample;
+   with_preserved_training_generators(request.device_id,[&]{
+   agree_training_request(group,candidate);
+   TrainingBatchTrial trial(candidate,group);
+   run(candidate,trial);
+   distributed_barrier(group);
+   sample=trial.result(deadline);
+   });
+   return sample;
+ });
+ c10::cuda::CUDACachingAllocator::emptyCache();
+ distributed_barrier(group);
+ return admitted;
+}
+bool training_memory_fits(std::uint64_t used,std::uint64_t total,std::uint64_t reserve,std::uint64_t demand,std::uint64_t resident) noexcept {
+ // Only the increase in this cohort's own reserved storage is credited.
+ // External occupancy and the shared arena are already in physical use.
+ return used<=total && reserve<=total-used && demand-std::min(demand,resident)<=total-used-reserve;
+}
+std::uint64_t training_allocator_residency(int device) {
+ const auto stats=c10::cuda::CUDACachingAllocator::getDeviceStats(tc::checked_device_index(device));
+ const auto current=stats.reserved_bytes[static_cast<std::size_t>(c10::CachingAllocator::StatType::AGGREGATE)].current;
+ if (current<0) throw std::runtime_error("invalid training allocator residency");
+ return static_cast<std::uint64_t>(current);
+}
+void require_training_memory_grant(const TrainRequest& request,const DistributedContext& group,const TrainingBatchGrant& grant,std::uint64_t baseline_reserved) {
+ const TrainingWorkerRole role(request,group.rank);
+ const auto& peaks=grant.card_peak_bytes;
+ if (peaks.size()!=static_cast<std::size_t>(role.card_count()) || grant.card_baseline_bytes.size()!=peaks.size())
+  throw std::invalid_argument("incomplete joint training grant");
+ distributed_barrier(group);
+ const auto reserved=training_allocator_residency(request.device_id);
+ auto host=torch::zeros({role.card_count()},torch::kDouble);
+ host[role.card()].fill_(static_cast<double>(reserved-std::min(reserved,baseline_reserved)));
+ auto resident=host.to(tc::cuda_device(request.device_id));
+ distributed_all_reduce_tensor(group,resident);
+ const auto allocated=resident[role.card()].item<double>();
+ const auto [current,total]=device_memory();
+ const auto peak=peaks[role.card()],baseline=grant.card_baseline_bytes[role.card()];
+ if (!baseline || peak<=baseline || !training_memory_fits(current,total,additional_reserve(request),peak-baseline,static_cast<std::uint64_t>(allocated)))
+  throw std::runtime_error("training batch cannot retain GPU desktop and source reserves");
+ distributed_agree(group,"training-memory-grant",{reinterpret_cast<const std::uint8_t*>(peaks.data()),peaks.size()*sizeof(peaks.front())});
+ distributed_agree(group,"training-memory-baseline",{reinterpret_cast<const std::uint8_t*>(grant.card_baseline_bytes.data()),peaks.size()*sizeof(peaks.front())});
+}
+}  // namespace mmltk::backend::models::rfdetr::detail

@@ -83,6 +83,10 @@ void check_rank_requests(const TrainRequest& launch) {
   CHECK(worker.numa_nodes.empty());
   CHECK(worker.worker_plan == launch.worker_plan);
   CHECK(worker.worker_devices == launch.worker_devices);
+  CHECK(worker.rank_batches==launch.rank_batches);
+  CHECK(worker.rank_caps==launch.rank_caps);
+  CHECK(worker.normalization==launch.normalization);
+  CHECK(training_execution_lanes(worker)==training_execution_lanes(launch));
   CHECK(worker.device_id == placement.device_id);
   CHECK(worker.cpu_affinity == placement.cpu_affinity);
   CHECK(worker.numa_node == placement.numa_node);
@@ -205,6 +209,16 @@ TEST_CASE("Worker placement owns rank budgets separately from physical GPU selec
   }
   check_rank_requests(request);
  }
+ auto balanced=request;
+ balanced.batch_size=30;
+ balanced.rank_caps={15,15,10,10};
+ balanced.rank_batches={10,10,5,5};
+ balanced.normalization=TrainingNormalization::AlternateCardGlobal;
+ CHECK_THROWS(validate_train_placement(balanced));
+ balanced.transport=TrainingTransport::CudaStore;
+ check_rank_requests(balanced);
+ balanced.automatic_batches=true;
+ check_rank_requests(balanced);
  auto unbound = training_rank_request(request, 1, "store");
  unbound.transport = TrainingTransport::Ordinary;
  CHECK_THROWS(validate_train_placement(unbound));

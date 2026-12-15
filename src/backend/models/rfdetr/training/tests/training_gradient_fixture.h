@@ -18,12 +18,12 @@ struct TrainingDistributedTestAccess final {
 };
 void exercise_peer_bandwidth(const DistributedContext&,const TrainRequest&,std::string_view);
 void exercise_training_initialization(const DistributedContext&, int device);
-void exercise_gradient_trajectory(const DistributedContext&, int device);
+void exercise_gradient_trajectory(const DistributedContext&, int device,const TrainRequest* placement=nullptr);
 void exercise_early_bucket_overlap(const DistributedContext&, int device, bool abort_after_launch = false);
 void exercise_bounded_gradient_buckets(int device);
 void exercise_direct_gradients(int device);
 void exercise_target_count_handoff(const DistributedContext&, int device);
-void exercise_prepared_training(const DistributedContext&, int device, std::string_view preset = {}, bool grouped = false);
+void exercise_prepared_training(const DistributedContext&, int device, std::string_view preset = {}, bool grouped = false,const TrainRequest* worker=nullptr);
 void exercise_collective_custody(int device);
 void exercise_collective_cancellation(DistributedContext&, int device, std::string_view operation);
 }  // namespace testsupport

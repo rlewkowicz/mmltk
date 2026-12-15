@@ -25,6 +25,7 @@ struct TrainRequest;
 struct TrainingFailure;
 namespace detail {
 struct TrainingContinuationValues;
+struct TrainingPublicationTiming;
 struct WorkerAdmission final {
  TrainingWorker worker;
  int pid{};
@@ -84,7 +85,9 @@ public:
  TrainingCollectiveWork& operator=(TrainingCollectiveWork&&) noexcept;
  TrainingCollectiveWork(const TrainingCollectiveWork&) = delete;
  TrainingCollectiveWork& operator=(const TrainingCollectiveWork&) = delete;
- [[nodiscard]] std::size_t all_reduce(const DistributedContext&, const torch::Tensor&);
+ [[nodiscard]] std::size_t all_reduce(const DistributedContext&, const torch::Tensor&,detail::TrainingPublicationTiming* timing=nullptr);
+ [[nodiscard]] std::size_t card_sum(const DistributedContext&,const torch::Tensor&);
+ [[nodiscard]] std::size_t hierarchical_moments(const DistributedContext&,const torch::Tensor&,int card);
  [[nodiscard]] std::size_t broadcast(const DistributedContext&, const torch::Tensor&);
  void retain(std::span<const torch::Tensor> tensors);
  void join(std::size_t slot);
@@ -100,8 +103,8 @@ public:
  [[nodiscard]] bool uncertain() const noexcept;
 
 private:
- enum class Operation { Sum, Broadcast };
- std::size_t submit(const DistributedContext&, const torch::Tensor&, Operation);
+ enum class Operation { Sum, Broadcast, CardSum };
+ std::size_t submit(const DistributedContext&, const torch::Tensor&, Operation,detail::TrainingPublicationTiming* timing=nullptr,int moment_card=-1);
  void clear_completed();
  struct Owner;
  std::unique_ptr<Owner> owner_;

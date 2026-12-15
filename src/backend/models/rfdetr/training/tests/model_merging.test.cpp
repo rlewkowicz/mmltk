@@ -174,6 +174,48 @@ TEST_CASE("merge clocks preserve nonzero resumed rounds and retire zero and part
  epoch.retire_interval();
  CHECK(epoch.state().merge == 1);
 }
+TEST_CASE("Selection recalibrates unequal running ages before validating the immutable trial","[rfdetr][training][merge][dma_bn]") {
+ mmltk::testsupport::ScopedTempDir temp("selection-banks");
+ std::array candidates{ingredient(temp.path(),4,1,.8),ingredient(temp.path(),9,5,.7)};
+ r::detail::SynchronizedBatchNorm layer(1);
+ std::array layers{r::detail::BatchNormLayer{"branch",layer.get()}};
+ for (auto& candidate:candidates) {
+  auto& artifact=candidate.artifact;
+  r::DecodedNativeModelState state;
+  state.metadata=r::testsupport::synthetic_training_metadata();
+  state.replace_entries({{"value",torch::tensor({static_cast<float>(artifact.model_id)})},
+   {"branch.running_var",torch::tensor({static_cast<float>(artifact.model_id)})},
+   {"branch.num_batches_tracked",torch::tensor(static_cast<int64_t>(artifact.model_id),torch::kInt64)}});
+  r::save_native_checkpoint(artifact.path,state);
+  artifact.sha256=io::sha256_hex(io::sha256_file(artifact.path));
+  artifact.content=r::native_state_fingerprint(state.entries());
+ }
+ bool fail=true;
+ const r::SelectionNormalization policy{layers,[&](std::vector<r::NormalizedModelStateEntry>& values) {
+  if (fail) throw std::runtime_error("failed recalibration");
+  for (auto& entry:values) {
+   if (entry.name=="branch.running_var") entry.tensor.fill_(21.);
+   if (entry.name=="branch.num_batches_tracked") entry.tensor.fill_(1);
+  }
+ }};
+ const auto select=[&] {
+  return r::select_training_artifact(candidates,r::TrainFinalPolicy::Uniform,r::ModelTask::Detection,temp.path(),[](const auto& path) {
+   const auto state=r::decode_native_model_state(path);
+   for (const auto& entry:state.entries()) {
+    if (entry.name=="branch.running_var") CHECK(entry.tensor.template item<float>()==21.F);
+    if (entry.name=="branch.num_batches_tracked") CHECK(entry.tensor.template item<int64_t>()==1);
+   }
+   return evaluation(.75);
+  },policy);
+ };
+ REQUIRE_THROWS(select());
+ REQUIRE_FALSE(std::filesystem::exists(temp.path()/"selected.json"));
+ for (const auto& candidate:candidates) CHECK(io::sha256_hex(io::sha256_file(candidate.artifact.path))==candidate.artifact.sha256);
+ fail=false;
+ const auto result=select();
+ REQUIRE(result.artifact.weights==r::EvaluatedWeights::Soup);
+ REQUIRE(r::read_training_selection(temp.path()/"selected.json")==result);
+}
 TEST_CASE("final selection keeps explicit and uniform outcomes even when validation worsens", "[model][rfdetr][training][merge]") {
  mmltk::testsupport::ScopedTempDir temp("native-selection");
  std::array candidates{ingredient(temp.path(), 4, 1, .8), ingredient(temp.path(), 9, 5, .7)};

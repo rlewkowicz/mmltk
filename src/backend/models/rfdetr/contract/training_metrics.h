@@ -158,12 +158,16 @@ struct TrainingDatasetLimits final {
  bool automatic = false;
 };
 MMLTK_REFLECT_FIELDS(TrainingDatasetLimits)
-struct TrainingExecutionFacts final {
+struct TrainingExecutionFacts final: TrainingBatchGrant {
  bool operator==(const TrainingExecutionFacts&) const = default;
  ExecutionFacts training;
  ExecutionFacts validation;
  TrainingDatasetLimits dataset_limits;
  MMLTK_MAX_ITEMS(kMaximumTrainingDevices) std::vector<TrainingWorker> worker_plan;
+ MMLTK_MAX_ITEMS(kMaximumTrainingDevices) std::vector<int> rank_batches;
+ MMLTK_MAX_ITEMS(kMaximumTrainingDevices) std::vector<int> card_batches;
+ std::uint64_t active_batch_norm = 0;
+ TrainingNormalization normalization = TrainingNormalization::Global;
 };
 MMLTK_REFLECT_FIELDS(TrainingExecutionFacts)
 // Stable selectable identities are native policy; UI selection is presentation state.

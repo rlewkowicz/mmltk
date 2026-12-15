@@ -406,7 +406,7 @@ public:
      }
      direct::PublishLazyNoexcept(events_, [&] { return event_type{TrainingChanged{snapshot()}}; });
      if (admission) admission->RequireUnchanged(stop);
-     terminal = runtime().Train(std::move(*request), stop, [this, &malformed_progress](const services::TrainProcessProgress& update) {
+     terminal = runtime().Train(std::move(*request), stop, [this, revision, &malformed_progress](const services::TrainProcessProgress& update) {
       const auto& progress = update.progress;
       if (!progress.valid()) {
        malformed_progress.store(true, std::memory_order_relaxed);
@@ -426,6 +426,8 @@ public:
        }
        if (update.metrics) state_.metrics = update.metrics;
        if (state_.sources.execution) {
+        state_.sources.execution->training.settings_revision = revision;
+        state_.sources.execution->validation.settings_revision = revision;
         state_.sources.execution->training.operation_generation = state_.local.generation_frontier;
         state_.sources.execution->validation.operation_generation = state_.local.generation_frontier;
        }
