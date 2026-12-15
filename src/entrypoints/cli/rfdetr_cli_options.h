@@ -1,4 +1,5 @@
 #pragma once
+#include "compile_layout_options.h"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -42,6 +43,7 @@ using rfdetr::TrainRecipeSettings;
 using rfdetr::TrainRequest;
 using rfdetr::ValidateRequest;
 struct CompileCliRequest final {
+ data::CompileOutputOptions layout{};
  MMLTK_MAX_PATH_BYTES std::filesystem::path source_dir;
  MMLTK_MAX_PATH_BYTES std::filesystem::path output_dir;
  MMLTK_MAX_PATH_BYTES std::filesystem::path cache_dir;
@@ -93,7 +95,7 @@ using Augmentation = Train::within<&TrainRequest::gpu_augmentation>;
 using Supervision = Train::within<&TrainRequest::training_supervision>;
 using MatchFree = Supervision::within<&TrainingSupervisionConfig::match_free>;
 using Denoising = Supervision::within<&TrainingSupervisionConfig::denoising>;
-inline constexpr std::array kCompileOptions{
+inline constexpr auto kCompileOptions=mmltk::entrypoints::cli::with_compile_layout(std::array{
  MMLTK_CLI_OPTION(Compile, resize_method, "RGB resampling: Native, TorchBilinear or TorchBilinearAntialias", "Dataset"),
  MMLTK_CLI_OPTION(Compile, resize_mode, "Image geometry: Stretch or Letterbox", "Dataset"), MMLTK_CLI_OPTION(Compile, perceptual_downscale, "Perceptual shrinking", "Dataset"),
  MMLTK_CLI_OPTION(Compile, source_dir, "Source dataset root", "Dataset"), MMLTK_CLI_OPTION(Compile, output_dir, "Compiled output directory", "Dataset"),
@@ -101,7 +103,7 @@ inline constexpr std::array kCompileOptions{
  MMLTK_CLI_OPTION(Compile, overwrite, "Replace benchmark output", "Dataset"), MMLTK_CLI_OPTION(Compile, resolution, "Square image resolution", "Dataset"),
  MMLTK_CLI_NAMED(Compile, num_workers, "--workers", "CPU worker budget", "Dataset"), MMLTK_CLI_OPTION(Compile, cuda_mask_batch_size, "CUDA mask batch size", "Dataset"),
  MMLTK_CLI_OPTION(Compile, cuda_device_id, "CUDA device id", "Dataset", "--gpu")
-};
+});
 inline constexpr std::array kInfoOptions{
  MMLTK_CLI_NAMED(Info, onnx_path, "--onnx", "ONNX model path", "Model input"), MMLTK_CLI_NAMED(Info, tensorrt_path, "--tensorrt", "TensorRT engine path", "Model input"),
  MMLTK_CLI_OPTION(Info, device_id, "CUDA device id", "Execution", "--gpu")

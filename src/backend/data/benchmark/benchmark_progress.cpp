@@ -249,6 +249,20 @@ void ProgressReporter::flush_pixels_unlocked() {
   state_.total = pixels.total;
  }
 }
+void ProgressReporter::tensor_verified(std::uint64_t completed,std::uint64_t total) {
+ if (!pixel_observer_enabled()) return;
+ std::unique_lock lock(mutex_);
+ flush_pixels_unlocked();
+ // Shards can finish verification before later pixel jobs. Keep the pixel
+ // track live and use finalization as the separate verification counter.
+ if (state_.phase!=DatasetCompilePhase::Finalizing) {
+  state_.phase=DatasetCompilePhase::Finalizing;
+  set_activity_unlocked("Verifying materialized benchmark tensors");
+ }
+ state_.completed=completed;
+ state_.total=total;
+ emit(lock,completed==total?DeliveryMode::Boundary:DeliveryMode::Dirty);
+}
 void ProgressReporter::pixel_completed() {
  if (!pixel_observer_enabled()) return;
  const auto lane = std::hash<std::thread::id>{}(std::this_thread::get_id()) % pixel_deltas_.size();

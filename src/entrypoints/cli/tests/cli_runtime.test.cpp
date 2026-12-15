@@ -996,6 +996,38 @@ TEST_CASE("CLI compilation persists default and explicit resize geometry", "[cor
   }
  }
 }
+TEST_CASE("Compile and migration distinguish physical tensor shards from logical splits","[core][cli][dma_format]") {
+ namespace data=mmltk::backend::data;
+ const ScopedTempDir root{"mmltk-cli-tensor"};
+ const data::testsupport::FixtureSpec spec{.root_dir=(root.path()/"source").string(),.num_images=3,.background_images=1};
+ data::testsupport::create_compiled_fixture(spec,false);
+ const auto volume=root.path()/"volume";
+ fs::create_directory(volume);
+ for (const bool migrate:{false,true}) {
+  const auto target=root.path()/(migrate?"copy":"compiled");
+  std::vector<std::string> command{mmltk_cli_path(),migrate?"migrate":"compile","--source-dir",
+   migrate?data::testsupport::compiled_dir(spec):data::testsupport::dataset_dir(spec),"--output-dir",target.string(),
+   "--format","Tensor13","--backend","File","--shards","1","--shard-destination",volume.string()};
+  if (!migrate) command.insert(command.end(),{"--split","train","--width","65","--workers","1"});
+  const auto result=run_subprocess_capture_output(command);
+  INFO(result.output_text);
+  REQUIRE(result.exit_code==0);
+  if (migrate) CHECK(result.stdout_text.contains("Published 3 images in 3 slots"));
+  const auto path=target/"train.bin";
+  REQUIRE(data::CompiledDataset::open(path).header().version==data::kTensorVersion);
+  const auto info=run_subprocess_capture_output({mmltk_cli_path(),"info","--compiled",path.string()});
+  REQUIRE(info.exit_code==0);
+  CHECK(info.stdout_text.find("Tensor v13")!=std::string::npos);
+  auto duplicate=command;
+  duplicate.insert(duplicate.begin()+1,{"--log-level=info"});
+  duplicate.insert(duplicate.end(),{"--shard-destination="+volume.string()});
+  REQUIRE(run_subprocess_capture_output(duplicate).exit_code!=0);
+  command.insert(command.end(),{"--byte-budget","1"});
+  REQUIRE(run_subprocess_capture_output(command).exit_code!=0);
+  REQUIRE(data::CompiledDataset::open(path).eligible_count()==3);
+ }
+ REQUIRE(data::CompiledDataset::open(data::testsupport::compiled_bin_path(spec)).header().version==data::FORMAT_VERSION);
+}
 TEST_CASE("generic compile uses square width fallback and preserves explicit height", "[core][cli][data]") {
  namespace data = mmltk::backend::data;
  const ScopedTempDir root{"mmltk-cli-dimensions"};

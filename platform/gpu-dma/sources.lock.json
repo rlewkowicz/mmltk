@@ -36,7 +36,8 @@
       "commit": "856b6583ab2f4581e81670845eadb69de7a68b30",
       "status": "requires complete pinned source and independent boot verification",
       "tree": "d21159a38820cf2334b628d097a63b7970d25288",
-      "release": "7.3.0-rc3-mmltk"
+      "release": "7.3.0-rc3-mmltk",
+      "empty_patch": true
     },
     "exporter": {
       "version": "620.73.04",
@@ -65,6 +66,7 @@
     "runtime": "sha256:4f59ea70f6405a087a49761c28bb3c1506174810584448b67317a7139c94a15d"
   },
   "input_sha256": {
+    "platform/gpu-dma/nvme/nvme_vram_records.h": "33bb11661a85c90f3b0b931f71372f76fc2ebc24ee135dfd1a80ce8b30377070",
     "docker/nvidia-payload.json": "49bbf67dca9a6ec08b537f1a8394905ffe62febf424b0d91245e7c9c5274dbb9",
     "docker/patches/gcc16-nvcc-string-substr.patch": "627c50f631ff0c9f6f034837902966f7ff9dd7ba1d45091461ab015b78b21f36",
     "platform/gpu-dma/licenses/Linux": "fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0",
@@ -76,7 +78,15 @@
     "platform/gpu-dma/patches/nvidia-peer-dmabuf.patch": "256558d2172d793272bf11b2f799105b1ff7ffe29aa8bb765c1c49e487b84114",
     "platform/gpu-dma/uapi/nv_drm_common_ioctl.h": "bcf9aaf04f7ee3bd700563cd53222fec14bcb9bba6692c7fad40fe69dbe13a19",
     "platform/gpu-dma/provenance/nccl-source.sha256": "ac230c565997293cbe66856eb5c1d1ece9f32e4edae6c0bbd9c5c7041de5cc8c",
-    "platform/gpu-dma/provenance/nvidia-payload-26.08.json": "75942a4d0d17e356017a8475d87dd9787dfee008abb748b09891798ccf0b237a"
+    "platform/gpu-dma/provenance/nvidia-payload-26.08.json": "75942a4d0d17e356017a8475d87dd9787dfee008abb748b09891798ccf0b237a",
+    "platform/gpu-dma/host/admit-raw-target": "230d8bf445891e91eb74c2a174d55d829cb15cc1502d5683ac2c0e99c42c1004",
+    "platform/gpu-dma/nvme/Makefile": "a44a157ecc2a4038670243f3d5cb735d70baf6becc82c90436df385959d869e8",
+    "platform/gpu-dma/nvme/nvme_vram.c": "84e5d3642984f27cb9e26ef05eba931d3176c2a721391f69ae4c095d0fcfa1ff",
+    "platform/gpu-dma/nvme/nvme_vram_uapi.h": "d95c30823fb8a6587f4ec7c986ed890c41bf473202d78a91d2bffa57837cb03b",
+    "platform/gpu-dma/uapi/linux/io_uring.h": "45010f492e87b6729406ca32a8225cd40f065398d0cfbff0b19c3f0def5d5bbc",
+    "platform/gpu-dma/uapi/linux/io_uring/zcrx.h": "820d8642160740bff5ba1d8d12d5d0464d0e3a765a7e454b901d134bf4b94ec0",
+    "platform/gpu-dma/patches/linux-file-dmabuf.patch": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "platform/gpu-dma/storage-format.md": "42a7d9447e43ff3159e5831ff4d3dabd901afb6e0bd7e41a459955c4f09801c4"
   },
   "patched_sha256": {
     "nvidia-drm/nvidia-drm-gem-nvkms-memory.c": "338f6b22cb2052b395fd346bfbede5e1ca8c474f294cce76282c703a111ab57c",
@@ -97,5 +107,12 @@
     "/usr/local/lib/python3.12/dist-packages/torch/lib/libtorch_cpu.so": "f0fe937305b430e76d96a747d61ac7d9940b390a6e70eb0a3e1cbfa1977ed64d",
     "/usr/local/lib/python3.12/dist-packages/torch/lib/libtorch_cuda.so": "3526a336b044f54d0c0d2115058d382f79849466b3a665a52fb8968f260517d8",
     "/usr/local/cuda/include/cuda_runtime_api.h": "f342678b8b0946910724763f45c33539a496257eebd38065465db8ab0b0737e3"
+  },
+  "producers": {
+    "nvme_vram": {
+      "abi": 3,
+      "source": "nvme",
+      "uapi": "nvme/nvme_vram_uapi.h"
+    }
   }
 }

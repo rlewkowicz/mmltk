@@ -52,7 +52,7 @@ void PinnedHostBuffer::Quarantine(cudaError_t failure) noexcept {
  state_->unsafe = true;
  if (retention_->lease) std::move(retention_->lease).Install(TerminalCudaCustody::Share(std::shared_ptr<State>{state_}), failure);
 }
-std::unique_ptr<PinnedHostBuffer> PinnedHostBuffer::ForCurrentDevice(bool portable, std::shared_ptr<TerminalCudaRetirementOwner> retirement, Operations operations) {
+std::unique_ptr<PinnedHostBuffer> PinnedHostBuffer::ForCurrentDevice(bool portable, std::shared_ptr<TerminalCudaRetirementOwner> retirement, Operations operations, Register registration) {
  CUcontext context{};
  CUdevice device{};
  check(cuCtxGetCurrent(&context), "resolve local host allocation context");
@@ -68,7 +68,7 @@ std::unique_ptr<PinnedHostBuffer> PinnedHostBuffer::ForCurrentDevice(bool portab
  check(cuCtxGetDevice(&device), "resolve local host allocation device");
  const int node = mmltk::common::system::bound_memory_node(mmltk::common::system::capture_memory_policy());
  const auto execution = resolve_device_execution(device, mmltk::common::system::NumaTopology::Capture(), node);
- return std::make_unique<PinnedHostBuffer>(context, execution.placement, portable, &cuMemHostRegister, std::move(retirement), operations);
+ return std::make_unique<PinnedHostBuffer>(context, execution.placement, portable, registration, std::move(retirement), operations);
 }
 void PinnedHostBuffer::lock_resident_pages() {
  if (!state_ || !state_->registered) throw std::logic_error("cannot admit unregistered capture pages");

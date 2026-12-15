@@ -1,0 +1,271 @@
+#include "src/backend/data/compiled/compiled_block_target.h"
+#include <algorithm>
+#include "src/frameworks/gpu/memory/dma_capability.h"
+#include <bit>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <fstream>
+#include <format>
+#include <linux/magic.h>
+#include <nlohmann/json.hpp>
+#include <stdexcept>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+#include "platform/gpu-dma/nvme/nvme_vram_uapi.h"
+#include "src/common/system/runtime_paths.h"
+#include "src/backend/data/detail/storage_reservation.h"
+namespace mmltk::backend::data::tensor {
+namespace {
+namespace fs = std::filesystem;
+using common::io::FileHandle;
+using common::io::FileSnapshot;
+using common::io::errno_error;
+struct FsUuid { std::uint8_t length{}; Uuid bytes{}; };
+Uuid volume(int descriptor, bool native = false) {
+ FsUuid id{};
+ if (!::ioctl(descriptor, _IOR(0x15, 0, FsUuid), &id) && id.length == id.bytes.size() && id.bytes != Uuid{}) return id.bytes;
+ // Non-DMA development filesystems can hold an explicitly selected portable
+ // single-file object. Never promote an fsid to a qualified DMA UUID.
+ if (native) throw std::runtime_error("tensor DMA requires a verified filesystem UUID");
+ struct statfs status{};
+ if (::fstatfs(descriptor, &status)) throw errno_error("tensor filesystem identity");
+ id = {};
+ std::memcpy(id.bytes.data(), &status.f_fsid, sizeof(status.f_fsid));
+ return id.bytes;
+}
+FileHandle checked_open(const fs::path& path, int flags) {
+ FileHandle file(::open(path.c_str(), flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+ if (file.get() < 0) throw errno_error("open tensor member", path.string());
+ return file;
+}
+void raw_ioctl(int fd, unsigned long op, void* request) {
+ if (::ioctl(fd, op, request)) throw errno_error("partition-relative tensor operation");
+}
+nvme_vram_info raw_info(int fd, const fs::path& path) {
+ struct stat st{};
+ if (::fstat(fd, &st) || !S_ISCHR(st.st_mode) || path.parent_path() != "/dev" || !path.filename().native().starts_with("mmltk-nvme-"))
+  throw std::invalid_argument("raw tensor target requires explicit dedicated partition authority");
+ nvme_vram_info info{};
+ raw_ioctl(fd, NVME_VRAM_INFO, &info);
+ if (info.target.abi != NVME_VRAM_ABI || info.target.partition != -1 || !info.target.base || !info.target.serial[0] ||
+     ::strnlen(info.target.partuuid, sizeof(info.target.partuuid)) != 36 || path.filename() != std::string("mmltk-nvme-") + info.target.partuuid ||
+     !info.target.nsid || !info.dma_mask || info.target.domain > UINT16_MAX || info.target.bus > UINT8_MAX ||
+     info.target.devfn > UINT8_MAX || info.target.initialize || info.target.reserved || !info.sequence ||
+     std::ranges::all_of(info.target.enrollment, [](auto b){ return !b; }) ||
+     info.next < 2 * PAGE_SIZE || info.next > info.target.bytes || (info.next % PAGE_SIZE))
+  throw std::runtime_error("raw target identity, authority or capacity mismatch");
+ return info;
+}
+Uuid raw_identity(const nvme_vram_info& info) {
+ const auto digest = common::io::sha256_bytes({reinterpret_cast<const std::uint8_t*>(&info.target), sizeof(info.target)});
+ Uuid uuid{};
+ std::copy_n(digest.begin(), uuid.size(), uuid.begin());
+ return uuid;
+}
+template<class T> void transfer(int fd, std::uint64_t offset, std::span<T> bytes, common::concurrency::CancellationObservation stop) {
+ constexpr auto operation = std::is_const_v<T> ? NVME_VRAM_WRITE : NVME_VRAM_METADATA;
+ while (!bytes.empty()) {
+  if (stop.requested()) throw std::runtime_error("tensor operation cancelled");
+  const auto size = std::min<std::size_t>(bytes.size(), NVME_VRAM_MAX);
+  nvme_vram_control request{offset, reinterpret_cast<std::uintptr_t>(bytes.data()), static_cast<std::uint32_t>(size), 0};
+  raw_ioctl(fd, operation, &request);
+  offset += size;
+  bytes = bytes.subspan(size);
+ }
+}
+}  // namespace
+std::vector<Destination> admit_destinations(const CompileOutputOptions& options, std::uint64_t images, std::uint64_t stride) {
+ if (!valid_compile_output(options) || options.format != CompileFormat::Tensor13) throw std::invalid_argument("invalid tensor layout or shard count");
+ nlohmann::json profile;
+ if (options.destinations.empty()) {
+  auto path = common::system::runtime_paths::share_root() / "storage-layout.json";
+  if (!fs::is_regular_file(path)) path = common::system::runtime_paths::repository_root() / "platform/gpu-dma/storage-layout.json";
+  std::ifstream input(path);
+  input >> profile;
+ }
+ // Known input populations can fail before allocating compiler scratch.
+ // Charge variable targets and the exact index at final slot selection.
+ if (images && (!stride || stride > kTensorObjectBudget || images > options.byte_budget / (compiled_align_up(stride, PAGE_SIZE) + PAGE_SIZE)))
+  throw detail::InsufficientStorage("tensor pixels and numeric identities exceed the output budget");
+ std::vector<Destination> result;
+ result.reserve(options.shards);
+ for (std::uint32_t i = 0; i < options.shards; ++i) {
+  Destination target;
+  target.backend = options.backend;
+  const bool defaults = options.destinations.empty();
+  if (defaults) {
+   const auto& device = profile.at("devices").at(i);
+   target.path = "/host" + device.at("compile_directory").get<std::string>();
+  } else target.path = options.destinations[i];
+  if (!target.path.is_absolute() || target.path != fs::canonical(target.path)) throw std::runtime_error("missing or aliased tensor destination " + target.path.string());
+  if (target.backend == CompileBackend::RawRegion) {
+   if (target.path.parent_path() != "/dev" || !target.path.filename().native().starts_with("mmltk-nvme-"))
+    throw std::invalid_argument("no dedicated raw target authority");
+   (void)frameworks::gpu::disk_dma_producer(frameworks::gpu::DmaRoute::RawRegion);
+   target.directory = checked_open(target.path, O_RDWR);
+   const auto info = raw_info(target.directory.get(), target.path);
+   target.filesystem = raw_identity(info);
+   if (info.target.bytes - info.next < 3 * PAGE_SIZE) throw detail::InsufficientStorage("raw append space exhausted");
+   target.base = info.next + 2 * PAGE_SIZE;
+   target.available = info.target.bytes - target.base;
+   target.alignment = PAGE_SIZE;
+  } else {
+   target.directory = checked_open(target.path, O_DIRECTORY | O_RDONLY);
+   target.filesystem = volume(target.directory.get(), defaults || options.shards > 1);
+   struct stat st{};
+   struct statvfs space{};
+   if (::fstat(target.directory.get(), &st) || ::fstatvfs(target.directory.get(), &space) || (space.f_flag & ST_RDONLY))
+    throw errno_error("unavailable tensor destination", target.path.string());
+   target.device = st.st_dev;
+   target.available = common::math::checked_multiply<std::uint64_t>(space.f_bavail, space.f_frsize, "tensor volume capacity overflow");
+   target.alignment = common::math::checked_cast<std::uint32_t>(std::max<std::size_t>(PAGE_SIZE, space.f_bsize), "tensor block size");
+   if (!std::has_single_bit(target.alignment) || target.alignment > 65536) throw std::runtime_error("unsupported tensor block alignment");
+   if (defaults && profile.at("devices").at(i).at("filesystem_uuid") != uuid_text(target.filesystem))
+    throw std::runtime_error("tensor destination mount differs from the admitted profile");
+  }
+  for (const auto& previous : result)
+   if (previous.filesystem == target.filesystem || (previous.device && previous.device == target.device)) throw std::runtime_error("duplicate tensor volume");
+  constexpr auto margin = 8ULL << 20;
+  if (target.available <= margin) throw std::runtime_error("insufficient tensor working space");
+  target.available -= margin;
+  if (images) {
+   const auto minimum = compiled_align_up(stride, target.alignment) + target.alignment;
+   images -= std::min(images, target.available / minimum);
+  }
+  result.push_back(std::move(target));
+ }
+ if (images) throw detail::InsufficientStorage("insufficient space for tensor pixels and numeric identities");
+ return result;
+}
+void Destination::check() const {
+ struct stat pinned{}, named{};
+ if (::fstat(directory.get(),&pinned) || ::lstat(path.c_str(),&named) || pinned.st_dev!=named.st_dev ||
+     pinned.st_ino!=named.st_ino || fs::canonical(path)!=path ||
+     (backend==CompileBackend::File ? volume(directory.get())!=filesystem : raw_identity(raw_info(directory.get(),path))!=filesystem))
+  throw std::runtime_error("tensor destination mount or identity changed");
+}
+fs::path member_path(const Destination& destination, const Uuid& shard) {
+ if (destination.backend == CompileBackend::RawRegion) return destination.path;
+ return destination.path / ("tensor-" + uuid_text(shard) + ".mmt");
+}
+BlockTarget::BlockTarget(fs::path path, CompileBackend backend, const Uuid& object, std::uint64_t generation, const Member& member)
+ : path_(std::move(path)), backend_(backend), object_(object), generation_(generation), member_(member) {
+ if (member_.bytes > kTensorObjectBudget || !member_.bytes || !generation_ || object == Uuid{} || member.shard == Uuid{} ||
+     member_.alignment < PAGE_SIZE || member_.alignment > 65536 || !std::has_single_bit(member_.alignment) || member_.bytes % member_.alignment ||
+     !path_.is_absolute() || path_.native().find('\0') != std::string::npos || path_.native().size() != member.path_bytes)
+  throw std::runtime_error("invalid tensor member identity");
+ if (raw()) {
+  if (path_.parent_path() != "/dev" || !path_.filename().native().starts_with("mmltk-nvme-") || !member.base || member.base % PAGE_SIZE)
+   throw std::runtime_error("unscoped raw tensor target");
+ } else if (path_.filename() != "tensor-" + uuid_text(member_.shard) + ".mmt" || member.base) throw std::runtime_error("invalid tensor member name");
+}
+std::string BlockTarget::raw_controller() const {
+ const auto info = raw_info(descriptor(), path_);
+ if (raw_identity(info) != member_.filesystem) throw std::runtime_error("replaced raw endpoint");
+ const auto& target = info.target;
+ return std::format("{:04x}:{:02x}:{:02x}.{}:ns{}", target.domain, target.bus, target.devfn >> 3, target.devfn & 7, target.nsid);
+}
+void BlockTarget::raw_generation(unsigned long operation) const {
+ (void)raw_controller();
+ nvme_vram_generation generation{.offset = member_.base, .bytes = member_.bytes, .generation = generation_};
+ std::ranges::copy(object_, generation.object);
+ std::ranges::copy(member_.shard, generation.shard);
+ std::ranges::copy(member_.header, generation.digest);
+ raw_ioctl(descriptor(), operation, &generation);
+}
+BlockTarget BlockTarget::create(Destination& target, const Uuid& object, std::uint64_t generation, Member& member) {
+ target.check();
+ BlockTarget opened(member_path(target, member.shard), target.backend, object, generation, member);
+ if (opened.raw()) {
+  opened.file_ = std::move(target.directory);
+  opened.raw_generation(NVME_VRAM_BEGIN);
+ } else {
+  opened.file_ = FileHandle(::openat(target.directory.get(), opened.path_.filename().c_str(), O_RDWR | O_EXCL | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600));
+  if (opened.descriptor() < 0) throw errno_error("create immutable tensor shard", opened.path_.string());
+  opened.file_.allocate_range(0,member.bytes);
+ }
+ return opened;
+}
+BlockTarget BlockTarget::open(const fs::path& path, CompileBackend backend, const Uuid& object, std::uint64_t generation, const Member& member) {
+ BlockTarget opened(path, backend, object, generation, member);
+ if (fs::canonical(path) != path) throw std::runtime_error("aliased tensor target");
+ opened.file_ = checked_open(path, O_RDONLY);
+ if (opened.raw()) {
+  (void)frameworks::gpu::disk_dma_producer(frameworks::gpu::DmaRoute::RawRegion);
+  opened.raw_generation(NVME_VRAM_PIN);
+ }
+ opened.require_unchanged();
+ return opened;
+}
+void BlockTarget::read(std::uint64_t offset, std::span<std::uint8_t> bytes, common::concurrency::CancellationObservation stop) const {
+ (void)extent_end(offset, bytes.size(), member_.bytes);
+ if (raw()) transfer(descriptor(), offset, bytes, stop);
+ else file_.pread_all(bytes.data(), bytes.size(), offset, nullptr, stop);
+}
+void BlockTarget::write(std::uint64_t offset, std::span<const std::uint8_t> bytes, common::concurrency::CancellationObservation stop) {
+ (void)extent_end(offset, bytes.size(), member_.bytes);
+ if (raw()) transfer(descriptor(), offset, bytes, stop);
+ else file_.pwrite_all(bytes.data(), bytes.size(), offset, nullptr, stop);
+}
+void BlockTarget::flush() {
+ if (raw()) raw_ioctl(descriptor(), NVME_VRAM_FLUSH, nullptr);
+ else if (::fsync(descriptor())) throw errno_error("sync tensor shard", path_.string());
+}
+void BlockTarget::commit(const Destination& destination, Member& member) {
+ member_.header = member.header;
+ if (raw()) raw_generation(NVME_VRAM_COMMIT);
+ else {
+  if (::fchmod(descriptor(), 0444) || ::fsync(descriptor()) || ::fsync(destination.directory.get())) throw errno_error("commit tensor member", path_.string());
+  member_.file = member.file = FileSnapshot::Read(descriptor(), path_);
+ }
+ require_unchanged();
+}
+void BlockTarget::require_unchanged() const {
+ if (raw()) {
+  const auto info = raw_info(descriptor(), path_);
+  struct stat endpoint{}, named{};
+  if (::fstat(descriptor(), &endpoint) || ::lstat(path_.c_str(), &named) || endpoint.st_dev != named.st_dev ||
+      endpoint.st_ino != named.st_ino || endpoint.st_rdev != named.st_rdev ||
+      raw_identity(info) != member_.filesystem || extent_end(member_.base, member_.bytes, info.next) > info.target.bytes)
+   throw std::runtime_error("changed raw tensor generation");
+ } else {
+  member_.file.RequireUnchanged(descriptor(), path_);
+  struct stat st{};
+  if (::fstat(descriptor(), &st) || st.st_nlink != 1 || member_.file.bytes != member_.bytes || volume(descriptor()) != member_.filesystem)
+   throw std::runtime_error("aliased or replaced tensor shard");
+ }
+}
+FileHandle BlockTarget::open_direct() const {
+ require_unchanged();
+ auto file = checked_open(path_, O_RDONLY | (raw() ? 0 : O_DIRECT));
+ if (raw()) {
+  BlockTarget registration(path_, backend_, object_, generation_, member_);
+  registration.file_ = std::move(file);
+  registration.raw_generation(NVME_VRAM_PIN);
+  registration.require_unchanged();
+  return std::move(registration.file_);
+ }
+ struct statfs filesystem{};
+ struct statx info{};
+ if (::fstatfs(file.get(), &filesystem) || (filesystem.f_type != EXT4_SUPER_MAGIC && filesystem.f_type != XFS_SUPER_MAGIC) ||
+     ::statx(file.get(), "", AT_EMPTY_PATH, STATX_DIOALIGN, &info) || !(info.stx_mask & STATX_DIOALIGN) ||
+     !info.stx_dio_mem_align || !info.stx_dio_offset_align || member_.alignment % info.stx_dio_mem_align || member_.alignment % info.stx_dio_offset_align ||
+     volume(file.get(), true) != member_.filesystem)
+  throw std::runtime_error("unsupported tensor direct-I/O filesystem, offset or memory alignment");
+ member_.file.RequireUnchanged(file.get(), path_);
+ return file;
+}
+common::io::MappedByteRegion BlockTarget::map_cpu() const {
+ if (raw()) throw std::runtime_error("raw tensor inputs require a direct GPU reader");
+ common::io::MappedByteRegion mapping;
+ auto* address = ::mmap(nullptr, member_.bytes, PROT_READ, MAP_PRIVATE, descriptor(), 0);
+ if (address == MAP_FAILED) throw errno_error("map tensor CPU view", path_.string());
+ mapping.adopt(address, member_.bytes);
+ return mapping;
+}
+}  // namespace mmltk::backend::data::tensor

@@ -1,3 +1,5 @@
+#include "src/backend/data/compiled/compiled_migration.h"
+#include "src/backend/data/compiled/compiled_object_manifest.h"
 #include "src/backend/ml/torch/tests/catch_support.h"
 #include <catch2/matchers/catch_matchers.hpp>
 #include <algorithm>
@@ -798,6 +800,36 @@ void require_session_trajectory_equal(const r::TrainingSessionAdmission& actual,
  }
 }
 }  // namespace
+TEST_CASE("Continuation signatures identify immutable members and membership independently of row equality","[rfdetr][training][continuation][dma_format]") {
+ namespace data=mmltk::backend::data;
+ namespace fs=std::filesystem;
+ mmltk::testsupport::ScopedTempDir root("tensor-continuation");
+ data::testsupport::FixtureSpec spec{.root_dir=(root.path()/"source").string(),.num_images=4,.background_images=1};
+ data::testsupport::create_compiled_fixture(spec,false);
+ const auto output=root.path()/"output",volume=root.path()/"volume",validation=root.path()/"copy.bin";
+ fs::create_directory(volume);
+ const fs::path original=data::testsupport::compiled_bin_path(spec);
+ fs::copy_file(original,validation);
+ const std::array inputs{data::CompiledSplitSource{"train",original},data::CompiledSplitSource{"val",validation}};
+ const data::CompileOutputOptions config{.format=data::CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
+ (void)data::migrate_compiled_dataset(inputs,output,config);
+ const auto identity=[&](const char* name) {
+  const auto dataset=data::CompiledDataset::open(output/name);
+  dataset.object()->require_unchanged();
+  return r::training_dataset_identity(dataset.source_header(),dataset.object()->snapshot(),"ordinary",dataset.source_metadata_bytes());
+ };
+ const auto first=identity("train.bin");
+ CHECK(first==identity("train.bin"));
+ CHECK(first!=identity("val.bin"));
+ (void)data::migrate_compiled_dataset(inputs,output,config);
+ CHECK(first!=identity("train.bin"));
+ const auto pinned=data::tensor::Object::open(output/"train.bin");
+ const auto file=pinned->manifest().paths.front();
+ fs::rename(file,volume/"prior");
+ fs::copy_file(volume/"prior",file);
+ CHECK_THROWS(pinned->require_unchanged());
+ CHECK_THROWS(identity("train.bin"));
+}
 TEST_CASE("Historical sessions retain their candidates and reject incompatible compiled generations", "[rfdetr][training][continuation][baseline][gpu]") {
  namespace io = mmltk::common::io;
  namespace data = mmltk::backend::data;
@@ -914,6 +946,12 @@ TEST_CASE("Historical sessions retain their candidates and reject incompatible c
  const auto rebuilt = data::CompiledDataset::open(rebuilt_path);
  CHECK(r::training_dataset_identity(rebuilt.source_header(), io::FileSnapshot::Read(rebuilt_path), signature) != original_manifest.at("configuration").get<std::string>());
  request.train_compiled_path = request.val_compiled_path = request.test_compiled_path = rebuilt_path;
+ REQUIRE_THROWS(r::run_training(request));
+ const auto tensor_root=output.path()/"tensor", volume=output.path()/"volume";
+ std::filesystem::create_directory(volume);
+ const std::array sources{data::CompiledSplitSource{"train",rebuilt_path}};
+ (void)data::migrate_compiled_dataset(sources,tensor_root,{.format=data::CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}});
+ request.train_compiled_path = request.val_compiled_path = request.test_compiled_path = tensor_root/"train.bin";
  REQUIRE_THROWS(r::run_training(request));
  verify_files();
  saved.require_unchanged();

@@ -1,3 +1,5 @@
+#include "src/backend/data/compiled/compiled_migration.h"
+#include "src/backend/data/compiled/compiled_object_manifest.h"
 #define ONNX_NAMESPACE mmltk_onnx
 #include <onnx/onnx_pb.h>
 #include <onnx/shape_inference/implementation.h>
@@ -3343,6 +3345,32 @@ TEST_CASE("Calibration selection replays normalized, directory and compiled samp
   REQUIRE(std::ranges::equal(compiled_pixels, std::span(batch).last(compiled_pixels.size())));
   const auto fact = reader.deployment_fact();
   REQUIRE(fact.calibration_rows == 3);
+  for (const auto* volume_name : {"a-shard","z-shard"}) {
+   namespace data=mmltk::backend::data;
+   const auto volume=temp.path()/volume_name, root=temp.path()/(std::string("m-dataset-")+volume_name);
+   std::filesystem::create_directory(volume);
+   const std::array sources{data::CompiledSplitSource{"train",compiled.path()}};
+   (void)data::migrate_compiled_dataset(sources,root,{.format=data::CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}});
+   auto selected=admission;
+   selected.calibration->path=root/"train.bin";
+   pg::CalibrationReader tensor_reader(selected);
+   REQUIRE(tensor_reader.read_batch(2,batch)==1);
+   REQUIRE(tensor_reader.deployment_fact().calibration_sha256==fact.calibration_sha256);
+   const auto member=data::tensor::Object::open(selected.calibration->path)->manifest().paths.front();
+   if (std::string_view(volume_name)=="a-shard") {
+    std::filesystem::rename(member,volume/"retained");
+    CHECK_THROWS(tensor_reader.read_batch(2,batch));
+    CHECK_THROWS(tensor_reader.deployment_fact());
+    continue;
+   }
+   selected.calibration->image_limit=2;
+   pg::CalibrationReader changed(selected);
+   const auto verify=changed.source_verifier();
+   std::filesystem::permissions(member,std::filesystem::perms::owner_write,std::filesystem::perm_options::add);
+   std::filesystem::resize_file(member,1);
+   CHECK_THROWS(changed.deployment_fact());
+   CHECK_THROWS(verify({}));
+  }
   const auto overwrite = [&](std::uint32_t slot, float value) {
    std::fstream file(compiled.path(), std::ios::binary | std::ios::in | std::ios::out);
    file.seekp(compiled.pixel_offset(slot));

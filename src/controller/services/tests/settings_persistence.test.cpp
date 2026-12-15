@@ -51,10 +51,16 @@ TEST_CASE("loading Train models applies catalog hyperparameters while later edit
  REQUIRE(settings.Load(location).applied());
  contracts::SettingsUpdateRequest configure;
  configure.training_model_count = 2;
+ configure.updates.push_back({"workflows.train.compile_output.format",Value{std::uint64_t{13}}});
+ configure.updates.push_back({"workflows.train.compile_output.shards",Value{std::uint64_t{2}}});
+ configure.updates.push_back({"workflows.train.compile_output.byte_budget",Value{std::uint64_t{500000000000ULL}}});
  configure.updates.push_back({"workflows.train.request.recipe.optimizer", Value{std::uint64_t{1}}});
  configure.updates.push_back({"workflows.train.request.recipe.lr", Value{0.003}});
  configure.updates.push_back({"workflows.train.request.epochs", Value{std::int64_t{7}}});
  const auto configured = settings.Update(std::move(configure)).settings_state;
+ REQUIRE(configured.workflows.train.compile_output.shards==2);
+ REQUIRE(configured.workflows.train.compile_output.format==backend::data::CompileFormat::Tensor13);
+ REQUIRE(configured.workflows.train.compile_output.byte_budget==500000000000ULL);
  const auto models = configured.workflows.train.request.lane_configuration.models;
  for (const auto& preset : r::kPresetCatalog) {
   contracts::SettingsUpdateRequest select;
@@ -85,6 +91,7 @@ TEST_CASE("loading Train models applies catalog hyperparameters while later edit
   }
   CHECK(request.train_compiled_path == configured.workflows.train.request.train_compiled_path);
   CHECK(loaded.workflows.train.output == configured.workflows.train.output);
+  CHECK(loaded.workflows.train.compile_output==configured.workflows.train.compile_output);
   CHECK(nlohmann::json(loaded.workflows.validate) == nlohmann::json(configured.workflows.validate));
   // One atomic selection can include deliberate user values, in either order.
   select.updates.insert(select.updates.begin(), {"workflows.train.request.recipe.lr", Value{0.00023}});

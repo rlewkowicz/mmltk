@@ -29,6 +29,7 @@ import mmltk.tools.tool_command;
 import mmltk.tools.tool_dispatch;
 import mmltk.tools.runtime_package;
 import mmltk.tools.gpu_dma_package;
+import mmltk.tools.prepare_dma_dataset;
 namespace {
 namespace fs = std::filesystem;
 namespace support = mmltk::tools;
@@ -331,6 +332,8 @@ class Wrapper {
  bool tidy = false, third_party = false, prepare_gui = false, test = false, declaration = false, cleanup_report = false, diagnose_io = false, diagnose_nvidia = false, diagnose_gpu = false;
  bool test_config_explicit = false, debugger = false, headless = false, upstream_tests = false, encoder_pretraining_tests = false, quantization_tests = false;
  std::string shiftlut_source, shiftlut_operation, declaration_operation, cleanup_profile, io_path, gpu_image = "runtime", suite, test_config = "release", test_executable;
+ Args raw_endpoints;
+ bool compilation_container{};
  Args original, passthrough, rewritten, test_args, test_environment, debugger_commands, declaration_args, nvidia_args, nvidia_configuration;
  Args mounts, groups, execution_args, container_command, active_container_names;
  std::string runtime_program;
@@ -1213,6 +1216,14 @@ class Wrapper {
    std::cout << commands::gpu_dma_help;
    return arguments.empty() ? 2 : 0;
   }
+  if (first(arguments)=="storage") {
+   require(arguments.size()==1,"storage takes no arguments");
+   return run(tool_arguments(Command::prepare_dma_dataset,{repo},self)).status;
+  }
+  if (first(arguments)=="admit-raw-target") {
+   require(arguments.size()==2 && geteuid()==0 && matches(arguments[1],"[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}"),"root and an exact dedicated PARTUUID required");
+   return run({"/usr/bin/python3","-I","/usr/local/lib/mmltk-dma/host/admit-raw-target","--admit-dedicated-target",arguments[1]}).status;
+  }
   const auto action = support::dma::parse(first(arguments));
   require(arguments.size() == (action == Action::enroll ? 2U : 1U), "unexpected GPU DMA setup argument");
   if (action == Action::enroll) {
@@ -1295,8 +1306,22 @@ class Wrapper {
  }
  void rewrite_args() {
   rewritten.clear();
+  raw_endpoints.clear();
+  compilation_container=!gui && runtime_program.empty() && support::dma::compiler_role(passthrough);
+  if (gui) {
+   for (const auto& item:fs::directory_iterator("/dev")) {
+    if (!starts(item.path().filename().string(),"mmltk-nvme-") || item.path().filename()=="mmltk-nvme-admit") continue;
+    try {
+     const auto endpoint=support::dma::shard_destination(item.path());
+     if (starts(endpoint,"/dev/")) raw_endpoints.push_back(endpoint);
+    } catch (const std::exception&) { /* unavailable to this user */ }
+   }
+   std::ranges::sort(raw_endpoints);
+  }
   bool expect_path = false, expect_cache = false, expect_files = false;
-  for (const auto& arg : passthrough) {
+  for (std::size_t i=0;i<passthrough.size();++i) {
+   if (support::dma::project_destination(passthrough,i,host_workdir,compilation_container,raw_endpoints,rewritten)) continue;
+   const auto& arg=passthrough[i];
    if (expect_cache) {
     rewritten.push_back(benchmark_cache(arg));
     expect_cache = false;
@@ -1547,7 +1572,11 @@ class Wrapper {
  }
  void prepare_mounts(bool workspace = false) {
   mounts.clear();
-  bind("/dev");
+  if (workspace || gui) {
+   // Keep devtmpfs live across camera reconnects. The devices controller
+   // authorizes opens by type and number, including through alternate names.
+   bind("/dev");
+  } else if (!compilation_container) bind("/dev");
   if (!gui && !workspace) return;
   if (workspace && headless) {
    gui_platform = "wayland";
@@ -1575,11 +1604,16 @@ class Wrapper {
   for (const auto* name : {"MMLTK_GUI_TRACE_FILE", "MMLTK_FIREFOX_LOG_FILE"})
    if (!env(name).empty()) append(args, {"--env", std::string(name) + "=" + host_path(env(name))});
  }
+ void compiler_devices(Args& args,bool graphical) {
+  commands::compiler_devices(args,graphical,capture_rt,raw_endpoints,capture_rt && fs::is_directory("/sys/bus/usb/drivers/uvcvideo"));
+ }
  Args runtime_args() {
   Args args{
-   "run", "-d", "--init", "--privileged", "--name", container_name, "--entrypoint", "/bin/sh", "--gpus", "all", "--network", "host", "--ipc", "host", "--user", user(), "--env", "HOME=/tmp/mmltk-home",
+   "run", "-d", "--init", "--name", container_name, "--entrypoint", "/bin/sh", "--gpus", "all", "--network", "host", "--ipc", "host", "--user", user(), "--env", "HOME=/tmp/mmltk-home",
    "--env", "NVIDIA_DRIVER_CAPABILITIES=all", "--label", "com.mmltk.runtime=" + runtime_label, "--volume", "/:/host:rw", "--workdir", "/host" + repo
   };
+  if (compilation_container || gui) compiler_devices(args,gui);
+  else args.push_back("--privileged");
   diagnostic_tools(args);
   if (capture_rt) capture_mounts(args);
   execution_policy(args);
@@ -1595,11 +1629,16 @@ class Wrapper {
   ensure_docker();
   ensure_image();
   prepare_mounts();
-  Args specs{"image=" + image_id(image_name), "privileged=1", "user=" + user(), "home=/tmp/mmltk-home"};
+  Args specs{"image=" + image_id(image_name), (compilation_container || gui) ? "privileged=0,scoped-compiler=2" : "privileged=1", "user=" + user(), "home=/tmp/mmltk-home"};
   if (gui)
    append(specs, {"gui=1", "gui_platform=" + gui_platform, "tmpfs=" + tmpfs()});
   else
    specs.push_back("gui=0");
+  for (const auto& endpoint:raw_endpoints) {
+   struct stat st{};
+   require(!::lstat(endpoint.c_str(),&st) && S_ISCHR(st.st_mode) && st.st_uid==uid,"enrolled endpoint changed");
+   specs.push_back("partition="+endpoint+"/"+std::to_string(st.st_rdev)+"/"+std::to_string(st.st_ino));
+  }
   for (const auto& mount : mounts) specs.push_back("mount=" + mount);
   if (capture_rt) specs.push_back("capture-rt=1");
   runtime_label = joined(specs, "|");
@@ -2453,6 +2492,13 @@ class Wrapper {
     return status;
    }
    append(args, {"--env-file", cmake + "/benchmark-image-release/benchmark-image-diagnostics.env"});
+   append(args,{"--volume",repo+":/host"+repo+":ro"});
+   if (requirement.starts_with("native:compiled") && present("/run/mmltk-dma/verified.json")) {
+    for (const auto& member:support::dma::optional_profile(repo)) {
+     const auto path=member.at("directory").get<std::string>();
+     append(args,{"--volume",path.substr(5)+":"+path+":ro"});
+    }
+   }
   }
   append(args, {id, "--signal=KILL", "600s"});
   append(args, tool_arguments(Command::diagnose_benchmark_image));
@@ -2951,6 +2997,29 @@ class Wrapper {
     if (fs::canonical(item.path() / "device", ec) == selected && !ec) append(args, {"--device", "/dev/" + item.path().filename().string()});
    }
   }
+  if (fs::path(executable_path).filename()=="mmltk_backend_data_tests") {
+   try {
+    const auto paths=test_environment_value("MMLTK_DMA_RAW_TARGETS").value_or(env("MMLTK_DMA_RAW_TARGETS"));
+    if (!paths.empty()) {
+     Args devices;
+     for (const auto& entry:support::split(paths,':')) {
+      const auto device=support::dma::shard_destination(entry);
+      require(starts(device,"/dev/"),"raw fixture requires enrolled partition endpoints");
+      append(devices,{"--device",device+":"+device+":rw"});
+     }
+     append(args,devices);
+     append(args,{"--env","MMLTK_DMA_RAW_TARGETS="+paths});
+    }
+   } catch (const std::exception& failure) {
+    append(args,{"--env","MMLTK_DMA_RAW_UNAVAILABLE="+std::string(failure.what())});
+   }
+   try {
+    if (present("/run/mmltk-dma/verified.json"))
+     append(args,{"--env","MMLTK_DMA_TEST_VOLUMES="+support::dma::dataset_profile(repo).dump()});
+   } catch (const std::exception& failure) {
+    append(args,{"--env","MMLTK_DMA_FILE_UNAVAILABLE="+std::string(failure.what())});
+   }
+  }
   logging_environment(args, "test", arguments);
   forwarded_test_environment(args);
   explicit_test_environment(args);
@@ -2973,11 +3042,12 @@ class Wrapper {
   prepare_mounts(true);
   common_groups();
   Args args{
-   "run", "--rm", "--init", "-i", "--name", test_run_container, "--privileged", "--gpus", "all", "--ipc", "host", "--network", "host", "--user", user(), "--tmpfs", tmpfs(), "--env",
+   "run", "--rm", "--init", "-i", "--name", test_run_container, "--gpus", "all", "--ipc", "host", "--network", "host", "--user", user(), "--tmpfs", tmpfs(), "--env",
    "HOME=" + container_cache + "/container-home", "--env", "NVIDIA_DRIVER_CAPABILITIES=all", "--env", "MMLTK_REPO_ROOT=/workspace", "--env",
    "MMLTK_RFDETR_TEST_CACHE_DIR=" + container_cache + "/tests/rfdetr", "--env", "MMLTK_RUN_WORKSPACE_WAYLAND_INTEGRATION=1", "--volume", repo + ":/workspace:rw", "--volume", "/:/host:rw", "--workdir",
    "/workspace"
   };
+  commands::compiler_devices(args,true,capture_rt && !ordinary_baseline && !capture_output,{},capture_rt && fs::is_directory("/sys/bus/usb/drivers/uvcvideo"));
   execution_policy(args);
   native_environment(args);
   labels(args, mode);

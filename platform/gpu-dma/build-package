@@ -71,7 +71,18 @@ def check_inputs():
 
 
 def build(work, stage, sources):
-    linux = pinned_checkout("linux-dmabuf")
+    pristine = pinned_checkout("linux-dmabuf")
+    delta = PACKAGE / "patches/linux-file-dmabuf.patch"
+    require((delta.stat().st_size == 0) == KERNEL["empty_patch"], "kernel delta state changed")
+    linux = pristine
+    if delta.stat().st_size:
+        linux = work / "linux"
+        shutil.copytree(pristine, linux, ignore=shutil.ignore_patterns(".git"), symlinks=True)
+        run("git", "apply", "--check", delta, cwd=linux)
+        run("git", "apply", delta, cwd=linux)
+    for uapi in ("linux/io_uring.h", "linux/io_uring/zcrx.h"):
+        require(digest(linux / "include/uapi" / uapi) == digest(PACKAGE / "uapi" / uapi),
+                "pinned DMA-BUF UAPI changed")
     out = work / "kernel"
     out.mkdir()
     config = out / ".config"
@@ -79,7 +90,7 @@ def build(work, stage, sources):
     run(linux / "scripts/config", "--file", config, "--disable", "LOCALVERSION_AUTO",
         "--set-str", "LOCALVERSION", "-mmltk", "--enable", "MODULE_SIG_KEY_TYPE_RSA",
         "--disable", "MODULE_SIG_KEY_TYPE_MLDSA_87", "--disable", "DEBUG_INFO_BTF",
-        "--disable", "RUST", "--disable", "DEBUG_INFO_DWARF5", "--disable", "MODULE_COMPRESS",
+        "--enable", "CRYPTO_LIB_SHA256", "--disable", "RUST", "--disable", "DEBUG_INFO_DWARF5", "--disable", "MODULE_COMPRESS",
         "--enable", "DEBUG_INFO_NONE", "--enable", "MODULE_COMPRESS_NONE",
         "--disable", "MODULE_COMPRESS_XZ", "--set-str", "SYSTEM_TRUSTED_KEYS", "",
         "--set-str", "SYSTEM_REVOCATION_KEYS", "")
@@ -88,7 +99,7 @@ def build(work, stage, sources):
     make("olddefconfig")
     release = make("kernelrelease", capture=True)
     require(release == KERNEL["release"], "unexpected kernel release " + release)
-    for option in ("DMA_SHARED_BUFFER", "IO_URING", "PCI_P2PDMA", "MODULE_SIG"):
+    for option in ("DMA_SHARED_BUFFER", "IO_URING", "PCI_P2PDMA", "MODULE_SIG", "CRYPTO_LIB_SHA256"):
         require(f"CONFIG_{option}=y" in config.read_text().splitlines(), "missing kernel prerequisite " + option)
     make("bzImage", "modules")
     run("objcopy", "--dump-section", f".notes={stage / 'kernel.notes'}", out / "vmlinux", work / "notes-copy")
@@ -119,14 +130,13 @@ def build(work, stage, sources):
     directory.mkdir(exist_ok=True)
     symbols = {line.split()[1] for file in (out / "Module.symvers", nv / "Module.symvers")
                for line in file.read_text().splitlines()}
-    identities = {}
-    for name in modules:
+    def stage_module(source, name, version, license_name):
         module = directory / (name + ".ko")
-        shutil.copyfile(nv / module.name, module)
+        shutil.copyfile(source / module.name, module)
         def info(key):
             return run("modinfo", "-F", key, module, capture=True)
-        require(info("version") == DRIVER["version"] and info("vermagic").split()[0] == release
-                and info("license") == "Dual MIT/GPL", "incompatible open module " + name)
+        require(info("version") == version and info("vermagic").split()[0] == release
+                and info("license") == license_name, "incompatible open module " + name)
         if name == "nvidia-drm":
             require(all(param + ":" in info("parm") for param in ("peer_vidmem_target", "peer_vidmem_dmabuf")),
                     "exporter parameters missing")
@@ -137,8 +147,17 @@ def build(work, stage, sources):
         run("objcopy", "--dump-section", f".note.gnu.build-id={note}", module)
         run(out / "scripts/sign-file", "sha512", out / "certs/signing_key.pem", out / "certs/signing_key.x509", module)
         require(info("signer") and info("sig_id") == "PKCS#7", "unsigned module")
-        identities[name.replace("-", "_")] = {"sha256": digest(module), "note": digest(note),
-                                               "signer": info("signer"), "vermagic": info("vermagic")}
+        return {"sha256": digest(module), "note": digest(note), "signer": info("signer"),
+                "vermagic": info("vermagic")}
+    identities = {name.replace("-", "_"): stage_module(nv, name, DRIVER["version"], "Dual MIT/GPL")
+                  for name in modules}
+    producers = {}
+    for name, producer in LOCK["producers"].items():
+        source = work / name
+        shutil.copytree(PACKAGE / producer["source"], source)
+        make(f"M={source}", "modules")
+        artifact = stage_module(source, name, str(producer["abi"]), "GPL")
+        producers[name] = dict(artifact, abi=producer["abi"], uapi=digest(PACKAGE / producer["uapi"]))
     run("depmod", "-b", stage, release)
     # Prepare the complete publication fork. The later transport target owns its compilation and selection.
     nccl = pinned_checkout("nccl-vramshare")
@@ -153,16 +172,16 @@ def build(work, stage, sources):
     run("sha256sum", "--check", "--status", inventory, cwd=transport)
     run("tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "-czf", stage / "nccl-source.tar.gz", "-C", transport, ".")
     shutil.copyfile("/usr/share/licenses/xorg-x11-drv-nvidia/LICENSE", stage / "licenses/NVIDIA")
-    for name in ("host", "systemd", "uapi", "patches", "licenses", "provenance"):
+    for name in ("host", "systemd", "uapi", "patches", "licenses", "provenance", "nvme"):
         shutil.copytree(PACKAGE / name, stage / name, dirs_exist_ok=True)
-    for name in ("sources.lock.json", "storage-layout.json", "package-files.txt"):
+    for name in ("sources.lock.json", "storage-layout.json", "storage-format.md", "package-files.txt"):
         shutil.copyfile(PACKAGE / name, stage / name)
     shutil.copyfile("/usr/share/mmltk/nvidia-payload.json", stage / "development.json")
     files = {str(path.relative_to(stage)): digest(path) for path in sorted(stage.rglob("*")) if path.is_file()}
     require(not any(path.is_symlink() for path in stage.rglob("*")), "symlink in package")
     (stage / "manifest.json").write_text(json.dumps(dict(schema=1, sources=sources, release=release,
         selection=hashlib.sha256("".join(sources[name] for name in (PACKAGE / "package-files.txt").read_text().splitlines()).encode()).hexdigest(),
-        driver=DRIVER, modules=identities, files=files), sort_keys=True) + "\n")
+        driver=DRIVER, modules=identities, producers=producers, files=files), sort_keys=True) + "\n")
 
 
 inputs = check_inputs()

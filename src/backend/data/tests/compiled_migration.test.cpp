@@ -1,0 +1,434 @@
+#include <thread>
+#include <optional>
+#include <cstddef>
+#include <cerrno>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <linux/seccomp.h>
+#include <linux/filter.h>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <array>
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <vector>
+#include "src/backend/data/compiled/compiled_file_utils.h"
+#include "src/backend/data/compiled/compiled_migration.h"
+#include "src/backend/data/compiled/compiled_object_manifest.h"
+#include "src/backend/data/tests/test_fixture.h"
+#include "src/common/io/file_digest.h"
+#include "src/test_support/filesystem_test_utils.hpp"
+namespace mmltk::backend::data {
+namespace {
+namespace fs = std::filesystem;
+struct CopyFixture {
+ mmltk::testsupport::ScopedTempDir root{"compiled-copy"};
+ testsupport::FixtureSpec spec{.root_dir=(root.path()/"source").string()};
+ fs::path source = testsupport::compiled_bin_path(spec);
+ fs::path output = root.path()/"compiled", train = output/"train.bin", volume = root.path()/"volume";
+ CompileOutputOptions layout{.format=CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
+ explicit CopyFixture(bool keypoints = false) {
+  fs::create_directory(volume);
+  testsupport::create_compiled_fixture(spec,keypoints);
+ }
+ TensorPublication publish(common::concurrency::CancellationObservation stop={}, const MigrationProgress& progress={}) const {
+  const std::array inputs{CompiledSplitSource{"train",source}};
+  return migrate_compiled_dataset(inputs,output,layout,stop,progress);
+ }
+};
+std::string denied_publication(const CopyFixture& fixture,unsigned operation,unsigned reason) {
+ std::string failure;
+ std::jthread constrained([&] {
+  sock_filter instructions[]{
+   BPF_STMT(BPF_LD|BPF_W|BPF_ABS,offsetof(seccomp_data,nr)),
+   BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,operation,0,1),
+   BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ERRNO|reason),
+   BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ALLOW)
+  };
+  sock_fprog program{4,instructions};
+  if (::prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0) || ::prctl(PR_SET_SECCOMP,SECCOMP_MODE_FILTER,&program)) return;
+  try { (void)fixture.publish(); } catch(const std::exception& error) { failure=error.what(); }
+ });
+ constrained.join();
+ return failure;
+}
+void compare(const CompiledDataset& before, const CompiledDataset& after) {
+ REQUIRE(before.header().version == FORMAT_VERSION);
+ REQUIRE(after.header().version == kTensorVersion);
+ REQUIRE(before.class_catalog()->ordered_equal(*after.class_catalog()));
+ REQUIRE(before.slot_count() == after.slot_count());
+ REQUIRE(before.eligible_count() == after.eligible_count());
+ REQUIRE(before.label_count() == after.label_count());
+ REQUIRE(before.run_count() == after.run_count());
+ const auto stride = before.header().image_stride;
+ for (std::uint32_t slot=0; slot<before.slot_count(); ++slot) {
+  CAPTURE(slot);
+  const auto& entry=before.image_entries()[slot];
+  REQUIRE(entry.eligible()==after.eligible(slot));
+  if (!entry.eligible()) {
+   REQUIRE_THROWS(after.object()->select(slot));
+   continue;
+  }
+  const auto draw=after.object()->select(slot);
+  REQUIRE(draw.location.sample_id==slot);
+  REQUIRE(draw.numeric.source.image_id==std::uint64_t(entry.source_image_id));
+  REQUIRE(draw.numeric.source.annotation==entry.source);
+  REQUIRE(draw.sample.original_width==std::uint32_t(entry.original_width));
+  REQUIRE(draw.sample.original_height==std::uint32_t(entry.original_height));
+  REQUIRE(draw.image.useful==stride);
+  REQUIRE(draw.image.padded%PAGE_SIZE==0);
+  REQUIRE(std::memcmp(before.image_pixels(slot),after.image_pixels(slot),stride)==0);
+  REQUIRE(std::ranges::equal(before.label_payload(slot),after.label_payload(slot)));
+  for (const auto& extent : {draw.image,draw.targets,draw.semantics}) {
+   const auto bytes=after.object()->cpu_bytes(extent.shard,extent.offset,extent.padded);
+   REQUIRE(common::io::sha256_bytes(bytes)==extent.digest);
+   REQUIRE(std::ranges::all_of(bytes.subspan(extent.useful),[](auto b){return !b;}));
+  }
+ }
+ REQUIRE_THROWS(after.object()->select(before.slot_count()));
+ const std::array reads{CompiledImageRead{1,2*stride},CompiledImageRead{0,0},CompiledImageRead{1,stride}};
+ std::vector<std::byte> destination(3*stride);
+ REQUIRE(after.read_images(reads,destination,std::atomic<bool>{false}));
+ for (const auto& read : reads) REQUIRE(std::memcmp(destination.data()+read.destination_offset,before.image_pixels(read.index),stride)==0);
+}
+TEST_CASE("Tensor copy preserves ordered samples, variable masks, joints and backgrounds", "[dma_format]") {
+ CopyFixture fixture(GENERATE(false,true));
+ const auto before=CompiledDataset::open(fixture.source);
+ const auto digest=common::io::sha256_file(fixture.source);
+ std::uint64_t updates{},copies{};
+ const auto report=fixture.publish({},{
+  .copied=[&](auto done,auto total) {
+   REQUIRE(total==before.slot_count());
+   REQUIRE(done==copies++);
+   REQUIRE(updates<=1);
+  },
+  .verified=[&](auto done,auto total){
+  if (done) REQUIRE(copies==total+1);
+  REQUIRE(done==updates++);
+  REQUIRE(total==before.slot_count());
+ }});
+ REQUIRE(updates==report.slots+1);
+ REQUIRE(report.images==before.eligible_count());
+ REQUIRE(report.generation==1);
+ REQUIRE(common::io::sha256_file(fixture.source)==digest);
+ REQUIRE(read_compiled_header(fixture.train.string()).version==kTensorVersion);
+ REQUIRE(inspect_compiled_dataset(fixture.train).image_count==report.images);
+ compare(before,CompiledDataset::open(fixture.train));
+}
+TEST_CASE("Tensor migration keeps inactive slots distinct from eligible empty targets", "[dma_format]") {
+ CopyFixture fixture;
+ auto header=read_compiled_header(fixture.source.string());
+ REQUIRE(header.num_images>3);
+ auto source=std::fstream(fixture.source,std::ios::in|std::ios::out|std::ios::binary);
+ --header.num_images;
+ const ImageEntry empty{};
+ source.seekp(0).write(reinterpret_cast<const char*>(&header),sizeof(header));
+ source.seekp(header.index_offset+sizeof(empty)*3).write(reinterpret_cast<const char*>(&empty),sizeof(empty));
+ source.close();
+ REQUIRE(source.good());
+ const auto stats=fixture.publish();
+ REQUIRE(stats.images+1==stats.slots);
+ const auto after=CompiledDataset::open(fixture.train);
+ REQUIRE_FALSE(after.eligible(3));
+ compare(CompiledDataset::open(fixture.source),after);
+}
+TEST_CASE("Tensor publication retains complete split sets, prior readers and interrupted generations","[dma_format]") {
+ CopyFixture fixture;
+ const auto val=fixture.root.path()/"other.bin";
+ fs::copy_file(fixture.source,val);
+ const std::array inputs{CompiledSplitSource{"train",fixture.source},CompiledSplitSource{"val",val}};
+ const auto first=migrate_compiled_dataset(inputs,fixture.output,fixture.layout);
+ const auto held=CompiledDataset::open(fixture.train);
+ const auto held_digest=held.object()->select(1).image.digest;
+ const auto old=held.object()->manifest().paths.front();
+ REQUIRE_FALSE(held.object()->matches(fixture.output/"val.bin"));
+ const auto validation=CompiledDataset::open(fixture.output/"val.bin",CompiledDataset::AccessPattern::Sequential,{.generation=held.object()});
+ REQUIRE(&validation.object()->manifest()==&held.object()->manifest());
+ REQUIRE_FALSE(std::ranges::equal(validation.source_metadata_bytes(),held.source_metadata_bytes()));
+ REQUIRE(first.images==2*held.eligible_count());
+ std::atomic<bool> stop{};
+ REQUIRE_THROWS(fixture.publish(common::concurrency::CancellationObservation::Atomic(stop),{.verified=[&](auto done,auto){stop=done==1;}}));
+ REQUIRE(pending_tensor_generations(fixture.output).size()==1);
+ REQUIRE(tensor::Object::open(fixture.train)->manifest().control.generation==1);
+ REQUIRE(fixture.publish().generation==2);
+ REQUIRE(fixture.publish().generation==3);
+ REQUIRE(tensor::compiled_split_paths(fixture.output).size()==2);
+ REQUIRE(tensor::Object::open(fixture.output/"val.bin")->select(1).image.digest==held_digest);
+ REQUIRE(fs::is_regular_file(old));
+ REQUIRE(std::memcmp(held.image_pixels(1),CompiledDataset::open(fixture.train).image_pixels(1),held.header().image_stride)==0);
+ REQUIRE_THROWS(held.object()->require_unchanged());
+ REQUIRE(pending_tensor_generations(fixture.output).size()==1);
+}
+TEST_CASE("Outer publication retains the admitted tree until exchange","[dma_format]") {
+ CopyFixture fixture;
+ fs::create_directory(fixture.output);
+ const auto format=GENERATE(CompileFormat::Legacy12,CompileFormat::Tensor13);
+ CompiledPublicationDirectory outer(fixture.output/"",format,".",".tmp.XXXXXX","create staged publication");
+ REQUIRE_THROWS(detail::PublicationLock{fixture.output});
+ const auto train=outer.path()/"train.bin";
+ if (format==CompileFormat::Tensor13) {
+  const std::array inputs{CompiledSplitSource{"train",fixture.source}};
+  const auto product=migrate_compiled_dataset(inputs,outer.path(),fixture.layout);
+  outer.seal(tensor::Object::open(train),&product.coordinator);
+ } else {
+  fs::copy_file(fixture.source,train);
+  outer.seal();
+ }
+ SECTION("intentional empty retirement and no-replace") {
+  (void)outer.publish(false);
+  REQUIRE(fs::is_regular_file(fixture.train));
+  return;
+ }
+ SECTION("late occupant") { std::ofstream(fixture.output/"mine")<<"existing"; }
+ SECTION("replaced tree") { fs::rename(outer.path(),outer.path().string()+"-saved"); fs::create_directory(outer.path()); }
+ SECTION("missing split") { fs::remove(train); }
+ SECTION("substitution after inspection") {
+  fs::remove(train);
+  if (format==CompileFormat::Tensor13) fs::create_symlink(tensor::coordinator_name,train);
+  else fs::copy_file(fixture.source,train);
+ }
+ SECTION("cancel before commit") {
+  std::atomic<bool> stop{true};
+  REQUIRE_THROWS(outer.publish(false,common::concurrency::CancellationObservation::Atomic(stop)));
+  REQUIRE(fs::is_directory(fixture.output));
+  return;
+ }
+ REQUIRE_THROWS(outer.publish(false));
+ REQUIRE_FALSE(fs::exists(fixture.train));
+}
+TEST_CASE("An exchanged outer tree survives interruption before optional archival","[dma_format]") {
+ CopyFixture fixture;
+ const auto legacy=GENERATE(false,true);
+ if (legacy) {
+  fs::create_directory(fixture.output);
+  fs::copy_file(fixture.source,fixture.train);
+ } else (void)fixture.publish();
+ CompiledPublicationDirectory outer(fixture.output,CompileFormat::Tensor13,".",".tmp.XXXXXX","stage");
+ const std::array inputs{CompiledSplitSource{"train",fixture.source}};
+ const auto product=migrate_compiled_dataset(inputs,outer.path(),fixture.layout);
+ outer.seal(tensor::Object::open(outer.path()/"train.bin"),&product.coordinator);
+ REQUIRE(common::io::commit_staged_path_atomically(outer.path(),fixture.output,true));
+ const auto reports=inspect_tensor_generations(fixture.output);
+ REQUIRE(std::ranges::count(reports,GenerationState::Published,&GenerationInspection::state)==1);
+ REQUIRE(std::ranges::count(reports,GenerationState::Previous,&GenerationInspection::state)==1);
+ REQUIRE(pending_tensor_generations(fixture.output).empty());
+}
+TEST_CASE("Direct and whole-tree recovery follows only exchanged predecessors","[dma_format]") {
+ CopyFixture fixture;
+ const auto legacy=GENERATE(false,true);
+ std::vector<fs::path> predecessors;
+ const auto remember=[&] { predecessors.push_back(tensor::Object::open(fixture.train)->manifest().paths.front()); };
+ std::optional<CompiledDataset> held;
+ if (!legacy) {
+  (void)fixture.publish();
+  remember();
+  held.emplace(CompiledDataset::open(fixture.train));
+  (void)fixture.publish();
+  remember();
+ }
+ // Interrupt after immutable member and final coordinator creation, before
+ // exchange. A later retry can have the same generation and different UUIDs.
+ REQUIRE(denied_publication(fixture,SYS_renameat2,EIO).contains(std::strerror(EIO)));
+ const auto interrupted=inspect_tensor_generations(fixture.output);
+ const auto failed=std::ranges::find(interrupted,GenerationState::Pending,&GenerationInspection::state);
+ REQUIRE(failed!=interrupted.end());
+ REQUIRE(failed->members.size()==1);
+ const auto abandoned=failed->members.front();
+ REQUIRE(fs::is_regular_file(abandoned));
+ if (legacy) {
+  if (fs::is_symlink(fixture.train)) fs::remove(fixture.train);
+  fs::copy_file(fixture.source,fixture.train);
+ } else {
+  for (unsigned i=0;i<2;++i) { (void)fixture.publish(); remember(); }
+ }
+ {
+  CompiledPublicationDirectory outer(fixture.output,CompileFormat::Tensor13,".",".tmp.XXXXXX","stage");
+  const std::array inputs{CompiledSplitSource{"train",fixture.source}};
+  const auto product=migrate_compiled_dataset(inputs,outer.path(),fixture.layout);
+  outer.seal(tensor::Object::open(outer.path()/"train.bin"),&product.coordinator);
+  (void)outer.publish(true);
+ }
+ for (unsigned i=0;i<2;++i) { remember(); (void)fixture.publish(); }
+ const auto live=tensor::Object::open(fixture.train);
+ const auto token=tensor::uuid_text(live->manifest().members.front().shard);
+ const auto archive=fixture.output/(".tensor-previous-"+token);
+ const auto proof=fixture.output/(".tensor-transition-"+token);
+ bool damaged=false;
+ SECTION("archived coordinator") {}
+ SECTION("interruption before direct archival") { fs::rename(archive,fixture.output/(".tensor-final-"+token)); }
+ SECTION("symlink does not stand in for a direct proof") {
+  const auto saved=fixture.root.path()/"old-proof";
+  fs::rename(proof,saved);
+  fs::create_symlink(saved,proof);
+  damaged=true;
+ }
+ SECTION("substituted proof cannot confer prior publication") {
+  const auto copy=fixture.root.path()/"proof-copy";
+  fs::copy_file(proof,copy);
+  fs::rename(copy,proof);
+  damaged=true;
+ }
+ const auto reports=inspect_tensor_generations(fixture.output);
+ const auto count=[&](GenerationState state){return std::ranges::count(reports,state,&GenerationInspection::state);};
+ REQUIRE(count(GenerationState::Published)==1);
+ const auto state_of=[&](const fs::path& member) {
+  const auto item=std::ranges::find_if(reports,[&](const auto& report){return report.members.size()==1 && report.members.front()==member;});
+  REQUIRE(item!=reports.end());
+  return item->state;
+ };
+ CHECK(state_of(live->manifest().paths.front())==GenerationState::Published);
+ CHECK(state_of(abandoned)==GenerationState::Pending);
+ CHECK(fs::is_regular_file(abandoned));
+ if (damaged) {
+  CHECK(count(GenerationState::Damaged)>0);
+  CHECK(count(GenerationState::Previous)==0);
+ } else {
+  CHECK(count(GenerationState::Damaged)==0);
+  CHECK(count(GenerationState::Pending)==1);
+  CHECK(count(GenerationState::Previous)==static_cast<std::ptrdiff_t>(predecessors.size()+legacy));
+  for (const auto& member:predecessors) CHECK(state_of(member)==GenerationState::Previous);
+ }
+ if (held) compare(CompiledDataset::open(fixture.source),*held);
+}
+TEST_CASE("Unexchanged outer roots retain inner attempts without proving a publication","[dma_format]") {
+ CopyFixture fixture;
+ (void)fixture.publish();
+ const auto live=tensor::Object::open(fixture.train);
+ fs::path staged;
+ {
+  CompiledPublicationDirectory outer(fixture.output,CompileFormat::Tensor13,".",".tmp.XXXXXX","stage");
+  const std::array inputs{CompiledSplitSource{"train",fixture.source}};
+  const auto product=migrate_compiled_dataset(inputs,outer.path(),fixture.layout);
+  const auto next=tensor::Object::open(outer.path()/"train.bin");
+  staged=next->manifest().paths.front();
+  std::atomic<bool> stop{};
+  REQUIRE_THROWS(migrate_compiled_dataset(inputs,outer.path(),fixture.layout,common::concurrency::CancellationObservation::Atomic(stop),
+   {.copied=[&](auto done,auto){stop=done==1;}}));
+  outer.seal(next,&product.coordinator);
+  REQUIRE_THROWS(outer.publish(true,common::concurrency::CancellationObservation::Atomic(stop)));
+ }
+ const auto reports=inspect_tensor_generations(fixture.output);
+ REQUIRE(std::ranges::count(reports,GenerationState::Published,&GenerationInspection::state)==1);
+ REQUIRE(std::ranges::count(reports,GenerationState::Previous,&GenerationInspection::state)==0);
+ REQUIRE(std::ranges::count(reports,GenerationState::Pending,&GenerationInspection::state)==2);
+ REQUIRE(std::ranges::any_of(reports,[&](const auto& report){return report.state==GenerationState::Pending && report.members.size()==1 && report.members.front()==staged;}));
+ REQUIRE(fs::is_regular_file(staged));
+ live->require_unchanged();
+}
+TEST_CASE("Recovery distinguishes stable raw endpoints by immutable attempt","[dma_format]") {
+ CopyFixture fixture;
+ (void)fixture.publish();
+ auto prior=tensor::Object::open(fixture.train)->manifest();
+ prior.control.backend=CompileBackend::RawRegion;
+ prior.paths.front()="/dev/mmltk-nvme-conditional";
+ auto pending=prior;
+ REQUIRE(prior.same_attempt(pending));
+ SECTION("generation") { ++pending.control.generation; }
+ SECTION("extent") { pending.members.front().base+=4096; }
+ SECTION("member") { pending.members.front().shard[0]^=1; }
+ SECTION("object") { pending.control.object[0]^=1; }
+ REQUIRE_FALSE(prior.same_attempt(pending));
+}
+TEST_CASE("Migration validates the complete footprint and input before replacing a publication","[dma_format]") {
+ CopyFixture fixture;
+ const auto first=fixture.publish();
+ const auto coordinator=fixture.output/tensor::coordinator_name;
+ const auto digest=common::io::sha256_file(coordinator);
+ SECTION("capacity includes metadata and padding") {
+  fixture.layout.byte_budget=first.bytes-1;
+  REQUIRE_THROWS(fixture.publish());
+  REQUIRE(pending_tensor_generations(fixture.output).empty());
+ }
+ SECTION("another publisher owns the same final name") {
+  detail::PublicationLock held(fixture.output);
+  REQUIRE_THROWS(fixture.publish());
+ }
+ SECTION("independent recovery reports a torn intent without replacing the live generation") {
+  std::ofstream(fixture.output/".tensor-pending-torn")<<"partial";
+  const auto reports=inspect_tensor_generations(fixture.output);
+  REQUIRE(std::ranges::count(reports,GenerationState::Published,&GenerationInspection::state)==1);
+  REQUIRE(std::ranges::count(reports,GenerationState::Damaged,&GenerationInspection::state)==1);
+ }
+ SECTION("duplicate split alias") {
+  const std::array inputs{CompiledSplitSource{"train",fixture.source},CompiledSplitSource{"test",fixture.source}};
+  REQUIRE_THROWS(migrate_compiled_dataset(inputs,fixture.output,fixture.layout));
+ }
+ SECTION("truncated after admission") {
+  REQUIRE_THROWS(fixture.publish({}, {.copied=[&](auto done,auto){if (!done) fs::resize_file(fixture.source,0);}}));
+  CHECK(pending_tensor_generations(fixture.output).size()==1);
+ }
+ SECTION("same-size source substitute after admission") {
+  const auto other=fixture.root.path()/"replacement";
+  fs::copy_file(fixture.source,other);
+  REQUIRE_THROWS(fixture.publish({}, {.copied=[&](auto done,auto){if (!done) fs::rename(other,fixture.source);}}));
+  CHECK(pending_tensor_generations(fixture.output).size()==1);
+ }
+ SECTION("cancellation during either physical pass") {
+  const bool copying=GENERATE(false,true);
+  std::atomic<bool> stop{};
+  MigrationProgress observer;
+  (copying?observer.copied:observer.verified)=[&](auto done,auto){if (done==1) stop=true;};
+  REQUIRE_THROWS(fixture.publish(common::concurrency::CancellationObservation::Atomic(stop),observer));
+  CHECK(stop.load());
+  CHECK(pending_tensor_generations(fixture.output).size()==1);
+ }
+ SECTION("short extent") {
+  fs::resize_file(fixture.source,fs::file_size(fixture.source)-1);
+  REQUIRE_THROWS(fixture.publish());
+ }
+ SECTION("nonfinite source pixel") {
+  const auto position=CompiledDataset::open(fixture.source).pixel_offset(0);
+  auto stream=std::fstream(fixture.source,std::ios::in|std::ios::out|std::ios::binary);
+  const auto invalid=std::numeric_limits<float>::infinity();
+  stream.seekp(position).write(reinterpret_cast<const char*>(&invalid),sizeof(invalid));
+  stream.close();
+  REQUIRE(stream.good());
+  REQUIRE_THROWS(fixture.publish());
+ }
+ SECTION("storage error during copy") {
+  const auto failure=denied_publication(fixture,SYS_fallocate,ENOSPC);
+  REQUIRE(failure.contains(std::strerror(ENOSPC)));
+  REQUIRE(pending_tensor_generations(fixture.output).size()==1);
+ }
+ REQUIRE(common::io::sha256_file(coordinator)==digest);
+ REQUIRE(tensor::Object::open(fixture.train)->manifest().control.generation==first.generation);
+}
+TEST_CASE("Direct publication refuses hidden legacy siblings and overlapping roles","[dma_format]") {
+ CopyFixture fixture;
+ fs::create_directory(fixture.output);
+ fs::copy_file(fixture.source,fixture.output/"val.bin");
+ REQUIRE_THROWS(fixture.publish());
+ REQUIRE(fs::is_empty(fixture.volume));
+ REQUIRE_THROWS(detail::protect_compilation_paths(fixture.source,fixture.source.parent_path()));
+ REQUIRE_THROWS(detail::protect_compilation_paths(fixture.output,fixture.output/"nested"));
+}
+TEST_CASE("Coordinator and every named member have immutable independent identities","[dma_format]") {
+ CopyFixture fixture;
+ fixture.publish();
+ const auto object=tensor::Object::open(fixture.train);
+ const auto path=object->manifest().paths.front();
+ const auto other=fixture.volume/"other";
+ SECTION("hardlink") { fs::create_hard_link(path,other); }
+ SECTION("short tail") {
+  fs::permissions(path,fs::perms::owner_write,fs::perm_options::add);
+  fs::resize_file(path,fs::file_size(path)-1);
+ }
+ SECTION("replacement with identical bytes") {
+  fs::rename(path,other);
+  fs::copy_file(other,path);
+ }
+ SECTION("missing shard") { fs::rename(path,other); }
+ SECTION("substituted coordinator") {
+  const auto file=fixture.output/tensor::coordinator_name;
+  fs::permissions(file,fs::perms::owner_write,fs::perm_options::add);
+  std::fstream(file,std::ios::in|std::ios::out|std::ios::binary).seekp(24).put('x').put('y').put('z');
+ }
+ REQUIRE_THROWS(object->require_unchanged());
+ REQUIRE_THROWS(tensor::Object::open(fixture.train));
+}
+}  // namespace
+}  // namespace mmltk::backend::data

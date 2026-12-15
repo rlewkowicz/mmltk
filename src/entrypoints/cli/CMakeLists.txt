@@ -6,7 +6,7 @@ mmltk_configure_component(mmltk_entrypoints_cli PRIVATE_DECLARATIONS)
 mmltk_register_retained_module_importers(
     mmltk_entrypoints_cli cli.cpp)
 mmltk_register_private_headers(
-    mmltk_entrypoints_cli cli_output.h cli_options.h)
+    mmltk_entrypoints_cli cli_output.h cli_options.h compile_layout_options.h cli_signal_scope.h)
 target_include_directories(mmltk_entrypoints_cli PRIVATE
     ${CMAKE_SOURCE_DIR}/third_party/spdmon/include
 )

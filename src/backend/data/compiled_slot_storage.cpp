@@ -23,7 +23,8 @@ struct CompiledSlotStorage::PixelRun {
  PixelRun(std::uint32_t first_slot, std::size_t start, std::size_t length) : first(first_slot), offset(start), bytes(length) {}
  [[nodiscard]] std::size_t pixel_offset(std::uint32_t slot, std::size_t stride) const noexcept { return offset + (slot - first) * stride; }
 };
-CompiledSlotStorage::CompiledSlotStorage(StagedArtifact& artifact, const FileLayout& layout) : artifact_(artifact), layout_(layout), initial_count_(layout.num_slots) {
+CompiledSlotStorage::CompiledSlotStorage(StagedArtifact& artifact, const FileLayout& layout, TensorPixelSources* sources) : artifact_(artifact), sources_(sources), layout_(layout), initial_count_(layout.num_slots) {
+ if (sources_) sources_->resize(initial_count_);
  // The initial population already owns one checked dense region. Map it in
  // stable, bounded runs, including its exact partial tail.
  for (std::size_t first = 0; first < initial_count_; first += COMPILED_PIXEL_RUN_SLOTS) {
@@ -44,6 +45,7 @@ std::uint32_t CompiledSlotStorage::reserve_slot() {
   const auto offset = next.reserve_extent(bytes, PAGE_SIZE);
   runs_.push_back(std::make_unique<PixelRun>(slot, offset, bytes));
  }
+ if (sources_) sources_->emplace_back();
  layout_ = next;
  return slot;
 }
@@ -70,7 +72,14 @@ CompiledSlotStorage::Slot& CompiledSlotStorage::slot_locked(std::uint32_t index)
  auto& run = run_locked(index);
  return run.slots[index - run.first];
 }
+void CompiledSlotStorage::record_source(std::uint32_t index, std::filesystem::path path, std::span<const std::uint8_t> encoded, const CompilePixelWorkspacePlan& plan) {
+ auto digest=common::io::sha256_bytes(encoded);
+ const std::lock_guard lock(mutex_);
+ if (closed_ || !sources_) throw std::logic_error("tensor pixel planning has closed");
+ sources_->at(index)={std::move(path),digest,encoded.size(),plan.header(),plan.policy()};
+}
 void CompiledSlotStorage::prepare_pixels(std::uint32_t index) {
+ if (planning()) return;
  auto custody = operation(index);
  const std::lock_guard preparation(preparation_);
  std::unique_lock lock(mutex_);

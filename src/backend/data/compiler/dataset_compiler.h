@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/data/compiler/compile_output_options.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "src/backend/imaging/resample/image_resize.h"
 #include <array>
@@ -25,6 +26,7 @@
 #include "src/backend/data/compiler/dataset_compile_progress.h"
 namespace mmltk::backend::data {
 namespace detail {
+struct DirectoryTensorPublication;
 enum class CompileTaskKind : std::uint8_t;
 struct CompileExecutionSnapshot;
 struct CompilePixelObservation;
@@ -39,6 +41,9 @@ struct DirectoryCompileObservation {
 };
 namespace compiler_internal {
 struct ProgressCounter;
+}
+[[nodiscard]] constexpr std::size_t directory_steps(std::size_t images,bool tensor) noexcept {
+ return images*(tensor?3U:2U)+1U;
 }
 struct CompileProgress {
  size_t done = 0;
@@ -77,7 +82,7 @@ private:
   std::atomic<size_t> done{0U};
   std::atomic<size_t> active_workers{0U};
  };
- void reset(size_t num_images) noexcept;
+ void reset(size_t num_images, size_t prepared=0, bool tensor=false) noexcept;
  void add_label_done(size_t count) noexcept;
  void add_pixel_done(size_t count) noexcept;
  void enter_labels() noexcept;
@@ -95,7 +100,7 @@ private:
  void publish_counter(bool boundary = false) noexcept;
  StageProgress labels_;
  StageProgress pixels_;
- std::atomic<size_t> num_images_{0U};
+ std::atomic<size_t> num_images_{0U},verification_total_{},verified_{};
  std::atomic<DatasetCompilePhase> phase_{DatasetCompilePhase::Planning};
  std::atomic<std::uint64_t> dropped_instances_{0U};
  CompileProgressObserver observer_{};
@@ -142,6 +147,7 @@ struct CompilerConfig {
  MMLTK_MAX_ITEMS(mmltk::frameworks::reflection::kMaximumCpuIdentifiers) std::vector<int> worker_cpus {};
  std::vector<CompileDiagnostic>* diagnostics = nullptr;
  const DirectoryCompileObservation* observation = nullptr;
+ CompileOutputOptions layout{};
 };
 MMLTK_REFLECT_FIELDS(CompilerConfig)
 enum class CompilerConfigViolation : std::uint8_t {
@@ -152,7 +158,7 @@ enum class CompilerConfigViolation : std::uint8_t {
 static_assert(mmltk::frameworks::reflection::ingress_policies_are_valid<CompilerConfig>());
 [[nodiscard]] inline std::expected<void, CompilerConfigViolation> validate_compiler_config(const CompilerConfig& config) noexcept {
  if (config.source_dir.empty() || config.output_dir.empty()) { return std::unexpected(CompilerConfigViolation::MissingStorage); }
- if (mmltk::frameworks::reflection::validate_reflected_fields(config)) { return std::unexpected(CompilerConfigViolation::InvalidStorage); }
+ if (!valid_compile_output(config.layout) || mmltk::frameworks::reflection::validate_reflected_fields(config)) { return std::unexpected(CompilerConfigViolation::InvalidStorage); }
  if (!mmltk::frameworks::reflection::unique_nonnegative_identifiers(config.worker_cpus)) { return std::unexpected(CompilerConfigViolation::InvalidWorkerCpu); }
  return {};
 }
@@ -173,10 +179,12 @@ struct DatasetCompilePlan {
  catalog::ClassCatalog class_catalog;
  std::uint8_t source_category_base = 0;
  std::vector<DatasetCompileSplitPlan> splits;
+ std::shared_ptr<detail::DirectoryTensorPublication> publication;
  [[nodiscard]] size_t total_steps() const noexcept {
   size_t total = 0;
-  for (const DatasetCompileSplitPlan& split : splits) { total += static_cast<size_t>(split.image_count) * 2U + 1U; }
-  return total;
+  const bool joint=config.layout.format==CompileFormat::Tensor13;
+  for (const auto& split:splits) total+=joint?split.image_count:directory_steps(split.image_count,false);
+  return joint && !splits.empty()?directory_steps(total,true):total;
  }
 };
 class DatasetCompiler {

@@ -1,3 +1,4 @@
+#include "platform/gpu-dma/nvme/nvme_vram_uapi.h"
 #include "dma_capability.h"
 #include <algorithm>
 #include <array>
@@ -74,14 +75,21 @@ std::string runtime_identity() {
  }
  return common::io::sha256_hex(digest.Finish());
 }
+void require_live_module(const std::string& name, const nlohmann::json& module, const std::string& version) {
+ const auto path = fs::path("/sys/module") / name;
+ std::ifstream notes(path / "notes/.note.gnu.build-id", std::ios::binary);
+ std::array<std::uint8_t, 1024> bytes{};
+ notes.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+ if (!notes.eof() || !notes.gcount() || module.at("note") != common::io::sha256_hex(common::io::sha256_bytes({bytes.data(), static_cast<std::size_t>(notes.gcount())})) ||
+     text(path / "version") != version) throw std::runtime_error("live DMA module identity changed");
+}
 bool complete(const DmaIdentity& id) {
  if (id.package.size() != 64 || id.application.size() != 64 || id.runtime.size() != 64 || id.trial.empty() || id.boot.empty() || id.gpu_uuid.empty() || id.pci.empty() ||
      id.producer.empty() || id.consumers.empty() || id.topology.empty()) return false;
  switch (id.route) {
   case DmaRoute::File:
-   return !id.filesystem.empty() && !id.mount.empty() && !id.object.empty() && id.generation;
   case DmaRoute::RawRegion:
-   return !id.object.empty() && id.generation;
+   return !id.filesystem.empty() && !id.mount.empty() && !id.object.empty() && id.generation;
   case DmaRoute::Usb:
   case DmaRoute::Desktop:
    return !id.negotiated_format.empty() && !id.graphics_session.empty();
@@ -108,6 +116,28 @@ DmaAdmission evaluate_dma(DmaCapability live, const std::optional<DmaEvidence>& 
   if (live.reason.empty()) live.reason = "current route lacks exact end-to-end DMA evidence";
  }
  return {std::move(live), match, !match && !strict && !active};
+}
+std::string disk_dma_producer(DmaRoute route) {
+ const auto receipt = nlohmann::json::parse(trusted_file("/host/run/mmltk-dma/verified.json"));
+ const auto bytes = trusted_file("/host/usr/local/lib/mmltk-dma/manifest.json", 32U << 20);
+ const auto manifest = nlohmann::json::parse(bytes);
+ const auto package = common::io::sha256_hex(common::io::sha256_bytes({reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()}));
+ utsname kernel{};
+ if (::uname(&kernel) || receipt.at("boot") != text("/proc/sys/kernel/random/boot_id") || receipt.at("kernel") != std::string(kernel.release) ||
+     receipt.at("package") != package || trusted_file("/host/var/lib/mmltk-dma/enrolled",65) != package + "\n" ||
+     manifest.at("selection") != MMLTK_DMA_SELECTION || receipt.at("selection") != MMLTK_DMA_SELECTION ||
+     manifest.at("files").at("kernel.notes") != receipt.at("kernel_notes")) throw std::runtime_error("disk DMA package or boot changed");
+ if (route == DmaRoute::File) {
+  if (receipt.at("file_uapi") != MMLTK_FILE_DMA_UAPI || manifest.at("files").at("io_uring.h") != MMLTK_FILE_DMA_UAPI)
+   throw std::runtime_error("unverified file DMA UAPI");
+  return receipt.at("kernel_notes").get<std::string>() + "/" + MMLTK_FILE_DMA_UAPI;
+ }
+ if (route != DmaRoute::RawRegion) throw std::invalid_argument("expected disk DMA producer");
+ const auto& module = manifest.at("producers").at("nvme_vram");
+ if (module.at("abi") != NVME_VRAM_ABI || module != receipt.at("producers").at("nvme_vram") || module.at("uapi") != MMLTK_RAW_DMA_UAPI)
+  throw std::runtime_error("unverified dedicated NVMe producer");
+ require_live_module("nvme_vram", module, std::to_string(module.at("abi").get<unsigned>()));
+ return module.at("note").get<std::string>() + "/" + MMLTK_RAW_DMA_UAPI;
 }
 DmaCapability inspect_dma_exporter(int device) {
  DmaCapability result;
@@ -179,12 +209,7 @@ DmaCapability inspect_dma_exporter(int device) {
    throw std::runtime_error("DMA PCI BAR or IOMMU domain changed");
   for (const auto& [name, module] : receipt.at("modules").items()) {
    if (name != "nvidia" && name != "nvidia_modeset" && name != "nvidia_uvm" && name != "nvidia_drm") throw std::runtime_error("unknown DMA module");
-   const auto path = fs::path("/sys/module") / name;
-   std::ifstream notes(path / "notes/.note.gnu.build-id", std::ios::binary);
-   std::array<std::uint8_t, 1024> bytes{};
-   notes.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-   if (!notes.eof() || !notes.gcount() || module.at("note") != common::io::sha256_hex(common::io::sha256_bytes({bytes.data(), static_cast<std::size_t>(notes.gcount())})) ||
-       text(path / "version") != MMLTK_DMA_DRIVER) throw std::runtime_error("live DMA module identity changed");
+   require_live_module(name, module, MMLTK_DMA_DRIVER);
   }
   if (receipt.at("modules").size() != 4) throw std::runtime_error("incomplete GPU DMA module set");
   const auto application = fs::canonical("/proc/self/exe");

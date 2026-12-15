@@ -61,10 +61,8 @@ inline FileHeader read_compiled_header(const mmltk::common::io::FileHandle& file
  validate_compiled_header(header);
  return header;
 }
-inline FileHeader read_compiled_header(const std::string& path) {
- const mmltk::common::io::FileHandle file = mmltk::common::io::FileHandle::open_readonly(path);
- return read_compiled_header(file);
-}
+namespace tensor { class Object; }
+[[nodiscard]] FileHeader read_compiled_header(const std::string& path, std::shared_ptr<const tensor::Object>* selected = nullptr);
 inline void write_compiled_header(const common::io::FileHandle& file, const FileHeader& header, std::span<const std::byte> catalog) {
  validate_compiled_header(header);
  if (header.version != FORMAT_VERSION || catalog.size() != header.catalog_bytes) throw std::runtime_error("compiled catalog write extent differs");
@@ -243,7 +241,8 @@ inline catalog::ClassCatalog read_compiled_catalog(const common::io::FileHandle&
  if (!bytes.empty()) file.pread_all(bytes.data(), bytes.size(), sizeof(FileHeader));
  return compiled_class_catalog(header, bytes);
 }
-inline CompiledDatasetInfo inspect_compiled_dataset(const std::filesystem::path& path) {
+[[nodiscard]] CompiledDatasetInfo inspect_compiled_dataset(const std::filesystem::path& path, std::shared_ptr<const tensor::Object>* generation=nullptr, common::concurrency::CancellationObservation stop={});
+inline CompiledDatasetInfo inspect_legacy_dataset(const std::filesystem::path& path) {
  const mmltk::common::io::FileHandle file = mmltk::common::io::FileHandle::open_readonly(path.string());
  const FileHeader header = read_compiled_header(file);
  (void)validate_compiled_file_sections(header, file.size());

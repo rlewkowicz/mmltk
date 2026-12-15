@@ -21,6 +21,8 @@ namespace mmltk::common::concurrency {
 class WorkerPool;
 }
 namespace mmltk::backend::data {
+namespace tensor { class Object; }
+namespace detail { struct MigrationInput; }
 struct CompiledDatasetOpenOptions {
  // Compiler-published metadata is trusted by every reader. Opening copies the
  // index and totals its recorded counts without verifying slots or payloads.
@@ -29,6 +31,7 @@ struct CompiledDatasetOpenOptions {
  // Optional diagnostics; called from admission workers, possibly concurrently.
  // Neither callback delivery nor these counts govern admission or lifetime.
  std::function<void(std::size_t completed, std::size_t total)> progress{};
+ std::shared_ptr<const tensor::Object> generation;
 };
 struct CompiledImageRead {
  std::uint32_t index = 0;
@@ -48,6 +51,7 @@ public:
  [[nodiscard]] const std::filesystem::path& path() const noexcept;
  // An additional explicit path must still name the admitted inode.
  void require_matching_path(const std::filesystem::path&) const;
+ [[nodiscard]] const std::shared_ptr<const tensor::Object>& object() const noexcept { return object_; }
  [[nodiscard]] const mmltk::backend::data::FileHeader& header() const noexcept;
  // Exact source bytes remain authoritative for versioned complete-session identity.
  [[nodiscard]] const FileHeader& source_header() const noexcept { return header_; }
@@ -66,7 +70,7 @@ public:
  [[nodiscard]] std::size_t run_count() const noexcept { return run_count_; }
  [[nodiscard]] ImageAnnotations annotations(std::uint32_t slot) const;
  [[nodiscard]] std::span<const std::byte> label_payload(std::uint32_t slot) const;
- [[nodiscard]] std::size_t pixel_offset(std::uint32_t slot) const { return layout_.checked_pixel_offset(image_entry(slot)); }
+ [[nodiscard]] std::size_t pixel_offset(std::uint32_t slot) const;
  [[nodiscard]] bool masks_available() const;
  [[nodiscard]] const mmltk::backend::data::ImageEntry& image_entry(std::uint32_t compiled_index) const;
  [[nodiscard]] std::span<const mmltk::backend::data::PackedInstance> image_labels(std::uint32_t compiled_index) const;
@@ -78,6 +82,7 @@ public:
  struct UsedRange {
   ReadSection section;
   std::size_t source_offset, destination_offset, bytes;
+  std::uint32_t shard{};
  };
  // Borrows the slot's existing descriptors and resident index. No source index
  // or payload is materialized. Advice coalesces source adjacency independently
@@ -111,9 +116,12 @@ public:
  [[nodiscard]] bool read_images(std::span<const CompiledImageRead> reads, std::span<std::byte> destination, const std::atomic<bool>& cancelled, bool prefault = false) const;
 
 private:
- [[nodiscard]] static std::expected<CompiledDataset, std::error_code> try_open(const std::filesystem::path&, std::size_t image_limit, AccessPattern, const CompiledDatasetOpenOptions&);
+ friend struct detail::MigrationInput;
+ [[nodiscard]] static std::expected<CompiledDataset, std::error_code> try_open(const std::filesystem::path&, std::size_t image_limit, AccessPattern, const CompiledDatasetOpenOptions&,
+  const common::io::FileHandle* migration=nullptr);
  std::filesystem::path path_;
  mmltk::common::io::MappedFile mapping_;
+ std::shared_ptr<const tensor::Object> object_;
  mmltk::backend::data::FileHeader header_{};
  std::vector<ImageEntry> image_entries_;
  FileLayout layout_;

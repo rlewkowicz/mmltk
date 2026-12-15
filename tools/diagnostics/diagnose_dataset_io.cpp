@@ -364,6 +364,10 @@ json inspect(const std::string& compiled_file, const std::string& source_path) {
   };
  report["block_devices"] = command({"lsblk", "--json", "--output", "NAME,MAJ:MIN,TYPE,PKNAME,MODEL,TRAN,ROTA,LOG-SEC,PHY-SEC"});
  report["direct_io"] = direct_io(compiled_file);
+ report["file_dma"] = {
+  {"io_uring_disabled",observe_text("/proc/sys/kernel/io_uring_disabled")},
+  {"qualified",false},{"scope","Metadata only. Physical DMA-BUF registration and GPU verification require the storage suite."}
+ };
  return report;
 }
 std::string usage(const std::string& name) { return "usage: " + name + " [-h] --source-path SOURCE_PATH compiled_file\n"; }

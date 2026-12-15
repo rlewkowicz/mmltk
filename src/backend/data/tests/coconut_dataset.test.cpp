@@ -1792,6 +1792,26 @@ TEST_CASE("COCONut private catalog compiles all validation choices through the p
  CHECK_THROWS(compile_benchmark_recipe(config, &catalog));
  CHECK(file_bytes(config.output_dir / "train.bin") == published);
 }
+TEST_CASE("COCONut split publication retains recipe, source identities and task payloads across tensor replacement", "[coconut][benchmark][dma_format]") {
+ ScopedTempDir root("coconut-tensor");
+ LocalCoconutRecipe local(root.path(),true);
+ auto [config,catalog]=local.configured({BenchmarkDatasetVariant::Coconut,CoconutValidation::Coconut},true);
+ const auto recipe=compile_recipe_manifest(config,catalog);
+ const auto train=benchmark_semantics(config.output_dir/"train.bin");
+ const auto validation=benchmark_semantics(config.output_dir/"val.bin");
+ const auto volume=root.path()/"volume";
+ std::filesystem::create_directory(volume);
+ config.layout={.format=CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
+ for (unsigned i=0;i<2;++i) {
+  CHECK(compile_recipe_manifest(config,catalog)==recipe);
+  const auto published=read_json_file(config.output_dir/"benchmark_manifest.json");
+  CHECK(published.at("compiled_format_version")==kTensorVersion);
+  CHECK(published.at("projected_output_bytes")==published.at("compiled_bytes"));
+  CHECK(published.at("compiled_bytes")==CompiledDataset::open(config.output_dir/"train.bin").header().total_file_size);
+  CHECK(benchmark_semantics(config.output_dir/"train.bin")==train);
+  CHECK(benchmark_semantics(config.output_dir/"val.bin")==validation);
+ }
+}
 TEST_CASE("COCONut fully covered XL keeps Large rows and rebuilds without an empty index", "[coconut][benchmark]") {
  ScopedTempDir root("coconut-covered");
  LocalCoconutRecipe local(root.path(), true);
@@ -2218,7 +2238,7 @@ void remove_coconut_part_caches(const std::filesystem::path& directory) {
  for (const auto& entry : std::filesystem::directory_iterator(directory))
   if (entry.path().filename().string().find(".part-") != std::string::npos) std::filesystem::remove(entry.path());
 }
-void check_custom_compilation(const std::filesystem::path& output) {
+void check_custom_compilation(const std::filesystem::path& output,std::uint32_t version=FORMAT_VERSION) {
  const auto train = CompiledDataset::open(output / "train.bin");
  const auto val = CompiledDataset::open(output / "val.bin");
  REQUIRE(train.header().num_images == 3);
@@ -2254,7 +2274,7 @@ void check_custom_compilation(const std::filesystem::path& output) {
  CHECK(val.image_entry(validation_slot).source == AnnotationSource::Coco);
  const auto manifest = read_json_file(output / "benchmark_manifest.json");
  CHECK(manifest["recipe"]["dataset"] == "coco-custom");
- CHECK(manifest["compiled_format_version"] == FORMAT_VERSION);
+ CHECK(manifest["compiled_format_version"] == version);
  CHECK(manifest["mapping_revision"] == kBenchmarkMappingRevision);
  REQUIRE(manifest["sources"].size() == 3);
  CHECK(manifest["sources"][0]["selected_images"] == 2);
@@ -2272,6 +2292,36 @@ void check_custom_compilation(const std::filesystem::path& output) {
  CHECK(manifest["mappings"].contains("open_images"));
 }
 }  // namespace
+TEST_CASE("Custom benchmark admits its companion before direct materialization","[benchmark][dma_format]") {
+ ScopedTempDir root("custom-tensor");
+ LocalCoconutRecipe local(root.path());
+ auto [catalog,config]=custom_configuration(local);
+ const auto volume=root.path()/"volume";
+ std::filesystem::create_directory(volume);
+ std::filesystem::create_directory(config.output_dir);
+ compile_benchmark_recipe(config,nullptr,&catalog);
+ check_custom_compilation(config.output_dir);
+ const auto reference=benchmark_semantics(config.output_dir/"train.bin");
+ config.output_dir=root.path()/"tensor";
+ std::filesystem::create_directory(config.output_dir);
+ config.layout={.format=CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
+ compile_benchmark_recipe(config,nullptr,&catalog);
+ check_custom_compilation(config.output_dir,kTensorVersion);
+ CHECK(benchmark_semantics(config.output_dir/"train.bin")==reference);
+ config.overwrite=true;
+ const auto manifest=config.output_dir/"benchmark_manifest.json";
+ const auto bytes=read_json_file(manifest).at("compiled_bytes").get<std::uint64_t>();
+ config.layout.byte_budget=bytes+std::filesystem::file_size(manifest)-1;
+ const auto count=[&] {
+  std::size_t members=0;
+  for (const auto& entry:std::filesystem::directory_iterator(volume)) members+=entry.path().extension()==".mmt";
+  return members;
+ };
+ const auto before=count();
+ REQUIRE_THROWS(compile_benchmark_recipe(config,nullptr,&catalog));
+ CHECK(count()==before);
+ CHECK(benchmark_semantics(config.output_dir/"train.bin")==reference);
+}
 TEST_CASE("custom and COCONut production transactions preserve output and shared physical caches across switches", "[benchmark][coconut]") {
  ScopedTempDir root("both-native-recipes");
  LocalCoconutRecipe local(root.path());
@@ -10974,6 +11024,32 @@ TEST_CASE("native pending output keeps its arena while a full file queue leaves 
  CHECK(settled.load() == accepted.load());
  input.records->discard();  // Failure retains the independently valid source generation until its owner retires it.
  mmltk::backend::data::testsupport::check_compile_inputs_drained(pipeline.execution());
+}
+TEST_CASE("retained COCONut blocks release all preparation descriptors","[benchmark][coconut][resources]") {
+ using namespace mmltk::backend::data::detail;
+ namespace fs=std::filesystem;
+ ScopedTempDir root("coconut-retained-blocks");
+ StorageReservationPool storage(root.path(),{});
+ CompileExecution execution(1,{}, {.transient_bytes=65536,.descriptors=4});
+ CoconutStaging staging(root.path(),&storage,4096);
+ std::vector<CoconutStaging::Bytes> readers;
+ for (unsigned i=0;i<4;++i) {
+  CoconutStaging::Request request(4096,16);
+  staging.prepare(request,execution.reserve(CompileResources::handles(1)));
+  request.target().front()=static_cast<std::byte>(i+1);
+  readers.push_back(request.bytes());
+ }
+ staging.retire();
+ REQUIRE(execution.resource_usage().descriptors==0);
+ for (const auto& fd:fs::directory_iterator("/proc/self/fd")) {
+  std::error_code error;
+  const auto target=fs::read_symlink(fd.path(),error);
+  if (!error) CHECK(target.parent_path()!=root.path());
+ }
+ for (std::size_t i=0;i<readers.size();++i) CHECK(readers[i].values.front()==static_cast<std::byte>(i+1));
+ readers.clear();
+ CHECK(fs::is_empty(root.path()));
+ CHECK(storage.outstanding()==0);
 }
 TEST_CASE("accepted staging preparation retains charged custody through physical cancellation drain", "[benchmark][coconut][resources]") {
  using namespace mmltk::backend::data::detail;

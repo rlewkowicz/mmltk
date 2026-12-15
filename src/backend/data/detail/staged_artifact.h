@@ -3,6 +3,9 @@
 #include "src/common/io/file_memory.h"
 #include "src/common/types/cancellation_observation.h"
 #include <cstddef>
+#include "src/common/io/staging_directory.h"
+#include "src/common/io/file_digest.h"
+#include <optional>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -37,6 +40,9 @@ public:
  [[nodiscard]] bool reclaim_ranges(std::span<const common::io::FileHandle::Range>, common::concurrency::CancellationObservation = {}, std::uint64_t* syscalls = nullptr);
  void reconcile();
  void close();
+ [[nodiscard]] void* map(std::size_t bytes,int protection,int flags);
+ [[nodiscard]] const common::io::MappedByteRegion& mapping() const noexcept { return mapping_; }
+ [[nodiscard]] common::io::FileSnapshot sealed_snapshot() const;
  void publish(const std::filesystem::path& destination, mmltk::common::concurrency::CancellationObservation, Publication = Publication::DurableReplace, bool overwrite = true);
 
 private:
@@ -44,6 +50,7 @@ private:
   std::mutex mutex;
   std::map<std::size_t, std::size_t> occupied;
  };
+ [[nodiscard]] bool unchanged() const noexcept;
  void discard() noexcept;
  [[nodiscard]] std::uint64_t reconcile_locked();
  void forget_range(std::size_t begin, std::size_t end, std::map<std::size_t, std::size_t>& prepared);
@@ -52,6 +59,9 @@ private:
  StorageReservationPool::Reservation allocation_;
  std::filesystem::path path_;
  std::string temporary_;
+ common::io::StagedNode node_;
+ common::io::MappedByteRegion mapping_;
+ std::optional<common::io::FileSnapshot> sealed_;
  bool cleanup_ = false;
  // Optional borrowed directory; its owner outlives this staged publication.
  int directory_ = -1;

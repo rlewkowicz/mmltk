@@ -31,6 +31,7 @@
 #include <utility>
 #include <vector>
 #include "cli_output.h"
+#include "cli_signal_scope.h"
 #include "rfdetr_cli_options.h"
 #include "spdmon/spdmon.hpp"
 #include "src/backend/data/benchmark/benchmark_dataset_compiler.h"
@@ -96,65 +97,13 @@ void finalize_compile_request(CompileCliRequest& request) {
    "--compile-benchmark-dataset");
  }
 }
-std::atomic<int> cli_cancel_descriptor{-1};
-std::atomic<unsigned> cli_signal_users{0};
-static_assert(std::atomic<int>::is_always_lock_free && std::atomic<unsigned>::is_always_lock_free);
-void request_cli_cancel(int) noexcept {
- const int saved_errno = errno;
- cli_signal_users.fetch_add(1, std::memory_order_seq_cst);
- const int descriptor = cli_cancel_descriptor.load(std::memory_order_seq_cst);
- if (descriptor >= 0) {
-  const std::uint64_t requested = 1;
-  while (::write(descriptor, &requested, sizeof(requested)) < 0 && errno == EINTR) {}
- }
- cli_signal_users.fetch_sub(1, std::memory_order_seq_cst);
- errno = saved_errno;
-}
-class CliSignalScope final {
-public:
- explicit CliSignalScope(int cancellation = -1)
-     : descriptor_(cancellation < 0 ? ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK) : mmltk::common::concurrency::detail::duplicate_cancellation_descriptor(cancellation, "CLI acquisition")) {
-  if (descriptor_.get() < 0) throw std::system_error(errno, std::generic_category(), "cannot create CLI operation signal event");
-  int unused = -1;
-  if (!cli_cancel_descriptor.compare_exchange_strong(unused, descriptor_.get())) throw std::logic_error("CLI operation signal owner already exists");
-  struct sigaction action{};
-  action.sa_handler = &request_cli_cancel;
-  ::sigemptyset(&action.sa_mask);
-  if (::sigaction(SIGINT, &action, &previous_interrupt_) != 0) {
-   const int failure = errno;
-   retire_descriptor();
-   throw std::system_error(failure, std::generic_category(), "cannot install CLI operation signal handler");
-  }
-  if (::sigaction(SIGTERM, &action, &previous_terminate_) != 0) {
-   const int failure = errno;
-   (void)::sigaction(SIGINT, &previous_interrupt_, nullptr);
-   retire_descriptor();
-   throw std::system_error(failure, std::generic_category(), "cannot install CLI operation signal handler");
-  }
- }
- ~CliSignalScope() {
-  (void)::sigaction(SIGTERM, &previous_terminate_, nullptr);
-  (void)::sigaction(SIGINT, &previous_interrupt_, nullptr);
-  retire_descriptor();
- }
- [[nodiscard]] bool cancelled() const noexcept { return mmltk::common::concurrency::detail::cancellation_descriptor_requested(descriptor_.get()); }
- [[nodiscard]] int descriptor() const noexcept { return descriptor_.get(); }
- CliSignalScope(const CliSignalScope&) = delete;
- CliSignalScope& operator=(const CliSignalScope&) = delete;
-
-private:
- void retire_descriptor() noexcept {
-  cli_cancel_descriptor.store(-1, std::memory_order_seq_cst);
-  while (cli_signal_users.load(std::memory_order_seq_cst)) std::this_thread::yield();
- }
- mmltk::common::io::ScopedFd descriptor_;
- struct sigaction previous_interrupt_{};
- struct sigaction previous_terminate_{};
-};
+using mmltk::entrypoints::cli::CliSignalScope;
 void run_compile(const CompileCliRequest& request) {
+ CliSignalScope signal_scope;
+ const auto stop=mmltk::common::concurrency::CancellationObservation::Borrow(signal_scope);
  if (request.benchmark_resolution != 0) {
-  CliSignalScope signal_scope;
   data::BenchmarkCompilerConfig config;
+  config.layout = request.layout;
   config.output_dir = request.output_dir;
   config.cache_dir = request.cache_dir;
   config.resolution = static_cast<std::uint32_t>(request.benchmark_resolution);
@@ -163,7 +112,7 @@ void run_compile(const CompileCliRequest& request) {
   config.perceptual_downscale = request.perceptual_downscale;
   config.resize_mode = request.resize_mode;
   config.resize_method = request.resize_method;
-  config.cancel_requested = mmltk::common::concurrency::CancellationObservation::Borrow(signal_scope);
+  config.cancel_requested = stop;
   config.progress = [](const data::BenchmarkCompileProgress& progress) {
    spdmon::ProgressBar::log(data::format_dataset_compile_tracks(progress.tracks));
    if (!progress.activity.empty()) spdmon::ProgressBar::log(progress.activity);
@@ -184,6 +133,7 @@ void run_compile(const CompileCliRequest& request) {
   return;
  }
  data::CompilerConfig config;
+ config.layout = request.layout;
  config.perceptual_downscale = request.perceptual_downscale;
  config.resize_mode = request.resize_mode;
  config.resize_method = request.resize_method;
@@ -194,10 +144,12 @@ void run_compile(const CompileCliRequest& request) {
  config.num_workers = request.num_workers;
  config.cuda_mask_batch_size = request.cuda_mask_batch_size;
  config.cuda_device_id = request.cuda_device_id;
- const auto plan = data::DatasetCompiler::prepare(config, {"train", "val"});
- for (std::size_t split_index = 0U; split_index < plan.splits.size(); ++split_index) {
+ const auto plan = data::DatasetCompiler::prepare(config, {"train", "val"}, stop);
+ const bool joint=plan.config.layout.format==data::CompileFormat::Tensor13;
+ const auto group=joint?plan.splits.size():1U;
+ for (std::size_t split_index=0;split_index<plan.splits.size();split_index+=group) {
   std::size_t completed = 0U;
-  spdmon::ProgressBar bar("compile " + plan.splits[split_index].split, 0U, "img");
+  spdmon::ProgressBar bar(joint?"compile train + val":"compile "+plan.splits[split_index].split,0U,joint?"steps":"img");
   struct ProgressState final {
    std::size_t* completed;
    spdmon::ProgressBar* bar;
@@ -211,7 +163,7 @@ void run_compile(const CompileCliRequest& request) {
     *progress_state.completed = progress.done;
    }
   }}};
-  data::DatasetCompiler::compile(plan, split_index, &telemetry);
+  for (std::size_t i=0;i<group;++i) data::DatasetCompiler::compile(plan,split_index+i,&telemetry,stop);
   bar.close();
  }
 }

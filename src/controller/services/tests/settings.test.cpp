@@ -312,6 +312,8 @@ void test_ui_settings_round_trip() {
  train.overwrite_compiled_dataset = true;
  train.compile_dimensions = true;
  train.compile_perceptual_downscale = true;
+ train.compile_output={.format=mmltk::backend::data::CompileFormat::Tensor13,.backend=mmltk::backend::data::CompileBackend::RawRegion,
+   .shards=2,.destinations={"/dev/mmltk-nvme-a","/dev/mmltk-nvme-b"},.byte_budget=9876543210ULL};
  train.compile_resize_method = mmltk::backend::imaging::resample::RgbResizeMethod::TorchBilinear;
  validate.request.compile_resize_method = mmltk::backend::imaging::resample::RgbResizeMethod::TorchBilinearAntialias;
  predict.request.resize_method = mmltk::backend::imaging::resample::RgbResizeMethod::TorchBilinearAntialias;
@@ -497,6 +499,7 @@ void test_ui_settings_round_trip() {
  REQUIRE((loaded_train.overwrite_compiled_dataset));
  REQUIRE((loaded_train.compile_dimensions));
  CHECK(loaded_train.compile_perceptual_downscale);
+ CHECK(loaded_train.compile_output==train.compile_output);
  CHECK(loaded_train.compile_resize_method == mmltk::backend::imaging::resample::RgbResizeMethod::TorchBilinear);
  CHECK(loaded_validate.request.compile_resize_method == mmltk::backend::imaging::resample::RgbResizeMethod::TorchBilinearAntialias);
  CHECK(loaded_predict.request.resize_method == mmltk::backend::imaging::resample::RgbResizeMethod::TorchBilinearAntialias);

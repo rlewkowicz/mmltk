@@ -91,6 +91,7 @@ struct StorageReservationPool::Destination {
  Observer observer;
  std::shared_ptr<Ledger> ledger;
  Ledger::Filesystem* filesystem = nullptr;
+ dev_t device{};
 };
 void StorageReservationPool::require_capacity(const std::filesystem::path& path, std::uint64_t required, std::string_view description, Observer observer) {
  CapacityObservation observation(observer, path, description);
@@ -107,6 +108,7 @@ StorageReservationPool::StorageReservationPool(std::filesystem::path path, Obser
  destination_->ledger = shared ? shared->destination_->ledger : std::make_shared<Ledger>();
  struct stat status{};
  if (::stat(destination_->probe.c_str(), &status) != 0) throw common::io::errno_error("cannot identify storage filesystem", destination_->probe.string());
+ destination_->device=status.st_dev;
  const std::lock_guard lock(destination_->ledger->mutex);
  destination_->filesystem = &destination_->ledger->filesystems.try_emplace(static_cast<std::uint64_t>(status.st_dev)).first->second;
 }
@@ -132,6 +134,15 @@ void StorageReservationPool::Reservation::release() noexcept {
  }
  destination_.reset();
 }
+std::uint64_t StorageReservationPool::remaining() const {
+ const auto& target=*destination_;
+ auto& fs=*target.filesystem;
+ const std::lock_guard lock(fs.mutex);
+ struct stat named{};
+ if (::stat(target.probe.c_str(),&named) || named.st_dev!=target.device) throw std::runtime_error("storage filesystem changed during admission");
+ const auto bytes=available_bytes(target.probe);
+ return bytes>fs.outstanding ? bytes-fs.outstanding : 0;
+}
 std::uint64_t StorageReservationPool::allocated_bytes(int descriptor) {
  struct stat status{};
  if (::fstat(descriptor, &status) != 0) throw common::io::errno_error("cannot reconcile staging allocation");
@@ -139,7 +150,12 @@ std::uint64_t StorageReservationPool::allocated_bytes(int descriptor) {
  return common::math::checked_multiply(common::math::checked_cast<std::uint64_t>(status.st_blocks, "allocation overflow"), std::uint64_t{512}, "allocation overflow");
 }
 void StorageReservationPool::Reservation::reconcile(int descriptor) {
- if (destination_) reconcile_allocated(StorageReservationPool::allocated_bytes(descriptor));
+ if (!destination_) return;
+ struct stat opened{}, named{};
+ if (::fstat(descriptor,&opened) || ::stat(destination_->probe.c_str(),&named) ||
+     opened.st_dev!=destination_->device || named.st_dev!=destination_->device)
+  throw std::runtime_error("storage reservation changed filesystem");
+ reconcile_allocated(StorageReservationPool::allocated_bytes(descriptor));
 }
 void StorageReservationPool::Reservation::reconcile_allocated(std::uint64_t allocated) {
  if (!destination_) return;

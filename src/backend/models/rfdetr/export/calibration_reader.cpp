@@ -3,6 +3,7 @@
 #include "calibration_image.h"
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_types.h"
 #include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/data/compiled/compiled_object_manifest.h"
 #include "src/common/io/file_memory.h"
 #include "src/common/math/checked_arithmetic.h"
 #include <fcntl.h>
@@ -285,13 +286,21 @@ struct CalibrationReader::State {
      bool cancelled() const noexcept { return token.stop_requested(); }
     } observation{stop};
     try {
+     std::array<std::uint8_t,8> prefix{};
+     file.pread_all(prefix.data(),prefix.size(),0);
+     const auto path=data::tensor::is_coordinator(prefix)?request.path:fs::path("/proc/self/fd/" + std::to_string(file.get()));
      compiled = data::CompiledDataset::open(
-      "/proc/self/fd/" + std::to_string(file.get()), data::CompiledDataset::AccessPattern::Random, {.cancellation = common::concurrency::CancellationObservation::Borrow(observation)});
+      path, data::CompiledDataset::AccessPattern::Random, {.cancellation = common::concurrency::CancellationObservation::Borrow(observation)});
     } catch (const std::runtime_error& error) {
      if (stop.stop_requested() && std::string_view(error.what()) == "dataset compilation cancelled") throw CalibrationCancelled{};
      throw;
     }
     compiled->require_matching_path(request.path);
+    if (const auto& object=compiled->object()) {
+     const auto& manifest=object->manifest();
+     for (std::size_t i=0;i<manifest.members.size();++i)
+      if (manifest.control.backend==data::CompileBackend::File) files.emplace(manifest.paths[i],manifest.members[i].file);
+    }
     const auto& header = compiled->header();
     if (input.height > std::numeric_limits<int>::max() || input.width > std::numeric_limits<int>::max()) throw std::invalid_argument("compiled calibration exceeds GPU kernel dimensions");
     if (header.channels != 3 || input.channels != 3 || header.image_height != input.height || header.image_width != input.width)
@@ -331,11 +340,16 @@ void verify_selection(const DeploymentCalibration& request, const std::vector<fs
  }
 }
 }  // namespace
-void CalibrationReader::require_sources_unchanged(std::stop_token stop) const { verify_selection(*state_->input.calibration, state_->images, state_->files, stop); }
+void CalibrationReader::require_sources_unchanged(std::stop_token stop) const {
+ verify_selection(*state_->input.calibration, state_->images, state_->files, stop);
+ if (state_->compiled && state_->compiled->object()) state_->compiled->object()->require_unchanged();
+}
 std::function<void(std::stop_token)> CalibrationReader::source_verifier() const {
- return [request = *state_->input.calibration, images = state_->images, files = state_->files, proof = state_->proof_generation](std::stop_token stop) {
+ return [request = *state_->input.calibration, images = state_->images, files = state_->files, proof = state_->proof_generation,
+         object = state_->compiled ? state_->compiled->object() : nullptr](std::stop_token stop) {
   static_cast<void>(proof);  // retain the immutable selection digest for later preparation on this source.
   verify_selection(request, images, files, stop);
+  if (object) object->require_unchanged();
  };
 }
 DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) {
@@ -404,13 +418,14 @@ DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) 
   }
  } claim{*generation, proof_mutex};
  std::vector<std::uint8_t> buffer;
- const auto hash_span = [&](const common::io::FileHandle& file, std::uint64_t offset, std::uint64_t bytes) {
+ const auto hash_span = [&](const auto& file, std::uint64_t offset, std::uint64_t bytes) {
   number(bytes);
   while (bytes) {
    check_calibration_stop(stop);
    const auto count = std::min<std::uint64_t>(bytes, 1U << 20);
    buffer.resize(count);
-   file.pread_all(buffer.data(), count, offset);
+   if constexpr (requires { file.read(offset,std::span(buffer)); }) file.read(offset,buffer);
+   else file.pread_all(buffer.data(), count, offset);
    hash.Update(buffer);
    bytes -= count;
    offset += count;
@@ -427,7 +442,13 @@ DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) 
    number(static_cast<std::uint64_t>(entry.source));
    number(entry.original_width);
    number(entry.original_height);
-   hash_span(state.file, dataset.pixel_offset(slot), dataset.header().image_stride);
+   if (const auto& object=dataset.object()) {
+    const auto image=object->select(slot).image;
+    const auto& member=object->shard(image.shard).file;
+    member.require_unchanged();
+    hash_span(member,image.offset,image.useful);
+    member.require_unchanged();
+   } else hash_span(state.file, dataset.pixel_offset(slot), dataset.header().image_stride);
   }
  } else if (state.array) {
   // Include the header (dtype, order and geometry) and exactly the selected NCHW storage.
@@ -454,7 +475,7 @@ std::size_t CalibrationReader::read_batch(std::size_t first, std::span<float> ou
  auto& s = *state_;
  if (first >= s.rows || output.size() != batch_elements()) throw std::invalid_argument("invalid calibration batch extent");
  const auto count = std::min(std::size_t(s.input.graph_batch), s.rows - first);
- if (!s.decoder) s.files.begin()->second.RequireUnchanged(s.file.get(), s.input.calibration->path);
+ if (!s.decoder) s.files.at(s.input.calibration->path).RequireUnchanged(s.file.get(), s.input.calibration->path);
  check_calibration_stop(stop);
  if (s.array) s.array->read(first, count, output.first(count * s.elements), stop);
  if (s.compiled) {
@@ -465,7 +486,13 @@ std::size_t CalibrationReader::read_batch(std::size_t first, std::span<float> ou
   while (auto range = gather.next()) {
    check_calibration_stop(stop);
    if (range->destination_offset > bytes.size() || range->bytes > bytes.size() - range->destination_offset) throw std::out_of_range("compiled calibration gather exceeds batch storage");
-   s.file.pread_all(bytes.data() + range->destination_offset, range->bytes, range->source_offset);
+   if (const auto& object=s.compiled->object()) {
+    const auto& member=object->shard(range->shard).file;
+    member.require_unchanged();
+    auto destination=bytes.subspan(range->destination_offset,range->bytes);
+    member.read(range->source_offset,{reinterpret_cast<std::uint8_t*>(destination.data()),destination.size()},{});
+    member.require_unchanged();
+   } else s.file.pread_all(bytes.data() + range->destination_offset, range->bytes, range->source_offset);
   }
  }
  for (std::size_t i = 0; i < count; ++i) {
@@ -503,7 +530,7 @@ std::size_t CalibrationReader::read_batch(std::size_t first, std::span<float> ou
      log.warn("RF-DETR normalized calibration sample {} in {} spans [{}, {}]", ordinal, s.input.calibration->path.string(), minimum, maximum);
    });
  }
- if (!s.decoder) s.files.begin()->second.RequireUnchanged(s.file.get(), s.input.calibration->path);
+ if (!s.decoder) s.files.at(s.input.calibration->path).RequireUnchanged(s.file.get(), s.input.calibration->path);
  for (auto i = count; i < std::size_t(s.input.graph_batch); ++i) std::copy_n(output.data() + (count - 1) * s.elements, s.elements, output.data() + i * s.elements);
  return count;
 }

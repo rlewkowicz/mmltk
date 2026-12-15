@@ -8,11 +8,38 @@ def verify_files():
         require(fingerprint(Path(name)) == started["owned"][name], "changed installed path " + name)
     for name, expected in installed["files"].items():
         require(digest(Path(name)) == expected, "boot file changed: " + name)
+    # Installed modules are all part of the enrolled, immutable module tree.
+    # Loading an optional producer has a separate route-specific receipt.
     for name, module in manifest["modules"].items():
-        path = Path(run("modinfo", "-k", manifest["release"], "-n", name))
-        require(digest(path) == module["sha256"], "unexpected installed module " + name)
-        require(run("modinfo", "-F", "signer", path) == module["signer"], "module signature changed")
+        verify_installed_module(manifest["release"], name, module)
+    producers = json.loads((PREFIX / "sources.lock.json").read_text())["producers"]
+    require(manifest["producers"].keys() == producers.keys(), "producer inventory changed")
+    for name, module in manifest["producers"].items():
+        verify_installed_module(manifest["release"], name, module)
+        require(module["uapi"] == manifest["files"][producers[name]["uapi"]] and module["abi"] == producers[name]["abi"], "producer UAPI changed")
     return manifest
+
+
+def verify_installed_module(release, name, module):
+    path = Path(run("modinfo", "-k", release, "-n", name))
+    require(digest(path) == module["sha256"], "unexpected installed module " + name)
+    require(run("modinfo", "-F", "signer", path) == module["signer"], "module signature changed")
+    require(run("modinfo", "-F", "vermagic", path) == module["vermagic"], "module vermagic changed")
+    if "abi" in module:
+        require(run("modinfo", "-F", "version", path) == str(module["abi"]), "installed producer ABI changed")
+
+
+def verified_producer(name, module, sys_modules=Path("/sys/module")):
+    directory = sys_modules / name
+    if not directory.is_dir():
+        return None
+    try:
+        require(digest(directory / "notes/.note.gnu.build-id") == module["note"], "producer changed")
+        require((directory / "version").read_text().strip() == str(module["abi"]), "producer ABI changed")
+        require("E" not in (directory / "taint").read_text(), "unsigned producer")
+        return module
+    except (RuntimeError, OSError):
+        return None
 
 
 def direct_resume():
@@ -101,7 +128,8 @@ def verify():
         require(match, "missing physical GPU UUID")
         devices[target] = {"uuid": match[1], "bar_start": first, "bar_bytes": last - first + 1, "domain": domain}
     lock = json.loads((PREFIX / "sources.lock.json").read_text())
-    return prepare_receipt("verify", trial=trial["nonce"], desktop=True, direct_root_pid=health(), devices=devices,
+    producers = {name: module for name, module in manifest["producers"].items() if verified_producer(name, module)}
+    return prepare_receipt("verify", producers=producers, file_uapi=manifest["files"]["io_uring.h"], trial=trial["nonce"], desktop=True, direct_root_pid=health(), devices=devices,
                     kernel=manifest["release"], kernel_notes=notes, selection=manifest["selection"], unlock=unlock, modules=manifest["modules"], driver=manifest["driver"]["version"],
                     uapi=lock["input_sha256"]["platform/gpu-dma/uapi/nv_drm_common_ioctl.h"],
                     donor=lock["input_sha256"]["docker/nvidia-payload.json"], watchdog_reset_observed=False)

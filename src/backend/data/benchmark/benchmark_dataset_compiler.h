@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/data/compiler/compile_output_options.h"
 #include "src/backend/data/compile_trace_selection.h"
 #include "src/backend/data/benchmark/benchmark_dataset_options.h"
 #include "src/backend/imaging/resample/image_resize.h"
@@ -50,6 +51,9 @@ struct BenchmarkCompilerConfig {
  mmltk::common::concurrency::CancellationObservation cancel_requested;
  BenchmarkProgressCallback progress;
  BenchmarkTraceCallback trace;
+ CompileOutputOptions layout{};
+ // The caller owns an empty private staging directory and its final exchange.
+ bool staged_output{};
 };
 void compile_benchmark_dataset(BenchmarkCompilerConfig config);
 }  // namespace mmltk::backend::data

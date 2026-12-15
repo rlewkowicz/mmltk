@@ -3,6 +3,7 @@ module;
 // and trusted annotation views stay with the Dataset system's ordinary headers.
 #include "src/backend/data/compiled/compiled_file_utils.h"
 #include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/data/compiled/compiled_object_manifest.h"
 #include "src/backend/data/compiled/compiled_format.h"
 #include "src/common/concurrency/worker_pool.h"
 #include "src/common/io/file_memory.h"
@@ -22,17 +23,30 @@ export int mmltk_tool_diagnose_compiled_sample(int argc, char** argv) try {
  };
  const auto slot = parse_number(argv[2], "invalid physical sample slot");
  const auto file = mmltk::common::io::FileHandle::open_readonly(argv[1]);
- const auto header = data::read_compiled_header(file);
- const auto layout = data::validate_compiled_file_sections(header, file.size());
+ std::array<std::uint8_t,8> prefix{};
+ file.pread_all(prefix.data(),prefix.size(),0);
+ const auto tensor=data::tensor::is_coordinator(prefix)?data::tensor::Object::open(argv[1]):nullptr;
+ const auto catalog=tensor?data::decode_compiled_catalog(std::as_bytes(std::span(tensor->manifest().catalog))):
+   data::read_compiled_catalog(file,data::read_compiled_header(file));
+ const auto header=tensor?tensor->header(catalog):data::read_compiled_header(file);
  if (slot >= header.num_slots) throw std::out_of_range("sample slot is outside the compiled dataset");
  data::ImageEntry entry;
- file.pread_all(&entry, sizeof(entry), layout.index_offset + std::size_t{slot} * sizeof(entry));
+ data::FileLayout layout;
+ if (tensor) entry=tensor->entry(slot);
+ else {
+  layout=data::validate_compiled_file_sections(header,file.size());
+  file.pread_all(&entry,sizeof(entry),layout.index_offset+std::size_t{slot}*sizeof(entry));
+ }
  if (!entry.eligible()) throw std::invalid_argument("sample slot is not eligible");
  const auto extent = data::annotation_layout(entry.num_instances, entry.num_runs);
  if (entry.label_bytes < extent.used_bytes || entry.label_bytes > header.max_label_bytes) throw std::invalid_argument("compiled label extent differs");
- auto payload = mmltk::common::io::OwnedBuffer<std::byte>::allocate(header.max_label_bytes);
- file.pread_all(payload.data(), entry.label_bytes, layout.checked_label_offset(entry));
- const auto catalog = data::read_compiled_catalog(file, header);
+ auto payload = mmltk::common::io::OwnedBuffer<std::byte>::allocate(entry.label_bytes);
+ if (tensor) {
+  const auto selected=tensor->select(slot);
+  const auto bytes=tensor->cpu_bytes(selected.targets.shard,selected.targets.offset,selected.targets.padded);
+  if (mmltk::common::io::sha256_bytes(bytes)!=selected.targets.digest) throw std::runtime_error("tensor target checksum mismatch");
+  if (entry.label_bytes) std::memcpy(payload.data(),bytes.data()+data::tensor::width<data::tensor::NumericIdentity>(),entry.label_bytes);
+ } else file.pread_all(payload.data(),entry.label_bytes,layout.checked_label_offset(entry));
  const auto annotations = data::annotation_view(entry, {payload.data(), entry.label_bytes}, &catalog);
  auto labels = nlohmann::json::array();
  std::size_t ordinal = 0;
@@ -50,13 +64,26 @@ export int mmltk_tool_diagnose_compiled_sample(int argc, char** argv) try {
   {"image_id", entry.has_source_image_id ? nlohmann::json(+entry.source_image_id) : nlohmann::json(nullptr)}, {"label_bytes", +entry.label_bytes}, {"max_label_bytes", +header.max_label_bytes},
   {"instances", std::move(labels)}
  };
+ if (tensor) {
+  const auto selected=tensor->select(slot);
+  const auto& member=tensor->manifest().members.at(selected.location.shard);
+  result["tensor"]={{"version",data::kTensorVersion},{"object",data::tensor::uuid_text(tensor->manifest().control.object)},
+   {"generation",tensor->manifest().control.generation},{"shard",data::tensor::uuid_text(member.shard)},
+   {"image_offset",selected.image.offset},{"image_bytes",selected.image.useful},{"target_offset",selected.targets.offset}};
+ }
  if (argc == 5) {
   const auto count = parse_number(argv[3], "invalid opening worker count");
   if (count < 1 || count > 64) throw std::invalid_argument("opening worker count must be 1–64");
   std::unique_ptr<mmltk::common::concurrency::WorkerPool> workers;
   if (count > 1) workers = std::make_unique<mmltk::common::concurrency::WorkerPool>(count, std::vector<int>{}, "compiled-open", 0, nullptr, false);
   const bool cold = std::string_view(argv[4]) == "1";
-  if (cold) file.advise(0, file.size(), POSIX_FADV_DONTNEED);
+  if (cold) {
+   file.advise(0, file.size(), POSIX_FADV_DONTNEED);
+   if (tensor) for (unsigned i=0;i<tensor->manifest().members.size();++i) {
+    const auto& shard=tensor->shard(i);
+    (void)::posix_fadvise(shard.file.descriptor(),0,shard.index.section(data::tensor::Kind::Images).offset,POSIX_FADV_DONTNEED);
+   }
+  }
   const auto started = std::chrono::steady_clock::now();
   const auto source = data::CompiledDataset::open(argv[1], data::CompiledDataset::AccessPattern::Random, {.workers = workers.get()});
   result["opening"] = {

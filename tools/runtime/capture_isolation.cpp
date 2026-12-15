@@ -639,7 +639,7 @@ export int mmltk_tool_capture_isolation(int argc, char** argv) {
  require(argc >= 7 && std::string_view(argv[5]) == "--", "capture isolation requires UID GID GROUPS NUMA_NODE -- PROGRAM");
  require(::geteuid() == 0, "capture RT supervisor requires its privileged container");
  const auto uid = static_cast<uid_t>(std::stoul(argv[1])), gid = static_cast<gid_t>(std::stoul(argv[2]));
- require(uid != static_cast<uid_t>(-1) && gid != static_cast<gid_t>(-1), "invalid capture workload identity");
+ require(uid != 0 && uid != static_cast<uid_t>(-1) && gid != static_cast<gid_t>(-1), "invalid capture workload identity");
  std::vector<gid_t> groups;
  std::istringstream group_list(argv[3]);
  for (std::string text; std::getline(group_list, text, ',');) {

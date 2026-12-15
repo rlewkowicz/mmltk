@@ -1,4 +1,5 @@
 #pragma once
+#include "compile_layout_options.h"
 #include <array>
 #include <cstddef>
 #include <string>
@@ -16,6 +17,12 @@ struct BenchCommandRequest final : data::DataLoadingOptions {
  MMLTK_MINIMUM(int, 1) int epochs = 1;
  MMLTK_MINIMUM(int, 0) int device_id = 0;
 };
+struct MigrationRequest final {
+ MMLTK_MAX_PATH_BYTES std::string source_dir;
+ MMLTK_MAX_PATH_BYTES std::string output_dir;
+ data::CompileOutputOptions layout{.format=data::CompileFormat::Tensor13};
+};
+MMLTK_REFLECT_FIELDS(MigrationRequest)
 struct InfoCommandRequest final {
  MMLTK_MAX_PATH_BYTES std::string compiled_path;
 };
@@ -31,10 +38,16 @@ MMLTK_REFLECT_FIELDS(BenchCommandRequest)
 MMLTK_REFLECT_FIELDS(InfoCommandRequest)
 MMLTK_REFLECT_FIELDS(DatasetExportRequest)
 using Compile = reflection::CliScope<data::CompilerConfig>;
+using Migrate=reflection::CliScope<MigrationRequest>;
+inline constexpr auto kMigrationOptions=with_compile_layout(std::array{
+ MMLTK_CLI_OPTION(Migrate, source_dir, "Directory containing format-12 splits", "Dataset", {}, {}, true),
+ MMLTK_CLI_OPTION(Migrate, output_dir, "Tensor coordinator directory", "Dataset", {}, {}, true)
+});
+static_assert((reflection::audit_descriptors(kMigrationOptions),true));
 using Bench = reflection::CliScope<BenchCommandRequest>;
 using Info = reflection::CliScope<InfoCommandRequest>;
 using DatasetExport = reflection::CliScope<DatasetExportRequest>;
-inline constexpr std::array kCompileOptions{
+inline constexpr auto kCompileOptions=mmltk::entrypoints::cli::with_compile_layout(std::array{
  MMLTK_CLI_OPTION(Compile, resize_method, "RGB resampling: Native, TorchBilinear or TorchBilinearAntialias", "Dataset"),
  MMLTK_CLI_OPTION(Compile, resize_mode, "Image geometry: Stretch or Letterbox", "Dataset"), MMLTK_CLI_OPTION(Compile, perceptual_downscale, "Perceptual shrinking", "Dataset"),
  MMLTK_CLI_OPTION(Compile, source_dir, "Source dataset directory", "Dataset", "source_dir", {}, true),
@@ -42,7 +55,7 @@ inline constexpr std::array kCompileOptions{
  MMLTK_CLI_NAMED(Compile, target_width, "--width", "Target image width", "Dataset"), MMLTK_CLI_NAMED(Compile, target_height, "--height", "Target image height", "Dataset"),
  MMLTK_CLI_OPTION(Compile, cuda_mask_batch_size, "CUDA mask batch size", "Execution"), MMLTK_CLI_OPTION(Compile, cuda_device_id, "CUDA device id", "Execution", "--gpu"),
  MMLTK_CLI_NAMED(Compile, num_workers, "--workers", "CPU worker budget", "Execution")
-};
+});
 inline constexpr std::array kBenchOptions{
  reflection::negative_flag<BenchCommandRequest, &BenchCommandRequest::h2d_dataloader>("--gdrcopy", "Use GDRCopy image loading", "Execution"),
  MMLTK_CLI_OPTION(Bench, numa_node, "GPU-local NUMA node (-1 automatic)", "Execution"), MMLTK_CLI_NAMED(Bench, compiled_path, "--compiled", "Compiled dataset binary", "Dataset", "compiled", {}, true),

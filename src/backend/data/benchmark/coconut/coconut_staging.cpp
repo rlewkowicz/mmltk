@@ -11,16 +11,12 @@
 namespace mmltk::backend::data::benchmark_internal {
 struct CoconutStaging::Block {
  detail::StagedArtifact artifact;
- common::io::MappedByteRegion mapping;
  std::size_t used = 0;
  Block(detail::StorageReservationPool& storage, const std::filesystem::path& directory, std::size_t bytes) {
   std::filesystem::create_directories(directory);
   artifact = detail::StagedArtifact::create(storage, directory / ".coconut-block", bytes, "COCONut immutable ranges");
   artifact.preallocate(bytes);
-  auto* address = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, artifact.file().get(), 0);
-  if (address == MAP_FAILED) throw common::io::errno_error("map COCONut staging block", artifact.path().string());
-  mapping.adopt(address, bytes);
-  artifact.close();
+  (void)artifact.map(bytes,PROT_READ|PROT_WRITE,MAP_SHARED);
  }
 };
 CoconutStaging::Request::Request(std::size_t bytes, std::size_t alignment) : bytes_(bytes), alignment_(alignment) {
@@ -46,10 +42,10 @@ bool CoconutStaging::try_claim(Request& request) {
  const std::lock_guard lock(mutex_);
  if (!active_) return false;
  const auto offset = common::math::checked_add(active_->used, request.alignment_ - 1, "COCONut staging alignment overflow") & ~(request.alignment_ - 1);
- if (offset > active_->mapping.mapped_bytes() || request.bytes_ > active_->mapping.mapped_bytes() - offset) return false;
+ if (offset > active_->artifact.mapping().mapped_bytes() || request.bytes_ > active_->artifact.mapping().mapped_bytes() - offset) return false;
  active_->used = common::math::checked_add(offset, request.bytes_, "COCONut staging range overflow");
  request.owner_ = active_;
- request.target_ = {static_cast<std::byte*>(active_->mapping.address()) + offset, request.bytes_};
+ request.target_ = {static_cast<std::byte*>(active_->artifact.mapping().address()) + offset, request.bytes_};
  return true;
 }
 void CoconutStaging::prepare(Request& request, const detail::CompileAllowance& descriptor) {

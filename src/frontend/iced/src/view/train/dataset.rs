@@ -5,7 +5,7 @@ pub(crate) const INFER_SPLITS_ID: &str = "train.dataset.infer_splits";
 
 use crate::fluent_theme::Element;
 use crate::generated::{
-    BenchmarkDatasetVariant, CoconutValidation, ImageResizeMode, RgbResizeMethod,
+    BenchmarkDatasetVariant, CoconutValidation, CompileBackend, CompileFormat, ImageResizeMode, RgbResizeMethod,
 };
 use crate::view::settings::{EditCadence, EditSchedule, SettingsModel};
 use crate::view::shared::controls::button;
@@ -29,6 +29,11 @@ pub enum Message {
     ValidationSplitChanged(String),
     TestSplitChanged(String),
     OverwriteChanged(bool),
+    FormatChanged(bool),
+    RawChanged(bool),
+    ShardsChanged(u64),
+    BudgetChanged(u64),
+    DestinationChanged(usize, String),
     CompileDimensionsChanged(bool),
     ResizeModeChanged(ImageResizeMode),
     ResizeMethodChanged(RgbResizeMethod, bool),
@@ -83,6 +88,46 @@ pub fn update(model: &mut SettingsModel, message: Message) -> Result<Outcome, St
         })?,
         Message::TestSplitChanged(value) => model.edit(cadence, |draft| {
             crate::generated::edit_workflowstrainrequesttestcompiledpath(draft, value)
+        })?,
+        Message::FormatChanged(tensor) => model.edit(cadence, |draft| {
+            crate::generated::edit_workflowstraincompileoutputformat(draft, if tensor {
+                CompileFormat::Tensor13
+            } else {
+                CompileFormat::Legacy12
+            })
+        })?,
+        Message::RawChanged(raw) => model.edit(cadence, |draft| {
+            crate::generated::edit_workflowstraincompileoutputbackend(draft, if raw {
+                CompileBackend::RawRegion
+            } else {
+                CompileBackend::File
+            })
+        })?,
+        Message::BudgetChanged(value) => model.edit(cadence, |draft| {
+            crate::generated::edit_workflowstraincompileoutputbytebudget(draft, value)
+        })?,
+        Message::ShardsChanged(value) => {
+            let count = u32::try_from(value).map_err(|_| "Shard count is too large")?;
+            model.edit_group(cadence, |draft| {
+                let mut paths = draft.workflows.train.compileoutput.destinations.clone();
+                paths.truncate(count as usize);
+                [
+                    crate::generated::edit_workflowstraincompileoutputshards(draft, count),
+                    crate::generated::edit_workflowstraincompileoutputdestinations(draft, paths),
+                ]
+            })?
+        }
+        Message::DestinationChanged(index, value) => model.edit(cadence, |draft| {
+            let output = &draft.workflows.train.compileoutput;
+            let mut paths = output.destinations.clone();
+            if index < output.shards as usize {
+                paths.resize(output.shards as usize, String::new());
+                paths[index] = value;
+                if paths.iter().all(String::is_empty) {
+                    paths.clear();
+                }
+            }
+            crate::generated::edit_workflowstraincompileoutputdestinations(draft, paths)
         })?,
         Message::OverwriteChanged(value) => model.edit(cadence, |draft| {
             crate::generated::edit_workflowstrainoverwritecompileddataset(draft, value)
@@ -169,6 +214,56 @@ pub fn view<'a>(
             .spacing(crate::view::workflow::FIELD_SPACING),
         ),
     )
+}
+
+fn output_settings<'a>(train: &'a crate::generated::TrainViewState, enabled: bool) -> Element<'a, Message> {
+    use crate::view::workflow::fields::number_u64;
+    let layout = &train.compileoutput;
+    let tensor = layout.format == CompileFormat::Tensor13;
+    let mut fields = column![
+        checkbox(tensor)
+            .focusable()
+            .id("train.dataset.tensor")
+            .label("Seekable tensor storage")
+            .on_toggle_maybe(enabled.then_some(Message::FormatChanged))
+    ].spacing(crate::view::workflow::FIELD_SPACING);
+    if tensor {
+        let raw = layout.backend == CompileBackend::RawRegion;
+        fields = fields.push(
+            checkbox(raw)
+                .focusable()
+                .id("train.dataset.tensor.raw")
+                .label("Dedicated raw partitions")
+                .on_toggle_maybe(enabled.then_some(Message::RawChanged))
+        ).push(number_u64(
+            "Physical shards",
+            u64::from(layout.shards),
+            crate::generated::constraint_workflowstraincompileoutputshards(),
+            enabled,
+            Message::ShardsChanged,
+        )).push(number_u64(
+            "Maximum bytes",
+            layout.bytebudget,
+            crate::generated::constraint_workflowstraincompileoutputbytebudget(),
+            enabled,
+            Message::BudgetChanged,
+        )).push(text(if raw {
+            "Use an enrolled /dev/mmltk-nvme-… endpoint for each shard."
+        } else {
+            "Enter host directories or /host paths. Leave all blank to use the configured storage profile."
+        }).size(12));
+        let field = crate::generated::constraint_workflowstraincompileoutputdestinations();
+        for index in 0..layout.shards as usize {
+            let current = layout.destinations.get(index).map_or("", String::as_str);
+            fields = fields.push(
+                iced::widget::text_input(&format!("Shard {} destination", index + 1), current)
+                    .id(format!("{}.{index}", field.stable_field_id))
+                    .on_input_maybe(enabled.then_some(move |path| Message::DestinationChanged(index, path)))
+                    .width(Fill)
+            );
+        }
+    }
+    fields.into()
 }
 
 pub fn options<'a>(
@@ -348,6 +443,7 @@ pub fn options<'a>(
             .id("train.dataset.dimensions_divider")
             .width(Fill),
         dimensions,
+        output_settings(train, benchmark_selection_enabled),
     ];
     column![
         crate::view::shared::controls::disclosure_button(
@@ -689,6 +785,27 @@ mod tests {
                 assert_eq!(controls.0, count);
             }
         }
+    }
+
+    #[test]
+    fn tensor_layout_edits_keep_split_paths_and_independent_storage() {
+        let mut model = installed_settings_model();
+        let before = model.draft.as_ref().unwrap().workflows.train.request.traincompiledpath.clone();
+        for change in [
+            Message::FormatChanged(true), Message::ShardsChanged(2),
+            Message::BudgetChanged(8000000), Message::RawChanged(true),
+            Message::DestinationChanged(1, "/dev/mmltk-nvme-b".into()),
+            Message::DestinationChanged(0, "/dev/mmltk-nvme-a".into()),
+        ] {
+            update(&mut model, change).unwrap();
+        }
+        let train = &model.draft.as_ref().unwrap().workflows.train;
+        assert_eq!(train.request.traincompiledpath, before);
+        assert_eq!(train.compileoutput.shards, 2);
+        assert_eq!(train.compileoutput.bytebudget, 8000000);
+        assert_eq!(train.compileoutput.destinations.len(), 2);
+        assert_eq!(train.compileoutput.backend, CompileBackend::RawRegion);
+        assert_eq!(train.compileoutput.format, CompileFormat::Tensor13);
     }
 
     #[test]

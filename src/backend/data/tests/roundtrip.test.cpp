@@ -1,4 +1,6 @@
 #include <cuda_runtime.h>
+#include "src/backend/data/compiler/directory_assets.h"
+#include "src/backend/data/detail/compile_pixel_workspace.h"
 #include "src/backend/data/detail/compiled_label_workspace.h"
 #include <nlohmann/json.hpp>
 #include <cuda.h>
@@ -2257,4 +2259,130 @@ TEST_CASE("Directory keypoint admission rejects malformed late triples without r
  CHECK(std::memcmp(&original, &retained, sizeof(original)) == 0);
  CHECK(mmltk::testsupport::read_binary_file(compiled_bin_path(fixture)) == original_bytes);
  CHECK(CompiledDataset::open(compiled_bin_path(fixture)).annotations(1).joints.size() == 19);
+}
+TEST_CASE("Directory tensor compilation seals the requested logical split", "[dma_format]") {
+ const mmltk::testsupport::ScopedTempDir root("directory-tensor");
+ const FixtureSpec spec{.root_dir=(root.path()/"source").string(),.split="val"};
+ create_keypoint_dataset(spec);
+ const auto volume=root.path()/"volume";
+ fs::create_directory(volume);
+ auto config=compiler_config(spec);
+ config.num_workers=1;
+ config.layout={.format=CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
+ const auto plan=DatasetCompiler::prepare(config,{spec.split});
+ DatasetCompiler::compile(plan,0);
+ const auto source=CompiledDataset::open(compiled_bin_path(spec));
+ REQUIRE(source.header().version==kTensorVersion);
+ REQUIRE(source.eligible_count()==spec.num_images);
+ REQUIRE(source.image_labels(0).empty());
+ REQUIRE(source.annotations(1).joints.size()==19);
+ REQUIRE_FALSE(fs::exists(fs::path(config.output_dir)/"train.bin"));
+ auto legacy=config;
+ legacy.layout={};
+ REQUIRE_THROWS(DatasetCompiler::prepare(legacy,{spec.split}));
+ config.layout.byte_budget=source.header().total_file_size-1;
+ REQUIRE_THROWS(DatasetCompiler::compile(DatasetCompiler::prepare(config,{spec.split}),0));
+ REQUIRE(source.image_labels(0).empty());
+}
+
+TEST_CASE("Directory materialization owns pixel observers, cancellation and source lengths","[dma_format]") {
+ mmltk::testsupport::ScopedTempDir root("tensor-materialization");
+ FixtureSpec spec{.root_dir=(root.path()/"data").string(),.num_images=4};
+ create_synthetic_dataset(spec);
+ const auto volume=root.path()/"shards";
+ fs::create_directory(volume);
+ auto config=compiler_config(spec);
+ config.num_workers=1;
+ config.layout={.format=CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
+ struct Observer {
+  std::atomic<bool> stop{};
+  unsigned calls{};
+  bool fail{},cancel{};
+  fs::path mutate;
+ } observer;
+ bool success=false;
+ SECTION("actual pixel observer") { success=true; }
+ SECTION("observer failure") { observer.fail=true; }
+ SECTION("cancellation during decode") { observer.cancel=true; }
+ SECTION("length changed between admitted rows") { observer.mutate=directory::asset_path(fs::path(config.source_dir)/spec.split,1,directory::Asset::Image); }
+ const DirectoryCompileObservation hooks{.context=&observer,.pixel=[](void* data,std::uint32_t,const mmltk::backend::data::detail::CompilePixelObservation&){
+  auto& value=*static_cast<Observer*>(data);
+  ++value.calls;
+  if (value.fail) throw std::runtime_error("materialization observer failed");
+  if (value.cancel) value.stop=true;
+  if (!value.mutate.empty()) fs::resize_file(value.mutate,1ULL<<32);
+ }};
+ config.observation=&hooks;
+ const auto plan=DatasetCompiler::prepare(config,{spec.split});
+ CompileTelemetry telemetry;
+ const auto run=[&]{ DatasetCompiler::compile(plan,0,&telemetry,CancellationObservation::Atomic(observer.stop)); };
+ if (success) {
+  run();
+  CHECK(telemetry.snapshot().done==telemetry.snapshot().total);
+  CHECK(observer.calls==4);
+ } else {
+  REQUIRE_THROWS(run());
+  CHECK(observer.calls==1);
+  REQUIRE_FALSE(fs::exists(compiled_bin_path(spec)));
+ }
+}
+
+TEST_CASE("joint Directory publication binds every sealed journal","[dma_format][compile]") {
+ mmltk::testsupport::ScopedTempDir root("directory-joint");
+ FixtureSpec spec{.root_dir=(root.path()/"data").string(),.split="train",.num_images=3};
+ create_synthetic_dataset(spec);
+ auto config=compiler_config(spec);
+ config.num_workers=1;
+ const auto source=fs::path(config.source_dir);
+ fs::copy(source/"train",source/"val",fs::copy_options::recursive);
+ const auto categories=source/"categories.json";
+ auto catalog=nlohmann::json::parse(std::ifstream(categories));
+ catalog["splits"]["val"]=catalog.at("splits").at("train");
+ std::ofstream(categories)<<catalog.dump();
+ const auto volume=root.path()/"shards";
+ fs::create_directory(volume);
+ config.layout={.format=CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
+ const auto prepare=[&]{return DatasetCompiler::prepare(config,{"train","val"});};
+ {
+  const auto plan=prepare();
+  REQUIRE(plan.total_steps()==19);
+  struct Observations {
+   std::size_t done{};
+   bool monotonic=true;
+  } observed;
+  CompileTelemetry telemetry{6,{.context=&observed,.report=[](void* context,const CompileProgress& p) noexcept {
+   auto& state=*static_cast<Observations*>(context);
+   state.monotonic=state.monotonic && p.done>=state.done && p.total==19 && p.done<=p.total;
+   state.done=p.done;
+  }}};
+  DatasetCompiler::compile(plan,0,&telemetry);
+  telemetry.flush();
+  CHECK(telemetry.snapshot().done==3);
+  CHECK(telemetry.snapshot().total==plan.total_steps());
+  DatasetCompiler::compile(plan,1,&telemetry);
+  telemetry.flush();
+  CHECK(observed.monotonic);
+  CHECK(observed.done==plan.total_steps());
+  CHECK(telemetry.snapshot().phase==DatasetCompilePhase::Publishing);
+ }
+ const auto before=mmltk::testsupport::read_binary_file(compiled_bin_path(spec));
+ fs::path journal;
+ bool substitute=false;
+ {
+  const auto plan=prepare();
+  DatasetCompiler::compile(plan,0);
+  for (const auto& entry:fs::directory_iterator(volume))
+   if (entry.path().filename().string().starts_with("train.bin.tmp.")) journal=entry.path();
+  REQUIRE_FALSE(journal.empty());
+  SECTION("equally shaped replacement") {
+   const auto copy=volume/"another";
+   fs::copy_file(journal,copy);
+   fs::rename(copy,journal);
+   substitute=true;
+  }
+  SECTION("changed same inode") { fs::last_write_time(journal,fs::last_write_time(journal)-std::chrono::seconds(1)); }
+  REQUIRE_THROWS(DatasetCompiler::compile(plan,1));
+ }
+ CHECK(fs::exists(journal)==substitute);
+ CHECK(mmltk::testsupport::read_binary_file(compiled_bin_path(spec))==before);
 }

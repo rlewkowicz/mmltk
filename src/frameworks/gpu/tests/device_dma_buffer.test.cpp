@@ -16,7 +16,9 @@
 #include <cstdio>
 #include <cuda.h>
 #include <cuda_runtime_api.h>
+#include <future>
 #include <limits>
+#include <memory>
 #include <set>
 #include <spawn.h>
 #include <stop_token>
@@ -342,6 +344,77 @@ TEST_CASE("publication follows capture order across edits, withdrawal and replac
  CHECK(scalar.Submit().address % 4 == 0);
  scalar.NotSubmitted();
 }
+TEST_CASE("group pressure waits for external capacity without publishing a partial extent","[dma_slots][dma_memory][dma_fault]") {
+ DeviceDmaSession session;
+ auto* pool=session.Find(0);
+ REQUIRE(pool);
+ using Admission=DeviceDmaPool::Admission;
+ const auto full=image(2560,1440);
+ auto tail=image(432,432);
+ tail.key.extent=kDmaSlotBytes;
+ const std::array requests{full,tail};
+ std::array<Lease,kDmaSlots-1> busy;
+ for (auto& lease:busy) {
+  lease=pool->Reserve(full);
+  REQUIRE(lease);
+ }
+ std::array<Lease,2> output;
+ SECTION("only the first fragment is cached") {
+  auto previous=write(*pool,full,11);
+  const auto ticket=previous.grant().ticket;
+  const auto observed=pool->progress();
+  REQUIRE(pool->AcquireGroup(requests,output)==Admission::Pressure);
+  REQUIRE_FALSE(output.front());
+  REQUIRE_FALSE(output.back());
+  REQUIRE(pool->progress()==observed);
+  REQUIRE(pool->Acquire(ticket));
+ }
+ SECTION("release between the failed trial and wait") {
+  const auto observed=pool->progress();
+  REQUIRE(pool->AcquireGroup(requests,output)==Admission::Pressure);
+  REQUIRE(pool->progress()==observed);
+  busy.back()={};
+  REQUIRE(pool->progress()!=observed);
+  REQUIRE(pool->WaitProgress(observed));
+  REQUIRE(pool->AcquireGroup(requests,output)==Admission::Write);
+  REQUIRE(output.front().grant().ticket.slot!=output.back().grant().ticket.slot);
+ }
+ SECTION("two issuers see the same external release") {
+  std::promise<void> attempted;
+  std::stop_source cancel;
+  const auto observed=pool->progress();
+  auto other=std::async(std::launch::async,[&] {
+   std::array<Lease,2> result;
+   const auto admission=pool->AcquireGroup(requests,result);
+   attempted.set_value();
+   return admission==Admission::Pressure && pool->WaitProgress(observed,cancel.get_token());
+  });
+  attempted.get_future().get();
+  CHECK(pool->AcquireGroup(requests,output)==Admission::Pressure);
+  CHECK(pool->progress()==observed);
+  busy.front()={};
+  REQUIRE(other.get());
+  REQUIRE(pool->WaitProgress(observed));
+  REQUIRE(pool->AcquireGroup(requests,output)==Admission::Write);
+ }
+ SECTION("stop while full") {
+  std::stop_source stop;
+  const auto observed=pool->progress();
+  REQUIRE(pool->AcquireGroup(requests,output)==Admission::Pressure);
+  auto waiter=std::async(std::launch::async,[&]{return pool->WaitProgress(observed,stop.get_token());});
+  stop.request_stop();
+  REQUIRE_FALSE(waiter.get());
+  REQUIRE(pool->available());
+ }
+ SECTION("backing loss while full") {
+  const auto observed=pool->progress();
+  REQUIRE(pool->AcquireGroup(requests,output)==Admission::Pressure);
+  auto waiter=std::async(std::launch::async,[&]{return pool->WaitProgress(observed);});
+  pool->Quarantine(cudaErrorInvalidDevice);
+  REQUIRE_FALSE(waiter.get());
+  REQUIRE(pool->AcquireGroup(requests,output)==Admission::Pressure);
+ }
+}
 TEST_CASE("callback pressure defers access on the same ticket until one record returns", "[dma_slots][dma_memory][dma_fault]") {
  DeviceDmaSession session;
  auto* pool = session.Find(0);
@@ -363,6 +436,10 @@ TEST_CASE("callback pressure defers access on the same ticket until one record r
  }
  auto retry = pool->Acquire(ticket);
  REQUIRE(retry);
+ auto registration=std::make_shared<int>(0);
+ std::weak_ptr<int> retained_registration=registration;
+ retry.RetainRegistration(std::move(registration));
+ REQUIRE_FALSE(retained_registration.expired());
  REQUIRE_FALSE(retry.TrySubmitDeferred());
  CHECK(retry.ready());
  CHECK(retry.grant().ticket == ticket);
@@ -377,7 +454,10 @@ TEST_CASE("callback pressure defers access on the same ticket until one record r
  Lease moved(std::move(readers.front()));
  REQUIRE_FALSE(readers.front());
  REQUIRE_FALSE(retry.TrySubmitDeferred());
+ const auto observed=pool->progress();
  moved.NotSubmitted();
+ REQUIRE(pool->progress()!=observed);
+ REQUIRE(pool->WaitProgress(observed));
  const auto access = deferred(retry);
  CHECK(access.address == original.address);
  CHECK(access.dma_buf == original.dma_buf);
@@ -392,8 +472,10 @@ TEST_CASE("callback pressure defers access on the same ticket until one record r
  REQUIRE(cuMemcpyDtoHAsync(observation->data(), access.address, 1, native) == CUDA_SUCCESS);
  active.CompleteAfter(native, visible);
  stream.Synchronize();
+ CHECK_FALSE(retained_registration.expired());
  CHECK(*static_cast<unsigned char*>(observation->data()) == 31);
  REQUIRE(deferred(next).grant.ticket == ticket);
+ CHECK(retained_registration.expired());
  auto last = pool->Acquire(ticket);
  REQUIRE(last);
  active.NotSubmitted();
@@ -434,6 +516,32 @@ TEST_CASE("CUDA retirement requires pre-admission and separate physical completi
  }
  CHECK_FALSE(pool->available());
  CHECK_FALSE(pool->Acquire(ticket));
+}
+TEST_CASE("External DMA mappings survive every uncertain reader retirement", "[dma_slots][dma_memory][dma_fault]") {
+ std::weak_ptr<int> retained;
+ {
+  DeviceDmaSession session;
+  auto* pool=session.Find(0);
+  REQUIRE(pool);
+  auto lease=write(*pool,image(432,432),21);
+  auto mapping=std::make_shared<int>(1);
+  retained=mapping;
+  lease.RetainRegistration(std::move(mapping));
+  SECTION("known synchronous retirement") {
+   (void)lease.Submit();
+   lease.Complete(visible);
+   REQUIRE(retained.expired());
+   return;
+  }
+  SECTION("abandoned synchronous") { (void)lease.Submit(); lease={}; }
+  SECTION("abandoned deferred") { REQUIRE(lease.TrySubmitDeferred()); lease={}; }
+  SECTION("missing callback reservation") { (void)lease.Submit(); REQUIRE_THROWS(lease.CompleteAfter(nullptr,visible)); }
+  SECTION("incomplete original") { (void)lease.Submit(); REQUIRE_THROWS(lease.Complete({})); }
+  SECTION("callback registration failed") { REQUIRE(lease.TrySubmitDeferred()); REQUIRE_THROWS(lease.CompleteAfter(nullptr,visible)); }
+  REQUIRE_FALSE(pool->available());
+  REQUIRE_FALSE(retained.expired());
+ }
+ REQUIRE_FALSE(retained.expired());
 }
 TEST_CASE("a delayed CUDA reader blocks only its editor until its own final operation", "[dma_slots][dma_memory][dma_fault]") {
  DeviceDmaSession session;

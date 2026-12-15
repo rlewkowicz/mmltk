@@ -1,5 +1,7 @@
 #include "src/backend/data/compiled/compiled_image_geometry.h"
 #include <cerrno>
+#include <array>
+#include "src/backend/data/compiled/compiled_object_manifest.h"
 #include <fcntl.h>
 #include <stdexcept>
 #include <system_error>
@@ -20,6 +22,14 @@ std::optional<CompiledImageGeometryRead> read_compiled_image_geometry(const std:
   } catch (const std::runtime_error&) { throw std::runtime_error("Compiled dataset is not a readable regular file: " + path.string()); }
  };
  const auto identity = snapshot();
+ std::array<std::uint8_t, 8> prefix{};
+ file.pread_all(prefix.data(), prefix.size(), 0);
+ if (tensor::is_coordinator(prefix)) {
+  auto object = tensor::Object::open(path);
+  const auto& facts = object->manifest().control;
+  if (object->snapshot() != identity) throw std::runtime_error("tensor coordinator changed during geometry inspection");
+  return CompiledImageGeometryRead{{{facts.width, facts.height}, static_cast<imaging::resample::ImageResizeMode>(facts.resize)}, identity};
+ }
  const auto header = read_compiled_header(file);
  (void)validate_compiled_file_sections(header, identity.bytes);
  if (snapshot() != identity || common::io::FileSnapshot::ReadIfRegular(path) != identity) throw std::runtime_error("Compiled dataset changed during geometry inspection: " + path.string());

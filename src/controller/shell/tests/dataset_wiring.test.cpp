@@ -1,3 +1,4 @@
+#include <catch2/generators/catch_generators.hpp>
 #include "src/controller/services/tests/support/diagnostics_test_fixture.h"
 #include <catch2/catch_test_macros.hpp>
 #include <fcntl.h>
@@ -32,6 +33,9 @@ TEST_CASE("production dataset factory connects optional tracing through staged o
  settings.workflows.train.compile_benchmark_dataset_override = true;
  settings.workflows.train.overwrite_compiled_dataset = true;
  settings.workflows.train.compiled_dataset_dir = output;
+ const auto volume=root.path()/"shard";
+ std::filesystem::create_directory(volume);
+ if (GENERATE(false,true)) settings.workflows.train.compile_output={.format=backend::data::CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
  // CLEANUP-IGNORE: Independent wiring and model tests persist distinct settings through the shared store before different system construction.
  const services::SettingsLocation location{(root.path() / "settings.json").string()};
  REQUIRE(services::SettingsStore::save(location.value(), settings, 1U).succeeded());
@@ -82,6 +86,7 @@ TEST_CASE("production dataset factory connects optional tracing through staged o
  CHECK(std::filesystem::last_write_time(retained) == retained_time);
  CHECK(std::filesystem::file_size(retained) == std::string_view{"retained cache bytes"}.size());
  CHECK_FALSE(std::filesystem::exists(cache / "downloads"));
+ CHECK(std::filesystem::is_empty(volume));
  client.close(services::DiagnosticsCloseMode::Flush);
  std::ifstream records{log};
  std::size_t path_records = 0U;

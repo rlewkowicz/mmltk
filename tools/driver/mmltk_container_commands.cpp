@@ -7,6 +7,21 @@ export {
  namespace mmltk::container_commands {
  inline std::string tool(tools::command::Command selected) { return tools::command::shell_invocation(selected, {}, {}, "/workspace/build/tools/mmltk"); }
  using tools::command::Command;
+ inline void compiler_devices(std::vector<std::string>& args,bool graphical,bool capture_rt,const std::vector<std::string>& raw_endpoints,bool uvc) {
+  // The device controller enforces major/minor permissions even through
+  // alternative names on the host tree. No block or misc-class wildcards.
+  args.insert(args.end(),{"--security-opt","no-new-privileges","--security-opt","seccomp=unconfined","--cap-drop","ALL",
+               "--tmpfs","/host/dev:ro,nodev,noexec,nosuid","--env","MMLTK_COMPILE_HOST_ROOT=/host"});
+  if (graphical) {
+   for (const auto* rule:{"c 81:* rw","c 116:* rw","c 189:* rw","c 226:* rw"}) args.insert(args.end(),{"--device-cgroup-rule",rule});
+   if (capture_rt) {
+    for (const auto* capability:{"CHOWN","DAC_OVERRIDE","FOWNER","SETUID","SETGID","KILL","SYS_PTRACE"}) args.insert(args.end(),{"--cap-add",capability});
+    args.insert(args.end(),{"--volume","/proc/irq:/proc/irq:rw"});
+    if (uvc) args.insert(args.end(),{"--volume","/sys/bus/usb/drivers/uvcvideo:/sys/bus/usb/drivers/uvcvideo:rw"});
+   }
+  }
+  for (const auto& endpoint:raw_endpoints) args.insert(args.end(),{"--device",endpoint+":"+endpoint+":rw"});
+ }
  // The packaged acceptance child has two process roles: enumeration enters the
  // executable directly; execution may enter the owned private compositor.
  inline std::vector<std::string> workspace_test_command(bool headless, const std::string& executable, const std::vector<std::string>& arguments, const std::string& runtime_image,
@@ -311,6 +326,13 @@ The source mounts are read-only. Producer timeout: 48 hours (172800 seconds); si
 )MMLTK";
  inline constexpr std::string_view gpu_dma_help = R"MMLTK(Usage: ./mmltk --gpu-dma status|preflight|build|check|install|trial|verify|restore|qualify
        ./mmltk --gpu-dma enroll MANIFEST_SHA256
+       ./mmltk --gpu-dma storage
+       ./mmltk --gpu-dma admit-raw-target PARTUUID
+Storage checks the configured filesystems without writing.
+For file shards use absolute host directories or their /host equivalents.
+For raw shards select only a user-owned enrolled /dev/mmltk-nvme-<PARTUUID>.
+Reopen the GUI after enrollment to refresh its scoped device set. Dedicated partition admission
+requires separate root authority, a live verified producer and its exact private allowlist.
 Preflight checks the pinned files without changing host settings. Build prepares a private package.
 Enroll requires root and the reviewed package digest. Install stages a separate boot entry.
 Trial arms it once and leaves the saved stock entry intact. No command reboots or unloads DRM.

@@ -1,3 +1,5 @@
+#include "src/backend/data/compiled/compiled_object_manifest.h"
+#include "src/backend/data/compiled/compiled_dataset.h"
 #include "src/backend/models/rfdetr/training/detail/training_artifact.h"
 #include "train.h"
 #include "checkpoint.h"
@@ -124,13 +126,22 @@ DetectionConfig make_detection_config(const NativeRfDetrConfig& config, int64_t 
  populate_default_detection_weights(detection_config);
  return detection_config;
 }
+struct AdmittedFile final {
+ std::filesystem::path path;
+ common::io::FileSnapshot snapshot;
+ std::shared_ptr<const backend::data::CompiledDataset> dataset;
+ void require_unchanged() const {
+  snapshot.RequireUnchanged(path);
+  if (dataset && dataset->object()) dataset->object()->require_unchanged();
+ }
+};
 class TrainingRuntimeOwner final {
 public:
  explicit TrainingRuntimeOwner(const TrainRequest& options);
  ~TrainingRuntimeOwner();
  TrainingRuntimeOwner(const TrainingRuntimeOwner&) = delete;
  TrainingRuntimeOwner& operator=(const TrainingRuntimeOwner&) = delete;
- [[nodiscard]] TrainRunResult run(std::unique_ptr<TrainingTelemetryWriter>& writer, std::optional<common::io::FileSnapshot>& calibration_split);
+ [[nodiscard]] TrainRunResult run(std::unique_ptr<TrainingTelemetryWriter>& writer, std::optional<AdmittedFile>& calibration_split);
 
 private:
  struct Impl;
@@ -156,11 +167,11 @@ TrainRequest finalize_train_request(TrainRequest request) {
 namespace {
 struct TrainingRuntimeOwner::Impl final {
  explicit Impl(const TrainRequest& request) : options(request) {}
- [[nodiscard]] TrainRunResult run(std::unique_ptr<TrainingTelemetryWriter>& writer, std::optional<common::io::FileSnapshot>& calibration_split);
+ [[nodiscard]] TrainRunResult run(std::unique_ptr<TrainingTelemetryWriter>& writer, std::optional<AdmittedFile>& calibration_split);
  const TrainRequest& options;
  std::filesystem::path last_checkpoint_path;
 };
-TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetryWriter>& writer, std::optional<common::io::FileSnapshot>& calibration_split) {
+TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetryWriter>& writer, std::optional<AdmittedFile>& calibration_split) {
  mmltk::common::logging::ScopedProfile profile_rfdetr_train_total{"rfdetr.train.total"};
  // The public host vocabulary is available to this CUDA-linked target;
  // request-only admission remains in the runtime boundary.
@@ -208,11 +219,6 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
   // The launcher selects local GPUs and shares these exact files. Agree the
   // complete inode/version identity, then require it unchanged after admission;
   // do not reread every compiled pixel on every rank to calculate a digest.
-  struct AdmittedFile final {
-   std::filesystem::path path;
-   mmltk::common::io::FileSnapshot snapshot;
-   std::shared_ptr<const mmltk::backend::data::CompiledDataset> dataset;
-  };
   std::vector<AdmittedFile> admitted_files;
   {
    admitted_files.reserve(6);
@@ -228,9 +234,27 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
      [&]<class Snapshot>(const Snapshot& value) {
       template for (constexpr auto field : std::define_static_array(std::meta::nonstatic_data_members_of(^^Snapshot, std::meta::access_context::current()))) signature << value.[:field:] << ':';
      }(snapshot);
+     auto& file=admitted_files.emplace_back(AdmittedFile{std::filesystem::absolute(path), snapshot, {}});
+     if (path==options.train_compiled_path || path==options.val_compiled_path || path==options.test_compiled_path) {
+      const auto probe=common::io::FileHandle::open_nonblocking(path);
+      snapshot.RequireUnchanged(probe.get(),path);
+      std::array<std::uint8_t,8> prefix{};
+      probe.pread_all(prefix.data(),prefix.size(),0);
+      if (backend::data::tensor::is_coordinator(prefix)) {
+       using Dataset=backend::data::CompiledDataset;
+       const auto existing=std::ranges::find_if(admitted_files,[&](const auto& other) {
+        return other.dataset && other.snapshot==snapshot && other.dataset->object();
+       });
+       const auto shared=existing!=admitted_files.end()?existing->dataset:nullptr;
+       file.dataset=shared && shared->object()->matches(path) ? shared :
+        std::make_shared<const Dataset>(Dataset::open(file.path,Dataset::AccessPattern::Random,{.generation=shared?shared->object():nullptr}));
+       if (!file.dataset->object()) throw std::runtime_error("compiled coordinator replaced during training admission");
+       file.require_unchanged();
+       const auto& object=*file.dataset->object();
+       signature<<common::io::sha256_hex(object.manifest().control.checksum)<<':'<<backend::data::tensor::split_name(object.split());
+      }
+     }
      agree_training_text(distributed, role, signature.str());
-     // Loader configuration resolves relative paths before opening its source.
-     admitted_files.push_back({std::filesystem::absolute(path), snapshot, {}});
     }
    }
   }
@@ -248,7 +272,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
   std::shared_ptr<mmltk::common::concurrency::WorkerPool> reader_pool;
   const auto training_file = std::ranges::find(admitted_files, std::filesystem::absolute(options.train_compiled_path), &AdmittedFile::path);
   if (training_file == admitted_files.end()) throw std::logic_error("training source lacks admitted file metadata");
-  if (main_process && options.deployment && options.deployment->calibration && options.deployment->calibration->source == CalibrationSource::TrainingSplit) calibration_split = training_file->snapshot;
+  if (main_process && options.deployment && options.deployment->calibration && options.deployment->calibration->source == CalibrationSource::TrainingSplit) calibration_split = *training_file;
   auto make_loader_config_for = [&](const std::filesystem::path& compiled_path, size_t loader_batch_size, int prefetch_factor, bool training) {
    auto config = make_loader_config(compiled_path.string(), loader_batch_size, false, prefetch_factor, train_runtime.split().gather_threads, train_runtime.loader_affinity_string(), options.device_id,
     static_cast<uint64_t>(options.seed));
@@ -261,7 +285,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
    if (!admitted->dataset) {
     // Different path spellings and hard links may select the same immutable
     // file. Every trajectory and evaluation loader borrows that one mapping.
-    const auto shared = std::ranges::find_if(admitted_files, [&](const auto& file) { return file.dataset && file.snapshot == admitted->snapshot; });
+    const auto shared = std::ranges::find_if(admitted_files, [&](const auto& file) { return file.dataset && !file.dataset->object() && file.snapshot == admitted->snapshot; });
     using Dataset = mmltk::backend::data::CompiledDataset;
     // Training uses explicit randomly drawn schedules, irrespective of the
     // loader's legacy shuffle switch. Preserve that policy for evaluation aliases
@@ -295,9 +319,18 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
   std::unique_ptr<mmltk::backend::data::DatasetLoader> val_loader;
   preparation.Stage(TrainingPreparationStage::Dataset);
   if (main_process) { val_loader = std::make_unique<mmltk::backend::data::DatasetLoader>(make_loader_config_for(options.val_compiled_path, val_batch_size, options.prefetch_factor, false)); }
-  const std::uint32_t val_max_instances = val_loader ? val_loader->max_instances_per_image() : mmltk::backend::data::inspect_compiled_dataset(options.val_compiled_path).max_instances_per_image;
+  const auto inspect_admitted=[&](const std::filesystem::path& path) {
+   const auto item=std::ranges::find(admitted_files,std::filesystem::absolute(path),&AdmittedFile::path);
+   if (item==admitted_files.end()) throw std::logic_error("dataset inspection requires an admitted path");
+   item->require_unchanged();
+   if (!item->dataset) return mmltk::backend::data::inspect_compiled_dataset(path);
+   const auto& h=item->dataset->header();
+   return mmltk::backend::data::CompiledDatasetInfo{path,h.num_images,h.image_width,h.image_height,h.channels,h.max_instances_per_image,item->dataset->class_catalog()};
+  };
+  const auto validation_info=inspect_admitted(options.val_compiled_path);
+  const std::uint32_t val_max_instances = validation_info.max_instances_per_image;
   std::optional<mmltk::backend::data::CompiledDatasetInfo> test_info;
-  if (!options.test_compiled_path.empty()) { test_info = mmltk::backend::data::inspect_compiled_dataset(options.test_compiled_path); }
+  if (!options.test_compiled_path.empty()) { test_info = inspect_admitted(options.test_compiled_path); }
   TrainingDatasetLimits dataset_limits;
   dataset_limits.train_max_instances = train_loader.max_instances_per_image();
   dataset_limits.val_max_instances = val_max_instances;
@@ -399,7 +432,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
    }
    if (!loader.class_catalog()->ordered_equal(*train_loader.class_catalog())) { throw std::runtime_error("ordered compiled class catalog mismatch across train/val/test splits"); }
   };
-  if (!val_loader && !mmltk::backend::data::inspect_compiled_dataset(options.val_compiled_path).class_catalog->ordered_equal(*train_loader.class_catalog()))
+  if (!val_loader && !validation_info.class_catalog->ordered_equal(*train_loader.class_catalog()))
    throw std::runtime_error("ordered validation class catalog mismatch");
   validate_loader(train_loader, "train");
   if (val_loader) { validate_loader(*val_loader, "val"); }
@@ -556,7 +589,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
      if (const auto& best = session.models[index].best) models.back()->remember_candidate(TrainingArtifactCandidate{*best, resumed->best_admission(index)});
     }
    }
-   for (const auto& file : admitted_files) file.snapshot.RequireUnchanged(file.path);
+   for (const auto& file : admitted_files) file.require_unchanged();
    if (resumed) resumed->require_unchanged();
    // No live model/optimizer commit occurs until every trajectory passed staging.
    for (auto& trajectory : models) {
@@ -932,11 +965,11 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
 }
 TrainingRuntimeOwner::TrainingRuntimeOwner(const TrainRequest& options) : impl_(std::make_unique<Impl>(options)) {}
 TrainingRuntimeOwner::~TrainingRuntimeOwner() = default;
-TrainRunResult TrainingRuntimeOwner::run(std::unique_ptr<TrainingTelemetryWriter>& writer, std::optional<common::io::FileSnapshot>& calibration_split) { return impl_->run(writer, calibration_split); }
+TrainRunResult TrainingRuntimeOwner::run(std::unique_ptr<TrainingTelemetryWriter>& writer, std::optional<AdmittedFile>& calibration_split) { return impl_->run(writer, calibration_split); }
 }  // namespace
 TrainRunResult run_training(const TrainRequest& options, std::function_ref<std::stop_token()> deployment_stop) {
  std::unique_ptr<TrainingTelemetryWriter> writer;
- std::optional<common::io::FileSnapshot> calibration_split;
+ std::optional<AdmittedFile> calibration_split;
  auto result = TrainingRuntimeOwner(options).run(writer, calibration_split);
  if (!options.deployment || !writer || !result.selected) return result;
  auto& outcome = result.deployment.emplace();
@@ -949,9 +982,9 @@ TrainRunResult run_training(const TrainRequest& options, std::function_ref<std::
   const auto published = read_training_selection(manifest, &selected, stop);
   if (published != *result.selected) throw std::runtime_error("published training selection changed before deployment");
   if (calibration_split) {
-   selected.verify_sources = [manifest_verifier = std::move(selected.verify_sources), snapshot = *calibration_split, path = options.train_compiled_path](std::stop_token token) {
+   selected.verify_sources = [manifest_verifier = std::move(selected.verify_sources), source = *calibration_split](std::stop_token token) {
     manifest_verifier(token);
-    snapshot.RequireUnchanged(path);
+    source.require_unchanged();
    };
   }
   ExportOnnxRequest request;

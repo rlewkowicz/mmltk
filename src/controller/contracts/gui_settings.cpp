@@ -365,6 +365,7 @@ constexpr auto model_path_fields = [](auto& state, const auto& visit) {
   if constexpr (std::is_same_v<typename Field::member_type, std::filesystem::path>) visit_matching_field<Field::pointer, std::remove_cvref_t<decltype(state)>>(state, visit);
  });
 };
+constexpr auto compile_output_fields = [](auto& value, const auto& fields) { visit_record_fields<mmltk::backend::data::CompileOutputOptions>(value, fields); };
 constexpr auto benchmark_selection_fields = [](auto& selection, const auto& fields) { visit_record_fields<mmltk::backend::data::BenchmarkDatasetSelection>(selection, fields); };
 constexpr auto output_selection_fields = [](auto& state, const auto& visit) { visit_record_fields<WorkflowOutputSelection>(state, visit); };
 constexpr auto prediction_output_fields = [](auto& state, const auto& visit) { visit_record_fields<PredictionOutputSettings>(state, visit); };
@@ -384,6 +385,7 @@ constexpr auto train_dataset_fields = [](auto& state, const auto& visit) {
  visit("perceptual_downscale", state.compile_perceptual_downscale);
  visit("compile_benchmark_dataset_override", state.compile_benchmark_dataset_override);
  visit.nested("benchmark_selection", state.benchmark_selection, benchmark_selection_fields);
+ visit.nested("compile_output", state.compile_output, compile_output_fields);
 };
 constexpr auto validate_dataset_fields = [](auto& request, const auto& visit) {
  visit("compiled_path", request.compiled_path);
@@ -535,6 +537,7 @@ constexpr auto train_flat_fields = [](auto& state, auto& artifact_state, const a
  visit("test_compiled_path", state.request.test_compiled_path);
  visit("compile_benchmark_dataset_override", state.compile_benchmark_dataset_override);
  visit.nested("benchmark_selection", state.benchmark_selection, benchmark_selection_fields);
+ visit.nested("compile_output", state.compile_output, compile_output_fields);
  visit("weights_path", artifact_state.weights_path);
  visit("class_layout_path", artifact_state.class_layout_path);
  visit_record_fields<mmltk::backend::data::DataLoadingOptions>(state.request, visit);

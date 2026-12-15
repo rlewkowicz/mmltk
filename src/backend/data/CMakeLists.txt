@@ -67,6 +67,12 @@ mmltk_register_public_headers(
         compiled/compiled_image_stream.h
         compiled/compiled_image_geometry.h
         compiled/compiled_dataset.h
+        compiled/compiled_tensor_format.h
+        compiled/compiled_object_manifest.h
+        compiled/compiled_block_target.h
+        compiled/compiled_migration.h
+        compiler/compile_output_options.h
+        loading/file_dma_reader.h
         compiled/compiled_file_layout.h
         compiled_file.h
         compiled/compiled_format.h
@@ -93,6 +99,12 @@ mmltk_register_ordinary_sources(mmltk_backend_data
     compiled/compiled_file_layout.cpp
     compiled/compiled_image_geometry.cpp
     compiled/compiled_dataset.cpp
+    compiled/compiled_tensor_format.cpp
+    compiled/compiled_object_manifest.cpp
+    compiled/compiled_block_target.cpp
+    compiled/compiled_migration.cpp
+    compiled/tensor_integrity.cu
+    loading/file_dma_reader.cpp
     benchmark/benchmark_json.cpp
     benchmark/benchmark_annotations.cpp
     benchmark/coconut/coconut_import.cpp
@@ -143,7 +155,11 @@ mmltk_register_retained_module_importers(mmltk_backend_data
 mmltk_register_ordinary_sources(mmltk_backend_data
     storage_reservation.cpp
     staged_artifact.cpp)
+set_source_files_properties(loading/file_dma_reader.cpp PROPERTIES
+    INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/gpu-dma/uapi" SKIP_PRECOMPILE_HEADERS ON)
+install(FILES "${CMAKE_SOURCE_DIR}/platform/gpu-dma/storage-layout.json" DESTINATION share/mmltk)
 mmltk_register_private_headers(mmltk_backend_data
+    detail/tensor_integrity.h
     benchmark/detail/benchmark_annotation_cache.h
     benchmark/detail/benchmark_json.h
     benchmark/detail/benchmark_annotations.h
@@ -221,6 +237,7 @@ target_link_libraries(mmltk_backend_data
         mmltk::common::io
         mmltk::common::math
         mmltk::frameworks::reflection
+        mmltk::frameworks::gpu
         Threads::Threads
         CUDA::cudart
     PRIVATE
@@ -228,7 +245,6 @@ target_link_libraries(mmltk_backend_data
         mmltk::common::logging
         mmltk::common::system
         mmltk::common::types
-        mmltk::frameworks::gpu
         mmltk::frameworks::process
         mmltk::frameworks::serialization
         CURL::libcurl
@@ -274,6 +290,9 @@ function(mmltk_add_backend_data_tests)
         ${CMAKE_SOURCE_DIR}/src/backend/data/tests/roundtrip.test.cpp
         ${CMAKE_SOURCE_DIR}/src/backend/data/tests/benchmark_dataset.test.cpp)
     mmltk_register_ordinary_sources(mmltk_backend_data_tests
+        ${CMAKE_SOURCE_DIR}/src/backend/data/tests/compiled_migration.test.cpp
+        ${CMAKE_SOURCE_DIR}/src/backend/data/tests/compiled_block_target.test.cpp
+        ${CMAKE_SOURCE_DIR}/src/backend/data/tests/file_dma_reader.test.cpp
         ${CMAKE_SOURCE_DIR}/src/backend/data/tests/coconut_dataset.test.cpp
         ${CMAKE_SOURCE_DIR}/src/backend/data/catalog/tests/class_catalog.test.cpp
         ${CMAKE_SOURCE_DIR}/src/backend/data/catalog/tests/keypoint_schema.test.cpp

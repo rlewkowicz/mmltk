@@ -81,6 +81,7 @@ if(MMLTK_TOOLS_BUILD_DRIVER)
         runtime/capture_comparison.cpp
         runtime/capture_run.cpp
         runtime/gpu_dma_package.cpp
+        runtime/prepare_dma_dataset.cpp
         runtime/capture_host_policy.cpp
         runtime/capture_isolation.cpp
         wayland/headless_compositor.cpp

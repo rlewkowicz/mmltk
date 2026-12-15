@@ -2,6 +2,7 @@
 #include "src/common/io/path_publication.h"
 #include "src/common/math/checked_arithmetic.h"
 #include <unistd.h>
+#include "src/common/io/staging_directory.h"
 #include <array>
 #include <cerrno>
 #include <fcntl.h>
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <limits>
 #include <sys/random.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <utility>
 #include <stdexcept>
@@ -49,6 +51,8 @@ StagedArtifact StagedArtifact::create(
  }
  // No allocating operation may intervene before cleanup owns the native name.
  result.cleanup_ = true;
+ result.node_=common_io::StagedNode::capture(result.file_.get());
+ if (!result.node_.type) throw std::runtime_error("cannot identify staged artifact");
  if (directory >= 0 && mode != 0600 && ::fchmod(result.file_.get(), mode) != 0) throw common_io::errno_error("cannot set staged artifact mode");
  result.path_ = result.temporary_;
  return result;
@@ -58,6 +62,7 @@ StagedArtifact::StagedArtifact(StagedArtifact&& other) noexcept
       allocation_(std::move(other.allocation_)),
       path_(std::move(other.path_)),
       temporary_(std::move(other.temporary_)),
+      node_(other.node_), mapping_(std::move(other.mapping_)), sealed_(other.sealed_),
       cleanup_(std::exchange(other.cleanup_, false)),
       directory_(other.directory_),
       file_(std::move(other.file_)) {}
@@ -68,6 +73,7 @@ StagedArtifact& StagedArtifact::operator=(StagedArtifact&& other) noexcept {
   allocation_ = std::move(other.allocation_);
   path_ = std::move(other.path_);
   temporary_ = std::move(other.temporary_);
+  node_=other.node_; mapping_=std::move(other.mapping_); sealed_=other.sealed_;
   cleanup_ = std::exchange(other.cleanup_, false);
   directory_ = other.directory_;
   file_ = std::move(other.file_);
@@ -75,12 +81,16 @@ StagedArtifact& StagedArtifact::operator=(StagedArtifact&& other) noexcept {
  return *this;
 }
 StagedArtifact::~StagedArtifact() { discard(); }
+bool StagedArtifact::unchanged() const noexcept {
+ return (file_.get()>=0 || mapping_.mapped_bytes()) && node_.matches(directory_<0?AT_FDCWD:directory_,temporary_.c_str());
+}
 void StagedArtifact::discard() noexcept {
- file_ = {};
- if (cleanup_) {
+ if (cleanup_ && unchanged()) {
   (void)::unlinkat(directory_ < 0 ? AT_FDCWD : directory_, temporary_.c_str(), 0);
   cleanup_ = false;
  }
+ file_={};
+ mapping_.unmap();
  allocation_.release();
 }
 std::uint64_t StagedArtifact::reconcile_locked() {
@@ -240,16 +250,33 @@ void StagedArtifact::reconcile() {
  const std::lock_guard lock(mutation_->mutex);
  (void)reconcile_locked();
 }
+void* StagedArtifact::map(std::size_t bytes,int protection,int flags) {
+ if (file_.get()<0 || mapping_.mapped_bytes() || !bytes) throw std::logic_error("invalid staged mapping");
+ reconcile();
+ if (!unchanged()) throw std::runtime_error("staged artifact changed before mapping");
+ auto* address=::mmap(nullptr,bytes,protection,flags,file_.get(),0);
+ if (address==MAP_FAILED) throw common_io::errno_error("pin staged artifact",path_.string());
+ mapping_.adopt(address,bytes);
+ file_={};
+ return address;
+}
 void StagedArtifact::close() {
- if (file_.get() >= 0) {
-  reconcile();
-  file_ = {};
- }
+ if (file_.get()<0) return;
+ sealed_=common_io::FileSnapshot::Read(file_.get(),path_);
+ // An inaccessible one-page VMA pins only the file object. No payload is
+ // faulted in and construction descriptors retire even for sealed products.
+ (void)map(1,PROT_NONE,MAP_PRIVATE);
+}
+common_io::FileSnapshot StagedArtifact::sealed_snapshot() const {
+ if (!sealed_ || !unchanged()) throw std::runtime_error("sealed artifact lost its original name");
+ sealed_->RequireUnchanged(path_);
+ return *sealed_;
 }
 void StagedArtifact::publish(const std::filesystem::path& destination, mmltk::common::concurrency::CancellationObservation cancellation, Publication publication, bool overwrite) {
  // Publication retires this backing immediately. Keep its remaining promise
  // until rename succeeds instead of inspecting an allocation about to retire.
- file_ = {};
+ if (!unchanged()) throw std::runtime_error("staged artifact changed before publication");
+ if (sealed_) sealed_->RequireUnchanged(path_);
  if (cancellation.requested()) throw std::runtime_error("dataset compilation cancelled");
  if (directory_ >= 0) {
   if (publication != Publication::Rename || !overwrite) throw std::logic_error("directory-relative staging requires rename publication");
@@ -261,6 +288,8 @@ void StagedArtifact::publish(const std::filesystem::path& destination, mmltk::co
   if (publication == Publication::RenameAndSync) common_io::sync_parent_directory(destination);
  }
  cleanup_ = false;
+ file_={};
+ if (sealed_) mapping_.unmap();
  allocation_.release();
 }
 }  // namespace mmltk::backend::data::detail

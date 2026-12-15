@@ -27,6 +27,8 @@ import mmltk.tools.diagnose_native_process;
 import mmltk.tools.cpp_linux;
 import mmltk.tools.cpp_support;
 import mmltk.tools.capture_run;
+import mmltk.tools.prepare_dma_dataset;
+import mmltk.tools.container_commands;
 import mmltk.tools.cpp_text;
 import mmltk.tools.runtime_package;
 import mmltk.tools.tests.cpp_test_support;
@@ -4916,7 +4918,48 @@ void test_triage_parse_damage_is_bounded_evidence_and_strict_remains_strict() {
  EQ(f.query({"broken.jsonl", "--triage", "--strict"}).status, 2);
  EQ(f.query({"broken.jsonl", "--triage", "--strict", "--where", "span_id=4"}).status, 2);
 }
+void test_compiler_device_scope() {
+ support::TemporaryDirectory fixture;
+ const auto dir=fs::canonical(fixture.path());
+ const auto volume=dir/"volume";
+ fs::create_directory(volume);
+ fs::create_directory_symlink(volume,dir/"alias");
+ namespace dma=support::dma;
+ const auto project=[&](Strings input) {
+  Strings endpoints,output;
+  for (std::size_t i=0;i<input.size();++i)
+   if (!dma::project_destination(input,i,dir,dma::compiler_role(input),endpoints,output)) output.push_back(input[i]);
+  CHECK(endpoints.empty());
+  return output;
+ };
+ const auto mapped="/host"+volume.string();
+ for (auto role:std::vector<Strings>{{"compile"},{"migrate"},{"rfdetr","compile"}}) {
+  Strings args{"--log-dir","logs","--log-level=debug"};
+  args.insert(args.end(),role.begin(),role.end());
+  args.insert(args.end(),{"--shard-destination","volume","--shard-destination="+mapped,"--shard-destination",volume.string()});
+  auto expected=args;
+  expected.back()=expected.at(expected.size()-4)=mapped;
+  EQ(project(args),expected);
+ }
+ raises([&]{ project({"predict","--shard-destination","volume"}); },"compilation command");
+ raises([&]{ project({"compile","--shard-destination=alias"}); },"aliased");
+ raises([&]{ project({"compile","--shard-destination"}); },"missing");
+ CHECK(dma::optional_profile(dir).empty());
+ raises([&]{ static_cast<void>(dma::dataset_profile(dir)); });
+ for (unsigned role=0;role<3;++role) {
+  Strings args;
+  mmltk::container_commands::compiler_devices(args,role!=0,role==2,{"/dev/selected"},true);
+  const auto has=[&](std::string_view item){return std::ranges::contains(args,item);};
+  CHECK(has("ALL") && has("no-new-privileges") && has("/dev/selected:/dev/selected:rw"));
+  FALSE(has("--privileged") || has("SYS_ADMIN"));
+  EQ(has("SYS_PTRACE"),role==2);
+  EQ(has("c 81:* rw"),role!=0);
+  EQ(has("/proc/irq:/proc/irq:rw"),role==2);
+  for (const auto& arg:args) FALSE(arg.starts_with("b ") || arg.starts_with("c 10:*") || arg.contains("nvme-admit"));
+ }
+}
 constexpr Case cases[]{
+ {"NativeToolTests.test_compiler_device_scope",test_compiler_device_scope},
  {"NativeToolTests.test_bootstrap_atomic_publication_concurrency_and_spaces", test_bootstrap_atomic_publication_concurrency_and_spaces},
  {"NativeToolTests.test_tools_tidy_grouped_selection_and_module_resume", test_tools_tidy_grouped_selection_and_module_resume},
  {"NativeToolTests.test_tools_tidy_waits_for_bootstrap_database_publication", test_tools_tidy_waits_for_bootstrap_database_publication},

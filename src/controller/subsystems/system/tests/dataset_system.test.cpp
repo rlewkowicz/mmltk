@@ -1,3 +1,4 @@
+#include <catch2/generators/catch_generators.hpp>
 #include "src/controller/services/tests/support/diagnostics_test_fixture.h"
 #include "src/backend/data/benchmark/detail/benchmark_cache.h"
 #include "src/backend/data/benchmark/detail/benchmark_trace.h"
@@ -51,6 +52,7 @@ public:
 class DiagnosticCompiler final : public services::ArtifactCompilerOperations {
 public:
  mutable mmltk::backend::data::BenchmarkDatasetSelection selection;
+ mutable mmltk::backend::data::CompileOutputOptions layout;
  mutable std::filesystem::path physical_output;
  mutable std::filesystem::path publication_output;
  mutable bool observer_enabled = false;
@@ -58,14 +60,13 @@ public:
  std::function<void(mmltk::common::concurrency::CancellationObservation)> work;
 
 private:
- void compile_directory(const std::filesystem::path&, const std::filesystem::path&, std::uint32_t, bool, mmltk::backend::imaging::resample::ImageResizeMode,
-  mmltk::backend::imaging::resample::RgbResizeMethod, mmltk::common::concurrency::CancellationObservation, services::ArtifactProgressObserver) const override {}
- void compile_benchmark(mmltk::backend::data::BenchmarkDatasetSelection selected, const std::filesystem::path& output, const std::filesystem::path& publication, std::uint32_t, bool,
-  mmltk::backend::imaging::resample::ImageResizeMode, mmltk::backend::imaging::resample::RgbResizeMethod, mmltk::common::concurrency::CancellationObservation cancellation,
+ void compile_directory(const services::ArtifactCompileRequest&, const std::filesystem::path&, mmltk::common::concurrency::CancellationObservation, services::ArtifactProgressObserver) const override {}
+ void compile_benchmark(const services::ArtifactCompileRequest& request, const std::filesystem::path& output, mmltk::common::concurrency::CancellationObservation cancellation,
   services::ArtifactProgressObserver, services::ArtifactBenchmarkTraceObserver trace) const override {
-  selection = selected;
+  selection = request.benchmark_selection;
+  layout=request.layout;
   physical_output = output;
-  publication_output = publication;
+  publication_output = request.output;
   observer_enabled = trace.report != nullptr;
   observer_context = trace.context != nullptr;
   trace("benchmark.direct", R"({"records":1})");
@@ -660,6 +661,28 @@ TEST_CASE("dataset compile observes the settled benchmark selection and retains 
  dataset.Shutdown();
  CHECK(compiler.selection == selected);
 }
+TEST_CASE("Artifact Directory compilation publishes tensor split paths outside the shard volume", "[controller][dataset][dma_format]") {
+ namespace data=mmltk::backend::data;
+ const mmltk::testsupport::ScopedTempDir root{"tensor-artifact-compile"};
+ const data::testsupport::FixtureSpec spec{.root_dir=(root.path()/"source").string(),.num_images=2,.background_images=1};
+ data::testsupport::create_synthetic_dataset(spec);
+ const auto volume=root.path()/"volume";
+ std::filesystem::create_directory(volume);
+ services::ArtifactCompileRequest request{.source=data::testsupport::dataset_dir(spec),.output=root.path()/"compiled",
+  .preset="rf-detr-nano",.resolution=384,.layout={.format=data::CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}}};
+ ArtifactDatasetRuntime runtime;
+ const auto result=runtime.Compile(request,{},{});
+ INFO(result.inspection.detail);
+ REQUIRE(result.inspection.compatible);
+ REQUIRE(result.inspection.splits.size()==1);
+ const auto path=request.output/"train.bin";
+ REQUIRE(result.inspection.splits.front().path==path.string());
+ REQUIRE(data::CompiledDataset::open(path).eligible_count()==2);
+ request.overwrite=true;
+ request.layout.destinations={request.output.string()};
+ REQUIRE_FALSE(runtime.Compile(request,{},{}).inspection.available());
+ REQUIRE(data::CompiledDataset::open(path).eligible_count()==2);
+}
 TEST_CASE("configured artifact compiler receives every benchmark selection without changing staging paths", "[controller][systems][dataset][benchmark]") {
  namespace data = mmltk::backend::data;
  const mmltk::testsupport::ScopedTempDir root{"benchmark-compiler-selection"};
@@ -667,11 +690,15 @@ TEST_CASE("configured artifact compiler receives every benchmark selection witho
  DiagnosticCompiler compiler;
  ArtifactDatasetRuntime runtime{services::ArtifactStore{root.path() / "cache", weights, compiler}};
  services::ArtifactCompileRequest request{.kind = services::ArtifactCompileKind::Benchmark, .source = {}, .output = root.path() / "output", .preset = "rf-detr-nano", .resolution = 384U};
+ const auto volume=root.path()/"volume";
+ std::filesystem::create_directory(volume);
+ if (GENERATE(false,true)) request.layout={.format=data::CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
  for (const auto dataset : {data::BenchmarkDatasetVariant::CocoCustom, data::BenchmarkDatasetVariant::Coconut}) {
   for (const auto validation : {data::CoconutValidation::Coconut, data::CoconutValidation::Stock, data::CoconutValidation::CoconutStock}) {
    request.benchmark_selection = {dataset, validation};
    static_cast<void>(runtime.Compile(request, {}, {}));
    CHECK(compiler.selection == request.benchmark_selection);
+   CHECK(compiler.layout==request.layout);
    CHECK(compiler.publication_output == request.output);
    CHECK(compiler.physical_output != request.output);
    CHECK_FALSE(std::filesystem::exists(compiler.physical_output));

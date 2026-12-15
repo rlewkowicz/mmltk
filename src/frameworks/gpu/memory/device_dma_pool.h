@@ -4,6 +4,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stop_token>
 #include <cuda.h>
 #include <cuda_runtime_api.h>
@@ -17,6 +18,7 @@ struct DmaSourceKey final {
  std::array<std::uint8_t, 16> object{};
  std::uint64_t generation{}, sample{}, extent{};
  std::uint32_t split{}, useful_bytes{};
+ std::array<std::uint8_t,32> manifest{}, digest{};
  bool operator==(const DmaSourceKey&) const = default;
 };
 enum class DmaProducer : std::uint8_t { File, RawRegion, Capture, Desktop, Cuda };
@@ -94,6 +96,9 @@ public:
   Lease& operator=(Lease&&) noexcept;
   [[nodiscard]] explicit operator bool() const noexcept { return static_cast<bool>(state_); }
   [[nodiscard]] const DmaGrant& grant() const noexcept { return grant_; }
+  // Keep a producer's host registration through physical reader retirement.
+  // Destruction must not call CUDA. Releases on an issuer or at pool shutdown.
+  void RetainRegistration(std::shared_ptr<const void>);
   [[nodiscard]] bool ready() const noexcept;
   [[nodiscard]] bool WaitReady(std::stop_token stop = {}) const;
   // Use explicit physical completion with Complete or PublishAndRead.
@@ -118,8 +123,10 @@ public:
   std::shared_ptr<State> Settle(const DmaCompletion* completion, DmaGrant* published = nullptr) noexcept;
   void Reset() noexcept;
   std::shared_ptr<State> state_;
+  std::shared_ptr<const void> registration_;
   DmaGrant grant_{};
   Kind kind_{};
+  bool deferred_{};
   std::uint8_t event_ = kDeferredCapacity;
   bool submitted_{};
  };
@@ -135,6 +142,9 @@ public:
  // keep their grants. Only new lower-priority submissions respect this budget.
  [[nodiscard]] CaptureReservation ReserveCapture(std::uint32_t windows);
  [[nodiscard]] Lease Reserve(const DmaRequest&, bool preload = false);
+ enum class Admission : std::uint8_t { Pressure, Cached, Write };
+ // One logical extent. The output must be empty and match the request count.
+ [[nodiscard]] Admission AcquireGroup(std::span<const DmaRequest>,std::span<Lease>);
  [[nodiscard]] Lease Acquire(DmaTicket) const noexcept;
  [[nodiscard]] std::uint64_t BeginProducer();
  [[nodiscard]] bool WithdrawProducer(std::uint64_t epoch) noexcept;
@@ -144,6 +154,9 @@ public:
  [[nodiscard]] std::unique_ptr<DeviceDmaPool> ImportContext(const DeviceContext&) const;
  // Each registration is retained by the physical reader. Its submissions
  // still require an exact generation lease and checked grant-relative bounds.
+ [[nodiscard]] int revocation_fd() const noexcept;
+ [[nodiscard]] std::uint32_t progress() const noexcept;
+ [[nodiscard]] bool WaitProgress(std::uint32_t observed, std::stop_token stop = {}) const;
  [[nodiscard]] int registration_fd() const;
  [[nodiscard]] const DeviceContext& context() const;
  void Quarantine(cudaError_t failure = cudaErrorUnknown) noexcept;
@@ -153,6 +166,8 @@ private:
  friend class DeviceDmaChild;
  DeviceDmaPool(int ordinal, DmaCapability facts, const DmaBacking* backing = nullptr, common::io::ScopedFd dma = {},
   common::io::ScopedFd control = {}, const DeviceContext* context = nullptr, std::shared_ptr<State> parent = {});
+ [[nodiscard]] Lease ReserveLocked(const DmaRequest&,bool);
+ [[nodiscard]] Lease CachedLocked(const DmaRequest&) const noexcept;
  [[nodiscard]] bool Settle() noexcept;
  [[nodiscard]] int ControlDescriptor() const noexcept;
  std::shared_ptr<State> state_;

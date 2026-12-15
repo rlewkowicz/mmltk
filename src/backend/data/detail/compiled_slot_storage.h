@@ -6,11 +6,24 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <filesystem>
+#include "src/backend/data/detail/compile_pixel_workspace.h"
+#include "src/common/io/file_digest.h"
 #include <mutex>
 #include <span>
 #include <vector>
 namespace mmltk::backend::data::detail {
 class StagedArtifact;
+// A tensor planning pass keeps only encoded-source identities. The existing
+// slot journal stores labels and ordinals, leaving pixel runs unallocated.
+struct TensorPixelSource final {
+ std::filesystem::path path;
+ common::io::Sha256Digest digest{};
+ std::size_t encoded_bytes{};
+ ImageHeader header;
+ CompilePixelPolicy policy;
+};
+using TensorPixelSources = std::vector<TensorPixelSource>;
 // The staged inode is borrowed. Slots are logical facts until a bounded file
 // operation prepares them; only immutable mapping handles escape to CPU writers.
 class CompiledSlotStorage final {
@@ -54,7 +67,9 @@ public:
   PixelLease custody_;
   std::unique_lock<std::mutex> lock_;
  };
- CompiledSlotStorage(StagedArtifact&, const FileLayout&);
+ CompiledSlotStorage(StagedArtifact&, const FileLayout&, TensorPixelSources* = nullptr);
+ [[nodiscard]] bool planning() const noexcept { return sources_ != nullptr; }
+ void record_source(std::uint32_t, std::filesystem::path, std::span<const std::uint8_t>, const CompilePixelWorkspacePlan&);
  ~CompiledSlotStorage();
  CompiledSlotStorage(const CompiledSlotStorage&) = delete;
  CompiledSlotStorage& operator=(const CompiledSlotStorage&) = delete;
@@ -77,6 +92,7 @@ private:
  [[nodiscard]] PixelLease operation(std::uint32_t);
  void assign_record_locked(std::uint32_t, ImageEntry&);
  StagedArtifact& artifact_;
+ TensorPixelSources* sources_;
  mutable std::mutex mutex_;
  std::condition_variable changed_;
  FileLayout layout_;

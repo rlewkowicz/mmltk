@@ -15,6 +15,9 @@
 #include <utility>
 #include <vector>
 #include "cli_output.h"
+#include "cli_signal_scope.h"
+#include "src/backend/data/compiled/compiled_migration.h"
+#include "src/backend/data/compiled/compiled_object_manifest.h"
 #include "cli_options.h"
 #include "spdmon/spdmon.hpp"
 #include "src/backend/data/compiled/compiled_file_utils.h"
@@ -73,7 +76,9 @@ void run_compile(const data::CompilerConfig& config) {
  std::size_t total = 0U;
  spdmon::ProgressBar bar("compile", 0U, "img");
  bar.set_postfix("scanning");
- const data::DatasetCompilePlan plan = data::DatasetCompiler::prepare(config, {config.split});
+ mmltk::entrypoints::cli::CliSignalScope signals;
+ const auto stop=mmltk::common::concurrency::CancellationObservation::Borrow(signals);
+ const data::DatasetCompilePlan plan = data::DatasetCompiler::prepare(config, {config.split},stop);
  struct ProgressState final {
   std::size_t* last_done;
   std::size_t* total;
@@ -91,7 +96,7 @@ void run_compile(const data::CompilerConfig& config) {
   }
   progress_state.bar->set_postfix(data::format_dataset_compile_tracks(progress.tracks));
  }}};
- data::DatasetCompiler::compile(plan, 0U, &telemetry);
+ data::DatasetCompiler::compile(plan, 0U, &telemetry,stop);
  bar.close();
  const auto finished = std::chrono::steady_clock::now();
  const double seconds = std::chrono::duration<double>(finished - started).count();
@@ -102,7 +107,13 @@ void run_compile(const data::CompilerConfig& config) {
  }
 }
 void run_info(const std::string& compiled_path) {
- const data::FileHeader header = data::read_compiled_header(compiled_path);
+ std::shared_ptr<const data::tensor::Object> tensor;
+ const auto header=data::read_compiled_header(compiled_path,&tensor);
+ if (tensor) {
+  const auto& metadata=tensor->manifest().control;
+  std::printf("Tensor v%u · %s · generation %llu · %u shards · %llu bytes\n",metadata.version,data::tensor::uuid_text(metadata.object).c_str(),
+   static_cast<unsigned long long>(metadata.generation),metadata.shards,static_cast<unsigned long long>(metadata.object_bytes));
+ }
  std::printf("File: %s\n", compiled_path.c_str());
  std::printf("Images: %u\n", header.num_images);
  std::printf("Size: %ux%u\n", header.image_width, header.image_height);
@@ -171,6 +182,42 @@ int handle_info(const std::span<const std::string_view> arguments, const logging
  run_info(parse_info_request(arguments).compiled_path);
  return 0;
 }
+int handle_migrate(const std::span<const std::string_view> arguments, const logging::CliOverrides&, const bool help_requested, gpu::DeviceDmaSession*) {
+ if (help_requested) {
+  std::puts(reflection::help("mmltk migrate [options]", "Verify and copy format-12 splits into one tensor object", kMigrationOptions).c_str());
+  return 0;
+ }
+ auto parsed=reflection::parse<MigrationRequest>(arguments,kMigrationOptions);
+ if (!parsed) throw parsed.error();
+ const auto& request=parsed->request;
+ mmltk::entrypoints::cli::CliSignalScope signals;
+ const auto stop=mmltk::common::concurrency::CancellationObservation::Borrow(signals);
+ std::vector<data::CompiledSplitSource> inputs;
+ for (const auto& path:data::tensor::compiled_split_paths(request.source_dir,stop)) inputs.push_back({path.stem().string(),path});
+ spdmon::ProgressBar bar("migrate",0U,"steps");
+ std::uint64_t last{};
+ for (const auto& item:data::inspect_tensor_generations(request.output_dir))
+  if (item.state==data::GenerationState::Pending || item.state==data::GenerationState::Damaged)
+   std::fprintf(stderr,"Retained %s tensor generation %llu at %s (%zu named members)\n",
+    item.state==data::GenerationState::Damaged?"damaged":"incomplete",static_cast<unsigned long long>(item.generation),item.path.c_str(),item.members.size());
+ std::uint64_t copied{},verified{};
+ const auto update=[&](std::uint64_t total) {
+  const auto completed=copied+verified;
+  if (!completed) { bar.set_total(total*2); return; }
+  if (completed!=2*total && completed>1 && completed-last<64 && completed!=total && verified!=1) return;
+  bar.add(completed-last);
+  last=completed;
+  bar.set_postfix("copied "+std::to_string(copied)+"/"+std::to_string(total)+" verified "+std::to_string(verified)+"/"+std::to_string(total));
+ };
+ const auto publication=data::migrate_compiled_dataset(inputs,request.output_dir,request.layout,stop,{
+  .copied=[&](auto done,auto total){copied=done; update(total);},
+  .verified=[&](auto done,auto total){verified=done; update(total);}
+ });
+ bar.close();
+ std::printf("Published %llu images in %llu slots (%llu bytes)\n",static_cast<unsigned long long>(publication.images),
+  static_cast<unsigned long long>(publication.slots),static_cast<unsigned long long>(publication.bytes));
+ return 0;
+}
 int handle_dataset_export(const std::span<const std::string_view> arguments, const logging::CliOverrides&, const bool help_requested, gpu::DeviceDmaSession*) {
  if (help_requested) {
   std::puts(reflection::help("mmltk export-dataset [options]", "Export a class from a compiled dataset", kDatasetExportOptions).c_str());
@@ -210,6 +257,7 @@ int handle_rfdetr(const std::span<const std::string_view> arguments, const loggi
 #endif
 inline constexpr std::array kRootCommands{
  RootCommand{"compile", "Compile a raw dataset split", &handle_compile},
+ RootCommand{"migrate", "Verify and copy format-12 splits to tensor storage", &handle_migrate, false},
  RootCommand{"bench", "Benchmark a compiled dataset", &handle_bench},
  RootCommand{"info", "Inspect compiled metadata", &handle_info, false},
  RootCommand{"export-dataset", "Export a class and annotation types from a compiled dataset", &handle_dataset_export},

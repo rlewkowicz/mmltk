@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/data/compiler/compile_output_options.h"
 #include "src/backend/models/rfdetr/contract/deployment.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include "prediction_output.h"
@@ -139,6 +140,7 @@ struct TrainViewState : TrainExecutionPaneState {
  bool compile_perceptual_downscale = false;
  bool compile_benchmark_dataset_override = false;
  mmltk::backend::data::BenchmarkDatasetSelection benchmark_selection{};
+ mmltk::backend::data::CompileOutputOptions compile_output{};
  bool visualize_augmentation_in_explore = false;
 };
 struct ValidateViewState {

@@ -68,6 +68,7 @@ public:
  void invalidate_pixels(std::uint64_t count);
  [[nodiscard]] ArtifactProgressTotals& transfers() noexcept { return transfers_; }
  void pixel_completed();
+ void tensor_verified(std::uint64_t completed,std::uint64_t total);
  void acquisition_complete();
  void source_activity(const BenchmarkDatasetSource source, std::string activity, bool foreground = true, bool preserve = false);
  [[nodiscard]] bool transfer_observer_enabled() const noexcept;

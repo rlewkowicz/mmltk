@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/data/compiler/compile_output_options.h"
 #include "src/backend/data/compile_trace_selection.h"
 #include "src/backend/data/benchmark/benchmark_dataset_options.h"
 #include <array>
@@ -48,6 +49,7 @@ struct ArtifactCompileRequest final {
  bool perceptual_downscale = false;
  mmltk::backend::imaging::resample::ImageResizeMode resize_mode = mmltk::backend::imaging::resample::ImageResizeMode::Stretch;
  mmltk::backend::imaging::resample::RgbResizeMethod resize_method = mmltk::backend::imaging::resample::RgbResizeMethod::Native;
+ mmltk::backend::data::CompileOutputOptions layout{};
  [[nodiscard]] bool valid() const noexcept;
 };
 struct ArtifactCompileMaterializationError final {
@@ -82,11 +84,9 @@ public:
 
 private:
  friend class ArtifactStore;
- virtual void compile_directory(const std::filesystem::path& source, const std::filesystem::path& output, std::uint32_t resolution, bool perceptual_downscale,
-  mmltk::backend::imaging::resample::ImageResizeMode resize_mode, mmltk::backend::imaging::resample::RgbResizeMethod resize_method, mmltk::common::concurrency::CancellationObservation,
-  ArtifactProgressObserver) const = 0;
- virtual void compile_benchmark(mmltk::backend::data::BenchmarkDatasetSelection selection, const std::filesystem::path& output, const std::filesystem::path& publication, std::uint32_t resolution,
-  bool perceptual_downscale, mmltk::backend::imaging::resample::ImageResizeMode resize_mode, mmltk::backend::imaging::resample::RgbResizeMethod resize_method,
+ virtual void compile_directory(const ArtifactCompileRequest&, const std::filesystem::path& output,
+  mmltk::common::concurrency::CancellationObservation, ArtifactProgressObserver) const = 0;
+ virtual void compile_benchmark(const ArtifactCompileRequest&, const std::filesystem::path& output,
   mmltk::common::concurrency::CancellationObservation, ArtifactProgressObserver, ArtifactBenchmarkTraceObserver) const = 0;
 };
 struct ArtifactCompileResult final {

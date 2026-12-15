@@ -91,6 +91,7 @@
 #include "src/common/io/file_digest.h"
 #include "src/backend/data/compiled/compiled_dataset.h"
 #include "src/backend/data/compiler/dataset_compiler.h"
+#include "src/backend/data/compiled/compiled_migration.h"
 #include "src/backend/data/tests/test_fixture.h"
 #include "src/backend/data/tests/benchmark_http_fixture.h"
 #include "src/backend/data/loading/dataset_loader.h"
@@ -1282,6 +1283,18 @@ void test_benchmark_cached_image_writer_and_loader() {
  REQUIRE(labels[0].bbox_y1 == 96.0F);
  REQUIRE(labels[0].bbox_x2 == 384.0F);
  REQUIRE(labels[0].bbox_y2 == 288.0F);
+ const auto shards=root.path()/"shards";
+ fs::create_directory(shards);
+ const std::array migration{CompiledSplitSource{"val",output}};
+ const auto tensor_root=root.path()/"tensor";
+ const auto publication=migrate_compiled_dataset(migration,tensor_root,{.format=CompileFormat::Tensor13,.shards=1,.destinations={shards.string()}});
+ REQUIRE(publication.images==2);
+ const auto converted=CompiledDataset::open(tensor_root/"val.bin");
+ for (const auto slot:source.eligible_slots()) {
+  REQUIRE(std::ranges::equal(converted.label_payload(slot),source.label_payload(slot)));
+  REQUIRE(std::uint64_t(converted.image_entry(slot).source_image_id)==std::uint64_t(index[slot].source_image_id));
+  REQUIRE(converted.image_entry(slot).source==index[slot].source);
+ }
  DatasetLoader::Config loader_config;
  loader_config.loading.h2d_dataloader = true;
  loader_config.compiled_path = output.string();
@@ -5720,6 +5733,22 @@ TEST_CASE("mapped artifacts retain fixed backing after descriptor and producer r
  CHECK(lifetime.expired());
  CHECK_FALSE(fs::exists(path));
  CHECK(storage.outstanding() == 0);
+}
+TEST_CASE("mapped artifact retirement preserves a substituted name","[benchmark][storage][resources]") {
+ mmltk::testsupport::ScopedTempDir root("mapped-substitute");
+ detail::StorageReservationPool storage(root.path(),{});
+ auto owner=std::make_shared<BenchmarkMappedArtifact>(storage,root.path()/"payload",4096,"mapped custody");
+ const auto path=owner->path();
+ auto* payload=static_cast<char*>(owner->map_writable());
+ payload[0]='A';
+ check_no_open_descriptor(path);
+ REQUIRE(fs::remove(path));
+ write_text(path,"replacement");
+ CHECK(payload[0]=='A');
+ REQUIRE_THROWS(owner->seal_prefix({}));
+ owner.reset();
+ CHECK(fs::file_size(path)==11);
+ CHECK(storage.outstanding()==0);
 }
 TEST_CASE("mapped payload construction unwinds storage and empty extents need no file", "[benchmark][storage][resources]") {
  mmltk::testsupport::ScopedTempDir root("mapped-artifact-failures");

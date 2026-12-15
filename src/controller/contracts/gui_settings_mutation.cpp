@@ -181,7 +181,8 @@ template <class Request>
 }
 [[nodiscard]] bool valid_train(const TrainViewState& train) noexcept {
  const auto& request = train.request;
- if (!valid_execution_products(request)) return false;
+ if (!valid_execution_products(request) || mmltk::frameworks::reflection::validate_reflected_fields(train.compile_output) ||
+     !mmltk::frameworks::reflection::enum_contains(train.compile_output.format) || !mmltk::frameworks::reflection::enum_contains(train.compile_output.backend)) return false;
  const bool valid_distributed = request.distributed_worker ? request.distributed_rank >= 0 && request.distributed_world_size > 1 && !request.distributed_store_path.empty()
                                                            : request.distributed_rank == 0 && request.distributed_world_size == 1 && request.distributed_store_path.empty();
  return !request.device_ids.empty() && request.resolution > 0 && !mmltk::frameworks::reflection::validate_reflected_fields(request) &&

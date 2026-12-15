@@ -8,6 +8,8 @@
 #include "src/backend/data/detail/compiled_label_workspace.h"
 #include "src/backend/data/detail/compile_pixel_workspace.h"
 #include <atomic>
+#include "src/backend/data/detail/compiled_slot_storage.h"
+#include "src/backend/data/compiled/compiled_migration.h"
 #include <array>
 #include <cstdint>
 #include <cstddef>
@@ -52,7 +54,10 @@ struct PreparedBenchmarkSplit {
 struct BenchmarkSealedSplit final {
  detail::StagedArtifact artifact;
  CompiledDatasetInfo info;
+ detail::TensorPixelSources pixels;
+ detail::StorageReservationPool* ledger=nullptr;
 };
+[[nodiscard]] TensorPublication publish_benchmark_splits(std::array<BenchmarkSealedSplit,2>&, const CompileOutputOptions&, common::concurrency::CancellationObservation, std::vector<tensor::Destination>,detail::TensorWorkers&,const MigrationProgress&);
 struct BenchmarkWriteProgressEvent final {
  void* context = nullptr;
  void (*image_completed)(void*) = nullptr;
@@ -83,6 +88,7 @@ struct BenchmarkWriteRequest {
  // Effect-only physical preparation observation, outside source/facts locks.
  BenchmarkImageReadObserver extent_preparing{};
  BenchmarkTraceSink trace{};
+ std::filesystem::path tensor_scratch;
 };
 // Physical slots are stable across sparse growth. Calls on different
 // slots may overlap; execution lends an exclusive pixel context and arena.

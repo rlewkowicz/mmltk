@@ -26,9 +26,7 @@ public:
 
 private:
  [[nodiscard]] void* map(int protection, int flags);
- // Reverse destruction order unmaps before removing the file or its promise.
  detail::StagedArtifact staged_;
- mmltk::common::io::MappedByteRegion region_;
  std::size_t bytes_;
  bool mapped_ = false, writable_ = false, sealed_ = false, published_ = false;
  dev_t device_ = 0;

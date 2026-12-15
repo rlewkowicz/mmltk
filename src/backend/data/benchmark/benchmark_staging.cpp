@@ -21,15 +21,10 @@ void BenchmarkMappedArtifact::write(const void* source, std::size_t bytes, std::
 }
 void* BenchmarkMappedArtifact::map(int protection, int flags) {
  if (mapped_) throw std::logic_error("benchmark mapped artifact is already mapped");
- if (bytes_) {
-  void* address = ::mmap(nullptr, bytes_, protection, flags, staged_.file().get(), 0);
-  if (address == MAP_FAILED) throw common_io::errno_error("cannot map benchmark staged artifact", staged_.path().string());
-  region_.adopt(address, bytes_);
-  staged_.close();
- }
+ if (bytes_) (void)staged_.map(bytes_,protection,flags);
  writable_ = (protection & PROT_WRITE) != 0;
  mapped_ = true;
- return region_.address();
+ return staged_.mapping().address();
 }
 const void* BenchmarkMappedArtifact::map_readonly() { return map(PROT_READ, MAP_PRIVATE); }
 void* BenchmarkMappedArtifact::map_writable() { return map(PROT_READ | PROT_WRITE, MAP_SHARED); }
@@ -42,8 +37,8 @@ bool BenchmarkMappedArtifact::can_publish(const std::filesystem::path& destinati
 }
 void BenchmarkMappedArtifact::seal_prefix(std::span<const std::byte> prefix) {
  if (!mapped_ || !writable_ || published_ || prefix.size() > bytes_) throw std::logic_error("benchmark mapped artifact cannot seal this header");
- if (!prefix.empty()) std::memcpy(region_.address(), prefix.data(), prefix.size());
- if (::msync(region_.address(), bytes_, MS_SYNC) != 0) throw common_io::errno_error("cannot sync benchmark mapped artifact", staged_.path().string());
+ if (!prefix.empty()) std::memcpy(staged_.mapping().address(), prefix.data(), prefix.size());
+ if (::msync(staged_.mapping().address(), bytes_, MS_SYNC) != 0) throw common_io::errno_error("cannot sync benchmark mapped artifact", staged_.path().string());
  // Reopening checks physical identity; a replaced path cannot acquire the
  // admission or publication custody of the mapping's original inode.
  auto file = common_io::FileHandle::open_readonly(staged_.path().string());

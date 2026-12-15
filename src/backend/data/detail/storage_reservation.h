@@ -58,6 +58,7 @@ public:
  static void require_capacity(const std::filesystem::path&, std::uint64_t required, std::string_view description, Observer = {});
  [[nodiscard]] Reservation reserve(std::uint64_t promised, std::string_view description, std::uint64_t allocated = 0);
  [[nodiscard]] std::uint64_t outstanding() const;
+ [[nodiscard]] std::uint64_t remaining() const;
  [[nodiscard]] static std::uint64_t allocated_bytes(int descriptor);
 
 private:

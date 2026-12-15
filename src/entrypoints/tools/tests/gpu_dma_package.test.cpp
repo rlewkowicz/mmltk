@@ -54,6 +54,12 @@ TEST_CASE("DMA package source, donor and setup inventory remain coherent", "[dma
  CHECK(inventory.empty());
  const auto layout = read(directory / "storage-layout.json");
  CHECK(layout.at("compile_contract").at("raw_target_admitted") == false);
+ CHECK(lock.at("sources").at("linux-dmabuf").at("empty_patch") == fs::is_empty(directory/"patches/linux-file-dmabuf.patch"));
+ const auto& producer=lock.at("producers").at("nvme_vram");
+ REQUIRE(producer.at("abi")==3);
+ CHECK(digest(directory/"nvme/nvme_vram.c")==lock.at("input_sha256").at("platform/gpu-dma/nvme/nvme_vram.c"));
+ CHECK(digest(directory/"nvme/nvme_vram_records.h")==lock.at("input_sha256").at("platform/gpu-dma/nvme/nvme_vram_records.h"));
+ CHECK(digest(directory/producer.at("uapi").get<std::string>())==lock.at("input_sha256").at("platform/gpu-dma/nvme/nvme_vram_uapi.h"));
  const auto payload = read("/usr/share/mmltk/nvidia-payload.json");
  CHECK(payload.at("manifest") == read(checkout() / "docker/nvidia-payload.json"));
  CHECK(payload.at("selection_sha256") == lock.at("input_sha256").at("docker/nvidia-payload.json"));
@@ -107,6 +113,25 @@ with tempfile.TemporaryDirectory() as tmp:
     refuses(lambda: baseline(manifest, "two", False))
     refuses(lambda: baseline(manifest, "one", True))
     baseline(manifest, "one", False)
+    note = BASE / "nvme_vram/notes/.note.gnu.build-id"
+    producer = {"abi": 3, "note": hashlib.sha256(b"expected").hexdigest()}
+    def loaded():
+        return verified_producer("nvme_vram", producer, BASE)
+    assert loaded() is None
+    note.parent.mkdir(parents=True)
+    note.write_bytes(b"expected")
+    version = note.parent.parent / "version"
+    taint = note.parent.parent / "taint"
+    version.write_text("3")
+    taint.write_text("O")
+    assert loaded() == producer
+    for path, substituted in ((note,b"other"), (version,b"2"), (taint,b"OE")):
+        original_bytes = path.read_bytes()
+        path.write_bytes(substituted)
+        assert loaded() is None
+        baseline(manifest, "one", False)
+        path.write_bytes(original_bytes)
+    shutil.rmtree(note.parent.parent)
     PREFIX = BASE / "package"
     PREFIX.mkdir()
     lock = json.loads((Path(sys.argv[1]).parent / "sources.lock.json").read_text())
@@ -299,6 +324,18 @@ TEST_CASE("the live DMA trial, recovery and receipts match the exact installed b
  REQUIRE(live.at("kernel") == std::string(system.release));
  REQUIRE(live.at("driver") == manifest.at("driver").at("version"));
  REQUIRE(live.at("modules") == manifest.at("modules"));
+ REQUIRE(live.at("modules").size()==4);
+ REQUIRE_FALSE(live.at("modules").contains("nvme_vram"));
+ REQUIRE(live.at("file_uapi")==digest(installed/"io_uring.h"));
+ REQUIRE(live.at("file_uapi")==digest(checkout()/"platform/gpu-dma/uapi/linux/io_uring.h"));
+ const auto& producers=manifest.at("producers");
+ REQUIRE(producers.at("nvme_vram").at("uapi")==digest(installed/"nvme/nvme_vram_uapi.h"));
+ for (const auto& [name,module]:live.at("producers").items()) {
+  REQUIRE(module==producers.at(name));
+  const auto path=fs::path("/sys/module")/name;
+  REQUIRE(scalar(path/"version")==std::to_string(module.at("abi").get<unsigned>()));
+  REQUIRE(digest(path/"notes/.note.gnu.build-id")==module.at("note"));
+ }
  REQUIRE(live.at("devices").size() == 2);
  REQUIRE(live.at("uapi") == digest(installed / "uapi/nv_drm_common_ioctl.h"));
  REQUIRE(live.at("donor") == digest(checkout() / "docker/nvidia-payload.json"));

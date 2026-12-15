@@ -65,5 +65,7 @@ MMLTK_REFLECT_FIELDS(DmaAdmission)
 // The producer re-reads its live endpoints at admission and on invalidation.
 // A lost admission never returns a pre-start legacy decision.
 [[nodiscard]] DmaAdmission evaluate_dma(DmaCapability live, const std::optional<DmaEvidence>& verified, bool strict, bool active);
+// Authenticate the live producer separately from the four exporter modules.
+[[nodiscard]] std::string disk_dma_producer(DmaRoute route);
 [[nodiscard]] DmaCapability inspect_dma_exporter(int device);
 }  // namespace mmltk::frameworks::gpu
