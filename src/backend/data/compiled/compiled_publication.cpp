@@ -134,10 +134,8 @@ struct Exchange {
 };
 std::shared_ptr<const Object> pin_tree(const fs::path& path) {
  if (!fs::exists(path/coordinator_name)) return {};
- const auto splits=compiled_split_paths(path);
- auto first=Object::open(splits.at(0));
- for (const auto& split:splits) (void)first->view(split);
- return first;
+ const auto live = LiveManifest::open(path);
+ return Object::index(live, live->path(live->manifest().splits.front().split));
 }
 fs::path normalized_output(const fs::path& input) {
  if (input.empty()) throw std::invalid_argument("empty publication destination");
@@ -465,35 +463,40 @@ struct RecoveryTree {
   const auto read=[&](const fs::path& path,bool intent) {
    GenerationInspection item{path,GenerationState::Damaged};
    try {
-    std::string bytes;
-    const auto snapshot=read_recovery_file(path,bytes,COMPILED_METADATA_CAPACITY);
-    auto manifest=Manifest::decode_bytes({reinterpret_cast<const std::uint8_t*>(bytes.data()),bytes.size()},{},intent);
-    item.generation=manifest.control.generation;
-    item.members=manifest.paths;
-    if (!intent && path.filename()!=coordinator_name) {
-     for (unsigned i=0;i<manifest.members.size();++i) {
-      const auto member=BlockTarget::open(manifest.paths[i],manifest.control.backend,manifest.control.object,manifest.control.generation,manifest.members[i]);
-      (void)ShardIndex::read(member,manifest.control,manifest.catalog,{});
+    const bool live = path.filename() == coordinator_name;
+    std::shared_ptr<const LiveManifest> coordinator;
+    FileSnapshot snapshot;
+    Manifest archived;
+    if (live) {
+     coordinator = LiveManifest::open(root);
+     snapshot = coordinator->snapshot();
+    } else {
+     std::string bytes;
+     snapshot = read_recovery_file(path, bytes, COMPILED_METADATA_CAPACITY);
+     archived = Manifest::decode_bytes({reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()}, {}, intent);
+    }
+    const auto& manifest = live ? coordinator->manifest() : archived;
+    item.generation = manifest.control.generation;
+    item.members = manifest.paths;
+    if (live) {
+     (void)Object::index(coordinator, coordinator->path(manifest.splits.front().split));
+    } else if (!intent) {
+     for (unsigned i = 0; i < manifest.members.size(); ++i) {
+      const auto member = BlockTarget::open(manifest.paths[i], manifest.control.backend, manifest.control.object, manifest.control.generation, manifest.members[i]);
+      (void)ShardIndex::read(member, manifest.control, manifest.catalog, {});
      }
     }
-    const auto token=attempt_token(manifest);
-    if (intent && path.filename()!=record_name(pending_prefix,token) && path.filename()!=record_name(receipt_prefix,token))
+    const auto token = attempt_token(manifest);
+    if (intent && path.filename() != record_name(pending_prefix, token) && path.filename() != record_name(receipt_prefix, token))
      throw std::runtime_error("misnamed generation intent");
-    if (path.filename()==coordinator_name) {
-     for (const auto& split:manifest.splits) {
-      const auto alias=root/(split_name(split.split)+".bin");
-      if (!fs::is_symlink(alias) || fs::read_symlink(alias)!=coordinator_name) throw std::runtime_error("unrelated recovery split");
-     }
-     const auto pinned=Object::open(root/(split_name(manifest.splits.front().split)+".bin"));
-     if (!pinned || pinned->snapshot()!=snapshot || pinned->manifest().control.checksum!=manifest.control.checksum)
-      throw std::runtime_error("replaced live coordinator");
-    }
     snapshot.RequireUnchanged(path);
     Manifest facts;
-    facts.control=manifest.control;
-    facts.paths=std::move(manifest.paths);
-    facts.members=std::move(manifest.members);
+    facts.control = manifest.control;
+    facts.paths = std::move(item.members);
+    facts.members = manifest.members;
     (intent?intents:finals).emplace(path,RecoveryEntry{generation_id(root,snapshot,facts),token,std::move(facts)});
+   } catch (const Manifest::BindingError& error) {
+    reports.push_back({path, GenerationState::Damaged, error.paths, error.generation});
    } catch (const std::exception&) { reports.push_back(std::move(item)); }
   };
   const auto locator=root/coordinator_name;

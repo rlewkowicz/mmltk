@@ -1,5 +1,6 @@
 #include "src/backend/data/tests/test_fixture.h"
 #include "src/backend/data/compiled/compiled_migration.h"
+#include "src/backend/data/compiled/compiled_object_manifest.h"
 #include "src/backend/data/benchmark/detail/benchmark_trace.h"
 #include "src/controller/services/tests/support/diagnostics_client_test_access.h"
 #include <fcntl.h>
@@ -1285,6 +1286,43 @@ TEST_CASE("Scoped selection preserves a checked tensor split name", "[gui][servi
  REQUIRE_THROWS(scope.Select(page,"val.bin",false,replace));
  fs::create_symlink(inputs.front().path,output/"escape.bin");
  REQUIRE_THROWS(scope.Select(page,"escape.bin",false,replace));
+ const auto metadata = data::tensor::LiveManifest::open(output);
+ fs::rename(metadata->manifest().paths.front(), volume / "offline");
+ CHECK(scope.Select(page, "./train.bin", false, replace) == output / "train.bin");
+ CHECK_THROWS(scope.Select(page, "missing.bin", false, replace));
+ fs::rename(output / data::tensor::coordinator_name, root.path() / "outside");
+ fs::create_symlink(root.path() / "outside", output / data::tensor::coordinator_name);
+ CHECK_THROWS(scope.Select(page, "train.bin", false, replace));
+}
+TEST_CASE("Artifact inspection accepts interleaved roots and retains each requested split spelling", "[controller][dma_format]") {
+ namespace fs = std::filesystem;
+ namespace data = mmltk::backend::data;
+ mmltk::testsupport::ScopedTempDir root{"artifact-splits"};
+ data::testsupport::FixtureSpec spec{.root_dir = (root.path() / "source").string()};
+ data::testsupport::create_compiled_fixture(spec, false);
+ const auto first = root.path() / "first", second = root.path() / "second", volume = root.path() / "volume";
+ fs::create_directory(volume);
+ const fs::path train = data::testsupport::compiled_bin_path(spec), validation = root.path() / "copy.bin";
+ fs::copy_file(train, validation);
+ const std::array inputs{data::CompiledSplitSource{"train", train}, data::CompiledSplitSource{"val", validation}};
+ const data::CompileOutputOptions layout{.format = data::CompileFormat::Tensor13, .shards = 1, .destinations = {volume.string()}};
+ for (const auto& path : {first, second}) (void)data::migrate_compiled_dataset(inputs, path, layout);
+ ArtifactStore store(root.path() / "cache");
+ auto cancel = ArtifactCancellationSource::Mint();
+ std::array paths{first / "train.bin", second / "train.bin", first / "val.bin"};
+ const auto inspect = [&] { return store.inspect(paths, "rf-detr-nano", 0, cancel.second); };
+ const auto result = inspect();
+ REQUIRE(result.compatible);
+ REQUIRE(result.splits.size() == paths.size());
+ for (std::size_t i = 0; i < paths.size(); ++i) CHECK(result.splits[i].path == paths[i].string());
+ paths[1] = first / "alias.bin";
+ fs::create_hard_link(train, paths[1]);
+ CHECK(inspect().compatible);
+ fs::remove(paths[1]);
+ CHECK_FALSE(inspect().compatible);
+ paths[1] = train;
+ REQUIRE(cancel.first.RequestCancel());
+ CHECK_FALSE(inspect().compatible);
 }
 TEST_CASE("scoped native directory pages preserve ordered real paths and validate each mode", "[gui][services][dialogs]") {
  namespace fs = std::filesystem;

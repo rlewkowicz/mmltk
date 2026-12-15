@@ -665,7 +665,7 @@ BenchmarkSealedSplit BenchmarkSplitWriter::seal_slots(const BenchmarkWriteReques
  verify_compiled_metadata(output, header, state.catalog_bytes);
  state.staging.close();
  throw_if_benchmark_cancelled(request.cancel_requested);
- CompiledDatasetInfo info{request.output_path, header.num_images, header.image_width, header.image_height, header.channels, header.max_instances_per_image, std::move(class_catalog)};
+ CompiledDatasetInfo info{request.output_path, header, std::move(class_catalog)};
  return {std::move(state.staging), std::move(info),std::move(state.pixel_sources)};
 }
 void BenchmarkSplitWriter::finish(const BenchmarkWriteRequest& request) {

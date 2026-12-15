@@ -107,9 +107,9 @@ void run_compile(const data::CompilerConfig& config) {
  }
 }
 void run_info(const std::string& compiled_path) {
- std::shared_ptr<const data::tensor::Object> tensor;
- const auto header=data::read_compiled_header(compiled_path,&tensor);
- if (tensor) {
+ const data::CompiledFile selected(compiled_path);
+ const auto header = selected.header();
+ if (const auto& tensor = selected.object()) {
   const auto& metadata=tensor->manifest().control;
   std::printf("Tensor v%u · %s · generation %llu · %u shards · %llu bytes\n",metadata.version,data::tensor::uuid_text(metadata.object).c_str(),
    static_cast<unsigned long long>(metadata.generation),metadata.shards,static_cast<unsigned long long>(metadata.object_bytes));
@@ -193,7 +193,8 @@ int handle_migrate(const std::span<const std::string_view> arguments, const logg
  mmltk::entrypoints::cli::CliSignalScope signals;
  const auto stop=mmltk::common::concurrency::CancellationObservation::Borrow(signals);
  std::vector<data::CompiledSplitSource> inputs;
- for (const auto& path:data::tensor::compiled_split_paths(request.source_dir,stop)) inputs.push_back({path.stem().string(),path});
+ data::CompiledSources sources;
+ for (const auto& path : sources.enumerate(request.source_dir, stop)) inputs.push_back({path.stem().string(), path});
  spdmon::ProgressBar bar("migrate",0U,"steps");
  std::uint64_t last{};
  for (const auto& item:data::inspect_tensor_generations(request.output_dir))

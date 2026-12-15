@@ -22,13 +22,13 @@ export int mmltk_tool_diagnose_compiled_sample(int argc, char** argv) try {
   return value;
  };
  const auto slot = parse_number(argv[2], "invalid physical sample slot");
- const auto file = mmltk::common::io::FileHandle::open_readonly(argv[1]);
- std::array<std::uint8_t,8> prefix{};
- file.pread_all(prefix.data(),prefix.size(),0);
- const auto tensor=data::tensor::is_coordinator(prefix)?data::tensor::Object::open(argv[1]):nullptr;
- const auto catalog=tensor?data::decode_compiled_catalog(std::as_bytes(std::span(tensor->manifest().catalog))):
-   data::read_compiled_catalog(file,data::read_compiled_header(file));
- const auto header=tensor?tensor->header(catalog):data::read_compiled_header(file);
+ const data::CompiledFile input(argv[1]);
+ const auto& file = input.file();
+ const auto& tensor = input.object();
+ const auto header = input.header();
+ const auto classes = tensor ? tensor->class_catalog() :
+  std::make_shared<const data::catalog::ClassCatalog>(data::read_compiled_catalog(file, header));
+ const auto& catalog = *classes;
  if (slot >= header.num_slots) throw std::out_of_range("sample slot is outside the compiled dataset");
  data::ImageEntry entry;
  data::FileLayout layout;
@@ -41,8 +41,9 @@ export int mmltk_tool_diagnose_compiled_sample(int argc, char** argv) try {
  const auto extent = data::annotation_layout(entry.num_instances, entry.num_runs);
  if (entry.label_bytes < extent.used_bytes || entry.label_bytes > header.max_label_bytes) throw std::invalid_argument("compiled label extent differs");
  auto payload = mmltk::common::io::OwnedBuffer<std::byte>::allocate(entry.label_bytes);
+ std::optional<data::tensor::Selection> selection;
  if (tensor) {
-  const auto selected=tensor->select(slot);
+  const auto& selected = selection.emplace(tensor->select(slot));
   const auto bytes=tensor->cpu_bytes(selected.targets.shard,selected.targets.offset,selected.targets.padded);
   if (mmltk::common::io::sha256_bytes(bytes)!=selected.targets.digest) throw std::runtime_error("tensor target checksum mismatch");
   if (entry.label_bytes) std::memcpy(payload.data(),bytes.data()+data::tensor::width<data::tensor::NumericIdentity>(),entry.label_bytes);
@@ -64,8 +65,8 @@ export int mmltk_tool_diagnose_compiled_sample(int argc, char** argv) try {
   {"image_id", entry.has_source_image_id ? nlohmann::json(+entry.source_image_id) : nlohmann::json(nullptr)}, {"label_bytes", +entry.label_bytes}, {"max_label_bytes", +header.max_label_bytes},
   {"instances", std::move(labels)}
  };
- if (tensor) {
-  const auto selected=tensor->select(slot);
+ if (selection) {
+  const auto& selected = *selection;
   const auto& member=tensor->manifest().members.at(selected.location.shard);
   result["tensor"]={{"version",data::kTensorVersion},{"object",data::tensor::uuid_text(tensor->manifest().control.object)},
    {"generation",tensor->manifest().control.generation},{"shard",data::tensor::uuid_text(member.shard)},

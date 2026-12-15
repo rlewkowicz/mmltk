@@ -52,28 +52,29 @@ struct detail::MigrationInput final {
  std::span<const TensorPixelSource> pixels;
  MigrationInput(const CompiledSplitSource& source,Cancellation stop)
   : split(split_id(source.split)),file(FileHandle::open_nonblocking(source.path)) {
-  open(source.path,stop,{});
+  open(source.path, stop);
  }
  MigrationInput(const SealedTensorSplit& source,Cancellation stop)
   : split(split_id(source.split)),file(FileHandle::open_nonblocking(source.artifact.path())),pixels(source.pixels) {
   const auto seal=source.artifact.sealed_snapshot();
   if (pixels.empty() || FileSnapshot::ReadSymbolicLink(source.artifact.path())) throw std::runtime_error("invalid sealed tensor journal");
-  open(source.artifact.path(),stop,{},&seal);
+  open(source.artifact.path(), stop, &seal);
   if (pixels.size()!=dataset.slot_count()) throw std::logic_error("tensor source membership changed");
  }
  MigrationInput(Split id,const fs::path& path,Cancellation stop,const std::shared_ptr<const Object>& previous)
-  : split(id),file(FileHandle::open_nonblocking(path)) {
-  open(path,stop,previous);
-  if (!dataset.object() || dataset.object()->split()!=split) throw std::runtime_error("previous split generation differs");
+  : split(id), snapshot(previous->snapshot()),
+    dataset(CompiledDataset::open(CompiledFile(previous->view(path)), CompiledDataset::AccessPattern::Sequential, {.cancellation = stop})) {
+  if (dataset.object()->split() != split) throw std::runtime_error("previous split generation differs");
+  check();
  }
 private:
- void open(const fs::path& path,Cancellation stop,const std::shared_ptr<const Object>& previous,const FileSnapshot* seal=nullptr) {
-  snapshot=FileSnapshot::Read(file.get(),path);
-  if (seal && *seal!=snapshot) throw std::runtime_error("sealed tensor journal changed before migration");
-  const CompiledDatasetOpenOptions options{.cancellation=stop,.generation=previous};
-  auto opened=CompiledDataset::try_open(path,std::numeric_limits<std::size_t>::max(),CompiledDataset::AccessPattern::Sequential,options,previous?nullptr:&file);
-  if (!opened) throw std::system_error(opened.error(),"open migration source");
-  dataset=std::move(*opened);
+ void open(const fs::path& path, Cancellation stop, const FileSnapshot* seal = nullptr) {
+  snapshot = FileSnapshot::Read(file.get(), path);
+  if (seal && *seal != snapshot) throw std::runtime_error("sealed tensor journal changed before migration");
+  // Source journals and explicit copies are format 12. Retain their one
+  // descriptor for interruptible bounded reads instead of mapping payloads.
+  dataset.path_ = path;
+  dataset.load_index(std::numeric_limits<std::size_t>::max(), CompiledDataset::AccessPattern::Sequential, {.cancellation = stop}, &file);
   check();
  }
 public:
@@ -91,13 +92,13 @@ public:
   return annotation_view(dataset.image_entry(slot),buffer,dataset.class_catalog().get());
  }
  void check() const {
-  snapshot.RequireUnchanged(file.get(),dataset.path());
+  if (dataset.object()) return dataset.object()->require_unchanged();
+  snapshot.RequireUnchanged(file.get(), dataset.path());
   if (!pixels.empty()) {
    struct stat status{};
    if (::fstat(file.get(),&status) || status.st_nlink!=1 || !common::io::same_staged_node(file.get(),AT_FDCWD,dataset.path().c_str()))
     throw std::runtime_error("sealed journal lost its unique name");
   }
-  if (dataset.object()) dataset.object()->require_unchanged();
  }
 };
 namespace {
@@ -520,21 +521,16 @@ TensorPublication write_tensor(Plan& plan, detail::PublicationLock& owner, Desti
  auto& c = manifest.control;
  c.object = new_uuid();
  c.generation = 1;
- std::optional<FileSnapshot> previous;
  std::shared_ptr<const Object> prior;
  if (fs::exists(locator)) {
-  if (fs::is_symlink(locator)) throw std::runtime_error("aliased tensor coordinator");
-  std::string data;
-  previous = FileSnapshot::ReadContents(locator, data, COMPILED_METADATA_CAPACITY);
-  const auto old = Manifest::decode_bytes({reinterpret_cast<const std::uint8_t*>(data.data()), data.size()});
+  const auto live = LiveManifest::open(root, stop);
+  const auto& old = live->manifest();
   c.object = old.control.object;
   c.generation = checked_add(old.control.generation, 1, "tensor generation overflow");
+  prior = Object::index(live, live->path(old.splits.front().split), stop);
   for (const auto& split : old.splits) {
-   const auto name = split_name(split.split);
-   const auto path = root / (name + ".bin");
-   previous->RequireUnchanged(path);
-   if (!prior) prior=Object::open(path,stop);
-   if (std::ranges::find(plan.inputs, split.split, &Input::split) == plan.inputs.end()) add_input(plan,Input(split.split,path,stop,prior));
+   if (std::ranges::find(plan.inputs, split.split, &Input::split) == plan.inputs.end())
+    add_input(plan, Input(split.split, live->path(split.split), stop, prior));
   }
  }
  for (const auto& item:fs::directory_iterator(root)) {
@@ -591,10 +587,7 @@ TensorPublication write_tensor(Plan& plan, detail::PublicationLock& owner, Desti
  for (std::uint32_t i = 0; i < manifest.members.size(); ++i) write_shard(plan, i, stop, progress,copied,completed,files[i],compiler ? &compiler->workers : nullptr);
  if (copied!=plan.publication.slots || completed != plan.publication.slots) throw std::logic_error("tensor publication lost samples");
  publication.stage(manifest,prior.get(),stop,[&](std::size_t i) { plan.inputs.at(i).check(); });
- if (previous) {
-  previous->RequireUnchanged(locator);
-  prior->require_unchanged();
- }
+ if (prior) prior->require_unchanged();
  if (compiler) compiler->before_commit();
  for (const auto& file:files) file.require_unchanged();
  for (const auto& target:plan.destinations) if (target.backend==CompileBackend::File) target.check();

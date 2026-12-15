@@ -3,6 +3,7 @@
 #include "calibration_image.h"
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_types.h"
 #include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/data/compiled/compiled_file_utils.h"
 #include "src/backend/data/compiled/compiled_object_manifest.h"
 #include "src/common/io/file_memory.h"
 #include "src/common/math/checked_arithmetic.h"
@@ -22,6 +23,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
+#include <utility>
 import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::models::rfdetr::precision {
 namespace {
@@ -244,6 +246,7 @@ struct CalibrationReader::State {
  common::io::FileHandle file;
  std::optional<Array> array;
  std::optional<data::CompiledDataset> compiled;
+ const common::io::FileHandle& source_file() const noexcept { return compiled ? compiled->file() : file; }
  std::optional<CalibrationImageDecoder> decoder;
  std::vector<std::uint8_t> encoded;
  std::size_t rows{}, elements{}, batch_elements{}, reported_rows{};
@@ -283,16 +286,19 @@ struct CalibrationReader::State {
    } else if (request.source == CalibrationSource::CompiledDataset) {
     struct Observation {
      std::stop_token token;
-     bool cancelled() const noexcept { return token.stop_requested(); }
+     // Admission is synchronous here. Translate only an observed stop.
+     mutable bool observed{};
+     bool cancelled() const noexcept {
+      if (token.stop_requested()) observed = true;
+      return observed;
+     }
     } observation{stop};
     try {
-     std::array<std::uint8_t,8> prefix{};
-     file.pread_all(prefix.data(),prefix.size(),0);
-     const auto path=data::tensor::is_coordinator(prefix)?request.path:fs::path("/proc/self/fd/" + std::to_string(file.get()));
-     compiled = data::CompiledDataset::open(
-      path, data::CompiledDataset::AccessPattern::Random, {.cancellation = common::concurrency::CancellationObservation::Borrow(observation)});
-    } catch (const std::runtime_error& error) {
-     if (stop.stop_requested() && std::string_view(error.what()) == "dataset compilation cancelled") throw CalibrationCancelled{};
+     const auto cancellation = common::concurrency::CancellationObservation::Borrow(observation);
+     compiled = data::CompiledDataset::open(data::CompiledFile(request.path, std::move(file), cancellation),
+                                            data::CompiledDataset::AccessPattern::Random, {.cancellation = cancellation});
+    } catch (const std::runtime_error&) {
+     if (observation.observed) throw CalibrationCancelled{};
      throw;
     }
     compiled->require_matching_path(request.path);
@@ -316,7 +322,7 @@ struct CalibrationReader::State {
     rows = slots.size();
    } else
     throw std::invalid_argument("unresolved calibration source");
-   snapshot.RequireUnchanged(file.get(), request.path);
+   snapshot.RequireUnchanged(source_file().get(), request.path);
   }
   if (!rows) throw std::invalid_argument("calibration source contains no eligible images");
   if (rows < 32) common::logging::warn([&](auto& log) { log.warn("RF-DETR calibration has {} selected samples in {}", rows, request.path.string()); });
@@ -448,7 +454,7 @@ DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) 
     member.require_unchanged();
     hash_span(member,image.offset,image.useful);
     member.require_unchanged();
-   } else hash_span(state.file, dataset.pixel_offset(slot), dataset.header().image_stride);
+   } else hash_span(dataset.file(), dataset.pixel_offset(slot), dataset.header().image_stride);
   }
  } else if (state.array) {
   // Include the header (dtype, order and geometry) and exactly the selected NCHW storage.
@@ -475,7 +481,7 @@ std::size_t CalibrationReader::read_batch(std::size_t first, std::span<float> ou
  auto& s = *state_;
  if (first >= s.rows || output.size() != batch_elements()) throw std::invalid_argument("invalid calibration batch extent");
  const auto count = std::min(std::size_t(s.input.graph_batch), s.rows - first);
- if (!s.decoder) s.files.at(s.input.calibration->path).RequireUnchanged(s.file.get(), s.input.calibration->path);
+ if (!s.decoder) s.files.at(s.input.calibration->path).RequireUnchanged(s.source_file().get(), s.input.calibration->path);
  check_calibration_stop(stop);
  if (s.array) s.array->read(first, count, output.first(count * s.elements), stop);
  if (s.compiled) {
@@ -492,7 +498,7 @@ std::size_t CalibrationReader::read_batch(std::size_t first, std::span<float> ou
     auto destination=bytes.subspan(range->destination_offset,range->bytes);
     member.read(range->source_offset,{reinterpret_cast<std::uint8_t*>(destination.data()),destination.size()},{});
     member.require_unchanged();
-   } else s.file.pread_all(bytes.data() + range->destination_offset, range->bytes, range->source_offset);
+   } else s.compiled->file().pread_all(bytes.data() + range->destination_offset, range->bytes, range->source_offset);
   }
  }
  for (std::size_t i = 0; i < count; ++i) {
@@ -530,7 +536,7 @@ std::size_t CalibrationReader::read_batch(std::size_t first, std::span<float> ou
      log.warn("RF-DETR normalized calibration sample {} in {} spans [{}, {}]", ordinal, s.input.calibration->path.string(), minimum, maximum);
    });
  }
- if (!s.decoder) s.files.at(s.input.calibration->path).RequireUnchanged(s.file.get(), s.input.calibration->path);
+ if (!s.decoder) s.files.at(s.input.calibration->path).RequireUnchanged(s.source_file().get(), s.input.calibration->path);
  for (auto i = count; i < std::size_t(s.input.graph_batch); ++i) std::copy_n(output.data() + (count - 1) * s.elements, s.elements, output.data() + i * s.elements);
  return count;
 }

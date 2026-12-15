@@ -387,8 +387,12 @@ std::size_t MappedByteRegion::mapped_bytes() const noexcept { return bytes_; }
 std::expected<MappedFile, std::error_code> MappedFile::try_open_readonly(const std::string& path) {
  const int fd = ::open(path.c_str(), O_RDONLY);
  if (fd < 0) return std::unexpected{std::error_code{errno, std::generic_category()}};
+ return try_map_readonly(FileHandle(fd));
+}
+std::expected<MappedFile, std::error_code> MappedFile::try_map_readonly(FileHandle file) {
  MappedFile mapped;
- mapped.file_ = FileHandle(fd);
+ mapped.file_ = std::move(file);
+ const auto fd = mapped.file_.get();
  struct stat status{};
  if (::fstat(fd, &status) != 0) return std::unexpected{std::error_code{errno, std::generic_category()}};
  const auto bytes = mmltk::common::math::checked_cast<std::size_t>(status.st_size, "file size overflow");

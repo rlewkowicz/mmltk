@@ -19,6 +19,7 @@
 #include <thread>
 #include <ctime>
 #include "src/backend/data/detail/tensor_integrity.h"
+#include "src/backend/data/detail/disk_ring.h"
 #include <vector>
 #include <fcntl.h>
 #include <linux/falloc.h>
@@ -198,8 +199,11 @@ TEST_CASE("Partial file registration unwinds its own ring without losing an acti
  // The kernel returns the successful prefix when the second target fd
  // fails lookup. The first pair already belongs to this separate ring.
  std::array<common::io::FileHandle,2> files{object->shard(0).file.open_direct(),common::io::FileHandle{}};
+ const auto pinned = common::io::FileSnapshot::Read(files.front().get());
+ REQUIRE(pinned == object->manifest().members.front().file);
  REQUIRE_THROWS_WITH(detail::register_disk_files(files,pool,2),"incomplete tensor DMA-BUF registration: 1 of 2");
  REQUIRE(rings()==before);
+ CHECK(common::io::FileSnapshot::Read(files.front().get()) == pinned);
  REQUIRE(pool.Acquire(ticket));
  REQUIRE(active.probe(draw).verified==1);
  check_guard(std::move(guard));

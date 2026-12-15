@@ -1,4 +1,6 @@
 #include "src/backend/data/loading/file_dma_reader.h"
+#include "src/backend/data/detail/disk_ring.h"
+#include "src/common/io/file_memory.h"
 #include <algorithm>
 #include <array>
 #include <atomic>

@@ -108,6 +108,8 @@ public:
  MappedFile(MappedFile&&) noexcept = default;
  MappedFile& operator=(MappedFile&&) noexcept = default;
  [[nodiscard]] static std::expected<MappedFile, std::error_code> try_open_readonly(const std::string& path);
+ [[nodiscard]] static std::expected<MappedFile, std::error_code> try_map_readonly(FileHandle file);
+ [[nodiscard]] const FileHandle& file() const noexcept { return file_; }
  [[nodiscard]] static MappedFile open_readonly(const std::string& path);
  [[nodiscard]] static MappedFile open_readonly_range(const std::string& path, std::size_t offset, std::size_t bytes);
  [[nodiscard]] bool matches_file(const std::filesystem::path&) const;

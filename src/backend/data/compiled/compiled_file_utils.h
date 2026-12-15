@@ -1,5 +1,9 @@
 #pragma once
 #include <memory>
+#include <map>
+#include <expected>
+#include <system_error>
+#include "src/common/io/file_digest.h"
 #include <array>
 #include <cmath>
 #include <algorithm>
@@ -25,6 +29,10 @@
 #include "src/common/math/checked_arithmetic.h"
 namespace mmltk::backend::data {
 struct CompiledDatasetInfo {
+ CompiledDatasetInfo() = default;
+ CompiledDatasetInfo(std::filesystem::path source, const FileHeader& header, std::shared_ptr<const catalog::ClassCatalog> classes)
+  : path(std::move(source)), image_count(header.num_images), width(header.image_width), height(header.image_height), channels(header.channels),
+    max_instances_per_image(header.max_instances_per_image), class_catalog(std::move(classes)) {}
  std::filesystem::path path;
  std::uint32_t image_count = 0;
  std::uint32_t width = 0;
@@ -61,8 +69,49 @@ inline FileHeader read_compiled_header(const mmltk::common::io::FileHandle& file
  validate_compiled_header(header);
  return header;
 }
-namespace tensor { class Object; }
-[[nodiscard]] FileHeader read_compiled_header(const std::string& path, std::shared_ptr<const tensor::Object>* selected = nullptr);
+namespace tensor { class Object; class LiveManifest; }
+// Own the descriptor that supplied the format decision. Legacy inspection
+// needs no resident index. Tensor selections borrow a complete indexed view.
+class CompiledFile final {
+public:
+ explicit CompiledFile(const std::filesystem::path&, common::concurrency::CancellationObservation = {});
+ CompiledFile(const std::filesystem::path&, common::io::FileHandle, common::concurrency::CancellationObservation = {});
+ explicit CompiledFile(std::shared_ptr<const tensor::Object>);
+ [[nodiscard]] static std::expected<CompiledFile, std::error_code> try_open(const std::filesystem::path&, common::concurrency::CancellationObservation = {});
+ // Scoped file selection authenticates only the opened coordinator and names.
+ [[nodiscard]] static bool is_tensor_split(const std::filesystem::path&, common::io::FileHandle);
+ [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
+ [[nodiscard]] const common::io::FileSnapshot& snapshot() const noexcept { return snapshot_; }
+ [[nodiscard]] const common::io::FileHandle& file() const noexcept;
+ [[nodiscard]] const std::shared_ptr<const tensor::Object>& object() const noexcept { return object_; }
+ [[nodiscard]] FileHeader header() const;
+ [[nodiscard]] CompiledDatasetInfo inspect() const;
+ void require_unchanged() const;
+private:
+ friend class CompiledDataset;
+ std::filesystem::path path_;
+ common::io::FileHandle legacy_;
+ common::io::FileSnapshot snapshot_;
+ std::shared_ptr<const tensor::Object> object_;
+};
+// Retain each named root for this inspection or admission, including when
+// another independently selected root intervenes between two of its splits.
+class CompiledSources final {
+public:
+ [[nodiscard]] std::vector<std::filesystem::path> enumerate(const std::filesystem::path& root, common::concurrency::CancellationObservation = {}, std::size_t limit = 3);
+ [[nodiscard]] CompiledFile select(const std::filesystem::path&, common::concurrency::CancellationObservation = {});
+ void require_unchanged() const;
+private:
+ struct Root {
+  std::shared_ptr<const tensor::LiveManifest> live;
+  std::shared_ptr<const tensor::Object> indexed;
+  std::vector<std::filesystem::path> aliases{};
+  void retain(const std::filesystem::path& split);
+  void verify_aliases() const;
+ };
+ std::map<std::filesystem::path, Root> roots_;
+};
+[[nodiscard]] FileHeader read_compiled_header(const std::string& path);
 inline void write_compiled_header(const common::io::FileHandle& file, const FileHeader& header, std::span<const std::byte> catalog) {
  validate_compiled_header(header);
  if (header.version != FORMAT_VERSION || catalog.size() != header.catalog_bytes) throw std::runtime_error("compiled catalog write extent differs");
@@ -241,19 +290,5 @@ inline catalog::ClassCatalog read_compiled_catalog(const common::io::FileHandle&
  if (!bytes.empty()) file.pread_all(bytes.data(), bytes.size(), sizeof(FileHeader));
  return compiled_class_catalog(header, bytes);
 }
-[[nodiscard]] CompiledDatasetInfo inspect_compiled_dataset(const std::filesystem::path& path, std::shared_ptr<const tensor::Object>* generation=nullptr, common::concurrency::CancellationObservation stop={});
-inline CompiledDatasetInfo inspect_legacy_dataset(const std::filesystem::path& path) {
- const mmltk::common::io::FileHandle file = mmltk::common::io::FileHandle::open_readonly(path.string());
- const FileHeader header = read_compiled_header(file);
- (void)validate_compiled_file_sections(header, file.size());
- CompiledDatasetInfo info;
- info.path = path;
- info.image_count = header.num_images;
- info.width = header.image_width;
- info.height = header.image_height;
- info.channels = header.channels;
- info.max_instances_per_image = header.max_instances_per_image;
- info.class_catalog = std::make_shared<const catalog::ClassCatalog>(read_compiled_catalog(file, header));
- return info;
-}
+[[nodiscard]] CompiledDatasetInfo inspect_compiled_dataset(const std::filesystem::path& path);
 }  // namespace mmltk::backend::data

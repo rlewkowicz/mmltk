@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <ATen/Context.h>
 #include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/data/compiled/compiled_file_utils.h"
 #include "src/backend/models/rfdetr/core/class_layout.h"
 #include "src/backend/models/rfdetr/training/train.h"
 #include "detail/training_session_checkpoint.h"
@@ -813,16 +814,29 @@ TEST_CASE("Continuation signatures identify immutable members and membership ind
  const std::array inputs{data::CompiledSplitSource{"train",original},data::CompiledSplitSource{"val",validation}};
  const data::CompileOutputOptions config{.format=data::CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
  (void)data::migrate_compiled_dataset(inputs,output,config);
+ const auto retained_identity = [](const data::CompiledDataset& dataset) {
+  return r::training_dataset_identity(dataset.source_header(), dataset.object()->snapshot(), "ordinary", dataset.source_metadata_bytes());
+ };
  const auto identity=[&](const char* name) {
   const auto dataset=data::CompiledDataset::open(output/name);
   dataset.object()->require_unchanged();
-  return r::training_dataset_identity(dataset.source_header(),dataset.object()->snapshot(),"ordinary",dataset.source_metadata_bytes());
+  return retained_identity(dataset);
  };
  const auto first=identity("train.bin");
  CHECK(first==identity("train.bin"));
  CHECK(first!=identity("val.bin"));
+ data::CompiledSources sources;
+ const auto training = data::CompiledDataset::open(sources.select(output / "train.bin"));
+ const auto evaluation = data::CompiledDataset::open(sources.select(output / "val.bin"));
+ REQUIRE(training.class_catalog() == evaluation.class_catalog());
+ REQUIRE(&training.object()->manifest() == &evaluation.object()->manifest());
+ CHECK(retained_identity(training) == first);
+ CHECK(retained_identity(evaluation) == identity("val.bin"));
+ CHECK(retained_identity(training) != retained_identity(evaluation));
  (void)data::migrate_compiled_dataset(inputs,output,config);
  CHECK(first!=identity("train.bin"));
+ CHECK_THROWS(sources.select(output / "val.bin"));
+ CHECK(retained_identity(training) == first);
  const auto pinned=data::tensor::Object::open(output/"train.bin");
  const auto file=pinned->manifest().paths.front();
  fs::rename(file,volume/"prior");

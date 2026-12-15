@@ -1,4 +1,5 @@
 #include "src/backend/data/compiled/compiled_migration.h"
+#include "src/backend/data/compiled/compiled_dataset.h"
 #include "src/backend/data/compiled/compiled_object_manifest.h"
 #define ONNX_NAMESPACE mmltk_onnx
 #include <onnx/onnx_pb.h>
@@ -3354,9 +3355,24 @@ TEST_CASE("Calibration selection replays normalized, directory and compiled samp
    auto selected=admission;
    selected.calibration->path=root/"train.bin";
    pg::CalibrationReader tensor_reader(selected);
+   REQUIRE(tensor_reader.compiled_source());
+   const auto& dataset = *tensor_reader.compiled_source();
+   REQUIRE(dataset.object());
+   REQUIRE(dataset.class_catalog() == dataset.object()->class_catalog());
+   CHECK(dataset.file().get() == dataset.object()->live()->file().get());
+   CHECK(tensor_reader.source_files().at(selected.calibration->path) == dataset.object()->snapshot());
+   CHECK(std::ranges::equal(tensor_reader.compiled_slots(), reader.compiled_slots()));
+   std::stop_source stopped;
+   stopped.request_stop();
+   CHECK_THROWS_AS(pg::CalibrationReader(selected, stopped.get_token()), pg::CalibrationCancelled);
+   CHECK_THROWS_AS(tensor_reader.read_batch(2, batch, stopped.get_token()), pg::CalibrationCancelled);
+   CHECK_THROWS_AS(tensor_reader.deployment_fact(stopped.get_token()), pg::CalibrationCancelled);
    REQUIRE(tensor_reader.read_batch(2,batch)==1);
+   CHECK(std::ranges::equal(compiled_pixels, std::span(batch).first(compiled_pixels.size())));
+   CHECK(std::ranges::equal(compiled_pixels, std::span(batch).last(compiled_pixels.size())));
    REQUIRE(tensor_reader.deployment_fact().calibration_sha256==fact.calibration_sha256);
-   const auto member=data::tensor::Object::open(selected.calibration->path)->manifest().paths.front();
+   const auto member = dataset.object()->manifest().paths.front();
+   CHECK(tensor_reader.source_files().at(member) == dataset.object()->manifest().members.front().file);
    if (std::string_view(volume_name)=="a-shard") {
     std::filesystem::rename(member,volume/"retained");
     CHECK_THROWS(tensor_reader.read_batch(2,batch));

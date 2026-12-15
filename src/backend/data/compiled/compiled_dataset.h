@@ -10,6 +10,7 @@
 #include <system_error>
 #include <vector>
 #include "src/backend/data/compiled/compiled_file_layout.h"
+#include "src/backend/data/compiled/compiled_format.h"
 #include <ranges>
 #include "src/backend/data/catalog/class_catalog.h"
 #include <memory>
@@ -23,6 +24,7 @@ class WorkerPool;
 namespace mmltk::backend::data {
 namespace tensor { class Object; }
 namespace detail { struct MigrationInput; }
+class CompiledFile;
 struct CompiledDatasetOpenOptions {
  // Compiler-published metadata is trusted by every reader. Opening copies the
  // index and totals its recorded counts without verifying slots or payloads.
@@ -31,7 +33,6 @@ struct CompiledDatasetOpenOptions {
  // Optional diagnostics; called from admission workers, possibly concurrently.
  // Neither callback delivery nor these counts govern admission or lifetime.
  std::function<void(std::size_t completed, std::size_t total)> progress{};
- std::shared_ptr<const tensor::Object> generation;
 };
 struct CompiledImageRead {
  std::uint32_t index = 0;
@@ -47,8 +48,10 @@ public:
  CompiledDataset& operator=(CompiledDataset&&) noexcept = default;
  ~CompiledDataset() = default;
  [[nodiscard]] static CompiledDataset open(const std::filesystem::path& path, AccessPattern access = AccessPattern::Random, const CompiledDatasetOpenOptions& = {});
+ [[nodiscard]] static CompiledDataset open(CompiledFile, AccessPattern access = AccessPattern::Random, const CompiledDatasetOpenOptions& = {});
  [[nodiscard]] static std::expected<CompiledDataset, std::error_code> open_source(const std::filesystem::path& path, std::size_t image_limit, const CompiledDatasetOpenOptions& = {});
  [[nodiscard]] const std::filesystem::path& path() const noexcept;
+ [[nodiscard]] const common::io::FileHandle& file() const noexcept;
  // An additional explicit path must still name the admitted inode.
  void require_matching_path(const std::filesystem::path&) const;
  [[nodiscard]] const std::shared_ptr<const tensor::Object>& object() const noexcept { return object_; }
@@ -117,8 +120,8 @@ public:
 
 private:
  friend struct detail::MigrationInput;
- [[nodiscard]] static std::expected<CompiledDataset, std::error_code> try_open(const std::filesystem::path&, std::size_t image_limit, AccessPattern, const CompiledDatasetOpenOptions&,
-  const common::io::FileHandle* migration=nullptr);
+ [[nodiscard]] static std::expected<CompiledDataset, std::error_code> try_open(CompiledFile&, std::size_t image_limit, AccessPattern, const CompiledDatasetOpenOptions&);
+ void load_index(std::size_t image_limit, AccessPattern, const CompiledDatasetOpenOptions&, const common::io::FileHandle* migration = nullptr);
  std::filesystem::path path_;
  mmltk::common::io::MappedFile mapping_;
  std::shared_ptr<const tensor::Object> object_;

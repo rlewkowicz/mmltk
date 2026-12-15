@@ -1,77 +1,232 @@
 #include "src/backend/data/compiled/compiled_dataset.h"
 #include "src/pch_linux.h"
 #include "src/backend/data/compiled/compiled_object_manifest.h"
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <cassert>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <limits>
+#include <sys/stat.h>
+#include <utility>
 #include "src/pch_std.h"
 #include "src/backend/data/compiled/compiled_file_utils.h"
 #include "src/common/math/checked_arithmetic.h"
 #include "src/common/concurrency/worker_pool.h"
 #include <mutex>
 namespace mmltk::backend::data {
-CompiledDataset CompiledDataset::open(const std::filesystem::path& path, const AccessPattern access, const CompiledDatasetOpenOptions& options) {
- auto store = try_open(path, std::numeric_limits<std::size_t>::max(), access, options);
- if (!store) { throw std::system_error{store.error(), "compiled dataset source open failed: " + path.string()}; }
+namespace {
+namespace fs = std::filesystem;
+using common::concurrency::CancellationObservation;
+using common::io::FileHandle;
+using common::io::FileSnapshot;
+std::shared_ptr<const tensor::LiveManifest> probe(const fs::path& path, FileHandle& file, const FileSnapshot& snapshot, CancellationObservation stop) {
+ throw_if_compiled_validation_cancelled(0, stop);
+ std::array<std::uint8_t, tensor::coordinator_magic.size()> prefix{};
+ if (snapshot.bytes < prefix.size()) return {};
+ file.pread_all(prefix.data(), prefix.size(), 0, nullptr, stop);
+ if (prefix != tensor::coordinator_magic) return {};
+ auto live = std::make_shared<const tensor::LiveManifest>(path.parent_path(), std::move(file), stop);
+ if (live->snapshot() != snapshot) throw std::runtime_error("tensor coordinator changed during admission");
+ return live;
+}
+fs::path root_key(const fs::path& root) { return fs::canonical(root.empty() ? fs::path{"."} : root); }
+}  // namespace
+CompiledFile::CompiledFile(const fs::path& path, CancellationObservation stop) : CompiledFile(path, FileHandle::open_nonblocking(path), stop) {}
+CompiledFile::CompiledFile(const fs::path& path, FileHandle file, CancellationObservation stop)
+ : path_(path), legacy_(std::move(file)), snapshot_(FileSnapshot::Read(legacy_.get(), path)) {
+ if (auto live = probe(path, legacy_, snapshot_, stop)) object_ = tensor::Object::index(std::move(live), path, stop);
+}
+CompiledFile::CompiledFile(std::shared_ptr<const tensor::Object> object) : object_(std::move(object)) {
+ if (!object_) throw std::invalid_argument("missing tensor selection");
+ path_ = object_->path();
+ snapshot_ = object_->snapshot();
+}
+std::expected<CompiledFile, std::error_code> CompiledFile::try_open(const fs::path& path, CancellationObservation stop) {
+ throw_if_compiled_validation_cancelled(0, stop);
+ FileHandle file(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
+ if (file.get() < 0) return std::unexpected{std::error_code{errno, std::generic_category()}};
+ struct stat status{};
+ if (::fstat(file.get(), &status) != 0) return std::unexpected{std::error_code{errno, std::generic_category()}};
+ if (!S_ISREG(status.st_mode)) return std::unexpected{std::make_error_code(std::errc::no_such_device)};
+ return CompiledFile(path, std::move(file), stop);
+}
+bool CompiledFile::is_tensor_split(const fs::path& path, FileHandle file) {
+ const auto snapshot = FileSnapshot::Read(file.get(), path);
+ auto live = probe(path, file, snapshot, {});
+ if (!live) return false;
+ (void)live->split(path);
+ return true;
+}
+const FileHandle& CompiledFile::file() const noexcept { return object_ ? object_->live()->file() : legacy_; }
+void CompiledFile::require_unchanged() const {
+ if (object_) object_->require_unchanged();
+ else snapshot_.RequireUnchanged(legacy_.get(), path_);
+}
+FileHeader CompiledFile::header() const {
+ return object_ ? object_->header() : read_compiled_header(legacy_);
+}
+CompiledDatasetInfo CompiledFile::inspect() const {
+ const auto h = header();
+ if (object_) return {path_, h, object_->class_catalog()};
+ (void)validate_compiled_file_sections(h, snapshot_.bytes);
+ auto catalog = std::make_shared<const catalog::ClassCatalog>(read_compiled_catalog(legacy_, h));
+ require_unchanged();
+ return {path_, h, std::move(catalog)};
+}
+void CompiledSources::Root::retain(const fs::path& split) {
+ // Keep one checked split per parent without collapsing symlinks or "..".
+ const auto parent = split.parent_path();
+ if (parent == live->path(live->manifest().splits.front().split).parent_path()) return;
+ if (std::ranges::none_of(aliases, [&](const auto& alias) { return alias.parent_path() == parent; })) aliases.push_back(split);
+}
+void CompiledSources::Root::verify_aliases() const {
+ for (const auto& alias : aliases) (void)live->split(alias);
+}
+void CompiledSources::require_unchanged() const {
+ for (const auto& [root, entry] : roots_) {
+  entry.verify_aliases();
+  if (entry.indexed) entry.indexed->require_unchanged();
+  else entry.live->require_unchanged();
+ }
+}
+std::vector<fs::path> CompiledSources::enumerate(const fs::path& root, CancellationObservation stop, std::size_t limit) {
+ throw_if_compiled_validation_cancelled(0, stop);
+ require_unchanged();
+ std::vector<fs::path> paths;
+ const auto add = [&](const fs::path& path) {
+  if (paths.size() == limit) throw std::runtime_error("compiled artifact split count is outside fixed capacity");
+  paths.push_back(path);
+ };
+ if (fs::exists(root / tensor::coordinator_name)) {
+  const auto key = root_key(root);
+  auto found = roots_.find(key);
+  if (found == roots_.end()) found = roots_.emplace(key, Root{tensor::LiveManifest::open(root, stop), {}}).first;
+  const auto& live = *found->second.live;
+  for (const auto& split : live.manifest().splits) {
+   throw_if_compiled_validation_cancelled(0, stop);
+   const auto path = root / live.path(split.split).filename();
+   (void)live.split(path);
+   add(path);
+  }
+  found->second.retain(paths.front());
+ } else {
+  for (const auto& entry : fs::directory_iterator(root)) {
+   throw_if_compiled_validation_cancelled(0, stop);
+   if (entry.is_regular_file() && entry.path().extension() == ".bin") add(entry.path());
+  }
+ }
+ std::ranges::sort(paths);
+ return paths;
+}
+CompiledFile CompiledSources::select(const fs::path& path, CancellationObservation stop) {
+ throw_if_compiled_validation_cancelled(0, stop);
+ const auto key = root_key(path.parent_path());
+ // A parent alias may have been redirected to another admitted directory.
+ // The selected root is checked by promotion or view acquisition below.
+ for (const auto& [other, entry] : roots_) {
+  entry.verify_aliases();
+  if (other != key) entry.live->require_unchanged();
+ }
+ const auto found = roots_.find(key);
+ if (found != roots_.end()) {
+  auto& root = found->second;
+  // An explicit legacy alias can share the parent directory without
+  // replacing any coordinator-owned split. Never let a substituted member
+  // fall through to format probing.
+  const auto named = [&](const auto& split) { return root.live->path(split.split).filename() == path.filename(); };
+  if (std::ranges::none_of(root.live->manifest().splits, named)) {
+   CompiledFile alias(path, stop);
+   root.live->require_unchanged();
+   if (alias.object()) throw std::runtime_error("compiled split differs from the admitted coordinator");
+   return alias;
+  }
+  auto selected = root.indexed ? root.indexed->view(path) : tensor::Object::index(root.live, path, stop);
+  root.retain(selected->path());
+  if (!root.indexed) root.indexed = selected;
+  return CompiledFile(std::move(selected));
+ }
+ CompiledFile input(path, stop);
+ if (const auto& object = input.object()) roots_.emplace(key, Root{object->live(), object});
+ return input;
+}
+FileHeader read_compiled_header(const std::string& path) { return CompiledFile(path).header(); }
+CompiledDatasetInfo inspect_compiled_dataset(const fs::path& path) { return CompiledFile(path).inspect(); }
+CompiledDataset CompiledDataset::open(const fs::path& path, AccessPattern access, const CompiledDatasetOpenOptions& options) {
+ auto input = CompiledFile::try_open(path, options.cancellation);
+ if (!input) throw std::system_error(input.error(), "compiled dataset source open failed: " + path.string());
+ return open(std::move(*input), access, options);
+}
+CompiledDataset CompiledDataset::open(CompiledFile input, AccessPattern access, const CompiledDatasetOpenOptions& options) {
+ auto store = try_open(input, std::numeric_limits<std::size_t>::max(), access, options);
+ if (!store) throw std::system_error(store.error(), "compiled dataset source open failed: " + input.path().string());
  return std::move(*store);
 }
-std::expected<CompiledDataset, std::error_code> CompiledDataset::open_source(const std::filesystem::path& path, const std::size_t image_limit, const CompiledDatasetOpenOptions& options) {
- return try_open(path, image_limit, AccessPattern::Random, options);
+std::expected<CompiledDataset, std::error_code> CompiledDataset::open_source(const fs::path& path, std::size_t image_limit, const CompiledDatasetOpenOptions& options) {
+ auto input = CompiledFile::try_open(path, options.cancellation);
+ if (!input) return std::unexpected{input.error()};
+ return try_open(*input, image_limit, AccessPattern::Random, options);
 }
 std::expected<CompiledDataset, std::error_code> CompiledDataset::try_open(
- const std::filesystem::path& path, const std::size_t image_limit, const AccessPattern access, const CompiledDatasetOpenOptions& options,const common::io::FileHandle* migration) {
+ CompiledFile& input, std::size_t image_limit, AccessPattern access, const CompiledDatasetOpenOptions& options) {
  throw_if_compiled_validation_cancelled(0, options.cancellation);
  CompiledDataset store;
- store.path_=path;
- if (!migration) {
-  auto mapping=common::io::MappedFile::try_open_readonly(path.string());
+ store.object_ = std::move(input.object_);
+ if (!store.object_) {
+  auto mapping = common::io::MappedFile::try_map_readonly(std::move(input.legacy_));
   if (!mapping) return std::unexpected{mapping.error()};
-  store.mapping_=std::move(*mapping);
+  store.mapping_ = std::move(*mapping);
  }
- const auto read=[&](void* target,std::size_t bytes,std::size_t offset) {
-  if (migration) migration->pread_all(target,bytes,offset,nullptr,options.cancellation);
-  else std::memcpy(target,store.mapping_.data()+offset,bytes);
+ store.path_ = std::move(input.path_);
+ store.load_index(image_limit, access, options);
+ return store;
+}
+const FileHandle& CompiledDataset::file() const noexcept { return object_ ? object_->live()->file() : mapping_.file(); }
+void CompiledDataset::load_index(std::size_t image_limit, AccessPattern access, const CompiledDatasetOpenOptions& options, const FileHandle* migration) {
+ throw_if_compiled_validation_cancelled(0, options.cancellation);
+ const auto read = [&](void* target, std::size_t bytes, std::size_t offset) {
+  if (migration) migration->pread_all(target, bytes, offset, nullptr, options.cancellation);
+  else std::memcpy(target, mapping_.data() + offset, bytes);
  };
- if (!migration && tensor::is_coordinator({store.mapping_.data(), store.mapping_.size()})) {
-  store.object_ = options.generation ? options.generation->view(path) : tensor::Object::open(path, options.cancellation);
-  if (!store.mapping_.matches_file(path)) throw std::runtime_error("tensor coordinator changed while opening");
-  store.mapping_ = {};
-  const auto& object = *store.object_;
-  store.catalog_ = std::make_shared<const catalog::ClassCatalog>(decode_compiled_catalog(std::as_bytes(std::span(object.manifest().catalog))));
-  store.header_ = object.header(*store.catalog_);
-  if (store.header_.num_images > image_limit) throw std::runtime_error("compiled dataset exceeds the caller image limit");
-  store.layout_.image_stride = store.header_.image_stride;
-  store.layout_.max_label_bytes = store.header_.max_label_bytes;
-  store.image_entries_.resize(store.header_.num_slots);
+ if (object_) {
+  catalog_ = object_->class_catalog();
+  header_ = object_->header();
+  layout_.image_stride = header_.image_stride;
+  layout_.max_label_bytes = header_.max_label_bytes;
  } else {
- if (options.generation) throw std::runtime_error("admitted tensor split replaced with a legacy file");
- const auto length=migration?migration->size():store.mapping_.size();
- if (length < sizeof(mmltk::backend::data::FileHeader)) { throw std::runtime_error("compiled dataset is smaller than its header"); }
- read(&store.header_,sizeof(store.header_),0);
- store.layout_ = validate_compiled_file_sections(store.header_,length);
- if (store.header_.num_images > image_limit) throw std::runtime_error("compiled dataset exceeds the caller image limit");
- const int advice = access == AccessPattern::Normal ? MADV_NORMAL : access == AccessPattern::Sequential ? MADV_SEQUENTIAL : MADV_RANDOM;
- if (!migration) store.mapping_.advise_aligned_range(store.layout_.data_offset, store.layout_.index_offset - store.layout_.data_offset, advice);
- store.image_entries_.resize(store.header_.num_slots);
- // Keep even the resident-index copy interruptible at a bounded read boundary.
- for (std::size_t offset = 0; offset < store.layout_.index_size; offset += read_chunk_bytes) {
-  throw_if_compiled_validation_cancelled(0, options.cancellation);
-  const auto bytes = std::min(read_chunk_bytes, store.layout_.index_size - offset);
-  read(reinterpret_cast<std::byte*>(store.image_entries_.data())+offset,bytes,store.layout_.index_offset+offset);
+  const auto length = migration ? migration->size() : mapping_.size();
+  if (length < sizeof(FileHeader)) throw std::runtime_error("compiled dataset is smaller than its header");
+  read(&header_, sizeof(header_), 0);
+  layout_ = validate_compiled_file_sections(header_, length);
  }
+ if (header_.num_images > image_limit) throw std::runtime_error("compiled dataset exceeds the caller image limit");
+ image_entries_.resize(header_.num_slots);
+ if (!object_) {
+  const int advice = access == AccessPattern::Normal ? MADV_NORMAL : access == AccessPattern::Sequential ? MADV_SEQUENTIAL : MADV_RANDOM;
+  if (!migration) mapping_.advise_aligned_range(layout_.data_offset, layout_.index_offset - layout_.data_offset, advice);
+  // Keep even the resident-index copy interruptible at a bounded read boundary.
+  for (std::size_t offset = 0; offset < layout_.index_size; offset += read_chunk_bytes) {
+   throw_if_compiled_validation_cancelled(0, options.cancellation);
+   const auto bytes = std::min(read_chunk_bytes, layout_.index_size - offset);
+   read(reinterpret_cast<std::byte*>(image_entries_.data()) + offset, bytes, layout_.index_offset + offset);
+  }
  }
  std::mutex totals_mutex;
  std::atomic_size_t observed{0};
  const auto observe = [&](std::size_t count) noexcept {
   if (!options.progress) return;
   try {
-   options.progress(observed.fetch_add(count, std::memory_order_relaxed) + count, store.header_.num_slots);
+   options.progress(observed.fetch_add(count, std::memory_order_relaxed) + count, header_.num_slots);
   } catch (...) {}
  };
  const auto summarize = [&](std::size_t begin, std::size_t end) {
   std::size_t eligible = 0, labels = 0, runs = 0, pending = 0;
   for (auto slot = begin; slot != end; ++slot) {
    throw_if_compiled_validation_cancelled(0, options.cancellation);
-   if (store.object_) store.image_entries_[slot] = store.object_->entry(static_cast<std::uint32_t>(slot));
-   const auto& entry = store.image_entries_[slot];
+   if (object_) image_entries_[slot] = object_->entry(static_cast<std::uint32_t>(slot));
+   const auto& entry = image_entries_[slot];
    if (entry.eligible()) {
     ++eligible;
     labels += entry.num_instances;
@@ -83,55 +238,27 @@ std::expected<CompiledDataset, std::error_code> CompiledDataset::try_open(
    }
   }
   std::scoped_lock lock(totals_mutex);
-  store.eligible_count_ += eligible;
-  store.label_count_ += labels;
-  store.run_count_ += runs;
+  eligible_count_ += eligible;
+  label_count_ += labels;
+  run_count_ += runs;
  };
  observe(0);
  if (options.workers)
-  options.workers->parallel_for<std::size_t>(0, store.header_.num_slots, -1, summarize);
+  options.workers->parallel_for<std::size_t>(0, header_.num_slots, -1, summarize);
  else
-  summarize(0, store.header_.num_slots);
+  summarize(0, header_.num_slots);
  throw_if_compiled_validation_cancelled(0, options.cancellation);
- if (store.object_ && store.eligible_count_ != store.header_.num_images) throw std::runtime_error("tensor eligible population differs");
- if (!store.object_) {
+ if (object_ && eligible_count_ != header_.num_images) throw std::runtime_error("tensor eligible population differs");
+ if (!object_) {
   std::vector<std::byte> owned;
   std::span<const std::byte> catalog_bytes;
   if (migration) {
-   owned.resize(store.header_.catalog_bytes);
+   owned.resize(header_.catalog_bytes);
    if (!owned.empty()) read(owned.data(),owned.size(),sizeof(FileHeader));
    catalog_bytes=owned;
-  } else catalog_bytes={reinterpret_cast<const std::byte*>(store.mapping_.data())+sizeof(FileHeader),store.header_.catalog_bytes};
-  store.catalog_=std::make_shared<const catalog::ClassCatalog>(compiled_class_catalog(store.header_,catalog_bytes));
+  } else catalog_bytes={reinterpret_cast<const std::byte*>(mapping_.data())+sizeof(FileHeader),header_.catalog_bytes};
+  catalog_=std::make_shared<const catalog::ClassCatalog>(compiled_class_catalog(header_,catalog_bytes));
  }
- return store;
-}
-FileHeader read_compiled_header(const std::string& path, std::shared_ptr<const tensor::Object>* selected) {
- const auto file = common::io::FileHandle::open_nonblocking(path);
- std::array<std::uint8_t,8> prefix{};
- file.pread_all(prefix.data(), prefix.size(), 0);
- if (!tensor::is_coordinator(prefix)) {
-  if (selected) selected->reset();
-  return read_compiled_header(file);
- }
- auto object = tensor::Object::open(path);
- const auto header = object->header(decode_compiled_catalog(std::as_bytes(std::span(object->manifest().catalog))));
- object->snapshot().RequireUnchanged(file.get(),path);
- if (selected) *selected = std::move(object);
- return header;
-}
-CompiledDatasetInfo inspect_compiled_dataset(const std::filesystem::path& path, std::shared_ptr<const tensor::Object>* generation, common::concurrency::CancellationObservation stop) {
- const auto file = common::io::FileHandle::open_nonblocking(path);
- std::array<std::uint8_t, 8> prefix{};
- file.pread_all(prefix.data(), prefix.size(), 0);
- if (!tensor::is_coordinator(prefix)) return inspect_legacy_dataset(path);
- const auto snapshot = common::io::FileSnapshot::Read(file.get(),path);
- const auto object = generation && *generation && (*generation)->snapshot()==snapshot ? (*generation)->view(path) : tensor::Object::open(path,stop);
- if (object->snapshot()!=snapshot) throw std::runtime_error("tensor generation changed during inspection");
- if (generation) *generation=object;
- const auto catalog = std::make_shared<const catalog::ClassCatalog>(decode_compiled_catalog(std::as_bytes(std::span(object->manifest().catalog))));
- const auto header = object->header(*catalog);
- return {path, header.num_images, header.image_width, header.image_height, header.channels, header.max_instances_per_image, catalog};
 }
 const std::filesystem::path& CompiledDataset::path() const noexcept { return path_; }
 void CompiledDataset::require_matching_path(const std::filesystem::path& selected) const {

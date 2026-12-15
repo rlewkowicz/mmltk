@@ -130,8 +130,10 @@ struct AdmittedFile final {
  std::filesystem::path path;
  common::io::FileSnapshot snapshot;
  std::shared_ptr<const backend::data::CompiledDataset> dataset;
+ std::optional<backend::data::CompiledFile> legacy;
  void require_unchanged() const {
-  snapshot.RequireUnchanged(path);
+  if (legacy) legacy->require_unchanged();
+  else snapshot.RequireUnchanged(path);
   if (dataset && dataset->object()) dataset->object()->require_unchanged();
  }
 };
@@ -221,6 +223,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
   // do not reread every compiled pixel on every rank to calculate a digest.
   std::vector<AdmittedFile> admitted_files;
   {
+   backend::data::CompiledSources sources;
    admitted_files.reserve(6);
    for (const auto& [role, path] : std::array{
          std::pair{"train", options.train_compiled_path}, std::pair{"validation", options.val_compiled_path}, std::pair{"test", options.test_compiled_path},
@@ -229,34 +232,35 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
          std::pair{"encoder", options.from_scratch ? options.encoder_weights_path : std::filesystem::path{}}
         }) {
     if (!path.empty()) {
-     const auto snapshot = mmltk::common::io::FileSnapshot::Read(path);
+     auto& file = admitted_files.emplace_back(AdmittedFile{std::filesystem::absolute(path), {}, {}, {}});
+     if (path == options.train_compiled_path || path == options.val_compiled_path || path == options.test_compiled_path) {
+      auto selected = sources.select(file.path);
+      file.snapshot = selected.snapshot();
+      if (const auto& object = selected.object()) {
+       const auto existing = std::ranges::find_if(admitted_files, [&](const auto& other) {
+        return other.dataset && other.dataset->object() && other.snapshot == file.snapshot && other.dataset->object()->split() == object->split();
+       });
+       using Dataset = backend::data::CompiledDataset;
+       file.dataset = existing != admitted_files.end() ? existing->dataset : std::make_shared<const Dataset>(Dataset::open(std::move(selected)));
+      } else {
+       // Keep the exact legacy descriptor until the reader pool can copy
+       // its index. An evaluation-only rank may need just header facts.
+       file.legacy.emplace(std::move(selected));
+      }
+      file.require_unchanged();
+     } else file.snapshot = common::io::FileSnapshot::Read(file.path);
      std::ostringstream signature;
      [&]<class Snapshot>(const Snapshot& value) {
       template for (constexpr auto field : std::define_static_array(std::meta::nonstatic_data_members_of(^^Snapshot, std::meta::access_context::current()))) signature << value.[:field:] << ':';
-     }(snapshot);
-     auto& file=admitted_files.emplace_back(AdmittedFile{std::filesystem::absolute(path), snapshot, {}});
-     if (path==options.train_compiled_path || path==options.val_compiled_path || path==options.test_compiled_path) {
-      const auto probe=common::io::FileHandle::open_nonblocking(path);
-      snapshot.RequireUnchanged(probe.get(),path);
-      std::array<std::uint8_t,8> prefix{};
-      probe.pread_all(prefix.data(),prefix.size(),0);
-      if (backend::data::tensor::is_coordinator(prefix)) {
-       using Dataset=backend::data::CompiledDataset;
-       const auto existing=std::ranges::find_if(admitted_files,[&](const auto& other) {
-        return other.dataset && other.snapshot==snapshot && other.dataset->object();
-       });
-       const auto shared=existing!=admitted_files.end()?existing->dataset:nullptr;
-       file.dataset=shared && shared->object()->matches(path) ? shared :
-        std::make_shared<const Dataset>(Dataset::open(file.path,Dataset::AccessPattern::Random,{.generation=shared?shared->object():nullptr}));
-       if (!file.dataset->object()) throw std::runtime_error("compiled coordinator replaced during training admission");
-       file.require_unchanged();
-       const auto& object=*file.dataset->object();
-       signature<<common::io::sha256_hex(object.manifest().control.checksum)<<':'<<backend::data::tensor::split_name(object.split());
-      }
+     }(file.snapshot);
+     if (file.dataset) {
+      const auto& object = *file.dataset->object();
+      signature << common::io::sha256_hex(object.manifest().control.checksum) << ':' << backend::data::tensor::split_name(object.split());
      }
      agree_training_text(distributed, role, signature.str());
     }
    }
+   sources.require_unchanged();
   }
   // Every trajectory turn launches collectives on this guarded session stream.
   torch_cuda::TorchCudaDeviceGuard device_guard(torch_cuda::checked_device_index(options.device_id));
@@ -272,7 +276,8 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
   std::shared_ptr<mmltk::common::concurrency::WorkerPool> reader_pool;
   const auto training_file = std::ranges::find(admitted_files, std::filesystem::absolute(options.train_compiled_path), &AdmittedFile::path);
   if (training_file == admitted_files.end()) throw std::logic_error("training source lacks admitted file metadata");
-  if (main_process && options.deployment && options.deployment->calibration && options.deployment->calibration->source == CalibrationSource::TrainingSplit) calibration_split = *training_file;
+  if (main_process && options.deployment && options.deployment->calibration && options.deployment->calibration->source == CalibrationSource::TrainingSplit)
+   calibration_split.emplace(AdmittedFile{training_file->path, training_file->snapshot, training_file->dataset, {}});
   auto make_loader_config_for = [&](const std::filesystem::path& compiled_path, size_t loader_batch_size, int prefetch_factor, bool training) {
    auto config = make_loader_config(compiled_path.string(), loader_batch_size, false, prefetch_factor, train_runtime.split().gather_threads, train_runtime.loader_affinity_string(), options.device_id,
     static_cast<uint64_t>(options.seed));
@@ -291,7 +296,11 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
     // loader's legacy shuffle switch. Preserve that policy for evaluation aliases
     // of the same admitted file; distinct evaluation sources stay sequential.
     const auto access = admitted->snapshot == training_file->snapshot ? Dataset::AccessPattern::Random : Dataset::AccessPattern::Sequential;
-    admitted->dataset = shared != admitted_files.end() ? shared->dataset : std::make_shared<const Dataset>(Dataset::open(admitted->path, access, {.workers = reader_pool.get()}));
+    admitted->require_unchanged();
+    admitted->dataset = shared != admitted_files.end() ? shared->dataset :
+     std::make_shared<const Dataset>(Dataset::open(std::move(admitted->legacy.value()), access, {.workers = reader_pool.get()}));
+    admitted->legacy.reset();
+    admitted->require_unchanged();
    }
    config.source = admitted->dataset;
    config.drop_last = training;
@@ -323,9 +332,12 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
    const auto item=std::ranges::find(admitted_files,std::filesystem::absolute(path),&AdmittedFile::path);
    if (item==admitted_files.end()) throw std::logic_error("dataset inspection requires an admitted path");
    item->require_unchanged();
-   if (!item->dataset) return mmltk::backend::data::inspect_compiled_dataset(path);
-   const auto& h=item->dataset->header();
-   return mmltk::backend::data::CompiledDatasetInfo{path,h.num_images,h.image_width,h.image_height,h.channels,h.max_instances_per_image,item->dataset->class_catalog()};
+   if (!item->dataset) {
+    auto info = item->legacy.value().inspect();
+    info.path = path;
+    return info;
+   }
+   return backend::data::CompiledDatasetInfo{path, item->dataset->header(), item->dataset->class_catalog()};
   };
   const auto validation_info=inspect_admitted(options.val_compiled_path);
   const std::uint32_t val_max_instances = validation_info.max_instances_per_image;
@@ -982,9 +994,9 @@ TrainRunResult run_training(const TrainRequest& options, std::function_ref<std::
   const auto published = read_training_selection(manifest, &selected, stop);
   if (published != *result.selected) throw std::runtime_error("published training selection changed before deployment");
   if (calibration_split) {
-   selected.verify_sources = [manifest_verifier = std::move(selected.verify_sources), source = *calibration_split](std::stop_token token) {
+   selected.verify_sources = [manifest_verifier = std::move(selected.verify_sources), source = std::make_shared<const AdmittedFile>(std::move(*calibration_split))](std::stop_token token) {
     manifest_verifier(token);
-    source.require_unchanged();
+    source->require_unchanged();
    };
   }
   ExportOnnxRequest request;

@@ -205,7 +205,7 @@ const RuntimeArtifactCompilerOperations kRuntimeArtifactCompilerOperations;
 }
 [[nodiscard]] mmltk::controller::contracts::ArtifactInspection inspect_artifact(const std::array<std::filesystem::path, contracts::kArtifactSplitCapacity>& paths, const std::string_view preset,
  const std::uint32_t resolution, const mmltk::common::concurrency::CancellationObservation cancellation,
- std::shared_ptr<const mmltk::backend::data::tensor::Object>* retained=nullptr) {
+ backend::data::CompiledSources& sources, std::shared_ptr<const backend::data::tensor::Object>* retained = nullptr) {
  mmltk::controller::contracts::ArtifactInspection result;
  if (const auto invalid = invalid_artifact_input(preset)) { return rejected_inspection(*invalid); }
  for (const auto& path : paths) {
@@ -215,19 +215,20 @@ const RuntimeArtifactCompilerOperations kRuntimeArtifactCompilerOperations;
  const auto* catalog = mmltk::backend::models::rfdetr::find_preset_catalog_entry(preset);
  if (catalog == nullptr) return rejected_inspection("unknown RF-DETR preset");
  std::shared_ptr<const mmltk::backend::data::catalog::ClassCatalog> classes;
- std::shared_ptr<const mmltk::backend::data::tensor::Object> generation;
  for (const auto& path : paths) {
   if (path.empty()) continue;
   if (cancellation.requested()) return rejected_inspection("artifact inspection cancelled");
   try {
-   const auto info = mmltk::backend::data::inspect_compiled_dataset(path,&generation,cancellation);
+   const auto selection = sources.select(path, cancellation);
+   const auto info = selection.inspect();
+   if (retained && selection.object()) *retained = selection.object();
    if (const auto invalid = invalid_inspected_split(info)) { return rejected_inspection(*invalid); }
    if (info.width != info.height || info.channels != 3U || (resolution != 0U && info.width != resolution)) {
     const auto expected = resolution == 0U ? std::string{"square RGB (3 channels)"} : std::to_string(resolution) + "x" + std::to_string(resolution) + " RGB (3 channels)";
     return rejected_inspection("Compiled dataset is " + std::to_string(info.width) + "x" + std::to_string(info.height) + " with " + std::to_string(info.channels) + " channels; " +
                                std::string{preset} + " requires " + expected + ". Select matching model/dataset settings or recompile for that resolution. File: " + path.string());
    }
-   if (classes && !classes->ordered_equal(*info.class_catalog)) return rejected_inspection("compiled artifact class catalogs differ");
+   if (classes && classes != info.class_catalog && !classes->ordered_equal(*info.class_catalog)) return rejected_inspection("compiled artifact class catalogs differ");
    classes = info.class_catalog;
    if (result.splits.size() >= contracts::kArtifactSplitCapacity) { return rejected_inspection("compiled artifact split count exceeds fixed capacity"); }
    auto& split = result.splits.emplace_back(mmltk::controller::contracts::ArtifactSplitFact{
@@ -244,7 +245,9 @@ const RuntimeArtifactCompilerOperations kRuntimeArtifactCompilerOperations;
   } catch (const std::exception& error) { return rejected_inspection(error.what()); }
  }
  if (result.splits.empty()) return rejected_inspection("compiled artifact inspection requires at least one path");
- if (retained) *retained=std::move(generation);
+ try {
+  sources.require_unchanged();
+ } catch (const std::exception& error) { return rejected_inspection(error.what()); }
  result.compatible = true;
  return result;
 }
@@ -557,7 +560,8 @@ ArtifactStore::ArtifactStore(std::filesystem::path cache_root, const ArtifactWei
     : cache_root_(std::move(cache_root)), weight_operations_(&operations), compiler_operations_(&compiler_operations) {}
 mmltk::controller::contracts::ArtifactInspection ArtifactStore::inspect(const std::array<std::filesystem::path, contracts::kArtifactSplitCapacity>& paths, const std::string_view preset,
  const std::uint32_t resolution, const ArtifactCancellationToken& cancellation) const {
- return inspect_artifact(paths, preset, resolution, mmltk::common::concurrency::CancellationObservation::Borrow(cancellation));
+ backend::data::CompiledSources sources;
+ return inspect_artifact(paths, preset, resolution, mmltk::common::concurrency::CancellationObservation::Borrow(cancellation), sources);
 }
 ArtifactCompileResult ArtifactStore::compile(
  const ArtifactCompileRequest& request, const ArtifactCancellationToken& cancellation, const ArtifactProgressObserver progress, const ArtifactDiagnosticObserver diagnostics) const {
@@ -599,7 +603,8 @@ ArtifactCompileResult ArtifactStore::compile(
   if (diagnostics.benchmark.report != nullptr) operation = "staged_inspection";
   std::array<std::filesystem::path, contracts::kArtifactSplitCapacity> paths{};
   std::size_t path_count = 0U;
-  for (const auto& path : mmltk::backend::data::tensor::compiled_split_paths(staging->path(),cancellation_observation,paths.size())) {
+  backend::data::CompiledSources sources;
+  for (const auto& path : sources.enumerate(staging->path(), cancellation_observation, paths.size())) {
    if (cancellation_observation.requested()) return {.output = {}, .cancelled = true, .inspection = {}};
    paths[path_count++] = path;
   }
@@ -607,7 +612,7 @@ ArtifactCompileResult ArtifactStore::compile(
   if (path_count == 0U) return failed("compiled artifact split count is outside fixed capacity");
   if (cancellation_observation.requested()) return {.output = {}, .cancelled = true, .inspection = {}};
   std::shared_ptr<const mmltk::backend::data::tensor::Object> inspected;
-  mmltk::controller::contracts::ArtifactInspection inspection = inspect_artifact(paths, request.preset, request.resolution, cancellation_observation,&inspected);
+  mmltk::controller::contracts::ArtifactInspection inspection = inspect_artifact(paths, request.preset, request.resolution, cancellation_observation, sources, &inspected);
   if (!inspection.compatible) {
    diagnose_failure(inspection.detail);
    return {.output = {}, .cancelled = cancellation_observation.requested(), .inspection = std::move(inspection)};

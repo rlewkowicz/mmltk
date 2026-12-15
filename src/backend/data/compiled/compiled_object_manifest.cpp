@@ -2,8 +2,6 @@
 #include <algorithm>
 #include <cstring>
 #include <fcntl.h>
-#include <limits>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
@@ -62,9 +60,6 @@ Digest coordinator_digest(Coordinator header, std::span<const std::uint8_t> body
 void check_zero(std::span<const std::uint8_t> bytes) {
  require(std::ranges::all_of(bytes, [](auto byte) { return byte == 0; }), "tensor reserved or padding bytes changed");
 }
-bool local_split(const fs::path& path) {
- return path.extension()==".bin" && fs::is_symlink(path) && fs::read_symlink(path)==coordinator_name && !fs::is_symlink(path.parent_path()/coordinator_name);
-}
 std::uint32_t resize_flag(const Coordinator& control) {
  return static_cast<std::uint32_t>(control.resize);
 }
@@ -72,9 +67,6 @@ std::uint64_t image_stride(const Coordinator& control) {
  return size_of(size_of(control.width, control.height), 3 * sizeof(float));
 }
 }  // namespace
-bool is_coordinator(std::span<const std::uint8_t> prefix) noexcept {
- return prefix.size() >= coordinator_magic.size() && std::ranges::equal(prefix.first(coordinator_magic.size()), coordinator_magic);
-}
 const Membership& Manifest::membership(Split split) const {
  const auto found = std::ranges::find(splits, split, &Membership::split);
  if (found == splits.end()) throw std::runtime_error("missing tensor split");
@@ -146,7 +138,7 @@ Bytes Manifest::encode() {
  project(bytes, control);
  return bytes;
 }
-Manifest Manifest::decode_bytes(std::span<const std::uint8_t> bytes, Cancellation stop, bool intent) {
+Manifest Manifest::decode_bytes(std::span<const std::uint8_t> bytes, Cancellation stop, bool intent, std::vector<std::uint64_t>* shard_rows) {
  Cursor cursor{bytes};
  Manifest result;
  auto& c = result.control;
@@ -184,7 +176,25 @@ Manifest Manifest::decode_bytes(std::span<const std::uint8_t> bytes, Cancellatio
   charge = extent_end(charge, member_charge(m.bytes,c.backend), c.object_bytes);
  }
  require(charge == c.object_bytes && cursor.bytes.size() == size_of(c.sample_count, width<Locator>()), "tensor footprint or locator length differs");
- load(cursor.bytes, result.locations, stop);
+ if (!shard_rows) {
+  load(cursor.bytes, result.locations, stop);
+  return result;
+ }
+ // Check structural locator order and cardinality during the required decode.
+ // Individual sample and extent checks belong to selection and the producer.
+ shard_rows->assign(c.shards, 0);
+ result.locations.reserve(c.sample_count);
+ for (const auto& split : result.splits) {
+  std::uint32_t active{};
+  for (std::uint32_t slot = 0; slot < split.slots; ++slot) {
+   throw_if_compiled_validation_cancelled(slot, stop);
+   const auto& loc = result.locations.emplace_back(cursor.record<Locator>());
+   if (loc.shard >= c.shards || loc.sample_id != slot || loc.split != split.split || loc.status > 1 || loc.row != (*shard_rows)[loc.shard]++)
+    throw Manifest::BindingError("invalid tensor locator", std::move(result));
+   active += loc.status;
+  }
+  if (active != split.images) throw Manifest::BindingError("tensor locator cardinality mismatch", std::move(result));
+ }
  return result;
 }
 namespace {
@@ -291,7 +301,7 @@ Bytes ShardIndex::encode(std::span<const std::uint8_t> catalog) {
  project(bytes, header);
  return bytes;
 }
-ShardIndex ShardIndex::read(const BlockTarget& target, const Coordinator& c, std::span<const std::uint8_t> catalog, Cancellation stop) {
+ShardIndex ShardIndex::read(const BlockTarget& target, const Coordinator& c, std::span<const std::uint8_t> catalog, Cancellation stop, std::size_t remaining) {
  const auto& member = target.identity();
  std::array<std::uint8_t, width<Header>()> prefix{};
  target.read(0, prefix, stop);
@@ -320,7 +330,7 @@ ShardIndex ShardIndex::read(const BlockTarget& target, const Coordinator& c, std
  const auto& images = index.section(Kind::Images);
  const auto& labels = index.section(Kind::Targets);
  const auto& semantics = index.section(Kind::Semantics);
- require(offset == member.bytes && h.sample_index_offset == index.section(Kind::Samples).offset && images.offset <= COMPILED_METADATA_CAPACITY &&
+ require(offset == member.bytes && h.sample_index_offset == index.section(Kind::Samples).offset && images.offset <= std::min(remaining, COMPILED_METADATA_CAPACITY) &&
   images.type == Type::Float32 && images.count <= h.sample_count && images.stride == compiled_align_up(image_stride(c), h.alignment) &&
   images.useful_bytes == size_of(images.count, image_stride(c)) && images.padded_bytes == size_of(images.count, images.stride) &&
   labels.type == Type::TargetColumns && labels.count == images.count && !labels.stride &&
@@ -379,60 +389,94 @@ Selection ShardIndex::select(const Locator& locator, const Coordinator& c) const
   {locator.shard, target.offset, target.count, target.padded_bytes, checksums.at(sample.integrity_index + 1)},
   {locator.shard, semantics.offset, semantics.useful_bytes, semantics.padded_bytes, checksums.back()}};
 }
-std::shared_ptr<const Object> Object::open(const fs::path& path, Cancellation stop) {
- auto result = std::make_shared<Object>();
- auto& state = *result;
- auto generation = std::make_shared<Generation>();
- state.generation_ = generation;
- state.path_ = path;
- state.split_ = split_id(path.stem().string());
- generation->coordinator = common::io::FileHandle::open_nonblocking(path);
- generation->snapshot = common::io::FileSnapshot::Read(generation->coordinator.get(), path);
- struct stat coordinator_status{};
- require(!::fstat(generation->coordinator.get(),&coordinator_status) && coordinator_status.st_nlink==1 &&
-         local_split(path),
+Manifest::BindingError::BindingError(const char* message, Manifest&& decoded)
+ : std::runtime_error(message), generation(decoded.control.generation), paths(std::move(decoded.paths)) {}
+LiveManifest::LiveManifest(fs::path root, common::io::FileHandle file, Cancellation stop)
+ : root_(std::move(root)), file_(std::move(file)), snapshot_(common::io::FileSnapshot::Read(file_.get(), root_ / coordinator_name)) {
+ throw_if_compiled_validation_cancelled(0, stop);
+ struct stat status{};
+ require(!::fstat(file_.get(), &status) && status.st_nlink == 1 && !fs::is_symlink(root_ / coordinator_name),
          "tensor split must reference its unique local coordinator");
- require(generation->snapshot.bytes <= COMPILED_METADATA_CAPACITY && generation->snapshot.bytes >= width<Coordinator>(), "tensor coordinator length exceeds bounds");
- Bytes metadata(generation->snapshot.bytes);
- generation->coordinator.pread_all(metadata.data(), metadata.size(), 0, nullptr, stop);
- auto& manifest = generation->manifest;
- manifest = Manifest::decode_bytes(metadata, stop);
- const auto& c = manifest.control;
- (void)manifest.membership(state.split_);
- for (const auto& split:manifest.splits) {
-  const auto alias=path.parent_path()/(split_name(split.split)+".bin");
-  require(local_split(alias),"missing or unrelated tensor split");
-  generation->links.push_back(common::io::FileSnapshot::ReadSymbolicLink(alias).value());
+ require(snapshot_.bytes <= COMPILED_METADATA_CAPACITY && snapshot_.bytes >= width<Coordinator>(), "tensor coordinator length exceeds bounds");
+ {
+  Bytes metadata(snapshot_.bytes);
+  file_.pread_all(metadata.data(), metadata.size(), 0, nullptr, stop);
+  manifest_ = Manifest::decode_bytes(metadata, stop, false, &rows_);
  }
- std::uint64_t population = 0, resident = metadata.size();
- generation->shards.reserve(c.shards);
+ try {
+  links_.reserve(manifest_.splits.size());
+  for (const auto& split : manifest_.splits) {
+   const auto link = common::io::FileSnapshot::ReadSymbolicLink(path(split.split));
+   require(link.has_value(), "missing or unrelated tensor split");
+   links_.push_back(*link);
+  }
+  catalog_ = std::make_shared<const catalog::ClassCatalog>(decode_compiled_catalog(std::as_bytes(std::span(manifest_.catalog))));
+  require_unchanged();
+ } catch (const std::exception& error) {
+  throw Manifest::BindingError(error.what(), std::move(manifest_));
+ }
+ throw_if_compiled_validation_cancelled(0, stop);
+}
+std::shared_ptr<const LiveManifest> LiveManifest::open(const fs::path& root, Cancellation stop) {
+ throw_if_compiled_validation_cancelled(0, stop);
+ const auto name = root / coordinator_name;
+ common::io::FileHandle file(::open(name.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
+ if (file.get() < 0) throw common::io::errno_error("open tensor coordinator", name.string());
+ return std::make_shared<const LiveManifest>(root, std::move(file), stop);
+}
+fs::path LiveManifest::path(Split id) const { return root_ / (split_name(id) + ".bin"); }
+void LiveManifest::require_unchanged() const {
+ const auto name = root_ / coordinator_name;
+ require(!fs::is_symlink(name), "aliased tensor coordinator");
+ snapshot_.RequireUnchanged(file_.get(), name);
+ for (const auto& split : manifest_.splits) require(matches(path(split.split), split.split), "tensor split link replaced");
+}
+Split LiveManifest::split(const fs::path& name) const {
+ const auto id = split_id(name.stem().string());
+ require(matches(name, id), "tensor split no longer resolves its local coordinator");
+ return id;
+}
+bool LiveManifest::matches(const fs::path& name, Split id) const {
+ const auto& member = manifest_.membership(id);
+ const auto ordinal = static_cast<std::size_t>(&member - manifest_.splits.data());
+ return name.filename() == path(id).filename() && common::io::FileSnapshot::ReadSymbolicLink(name) == links_.at(ordinal) &&
+        fs::read_symlink(name) == coordinator_name && !fs::is_symlink(name.parent_path() / coordinator_name) &&
+        common::io::FileSnapshot::ReadIfRegular(name) == snapshot_;
+}
+Object::Generation::Generation(std::shared_ptr<const LiveManifest> admitted, Cancellation stop) : live(std::move(admitted)) {
+ const auto& manifest = live->manifest();
+ const auto& c = manifest.control;
+ auto remaining = COMPILED_METADATA_CAPACITY - live->snapshot().bytes;
+ shards.reserve(c.shards);
  for (std::size_t i = 0; i < c.shards; ++i) {
   throw_if_compiled_validation_cancelled(0, stop);
   auto member = BlockTarget::open(manifest.paths[i], c.backend, c.object, c.generation, manifest.members[i]);
-  auto index = ShardIndex::read(member, c, manifest.catalog, stop);
-  population = extent_end(population, index.header.sample_count, c.sample_count);
-  resident = extent_end(resident, index.section(Kind::Images).offset, COMPILED_METADATA_CAPACITY);
+  auto index = ShardIndex::read(member, c, manifest.catalog, stop, remaining);
+  require(index.header.sample_count == live->rows(i), "tensor shard population mismatch");
+  remaining -= index.section(Kind::Images).offset;
   common::io::MappedByteRegion mapping;
   if (!member.raw()) mapping = member.map_cpu();
-  generation->shards.push_back({std::move(member), std::move(index), std::move(mapping)});
+  shards.push_back({std::move(member), std::move(index), std::move(mapping)});
  }
- require(population == c.sample_count, "tensor shard population mismatch");
- std::vector<std::size_t> counts(c.shards);
- for (const auto& split : manifest.splits) {
-  std::uint32_t active{};
-  for (std::uint32_t slot=0;slot<split.slots;++slot) {
-   throw_if_compiled_validation_cancelled(slot,stop);
-   const auto& loc=manifest.locations[split.first+slot];
-   require(loc.shard<c.shards && loc.sample_id==slot && loc.split==split.split && loc.status<=1 &&
-           loc.row==counts[loc.shard]++ && loc.row<state.shard(loc.shard).index.samples.size(), "invalid tensor locator");
-   active+=loc.status;
-  }
-  require(active==split.images,"tensor locator cardinality mismatch");
- }
- append(state.identity_, c.checksum);
- append(state.identity_, state.split_);
- state.require_unchanged();
+ throw_if_compiled_validation_cancelled(0, stop);
+}
+Object::Object(std::shared_ptr<const Generation> generation, const fs::path& path, Split split)
+ : path_(path), generation_(std::move(generation)), split_(split) {
+ project(identity_, manifest().control.checksum);
+ project(std::span(identity_).subspan(width<Digest>()), split_);
+}
+std::shared_ptr<const Object> Object::index(std::shared_ptr<const LiveManifest> live, const fs::path& path, Cancellation stop) {
+ if (!live) throw std::invalid_argument("missing tensor coordinator");
+ throw_if_compiled_validation_cancelled(0, stop);
+ const auto split = live->split(path);
+ auto generation = std::make_shared<const Generation>(std::move(live), stop);
+ auto result = std::shared_ptr<const Object>(new Object(std::move(generation), path, split));
+ result->require_unchanged();
  return result;
+}
+std::shared_ptr<const Object> Object::open(const fs::path& path, Cancellation stop) {
+ auto live = std::make_shared<const LiveManifest>(path.parent_path(), common::io::FileHandle::open_nonblocking(path), stop);
+ return index(std::move(live), path, stop);
 }
 bool Manifest::same_attempt(const Manifest& other) const noexcept {
  if (control.backend!=other.control.backend || control.object!=other.control.object ||
@@ -506,26 +550,14 @@ void Manifest::verify_rows(std::span<const ShardIndex> indexes, Cancellation sto
 }
 std::shared_ptr<const Object> Object::view(const fs::path& path) const {
  require_unchanged();
- auto result=std::make_shared<Object>();
- result->generation_=generation_;
- result->path_=path;
- result->split_=split_id(path.stem().string());
- (void)result->membership();
- append(result->identity_,manifest().control.checksum);
- append(result->identity_,result->split_);
- result->require_unchanged();
- return result;
+ return std::shared_ptr<const Object>(new Object(generation_, path, live()->split(path)));
 }
 bool Object::matches(const fs::path& path) const {
- return path.filename() == path_.filename() && local_split(path) && common::io::FileSnapshot::ReadIfRegular(path) == snapshot();
+ return live()->matches(path, split_);
 }
 void Object::require_unchanged() const {
- require(local_split(path_),"tensor split no longer resolves its local coordinator");
- snapshot().RequireUnchanged(generation_->coordinator.get(), path_);
- for (std::size_t i=0;i<manifest().splits.size();++i) {
-  const auto alias=path_.parent_path()/(split_name(manifest().splits[i].split)+".bin");
-  require(common::io::FileSnapshot::ReadSymbolicLink(alias)==generation_->links.at(i),"tensor split link replaced");
- }
+ live()->require_unchanged();
+ if (path_ != live()->path(split_)) (void)live()->split(path_);
  for (const auto& shard : generation_->shards) shard.file.require_unchanged();
 }
 Selection Object::select(std::uint64_t id) const {
@@ -558,12 +590,12 @@ ImageEntry Object::entry(std::uint32_t slot, const Membership& split) const {
  }
  return entry;
 }
-FileHeader Object::header(const catalog::ClassCatalog& catalog) const {
+FileHeader Object::header() const {
  const auto& c = manifest().control;
  const auto& split = membership();
  FileLayout layout{.num_slots=split.slots, .image_stride=image_stride(c), .max_label_bytes=split.max_labels, .catalog_bytes=c.catalog_bytes,
   .index_offset=c.object_bytes, .total_size=c.object_bytes};
- auto result = make_file_header({split.images, c.width, c.height, 3, split.max_instances, layout.image_stride, static_cast<imaging::resample::ImageResizeMode>(c.resize)}, catalog.names(), layout);
+ auto result = make_file_header({split.images, c.width, c.height, 3, split.max_instances, layout.image_stride, static_cast<imaging::resample::ImageResizeMode>(c.resize)}, class_catalog()->names(), layout);
  result.version = kTensorVersion;
  return result;
 }
@@ -572,29 +604,5 @@ std::span<const std::uint8_t> Object::cpu_bytes(std::uint32_t number, std::uint6
  if (!selected.mapping.address()) throw std::runtime_error("raw tensors have no host payload view");
  (void)extent_end(offset, count, selected.mapping.mapped_bytes());
  return {static_cast<const std::uint8_t*>(selected.mapping.address()) + offset, count};
-}
-std::vector<fs::path> compiled_split_paths(const fs::path& root, Cancellation stop, std::size_t limit) {
- std::vector<fs::path> paths;
- const auto coordinator = root / coordinator_name;
- if (fs::exists(coordinator)) {
-  std::string bytes;
-  const auto snapshot = common::io::FileSnapshot::ReadContents(coordinator, bytes, COMPILED_METADATA_CAPACITY);
-  const auto manifest = Manifest::decode_bytes({reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()},stop);
-  if (manifest.splits.size()>limit) throw std::runtime_error("compiled artifact split count is outside fixed capacity");
-  for (const auto& split : manifest.splits) {
-   throw_if_compiled_validation_cancelled(0, stop);
-   paths.emplace_back(root / (split_name(split.split) + ".bin"));
-   snapshot.RequireUnchanged(paths.back());
-  }
- } else {
-  for (const auto& entry : fs::directory_iterator(root)) {
-   throw_if_compiled_validation_cancelled(0, stop);
-   if (!entry.is_regular_file() || entry.path().extension() != ".bin") continue;
-   if (paths.size()==limit) throw std::runtime_error("compiled artifact split count is outside fixed capacity");
-   paths.push_back(entry.path());
-  }
- }
- std::ranges::sort(paths);
- return paths;
 }
 }  // namespace mmltk::backend::data::tensor

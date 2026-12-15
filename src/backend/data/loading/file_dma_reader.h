@@ -5,14 +5,9 @@
 #include <stop_token>
 #include <string>
 #include "src/backend/data/compiled/compiled_object_manifest.h"
-#include "src/common/io/file_memory.h"
 #include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/frameworks/gpu/memory/dma_capability.h"
 namespace mmltk::backend::data {
-namespace detail {
-class DiskRing;
-[[nodiscard]] std::shared_ptr<DiskRing> register_disk_files(std::span<const common::io::FileHandle>,frameworks::gpu::DeviceDmaPool&,unsigned depth);
-}
 struct TensorDraw final {
  std::uint64_t sample{};
  tensor::Payload payload{};
