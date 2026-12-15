@@ -93,4 +93,6 @@ private:
 // Reject PRIME imports that do not resolve to a native NVKMS allocation on the consuming GPU.
 void require_local_dma_buffer(const std::string& pci,int descriptor);
 [[nodiscard]] DmaCapability inspect_dma_exporter(int device);
+// Run the selected publication CHECK in isolation before importing a foreign mapping.
+void qualify_peer_publication(int source, int destination);
 }  // namespace mmltk::frameworks::gpu

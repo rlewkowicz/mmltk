@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cuda.h>
+#include <fcntl.h>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -14,6 +16,8 @@
 #include <stdexcept>
 #include <sys/stat.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <utility>
 #include <map>
 #include <mutex>
@@ -23,16 +27,23 @@
 #include <sstream>
 #include <sys/sysmacros.h>
 #include "src/common/io/file_digest.h"
+#include "src/common/io/scoped_fd.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/frameworks/process/subprocess_utils.h"
 namespace mmltk::frameworks::gpu {
 namespace {
 namespace fs = std::filesystem;
-std::string trusted_file(const fs::path& path, std::size_t maximum = 16384U) {
+std::string trusted_file(const fs::path& path, std::size_t maximum = 16384U, common::io::FileSnapshot* source = nullptr) {
  struct stat info{};
  if (::lstat(path.c_str(), &info) || !S_ISREG(info.st_mode) || info.st_uid || (info.st_mode & 0022) || fs::canonical(path) != path)
   throw std::runtime_error("untrusted DMA receipt " + path.string());
  std::string result;
- static_cast<void>(common::io::FileSnapshot::ReadContents(path, result, maximum));
+ const auto snapshot = common::io::FileSnapshot::ReadContents(path, result, maximum);
+ // Bind the ownership and mode check to the generation that supplied the bytes.
+ if (snapshot.device != info.st_dev || snapshot.inode != info.st_ino ||
+     snapshot.changed_seconds != info.st_ctim.tv_sec || snapshot.changed_nanoseconds != info.st_ctim.tv_nsec)
+  throw std::runtime_error("DMA receipt changed during admission " + path.string());
+ if (source) *source = snapshot;
  return result;
 }
 std::string text(const fs::path& path) {
@@ -41,15 +52,25 @@ std::string text(const fs::path& path) {
  if (!(stream >> result)) throw std::runtime_error("missing DMA identity " + path.string());
  return result;
 }
-std::string runtime_identity(const nlohmann::json& manifest) {
- constexpr auto payload = "/usr/share/mmltk/nvidia-payload.json";
- static const auto source = common::io::FileSnapshot::Read(payload);
- static const auto record = nlohmann::json::parse(trusted_file(payload, 64U << 20));
- source.RequireUnchanged(payload);
- if (record.at("selection_sha256") != MMLTK_DMA_DONOR) throw std::runtime_error("wrong runtime payload");
- const auto& nccl=record.at("nccl");
- if (nccl.at("probe")!="/opt/nvidia/libexec/mmltk-nccl-check" || record.at("artifacts").at(nccl.at("probe").get<std::string>())!=nccl.at("probe_sha256"))
+struct RuntimePayload final {
+ static constexpr auto path = "/usr/share/mmltk/nvidia-payload.json";
+ static constexpr auto probe = "/opt/nvidia/libexec/mmltk-nccl-check";
+ common::io::FileSnapshot source;
+ nlohmann::json record = nlohmann::json::parse(trusted_file(path, 64U << 20, &source));
+ const nlohmann::json& probe_digest() const { return record.at("artifacts").at(probe); }
+};
+const RuntimePayload& runtime_payload() {
+ static const RuntimePayload payload{};
+ payload.source.RequireUnchanged(RuntimePayload::path);
+ if (payload.record.at("selection_sha256") != MMLTK_DMA_DONOR) throw std::runtime_error("wrong runtime payload");
+ const auto& nccl = payload.record.at("nccl");
+ if (nccl.at("probe") != RuntimePayload::probe || payload.probe_digest() != nccl.at("probe_sha256"))
   throw std::runtime_error("wrong publication probe selection");
+ return payload;
+}
+std::string runtime_identity(const nlohmann::json& manifest) {
+ const auto& record = runtime_payload().record;
+ const auto& nccl = record.at("nccl");
  if (manifest.at("nccl")!=nccl || record.at("artifacts").at(nccl.at("path").get<std::string>())!=nccl.at("sha256"))
   throw std::runtime_error("distributed NCCL package differs from the selected object");
  std::ifstream maps("/proc/self/maps");
@@ -112,6 +133,33 @@ bool complete(const DmaIdentity& id) {
  return false;
 }
 }  // namespace
+// The validator can call _Exit on unsafe scratch. Keep it isolated from application mappings.
+void qualify_peer_publication(int source, int destination) {
+ const auto& payload = runtime_payload();
+ constexpr auto path = RuntimePayload::probe;
+ common::io::ScopedFd executable(::open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+ if (executable.get() < 0) throw std::runtime_error("missing CUDA publication validator");
+ const auto digests = common::io::try_file_digests(path, false);
+ if (!digests || payload.probe_digest() != common::io::sha256_hex(digests->sha256))
+  throw std::runtime_error("substituted CUDA publication validator");
+ const auto require_current = [&] {
+  payload.source.RequireUnchanged(RuntimePayload::path);
+  digests->snapshot.RequireUnchanged(executable.get(), path);
+ };
+ process::ArgvBuffer args({path, std::to_string(source), std::to_string(destination), "0"});
+ require_current();
+ const auto result = process::run_captured_child_process("CUDA publication CHECK", "publication validator", [&](int output, int errors) {
+  process::prepare_captured_output_child(output, errors);
+  ::fexecve(executable.get(), args.data(), environ);
+  process::fail_child_setup(errors, process::ChildSetupStage::Exec);
+ }, {}, std::chrono::seconds(90), -1, false);
+ if (result.setup_failure) throw std::runtime_error(process::format_child_setup_failure(*result.setup_failure, "CUDA publication CHECK"));
+ if (!WIFEXITED(result.status) || WEXITSTATUS(result.status) != 0) {
+  const auto reason = WIFSIGNALED(result.status) ? "signal " + std::to_string(WTERMSIG(result.status)) : "exit " + std::to_string(WEXITSTATUS(result.status));
+  throw std::runtime_error("CUDA publication CHECK " + reason + " " + result.output);
+ }
+ require_current();
+}
 DmaAdmission evaluate_dma(DmaCapability live, const std::optional<DmaEvidence>& verified, bool strict, bool active) {
  const auto& id = live.identity;
  const bool usable = live.state == DmaState::CheckPending || live.state == DmaState::Qualified;

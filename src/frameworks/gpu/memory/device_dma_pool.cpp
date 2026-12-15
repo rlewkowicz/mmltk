@@ -25,10 +25,6 @@
 #include "src/frameworks/gpu/memory/detail/dma_receipt_watch.h"
 #include "src/frameworks/gpu/memory/device_dma_buffer.h"
 #include "src/frameworks/gpu/memory/dma_capability.h"
-#include <sys/wait.h>
-#include <nlohmann/json.hpp>
-#include "src/common/io/file_digest.h"
-#include "src/frameworks/process/subprocess_utils.h"
 extern "C" cudaError_t ncclMmltkWriteRectangle(const std::uint8_t*,std::uint8_t*,unsigned,unsigned,unsigned,cudaStream_t);
 extern "C" cudaError_t ncclMmltkWriteTail(std::uint64_t*,std::uint64_t,cudaStream_t);
 namespace mmltk::frameworks::gpu {
@@ -696,35 +692,6 @@ void DeviceDmaPool::PrepareGdr() {
   throw;
  }
 }
-namespace {
-// A failed validator can call _Exit on unsafe scratch. No application
-// mappings are exposed until the isolated process exits successfully.
-void qualify_peer_publication(int source,int destination) {
- namespace process=frameworks::process;
- constexpr auto path="/opt/nvidia/libexec/mmltk-nccl-check";
- ScopedFd executable(::open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW));
- if (executable.get()<0) throw std::runtime_error("missing CUDA publication validator");
- const auto snapshot=common::io::FileSnapshot::Read(executable.get(),path);
- std::string manifest;
- static_cast<void>(common::io::FileSnapshot::ReadContents("/usr/share/mmltk/nvidia-payload.json",manifest,64U<<20));
- const auto selected=nlohmann::json::parse(manifest).at("nccl");
- if (selected.at("probe")!=path || selected.at("probe_sha256")!=common::io::sha256_hex(common::io::sha256_file(path)))
-  throw std::runtime_error("substituted CUDA publication validator");
- snapshot.RequireUnchanged(executable.get(),path);
- process::ArgvBuffer args({path,std::to_string(source),std::to_string(destination),"0"});
- const auto result=process::run_captured_child_process("CUDA publication CHECK","publication validator",[&](int output,int errors) {
-  process::prepare_captured_output_child(output,errors);
-  ::fexecve(executable.get(),args.data(),environ);
-  process::fail_child_setup(errors,process::ChildSetupStage::Exec);
- },{},std::chrono::seconds(90),-1,false);
- if (result.setup_failure) throw std::runtime_error(process::format_child_setup_failure(*result.setup_failure,"CUDA publication CHECK"));
- if (!WIFEXITED(result.status) || WEXITSTATUS(result.status)!=0) {
-  const auto reason=WIFSIGNALED(result.status)?"signal "+std::to_string(WTERMSIG(result.status)):"exit "+std::to_string(WEXITSTATUS(result.status));
-  throw std::runtime_error("CUDA publication CHECK "+reason+" "+result.output);
- }
- snapshot.RequireUnchanged(executable.get(),path);
-}
-}  // namespace
 struct DeviceDmaPool::PeerWriter::Mapping final {
  std::shared_ptr<State> sender,receiver;
  DeviceDmaBuffer foreign;
