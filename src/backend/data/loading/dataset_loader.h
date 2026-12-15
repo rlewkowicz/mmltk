@@ -17,13 +17,18 @@ namespace mmltk::frameworks::gpu {
 class TerminalCudaRetirementOwner;
 }
 namespace mmltk::backend::data {
+class CompiledSourceReader;
 struct DatasetIndexSchedule;
 struct Batch {
  std::span<const std::uint64_t> draw_keys{};
  std::uint64_t microbatch_key = 0;
  size_t num_images = 0;
  const float* device_images = nullptr;
+ // Ranged batches borrow the issuer, not a speculative pointer. A materialized
+ // contiguous alias is supplied only for one bounded legacy writer.
+ CompiledSourceReader* ranges = nullptr;
  const CompiledDataset* source = nullptr;
+ [[nodiscard]] bool has_images() const noexcept { return device_images || (ranges && owner && image_indices); }
  const ImageAnnotations* annotation_views = nullptr;
  const uint32_t* image_indices = nullptr;
  size_t slot_index = 0;
@@ -32,6 +37,7 @@ struct Batch {
  std::weak_ptr<const void> image_custody{};
  std::size_t image_capacity_bytes = 0;
  std::shared_ptr<const catalog::ClassCatalog> annotation_catalog{};
+ std::stop_token stop{};
  [[nodiscard]] std::shared_ptr<const catalog::ClassCatalog> class_catalog() const noexcept { return annotation_catalog ? annotation_catalog : source ? source->class_catalog() : nullptr; }
  [[nodiscard]] ImageAnnotations annotations(std::size_t image) const {
   if (image >= num_images) throw std::out_of_range("batch annotation image");
@@ -61,6 +67,8 @@ public:
   std::size_t limit_images = 0;
   bool stage_annotations = true;
   DataLoadingOptions loading{};
+  std::stop_token stop{};
+  unsigned operation_rank{};
   std::optional<mmltk::frameworks::gpu::DeviceExecution> execution{};
  };
  explicit DatasetLoader(const Config& config, std::shared_ptr<mmltk::frameworks::gpu::TerminalCudaRetirementOwner> retirement = {}, decltype(&cudaEventRecord) record_consumer = &cudaEventRecord);
@@ -97,6 +105,7 @@ public:
  [[nodiscard]] const std::shared_ptr<const CompiledDataset>& compiled_source() const noexcept;
  [[nodiscard]] const char* class_name(uint32_t id) const;
  [[nodiscard]] size_t image_stride() const;
+ [[nodiscard]] CompiledSourceReader& reader() const;
  [[nodiscard]] size_t num_label_instances() const;
  [[nodiscard]] size_t num_rle_pairs() const;
  [[nodiscard]] bool masks_available() const;

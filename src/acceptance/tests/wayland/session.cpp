@@ -1556,8 +1556,8 @@ WaylandSession::WaylandSession(std::shared_ptr<PreparedWaylandInputs> inputs, co
  auto initial_settings = mmltk::controller::contracts::default_gui_settings_state();
  initial_settings.ui.dark_mode = false;
  initial_settings.ui.ui_scale = 1.0F;
- initial_settings.workflows.explore.h2d_dataloader = h2d;
- initial_settings.workflows.train.request.h2d_dataloader = h2d;
+ initial_settings.workflows.explore.source_transfer = mmltk::backend::data::legacy_transfer(h2d);
+ initial_settings.workflows.train.request.source_transfer = mmltk::backend::data::legacy_transfer(h2d);
  if (profile_ == "status-clipboard") {
   auto& explore = initial_settings.workflows.explore;
   explore.dataset_source = controller::contracts::ExploreDatasetSource::Custom;
@@ -1819,7 +1819,8 @@ void WaylandSession::VerifyLiveSamples() const {
   REQUIRE(compiled.header().image_height == height);
   const auto slot = sample.ordinal - 1;
   REQUIRE(compiled.eligible(slot));
-  const auto instances = compiled.image_labels(slot);
+  const auto row=compiled.annotations(slot);
+  const auto instances = row.labels;
   REQUIRE(instances.size() == lines.size());
   for (std::size_t i = 0; i < instances.size(); ++i) {
    REQUIRE(instances[i].class_id < compiled.class_names().size());
@@ -1851,7 +1852,9 @@ void WaylandSession::VerifyLiveSamples() const {
   REQUIRE(line <= instances.size());
   const auto& mask = instances[line - 1];
   REQUIRE(mask.has_mask());
-  const auto runs = compiled.instance_rle(slot, mask);
+  const auto runs = row.instance_rle(mask);
+  std::vector<float> raw_pixels;
+  const auto rgb=compiled.cpu_pixels(slot,raw_pixels);
   REQUIRE_FALSE(runs.empty());
   const auto& capture = source.at("capture");
   const auto& roi = capture.at("sampled");
@@ -1868,7 +1871,6 @@ void WaylandSession::VerifyLiveSamples() const {
    const bool covered = std::ranges::any_of(runs, [pixel](const auto run) { return run.start <= pixel && pixel - run.start < run.length; });
    CHECK(covered == selected);
    if (selected || dx == 52) {
-    const auto rgb = compiled.image_pixels(slot);
     CHECK(rgb[pixel] > 0.8F);
     CHECK(rgb[width * height + pixel] < 0.2F);
     CHECK(rgb[2 * width * height + pixel] < 0.2F);

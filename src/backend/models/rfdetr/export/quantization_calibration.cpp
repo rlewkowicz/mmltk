@@ -464,6 +464,7 @@ MixedGraph prepare_mixed_graph(
  const auto& selection = reader.input();
  if (admitted.task != selection.task || admitted.graph_batch != selection.graph_batch || admitted.width != selection.width || admitted.height != selection.height ||
      admitted.channels != selection.channels || !admitted.calibration || !selection.calibration || admitted.calibration->source != selection.calibration->source ||
+     (admitted.calibration->source == CalibrationSource::CompiledDataset && admitted.calibration->source_transfer != selection.calibration->source_transfer) ||
      admitted.calibration->image_limit != selection.calibration->image_limit || std::filesystem::absolute(admitted.calibration->path) != selection.calibration->path)
   throw std::invalid_argument("calibration reader differs from the admitted deployment input");
  source.require_sources_unchanged();
@@ -490,6 +491,7 @@ MixedGraph prepare_mixed_graph(
  check_calibration_stop(stop);
  result.model = apply_mixed_calibration(source, plan, result.statistics, stop);
  reader.require_sources_unchanged(stop);
+ reader.require_live_admission(stop);
  source.require_sources_unchanged();
  return result;
 }

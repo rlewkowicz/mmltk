@@ -1068,8 +1068,51 @@ TEST_CASE("CLI benchmark uses the selected GPU and rejects unavailable devices",
    CHECK(result.exit_code == 0);
    CHECK(result.stdout_text.find("gpu=" + std::to_string(device)) != std::string::npos);
    CHECK(result.stdout_text.find("Epoch 0: 1 images") != std::string::npos);
+   CHECK(result.stdout_text.find("requested=Auto actual=H2d")!=std::string::npos);
+   CHECK(result.stdout_text.find("final_output_bytes=3072")!=std::string::npos);
   }
  }
+}
+TEST_CASE("CLI compiled benchmark rejects strict DMA on legacy data before consumer work","[core][cli][data][gpu]") {
+ namespace fixtures=mmltk::backend::data::testsupport;
+ const ScopedTempDir root{"cli-bench-selection"};
+ const fixtures::FixtureSpec fixture{.root_dir=root.path().string(),.width=16,.height=16,.num_images=1,.background_images=0};
+ fixtures::create_compiled_fixture(fixture,false);
+ const auto bench=[&](std::string option) {
+  return run_subprocess_capture_output({mmltk_cli_path(),"bench","--compiled",fixtures::compiled_bin_path(fixture),"--epochs=1",std::move(option)});
+ };
+ const auto strict=bench("--source-transfer=DmaRequired");
+ CHECK(strict.exit_code!=0);
+ CHECK(strict.stderr_text.find("required disk DMA unavailable")!=std::string::npos);
+ CHECK(strict.stdout_text.find("Epoch 0")==std::string::npos);
+ for (const char* spelling:{"--gdrcopy=false","--source-transfer=H2d"}) {
+  const auto comparison=bench(spelling);
+  CHECK(comparison.exit_code==0);
+  CHECK(comparison.stdout_text.find("requested=H2d actual=H2d")!=std::string::npos);
+ }
+}
+TEST_CASE("CLI compiled benchmark reports observed physical ingress","[core][cli][dma_consumers]") {
+ namespace fixtures=mmltk::backend::data::testsupport;
+ const ScopedTempDir root{"cli-bench-physical"};
+ const fixtures::FixtureSpec fixture{.root_dir=root.path().string(),.width=64,.height=64,.num_images=12,.background_images=2};
+ fixtures::create_compiled_fixture(fixture,false);
+ const auto check=[&](bool raw) {
+  fixtures::PhysicalTargets targets(raw,root.path());
+  const auto path=targets.publish(fixtures::compiled_bin_path(fixture),root.path()/"published");
+  for (const char* choice:{"H2d","DmaRequired","Auto"}) {
+   const auto run=run_subprocess_capture_output({mmltk_cli_path(),"bench","--compiled",path.string(),"--epochs=1","--batch-size=3",std::string("--source-transfer=")+choice});
+   INFO(run.output_text);
+   REQUIRE(run.exit_code==0);
+   REQUIRE(run.stdout_text.contains("Epoch 0: 12 images"));
+   if (std::string_view(choice)=="H2d") CHECK(run.stdout_text.contains("source_route=H2d cumulative_host_bytes=589824"));
+   else {
+    CHECK(run.stdout_text.contains(raw?"source_route=raw cumulative_host_bytes=0":"source_route=file cumulative_host_bytes=0"));
+    CHECK_FALSE(run.stdout_text.contains("physical_requests=0 "));
+   }
+  }
+ };
+ SECTION("authorized file") { check(false); }
+ SECTION("enrolled raw") { check(true); }
 }
 TEST_CASE("CLI GPU selection preserves training request exclusivity", "[core][cli][rfdetr][gpu]") {
  for (const auto option : {"--device-ids", "--request-json"}) {

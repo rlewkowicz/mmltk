@@ -11,6 +11,7 @@
 #include "src/controller/subsystems/explore/detail/gallery_host_allocations.h"
 #include "src/controller/subsystems/explore/detail/gallery_payload.h"
 #include "src/controller/subsystems/explore/explore_system.h"
+namespace mmltk::backend::data { class CompiledSourceReader; }
 namespace mmltk::controller::explore_detail {
 class GalleryStream;
 class GalleryStreamProbe;
@@ -50,7 +51,6 @@ private:
   StorageSpan tiles{};
   std::size_t bytes = 0U;
  };
- std::vector<const float*> batch_input_slots_, batch_donor_slots_;
  std::vector<std::uint32_t> batch_indices_;
  std::vector<std::uint32_t> semantic_slots_;
  std::vector<std::uint64_t> batch_keys_;
@@ -62,7 +62,8 @@ private:
  bool descriptors_pending_ = false;
  std::array<StorageSpan, mmltk::backend::data::catalog::kClassCatalogCapacity> class_edges_{};
  void PrepareDescriptors(std::size_t, std::size_t, std::size_t, std::size_t, std::size_t, VisualDiagnosticSink, int, std::uint64_t, std::size_t, const mmltk::backend::data::catalog::ClassCatalog&);
- void UploadDescriptors(cudaStream_t, bool, const ExploreDemandCheck&, std::uint64_t);
+ void ProjectNumeric(mmltk::backend::data::CompiledSourceReader&,cudaStream_t,const ExploreDemandCheck&,std::uint64_t);
+ void UploadDescriptors(cudaStream_t, bool, const ExploreDemandCheck&, std::uint64_t,bool);
  void UploadDescriptor(Buffer&, std::size_t, std::size_t, cudaStream_t, const ExploreDemandCheck&, std::uint64_t);
 };
 }  // namespace mmltk::controller::explore_detail

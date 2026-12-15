@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <functional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -78,6 +79,9 @@ public:
  [[nodiscard]] const mmltk::backend::data::ImageEntry& image_entry(std::uint32_t compiled_index) const;
  [[nodiscard]] std::span<const mmltk::backend::data::PackedInstance> image_labels(std::uint32_t compiled_index) const;
  [[nodiscard]] std::span<const mmltk::backend::data::RLEPair> instance_rle(std::uint32_t slot, const mmltk::backend::data::PackedInstance& instance) const;
+ [[nodiscard]] bool raw() const noexcept;
+ // CPU-only demand. An observed stop returns an empty row, never a prefix.
+ [[nodiscard]] std::span<const float> cpu_pixels(std::uint32_t, std::vector<float>& scratch, std::stop_token = {}) const;
  [[nodiscard]] const float* image_pixels(std::uint32_t compiled_index) const;
  [[nodiscard]] mmltk::backend::imaging::resample::ImageResizeGeometry geometry(std::uint32_t compiled_index) const;
  static constexpr std::size_t read_chunk_bytes = 16U * 1024U * 1024U;

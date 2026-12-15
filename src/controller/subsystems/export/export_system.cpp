@@ -129,7 +129,7 @@ AdmittedModelArtifact ExportSystem::Prepare(AdmittedModelArtifact selected, rf::
   graph_input = std::move(baseline_input);
  }
  const auto graph_path = graph_input.proof->artifact_path();
- std::optional<rf::DeploymentGraph> source(std::in_place, graph_path, std::move(graph_input), build, stop);
+ std::optional<rf::DeploymentGraph> source(std::in_place, graph_path, std::move(graph_input), build, stop,rf::DeploymentGraphOptions{.calibration_device=device,.calibration_stream=stream});
  const auto install_cached = [&](ArtifactProof cached) {
   auto upstream = source->SourceEvidence();
   selected.installed = {std::move(cached)};
@@ -232,7 +232,7 @@ contracts::ComputeTerminal CudaExportRuntime::Run(
     baseline_graph = baseline(request, operation.evidence, impl_->session, stream, stop);
     rf::ArtifactEvidence baseline_input{baseline_graph};
     baseline_input.RetainSource(operation.evidence);
-    source.emplace(baseline_graph->artifact_path(), std::move(baseline_input), request.deployment, stop, rf::DeploymentGraphOptions{.simplify = simplify_graph});
+    source.emplace(baseline_graph->artifact_path(), std::move(baseline_input), request.deployment, stop, rf::DeploymentGraphOptions{.simplify = simplify_graph,.calibration_device=request.device_id,.calibration_stream=stream});
     graph_evidence = source->SourceEvidence();
     source->RequireDestinations(outputs, timing, paths);
    });

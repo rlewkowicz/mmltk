@@ -1,6 +1,13 @@
 // RF-DETR calibration source selection. Copyright (c) 2025 Roboflow. Apache-2.0, see NOTICE.
 #include "calibration_reader.h"
 #include "calibration_image.h"
+#include "src/backend/data/loading/file_dma_reader.h"
+#include "src/backend/data/detail/tensor_integrity.h"
+#include "src/backend/ml/cuda/torch_cuda_utils.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
+#include <ATen/ATen.h>
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_types.h"
 #include "src/backend/data/compiled/compiled_dataset.h"
 #include "src/backend/data/compiled/compiled_file_utils.h"
@@ -246,6 +253,10 @@ struct CalibrationReader::State {
  common::io::FileHandle file;
  std::optional<Array> array;
  std::optional<data::CompiledDataset> compiled;
+ std::unique_ptr<data::CompiledSourceReader> reader;
+ int reader_device=-1;
+ cudaStream_t stream{};
+ frameworks::gpu::DeviceDmaPool* pool{};
  const common::io::FileHandle& source_file() const noexcept { return compiled ? compiled->file() : file; }
  std::optional<CalibrationImageDecoder> decoder;
  std::vector<std::uint8_t> encoded;
@@ -328,13 +339,40 @@ struct CalibrationReader::State {
   if (rows < 32) common::logging::warn([&](auto& log) { log.warn("RF-DETR calibration has {} selected samples in {}", rows, request.path.string()); });
  }
 };
-CalibrationReader::CalibrationReader(const AdmittedDeploymentInput& input, std::stop_token stop) : state_(std::make_unique<State>(input, stop)) { require_sources_unchanged(stop); }
+CalibrationReader::CalibrationReader(const AdmittedDeploymentInput& input,std::stop_token stop,std::optional<int> device,cudaStream_t stream)
+ : state_(std::make_unique<State>(input,stop)) {
+ require_sources_unchanged(stop);
+ if (state_->compiled && device) (void)compiled_reader(*device,stream,stop);
+}
 CalibrationReader::~CalibrationReader() = default;
 std::size_t CalibrationReader::size() const noexcept { return state_->rows; }
 std::size_t CalibrationReader::batch_elements() const noexcept { return state_->batch_elements; }
 const AdmittedDeploymentInput& CalibrationReader::input() const noexcept { return state_->input; }
 const std::map<fs::path, FileSnapshot>& CalibrationReader::source_files() const noexcept { return state_->files; }
 const data::CompiledDataset* CalibrationReader::compiled_source() const noexcept { return state_->compiled ? &*state_->compiled : nullptr; }
+data::CompiledSourceReader& CalibrationReader::compiled_reader(int device,cudaStream_t stream,std::stop_token stop) {
+ auto& state=*state_;
+ if (!state.compiled) throw std::logic_error("compiled calibration was not selected");
+ if (state.reader && state.reader_device!=device) throw std::invalid_argument("compiled calibration device changed");
+ if (state.reader && state.stream!=stream) throw std::invalid_argument("compiled calibration stream changed");
+ check_calibration_stop(stop);
+ const ml::cuda::TorchCudaDeviceGuard guard(ml::cuda::checked_device_index(device));
+ int actual=-1;
+ frameworks::gpu::ensure_cuda_ok(cudaStreamGetDevice(stream,&actual),"calibration source stream device");
+ if (actual!=device) throw std::invalid_argument("compiled calibration stream/device mismatch");
+ auto* pool=frameworks::gpu::DeviceDmaSession::Application().Find(device);
+ if (!pool || !pool->available() || !pool->current_context()) throw std::runtime_error("calibration device has no matching application source context");
+ if (!state.reader) {
+  const auto loading=data::data_loading_options(state.input.calibration->source_transfer);
+  try { state.reader=std::make_unique<data::CompiledSourceReader>(*state.compiled,*pool,loading,data::DiskQueue{},stop); }
+  catch (const data::ReadCancelled&) { throw CalibrationCancelled{}; }
+  state.reader_device=device;
+  state.stream=stream;
+  state.pool=pool;
+ }
+ state.reader->require_available();
+ return *state.reader;
+}
 std::span<const std::uint32_t> CalibrationReader::compiled_slots() const noexcept { return state_->slots; }
 namespace {
 void verify_selection(const DeploymentCalibration& request, const std::vector<fs::path>& images, const std::map<fs::path, FileSnapshot>& files, std::stop_token stop) {
@@ -358,22 +396,42 @@ std::function<void(std::stop_token)> CalibrationReader::source_verifier() const 
   if (object) object->require_unchanged();
  };
 }
-DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) {
- require_sources_unchanged(stop);
+void CalibrationReader::require_live_admission(std::stop_token stop) {
  auto& state = *state_;
+ check_calibration_stop(stop);
+ if (!state.compiled) return;
+ if (state.reader) (void)compiled_reader(state.reader_device, state.stream, stop);
+ else if (state.input.calibration->source_transfer == data::SourceTransfer::DmaRequired)
+  throw std::runtime_error("required DMA calibration needs an explicit execution device");
+}
+DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) {
+ auto& state = *state_;
+ const auto verify = [&] {
+  require_sources_unchanged(stop);
+  require_live_admission(stop);
+ };
+ verify();
+ auto* direct = state.reader && state.reader->actual() == data::SourceTransfer::DmaRequired ? state.reader.get() : nullptr;
  if (state.fact) return *state.fact;
  common::io::Sha256Hasher hash;
+ data::detail::CalibrationPrefix prefix{};
+ const auto update=[&](std::span<const std::uint8_t> bytes) {
+  if (!direct) { hash.Update(bytes); return; }
+  if (bytes.size()>sizeof(prefix.bytes)-prefix.count) throw std::logic_error("calibration metadata exceeds CUDA argument");
+  std::ranges::copy(bytes,prefix.bytes+prefix.count);
+  prefix.count+=bytes.size();
+ };
  const auto number = [&](std::uint64_t value) {
   std::array<std::uint8_t, 8> bytes{};
   for (auto& byte : bytes) {
    byte = static_cast<std::uint8_t>(value);
    value >>= 8;
   }
-  hash.Update(bytes);
+  update(bytes);
  };
  const auto text = [&](std::string_view value) {
   number(value.size());
-  hash.Update({reinterpret_cast<const std::uint8_t*>(value.data()), value.size()});
+  update({reinterpret_cast<const std::uint8_t*>(value.data()), value.size()});
  };
  const std::string preprocessing = state.compiled ? "compiled-unit-rgb-imagenet-v1" : state.array ? "normalized-floating-nchw-v1" : "upright-half-pixel-imagenet-v1";
  text(preprocessing);
@@ -405,9 +463,9 @@ DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) 
   check_calibration_stop(stop);
   state.proof_generation = generation;
   if (generation->fact) {
-   state.fact = generation->fact;
    lock.unlock();
-   require_sources_unchanged(stop);
+   verify();
+   state.fact = generation->fact;
    return *state.fact;
   }
   generation->hashing = true;
@@ -423,6 +481,7 @@ DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) 
    owner.changed.notify_all();
   }
  } claim{*generation, proof_mutex};
+ verify();
  std::vector<std::uint8_t> buffer;
  const auto hash_span = [&](const auto& file, std::uint64_t offset, std::uint64_t bytes) {
   number(bytes);
@@ -437,10 +496,11 @@ DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) 
    offset += count;
   }
  };
+ common::io::Sha256Digest digest{};
  if (state.compiled) {
   const auto& dataset = *state.compiled;
   number(static_cast<std::uint64_t>(dataset.header().resize_mode));
-  for (auto slot : state.slots) {
+  const auto append_metadata=[&](std::uint32_t slot) {
    const auto& entry = dataset.image_entry(slot);
    number(slot);
    number(entry.has_source_image_id);
@@ -448,6 +508,48 @@ DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) 
    number(static_cast<std::uint64_t>(entry.source));
    number(entry.original_width);
    number(entry.original_height);
+  };
+  if (direct) {
+   const auto stream=state.stream;
+   const ml::cuda::TorchCudaStreamGuard guard(ml::cuda::getStreamFromExternal(stream,ml::cuda::checked_device_index(state.reader_device)));
+   struct HashStorage {
+    at::Tensor bytes;
+    common::io::Sha256Digest result{};
+   };
+   frameworks::gpu::TerminalCudaRetirementOwner retirement{1};
+   auto lease=frameworks::gpu::ReserveTerminalCudaLease(retirement);
+   auto storage=std::make_shared<HashStorage>();
+   storage->bytes=at::empty({static_cast<std::int64_t>(sizeof(data::detail::CalibrationHash))},at::TensorOptions().dtype(at::kByte).device(ml::cuda::cuda_device(state.reader_device)));
+   auto* result=reinterpret_cast<data::detail::CalibrationHash*>(storage->bytes.data_ptr());
+   try {
+    direct->images(state.slots,stream,[&](std::size_t row,const data::CompiledSlice& image) {
+     check_calibration_stop(stop);
+     append_metadata(state.slots[row]);
+     number(image.bytes);
+     frameworks::gpu::ensure_cuda_ok(data::detail::append_calibration(result,prefix,image,row==0,row+1==state.slots.size(),stream),"GPU calibration SHA-256");
+     prefix.count=0;
+    },stop);
+    frameworks::gpu::ensure_cuda_ok(cudaMemcpyAsync(storage->result.data(),result->digest,digest.size(),cudaMemcpyDeviceToHost,stream),"calibration digest result");
+    frameworks::gpu::ensure_cuda_ok(cudaStreamSynchronize(stream),"calibration digest completion");
+   } catch (...) {
+    const auto failure=std::current_exception();
+    const auto status=cudaStreamSynchronize(stream);
+    if (status!=cudaSuccess) {
+     state.pool->Quarantine(status);
+     std::move(lease).Install(frameworks::gpu::TerminalCudaCustody::Share(std::move(storage)),status);
+    }
+    try { std::rethrow_exception(failure); }
+    catch (const data::ReadCancelled&) {
+     frameworks::gpu::ensure_cuda_ok(status,"retire cancelled calibration digest");
+     throw CalibrationCancelled{};
+    } catch (const CalibrationCancelled&) {
+     frameworks::gpu::ensure_cuda_ok(status,"retire cancelled calibration digest");
+     throw;
+    }
+   }
+   digest=storage->result;
+  } else for (auto slot:state.slots) {
+   append_metadata(slot);
    if (const auto& object=dataset.object()) {
     const auto image=object->select(slot).image;
     const auto& member=object->shard(image.shard).file;
@@ -468,8 +570,8 @@ DeploymentArtifactFact CalibrationReader::deployment_fact(std::stop_token stop) 
    snapshot.RequireUnchanged(file.get(), path);
   }
  }
- require_sources_unchanged(stop);
- state.fact = DeploymentArtifactFact{1, DeploymentPrecision::MixedInt8Float16, std::string(kDeploymentRecipe), common::io::sha256_hex(hash.Finish()), preprocessing, state.rows};
+ verify();
+ state.fact = DeploymentArtifactFact{1, DeploymentPrecision::MixedInt8Float16, std::string(kDeploymentRecipe), common::io::sha256_hex(direct?digest:hash.Finish()), preprocessing, state.rows};
  {
   std::lock_guard lock(proof_mutex);
   generation->fact = state.fact;

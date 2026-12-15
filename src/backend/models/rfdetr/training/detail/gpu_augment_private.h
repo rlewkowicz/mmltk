@@ -61,7 +61,6 @@ private:
   mmltk::frameworks::gpu::DeviceContext context;
   torch::Tensor output_;
   torch::Tensor donor_images_;
-  torch::Tensor donor_images_cpu_;
   torch::Tensor donor_masks_;
   torch::Tensor donor_masks_cpu_;
   torch::Tensor donor_boxes_cpu_;
@@ -80,6 +79,7 @@ private:
  std::vector<GpuAugmentationDonor> donor_metadata_;
  std::vector<GpuAugmentationDonor> planned_donor_metadata_;
  std::vector<TrainingDonorDescriptor> materialized_donors_;
+ std::vector<std::shared_ptr<const void>> donor_custody_;
  std::vector<std::span<const mmltk::backend::data::RLEPair>> planned_support_;
  std::vector<std::span<const mmltk::backend::data::PackedKeypoint>> planned_joints_;
  std::vector<std::uint64_t> planned_keys_;

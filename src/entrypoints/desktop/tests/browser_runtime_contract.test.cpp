@@ -27,9 +27,15 @@ TEST_CASE("desktop NUMA override is reflected, validated and materialized") {
   const auto configuration = mmltk::entrypoints::desktop::parse_browser_runtime_options(arguments);
   CHECK(configuration.presentation.cuda_device_index == 2);
   CHECK(configuration.presentation.numa_node == 3);
-  CHECK_FALSE(configuration.h2d_dataloader);
+  CHECK(configuration.source_transfer==mmltk::backend::data::SourceTransfer::GdrCopy);
  }
- CHECK(mmltk::entrypoints::desktop::parse_browser_runtime_options({}).h2d_dataloader);
+ using mmltk::backend::data::SourceTransfer;
+ using mmltk::entrypoints::desktop::parse_browser_runtime_options;
+ CHECK_FALSE(parse_browser_runtime_options({}).source_transfer);
+ for (const std::string_view value:{"--gdrcopy=true","--gdrcopy=1"}) CHECK(parse_browser_runtime_options(std::array{value}).source_transfer==SourceTransfer::GdrCopy);
+ for (const std::string_view value:{"--gdrcopy=false","--gdrcopy=0"}) CHECK(parse_browser_runtime_options(std::array{value}).source_transfer==SourceTransfer::H2d);
+ CHECK(parse_browser_runtime_options(std::array<std::string_view,1>{"--source-transfer=dma-required"}).source_transfer==SourceTransfer::DmaRequired);
+ CHECK_THROWS(parse_browser_runtime_options(std::array<std::string_view,2>{"--gdrcopy","--source-transfer=auto"}));
  const std::array<std::string_view, 1> removed{"--h2d-dataloader"};
  CHECK_THROWS(mmltk::entrypoints::desktop::parse_browser_runtime_options(removed));
  const std::array<std::string_view, 2> invalid{"--numa-node", "-2"};
@@ -49,11 +55,11 @@ TEST_CASE("desktop scoped options retain public spellings help and emission orde
  const auto configuration = desktop::parse_browser_runtime_options(std::array<std::string_view, 3>{"--gpu=2", "--numa-node=3", "--gdrcopy"});
  std::vector<std::string> emitted;
  reflection::emit(emitted, configuration, desktop::kBrowserExecutionOptions);
- CHECK((emitted == std::vector<std::string>{"--device-id", "2", "--numa-node", "3", "--gdrcopy"}));
+ CHECK((emitted == std::vector<std::string>{"--device-id", "2", "--numa-node", "3", "--source-transfer", "gdr-copy"}));
  CHECK(reflection::help("desktop [options]", "Desktop", desktop::kBrowserExecutionOptions) ==
        "Desktop\nUsage: desktop [options]\nExecution"
        "\n  --device-id, --gpu  CUDA-visible visual device"
        "\n  --numa-node  GPU-local NUMA node (-1 selects automatic locality)"
-       "\n  --gdrcopy  Use GDRCopy for compiled-image loading");
+       "\n  --source-transfer, --gdrcopy  Compiled inputs (Auto, DmaRequired, H2d, GdrCopy)");
  for (const std::string_view spelling : {"--cuda-device-index", "--no-numa-node", "--h2d-dataloader"}) { CHECK_THROWS(desktop::parse_browser_runtime_options(std::array{spelling})); }
 }

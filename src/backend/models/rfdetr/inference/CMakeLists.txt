@@ -103,7 +103,7 @@ function(mmltk_add_backend_models_rfdetr_inference_tests)
         mmltk::vendor::tensorrt_nvinfer
         ONNX::onnx "${Protobuf_LIBRARY}"
         nlohmann_json)
-    mmltk_link_declarations(mmltk_backend_models_rfdetr_inference_tests PRIVATE mmltk::backend::models::rfdetr::augmentation)
+    target_link_libraries(mmltk_backend_models_rfdetr_inference_tests PRIVATE mmltk::backend::models::rfdetr::augmentation)
     # --wrap needs an undefined ELF reference. Compile the canonical lane
     # source into this test without LTO; its definitions satisfy the archive's
     # references, while the product archive retains full optimization.
@@ -142,6 +142,7 @@ function(mmltk_add_backend_models_rfdetr_inference_tests)
         mmltk_rfdetr_profile_runner
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/rfdetr_profile_runner.cpp)
     target_link_libraries(mmltk_rfdetr_profile_runner PRIVATE
+        mmltk::backend::models::rfdetr::augmentation
         mmltk::backend::models::rfdetr::inference
         mmltk::backend::data
         mmltk::backend::ml::cuda

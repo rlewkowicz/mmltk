@@ -235,6 +235,7 @@ TEST_CASE("compiled image commands expose opt-in GDRCopy and reject the removed 
   arguments.emplace_back("--help");
   const auto help = run_subprocess_capture_output(arguments);
   REQUIRE(help.exit_code == 0);
+  CHECK(help.output_text.find("--source-transfer") != std::string::npos);
   CHECK(help.output_text.find("--gdrcopy") != std::string::npos);
   CHECK(help.output_text.find("--h2d-dataloader") == std::string::npos);
   arguments.back() = "--h2d-dataloader";

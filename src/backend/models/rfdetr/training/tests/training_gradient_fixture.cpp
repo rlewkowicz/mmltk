@@ -1503,7 +1503,7 @@ void exercise_prepared_training(const DistributedContext& distributed, int devic
   const auto initial_draws = *draws->schedule;
   const auto attempt_images = request.batch_size * lanes_per_attempt;
   const auto annotations = catalog_loader->describe_batch(*draws->schedule, 0, request.batch_size, slice.begin, slice.count);
-  require(!annotations.owner && !annotations.device_images && annotations.image_custody.expired(), "annotation preparation fabricated a raw-image lease");
+  require(!annotations.has_images() && !annotations.owner && !annotations.device_images && annotations.image_custody.expired(), "annotation preparation fabricated a raw-image lease");
   config.num_classes = static_cast<int>(catalog_loader->num_classes()) + 1;
   config.num_queries = config.num_select = config.has_keypoints() ? 4 : 2;
   if (preset.empty())

@@ -1,3 +1,5 @@
+#include "src/backend/data/loading/file_dma_reader.h"
+#include "detail/compiled_target_dma.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include "src/backend/ml/cuda/numa_host_tensor.h"
 #include <algorithm>
@@ -42,6 +44,7 @@ GpuBatchAugmenter::GpuBatchAugmenter(const GpuAugmentationConfig& config, const 
  donor_metadata_.resize(static_cast<std::size_t>(batch_capacity_));
  planned_donor_metadata_.resize(static_cast<std::size_t>(batch_capacity_));
  materialized_donors_.resize(static_cast<std::size_t>(batch_capacity_));
+ donor_custody_.resize(static_cast<std::size_t>(batch_capacity_));
  planned_support_.resize(static_cast<std::size_t>(batch_capacity_));
  planned_joints_.resize(static_cast<std::size_t>(batch_capacity_));
  planned_keys_.reserve(static_cast<std::size_t>(batch_capacity_));
@@ -63,7 +66,7 @@ void GpuBatchAugmenter::CheckSettlement(const cudaError_t status, const char* de
  ensure_cuda_ok(status, detail);
 }
 void GpuBatchAugmenter::ensure_copy_paste_resources() {
- if (resources_->donor_images_.defined()) { return; }
+ if (resources_->donor_boxes_gpu_.defined()) { return; }
  // CLEANUP-IGNORE: Constructor output and lazy donor storage need separate CUDA guard lifetimes and allocation failure handling.
  TorchCudaDeviceGuard device_guard(checked_device_index(device_id_));
  const auto float_options = torch::TensorOptions().dtype(torch::kFloat32).device(mmltk::backend::ml::cuda::cuda_device(device_id_));
@@ -84,7 +87,6 @@ void GpuBatchAugmenter::ensure_copy_paste_resources() {
   ensure_cuda_ok(cudaEventCreateWithFlags(&resources_->image_read_complete_, cudaEventDisableTiming), "cudaEventCreateWithFlags for augmentation image read");
   ensure_cuda_ok(cudaEventCreateWithFlags(&resources_->cache_ready_, cudaEventDisableTiming), "cudaEventCreateWithFlags for donor cache readiness");
   ensure_cuda_ok(cudaEventCreateWithFlags(&resources_->cache_upload_complete_, cudaEventDisableTiming), "cudaEventCreateWithFlags for donor upload staging");
-  resources_->donor_images_ = torch::empty({batch_capacity_, 3, height_, width_}, float_options);
   mmltk::common::logging::trace([&](auto& logger) {
    const std::size_t pinned_host_bytes = tensor_bytes(resources_->donor_boxes_cpu_) + tensor_bytes(resources_->replacement_indices_cpu_) + tensor_bytes(resources_->donor_masks_cpu_);
    const std::size_t device_bytes =
@@ -148,7 +150,6 @@ void GpuBatchAugmenter::materialize_donors(const mmltk::backend::data::DatasetLo
  bool needs_upload = false;
  for (std::size_t slot = 0; slot < descriptors.size(); ++slot) needs_upload |= batch_plan_.images[slot].paste_donor_slot >= 0 && descriptors[slot] != materialized_donors_[slot];
  if (!needs_upload) return;
- if (!resources_->donor_images_cpu_.defined()) resources_->donor_images_cpu_ = mmltk::backend::ml::cuda::numa_empty({batch_capacity_, 3, height_, width_}, torch::kFloat32, device_id_);
  const auto stream = resources_->cache_stream_;
  if (cache_upload_pending_) {
   CheckSettlement(event_wait_(resources_->cache_upload_complete_), "settle logical donor staging");
@@ -157,7 +158,6 @@ void GpuBatchAugmenter::materialize_donors(const mmltk::backend::data::DatasetLo
  // Previous augmentation has finished reading originals before their replacement.
  // Only this transfer stream waits; host planning and lane work remain independent.
  if (current_batch_size_ > 0) CheckSettlement(cudaStreamWaitEvent(stream, resources_->image_read_complete_, 0), "wait for logical donor readers");
- const auto image_values = static_cast<std::size_t>(height_) * width_ * 3;
  bool changed = false;
  try {
   for (std::size_t slot = 0; slot < descriptors.size(); ++slot) {
@@ -169,13 +169,15 @@ void GpuBatchAugmenter::materialize_donors(const mmltk::backend::data::DatasetLo
    donor_support_[slot].assign(support.begin(), support.end());
    donor_joints_[slot].assign(planned_joints_[slot].begin(), planned_joints_[slot].end());
    if (descriptor.valid) {
-    auto* image = resources_->donor_images_cpu_.data_ptr<float>() + slot * image_values;
-    const bool image_changed = !materialized_donors_[slot].valid || materialized_donors_[slot].image_index != descriptor.image_index;
-    if (image_changed) {
-     std::memcpy(image, source.image_pixels(descriptor.image_index), image_values * sizeof(float));
-     ensure_cuda_ok(copy_(resources_->donor_images_.data_ptr<float>() + slot * image_values, image, image_values * sizeof(float), cudaMemcpyHostToDevice, stream), "upload logical donor image");
-    }
-    if (donor_metadata_[slot].has_mask) {
+    auto& reader=source.reader();
+    if (reader.actual()==data::SourceTransfer::DmaRequired) {
+     const data::TensorDraw target{descriptor.image_index,data::tensor::Payload::Numeric};
+     reader.visit({&target,1},stream,[&](std::size_t,const data::CompiledSlice& slice) {
+      ensure_cuda_ok(prepare_compiled_donor(reader.numeric(slice),descriptor.annotation_index,width_,height_,
+       resources_->donor_masks_.data_ptr<std::int64_t>()+slot*mask_words_,mask_words_,resources_->donor_boxes_gpu_.data_ptr<float>()+slot*4,stream),
+       "project compiled donor support");
+     });
+    } else if (donor_metadata_[slot].has_mask) {
      auto* mask = resources_->donor_masks_cpu_.data_ptr<std::int64_t>() + slot * mask_words_;
      pack_compiled_rle_pairs(support, {mask, static_cast<std::size_t>(mask_words_)});
      ensure_cuda_ok(
@@ -213,6 +215,8 @@ GpuAugmentationBatchView GpuBatchAugmenter::batch_view(const mmltk::backend::dat
   .output_custody = resources_,
   .input_capacity_bytes = batch.image_capacity_bytes,
   .output_capacity_bytes = tensor_bytes(resources_->output_),
+  .ranges=batch.ranges,
+  .stop=batch.stop,
  };
 }
 torch::Tensor GpuBatchAugmenter::run(const mmltk::backend::data::Batch& batch, const std::uint64_t seed, const int epoch, const int rank, const std::uint64_t sequence,
@@ -238,6 +242,7 @@ void GpuBatchAugmenter::prepare(const mmltk::backend::data::Batch& batch, const 
   require(source->image_width() == static_cast<std::uint32_t>(width_) && source->image_height() == static_cast<std::uint32_t>(height_), "logical donor source geometry differs");
   for (std::size_t slot = 0; slot < supplied_donors.size(); ++slot) {
    const auto donor = resolve_training_donor(*source, supplied_donors[slot]);
+   donor_custody_[slot]=donor.custody;
    planned_donor_metadata_[slot] = donor.metadata;
    planned_support_[slot] = donor.support;
    planned_joints_[slot] = donor.joints;
@@ -275,21 +280,24 @@ torch::Tensor GpuBatchAugmenter::run_prepared(const mmltk::backend::data::Batch&
  require(source == planned_source_ && std::ranges::equal(supplied_donors, planned_donors_), "prepared GPU augmentation donors differ");
  require(batch.num_images == batch_plan_.active_size, "prepared GPU augmentation batch shape differs");
  require(batch.microbatch_key == planned_microbatch_key_ && std::ranges::equal(batch.draw_keys, planned_keys_), "prepared GPU augmentation draw keys differ");
- require(batch.num_images == 0U || (batch.device_images != nullptr && batch.image_indices != nullptr), "GPU augmentation requires loader device images and identities");
+ require(batch.num_images == 0U || (batch.has_images() && batch.image_indices != nullptr), "GPU augmentation requires loader device images and identities");
  plan_prepared_ = false;
  const auto device_index = checked_device_index(device_id_);
  TorchCudaDeviceGuard device_guard(device_index);
  resources_->context.Bind();
  const cudaStream_t stream = current_torch_cuda_stream_object(device_index).stream();
  const auto raw_batch = batch_view(batch);
+ if (!source && executor_->copy_paste_enabled() && !resources_->donor_images_.defined())
+  resources_->donor_images_=torch::empty_like(resources_->output_);
  const GpuAugmentationDonorBatchView donors{
-  .images = executor_->copy_paste_enabled() ? resources_->donor_images_.data_ptr<float>() : nullptr,
+  .images = !source && executor_->copy_paste_enabled() ? resources_->donor_images_.data_ptr<float>() : nullptr,
   .masks = executor_->copy_paste_enabled() && resources_->donor_masks_.defined() ? resources_->donor_masks_.data_ptr<std::int64_t>() : nullptr,
   .boxes = executor_->copy_paste_enabled() ? resources_->donor_boxes_gpu_.data_ptr<float>() : nullptr,
   .mask_words = mask_words_,
   .selection = logical_donors_ ? GpuAugmentationDonorSelection::Aligned : GpuAugmentationDonorSelection::Cached,
   .image_custody = resources_,
-  .image_capacity_bytes = tensor_bytes(resources_->donor_images_),
+  .image_capacity_bytes = source?tensor_bytes(resources_->output_):tensor_bytes(resources_->donor_images_),
+  .ranges=source?&source->reader():nullptr,
  };
  if (source && executor_->copy_paste_enabled()) materialize_donors(*source, supplied_donors);
  if (cache_ready_pending_) {

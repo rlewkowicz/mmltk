@@ -277,7 +277,7 @@ bool CompiledDataset::masks_available() const {
  // Opening never reads labels just to answer an unused summary.
  // An explicit query still preserves present-empty mask meaning.
  for (const auto slot : eligible_slots())
-  for (const auto& label : image_labels(slot))
+  for (const auto row=annotations(slot); const auto& label : row.labels)
    if (label.has_mask()) return true;
  return false;
 }
@@ -295,9 +295,50 @@ std::span<const std::byte> CompiledDataset::label_payload(std::uint32_t slot) co
  const auto offset = layout_.checked_label_offset(entry);
  return {reinterpret_cast<const std::byte*>(mapping_.data() + offset), entry.label_bytes};
 }
-ImageAnnotations CompiledDataset::annotations(std::uint32_t slot) const { return annotation_view(image_entry(slot), label_payload(slot), catalog_.get()); }
-std::span<const PackedInstance> CompiledDataset::image_labels(std::uint32_t slot) const { return annotations(slot).labels; }
-std::span<const RLEPair> CompiledDataset::instance_rle(std::uint32_t slot, const PackedInstance& instance) const { return annotations(slot).instance_rle(instance); }
+bool CompiledDataset::raw() const noexcept {
+ return object_ && object_->manifest().control.backend==CompileBackend::RawRegion;
+}
+std::span<const float> CompiledDataset::cpu_pixels(std::uint32_t slot,std::vector<float>& scratch,std::stop_token stop) const {
+ if (stop.stop_requested()) return {};
+ const auto count=header_.image_stride/sizeof(float);
+ if (!raw()) return {image_pixels(slot),count};
+ const auto image=object_->select(slot).image;
+ if (image.useful!=count*sizeof(float)) throw std::runtime_error("raw pixel extent differs from shape");
+ const auto& file=object_->shard(image.shard).file;
+ file.require_unchanged();
+ scratch.resize(count);
+ struct Demand {
+  std::stop_token stop;
+  mutable bool observed{};
+  bool cancelled() const noexcept { return observed=stop.stop_requested(); }
+ } demand{stop};
+ try {
+  file.read(image.offset,{reinterpret_cast<std::uint8_t*>(scratch.data()),image.useful},common::concurrency::CancellationObservation::Borrow(demand));
+ } catch (const std::runtime_error&) {
+  if (demand.observed) return {};
+  throw;
+ }
+ file.require_unchanged();
+ return scratch;
+}
+ImageAnnotations CompiledDataset::annotations(std::uint32_t slot) const {
+ const auto& entry=image_entry(slot);
+ if (!raw() || !entry.label_bytes) return annotation_view(entry,label_payload(slot),catalog_.get());
+ const auto selected=object_->select(slot);
+ const auto& file=object_->shard(selected.targets.shard).file;
+ auto bytes=std::make_shared<std::vector<std::uint8_t>>(entry.label_bytes);
+ file.require_unchanged();
+ file.read(entry.label_offset,*bytes);
+ file.require_unchanged();
+ auto result=annotation_view(entry,std::as_bytes(std::span(*bytes)),catalog_.get());
+ result.custody=std::move(bytes);
+ return result;
+}
+// Span-only APIs require a durable file mapping. Raw callers keep the row owner.
+std::span<const PackedInstance> CompiledDataset::image_labels(std::uint32_t slot) const { return annotation_view(image_entry(slot),label_payload(slot),catalog_.get()).labels; }
+std::span<const RLEPair> CompiledDataset::instance_rle(std::uint32_t slot,const PackedInstance& instance) const {
+ return annotation_view(image_entry(slot),label_payload(slot),catalog_.get()).instance_rle(instance);
+}
 std::size_t CompiledDataset::pixel_offset(std::uint32_t slot) const {
  if (object_) return object_->select(slot).image.offset;
  return layout_.checked_pixel_offset(image_entry(slot));
@@ -387,6 +428,7 @@ std::optional<CompiledDataset::UsedRange> CompiledDataset::UsedRangeCursor::next
  return result;
 }
 void CompiledDataset::prepare_range(const UsedRange& range, bool prefault) const {
+ if (raw()) return;
  if (object_) {
   const auto bytes = object_->cpu_bytes(range.shard, range.source_offset, range.bytes);
   const auto start = range.source_offset & ~(PAGE_SIZE - 1);
@@ -401,6 +443,19 @@ void CompiledDataset::gather_range(const UsedRange& range, const ImageDestinatio
  if (!destination.write) throw std::invalid_argument("compiled image destination has no writer");
  if (!object_) layout_.check_data_extent(range.source_offset, range.bytes, 1);
  if (range.destination_offset > destination.capacity || range.bytes > destination.capacity - range.destination_offset) throw std::out_of_range("compiled read exceeds source or destination");
+ if (raw()) {
+  const auto& file=object_->shard(range.shard).file;
+  file.require_unchanged();
+  std::array<std::uint8_t,65536> chunk;
+  for (std::size_t offset=0;offset<range.bytes;) {
+   auto part=std::span(chunk).first(std::min(chunk.size(),range.bytes-offset));
+   file.read(range.source_offset+offset,part);
+   destination.write(destination.context,range.destination_offset+offset,std::as_bytes(part));
+   offset+=part.size();
+  }
+  file.require_unchanged();
+  return;
+ }
  if (object_) return destination.write(destination.context, range.destination_offset, std::as_bytes(object_->cpu_bytes(range.shard, range.source_offset, range.bytes)));
  destination.write(destination.context, range.destination_offset, {reinterpret_cast<const std::byte*>(mapping_.data() + range.source_offset), range.bytes});
 }

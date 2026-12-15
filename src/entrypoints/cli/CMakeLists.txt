@@ -19,6 +19,7 @@ target_link_libraries(mmltk_entrypoints_cli PRIVATE
     mmltk::controller::direct_services
     mmltk::frameworks::gpu
     mmltk::frameworks::reflection
+    CUDA::cudart
 )
 if(BUILD_RFDETR_NATIVE)
     mmltk_register_private_headers(
@@ -30,6 +31,7 @@ if(BUILD_RFDETR_NATIVE)
     )
     target_link_libraries(mmltk_entrypoints_cli PRIVATE
         mmltk::backend::models::rfdetr::contract
+        mmltk::backend::models::rfdetr::augmentation
         mmltk::backend::models::rfdetr::core
         mmltk::backend::models::rfdetr::export
         mmltk::backend::models::rfdetr::inference

@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 #include <memory>
+#include <functional>
+#include <span>
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include <cuda_runtime_api.h>
 #include <torch/types.h>
@@ -12,7 +14,7 @@ public:
  ~GpuBatchPreprocessor();
  GpuBatchPreprocessor(const GpuBatchPreprocessor&) = delete;
  GpuBatchPreprocessor& operator=(const GpuBatchPreprocessor&) = delete;
- [[nodiscard]] torch::Tensor run(const mmltk::backend::data::Batch& batch, std::int64_t output_batch_size = 0);
+ [[nodiscard]] torch::Tensor run(const mmltk::backend::data::Batch& batch, std::int64_t output_batch_size = 0,const std::function<std::span<float>(std::size_t)>& retained={});
  // Borrow the active prefix on the selected device and stream. Order its next write after the last recorded reader.
  [[nodiscard]] torch::Tensor acquire_output(std::int64_t output_batch_size, cudaStream_t stream);
  void record_consumer(cudaStream_t stream);

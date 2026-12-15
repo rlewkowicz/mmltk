@@ -7,6 +7,8 @@
 #include <sys/eventfd.h>
 #include <system_error>
 #include <thread>
+#include <poll.h>
+#include <stop_token>
 #include <unistd.h>
 #include "src/common/concurrency/event_cancellation.h"
 #include "src/common/io/scoped_fd.h"
@@ -48,9 +50,19 @@ public:
   }
  }
  ~CliSignalScope() {
+  if (observer_.joinable()) { observer_.request_stop(); observer_.join(); }
   (void)::sigaction(SIGTERM, &previous_terminate_, nullptr);
   (void)::sigaction(SIGINT, &previous_interrupt_, nullptr);
   retire_descriptor();
+ }
+ [[nodiscard]] std::stop_token token() {
+  if (!observer_.joinable()) observer_=std::jthread([this](std::stop_token done) {
+   std::stop_callback wake(done,[] { request_cli_cancel(0); });
+   pollfd event{descriptor(),POLLIN,0};
+   while (::poll(&event,1,-1)<0 && errno==EINTR) {}
+   if (!done.stop_requested()) operation_.request_stop();
+  });
+  return operation_.get_token();
  }
  [[nodiscard]] bool cancelled() const noexcept { return mmltk::common::concurrency::detail::cancellation_descriptor_requested(descriptor_.get()); }
  [[nodiscard]] int descriptor() const noexcept { return descriptor_.get(); }
@@ -63,6 +75,8 @@ private:
   while (cli_signal_users.load(std::memory_order_seq_cst)) std::this_thread::yield();
  }
  mmltk::common::io::ScopedFd descriptor_;
+ std::stop_source operation_;
+ std::jthread observer_;
  struct sigaction previous_interrupt_{};
  struct sigaction previous_terminate_{};
 };

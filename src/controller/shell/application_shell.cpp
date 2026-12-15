@@ -33,7 +33,7 @@ ApplicationShell::ApplicationShell(ApplicationShellConfig config)
       provider_owner_(std::move(config.vast_provider)),
       presentation_config_(std::move(config.presentation)),
       live_configuration_(std::move(config.live)),
-      source_memory_(config.source_memory ? std::move(config.source_memory) : std::make_unique<mmltk::frameworks::gpu::DeviceDmaSession>()) {
+      source_memory_(config.source_memory ? config.source_memory : &mmltk::frameworks::gpu::DeviceDmaSession::Application()) {
  normalize(presentation_config_);
  const VisualDeviceSettings base_visual{
   .device = presentation_config_.cuda_device_index,
@@ -65,12 +65,12 @@ ApplicationShell::ApplicationShell(ApplicationShellConfig config)
      .pending_supersession_acceptance = config.pending_supersession_acceptance,
      .completion_acceptance = config.completion_acceptance},
    .settings_location = std::move(config.settings_location),
-   .h2d_dataloader = config.h2d_dataloader,
+   .source_transfer = config.source_transfer,
    .file_dialog_launch_directory = config.file_dialog_launch_directory,
    .provider = provider_owner_.client(),
    .training_executable = std::move(config.training_executable),
    .runtime_diagnostics = runtime_diagnostics_.target(),
-   .source_memory = source_memory_.get()
+   .source_memory = source_memory_
   },
   [this](browser::SystemEvent event) { browser_host_.publish(std::move(event)); }, diagnostics, [this] { browser_host_.continuity_lost(); }, &browser_host_.visual_events());
  if (!browser_host_.install(systems_->application_systems())) {

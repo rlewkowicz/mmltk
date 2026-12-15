@@ -1,5 +1,7 @@
 #pragma once
 #include <array>
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -67,6 +69,15 @@ struct DmaCompletion final {
  bool valid_payload{};
  [[nodiscard]] constexpr bool settled() const noexcept { return original && (!cancellation_requested || cancellation_drained); }
 };
+struct SliceObservation final {
+ enum class Event : std::uint8_t { AdmissionWait, GroupPressure, CallbackPressure, Acquired, Submitted, Published, Resident, Evicted, Consumer, Retired, GdrWait, GdrPinned, ContextImported };
+ using Clock=std::chrono::steady_clock;
+ std::shared_ptr<void> context{};
+ void (*report)(void*,Event,const DmaGrant*,std::chrono::nanoseconds) noexcept{};
+ void emit(Event event,const DmaGrant* grant=nullptr,std::chrono::nanoseconds elapsed={}) const noexcept {
+  if (report) report(context.get(),event,grant,elapsed);
+ }
+};
 class DeviceDmaSession;
 class DeviceDmaChild;
 class DeviceDmaPool final {
@@ -107,6 +118,7 @@ public:
   // result leaves this lease unsubmitted and retryable on the same ticket.
   [[nodiscard]] std::optional<DmaAccess> TrySubmitDeferred();
   // Only when no physical work was issued.
+  void WriteGdr(std::uint32_t offset,std::span<const std::byte>);
   void NotSubmitted() noexcept;
   void Complete(DmaCompletion completion);
   [[nodiscard]] Lease PublishAndRead(DmaCompletion completion);
@@ -142,16 +154,36 @@ public:
  // keep their grants. Only new lower-priority submissions respect this budget.
  [[nodiscard]] CaptureReservation ReserveCapture(std::uint32_t windows);
  [[nodiscard]] Lease Reserve(const DmaRequest&, bool preload = false);
- enum class Admission : std::uint8_t { Pressure, Cached, Write };
+ enum class Admission : std::uint8_t { Pressure, Impossible, Cached, Write };
  // One logical extent. The output must be empty and match the request count.
  [[nodiscard]] Admission AcquireGroup(std::span<const DmaRequest>,std::span<Lease>);
+ // Each length names one independently digest-verified extent. Pin all
+ // complete hits under the same admission gate before allocating misses.
+ [[nodiscard]] Admission AcquireGroup(std::span<const DmaRequest>,std::span<Lease>,std::span<const unsigned> lengths,std::span<bool> writers);
+ [[nodiscard]] unsigned background_slots() const noexcept;
+ void ObserveResidency() const noexcept;
+ void ObserveConsumer(const DmaGrant& grant) const noexcept;
+ // False means cancelled before exposing any addresses.
+ [[nodiscard]] bool SubmitReaders(std::span<Lease* const>,std::span<DmaAccess>,std::stop_token={});
  [[nodiscard]] Lease Acquire(DmaTicket) const noexcept;
  [[nodiscard]] std::uint64_t BeginProducer();
  [[nodiscard]] bool WithdrawProducer(std::uint64_t epoch) noexcept;
  [[nodiscard]] Lease Latest() const noexcept;
  [[nodiscard]] Lease Cached(const DmaRequest&) const noexcept;
  [[nodiscard]] Lease BeginEdit(DmaTicket);
- [[nodiscard]] std::unique_ptr<DeviceDmaPool> ImportContext(const DeviceContext&) const;
+ [[nodiscard]] std::unique_ptr<DeviceDmaPool> ImportContext(const DeviceContext&,SliceObservation={}) const;
+ // All ranks and devices in the application charge the same physical
+ // controllers. A failed multi-controller attempt reserves nothing.
+ static constexpr unsigned kControllers=4;
+ struct DiskLoad final { unsigned depth{}, bytes{}; };
+ using DiskLoads=std::array<DiskLoad,kControllers>;
+ [[nodiscard]] DeviceDmaPool& disk_owner() noexcept { return disk_owner_?*disk_owner_:*this; }
+ [[nodiscard]] unsigned PreferredDevice(unsigned controller) const noexcept { return disk_devices_[controller/2]; }
+ [[nodiscard]] unsigned RegisterDrive(std::array<std::uint8_t,32> identity);
+ [[nodiscard]] bool TryCharge(const DiskLoads&);
+ void ReturnCharge(const DiskLoads&) noexcept;
+ void PrepareGdr();
+ [[nodiscard]] bool current_context() const noexcept;
  // Each registration is retained by the physical reader. Its submissions
  // still require an exact generation lease and checked grant-relative bounds.
  [[nodiscard]] int revocation_fd() const noexcept;
@@ -169,7 +201,10 @@ private:
  [[nodiscard]] Lease ReserveLocked(const DmaRequest&,bool);
  [[nodiscard]] Lease CachedLocked(const DmaRequest&) const noexcept;
  [[nodiscard]] bool Settle() noexcept;
+ [[nodiscard]] int ShareDescriptor() const;
  [[nodiscard]] int ControlDescriptor() const noexcept;
  std::shared_ptr<State> state_;
+ std::shared_ptr<DeviceDmaPool> disk_owner_;
+ std::array<unsigned,2> disk_devices_{};
 };
 }  // namespace mmltk::frameworks::gpu

@@ -13,6 +13,7 @@ mmltk_register_public_headers(
     BASE_DIRS ${CMAKE_SOURCE_DIR}
     FILES
         annotation_support.h
+        detail/compiled_annotation_cuda.h
         sampling.h
         augmentation_plan.h
         gpu_augmentation_donor_index.h

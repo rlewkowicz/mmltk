@@ -1,4 +1,5 @@
 #pragma once
+#include <stop_token>
 #include <cuda_runtime.h>
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_authority.h"
@@ -11,6 +12,7 @@
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_cuda.h"
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_types.h"
 #include "src/backend/models/rfdetr/contract/workflow_requests.h"
+namespace mmltk::backend::data { class CompiledSourceReader; }
 namespace mmltk::backend::models::rfdetr {
 namespace test_support {
 struct GpuAugmentationTestAccess;
@@ -35,6 +37,8 @@ struct GpuAugmentationBatchView {
  std::shared_ptr<const void> output_custody{};
  std::size_t input_capacity_bytes = 0;
  std::size_t output_capacity_bytes = 0;
+ data::CompiledSourceReader* ranges{};
+ std::stop_token stop{};
 };
 enum class GpuAugmentationDonorSelection : std::uint8_t {
  Aligned,
@@ -52,6 +56,7 @@ struct GpuAugmentationDonorBatchView {
  std::span<const float* const> image_slots{};
  std::shared_ptr<const void> image_custody;
  std::size_t image_capacity_bytes = 0;
+ data::CompiledSourceReader* ranges{};
 };
 // Owns augmentation planning and the reusable raw-CUDA launch workspace. The
 // caller owns the CUDA context, stream, input, donor, and output storage.

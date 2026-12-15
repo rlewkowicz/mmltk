@@ -30,6 +30,8 @@ struct DeploymentGraphOptions {
  bool simplify = false;
  std::shared_ptr<const ClassArtifactAdmission> trace_source{};
  std::filesystem::path selected_training_split{};
+ std::optional<int> calibration_device{};
+ ml::runtime::BorrowedCommandStream calibration_stream{};
 };
 // Worker-owned immutable selection. Publication and compilation consume one verified payload.
 class DeploymentGraph final {

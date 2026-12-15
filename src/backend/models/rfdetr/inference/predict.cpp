@@ -1,4 +1,5 @@
 module;
+#include "src/backend/data/loading/file_dma_reader.h"
 #include "runtime_input.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <ATen/cuda/CUDAContext.h>
@@ -1075,7 +1076,12 @@ PredictionRunResult PredictionSession::State::RunResolved(const PredictRequest& 
   if (compiled->header().image_width != backend.resolution() || compiled->header().image_height != backend.resolution())
    throw std::invalid_argument("compiled dataset resolution does not match RF-DETR artifact");
   if (delivery.stop.stop_requested()) return cancelled();
-  loader = inference_detail::make_loader(compiled, options, batch_size, prefetch_factor, execution, source_retirement);
+  try {
+   loader = inference_detail::make_loader(compiled, options, batch_size, prefetch_factor, execution, source_retirement,delivery.stop);
+  } catch (const mmltk::backend::data::ReadCancelled&) {
+   if (!delivery.stop.stop_requested()) throw;
+   return cancelled();
+  }
  }
  struct SourceReaders final {
   State& state;
@@ -1104,7 +1110,10 @@ PredictionRunResult PredictionSession::State::RunResolved(const PredictRequest& 
  if (delivery.begin) delivery.begin(result);
  if (loader && !delivery.stop.stop_requested()) {
   started = std::chrono::steady_clock::now();
-  loader->begin_epoch();
+  try { loader->begin_epoch(); }
+  catch (const mmltk::backend::data::ReadCancelled&) {
+   if (!delivery.stop.stop_requested()) throw;
+  }
  }
  std::size_t admitted = 0;
  bool ended = false;
@@ -1123,8 +1132,13 @@ PredictionRunResult PredictionSession::State::RunResolved(const PredictRequest& 
    const auto& header = compiled->header();
    DatasetBatchLease lease(loader, source_retirement);
    mmltk::backend::data::Batch batch{};
+   try {
    if (!loader->next_batch(batch, delivery.stop)) {
     ended = true;
+    break;
+   }
+   } catch (const mmltk::backend::data::ReadCancelled&) {
+    if (!delivery.stop.stop_requested()) throw;
     break;
    }
    lease.Adopt(batch);
@@ -1143,12 +1157,27 @@ PredictionRunResult PredictionSession::State::RunResolved(const PredictRequest& 
     lane.records.back().original_transform = {sx, sy, -static_cast<double>(geometry.offset_x) * sx, -static_cast<double>(geometry.offset_y) * sy};
     lane.pixels.push_back({.width = header.image_width, .height = header.image_height, .device = device, .stream = stream.native_handle});
     lane.annotations.demand[image] = prediction_demand(options, backend, delivery, lane.records.back(), header.image_width, header.image_height);
-    if (lane.annotations.demand[image].pixels_admitted) {
+    if (!batch.ranges && lane.annotations.demand[image].pixels_admitted) {
      auto pixels = torch::from_blob(const_cast<float*>(batch.device_images + image * header.image_stride / sizeof(float)), {3, header.image_height, header.image_width}, cuda);
      lane.CopyPixels(image, pixels);
     }
    }
-   input = lane.preprocessor->run(batch, static_cast<std::int64_t>(batch_size));
+   try {
+   input = lane.preprocessor->run(batch,static_cast<std::int64_t>(batch_size),[&](std::size_t image)->std::span<float> {
+    if (!lane.annotations.demand[image].pixels_admitted) return {};
+    auto& retained=lane.retained_pixels.at(image);
+    if (!retained || retained.use_count()!=1) retained=std::make_shared<torch::Tensor>();
+    if (!retained->defined()) *retained=torch::empty({3,header.image_height,header.image_width},cuda);
+    else retained->resize_({3,header.image_height,header.image_width});
+    auto* pixels=retained->data_ptr<float>();
+    lane.pixels[image].chw=pixels;
+    return {pixels,header.image_stride/sizeof(float)};
+   });
+   } catch (const mmltk::backend::data::ReadCancelled&) {
+    if (!delivery.stop.stop_requested()) throw;
+    lease.Release();
+    break;
+   }
    // The loader records completion after the lane's pixel copies and normalization.
    // Its consumer worker returns the physical slot when those reads settle.
    lease.Release();

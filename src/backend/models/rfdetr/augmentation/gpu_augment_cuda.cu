@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include "gpu_augment_types.h"
+#include "gpu_augment_cuda.h"
 #include "detail/gpu_augment_cuda_launch.h"
 #include "detail/gpu_augment_plan_math.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
@@ -86,7 +87,7 @@ __device__ __forceinline__ __nv_bfloat16 zero_output<__nv_bfloat16>() {
  return __float2bfloat16_rn(0.0F);
 }
 template <typename Output>
-__global__ void normalize_images_kernel(const float* input, Output* output, const std::int64_t active_batch_size, const std::int64_t output_batch_size, const int height, const int width) {
+__global__ void normalize_images_kernel(const float* input, Output* output, const std::int64_t active_batch_size, const std::int64_t output_batch_size, const int height, const int width,data::CompiledSlice slice) {
  PackedThreadCoordinate coordinate;
  if (!packed_thread_coordinate(output_batch_size * 3, height, width, coordinate)) return;
  const int channel = static_cast<int>(coordinate.plane % 3);
@@ -97,12 +98,12 @@ __global__ void normalize_images_kernel(const float* input, Output* output, cons
  float4 values{};
  if (active) {
   if ((width & 3) == 0 && x + 3 < width) {
-   values = *reinterpret_cast<const float4*>(input + offset);
+   values = slice.bytes?*reinterpret_cast<const float4*>(slice.at(static_cast<unsigned>(offset*sizeof(float)))):*reinterpret_cast<const float4*>(input + offset);
   } else {
    auto* lanes = reinterpret_cast<float*>(&values);
 #pragma unroll
    for (int lane = 0; lane < 4; ++lane) {
-    if (x + lane < width) { lanes[lane] = input[offset + lane]; }
+    if (x + lane < width) { lanes[lane] = slice.bytes?slice.pixel(static_cast<unsigned>(offset+lane)):input[offset + lane]; }
    }
   }
  }
@@ -167,11 +168,11 @@ __device__ __forceinline__ void apply_effects(float& red, float& green, float& b
 __device__ __forceinline__ float4 reverse_float4(const float4 value) { return make_float4(value.w, value.z, value.y, value.x); }
 template <bool ExplicitKeys>
 __global__ void pointwise_images_kernel(const float* input, float* output, const float* parameters, const std::uint64_t* image_keys, const std::int64_t batch_size, const int height, const int width,
- const std::uint64_t seed, const int epoch, const int rank, const std::uint64_t sequence, const GpuAugmentationOutputDomain output_domain, const float* const* input_slots) {
+ const std::uint64_t seed, const int epoch, const int rank, const std::uint64_t sequence, const GpuAugmentationOutputDomain output_domain, const float* const* input_slots,GpuAugmentationPair pair) {
  PackedThreadCoordinate coordinate;
  if (!packed_thread_coordinate(batch_size, height, width, coordinate)) return;
- const auto image = coordinate.plane;
- const auto source_image = input_slots ? 0 : image;
+ const auto image = coordinate.plane+pair.row;
+ const auto source_image = input_slots || pair.source.bytes ? 0 : image;
  if (input_slots) input = input_slots[image];
  const int output_x = coordinate.x, output_y = coordinate.y;
  const float* values = parameters + image * kGpuAugmentationParameterCount;
@@ -185,7 +186,7 @@ __global__ void pointwise_images_kernel(const float* input, float* output, const
 #pragma unroll
   for (int channel = 0; channel < 3; ++channel) {
    const std::int64_t source_offset = ((source_image * 3 + channel) * height + source_y) * static_cast<std::int64_t>(width) + source_x;
-   const float4 loaded = *reinterpret_cast<const float4*>(input + source_offset);
+   const float4 loaded = pair.source.bytes?*reinterpret_cast<const float4*>(pair.source.at(static_cast<unsigned>(source_offset)*4)):*reinterpret_cast<const float4*>(input + source_offset);
    channels[channel] = flip_x ? reverse_float4(loaded) : loaded;
   }
  } else {
@@ -201,7 +202,7 @@ __global__ void pointwise_images_kernel(const float* input, float* output, const
     }
     const int source_x = flip_x ? width - x - 1 : x;
     const std::int64_t source_offset = ((source_image * 3 + channel) * height + source_y) * static_cast<std::int64_t>(width) + source_x;
-    channel_values[lane] = input[source_offset];
+    channel_values[lane] = pair.source.bytes?pair.source.pixel(static_cast<unsigned>(source_offset)):input[source_offset];
    }
   }
  }
@@ -238,7 +239,7 @@ __global__ void pointwise_images_kernel(const float* input, float* output, const
  }
 }
 __device__ __forceinline__ float remap_channel(const float* input, const std::int64_t plane_offset, const int height, const int width, const float source_x, const float source_y,
- const float blur_strength, const int channel, const std::int64_t row_stride) {
+ const float blur_strength, const int channel, const std::int64_t row_stride,const data::CompiledSlice& slice) {
  if (source_x < 0.0F || source_x > 1.0F || source_y < 0.0F || source_y > 1.0F) { return channel_mean(channel); }
  const float pixel_x = fminf(fmaxf(source_x * static_cast<float>(width) - 0.5F, 0.0F), static_cast<float>(width - 1));
  const float pixel_y = fminf(fmaxf(source_y * static_cast<float>(height) - 0.5F, 0.0F), static_cast<float>(height - 1));
@@ -248,10 +249,11 @@ __device__ __forceinline__ float remap_channel(const float* input, const std::in
  const int y1 = min(height - 1, y0 + 1);
  const float fraction_x = pixel_x - static_cast<float>(x0);
  const float fraction_y = pixel_y - static_cast<float>(y0);
- const float value00 = input[plane_offset + static_cast<std::int64_t>(y0) * row_stride + x0];
- const float value01 = input[plane_offset + static_cast<std::int64_t>(y0) * row_stride + x1];
- const float value10 = input[plane_offset + static_cast<std::int64_t>(y1) * row_stride + x0];
- const float value11 = input[plane_offset + static_cast<std::int64_t>(y1) * row_stride + x1];
+ const auto sample=[&](std::int64_t index){return input?input[index]:slice.pixel(static_cast<unsigned>(index));};
+ const float value00 = sample(plane_offset + static_cast<std::int64_t>(y0) * row_stride + x0);
+ const float value01 = sample(plane_offset + static_cast<std::int64_t>(y0) * row_stride + x1);
+ const float value10 = sample(plane_offset + static_cast<std::int64_t>(y1) * row_stride + x0);
+ const float value11 = sample(plane_offset + static_cast<std::int64_t>(y1) * row_stride + x1);
  const float top = fmaf(fraction_x, value01 - value00, value00);
  const float bottom = fmaf(fraction_x, value11 - value10, value10);
  const float bilinear = fmaf(fraction_y, bottom - top, top);
@@ -271,15 +273,15 @@ template <bool ExplicitKeys>
 __global__ void remap_images_kernel(const float* input, float* output, const float* parameters, const float* copy_paste_parameters, const float* donor_images, const std::int64_t* donor_masks,
  const float* donor_boxes, const std::int64_t donor_mask_words, const std::uint64_t* image_keys, const std::int64_t batch_size, const int height, const int width, const std::uint64_t seed,
  const int epoch, const int rank, const std::uint64_t sequence, const GpuAugmentationOutputDomain output_domain, const float* const* input_slots, const float* const* donor_slots,
- const GpuAugmentationPreparedView* prepared) {
+ const GpuAugmentationPreparedView* prepared,GpuAugmentationPair pair) {
  const std::int64_t index = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
  const std::int64_t pixels_per_image = static_cast<std::int64_t>(height) * width;
  const std::int64_t total = batch_size * pixels_per_image;
  if (index >= total) { return; }
- const std::int64_t image = index / pixels_per_image;
- const auto source_image = input_slots ? 0 : image;
+ const std::int64_t image = index / pixels_per_image+pair.row;
+ const auto source_image = input_slots || pair.source.bytes ? 0 : image;
  if (input_slots) input = input_slots[image];
- const std::int64_t pixel_index = index - image * pixels_per_image;
+ const std::int64_t pixel_index = index % pixels_per_image;
  const int output_y = static_cast<int>(pixel_index / width);
  const int output_x = static_cast<int>(pixel_index - static_cast<std::int64_t>(output_y) * width);
  const float normalized_x = sampling::normalized_pixel_center(output_x, width);
@@ -291,10 +293,10 @@ __global__ void remap_images_kernel(const float* input, float* output, const flo
 #pragma unroll
  for (int channel = 0; channel < 3; ++channel) {
   const std::int64_t plane_offset = (source_image * 3 + channel) * pixels_per_image;
-  const auto view = prepared ? prepared[image * 2] : GpuAugmentationPreparedView{input, width, height, width, pixels_per_image};
-  channels[channel] = remap_channel(view.pixels, prepared ? channel * view.plane_stride : plane_offset, view.height, view.width, source_x, source_y, blur_strength, channel, view.row_stride);
+  const auto view = pair.source.bytes?pair.views[0]:prepared ? prepared[image * 2] : GpuAugmentationPreparedView{input, width, height, width, pixels_per_image};
+  channels[channel] = remap_channel(view.pixels, prepared || pair.source.bytes ? channel * view.plane_stride : plane_offset, view.height, view.width, source_x, source_y, blur_strength, channel, view.row_stride,pair.source);
  }
- if (copy_paste_parameters != nullptr && (donor_images != nullptr || donor_slots != nullptr)) {
+ if (copy_paste_parameters != nullptr && (donor_images != nullptr || donor_slots != nullptr || pair.donor.bytes)) {
   const float* paste = copy_paste_parameters + image * kGpuCopyPasteParameterCount;
   const int donor_slot = static_cast<int>(paste[kPasteDonorSlot]);
   if (donor_slot >= 0) {
@@ -311,8 +313,8 @@ __global__ void remap_images_kernel(const float* input, float* output, const flo
 #pragma unroll
     for (int channel = 0; channel < 3; ++channel) {
      const std::int64_t donor_plane = ((donor_slots ? 0 : static_cast<std::int64_t>(donor_slot)) * 3 + channel) * pixels_per_image;
-     const auto view = prepared ? prepared[image * 2 + 1] : GpuAugmentationPreparedView{donor_slots ? donor_slots[donor_slot] : donor_images, width, height, width, pixels_per_image};
-     channels[channel] = remap_channel(view.pixels, prepared ? channel * view.plane_stride : donor_plane, view.height, view.width, donor_x, donor_y, blur_strength, channel, view.row_stride);
+     const auto view = pair.donor.bytes?pair.views[1]:prepared ? prepared[image * 2 + 1] : GpuAugmentationPreparedView{donor_slots ? donor_slots[donor_slot] : donor_images, width, height, width, pixels_per_image};
+     channels[channel] = remap_channel(view.pixels, prepared || pair.donor.bytes ? channel * view.plane_stride : donor_plane, view.height, view.width, donor_x, donor_y, blur_strength, channel, view.row_stride,pair.donor);
     }
    }
   }
@@ -321,6 +323,17 @@ __global__ void remap_images_kernel(const float* input, float* output, const flo
  apply_effects(channels[0], channels[1], channels[2], values, key, pixel_index, output_x, output_y, width, height, output_domain);
 #pragma unroll
  for (int channel = 0; channel < 3; ++channel) { output[(image * 3 + channel) * pixels_per_image + pixel_index] = channels[channel]; }
+}
+__global__ void donor_support(data::NumericSlice row,unsigned ordinal,int width,int height,std::int64_t* mask,unsigned words,float* box) {
+ const auto label=row.instance(ordinal);
+ if (!threadIdx.x) {
+  const float sx=1.F/width,sy=1.F/height;
+  box[0]=label.bbox_x1*sx;
+  box[1]=label.bbox_y1*sy;
+  box[2]=label.bbox_x2*sx;
+  box[3]=label.bbox_y2*sy;
+ }
+ row.pack_mask(label,mask,words);
 }
 __global__ void update_donor_images_kernel(const float* source_images, float* donor_images, const std::int64_t* source_ordinals, const std::int64_t batch_size, const std::int64_t pixels_per_image) {
  const std::int64_t index = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -343,7 +356,37 @@ __global__ void rgba8_to_planar_float_kernel(const std::uint8_t* input, float* o
  output[output_offset + image_pixels] = static_cast<float>(input[input_offset + 1]) * kInverse255;
  output[output_offset + image_pixels * 2] = static_cast<float>(input[input_offset + 2]) * kInverse255;
 }
+__global__ void resize_bgr(data::CompiledSlice source,std::uint8_t* destination,unsigned width,unsigned height,unsigned sw,unsigned sh) {
+ const unsigned i=blockDim.x*blockIdx.x+threadIdx.x;
+ if (i>=width*height) return;
+ const float x=fmaxf(0.F,(float(sw)/width)*(float(i%width)+.5F)-.5F);
+ const float y=fmaxf(0.F,(float(sh)/height)*(float(i/width)+.5F)-.5F);
+ const auto x0=min(static_cast<unsigned>(x),sw-1),x1=min(x0+1,sw-1);
+ const auto y0=min(static_cast<unsigned>(y),sh-1),y1=min(y0+1,sh-1);
+ const auto dx=x-x0,dy=y-y0;
+ for (unsigned channel=0;channel<3;++channel) {
+  const auto start=(2-channel)*sw*sh;
+  const auto line=[&](unsigned row) {
+   return (1.F-dx)*source.pixel(start+row*sw+x0)+dx*source.pixel(start+row*sw+x1);
+  };
+  const auto value=(1.F-dy)*line(y0)+dy*line(y1);
+  destination[i*3+channel]=static_cast<std::uint8_t>(__float2int_rn(255.F*clamp01(value)));
+ }
+}
 }  // namespace
+void resize_compiled_bgr(data::CompiledSlice source,std::uint8_t* output,unsigned width,unsigned height,cudaStream_t stream) {
+ if (!width || !height || static_cast<std::uint64_t>(width)*height>frameworks::gpu::kDmaSlotBytes/3 || !output ||
+     !source.row_stride || source.row_stride%sizeof(float) || !source.plane_stride || source.plane_stride%source.row_stride ||
+     source.bytes!=3ULL*source.plane_stride) throw std::invalid_argument("invalid compiled bilinear BGR conversion");
+ resize_bgr<<<static_cast<unsigned>(ceil_div(width*height,kThreads)),kThreads,0,stream>>>(source,output,width,height,
+   source.row_stride/sizeof(float),source.plane_stride/source.row_stride);
+ ensure_cuda_ok(cudaGetLastError(),"compiled RGB to BGR conversion");
+}
+cudaError_t prepare_compiled_donor(data::NumericSlice row,unsigned ordinal,int width,int height,std::int64_t* mask,unsigned words,float* box,cudaStream_t stream) noexcept {
+ if (!mask || !box || ordinal>=row.instances || width<=0 || height<=0 || words!=(std::uint64_t(width)*height+63)/64) return cudaErrorInvalidValue;
+ donor_support<<<1,kThreads,0,stream>>>(row,ordinal,width,height,mask,words,box);
+ return cudaGetLastError();
+}
 void launch_gpu_rgba8_to_planar_float(const std::uint8_t* input, float* output, const std::int64_t batch_size, const int height, const int width, cudaStream_t stream) {
  if (batch_size == 0) { return; }
  const std::int64_t image_pixels = static_cast<std::int64_t>(height) * width;
@@ -353,15 +396,15 @@ void launch_gpu_rgba8_to_planar_float(const std::uint8_t* input, float* output, 
  ensure_cuda_ok(cudaGetLastError(), "RGBA8 augmentation input conversion launch");
 }
 void launch_gpu_batch_normalization(const float* input, void* output, const std::int64_t active_batch_size, const std::int64_t output_batch_size, const int height, const int width,
- const GpuPreprocessOutputType output_type, cudaStream_t stream) {
+ const GpuPreprocessOutputType output_type, cudaStream_t stream,data::CompiledSlice slice) {
  if (active_batch_size == 0 || output_batch_size == 0) { return; }
  const std::int64_t groups = output_batch_size * 3 * static_cast<std::int64_t>(height) * ceil_div(width, 4);
  const auto blocks = static_cast<unsigned int>(ceil_div(groups, kThreads));
  switch (output_type) {
-  case GpuPreprocessOutputType::Float32: normalize_images_kernel<<<blocks, kThreads, 0, stream>>>(input, static_cast<float*>(output), active_batch_size, output_batch_size, height, width); break;
-  case GpuPreprocessOutputType::Float16: normalize_images_kernel<<<blocks, kThreads, 0, stream>>>(input, static_cast<__half*>(output), active_batch_size, output_batch_size, height, width); break;
+  case GpuPreprocessOutputType::Float32: normalize_images_kernel<<<blocks, kThreads, 0, stream>>>(input, static_cast<float*>(output), active_batch_size, output_batch_size, height, width,slice); break;
+  case GpuPreprocessOutputType::Float16: normalize_images_kernel<<<blocks, kThreads, 0, stream>>>(input, static_cast<__half*>(output), active_batch_size, output_batch_size, height, width,slice); break;
   case GpuPreprocessOutputType::BFloat16:
-   normalize_images_kernel<<<blocks, kThreads, 0, stream>>>(input, static_cast<__nv_bfloat16*>(output), active_batch_size, output_batch_size, height, width);
+   normalize_images_kernel<<<blocks, kThreads, 0, stream>>>(input, static_cast<__nv_bfloat16*>(output), active_batch_size, output_batch_size, height, width,slice);
    break;
  }
  ensure_cuda_ok(cudaGetLastError(), "GPU batch normalization launch");
@@ -369,32 +412,32 @@ void launch_gpu_batch_normalization(const float* input, void* output, const std:
 void launch_gpu_augmentation_images(const float* input, float* output, const float* parameters, const float* copy_paste_parameters, const float* donor_images, const std::int64_t* donor_masks,
  const float* donor_boxes, const std::int64_t donor_mask_words, const std::int64_t batch_size, const int height, const int width, const GpuAugmentationLaunchConfig&, const std::uint64_t seed,
  const int epoch, const int rank, const std::uint64_t sequence, const bool remap, const GpuAugmentationOutputDomain output_domain, cudaStream_t stream, const float* const* input_slots,
- const float* const* donor_slots, const GpuAugmentationPreparedView* prepared) {
+ const float* const* donor_slots, const GpuAugmentationPreparedView* prepared,GpuAugmentationPair pair) {
  if (batch_size == 0) { return; }
  if (remap) {
   const std::int64_t total = batch_size * static_cast<std::int64_t>(height) * width;
   remap_images_kernel<false><<<static_cast<unsigned int>(ceil_div(total, kThreads)), kThreads, 0, stream>>>(input, output, parameters, copy_paste_parameters, donor_images, donor_masks, donor_boxes,
-   donor_mask_words, nullptr, batch_size, height, width, seed, epoch, rank, sequence, output_domain, input_slots, donor_slots, prepared);
+   donor_mask_words, nullptr, batch_size, height, width, seed, epoch, rank, sequence, output_domain, input_slots, donor_slots, prepared,pair);
  } else {
   const std::int64_t total = batch_size * static_cast<std::int64_t>(height) * ceil_div(width, 4);
   pointwise_images_kernel<false><<<static_cast<unsigned int>(ceil_div(total, kThreads)), kThreads, 0, stream>>>(
-   input, output, parameters, nullptr, batch_size, height, width, seed, epoch, rank, sequence, output_domain, input_slots);
+   input, output, parameters, nullptr, batch_size, height, width, seed, epoch, rank, sequence, output_domain, input_slots,pair);
  }
  ensure_cuda_ok(cudaGetLastError(), "GPU augmentation image launch");
 }
 void launch_gpu_augmentation_images_explicit(const float* input, float* output, const float* parameters, const float* copy_paste_parameters, const float* donor_images, const std::int64_t* donor_masks,
  const float* donor_boxes, const std::int64_t donor_mask_words, const std::uint64_t* image_keys, const std::int64_t batch_size, const int height, const int width, const GpuAugmentationLaunchConfig&,
  const bool remap, const GpuAugmentationOutputDomain output_domain, cudaStream_t stream, const float* const* input_slots, const float* const* donor_slots,
- const GpuAugmentationPreparedView* prepared) {
+ const GpuAugmentationPreparedView* prepared,GpuAugmentationPair pair) {
  if (batch_size == 0) { return; }
  if (remap) {
   const std::int64_t total = batch_size * static_cast<std::int64_t>(height) * width;
   remap_images_kernel<true><<<static_cast<unsigned int>(ceil_div(total, kThreads)), kThreads, 0, stream>>>(input, output, parameters, copy_paste_parameters, donor_images, donor_masks, donor_boxes,
-   donor_mask_words, image_keys, batch_size, height, width, 0U, 0, 0, 0U, output_domain, input_slots, donor_slots, prepared);
+   donor_mask_words, image_keys, batch_size, height, width, 0U, 0, 0, 0U, output_domain, input_slots, donor_slots, prepared,pair);
  } else {
   const std::int64_t total = batch_size * static_cast<std::int64_t>(height) * ceil_div(width, 4);
   pointwise_images_kernel<true>
-   <<<static_cast<unsigned int>(ceil_div(total, kThreads)), kThreads, 0, stream>>>(input, output, parameters, image_keys, batch_size, height, width, 0U, 0, 0, 0U, output_domain, input_slots);
+   <<<static_cast<unsigned int>(ceil_div(total, kThreads)), kThreads, 0, stream>>>(input, output, parameters, image_keys, batch_size, height, width, 0U, 0, 0, 0U, output_domain, input_slots,pair);
  }
  ensure_cuda_ok(cudaGetLastError(), "explicit GPU augmentation image launch");
 }

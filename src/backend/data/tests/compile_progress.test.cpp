@@ -150,7 +150,7 @@ void compile_resized_fixture(const FixtureSpec& fixture, mmltk::backend::imaging
 }
 [[nodiscard]] DatasetLoader::Config resized_fixture_loader_config(const FixtureSpec& fixture) {
  DatasetLoader::Config config;
- config.loading.h2d_dataloader = true;
+ config.loading.source_transfer = mmltk::backend::data::SourceTransfer::H2d;
  config.compiled_path = compiled_bin_path(fixture);
  config.batch_size = 1;
  config.shuffle = false;

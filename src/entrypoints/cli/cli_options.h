@@ -57,7 +57,8 @@ inline constexpr auto kCompileOptions=mmltk::entrypoints::cli::with_compile_layo
  MMLTK_CLI_NAMED(Compile, num_workers, "--workers", "CPU worker budget", "Execution")
 });
 inline constexpr std::array kBenchOptions{
- reflection::negative_flag<BenchCommandRequest, &BenchCommandRequest::h2d_dataloader>("--gdrcopy", "Use GDRCopy image loading", "Execution"),
+ mmltk::frameworks::reflection::option_with_flag_alias<BenchCommandRequest, &BenchCommandRequest::source_transfer, mmltk::backend::data::SourceTransfer::GdrCopy, mmltk::backend::data::SourceTransfer::H2d>(
+  "--source-transfer","Compiled inputs (Auto, DmaRequired, H2d, GdrCopy)","Execution","--gdrcopy"),
  MMLTK_CLI_OPTION(Bench, numa_node, "GPU-local NUMA node (-1 automatic)", "Execution"), MMLTK_CLI_NAMED(Bench, compiled_path, "--compiled", "Compiled dataset binary", "Dataset", "compiled", {}, true),
  MMLTK_CLI_OPTION(Bench, batch_size, "Streaming batch size", "Execution", "batch_size"), MMLTK_CLI_OPTION(Bench, epochs, "Number of epochs", "Execution", "num_epochs"),
  MMLTK_CLI_NAMED(Bench, device_id, "--gpu", "CUDA-visible device index", "Execution")

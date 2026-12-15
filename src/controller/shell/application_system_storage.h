@@ -1,4 +1,6 @@
 #pragma once
+#include <optional>
+#include "src/backend/data/loading/data_loading_options.h"
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -26,7 +28,7 @@ struct ApplicationSystemConfiguration final {
  LiveNativeConfiguration live{};
  PresentationNativeConfiguration presentation{};
  services::SettingsLocation settings_location{std::string_view{}};
- bool h2d_dataloader = true;
+ std::optional<mmltk::backend::data::SourceTransfer> source_transfer{};
  std::filesystem::path file_dialog_launch_directory{"/host"};
  services::VastProviderClient provider{};
  std::filesystem::path training_executable{};

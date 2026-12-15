@@ -1,3 +1,4 @@
+#include <memory>
 #include <ATen/cuda/CUDAEvent.h>
 #include <c10/cuda/CUDACachingAllocator.h>
 #include "src/backend/models/rfdetr/core/postprocess.h"
@@ -19,6 +20,10 @@
 #include <span>
 #include <string_view>
 #include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/data/loading/file_dma_reader.h"
+#include "src/backend/models/rfdetr/augmentation/gpu_augment_cuda.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_types.h"
 #include "src/backend/models/rfdetr/core/model.h"
 #include "src/backend/models/rfdetr/core/model_state.h"
@@ -40,6 +45,8 @@ import mmltk.common.logging.profile_utils;
 using namespace mmltk::testsupport;
 namespace {
 namespace rf = mmltk::backend::models::rfdetr;
+namespace data=mmltk::backend::data;
+namespace gpu=mmltk::frameworks::gpu;
 namespace runtime = mmltk::backend::ml::runtime;
 using mmltk::frameworks::gpu::ensure_cuda_ok;
 struct Options : CommonProfileOptions {
@@ -49,6 +56,7 @@ struct Options : CommonProfileOptions {
  std::string calibration_sample_path;
  std::string preset_name;
  std::string native_precision = "Float16";
+ std::string transfer="Auto";
  int calibration_images = 100;
  int analysis_frames = 0;
  int model_frames = 0;
@@ -72,6 +80,7 @@ Options parse_options(int argc, char** argv) {
  table.add_string("--engine-path", options.engine_path);
  table.add_string("--save-engine", options.save_engine_path);
  table.add_string("--deployment-precision", options.deployment_precision);
+ table.add_string("--source-transfer",options.transfer);
  table.add_string("--native-precision", options.native_precision);
  table.add_string("--preset", options.preset_name);
  table.add_string("--calibration-path", options.calibration_path);
@@ -93,7 +102,7 @@ Options parse_options(int argc, char** argv) {
   "--compiled-path PATH (--checkpoint-path PATH | --onnx-path PATH | --engine-path PATH) [--repetitions N] "
   "[--warmup-runs N] [--device-id N] [--workers N] [--batch-size N] "
   "[--cpu-affinity LIST] [--limit-images N] [--deployment-precision Float32|Float16|MixedInt8Float16] "
-  "[--calibration-path COMPILED|NPY] [--calibration-images N] [--calibration-sample-path OUTPUT.npy] [--native-precision Float32|Float16|BFloat16] "
+  "[--source-transfer Auto|DmaRequired|H2d|GdrCopy] [--calibration-path COMPILED|NPY] [--calibration-images N] [--calibration-sample-path OUTPUT.npy] [--native-precision Float32|Float16|BFloat16] "
   "[--preset NAME] [--save-engine PATH] [--report-path PATH] [--analysis-frames N --source-size N | --model-frames N] [--analysis-crops 1|3 --source-width W --source-height H --analysis-regions JSON "
   "--measure-detector 0|1 --selection-method StableSort|Bounded]");
  if (options.compiled_path.empty() || int(!options.checkpoint_path.empty()) + int(!options.onnx_path.empty()) + int(!options.engine_path.empty()) != 1) {
@@ -149,13 +158,15 @@ void prepare_calibration_sample(Options& options) {
  auto normalized = torch::empty({3, height, width}, torch::kFloat32);
  std::vector<std::size_t> class_images(source.class_names().size()), class_objects(class_images.size());
  std::vector<std::uint8_t> present(class_images.size());
+ std::vector<float> scratch;
  for (const auto slot : slots) {
-  auto pixels = torch::from_blob(const_cast<float*>(source.image_pixels(slot)), {3, height, width}, torch::kFloat32);
+  const auto rgb=source.cpu_pixels(slot,scratch);
+  auto pixels = torch::from_blob(const_cast<float*>(rgb.data()), {3, height, width}, torch::kFloat32);
   torch::sub_out(normalized, pixels, means);
   normalized.div_(deviations);
   file.write(reinterpret_cast<const char*>(normalized.const_data_ptr()), normalized.nbytes());
   std::ranges::fill(present, false);
-  for (const auto& label : source.image_labels(slot)) {
+  for (const auto row=source.annotations(slot);const auto& label : row.labels) {
    ++class_objects.at(label.class_id);
    present.at(label.class_id) = true;
   }
@@ -166,7 +177,8 @@ void prepare_calibration_sample(Options& options) {
  for (std::size_t i = 0; i < class_images.size(); ++i) coverage.push_back({{"class", source.class_names()[i]}, {"images", class_images[i]}, {"objects", class_objects[i]}});
  const nlohmann::json manifest{
   {"source", options.calibration_path}, {"selection", "midpoint of each equal-sized interval in eligible source order"}, {"eligible_images", source.eligible_count()}, {"slots", slots},
-  {"width", width}, {"height", height}, {"classes", coverage}
+  {"width", width}, {"height", height}, {"classes", coverage},
+  {"source_route","CPU-only normalized-array export"},{"output_bytes",fs::file_size(output)}
  };
  std::ofstream metadata(output.string() + ".json");
  metadata.exceptions(std::ios::failbit | std::ios::badbit);
@@ -177,6 +189,7 @@ void prepare_calibration_sample(Options& options) {
 rf::ValidateRequest validation_request(const Options& options) {
  rf::ValidateRequest request;
  request.compiled_path = options.compiled_path;
+ request.source_transfer=mmltk::frameworks::reflection::enum_from_name<data::SourceTransfer>(options.transfer);
  request.weights_path = options.checkpoint_path;
  request.preset_name = options.preset_name;
  request.onnx_path = options.onnx_path;
@@ -196,7 +209,7 @@ rf::ValidateRequest validation_request(const Options& options) {
   request.deployment->batch_size = options.batch_size;
   if (!options.calibration_path.empty())
    request.deployment->calibration = rf::DeploymentCalibration{
-    fs::path(options.calibration_path).extension() == ".npy" ? rf::CalibrationSource::NormalizedArray : rf::CalibrationSource::CompiledDataset, options.calibration_path, options.calibration_images
+    fs::path(options.calibration_path).extension() == ".npy" ? rf::CalibrationSource::NormalizedArray : rf::CalibrationSource::CompiledDataset, options.calibration_path, options.calibration_images,request.source_transfer
    };
   request.deployment->validate();
   request.eval_order = "tensorrt";
@@ -299,30 +312,79 @@ struct LatencyContext {
   return result;
  }
 };
-struct ProfileInputs {
+struct ProfileInputs final {
+ std::shared_ptr<data::CompiledTransferWindow::Counts> transfers = std::make_shared<data::CompiledTransferWindow::Counts>();
+ std::uint64_t converted_frames{};
+ gpu::DeviceDmaPool& pool;
+ data::CompiledSourceReader reader;
+ const LatencyContext& latency;
  std::vector<std::uint32_t> slots;
- std::vector<torch::Tensor> images;
-};
-ProfileInputs profile_inputs(const Options& options, const mmltk::backend::data::CompiledDataset& source, const LatencyContext& latency) {
- const auto width = source.header().image_width, height = source.header().image_height;
- const auto device = latency.device;
- const auto& stream = latency.stream;
- ProfileInputs result;
- auto& images = result.images;
- const auto staging = torch::empty({3, height, width}, torch::TensorOptions().dtype(torch::kFloat).pinned_memory(true));
- auto& slots = result.slots;
- slots = representative_slots(source, std::min(std::size_t{32}, options.limit_images ? static_cast<std::size_t>(options.limit_images) : std::size_t{32}));
- for (auto slot : slots) {
-  std::memcpy(staging.data_ptr(), source.image_pixels(slot), staging.nbytes());
-  auto rgb = staging.to(torch::Device(torch::kCUDA, device), true);
-  rgb = torch::nn::functional::interpolate(
-   rgb.unsqueeze(0), torch::nn::functional::InterpolateFuncOptions().size(std::vector<std::int64_t>{options.source_height, options.source_width}).mode(torch::kBilinear).align_corners(false))
-         .squeeze(0);
-  images.push_back(rgb.flip({0}).permute({1, 2, 0}).mul(255).round().clamp(0, 255).to(torch::kUInt8).contiguous());
-  stream.synchronize();  // The staging allocation can now be filled for the next source.
+ unsigned width,height;
+ gpu::DeviceDmaPool::Lease converted;
+ std::uint8_t* bgr{};
+ std::uint64_t conversion_ns{};
+ static gpu::DeviceDmaPool& require_pool(int device) {
+  auto* result=gpu::DeviceDmaSession::Application().Find(device);
+  if (!result || !result->current_context()) throw std::runtime_error("profile source context unavailable");
+  return *result;
  }
- return result;
-}
+ ProfileInputs(const Options& options,const data::CompiledDataset& source,const LatencyContext& context)
+  :pool(require_pool(options.device_id)),reader(source,pool,context.request,{.counters=transfers}),latency(context),
+   slots(representative_slots(source,std::min(32,options.limit_images?options.limit_images:32))),
+   width(options.source_width),height(options.source_height) {}
+ // The same exclusive grant is overwritten only after all previous provider
+ // receipts settle, or on the same ordered preparation stream for model-only.
+ const std::uint8_t* prepare(std::size_t frame) {
+  const auto start=std::chrono::steady_clock::now();
+  if (!converted) {
+   if (std::uint64_t(width)*height>gpu::kDmaSlotBytes/3 ||
+       reader.source().header().image_stride>gpu::kDmaSourceBytes-gpu::kDmaSlotBytes)
+    throw std::invalid_argument("profile BGR and compiled input exceed the source grant budget");
+   const auto bytes=width*height*3U;
+   const gpu::DmaRequest request{.key={.generation=1,.useful_bytes=bytes},
+     .view={{gpu::SourceLayout::Packed,gpu::SourceChannels::Bgr,gpu::SourceElement::U8,width,height,width*3U},0,bytes},
+     .padded_bytes=bytes,.alignment=1,.producer=gpu::DmaProducer::Cuda};
+   for (;;) {
+    const auto progress=pool.progress();
+    converted=pool.Reserve(request);
+    if (converted) break;
+    if (!pool.WaitProgress(progress)) throw std::runtime_error("profile BGR grant revoked");
+   }
+   bgr=reinterpret_cast<std::uint8_t*>(converted.Submit().address);
+  }
+  const auto slot=slots[frame%slots.size()];
+  reader.images({&slot,1},latency.stream.stream(),[&](std::size_t,const data::CompiledSlice& slice) {
+   rf::resize_compiled_bgr(slice,bgr,width,height,latency.stream.stream());
+  });
+  latency.stream.synchronize();
+  ++converted_frames;
+  conversion_ns+=elapsed_ns_since(start);
+  return bgr;
+ }
+ void finish() {
+  latency.stream.synchronize();
+  if (converted) converted.Complete({.original=true,.visible=true,.valid_payload=false});
+ }
+ void report(nlohmann::json& report) const {
+  const auto& counts=*transfers;
+  report["source_conversion_ns"]=conversion_ns;
+  report["source_conversion_scope"]="includes warmup and input acquisition, excludes detector execution";
+  report["source_selection"]=mmltk::frameworks::reflection::enum_name(latency.request.source_transfer);
+  report["source_route"]=reader.actual() == data::SourceTransfer::DmaRequired ? (reader.source().raw() ? "raw" : "file") :
+   reader.actual() == data::SourceTransfer::GdrCopy ? "GdrCopy" : "H2d";
+  report["source_host_bytes"]=counts.host.load();
+  report["source_file_bytes"]=counts.file.load();
+  report["source_raw_bytes"]=counts.raw.load();
+  report["source_physical_requests"]=counts.physical.load();
+  report["source_cache_hits"]=counts.hits.load();
+  report["source_repeat_aliases"]=counts.aliases.load();
+  report["bgr_conversions"]=converted_frames;
+  report["source_transfer"]=mmltk::frameworks::reflection::enum_name(reader.actual());
+  report["source_transfer_reason"]=reader.reason();
+  report["source_pool_epoch"]=pool.backing().epoch;
+  report["bgr_grant_bytes"]=bgr?width*height*3U:0;
+ }
+};
 std::vector<runtime::AnalysisRegion> profile_regions(const Options& options) {
  const auto count = static_cast<unsigned>(options.analysis_crops);
  std::vector<runtime::AnalysisRegion> regions;
@@ -358,12 +420,18 @@ void run_model(const Options& options) {
  const bool matched = options.analysis_crops != 1 || options.method.has_value() || !options.analysis_regions.empty();
  if (matched && options.batch_size != 1) throw std::invalid_argument("matched model-only crop timing requires batch one");
  if (!source.eligible_count() || (!matched && source.header().image_height != side)) throw std::invalid_argument("model profile requires square eligible compiled images");
- auto host = torch::empty({options.batch_size, 3, source.header().image_height, side}, torch::TensorOptions().dtype(torch::kFloat32).pinned_memory(true));
- const auto first = *source.eligible_slots().begin();
- const auto image_bytes = host.nbytes() / static_cast<std::size_t>(options.batch_size);
- for (int row = 0; row < options.batch_size; ++row) std::memcpy(static_cast<std::byte*>(host.data_ptr()) + static_cast<std::size_t>(row) * image_bytes, source.image_pixels(first), image_bytes);
- host.sub_(torch::tensor(at::ArrayRef<float>(rf::kModelRgbMean)).reshape({1, 3, 1, 1})).div_(torch::tensor(at::ArrayRef<float>(rf::kModelRgbStd)).reshape({1, 3, 1, 1}));
- auto input = host.to(torch::Device(torch::kCUDA, device), true);
+ ProfileInputs samples(options,source,latency);
+ const auto first=*source.eligible_slots().begin();
+ auto input=torch::empty({options.batch_size,3,source.header().image_height,side},torch::TensorOptions().device(torch::Device(torch::kCUDA,device)).dtype(torch::kFloat32));
+ if (!matched) {
+  const auto started=std::chrono::steady_clock::now();
+  samples.reader.images({&first,1},stream.stream(),[&](std::size_t,const data::CompiledSlice& slice) {
+   for (int row=0;row<options.batch_size;++row)
+    rf::normalize_gpu_batch(nullptr,input[row].data_ptr(),1,1,source.header().image_height,side,rf::GpuPreprocessOutputType::Float32,stream.stream(),slice);
+  });
+  stream.synchronize();
+  samples.conversion_ns+=elapsed_ns_since(started);
+ }
  torch::Tensor mask;
  // Borrowed addresses and crop samples outlive every model and serialized lane, including exceptional retirement.
  std::vector<torch::Tensor> bindings;
@@ -415,24 +483,24 @@ void run_model(const Options& options) {
  nlohmann::json geometry = nlohmann::json::array();
  if (matched) {
   namespace raster = mmltk::backend::imaging::raster;
-  auto source_images = profile_inputs(options, source, latency);
-  slots = source_images.slots;
+  slots = samples.slots;
   const auto regions = profile_regions(options);
-  for (unsigned i = 0; i < regions.size(); ++i) {
-   const auto& r = regions[i];
-   geometry.push_back({r.x, r.y, r.width, r.height});
-   for (const auto& image : source_images.images) {
+  for (const auto& r:regions) geometry.push_back({r.x,r.y,r.width,r.height});
+  for (std::size_t sample=0;sample<slots.size();++sample) {
+   const auto* image=samples.prepare(sample);
+   for (unsigned i = 0; i < regions.size(); ++i) {
+    const auto& r=regions[i];
     const auto half = input.scalar_type() == torch::kFloat16;
     auto normalized = torch::empty({1, 3, side, side}, input.options().dtype(half ? torch::kFloat16 : torch::kFloat32));
     const auto offset = (std::size_t(r.y) * options.source_width + r.x) * 3;
     ensure_cuda_ok(
-     static_cast<cudaError_t>(raster::launch_bgr_to_normalized_planar_rgb(image.data_ptr<std::uint8_t>() + offset, std::size_t(options.source_width) * 3, r.width, r.height, normalized.data_ptr(),
+     static_cast<cudaError_t>(raster::launch_bgr_to_normalized_planar_rgb(image + offset, std::size_t(options.source_width) * 3, r.width, r.height, normalized.data_ptr(),
       side, side, half ? raster::PlanarRgbType::Float16 : raster::PlanarRgbType::Float32, {rf::kModelRgbMean, rf::kModelRgbStd}, reinterpret_cast<std::uintptr_t>(stream.stream()))),
      "prepare matched model-only crop input");
     prepared[i].push_back(std::move(normalized));  // Match the actual provider input; native BF16 uses FP32 storage with autocast.
    }
   }
-  stream.synchronize();
+  samples.finish();
   for (int i = 1; i < options.analysis_crops; ++i) {
    auto worker = c10::cuda::getStreamFromPool(false, device);
    workers.push_back(worker);
@@ -530,10 +598,11 @@ void run_model(const Options& options) {
    {"artifact_sha256", mmltk::common::types::hex_encode(admission->file()->sha256)},
    {"images_per_second", report.at("frames_per_second").get<double>() * options.batch_size * static_cast<double>(workers.size())}, {"native_precision", options.native_precision},
    {"deployment_precision", options.deployment_precision}, {"warmup_frames", options.warmup_runs}, {"preparation_seconds", preparation_seconds}});
+ samples.report(report);
  write_latency_report(options, report);
 }
-// Exercise the actual Live provider with a bounded, preloaded set of source images.
-// No disk, host transfer, engine construction or JSON work enters the measured loop.
+// Exercise the actual Live provider with a bounded, prepared BGR grant.
+// Charge disk and BGR conversion outside the matched provider interval.
 void run_analysis(const Options& options) {
  LatencyContext latency(options);
  const auto& request = latency.request;
@@ -546,7 +615,11 @@ void run_analysis(const Options& options) {
  backend.lane.native_precision = request.precision;
  backend.lane.selection_method = options.method;
  // Keep inputs and output storage alive until provider shutdown, including exceptional retirement.
- std::vector<torch::Tensor> images, planes;
+ const auto source = data::CompiledDataset::open(options.compiled_path);
+ ProfileInputs samples(options,source,latency);
+ const auto& slots=samples.slots;
+ const auto output_options=torch::TensorOptions().device(torch::Device(torch::kCUDA,device)).dtype(torch::kUInt8);
+ std::vector<torch::Tensor> planes;
  std::vector<runtime::AnalysisAnnotationStorage> outputs(options.analysis_crops);
  std::vector<c10::cuda::CUDAStream> streams;
  std::vector<std::shared_ptr<runtime::AnalysisProvider>> providers;
@@ -558,11 +631,7 @@ void run_analysis(const Options& options) {
   providers.back()->VerifyAdmission({});
  }
  const auto meaning = providers.front()->catalog();
- const auto source = mmltk::backend::data::CompiledDataset::open(options.compiled_path);
  const auto width = source.header().image_width, height = source.header().image_height;
- auto sources = profile_inputs(options, source, latency);
- images = std::move(sources.images);
- const auto& slots = sources.slots;
  const auto w = static_cast<std::uint32_t>(options.source_width), h = static_cast<std::uint32_t>(options.source_height);
  const auto regions = profile_regions(options);
  nlohmann::json geometry = nlohmann::json::array();
@@ -577,7 +646,7 @@ void run_analysis(const Options& options) {
    if (rule.head == runtime::AnalysisPlaneHead::Keypoints && !capacity.joints) return;
    if (rule.head == runtime::AnalysisPlaneHead::Masks && !capacity.mask_width) return;
    buffer = rule.describe(capacity);
-   auto& allocation = planes.emplace_back(torch::empty({static_cast<std::int64_t>(buffer.capacity_bytes)}, images.front().options()));
+   auto& allocation = planes.emplace_back(torch::empty({static_cast<std::int64_t>(buffer.capacity_bytes)}, output_options));
    buffer.address = reinterpret_cast<std::uintptr_t>(allocation.data_ptr());
   });
  }
@@ -601,12 +670,15 @@ void run_analysis(const Options& options) {
  auto provider_warm = stats();
  std::vector<double> callback_span;
  callback_span.reserve(measured_frames);
+ std::vector<std::uint64_t> ingress_to_retirement;
+ ingress_to_retirement.reserve(measured_frames);
  for (std::size_t frame = 0; frame < measured_frames + static_cast<std::size_t>(options.warmup_runs); ++frame) {
   const bool retain = frame >= static_cast<std::size_t>(options.warmup_runs);
   if (frame == static_cast<std::size_t>(options.warmup_runs)) { provider_warm = finish_warmup(); }
   results.clear();
   for (auto& output : outputs) output.count.Reset();
-  const auto& image = images[frame % images.size()];
+  const auto ingress_start=std::chrono::steady_clock::now();
+  const auto* image=samples.prepare(frame);
   runtime::DetectorExecution detector{};
   timing.measure(stream, retain, [&] {
    ready.record(stream);  // Every lane starts after the common timing marker.
@@ -615,7 +687,7 @@ void run_analysis(const Options& options) {
     results.push_back(providers[i]->Analyze(
      {.identity = {frame + 1, 1},
       .source =
-       {runtime::AnalysisDeviceBuffer::describe({3, {h, w, 3}}, runtime::AnalysisElementType::Uint8, reinterpret_cast<std::uintptr_t>(image.data_ptr())), std::size_t(w) * 3, w, h, 3,
+       {runtime::AnalysisDeviceBuffer::describe({3, {h, w, 3}}, runtime::AnalysisElementType::Uint8, reinterpret_cast<std::uintptr_t>(image)), std::size_t(w) * 3, w, h, 3,
         options.device_id},
       .source_ready = {options.device_id, reinterpret_cast<std::uintptr_t>(ready.event()), reinterpret_cast<std::uintptr_t>(stream.stream())},
       .regions = {&output.source_region, 1},
@@ -634,6 +706,7 @@ void run_analysis(const Options& options) {
     if (options.measure_detector && !detector.include(interval)) throw std::runtime_error("physical detector interval missing");
    }
   });
+  if (retain) ingress_to_retirement.push_back(elapsed_ns_since(ingress_start));
   if (retain && detector.valid()) callback_span.push_back(double(detector.end_ns - detector.begin_ns) / 1e6);
   for (unsigned i = 0; i < outputs.size(); ++i) {
    const auto& work = *outputs[i].ranking;
@@ -644,7 +717,10 @@ void run_analysis(const Options& options) {
  const auto provider_end = stats();
  for (auto& provider : providers)
   if (!provider->Shutdown()) throw std::runtime_error("analysis profile shutdown failed");
+ samples.finish();
  auto report = timing.report(options.analysis_frames);
+ samples.report(report);
+ report["source_through_provider_retirement_ns"]=ingress_to_retirement;
  report["source_extent"] = {w, h};
  report["ordered_regions"] = geometry;
  report["measure_detector"] = bool(options.measure_detector);
@@ -673,7 +749,7 @@ void run_analysis(const Options& options) {
   const auto& work = ranking.front();
   const auto rows = work.scores.extents[0], queries = work.scores.extents[1], classes = work.scores.extents[2];
   auto probabilities =
-   torch::arange(std::int64_t(rows) * queries * classes, images.front().options().dtype(torch::kFloat32)).mul_(0.37).sin_().mul_(24).sigmoid_().reshape({rows, std::int64_t(queries) * classes});
+   torch::arange(std::int64_t(rows) * queries * classes, output_options.dtype(torch::kFloat32)).mul_(0.37).sin_().mul_(24).sigmoid_().reshape({rows, std::int64_t(queries) * classes});
   rf::PostprocessLane lane(std::make_shared<const rf::ResolvedClassLayout>(rf::unresolved_class_layout(classes)), options.method);
   runtime::AnalysisRankingWork observed{};
   FrameTiming selector(measured_frames);
@@ -704,7 +780,7 @@ void run_analysis(const Options& options) {
    {"gpu_name", properties.name}, {"gpu_uuid", uuid}, {"artifact", meaning.artifact ? meaning.artifact->path.string() : ""},
    {"artifact_sha256", meaning.artifact && meaning.artifact->file ? mmltk::common::types::hex_encode(meaning.artifact->file->sha256) : ""}, {"compiled_path", options.compiled_path},
    {"compiled_width", width}, {"compiled_height", height}, {"native_precision", options.native_precision}, {"deployment_precision", options.deployment_precision}, {"source_size", options.source_size},
-   {"source_images", images.size()}, {"source_slots", slots}, {"batch_size", 1}, {"warmup_frames", options.warmup_runs}, {"preparation_seconds", preparation_seconds}});
+   {"source_images", slots.size()}, {"source_slots", slots}, {"batch_size", 1}, {"warmup_frames", options.warmup_runs}, {"preparation_seconds", preparation_seconds}});
  write_latency_report(options, report);
 }
 void record_evaluate_metrics(const EvaluateRun& run) {

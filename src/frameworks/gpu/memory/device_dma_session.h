@@ -30,6 +30,9 @@ private:
 class DeviceDmaSession final {
 public:
  explicit DeviceDmaSession(std::string_view inherited = {});
+ // One process lifetime for standalone users. An exec borrower installs
+ // its invitation before any workflow can ask for a device.
+ [[nodiscard]] static DeviceDmaSession& Application(std::string_view inherited = {});
  ~DeviceDmaSession() noexcept;
  DeviceDmaSession(const DeviceDmaSession&) = delete;
  DeviceDmaSession& operator=(const DeviceDmaSession&) = delete;

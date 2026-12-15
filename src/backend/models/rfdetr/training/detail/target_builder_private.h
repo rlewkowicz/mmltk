@@ -91,7 +91,7 @@ struct TargetScratch {
  void ensure_packed_mask_capacity(int64_t instances, int height, int width);
  void ensure_copy_resources(int target_device_id);
  TargetStagingSlot& acquire_staging_slot(std::size_t batch_size, int64_t instances, bool include_masks, int height, int width, int64_t joint_capacity = 0);
- void upload_staging(const TargetStagingSlot& staging, int64_t instances, bool include_masks);
+ void upload_staging(const TargetStagingSlot& staging, int64_t instances, bool include_masks,bool direct=false);
  [[nodiscard]] torch::Tensor device_view(const TargetStagingSlot& staging, const torch::Tensor& host) const;
  [[nodiscard]] torch::Tensor device_masks(int64_t instances) const;
  void record_staging_copy_on_stream(std::uintptr_t stream);

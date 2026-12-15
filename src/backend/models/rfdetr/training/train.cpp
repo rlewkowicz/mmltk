@@ -1,3 +1,4 @@
+#include <stop_token>
 #include "src/backend/data/compiled/compiled_object_manifest.h"
 #include "src/backend/data/compiled/compiled_dataset.h"
 #include "src/backend/models/rfdetr/training/detail/training_artifact.h"
@@ -182,7 +183,6 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
  if (!options.distributed_worker && options.device_ids.size() > 1) { throw std::runtime_error("multi-GPU RF-DETR training requires one materialized worker request per selected partition"); }
  const int requested_train_lanes = effective_train_lanes(options);
  auto runtime_config = resolve_runtime_config(options.workers, requested_train_lanes, options.prefetch_factor, options.cpu_affinity, options.device_id, options.numa_node);
- runtime_config.h2d_dataloader = options.h2d_dataloader;
  RuntimeContext train_runtime(runtime_config, ObjectiveWorkspaces::Required);
  const auto& placement = train_runtime.execution().placement;
  mmltk::common::system::ScopedExecutionPolicy boundary_policy({train_runtime.lane_cpus(), {}, 0, placement.numa_node, -10, false});
@@ -191,6 +191,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
  const bool main_process = is_rank_zero(distributed);
  TrainingSessionManifest session;
  std::mutex failure_mutex;
+ std::stop_source source_stop;
  std::optional<TrainingFailure> first_cause;
  const auto report_failure = [&](std::uint64_t model_id, std::exception_ptr failure) {
   std::lock_guard lock(failure_mutex);
@@ -206,6 +207,7 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
   try {
    first_cause = claim_training_failure(distributed, cause);
   } catch (...) { first_cause = std::move(cause); }
+  source_stop.request_stop();
  };
  TrainingMetricProgress latest;
  const auto submit = [&](TrainingMetricProgress progress, TrainingRecordRole role, EvaluatedWeights weights = EvaluatedWeights::Ordinary) {
@@ -282,6 +284,8 @@ TrainRunResult TrainingRuntimeOwner::Impl::run(std::unique_ptr<TrainingTelemetry
    auto config = make_loader_config(compiled_path.string(), loader_batch_size, false, prefetch_factor, train_runtime.split().gather_threads, train_runtime.loader_affinity_string(), options.device_id,
     static_cast<uint64_t>(options.seed));
    config.loading = options;
+   config.stop=source_stop.get_token();
+   config.operation_rank=static_cast<unsigned>(distributed.rank);
    config.execution = train_runtime.execution();
    config.execution->placement.cpus = train_runtime.loader_cpus();
    config.reader_pool = reader_pool;

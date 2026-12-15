@@ -40,6 +40,7 @@ mmltk_register_retained_module_importers(
     training_snapshot.cpp)
 mmltk_register_ordinary_sources(
     mmltk_backend_models_rfdetr_training
+    compiled_target_dma.cu
     training_distributed.cpp
     training_session_checkpoint.cpp
     training_artifact.cpp
@@ -68,6 +69,7 @@ mmltk_register_private_headers(
     detail/training_data_state.h
     detail/training_schedule.h
     detail/training_epoch_policy.h
+    detail/compiled_target_dma.h
     detail/target_builder_private.h
     detail/gpu_augment_private.h
     detail/native_optimizer_private.h
@@ -109,6 +111,10 @@ target_link_libraries(mmltk_backend_models_rfdetr_training
         CUDA::cudart
         nlohmann_json
 )
+set_target_properties(mmltk_backend_models_rfdetr_training PROPERTIES
+    CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}"
+    CUDA_RESOLVE_DEVICE_SYMBOLS ON
+    CUDA_SEPARABLE_COMPILATION ON)
 mmltk_enable_torch(mmltk_backend_models_rfdetr_training PRIVATE)
 
 mmltk_target_precompiled_headers(mmltk_backend_models_rfdetr_training std linux torch)
@@ -149,6 +155,7 @@ function(mmltk_add_backend_models_rfdetr_training_tests)
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/distributed_placement.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/training_supervision.test.cpp)
     set(ordinary_sources
+        ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/compiled_target_dma.test.cpp
         ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/tests/weight_artifact_resolution.test.cpp)
     if(BUILD_RFDETR_PYTHON_CHECKPOINT_LOADER)
         list(APPEND sources

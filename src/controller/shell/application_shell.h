@@ -1,4 +1,6 @@
 #pragma once
+#include <optional>
+#include "src/backend/data/loading/data_loading_options.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include <sys/types.h>
@@ -41,11 +43,11 @@ struct ApplicationShellConfig final {
  std::optional<services::VastBridgeConfig> vast_provider{};
  std::string_view file_dialog_launch_directory{"/host"};
  services::SettingsLocation settings_location{std::string_view{}};
- bool h2d_dataloader = true;
+ std::optional<mmltk::backend::data::SourceTransfer> source_transfer{};
  bool pending_supersession_acceptance = false;
  std::shared_ptr<PresentationAcceptanceGate> completion_acceptance{};
  std::filesystem::path training_executable{};
- std::unique_ptr<mmltk::frameworks::gpu::DeviceDmaSession> source_memory{};
+ mmltk::frameworks::gpu::DeviceDmaSession* source_memory{};
 };
 MMLTK_REFLECT_FIELDS(ApplicationShellConfig::PresentationConfig)
 class ApplicationShell final {
@@ -82,7 +84,7 @@ private:
  services::VastProviderOwner provider_owner_;
  ApplicationShellConfig::PresentationConfig presentation_config_{};
  LiveNativeConfiguration live_configuration_{};
- std::unique_ptr<mmltk::frameworks::gpu::DeviceDmaSession> source_memory_;
+ mmltk::frameworks::gpu::DeviceDmaSession* source_memory_;
  std::unique_ptr<ApplicationSystemStorage> systems_;
  std::optional<services::FirefoxProcessOwner> firefox_process_;
  std::atomic_bool shutdown_requested_ = false;

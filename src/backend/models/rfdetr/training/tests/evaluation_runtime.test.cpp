@@ -1,3 +1,4 @@
+#include <optional>
 #include <ATen/cuda/CUDAContext.h>
 #include <ATen/cuda/CUDAEvent.h>
 #include <catch2/generators/catch_generators.hpp>
@@ -76,7 +77,7 @@ TEST_CASE("Training loader configuration preserves granted readers and schedulin
    CHECK(config.limit_images == 0);
   }
 }
-TEST_CASE("Training validation owns independent capacity and versioned immutable lane weights", "[rfdetr][evaluation][precision][gpu]") {
+static void check_validation_precision(std::optional<bool> backend) {
  namespace data = mmltk::backend::data;
  const mmltk::testsupport::ScopedTempDir root("validation-forward-lanes");
  const data::testsupport::FixtureSpec fixture{.root_dir = root.path().string(), .width = 64, .height = 64, .num_images = 7, .background_images = 1};
@@ -102,8 +103,14 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
  ScopedRuntimeContext training_scope(&training);
  auto* const coordinator = &training.matcher_workspace();
  REQUIRE(active_matcher_workspace() == coordinator);
- auto loader_config = make_loader_config(data::testsupport::compiled_bin_path(fixture), 1U, false, 1, 3, {}, 0, 42U);
- loader_config.loading = data::data_loading_options(true);
+ std::optional<data::testsupport::PhysicalTargets> targets;
+ auto path=data::testsupport::compiled_bin_path(fixture);
+ if (backend) {
+  targets.emplace(*backend,root.path());
+  path=targets->publish(path,root.path()/"physical").string();
+ }
+ auto loader_config = make_loader_config(path, 1U, false, 1, 3, {}, 0, 42U);
+ loader_config.loading = data::data_loading_options(backend?data::SourceTransfer::DmaRequired:data::SourceTransfer::H2d);
  loader_config.drop_last = false;
  loader_config.stage_annotations = false;
  if (request.precision == ComputePrecision::Float32) {
@@ -412,6 +419,11 @@ TEST_CASE("Training validation owns independent capacity and versioned immutable
   REQUIRE(batched.evaluation_run().terminal());
   CHECK(batched.evaluation_run().terminal()->cancelled);
  }
+}
+TEST_CASE("Training validation owns independent capacity and versioned immutable lane weights", "[rfdetr][evaluation][precision][gpu]") { check_validation_precision(std::nullopt); }
+TEST_CASE("Training validation preserves immutable lane weights on physical storage","[rfdetr][evaluation][dma_consumers][dma_inputs]") {
+ SECTION("authorized file") { check_validation_precision(false); }
+ SECTION("enrolled raw") { check_validation_precision(true); }
 }
 namespace {
 struct SampleWriterFixture {

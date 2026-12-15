@@ -128,7 +128,7 @@ struct DeviceDmaChild::State final {
    const Header header{incarnation, 1, static_cast<std::uint32_t>(pools.size())};
    send_packet(owner.get(), header);
    for (const auto& pool : pools) {
-    offer(owner.get(), pool->backing(), {pool->registration_fd(), pool->ControlDescriptor()});
+    offer(owner.get(), pool->backing(), {pool->ShareDescriptor(), pool->ControlDescriptor()});
     sent = true;
    }
    const timeval indefinite{};
@@ -168,12 +168,20 @@ DeviceDmaChild DeviceDmaSession::PrepareChild(std::vector<std::string>& argv) co
  const int enabled = 1;
  require(!::setsockopt(sockets[0], SOL_SOCKET, SO_PASSCRED, &enabled, sizeof(enabled)), "DMA child credentials unavailable");
  require(::getrandom(&state.incarnation, sizeof(state.incarnation), 0) == sizeof(state.incarnation) && state.incarnation, "DMA incarnation generation failed");
- for (const auto& pool : pools_)
-  if (pool->Recheck().state == DmaState::CheckPending) state.pools.push_back(pool);
+ for (const auto& pool : pools_) {
+  if (pool->Recheck().state != DmaState::Revoked && pool->available()) state.pools.push_back(pool);
+  else if (pool==pools_.front()) throw std::runtime_error("application disk queue owner unavailable");
+ }
  argv.insert(argv.begin() + 1, std::string(kInheritance) + std::to_string(sockets[1]) + "," + std::to_string(state.incarnation));
  return child;
 }
 
+DeviceDmaSession& DeviceDmaSession::Application(std::string_view inherited) {
+ bool installed=false;
+ static DeviceDmaSession session((installed=true,inherited));
+ if (!inherited.empty() && !installed) throw std::logic_error("source inheritance after application startup");
+ return session;
+}
 DeviceDmaSession::DeviceDmaSession(std::string_view inherited) {
  Header header;
  if (!inherited.empty()) {
@@ -210,7 +218,6 @@ DeviceDmaSession::DeviceDmaSession(std::string_view inherited) {
  if (inherited.empty()) {
   for (const auto& device : devices) {
    auto& facts = facts_.at(static_cast<std::size_t>(device.ordinal));
-   if (facts.state != DmaState::CheckPending) continue;
    try {
     require(unique.insert(facts.identity.gpu_uuid).second, "duplicate physical DMA device");
     auto pool = std::shared_ptr<DeviceDmaPool>(new DeviceDmaPool(device.ordinal, facts));
@@ -227,7 +234,11 @@ DeviceDmaSession::DeviceDmaSession(std::string_view inherited) {
    auto descriptors = receive(parent_.get(), backing);
    const auto ordinal = resolve_device_uuid(backing.uuid);
    auto& facts = facts_.at(static_cast<std::size_t>(ordinal));
-   require(facts.state == DmaState::CheckPending && unique.insert(facts.identity.gpu_uuid).second, "unverified or duplicate DMA offer");
+   require((backing.kind==SourceBacking::CudaAllocation || facts.state==DmaState::CheckPending) && unique.insert(facts.identity.gpu_uuid).second,"unverified or duplicate DMA offer");
+   if (backing.kind==SourceBacking::CudaAllocation && facts.state==DmaState::CheckPending) {
+    facts.state=DmaState::Refused;
+    facts.reason="parent selected a legacy CUDA source backing at startup";
+   }
    auto pool = std::shared_ptr<DeviceDmaPool>(new DeviceDmaPool(ordinal, facts, &backing, std::move(descriptors[0]), std::move(descriptors[1])));
    facts = pool->capability();
    pools_.push_back(std::move(pool));
@@ -248,6 +259,12 @@ DeviceDmaSession::DeviceDmaSession(std::string_view inherited) {
    if (!stop.stop_requested()) for (const auto& pool : pools_) pool->Quarantine();
   });
  }
+ if (!pools_.empty()) {
+  auto& root=*pools_.front();
+  for (std::size_t i=0;i<root.disk_devices_.size();++i)
+   root.disk_devices_[i]=static_cast<unsigned>(pools_[i%pools_.size()]->context().device());
+  for (std::size_t i=1;i<pools_.size();++i) pools_[i]->disk_owner_=pools_.front();
+ }
 }
 DeviceDmaSession::~DeviceDmaSession() noexcept {
  if (watch_parent_.joinable()) {
@@ -258,11 +275,16 @@ DeviceDmaSession::~DeviceDmaSession() noexcept {
  const Header settled{incarnation_, 1, static_cast<std::uint32_t>(pools_.size())};
  bool complete = true;
  if (parent_.get() >= 0) {
-  for (const auto& pool : pools_) {
-   if (pool.use_count() != 1) {
+  // Borrowers on other devices hold the common controller budget. Settle
+  // them first and relinquish only these internal references before
+  // testing exclusive ownership of the first device.
+  for (auto index=pools_.size();index;) {
+   const auto& pool=pools_[--index];
+   if (pool.use_count()!=1) {
     pool->Quarantine();
-    complete = false;
-   } else if (!pool->Settle()) complete = false;
+    complete=false;
+   } else if (pool->Settle()) pool->disk_owner_.reset();
+   else complete=false;
   }
  }
  pools_.clear();

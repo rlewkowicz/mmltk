@@ -122,6 +122,7 @@ void validate_train_request(const TrainRequest& request) {
   }
   if (!training_supervision_model_config_valid(model_config)) throw std::runtime_error("RF-DETR training supervision is incompatible with the selected model");
  }
+ if (!request.valid_source_transfer()) throw std::invalid_argument("invalid compiled source transfer choice");
  if (request.train_compiled_path.empty() || request.val_compiled_path.empty() || request.output_dir.empty()) {
   throw std::runtime_error("RF-DETR train requires --train-compiled, --val-compiled, and --output-dir");
  }
@@ -146,6 +147,21 @@ std::string encode_train_request_json(const TrainRequest& request) {
 }
 void migrate_train_request_record(nlohmann::json& record) {
  if (!record.is_object()) throw std::invalid_argument("training request must be an object");
+ const data::DataLoadingOptions defaults{};
+ auto preference=defaults.legacy_preference;
+ if (const auto legacy=record.find("h2d_dataloader"); legacy!=record.end()) {
+  if (!legacy->is_boolean()) throw std::invalid_argument("historical h2d_dataloader must be Boolean");
+  preference=data::legacy_transfer(legacy->get<bool>());
+  record.erase(legacy);
+ }
+ using frameworks::reflection::enum_name;
+ if (!record.contains("legacy_preference")) record["legacy_preference"]=enum_name(preference);
+ if (!record.contains("source_transfer")) record["source_transfer"]=enum_name(defaults.source_transfer);
+ if (auto deployment=record.find("deployment");deployment!=record.end() && deployment->is_object()) {
+  auto source=deployment->find("calibration");
+  if (source!=deployment->end() && source->is_object() && !source->contains("source_transfer"))
+   (*source)["source_transfer"]=enum_name(DeploymentCalibration{}.source_transfer);
+ }
  if (const auto legacy = record.find("validation_loss"); legacy != record.end()) {
   if (!legacy->is_boolean()) throw std::invalid_argument("historical validation_loss must be boolean");
   record.erase(legacy);

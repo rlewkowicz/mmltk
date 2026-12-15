@@ -1,3 +1,4 @@
+#include "src/backend/data/loading/file_dma_reader.h"
 #include "src/controller/presentation/annotation_palette.h"
 #include "src/backend/models/rfdetr/augmentation/sampling.h"
 #include "src/backend/models/rfdetr/augmentation/annotation_support.h"
@@ -141,6 +142,7 @@ public:
  }
  void SetStreamSettlement(decltype(&cudaStreamSynchronize) operation) { stream_wait_ = operation; }
  void BindExecutionContext(const mmltk::frameworks::gpu::DeviceContext& context, std::shared_ptr<mmltk::frameworks::gpu::ImageStream> stream) {
+  scheduler_.image_stream_.bind_current_context(&context);
   retained_context_ = context;
   retained_stream_ = std::move(stream);
   stream_ = reinterpret_cast<cudaStream_t>(retained_stream_->native_handle());
@@ -223,7 +225,9 @@ private:
   std::optional<std::size_t> = std::nullopt, std::uint32_t = 0U, std::uint32_t = 0U, std::uint32_t = 0U, std::uint32_t = 0U);
  [[nodiscard]] explore::ExploreRenderScratchView Scratch() const;
  [[nodiscard]] explore::ExploreRenderSemanticView Semantics(const ExploreOverlay&, bool) const;
+ bool ProjectDescriptors(cudaStream_t);
  void UploadDescriptors(cudaStream_t, bool);
+ void UploadProjectedDescriptors(cudaStream_t,bool,bool);
  void UploadPendingDescriptors(cudaStream_t, std::span<const explore::ExploreRenderClassDescriptor>);
  void SettleDescriptors();
  static void Clear(mmltk::frameworks::gpu::ImagePlaneView, std::uintptr_t);
@@ -561,6 +565,8 @@ ExploreGalleryPublication GalleryStream::Impl::Advance() {
  diagnose_stage(11U);
  if (failure && scheduler_.Current(failure_generation)) std::rethrow_exception(failure);
  diagnose_stage(12U);
+ const auto admitted = scheduler_.current_demand_.token(generation);
+ try {
  scheduler_.StartIdleLanes(State(), ProtectedCache());
  bool background_ready = false;
  bool foreground_ready = false;
@@ -574,6 +580,16 @@ ExploreGalleryPublication GalleryStream::Impl::Advance() {
  if (scheduler_.Current(generation) && background_ready && !foreground_ready && State().cumulative_tiles == State().visible_indices.size()) {
   SettleDescriptors();
   static_cast<void>(RenderReadyTiles(CachePlane(false), CachePlane(true), reinterpret_cast<std::uintptr_t>(stream_), true));
+ }
+ } catch (const data::ReadCancelled&) {
+  if (!admitted.stop_requested()) throw;
+  // Background work has no publication transaction to settle its descriptor
+  // uploads, augmentation and lane readers. Retire them before reusing scratch.
+  Suspend();
+  scheduler_.desired_generation_.store(generation, std::memory_order_release);
+  scheduler_.next_priority_ = 0U;
+  std::ranges::fill(scheduler_.scheduled_slots_, 0U);
+  throw;
  }
  diagnose_stage(13U);
  auto publication = PublicationFacts(scheduler_.stale_discarded_.exchange(0U, std::memory_order_acq_rel));
@@ -821,10 +837,8 @@ ExploreStorageFootprint GalleryStream::Impl::StorageFootprint() const {
  if (probe_) probe_->storage_.Visit(account);
  device_bytes -= staging_bytes;
  for (const auto& lane : scheduler_.lanes_) {
-  device_bytes += scheduler_.image_stream_.device_storage(lane->index).capacity_bytes();
   staging_bytes += lane->pinned.capacity_bytes() + scheduler_.image_stream_.host_storage(lane->index).capacity_bytes();
  }
- device_bytes += scheduler_.image_stream_.device_storage(scheduler_.detail_lane_->index).capacity_bytes();
  staging_bytes += scheduler_.detail_lane_->pinned.capacity_bytes() + scheduler_.image_stream_.host_storage(scheduler_.detail_lane_->index).capacity_bytes();
  // Both logical products and the active journal retain meaning. Count their
  // shared pointees once, including protected incumbent versions.
@@ -844,8 +858,7 @@ ExploreStorageFootprint GalleryStream::Impl::StorageFootprint() const {
  const auto& gallery_cache = selected_mode_ == ExploreMode::Gallery ? committed_.cache : retained_.cache;
  auto host_bytes = gallery_cache.MeaningBytes(&candidate_.cache, std::span{meanings}.first(meaning_count));
  const auto vector_bytes = [](const auto& values) { return values.capacity() * sizeof(typename std::remove_cvref_t<decltype(values)>::value_type); };
- host_bytes += sizeof(slot_undo_) + (probe_ ? sizeof(probe_->probes_) : 0U) + vector_bytes(undo_marks_) + vector_bytes(descriptors_.batch_input_slots_) +
-               vector_bytes(descriptors_.batch_donor_slots_) + vector_bytes(scheduler_.scheduled_slots_) + vector_bytes(descriptors_.batch_indices_) + vector_bytes(descriptors_.semantic_slots_) +
+ host_bytes += sizeof(slot_undo_) + (probe_ ? sizeof(probe_->probes_) : 0U) + vector_bytes(undo_marks_) + vector_bytes(scheduler_.scheduled_slots_) + vector_bytes(descriptors_.batch_indices_) + vector_bytes(descriptors_.semantic_slots_) +
                vector_bytes(descriptors_.batch_keys_) + vector_bytes(descriptors_.batch_donors_) + vector_bytes(projected_annotations_) + vector_bytes(scheduler_.priority_rank_) +
                vector_bytes(scheduler_.lanes_) + (scheduler_.lanes_.size() + 1U) * sizeof(Lane);
  host_bytes += committed_.MetadataBytes() + candidate_.MetadataBytes() + retained_.MetadataBytes() + atlas_.MetadataBytes();
@@ -1101,10 +1114,7 @@ std::vector<ExploreLabel> GalleryStream::Impl::Labels() const {
 const rfdetr::AugmentationBatchPlan* GalleryStream::Impl::PrepareImages(const std::span<Lane* const> ready_lanes, const DescriptorBudget source_budget, const cudaStream_t cuda_stream) {
  if (ready_lanes.empty() || ready_lanes.size() > scheduler_.lanes_.size()) throw std::logic_error("Explore prepared image batch is invalid");
  const auto pixel_bytes = ready_lanes.front()->layout.pixel_bytes;
- descriptors_.batch_input_slots_.clear();
- descriptors_.batch_donor_slots_.clear();
- descriptors_.batch_input_slots_.reserve(scheduler_.lanes_.size());
- descriptors_.batch_donor_slots_.reserve(scheduler_.lanes_.size());
+ auto& reader=scheduler_.image_stream_.reader();
  const bool preview_active = State().plan.augmentation.enabled && State().plan.augmentation_config.enabled;
  if (preview_active)
   ensure_gallery_buffer(
@@ -1122,9 +1132,7 @@ const rfdetr::AugmentationBatchPlan* GalleryStream::Impl::PrepareImages(const st
   const Lane& lane = *ready_lanes[slot];
   projection_capacity = std::max(projection_capacity, lane.layout.annotations.count + 1U);
   scheduler_.image_stream_.handoff(lane.index, cuda_stream);
-  const auto* pixels = static_cast<const float*>(scheduler_.image_stream_.device_storage(lane.index).data());
-  descriptors_.batch_input_slots_.push_back(pixels);
-  descriptors_.batch_donor_slots_.push_back(pixels + pixel_bytes / sizeof(float));
+
   if (preview_active) {
    descriptors_.batch_indices_.push_back(lane.compiled_index);
    descriptors_.batch_keys_.push_back(lane.preview_key);
@@ -1174,6 +1182,16 @@ const rfdetr::AugmentationBatchPlan* GalleryStream::Impl::PrepareImages(const st
    std::memcpy(donor.box.data(), static_cast<const std::byte*>(lane.pinned.data()) + lane.layout.donor_box, 4U * sizeof(float));
    donor.has_mask = label.has_mask();
    if (!scheduler_.current_demand_(State().plan.generation)) return nullptr;
+   if (reader.actual()==data::SourceTransfer::DmaRequired) {
+    const data::TensorDraw draw{lane.donor_index,data::tensor::Payload::Numeric};
+    reader.visit({&draw,1},cuda_stream,[&](std::size_t,const data::CompiledSlice& target) {
+     ensure_gallery_cuda(rfdetr::prepare_compiled_donor(reader.numeric(target),static_cast<unsigned>(lane.donor_ordinal),
+       State().store->header().image_width,State().store->header().image_height,
+       static_cast<std::int64_t*>(descriptors_.storage_.buffers_.donor_masks_device_.data())+slot*mask_words,static_cast<unsigned>(mask_words),
+       static_cast<float*>(descriptors_.storage_.buffers_.donor_boxes_device_.data())+slot*4,cuda_stream),"Explore donor projection failed");
+    },scheduler_.current_demand_.token(State().plan.generation));
+    continue;
+   }
    ensure_gallery_cuda(cudaMemcpyAsync(static_cast<float*>(descriptors_.storage_.buffers_.donor_boxes_device_.data()) + slot * 4U,
                         static_cast<const std::byte*>(lane.pinned.data()) + lane.layout.donor_box, 4U * sizeof(float), cudaMemcpyHostToDevice, cuda_stream),
     "Explore prepared donor box upload failed");
@@ -1187,9 +1205,9 @@ const rfdetr::AugmentationBatchPlan* GalleryStream::Impl::PrepareImages(const st
    .masks = static_cast<const std::int64_t*>(descriptors_.storage_.buffers_.donor_masks_device_.data()),
    .boxes = static_cast<const float*>(descriptors_.storage_.buffers_.donor_boxes_device_.data()),
    .mask_words = static_cast<std::int64_t>(mask_words),
-   .image_slots = descriptors_.batch_donor_slots_,
    .image_custody = scheduler_.image_stream_.storage_custody().lock(),
-   .image_capacity_bytes = pixel_bytes
+   .image_capacity_bytes = pixel_bytes * ready_lanes.size(),
+   .ranges=&reader
   };
  }
  const rfdetr::AugmentationBatchPlan* augmentation_plan = nullptr;
@@ -1201,11 +1219,11 @@ const rfdetr::AugmentationBatchPlan* GalleryStream::Impl::PrepareImages(const st
                                                      .height = static_cast<int>(State().store->header().image_height),
                                                      .width = static_cast<int>(State().store->header().image_width),
                                                      .output_domain = rfdetr::GpuAugmentationOutputDomain::UnitRgb,
-                                                     .input_slots = descriptors_.batch_input_slots_,
                                                      .input_custody = scheduler_.image_stream_.storage_custody().lock(),
                                                      .output_custody = shared_from_this(),
-                                                     .input_capacity_bytes = pixel_bytes,
-                                                     .output_capacity_bytes = ready_lanes.size() * pixel_bytes},
+                                                     .input_capacity_bytes = pixel_bytes*ready_lanes.size(),
+                                                     .output_capacity_bytes = ready_lanes.size() * pixel_bytes,
+                                                     .ranges=&reader,.stop=scheduler_.current_demand_.token(State().plan.generation)},
    descriptors_.batch_keys_, descriptors_.batch_donors_, donor_view, cuda_stream, State().plan.augmentation.seed % 2U);
  if (augmentation_plan != nullptr && diagnostics_.valid())
   for (std::size_t slot = 0U; slot != ready_lanes.size(); ++slot)
@@ -1214,7 +1232,8 @@ const rfdetr::AugmentationBatchPlan* GalleryStream::Impl::PrepareImages(const st
 }
 explore::ExploreRenderCardDescriptor GalleryStream::Impl::AssembleImageMeaning(
  const Lane& lane, const rfdetr::AugmentationImagePlan* image_plan, const float* pixels, const std::size_t card_index, std::size_t& annotation_count, std::size_t& rle_count) {
- const auto source_instances = State().store->image_labels(lane.compiled_index);
+ const auto row=State().store->annotations(lane.compiled_index);
+ const auto source_instances = row.labels;
  const bool has_paste = image_plan != nullptr && image_plan->paste_donor_slot >= 0;
  const auto donor = has_paste ? std::optional{load_payload<data::PackedInstance>(lane.pinned.data(), lane.layout.donor_instance)} : std::nullopt;
  auto support_plan = image_plan != nullptr ? *image_plan : rfdetr::AugmentationImagePlan{};
@@ -1223,9 +1242,19 @@ explore::ExploreRenderCardDescriptor GalleryStream::Impl::AssembleImageMeaning(
   support_plan.paste_support_count = lane.layout.donor_rle.count;
  }
  rfdetr::build_augmentation_preview_annotations(source_instances, donor ? &*donor : nullptr, image_plan != nullptr ? &support_plan : nullptr, static_cast<int>(State().store->header().image_width),
-  static_cast<int>(State().store->header().image_height), projected_annotations_, State().store->annotations(lane.compiled_index).runs);
+  static_cast<int>(State().store->header().image_height), projected_annotations_, row.runs);
  auto card = load_payload<explore::ExploreRenderCardDescriptor>(lane.pinned.data(), lane.layout.card);
  card.pixels = pixels;
+ card.donor_index=lane.donor_index;
+ card.donor_ordinal=static_cast<unsigned>(lane.donor_ordinal);
+ card.has_paste=has_paste;
+ card.transformed=rfdetr::augmentation_changes_support(image_plan);
+ if (image_plan) {
+  card.paste_masked=image_plan->paste_masked;
+  card.flip=image_plan->horizontal_flip;
+  std::ranges::copy(image_plan->forward,card.forward);
+  std::ranges::copy(image_plan->paste_inverse,card.paste_inverse);
+ }
  card.erasure = image_plan != nullptr ? image_plan->erasure : rfdetr::AugmentationSpatialErasure{};
  card.annotation_offset = static_cast<std::uint32_t>(annotation_count);
  card.annotation_count = static_cast<std::uint32_t>(projected_annotations_.size());
@@ -1254,6 +1283,8 @@ explore::ExploreRenderCardDescriptor GalleryStream::Impl::AssembleImageMeaning(
   annotation.joint_offset = static_cast<std::uint32_t>(assembled_joints_);
   annotation.joint_count = static_cast<std::uint32_t>(source_joint_count);
   assembled_joints_ += source_joint_count;
+  annotation.source_ordinal=static_cast<unsigned>(source?projected.source_ordinal:lane.donor_ordinal);
+  annotation.donor=!source;
   annotation.mask_present = projected.mask_present;
   annotation.class_id = projected.class_id;
   annotation.card_index = static_cast<std::uint32_t>(card_index);
@@ -1295,13 +1326,19 @@ ExploreGalleryPublication GalleryStream::Impl::RenderReadyTiles(
   std::ranges::sort(std::span{ready}.first(ready_count),
    [&](const Lane* left, const Lane* right) { return scheduler_.priority_rank_[State().cache.Slot(left->position)] < scheduler_.priority_rank_[State().cache.Slot(right->position)]; });
   std::size_t admitted = 0U;
+  unsigned fragments{};
   for (auto* lane : std::span{ready}.first(ready_count)) {
+   const unsigned additional=static_cast<unsigned>((lane->layout.pixel_bytes+frameworks::gpu::kDmaSlotBytes-1)/frameworks::gpu::kDmaSlotBytes);
+   if (additional>frameworks::gpu::kDmaSlots) throw std::invalid_argument("Explore image exceeds source capacity");
+   if (additional>frameworks::gpu::kDmaSlots-fragments) break;
+   fragments+=additional;
    if (!source_budget.Admit(lane->layout.annotations.count, lane->layout.rle.count, lane->layout.joints.count)) break;
    ready[admitted++] = lane;
   }
+  if (ready_count && !admitted) throw std::invalid_argument("Explore first lane exceeds descriptor capacity");
   ready_count = admitted;
  }
- const std::span ready_lanes{ready.data(), ready_count};
+ std::span ready_lanes{ready.data(), ready_count};
  if (ready_lanes.empty()) return PublicationFacts(0U);
  if (!scheduler_.Current(generation)) return PublicationFacts(0U);
  // Allocation-local placeholders may have used the shared descriptor/scratch
@@ -1375,8 +1412,8 @@ ExploreGalleryPublication GalleryStream::Impl::RenderReadyTiles(
   const auto* image_plan = augmentation_plan != nullptr ? &augmentation_plan->images[ready_slot] : nullptr;
   const auto card_annotation_offset = annotation_count;
   const auto card_rle_offset = rle_count;
-  const auto* image_batch = static_cast<const float*>(preview_active ? descriptors_.storage_.buffers_.augmented_batch_.data() : scheduler_.image_stream_.device_storage(lane->index).data());
-  const auto card = AssembleImageMeaning(*lane, image_plan, image_batch + (preview_active ? ready_slot * pixel_bytes / sizeof(float) : 0U), tile_count, annotation_count, rle_count);
+  const auto* image_batch = static_cast<const float*>(preview_active ? descriptors_.storage_.buffers_.augmented_batch_.data() : nullptr);
+  const auto card = AssembleImageMeaning(*lane, image_plan, preview_active?image_batch+ready_slot*pixel_bytes/sizeof(float):image_batch, tile_count, annotation_count, rle_count);
   store_payload(descriptors_.storage_.buffers_.descriptors_.data(), descriptors_.descriptor_layout_.cards.offset + tile_count * sizeof(card), card);
   auto tile = load_payload<explore::ExploreRenderTileDescriptor>(lane->pinned.data(), lane->layout.tile);
   tile.generation.viewport = generation;
@@ -1417,8 +1454,32 @@ ExploreGalleryPublication GalleryStream::Impl::RenderReadyTiles(
  // From descriptor upload through every raster pass, exceptions and skipped
  // admission retain scratch and source custody for ordinary settlement.
  descriptors_.descriptors_pending_ = true;
- UploadDescriptors(cuda_stream, true);
- const auto submission = RenderAtlasBatch(CachePlane(false), CachePlane(true), stream, static_cast<std::uint32_t>(tile_count), generation, AtlasBatch::Cache);
+ std::array<data::TensorDraw,frameworks::gpu::kDmaSlots> images{};
+ const auto pending=preview_active?0U:ready_lanes.size();
+ for (unsigned i=0;i<pending;++i) images[i]={ready_lanes[i]->compiled_index,data::tensor::Payload::Image};
+ BatchSubmission submission=BatchSubmission::Skipped;
+ const bool direct=ProjectDescriptors(cuda_stream);
+ const auto render=[&](std::span<const data::CompiledSlice> inputs) {
+  if (pending) {
+   tile_count=inputs.size();
+   descriptors_.descriptor_layout_.cards.count=tile_count;
+   descriptors_.descriptor_layout_.tiles.count=tile_count;
+  }
+  for (unsigned i=0;i<inputs.size();++i) {
+   const auto offset=descriptors_.descriptor_layout_.cards.offset+i*sizeof(explore::ExploreRenderCardDescriptor);
+   auto card=load_payload<explore::ExploreRenderCardDescriptor>(descriptors_.storage_.buffers_.descriptors_.data(),offset);
+   card.slice=inputs[i];
+   store_payload(descriptors_.storage_.buffers_.descriptors_.data(),offset,card);
+  }
+  UploadProjectedDescriptors(cuda_stream,true,direct);
+  submission=RenderAtlasBatch(CachePlane(false),CachePlane(true),stream,static_cast<std::uint32_t>(tile_count),generation,AtlasBatch::Cache);
+ };
+ if (pending) {
+  const auto submitted=scheduler_.image_stream_.reader().prefix(std::span(images).first(pending),cuda_stream,render,scheduler_.current_demand_.token(generation));
+  for (auto* lane:ready_lanes.subspan(submitted)) lane->pending_meaning.reset();
+  ready_lanes=ready_lanes.first(submitted);
+ }
+ else render({});
  if (submission == BatchSubmission::Skipped) return PublicationFacts(0U);
  diagnostics_.Emit([&] {
   return VisualDiagnosticFact{
@@ -1462,6 +1523,7 @@ std::shared_ptr<const GalleryStream::Impl::TileMeaning> GalleryStream::Impl::Cap
  explore::ExploreRenderCardDescriptor card, const std::size_t annotation_begin, const std::size_t annotation_end, const std::size_t run_begin, const std::size_t run_end) const {
  auto meaning = MakeGalleryShared<TileMeaning>();
  card.pixels = nullptr;
+ card.slice={};
  card.annotation_offset = 0U;
  meaning->card = card;
  meaning->annotations.reserve(annotation_end - annotation_begin);
@@ -1539,7 +1601,7 @@ void GalleryStream::Impl::RenderDetail(const ExploreRenderPlan& plan, std::share
   lane.prefetch = false;
   lane.state = LaneState::Reading;
   scheduler_.SubmitRead(lane, false);
-  if (!scheduler_.image_stream_.wait_read(lane.index)) throw std::runtime_error("Explore detail read cancelled");
+  if (!scheduler_.image_stream_.wait_read(lane.index)) throw data::ReadCancelled();
   scheduler_.ReadLanePayload(lane);
  }
  auto* const cuda_stream = reinterpret_cast<cudaStream_t>(stream);
@@ -1559,7 +1621,7 @@ void GalleryStream::Impl::RenderDetail(const ExploreRenderPlan& plan, std::share
  std::size_t annotation_count = 0U;
  std::size_t rle_count = 0U;
  const auto card = AssembleImageMeaning(lane, augmentation_plan != nullptr ? &augmentation_plan->images.front() : nullptr,
-  static_cast<const float*>(preview_active ? descriptors_.storage_.buffers_.augmented_batch_.data() : scheduler_.image_stream_.device_storage(lane.index).data()), 0U, annotation_count, rle_count);
+  static_cast<const float*>(preview_active ? descriptors_.storage_.buffers_.augmented_batch_.data() : nullptr), 0U, annotation_count, rle_count);
  store_payload(descriptors_.storage_.buffers_.descriptors_.data(), descriptors_.descriptor_layout_.cards.offset, card);
  descriptors_.descriptor_layout_.joints.count = assembled_joints_;
  descriptors_.descriptor_layout_.annotations.count = annotation_count;
@@ -1570,13 +1632,20 @@ void GalleryStream::Impl::RenderDetail(const ExploreRenderPlan& plan, std::share
  UploadDescriptors(cuda_stream, true);
  explore::ExploreRenderDetailView detail{
   .erasure = augmentation_plan != nullptr ? augmentation_plan->images.front().erasure : rfdetr::AugmentationSpatialErasure{},
-  .pixels = static_cast<const float*>(preview_active ? descriptors_.storage_.buffers_.augmented_batch_.data() : scheduler_.image_stream_.device_storage(lane.index).data()),
+  .pixels = static_cast<const float*>(preview_active ? descriptors_.storage_.buffers_.augmented_batch_.data() : nullptr),
   .source_width = State().store->header().image_width,
   .source_height = State().store->header().image_height,
   .crop_width = State().store->header().image_width,
   .crop_height = State().store->header().image_height,
  };
- RenderDetailPlane(detail, plan.overlay, clean, stream, false);
+ if (!preview_active) {
+  const data::TensorDraw request{lane.compiled_index,data::tensor::Payload::Image};
+  scheduler_.image_stream_.reader().visit({&request,1},cuda_stream,[&](std::size_t,const data::CompiledSlice& slice){
+   detail.slice=slice;
+   RenderDetailPlane(detail,plan.overlay,clean,stream,false);
+   detail.slice={};
+  },scheduler_.current_demand_.token(plan.generation));
+ } else RenderDetailPlane(detail, plan.overlay, clean, stream, false);
  State().detail_view = detail;
  State().detail_view.pixels = nullptr;
  State().detail_meaning = CaptureMeaning(card, 0U, annotation_count, 0U, rle_count);
@@ -1707,10 +1776,7 @@ void GalleryStream::Impl::RenderAtlasPlane(explore::ExploreRenderAtlasView atlas
 void GalleryStream::Impl::RenderDetailPlane(
  explore::ExploreRenderDetailView detail, const ExploreOverlay& overlay, const mmltk::frameworks::gpu::ImagePlaneView target, const std::uintptr_t stream, const bool semantic) {
  detail.draw_base = semantic ? 0U : 1U;
- // The ABI validates a source address even for a semantic-only launch.
- // That launch never samples source pixels; bind live receiver storage,
- // rather than retaining the raw read lane's expired float allocation.
- if (semantic) detail.pixels = reinterpret_cast<const float*>(target.data);
+ if (semantic) { detail.pixels=nullptr; detail.slice={}; }
  if (explore::render_explore_detail(detail, Semantics(overlay, semantic), Scratch(), gallery_target(target), stream, Demand()) != explore::kExploreStorageSuccess)
   throw std::runtime_error("Explore retained detail renderer failed");
 }
@@ -1758,8 +1824,20 @@ void GalleryStream::Impl::UploadPendingDescriptors(cudaStream_t stream, std::spa
  UploadDescriptors(stream, true);
  descriptors_.descriptors_pending_ = true;
 }
+bool GalleryStream::Impl::ProjectDescriptors(cudaStream_t stream) {
+ if (!descriptors_.descriptor_layout_.annotations.count) return true;
+ auto& images=scheduler_.image_stream_;
+ images.admit(*State().store,scheduler_.current_demand_.token(State().plan.generation));
+ auto& reader=images.reader();
+ if (reader.actual()!=data::SourceTransfer::DmaRequired) return false;
+ descriptors_.ProjectNumeric(reader,stream,scheduler_.current_demand_,State().plan.generation);
+ return true;
+}
 void GalleryStream::Impl::UploadDescriptors(cudaStream_t stream, bool upload_classes) {
- descriptors_.UploadDescriptors(stream, upload_classes, scheduler_.current_demand_, State().plan.generation);
+ UploadProjectedDescriptors(stream,upload_classes,ProjectDescriptors(stream));
+}
+void GalleryStream::Impl::UploadProjectedDescriptors(cudaStream_t stream,bool upload_classes,bool direct) {
+ descriptors_.UploadDescriptors(stream, upload_classes, scheduler_.current_demand_, State().plan.generation,direct);
  if (acceptance_) acceptance_->CheckPublication(ExploreAcceptanceGate::PublicationStage::DescriptorsPrepared);
  if (diagnostics_.valid())
   diagnostics_.Emit([&] {

@@ -2997,7 +2997,10 @@ class Wrapper {
     if (fs::canonical(item.path() / "device", ec) == selected && !ec) append(args, {"--device", "/dev/" + item.path().filename().string()});
    }
   }
-  if (fs::path(executable_path).filename()=="mmltk_backend_data_tests") {
+  const auto program = fs::path(executable_path).filename();
+  const bool physical_inputs = program == "mmltk_backend_data_tests" || program == "mmltk_acceptance" || program == "mmltk_entrypoints_cli_tests" ||
+   program == "mmltk_backend_models_rfdetr_training_tests" || program == "mmltk_backend_models_rfdetr_inference_tests" || program == "mmltk_backend_models_rfdetr_export_tests";
+  if (physical_inputs || program == "mmltk_backend_imaging_explore_tests") {
    try {
     const auto paths=test_environment_value("MMLTK_DMA_RAW_TARGETS").value_or(env("MMLTK_DMA_RAW_TARGETS"));
     if (!paths.empty()) {
@@ -3013,6 +3016,8 @@ class Wrapper {
    } catch (const std::exception& failure) {
     append(args,{"--env","MMLTK_DMA_RAW_UNAVAILABLE="+std::string(failure.what())});
    }
+  }
+  if (physical_inputs) {
    try {
     if (present("/run/mmltk-dma/verified.json"))
      append(args,{"--env","MMLTK_DMA_TEST_VOLUMES="+support::dma::dataset_profile(repo).dump()});

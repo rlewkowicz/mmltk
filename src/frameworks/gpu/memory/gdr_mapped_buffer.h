@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <cuda.h>
 #include <cstddef>
 #include <memory>
@@ -23,6 +24,7 @@ class GdrMappedBuffer final {
  struct Lifetime;
 
 public:
+ static constexpr std::size_t mapping_alignment = 65536;
  struct WriteRange {
   std::size_t offset{}, bytes{};
  };
@@ -88,13 +90,15 @@ public:
  [[nodiscard]] bool uses_dmabuf() const noexcept;
  // False means cancelled before writing. Cancellation during the synchronous
  // copy cannot release ownership early; completion still fences all stores.
- [[nodiscard]] bool write(std::size_t offset, std::span<const std::byte>, std::stop_token = {});
+ [[nodiscard]] bool write(std::size_t offset, std::span<const std::byte>, std::stop_token = {},std::chrono::nanoseconds* wait=nullptr);
  [[nodiscard]] ReadLease borrow();
  // Explicit owner shutdown; fails if a CPU lease still exists. Destruction
  // retains lease-owned mappings, while this method proves complete release.
  void close();
 
 private:
+ friend class DeviceDmaBuffer;
+ void pin_fixed(CUdeviceptr base, std::size_t bytes);
  void require_usable() const;
  CUcontext context_;
  std::size_t consumer_capacity_;

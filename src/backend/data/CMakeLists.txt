@@ -73,6 +73,7 @@ mmltk_register_public_headers(
         compiled/compiled_migration.h
         compiler/compile_output_options.h
         loading/file_dma_reader.h
+        loading/compiled_slice.h
         compiled/compiled_file_layout.h
         compiled_file.h
         compiled/compiled_format.h
@@ -288,6 +289,7 @@ function(mmltk_add_backend_data_tests)
     add_executable(mmltk_backend_data_tests EXCLUDE_FROM_ALL)
     if(BUILD_RFDETR_NATIVE)
         target_compile_definitions(mmltk_backend_data_tests PRIVATE MMLTK_TEST_TORCH_RGB_RESIZE=1)
+        target_link_libraries(mmltk_backend_data_tests PRIVATE mmltk::backend::models::rfdetr::augmentation)
     endif()
     mmltk_register_retained_module_importers(mmltk_backend_data_tests
         ${CMAKE_SOURCE_DIR}/src/backend/data/tests/compile_progress.test.cpp
@@ -297,6 +299,7 @@ function(mmltk_add_backend_data_tests)
         ${CMAKE_SOURCE_DIR}/src/backend/data/tests/compiled_migration.test.cpp
         ${CMAKE_SOURCE_DIR}/src/backend/data/tests/compiled_block_target.test.cpp
         ${CMAKE_SOURCE_DIR}/src/backend/data/tests/file_dma_reader.test.cpp
+        ${CMAKE_SOURCE_DIR}/src/backend/data/tests/compiled_dma_consumers.test.cpp
         ${CMAKE_SOURCE_DIR}/src/backend/data/tests/coconut_dataset.test.cpp
         ${CMAKE_SOURCE_DIR}/src/backend/data/catalog/tests/class_catalog.test.cpp
         ${CMAKE_SOURCE_DIR}/src/backend/data/catalog/tests/keypoint_schema.test.cpp

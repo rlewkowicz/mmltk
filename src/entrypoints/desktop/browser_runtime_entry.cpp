@@ -202,7 +202,7 @@ int main(int argc, char** argv) {
   const bool pixel_probes = pixel_trace != nullptr && std::string_view{pixel_trace} == "1" && lifecycle_trace != nullptr && *lifecycle_trace != '\0';
   config.pixel_probes = pixel_probes;
   config.presentation = std::move(runtime.presentation);
-  config.h2d_dataloader = runtime.h2d_dataloader;
+  config.source_transfer = runtime.source_transfer;
   std::string integration_file_dialog_root;
   if (integration) {
    std::error_code error;
@@ -239,7 +239,7 @@ int main(int argc, char** argv) {
    if (integration) config.diagnostic_delivery = mmltk::controller::services::RuntimeDiagnosticDelivery::Complete;
   }
   config.settings_location = production_settings_location();
-  config.source_memory = std::make_unique<mmltk::frameworks::gpu::DeviceDmaSession>();
+  config.source_memory = &mmltk::frameworks::gpu::DeviceDmaSession::Application();
   const int diagnostics_terminal = config.diagnostic_delivery == mmltk::controller::services::RuntimeDiagnosticDelivery::Complete ? config.diagnostics.terminal_fd() : -1;
   mmltk::controller::shell::ApplicationShell shell{std::move(config)};
   try {

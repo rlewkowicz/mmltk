@@ -278,7 +278,7 @@ void WorkflowWaylandInputs::Configure(contracts::GuiSettingsState& settings, con
  train.request.lanes = 1;
  train.request.freeze_encoder = true;
  train.request.gpu_augmentation.enabled = false;
- train.request.h2d_dataloader = true;
+ train.request.source_transfer = mmltk::backend::data::SourceTransfer::H2d;
  train.request.compilation_mode = rfdetr::CompilationMode::kNone;
  auto& validate = settings.workflows.validate;
  validate.model_source = contracts::ModelSelectionSource::Custom;
@@ -289,7 +289,7 @@ void WorkflowWaylandInputs::Configure(contracts::GuiSettingsState& settings, con
  validate.request.batch_size = 2;
  // Match the calibrated native fixture's proposal selection and coordinates.
  validate.request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
- validate.request.h2d_dataloader = true;
+ validate.request.source_transfer = mmltk::backend::data::SourceTransfer::H2d;
  validate.output = {.automatic = false, .directory = (output / "validation").string()};
  auto& export_state = settings.workflows.export_state;
  export_state.model_source = contracts::ModelSelectionSource::Custom;
@@ -304,7 +304,7 @@ void WorkflowWaylandInputs::Configure(contracts::GuiSettingsState& settings, con
  predict.request.weights_path = weights_;
  predict.request.resolution = 64;
  predict.request.threshold = 0.0F;
- predict.request.h2d_dataloader = true;
+ predict.request.source_transfer = mmltk::backend::data::SourceTransfer::H2d;
  predict.request.compilation_mode = rfdetr::CompilationMode::kNone;
  predict.output = {.automatic = false, .directory = (output / "prediction").string()};
  predict.source.kind = contracts::SourceKind::CompiledDataset;

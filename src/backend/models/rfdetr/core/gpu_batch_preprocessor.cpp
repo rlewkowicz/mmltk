@@ -1,4 +1,5 @@
 #include "gpu_batch_preprocessor.h"
+#include "src/backend/data/loading/file_dma_reader.h"
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_cuda.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
@@ -48,16 +49,25 @@ GpuBatchPreprocessor::~GpuBatchPreprocessor() {
  if (status != cudaSuccess) std::move(lease_).Install(mmltk::frameworks::gpu::TerminalCudaCustody::Share(std::move(resources_)), status);
  if (previous >= 0 && previous != device_id_) static_cast<void>(cudaSetDevice(previous));
 }
-torch::Tensor GpuBatchPreprocessor::run(const mmltk::backend::data::Batch& batch, std::int64_t output_batch_size) {
+torch::Tensor GpuBatchPreprocessor::run(const mmltk::backend::data::Batch& batch, std::int64_t output_batch_size,const std::function<std::span<float>(std::size_t)>& retained) {
  const auto active_batch_size = static_cast<std::int64_t>(batch.num_images);
  if (output_batch_size == 0) { output_batch_size = active_batch_size; }
  require(active_batch_size > 0 && active_batch_size <= output_batch_size, "GPU preprocessing requires a non-empty active batch within the output batch");
- require(batch.device_images != nullptr, "GPU preprocessing requires loader device images");
+ require(batch.has_images(), "GPU preprocessing requires loader device images");
  const auto device_index = checked_device_index(device_id_);
  TorchCudaDeviceGuard device_guard(device_index);
  const auto stream = current_torch_cuda_stream_object(device_index).stream();
  auto output = acquire_output(output_batch_size, stream);
- normalize_gpu_batch(batch.device_images, output.data_ptr(), active_batch_size, output_batch_size, height_, width_, preprocess_output_type(output_type_), stream);
+ if (batch.ranges) {
+  batch.ranges->images({batch.image_indices,batch.num_images},stream,[&](std::size_t row,const data::CompiledSlice& slice) {
+   if (retained) {
+    auto storage=retained(row);
+    if (!storage.empty()) data::CompiledSourceReader::copy_output(slice,storage,stream);
+   }
+   const auto count=row+1==batch.num_images?output_batch_size-static_cast<std::int64_t>(row):1;
+   normalize_gpu_batch(nullptr,output[static_cast<std::int64_t>(row)].data_ptr(),1,count,height_,width_,preprocess_output_type(output_type_),stream,slice);
+  },batch.stop);
+ } else normalize_gpu_batch(batch.device_images, output.data_ptr(), active_batch_size, output_batch_size, height_, width_, preprocess_output_type(output_type_), stream);
  return output;
 }
 torch::Tensor GpuBatchPreprocessor::acquire_output(const std::int64_t output_batch_size, cudaStream_t stream) {

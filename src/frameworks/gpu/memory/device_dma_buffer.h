@@ -1,8 +1,11 @@
 #pragma once
+#include <chrono>
 #include <cstdint>
 #include <cuda.h>
 #include <cuda_runtime_api.h>
 #include <memory>
+#include <span>
+#include <cstddef>
 #include "src/common/io/scoped_fd.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 #include "src/frameworks/gpu/memory/dma_backing.h"
@@ -20,6 +23,8 @@ class DeviceDmaBuffer final {
  [[nodiscard]] int descriptor() const noexcept;
  [[nodiscard]] const DeviceContext& context() const;
  [[nodiscard]] bool available() const noexcept;
+ [[nodiscard]] bool PrepareGdr();
+ void WriteGdr(std::uint32_t offset,std::span<const std::byte>,std::chrono::nanoseconds*);
  void Quarantine(cudaError_t) noexcept;
  [[nodiscard]] cudaError_t Failure() const noexcept { return terminal_.fact().first_failure; }
  [[nodiscard]] bool Close() noexcept;

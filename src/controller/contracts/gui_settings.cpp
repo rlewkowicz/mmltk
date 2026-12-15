@@ -216,7 +216,7 @@ struct JsonFieldReader {
    if (found != json.end()) {
     auto candidate = persisted_record(value);
     apply_known_json_fields<T>(candidate, *found);
-    if constexpr (std::same_as<T, LiveViewState>) {
+    if constexpr (std::same_as<T, LiveViewState> || std::same_as<T,rfdetr::DeploymentBuild>) {
      std::vector<std::byte> scratch(record_limits<T>.max_bytes);
      frameworks::serialization::complete_reflected_json(candidate, value, scratch, record_limits<T>);
     }
@@ -234,13 +234,33 @@ struct JsonFieldReader {
    get_optional(json, key, value);
   }
  }
+ void operator()(const char* key, mmltk::backend::data::SourceTransfer& value) const {
+  using Transfer=mmltk::backend::data::SourceTransfer;
+  if (const auto found=json.find(key);found!=json.end()) {
+   const auto selection=static_cast<Transfer>(mmltk::frameworks::serialization::decode_json_integer_exact<std::uint8_t>(*found));
+   if (!mmltk::frameworks::reflection::enum_contains(selection) ||
+       (std::string_view(key)=="legacy_preference" && selection!=Transfer::H2d && selection!=Transfer::GdrCopy))
+    throw std::invalid_argument("invalid source transfer selection");
+   value=selection;
+  } else if (std::string_view(key)=="legacy_preference") {
+   if (auto old=json.find("h2d_dataloader");old!=json.end()) {
+    if (!old->is_boolean()) throw std::invalid_argument("invalid legacy source preference");
+    value=mmltk::backend::data::legacy_transfer(old->get<bool>());
+   }
+  }
+ }
  void operator()(const char* key, std::optional<rfdetr::DeploymentBuild>& value) const {
   const auto found = json.find(key);
   if (found == json.end()) return;
   if (found->is_null())
    value.reset();
-  else
-   value = frameworks::serialization::decode_reflected_json<rfdetr::DeploymentBuild>(found->dump(), record_limits<rfdetr::DeploymentBuild>);
+  else {
+   auto deployment=*found;
+   auto source=deployment.find("calibration");
+   if (source!=deployment.end() && source->is_object() && !source->contains("source_transfer"))
+    (*source)["source_transfer"]=frameworks::reflection::enum_name(rfdetr::DeploymentCalibration{}.source_transfer);
+   value = frameworks::serialization::decode_reflected_json<rfdetr::DeploymentBuild>(deployment.dump(), record_limits<rfdetr::DeploymentBuild>);
+  }
  }
  void operator()(const char* key, std::optional<rfdetr::InferenceArtifactKind>& backend) const {
   if (auto found = json.find(key); found != json.end()) backend = rfdetr::parse_inference_backend(found->get<std::string>());

@@ -67,11 +67,12 @@ StoredSettings load_record(const std::filesystem::path& path) {
  std::error_code exists_error;
  const bool existed = std::filesystem::exists(path, exists_error) && !exists_error;
  const std::optional<std::uint64_t> raw_revision = existed ? inspect_raw_revision(path) : std::nullopt;
- const bool loaded = contracts::load_gui_settings_file(path.string(), state, &normalized, nullptr);
+ bool repaired=false;
+ const bool loaded = contracts::load_gui_settings_file(path.string(), state, &normalized, &repaired);
  if (!loaded && !existed) return {.settings = std::move(state), .revision_frontier = 0U};
  const bool normalized_has_revision = normalized.contains(kRevisionField);
  const std::uint64_t revision = loaded && normalized_has_revision ? read_revision(normalized) : raw_revision.value_or(0U);
- const bool settings_repair = loaded && contracts::snapshot_gui_settings(state) != normalized;
+ const bool settings_repair = loaded && (repaired || contracts::snapshot_gui_settings(state) != normalized);
  const bool revision_repair = loaded && raw_revision.has_value() && !normalized_has_revision;
  const StoredSettings record{.settings = state, .revision_frontier = revision};
  if ((loaded && (settings_repair || revision_repair)) || (!loaded && existed)) save_record(path, record.settings, record.revision_frontier);

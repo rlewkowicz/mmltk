@@ -1,9 +1,21 @@
 #include <catch2/matchers/catch_matchers.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <cuda.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <atomic>
+#include <map>
+#include <string_view>
+#include <cuda_runtime.h>
+#include "src/backend/data/compiled/compiled_file_utils.h"
+#include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/frameworks/gpu/memory/gdr_mapped_buffer.h"
+#include "src/frameworks/reflection/reflection_metadata.h"
+#if MMLTK_TEST_TORCH_RGB_RESIZE
+#include "src/backend/models/rfdetr/augmentation/gpu_augment_cuda.h"
+#endif
 #include <array>
 #include <chrono>
 #include <cstdlib>
@@ -47,44 +59,15 @@ using Json=nlohmann::json;
 using Clock=std::chrono::steady_clock;
 using namespace std::chrono_literals;
 struct PhysicalDataset {
- gpu::DeviceDmaSession session;
+ gpu::DeviceDmaSession& session=gpu::DeviceDmaSession::Application();
  mmltk::testsupport::ScopedTempDir root{"dma-payload"};
  testsupport::FixtureSpec spec{.root_dir=(root.path()/"source").string(),.width=432,.height=432,.num_images=128};
- std::vector<std::unique_ptr<common::io::StagingDirectory>> fixtures;
- CompileOutputOptions layout{.format=CompileFormat::Tensor13};
- explicit PhysicalDataset(bool raw=false,int side=432,int samples=128) {
+ testsupport::PhysicalTargets targets;
+ CompileOutputOptions& layout=targets.layout;
+ explicit PhysicalDataset(bool raw=false,int side=432,int samples=128) : targets(raw,root.path()) {
   spec.width=spec.height=side;
   spec.num_images=samples;
   spec.background_images=std::min(spec.background_images,samples/2);
-  if (const auto* reason=std::getenv(raw?"MMLTK_DMA_RAW_UNAVAILABLE":"MMLTK_DMA_FILE_UNAVAILABLE"))
-   throw std::runtime_error(std::string("unmet physical storage prerequisite: ")+reason);
-  if (raw) {
-   layout.backend=CompileBackend::RawRegion;
-   const auto* env=std::getenv("MMLTK_DMA_RAW_TARGETS");
-   if (!env || !*env) throw std::runtime_error("unmet physical raw case: no explicitly admitted dedicated partition for append-only test generations");
-   std::istringstream targets(env);
-   for (std::string path;std::getline(targets,path,':');) layout.destinations.push_back(path);
-  } else {
-   const auto* env=std::getenv("MMLTK_DMA_TEST_VOLUMES");
-   if (!env) throw std::runtime_error("unmet physical file case: a verified trial and the four UUID-checked mounts are required");
-   const auto profile=Json::parse(env);
-   REQUIRE(profile.size()==4);
-   for (const auto& volume:profile) {
-    const fs::path path=volume.at("directory").get<std::string>();
-    REQUIRE(fs::is_directory(path));
-    const auto& fixture=fixtures.emplace_back(std::make_unique<common::io::StagingDirectory>(path/"dma",".","-XXXXXX","reserve DMA fixture"));
-    layout.destinations.push_back(fixture->path().string());
-   }
-   const tensor::Destinations admitted(layout);
-   const auto volumes=admitted.targets();
-   REQUIRE(volumes.size()==profile.size());
-   for (std::size_t i=0;i<volumes.size();++i) {
-    REQUIRE(tensor::uuid_text(volumes[i].filesystem)==profile.at(i).at("uuid"));
-    CHECK(admitted.journal(i+volumes.size(),root.path()/"train.bin",-1).path.parent_path()==volumes[i].path);
-   }
-  }
-  layout.shards=layout.destinations.size();
-  REQUIRE(valid_compile_output(layout));
   testsupport::create_compiled_fixture(spec,true);
  }
  gpu::DeviceDmaPool& pool(unsigned id) {
@@ -164,8 +147,13 @@ void probe(PhysicalDataset& fixture,std::shared_ptr<const tensor::Object> object
   stopped.request_stop();
   REQUIRE_THROWS(reader.probe(draws,stopped.get_token()));
   REQUIRE(reader.probe(draws).draws==draws.size());
-  REQUIRE_THROWS(reader.admit({.identity=reader.capability().identity,.installed=true,.fixture_only=true,.physical_transfer=true,
-   .visible=true,.final_release=true,.exact_result=true}));
+  REQUIRE_FALSE(gpu::evaluate_dma(reader.capability(),gpu::DmaEvidence{.identity=reader.capability().identity,.installed=true,.fixture_only=true,.physical_transfer=true,
+   .visible=true,.final_release=true,.exact_result=true},true,false).admitted);
+  const gpu::DmaEvidence forged{.identity=reader.capability().identity,.installed=true,.physical_transfer=true,
+   .visible=true,.final_release=true,.exact_result=true,.all_consumers=true,.explicit_raw_authority=true};
+  (void)gpu::evaluate_dma(reader.capability(),forged,true,false);
+  REQUIRE_THROWS(reader.qualify());
+  REQUIRE_THROWS(reader.read(draws,output));
  }
  check_guard(std::move(held));
 }
@@ -237,7 +225,7 @@ void physical_consumer(bool raw,int side) {
   auto& t=*static_cast<Trace*>(data);
   if (t.count<t.grants.size()) t.grants[t.count++]=grant;
  }};
- FileDmaReader reader(object,pool,"padded-image-sha256",options);
+ FileDmaReader reader(object,pool,"compiled-cuda-ranges-v1",options);
  const std::array draws{TensorDraw{3},TensorDraw{3}};
  const auto cold=reader.probe(draws);
  REQUIRE(cold.draws==2);
@@ -314,10 +302,10 @@ void physical_consumer(bool raw,int side) {
   REQUIRE(cuMemFree(status)==CUDA_SUCCESS);
   return;
  }
- const auto& live=reader.capability();
- reader.admit({.identity=live.identity,.installed=live.state==gpu::DmaState::CheckPending,
-  .physical_transfer=trace.issued>0 && trace.settled==trace.issued,.visible=cold.verified==1,
-  .final_release=released==parts,.exact_result=result==1,.all_consumers=live.identity.consumers=="padded-image-sha256" && result==1});
+ REQUIRE(released==parts);
+ REQUIRE(result==1);
+ REQUIRE_THROWS(reader.read(draws,output));
+ reader.qualify();
  if (parts==2) {
   std::array<gpu::DeviceDmaPool::Lease,gpu::kDmaSlots-1> occupied;
   for (auto& slot:occupied) {
@@ -449,17 +437,18 @@ TEST_CASE("Original and cancellation completions retire independently before a n
 }
 TEST_CASE("Metadata-only reopen and DMA integrity distinguish fragments, holes and altered payload","[dma_file]") {
  PhysicalDataset fixture;
- const auto object=fixture.publish(0,1);
+ const auto controllers=GENERATE(1U,2U);
+ const auto object=fixture.publish(0,controllers);
  auto manifest=object->manifest();
- const auto path=manifest.paths.front();
  const auto extent=object->select(2).image;
+ const auto path=manifest.paths.at(extent.shard);
  fs::permissions(path,fs::perms::owner_write,fs::perm_options::add);
  common::io::FileHandle file(::open(path.c_str(),O_RDWR|O_NOFOLLOW|O_CLOEXEC));
  REQUIRE(file.get()>=0);
  const auto offset=extent.offset+PAGE_SIZE;
  std::array<std::uint8_t,PAGE_SIZE> page{};
  file.pread_all(page.data(),page.size(),offset);
- bool usable=false;
+ bool usable=false,corrupted=false;
  SECTION("fragmented materialized data") {
   REQUIRE(::fallocate(file.get(),FALLOC_FL_KEEP_SIZE|FALLOC_FL_PUNCH_HOLE,offset,page.size())==0);
   file.sync_data();
@@ -477,27 +466,46 @@ TEST_CASE("Metadata-only reopen and DMA integrity distinguish fragments, holes a
   REQUIRE(::fallocate(file.get(),FALLOC_FL_KEEP_SIZE|FALLOC_FL_PUNCH_HOLE,offset,page.size())==0);
  }
  SECTION("one corrupted byte in one selected payload") {
+  corrupted=true;
   page.front()^=1;
   file.pwrite_all(page.data(),page.size(),offset);
  }
  file.sync_data();
  // Keep the original payload digest and name the new fixture inode state
  // explicitly. Opening must consult only the index, even for damaged data.
- manifest.members.front().file=common::io::FileSnapshot::Read(file.get(),path);
+ manifest.members.at(extent.shard).file=common::io::FileSnapshot::Read(file.get(),path);
  const auto bytes=manifest.encode();
  const auto directory=fixture.root.path()/"damaged";
  fs::create_directory(directory);
  std::ofstream(directory/tensor::coordinator_name,std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
  fs::create_symlink(tensor::coordinator_name,directory/"train.bin");
  auto reopened=tensor::Object::open(directory/"train.bin");
- FileDmaReader reader(reopened,fixture.pool(0),"physical-integrity");
+ struct CompletionCounts { std::atomic<unsigned> issued{},settled{}; } counts;
+ DiskQueue queue{};
+ queue.observation={&counts,[](void* context,DiskTransferObservation::Phase phase,unsigned originals,unsigned) noexcept {
+  auto& totals=*static_cast<CompletionCounts*>(context);
+  (phase==DiskTransferObservation::Phase::Submitted?totals.issued:totals.settled)+=originals;
+ }};
+ FileDmaReader reader(reopened,fixture.pool(0),"physical-integrity",queue);
  REQUIRE(reader.probe(std::array{TensorDraw{1}}).draws==1);
- const std::array selected{TensorDraw{2}};
- if (usable) REQUIRE(reader.probe(selected).draws==1);
+ std::vector<TensorDraw> selected{TensorDraw{2}};
+ if (controllers>1) {
+  unsigned other{};
+  while (other<object->membership().slots && object->select(other).image.shard==extent.shard) ++other;
+  REQUIRE(other<object->membership().slots);
+  // Place the valid sibling first so its independent work must be joined
+  // even when the other worker observes the corrupted payload.
+  selected.insert(selected.begin(),TensorDraw{other});
+ }
+ counts.issued=counts.settled=0;
+ if (usable) REQUIRE(reader.probe(selected).draws==selected.size());
  else {
-  REQUIRE_THROWS(reader.probe(selected));
+  if (corrupted) REQUIRE_THROWS_WITH(reader.probe(selected),Catch::Matchers::ContainsSubstring("tensor payload SHA-256 differs"));
+  else REQUIRE_THROWS(reader.probe(selected));
   REQUIRE(reader.capability().state==gpu::DmaState::Revoked);
  }
+ CHECK(counts.issued.load()>=controllers);
+ CHECK(counts.settled.load()==counts.issued.load());
 }
 TEST_CASE("Hole, short tail and removal invalidate only the affected physical reader","[dma_file]") {
  PhysicalDataset fixture;
@@ -545,13 +553,309 @@ TEST_CASE("Dedicated raw generations retain prior partitions after an aborted ap
  probe(fixture,first,0);
  probe(fixture,replacement,1);
 }
-std::uint64_t thread_cpu_ns() {
+std::uint64_t thread_cpu_ns() noexcept {
  timespec now{};
- if (::clock_gettime(CLOCK_THREAD_CPUTIME_ID,&now)) throw std::runtime_error("missing disk worker CPU clock");
+ if (::clock_gettime(CLOCK_THREAD_CPUTIME_ID,&now)) return 0;
  return static_cast<std::uint64_t>(now.tv_sec)*1000000000ULL+now.tv_nsec;
 }
+#if MMLTK_TEST_TORCH_RGB_RESIZE
+// Sampling never enters the resource protocol. Recording is bounded and
+// allocation-free on CUDA callbacks, with all analysis after both streams.
+struct SliceTrace final {
+ using Event=gpu::SliceObservation::Event;
+ struct Record {
+  Event event{};
+  Clock::time_point time{};
+  gpu::DmaTicket ticket{};
+  unsigned offset{},useful{},padded{};
+  bool cache{};
+  std::chrono::nanoseconds wait{};
+ };
+ struct Assignment {
+  unsigned controller{},preferred{},rank{},shard{};
+  int device{};
+  std::uint64_t sample{};
+  unsigned physical{};
+ };
+ std::array<Record,2048> records{};
+ std::array<Assignment,256> assignments{};
+ std::atomic<unsigned> used{},scheduled{},pins{},imports{};
+ std::atomic<std::uint64_t> disk_bytes{},padded{},requests{},hits{},repeats{},issuer_ns{},controller_cpu{},verifications{};
+ void reset() {
+  used=scheduled=0;
+  disk_bytes=padded=requests=hits=repeats=issuer_ns=controller_cpu=verifications=0;
+ }
+ static void sample(void* context,Event event,const gpu::DmaGrant* grant,std::chrono::nanoseconds elapsed) noexcept {
+  auto& trace=*static_cast<SliceTrace*>(context);
+  if (event==Event::GdrPinned) ++trace.pins;
+  if (event==Event::ContextImported) ++trace.imports;
+  const auto index=trace.used.fetch_add(1);
+  if (index>=trace.records.size()) return;
+  auto& entry=trace.records[index];
+  entry={event,Clock::now()};
+  if (grant) {
+   entry.ticket=grant->ticket;
+   entry.offset=grant->offset;
+   entry.useful=grant->request.key.useful_bytes;
+   entry.padded=grant->request.padded_bytes;
+   entry.cache=grant->request.cache;
+  }
+  entry.wait=elapsed;
+ }
+ DiskQueue queue() {
+  DiskQueue queue{};
+  auto& observation=queue.observation;
+  observation.context=this;
+  observation.cpu_clock=thread_cpu_ns;
+  observation.issued=[](void* context,const TensorRead& result,std::chrono::nanoseconds wait) noexcept {
+   auto& trace=*static_cast<SliceTrace*>(context);
+   trace.disk_bytes+=result.useful;
+   trace.padded+=result.padded;
+   trace.requests+=result.physical;
+   trace.hits+=result.cache_hits;
+   trace.repeats+=result.repeats;
+   trace.issuer_ns+=wait.count();
+   trace.controller_cpu+=result.controller_cpu_ns;
+   trace.verifications+=result.verification_batches;
+  };
+  observation.assignment=[](void* context,unsigned controller,unsigned preferred,unsigned rank,unsigned shard,int device,std::uint64_t sample,unsigned physical) noexcept {
+   auto& trace=*static_cast<SliceTrace*>(context);
+   const auto index=trace.scheduled.fetch_add(1);
+   if (index<trace.assignments.size()) trace.assignments[index]={controller,preferred,rank,shard,device,sample,physical};
+  };
+  return queue;
+ }
+ Json statistics(const gpu::DmaBacking& backing,Clock::time_point start,double seconds) const {
+  REQUIRE(used.load()<=records.size());
+  REQUIRE(scheduled.load()<=assignments.size());
+  unsigned group{},callback{},retired{};
+  std::uint64_t mutex{};
+  std::array<std::uint64_t,gpu::kDmaSlots> initial{},resident{},peak_resident{};
+  unsigned evictions{};
+  std::array<std::uint64_t,gpu::kDmaSlots> useful{},allocated{},peak{},peak_useful{};
+  struct Active { unsigned readers{},pending{}; Clock::time_point acquired{},published{}; };
+  std::map<std::uint64_t,Active> active;
+  std::vector<std::int64_t> final_ns,arrival_ns,submission_ns,ready_ns;
+  Json placement=Json::array();
+  for (unsigned i=0;i<scheduled;++i) {
+   const auto& a=assignments[i];
+   placement.push_back({{"controller",a.controller},{"preferred_gpu",a.preferred},{"rank",a.rank},{"shard",a.shard},{"gpu",a.device},{"sample",a.sample},{"issued",a.physical}});
+  }
+  for (unsigned i=0;i<used;++i) {
+   const auto& r=records[i];
+   mutex+=r.wait.count();
+   group+=r.event==Event::GroupPressure;
+   callback+=r.event==Event::CallbackPressure;
+   if (!r.ticket.generation) continue;
+   REQUIRE(r.ticket.epoch==backing.epoch);
+   const auto slot=r.ticket.slot;
+   REQUIRE(slot<gpu::kDmaSlots);
+   REQUIRE(r.padded<=gpu::kDmaSlotBytes-r.offset);
+   if (r.event==Event::Resident || (r.event==Event::Published && r.cache)) {
+    if (r.event==Event::Resident) initial[slot]+=r.padded;
+    resident[slot]+=r.padded;
+    peak_resident[slot]=std::max(peak_resident[slot],resident[slot]);
+   } else if (r.event==Event::Evicted) {
+    REQUIRE(resident[slot]>=r.padded);
+    resident[slot]-=r.padded;
+    ++evictions;
+   }
+   auto& state=active[r.ticket.generation];
+   if (r.event==Event::Acquired && !state.pending++ && !state.readers) {
+    state.acquired=r.time;
+    state.published={};
+    useful[slot]+=r.useful;
+    allocated[slot]+=r.padded;
+    peak[slot]=std::max(peak[slot],allocated[slot]);
+    peak_useful[slot]=std::max(peak_useful[slot],useful[slot]);
+   } else if (r.event==Event::Published) {
+    state.published=r.time;
+   } else if (r.event==Event::Submitted) {
+    if (state.pending) --state.pending;
+    ++state.readers;
+   } else if (r.event==Event::Consumer) {
+    submission_ns.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(r.time-state.acquired).count());
+    if (state.published!=Clock::time_point{}) ready_ns.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(r.time-state.published).count());
+    arrival_ns.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(r.time-start).count());
+   } else if (r.event==Event::Retired) {
+    REQUIRE(state.readers>0);
+    ++retired;
+    if (--state.readers==0 && !state.pending) {
+     useful[slot]-=r.useful;
+     allocated[slot]-=r.padded;
+     final_ns.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(r.time-state.acquired).count());
+    }
+   }
+  }
+  REQUIRE(retired==arrival_ns.size());
+  REQUIRE_FALSE(final_ns.empty());
+  for (unsigned i=0;i<gpu::kDmaSlots;++i) {
+   CHECK(peak_resident[i]<=gpu::kDmaSlotBytes);
+   CHECK(peak[i]<=gpu::kDmaSlotBytes);
+   CHECK(allocated[i]==0);
+  }
+  return {{"initial_clean_resident_bytes",initial},{"final_clean_resident_bytes",resident},{"peak_clean_resident_bytes",peak_resident},
+   {"evictions",evictions},{"controller_queue_wait_ns",issuer_ns.load()},{"controller_worker_cpu_ns",controller_cpu.load()},{"active_slot_peak_useful",peak_useful},{"active_slot_peak_padded",peak},{"group_pressure",group},{"callback_pressure",callback},{"mutex_wait_ns",mutex},
+   {"window_to_host_consumer_ns",arrival_ns},{"acquisition_to_host_consumer_ns",submission_ns},{"disk_publication_to_host_consumer_ns",ready_ns},
+   {"acquisition_to_final_stream_callback_ns",final_ns},{"assignments",placement},
+   {"disk_useful",disk_bytes.load()},{"disk_padded",padded.load()},{"disk_requests",requests.load()},{"verification_launches",verifications.load()},
+   {"cache_hits",hits.load()},{"repeat_aliases",repeats.load()},{"disk_GB_s",disk_bytes.load()/seconds*1e-9},{"disk_Gb_s",disk_bytes.load()/seconds*8e-9}};
+ }
+};
+struct NormalizationRun final {
+ static constexpr unsigned count=16;
+ const CompiledDataset& source;
+ gpu::DeviceDmaPool& pool;
+ CompiledSourceReader reader;
+ gpu::ImageStream stream;
+ DiskResources prepared;
+ std::size_t stride{};
+ std::unique_ptr<float,decltype(&cudaFree)> output{nullptr,&cudaFree};
+ std::vector<float> cpu;
+ std::array<cudaEvent_t,2*count+1> timing{};
+ std::array<std::uintptr_t,count> pointers{};
+ std::array<std::int64_t,count> producer_ns{};
+ std::uint64_t cpu_ns{};
+ explicit NormalizationRun(const CompiledDataset& dataset,gpu::DeviceDmaPool& parent,SourceTransfer route,DiskQueue queue)
+  : source(dataset),pool(parent),reader(source,pool,data_loading_options(route),queue),stream(pool.context()),prepared(reader.resources()),
+    stride(source.header().image_stride/sizeof(float)),cpu(count*stride) {
+  REQUIRE(reader.actual()==route);
+  float* allocation=nullptr;
+  REQUIRE(cudaMalloc(&allocation,cpu.size()*sizeof(float))==cudaSuccess);
+  output.reset(allocation);
+  for (auto& event:timing) REQUIRE(cudaEventCreate(&event)==cudaSuccess);
+ }
+ ~NormalizationRun() {
+  for (auto event:timing) if (event) (void)cudaEventDestroy(event);
+ }
+ void run(std::span<const std::uint32_t> order) {
+  pool.context().Bind();
+  const auto start=Clock::now();
+  const auto initial=thread_cpu_ns();
+  if (!initial) throw std::runtime_error("missing benchmark CPU clock");
+  const auto native=reinterpret_cast<cudaStream_t>(stream.native_handle());
+  gpu::ensure_cuda_ok(cudaEventRecord(timing.back(),native),"time producer start");
+  reader.images(order,native,[&](std::size_t i,const CompiledSlice& slice) {
+   namespace model=mmltk::backend::models::rfdetr;
+   if (slice.sample!=order[i] || !slice.fragments[0]) throw std::runtime_error("changed compiled benchmark draw");
+   pointers[i]=reinterpret_cast<std::uintptr_t>(slice.fragments[0]);
+   producer_ns[i]=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
+   gpu::ensure_cuda_ok(cudaEventRecord(timing[2*i],native),"time normalization input");
+   model::normalize_gpu_batch(nullptr,output.get()+i*stride,1,1,source.header().image_height,source.header().image_width,
+                              model::GpuPreprocessOutputType::Float32,native,slice);
+   gpu::ensure_cuda_ok(cudaEventRecord(timing[2*i+1],native),"time normalization output");
+  });
+  stream.Synchronize();
+  cpu_ns=thread_cpu_ns()-initial;
+ }
+ Json report(const gpu::DmaBacking& identity) {
+  REQUIRE(pool.backing()==identity);
+  REQUIRE(prepared==reader.resources());
+  std::array<float,count> milliseconds{},ready_ms{},complete_ms{};
+  for (unsigned i=0;i<count;++i) {
+   REQUIRE(cudaEventElapsedTime(&ready_ms[i],timing.back(),timing[2*i])==cudaSuccess);
+   REQUIRE(cudaEventElapsedTime(&complete_ms[i],timing.back(),timing[2*i+1])==cudaSuccess);
+  }
+  for (unsigned i=0;i<count;++i) REQUIRE(cudaEventElapsedTime(&milliseconds[i],timing[2*i],timing[2*i+1])==cudaSuccess);
+  REQUIRE(cudaMemcpy(cpu.data(),output.get(),cpu.size()*sizeof(float),cudaMemcpyDeviceToHost)==cudaSuccess);
+  const auto digest=common::io::sha256_bytes({reinterpret_cast<const std::uint8_t*>(cpu.data()),cpu.size()*sizeof(float)});
+  const auto after=reader.resources();
+  return {{"fp32_sha256",common::io::sha256_hex(digest)},{"consumer_cpu_ns",cpu_ns},{"host_window_to_normalization_enqueue_ns",producer_ns},
+   {"gpu_window_to_input_ready_ms",ready_ms},{"gpu_window_to_normalization_complete_ms",complete_ms},
+   {"model_normalization_ms",milliseconds},{"source_addresses",pointers},{"output_address",reinterpret_cast<std::uintptr_t>(output.get())},
+   {"final_output_bytes",cpu.size()*sizeof(float)},{"validation_readback_outside_window",cpu.size()*sizeof(float)},
+   {"timing_event_count",timing.size()},{"registrations",prepared.registrations},{"mapped_status_bytes",prepared.status_bytes},
+   {"warm_registrations",after.registrations-prepared.registrations},{"warm_status_allocations",after.status_allocations-prepared.status_allocations},
+   {"warm_raw_host_allocations",after.raw_host_allocations-prepared.raw_host_allocations},{"warm_streams",after.streams-prepared.streams},{"warm_events",after.events-prepared.events}};
+ }
+};
+void compare_consumers(bool raw) {
+ PhysicalDataset fixture(raw,432,96);
+ const auto object=fixture.publish(0,fixture.layout.shards);
+ CompiledSources sources;
+ const auto source=CompiledDataset::open(sources.select(object->path()));
+ sources.require_unchanged();
+ using Run=NormalizationRun;
+ for (int ordinal=0;ordinal<2;++ordinal) {
+  auto& owner=fixture.pool(ordinal);
+  owner.context().Bind();
+  const auto backing=owner.backing();
+  auto trace=std::make_shared<SliceTrace>();
+  auto mapping=owner.ImportContext(owner.context(),{trace,SliceTrace::sample});
+  std::array<std::string,4> expected;
+  for (const auto selection:{SourceTransfer::H2d,SourceTransfer::DmaRequired,SourceTransfer::GdrCopy}) {
+   const auto label=std::string(frameworks::reflection::enum_name(selection));
+   try {
+    CompiledTransferWindow transfers;
+    Run primary(source,*mapping,selection,trace->queue());
+    Run contender(source,*mapping,selection,trace->queue());
+    std::array<std::uint32_t,Run::count> order{};
+    std::mt19937 rng(1199);
+    std::iota(order.begin(),order.end(),0U);
+    primary.run(order);
+    contender.run(order);
+    const auto initial_pins=trace->pins.load(), initial_imports=trace->imports.load();
+    REQUIRE(initial_imports==1);
+    REQUIRE(initial_pins==(selection==SourceTransfer::GdrCopy?1U:0U));
+    for (unsigned scenario=0;scenario<4;++scenario) {
+     const bool concurrent=scenario==3;
+     if (scenario!=2) {
+      std::iota(order.begin(),order.end(),16U*(scenario+1));
+      if (scenario) std::shuffle(order.begin(),order.end(),rng);
+     }
+     const std::array<std::string_view,4> phases{"cold_range","shuffled_miss","cached_repeat","competing"};
+     trace->reset();
+     mapping->ObserveResidency();
+     const auto initial_host=transfers.counts().host.load();
+     const auto start=Clock::now();
+     std::future<void> second;
+     if (concurrent) second=std::async(std::launch::async,[&]{contender.run(order);});
+     primary.run(order);
+     if (concurrent) second.get();
+     const double seconds=std::chrono::duration<double>(Clock::now()-start).count();
+     const auto draws=order.size()*(1+static_cast<unsigned>(concurrent));
+     auto stats=trace->statistics(backing,start,seconds);
+     CHECK(trace->pins.load()==initial_pins);
+     CHECK(trace->imports.load()==initial_imports);
+     stats.update({{"initial_gdr_pins",initial_pins},{"initial_context_imports",initial_imports},
+       {"warm_gdr_pins",trace->pins.load()-initial_pins},{"warm_context_imports",trace->imports.load()-initial_imports}});
+     const auto first=primary.report(backing);
+     const auto digest=first.at("fp32_sha256").get<std::string>();
+     if (selection==SourceTransfer::H2d) expected[scenario]=digest;
+     CHECK(digest==expected[scenario]);
+     stats["primary"]=first;
+     if (concurrent) {
+      const auto other=contender.report(backing);
+      CHECK(other.at("fp32_sha256")==digest);
+      stats["competitor"]=other;
+     }
+     if (selection==SourceTransfer::DmaRequired) {
+      if (scenario==2) {
+       CHECK(trace->disk_bytes.load()==0);
+       CHECK(trace->hits.load()==draws);
+      } else CHECK(trace->disk_bytes.load()>0);
+     } else CHECK(trace->disk_bytes.load()==0);
+     const auto logical=draws*source.header().image_stride;
+     stats.update({{"benchmark","compiled_slice_fp32"},{"scenario",phases[scenario]},{"draws",order},{"route",label},{"raw",raw},
+      {"device",ordinal},{"pool_epoch",backing.epoch},{"handle_inode",backing.inode},{"resident_bytes",backing.resident_bytes},
+      {"object",tensor::uuid_text(object->manifest().control.object)},{"generation",object->manifest().control.generation},
+      {"seconds",seconds},{"images_per_second",draws/seconds},{"logical_bytes",logical},
+      {"host_image_bytes",transfers.counts().host.load()-initial_host}});
+     std::cout<<stats.dump()<<'\n';
+    }
+   } catch (const gpu::GdrTransportUnavailable& error) {
+    REQUIRE(selection==SourceTransfer::GdrCopy);
+    std::cout<<Json{{"benchmark","compiled_slice_fp32"},{"device",ordinal},{"route",label},{"unqualified",error.what()}}.dump()<<'\n';
+    FAIL_CHECK("required fixed-allocation GDRCopy comparison unavailable: "<<error.what());
+   }
+  }
+ }
+}
+TEST_CASE("Exact file draws share persistent ranges through matched FP32 normalization","[dma_file][compiled_consumers][dma_consumers]") { compare_consumers(false); }
+TEST_CASE("Enrolled raw draws share persistent ranges through matched FP32 normalization","[dma_raw][compiled_consumers][dma_consumers]") { compare_consumers(true); }
+#endif
 struct Window {
- std::uint64_t cpu{},peak_bytes{},depth{},waits{},verified{},launches{},registrations{},allocations{},status_bytes{};
+ std::uint64_t cpu{},controller_cpu{},peak_bytes{},depth{},waits{},verified{},launches{},registrations{},allocations{},status_bytes{};
  std::uint64_t bytes{},padded{},operations{},samples{};
  std::array<std::uint64_t,6> intervals{};
  std::vector<std::uint64_t> latency;
@@ -561,7 +865,7 @@ struct Window {
   if (latency.empty()) throw std::runtime_error("unmet storage interval: no verified GPU completions");
   const auto percentile=[&](unsigned p){return latency[(latency.size()-1)*p/100];};
   return {{"useful",bytes},{"padded",padded},{"operations",operations},{"images",samples},{"verified_per_10s",intervals},{"bytes_per_second",rate()},
-    {"warm_file_registrations",registrations},{"warm_status_allocations",allocations},{"status_bytes",status_bytes},{"thread_cpu_ns",cpu},{"cpu_cores",cpu/60e9},{"Gb_per_second",rate()*8e-9},{"GB_per_second",rate()*1e-9},
+    {"warm_file_registrations",registrations},{"warm_status_allocations",allocations},{"status_bytes",status_bytes},{"thread_cpu_ns",cpu},{"controller_worker_cpu_ns",controller_cpu},{"issuer_and_controller_cpu_ns",cpu+controller_cpu},{"cpu_cores",(cpu+controller_cpu)/60e9},{"Gb_per_second",rate()*8e-9},{"GB_per_second",rate()*1e-9},
     {"peak_submitted_bytes",peak_bytes},{"peak_submitted_requests",depth},{"capacity_waits",waits},{"gpu_verified",verified},
     {"gpu_launches",launches},{"p50_us",percentile(50)},{"p95_us",percentile(95)},{"p99_us",percentile(99)},{"max_us",latency.back()}};
  }
@@ -574,12 +878,12 @@ struct Measurement {
  std::vector<TensorDraw> schedule;
  explicit Measurement(PhysicalDataset& fixture,unsigned drive) {
   const auto object=fixture.publish(drive,1);
-  auto& pool=fixture.pool(drive%2);
+  auto& pool=fixture.pool(drive/2);
   source=&pool;
   for (std::uint32_t i=0;i<object->membership().slots;++i) schedule.push_back({i});
   double best=0;
   for (const auto chunk:{65536U,262144U,1048576U,4194304U}) for (const auto depth:{1U,4U,8U,16U,32U}) {
-   auto candidate=std::make_unique<FileDmaReader>(object,pool,"storage-bandwidth",DiskQueue{depth,chunk,false});
+   auto candidate=std::make_unique<FileDmaReader>(object,pool,"storage-bandwidth",DiskQueue{depth,chunk,false,{.cpu_clock=thread_cpu_ns}});
    const auto begin=Clock::now();
    std::uint64_t bytes=0,operations=0;
    for (unsigned batch=0;batch<4;++batch) {
@@ -623,6 +927,7 @@ struct Measurement {
   std::this_thread::sleep_until(start);
   const auto resources=reader->resources();
   const auto cpu_start=thread_cpu_ns();
+  if (!cpu_start) throw std::runtime_error("missing disk worker CPU clock");
   while (Clock::now()<start+60s) {
    const auto issued=Clock::now();
    TensorRead report;
@@ -635,6 +940,8 @@ struct Measurement {
     }
    } while (!report.draws);
    const auto completed=Clock::now();
+   if (!report.controller_cpu_ns) throw std::runtime_error("missing controller CPU clock");
+   result.controller_cpu+=report.controller_cpu_ns;
    if (report.verified!=report.draws || report.cache_hits || !report.physical || report.cancellations) throw std::runtime_error("unmet storage interval: grant pressure, reuse or unverified transfer");
    position+=report.draws;
    if (position==draws.size()) {
@@ -688,7 +995,7 @@ TEST_CASE("Completed GPU tensor bandwidth over matched sequential and shuffled w
     auto sample=samples[i-first].get();
     rates[i][window]=sample.rate();
     rates[4][window]+=sample.rate();
-    gpu_rates[i%2]+=sample.rate();
+    gpu_rates[i/2]+=sample.rate();
     std::cout<<Json{{"drive",i},{"window",window},{"concurrency",count},{"shuffle",shuffle},{"seconds",60},{"before",before.at(i-first)},
       {"after",drives[i].telemetry()},{"completions",sample.statistics()}}.dump()<<'\n';
     CHECK(sample.rate()>=1500000000.0);

@@ -92,6 +92,7 @@ private:
   std::uint64_t preview_key = 0U;
   bool prefetch = false;
   bool transfer_ready = false;
+  bool project_donor = false;
   bool read_valid = false;
   std::uint32_t donor_index = 0U;
   std::size_t donor_ordinal = 0U;

@@ -1,3 +1,6 @@
+#include "src/backend/data/loading/file_dma_reader.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
 #include "src/test_support/async_test_utils.hpp"
 #include "src/controller/browser/application_materializer.h"
 #include "src/frameworks/gpu/runtime/system_image_runtime.h"
@@ -69,7 +72,7 @@ auto durable_explore_preferences(const visual_test_support::LoadedSettings& sett
 }
 void set_explore_transport(visual_test_support::LoadedSettings& settings, bool h2d) {
  contracts::SettingsUpdateRequest update;
- update.updates.push_back({.path = "workflows.explore.h2d_dataloader", .value = mmltk::frameworks::serialization::wire::FlatValue{h2d}});
+ update.updates.push_back({.path = "workflows.explore.source_transfer", .value = mmltk::frameworks::serialization::wire::FlatValue{static_cast<std::int64_t>(mmltk::backend::data::legacy_transfer(h2d))}});
  static_cast<void>(settings.system().Update(std::move(update)));
 }
 void check_retained_explore_frame(ExploreSystem& explore, std::uint64_t revision) {
@@ -308,6 +311,8 @@ TEST_CASE("Gallery product metadata accounts both retained vector high waters an
  CHECK(inactive.MetadataBytes() >= expected);
 }
 struct CancellationProbe final {
+ mmltk::frameworks::gpu::DeviceDmaPool* capacity{};
+ std::atomic_bool block_render{};
  std::promise<void> entered;
  std::promise<void> cancelled;
 };
@@ -350,6 +355,16 @@ public:
  std::optional<std::uint32_t> Adjacent(std::uint32_t, std::int64_t) const override { return 0U; }
  void RenderProduct(const ExploreRenderPlan& plan, const ExploreOrderCandidate*, std::size_t, const mmltk::frameworks::gpu::ImagePlaneView clean, const mmltk::frameworks::gpu::ImagePlaneView semantic,
   std::uintptr_t) override {
+  if (probe_->block_render.exchange(false)) {
+   const auto admitted = retained_demand_->token(plan.generation);
+   const auto observed = probe_->capacity->progress();
+   probe_->entered.set_value();
+   if (!probe_->capacity->WaitProgress(observed, admitted) && admitted.stop_requested()) {
+    probe_->cancelled.set_value();
+    throw mmltk::backend::data::ReadCancelled();
+   }
+   throw std::runtime_error("unexpected source capacity change");
+  }
   Fill(clean, static_cast<std::uint8_t>(plan.generation));
   Fill(semantic, 2U);
  }
@@ -763,9 +778,9 @@ TEST_CASE("Explore settles a pending predecessor on the incumbent before reconst
  fixture.HoldGalleryPool();
  auto& explore = fixture.scenario.system();
  fixture.RequestViewport(0U);
- const bool initial_h2d = fixture.settings.system().explore_settings_candidate().loading.h2d_dataloader;
+ const bool initial_h2d = fixture.settings.system().explore_settings_candidate().loading.comparison()==mmltk::backend::data::SourceTransfer::H2d;
  contracts::SettingsUpdateRequest update;
- update.updates.push_back({.path = "workflows.explore.h2d_dataloader", .value = mmltk::frameworks::serialization::wire::FlatValue{!initial_h2d}});
+ update.updates.push_back({.path = "workflows.explore.source_transfer", .value = mmltk::frameworks::serialization::wire::FlatValue{static_cast<std::int64_t>(mmltk::backend::data::legacy_transfer(!initial_h2d))}});
  static_cast<void>(fixture.settings.system().Update(std::move(update)));
  CHECK(explore.Open({.viewport = fixture.viewport, .compiled_source = "/replacement"}).busy);
  CHECK(fixture.probe.runtimes.load(std::memory_order_acquire) == 1U);
@@ -912,13 +927,13 @@ TEST_CASE("Explore parallelism follows the current Linux affinity limit") {
  CHECK(normalize_explore_parallelism(kExploreMaximumParallelism + 100U) == automatic);
  CHECK(normalize_explore_parallelism(1U) == 1U);
 }
-TEST_CASE("Explore demand retains only its scalar and observes supersession and restoration", "[explore][demand]") {
+TEST_CASE("Explore demand retains its generation and cancellation and observes supersession and restoration", "[explore][demand]") {
  CHECK(ExploreDemandCheck{}(0U));
  CHECK(ExploreDemandCheck{}(99U));
  ExploreDemandCheck retained;
- std::weak_ptr<const std::atomic<std::uint64_t>> lifetime;
+ std::weak_ptr<const ExploreDemand> lifetime;
  {
-  auto issuer = std::make_shared<std::atomic<std::uint64_t>>(11U);
+  auto issuer = std::make_shared<ExploreDemand>(11U);
   lifetime = issuer;
   retained = ExploreDemandCheck{issuer};
   CHECK(retained(11U));
@@ -928,13 +943,17 @@ TEST_CASE("Explore demand retains only its scalar and observes supersession and 
    changed.wait();
    return !retained(11U) && retained(12U);
   });
-  issuer->store(12U, std::memory_order_release);
+  const auto prior=retained.token(11U);
+  issuer->publish(12U);
+  CHECK(prior.stop_requested());
   superseded.set_value();
   CHECK(observer.get());
-  issuer->store(11U, std::memory_order_release);
+  issuer->publish(11U);
+  CHECK(prior.stop_requested());
+  CHECK_FALSE(retained.token(11U).stop_requested());
   CHECK(retained(11U));
   CHECK_FALSE(retained(12U));
-  issuer->store(0U, std::memory_order_release);
+  issuer->publish(0U);
  }
  CHECK_FALSE(lifetime.expired());
  CHECK_FALSE(retained(11U));
@@ -991,7 +1010,7 @@ TEST_CASE("Each Explore runtime binds the same retained demand before ingress", 
   CHECK(retained(first.gallery.generation));
   contracts::SettingsUpdateRequest update;
   update.updates.push_back(
-   {.path = "workflows.explore.h2d_dataloader", .value = mmltk::frameworks::serialization::wire::FlatValue{!settings.system().explore_settings_candidate().loading.h2d_dataloader}});
+   {.path = "workflows.explore.source_transfer", .value = mmltk::frameworks::serialization::wire::FlatValue{static_cast<std::int64_t>(mmltk::backend::data::legacy_transfer(settings.system().explore_settings_candidate().loading.comparison()!=mmltk::backend::data::SourceTransfer::H2d))}});
   static_cast<void>(settings.system().Update(std::move(update)));
   static_cast<void>(explore.Open({.viewport = viewport, .compiled_source = "/replacement"}));
   REQUIRE(events.Wait([&] { return explore.snapshot().ready && explore.snapshot().frame.revision > first.frame.revision; }));
@@ -1006,6 +1025,38 @@ TEST_CASE("Each Explore runtime binds the same retained demand before ingress", 
   CHECK_FALSE(retained(first.gallery.generation));
  }
  CHECK_FALSE(retained(committed_generation));
+}
+TEST_CASE("Explore supersedes final source capacity waits and publishes the replacement", "[explore][demand][gpu]") {
+ namespace gpu = mmltk::frameworks::gpu;
+ auto* pool = gpu::DeviceDmaSession::Application().Find(0);
+ if (!pool) SKIP("CUDA source storage unavailable");
+ LoadedSettings settings;
+ auto backend = std::make_shared<FakeImageBackend>();
+ auto probe = std::make_shared<CancellationProbe>();
+ auto retained = std::make_shared<ExploreDemandCheck>();
+ auto entered = probe->entered.get_future();
+ auto cancelled = probe->cancelled.get_future();
+ EventGate events;
+ ExploreSystem explore{settings.system(), kDevice, 2U,
+  RuntimeFactory(0, backend, gpu::ImageProductLayout::CleanAndSemantic, [probe, retained] { return std::make_unique<CancellableExploreAlgorithm>(probe, retained); }, 3U),
+  [&events](ExploreSystem::event_type) { events.Advance(); }};
+ ExploreViewport viewport{.extent = {32U, 32U}};
+ static_cast<void>(explore.Open({.viewport = viewport, .compiled_source = "/incumbent"}));
+ REQUIRE(events.Wait([&] { return explore.snapshot().ready; }));
+ const auto incumbent = explore.snapshot();
+ auto capture = pool->ReserveCapture(gpu::kDmaSlots);
+ probe->capacity = pool;
+ probe->block_render = true;
+ viewport.extent = {40U, 40U};
+ explore.UpdateViewport({.viewport = viewport});
+ mmltk::testsupport::await_test_future(entered, "final capacity wait", 2s);
+ CHECK(explore.snapshot().frame == incumbent.frame);
+ viewport.extent = {48U, 48U};
+ explore.UpdateViewport({.viewport = viewport});
+ mmltk::testsupport::await_test_future(cancelled, "superseded source read", 2s);
+ REQUIRE(events.Wait([&] { return explore.snapshot().viewport.extent == viewport.extent && !explore.snapshot().render_pending; }));
+ CHECK(explore.snapshot().failure.empty());
+ CHECK(explore.snapshot().frame.revision != incumbent.frame.revision);
 }
 TEST_CASE("Explore shutdown invalidates retained demand after cancelled replacement rollback", "[explore][demand]") {
  LoadedSettings settings;
@@ -1248,10 +1299,10 @@ TEST_CASE("Explore failed staged runtime construction resumes the incumbent unfi
  auto replacement_probe = std::make_shared<StreamingExploreProbe>();
  auto attempts = std::make_shared<std::atomic_uint32_t>(0U);
  LoadedSettings settings;
- const auto initial_h2d = settings.system().explore_settings_candidate().loading.h2d_dataloader;
+ const auto initial_h2d = settings.system().explore_settings_candidate().loading.comparison()==mmltk::backend::data::SourceTransfer::H2d;
  const auto select_transport = [&](const bool h2d) {
   contracts::SettingsUpdateRequest update;
-  update.updates.push_back({.path = "workflows.explore.h2d_dataloader", .value = mmltk::frameworks::serialization::wire::FlatValue{h2d}});
+  update.updates.push_back({.path = "workflows.explore.source_transfer", .value = mmltk::frameworks::serialization::wire::FlatValue{static_cast<std::int64_t>(mmltk::backend::data::legacy_transfer(h2d))}});
   static_cast<void>(settings.system().Update(std::move(update)));
  };
  auto incumbent_factory = streaming_explore_runtime_factory(backend, probe);
@@ -2751,7 +2802,7 @@ TEST_CASE("saved Explore transport changes stage the prior runtime while reopeni
  LoadedSettings settings{[&](SettingsSystem::event_type) {
   if (active) active->ExecutionSettingsChanged();
  }};
- const bool initial_h2d = settings.system().explore_settings_candidate().loading.h2d_dataloader;
+ const bool initial_h2d = settings.system().explore_settings_candidate().loading.comparison()==mmltk::backend::data::SourceTransfer::H2d;
  ExploreScenario scenario{settings, backend};
  active = &scenario.system();
  scenario.OpenAndWait({.extent = {63U, 21U}, .row_count = 1U, .columns = 3U});

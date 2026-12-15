@@ -8,6 +8,8 @@
 #include <fstream>
 #include <iterator>
 #include <optional>
+#include <mutex>
+#include "src/frameworks/gpu/memory/gdr_mapped_buffer.h"
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -33,6 +35,10 @@ using common::io::ScopedFd;
 namespace fs = std::filesystem;
 constexpr VkBufferUsageFlags kUsage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 constexpr auto kHandle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+// Grant admission ends at kDmaSourceBytes even when the last GDR page
+// is only half used. Extra allocator granularity remains unmapped.
+constexpr auto kPage=GdrMappedBuffer::mapping_alignment;
+constexpr auto kMapped=(kDmaSourceBytes+kPage-1)/kPage*kPage;
 void require(bool value, const char* reason) {
  if (!value) throw std::runtime_error(reason);
 }
@@ -80,6 +86,28 @@ struct DeviceDmaBuffer::State final {
  std::uint32_t gem{};
  CUexternalMemory memory{};
  CUdeviceptr base{};
+ VirtualDeviceAllocation legacy;
+ std::unique_ptr<GdrMappedBuffer> gdr;
+ std::once_flag pin;
+ void OpenLegacy(bool borrowed) {
+  int fd=-1;
+  const auto result=legacy.OpenShared(context->device(),kDmaSourceBytes,dma.get(),fd);
+  if (!borrowed) dma.reset(fd);
+  check_driver(result,"open fixed CUDA source allocation");
+  base=legacy.data();
+  struct stat info{};
+  require(dma.get()>=0 && !::fcntl(dma.get(),F_SETFD,FD_CLOEXEC) && !::fstat(dma.get(),&info) && info.st_ino &&
+          VirtualDeviceAllocation::CheckedAddress(base,kDmaSourceBytes,0,kDmaSourceBytes,4096),"invalid CUDA source allocation handle");
+  if (!borrowed) {
+   require(::getrandom(&identity.epoch,sizeof(identity.epoch),0)==sizeof(identity.epoch) && identity.epoch,"CUDA source epoch unavailable");
+   identity.kind=SourceBacking::CudaAllocation;
+   identity.inode=info.st_ino;
+   identity.alignment=4096;
+   identity.resident_bytes=legacy.resident_bytes();
+  }
+  require(identity.inode==info.st_ino && !identity.usage && !identity.dedicated && identity.alignment==4096 &&
+          identity.resident_bytes==legacy.resident_bytes(),"substituted or invalid CUDA source allocation");
+ }
 
  void Allocate(const std::string& pci) {
   auto app = structure<VkApplicationInfo>(VK_STRUCTURE_TYPE_APPLICATION_INFO);
@@ -101,7 +129,7 @@ struct DeviceDmaBuffer::State final {
    vkGetPhysicalDeviceProperties2(physical, &properties);
    if (std::memcmp(identifier.deviceUUID, identity.uuid.data(), identity.uuid.size()) ||
        std::format("{:04x}:{:02x}:{:02x}.{}", bus.pciDomain, bus.pciBus, bus.pciDevice, bus.pciFunction) != pci) continue;
-   require(!selected && properties.properties.limits.maxStorageBufferRange >= kDmaSourceBytes &&
+   require(!selected && properties.properties.limits.maxStorageBufferRange >= kMapped &&
            properties.properties.limits.minStorageBufferOffsetAlignment && kDmaSlotBytes % properties.properties.limits.minStorageBufferOffsetAlignment == 0, "ambiguous GPU or insufficient storage-buffer range");
    selected = physical;
   }
@@ -141,7 +169,7 @@ struct DeviceDmaBuffer::State final {
   mode.handleTypes = kHandle;
   auto info = structure<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
   info.pNext = &mode;
-  info.size = kDmaSourceBytes;
+  info.size = kMapped;
   info.usage = kUsage;
   info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   check(vkCreateBuffer(device, &info, nullptr, &buffer), "create source buffer");
@@ -152,7 +180,7 @@ struct DeviceDmaBuffer::State final {
   request.buffer = buffer;
   vkGetBufferMemoryRequirements2(device, &request, &requirements);
   const auto& limits = requirements.memoryRequirements;
-  require(limits.size >= kDmaSourceBytes && limits.size <= (1ULL << 30) && limits.alignment, "invalid or unsupported DMA backing size");
+  require(limits.size >= kMapped && limits.size <= (1ULL << 30) && limits.alignment, "invalid or unsupported DMA backing size");
   VkPhysicalDeviceMemoryProperties types{};
   vkGetPhysicalDeviceMemoryProperties(selected, &types);
   std::uint32_t type = 0;
@@ -210,7 +238,7 @@ struct DeviceDmaBuffer::State final {
   barrier.srcQueueFamilyIndex = family;
   barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT;
   barrier.buffer = buffer;
-  barrier.size = kDmaSourceBytes;
+  barrier.size = kMapped;
   vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 1, &barrier, 0, nullptr);
   check(vkEndCommandBuffer(command), "finish ownership transfer");
   auto fence = structure<VkFenceCreateInfo>(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
@@ -256,7 +284,8 @@ struct DeviceDmaBuffer::State final {
   // regardless of how Vulkan bound its own export allocation.
   check_driver(import_opaque_cuda_memory(opaque, identity.resident_bytes, false, memory), "import RM opaque FD");
   CUDA_EXTERNAL_MEMORY_BUFFER_DESC mapping{};
-  mapping.size = kDmaSourceBytes;
+  require(identity.resident_bytes>=kMapped,"DMA backing cannot hold the fixed CUDA mapping");
+  mapping.size = kMapped;
   check_driver(cuExternalMemoryGetMappedBuffer(&base, memory, &mapping), "map DMA source arena");
   int ordinal = -1;
   CUmemorytype kind{};
@@ -267,6 +296,15 @@ struct DeviceDmaBuffer::State final {
  }
 
  void Release() {
+  if (gdr) {
+   gdr->close();
+   gdr.reset();
+  }
+  if (!legacy.empty()) {
+   context->Bind();
+   check_driver(legacy.Release(),"release fixed CUDA source allocation");
+   base=0;
+  }
   if (memory) {
    context->Bind();
    if (base) check_driver(cuMemFree(base), "retire CUDA DMA mapping");
@@ -291,7 +329,8 @@ struct DeviceDmaBuffer::State final {
 };
 DeviceDmaBuffer::DeviceDmaBuffer() : state_(std::make_shared<State>()) {}
 void DeviceDmaBuffer::Open(int device, const DmaCapability& capability, const DmaBacking* borrowed, ScopedFd descriptor, const DeviceContext* context) {
- require(capability.state == DmaState::CheckPending, "unverified DMA exporter");
+ const bool legacy=borrowed ? borrowed->kind==SourceBacking::CudaAllocation : capability.state!=DmaState::CheckPending;
+ require(legacy || capability.state == DmaState::CheckPending, "unverified DMA exporter");
  auto& state = *state_;
  CudaContextScope scope({nullptr, nullptr});
  try {
@@ -304,20 +343,49 @@ void DeviceDmaBuffer::Open(int device, const DmaCapability& capability, const Dm
   require(state.context->device() == device, "wrong DMA import context");
   if (borrowed) {
    state.identity = *borrowed;
-   require(state.identity.version == 1 && state.identity.dedicated <= 1 && state.identity.epoch && state.identity.alignment &&
-           state.identity.usage == kUsage && state.identity.resident_bytes >= kDmaSourceBytes &&
+   require(state.identity.version == DmaBacking{}.version && state.identity.dedicated <= 1 && state.identity.epoch && state.identity.alignment &&
+           (legacy || (state.identity.kind==SourceBacking::ExporterDmaBuf && state.identity.usage==kUsage)) && state.identity.resident_bytes >= kDmaSourceBytes &&
            state.identity.resident_bytes <= (1ULL << 30) && !std::memcmp(uuid.bytes, borrowed->uuid.data(), borrowed->uuid.size()), "foreign or invalid DMA backing");
    state.dma = std::move(descriptor);
   } else {
    std::memcpy(state.identity.uuid.data(), uuid.bytes, state.identity.uuid.size());
-   state.Allocate(capability.identity.pci);
+   if (!legacy) state.Allocate(capability.identity.pci);
   }
-  state.Import(capability.identity.pci, borrowed != nullptr);
+  if (legacy) state.OpenLegacy(borrowed!=nullptr);
+  else state.Import(capability.identity.pci, borrowed != nullptr);
  });
  } catch (...) {
   if (scope.status() != CUDA_SUCCESS) Quarantine(static_cast<cudaError_t>(scope.status()));
   throw;
  }
+}
+bool DeviceDmaBuffer::PrepareGdr() {
+ auto& state=*state_;
+ bool installed=false;
+ std::call_once(state.pin,[&] {
+  CudaContextScope scope({nullptr,nullptr});
+  try {
+   scope.Run([&] {
+    state.context->Bind();
+    CUcontext context{};
+    check_driver(cuCtxGetCurrent(&context),"fixed GDR context");
+    state.gdr=std::make_unique<GdrMappedBuffer>(context);
+    state.gdr->pin_fixed(state.base,kMapped);
+    installed=true;
+   });
+  } catch (const std::exception& error) {
+   if (scope.status()!=CUDA_SUCCESS) Quarantine(static_cast<cudaError_t>(scope.status()));
+   try {
+    if (state.gdr) state.gdr->close();
+    state.gdr.reset();
+   } catch (...) { Quarantine(cudaErrorUnknown); }
+   throw GdrTransportUnavailable(std::string("cannot pin selected fixed source backing for GDRCopy: ")+error.what());
+  }
+ });
+ return installed;
+}
+void DeviceDmaBuffer::WriteGdr(std::uint32_t offset,std::span<const std::byte> bytes,std::chrono::nanoseconds* wait) {
+ if (!state_->gdr || !state_->gdr->write(offset,bytes,{},wait)) throw GdrTransportUnavailable("fixed GDR mapping unavailable");
 }
 void DeviceDmaBuffer::Retain(std::shared_ptr<void> resources) noexcept { state_->quarantine = std::move(resources); }
 bool DeviceDmaBuffer::Close() noexcept {

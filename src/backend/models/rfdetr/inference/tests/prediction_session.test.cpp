@@ -1,3 +1,5 @@
+#include "src/backend/data/loading/file_dma_reader.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/backend/ml/torch/tests/catch_support.h"
 #include "src/backend/models/rfdetr/core/artifact_publication.h"
 #include "src/backend/models/rfdetr/inference/analysis_delivery.h"
@@ -9,6 +11,7 @@
 #include "src/backend/ml/runtime/detail/tensorrt_engine_access.h"
 #include "src/backend/ml/runtime/tensorrt_runtime.h"
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_types.h"
+#include "src/backend/models/rfdetr/augmentation/gpu_augment_cuda.h"
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/frameworks/gpu/tests/terminal_retirement_fixture.h"
 #include "src/backend/models/rfdetr/training/detail/training_artifact.h"
@@ -878,7 +881,7 @@ TEST_CASE("Fixed artifact batches preserve tails ordered lane reuse and callback
   request.limit_images = 0;
  }
 }
-TEST_CASE("Compiled prediction reads a full 100-image batch and the limited tail", "[model][rfdetr][prediction][gpu][loader]") {
+static void check_prediction_tail(std::optional<bool> backend) {
  namespace data = mmltk::backend::data;
  const mmltk::testsupport::ScopedTempDir root("prediction-compiled-large-batch");
  const data::testsupport::FixtureSpec fixture{.root_dir = root.path().string(), .width = 8, .height = 8, .num_images = 109, .background_images = 109, .pixel_evidence = true};
@@ -894,6 +897,12 @@ TEST_CASE("Compiled prediction reads a full 100-image batch and the limited tail
  request.limit_images = 103;
  request.lanes = 2;
  const auto source = data::CompiledDataset::open(request.compiled_path);
+ std::optional<data::testsupport::PhysicalTargets> targets;
+ if (backend) {
+  targets.emplace(*backend,root.path());
+  request.compiled_path=targets->publish(request.compiled_path,root.path()/"physical");
+  request.source_transfer=data::SourceTransfer::DmaRequired;
+ }
  const mmltk::testsupport::ScopedTestStream stream(0);
  rfdetr::PredictionSession session;
  unsigned full = 0, tail = 0, observed_slots = 0;
@@ -925,6 +934,28 @@ TEST_CASE("Compiled prediction reads a full 100-image batch and the limited tail
  CHECK(full == 1);
  CHECK(tail == 1);
  CHECK(observed_slots == 3);
+ if (backend) {
+  std::stop_source stop;
+  delivered = 0;
+  const auto cancelled = session.Run(request, {reinterpret_cast<std::uintptr_t>(stream.get()), true}, {
+   .stop = stop.get_token(),
+   .demand = [&](std::int64_t index) {
+    if (index == 100) stop.request_stop();
+    return rfdetr::PredictionDemand{.native_pixels = true};
+   },
+   .completed = [&](const auto& record, auto, const auto&) {
+    CHECK(record.dataset_index == static_cast<std::int64_t>(delivered++));
+   }
+  });
+  CHECK(cancelled.cancelled);
+  CHECK(cancelled.processed_images == 100);
+  CHECK(delivered == 100);
+ }
+}
+TEST_CASE("Compiled prediction reads a full 100-image batch and the limited tail", "[model][rfdetr][prediction][gpu][loader]") { check_prediction_tail(std::nullopt); }
+TEST_CASE("Compiled prediction reads a full batch and limited tail on physical storage","[rfdetr][prediction][dma_inputs]") {
+ SECTION("authorized file") { check_prediction_tail(false); }
+ SECTION("enrolled raw") { check_prediction_tail(true); }
 }
 TEST_CASE("Prediction partial pool construction retires streams when source custody allocation is refused", "[model][rfdetr][prediction][gpu][custody]") {
  const mmltk::testsupport::ScopedTempDir root("inference-partial-pool");
@@ -1036,6 +1067,21 @@ TEST_CASE("shared preprocessing normalizes every RGB channel without mutating bo
   invalid.num_images = 1;
   invalid.device_images = nullptr;
   CHECK_THROWS_AS(preprocessor.run(invalid), std::invalid_argument);
+ }
+}
+TEST_CASE("Compiled profiling preserves half-pixel bilinear BGR samples", "[model][rfdetr][prediction][gpu][loader]") {
+ const mmltk::testsupport::ScopedTestStream stream(0);
+ const c10::cuda::CUDAStreamGuard guard(c10::cuda::getStreamFromExternal(stream.get(), 0));
+ const auto rgb=(torch::arange(3*7*11,torch::kFloat).remainder(97)/96).reshape({1,3,7,11}).to(torch::kCUDA);
+ const mmltk::backend::data::CompiledSlice slice{
+  .fragments={reinterpret_cast<const std::uint8_t*>(rgb.data_ptr())},
+  .bytes=3*7*11*sizeof(float),.row_stride=11*sizeof(float),.plane_stride=7*11*sizeof(float)};
+ for (const int width:{5,11,27}) {
+  const int height=width+2;
+  auto output=torch::empty({height,width,3},rgb.options().dtype(torch::kUInt8));
+  rfdetr::resize_compiled_bgr(slice,output.data_ptr<std::uint8_t>(),width,height,stream.get());
+  const auto expected=at::upsample_bilinear2d(rgb,{height,width},false).squeeze(0).flip({0}).permute({1,2,0}).mul(255).round().clamp(0,255).to(torch::kUInt8);
+  CHECK(torch::equal(expected,output));
  }
 }
 TEST_CASE("Live preprocessing matches prediction RGB tensors for pitched cropped images", "[model][rfdetr][prediction][gpu]") {
@@ -3145,7 +3191,7 @@ TEST_CASE("compiled inference loader admits explicit readers beyond prefetch and
  REQUIRE(cudaSetDevice(0) == cudaSuccess);
  const auto placement = gpu::resolve_device_execution(0, system::NumaTopology::Capture());
  rfdetr::PredictRequest execution;
- execution.h2d_dataloader = true;
+ execution.source_transfer = mmltk::backend::data::SourceTransfer::H2d;
  execution.numa_node = placement.placement.numa_node;
  execution.cpu_affinity = system::format_cpu_list(placement.placement.cpus);
  const auto source = rfdetr::inference_detail::open_source(data::testsupport::compiled_bin_path(fixture));
@@ -3200,7 +3246,7 @@ TEST_CASE("compiled prediction batch unwind closes shared source custody without
   .prefetch_factor = 2,
   .gather_workers = 1,
   .stage_annotations = false,
-  .loading = data::data_loading_options(true)
+  .loading = data::data_loading_options(mmltk::backend::data::SourceTransfer::H2d)
  };
  enum class Release { Success, Status, DriverException };
  enum class Handoff { None, Rejected, Default, Lane, LaneToDefault, DefaultToLane };
@@ -3553,7 +3599,7 @@ TEST_CASE("Validation binds a consumed ONNX descriptor before TensorRT-only mate
  request.precision = mmltk::backend::models::rfdetr::ComputePrecision::Float32;
  request.write_report_json = false;
  request.log_mode = rfdetr::ValidationLogMode::Quiet;
- request.h2d_dataloader = true;
+ request.source_transfer = mmltk::backend::data::SourceTransfer::H2d;
  rfdetr::ValidationSession session;
  const auto selected_digest = io::sha256_file(descriptor);
  {
@@ -4734,7 +4780,7 @@ TEST_CASE("Furnished TensorRT analysis accepts two-region heads with a varying i
  CHECK(observed.begins == 0);
  CHECK(observed.launches == 0);
 }
-TEST_CASE("Segmentation providers deliver the requested planes at crop and model sizes", "[model][rfdetr][analysis][gpu]") {
+static void check_provider_inputs(std::optional<bool> backend) {
  if (!mmltk::testsupport::checked_cuda_device_count()) SKIP("CUDA unavailable");
  const mmltk::backend::ml::testsupport::FullMatrixPrecision precision;
  namespace catalog = mmltk::backend::data::catalog;
@@ -4773,7 +4819,49 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
  trt.tensorrt_path = engine.output_path;
  const mmltk::testsupport::ScopedTestStream stream(0);
  c10::cuda::CUDAStreamGuard guard(c10::cuda::getStreamFromExternal(stream.get(), 0));
+ namespace data=mmltk::backend::data;
+ namespace gpu=mmltk::frameworks::gpu;
+ std::optional<data::testsupport::PhysicalTargets> targets;
+ std::optional<data::CompiledDataset> original,source;
+ std::unique_ptr<data::CompiledSourceReader> reader;
+ gpu::DeviceDmaPool::Lease bgr;
  AnalysisTestFrame frame(stream.get());
+ if (backend) {
+  targets.emplace(*backend,root.path());
+  const data::testsupport::FixtureSpec fixture{.root_dir=(root.path()/"source").string(),.width=32,.height=32,.num_images=8,.background_images=2,.pixel_evidence=true};
+  data::testsupport::create_compiled_fixture(fixture,false);
+  original.emplace(data::CompiledDataset::open(data::testsupport::compiled_bin_path(fixture)));
+  source.emplace(data::CompiledDataset::open(targets->publish(original->path(),root.path()/"physical")));
+  auto* pool=gpu::DeviceDmaSession::Application().Find(0);
+  REQUIRE(pool);
+  auto input = std::make_shared<data::CompiledTransferWindow::Counts>();
+  reader=std::make_unique<data::CompiledSourceReader>(*source,*pool,data::data_loading_options(data::SourceTransfer::DmaRequired), data::DiskQueue{.counters=input});
+  const std::uint32_t sample = 0;
+  reader->images({&sample,1}, stream.get(), [](std::size_t,const data::CompiledSlice&) {});
+  const auto requests = input->physical.load();
+  const auto physical_bytes = input->file.load() + input->raw.load();
+  {
+   data::CompiledTransferWindow independent;
+   data::CompiledSourceReader other(*original,*pool,data::data_loading_options(data::SourceTransfer::H2d));
+   other.images({&sample,1}, stream.get(), [](std::size_t,const data::CompiledSlice&) {});
+   CHECK(independent.counts().host.load() == original->header().image_stride);
+   CHECK(independent.counts().h2d_readers.load() == 1);
+  }
+  CHECK(reader->actual() == data::SourceTransfer::DmaRequired);
+  CHECK(reader->source().raw() == *backend);
+  CHECK(input->host.load() == 0);
+  CHECK(input->h2d_readers.load() == 0);
+  CHECK(input->physical.load() == requests);
+  CHECK(input->file.load() + input->raw.load() == physical_bytes);
+  CHECK(input->raw_readers.load() == static_cast<unsigned>(*backend));
+  CHECK(input->file_readers.load() == static_cast<unsigned>(!*backend));
+  constexpr unsigned bytes=32*32*3;
+  bgr=pool->Reserve({.key={.generation=1,.useful_bytes=bytes},
+   .view={{gpu::SourceLayout::Packed,gpu::SourceChannels::Bgr,gpu::SourceElement::U8,32,32,96},0,bytes},
+   .padded_bytes=bytes,.alignment=1,.producer=gpu::DmaProducer::Cuda});
+  REQUIRE(bgr);
+  frame.pixels=torch::from_blob(reinterpret_cast<void*>(bgr.Submit().address),{32,32,3},frame.pixels.options());
+ }
  const runtime::AnalysisRegion region{3, 4, 19, 13};
  for (const auto& model : {weights, onnx, trt}) {
   const auto artifact = rfdetr::resolve_inference_artifact(model, {});
@@ -4784,6 +4872,15 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
   const bool tensorrt = artifact.kind == rfdetr::InferenceArtifactKind::TensorRt;
   TensorRtGraphObservation graph;
   const auto run = [&](runtime::AnalysisProvider& provider, bool ordinary_after_refusal = false) {
+   if (reader) {
+    const auto slot=static_cast<std::uint32_t>(artifact.kind)%8;
+    reader->images({&slot,1},stream.get(),[&](std::size_t,const data::CompiledSlice& slice) {
+     rfdetr::resize_compiled_bgr(slice,frame.pixels.data_ptr<std::uint8_t>(),32,32,stream.get());
+    });
+    auto rgb=torch::from_blob(const_cast<float*>(original->image_pixels(slot)),{3,32,32},torch::kFloat32);
+    const auto expected=rgb.flip({0}).permute({1,2,0}).mul(255).round().clamp(0,255).to(torch::kUInt8);
+    CHECK(torch::equal(expected,frame.pixels.cpu()));
+   }
    const auto launches = graph.launches;
    auto result = frame.Submit(provider);
    REQUIRE(result.terminal() == runtime::AnalysisTerminal::Completed);
@@ -4813,7 +4910,7 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
   REQUIRE(admitted.candidates == (empty ? 0 : 2));
   REQUIRE(admitted.mask_width != region.width);
   REQUIRE(admitted.mask_height != region.height);
-  if (artifact.kind == rfdetr::InferenceArtifactKind::Weights && !empty) {
+  if (!reader && artifact.kind == rfdetr::InferenceArtifactKind::Weights && !empty) {
    const std::array regions{region, runtime::AnalysisRegion{9, 19, region.width, region.height}};
    frame.pixels.slice(0, 0, 17).select(2, 2).fill_(230);
    frame.pixels.slice(0, 19).select(2, 0).fill_(200);
@@ -5061,6 +5158,16 @@ TEST_CASE("Segmentation providers deliver the requested planes at crop and model
    }
   }
  }
+ if (bgr) {
+  REQUIRE(cudaStreamSynchronize(stream.get())==cudaSuccess);
+  frame.pixels=torch::Tensor{};
+  bgr.Complete({.original=true,.visible=true,.valid_payload=false});
+ }
+}
+TEST_CASE("Segmentation providers deliver the requested planes at crop and model sizes", "[model][rfdetr][analysis][gpu]") { check_provider_inputs(std::nullopt); }
+TEST_CASE("Segmentation providers retain one BGR grant through receipts and shutdown on physical storage","[rfdetr][analysis][dma_inputs]") {
+ SECTION("authorized file") { check_provider_inputs(false); }
+ SECTION("enrolled raw") { check_provider_inputs(true); }
 }
 TEST_CASE("Native provider retains partial model custody until initialization work is settled", "[model][rfdetr][analysis][gpu]") {
  const auto device_count = mmltk::testsupport::checked_cuda_device_count();

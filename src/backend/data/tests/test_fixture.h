@@ -1,4 +1,6 @@
 #pragma once
+#include "src/common/io/staging_directory.h"
+#include "src/backend/data/compiled/compiled_migration.h"
 #include "src/backend/data/benchmark/detail/benchmark_trace.h"
 #include "src/backend/data/compiler/dataset_compiler.h"
 #include "src/backend/data/compiled/compiled_dataset.h"
@@ -93,6 +95,16 @@ void bind_benchmark_slots(benchmark_internal::BenchmarkCompilePipeline&, benchma
 [[nodiscard]] ImageEntry benchmark_entry(const benchmark_internal::EncodedImageRecord&);
 void seed_partial_benchmark_download(const benchmark_internal::DownloadRequest&, std::span<const std::uint8_t>);
 void write_benchmark_fixture(const benchmark_internal::BenchmarkWriteRequest&, std::span<const std::shared_ptr<benchmark_internal::BenchmarkLabelChunk>>);
+// Scoped destination authority for physical tests only. Production readers
+// still require independent endpoint enrollment and CUDA qualification.
+class PhysicalTargets final {
+public:
+ PhysicalTargets(bool raw,const std::filesystem::path& root);
+ [[nodiscard]] std::filesystem::path publish(const std::filesystem::path& legacy,const std::filesystem::path& directory) const;
+ CompileOutputOptions layout{.format=CompileFormat::Tensor13};
+private:
+ std::vector<std::unique_ptr<common::io::StagingDirectory>> fixtures;
+};
 struct FixtureSpec {
  std::string root_dir;
  std::string split = "train";

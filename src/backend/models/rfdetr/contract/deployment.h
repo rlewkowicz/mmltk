@@ -1,4 +1,5 @@
 #pragma once
+#include "src/backend/data/loading/data_loading_options.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 #include <cstdint>
 #include <filesystem>
@@ -15,6 +16,7 @@ struct DeploymentCalibration final {
  MMLTK_MAX_PATH_BYTES std::filesystem::path path;
  // Directory and compiled selections are capped. A normalized array supplies every row.
  MMLTK_MINIMUM(int, 1) int image_limit = 100;
+ mmltk::backend::data::SourceTransfer source_transfer = mmltk::backend::data::SourceTransfer::Auto;
  bool operator==(const DeploymentCalibration&) const = default;
 };
 MMLTK_REFLECT_FIELDS(DeploymentCalibration)

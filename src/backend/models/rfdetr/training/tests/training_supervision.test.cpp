@@ -1,3 +1,6 @@
+#include "src/backend/data/loading/file_dma_reader.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
+#include <optional>
 #include "src/backend/ml/torch/tests/catch_support.h"
 #include "src/backend/models/rfdetr/training/detail/training_artifact.h"
 #include "src/backend/models/rfdetr/training/detail/training_session_checkpoint.h"
@@ -1435,7 +1438,7 @@ void test_parallel_wave_drains_failures_and_cancellation() {
   REQUIRE(total == 3);
  }
 }
-void test_all_supervision_routes_execute_fixture_backed_training() {
+void test_all_supervision_routes_execute_fixture_backed_training(std::optional<bool> backend={}) {
  if (mmltk::testsupport::checked_cuda_device_count() == 0) { SKIP("CUDA device unavailable; GPU coverage remains unverified"); }
  const auto root = std::filesystem::temp_directory_path() / "mmltk_rfdetr_supervision_routes";
  std::error_code ignored;
@@ -1475,6 +1478,14 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
  compiler.target_height = 64;
  const auto compile_plan = mmltk::backend::data::DatasetCompiler::prepare(compiler, {fixture.split});
  mmltk::backend::data::DatasetCompiler::compile(compile_plan, 0U);
+ namespace data=mmltk::backend::data;
+ std::optional<data::testsupport::PhysicalTargets> targets;
+ auto compiled_path=data::testsupport::compiled_bin_path(fixture);
+ if (backend) {
+  targets.emplace(*backend,root);
+  compiled_path=targets->publish(compiled_path,root/"physical").string();
+ }
+ const auto transfer_choice=backend?data::SourceTransfer::DmaRequired:data::SourceTransfer::H2d;
  auto config = rfdetr::native_config_from_preset(rfdetr::model_presets().front());
  config.resolution = 64;
  config.num_classes = static_cast<int>(compile_plan.class_catalog.size()) + 1;
@@ -1609,8 +1620,8 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
   for (const int lanes : {1, 2}) {
    CAPTURE(route_index, lanes);
    rfdetr::TrainRequest request;
-   request.h2d_dataloader = true;
-   request.train_compiled_path = std::filesystem::relative(mmltk::backend::data::testsupport::compiled_bin_path(fixture));
+   request.source_transfer = transfer_choice;
+   request.train_compiled_path = std::filesystem::relative(compiled_path);
    request.val_compiled_path = std::filesystem::path(".") / request.train_compiled_path;
    request.weights_path = weights;
    request.output_dir = root / ("route-" + std::to_string(route_index) + "-lanes-" + std::to_string(lanes));
@@ -1638,6 +1649,15 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
    request.training_supervision = routes[route_index];
    rfdetr::TrainRunResult result;
    REQUIRE_NOTHROW(result = rfdetr::run_training(request));
+   if (backend && route_index==0 && lanes==1) {
+    auto reference=request;
+    reference.source_transfer=data::SourceTransfer::H2d;
+    reference.output_dir=root/"matched-compatibility";
+    const auto matched=rfdetr::run_training(reference);
+    REQUIRE(matched.history.size()==result.history.size());
+    REQUIRE_FALSE(matched.history.empty());
+    CHECK(matched.history.front().train_loss==result.history.front().train_loss);
+   }
    require_selected_evaluation(request, result);
    if (route_index == 0 && lanes == 1) {
     auto failed_publication = request;
@@ -1791,6 +1811,15 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
     REQUIRE(resumed.history.size() == 1);
     REQUIRE(resumed.last_epoch == 1);
     REQUIRE(std::isfinite(resumed.history.front().train_loss));
+    if (backend) {
+     auto compatibility=resume_request;
+     compatibility.output_dir=root/(request.use_ema?"matched-ema-resume":"matched-ordinary-resume");
+     compatibility.source_transfer=data::SourceTransfer::H2d;
+     const auto matched=rfdetr::run_training(compatibility);
+     REQUIRE(matched.history.size()==1);
+     CHECK(matched.history.front().train_loss==resumed.history.front().train_loss);
+     CHECK(matched.last_epoch==resumed.last_epoch);
+    }
     REQUIRE(resumed.artifacts.config.num_queries == config.num_queries);
     resume_request.num_queries = static_cast<std::size_t>(config.num_queries + 1);
     REQUIRE_THROWS(rfdetr::run_training(resume_request));
@@ -1799,8 +1828,8 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
  }
  for (const auto mode : {rfdetr::TrainLaneMode::Independent, rfdetr::TrainLaneMode::PeriodicAveraging}) {
   rfdetr::TrainRequest mixed;
-  mixed.h2d_dataloader = true;
-  mixed.train_compiled_path = mmltk::backend::data::testsupport::compiled_bin_path(fixture);
+  mixed.source_transfer = transfer_choice;
+  mixed.train_compiled_path = compiled_path;
   mixed.val_compiled_path = mixed.train_compiled_path;
   mixed.weights_path = weights;
   mixed.preset_name = config.preset_name;
@@ -1954,8 +1983,8 @@ void test_all_supervision_routes_execute_fixture_backed_training() {
     const int rank = route_index % 2 ? 1 - ordinal : ordinal;
     workers[static_cast<std::size_t>(rank)] = std::async(std::launch::async, [&, rank] {
      rfdetr::TrainRequest request;
-     request.h2d_dataloader = true;
-     request.train_compiled_path = std::filesystem::relative(mmltk::backend::data::testsupport::compiled_bin_path(fixture));
+     request.source_transfer = transfer_choice;
+     request.train_compiled_path = std::filesystem::relative(compiled_path);
      request.val_compiled_path = std::filesystem::path(".") / request.train_compiled_path;
      request.weights_path = weights;
      request.output_dir = distributed_output;
@@ -2039,6 +2068,10 @@ TEST_CASE("test_build_targets_recovers_after_staging_growth_and_failure", "[mode
 TEST_CASE("test_training_adapter_matches_raw_augmentation_executor", "[model][rfdetr][training][supervision][training_supervision]") { test_training_adapter_matches_raw_augmentation_executor(); }
 TEST_CASE("test_training_mask_targets_follow_spatial_image_erasure", "[model][rfdetr][training][supervision][training_supervision]") { test_training_mask_targets_follow_spatial_image_erasure(); }
 TEST_CASE("test_parallel_wave_drains_failures_and_cancellation", "[model][rfdetr][training][supervision][training_supervision]") { test_parallel_wave_drains_failures_and_cancellation(); }
+TEST_CASE("Seeded supervision, validation, final tests and Resume on physical storage","[rfdetr][training][dma_consumers][dma_inputs]") {
+ SECTION("authorized file") { test_all_supervision_routes_execute_fixture_backed_training(false); }
+ SECTION("enrolled raw") { test_all_supervision_routes_execute_fixture_backed_training(true); }
+}
 TEST_CASE("test_all_supervision_routes_execute_fixture_backed_training", "[model][rfdetr][training][supervision][training_supervision]") {
  test_all_supervision_routes_execute_fixture_backed_training();
 }
@@ -2049,6 +2082,45 @@ TEST_CASE("test_copy_paste_cache_publication_recovers_without_targets", "[model]
  test_copy_paste_cache_publication_recovers_without_targets();
 }
 TEST_CASE("test_ema_tau_updates_continue_after_restore", "[model][rfdetr][training][ema]") { test_ema_tau_updates_continue_after_restore(); }
+TEST_CASE("Fragmented physical image reduction matches the original contiguous perceptual sampler","[rfdetr][training][dma_consumers][dma_inputs]") {
+ namespace data=mmltk::backend::data;
+ namespace gpu=mmltk::frameworks::gpu;
+ const mmltk::testsupport::ScopedTempDir root("fragmented-perceptual");
+ const data::testsupport::FixtureSpec fixture{.root_dir=root.path().string(),.width=1024,.height=1024,.num_images=4,.background_images=1,.pixel_evidence=true};
+ data::testsupport::create_compiled_fixture(fixture,false);
+ const auto original=data::CompiledDataset::open(data::testsupport::compiled_bin_path(fixture));
+ const auto compare=[&](bool raw) {
+  data::testsupport::PhysicalTargets targets(raw,root.path());
+  const auto source=data::CompiledDataset::open(targets.publish(original.path(),root.path()/"physical"));
+  const auto stream=training_test_stream();
+  c10::cuda::CUDAStreamGuard guard(stream);
+  auto* pool=gpu::DeviceDmaSession::Application().Find(stream.device_index());
+  REQUIRE(pool);
+  auto reader=std::make_shared<data::CompiledSourceReader>(source,*pool,data::data_loading_options(data::SourceTransfer::DmaRequired));
+  rfdetr::test_support::AugmentationExecution execution;
+  auto config=rfdetr::test_support::isolated_augmentation_config();
+  config.resize={.probability=1.F,.min_strength=1.F,.max_strength=1.F};
+  config.perceptual_downscale=true;
+  const std::array<std::uint32_t,1> indices{2};
+  const auto pixels=std::make_shared<torch::Tensor>(torch::from_blob(const_cast<float*>(original.image_pixels(2)),{1,3,1024,1024},torch::kFloat32).to(torch::kCUDA));
+  const auto run=[&](bool direct) {
+   rfdetr::GpuAugmentationExecutor executor(config,1,1024,1024,execution.context,execution.retirement);
+   auto output=std::make_shared<torch::Tensor>(torch::empty_like(*pixels));
+   const rfdetr::GpuAugmentationBatchView view{.input=direct?nullptr:pixels->data_ptr<float>(),.output=output->data_ptr<float>(),
+    .image_indices=indices,.height=1024,.width=1024,.output_domain=rfdetr::GpuAugmentationOutputDomain::UnitRgb,
+    .input_custody=direct?std::shared_ptr<const void>(reader):std::shared_ptr<const void>(pixels),.output_custody=output,
+    .input_capacity_bytes=pixels->nbytes(),.output_capacity_bytes=output->nbytes(),.ranges=direct?reader.get():nullptr};
+   std::array<std::uint64_t,1> keys{7};
+   (void)executor.Run(view,keys,{},{},stream.stream());
+   executor.Finish();
+   return *output;
+  };
+  const auto expected=run(false);
+  CHECK(torch::equal(expected,run(true)));
+ };
+ SECTION("authorized file") { compare(false); }
+ SECTION("enrolled raw") { compare(true); }
+}
 TEST_CASE("perceptual augmentation admits actual Torch suballocations and rejects logical overreads", "[model][rfdetr][training][augmentation][perceptual][cuda]") {
  if (mmltk::testsupport::checked_cuda_device_count() == 0) SKIP("CUDA unavailable; Torch resampling custody unexecuted");
  const auto stream = training_test_stream();

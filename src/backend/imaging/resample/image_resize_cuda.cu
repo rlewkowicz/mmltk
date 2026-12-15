@@ -57,8 +57,8 @@ __device__ void write_moment(Workspace work, std::size_t i, Moment sum, float al
  work.moments[i] = sum;
  if constexpr (Format == RgbPixelFormat::RGBA8) work.alpha[i] = unit(alpha);
 }
-template <RgbPixelFormat Format, bool Integer>
-__global__ void small_moments(RgbConstImageView source, Workspace work, std::uint32_t width, std::size_t count) {
+template <RgbPixelFormat Format, bool Integer,typename Source>
+__global__ void small_moments(Source source, Workspace work, std::uint32_t width, std::size_t count) {
  for (std::size_t i = blockIdx.x * std::size_t(blockDim.x) + threadIdx.x; i < count; i += std::size_t(blockDim.x) * gridDim.x) {
   const auto fx = work.x[i % width], fy = work.y[i / width];
   MomentAccumulator sum;
@@ -67,8 +67,8 @@ __global__ void small_moments(RgbConstImageView source, Workspace work, std::uin
   write_moment<Format>(work, i, sum.finish(), alpha);
  }
 }
-template <RgbPixelFormat Format, bool Integer>
-__global__ void large_moments(RgbConstImageView source, Workspace work, std::uint32_t width, std::size_t count) {
+template <RgbPixelFormat Format, bool Integer,typename Source>
+__global__ void large_moments(Source source, Workspace work, std::uint32_t width, std::size_t count) {
  // One cooperative block per footprint. Source accesses are adjacent across
  // lanes even for a million-pixel footprint; the reduction uses fixed shared
  // storage and log2(256) steps, not a single-thread source-sized loop.
@@ -151,8 +151,8 @@ __global__ void output_kernel(Workspace work, RgbMutableImageView output, std::s
   store<Format>(output, x, y, reconstruct(work.moments[i], work.coefficients[i], work.coefficients[left], work.coefficients[up], work.coefficients[corner]), alpha, *work.transfer);
  }
 }
-template <RgbPixelFormat Format, bool Integer>
-void launch(RgbConstImageView source, RgbMutableImageView output, Workspace work, cudaStream_t stream) {
+template <RgbPixelFormat Format, bool Integer,typename Source>
+void launch(Source source, RgbMutableImageView output, Workspace work, cudaStream_t stream) {
  const std::size_t count = std::size_t(output.layout.width) * output.layout.height;
  // A fractional footprint can intersect ceil(ratio)+1 source pixels.
  const std::size_t fw = (std::size_t(source.layout.width) + output.layout.width - 1) / output.layout.width + 1;
@@ -168,8 +168,8 @@ void launch(RgbConstImageView source, RgbMutableImageView output, Workspace work
  output_kernel<Format><<<blocks(count), threads, 0, stream>>>(work, output, count);
  require_cuda(cudaGetLastError());
 }
-template <RgbPixelFormat Format>
-void dispatch(RgbConstImageView source, RgbMutableImageView output, Workspace work, cudaStream_t stream) {
+template <RgbPixelFormat Format,typename Source>
+void dispatch(Source source, RgbMutableImageView output, Workspace work, cudaStream_t stream) {
  if (source.layout.width % output.layout.width == 0 && source.layout.height % output.layout.height == 0)
   launch<Format, true>(source, output, work, stream);
  else
@@ -304,7 +304,7 @@ void GpuPerceptualDownscaler::finish() {
  impl_->settle_transfer();
 }
 void GpuPerceptualDownscaler::downscale(
- RgbConstImageView source, RgbMutableImageView destination, cudaStream_t stream, std::shared_ptr<const void> source_custody, std::shared_ptr<const void> destination_custody) {
+ RgbConstImageView source, RgbMutableImageView destination, cudaStream_t stream, std::shared_ptr<const void> source_custody, std::shared_ptr<const void> destination_custody,const frameworks::gpu::SourceFragments* fragments) {
  if (!impl_) throw std::runtime_error("perceptual CUDA owner has terminal custody");
  const auto validated = validate_pair(source, destination);
  const bool identity = validated.identity;
@@ -317,7 +317,20 @@ void GpuPerceptualDownscaler::downscale(
   require_cuda(settled);
  }
  impl_->settle_transfer();
- Impl::admit(impl_, impl_->check_span(source.data, validated.source_extent));
+ if (fragments) {
+  namespace gpu=frameworks::gpu;
+  if (identity || source.layout.format!=RgbPixelFormat::PlanarUnitSrgbF32 || validated.source_extent>gpu::kDmaSourceBytes ||
+      source.data!=(*fragments)[0]) throw std::invalid_argument("invalid fragmented perceptual input");
+  const auto output=reinterpret_cast<std::uintptr_t>(destination.data);
+  for (std::size_t offset=0;offset<validated.source_extent;offset+=gpu::kDmaSlotBytes) {
+   const auto* part=(*fragments)[static_cast<unsigned>(offset/gpu::kDmaSlotBytes)];
+   const auto extent=std::min<std::size_t>(gpu::kDmaSlotBytes,validated.source_extent-offset);
+   const auto address=reinterpret_cast<std::uintptr_t>(part);
+   if (!part || address%alignof(float) || (address<=output?output-address<extent:address-output<validated.destination_extent))
+    throw std::invalid_argument("invalid or overlapping perceptual input fragment");
+   Impl::admit(impl_,impl_->check_span(part,extent));
+  }
+ } else Impl::admit(impl_, impl_->check_span(source.data, validated.source_extent));
  Impl::admit(impl_, impl_->check_span(destination.data, validated.destination_extent));
  Impl::admit(impl_, impl_->check_stream(stream));
  const bool alpha = source.layout.format == RgbPixelFormat::RGBA8;
@@ -367,7 +380,10 @@ void GpuPerceptualDownscaler::downscale(
    switch (source.layout.format) {
     case RgbPixelFormat::RGB8: dispatch<RgbPixelFormat::RGB8>(source, destination, work, stream); break;
     case RgbPixelFormat::RGBA8: dispatch<RgbPixelFormat::RGBA8>(source, destination, work, stream); break;
-    case RgbPixelFormat::PlanarUnitSrgbF32: dispatch<RgbPixelFormat::PlanarUnitSrgbF32>(source, destination, work, stream); break;
+    case RgbPixelFormat::PlanarUnitSrgbF32:
+     if (fragments) dispatch<RgbPixelFormat::PlanarUnitSrgbF32>(FragmentedPlanar{source.layout,*fragments},destination,work,stream);
+     else dispatch<RgbPixelFormat::PlanarUnitSrgbF32>(source, destination, work, stream);
+     break;
    }
   }
   require_cuda(impl_->completion.record(slot));

@@ -21,7 +21,9 @@
 #include "src/common/system/execution_policy.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/image/image_failure.h"
-#include "src/frameworks/gpu/cuda/cuda_high_water_allocation.h"
+#include "src/backend/data/loading/file_dma_reader.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
+#include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/cuda/cuda_priority.h"
 #include "src/frameworks/gpu/memory/pinned_host_buffer.h"
 #include "src/frameworks/gpu/memory/gdr_mapped_buffer.h"
@@ -60,33 +62,17 @@ struct CompiledImageStream::Buffer::Impl {
  }
  mmltk::common::system::ExecutionPlacement placement;
  std::unique_ptr<gpu::PinnedHostBuffer> host;
- bool mapped = false;
- std::unique_ptr<gpu::GdrMappedBuffer> gdr;
- gpu::GdrMappedBuffer::ReadLease lease;
- gpu::CudaHighWaterAllocation<void*> allocation;
+ gpu::DeviceDmaPool::Lease writer;
+ void* address{};
  std::size_t capacity = 0;
  bool pinned;
- cudaError_t free(void* value) const noexcept { return cudaFree(value); }
 };
-CompiledImageStream::Buffer::Buffer(const bool pinned, const mmltk::common::system::ExecutionPlacement* placement, const bool mapped) : impl_(std::make_unique<Impl>(pinned, placement)) {
- impl_->mapped = mapped;
-}
+CompiledImageStream::Buffer::Buffer(const bool pinned, const mmltk::common::system::ExecutionPlacement* placement) : impl_(std::make_unique<Impl>(pinned, placement)) {}
 // Physical release is explicit after stream settlement. A failed system keeps
 // the owning stream in its runtime custody; its buffers are never freed blindly.
 CompiledImageStream::Buffer::~Buffer() = default;
 void CompiledImageStream::Buffer::ensure_bytes(const std::size_t bytes) {
  auto& state = *impl_;
- if (state.mapped) {
-  if (!state.gdr) {
-   CUcontext context{};
-   gpu::ensure_cuda_driver_ok(cuCtxGetCurrent(&context), "mapped image owner context");
-   state.gdr = std::make_unique<gpu::GdrMappedBuffer>(context, 2U);
-  }
-  state.lease = {};
-  state.gdr->ensure_bytes(bytes);
-  state.capacity = state.gdr->capacity_bytes();
-  return;
- }
  if (state.pinned) {
   if (!state.host) {
    CUcontext context{};
@@ -97,44 +83,39 @@ void CompiledImageStream::Buffer::ensure_bytes(const std::size_t bytes) {
   state.capacity = state.host->capacity_bytes();
   return;
  }
- gpu::ensure_cuda_ok(state.allocation.RetryPending([&](void* value) { return state.free(value); }).failure, "compiled image staging pending release");
- if (bytes <= state.capacity) return;
- gpu::ensure_cuda_ok(state.allocation.AllocateCandidate([&](void*& value) { return cudaMalloc(&value, bytes); }).failure, "compiled image staging allocation");
- gpu::ensure_cuda_ok(state.allocation.PromoteCandidate([&](void* value) { return state.free(value); }).failure, "compiled image staging replacement");
- state.capacity = bytes;
+ // Logical batch capacity only. The device bytes are always leased.
+ state.capacity=std::max(state.capacity,bytes);
 }
-void* CompiledImageStream::Buffer::data() const noexcept { return impl_->gdr ? reinterpret_cast<void*>(impl_->lease.device_data()) : impl_->host ? impl_->host->data() : impl_->allocation.active(); }
+void* CompiledImageStream::Buffer::data() const noexcept { return impl_->host?impl_->host->data():impl_->address; }
 std::size_t CompiledImageStream::Buffer::capacity_bytes() const noexcept { return impl_->capacity; }
-bool CompiledImageStream::Buffer::owns_allocation() const noexcept { return (impl_->gdr && impl_->capacity != 0) || (impl_->host && impl_->host->data()) || !impl_->allocation.empty(); }
+bool CompiledImageStream::Buffer::owns_allocation() const noexcept { return impl_->host && impl_->host->data(); }
 int CompiledImageStream::Buffer::reset() noexcept {
- if (impl_->gdr) {
-  try {
-   impl_->lease = {};
-   impl_->gdr->close();
-   impl_->gdr.reset();
-   impl_->capacity = 0;
-  } catch (...) { return cudaErrorUnknown; }
-  return cudaSuccess;
- }
  if (impl_->host) {
   const auto error = impl_->host->ReleaseSettled();
   if (error == CUDA_SUCCESS) impl_->capacity = 0;
   return error == CUDA_SUCCESS ? cudaSuccess : cudaErrorUnknown;
  }
- const auto result = impl_->allocation.ReleaseAll([&](void* value) { return impl_->free(value); });
- if (result.released()) impl_->capacity = 0;
- return result.failure;
+ try { retire(); } catch (...) { return cudaErrorUnknown; }
+ impl_->capacity=0;
+ return cudaSuccess;
 }
-void CompiledImageStream::Buffer::begin_write() { impl_->lease = {}; }
-void CompiledImageStream::Buffer::write(std::size_t offset, std::span<const std::byte> bytes) {
- if (!impl_->gdr->write(offset, bytes)) throw std::runtime_error("mapped image write cancelled");
+bool CompiledImageStream::Buffer::begin_write(gpu::DeviceDmaPool& pool,std::size_t bytes) {
+ if (!bytes || bytes>gpu::kDmaSlotBytes) return false;
+ auto writer=pool.Reserve(CompiledSourceReader::legacy_request(static_cast<unsigned>(bytes)),true);
+ if (!writer) {
+  if (!pool.available()) throw std::runtime_error("compiled source capacity revoked");
+  return false;
+ }
+ impl_->address=reinterpret_cast<void*>(writer.Submit().address);
+ impl_->writer=std::move(writer);
+ return true;
 }
-void CompiledImageStream::Buffer::publish(void* stream) {
- impl_->lease = impl_->gdr->borrow();
- impl_->lease.record_consumed(reinterpret_cast<CUstream>(stream));
+void CompiledImageStream::Buffer::retire() {
+ if (impl_->writer) impl_->writer.Complete({.original=true,.visible=true,.valid_payload=false});
+ impl_->address=nullptr;
 }
-void CompiledImageStream::Buffer::consumed(void* stream) {
- if (impl_->gdr) impl_->lease.record_consumed(reinterpret_cast<CUstream>(stream));
+void CompiledImageStream::Buffer::write(std::size_t offset,std::span<const std::byte> bytes) {
+ impl_->writer.WriteGdr(static_cast<std::uint32_t>(offset),bytes);
 }
 struct CompiledImageStream::Impl {
  using BorrowedTask = mmltk::common::concurrency::WorkerPool::BorrowedTask;
@@ -177,6 +158,10 @@ struct CompiledImageStream::Impl {
   std::size_t transfer_callbacks = 0U;
   bool read = false;
   bool host_materialized = false;
+  bool ranged=false,unused=false;
+  std::shared_ptr<CompiledSourceReader> reader;
+  std::stop_source stop{std::nostopstate};
+  std::stop_token demand;
   std::exception_ptr read_failure;
   cudaEvent_t transfer = nullptr;
   cudaEvent_t consumer = nullptr;
@@ -218,7 +203,7 @@ struct CompiledImageStream::Impl {
      policy.io_class, policy.io_priority_data);
    });
   }
-  for (std::size_t index = 0; index < slots.size(); ++index) slots[index] = std::make_unique<Slot>(execution.placement, !config.loading.h2d_dataloader, owner, index);
+  for (std::size_t index = 0; index < slots.size(); ++index) slots[index] = std::make_unique<Slot>(execution.placement, true, owner, index);
   const auto task_count = std::min(config.workers, pool->size());
   tasks.reserve(task_count);
   for (std::size_t task = 0; task < task_count; ++task) tasks.push_back(std::make_unique<GatherTask>(owner, task));
@@ -226,7 +211,7 @@ struct CompiledImageStream::Impl {
   if (config.prefault)
    files = std::make_unique<detail::FileWorkQueue>(*pool, std::min(task_count, slots.size()),
     detail::FileWorkQueue::RuntimeReadiness{owner, [](void* stream, void* operation) noexcept { static_cast<CompiledImageStream*>(stream)->prefault_returned(static_cast<Slot*>(operation)->index); }});
-  for (auto& device : devices) device = std::make_unique<Buffer>(false, nullptr, !config.loading.h2d_dataloader);
+  for (auto& device : devices) device = std::make_unique<Buffer>(false);
   for (auto& queue : completions) queue.jobs.resize(config.slots);
  }
  Config config;
@@ -258,6 +243,12 @@ struct CompiledImageStream::Impl {
  std::size_t next_slot = 0;
  std::size_t read_workers = 0;
  std::vector<std::unique_ptr<Buffer>> devices;
+ gpu::DeviceDmaPool* arena{};
+ std::unique_ptr<gpu::DeviceDmaPool> imported;
+ std::shared_ptr<CompiledSourceReader> selected;
+ const CompiledDataset* admitted_dataset{};
+ std::shared_ptr<const void> admitted_generation;
+ bool h2d() const noexcept { return config.loading.comparison()==SourceTransfer::H2d; }
  CUcontext context = nullptr;
  cudaStream_t copy = nullptr;
  bool initialized = false;
@@ -297,6 +288,7 @@ struct CompiledImageStream::Impl {
   gpu::ensure_cuda_ok(cudaStreamSynchronize(stream), "compiled image partial upload settlement");
   std::lock_guard lock(mutex);
   slot.unfenced = false;
+  if (slot.unused && !slot.transfer_pending && !slot.consumer_pending && !completion_failed) devices[slot.index]->retire();
  }
  void settle_unfenced() {
   for (auto& slot : slots) settle_unfenced(*slot);
@@ -339,6 +331,11 @@ struct CompiledImageStream::Impl {
      }
      auto& slot = *slots[job.slot];
      (consumer ? slot.consumer_pending : slot.transfer_pending) = false;
+     if (consumer && !error) slot.unused=true;
+     if (!error && !completion_failed && slot.unused && !slot.unfenced && !slot.transfer_pending && !slot.consumer_pending) {
+      try { devices[job.slot]->retire(); }
+      catch (...) { error=std::current_exception(); completion_failed=true; if (!failure) failure=error; }
+     }
     }
     // This is an ordinary system-owned worker, never a CUDA host
     // callback. Context errors still deliver a terminal notification.
@@ -390,7 +387,38 @@ CompiledImageStream::CompiledImageStream(Config config, std::shared_ptr<gpu::Ter
  impl_ = std::make_shared<Impl>(std::move(config), this);
 }
 const gpu::DeviceExecution& CompiledImageStream::execution() const noexcept { return impl_->execution; }
-void CompiledImageStream::bind_current_context() {
+CompiledSourceReader& CompiledImageStream::admit(const CompiledDataset& source,std::stop_token stop) {
+ if (!impl_->arena) throw std::logic_error("compiled image context not bound");
+ // The store can be replaced at the same address after a gallery restart.
+ // Keep its immutable identity live without dereferencing a retired dataset.
+ const void* identity=source.object()?static_cast<const void*>(source.object().get()):source.class_catalog().get();
+ if (!impl_->selected || impl_->admitted_dataset!=&source || impl_->admitted_generation.get()!=identity) {
+  on_context(impl_->context,[&] {
+   impl_->selected=std::make_shared<CompiledSourceReader>(source,*impl_->arena,impl_->config.loading,DiskQueue{.rank=impl_->config.rank},stop.stop_possible()?stop:impl_->config.stop);
+   impl_->admitted_dataset=&source;
+   if (source.object()) impl_->admitted_generation=source.object();
+   else impl_->admitted_generation=source.class_catalog();
+  });
+  observe_read([&](auto& log) { log.debug("event=compiled.transfer device={} selection={} actual={} reason={}",impl_->config.device,
+   static_cast<unsigned>(impl_->config.loading.source_transfer),static_cast<unsigned>(impl_->selected->actual()),impl_->selected->reason()); });
+ }
+ return *impl_->selected;
+}
+CompiledSourceReader& CompiledImageStream::reader() const {
+ if (!impl_->selected) throw std::logic_error("compiled source not admitted");
+ return *impl_->selected;
+}
+CompiledSourceReader* CompiledImageStream::ranges(std::size_t index) const {
+ const auto& slot=*impl_->slots.at(index);
+ return slot.ranged?slot.reader.get():nullptr;
+}
+void CompiledImageStream::retire_unused(std::size_t index) {
+ std::lock_guard lock(impl_->mutex);
+ auto& slot=*impl_->slots.at(index);
+ slot.unused=true;
+ if (!impl_->completion_failed && !slot.reading && !slot.transfer_pending && !slot.consumer_pending && !slot.unfenced) impl_->devices[index]->retire();
+}
+void CompiledImageStream::bind_current_context(const gpu::DeviceContext* selected) {
  CUcontext current = nullptr;
  gpu::ensure_cuda_driver_ok(cuCtxGetCurrent(&current), "compiled image owner context");
  if (current == nullptr) throw std::logic_error("compiled image stream initialization requires the owning context to be current");
@@ -402,15 +430,24 @@ void CompiledImageStream::bind_current_context() {
  CUdevice device = -1;
  gpu::ensure_cuda_driver_ok(cuCtxGetDevice(&device), "compiled image owner device");
  if (device != impl_->config.device) throw std::logic_error("compiled image stream owning device mismatch");
+ auto* parent=gpu::DeviceDmaSession::Application().Find(device);
+ if (!parent) throw std::runtime_error("application has no source backing for the requested GPU");
+ if (!parent->current_context()) {
+  if (!selected) throw std::logic_error("compiled image stream requires its isolated context for source import");
+  impl_->imported=parent->ImportContext(*selected);
+  parent=impl_->imported.get();
+ }
+ if (!parent->current_context()) throw std::logic_error("compiled image source context differs");
+ impl_->arena=parent;
  impl_->context = current;
  try {
   for (auto& slot : impl_->slots) {
    for (auto* event : {&slot->transfer, &slot->consumer})
     gpu::ensure_cuda_ok(cudaEventCreateWithFlags(event, cudaEventDisableTiming | cudaEventBlockingSync), "compiled image stream event allocation");
   }
-  if (impl_->config.loading.h2d_dataloader) gpu::ensure_cuda_ok(gpu::cuda_stream_create_with_highest_priority(&impl_->copy, cudaStreamNonBlocking), "compiled image copy stream");
+  if (impl_->h2d()) gpu::ensure_cuda_ok(gpu::cuda_stream_create_with_highest_priority(&impl_->copy, cudaStreamNonBlocking), "compiled image copy stream");
   for (const bool consumer : {false, true}) {
-   if (consumer || impl_->config.loading.h2d_dataloader)
+   if (consumer || impl_->h2d())
     impl_->completions[consumer].worker = std::thread([this, consumer] { impl_->complete_loop(consumer); });
    else
     impl_->completions[consumer].started = true;
@@ -498,6 +535,12 @@ void CompiledImageStream::close() {
    impl_->copy = nullptr;
   }
  });
+ for (auto& slot:impl_->slots) slot->reader.reset();
+ impl_->selected.reset();
+ impl_->admitted_dataset=nullptr;
+ impl_->admitted_generation.reset();
+ impl_->imported.reset();
+ impl_->arena=nullptr;
  impl_->context = nullptr;
  impl_->initialized = false;
 }
@@ -529,10 +572,11 @@ void CompiledImageStream::prepare_reads(std::size_t index, std::size_t count, st
 const CompiledImageStream::Buffer& CompiledImageStream::label_storage(std::size_t index) const { return impl_->slots.at(index)->labels; }
 std::span<const ImageAnnotations> CompiledImageStream::annotations(std::size_t index) const {
  const auto& slot = *impl_->slots.at(index);
- return {slot.annotations.data(), slot.annotations.empty() ? 0U : slot.reads.size()};
+ if (slot.annotations.empty() || (slot.ranged && slot.reader->actual()==SourceTransfer::DmaRequired)) return {};
+ return {slot.annotations.data(),slot.reads.size()};
 }
 void CompiledImageStream::prepare_images(std::size_t index, std::size_t bytes) {
- prepare_host(index, bytes);
+ if (!impl_->config.grouped_reads && (!impl_->selected || impl_->selected->actual()!=SourceTransfer::DmaRequired)) prepare_host(index, bytes);
  prepare_device(index, bytes);
 }
 void CompiledImageStream::prepare_metadata(std::size_t index, std::size_t bytes) {
@@ -562,7 +606,7 @@ void CompiledImageStream::prepare_device(const std::size_t index, const std::siz
   } catch (const std::exception& error) {
    if (gpu::find_image_failure<gpu::GdrTransportUnavailable>(std::current_exception())) throw;
    throw std::runtime_error("compiled image loading on CUDA device " + std::to_string(impl_->config.device) +
-                            (impl_->config.loading.h2d_dataloader ? " using H2D: " : " requires GDRCopy (omit --gdrcopy for H2D): ") + error.what());
+                            (impl_->h2d() ? " using H2D: " : " requires GDRCopy (omit --gdrcopy for H2D): ") + error.what());
   }
  });
 }
@@ -574,7 +618,7 @@ std::span<const std::byte> CompiledImageStream::host_images(const std::size_t in
  bool materialize = false;
  {
   const std::lock_guard lock(impl_->mutex);
-  if (!impl_->config.loading.h2d_dataloader && !slot.host_materialized) {
+  if ((slot.ranged || !impl_->h2d()) && !slot.host_materialized) {
    if (bytes > slot.host.capacity_bytes()) throw std::logic_error("CPU image storage was not prepared");
    if (slot.reading) throw std::logic_error("CPU image materialization already active");
    slot.reading = true;
@@ -611,10 +655,12 @@ const CompiledImageStream::Buffer& CompiledImageStream::host_storage(const std::
 const CompiledImageStream::Buffer& CompiledImageStream::device_storage(const std::size_t index) const { return *impl_->devices.at(index); }
 mmltk::common::concurrency::WorkerPool& CompiledImageStream::workers() noexcept { return *impl_->pool; }
 void CompiledImageStream::submit(
- const std::size_t index, const CompiledDataset& source, const std::span<const CompiledImageRead> reads, const ReadObserver observer, const CompletionObserver transfer) {
+ const std::size_t index, const CompiledDataset& source, const std::span<const CompiledImageRead> reads, const ReadObserver observer, const CompletionObserver transfer,std::stop_token stop) {
  auto& slot = *impl_->slots.at(index);
  const auto stride = static_cast<std::size_t>(source.header().image_stride);
- const auto capacity = impl_->config.loading.h2d_dataloader ? slot.host.capacity_bytes() : device_storage(index).capacity_bytes();
+ auto& reader=admit(source,stop);
+ const auto direct=reader.actual()==SourceTransfer::DmaRequired;
+ const auto capacity = device_storage(index).capacity_bytes();
  if (stride == 0 || reads.size() > capacity / stride) throw std::out_of_range("compiled image read list exceeds slot capacity");
  {
   if (reads.size() * stride > device_storage(index).capacity_bytes()) throw std::out_of_range("compiled image batch exceeds device storage");
@@ -628,6 +674,14 @@ void CompiledImageStream::submit(
   if (slot.reading || slot.transfer_pending || slot.consumer_pending || slot.unfenced || impl_->stopping) throw std::logic_error("compiled image slot is still in use");
   if (reads.size() > slot.reads.capacity() || (!slot.annotations.empty() && reads.size() > slot.annotations.size())) throw std::out_of_range("compiled read descriptors were not prepared");
   if (!slot.annotations.empty() && source.header().max_label_bytes > slot.label_pitch) throw std::out_of_range("compiled labels exceed prepared maximum");
+  auto& buffer=*impl_->devices[index];
+  buffer.retire();
+  slot.reader=impl_->selected;
+  slot.unused=false;
+  slot.demand=stop.stop_possible()?stop:impl_->config.stop;
+  const auto bytes=reads.size()*stride;
+  slot.ranged=direct || impl_->config.grouped_reads || (impl_->h2d() && slot.host.capacity_bytes()<bytes) || !buffer.begin_write(*impl_->arena,bytes);
+  if (direct && (!slot.stop.stop_possible() || slot.stop.stop_requested())) slot.stop=std::stop_source{};
   slot.reads.assign(reads.begin(), reads.end());
   slot.cancelled.store(false, std::memory_order_release);
   slot.reading = true;
@@ -651,6 +705,8 @@ void CompiledImageStream::submit(
   slot.dispatched = false;
   --slot.read_callbacks;
   --impl_->read_workers;
+  slot.unused=true;
+  try { impl_->devices[index]->retire(); } catch (...) { impl_->completion_failed=true; }
   impl_->changed.notify_all();
   throw;
  }
@@ -660,10 +716,17 @@ void CompiledImageStream::read_slot(const std::size_t index) noexcept {
  const auto& source = *current.source;
  observe_read([&](auto& log) {
   log.debug("event=compiled.stream.read stream={} slot={} source={} images={} h2d={} prefault={}", reinterpret_cast<std::uintptr_t>(impl_.get()), index, source.path().string(), current.reads.size(),
-   impl_->config.loading.h2d_dataloader, impl_->config.prefault);
+   impl_->h2d(), impl_->config.prefault);
  });
  try {
   if (!current.cancelled.load(std::memory_order_acquire) && (!current.observer.before || current.observer.before(current.observer.context, index))) {
+   if (current.ranged && current.reader->actual()==SourceTransfer::DmaRequired) {
+    std::array<TensorDraw,CompiledSourceReader::capacity> prefetch{};
+    const auto count=std::min(prefetch.size(),current.reads.size());
+    for (unsigned i=0;i<count;++i) prefetch[i]={current.reads[i].index,tensor::Payload::Image};
+    std::stop_callback cancel(current.demand,[&]{current.stop.request_stop();});
+    current.reader->prefetch(std::span(prefetch).first(count),current.stop.get_token());
+   } else {
    // All physical order and range metadata are ready before touching labels.
    const auto pixel_offset = [&](const CompiledImageRead& read) { return source.pixel_offset(read.index); };
    if (!std::ranges::is_sorted(current.reads, {}, pixel_offset)) std::ranges::sort(current.reads, {}, pixel_offset);
@@ -679,14 +742,17 @@ void CompiledImageStream::read_slot(const std::size_t index) noexcept {
      operate_range(index, ReadOperation::Advice, *range);
     }
    }
-   if (!impl_->config.loading.h2d_dataloader && !current.cancelled.load(std::memory_order_acquire)) on_context(impl_->context, [&] { impl_->devices[index]->begin_write(); });
+   }
   } else
    current.cancelled.store(true, std::memory_order_release);
- } catch (...) { current.read_failure = std::current_exception(); }
+ } catch (const ReadCancelled&) {
+  if (!current.cancelled.load() && !current.demand.stop_requested()) current.read_failure=std::current_exception();
+  current.cancelled.store(true,std::memory_order_release);
+ } catch (...) { current.read_failure=std::current_exception(); }
  {
   const std::lock_guard lock(impl_->mutex);
   current.dispatched = false;
-  current.stage = current.read_failure || current.cancelled.load(std::memory_order_acquire) ? Impl::ReadStage::Finishing : impl_->files ? Impl::ReadStage::PrefaultWaiting : Impl::ReadStage::Gathering;
+  current.stage = (current.ranged && current.reader->actual()==SourceTransfer::DmaRequired) || current.read_failure || current.cancelled.load(std::memory_order_acquire) ? Impl::ReadStage::Finishing : impl_->files ? Impl::ReadStage::PrefaultWaiting : Impl::ReadStage::Gathering;
  }
  dispatch_reads();
  read_worker_returned();
@@ -744,7 +810,7 @@ void CompiledImageStream::dispatch_reads() noexcept {
       continue;
      }
      if (slot.stage == Impl::ReadStage::Gathering) {
-      if (!impl_->config.loading.h2d_dataloader && slot.gathers) continue;
+      if (!impl_->h2d() && slot.gathers) continue;
       for (auto& task : impl_->tasks) {
        if (slot.cursor.empty()) break;
        if (task->active) continue;
@@ -760,7 +826,7 @@ void CompiledImageStream::dispatch_reads() noexcept {
        task->active = true;
        ++slot.gathers;
        ++impl_->read_workers;
-       if (!impl_->config.loading.h2d_dataloader) break;
+       if (!impl_->h2d()) break;
       }
       if (slot.gathers || !slot.cursor.empty()) continue;
       slot.stage = Impl::ReadStage::Finishing;
@@ -796,7 +862,7 @@ void CompiledImageStream::gather_chunk(const std::size_t index) noexcept {
     remaining -= range->bytes;
    }
   };
-  if (impl_->config.loading.h2d_dataloader)
+  if (impl_->h2d())
    gather();
   else
    on_context(impl_->context, gather);
@@ -816,11 +882,13 @@ void CompiledImageStream::operate_range(std::size_t index, ReadOperation operati
  auto& slot = *impl_->slots[index];
  if (slot.observer.range) slot.observer.range(slot.observer.context, index, operation, range);
  if (operation == ReadOperation::Gather) {
-  auto& destination = range.section == CompiledDataset::ReadSection::Labels ? slot.labels : impl_->config.loading.h2d_dataloader ? slot.host : *impl_->devices[index];
-  const bool mapped = range.section == CompiledDataset::ReadSection::Pixels && !impl_->config.loading.h2d_dataloader;
+  auto& destination = range.section == CompiledDataset::ReadSection::Labels ? slot.labels : impl_->h2d() ? slot.host : *impl_->devices[index];
+  const bool mapped = range.section == CompiledDataset::ReadSection::Pixels && !impl_->h2d();
+  if (slot.ranged && range.section==CompiledDataset::ReadSection::Pixels) { slot.source->prepare_range(range,false); return; }
   slot.source->gather_range(range, {&destination, destination.capacity_bytes(), mapped ? +[](void* context, std::size_t offset, std::span<const std::byte> bytes) {
    static_cast<Buffer*>(context)->write(offset, bytes);
   } : +[](void* context, std::size_t offset, std::span<const std::byte> bytes) { std::memcpy(static_cast<std::byte*>(static_cast<Buffer*>(context)->data()) + offset, bytes.data(), bytes.size()); }});
+  if (mapped) slot.reader->observe_host_ingress(range.bytes);
   mmltk::common::logging::profile_add_value(range.section == CompiledDataset::ReadSection::Labels ? "compiled.stream.labels.bytes" : "compiled.stream.pixels.bytes", range.bytes);
  } else
   slot.source->prepare_range(range, operation == ReadOperation::Prefault);
@@ -846,7 +914,7 @@ void CompiledImageStream::finish_read(const std::size_t index) noexcept {
  bool read = !failure && !current.cancelled.load(std::memory_order_acquire);
  bool transfer_submitted = false;
  try {
-  if (read && !current.annotations.empty()) {
+  if (read && current.reader->actual()!=SourceTransfer::DmaRequired && !current.annotations.empty()) {
    // The versioned joint section is interpreted only after every gather has
    // returned. Views borrow this slot until its ordinary consumer settlement.
    const auto& source = *current.source;
@@ -858,15 +926,12 @@ void CompiledImageStream::finish_read(const std::size_t index) noexcept {
     current.annotations[position] = annotation_view(entry, {destination, entry.label_bytes}, source.class_catalog().get());
    }
   }
-  if (read)
+  if (read && !current.ranged && impl_->h2d())
    on_context(impl_->context, [&] {
-    if (impl_->config.loading.h2d_dataloader) {
      const std::lock_guard submission(impl_->submission);
      upload(index, current.reads.size() * current.source->header().image_stride, impl_->copy);
      impl_->enqueue(index, false, impl_->copy, transfer);
      transfer_submitted = true;
-    } else
-     impl_->devices[index]->publish(nullptr);
    });
  } catch (...) { failure = std::current_exception(); }
  observe_read([&](auto& log) {
@@ -874,11 +939,22 @@ void CompiledImageStream::finish_read(const std::size_t index) noexcept {
  });
  {
   const std::lock_guard lock(impl_->mutex);
+  if (!read || failure) {
+   current.unused=true;
+   if (!current.transfer_pending && !current.consumer_pending && !current.unfenced && !impl_->completion_failed) {
+    try { impl_->devices[index]->retire(); }
+    catch (...) { if (!failure) failure=std::current_exception(); impl_->completion_failed=true; }
+   }
+  }
   current.read = read;
   current.read_failure = failure;
   current.reading = false;
   current.stage = Impl::ReadStage::Idle;
   current.dispatched = false;
+ }
+ if (failure && !transfer_submitted) {
+  try { on_context(impl_->context,[&]{impl_->settle_unfenced(current);}); }
+  catch (...) { std::lock_guard lock(impl_->mutex); impl_->completion_failed=true; if (!impl_->failure) impl_->failure=failure; }
  }
  if (!transfer_submitted && transfer.complete) transfer.complete(transfer.context, index, failure);
  if (observer.complete) observer.complete(observer.context, index, failure, read);
@@ -892,7 +968,7 @@ void CompiledImageStream::cancel_reads() noexcept {
  {
   const std::lock_guard lock(impl_->mutex);
   for (auto& slot : impl_->slots)
-   if (slot->reading) slot->cancelled.store(true, std::memory_order_release);
+   if (slot->reading) { slot->cancelled.store(true, std::memory_order_release); slot->stop.request_stop(); }
   impl_->changed.notify_all();
  }
  dispatch_reads();
@@ -901,7 +977,7 @@ void CompiledImageStream::cancel_read(const std::size_t index) noexcept {
  {
   const std::lock_guard lock(impl_->mutex);
   auto& slot = *impl_->slots[index];
-  if (slot.reading) slot.cancelled.store(true, std::memory_order_release);
+  if (slot.reading) { slot.cancelled.store(true, std::memory_order_release); slot.stop.request_stop(); }
   impl_->changed.notify_all();
  }
  dispatch_reads();
@@ -932,17 +1008,18 @@ void CompiledImageStream::upload(const std::size_t slot, const std::size_t bytes
  mmltk::common::logging::profile_add_value("compiled.stream.h2d.bytes", bytes);
  mmltk::common::logging::profile_add_value("compiled.stream.h2d.submissions", 1U);
  gpu::ensure_cuda_ok(cudaMemcpyAsync(device.data(), host.data(), bytes, cudaMemcpyHostToDevice, reinterpret_cast<cudaStream_t>(stream)), "compiled image upload");
+ impl_->slots[slot]->reader->observe_host_ingress(bytes);
  observe_read([&](auto& log) { log.debug("event=compiled.stream.upload stream={} slot={} bytes={}", reinterpret_cast<std::uintptr_t>(impl_.get()), slot, bytes); });
 }
 void CompiledImageStream::wait_transfer(const std::size_t slot) {
- if (!impl_->config.loading.h2d_dataloader) {
+ if (ranges(slot) || !impl_->h2d()) {
   (void)wait_read(slot);
   return;
  }
  on_context(impl_->context, [&] { gpu::ensure_cuda_ok(cudaEventSynchronize(impl_->slots.at(slot)->transfer), "compiled image transfer wait"); });
 }
 void CompiledImageStream::handoff(const std::size_t slot, void* stream) {
- if (!impl_->config.loading.h2d_dataloader) {
+ if (ranges(slot) || !impl_->h2d()) {
   (void)wait_read(slot);
   return;
  }
@@ -950,7 +1027,6 @@ void CompiledImageStream::handoff(const std::size_t slot, void* stream) {
 }
 void CompiledImageStream::release(const std::size_t slot, void* stream, CompletionObserver observer) {
  on_context(impl_->context, [&] {
-  impl_->devices.at(slot)->consumed(stream);
   impl_->enqueue(slot, true, reinterpret_cast<cudaStream_t>(stream), observer);
  });
 }

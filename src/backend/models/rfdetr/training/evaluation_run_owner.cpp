@@ -1,3 +1,4 @@
+#include "src/backend/data/loading/file_dma_reader.h"
 #include "src/backend/models/rfdetr/core/gpu_batch_preprocessor.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include "src/backend/models/rfdetr/core/execution_precision.h"
@@ -564,6 +565,17 @@ mmltk::common::concurrency::WorkerPool& TrainingValidationRuntime::lane_pool() {
 TrainingEvaluationRunOwner& TrainingValidationRuntime::evaluation_run() noexcept { return impl_->evaluation_run(); }
 void TrainingValidationRuntime::sample_pixels(const mmltk::backend::data::Batch& batch, std::int64_t row) {
  auto& p = *impl_;
+ if (batch.ranges) {
+  if (row<0 || static_cast<std::size_t>(row)>=batch.num_images) throw std::out_of_range("retained evaluation row");
+  auto& output=p.forward_[p.active_]->sample_pixels;
+  const auto device=p.runtime_.execution().device;
+  output=torch::empty({3,p.loader_->image_height(),p.loader_->image_width()},torch::TensorOptions().dtype(torch::kFloat32).device(mmltk::backend::ml::cuda::cuda_device(device)));
+  const auto stream=mmltk::backend::ml::cuda::current_torch_cuda_stream_object(mmltk::backend::ml::cuda::checked_device_index(device)).stream();
+  batch.ranges->images({batch.image_indices+row,1},stream,[&](std::size_t,const data::CompiledSlice& image){
+   data::CompiledSourceReader::copy_output(image,{output.data_ptr<float>(),p.loader_->image_stride()/sizeof(float)},stream);
+  },batch.stop);
+  return;
+ }
  p.forward_[p.active_]->sample_pixels = make_device_batch_tensor(batch, p.runtime_.execution().device, p.loader_->image_height(), p.loader_->image_width()).select(0, row).clone();
 }
 void TrainingValidationRuntime::sample_outputs(const PostprocessedBatch& output, std::int64_t row) {

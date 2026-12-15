@@ -275,14 +275,14 @@ void test_current_recipe_malformed_values_and_historical_encodings_reject_atomic
 void test_ui_settings_round_trip() {
  SettingsViewStates states;
  auto [ui, train, validate, predict, annotate, export_state, explore] = mutable_settings_views(states);
- CHECK(train.request.h2d_dataloader);
+ CHECK(train.request.source_transfer==mmltk::backend::data::SourceTransfer::Auto);
  CHECK(train.request.numa_node == -1);
- train.request.h2d_dataloader = true;
- validate.request.h2d_dataloader = true;
+ train.request.source_transfer = mmltk::backend::data::SourceTransfer::H2d;
+ validate.request.source_transfer = mmltk::backend::data::SourceTransfer::H2d;
  validate.request.numa_node = 3;
- predict.request.h2d_dataloader = true;
+ predict.request.source_transfer = mmltk::backend::data::SourceTransfer::H2d;
  predict.request.numa_node = 2;
- explore.h2d_dataloader = true;
+ explore.source_transfer = mmltk::backend::data::SourceTransfer::H2d;
  explore.numa_node = 1;
  ui.dark_mode = true;
  ui.ui_scale = 1.35f;
@@ -484,14 +484,14 @@ void test_ui_settings_round_trip() {
  apply_gui_settings(saved, loaded);
  REQUIRE((loaded.current_view == mmltk::controller::contracts::FeatureId::Annotate));
  REQUIRE((loaded_annotate.preset_name == "rf-detr-seg-medium"));
- CHECK(loaded_train.request.h2d_dataloader);
- CHECK(loaded_validate.request.h2d_dataloader);
+ CHECK(loaded_train.request.source_transfer==mmltk::backend::data::SourceTransfer::H2d);
+ CHECK(loaded_validate.request.source_transfer==mmltk::backend::data::SourceTransfer::H2d);
  CHECK(loaded_validate.request.numa_node == 3);
- CHECK(loaded_predict.request.h2d_dataloader);
+ CHECK(loaded_predict.request.source_transfer==mmltk::backend::data::SourceTransfer::H2d);
  CHECK(loaded_predict.request.numa_node == 2);
  CHECK(loaded_validate.request.compilation_mode == mmltk::backend::models::rfdetr::CompilationMode::kNone);
  CHECK(loaded_predict.request.compilation_mode == mmltk::backend::models::rfdetr::CompilationMode::kSelective);
- CHECK(loaded_explore.h2d_dataloader);
+ CHECK(loaded_explore.source_transfer==mmltk::backend::data::SourceTransfer::H2d);
  CHECK(loaded_explore.numa_node == 1);
  REQUIRE((loaded_train.request.train_compiled_path == "/tmp/train.bin"));
  REQUIRE((loaded_train.dataset_source_dir == "/tmp/dataset"));
@@ -1299,10 +1299,10 @@ void test_startup_transport_override_is_session_local_in_both_directions() {
   mmltk::testsupport::ScopedTempDir persistence_root{"mmltk-startup-transport-settings"};
   const SettingsLocation location{(persistence_root.path() / "gui.json").string()};
   auto persisted_state = default_gui_settings_state();
-  persisted_state.workflows.train.request.h2d_dataloader = !h2d;
-  persisted_state.workflows.validate.request.h2d_dataloader = !h2d;
-  persisted_state.workflows.predict.request.h2d_dataloader = !h2d;
-  persisted_state.workflows.explore.h2d_dataloader = !h2d;
+  persisted_state.workflows.train.request.source_transfer = mmltk::backend::data::legacy_transfer(!h2d);
+  persisted_state.workflows.validate.request.source_transfer = mmltk::backend::data::legacy_transfer(!h2d);
+  persisted_state.workflows.predict.request.source_transfer = mmltk::backend::data::legacy_transfer(!h2d);
+  persisted_state.workflows.explore.source_transfer = mmltk::backend::data::legacy_transfer(!h2d);
   std::ofstream file{std::string{location.value()}};
   file << snapshot_gui_settings(persisted_state).dump();
   file.close();
@@ -1310,15 +1310,15 @@ void test_startup_transport_override_is_session_local_in_both_directions() {
   REQUIRE(persisted.Load(location).applied());
   persisted_state = persisted.snapshot().settings_state;
   mmltk::controller::SettingsSystem overridden;
-  REQUIRE(overridden.Load(location, h2d).applied());
+  REQUIRE(overridden.Load(location, mmltk::backend::data::legacy_transfer(h2d)).applied());
   const auto selected = overridden.snapshot().settings_state;
-  CHECK(selected.workflows.train.request.h2d_dataloader == h2d);
-  CHECK(selected.workflows.validate.request.h2d_dataloader == h2d);
-  CHECK(selected.workflows.predict.request.h2d_dataloader == h2d);
-  CHECK(selected.workflows.explore.h2d_dataloader == h2d);
-  CHECK(overridden.explore_settings_candidate().loading.h2d_dataloader == h2d);
+  CHECK(selected.workflows.train.request.source_transfer == mmltk::backend::data::legacy_transfer(h2d));
+  CHECK(selected.workflows.validate.request.source_transfer == mmltk::backend::data::legacy_transfer(h2d));
+  CHECK(selected.workflows.predict.request.source_transfer == mmltk::backend::data::legacy_transfer(h2d));
+  CHECK(selected.workflows.explore.source_transfer == mmltk::backend::data::legacy_transfer(h2d));
+  CHECK(overridden.explore_settings_candidate().loading.source_transfer == mmltk::backend::data::legacy_transfer(h2d));
   const auto facts = overridden.materialization_facts();
-  CHECK(facts.settings.workflows.train.request.h2d_dataloader == h2d);
+  CHECK(facts.settings.workflows.train.request.source_transfer == mmltk::backend::data::legacy_transfer(h2d));
   SettingsUpdateRequest edit;
   edit.updates.push_back({.path = "ui.dark_mode", .value = mmltk::frameworks::serialization::wire::FlatValue{false}});
   REQUIRE(apply_gui_settings_values(persisted_state, std::span{edit.updates}));
@@ -1326,7 +1326,7 @@ void test_startup_transport_override_is_session_local_in_both_directions() {
   mmltk::controller::SettingsSystem reloaded;
   REQUIRE(reloaded.Load(location).applied());
   CHECK(reloaded.snapshot().settings_state == persisted_state);
-  CHECK(overridden.snapshot().settings_state.workflows.explore.h2d_dataloader == h2d);
+  CHECK(overridden.snapshot().settings_state.workflows.explore.source_transfer == mmltk::backend::data::legacy_transfer(h2d));
  }
 }
 void test_explore_preview_candidate_is_atomic_and_persists_native_modes() {
@@ -1423,6 +1423,38 @@ TEST_CASE("test_schema_v9_training_supervision_round_trip_defaults_and_atomic_re
 }
 TEST_CASE("test_startup_transport_override_is_session_local_in_both_directions", "[gui][settings]") { test_startup_transport_override_is_session_local_in_both_directions(); }
 TEST_CASE("test_explore_preview_candidate_is_atomic_and_persists_native_modes", "[gui][settings][explore]") { test_explore_preview_candidate_is_atomic_and_persists_native_modes(); }
+TEST_CASE("Historical loader choices migrate once without overriding current source intent", "[gui][settings][transport]") {
+ using namespace mmltk::backend::data;
+ for (const bool h2d:{true,false}) {
+  auto state=default_gui_settings_state();
+  auto saved=snapshot_gui_settings(state);
+  auto& workflows=saved.at("workflows");
+  auto old=[&](nlohmann::json& fields) {
+   fields.erase("source_transfer");
+   fields.erase("legacy_preference");
+   fields["h2d_dataloader"]=h2d;
+  };
+  for (const auto* name:{"train","validate","predict"}) old(workflows.at(name).at("execution"));
+  old(workflows.at("explore"));
+  apply_gui_settings(saved,state);
+  auto check=[&](const DataLoadingOptions& options) {
+   CHECK(options.source_transfer==SourceTransfer::Auto);
+   CHECK(options.legacy_preference==legacy_transfer(h2d));
+   CHECK(options.comparison()==legacy_transfer(h2d));
+  };
+  check(state.workflows.train.request);
+  check(state.workflows.validate.request);
+  check(state.workflows.predict.request);
+  check(state.workflows.explore);
+  const auto migrated=snapshot_gui_settings(state);
+  CHECK(migrated.dump().find("h2d_dataloader")==std::string::npos);
+  workflows.at("explore")["source_transfer"]=static_cast<int>(SourceTransfer::DmaRequired);
+  apply_gui_settings(saved,state);
+  CHECK(state.workflows.explore.source_transfer==SourceTransfer::DmaRequired);
+  workflows.at("explore")["legacy_preference"]=static_cast<int>(SourceTransfer::Auto);
+  CHECK_THROWS(apply_gui_settings(saved,state));
+ }
+}
 TEST_CASE("Explore labels and inherited loading preferences survive durable updates", "[gui][settings][explore]") {
  mmltk::testsupport::ScopedTempDir root{"explore-persisted-controls"};
  const auto path = root.path() / "gui.json";
@@ -1434,7 +1466,7 @@ TEST_CASE("Explore labels and inherited loading preferences survive durable upda
  for (const bool labels : {false, true}) {
   SettingsUpdateRequest edit;
   edit.updates = {
-   {.path = "workflows.explore.show_labels", .value = Value{labels}}, {.path = "workflows.explore.h2d_dataloader", .value = Value{false}},
+   {.path = "workflows.explore.show_labels", .value = Value{labels}}, {.path = "workflows.explore.source_transfer", .value = Value{static_cast<std::int64_t>(mmltk::backend::data::SourceTransfer::GdrCopy)}},
    {.path = "workflows.explore.numa_node", .value = Value{std::int64_t{2}}}
   };
   const auto changed = settings.Update(std::move(edit));
@@ -1443,10 +1475,10 @@ TEST_CASE("Explore labels and inherited loading preferences survive durable upda
   const auto document = nlohmann::json::parse(file);
   CHECK(document.at("schema_version") == 9);
   const auto& explore = document.at("workflows").at("explore");
-  CHECK(explore.size() == 24U);
+  CHECK(explore.size() == 25U);
   CHECK(explore.at("show_labels") == labels);
   CHECK(explore.at("show_keypoints") == true);
-  CHECK(explore.at("h2d_dataloader") == false);
+  CHECK(explore.at("source_transfer") == static_cast<int>(mmltk::backend::data::SourceTransfer::GdrCopy));
   CHECK(explore.at("numa_node") == 2);
   mmltk::controller::SettingsSystem reloaded;
   REQUIRE(reloaded.Load(location).applied());
@@ -1462,11 +1494,11 @@ TEST_CASE("Explore missing keys retain defaults and invalid labels reject the wh
  auto state = default_gui_settings_state();
  REQUIRE(load_settings(path, state));
  CHECK(state.workflows.explore.show_labels);
- CHECK(state.workflows.explore.h2d_dataloader);
+ CHECK(state.workflows.explore.source_transfer==mmltk::backend::data::SourceTransfer::Auto);
  CHECK(state.workflows.explore.numa_node == -1);
  CHECK(state.workflows.explore.grid_width == 7);
  state.workflows.explore.show_labels = false;
- state.workflows.explore.h2d_dataloader = false;
+ state.workflows.explore.source_transfer = mmltk::backend::data::SourceTransfer::GdrCopy;
  state.workflows.explore.numa_node = 3;
  const auto retained = state;
  REQUIRE(load_settings(path, state));

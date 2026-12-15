@@ -68,9 +68,9 @@ std::vector<ExploreImageSummary> build_explore_summaries(
    summary.original_width = entry.original_width;
    summary.original_height = entry.original_height;
    summary.instance_count = entry.num_instances;
-   const auto image_labels = store.image_labels(static_cast<std::uint32_t>(image_index));
+   const auto row = store.annotations(static_cast<std::uint32_t>(image_index));
    for (std::size_t instance_index = 0U; instance_index < entry.num_instances; ++instance_index) {
-    const mmltk::backend::data::PackedInstance& instance = image_labels[instance_index];
+    const mmltk::backend::data::PackedInstance& instance = row.labels[instance_index];
     summary.classes[instance.class_id >> 6U] |= std::uint64_t{1} << (instance.class_id & 63U);
     summary.has_masks |= instance.has_mask();
     summary.has_non_crowd |= !instance.is_crowd();

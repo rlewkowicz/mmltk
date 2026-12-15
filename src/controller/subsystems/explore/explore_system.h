@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stop_token>
@@ -238,16 +239,43 @@ struct ExploreGalleryPublication final {
  std::size_t active_pinned_bytes = 0U;
  std::size_t stale_discarded = 0U;
 };
+class ExploreDemand final {
+public:
+ explicit ExploreDemand(std::uint64_t initial) : generation(initial) {}
+ void publish(std::uint64_t next) {
+  std::stop_source previous{std::nostopstate};
+  {
+   std::lock_guard lock(mutex_);
+   if (generation.load(std::memory_order_relaxed)==next) return;
+   previous=std::exchange(active_,std::stop_source{});
+   generation.store(next,std::memory_order_release);
+  }
+  // Only source-capacity wakes and the disk event descriptor subscribe.
+  previous.request_stop();
+ }
+ [[nodiscard]] std::stop_token token(std::uint64_t expected) const {
+  std::lock_guard lock(mutex_);
+  if (generation.load(std::memory_order_acquire)==expected) return active_.get_token();
+  std::stop_source stale;
+  stale.request_stop();
+  return stale.get_token();
+ }
+ std::atomic<std::uint64_t> generation;
+private:
+ mutable std::mutex mutex_;
+ std::stop_source active_;
+};
 class ExploreDemandCheck final {
 public:
  ExploreDemandCheck() noexcept = default;
- explicit ExploreDemandCheck(std::shared_ptr<const std::atomic<std::uint64_t>> generation) noexcept : generation_(std::move(generation)) {}
- [[nodiscard]] bool operator()(std::uint64_t generation) const noexcept { return !generation_ || generation_->load(std::memory_order_acquire) == generation; }
- [[nodiscard]] const std::atomic<std::uint64_t>* generation() const noexcept { return generation_.get(); }
+ explicit ExploreDemandCheck(std::shared_ptr<const ExploreDemand> generation) noexcept : generation_(std::move(generation)) {}
+ [[nodiscard]] bool operator()(std::uint64_t generation) const noexcept { return !generation_ || generation_->generation.load(std::memory_order_acquire) == generation; }
+ [[nodiscard]] const std::atomic<std::uint64_t>* generation() const noexcept { return generation_?&generation_->generation:nullptr; }
 
+ [[nodiscard]] std::stop_token token(std::uint64_t expected) const { return generation_?generation_->token(expected):std::stop_token{}; }
 private:
- // Retain only the issuer's authoritative scalar, never the system owner.
- std::shared_ptr<const std::atomic<std::uint64_t>> generation_;
+ // Never retain the system owner.
+ std::shared_ptr<const ExploreDemand> generation_;
 };
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
 enum class ExploreOutputChange : std::uint8_t { Initialize, Semantic, Unchanged };

@@ -1,3 +1,4 @@
+#include "src/backend/data/loading/file_dma_reader.h"
 #include "src/controller/presentation/workspace_input.h"
 #include "src/controller/subsystems/explore/explore_system.h"
 #include "src/controller/presentation/visual_runtime_owner.h"
@@ -342,7 +343,7 @@ public:
  }
  [[nodiscard]] std::uint64_t LastInteractionGeneration() const {
   std::scoped_lock lock(mutex_);
-  return latest_generation_->load(std::memory_order_acquire);
+  return latest_generation_->generation.load(std::memory_order_acquire);
  }
  [[nodiscard]] ExploreSnapshot UpdateFilter(const ExploreFilterUpdate request) {
   if (request.filter == snapshot().filter) return UpdateOverlay(request.overlay);
@@ -515,7 +516,7 @@ public:
    closing_ = true;
    CancelExportLocked();
    active_gallery_generation_ = 0U;
-   latest_generation_->store(ReserveGeneration(), std::memory_order_release);
+   latest_generation_->publish(ReserveGeneration());
    pending_discrete_.reset();
    desired_.reset();
    state_.render_pending = false;
@@ -556,7 +557,7 @@ public:
    CancelExportLocked();
    exports.splice(exports.end(), export_workers_);
    generation = ReserveGeneration();
-   latest_generation_->store(generation, std::memory_order_release);
+   latest_generation_->publish(generation);
   }
   worker_.RequestStop();
   exports.clear();
@@ -566,7 +567,7 @@ public:
   {
    std::scoped_lock admission(desired_admission_mutex_);
    std::scoped_lock lock(mutex_);
-   latest_generation_->store(generation, std::memory_order_release);
+   latest_generation_->publish(generation);
    ReleaseProductsLocked();
    if (state_.render_pending) {
     state_.render_pending = false;
@@ -789,7 +790,7 @@ private:
  };
  // Called with mutex_ held; only render requests own demand tickets.
  [[nodiscard]] bool CurrentDesired(const DesiredRequest& request) const noexcept {
-  return desired_ && desired_->ticket == request.ticket && request.generation == latest_generation_->load(std::memory_order_acquire);
+  return desired_ && desired_->ticket == request.ticket && request.generation == latest_generation_->generation.load(std::memory_order_acquire);
  }
  template <class Install>
  [[nodiscard]] ExploreSnapshot QueueDesired(
@@ -856,7 +857,7 @@ private:
     bool stale;
     {
      std::scoped_lock decision_lock(mutex_);
-     stale = stop.stop_requested() || generation != latest_generation_->load(std::memory_order_acquire);
+     stale = stop.stop_requested() || generation != latest_generation_->generation.load(std::memory_order_acquire);
     }
     if (stale) return RestoreCommittedProduct(algorithm, {}, false, true);
     ExploreSnapshot settled;
@@ -937,7 +938,7 @@ private:
      if (desired_ || state_.busy)
       superseded = true;
      else
-      committed_generation = latest_generation_->load(std::memory_order_acquire);
+      committed_generation = latest_generation_->generation.load(std::memory_order_acquire);
     } else {
      if (desired_) requested.overlay.show_labels = desired_->snapshot.overlay.show_labels;
      if (settings && desired_ && desired_->settings && desired_->augmentation_config == plan.augmentation_config) {
@@ -1076,6 +1077,9 @@ private:
   const ExploreOrderCandidate* candidate = nullptr, const std::stop_token stop = {}, const bool new_artifact = false,
   mmltk::frameworks::gpu::SystemImageRuntime::CompletedOutput* pending_baseline = nullptr) {
   if (stop.stop_possible() && stop.stop_requested()) return std::nullopt;
+  const auto admitted = latest_generation_->token(generation);
+  if (admitted.stop_requested()) return std::nullopt;
+  try {
   // This worker is the sole issuer. Demand and presentation changes do
   // not invalidate native semantics, and failed candidates cannot recycle
   // an identity previously attached to retained cache pixels.
@@ -1171,7 +1175,7 @@ private:
    bool stale = false;
    {
     std::scoped_lock lock(mutex_);
-    stale = generation != latest_generation_->load(std::memory_order_acquire);
+    stale = generation != latest_generation_->generation.load(std::memory_order_acquire);
    }
    if (stale) { return std::nullopt; }
    if (change != ExploreOutputChange::Unchanged)
@@ -1211,7 +1215,12 @@ private:
     .detail = (plan.augmentation.enabled ? 1U : 0U) | (plan.augmentation_config.enabled ? 2U : 0U)
    };
   });
+  if (admitted.stop_requested()) return std::nullopt;
   return rendered;
+  } catch (const mmltk::backend::data::ReadCancelled&) {
+   if (!admitted.stop_requested() && !stop.stop_requested()) throw;
+   return std::nullopt;
+  }
  }
  void SubmitGalleryContinuation() noexcept { static_cast<void>(worker_.NotifyContinuation()); }
  void RegisterGalleryContinuation() {
@@ -1243,13 +1252,22 @@ private:
    {
     std::scoped_lock lock(mutex_);
     generation = active_gallery_generation_;
-    if (generation == 0U || generation != latest_generation_->load(std::memory_order_acquire) || state_.mode != ExploreMode::Gallery) {
+    if (generation == 0U || generation != latest_generation_->generation.load(std::memory_order_acquire) || state_.mode != ExploreMode::Gallery) {
      worker_.SetOutputRetry(false);
      return {};
     }
     extent = state_.frame.extent;
    }
-   const auto advanced = algorithm.AdvanceGallery();
+   const auto admitted = latest_generation_->token(generation);
+   ExploreGalleryPublication advanced;
+   try {
+    advanced = algorithm.AdvanceGallery();
+   } catch (const mmltk::backend::data::ReadCancelled&) {
+    if (!admitted.stop_requested() && !stop.stop_requested()) throw;
+    worker_.SetOutputRetry(false);
+    return {};
+   }
+   if (admitted.stop_requested()) return {};
    DiagnoseStorage(runtime, algorithm, generation);
    diagnostics_.Emit([&] {
     return VisualDiagnosticFact{
@@ -1276,7 +1294,7 @@ private:
     });
    {
     std::scoped_lock lock(mutex_);
-    if (generation != latest_generation_->load(std::memory_order_acquire) || generation != active_gallery_generation_ || advanced.generation != generation || state_.mode != ExploreMode::Gallery)
+    if (generation != latest_generation_->generation.load(std::memory_order_acquire) || generation != active_gallery_generation_ || advanced.generation != generation || state_.mode != ExploreMode::Gallery)
      return {};
    }
    if (stop.stop_requested()) return {};
@@ -1371,7 +1389,7 @@ private:
     bool stale = false;
     {
      std::scoped_lock lock(mutex_);
-     stale = stop.stop_requested() || generation != latest_generation_->load(std::memory_order_acquire) || generation != active_gallery_generation_ || state_.mode != ExploreMode::Gallery;
+     stale = admitted.stop_requested() || stop.stop_requested() || generation != latest_generation_->generation.load(std::memory_order_acquire) || generation != active_gallery_generation_ || state_.mode != ExploreMode::Gallery;
      if (!stale) {
       frame.clean_revision = frame.revision;
       product.frame = frame;
@@ -1403,6 +1421,11 @@ private:
      };
     });
     return notification;
+   } catch (const mmltk::backend::data::ReadCancelled&) {
+    if (!admitted.stop_requested() && !stop.stop_requested()) throw;
+    worker_.SetOutputRetry(false);
+    RollbackOutput(algorithm);
+    return {};
    } catch (...) {
     if (mmltk::frameworks::gpu::is_image_execution_failure(std::current_exception())) throw;
     return RestoreCommittedProduct(algorithm, visual_failure_detail(std::current_exception(), "Explore progressive publication failed"));
@@ -1519,7 +1542,7 @@ private:
  };
  [[nodiscard]] Execution BeginExecution(const std::uint64_t generation) {
   std::scoped_lock lock(mutex_);
-  latest_generation_->store(generation, std::memory_order_release);
+  latest_generation_->publish(generation);
   auto requested = Plan(generation);
   return {
    .requested = std::move(requested),
@@ -1593,12 +1616,12 @@ private:
   return mmltk::common::types::take_monotonic_identity(next_generation_);
  }
  [[nodiscard]] std::uint64_t NextGeneration() {
-  latest_generation_->store(ReserveGeneration(), std::memory_order_release);
-  return latest_generation_->load(std::memory_order_acquire);
+  latest_generation_->publish(ReserveGeneration());
+  return latest_generation_->generation.load(std::memory_order_acquire);
  }
  void ActivateGeneration(const std::uint64_t generation) {
   std::scoped_lock lock(mutex_);
-  latest_generation_->store(generation, std::memory_order_release);
+  latest_generation_->publish(generation);
   runtime_initialized_ = true;
  }
  void AdvanceRevision() { state_.revision = mmltk::common::types::advance_monotonic_identity(state_.revision); }
@@ -1665,7 +1688,7 @@ private:
   if (discard_order) algorithm.DiscardCandidate();
   std::scoped_lock lock(mutex_);
   configured_algorithm_ = nullptr;
-  if (!desired_) latest_generation_->store(active_gallery_generation_, std::memory_order_release);
+  if (!desired_) latest_generation_->publish(active_gallery_generation_);
   auto restored = state_;
   restored.render_pending = desired_ != nullptr;
   const bool was_busy = restored.busy;
@@ -1780,7 +1803,7 @@ private:
  ExploreOverlay semantic_overlay_{};
  std::uint64_t semantic_identity_ = 0U;
  std::uint64_t next_semantic_identity_ = 1U;
- const std::shared_ptr<std::atomic<std::uint64_t>> latest_generation_ = std::make_shared<std::atomic<std::uint64_t>>(0U);
+ const std::shared_ptr<ExploreDemand> latest_generation_ = std::make_shared<ExploreDemand>(0U);
  std::uint64_t active_gallery_generation_ = 0U;
  ExploreAlgorithm* configured_algorithm_ = nullptr;
  std::uint64_t next_shuffle_seed_ = 1U;

@@ -16,6 +16,7 @@ pub enum Message {
     Batch(i32),
     Maximum(i32),
     Source(CalibrationSource),
+    Transfer(generated::SourceTransfer),
     Path(String),
     Limit(i32),
     Browse(u64),
@@ -200,6 +201,20 @@ pub fn view<'a>(
             ));
         }
         body = body.push(text("Calibration source")).push(sources);
+        if matches!(calibration.source.value, CalibrationSource::CompiledDataset | CalibrationSource::TrainingSplit) {
+            let selection = calibration.sourcetransfer;
+            let mut transfers = controls::grid(116.0, 2);
+            for &transfer in generated::SOURCE_TRANSFER_VALUES {
+                transfers = transfers.push(choice(
+                    format!("{}.{transfer:?}", selection.constraint.stable_field_id),
+                    crate::view::workflow::loading::transfer_label(transfer),
+                    selection.value == transfer,
+                    editable,
+                    Message::Transfer(transfer),
+                ));
+            }
+            body = body.push(text("Calibration transfer")).push(transfers);
+        }
         if calibration.source.value != CalibrationSource::TrainingSplit {
             let id = calibration.path.constraint.stable_field_id;
             body = body
@@ -317,6 +332,10 @@ pub fn update(
                     (calibration.path.edit)(draft, String::new()),
                 ]
             })
+        }
+        Message::Transfer(value) => {
+            let edit = calibration()?.sourcetransfer.edit;
+            settings.edit(EditCadence::Immediate, |draft| edit(draft, value))
         }
         Message::Path(value) => {
             let edit = calibration()?.path.edit;

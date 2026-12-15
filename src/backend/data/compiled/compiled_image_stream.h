@@ -1,4 +1,5 @@
 #pragma once
+#include <stop_token>
 #include "src/backend/data/loading/data_loading_options.h"
 #include <cstddef>
 #include <cuda_runtime_api.h>
@@ -13,8 +14,11 @@
 #include "src/common/concurrency/worker_pool.h"
 namespace mmltk::frameworks::gpu {
 class TerminalCudaRetirementOwner;
+class DeviceContext;
+class DeviceDmaPool;
 }
 namespace mmltk::backend::data {
+class CompiledSourceReader;
 // A system-local physical image loader. Policy owners assign bounded slots and
 // retain them until their consumers finish. No image is copied between device
 // buffers just to adapt a consumer's batch layout.
@@ -22,7 +26,7 @@ class CompiledImageStream final {
 public:
  class Buffer final {
  public:
-  explicit Buffer(bool pinned, const mmltk::common::system::ExecutionPlacement* placement = nullptr, bool mapped = false);
+  explicit Buffer(bool pinned, const mmltk::common::system::ExecutionPlacement* placement = nullptr);
   ~Buffer();
   Buffer(const Buffer&) = delete;
   Buffer& operator=(const Buffer&) = delete;
@@ -33,10 +37,9 @@ public:
  private:
   friend class CompiledImageStream;
   void ensure_bytes(std::size_t bytes);
-  void begin_write();
+  bool begin_write(frameworks::gpu::DeviceDmaPool&,std::size_t);
+  void retire();
   void write(std::size_t offset, std::span<const std::byte>);
-  void publish(void* stream);
-  void consumed(void* stream);
   [[nodiscard]] int reset() noexcept;
   struct Impl;
   std::unique_ptr<Impl> impl_;
@@ -61,6 +64,11 @@ public:
   decltype(&cudaStreamSynchronize) settle = &cudaStreamSynchronize;
   decltype(&cudaEventRecord) record_consumer = &cudaEventRecord;
   StorageGrowthObserver storage_growth{};
+  // Multi-image consumers acquire their simultaneous group at launch.
+  // Holding one preloaded writer per lane can strand the last donor.
+  bool grouped_reads=false;
+  unsigned rank{};
+  std::stop_token stop{};
  };
  enum class ReadOperation : std::uint8_t { Advice, Prefault, Gather };
  struct ReadObserver {
@@ -83,7 +91,12 @@ public:
  CompiledImageStream(const CompiledImageStream&) = delete;
  CompiledImageStream& operator=(const CompiledImageStream&) = delete;
  // Capture the actual owner context on its GPU worker, never during Explore model construction.
- void bind_current_context();
+ void bind_current_context(const frameworks::gpu::DeviceContext* = nullptr);
+ // Select the operation's immutable generation before scheduling its work.
+ CompiledSourceReader& admit(const CompiledDataset&,std::stop_token={});
+ [[nodiscard]] CompiledSourceReader* ranges(std::size_t slot) const;
+ [[nodiscard]] CompiledSourceReader& reader() const;
+ void retire_unused(std::size_t slot);
  // Retains the actual aggregate containing image allocations and transfer streams.
  // Consumers still release each input lease on their final CUDA stream.
  [[nodiscard]] std::weak_ptr<const void> storage_custody() const noexcept;
@@ -105,7 +118,7 @@ public:
  // source order while preserving packed destination offsets. At most one read
  // transaction per slot is admitted; prepared tasks yield after bounded chunks.
  // Visible work can cancel queued prefetch jobs.
- void submit(std::size_t slot, const CompiledDataset& source, std::span<const CompiledImageRead> reads, ReadObserver observer, CompletionObserver transfer = {nullptr, nullptr});
+ void submit(std::size_t slot, const CompiledDataset& source, std::span<const CompiledImageRead> reads, ReadObserver observer, CompletionObserver transfer = {nullptr, nullptr},std::stop_token stop={});
  void cancel_reads() noexcept;
  void cancel_read(std::size_t slot) noexcept;
  void wait_reads();

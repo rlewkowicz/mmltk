@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -45,6 +46,8 @@ struct ImageAnnotations {
  std::span<const RLEPair> runs;
  std::span<const PackedJointSpan> joint_spans{};
  std::span<const PackedKeypoint> joints{};
+ // Explicit CPU control reads on non-mappable raw members own just this row.
+ std::shared_ptr<const void> custody{};
  void validate_joints(const catalog::ClassCatalog* schema = nullptr) const;
  [[nodiscard]] std::span<const PackedKeypoint> instance_joints(std::size_t instance) const;
  [[nodiscard]] std::span<const RLEPair> instance_rle(const PackedInstance& instance) const;

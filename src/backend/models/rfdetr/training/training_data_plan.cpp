@@ -8,13 +8,13 @@
 #include "src/common/concurrency/worker_pool.h"
 namespace mmltk::backend::models::rfdetr {
 namespace {
-const mmltk::backend::data::PackedInstance& donor_instance(const mmltk::backend::data::DatasetLoader& loader, const TrainingDonorDescriptor& descriptor) {
+mmltk::backend::data::ImageAnnotations donor_instance(const mmltk::backend::data::DatasetLoader& loader, const TrainingDonorDescriptor& descriptor) {
  if (!loader.eligible(descriptor.image_index)) throw std::invalid_argument("logical donor image is outside dataset");
  const auto entry = loader.annotations(descriptor.image_index);
  if (descriptor.annotation_index >= entry.labels.size()) throw std::invalid_argument("logical donor annotation is outside image");
  const auto& instance = entry.labels[descriptor.annotation_index];
  if (instance.is_crowd()) throw std::invalid_argument("crowd annotation cannot enter logical donor history");
- return instance;
+ return entry;
 }
 std::vector<TrainingImageClasses> image_classes(const mmltk::backend::data::DatasetLoader& loader, mmltk::common::concurrency::WorkerPool* workers) {
  std::vector<TrainingImageClasses> images(loader.compiled_source()->slot_count());
@@ -23,7 +23,8 @@ std::vector<TrainingImageClasses> image_classes(const mmltk::backend::data::Data
    auto& membership = images[image];
    membership.eligible = loader.eligible(static_cast<std::uint32_t>(image));
    if (!membership.eligible) continue;
-   const auto labels = loader.annotations(static_cast<std::uint32_t>(image)).labels;
+   const auto row=loader.annotations(static_cast<std::uint32_t>(image));
+   const auto labels = row.labels;
    membership.classes.reserve(labels.size());
    for (const auto& instance : labels)
     if (!instance.is_crowd()) membership.classes.push_back(instance.class_id);
@@ -190,8 +191,9 @@ TrainingDonorHistory::TrainingDonorHistory(std::size_t streams, std::size_t batc
 TrainingDonorSource resolve_training_donor(const mmltk::backend::data::DatasetLoader& loader, const TrainingDonorDescriptor& descriptor) {
  TrainingDonorSource result;
  if (!descriptor.valid) return result;
- const auto& instance = donor_instance(loader, descriptor);
- const auto annotations = loader.annotations(descriptor.image_index);
+ const auto annotations=donor_instance(loader,descriptor);
+ const auto& instance=annotations.labels[descriptor.annotation_index];
+ result.custody=annotations.custody;
  result.support = annotations.instance_rle(instance);
  result.joints = annotations.instance_joints(descriptor.annotation_index);
  const auto source_box = augmentation_instance_box(instance, loader.image_width(), loader.image_height());

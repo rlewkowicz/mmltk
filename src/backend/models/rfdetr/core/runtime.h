@@ -9,7 +9,7 @@
 #include "src/backend/models/rfdetr/core/detail/runtime_workspace_fwd.h"
 namespace mmltk::backend::models::rfdetr {
 struct RuntimeConfig {
- bool h2d_dataloader = true;
+ bool matcher_h2d = true;
  int workers = 0;
  int lanes = 1;
  int loader_prefetch_factor = 2;

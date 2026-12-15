@@ -33,7 +33,8 @@ struct TrainingEpochDraws final {
 };
 struct TrainingDonorSource final {
  GpuAugmentationDonor metadata;
- // Borrowed from the loader mapping; consume or copy before its owner retires.
+ // File spans borrow the selected dataset. A raw control row owns its bytes.
+ std::shared_ptr<const void> custody{};
  std::span<const mmltk::backend::data::RLEPair> support;
  std::span<const mmltk::backend::data::PackedKeypoint> joints;
 };

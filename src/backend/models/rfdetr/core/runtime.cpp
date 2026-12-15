@@ -46,7 +46,7 @@ struct RuntimeContext::TrainingWorkspaces {
  TrainingWorkspaces(const RuntimeConfig& config, const RuntimeSplit& split) : solver_memory(config.execution.placement.numa_node) {
   const auto matcher_count = static_cast<std::size_t>(split.lane_threads) + 1;  // Coordinator and physical training lanes.
   matchers.reserve(matcher_count);
-  for (std::size_t lane = 0; lane < matcher_count; ++lane) matchers.push_back(std::make_unique<MatcherWorkspace>(solver_memory.node(), config.h2d_dataloader));
+  for (std::size_t lane = 0; lane < matcher_count; ++lane) matchers.push_back(std::make_unique<MatcherWorkspace>(solver_memory.node(), config.matcher_h2d));
   solvers.reserve(static_cast<std::size_t>(split.cpu_threads));
   for (int worker = 0; worker < split.cpu_threads; ++worker) solvers.emplace_back(&solver_memory);
  }

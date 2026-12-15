@@ -56,6 +56,7 @@ import mmltk.common.logging.profile_utils;
 #include "src/common/system/execution_policy.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/memory/gdr_mapped_buffer.h"
+#include "src/backend/data/loading/file_dma_reader.h"
 namespace fs = std::filesystem;
 using namespace mmltk::backend::data;
 using namespace mmltk::common::concurrency;
@@ -73,7 +74,7 @@ void exercise_compiled_stream(const std::string& path, bool h2d) {
  training_config.compiled_path = path;
  training_config.batch_size = 3U;
  training_config.prefetch_factor = 2;
- training_config.loading.h2d_dataloader = h2d;
+ training_config.loading.source_transfer = mmltk::backend::data::legacy_transfer(h2d);
  DatasetLoader training(training_config);
  training.begin_epoch();
  // Model construction precedes the isolated runtime context. The stream
@@ -93,7 +94,7 @@ void exercise_compiled_stream(const std::string& path, bool h2d) {
    .workers = 1U,
    .device = 0,
    .prefault = true,
-   .loading = data_loading_options(h2d),
+   .loading = data_loading_options(mmltk::backend::data::legacy_transfer(h2d)),
    .execution = execution,
    .reader_pool = readers,
    .storage_growth = {&storage_growths, [](void* observer_context, CompiledImageStream::StorageKind, std::size_t, std::size_t, std::size_t) noexcept {
@@ -102,7 +103,7 @@ void exercise_compiled_stream(const std::string& path, bool h2d) {
  CHECK(&stream.workers() == readers.get());
  context.emplace(0, mmltk::frameworks::gpu::cuda_image_copy_backend());
  context->Bind();
- stream.bind_current_context();
+ stream.bind_current_context(&*context);
  constexpr std::size_t maximum_batch = 30;
  stream.prepare_images(0, maximum_batch * stride);
  stream.prepare_reads(0, maximum_batch, source.header().max_label_bytes);
@@ -175,7 +176,9 @@ void exercise_compiled_stream(const std::string& path, bool h2d) {
  stream.prepare_device(0U, stride);
  stream.prepare_reads(0U, 1U);
  REQUIRE(stream.host_storage(0U).data() == host);
- REQUIRE(stream.device_storage(0U).data() == device);
+ const auto identity=stream.reader().backing();
+ REQUIRE(identity==training.reader().backing());
+ REQUIRE(stream.device_storage(0U).data()==nullptr);
  for (std::size_t iteration = 0U; iteration < 8U; ++iteration) {
   stream.submit(0U, source, reads, {});
   REQUIRE(stream.wait_read(0U));
@@ -183,7 +186,8 @@ void exercise_compiled_stream(const std::string& path, bool h2d) {
   stream.release(0U, nullptr, {});
   stream.synchronize();
   CHECK(stream.host_storage(0U).data() == host);
-  CHECK(stream.device_storage(0U).data() == device);
+  CHECK(stream.reader().backing()==identity);
+  CHECK(stream.device_storage(0U).data()==nullptr);
   host = stream.host_images(0U).data();
   CHECK(host == prepared_host);
   CHECK(stream.label_storage(0).data() == labels);
@@ -282,7 +286,7 @@ void exercise_schedule_capacity(const std::string& path, const bool h2d) {
    config.drop_last = schedule.drop;
    config.limit_images = schedule.limit;
    config.shuffle = shuffle;
-   config.loading.h2d_dataloader = h2d;
+   config.loading.source_transfer = mmltk::backend::data::legacy_transfer(h2d);
    DatasetLoader loader(config);
    const auto count = schedule.limit ? std::min<std::size_t>(schedule.limit, source.header().num_images) : source.header().num_images;
    std::vector<std::size_t> starts;
@@ -328,7 +332,7 @@ void exercise_schedule_capacity(const std::string& path, const bool h2d) {
   }
  DatasetLoader::Config overflow;
  overflow.compiled_path = path;
- overflow.loading.h2d_dataloader = h2d;
+ overflow.loading.source_transfer = mmltk::backend::data::legacy_transfer(h2d);
  overflow.batch_size = std::numeric_limits<std::size_t>::max();
  overflow.drop_last = true;
  CHECK_THROWS_AS(DatasetLoader(overflow), std::overflow_error);
@@ -361,7 +365,7 @@ void exercise_sparse_capacity(const std::string& path, const bool h2d) {
  config.batch_size = 32;
  config.prefetch_factor = 1;
  config.shuffle = false;
- config.loading.h2d_dataloader = h2d;
+ config.loading.source_transfer = mmltk::backend::data::legacy_transfer(h2d);
  DatasetLoader loader(config);
  CHECK(loader.compiled_source()->class_catalog()->ordered_equal(*original.class_catalog()));
  REQUIRE(loader.num_images() == eligible.size());
@@ -370,7 +374,8 @@ void exercise_sparse_capacity(const std::string& path, const bool h2d) {
  REQUIRE(loader.next_batch(batch));
  REQUIRE(std::ranges::equal(std::span{batch.image_indices, batch.num_images}, eligible));
  loader.wait_batch(batch);
- const auto* device = batch.device_images;
+ const auto source_backing=loader.reader().backing();
+ REQUIRE(batch.has_images());
  const auto* host = loader.host_images(batch).data();
  const auto* views = batch.annotation_views;
  const auto* labels = batch.annotations(1).labels.data();
@@ -392,7 +397,8 @@ void exercise_sparse_capacity(const std::string& path, const bool h2d) {
    REQUIRE(batch.num_images == config.batch_size);
    CHECK(batch.image_indices == repeated->image_indices.data() + (epoch + batches) * config.batch_size);
    loader.wait_batch(batch);
-   CHECK(batch.device_images == device);
+   CHECK(loader.reader().backing()==source_backing);
+   CHECK(batch.has_images());
    CHECK(batch.annotation_views == views);
    CHECK(batch.annotations(1).labels.data() == labels);
    const auto pixels = loader.host_images(batch);
@@ -444,7 +450,7 @@ void exercise_demanded_host_shutdown(const std::string& path, const bool h2d) {
  config.prefetch_factor = 2;
  config.gather_workers = 1;
  config.shuffle = false;
- config.loading.h2d_dataloader = h2d;
+ config.loading.source_transfer = mmltk::backend::data::legacy_transfer(h2d);
  auto schedule = std::make_shared<DatasetIndexSchedule>();
  schedule->image_indices = {3, 1, 13, 1};
  for (const bool materialize_before_stop : {false, true}) {
@@ -500,7 +506,7 @@ void exercise_independent_completions(const std::string& path, const bool h2d) {
  std::array<std::promise<std::exception_ptr>, 5> transfers;
  const auto transfer_complete = +[](void* raw, std::size_t, std::exception_ptr error) noexcept { static_cast<std::promise<std::exception_ptr>*>(raw)->set_value(error); };
  std::atomic<bool> consumed{false};
- CompiledImageStream stream({.slots = 2U, .workers = 1U, .device = 0, .loading = data_loading_options(h2d)});
+ CompiledImageStream stream({.slots = 2U, .workers = 1U, .device = 0, .loading = data_loading_options(mmltk::backend::data::legacy_transfer(h2d))});
  stream.bind_current_context();
  for (std::size_t slot = 0U; slot < 2U; ++slot) {
   stream.prepare_images(slot, reads.size() * stride);
@@ -588,7 +594,7 @@ void exercise_independent_completions(const std::string& path, const bool h2d) {
  // The loader releases the source after its lane copy. While a later operation
  // on that lane is held, both slots must be available for distinct future batches.
  DatasetLoader loader(
-  {.compiled_path = locality_path.string(), .batch_size = 2, .shuffle = false, .prefetch_factor = 2, .limit_images = 7, .stage_annotations = false, .loading = data_loading_options(h2d)});
+  {.compiled_path = locality_path.string(), .batch_size = 2, .shuffle = false, .prefetch_factor = 2, .limit_images = 7, .stage_annotations = false, .loading = data_loading_options(mmltk::backend::data::legacy_transfer(h2d))});
  loader.begin_epoch();
  {
   Batch current;
@@ -719,7 +725,7 @@ void exercise_bounded_gathers(const std::string& path, bool h2d) {
   }
   if (hold) state.first.receipt().ArriveAndWait();
  }};
- CompiledImageStream stream({.slots = 2, .workers = 2, .device = 0, .loading = data_loading_options(h2d)});
+ CompiledImageStream stream({.slots = 2, .workers = 2, .device = 0, .loading = data_loading_options(mmltk::backend::data::legacy_transfer(h2d))});
  stream.bind_current_context();
  for (std::size_t slot = 0; slot < 2; ++slot) {
   stream.prepare_images(slot, count * stride);
@@ -850,7 +856,7 @@ void exercise_roundtrip_transport(const FixtureSpec& fixture, const bool h2d, cu
  const int NUM_IMAGES = fixture.num_images;
  const size_t IMAGE_STRIDE = static_cast<size_t>(3) * H * W * sizeof(float);
  const size_t STRIDE_FLOATS = IMAGE_STRIDE / sizeof(float);
- INFO("h2d_dataloader=" << h2d);
+ INFO("legacy_h2d=" << h2d);
  exercise_schedule_capacity(bin_path, h2d);
  exercise_sparse_capacity(bin_path, h2d);
  exercise_demanded_host_shutdown(bin_path, h2d);
@@ -861,7 +867,7 @@ void exercise_roundtrip_transport(const FixtureSpec& fixture, const bool h2d, cu
  exercise_bounded_gathers(bin_path, h2d);
  {
   DatasetLoader::Config direct_cfg;
-  direct_cfg.loading.h2d_dataloader = h2d;
+  direct_cfg.loading.source_transfer = mmltk::backend::data::legacy_transfer(h2d);
   direct_cfg.compiled_path = bin_path;
   direct_cfg.batch_size = 1;
   direct_cfg.shuffle = false;
@@ -870,7 +876,7 @@ void exercise_roundtrip_transport(const FixtureSpec& fixture, const bool h2d, cu
   REQUIRE(direct_loader.num_classes() == 6u);
  }
  DatasetLoader::Config direct_cfg;
- direct_cfg.loading.h2d_dataloader = h2d;
+ direct_cfg.loading.source_transfer = mmltk::backend::data::legacy_transfer(h2d);
  direct_cfg.compiled_path = bin_path;
  direct_cfg.batch_size = 8;
  direct_cfg.shuffle = false;
@@ -991,15 +997,14 @@ void exercise_roundtrip_transport(const FixtureSpec& fixture, const bool h2d, cu
  budgeted_cfg.gather_workers = 1;
  budgeted_cfg.cpu_affinity = std::to_string(cpu_set.front());
  DatasetLoader budgeted_loader(budgeted_cfg);
- std::vector<const float*> persistent_device_slots(static_cast<std::size_t>(budgeted_cfg.prefetch_factor));
- std::vector<std::uint64_t> previous_leases(persistent_device_slots.size());
+ const auto backing=budgeted_loader.reader().backing();
+ std::vector<std::uint64_t> previous_leases(static_cast<std::size_t>(budgeted_cfg.prefetch_factor));
  for (int epoch = 0; epoch < 3; ++epoch) {
   budgeted_loader.begin_epoch();
   total = 0;
   while (budgeted_loader.next_batch(batch)) {
-   auto& device = persistent_device_slots[batch.slot_index];
-   if (device == nullptr) device = batch.device_images;
-   CHECK(batch.device_images == device);
+   CHECK(budgeted_loader.reader().backing()==backing);
+   REQUIRE(batch.has_images());
    CHECK(batch.lease_id > previous_leases[batch.slot_index]);
    previous_leases[batch.slot_index] = batch.lease_id;
    total += batch.num_images;
@@ -1594,7 +1599,7 @@ TEST_CASE("background-only compiled batches prepare no label allocation", "[back
  REQUIRE(source.header().max_instances_per_image == 0);
  REQUIRE(cudaSetDevice(0) == cudaSuccess);
  REQUIRE(cudaFree(nullptr) == cudaSuccess);
- CompiledImageStream stream({.slots = 1, .workers = 1, .device = 0, .loading = data_loading_options(true)});
+ CompiledImageStream stream({.slots = 1, .workers = 1, .device = 0, .loading = data_loading_options(mmltk::backend::data::SourceTransfer::H2d)});
  stream.bind_current_context();
  const auto stride = source.header().image_stride;
  stream.prepare_images(0, 30 * stride);
@@ -1622,7 +1627,7 @@ TEST_CASE("compiled source teardown retains one durable authority across replace
  REQUIRE(cudaSetDevice(0) == cudaSuccess);
  REQUIRE(cudaFree(nullptr) == cudaSuccess);
  auto authority = std::make_shared<gpu::TerminalCudaRetirementOwner>(1U);
- CompiledImageStream::Config config{.slots = 1U, .workers = 1U, .device = 0, .loading = data_loading_options(true)};
+ CompiledImageStream::Config config{.slots = 1U, .workers = 1U, .device = 0, .loading = data_loading_options(mmltk::backend::data::SourceTransfer::H2d)};
  config.settle = +[](cudaStream_t stream) -> cudaError_t {
   const auto status = cudaStreamSynchronize(stream);
   return status == cudaSuccess ? cudaErrorUnknown : status;
@@ -1722,7 +1727,7 @@ TEST_CASE("a malformed first pixel locator settles every batch request", "[backe
  file.pwrite_all(&marker, sizeof(marker), entries[1].pixel_offset);
  const auto source = std::make_shared<const CompiledDataset>(CompiledDataset::open(path));
  REQUIRE(source->image_pixels(1)[0] == marker);
- DatasetLoader loader({.compiled_path = path.string(), .source = source, .batch_size = 1, .shuffle = false, .prefetch_factor = 1, .loading = data_loading_options(true)});
+ DatasetLoader loader({.compiled_path = path.string(), .source = source, .batch_size = 1, .shuffle = false, .prefetch_factor = 1, .loading = data_loading_options(mmltk::backend::data::SourceTransfer::H2d)});
  const char* error = "compiled payload offset or extent is invalid";
  const auto require_failed_batch = [&] {
   std::stop_source stop;
@@ -2216,7 +2221,7 @@ TEST_CASE("keypoint streaming borrows gathered joint payloads until batch releas
  FixtureSpec fixture{.root_dir = root.path().string(), .num_images = 3};
  create_keypoint_dataset(fixture);
  compile_existing_fixture(fixture);
- DatasetLoader loader({.compiled_path = compiled_bin_path(fixture), .batch_size = 3, .shuffle = false, .prefetch_factor = 1, .loading = data_loading_options(true)});
+ DatasetLoader loader({.compiled_path = compiled_bin_path(fixture), .batch_size = 3, .shuffle = false, .prefetch_factor = 1, .loading = data_loading_options(mmltk::backend::data::SourceTransfer::H2d)});
  const PackedKeypoint* retained = nullptr;
  for (int epoch = 0; epoch != 2; ++epoch) {
   loader.begin_epoch();

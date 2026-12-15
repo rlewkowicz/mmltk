@@ -159,6 +159,7 @@ struct OptionDescriptor {
  std::expected<void, ParseError> (*assign)(Request&, std::string_view, bool, const FieldConstraint);
  void (*emit)(std::vector<std::string>&, const Request&, std::string_view, std::string_view, OptionKind, bool);
  bool (*emission_enabled)(const Request&) noexcept = nullptr;
+ void (*flag_alias)(Request&,bool) = nullptr;
 };
 template <class Value>
 inline constexpr bool kRepeatableValue = !std::is_same_v<Value, std::string> && !std::is_same_v<Value, std::filesystem::path> && requires(Value& value, typename Value::value_type item) {
@@ -368,6 +369,17 @@ template <class Request, auto Access, bool (*EmissionEnabled)(const Request&) no
  const std::string_view negated_name = {}, const bool required = false, const std::string_view environment = {}) {
  return detail::option_from_reflected_policy<Request, Access, EmissionEnabled>(name, help, group, alias, negated_name, required, environment, accessor_policy<Access>());
 }
+// An optional Boolean spelling aliases a typed value without another
+// descriptor, presence bit or independent emission policy.
+template <class Request,auto Access,auto Enabled,decltype(Enabled) Disabled>
+[[nodiscard]] consteval OptionDescriptor<Request> option_with_flag_alias(std::string_view name,std::string_view help,
+                                                                        std::string_view group,std::string_view alias) {
+ static_assert(std::is_same_v<descriptor_scalar_t<accessor_value_t<Request,Access>>,decltype(Enabled)>);
+ if (alias.empty()) throw "empty flag alias";
+ auto descriptor=option<Request,Access>(name,help,group,alias);
+ descriptor.flag_alias=+[](Request& request,bool enabled) { access<Request,Access>(request)=enabled?Enabled:Disabled; };
+ return descriptor;
+}
 // A negative flag projects the same canonical boolean with reversed CLI polarity.
 template <class Request, auto Access>
 [[nodiscard]] consteval OptionDescriptor<Request> negative_flag(const std::string_view name, const std::string_view help, const std::string_view group = {}) {
@@ -478,6 +490,13 @@ template <class Request>
   if (descriptor == nullptr) { return std::unexpected(ParseError{ParseErrorCode::UnknownOption, spelling, "unknown option"}); }
   if (result.presence.test(descriptor_index) && !descriptor->repeatable) { return std::unexpected(ParseError{ParseErrorCode::DuplicateOption, spelling, "duplicate option"}); }
   std::string_view value = descriptor->kind == OptionKind::Positional ? token : inline_value;
+  if (descriptor->flag_alias && spelling==descriptor->alias) {
+   auto flag=parse_scalar<bool>(has_inline_value?value:"true");
+   if (!flag) return std::unexpected(std::move(flag.error()));
+   descriptor->flag_alias(result.request,*flag);
+   result.presence.set(descriptor_index);
+   continue;
+  }
   if (descriptor->kind == OptionKind::Flag) {
    if (has_inline_value) {
     auto parsed = parse_scalar<bool>(value);

@@ -540,7 +540,7 @@ TEST_CASE("Admitted training rejects queued execution changes but preserves inde
   CHECK(settings.snapshot().revision == initial.revision);
   CHECK(settings.snapshot().settings_state.workflows.train.request == initial.settings_state.workflows.train.request);
  }
- CHECK_THROWS_AS(settings.Load(services::SettingsLocation{(root.path() / "settings.json").string()}, true), contracts::BusyError);
+ CHECK_THROWS_AS(settings.Load(services::SettingsLocation{(root.path() / "settings.json").string()},mmltk::backend::data::SourceTransfer::H2d), contracts::BusyError);
  contracts::SettingsUpdateRequest independent;
  independent.updates.push_back({"ui.dark_mode", mmltk::frameworks::serialization::wire::FlatValue{true}});
  independent.updates.push_back({"workflows.train.output.automatic", mmltk::frameworks::serialization::wire::FlatValue{false}});

@@ -1,5 +1,7 @@
 #pragma once
 #include <atomic>
+#include "src/backend/models/rfdetr/augmentation/detail/compiled_annotation_cuda.h"
+#include "src/backend/data/loading/compiled_slice.h"
 #include <cstddef>
 #include <cstdint>
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_types.h"
@@ -18,6 +20,7 @@ struct ExploreRenderCardDescriptorAbi final {
  mmltk::backend::models::rfdetr::AugmentationSpatialErasure erasure{};
  // CLEANUP-IGNORE: The card pixel pointer and following dimensions are a fixed CUDA input layout, not trace storage.
  const float* pixels = nullptr;
+ data::CompiledSlice slice{};
  // CLEANUP-IGNORE: This fixed card-input kernel ABI preserves its independently versioned source geometry.
  std::uint32_t source_width = 0U;
  std::uint32_t source_height = 0U;
@@ -33,6 +36,9 @@ struct ExploreRenderCardDescriptorAbi final {
  std::uint32_t annotation_offset = 0U;
  std::uint32_t annotation_count = 0U;
  std::uint32_t compiled_index = 0U;
+ std::uint32_t donor_index{},donor_ordinal{};
+ bool transformed{},has_paste{},paste_masked{},flip{};
+ float forward[6]{1,0,0,0,1,0},paste_inverse[6]{1,0,0,0,1,0};
  std::uint8_t selected = 0U;
  std::uint8_t placeholder = 0U;
  std::uint8_t reserved[2U]{};
@@ -48,6 +54,8 @@ struct ExploreRenderAnnotationDescriptorAbi final {
  std::uint32_t card_index = 0U;
  std::uint16_t class_id = 0U;
  std::int32_t occluder_index = -1;
+ std::uint32_t source_ordinal{};
+ bool donor{};
 };
 struct ExploreRenderJointAbi final {
  float x = 0, y = 0;
@@ -56,6 +64,14 @@ struct ExploreRenderJointAbi final {
 struct ExploreRenderEdgeAbi final {
  std::uint16_t first = 0, second = 0;
 };
+struct CompiledAnnotationOutput final {
+ ExploreRenderAnnotationDescriptorAbi* annotation{};
+ data::RLEPair* runs{};
+ data::PackedKeypoint* joints{};
+ std::uint32_t card{},run_offset{},run_count{},joint_offset{};
+};
+[[nodiscard]] cudaError_t project_compiled_annotation_cuda(const models::rfdetr::TargetProjection&,CompiledAnnotationOutput,cudaStream_t);
+[[nodiscard]] cudaError_t project_compiled_edges_cuda(const data::CompiledSlice&,unsigned table,unsigned count,ExploreRenderEdgeAbi*,cudaStream_t);
 struct ExploreRenderClassDescriptorAbi final {
  std::uint32_t edge_offset = 0, edge_count = 0;
  std::uint8_t color[3U]{255U, 0U, 0U};
@@ -160,6 +176,7 @@ struct ExploreRenderAtlasViewAbi final {
 struct ExploreRenderDetailViewAbi final {
  mmltk::backend::models::rfdetr::AugmentationSpatialErasure erasure{};
  const float* pixels = nullptr;
+ data::CompiledSlice slice{};
  // CLEANUP-IGNORE: The CUDA render ABI and the borrowed neural-upscale request are distinct formats with independent storage and lifetime contracts.
  std::uint32_t source_width = 0U;
  std::uint32_t source_height = 0U;

@@ -3,6 +3,7 @@
 #pragma once
 #include <cuda_runtime_api.h>
 #include <memory>
+#include "src/frameworks/gpu/memory/dma_backing.h"
 #include "src/backend/imaging/resample/image_resize.h"
 namespace mmltk::frameworks::gpu {
 class DeviceContext;
@@ -23,13 +24,14 @@ public:
  GpuPerceptualDownscaler(const GpuPerceptualDownscaler&) = delete;
  GpuPerceptualDownscaler& operator=(const GpuPerceptualDownscaler&) = delete;
  // Same checked/color contract as RgbImageResizer::downscale; complete
- // device spans must fit one driver-reported mapped allocation in the
+ // device spans (each fragment for a split planar source) must fit one driver-reported mapped allocation in the
  // retained context. Non-null streams must belong to that exact context.
  // Up to 16 distinct outstanding custody pairs; repeated
  // same-stream views of one owning aggregate share its completion. Pressure
  // refuses before submission. finish provides explicit bounded backpressure.
  // Workspace admission is bounded to 256 MiB (512 MiB during replacement).
- void downscale(RgbConstImageView source, RgbMutableImageView destination, cudaStream_t stream, std::shared_ptr<const void> source_custody, std::shared_ptr<const void> destination_custody);
+ void downscale(RgbConstImageView source, RgbMutableImageView destination, cudaStream_t stream, std::shared_ptr<const void> source_custody, std::shared_ptr<const void> destination_custody,
+                const frameworks::gpu::SourceFragments* fragments=nullptr);
  // Settlement stays available after the shared authority closes admission.
  void finish();
 

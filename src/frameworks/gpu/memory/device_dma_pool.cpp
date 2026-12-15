@@ -51,6 +51,29 @@ struct Range final {
   if (state.fetch_sub(1, std::memory_order_release) == kClosed + 1) WakeEditor();
  }
 };
+// A bounded, non-mutating trial. The real ranges remain pinned until the
+// complete group has a placement, including a free record in each slot.
+struct SlotLayout {
+ struct Span { unsigned first,end; };
+ std::array<Span,kRanges> ranges;
+ unsigned used{};
+ bool place(const DmaRequest& request,unsigned& offset) noexcept {
+  if (used==kRanges) return false;
+  offset=0;
+  const auto alignment=request.placement_alignment();
+  for (;;) {
+   const auto previous=offset;
+   for (unsigned i=0;i<used;++i) {
+    const auto [first,end]=ranges[i];
+    if (offset<end && first<offset+request.padded_bytes) offset=(end+alignment-1)&~(alignment-1);
+   }
+   if (offset>kDmaSlotBytes-request.padded_bytes) return false;
+   if (offset==previous) break;
+  }
+  ranges[used++]={offset,offset+request.padded_bytes};
+  return true;
+ }
+};
 struct alignas(64) Slot final {
  std::array<Range, kRanges> ranges{};
 };
@@ -58,6 +81,8 @@ struct alignas(64) Slot final {
 // inaccessible grant, never a timeout-based transfer to another process.
 struct Control final {
  DmaBacking backing{};
+ std::array<std::array<std::uint8_t,32>,DeviceDmaPool::kControllers> controllers{};
+ DeviceDmaPool::DiskLoads outstanding{};
  std::atomic<std::uint64_t> generation{};
  std::atomic<std::uint64_t> latest{}, producer{};
  std::atomic<std::uint32_t> failure{};
@@ -86,14 +111,19 @@ struct Control final {
 struct AdmissionGuard final {
  Control& owner;
  bool held{};
- explicit AdmissionGuard(Control& control) noexcept : owner(control) {
+ explicit AdmissionGuard(Control& control,const SliceObservation& observer) noexcept : owner(control) {
   auto word=std::atomic_ref(owner.admission);
   std::uint32_t observed=0;
   if (word.compare_exchange_strong(observed,1)) { held=true; return; }
+  const auto before=observer.report?SliceObservation::Clock::now():SliceObservation::Clock::time_point{};
   for (;;) {
    if (observed==3) return;
    if (!word.compare_exchange_strong(observed,2)) continue;
-   if (!observed) { held=true; return; }
+   if (!observed) {
+    held=true;
+    if (observer.report) observer.emit(SliceObservation::Event::AdmissionWait,nullptr,SliceObservation::Clock::now()-before);
+    return;
+   }
    if (::syscall(SYS_futex,&owner.admission,FUTEX_WAIT,2,nullptr)<0 && errno!=EINTR && errno!=EAGAIN) {
     owner.CloseAdmission();
     owner.WakeProgress();
@@ -175,6 +205,7 @@ struct DeviceDmaPool::State final {
   std::shared_ptr<State> physical_parent;
   std::array<Pending, kDeferredCapacity> pending{};
  };
+ SliceObservation observer;
  DmaCapability facts;
  DeviceDmaBuffer buffer;
  std::shared_ptr<Retirement> retirement = std::make_shared<Retirement>();
@@ -187,7 +218,7 @@ struct DeviceDmaPool::State final {
  std::jthread watch;
 
  bool Current() noexcept {
-  if (!changes || changes->changed()) Fail(cudaErrorInvalidDevice);
+  if (buffer.backing().kind==SourceBacking::ExporterDmaBuf && (!changes || changes->changed())) Fail(cudaErrorInvalidDevice);
   return Available();
  }
  void Observe() {
@@ -239,7 +270,7 @@ struct DeviceDmaPool::State final {
    if (scope.status() != CUDA_SUCCESS) Fail(static_cast<cudaError_t>(scope.status()));
    throw;
   }
-  Observe();
+  if (buffer.backing().kind==SourceBacking::ExporterDmaBuf) Observe();
  }
 
  ~State() noexcept { Close(); }
@@ -349,6 +380,7 @@ struct DeviceDmaPool::State final {
    return;
   }
   if (kind == Lease::Kind::Read) {
+   observer.emit(SliceObservation::Event::Retired,&record.grant);
    record.ReleaseReader();
    control->WakeProgress();
    return;
@@ -363,6 +395,7 @@ struct DeviceDmaPool::State final {
    return;
   }
   if (!completion || !completion->valid_payload || completion->cancellation_requested || !Available()) {
+   if (completion) observer.emit(SliceObservation::Event::Retired,&record.grant);
    record.state.store(0, std::memory_order_release);
    control->WakeProgress();
    return;
@@ -380,6 +413,7 @@ struct DeviceDmaPool::State final {
   // the exact ticket and never compete for latest-frame selection.
   const auto current = kind == Lease::Kind::Edit ? record.publication.load(std::memory_order_relaxed) : token(ticket);
   const bool publish = kind == Lease::Kind::Write && record.grant.request.producer_epoch;
+  observer.emit(SliceObservation::Event::Published,&record.grant);
   if (retained) *retained = record.grant;
   record.publication.store(current, std::memory_order_relaxed);
   // Hold one reader through the latest CAS so eviction cannot race publication.
@@ -397,10 +431,10 @@ struct DeviceDmaPool::State final {
   return value;
  }
 
- std::optional<DmaGrant> ReserveSlot(std::uint32_t index, const DmaRequest& request, bool evict) {
+ std::optional<DmaGrant> ReserveSlot(std::uint32_t index, const DmaRequest& request, bool evict, unsigned offset=0) {
   auto& slot = control->slots[index];
-  std::uint32_t offset = 0;
   std::uint32_t vacant = kRanges;
+  const bool full=evict && std::ranges::none_of(slot.ranges,[](const Range& r){return !r.state.load(std::memory_order_acquire);});
   // At most 16 grants. Never merge adjacent windows, even for a large batch.
   for (;;) {
    bool overlap = false;
@@ -414,11 +448,12 @@ struct DeviceDmaPool::State final {
     const auto first = range.grant.offset;
     const auto end = first + range.grant.request.padded_bytes;
     const bool crosses = offset < end && first < offset + request.padded_bytes;
-    if (evict && value == kPublished && (crosses || (vacant == kRanges && i + 1 == kRanges)) &&
+    if (evict && value == kPublished && (crosses || (vacant == kRanges && full)) &&
         range.publication.load(std::memory_order_acquire) != control->latest.load(std::memory_order_acquire) &&
         range.state.compare_exchange_strong(value, kClosed, std::memory_order_acq_rel)) {
      // A completed edit may have replaced the generation before our CAS.
      if (range.publication.load(std::memory_order_acquire) != control->latest.load(std::memory_order_acquire)) {
+      if (range.grant.request.cache) observer.emit(SliceObservation::Event::Evicted,&range.grant);
       range.state.store(0, std::memory_order_release);
       vacant = i;
       continue;
@@ -448,10 +483,21 @@ DeviceDmaPool::DeviceDmaPool(int ordinal, DmaCapability facts, const DmaBacking*
     : state_(std::make_shared<State>()) {
  state_->retirement->physical_parent = std::move(parent);
  try {
-  state_->buffer.Open(ordinal, facts, backing, std::move(dma), context);
- } catch (const CudaError& error) {
-  if (error.shared_failure()) state_->Fail(error.status());
-  throw;
+  try {
+   state_->buffer.Open(ordinal, facts, backing, std::move(dma), context);
+  } catch (const CudaError& error) {
+   if (error.shared_failure()) state_->Fail(error.status());
+   throw;
+  }
+ } catch (const std::exception& error) {
+  // Only the founding owner may choose a compatibility allocation, before
+  // sharing a control page or accepting a grant. Uncertain retirement,
+  // a failed child import or later revocation is terminal.
+  if (backing || facts.state!=DmaState::CheckPending || !state_->Close()) throw;
+  facts.state=DmaState::Refused;
+  facts.reason=std::string("source exporter setup failed: ")+error.what();
+  state_=std::make_shared<State>();
+  state_->buffer.Open(ordinal,facts,nullptr,{},context);
  }
  facts.resident_bytes = state_->buffer.backing().resident_bytes;
  state_->facts = std::move(facts);
@@ -475,7 +521,7 @@ DmaCapability DeviceDmaPool::capability() const {
  return result;
 }
 DmaCapability DeviceDmaPool::Recheck() {
- if (available()) {
+ if (available() && backing().kind==SourceBacking::ExporterDmaBuf) {
   const auto live = inspect_dma_exporter(context().device());
   if (live.state != DmaState::CheckPending || live.identity != state_->facts.identity)
    Quarantine(cudaErrorInvalidDevice);
@@ -504,36 +550,108 @@ bool DeviceDmaPool::WaitProgress(std::uint32_t observed, std::stop_token stop) c
  return available() && !stop.stop_requested();
 }
 int DeviceDmaPool::registration_fd() const {
+ if (backing().kind!=SourceBacking::ExporterDmaBuf) throw std::runtime_error("CUDA source storage has no DMA-BUF exporter");
+ return ShareDescriptor();
+}
+int DeviceDmaPool::ShareDescriptor() const {
  if (!state_->Current()) throw std::runtime_error("DMA registration after revocation");
  return state_->buffer.descriptor();
 }
 const DeviceContext& DeviceDmaPool::context() const { return state_->buffer.context(); }
-std::unique_ptr<DeviceDmaPool> DeviceDmaPool::ImportContext(const DeviceContext& context) const {
+bool DeviceDmaPool::current_context() const noexcept {
+ CUcontext actual{};
+ return cuCtxGetCurrent(&actual)==CUDA_SUCCESS && actual && actual==state_->event_context;
+}
+unsigned DeviceDmaPool::RegisterDrive(std::array<std::uint8_t,32> identity) {
+ auto& shared=*state_->control;
+ AdmissionGuard guard(shared,state_->observer);
+ if (!guard.held || !available() || identity==decltype(identity){}) throw std::runtime_error("disk controller admission unavailable");
+ for (unsigned drive=0;drive<kControllers;++drive) {
+  auto& current=shared.controllers[drive];
+  if (current==decltype(identity){}) current=identity;
+  if (current==identity) return drive;
+ }
+ throw std::runtime_error("disk DMA application controller limit exceeded");
+}
+bool DeviceDmaPool::TryCharge(const DiskLoads& requested) {
+ auto& shared=*state_->control;
+ AdmissionGuard guard(shared,state_->observer);
+ if (!guard.held || !available()) throw std::runtime_error("disk DMA budget revoked");
+ for (unsigned i=0;i<kControllers;++i) {
+  constexpr unsigned depth=32, bytes=depth*(4U<<20);
+  const auto& next=requested[i];
+  if (next.depth>depth || next.bytes>bytes) throw std::invalid_argument("disk DMA wave exceeds controller budget");
+  const auto& used=shared.outstanding[i];
+  if (next.depth>depth-used.depth || next.bytes>bytes-used.bytes) return false;
+ }
+ for (unsigned i=0;i<kControllers;++i) {
+  shared.outstanding[i].depth+=requested[i].depth;
+  shared.outstanding[i].bytes+=requested[i].bytes;
+ }
+ return true;
+}
+void DeviceDmaPool::ReturnCharge(const DiskLoads& load) noexcept {
+ auto& shared=*state_->control;
+ {
+  AdmissionGuard guard(shared,state_->observer);
+  if (!guard.held) { Quarantine(); return; }
+  for (unsigned i=0;i<kControllers;++i) {
+   auto& used=shared.outstanding[i];
+   if (load[i].depth>used.depth || load[i].bytes>used.bytes) { Quarantine(); return; }
+   used.depth-=load[i].depth;
+   used.bytes-=load[i].bytes;
+  }
+ }
+ shared.WakeProgress();
+}
+void DeviceDmaPool::PrepareGdr() {
+ if (!state_->Current()) throw std::runtime_error("GDRCopy preparation after source revocation");
+ try {
+  if (state_->buffer.PrepareGdr()) state_->observer.emit(SliceObservation::Event::GdrPinned);
+ }
+ catch (...) {
+  if (!state_->buffer.available()) Quarantine(state_->buffer.Failure());
+  throw;
+ }
+}
+std::unique_ptr<DeviceDmaPool> DeviceDmaPool::ImportContext(const DeviceContext& context,SliceObservation observer) const {
  if (!available()) throw std::runtime_error("DMA context import after revocation");
- auto result = std::unique_ptr<DeviceDmaPool>(new DeviceDmaPool(context.device(), state_->facts, &backing(), duplicate(registration_fd()), duplicate(ControlDescriptor()), &context, state_));
+ auto result = std::unique_ptr<DeviceDmaPool>(new DeviceDmaPool(context.device(), state_->facts, &backing(), duplicate(ShareDescriptor()), duplicate(ControlDescriptor()), &context, state_));
+ result->state_->observer=std::move(observer);
+ result->state_->observer.emit(SliceObservation::Event::ContextImported);
+ result->disk_owner_=disk_owner_;
+ result->disk_devices_=disk_devices_;
  return result;
 }
 
 DeviceDmaPool::CaptureReservation::CaptureReservation(std::shared_ptr<State> state) noexcept : state_(std::move(state)) {}
 DeviceDmaPool::CaptureReservation::CaptureReservation(CaptureReservation&&) noexcept = default;
 DeviceDmaPool::CaptureReservation::~CaptureReservation() noexcept {
- if (state_) { state_->control->capture_windows.store(0, std::memory_order_release); state_->control->WakeProgress(); }
+ if (state_) {
+  AdmissionGuard gate(*state_->control,state_->observer);
+  state_->control->capture_windows.store(0,std::memory_order_release);
+  state_->control->WakeProgress();
+ }
 }
 DeviceDmaPool::CaptureReservation DeviceDmaPool::ReserveCapture(std::uint32_t windows) {
  if (!windows || windows > kDmaSlots) throw std::invalid_argument("invalid capture window count");
+ AdmissionGuard gate(*state_->control,state_->observer);
  std::uint32_t idle{};
- if (!available() || !state_->control->capture_windows.compare_exchange_strong(idle, windows, std::memory_order_acq_rel))
+ if (!gate.held || !available() || !state_->control->capture_windows.compare_exchange_strong(idle, windows, std::memory_order_acq_rel))
   throw std::runtime_error("DMA capture scheduling unavailable");
+ state_->control->WakeProgress();
  return CaptureReservation(state_);
 }
 DeviceDmaPool::Lease DeviceDmaPool::Reserve(const DmaRequest& request, bool preload) {
  if (!request.valid()) throw std::invalid_argument("invalid or oversized DMA source range");
- AdmissionGuard gate(*state_->control);
+ AdmissionGuard gate(*state_->control,state_->observer);
  if (!gate.held) { Quarantine(); return {}; }
  return ReserveLocked(request,preload);
 }
 DeviceDmaPool::Lease DeviceDmaPool::ReserveLocked(const DmaRequest& request,bool preload) {
  if (!available()) return {};
+ if (backing().kind==SourceBacking::CudaAllocation && request.producer!=DmaProducer::Cuda)
+  throw std::runtime_error("external producers require the verified DMA-BUF backing");
  const bool live = request.producer == DmaProducer::Capture || request.producer == DmaProducer::Desktop;
  // Prefer the final window for capture. Background prefetch never consumes it.
  const auto reserved = std::max(preload ? 1U : 0U, state_->control->capture_windows.load(std::memory_order_acquire));
@@ -543,8 +661,57 @@ DeviceDmaPool::Lease DeviceDmaPool::ReserveLocked(const DmaRequest& request,bool
    if (auto grant = state_->ReserveSlot(live ? kDmaSlots - 1 - i : i, request, evict)) return {state_, *grant, Lease::Kind::Write};
  return {};
 }
+void DeviceDmaPool::ObserveResidency() const noexcept {
+ if (!state_->observer.report) return;
+ AdmissionGuard gate(*state_->control,state_->observer);
+ if (!gate.held) return;
+ for (auto& slot:state_->control->slots) for (auto& range:slot.ranges) {
+  if (!acquire_reader(range)) continue;
+  if (range.grant.request.cache) state_->observer.emit(SliceObservation::Event::Resident,&range.grant);
+  range.ReleaseReader();
+ }
+}
+void DeviceDmaPool::ObserveConsumer(const DmaGrant& grant) const noexcept {
+ state_->observer.emit(SliceObservation::Event::Consumer,&grant);
+}
+bool DeviceDmaPool::SubmitReaders(std::span<Lease* const> leases,std::span<DmaAccess> output,std::stop_token stop) {
+ if (leases.empty() || leases.size()!=output.size() || leases.size()>kDeferredCapacity) throw std::invalid_argument("invalid DMA consumer group");
+ for (std::size_t i=0;i<leases.size();++i) {
+  auto* lease=leases[i];
+  if (!lease || lease->state_!=state_ || lease->submitted_ || lease->event_!=kDeferredCapacity ||
+      std::ranges::contains(leases.first(i),lease)) throw std::logic_error("invalid DMA reader");
+ }
+ // Reserve every callback bit in one transition, including against single
+ // issuers. A waiter owns no partial reservation and holds no lock.
+ for (;;) {
+  const auto observed=progress();
+  if (!available()) throw std::runtime_error("DMA callback reservation revoked");
+  if (stop.stop_requested()) return false;
+  auto slots=state_->available_events.load(std::memory_order_acquire);
+  if (static_cast<std::size_t>(std::popcount(slots))<leases.size()) {
+   state_->observer.emit(SliceObservation::Event::CallbackPressure,&leases.front()->grant_);
+   if (!WaitProgress(observed,stop) && !available()) throw std::runtime_error("DMA callback reservation revoked");
+   continue;
+  }
+  auto remaining=slots;
+  for (std::size_t i=0;i<leases.size();++i) remaining&=remaining-1;
+  if (!state_->available_events.compare_exchange_strong(slots,remaining,std::memory_order_acquire)) continue;
+  for (auto* lease:leases) {
+   lease->event_=static_cast<std::uint8_t>(std::countr_zero(slots));
+   slots&=slots-1;
+   state_->retirement->pending[lease->event_].registration.reset();
+  }
+  try {
+   for (std::size_t i=0;i<leases.size();++i) output[i]=leases[i]->TrySubmitDeferred().value();
+  } catch (...) {
+   for (auto* lease:leases) lease->NotSubmitted();
+   throw;
+  }
+  return true;
+ }
+}
 DeviceDmaPool::Lease DeviceDmaPool::Acquire(DmaTicket ticket) const noexcept {
- AdmissionGuard gate(*state_->control);
+ AdmissionGuard gate(*state_->control,state_->observer);
  if (!gate.held) { state_->Fail(cudaErrorUnknown); return {}; }
  if (!available() || ticket.epoch != backing().epoch || ticket.slot >= kDmaSlots || ticket.range >= kRanges || !ticket.generation) return {};
  auto& record = state_->At(ticket);
@@ -572,7 +739,7 @@ bool DeviceDmaPool::WithdrawProducer(std::uint64_t epoch) noexcept {
  return true;
 }
 DeviceDmaPool::Lease DeviceDmaPool::Latest() const noexcept {
- AdmissionGuard gate(*state_->control);
+ AdmissionGuard gate(*state_->control,state_->observer);
  if (!gate.held) { state_->Fail(cudaErrorUnknown); return {}; }
  while (available()) {
   const auto selected = state_->control->latest.load(std::memory_order_acquire);
@@ -592,13 +759,13 @@ DeviceDmaPool::Lease DeviceDmaPool::Latest() const noexcept {
  return {};
 }
 DeviceDmaPool::Lease DeviceDmaPool::Cached(const DmaRequest& request) const noexcept {
- AdmissionGuard gate(*state_->control);
+ AdmissionGuard gate(*state_->control,state_->observer);
  if (!gate.held) { state_->Fail(cudaErrorUnknown); return {}; }
  return CachedLocked(request);
 }
 DeviceDmaPool::Lease DeviceDmaPool::CachedLocked(const DmaRequest& request) const noexcept {
  if (!available() || !request.cache || !request.valid()) return {};
- for (auto& slot : state_->control->slots)
+ for (auto& slot : std::span(state_->control->slots).first(background_slots()))
   for (auto& record : slot.ranges) {
    if (!acquire_reader(record)) continue;
    if (record.grant.request == request && !record.grant.revision && available()) return {state_, record.grant, Lease::Kind::Read};
@@ -607,31 +774,134 @@ DeviceDmaPool::Lease DeviceDmaPool::CachedLocked(const DmaRequest& request) cons
  return {};
 }
 DeviceDmaPool::Admission DeviceDmaPool::AcquireGroup(std::span<const DmaRequest> requests,std::span<Lease> output) {
- if (requests.empty() || requests.size()>kDmaSlots || requests.size()!=output.size() ||
+ const unsigned count=static_cast<unsigned>(requests.size());
+ std::array<bool,kDmaSlots> writers{};
+ if (count>kDmaSlots) throw std::invalid_argument("oversized source group");
+ return AcquireGroup(requests,output,{&count,1},std::span(writers).first(count));
+}
+unsigned DeviceDmaPool::background_slots() const noexcept {
+ return kDmaSlots-state_->control->capture_windows.load(std::memory_order_acquire);
+}
+DeviceDmaPool::Admission DeviceDmaPool::AcquireGroup(std::span<const DmaRequest> requests,std::span<Lease> output,
+ std::span<const unsigned> lengths,std::span<bool> writers) {
+ unsigned total{};
+ for (auto length:lengths) {
+  if (!length || length>kDmaSlots-total) throw std::invalid_argument("invalid DMA extent");
+  total+=length;
+ }
+ if (total!=requests.size() || writers.size()!=requests.size() || requests.empty() || requests.size()>kDmaSlots || requests.size()!=output.size() ||
      std::ranges::any_of(output,[](const Lease& lease){return bool(lease);}) ||
      std::ranges::any_of(requests,[](const DmaRequest& request){return !request.valid();}))
   throw std::invalid_argument("invalid grouped source grants");
- AdmissionGuard gate(*state_->control);
+ AdmissionGuard gate(*state_->control,state_->observer);
  if (!gate.held) { Quarantine(); return Admission::Pressure; }
- for (const auto kind:{Admission::Cached,Admission::Write}) {
-  if (kind==Admission::Cached && !requests.front().cache) continue;
-  std::size_t count=0;
-  for (;count<requests.size();++count) {
-   output[count]=kind==Admission::Cached?CachedLocked(requests[count]):ReserveLocked(requests[count],false);
-   if (!output[count]) break;
+ const auto rollback=[&](std::size_t i) {
+  auto& lease=output[i];
+  if (!lease) return;
+  auto& range=state_->At(lease.grant_.ticket);
+  if (writers[i]) range.state.store(0,std::memory_order_release);
+  else range.ReleaseReader();
+  lease.state_.reset();
+  lease.grant_={};
+ };
+ unsigned first{};
+ for (auto length:lengths) {
+  unsigned hit{};
+  while (hit<length) {
+   const auto i=first+hit;
+   writers[i]=false;
+   output[i]=CachedLocked(requests[i]);
+   if (!output[i]) break;
+   ++hit;
   }
-  if (count==requests.size()) return kind;
-  // No competing admission could have observed these transient readers or
-  // writers. Roll back without producing a spurious capacity transition.
-  while (count) {
-   auto& lease=output[--count];
-   auto& range=state_->At(lease.grant_.ticket);
-   if (kind==Admission::Cached) range.ReleaseReader();
-   else range.state.store(0,std::memory_order_release);
-   lease.state_.reset();
-   lease.grant_={};
+  if (hit!=length) {
+   while (hit) rollback(first+--hit);
+   std::fill_n(writers.begin()+first,length,true);
+  }
+  first+=length;
+ }
+ if (backing().kind==SourceBacking::CudaAllocation &&
+     std::ranges::any_of(requests,[](const auto& r){return r.producer!=DmaProducer::Cuda;})) {
+  for (unsigned i=0;i<total;++i) rollback(i);
+  throw std::runtime_error("external producers require the verified DMA-BUF backing");
+ }
+ const auto slots=background_slots();
+ std::array<unsigned,kDmaSlots> slot{},offset{},extent{};
+ unsigned replaceable{};
+ first=0;
+ for (const auto length:lengths) {
+  const auto bit=1U<<first;
+  bool unheld=!writers[first];
+  for (unsigned i=first;i<first+length;++i) {
+   extent[i]=bit;
+   if (unheld && state_->At(output[i].grant_.ticket).state.load(std::memory_order_acquire)!=kPublished+1) unheld=false;
+  }
+  if (unheld) replaceable|=bit;
+  first+=length;
+ }
+ // Try to keep every cache entry first. Only a complete, solely trial-held
+ // extent may be relocated. Readers arriving via Acquire obey this same gate.
+ enum class Layout { Preserve, Compact, Empty };
+ const auto plan=[&](Layout mode,unsigned replace) {
+  std::array<SlotLayout,kDmaSlots> layout;
+  if (mode!=Layout::Empty) for (unsigned s=0;s<slots;++s) {
+   auto& placed=layout[s];
+   for (auto& record:state_->control->slots[s].ranges) {
+    const auto value=record.state.load(std::memory_order_acquire);
+    if (!value) continue;
+    if (mode==Layout::Compact) {
+     if (value==kPublished && record.publication.load(std::memory_order_acquire)!=state_->control->latest.load(std::memory_order_acquire)) continue;
+     if (value==kPublished+1 && replace) {
+      bool removable=false;
+      for (unsigned i=0;i<total;++i)
+       if ((extent[i]&replace) && &state_->At(output[i].grant_.ticket)==&record) { removable=true; break; }
+      if (removable) continue;
+     }
+    }
+    const auto begin=record.grant.offset;
+    placed.ranges[placed.used++]={begin,begin+record.grant.request.padded_bytes};
+   }
+  }
+  for (unsigned i=0;i<total;++i) {
+   if (mode!=Layout::Empty && !writers[i] && !(extent[i]&replace)) continue;
+   unsigned s=0;
+   while (s<slots && !layout[s].place(requests[i],offset[i])) ++s;
+   if (s==slots) return false;
+   slot[i]=s;
+  }
+  return true;
+ };
+ unsigned replace{};
+ bool complete=plan(Layout::Preserve,0) || plan(Layout::Compact,0);
+ for (int count=1;!complete && count<=std::popcount(replaceable);++count) {
+  for (auto mask=replaceable;mask;mask=(mask-1)&replaceable) {
+   if (std::popcount(mask)!=count || !plan(Layout::Compact,mask)) continue;
+   replace=mask;
+   complete=true;
+   break;
   }
  }
+ if (!complete) {
+  for (unsigned i=0;i<total;++i) rollback(i);
+  if (!plan(Layout::Empty,0)) return Admission::Impossible;
+  state_->observer.emit(SliceObservation::Event::GroupPressure);
+  return Admission::Pressure;
+ }
+ for (unsigned i=0;i<total;++i) if (extent[i]&replace) {
+  rollback(i);
+  writers[i]=true;
+ }
+ for (unsigned i=0;i<total;++i) if (writers[i]) {
+  const auto grant=state_->ReserveSlot(slot[i],requests[i],true,offset[i]);
+  if (!grant) { complete=false; break; }
+  output[i]=Lease(state_,*grant,Lease::Kind::Write);
+ }
+ if (complete) {
+  if (state_->observer.report) for (const auto& lease:output) state_->observer.emit(SliceObservation::Event::Acquired,&lease.grant());
+  return std::ranges::contains(writers,true)?Admission::Write:Admission::Cached;
+ }
+ for (unsigned i=0;i<total;++i) rollback(i);
+ state_->observer.emit(SliceObservation::Event::GroupPressure);
  return Admission::Pressure;
 }
 DeviceDmaPool::Lease DeviceDmaPool::BeginEdit(DmaTicket ticket) {
@@ -704,13 +974,17 @@ std::optional<DmaAccess> DeviceDmaPool::Lease::BeginSubmission(bool deferred) {
  // Reserve bounded terminal custody for every external registration before
  // exposing the address, including a synchronous caller that may abandon it.
  deferred_=deferred;
- if ((deferred || registration_) && mapped) event_ = state_->ReserveEvent();
+ if ((deferred || registration_) && mapped && event_==kDeferredCapacity) event_ = state_->ReserveEvent();
  // A returned bit can race revocation. Check the live receipt after the
  // reservation attempt, even when the local queue was full.
  if (!mapped || !state_->Current()) throw std::runtime_error("DMA grant exceeds its mapping or has been revoked");
- if ((deferred || registration_) && event_ == kDeferredCapacity) return {};
+ if ((deferred || registration_) && event_ == kDeferredCapacity) {
+  state_->observer.emit(SliceObservation::Event::CallbackPressure,&grant_);
+  return {};
+ }
  submitted_ = true;
- return DmaAccess{address, state_->buffer.descriptor(), grant_};
+ if (kind_==Kind::Read || deferred) state_->observer.emit(SliceObservation::Event::Submitted,&grant_);
+ return DmaAccess{address, state_->buffer.backing().kind==SourceBacking::ExporterDmaBuf ? state_->buffer.descriptor() : -1, grant_};
 }
 DmaAccess DeviceDmaPool::Lease::Submit() {
  auto access=BeginSubmission(false);
@@ -718,6 +992,14 @@ DmaAccess DeviceDmaPool::Lease::Submit() {
  return *access;
 }
 std::optional<DmaAccess> DeviceDmaPool::Lease::TrySubmitDeferred() { return BeginSubmission(true); }
+void DeviceDmaPool::Lease::WriteGdr(std::uint32_t offset,std::span<const std::byte> bytes) {
+ if (!submitted_ || !state_ || kind_!=Kind::Write || grant_.request.producer!=DmaProducer::Cuda ||
+     bytes.size()>kDmaSlotBytes || !grant_.contains(offset,static_cast<std::uint32_t>(bytes.size())) || !state_->Current())
+  throw std::runtime_error("GDRCopy write outside an exclusive source grant");
+ std::chrono::nanoseconds wait;
+ state_->buffer.WriteGdr(grant_.arena_offset()+offset,bytes,state_->observer.report?&wait:nullptr);
+ if (state_->observer.report) state_->observer.emit(SliceObservation::Event::GdrWait,&grant_,wait);
+}
 void DeviceDmaPool::Lease::NotSubmitted() noexcept {
  submitted_ = false;
  Reset();

@@ -51,7 +51,7 @@ ApplicationSystemStorage::ApplicationSystemStorage(
   if (explore_) explore_->ExecutionSettingsChanged();
   if (validation_) validation_->DisplaySettingsChanged();
  }, mmltk::frameworks::gpu::discover_cuda_devices());
- const auto initial_settings = settings_->Load(configuration.settings_location, configuration.h2d_dataloader);
+ const auto initial_settings = settings_->Load(configuration.settings_location, configuration.source_transfer);
  if (!initial_settings.applied()) throw std::runtime_error(initial_settings.detail.empty() ? "initial settings load was not applied" : initial_settings.detail);
  file_dialog_ =
   std::make_unique<FileDialogSystem>(*settings_, std::move(configuration.file_dialog_launch_directory), browser::ApplicationEventPublisher<&ApplicationSystems::file_dialog>(events_, continuity_));

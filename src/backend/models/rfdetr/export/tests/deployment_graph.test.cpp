@@ -1,3 +1,6 @@
+#include "src/backend/data/loading/file_dma_reader.h"
+#include "src/frameworks/gpu/image/image_buffer.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/backend/data/compiled/compiled_migration.h"
 #include "src/backend/data/compiled/compiled_dataset.h"
 #include "src/backend/data/compiled/compiled_object_manifest.h"
@@ -120,7 +123,7 @@ void admit_sources(const Json& manifest, const Json& pins) {
   if (pin.contains("source")) require_evidence(manifest.at("source_hashes").at(pin.at("source").get<std::string>()).at(pin.at("file").get<std::string>()) == pin.at("sha256"), name + " source bytes");
  }
 }
-std::map<std::string, std::string> deployed_versions(const fs::path& oracle) {
+std::map<std::string, std::string> deployed_versions(const fs::path& oracle,const Json& payload) {
  std::map<std::string, std::string> versions;
  for (const auto* file : {"rfdetr_oracle_requirements.txt", "rfdetr_deployment_requirements.txt"}) {
   std::ifstream in(oracle / file);
@@ -133,7 +136,15 @@ std::map<std::string, std::string> deployed_versions(const fs::path& oracle) {
    versions[line.substr(0, equals)] = line.substr(begin, line.find_first_of(" \t", begin) - begin);
   }
  }
+ const auto donor=payload.at("versions").at("tensorrt").get<std::string>();
+ require_evidence(!donor.empty() && (!versions.contains("tensorrt") || versions.at("tensorrt")==donor),"conflicting TensorRT donor pin");
+ versions.emplace("tensorrt",donor);
  return versions;
+}
+void admit_distribution(const Json& actual,const std::string& distribution,const std::map<std::string,std::string>& versions) {
+ const auto expected=versions.find(distribution);
+ require_evidence(expected!=versions.end() && !expected->second.empty() && actual.at("distribution")==distribution && actual.at("version")==expected->second,
+                  distribution+" distribution");
 }
 void admit_software(const Json& manifest, const fs::path& repository) {
  const auto oracle = repository / "tools/oracle";
@@ -153,7 +164,7 @@ void admit_software(const Json& manifest, const fs::path& repository) {
   "donor Torch/CUDA");
  require_evidence(environment.at("calibration_provider") == "CPUExecutionProvider" && environment.at("calibration_execution_order") == "PRIORITY_BASED", "calibration execution");
  const auto& imports = environment.at("imports");
- const auto versions = deployed_versions(oracle);
+ const auto versions = deployed_versions(oracle,payload);
  require_evidence(imports.size() == pins.at("deployment_imports").size(), "import inventory");
  for (const auto& [name, pin] : pins.at("deployment_imports").items()) {
   const auto& actual = imports.at(name);
@@ -164,7 +175,7 @@ void admit_software(const Json& manifest, const fs::path& repository) {
   } else {
    root = fs::path("/opt/rfdetr-oracle") / pin.at("overlay").get<std::string>();
    const auto distribution = pin.at("distribution").get<std::string>();
-   require_evidence(actual.at("distribution") == distribution && actual.at("version") == versions.at(distribution), name + " distribution");
+   admit_distribution(actual,distribution,versions);
    std::set<std::string> licenses;
    for (const auto& item : actual.at("licenses")) licenses.insert(item.at("sha256").get<std::string>());
    require_evidence(licenses == pin.at("license_sha256").get<std::set<std::string>>(), name + " distribution license");
@@ -1679,6 +1690,22 @@ TEST_CASE("RF-DETR export preserves registered module and arithmetic origins on 
    }
    REQUIRE(changed_guard);
   }
+}
+TEST_CASE("Deployment evidence admits both pinned TensorRT files from the selected donor", "[rfdetr][deployment][dma_inputs]") {
+ const auto* root=std::getenv("MMLTK_REPO_ROOT");
+ REQUIRE(root!=nullptr);
+ const auto oracle=fs::path(root)/"tools/oracle";
+ const auto payload=read_record(fs::path(root)/"docker/nvidia-payload.json");
+ const auto pins=read_record(oracle/"rfdetr_sources.json");
+ const auto versions=deployed_versions(oracle,payload);
+ for (const auto* name:{"tensorrt","tensorrt.tensorrt"}) {
+  const auto distribution=pins.at("deployment_imports").at(name).at("distribution").get<std::string>();
+  Json record{{"distribution",distribution},{"version",payload.at("versions").at("tensorrt")}};
+  REQUIRE_NOTHROW(admit_distribution(record,distribution,versions));
+  record["version"]="mismatch";
+  CHECK_THROWS_AS(admit_distribution(record,distribution,versions),std::invalid_argument);
+  CHECK_THROWS_AS(admit_distribution(record,"unknown",versions),std::invalid_argument);
+ }
 }
 TEST_CASE("Pinned deployment references bind training state, graph plans and raw task outputs to independent held-out images", "[rfdetr][onnx][quantization_oracle]") {
  const auto* supplied = std::getenv("MMLTK_RFDETR_QUANTIZATION_DIR");
@@ -3223,6 +3250,84 @@ pg::Model detection_mlp(int batch) {
  return model;
 }
 }  // namespace
+TEST_CASE("Compiled calibration proves the requested GPU before reusing logical identity","[rfdetr][deployment][dma_inputs]") {
+ namespace data=mmltk::backend::data;
+ namespace gpu=mmltk::frameworks::gpu;
+ bool raw{};
+ SECTION("authorized file") { raw=false; }
+ SECTION("enrolled raw") { raw=true; }
+ const mmltk::testsupport::ScopedTempDir temp("calibration-device");
+ data::testsupport::PhysicalTargets targets(raw,temp.path());
+ const auto compiled=compiled_calibration_fixture({.root_dir=(temp.path()/"original").string(),.width=8,.height=8,.num_images=4,.background_images=2,.pixel_evidence=true});
+ rf::AdmittedDeploymentInput input{rf::ModelTask::Detection,2,3,8,8,rf::DeploymentCalibration{rf::CalibrationSource::CompiledDataset,compiled.path(),3}};
+ const auto oracle=pg::CalibrationReader(input).deployment_fact();
+ input.calibration->path=targets.publish(compiled.path(),temp.path()/"physical");
+ auto& session=gpu::DeviceDmaSession::Application();
+ auto* requested=session.Find(1);
+ auto* ambient=session.Find(0);
+ REQUIRE(requested);
+ REQUIRE(ambient);
+ requested->context().Bind();
+ gpu::ImageStream stream(requested->context());
+ const auto native=reinterpret_cast<cudaStream_t>(stream.native_handle());
+ ambient->context().Bind();
+ for (auto choice:{data::SourceTransfer::Auto,data::SourceTransfer::DmaRequired}) {
+  input.calibration->source_transfer=choice;
+  pg::CalibrationReader reader(input,{},1,native);
+  REQUIRE(reader.compiled_reader(1,native).actual()==data::SourceTransfer::DmaRequired);
+  REQUIRE(reader.deployment_fact().calibration_sha256==oracle.calibration_sha256);
+  REQUIRE(reader.deployment_fact().calibration_rows==3);
+  if (choice==data::SourceTransfer::DmaRequired) {
+   auto model=tiny_graph();
+   auto& graph=*model.mutable_graph();
+   auto* dims=graph.mutable_input(0)->mutable_type()->mutable_tensor_type()->mutable_shape();
+   dims->mutable_dim(0)->set_dim_value(2);
+   dims->mutable_dim(2)->set_dim_value(8);
+   dims->mutable_dim(3)->set_dim_value(8);
+   graph.mutable_initializer(1)->set_int64_data(0,2);
+   graph.mutable_initializer(1)->set_int64_data(1,48);
+   for (auto& output:*graph.mutable_output()) {
+    auto* shape=output.mutable_type()->mutable_tensor_type()->mutable_shape();
+    shape->mutable_dim(0)->set_dim_value(2);
+    shape->mutable_dim(1)->set_dim_value(48);
+   }
+   auto build=mixed_build();
+   build.batch_size=2;
+   build.calibration=input.calibration;
+   const auto path=temp.path()/"physical.onnx";
+   write_graph(path,model);
+   auto admitted=pg::open_graph(path,build);
+   auto incompatible = input;
+   incompatible.calibration->source_transfer = data::SourceTransfer::H2d;
+   pg::CalibrationReader compatibility(incompatible, {}, 1, native);
+   REQUIRE_THROWS_AS(pg::prepare_mixed_graph(admitted, pg::plan_mixed_graph(admitted), compatibility, 1, native, {}, {}), std::invalid_argument);
+   requested->context().Bind();
+   const auto result=pg::prepare_mixed_graph(admitted,pg::plan_mixed_graph(admitted),reader,1,native,{},{});
+   ambient->context().Bind();
+   double peak{};
+   for (auto slot:reader.compiled_slots()) for (int c=0;c<3;++c) for (int pixel=0;pixel<64;++pixel)
+    peak=std::max(peak,std::abs((double(compiled.image_pixels(slot)[64*c+pixel])-rf::kModelRgbMean[c])/rf::kModelRgbStd[c]));
+   CHECK(std::abs(result.statistics.ranges.at("rows")-peak)<=2e-6);
+  }
+  REQUIRE_THROWS(reader.compiled_reader(0,native));
+  int current=-1;
+  REQUIRE(cudaGetDevice(&current)==cudaSuccess);
+  REQUIRE(current==0);
+  if (!raw && choice==data::SourceTransfer::DmaRequired) {
+   pg::CalibrationReader shared(input, {}, 1, native);
+   REQUIRE(shared.deployment_fact() == reader.deployment_fact());
+   std::stop_source stopped;
+   stopped.request_stop();
+   REQUIRE_THROWS_AS(shared.deployment_fact(stopped.get_token()), pg::CalibrationCancelled);
+   const auto member=reader.compiled_source()->object()->manifest().paths.front();
+   std::filesystem::rename(member,member.string()+".held");
+   REQUIRE_THROWS(shared.require_live_admission());
+   REQUIRE_THROWS_WITH(shared.require_live_admission(), Catch::Matchers::ContainsSubstring("disk DMA admission lost"));
+   REQUIRE_THROWS(shared.deployment_fact());
+   REQUIRE_THROWS(reader.deployment_fact());
+  }
+ }
+}
 TEST_CASE("Calibration selection replays normalized, directory and compiled samples with exact logical cardinality", "[rfdetr][onnx][deployment]") {
  const mmltk::testsupport::ScopedTempDir temp("deployment-calibration-reader");
  auto request = rf::DeploymentCalibration{rf::CalibrationSource::NormalizedArray, temp.path() / "pixels.npy", 1};
@@ -3346,6 +3451,9 @@ TEST_CASE("Calibration selection replays normalized, directory and compiled samp
   REQUIRE(std::ranges::equal(compiled_pixels, std::span(batch).last(compiled_pixels.size())));
   const auto fact = reader.deployment_fact();
   REQUIRE(fact.calibration_rows == 3);
+  auto strict=admission;
+  strict.calibration->source_transfer=mmltk::backend::data::SourceTransfer::DmaRequired;
+  REQUIRE_THROWS(pg::CalibrationReader(strict).deployment_fact());
   for (const auto* volume_name : {"a-shard","z-shard"}) {
    namespace data=mmltk::backend::data;
    const auto volume=temp.path()/volume_name, root=temp.path()/(std::string("m-dataset-")+volume_name);

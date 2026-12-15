@@ -1,4 +1,6 @@
 #pragma once
+#include <optional>
+#include "src/backend/data/loading/data_loading_options.h"
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -73,7 +75,7 @@ public:
  using event_type = std::variant<SettingsChanged>;
  using settings_surface = SettingsSurface<&contracts::SettingsUiState::settings_state, &contracts::default_gui_settings_state>;
  explicit SettingsSystem(SystemEventSink<event_type> events = {}, std::vector<mmltk::frameworks::gpu::CudaDeviceFact> devices = {});
- [[nodiscard]] services::SettingsMutationResult Load(services::SettingsLocation, std::optional<bool> h2d_dataloader_override = std::nullopt);
+ [[nodiscard]] services::SettingsMutationResult Load(services::SettingsLocation, std::optional<mmltk::backend::data::SourceTransfer> source_transfer_override = std::nullopt);
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] contracts::SettingsUiState Update(contracts::SettingsUpdateRequest);
  [[nodiscard]] contracts::SettingsUiState Update(contracts::SettingsUpdateRequest, std::optional<CalibrationSourcePrecondition>);
  [[= contracts::reflection::direct::IntentEndpoint{}]] [[nodiscard]] contracts::SettingsUiState Reset(contracts::SettingsResetRequest);
@@ -108,7 +110,7 @@ private:
  SystemEventSink<event_type> events_;
  contracts::SettingsUiState state_{};
  contracts::GuiSettingsState retry_snapshot_{};
- std::optional<bool> h2d_dataloader_override_{};
+ std::optional<mmltk::backend::data::SourceTransfer> source_transfer_override_{};
  services::SettingsLocation location_{std::string_view{}};
  std::uint64_t candidate_version_ = 0U;
  bool loaded_ = false;

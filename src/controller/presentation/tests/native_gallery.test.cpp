@@ -1,3 +1,7 @@
+#include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/data/loading/file_dma_reader.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/test_support/image_test_utils.hpp"
 #include "support/allocation_tracking.h"
 #include <catch2/catch_test_macros.hpp>
@@ -244,7 +248,7 @@ struct GalleryGpuPause final {
 class NativeGallery final {
 public:
  GalleryEvidence evidence;
- std::shared_ptr<std::atomic<std::uint64_t>> demand = std::make_shared<std::atomic<std::uint64_t>>(1U);
+ std::shared_ptr<ExploreDemand> demand = std::make_shared<ExploreDemand>(1U);
  std::shared_ptr<ExploreAcceptanceGate> gate;
  mmltk::common::io::ScopedFd commands;
  std::unique_ptr<mmltk::frameworks::gpu::SystemImageRuntime> runtime;
@@ -285,7 +289,7 @@ public:
     gate->SetSubmissionObserver(this, [](void* context, const std::uintptr_t stream, const ExploreAcceptanceGate::SubmissionStage stage) {
      auto& gallery = *static_cast<NativeGallery*>(context);
      if (gallery.supersede_at == stage) {
-      gallery.demand->store(0U);
+      gallery.demand->publish(0U);
       gallery.superseded.store(true);
      }
      if (stage == ExploreAcceptanceGate::SubmissionStage::Background && gallery.pause) gallery.pause->Submit(stream);
@@ -305,7 +309,7 @@ public:
  }
  void Command(const std::uint8_t command) { REQUIRE(::send(commands.get(), &command, sizeof(command), MSG_NOSIGNAL) == sizeof(command)); }
  ~NativeGallery() {
-  demand->store(0U);
+  demand->publish(0U);
   if (algorithm) algorithm->StopIngress();
   if (runtime) static_cast<void>(runtime->Retire());
  }
@@ -379,7 +383,7 @@ public:
     static_cast<void>(algorithm->PublishGalleryTiles(clean, semantic, stream));
    });
    if (evidence.enabled.load()) transaction_storage = algorithm->StorageFootprint();
-   if (commit && demand->load() == plan.generation) {
+   if (commit && demand->generation.load() == plan.generation) {
     gallery_product = runtime->CommitOutput(std::move(output));
     algorithm->CommitOutputPublication();
     ++publications;
@@ -392,13 +396,13 @@ public:
  }
  ExploreGalleryPublication BeginNextGeneration(const ExploreOrderCandidate* order = nullptr) {
   ++plan.generation;
-  demand->store(plan.generation);
+  demand->publish(plan.generation);
   return Begin(order);
  }
  void SetMode(ExploreMode mode, std::optional<std::uint32_t> selected = {}) {
   plan.mode = mode;
   plan.selected_image = selected;
-  demand->store(++plan.generation);
+  demand->publish(++plan.generation);
  }
  void CheckReusedOrder(ExploreOrderCandidate order) {
   CHECK(BeginNextGeneration(&order).remaining_tiles == 0U);
@@ -411,7 +415,7 @@ public:
  }
  void CheckNewSourceReads() {
   ++plan.generation;
-  demand->store(plan.generation);
+  demand->publish(plan.generation);
   const auto before = evidence.Count(VisualDiagnosticOperation::GalleryReadStarted);
   Begin();
   Drain();
@@ -707,13 +711,13 @@ TEST_CASE("Native gallery return selects its actual completed product and resume
  const auto ready_pixels = gallery.Pixels(0U);
  gallery.plan.viewport.row_count = 6U;
  gallery.plan.viewport.extent.height = 48U;
- gallery.demand->store(++gallery.plan.generation);
+ gallery.demand->publish(++gallery.plan.generation);
  gallery.Begin();
  const auto six = gallery.Pixels(0U);
  CHECK(std::equal(ready_pixels.begin(), ready_pixels.end(), six.begin()));
  gallery.plan.viewport.row_count = 5U;
  gallery.plan.viewport.extent.height = 40U;
- gallery.demand->store(++gallery.plan.generation);
+ gallery.demand->publish(++gallery.plan.generation);
  gallery.Begin();
  CHECK(gallery.Pixels(0U) == ready_pixels);
  gallery.SetMode(ExploreMode::Detail, 12U);
@@ -724,6 +728,54 @@ TEST_CASE("Native gallery return selects its actual completed product and resume
  CHECK(changed.remaining_tiles == 20U);
  CHECK(gallery.runtime->Completed().revision() != revision);
  gallery.Drain();
+}
+TEST_CASE("Native gallery restores demand after superseding a blocked final image prefix","[explore][native][demand]") {
+ namespace data = mmltk::backend::data;
+ namespace gpu = mmltk::frameworks::gpu;
+ int devices = 0;
+ if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) SKIP("CUDA device unavailable");
+ NativeGalleryArtifact artifact("gallery-final-demand");
+ NativeGallery gallery(4U);
+ gallery.Open(artifact.path);
+ gallery.Drain();
+ const auto before = gallery.Pixels(0U);
+ const auto admitted = gallery.demand->token(gallery.plan.generation);
+ {
+  auto* pool = gpu::DeviceDmaSession::Application().Find(0);
+  REQUIRE(pool);
+  const auto source = data::CompiledDataset::open(artifact.path);
+  std::promise<void> blocked;
+  auto waiting = blocked.get_future();
+  data::DiskQueue queue{};
+  queue.observation.context = &blocked;
+  queue.observation.issued = [](void* context, const data::TensorRead& read, std::chrono::nanoseconds) noexcept {
+   if (!read.draws) {
+    try { static_cast<std::promise<void>*>(context)->set_value(); } catch (const std::future_error&) {}
+   }
+  };
+  data::CompiledSourceReader reader(source, *pool, data::data_loading_options(data::SourceTransfer::H2d), queue);
+  std::array<gpu::DeviceDmaPool::Lease, gpu::kDmaSlots> held;
+  for (auto& lease : held) {
+   lease = pool->Reserve(data::CompiledSourceReader::legacy_request(gpu::kDmaSlotBytes));
+   REQUIRE(lease);
+  }
+  auto result = std::async(std::launch::async, [&] {
+   pool->context().Bind();
+   const std::array draws{data::TensorDraw{0, data::tensor::Payload::Image}};
+   return reader.prefix(draws, nullptr, [](std::span<const data::CompiledSlice>) {}, admitted);
+  });
+  const auto pressure = waiting.wait_for(std::chrono::seconds(5));
+  gallery.demand->publish(gallery.plan.generation + 1);
+  REQUIRE(pressure == std::future_status::ready);
+  REQUIRE_THROWS_AS(result.get(), data::ReadCancelled);
+ }
+ CHECK(gallery.Pixels(0U) == before);
+ gallery.demand->publish(gallery.plan.generation);
+ CHECK(admitted.stop_requested());
+ CHECK_FALSE(gallery.demand->token(gallery.plan.generation).stop_requested());
+ gallery.plan.viewport.first_row = 1U;
+ gallery.RenderNextGeneration();
+ CHECK(gallery.Pixels(0U) != before);
 }
 TEST_CASE("Native gallery rollback and detail retain an unfinished independent image read", "[explore][native][atlas][transaction][detail]") {
  int devices = 0;
@@ -777,26 +829,26 @@ TEST_CASE("Native gallery rollback and detail retain an unfinished independent i
   } else {
    gallery.plan.overlay.show_boxes = !gallery.plan.overlay.show_boxes;
   }
-  gallery.demand->store(++gallery.plan.generation);
+  gallery.demand->publish(++gallery.plan.generation);
   gallery.Begin(nullptr, false);
   const auto next_generation = gallery.plan.generation + 1U;
   gallery.plan = prior_plan;
   gallery.plan.generation = next_generation;
-  gallery.demand->store(next_generation);
+  gallery.demand->publish(next_generation);
   gallery.Begin();
   CHECK(gallery.Pixels(0U) == before);
   const auto retained_revision = gallery.runtime->Completed().revision();
   const auto retained_allocation = gallery.runtime->Borrow().plane(0U).plane().allocation;
   gallery.plan.mode = ExploreMode::Detail;
   gallery.plan.selected_image = 0U;
-  gallery.demand->store(++gallery.plan.generation);
+  gallery.demand->publish(++gallery.plan.generation);
   gallery.Begin();
   REQUIRE(gallery.algorithm->Document());
   auto detail_read = gallery.runtime->Borrow();
   const auto detail_revision = detail_read.plane(0U).revision();
   gallery.plan.mode = ExploreMode::Gallery;
   gallery.plan.selected_image.reset();
-  gallery.demand->store(++gallery.plan.generation);
+  gallery.demand->publish(++gallery.plan.generation);
   gallery.Begin();
   CHECK(gallery.runtime->Completed().revision() == retained_revision);
   CHECK(gallery.runtime->Borrow().plane(0U).plane().allocation == retained_allocation);
@@ -914,7 +966,7 @@ TEST_CASE("Native gallery retains slot products across hot reuse semantic change
  gallery.RenderNextGeneration();
  gallery.plan.viewport.first_row = 18U;
  ++gallery.plan.generation;
- gallery.demand->store(gallery.plan.generation);
+ gallery.demand->publish(gallery.plan.generation);
  gallery.Begin(nullptr, false);
  CHECK(gallery.Pixels(0U) == original);
  gallery.plan.viewport.first_row = 0U;
@@ -928,7 +980,7 @@ TEST_CASE("Native gallery retains slot products across hot reuse semantic change
  write_gallery_artifact(replacement, 0.75F, 17U);
  std::filesystem::rename(replacement, path);
  ++gallery.plan.generation;
- gallery.demand->store(gallery.plan.generation);
+ gallery.demand->publish(gallery.plan.generation);
  gallery.Open(path);
  gallery.Drain();
  CHECK(gallery.plan.dataset_identity == stable_seed_identity);
@@ -946,7 +998,7 @@ TEST_CASE("Native gallery retains slot products across hot reuse semantic change
  gallery.plan.augmentation_config.enabled = true;
  ++gallery.plan.augmentation.seed;
  ++gallery.plan.generation;
- gallery.demand->store(gallery.plan.generation);
+ gallery.demand->publish(gallery.plan.generation);
  const auto before_augmentation = gallery.evidence.Count(VisualDiagnosticOperation::GalleryReadStarted);
  const auto refreshing = gallery.Begin();
  CHECK(refreshing.remaining_tiles == columns * 2U);
@@ -976,7 +1028,7 @@ TEST_CASE("Native gallery retains slot products across hot reuse semantic change
    ++gallery.plan.augmentation.seed;
   else
    gallery.plan.augmentation.enabled = false;
-  gallery.demand->store(++gallery.plan.generation);
+  gallery.demand->publish(++gallery.plan.generation);
   gallery.Begin(nullptr, false);
   gallery.CheckRetained(retained_clean, retained_semantic, retained_labels);
   CHECK(gallery.Begin().remaining_tiles == columns * 2U);
@@ -984,7 +1036,7 @@ TEST_CASE("Native gallery retains slot products across hot reuse semantic change
   // Semantics can update the retained image while its next preview is
   // still pending, without declaring the old clean tiles refreshed.
   gallery.plan.overlay.show_boxes = !gallery.plan.overlay.show_boxes;
-  gallery.demand->store(++gallery.plan.generation);
+  gallery.demand->publish(++gallery.plan.generation);
   CHECK(gallery.Begin().remaining_tiles == columns * 2U);
   CHECK(std::ranges::equal(gallery.Pixels(0U), retained_clean));
   check_labels(gallery.algorithm->Labels(), retained_labels);
@@ -1009,7 +1061,7 @@ TEST_CASE("Native gallery retains slot products across hot reuse semantic change
  gallery.CheckReusedOrder(std::move(filtered));
  gallery.Drain();
  gallery.evidence.enabled.store(false);
- gallery.demand->store(0U);
+ gallery.demand->publish(0U);
  gallery.CheckStoppedReads();
 }
 TEST_CASE("Native five six five row demand immediately retains pixel identity through reorder", "[explore][native][cache]") {
@@ -1325,7 +1377,7 @@ TEST_CASE("Native exact reuse performs no host allocation or logical copy after 
  gallery.plan.overlay.class_selection.classes.resize(kExploreClassCapacity);
  std::iota(gallery.plan.overlay.class_selection.classes.begin(), gallery.plan.overlay.class_selection.classes.end(), 0U);
  ++gallery.plan.generation;
- gallery.demand->store(gallery.plan.generation);
+ gallery.demand->publish(gallery.plan.generation);
  const auto before_semantic = gallery.logical_copies.load();
  gallery.Begin();
  CHECK(gallery.logical_copies.load() - before_semantic == columns);
@@ -1339,7 +1391,7 @@ TEST_CASE("Native exact reuse performs no host allocation or logical copy after 
  const auto revision = gallery.runtime->Completed().revision();
  for (unsigned repeat = 0U; repeat != 4U; ++repeat) {
   ++gallery.plan.generation;
-  gallery.demand->store(gallery.plan.generation);
+  gallery.demand->publish(gallery.plan.generation);
   std::size_t allocations;
   ExploreGalleryPublication reused;
   {
@@ -1390,7 +1442,7 @@ TEST_CASE("Native exact reuse performs no host allocation or logical copy after 
  gallery.plan.viewport.row_count = 3U;
  gallery.plan.detail.show_original_dimensions = true;
  ++gallery.plan.generation;
- gallery.demand->store(gallery.plan.generation);
+ gallery.demand->publish(gallery.plan.generation);
  gallery.evidence.enabled.store(false);
  std::size_t detail_allocations;
  {
@@ -1430,7 +1482,7 @@ TEST_CASE("Gallery suspension failure closes admission and retains its real runt
   CHECK_FALSE(Access::Fact(gallery).terminal);
   auto store = std::make_shared<mmltk::backend::data::CompiledDataset>(mmltk::backend::data::CompiledDataset::open(artifact.path));
   source_custody = store;
-  auto demand = std::make_shared<std::atomic<std::uint64_t>>(1U);
+  auto demand = std::make_shared<ExploreDemand>(1U);
   gallery.SetCurrentDemand(ExploreDemandCheck{demand});
   ExploreRenderPlan plan;
   plan.mode = ExploreMode::Detail;
@@ -1518,7 +1570,7 @@ TEST_CASE("Native retirement settles held GPU and probe callbacks before checked
  auto stopped_wait = stopped.get_future();
  auto retirement = std::async(std::launch::async, [&] {
   gallery.runtime->BindContext();
-  gallery.demand->store(0U);
+  gallery.demand->publish(0U);
   gallery.algorithm->StopIngress();
   gallery.gallery_product = {};
   gallery.detail_product = {};
@@ -1576,7 +1628,7 @@ TEST_CASE("Native initialization commit reserves useful reads and isolates obsol
    gallery.plan.viewport.first_row = static_cast<std::uint32_t>(found - order.begin()) / 4U;
   }
   ++gallery.plan.generation;
-  gallery.demand->store(gallery.plan.generation);
+  gallery.demand->publish(gallery.plan.generation);
   gallery.Begin(reordered ? &*reordered : nullptr);
   if (reordered) gallery.algorithm->Commit(std::move(*reordered));
   CHECK(gallery.algorithm->StorageFootprint().cache_cards == 203U);
@@ -1868,7 +1920,7 @@ TEST_CASE("Native detail class selection reuses exact clean pixels and unchanged
  gallery.plan.viewport.extent = {80U, 40U};
  gallery.plan.viewport.row_count = 5U;
  gallery.plan.detail.show_original_dimensions = true;
- gallery.demand->store(gallery.plan.generation);
+ gallery.demand->publish(gallery.plan.generation);
  const auto detail_publications = gallery.publications;
  const auto detail_acquisitions = gallery.acquisitions;
  // CLEANUP-IGNORE: This no-allocation detail rerender checkpoint is distinct from the gallery initialization
@@ -1917,7 +1969,7 @@ TEST_CASE("Native superseded background work preserves incumbent planes and mean
   }
  });
  const bool entered = pause.Wait();
- gallery.demand->store(0U);
+ gallery.demand->publish(0U);
  pause.Release();
  REQUIRE(entered);
  submitted.get();
@@ -1925,7 +1977,7 @@ TEST_CASE("Native superseded background work preserves incumbent planes and mean
  gallery.runtime->BindContext();
  gallery.plan.viewport.first_row = 0U;
  ++gallery.plan.generation;
- gallery.demand->store(gallery.plan.generation);
+ gallery.demand->publish(gallery.plan.generation);
  const auto reads = gallery.evidence.Count(VisualDiagnosticOperation::GalleryReadStarted);
  CHECK(gallery.Begin().remaining_tiles == 0U);
  CHECK(gallery.Pixels(0U) == clean);
@@ -2033,7 +2085,7 @@ TEST_CASE("Native submitted GPU work settles after Stop without publication or n
   return gallery.Step();
  });
  const bool entered = pause.Wait();
- gallery.demand->store(0U);
+ gallery.demand->publish(0U);
  pause.Release();
  REQUIRE(entered);
  static_cast<void>(submitted.get());

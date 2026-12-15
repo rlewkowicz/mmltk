@@ -28,6 +28,31 @@ __device__ __forceinline__ void compress(Word* state, Word* w) {
  state[0]+=a; state[1]+=b; state[2]+=c; state[3]+=d;
  state[4]+=e; state[5]+=f; state[6]+=g; state[7]+=h;
 }
+__device__ __forceinline__ void append(CalibrationHash& state,std::uint8_t value) {
+ const auto offset=static_cast<unsigned>(state.length++ & 63U);
+ auto& word=state.block[offset/4];
+ if (!(offset & 3U)) word=0;
+ word|=static_cast<Word>(value)<<(24-(offset&3U)*8);
+ if (offset==63) compress(state.hash,state.block);
+}
+__global__ void append_row(CalibrationHash* output,CalibrationPrefix prefix,CompiledSlice image,bool first,bool final) {
+ CalibrationHash state{{0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19}};
+ if (!first) state=*output;
+ for (unsigned i=0;i<prefix.count;++i) append(state,prefix.bytes[i]);
+ for (unsigned i=0;i<image.bytes;++i) append(state,*image.at(i));
+ if (final) {
+  const auto bits=state.length*8;
+  append(state,0x80);
+  while ((state.length & 63)!=56) append(state,0);
+  for (int shift=56;shift>=0;shift-=8) append(state,static_cast<std::uint8_t>(bits>>shift));
+  for (unsigned i=0;i<32;++i) state.digest[i]=static_cast<std::uint8_t>(state.hash[i/4]>>(24-(i&3)*8));
+ }
+ *output=state;
+}
+__global__ void finite_row(CompiledSlice image,unsigned row,unsigned* result) {
+ const unsigned element=blockIdx.x*blockDim.x+threadIdx.x;
+ if (element<image.bytes/sizeof(float) && !isfinite(image.pixel(element))) atomicMin(result,row);
+}
 // SHA-256 is serial within a message. Give independent extents independent
 // warps so that a short target need not wait behind a multi-slot image.
 __global__ void check(const __grid_constant__ IntegrityWave wave, Word* verified) {
@@ -55,6 +80,16 @@ __global__ void check(const __grid_constant__ IntegrityWave wave, Word* verified
  verified[id] = mismatch ? 0U : 1U;
 }
 }  // namespace
+cudaError_t append_calibration(CalibrationHash* hash,CalibrationPrefix prefix,CompiledSlice image,bool first,bool final,cudaStream_t stream) noexcept {
+ if (!hash || prefix.count>sizeof(prefix.bytes) || !image.bytes || image.bytes>frameworks::gpu::kDmaSourceBytes) return cudaErrorInvalidValue;
+ append_row<<<1,1,0,stream>>>(hash,prefix,image,first,final);
+ return cudaGetLastError();
+}
+cudaError_t check_calibration(CompiledSlice image,unsigned row,unsigned* result,cudaStream_t stream) noexcept {
+ if (!result || !image.bytes || image.bytes%4 || image.bytes>frameworks::gpu::kDmaSourceBytes) return cudaErrorInvalidValue;
+ finite_row<<<(image.bytes/4+255)/256,256,0,stream>>>(image,row,result);
+ return cudaGetLastError();
+}
 cudaError_t verify_integrity(IntegrityWave wave, Word* verified, cudaStream_t stream) noexcept {
  if (!wave.count || wave.count>IntegrityWave::capacity || !verified || !stream) return cudaErrorInvalidValue;
  for (unsigned i=0;i<wave.count;++i) {

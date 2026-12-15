@@ -173,6 +173,7 @@ template <class T>
 }
 template <class Request>
 [[nodiscard]] bool valid_execution_products(const Request& request) noexcept {
+ if (!request.valid_source_transfer()) return false;
  try {
   (void)mmltk::backend::models::rfdetr::derive_execution_facts(request, 0);
   if constexpr (std::same_as<Request, mmltk::backend::models::rfdetr::TrainRequest>) (void)mmltk::backend::models::rfdetr::derive_training_validation_facts(request, 0);
@@ -312,7 +313,7 @@ bool apply_ordered_edit(Sequence& entries, const Edit& edit, std::size_t capacit
 [[nodiscard]] bool valid_settings(const GuiSettingsState& state) noexcept {
  return !mmltk::frameworks::reflection::validate_reflected_fields(state).has_value() && valid_train(state.workflows.train) && valid_validate(state.workflows.validate) &&
         valid_predict(state.workflows.predict) && valid_live_settings(state.workflows.live) && valid_source(state.workflows.annotate.source) &&
-        state.workflows.explore.min_instances <= state.workflows.explore.max_instances && state.workflows.explore.min_compiled_index <= state.workflows.explore.max_compiled_index &&
+        state.workflows.explore.valid_source_transfer() && state.workflows.explore.min_instances <= state.workflows.explore.max_instances && state.workflows.explore.min_compiled_index <= state.workflows.explore.max_compiled_index &&
         valid_annotation_model_selection(model_artifacts(state.workflows.annotate)) && valid_model_selection_relations(state);
 }
 [[nodiscard]] std::filesystem::path effective_train_validation_path(const TrainViewState& train) {

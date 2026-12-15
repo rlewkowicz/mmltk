@@ -40,7 +40,7 @@ TEST_CASE("training child carries the complete canonical request including topol
  CHECK(child_request(value) == value);
  value.device_ids = {3, 1};
  value.numa_nodes = {2, -1};
- value.h2d_dataloader = false;
+ value.source_transfer = mmltk::backend::data::SourceTransfer::GdrCopy;
  value.test_compiled_path = "/independent/test.bin";
  value.progress_bar = false;
  value.recipe.optimizer = r::TrainOptimizerKind::SGD;
@@ -279,6 +279,16 @@ TEST_CASE("scratch launch handoff and legacy request migration retain strict sou
  CHECK(published.from_scratch);
  CHECK(published.resume_path.empty());
  auto legacy = nlohmann::json::parse(r::encode_train_request_json(request()));
+ for (const bool h2d:{true,false}) {
+  auto old=legacy;
+  old.erase("source_transfer");
+  old.erase("legacy_preference");
+  old["h2d_dataloader"]=h2d;
+  const auto migrated=r::decode_train_request_json(old.dump());
+  CHECK(migrated.source_transfer==mmltk::backend::data::SourceTransfer::Auto);
+  CHECK(migrated.legacy_preference==mmltk::backend::data::legacy_transfer(h2d));
+  CHECK(child_request(migrated)==migrated);
+ }
  legacy.erase("deployment");
  legacy.erase("from_scratch");
  legacy.erase("encoder_weights_path");

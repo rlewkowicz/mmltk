@@ -1296,7 +1296,7 @@ void test_benchmark_cached_image_writer_and_loader() {
   REQUIRE(converted.image_entry(slot).source==index[slot].source);
  }
  DatasetLoader::Config loader_config;
- loader_config.loading.h2d_dataloader = true;
+ loader_config.loading.source_transfer = mmltk::backend::data::SourceTransfer::H2d;
  loader_config.compiled_path = output.string();
  loader_config.batch_size = 1U;
  loader_config.shuffle = false;

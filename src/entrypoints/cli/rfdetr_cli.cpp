@@ -300,9 +300,8 @@ public:
  }
 };
 int dispatch_command(const rfdetr::RfdetrCommandDescriptor& descriptor, const std::span<const std::string_view> arguments, const bool help_requested, const logging::CliOverrides& logging_options, gpu::DeviceDmaSession* sources) {
- std::optional<gpu::DeviceDmaSession> standalone;
  if (!help_requested && !sources && descriptor.command != rfdetr::RfdetrCommand::Info && descriptor.command != rfdetr::RfdetrCommand::Train)
-  sources = &standalone.emplace();
+  sources = &gpu::DeviceDmaSession::Application();
  switch (descriptor.command) {
   case rfdetr::RfdetrCommand::Compile: {
    if (help_requested) {
@@ -395,7 +394,7 @@ int dispatch_command(const rfdetr::RfdetrCommandDescriptor& descriptor, const st
    auto request = rfdetr::finalize_train_request(std::move(state.request));
    if (!sources) {
     if (request.distributed_worker) throw std::invalid_argument("distributed worker requires its launching parent");
-    sources = &standalone.emplace();
+    sources = &gpu::DeviceDmaSession::Application();
    }
    if (request.from_scratch) {
     auto cancellation = services::ArtifactCancellationSource::Mint();
@@ -404,18 +403,8 @@ int dispatch_command(const rfdetr::RfdetrCommandDescriptor& descriptor, const st
    }
    if (!request.distributed_worker && request.device_ids.size() > 1U) { return DistributedTrainingProcess::Run(request, logging_options, *sources); }
    std::optional<CliSignalScope> deployment_signals;
-   std::stop_source deployment_stop;
-   std::optional<std::jthread> observer;
    const auto result = rfdetr::run_training(request, [&] {
-    deployment_signals.emplace();
-    observer.emplace([&](std::stop_token done) {
-     // Wake the same event on scope retirement so join never waits for a signal.
-     std::stop_callback wake(done, [] { request_cli_cancel(0); });
-     pollfd event{deployment_signals->descriptor(), POLLIN, 0};
-     while (::poll(&event, 1, -1) < 0 && errno == EINTR) {}
-     if (!done.stop_requested()) deployment_stop.request_stop();
-    });
-    return deployment_stop.get_token();
+    return deployment_signals.emplace().token();
    });
    rfdetr::print_training_summary(request, result);
    return 0;

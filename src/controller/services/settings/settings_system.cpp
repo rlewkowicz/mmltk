@@ -152,17 +152,24 @@ void install_explore_preferences(contracts::ExploreViewState& explore, const Exp
  install(explore.sample_classes, request.filter.class_selection);
  install(explore.overlay_classes, request.overlay.class_selection);
 }
-void select_data_loading(contracts::GuiSettingsState& state, const bool h2d) {
+void select_data_loading(contracts::GuiSettingsState& state, const mmltk::backend::data::SourceTransfer transfer) {
  mmltk::frameworks::reflection::visit_materialized_members<contracts::WorkflowSettingsState>([&]<class Declaration>(const auto&) {
   auto& workflow = state.workflows.*Declaration::pointer;
-  if constexpr (requires { workflow.h2d_dataloader; }) {
-   workflow.h2d_dataloader = h2d;
-  } else if constexpr (requires { workflow.request.h2d_dataloader; }) {
-   workflow.request.h2d_dataloader = h2d;
+  if constexpr (requires { workflow.source_transfer; }) {
+   workflow.source_transfer = transfer;
+  } else if constexpr (requires { workflow.request.source_transfer; }) {
+   workflow.request.source_transfer = transfer;
+  }
+  const auto select_calibration=[&](auto& deployment) {
+   if (deployment.calibration) deployment.calibration->source_transfer=transfer;
+  };
+  if constexpr (requires { workflow.deployment.calibration; }) select_calibration(workflow.deployment);
+  else if constexpr (requires { workflow.request.deployment->calibration; }) {
+   if (workflow.request.deployment) select_calibration(*workflow.request.deployment);
   }
  });
 }
-contracts::SettingsUiState project_settings(contracts::SettingsUiState result, const std::optional<bool> override_loading) {
+contracts::SettingsUiState project_settings(contracts::SettingsUiState result, const std::optional<mmltk::backend::data::SourceTransfer> override_loading) {
  if (override_loading) select_data_loading(result.settings_state, *override_loading);
  result.validation_source = contracts::resolve_validation_source(result.settings_state).native();
  result.explore_source = contracts::resolve_explore_source(result.settings_state);
@@ -173,7 +180,7 @@ contracts::SettingsUiState project_settings(contracts::SettingsUiState result, c
  result.prediction_execution = mmltk::backend::models::rfdetr::derive_execution_facts(result.settings_state.workflows.predict.request, result.revision);
  return result;
 }
-bool snapshot_fits(contracts::SettingsUiState candidate, const std::optional<bool> override_loading) {
+bool snapshot_fits(contracts::SettingsUiState candidate, const std::optional<mmltk::backend::data::SourceTransfer> override_loading) {
  const auto projected = project_settings(std::move(candidate), override_loading);
  return frameworks::serialization::measure_transport(projected, {.max_bytes = contracts::kSettingsUiStateByteBudget, .max_items = contracts::kSettingsUiStateByteBudget}).has_value();
 }
@@ -182,7 +189,7 @@ SettingsSystem::SettingsSystem(SystemEventSink<event_type> events, std::vector<m
  if (devices.size() > mmltk::frameworks::gpu::kCudaDeviceCapacity) throw std::invalid_argument("CUDA device inventory exceeds capacity");
  state_.cuda_devices = std::move(devices);
 }
-services::SettingsMutationResult SettingsSystem::Load(services::SettingsLocation location, const std::optional<bool> h2d_dataloader_override) {
+services::SettingsMutationResult SettingsSystem::Load(services::SettingsLocation location, const std::optional<mmltk::backend::data::SourceTransfer> source_transfer_override) {
  services::SettingsMutationResult result;
  {
   std::scoped_lock mutation_lock(mutation_mutex_);
@@ -223,7 +230,7 @@ services::SettingsMutationResult SettingsSystem::Load(services::SettingsLocation
      candidate.revision = *next;
     }
     candidate.live_policy_version = candidate_version_ + 1;
-    if (!snapshot_fits(candidate, h2d_dataloader_override)) {
+    if (!snapshot_fits(candidate, source_transfer_override)) {
      ++candidate_version_;
      loaded_ = false;
      retryable_ = false;
@@ -231,7 +238,7 @@ services::SettingsMutationResult SettingsSystem::Load(services::SettingsLocation
      return terminal_;
     }
     state_ = std::move(candidate);
-    h2d_dataloader_override_ = h2d_dataloader_override;
+    source_transfer_override_ = source_transfer_override;
     location_ = std::move(location);
     loaded_ = true;
     retryable_ = false;
@@ -421,7 +428,7 @@ services::SettingsMutationResult SettingsSystem::persist(contracts::GuiSettingsS
  std::uint64_t revision = 0;
  std::uint64_t candidate_version = 0U, live_version = 0U;
  contracts::SettingsUiState proposed_snapshot;
- std::optional<bool> loading_override;
+ std::optional<mmltk::backend::data::SourceTransfer> loading_override;
  {
   std::scoped_lock lock(mutex_);
   // All mutation entries converge here after applying native derivations. The
@@ -444,7 +451,7 @@ services::SettingsMutationResult SettingsSystem::persist(contracts::GuiSettingsS
    live_version = live_changed ? candidate_version : state_.live_policy_version;
    proposed_snapshot.cuda_devices = state_.cuda_devices;
    proposed_snapshot.live_profiles = profiles ? *profiles : state_.live_profiles;
-   loading_override = h2d_dataloader_override_;
+   loading_override = source_transfer_override_;
    proposed_snapshot.live_policy_version = live_version;
    proposed_snapshot.revision = revision;
   }
@@ -482,11 +489,11 @@ void SettingsSystem::publish(const services::SettingsMutationResult& result) noe
 }
 contracts::SettingsUiState SettingsSystem::snapshot() const {
  contracts::SettingsUiState installed;
- std::optional<bool> loading_override;
+ std::optional<mmltk::backend::data::SourceTransfer> loading_override;
  {
   std::scoped_lock lock(mutex_);
   installed = state_;
-  loading_override = h2d_dataloader_override_;
+  loading_override = source_transfer_override_;
  }
  return project_settings(std::move(installed), loading_override);
 }
@@ -501,7 +508,7 @@ void SettingsSystem::require_loaded() const {
 contracts::SettingsMaterializationFacts SettingsSystem::materialization_facts() const {
  std::scoped_lock lock(mutex_);
  auto settings = state_.settings_state;
- if (h2d_dataloader_override_) select_data_loading(settings, *h2d_dataloader_override_);
+ if (source_transfer_override_) select_data_loading(settings, *source_transfer_override_);
  return {std::move(settings), state_.revision, loaded_};
 }
 contracts::ProviderPreferences SettingsSystem::provider_preferences() const {
@@ -582,7 +589,7 @@ ExploreSettingsCandidate SettingsSystem::explore_settings_candidate() const {
  if (!loaded_) throw contracts::UnavailableError("settings are not loaded");
  const auto& settings = retryable_ ? retry_snapshot_ : state_.settings_state;
  auto loading = static_cast<mmltk::backend::data::DataLoadingOptions>(settings.workflows.explore);
- if (h2d_dataloader_override_) loading.h2d_dataloader = *h2d_dataloader_override_;
+ if (source_transfer_override_) loading.source_transfer = *source_transfer_override_;
  return {
   .version = candidate_version_,
   .loading = loading,

@@ -30,13 +30,15 @@ std::ofstream open_output(const std::filesystem::path& path) {
  stream.open(path);
  return stream;
 }
-void write_clean_image(const CompiledDataset& source, std::uint32_t slot, std::vector<std::uint8_t>& rgb, const std::filesystem::path& path) {
+void write_clean_image(const CompiledDataset& source, std::uint32_t slot, std::vector<std::uint8_t>& rgb, std::vector<float>& scratch, const std::filesystem::path& path, std::stop_token stop) {
  const auto width = source.header().image_width, height = source.header().image_height;
  io::validate_png_extent(width, height, 3, 0, path.c_str());
  const auto plane = static_cast<std::size_t>(width) * height;
- const float* pixels = source.image_pixels(slot);
+ const auto pixels = source.cpu_pixels(slot,scratch,stop);
+ if (pixels.empty()) return;
  rgb.resize(plane * 3);
  for (std::size_t i = 0; i < plane; ++i) {
+  if ((i & 65535U)==0 && stop.stop_requested()) return;
   for (std::size_t channel = 0; channel < 3; ++channel) {
    const auto unit = std::clamp(pixels[channel * plane + i], 0.0F, 1.0F);
    rgb[3 * i + channel] = static_cast<std::uint8_t>(unit * 255.0F + 0.5F);
@@ -74,6 +76,7 @@ class ExportPipeline final {
   std::optional<std::uint32_t> output;
   std::vector<std::size_t> selected;
   std::vector<std::uint8_t> rgb;
+  std::vector<float> pixels;
   json provenance;
   std::exception_ptr failure;
  };
@@ -133,7 +136,7 @@ class ExportPipeline final {
   }
   labels.close();
   if (stop.stop_requested()) return;
-  write_clean_image(source, slot, lane.rgb, data::directory::asset_path(images_, *lane.output, data::directory::Asset::Image));
+  write_clean_image(source, slot, lane.rgb, lane.pixels, data::directory::asset_path(images_, *lane.output, data::directory::Asset::Image),stop);
   lane.provenance = json{
    {"exported_index", *lane.output + 1U}, {"compiled_index", slot}, {"source", static_cast<unsigned>(image.source)}, {"original_size_wh", {+image.original_width, +image.original_height}},
    {"content_xywh", {geometry.offset_x, geometry.offset_y, geometry.resized_width, geometry.resized_height}}, {"objects", std::move(origins)}

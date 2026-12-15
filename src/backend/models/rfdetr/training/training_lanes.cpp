@@ -1,3 +1,4 @@
+#include <stop_token>
 #include "detail/training_step.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include "detail/training_lanes.h"
@@ -201,7 +202,7 @@ struct TrainingLanes::Impl {
  GpuAugmentationConfig augmentation;
  std::size_t global_batch = 0;
  std::future<void> preparation;
- std::atomic<bool> cancel_preparation{false};
+ std::stop_source preparation_stop{std::nostopstate};
  std::exception_ptr preparation_failure;
  std::shared_ptr<const mmltk::backend::data::DatasetIndexSchedule> prepared_schedule;
  mmltk::backend::data::Batch prepared_batch;
@@ -266,7 +267,7 @@ TrainingLanes::~TrainingLanes() { retire(); }
 NativeRfDetrModel& TrainingLanes::test_model(std::size_t lane) { return *impl_->lanes.at(lane).model; }
 void TrainingLanes::retire() noexcept {
  if (!impl_) return;
- impl_->cancel_preparation.store(true, std::memory_order_relaxed);
+ impl_->preparation_stop.request_stop();
  if (impl_->pool) {
   try {
    impl_->pool->wait_idle();
@@ -309,7 +310,7 @@ void TrainingLanes::prepare_next(std::size_t lane_index, TrainingDonorHistory& h
  auto& p = *impl_;
  if (p.prepared_schedule || p.preparation.valid()) throw std::logic_error("training already has a prepared draw");
  if (!schedule || !slice.count || lane_index >= p.lanes.size() || !p.pool) throw std::logic_error("training lookahead requires a nonempty destination lane");
- p.cancel_preparation.store(false, std::memory_order_relaxed);
+ p.preparation_stop=std::stop_source{};
  p.prepared_lane = lane_index;
  p.prepared_schedule = std::move(schedule);
  p.prepared_history = &history;
@@ -330,18 +331,20 @@ void TrainingLanes::prepare_next(std::size_t lane_index, TrainingDonorHistory& h
    bool observer_called = false;
    try {
     std::lock_guard scratch(lane.input);
-    if (p.cancel_preparation.load(std::memory_order_relaxed)) return;
+    if (p.preparation_stop.stop_requested()) return;
     if (lane.input.prepared) throw std::logic_error("training input already has a prepared draw");
     ScopedRuntimeContext worker_scope(p.runtime, lane_index + 1);
     torch_cuda::TorchCudaDeviceGuard device_guard(lane.stream.device_index());
     torch_cuda::TorchCudaStreamGuard stream_guard(lane.stream);
     p.prepared_batch = p.loader->describe_batch(*p.prepared_schedule, microbatch, p.global_batch, slice.begin, slice.count);
+    std::stop_callback cancel(p.prepared_batch.stop,[&]{p.preparation_stop.request_stop();});
+    p.prepared_batch.stop=p.preparation_stop.get_token();
     lane.input.donors.clear();
     if (p.augmentation.enabled && p.augmentation.copy_paste_probability > 0) {
      const auto donors = history.prepare_draw(*p.loader, *p.prepared_schedule, slice, microbatch, p.augmentation);
      lane.input.donors.assign(donors.begin(), donors.end());
     }
-    if (p.cancel_preparation.load(std::memory_order_relaxed)) return;
+    if (p.preparation_stop.stop_requested()) return;
     prepare_training_input(lane, *p.loader, p.prepared_batch, seed, epoch, rank, microbatch, include_masks);
     observer_called = true;
     if (completed) completed(&*lane.input.prepared, lane.input.targets.copy_stream_handle(), {});
@@ -375,7 +378,7 @@ void TrainingLanes::require_prepared_batch(const mmltk::backend::data::Batch& ba
   throw std::logic_error("prepared training draw differs from admission");
  if (!p.prepared_schedule || p.preparation.valid() || p.preparation_failure || !p.lanes[p.prepared_lane].input.prepared) throw std::logic_error("training preparation has not completed successfully");
  const auto& expected = p.prepared_batch;
- if (!batch.owner || !batch.device_images || batch.source != expected.source || batch.num_images != expected.num_images || batch.microbatch_key != expected.microbatch_key ||
+ if (!batch.owner || !batch.has_images() || batch.source != expected.source || batch.num_images != expected.num_images || batch.microbatch_key != expected.microbatch_key ||
      !std::ranges::equal(batch.draw_keys, expected.draw_keys) || !std::ranges::equal(std::span{batch.image_indices, batch.num_images}, std::span{expected.image_indices, expected.num_images}))
   throw std::logic_error("acquired training batch differs from its prepared draw");
 }
@@ -383,7 +386,7 @@ bool TrainingLanes::has_prepared() const noexcept { return impl_->prepared_sched
 void TrainingLanes::discard_prepared() {
  auto& p = *impl_;
  if (p.preparation.valid()) {
-  p.cancel_preparation.store(true, std::memory_order_relaxed);
+  p.preparation_stop.request_stop();
   // Discarded work never entered the logical trajectory. Join it without
   // promoting an unadmitted batch error to a previous successful update.
   try {

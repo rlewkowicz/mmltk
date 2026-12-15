@@ -10,6 +10,8 @@
 #include "src/frameworks/gpu/memory/virtual_device_allocation.h"
 #include <catch2/catch_test_macros.hpp>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
@@ -344,10 +346,88 @@ TEST_CASE("publication follows capture order across edits, withdrawal and replac
  CHECK(scalar.Submit().address % 4 == 0);
  scalar.NotSubmitted();
 }
+struct SliceCounters final {
+ using Event=SliceObservation::Event;
+ std::atomic<std::uint64_t> group{},callback{},mutex_ns{},published{},retired{},useful{},padded{},reader_ns{};
+ SliceObservation::Clock::time_point start=SliceObservation::Clock::now();
+ static void observe(void* self,Event event,const DmaGrant* grant,std::chrono::nanoseconds elapsed) noexcept {
+  auto& counters=*static_cast<SliceCounters*>(self);
+  counters.mutex_ns+=elapsed.count();
+  if (event==Event::GroupPressure) ++counters.group;
+  if (event==Event::CallbackPressure) ++counters.callback;
+  if (event==Event::Published) {
+   ++counters.published;
+   counters.useful+=grant->request.key.useful_bytes;
+   counters.padded+=grant->request.padded_bytes;
+  }
+  if (event==Event::Retired) {
+   ++counters.retired;
+   counters.reader_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(SliceObservation::Clock::now()-counters.start).count();
+  }
+ }
+};
+std::unique_ptr<DeviceDmaPool> measured_pool(DeviceDmaSession& session,const std::shared_ptr<SliceCounters>& counters) {
+ auto* owner=session.Find(0);
+ REQUIRE(owner);
+ auto pool=owner->ImportContext(owner->context(),{counters,SliceCounters::observe});
+ REQUIRE(pool->backing()==owner->backing());
+ return pool;
+}
+TEST_CASE("A displaced cached tail can be replaced only after its final reader","[dma_slots][dma_memory][dma_fault]") {
+ DeviceDmaSession session;
+ auto pool=measured_pool(session,std::make_shared<SliceCounters>());
+ using Admission=DeviceDmaPool::Admission;
+ const auto full=image(2560,1440);
+ SECTION("capture starts after publication") {
+  std::array<Lease,kDmaSlots-1> held;
+  for (auto& grant:held) { grant=pool->Reserve(full); REQUIRE(grant); }
+  auto last=write(*pool,full,1);
+  REQUIRE(last.grant().ticket.slot==kDmaSlots-1);
+  const auto before=pool->progress();
+  auto capture=pool->ReserveCapture(1);
+  CHECK(pool->progress()!=before);
+  CHECK_FALSE(pool->Cached(full));
+  REQUIRE(pool->Acquire(last.grant().ticket));
+ }
+ SECTION("two 2016-square extents and one reserved slot") {
+  auto capture=pool->ReserveCapture(1);
+  auto prefix=pool->Reserve(image(1024,1024));
+  REQUIRE(prefix);
+  std::array<DmaRequest,kDmaSlots> requests{};
+  for (unsigned i=0;i<requests.size();++i) {
+   auto& request=requests[i];
+   request=i%5==4?image(1476,1024):full;
+   request.key.extent=(i%5)*kDmaSlotBytes;
+   request.key.sample=i/5;
+   REQUIRE(request.valid());
+  }
+  std::array<Lease,5> cached;
+  for (unsigned i=0;i<cached.size();++i) cached[i]=write(*pool,requests[i],7);
+  REQUIRE(cached.back().grant().offset==3145728U);
+  REQUIRE(cached.back().grant().request.padded_bytes==4534272U);
+  const auto ticket=cached.back().grant().ticket;
+  prefix={};
+  std::array<Lease,kDmaSlots> group;
+  std::array<bool,kDmaSlots> writers{};
+  const std::array lengths{5U,5U};
+  const auto before=pool->progress();
+  REQUIRE(pool->AcquireGroup(requests,group,lengths,writers)==Admission::Pressure);
+  CHECK(pool->progress()==before);
+  REQUIRE(pool->Acquire(ticket));
+  cached={};
+  REQUIRE(pool->AcquireGroup(requests,group,lengths,writers)==Admission::Write);
+  for (unsigned i=0;i<group.size();++i) {
+   CHECK(writers[i]);
+   CHECK(group[i].grant().ticket.slot<9);
+  }
+  CHECK(group[4].grant().ticket.slot==group[9].grant().ticket.slot);
+  CHECK_FALSE(pool->Acquire(ticket));
+ }
+}
 TEST_CASE("group pressure waits for external capacity without publishing a partial extent","[dma_slots][dma_memory][dma_fault]") {
  DeviceDmaSession session;
- auto* pool=session.Find(0);
- REQUIRE(pool);
+ const auto counters=std::make_shared<SliceCounters>();
+ auto pool=measured_pool(session,counters);
  using Admission=DeviceDmaPool::Admission;
  const auto full=image(2560,1440);
  auto tail=image(432,432);
@@ -359,11 +439,22 @@ TEST_CASE("group pressure waits for external capacity without publishing a parti
   REQUIRE(lease);
  }
  std::array<Lease,2> output;
+ SECTION("held full extent plus a missing donor") {
+  busy.back()={};
+  auto previous=write(*pool,full,11);
+  const std::array lengths{1U,1U};
+  std::array<bool,2> writers{};
+  REQUIRE(pool->AcquireGroup(requests,output,lengths,writers)==Admission::Write);
+  CHECK_FALSE(writers[0]);
+  CHECK(writers[1]);
+  CHECK(output.front().grant().ticket==previous.grant().ticket);
+ }
  SECTION("only the first fragment is cached") {
   auto previous=write(*pool,full,11);
   const auto ticket=previous.grant().ticket;
   const auto observed=pool->progress();
   REQUIRE(pool->AcquireGroup(requests,output)==Admission::Pressure);
+  CHECK(counters->group.load()==1);
   REQUIRE_FALSE(output.front());
   REQUIRE_FALSE(output.back());
   REQUIRE(pool->progress()==observed);
@@ -417,8 +508,8 @@ TEST_CASE("group pressure waits for external capacity without publishing a parti
 }
 TEST_CASE("callback pressure defers access on the same ticket until one record returns", "[dma_slots][dma_memory][dma_fault]") {
  DeviceDmaSession session;
- auto* pool = session.Find(0);
- REQUIRE(pool);
+ const auto counters=std::make_shared<SliceCounters>();
+ auto pool=measured_pool(session,counters);
  const auto backing = pool->backing();
  const auto request = image(432, 432);
  // PublishAndRead settles explicitly, so its unused record must be available too.
@@ -458,6 +549,23 @@ TEST_CASE("callback pressure defers access on the same ticket until one record r
  moved.NotSubmitted();
  REQUIRE(pool->progress()!=observed);
  REQUIRE(pool->WaitProgress(observed));
+ {
+  auto second=pool->Acquire(ticket);
+  auto third=pool->Acquire(ticket);
+  std::array group{&second,&third};
+  std::array<DmaAccess,2> addresses{};
+  std::stop_source cancel;
+  auto waiter=std::async(std::launch::async,[&]{return pool->SubmitReaders(group,addresses,cancel.get_token());});
+  std::stop_source stopped;
+  stopped.request_stop();
+  std::array other{&retry};
+  std::array<DmaAccess,1> single{};
+  CHECK_FALSE(pool->SubmitReaders(other,single,stopped.get_token()));
+  cancel.request_stop();
+  REQUIRE_FALSE(waiter.get());
+  REQUIRE(second.ready());
+  REQUIRE(third.ready());
+ }
  const auto access = deferred(retry);
  CHECK(access.address == original.address);
  CHECK(access.dma_buf == original.dma_buf);
@@ -474,6 +582,15 @@ TEST_CASE("callback pressure defers access on the same ticket until one record r
  stream.Synchronize();
  CHECK_FALSE(retained_registration.expired());
  CHECK(*static_cast<unsigned char*>(observation->data()) == 31);
+ CHECK(counters->published.load()==1);
+ CHECK(counters->useful.load()==request.key.useful_bytes);
+ CHECK(counters->padded.load()==request.padded_bytes);
+ CHECK(counters->callback.load()>=3);
+ CHECK(counters->retired.load()>=2);
+ CHECK(counters->reader_ns.load()>0);
+ std::printf("source_pressure pool=%llu handle=%llu slot=%u usable=%u padded=%u callback_refused=%llu mutex_ns=%llu terminal_from_start_ns=%llu\n",
+  static_cast<unsigned long long>(backing.epoch),static_cast<unsigned long long>(backing.inode),ticket.slot,request.key.useful_bytes,request.padded_bytes,
+  static_cast<unsigned long long>(counters->callback.load()),static_cast<unsigned long long>(counters->mutex_ns.load()),static_cast<unsigned long long>(counters->reader_ns.load()));
  REQUIRE(deferred(next).grant.ticket == ticket);
  CHECK(retained_registration.expired());
  auto last = pool->Acquire(ticket);
@@ -537,6 +654,18 @@ TEST_CASE("External DMA mappings survive every uncertain reader retirement", "[d
   SECTION("abandoned deferred") { REQUIRE(lease.TrySubmitDeferred()); lease={}; }
   SECTION("missing callback reservation") { (void)lease.Submit(); REQUIRE_THROWS(lease.CompleteAfter(nullptr,visible)); }
   SECTION("incomplete original") { (void)lease.Submit(); REQUIRE_THROWS(lease.Complete({})); }
+  SECTION("interrupted published reader after first callback") {
+   auto sibling=pool->Acquire(lease.grant().ticket);
+   REQUIRE(sibling);
+   sibling.RetainRegistration(retained.lock());
+   std::array group{&sibling,&lease};
+   std::array<DmaAccess,2> addresses{};
+   REQUIRE(pool->SubmitReaders(group,addresses));
+   pool->context().Bind();
+   ImageStream stream(pool->context());
+   sibling.CompleteAfter(reinterpret_cast<CUstream>(stream.native_handle()),visible);
+   REQUIRE_THROWS(lease.CompleteAfter(nullptr,visible));
+  }
   SECTION("callback registration failed") { REQUIRE(lease.TrySubmitDeferred()); REQUIRE_THROWS(lease.CompleteAfter(nullptr,visible)); }
   REQUIRE_FALSE(pool->available());
   REQUIRE_FALSE(retained.expired());
@@ -641,6 +770,11 @@ TEST_CASE("an authenticated fresh worker imports the same generation and loss cl
  auto frame = image(432, 432);
  frame.producer = DmaProducer::Capture;
  frame.cache = false;
+ if (pool->backing().kind==SourceBacking::CudaAllocation) {
+  REQUIRE_THROWS(pool->registration_fd());
+  REQUIRE_THROWS(pool->Reserve(frame));
+  frame.producer=DmaProducer::Cuda;
+ }
  frame.producer_epoch = pool->BeginProducer();
  auto held = write(*pool, frame, 53);
  for (bool abandon : {false, true}) {
