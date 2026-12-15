@@ -13,7 +13,7 @@
 #include "src/controller/presentation/visual_runtime.h"
 #include "src/controller/services/diagnostics/runtime_diagnostics.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
-#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
 namespace mmltk::controller::browser {
 class VisualControlDelivery;
 }

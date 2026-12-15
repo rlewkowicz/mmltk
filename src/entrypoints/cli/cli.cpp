@@ -6,7 +6,7 @@
 #include <exception>
 #include <memory>
 #include <optional>
-#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
 #include <span>
 #include <spdlog/spdlog.h>
 #include <stdexcept>

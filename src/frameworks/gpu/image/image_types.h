@@ -13,29 +13,6 @@ struct ImageStorageFootprint final {
  std::size_t pinned_bytes = 0U;
 };
 [[nodiscard]] std::uint64_t next_image_allocation_identity();
-// Source storage is independent of the Firefox-owned RGBA display descriptor.
-enum class SourceLayout : std::uint8_t { Packed, Planar, Nv12, Numeric, Packet };
-enum class SourceChannels : std::uint8_t { Rgb, Bgr, Yuv, Scalar };
-enum class SourceElement : std::uint8_t { U8 = 1, U16 = 2, F32 = 4, F64 = 8, I32 = 12, I64 = 16 };
-struct SourceImageLayout final {
- SourceLayout layout{};
- SourceChannels channels{};
- SourceElement element = SourceElement::U8;
- std::uint32_t width{}, height{}, row_bytes{}, plane_bytes{};
- std::uint32_t origin_x{}, origin_y{};
- [[nodiscard]] constexpr std::uint32_t element_bytes() const noexcept {
-  switch (element) {
-   case SourceElement::U8: return 1;
-   case SourceElement::U16: return 2;
-   case SourceElement::I32:
-   case SourceElement::F32: return 4;
-   case SourceElement::I64:
-   case SourceElement::F64: return 8;
-  }
-  return 0;
- }
- constexpr bool operator==(const SourceImageLayout&) const noexcept = default;
-};
 enum class ImageFormat : std::uint8_t { Rgba8 };
 enum class ImagePlaneKind : std::uint8_t { Clean, Semantic };
 enum class ImagePlanePreservation : std::uint8_t { All, Clean };

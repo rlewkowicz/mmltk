@@ -1,4 +1,4 @@
-#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/common/system/runtime_paths.h"
 #include <Loop.h>
 #include <spdlog/spdlog.h>

@@ -18,7 +18,7 @@
 #include "src/controller/contracts/compute.h"
 #include "src/controller/services/diagnostics/runtime_diagnostics.h"
 #include "src/frameworks/process/subprocess_utils.h"
-#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
 namespace mmltk::controller::services {
 inline constexpr std::size_t kTrainProcessReadBudget = std::size_t{64U} * 1024U;
 struct TrainProcessProgress final {

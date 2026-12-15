@@ -1,30 +1,18 @@
 #pragma once
-#include <array>
 #include <cstdint>
 #include <cuda.h>
+#include <cuda_runtime_api.h>
 #include <memory>
-#include <optional>
 #include "src/common/io/scoped_fd.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
-#include "src/frameworks/gpu/memory/dma_capability.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
 namespace mmltk::frameworks::gpu {
 class DeviceContext;
 class DeviceDmaPool;
-class DeviceDmaSession;
-struct DmaBacking final {
- std::array<std::uint8_t, 16> uuid{};
- std::uint64_t epoch{};
- std::uint64_t inode{};
- std::uint64_t resident_bytes{};
- std::uint64_t alignment{};
- std::uint32_t memory_type{};
- std::uint32_t usage{};
- std::uint32_t dedicated{};
- std::uint32_t version = 1;
- bool operator==(const DmaBacking&) const = default;
-};
+struct DmaCapability;
 class DeviceDmaBuffer final {
-public:
+ friend class DeviceDmaPool;
+ DeviceDmaBuffer();
  DeviceDmaBuffer(const DeviceDmaBuffer&) = delete;
  DeviceDmaBuffer& operator=(const DeviceDmaBuffer&) = delete;
  ~DeviceDmaBuffer() noexcept;
@@ -33,11 +21,6 @@ public:
  [[nodiscard]] const DeviceContext& context() const;
  [[nodiscard]] bool available() const noexcept;
  void Quarantine(cudaError_t) noexcept;
-
-private:
- friend class DeviceDmaPool;
- friend class DeviceDmaSession;
- DeviceDmaBuffer();
  [[nodiscard]] cudaError_t Failure() const noexcept { return terminal_.fact().first_failure; }
  [[nodiscard]] bool Close() noexcept;
  void Retain(std::shared_ptr<void> resources) noexcept;

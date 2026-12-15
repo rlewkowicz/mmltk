@@ -2,13 +2,9 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include "src/frameworks/gpu/memory/dma_backing.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
 namespace mmltk::frameworks::gpu {
-inline constexpr std::uint32_t kDmaSlots = 10;
-inline constexpr std::uint32_t kDmaSlotBytes = 2560U * 1440U * 3U;
-inline constexpr std::uint32_t kDmaSourceBytes = kDmaSlots * kDmaSlotBytes;
-static_assert(kDmaSlotBytes % 4096 == 0);
-
 enum class DmaRoute : std::uint8_t { Memory, File, RawRegion, Usb, Desktop, PeerWrite };
 enum class DmaState : std::uint8_t { Unavailable, Installed, CheckPending, Refused, Qualified, Revoked };
 MMLTK_REFLECT_ENUM(DmaRoute)

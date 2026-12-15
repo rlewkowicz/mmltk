@@ -12,6 +12,7 @@
 #include <poll.h>
 #include <sys/syscall.h>
 #include <stdexcept>
+#include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <system_error>
@@ -21,6 +22,9 @@
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
+#include "src/frameworks/gpu/memory/detail/dma_receipt_watch.h"
+#include "src/frameworks/gpu/memory/device_dma_buffer.h"
+#include "src/frameworks/gpu/memory/dma_capability.h"
 namespace mmltk::frameworks::gpu {
 namespace {
 using common::io::ScopedFd;
@@ -87,11 +91,11 @@ ScopedFd duplicate(int descriptor) {
 }
 }  // namespace
 
-DmaReceiptWatch::DmaReceiptWatch(const char* path) : changes_(::inotify_init1(IN_CLOEXEC | IN_NONBLOCK)) {
+detail::DmaReceiptWatch::DmaReceiptWatch(const char* path) : changes_(::inotify_init1(IN_CLOEXEC | IN_NONBLOCK)) {
  if (::inotify_add_watch(changes_.get(), path, IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF | IN_MODIFY | IN_DONT_FOLLOW) < 0)
   throw std::system_error(errno, std::generic_category(), "observe DMA verification");
 }
-bool DmaReceiptWatch::changed() const noexcept {
+bool detail::DmaReceiptWatch::changed() const noexcept {
  pollfd event{descriptor(), POLLIN, 0};
  return ::poll(&event, 1, 0) != 0;
 }
@@ -119,28 +123,29 @@ bool DmaRequest::valid() const noexcept {
  return false;
 }
 struct DeviceDmaPool::State final {
+ static constexpr EventMask kAllEvents = std::numeric_limits<EventMask>::max();
  struct Pending final {
   std::mutex returning;
   State* owner{};
-  std::uint64_t bit{};
   DmaTicket ticket{};
   Lease::Kind kind{};
+  std::uint8_t event{};
   DmaCompletion completion{};
  };
  struct Retirement final {
   ScopedFd shared;
   Control* control{};
   std::shared_ptr<State> physical_parent;
-  std::array<Pending, 64> pending{};
+  std::array<Pending, kDeferredCapacity> pending{};
  };
  DmaCapability facts;
  DeviceDmaBuffer buffer;
  std::shared_ptr<Retirement> retirement = std::make_shared<Retirement>();
  Control* control{};
  CUcontext event_context{};
- std::atomic<std::uint64_t> available_events{~0ULL};
+ std::atomic<EventMask> available_events{kAllEvents};
  bool closed{};
- std::optional<DmaReceiptWatch> changes;
+ std::optional<detail::DmaReceiptWatch> changes;
  ScopedFd stop_watch;
  std::jthread watch;
 
@@ -207,7 +212,7 @@ struct DeviceDmaPool::State final {
   if (control) {
    for (;;) {
     const auto observed = std::atomic_ref(control->changed).load(std::memory_order_acquire);
-    if (!Available() || available_events.load(std::memory_order_acquire) == ~0ULL) break;
+    if (!Available() || available_events.load(std::memory_order_acquire) == kAllEvents) break;
     if (::syscall(SYS_futex, &control->changed, FUTEX_WAIT, observed, nullptr) < 0 && errno != EINTR && errno != EAGAIN) {
      Fail(cudaErrorUnknown);
      break;
@@ -249,6 +254,18 @@ struct DeviceDmaPool::State final {
   Fail(static_cast<cudaError_t>(status));
   ensure_cuda_driver_ok(status, operation);
  }
+ [[nodiscard]] std::uint8_t ReserveEvent() noexcept {
+  auto slots = available_events.load(std::memory_order_relaxed);
+  while (slots) {
+   if (available_events.compare_exchange_weak(slots, slots & (slots - 1), std::memory_order_acquire, std::memory_order_relaxed))
+    return static_cast<std::uint8_t>(std::countr_zero(slots));
+  }
+  return kDeferredCapacity;
+ }
+ void ReturnEvent(std::uint8_t event) noexcept {
+  const auto bit = EventMask{1} << event;
+  if ((available_events.fetch_or(bit, std::memory_order_release) | bit) == kAllEvents) control->WakeDrain();
+ }
  static void CUDA_CB Returned(CUstream, CUresult status, void* data) noexcept {
   auto& entry = *static_cast<Pending*>(data);
   std::scoped_lock lock(entry.returning);
@@ -257,36 +274,30 @@ struct DeviceDmaPool::State final {
   if (status != CUDA_SUCCESS) owner->Fail(static_cast<cudaError_t>(status));
   else if (owner->Available()) owner->Finish(entry.ticket, entry.kind, &entry.completion);
   entry.owner = nullptr;
-  if ((owner->available_events.fetch_or(entry.bit, std::memory_order_release) | entry.bit) == ~0ULL)
-   owner->control->WakeDrain();
+  owner->ReturnEvent(entry.event);
  }
- void Queue(DmaTicket ticket, Lease::Kind kind, DmaCompletion completion, CUstream stream) {
+ void Queue(std::uint8_t event, DmaTicket ticket, Lease::Kind kind, DmaCompletion completion, CUstream stream) {
   if (!stream || !Available()) Check(CUDA_ERROR_INVALID_HANDLE, "missing DMA retirement stream or revoked backing");
   CUcontext actual{};
   Check(cuStreamGetCtx(stream, &actual), "DMA completion context");
   if (!actual || actual != event_context) Check(CUDA_ERROR_INVALID_CONTEXT, "foreign DMA completion stream");
-  auto slots = available_events.load(std::memory_order_acquire);
-  while (slots) {
-   const auto index = static_cast<std::size_t>(std::countr_zero(slots));
-   if (!available_events.compare_exchange_weak(slots, slots & (slots - 1), std::memory_order_acquire)) continue;
-   auto& entry = retirement->pending[index];
-   {
-    std::scoped_lock lock(entry.returning);
-    entry.owner = this;
-    entry.bit = 1ULL << index;
-    entry.ticket = ticket;
-    entry.kind = kind;
-    entry.completion = completion;
-   }
-   Check(cuStreamAddCallback(stream, Returned, &entry, 0), "enqueue DMA stream retirement");
-   return;
+  auto& entry = retirement->pending[event];
+  {
+   std::scoped_lock lock(entry.returning);
+   entry.owner = this;
+   entry.event = event;
+   entry.ticket = ticket;
+   entry.kind = kind;
+   entry.completion = completion;
   }
-  Check(CUDA_ERROR_OUT_OF_MEMORY, "DMA completion descriptors exhausted after submission");
+  // The callback may finish and another lease may reuse the record before
+  // registration returns. Only the callback can release it from here.
+  Check(cuStreamAddCallback(stream, Returned, &entry, 0), "enqueue DMA stream retirement");
  }
  Range& At(DmaTicket ticket) const noexcept { return control->slots[ticket.slot].ranges[ticket.range]; }
  void Finish(DmaTicket ticket, Lease::Kind kind, const DmaCompletion* completion, DmaGrant* retained = nullptr) noexcept {
   auto& record = At(ticket);
-  if (record.grant.ticket != ticket || (completion && (!completion->original || (completion->cancellation_requested && !completion->cancellation_drained)))) {
+  if (record.grant.ticket != ticket || (completion && !completion->settled())) {
    Fail(cudaErrorUnknown);
    return;
   }
@@ -524,23 +535,29 @@ DeviceDmaPool::Lease DeviceDmaPool::BeginEdit(DmaTicket ticket) {
 }
 
 DeviceDmaPool::Lease::Lease(std::shared_ptr<State> state, DmaGrant grant, Kind kind) noexcept : state_(std::move(state)), grant_(grant), kind_(kind) {}
-DeviceDmaPool::Lease::Lease(Lease&&) noexcept = default;
+DeviceDmaPool::Lease::Lease(Lease&& other) noexcept { *this = std::move(other); }
 DeviceDmaPool::Lease& DeviceDmaPool::Lease::operator=(Lease&& other) noexcept {
  if (this != &other) {
   Reset();
   state_ = std::move(other.state_);
   grant_ = other.grant_;
   kind_ = other.kind_;
-  submitted_ = other.submitted_;
+  event_ = std::exchange(other.event_, kDeferredCapacity);
+  submitted_ = std::exchange(other.submitted_, false);
  }
  return *this;
 }
 DeviceDmaPool::Lease::~Lease() noexcept { Reset(); }
+std::shared_ptr<DeviceDmaPool::State> DeviceDmaPool::Lease::Settle(const DmaCompletion* completion, DmaGrant* published) noexcept {
+ auto state = std::move(state_);
+ state->Finish(grant_.ticket, kind_, completion, published);
+ if (event_ != kDeferredCapacity && state->Available()) state->ReturnEvent(std::exchange(event_, kDeferredCapacity));
+ return state;
+}
 void DeviceDmaPool::Lease::Reset() noexcept {
  if (!state_) return;
- if (submitted_) state_->Fail(cudaErrorUnknown);
- else state_->Finish(grant_.ticket, kind_, nullptr);
- state_.reset();
+ if (submitted_) Quarantine();
+ else Settle(nullptr);
 }
 bool DeviceDmaPool::Lease::ready() const noexcept {
  if (!state_ || !state_->Available()) return false;
@@ -558,37 +575,47 @@ bool DeviceDmaPool::Lease::WaitReady(std::stop_token stop) const {
    throw std::system_error(errno, std::generic_category(), "wait for DMA readers");
  }
 }
-DmaAccess DeviceDmaPool::Lease::Submit() {
+std::optional<DmaAccess> DeviceDmaPool::Lease::BeginSubmission(bool deferred) {
  if (submitted_ || !ready()) throw std::runtime_error("DMA grant unavailable or already submitted");
  const auto& request = grant_.request;
- const auto address = state_->buffer.Address(grant_.ticket.slot, grant_.offset, request.padded_bytes, request.placement_alignment());
- if (!address || (address + request.view.offset) % request.placement_alignment() || !state_->Current()) throw std::runtime_error("DMA grant exceeds its mapping or has been revoked");
+ const auto alignment = request.placement_alignment();
+ const auto address = state_->buffer.Address(grant_.ticket.slot, grant_.offset, request.padded_bytes, alignment);
+ const bool mapped = address && (address + request.view.offset) % alignment == 0;
+ if (deferred && mapped) event_ = state_->ReserveEvent();
+ // A returned bit can race revocation. Check the live receipt after the
+ // reservation attempt, even when the local queue was full.
+ if (!mapped || !state_->Current()) throw std::runtime_error("DMA grant exceeds its mapping or has been revoked");
+ if (deferred && event_ == kDeferredCapacity) return {};
  submitted_ = true;
- return {address, state_->buffer.descriptor(), grant_};
+ return DmaAccess{address, state_->buffer.descriptor(), grant_};
 }
+DmaAccess DeviceDmaPool::Lease::Submit() { return BeginSubmission(false).value(); }
+std::optional<DmaAccess> DeviceDmaPool::Lease::TrySubmitDeferred() { return BeginSubmission(true); }
 void DeviceDmaPool::Lease::NotSubmitted() noexcept {
  submitted_ = false;
  Reset();
 }
 void DeviceDmaPool::Lease::Complete(DmaCompletion completion) {
  if (!submitted_ || !state_) throw std::logic_error("DMA completion without original submission");
- auto state = std::move(state_);
- state->Finish(grant_.ticket, kind_, &completion);
+ auto state = Settle(&completion);
  if (!state->Available()) throw std::runtime_error("uncertain DMA completion, backing quarantined");
 }
 DeviceDmaPool::Lease DeviceDmaPool::Lease::PublishAndRead(DmaCompletion completion) {
  if (!submitted_ || !state_ || kind_ == Kind::Read || !completion.valid_payload || completion.cancellation_requested)
   throw std::logic_error("DMA publication requires a completed writer");
- auto state = std::move(state_);
  DmaGrant published;
- state->Finish(grant_.ticket, kind_, &completion, &published);
+ auto state = Settle(&completion, &published);
  if (!state->Available()) throw std::runtime_error("DMA publication failed, backing quarantined");
  return {std::move(state), published, Kind::Read};
 }
 void DeviceDmaPool::Lease::CompleteAfter(CUstream stream, DmaCompletion completion) {
  if (!submitted_ || !state_) throw std::logic_error("DMA stream completion without original submission");
- state_->Queue(grant_.ticket, kind_, completion, stream);
- state_.reset();
+ if (event_ == kDeferredCapacity || !completion.settled()) {
+  Quarantine();
+  throw std::logic_error("DMA stream retirement requires a reserved callback and settled producer work");
+ }
+ auto state = std::move(state_);
+ state->Queue(std::exchange(event_, kDeferredCapacity), grant_.ticket, kind_, completion, stream);
 }
 void DeviceDmaPool::Lease::Quarantine(cudaError_t failure) noexcept {
  if (state_) state_->Fail(failure);

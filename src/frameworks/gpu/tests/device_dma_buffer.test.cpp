@@ -1,17 +1,31 @@
-#include "src/frameworks/gpu/memory/device_dma_pool.h"
-#include "src/frameworks/gpu/memory/virtual_device_allocation.h"
-#include "src/frameworks/gpu/cuda/cuda_context_scope.h"
+#include "src/common/io/scoped_fd.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
+#include "src/frameworks/gpu/image/image_geometry.h"
+#include "src/frameworks/gpu/memory/detail/dma_receipt_watch.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
+#include "src/frameworks/gpu/memory/dma_capability.h"
+#include "src/frameworks/gpu/memory/pinned_host_buffer.h"
+#include "src/frameworks/gpu/memory/virtual_device_allocation.h"
 #include <catch2/catch_test_macros.hpp>
 #include <array>
 #include <cerrno>
+#include <cstdint>
 #include <cstdlib>
 #include <cstdio>
+#include <cuda.h>
+#include <cuda_runtime_api.h>
 #include <limits>
 #include <set>
 #include <spawn.h>
+#include <stop_token>
+#include <string>
+#include <string_view>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
+#include <vector>
 
 namespace mmltk::frameworks::gpu {
 namespace {
@@ -65,14 +79,14 @@ TEST_CASE("removing or replacing a verified DMA receipt latches revocation", "[d
  char path[] = "/tmp/mmltk-dma-receipt-XXXXXX";
  common::io::ScopedFd file(::mkstemp(path));
  REQUIRE(file.get() >= 0);
- DmaReceiptWatch watch(path);
+ detail::DmaReceiptWatch watch(path);
  REQUIRE_FALSE(watch.changed());
  char next[] = "/tmp/mmltk-dma-receipt-XXXXXX";
  common::io::ScopedFd replacement(::mkstemp(next));
  REQUIRE(replacement.get() >= 0);
  REQUIRE(::rename(next, path) == 0);
  REQUIRE(watch.changed());
- DmaReceiptWatch current(path);
+ detail::DmaReceiptWatch current(path);
  REQUIRE_FALSE(current.changed());
  REQUIRE(::unlink(path) == 0);
  CHECK(current.changed());
@@ -126,11 +140,16 @@ void check_packing(DeviceDmaPool& pool, bool planar) {
   CHECK_FALSE(lease.grant().contains(request.padded_bytes, 1));
  }
 }
-Lease write(DeviceDmaPool& pool, const DmaRequest& request, unsigned char value) {
+DmaAccess deferred(Lease& lease) {
+ const auto access = lease.TrySubmitDeferred();
+ REQUIRE(access);
+ return *access;
+}
+Lease write(DeviceDmaPool& pool, const DmaRequest& request, unsigned char value, bool reserve_callback = false) {
  auto writer = pool.Reserve(request);
  REQUIRE(writer);
  pool.context().Bind();
- const auto access = writer.Submit();
+ const auto access = reserve_callback ? deferred(writer) : writer.Submit();
  REQUIRE(access.dma_buf == pool.registration_fd());
  REQUIRE(cuMemsetD8(access.address, value, request.padded_bytes) == CUDA_SUCCESS);
  REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
@@ -204,13 +223,14 @@ TEST_CASE("ten persistent windows per UUID survive load, context imports, edit a
   auto editor = pool->BeginEdit(tickets[0]);
   REQUIRE(editor);
   CHECK_FALSE(editor.ready());
+  CHECK_THROWS(editor.TrySubmitDeferred());
   std::stop_source stop;
   stop.request_stop();
   CHECK_FALSE(editor.WaitReady(stop.get_token()));
   CHECK_FALSE(pool->Acquire(tickets[0]));
   isolated.Bind();
   ImageStream stream(isolated);
-  read_byte(alias.Submit().address, 1);
+  read_byte(deferred(alias).address, 1);
   alias.CompleteAfter(reinterpret_cast<CUstream>(stream.native_handle()), visible);
   REQUIRE(editor.WaitReady());
   other.reset();
@@ -245,6 +265,7 @@ TEST_CASE("ten persistent windows per UUID survive load, context imports, edit a
   revoked->Quarantine(cudaErrorInvalidDevice);
   CHECK_FALSE(pool->available());
   CHECK_THROWS(retained.Submit());
+  CHECK_THROWS(retained.TrySubmitDeferred());
   CHECK_FALSE(pool->Reserve(full));
   CHECK_FALSE(evaluate_dma(pool->capability(), {}, false, true).legacy_permitted);
  }
@@ -321,6 +342,99 @@ TEST_CASE("publication follows capture order across edits, withdrawal and replac
  CHECK(scalar.Submit().address % 4 == 0);
  scalar.NotSubmitted();
 }
+TEST_CASE("callback pressure defers access on the same ticket until one record returns", "[dma_slots][dma_memory][dma_fault]") {
+ DeviceDmaSession session;
+ auto* pool = session.Find(0);
+ REQUIRE(pool);
+ const auto backing = pool->backing();
+ const auto request = image(432, 432);
+ // PublishAndRead settles explicitly, so its unused record must be available too.
+ auto held = write(*pool, request, 31, true);
+ const auto ticket = held.grant().ticket;
+ ImageStream stream(pool->context());
+ const auto native = reinterpret_cast<CUstream>(stream.native_handle());
+ auto observation = PinnedHostBuffer::ForCurrentDevice();
+ observation->ensure_bytes(1);
+ std::array<Lease, DeviceDmaPool::kDeferredCapacity> readers;
+ for (auto& reader : readers) {
+  reader = pool->Acquire(ticket);
+  REQUIRE(reader);
+  REQUIRE(deferred(reader).grant.ticket == ticket);
+ }
+ auto retry = pool->Acquire(ticket);
+ REQUIRE(retry);
+ REQUIRE_FALSE(retry.TrySubmitDeferred());
+ CHECK(retry.ready());
+ CHECK(retry.grant().ticket == ticket);
+ REQUIRE(pool->available());
+ REQUIRE(pool->Cached(request).grant().ticket == ticket);
+ // Explicit completion needs no callback, even at saturation.
+ const auto original = held.Submit();
+ read_byte(original.address, 31);
+ held.Complete(visible);
+ auto next = pool->Acquire(ticket);
+ REQUIRE(next);
+ Lease moved(std::move(readers.front()));
+ REQUIRE_FALSE(readers.front());
+ REQUIRE_FALSE(retry.TrySubmitDeferred());
+ moved.NotSubmitted();
+ const auto access = deferred(retry);
+ CHECK(access.address == original.address);
+ CHECK(access.dma_buf == original.dma_buf);
+ CHECK(access.grant.ticket == ticket);
+ CHECK_THROWS(retry.Submit());
+ CHECK_THROWS(retry.TrySubmitDeferred());
+ Lease active;
+ active = std::move(retry);
+ REQUIRE_FALSE(retry);
+ moved.NotSubmitted();
+ REQUIRE_FALSE(next.TrySubmitDeferred());
+ REQUIRE(cuMemcpyDtoHAsync(observation->data(), access.address, 1, native) == CUDA_SUCCESS);
+ active.CompleteAfter(native, visible);
+ stream.Synchronize();
+ CHECK(*static_cast<unsigned char*>(observation->data()) == 31);
+ REQUIRE(deferred(next).grant.ticket == ticket);
+ auto last = pool->Acquire(ticket);
+ REQUIRE(last);
+ active.NotSubmitted();
+ REQUIRE_FALSE(last.TrySubmitDeferred());
+ next.Complete(visible);
+ REQUIRE(deferred(last).address == original.address);
+ last.NotSubmitted();
+ for (auto& reader : readers) reader.NotSubmitted();
+ auto editor = pool->BeginEdit(ticket);
+ REQUIRE(editor.ready());
+ CHECK(pool->backing() == backing);
+ CHECK(pool->available());
+}
+TEST_CASE("CUDA retirement requires pre-admission and separate physical completion", "[dma_slots][dma_memory][dma_fault]") {
+ DeviceDmaSession session;
+ auto* pool = session.Find(0);
+ REQUIRE(pool);
+ auto writer = pool->Reserve(image(432, 432));
+ REQUIRE(writer);
+ const auto ticket = writer.grant().ticket;
+ ImageStream stream(pool->context());
+ const auto native = reinterpret_cast<CUstream>(stream.native_handle());
+ SECTION("an explicit submission cannot acquire callback custody afterwards") {
+  static_cast<void>(writer.Submit());
+  CHECK_THROWS(writer.CompleteAfter(native, visible));
+ }
+ SECTION("a cancellation receipt alone cannot release original work") {
+  REQUIRE(writer.TrySubmitDeferred());
+  CHECK_THROWS(writer.CompleteAfter(native, {.cancellation_requested = true, .cancellation_drained = true}));
+ }
+ SECTION("original completion cannot substitute for cancellation drainage") {
+  REQUIRE(writer.TrySubmitDeferred());
+  CHECK_THROWS(writer.CompleteAfter(native, {.original = true, .cancellation_requested = true}));
+ }
+ SECTION("a submitted lease cannot abandon its reservation") {
+  REQUIRE(writer.TrySubmitDeferred());
+  writer = {};
+ }
+ CHECK_FALSE(pool->available());
+ CHECK_FALSE(pool->Acquire(ticket));
+}
 TEST_CASE("a delayed CUDA reader blocks only its editor until its own final operation", "[dma_slots][dma_memory][dma_fault]") {
  DeviceDmaSession session;
  auto* pool = session.Find(0);
@@ -336,10 +450,12 @@ TEST_CASE("a delayed CUDA reader blocks only its editor until its own final oper
  REQUIRE(cuMemAlloc(&scratch, 8) == CUDA_SUCCESS);
  REQUIRE(cuMemsetD32(scratch, 0, 2) == CUDA_SUCCESS);
  REQUIRE(cuCtxSynchronize() == CUDA_SUCCESS);
+ const auto delayed_access = deferred(first);
+ const auto independent_access = deferred(second);
  REQUIRE(cuStreamWaitValue32(delayed, scratch, 1, CU_STREAM_WAIT_VALUE_EQ) == CUDA_SUCCESS);
- REQUIRE(cuMemcpyDtoDAsync(scratch + 4, first.Submit().address, 1, delayed) == CUDA_SUCCESS);
+ REQUIRE(cuMemcpyDtoDAsync(scratch + 4, delayed_access.address, 1, delayed) == CUDA_SUCCESS);
  first.CompleteAfter(delayed, {.original=true, .cancellation_requested=true, .cancellation_drained=true});
- REQUIRE(cuMemcpyDtoDAsync(scratch + 5, second.Submit().address, 1, independent) == CUDA_SUCCESS);
+ REQUIRE(cuMemcpyDtoDAsync(scratch + 5, independent_access.address, 1, independent) == CUDA_SUCCESS);
  second.CompleteAfter(independent, visible);
  REQUIRE(ready.WaitReady());
  CHECK_FALSE(blocked.ready());
@@ -358,7 +474,7 @@ TEST_CASE("a delayed CUDA reader blocks only its editor until its own final oper
  ImageStream wrong(foreign);
  auto alias = pool->ImportContext(foreign);
  REQUIRE(alias);
- static_cast<void>(ready.Submit());
+ REQUIRE(ready.TrySubmitDeferred());
  CHECK_THROWS(ready.CompleteAfter(reinterpret_cast<CUstream>(wrong.native_handle()), visible));
  const auto reason = pool->capability().reason;
  CHECK(reason.ends_with(std::to_string(static_cast<int>(CUDA_ERROR_INVALID_CONTEXT))));

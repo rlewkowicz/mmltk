@@ -1,29 +1,18 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
-#include <thread>
 #include <stop_token>
 #include <cuda.h>
 #include <cuda_runtime_api.h>
 #include "src/common/io/scoped_fd.h"
-#include <string>
-#include <string_view>
-#include <vector>
 #include "src/frameworks/gpu/image/image_geometry.h"
-#include "src/frameworks/gpu/memory/device_dma_buffer.h"
-#include "src/frameworks/gpu/memory/dma_capability.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
 namespace mmltk::frameworks::gpu {
-// The unread notification remains latched for the entire admitted lifetime.
-class DmaReceiptWatch final {
-public:
- explicit DmaReceiptWatch(const char* path);
- [[nodiscard]] bool changed() const noexcept;
- [[nodiscard]] int descriptor() const noexcept { return changes_.get(); }
-private:
- common::io::ScopedFd changes_;
-};
+class DeviceContext;
+struct DmaCapability;
 struct DmaSourceKey final {
  std::array<std::uint8_t, 16> object{};
  std::uint64_t generation{}, sample{}, extent{};
@@ -74,12 +63,16 @@ struct DmaCompletion final {
  bool cancellation_drained{};
  bool visible{};
  bool valid_payload{};
+ [[nodiscard]] constexpr bool settled() const noexcept { return original && (!cancellation_requested || cancellation_drained); }
 };
 class DeviceDmaSession;
 class DeviceDmaChild;
 class DeviceDmaPool final {
  struct State;
+ using EventMask = std::uint64_t;
 public:
+ // One callback record per bit, local to this CUDA context.
+ static constexpr std::uint8_t kDeferredCapacity = std::numeric_limits<EventMask>::digits;
  class CaptureReservation final {
  public:
   CaptureReservation(const CaptureReservation&) = delete;
@@ -103,12 +96,16 @@ public:
   [[nodiscard]] const DmaGrant& grant() const noexcept { return grant_; }
   [[nodiscard]] bool ready() const noexcept;
   [[nodiscard]] bool WaitReady(std::stop_token stop = {}) const;
-  // Marks physical custody before the descriptor or local pointer escapes.
+  // Use explicit physical completion with Complete or PublishAndRead.
   [[nodiscard]] DmaAccess Submit();
+  // Reserve final-stream retirement before exposing the grant. An empty
+  // result leaves this lease unsubmitted and retryable on the same ticket.
+  [[nodiscard]] std::optional<DmaAccess> TrySubmitDeferred();
+  // Only when no physical work was issued.
   void NotSubmitted() noexcept;
   void Complete(DmaCompletion completion);
   [[nodiscard]] Lease PublishAndRead(DmaCompletion completion);
-  // Call only after producer completion and the importer visibility operation.
+  // Requires TrySubmitDeferred, producer completion and importer visibility.
   // A CUDA stream callback covers the final local stream, never an external DMA request.
   void CompleteAfter(CUstream stream, DmaCompletion completion);
   void Quarantine(cudaError_t failure = cudaErrorUnknown) noexcept;
@@ -117,10 +114,13 @@ public:
   friend struct State;
   enum class Kind : std::uint8_t { Read, Write, Edit };
   Lease(std::shared_ptr<State> state, DmaGrant grant, Kind kind) noexcept;
+  [[nodiscard]] std::optional<DmaAccess> BeginSubmission(bool deferred);
+  std::shared_ptr<State> Settle(const DmaCompletion* completion, DmaGrant* published = nullptr) noexcept;
   void Reset() noexcept;
   std::shared_ptr<State> state_;
   DmaGrant grant_{};
   Kind kind_{};
+  std::uint8_t event_ = kDeferredCapacity;
   bool submitted_{};
  };
 
@@ -156,41 +156,5 @@ private:
  [[nodiscard]] bool Settle() noexcept;
  [[nodiscard]] int ControlDescriptor() const noexcept;
  std::shared_ptr<State> state_;
-};
-
-class DeviceDmaChild final {
-public:
- DeviceDmaChild() noexcept;
- DeviceDmaChild(const DeviceDmaChild&) = delete;
- DeviceDmaChild& operator=(const DeviceDmaChild&) = delete;
- DeviceDmaChild(DeviceDmaChild&&) noexcept;
- DeviceDmaChild& operator=(DeviceDmaChild&&) noexcept;
- ~DeviceDmaChild();
- [[nodiscard]] int descriptor() const noexcept;
- void Attach(int pid);
-private:
- friend class DeviceDmaSession;
- struct State;
- std::unique_ptr<State> state_;
-};
-
-// Immutable membership. A nested launcher forwards the same allocation and
-// shared range control. No process-local pointers cross the exec boundary.
-class DeviceDmaSession final {
-public:
- explicit DeviceDmaSession(std::string_view inherited = {});
- ~DeviceDmaSession() noexcept;
- DeviceDmaSession(const DeviceDmaSession&) = delete;
- DeviceDmaSession& operator=(const DeviceDmaSession&) = delete;
- [[nodiscard]] std::vector<DmaCapability> devices() const;
- [[nodiscard]] DeviceDmaPool* Find(int device) const noexcept;
- [[nodiscard]] DeviceDmaChild PrepareChild(std::vector<std::string>& argv) const;
- static constexpr std::string_view kInheritance = "--dma-parent=";
-private:
- common::io::ScopedFd parent_;
- std::uint64_t incarnation_{};
- std::vector<DmaCapability> facts_;
- std::vector<std::shared_ptr<DeviceDmaPool>> pools_;
- std::jthread watch_parent_;
 };
 }  // namespace mmltk::frameworks::gpu

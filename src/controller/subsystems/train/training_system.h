@@ -1,5 +1,5 @@
 #pragma once
-#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
 #include <filesystem>
 #include "src/backend/models/rfdetr/training/checkpoint.h"
 #include "src/common/system/execution_policy.h"

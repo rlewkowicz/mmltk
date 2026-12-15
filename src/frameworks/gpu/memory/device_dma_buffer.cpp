@@ -6,7 +6,8 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
-#include <limits>
+#include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -22,8 +23,9 @@
 #include "platform/gpu-dma/uapi/nv_drm_common_ioctl.h"
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
 #include "src/frameworks/gpu/cuda/cuda_error.h"
+#include "src/frameworks/gpu/cuda/opaque_cuda_memory.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
-#include "src/frameworks/gpu/image/imported_image_buffer.h"
+#include "src/frameworks/gpu/memory/dma_capability.h"
 #include "src/frameworks/gpu/memory/virtual_device_allocation.h"
 namespace mmltk::frameworks::gpu {
 namespace {

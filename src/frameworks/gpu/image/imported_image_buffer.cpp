@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include <utility>
 #include "src/common/io/noexcept_io.h"
+#include "src/frameworks/gpu/cuda/opaque_cuda_memory.h"
 namespace mmltk::frameworks::gpu {
 namespace {
 // Only the enabled import formatter calls this. Observe actual loaded mappings
@@ -112,17 +113,6 @@ void observe(
  errno = saved_errno;
 }
 }  // namespace
-CUresult import_opaque_cuda_memory(mmltk::common::io::ScopedFd& opaque, std::size_t bytes, bool dedicated, CUexternalMemory& memory) noexcept {
- if (!bytes || opaque.get() < 0 || memory) return CUDA_ERROR_INVALID_VALUE;
- CUDA_EXTERNAL_MEMORY_HANDLE_DESC descriptor{};
- descriptor.type = CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD;
- descriptor.handle.fd = opaque.get();
- descriptor.size = bytes;
- descriptor.flags = dedicated ? CUDA_EXTERNAL_MEMORY_DEDICATED : 0U;
- const auto status = cuImportExternalMemory(&memory, &descriptor);
- if (status == CUDA_SUCCESS) static_cast<void>(opaque.release());
- return status;
-}
 ImportedImageBuffer::ImportedImageBuffer() : resources_(std::make_shared<Resources>()) {}
 ImportedImageBuffer::~ImportedImageBuffer() noexcept { static_cast<void>(Release()); }
 CUdeviceptr ImportedImageBuffer::data() const noexcept { return resources_ ? resources_->data : 0U; }

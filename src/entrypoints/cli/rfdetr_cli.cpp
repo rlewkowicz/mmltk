@@ -3,7 +3,7 @@
 #include "src/common/io/scoped_fd.h"
 #include <sys/eventfd.h>
 #include <spawn.h>
-#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/device_dma_session.h"
 #include <poll.h>
 #include <stop_token>
 #include <thread>

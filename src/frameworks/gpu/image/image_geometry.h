@@ -3,7 +3,6 @@
 #include <limits>
 #include <numeric>
 #include <optional>
-#include "src/frameworks/gpu/image/image_types.h"
 namespace mmltk::frameworks::gpu {
 struct ImageRegion final {
  std::uint32_t x = 0U;
@@ -15,6 +14,29 @@ struct ImageRegion final {
          static_cast<std::uint64_t>(y) + height <= std::numeric_limits<std::uint32_t>::max();
  }
  constexpr bool operator==(const ImageRegion&) const noexcept = default;
+};
+// Source storage is independent of the Firefox-owned RGBA display descriptor.
+enum class SourceLayout : std::uint8_t { Packed, Planar, Nv12, Numeric, Packet };
+enum class SourceChannels : std::uint8_t { Rgb, Bgr, Yuv, Scalar };
+enum class SourceElement : std::uint8_t { U8 = 1, U16 = 2, F32 = 4, F64 = 8, I32 = 12, I64 = 16 };
+struct SourceImageLayout final {
+ SourceLayout layout{};
+ SourceChannels channels{};
+ SourceElement element = SourceElement::U8;
+ std::uint32_t width{}, height{}, row_bytes{}, plane_bytes{};
+ std::uint32_t origin_x{}, origin_y{};
+ [[nodiscard]] constexpr std::uint32_t element_bytes() const noexcept {
+  switch (element) {
+   case SourceElement::U8: return 1;
+   case SourceElement::U16: return 2;
+   case SourceElement::I32:
+   case SourceElement::F32: return 4;
+   case SourceElement::I64:
+   case SourceElement::F64: return 8;
+  }
+  return 0;
+ }
+ constexpr bool operator==(const SourceImageLayout&) const noexcept = default;
 };
 struct SourceImageView final {
  SourceImageLayout shape{};

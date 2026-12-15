@@ -30,9 +30,10 @@ mmltk_register_public_headers(mmltk_frameworks_gpu
         image/image_workspace.h
         image/image_workspace_access.h
         image/imported_image_buffer.h
-        memory/dma_capability.h
-        memory/device_dma_buffer.h
         memory/device_dma_pool.h
+        memory/device_dma_session.h
+        memory/dma_backing.h
+        memory/dma_capability.h
         memory/gdr_mapped_buffer.h
         memory/pinned_host_buffer.h
         memory/virtual_device_allocation.h
@@ -64,7 +65,10 @@ mmltk_register_ordinary_sources(
     runtime/system_image_worker.cpp)
 mmltk_register_private_headers(
     mmltk_frameworks_gpu
+    cuda/opaque_cuda_memory.h
+    memory/detail/dma_receipt_watch.h
     memory/detail/gdr_buffer_backend.h
+    memory/device_dma_buffer.h
 )
 
 # The pinned MIT NVIDIA header uses the kernel's drm/ include prefix.
@@ -86,7 +90,6 @@ foreach(_name IN LISTS _dma_inventory)
     string(APPEND _dma_inputs "${_digest}")
 endforeach()
 string(SHA256 _dma_selection "${_dma_inputs}")
-target_compile_definitions(mmltk_frameworks_gpu PRIVATE MMLTK_DMA_SELECTION="${_dma_selection}")
 string(JSON _dma_driver GET "${_dma_lock}" sources exporter version)
 foreach(_input IN ITEMS docker/nvidia-payload.json platform/gpu-dma/uapi/nv_drm_common_ioctl.h)
     string(JSON _expected GET "${_dma_lock}" input_sha256 "${_input}")
@@ -96,11 +99,12 @@ foreach(_input IN ITEMS docker/nvidia-payload.json platform/gpu-dma/uapi/nv_drm_
     endif()
 endforeach()
 string(JSON _dma_uapi GET "${_dma_lock}" input_sha256 platform/gpu-dma/uapi/nv_drm_common_ioctl.h)
-target_compile_definitions(mmltk_frameworks_gpu PRIVATE
-    MMLTK_DMA_DRIVER="${_dma_driver}"
-    MMLTK_DMA_UAPI="${_dma_uapi}")
 string(JSON _dma_donor GET "${_dma_lock}" input_sha256 docker/nvidia-payload.json)
-target_compile_definitions(mmltk_frameworks_gpu PRIVATE MMLTK_DMA_DONOR="${_dma_donor}")
+set_property(SOURCE memory/dma_capability.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    MMLTK_DMA_SELECTION="${_dma_selection}"
+    MMLTK_DMA_DRIVER="${_dma_driver}"
+    MMLTK_DMA_UAPI="${_dma_uapi}"
+    MMLTK_DMA_DONOR="${_dma_donor}")
 
 target_link_libraries(mmltk_frameworks_gpu
     PUBLIC

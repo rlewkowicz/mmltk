@@ -1,9 +1,10 @@
-#include "device_dma_pool.h"
-#include <algorithm>
+#include "device_dma_session.h"
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <cstddef>
 #include <cstring>
+#include <exception>
 #include <fcntl.h>
 #include <set>
 #include <stdexcept>
@@ -13,11 +14,15 @@
 #include <utility>
 #include <sys/random.h>
 #include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/uio.h>
 #include <unistd.h>
 #include "src/common/io/socket_message.h"
 #include "src/frameworks/gpu/cuda/device_execution.h"
 #include "src/frameworks/gpu/cuda/device_inventory.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
+#include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
 namespace mmltk::frameworks::gpu {
 namespace {
 using common::io::ScopedFd;
