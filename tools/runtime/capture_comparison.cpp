@@ -5,6 +5,7 @@ module;
 #include "src/backend/ml/runtime/analysis_ranking.h"
 #include "src/backend/models/rfdetr/contract/postprocess_selection.h"
 #include "src/common/system/capture_worker_role.h"
+#include "src/frameworks/reflection/reflection_metadata.h"
 #include <nlohmann/json.hpp>
 export module mmltk.tools.capture_comparison;
 import std;
@@ -246,6 +247,7 @@ export void compare_capture_policies(const json& host, const json& original, jso
 }
 namespace {
 using backend::media::capture::CaptureTransport;
+using backend::media::capture::DesktopTransport;
 using common::system::capture_worker_roles;
 void same_configuration(const json& expected, const json& actual, const std::string& reason) {
  if (expected == actual) return;
@@ -484,7 +486,7 @@ export std::optional<std::string_view> compare_screen_window(acceptance::wayland
   const auto& prior=baseline.at("capture_route");
   observed(prior.value("known",false) && !prior.value("changed",true) && prior.contains("layout"),"baseline received monitor layout unavailable");
   matching(prior.at("layout")==layout && prior.at("rate")==route.at("rate"),"received monitor layouts differ between treatments");
-  observed(route.at("desktop")=="DesktopVramDma" && route.value("known",false) && !route.value("changed",true) &&
+  observed(route.at("desktop") == frameworks::reflection::enum_name(DesktopTransport::DesktopVramDma) && route.value("known",false) && !route.value("changed",true) &&
            (route.value("verified",false)!=route.value("qualification_run",false)),"desktop conversion lacks a stable physical DMA route");
  }
  if (required.advancing_product()) {

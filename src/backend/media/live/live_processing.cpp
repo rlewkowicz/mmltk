@@ -1,7 +1,10 @@
 #include "detail/live_session_owner.h"
 #include "live_measurement.h"
 #include "live_analysis_measurement.h"
+#include "src/backend/media/capture/capture_transport.h"
 #include "src/frameworks/gpu/cuda/cuda_context_scope.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
+#include "src/frameworks/gpu/memory/dma_capability.h"
 #include "src/common/types/generation.h"
 #include <algorithm>
 #include "src/common/system/execution_policy.h"
@@ -12,10 +15,13 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
+#include <span>
 #include <spdlog/spdlog.h>
 #include <drm_fourcc.h>
 #include <stdexcept>
-#include <string_view>
+#include <stop_token>
+#include <string>
 #include <utility>
 import mmltk.common.logging.mmltk_logging;
 namespace mmltk::backend::media::live {
@@ -141,13 +147,12 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
  if (config.source == LiveSource::Screen) {
   auto scope = cuda.scope();
   if (!scope) throw std::runtime_error("enter Live screen transfer scope");
-  const auto route_override=std::getenv("MMLTK_DESKTOP_TRANSPORT");
-  auto route=capture::selected_transport(config.capture.selection.desktop,route_override);
-  const bool attempt=capture::qualification_attempt(route,std::getenv("MMLTK_QUALIFY_CAPTURE"));
+  auto route = capture::selected_transport(config.capture.selection.desktop, std::getenv("MMLTK_DESKTOP_TRANSPORT"));
+  desktop_qualification = capture::qualification_attempt(route, std::getenv("MMLTK_QUALIFY_CAPTURE"));
   std::optional<gpu::CaptureDmaProof> proof;
   std::string expected_mode;
   std::stop_source revoked;
-  if (route!=capture::DesktopTransport::PipeWire && !attempt) {
+  if (route != capture::DesktopTransport::PipeWire && !desktop_qualification) {
    auto admission=config.capture.inspect(gpu::DmaRoute::Desktop,route!=capture::DesktopTransport::Auto);
    const auto& decision=admission.decision;
    if (decision.legacy_permitted) route=capture::DesktopTransport::PipeWire;
@@ -171,8 +176,8 @@ capture::CaptureSessionStartResult LiveMediaDataPlane::Impl::PhysicalResources::
   screen = std::make_unique<capture::ScreenCaptureSession>(
    capture::ScreenCaptureOptions{
     .rate_cap = config.capture.rate_cap, .dma_formats = transfer->dma_formats(), .changed = [this] { owner.wake(); }, .bus_address = config.screen_bus_address, .arrival = arrived, .require_dma=transfer->direct_pool()!=nullptr,
-    .bind_dma=[attempt,expected=std::move(expected_mode)](std::string mode) {
-     if (!attempt && mode!=expected) throw std::runtime_error("desktop DMA negotiation differs from installed proof");
+    .bind_dma = [attempt = desktop_qualification, expected = std::move(expected_mode)](std::string mode) {
+     if (!attempt && mode != expected) throw std::runtime_error("desktop DMA negotiation differs from installed proof");
     },
     .withdrawn=revoked.get_token(),
     .proof=std::move(proof),
@@ -497,10 +502,10 @@ void LiveMediaDataPlane::Impl::PhysicalResources::capture_step() {
     for (unsigned i = 0; i < 4; ++i) owner.facts_.pixel_format.push_back(static_cast<char>((format.pixel_format >> (i * 8)) & 0xff));
    }
    if (screen) {
-    owner.facts_.desktop_transport=transfer->direct_pool()?capture::DesktopTransport::DesktopVramDma:capture::DesktopTransport::PipeWire;
-    const auto* requested=std::getenv("MMLTK_QUALIFY_CAPTURE");
-    owner.facts_.qualification_run=transfer->direct_pool() && requested && std::string_view(requested)=="DesktopVramDma";
-    owner.facts_.route_verified=transfer->direct_pool() && lease && !lease.frame().neutral && !owner.facts_.qualification_run;
+    const bool direct = transfer->direct_pool() != nullptr;
+    owner.facts_.desktop_transport = direct ? capture::DesktopTransport::DesktopVramDma : capture::DesktopTransport::PipeWire;
+    owner.facts_.qualification_run = direct && desktop_qualification;
+    owner.facts_.route_verified = direct && lease && !lease.frame().neutral && !desktop_qualification;
    }
    if (command) {
     owner.pending_edit_->result = std::move(status);

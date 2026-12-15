@@ -1,11 +1,17 @@
 #include "src/backend/media/live/manual_overlay_document.h"
 #include "src/backend/media/live/live_session_controller.h"
 #include "src/backend/media/live/live_types.h"
+#include "src/backend/media/capture/capture_selection.h"
+#include "src/backend/media/capture/capture_transport.h"
 #include <cstring>
+#include <string>
 #include <string_view>
 #include <iostream>
 #include <cstdlib>
 #include "src/frameworks/gpu/image/image_product_pool.h"
+#include "src/frameworks/gpu/image/image_geometry.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
+#include "src/frameworks/gpu/memory/dma_capability.h"
 #include "src/frameworks/gpu/tests/vulkan_workspace_fixture.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
 #include "src/backend/media/live/detail/live_instance_drawing.h"
@@ -52,6 +58,7 @@
 #include "src/controller/services/settings/settings_system.h"
 #include "src/controller/services/settings/settings_store.h"
 #include "src/controller/contracts/default_state.h"
+#include "src/controller/contracts/settings_commands.h"
 #include "src/test_support/filesystem_test_utils.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
@@ -91,16 +98,60 @@ using media::test_support::LiveAnalysisFixture;
 using mmltk::frameworks::gpu::test_support::FakeImageBackend;
 using mmltk::frameworks::gpu::test_support::RuntimeFactory;
 using namespace std::chrono_literals;
-TEST_CASE("Live launch selection preserves saved transport and requires separate qualification","[live][dma_capture]") {
+TEST_CASE("Live launch selection preserves saved transport and requires separate qualification", "[live][dma_capture]") {
  using namespace backend::media::capture;
- const CaptureSelection saved{CaptureTransport::UsbVramDma,DesktopTransport::PipeWire};
- CHECK(selected_transport(saved.camera,nullptr)==saved.camera);
- CHECK_FALSE(qualification_attempt(saved.camera,nullptr));
- CHECK_FALSE(qualification_attempt(saved.desktop,"DesktopVramDma"));
- CHECK(qualification_attempt(saved.camera,"UsbVramDma"));
- CHECK(selected_transport(saved.camera,"UsbGdrRows")==CaptureTransport::UsbGdrRows);
- CHECK(selected_transport(saved.desktop,"DesktopVramDma")==DesktopTransport::DesktopVramDma);
- CHECK_THROWS(selected_transport(saved.camera,"Unknown"));
+ const CaptureSelection defaults{};
+ CHECK(defaults.camera == CaptureTransport::Auto);
+ CHECK(defaults.desktop == DesktopTransport::Auto);
+ CHECK(defaults.clean_order == frameworks::gpu::SourceChannels::Bgr);
+ CHECK(defaults.valid_order());
+ CHECK_FALSE(qualification_attempt(defaults.camera, "UsbVramDma"));
+ CHECK_FALSE(qualification_attempt(defaults.desktop, "DesktopVramDma"));
+ const CaptureSelection saved{CaptureTransport::UsbVramDma, DesktopTransport::PipeWire};
+ CHECK(selected_transport(saved.camera, nullptr) == saved.camera);
+ CHECK(selected_transport(saved.desktop, nullptr) == saved.desktop);
+ CHECK(selected_transport(saved.camera, "") == saved.camera);
+ CHECK(selected_transport(saved.desktop, "") == saved.desktop);
+ CHECK_FALSE(qualification_attempt(saved.camera, nullptr));
+ CHECK_FALSE(qualification_attempt(saved.desktop, "DesktopVramDma"));
+ CHECK_FALSE(qualification_attempt(saved.camera, "DesktopVramDma"));
+ CHECK(qualification_attempt(saved.camera, "UsbVramDma"));
+ CHECK(selected_transport(saved.camera, "UsbGdrRows") == CaptureTransport::UsbGdrRows);
+ const auto desktop = selected_transport(saved.desktop, "DesktopVramDma");
+ CHECK(desktop == DesktopTransport::DesktopVramDma);
+ CHECK(qualification_attempt(desktop, "DesktopVramDma"));
+ CHECK_FALSE(qualification_attempt(desktop, "UsbVramDma"));
+ CHECK_FALSE(qualification_attempt(desktop, ""));
+ CHECK_THROWS(selected_transport(saved.camera, "Unknown"));
+ CHECK_THROWS(selected_transport(saved.desktop, "Unknown"));
+}
+TEST_CASE("Live profiles preserve the capture routes and complete missing channel and route settings", "[live][dma_capture]") {
+ using backend::media::capture::CaptureSelection;
+ using backend::media::capture::CaptureTransport;
+ using backend::media::capture::DesktopTransport;
+ testsupport::ScopedTempDir root{"live-transport"};
+ auto draft = contracts::default_gui_settings_state();
+ const CaptureSelection saved{CaptureTransport::UsbDmaChannels, DesktopTransport::PipeWire, frameworks::gpu::SourceChannels::Rgb};
+ draft.workflows.live.capture_transport = saved;
+ test_support::LoadedSettingsFixture fixture{test_support::install_settings(root.path(), draft)};
+ auto& settings = fixture.settings;
+ const auto snapshot = settings.LiveProfile({contracts::LiveProfileOperation::Save, {"Transport"}});
+ CHECK(snapshot.settings_state.workflows.live.capture_transport == saved);
+ const auto path = root.path() / "live-profiles/Transport.json";
+ auto record = nlohmann::json::parse(testsupport::read_text_file(path));
+ auto& selection = record.at("live").at("capture_transport");
+ const nlohmann::json expected{{"camera", "UsbDmaChannels"}, {"desktop", "PipeWire"}, {"clean_order", "Rgb"}};
+ REQUIRE(selection == expected);
+ selection.erase("desktop");
+ selection.erase("clean_order");
+ testsupport::write_text_file(path, record.dump());
+ const contracts::LiveProfileRequest load{contracts::LiveProfileOperation::Load, {"Transport"}};
+ const auto restored = settings.LiveProfile(load);
+ CHECK(restored.settings_state.workflows.live.capture_transport == CaptureSelection{saved.camera});
+ selection["camera"] = "Unknown";
+ testsupport::write_text_file(path, record.dump());
+ CHECK_THROWS(settings.LiveProfile(load));
+ CHECK(settings.snapshot() == restored);
 }
 TEST_CASE("Live DMA requires exact current evidence through physical retirement","[live][dma_capture]") {
  using namespace frameworks::gpu;
@@ -209,11 +260,11 @@ TEST_CASE("Live physical capture retains charged products across history rotatio
  namespace fixture=camera::test_support;
  const auto* attempt=std::getenv("MMLTK_QUALIFY_CAPTURE");
  if (!attempt) SKIP("Requires an explicitly scoped native capture qualification");
- const bool desktop=std::string_view{attempt}=="DesktopVramDma";
+ const bool desktop = camera::qualification_attempt(camera::DesktopTransport::DesktopVramDma, attempt);
  const auto* selection=std::getenv(desktop?"MMLTK_DESKTOP_TRANSPORT":"MMLTK_CAPTURE_TRANSPORT");
  REQUIRE(selection);
  REQUIRE(std::string_view{selection}==attempt);
- REQUIRE((desktop || std::string_view{selection}=="UsbVramDma"));
+ REQUIRE((desktop || camera::qualification_attempt(camera::CaptureTransport::UsbVramDma, attempt)));
  REQUIRE(testsupport::checked_cuda_device_count());
  auto* pool=gpu::DeviceDmaSession::Application().Find(0);
  REQUIRE(pool);
@@ -1103,9 +1154,9 @@ void exercise_live_selection(SelectionCase selection_case) {
  draft.workflows.live.request.onnx_path = original;
  draft.workflows.live.request.device_id = gpu_source ? 0 : 1;
  draft.workflows.live.video_device_path = "/dev/video23";
- const backend::media::capture::CaptureSelection selection{
-  backend::media::capture::CaptureTransport::UsbVramDma,backend::media::capture::DesktopTransport::DesktopVramDma,frameworks::gpu::SourceChannels::Rgb};
- draft.workflows.live.capture_transport=selection;
+ const backend::media::capture::CaptureSelection saved_transport{
+  backend::media::capture::CaptureTransport::UsbVramDma, backend::media::capture::DesktopTransport::DesktopVramDma, frameworks::gpu::SourceChannels::Rgb};
+ draft.workflows.live.capture_transport = saved_transport;
  draft.workflows.live.capture_crop = {240, 190};
  draft.workflows.live.samples.size = media::LiveSaveSize::Custom;
  draft.workflows.live.samples.resize = media::LiveResizePreference::Letterbox;
@@ -1374,7 +1425,7 @@ void exercise_live_selection(SelectionCase selection_case) {
  CHECK(state->applied_rate.load() == backend::media::capture::SourceRate{30, 1});
  CHECK(state->rate_sets == 1);
  CHECK(state->started_path == "/dev/video23");
- CHECK(state->started_selection==selection);
+ CHECK(state->started_selection == saved_transport);
  CHECK(state->started_crop == VisualExtent{240, 190});
  CHECK(live.BorrowFrame().plane(0).device() == draft.workflows.live.request.device_id);
  CHECK(numa_node == -1);
@@ -1954,7 +2005,7 @@ void exercise_live_selection(SelectionCase selection_case) {
  CHECK(live.snapshot().running);
  CHECK(live.snapshot().model_phase == LiveModelPhase::Failed);
  CHECK(state->started_path == "/dev/video72");
- CHECK(state->started_selection==selection);
+ CHECK(state->started_selection == saved_transport);
  CHECK(live.BorrowFrame().plane(0).device() == 0);
  CHECK(numa_node == launch.numa_node);
  CHECK_FALSE(live.snapshot().admitted_model);

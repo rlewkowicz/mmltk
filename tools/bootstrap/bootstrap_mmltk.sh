@@ -34,8 +34,11 @@ finish() {
 inputs() {
     cd -- "${checkout}"
     printf '%s\0' docker/Dockerfile.gcc docker/Dockerfile.tools docker/nvidia-payload.json
-    printf '%s\0' src/backend/media/capture/capture_transport.h src/acceptance/tests/wayland/performance_workload.h
-    printf '%s\0' src/common/system/{capture_placement_protocol,cpu_partition,cpu_affinity,numa_topology}.{h,cpp} src/common/system/capture_worker_role.h src/common/io/scoped_fd.{h,cpp} src/common/io/socket_message.h src/common/types/container_utils.h
+    printf '%s\0' platform/gpu-dma/usb/usb_vram_uapi.h src/acceptance/tests/wayland/performance_workload.h
+    printf '%s\0' src/backend/media/capture/capture_transport.h src/backend/media/live/analysis_duration.h
+    printf '%s\0' src/backend/ml/runtime/{analysis_ranking,analysis_shape}.h src/backend/models/rfdetr/contract/postprocess_selection.h
+    printf '%s\0' src/common/system/{capture_placement_protocol,cpu_partition,cpu_affinity,numa_topology}.{h,cpp} src/common/system/capture_worker_role.h
+    printf '%s\0' src/common/io/{scoped_fd,poll}.{h,cpp} src/common/io/socket_message.h src/common/types/{container_utils,string_utils}.h
     printf '%s\0' src/frameworks/reflection/{reflection_metadata.h,include/mmltk/frameworks/reflection/materializer.h}
     find tools third_party/json/include -type f ! -path '*/__pycache__/*' ! -path '*/build/*' ! -path '*/generated/*' -print0
 }

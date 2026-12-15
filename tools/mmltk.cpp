@@ -3,6 +3,7 @@
 #include "src/backend/media/live/analysis_duration.h"
 #include "src/common/system/cpu_affinity.h"
 #include "src/common/system/capture_placement_protocol.h"
+#include "src/frameworks/reflection/reflection_metadata.h"
 // Native Linux host counterpart of ./mmltk. Container-side shell programs and
 // existing repository tools remain their own execution boundaries.
 #include <cerrno>
@@ -323,10 +324,18 @@ class Wrapper {
  std::optional<CaptureTransport> capture_usb;
  std::optional<DesktopTransport> capture_desktop;
  bool qualify_capture{};
+ static void transport_environment(Args& args, auto route) {
+  constexpr bool camera = std::same_as<decltype(route), CaptureTransport>;
+  static_assert(camera || std::same_as<decltype(route), DesktopTransport>);
+  constexpr auto variable = camera ? "MMLTK_CAPTURE_TRANSPORT=" : "MMLTK_DESKTOP_TRANSPORT=";
+  append(args, {"--env", variable + std::string(reflection::enum_name(route))});
+ }
  void qualification_environment(Args& args) const {
   if (!qualify_capture) return;
-  require((capture_usb==CaptureTransport::UsbVramDma) != (capture_desktop==DesktopTransport::DesktopVramDma), "qualification requires exactly one explicit VRAM transport");
-  append(args,{"--env",capture_usb==CaptureTransport::UsbVramDma ? "MMLTK_QUALIFY_CAPTURE=UsbVramDma" : "MMLTK_QUALIFY_CAPTURE=DesktopVramDma"});
+  const bool usb = capture_usb == CaptureTransport::UsbVramDma;
+  require(usb != (capture_desktop == DesktopTransport::DesktopVramDma), "qualification requires exactly one explicit VRAM transport");
+  const auto name = usb ? reflection::enum_name(*capture_usb) : reflection::enum_name(*capture_desktop);
+  append(args, {"--env", "MMLTK_QUALIFY_CAPTURE=" + std::string(name)});
  }
  std::string capture_node = "-1", local_capture_run;
  unsigned capture_launch_sequence{};
@@ -1698,8 +1707,8 @@ class Wrapper {
   }
   execution_args = {"exec", "-i"};
   if (capture_rt) append(execution_args, {"--user", "0"});
-  if (capture_desktop) append(execution_args,{"--env","MMLTK_DESKTOP_TRANSPORT="+std::string(reflection::enum_name(*capture_desktop))});
-  if (capture_usb) append(execution_args, {"--env", "MMLTK_CAPTURE_TRANSPORT=" + std::string(reflection::enum_name(*capture_usb))});
+  if (capture_desktop) transport_environment(execution_args, *capture_desktop);
+  if (capture_usb) transport_environment(execution_args, *capture_usb);
   qualification_environment(execution_args);
   const bool tty = isatty(0) && isatty(1);
   if (tty) execution_args.push_back("-t");
@@ -2998,7 +3007,7 @@ class Wrapper {
   if (capture_desktop) {
    commands::compiler_devices(args,true,false,{},false,true);
    qualification_environment(args);
-   append(args,{"--env","MMLTK_DESKTOP_TRANSPORT=DesktopVramDma"});
+   transport_environment(args, *capture_desktop);
   } else if (capture_rt) {
    commands::compiler_devices(args,true,true,{},fs::is_directory("/sys/bus/usb/drivers/uvcvideo"),true);
    // devtmpfs follows UVC detach/reattach and makes the authenticated
@@ -3053,7 +3062,8 @@ class Wrapper {
   if (capture_rt) {
    diagnostic_tools(args);
    qualification_environment(args);
-   append(args,{"--env","MMLTK_CAPTURE_TRANSPORT=UsbVramDma","--env","MMLTK_CAPTURE_RT_OBSERVE=1","--user","0"});
+   transport_environment(args, *capture_usb);
+   append(args, {"--env", "MMLTK_CAPTURE_RT_OBSERVE=1", "--user", "0"});
    Args case_program{executable_path};
    append(case_program,arguments);
    const auto wrapped=supervised(std::move(case_program));
@@ -3108,12 +3118,10 @@ class Wrapper {
   }
   if (capture_rt && !capture_output) append(args, {"--env", "MMLTK_CAPTURE_RT_COMPARE=1"});
   if (!capture_output && !ordinary_baseline && !usb_baseline) qualification_environment(args);
-  if (capture_desktop && !capture_output) {
-   const auto desktop=ordinary_baseline ? DesktopTransport::PipeWire : *capture_desktop;
-   append(args,{"--env","MMLTK_DESKTOP_TRANSPORT="+std::string(reflection::enum_name(desktop))});
-  }
+  if (capture_desktop && !capture_output) transport_environment(args, ordinary_baseline ? DesktopTransport::PipeWire : *capture_desktop);
   if (capture_usb && !capture_output) {
-   append(args, {"--env", std::string("MMLTK_CAPTURE_TRANSPORT=") + std::string(reflection::enum_name(usb_baseline ? CaptureTransport::V4l2 : *capture_usb)), "--env", "MMLTK_COMPARE_USB=1"});
+   transport_environment(args, usb_baseline ? CaptureTransport::V4l2 : *capture_usb);
+   append(args, {"--env", "MMLTK_COMPARE_USB=1"});
   }
   auto invocation = commands::workspace_test_command(headless, executable_path, arguments, image_name, validation_image, prefix);
   if (capture_rt && !ordinary_baseline && !capture_output) {
@@ -3449,7 +3457,8 @@ class Wrapper {
          treatment.at("candidate").at("desktop")!=reflection::enum_name(*capture_desktop)))
        return stop(Outcome::unavailable,"both observed desktop routes must match the selected treatment");
       if (capture_usb==CaptureTransport::UsbVramDma && (!treatment.at("baseline").is_object() || !treatment.at("candidate").is_object() ||
-          treatment.at("baseline").at("camera")!="V4l2" || treatment.at("candidate").at("camera")!="UsbVramDma"))
+          treatment.at("baseline").at("camera") != reflection::enum_name(CaptureTransport::V4l2) ||
+          treatment.at("candidate").at("camera") != reflection::enum_name(*capture_usb)))
        return stop(Outcome::unavailable,"observed camera routes differ from the selected V4L2 and VRAM treatments");
       if ((capture_desktop || capture_usb==CaptureTransport::UsbVramDma) &&
           (treatment.at("baseline").value("qualification_run",false) || treatment.at("candidate").at("qualification_run")!=qualify_capture))

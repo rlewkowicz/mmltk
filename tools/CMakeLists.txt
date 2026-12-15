@@ -105,7 +105,16 @@ if(MMLTK_TOOLS_BUILD_DRIVER)
         logging/log_query_internal.cpp
         tests/test_log_query.cpp)
     target_sources(mmltk_tool_modules PRIVATE logging/log_query_runtime.cpp
+        "${MMLTK_TOOLS_REPOSITORY}/platform/gpu-dma/usb/usb_vram_uapi.h"
+        "${MMLTK_TOOLS_REPOSITORY}/src/backend/media/capture/capture_transport.h"
+        "${MMLTK_TOOLS_REPOSITORY}/src/backend/media/live/analysis_duration.h"
+        "${MMLTK_TOOLS_REPOSITORY}/src/backend/ml/runtime/analysis_ranking.h"
+        "${MMLTK_TOOLS_REPOSITORY}/src/backend/ml/runtime/analysis_shape.h"
+        "${MMLTK_TOOLS_REPOSITORY}/src/backend/models/rfdetr/contract/postprocess_selection.h"
+        "${MMLTK_TOOLS_REPOSITORY}/src/common/types/string_utils.h"
+        "${MMLTK_TOOLS_REPOSITORY}/src/common/io/scoped_fd.h"
         "${MMLTK_TOOLS_REPOSITORY}/src/common/io/scoped_fd.cpp"
+        "${MMLTK_TOOLS_REPOSITORY}/src/common/io/poll.h"
         "${MMLTK_TOOLS_REPOSITORY}/src/common/io/poll.cpp"
         "${MMLTK_TOOLS_REPOSITORY}/src/common/system/cpu_affinity.cpp"
         "${MMLTK_TOOLS_REPOSITORY}/src/common/system/numa_topology.cpp"

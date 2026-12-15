@@ -25,6 +25,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -135,6 +136,7 @@ private:
   gpu::TerminalCudaRetirementOwner retirement{1};
   std::unique_ptr<ScreenFrameTransfer> transfer;
   std::unique_ptr<capture::ScreenCaptureSession> screen;
+  bool desktop_qualification{};
   LiveRegion region;
   std::unique_ptr<Processing> preview, cropped;
   std::vector<std::unique_ptr<Processing>> retired;

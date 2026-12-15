@@ -1,7 +1,9 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include "src/backend/media/capture/capture_selection.h"
 #include "src/backend/media/capture/capture_types.h"
+#include "src/backend/media/capture/source_rate.h"
 namespace mmltk::backend::media::capture {
 struct LiveVideoSourceOptions {
  std::string device_path = "/dev/video0";

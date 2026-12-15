@@ -23,7 +23,8 @@
 #include <functional>
 #include <vector>
 #include "src/backend/media/capture/status.h"
-#include "src/backend/media/capture/capture_transport.h"
+#include "src/backend/media/capture/capture_selection.h"
+#include "src/backend/media/capture/source_rate.h"
 #include "src/frameworks/gpu/memory/dma_capability.h"
 #include "src/backend/imaging/visual_geometry.h"
 #include "src/backend/imaging/resample/image_resize.h"

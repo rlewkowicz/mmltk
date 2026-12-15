@@ -3,6 +3,9 @@
 #include <limits>
 #include <numeric>
 #include <optional>
+#if !defined(__CUDACC__)
+#include "src/frameworks/reflection/reflection_metadata.h"
+#endif
 namespace mmltk::frameworks::gpu {
 struct ImageRegion final {
  std::uint32_t x = 0U;
@@ -18,6 +21,9 @@ struct ImageRegion final {
 // Source storage is independent of the Firefox-owned RGBA display descriptor.
 enum class SourceLayout : std::uint8_t { Packed, Planar, Nv12, Numeric, Packet };
 enum class SourceChannels : std::uint8_t { Rgb, Bgr, Yuv, Scalar };
+#if !defined(__CUDACC__)
+MMLTK_REFLECT_ENUM(SourceChannels)
+#endif
 enum class SourceElement : std::uint8_t { U8 = 1, U16 = 2, F32 = 4, F64 = 8, I32 = 12, I64 = 16 };
 struct SourceImageLayout final {
  SourceLayout layout{};

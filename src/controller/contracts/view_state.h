@@ -5,7 +5,7 @@
 #include "prediction_output.h"
 #include "src/controller/contracts/source_selection.h"
 #include "src/backend/media/live/live_capture_geometry.h"
-#include "src/backend/media/capture/capture_transport.h"
+#include "src/backend/media/capture/capture_selection.h"
 #include "src/backend/media/live/live_display_settings.h"
 #include "src/backend/ml/runtime/analysis_storage.h"
 #include "src/backend/media/live/live_detection_policy.h"

@@ -5,6 +5,7 @@
 #include "src/backend/media/capture/screen_capture_session.h"
 #include <cuda_runtime_api.h>
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_authority.h"
+#include "src/frameworks/gpu/image/image_geometry.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>

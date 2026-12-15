@@ -1,6 +1,8 @@
 #include "src/backend/media/capture/detail/usb_vram_session.h"
 #include "src/backend/media/capture/capture_session.h"
+#include "src/backend/media/capture/capture_transport.h"
 #include "src/common/system/capture_worker_placement.h"
+#include "src/frameworks/reflection/reflection_metadata.h"
 #include "src/test_support/cuda_test_utils.hpp"
 #include "src/test_support/async_test_utils.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -158,7 +160,7 @@ TEST_CASE("UVC damaged predecessors preserve the next complete FID and its exact
 TEST_CASE("USB DMA requires a verified selection and physical camera custody","[dma_capture][usb][hardware][usb_vram_physical]") {
  const auto* path=std::getenv("MMLTK_LIVE_CAMERA_PATH");
  const auto* route=std::getenv("MMLTK_CAPTURE_TRANSPORT");
- if (!route || std::string_view(route)!="UsbVramDma")
+ if (!route || std::string_view(route) != mmltk::frameworks::reflection::enum_name(camera::CaptureTransport::UsbVramDma))
   SKIP("Active external HDMI and the supervisor's scoped USB DMA session are required");
  REQUIRE((path && *path));
  REQUIRE(mmltk::common::system::capture_partition_requested());

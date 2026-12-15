@@ -7,6 +7,7 @@
 #include "audit_facts.h"
 #include "src/controller/contracts/visual_source.h"
 #include "src/backend/media/capture/capture_transport.h"
+#include "src/frameworks/reflection/reflection_metadata.h"
 #include "src/test_support/sample_quantiles.h"
 #include "src/common/io/scoped_fd.h"
 #include "src/common/system/capture_placement_protocol.h"
@@ -46,9 +47,8 @@ namespace {
 using backend::media::capture::CaptureTransport;
 using common::types::parse_integer;
 CaptureTransport requested_transport() {
- const auto* name = std::getenv("MMLTK_CAPTURE_TRANSPORT");
- const auto transport=name && *name ? frameworks::reflection::enum_from_name<CaptureTransport>(name) : CaptureTransport::Auto;
- return transport==CaptureTransport::Auto ? CaptureTransport::V4l2 : transport;
+ const auto transport = backend::media::capture::selected_transport(CaptureTransport::Auto, std::getenv("MMLTK_CAPTURE_TRANSPORT"));
+ return transport == CaptureTransport::Auto ? CaptureTransport::V4l2 : transport;
 }
 std::filesystem::path observed_cgroup(int tid) {
  try {

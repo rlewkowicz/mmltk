@@ -2785,11 +2785,15 @@ void test_gui_desktop_bus_forwarding() {
 }
 void test_capture_gui_settles_before_disposal() {
  RuntimeFixture f;
- for (const auto* name : {"UsbUnknown", "V4l2", "", "UsbDmaRowsExtra"}) {
-  const auto invalid = f.invoke({"--gui", std::string("--capture-usb=") + name});
-  EQ(invalid.exit_code, 1);
-  HAS(invalid.err, "unsupported --capture-usb route");
- }
+ const auto reject_routes = [&](const std::string& option, const Strings& names) {
+  for (const auto& name : names) {
+   const auto invalid = f.invoke({"--gui", option + "=" + name});
+   EQ(invalid.exit_code, 1);
+   HAS(invalid.err, "unsupported " + option + " route");
+  }
+ };
+ reject_routes("--capture-usb", {"UsbUnknown", "V4l2", "Auto", "", "UsbDmaRowsExtra"});
+ reject_routes("--capture-desktop", {"DesktopUnknown", "", "DesktopVramDmaExtra"});
  for (const auto& arguments : {Strings{"--gui", "--capture-rt", "--capture-usb"}, Strings{"--gui", "--capture-rt", "--capture-usb", "UsbDmaRows"}}) {
   const auto invalid = f.invoke(arguments);
   EQ(invalid.exit_code, 1);
@@ -2802,18 +2806,28 @@ void test_capture_gui_settles_before_disposal() {
  fs::create_directory_symlink(f.root, daemon);
  f.options.env["TEST_DAEMON_ROOT"] = daemon.string();
  f.options.env["TEST_CAPTURE_STOP"] = "normal";
- auto normal = f.launch({"--gui", "--capture-rt"});
- f.wait_ready(normal);
- EQ(normal.first->wait(), 0);
+ const auto run_capture = [&](Strings args) {
+  const auto selected = f.launch(std::move(args));
+  f.wait_ready(selected);
+  EQ(selected.first->wait(), 0);
+  return support::read_json(f.state / "latest-exec.args").get<Strings>();
+ };
+ run_capture({"--gui", "--capture-rt"});
  const auto run = support::read_json(f.state / "latest-run.args").get<Strings>();
  CHECK(std::ranges::contains(run, std::string{"type=bind,source=/sys/fs/cgroup,target=/sys/fs/cgroup"}));
  CHECK(fixture_custody_source(run).string().starts_with(daemon.string() + "/"));
  for (const auto* name : {"UsbDmaChannels", "UsbGdrRows"}) {
-  auto selected = f.launch({"--gui", std::string("--capture-usb=") + name});
-  f.wait_ready(selected);
-  EQ(selected.first->wait(), 0);
-  const auto exec = support::read_json(f.state / "latest-exec.args").get<Strings>();
+  const auto exec = run_capture({"--gui", std::string("--capture-usb=") + name});
   CHECK(std::ranges::contains(exec, std::string("MMLTK_CAPTURE_TRANSPORT=") + name));
+  CHECK(std::ranges::none_of(exec, [](const auto& arg) { return arg.starts_with("MMLTK_QUALIFY_CAPTURE="); }));
+ }
+ for (const bool desktop : {false, true}) {
+  const std::string camera_route = desktop ? "UsbDmaRows" : "UsbVramDma";
+  const std::string desktop_route = desktop ? "DesktopVramDma" : "PipeWire";
+  const auto exec = run_capture({"--gui", "--capture-usb=" + camera_route, "--capture-desktop=" + desktop_route, "--qualify-capture"});
+  CHECK(std::ranges::contains(exec, "MMLTK_CAPTURE_TRANSPORT=" + camera_route));
+  CHECK(std::ranges::contains(exec, "MMLTK_DESKTOP_TRANSPORT=" + desktop_route));
+  CHECK(std::ranges::contains(exec, "MMLTK_QUALIFY_CAPTURE=" + (desktop ? desktop_route : camera_route)));
  }
  f.options.env["TEST_CAPTURE_STOP"] = "cancel";
  auto first = f.launch({"--gui", "--capture-usb=UsbDmaRows"});
@@ -3688,6 +3702,17 @@ int tools_docker(const Strings& arguments) {
  return 0;
 }
 struct NativeToolsFixture : FileFixture {
+ static constexpr std::array shared_inputs{
+  "platform/gpu-dma/usb/usb_vram_uapi.h",
+  "src/acceptance/tests/wayland/performance_workload.h",
+  "src/backend/media/capture/capture_transport.h",
+  "src/backend/media/live/analysis_duration.h",
+  "src/backend/ml/runtime/analysis_ranking.h",
+  "src/backend/ml/runtime/analysis_shape.h",
+  "src/backend/models/rfdetr/contract/postprocess_selection.h",
+  "src/common/io/poll.cpp", "src/common/io/poll.h", "src/common/io/scoped_fd.cpp", "src/common/io/scoped_fd.h",
+  "src/common/io/socket_message.h", "src/common/types/container_utils.h", "src/common/types/string_utils.h"
+ };
  fs::path checkout = root / "checkout with spaces";
  fs::path calls;
  support::RunOptions options;
@@ -3697,11 +3722,12 @@ struct NativeToolsFixture : FileFixture {
   fs::create_directories(root / "docker");
   fs::create_directories(root / "third_party/json/include");
   fs::create_directories(root / "src/frameworks");
-  for (const fs::path header : {"src/backend/media/capture/capture_transport.h", "src/acceptance/tests/wayland/performance_workload.h"}) {
-   fs::create_directories((root / header).parent_path());
-   fs::copy_file(repository() / header, root / header);
+  for (const auto* input : shared_inputs) {
+   const auto copy = root / input;
+   fs::create_directories(copy.parent_path());
+   fs::copy_file(repository() / input, copy);
   }
-  fs::create_directory_symlink(repository() / "src/common", root / "src/common");
+  fs::create_directory_symlink(repository() / "src/common/system", root / "src/common/system");
   fs::create_directory_symlink(repository() / "src/frameworks/reflection", root / "src/frameworks/reflection");
   fs::create_directory_symlink(support::executable_path().parent_path() / "lib", root / "lib");
   support::write_text(root / "mmltk", support::read_text(repository() / "mmltk"));
@@ -3774,14 +3800,18 @@ void test_bootstrap_atomic_publication_concurrency_and_spaces() {
  HAS(forwarded.out, "lib/gcc-16.2");
  EQ(support::run(command, options).exit_code, 0);
  EQ(support::lines(support::read_text(calls)).size(), 1U);
- const fs::path workload = root / "src/acceptance/tests/wayland/performance_workload.h";
- const auto original = support::read_text(workload);
- support::write_text(workload, original + "\n");
- f.require_unavailable_diagnostic();
- support::write_text(workload, original);
- support::write_text(root / "src/backend/media/capture/capture_transport.h", "changed transport declaration\n");
- f.require_unavailable_diagnostic();
+ for (const auto* input : NativeToolsFixture::shared_inputs) {
+  const auto copy = root / input;
+  CHECK(!fs::equivalent(copy, repository() / input));
+  const auto original = support::read_text(copy);
+  support::write_text(copy, original + "\n");
+  f.require_unavailable_diagnostic();
+  support::write_text(copy, original);
+  f.initialize();
+  EQ(fs::read_symlink(root / "build/tools"), first);
+ }
  EQ(support::lines(support::read_text(calls)).size(), 1U);
+ support::write_text(root / "src/backend/media/capture/capture_transport.h", "changed transport declaration\n");
  options.env["TEST_BOOTSTRAP_FAILURE"] = "1";
  EQ(support::run(command, options).exit_code, 43);
  EQ(fs::read_symlink(root / "build/tools"), first);

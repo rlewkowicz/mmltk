@@ -66,6 +66,7 @@
 #include "src/backend/imaging/resample/image_resize.h"
 #include "src/test_support/linux_process_test_utils.hpp"
 #include "src/acceptance/tests/workflow_wayland_inputs.h"
+#include "src/backend/media/capture/capture_transport.h"
 #include "src/backend/media/live/live_capture_geometry.h"
 #include "src/backend/media/live/detail/live_region.h"
 #include "src/backend/data/compiled/compiled_file_utils.h"
@@ -2466,10 +2467,16 @@ nlohmann::json performance_layout(const BrowserHostProcess& process, const std::
 }
 }  // namespace
 void WaylandSession::RunPerformance(nlohmann::json& retained) {
+ using backend::media::capture::CaptureTransport;
+ using backend::media::capture::DesktopTransport;
+ using frameworks::reflection::enum_name;
  auto& process = *process_;
  namespace clock = common::system;
  const auto started = performance_launch_ns_;
  const bool full = std::getenv("MMLTK_WAYLAND_PERFORMANCE_RESULT") != nullptr;
+ const auto* desktop_name = std::getenv("MMLTK_DESKTOP_TRANSPORT");
+ // Absence allows either effective route. An explicit invalid value still fails the observed-route check.
+ const auto selected_desktop = desktop_name ? frameworks::reflection::try_enum_from_name<DesktopTransport>(desktop_name) : DesktopTransport::Auto;
  namespace perf=backend::media::live::performance;
  const auto observations = [&] { return screen_ ? screen_->observations() : backend::media::capture::test_support::ScreenFixtureObservations{}; };
  bool shutdown_requested = false;
@@ -2987,8 +2994,7 @@ void WaylandSession::RunPerformance(nlohmann::json& retained) {
    }
    if (!progressed) throw WorkloadIssue{WorkloadIssueKind::endpoint_missing, "No observed xHCI interrupt progress under capture and inference load"};
   }
-  const auto* selected_desktop=std::getenv("MMLTK_DESKTOP_TRANSPORT");
-  const bool control_delay=direct || (screen_ && selected_desktop && std::string_view(selected_desktop)=="DesktopVramDma");
+  const bool control_delay = direct || (screen_ && selected_desktop == DesktopTransport::DesktopVramDma);
   if (control_delay) {
    // An independent functional interval, excluded from both treatment timings.
    const auto begin = std::chrono::steady_clock::now() + std::chrono::milliseconds(1100);
@@ -3325,7 +3331,7 @@ void WaylandSession::RunPerformance(nlohmann::json& retained) {
                                 {"isolated_active_readiness", scheduling.at("mode") == "isolated-active" && scheduling.at("verified") == true}, {"direct_usb", direct},
                                 {"restoration_verified", direct ? nlohmann::json(true) : nlohmann::json(nullptr)}}}
   };
-  if (direct && policy.at("camera").at("transport")=="UsbVramDma") {
+  if (direct && policy.at("camera").at("transport") == enum_name(CaptureTransport::UsbVramDma)) {
    comparison["hardware_path"]="scoped USB VRAM on Linux xHCI";
    comparison["usb_request_completion"]="kernel bulk callback and successful exact batch retirement";
    comparison["availability"]["usb_request_completion"]=comparison.at("usb_request_completion");
@@ -3368,8 +3374,8 @@ void WaylandSession::RunPerformance(nlohmann::json& retained) {
    REQUIRE(active->at("native_interval_ns")==std::uint64_t{perf::capture_analysis_seconds}*1'000'000'000);
    REQUIRE(active->at("browser").at("interval_overflow")==false);
    const auto& source=active->at("native").at("analysis").at("source_to_display");
-   if ((screen_ && active->at("capture_route").at("desktop")=="DesktopVramDma") ||
-       (!screen_ && active->at("capture_route").at("camera")=="UsbVramDma")) {
+   if ((screen_ && active->at("capture_route").at("desktop") == enum_name(DesktopTransport::DesktopVramDma)) ||
+       (!screen_ && active->at("capture_route").at("camera") == enum_name(CaptureTransport::UsbVramDma))) {
     const auto& routes=source.at("physical_routes");
     REQUIRE_FALSE(routes.empty());
     REQUIRE_FALSE(routes.contains("rgba"));
@@ -3383,9 +3389,10 @@ void WaylandSession::RunPerformance(nlohmann::json& retained) {
    REQUIRE(source.at("stale")==0);
    REQUIRE(source.at("invalid_clocks")==0);
    if (screen_) {
-    const auto route=active->at("capture_route").at("desktop");
-    REQUIRE(route!="Auto");
-    if (const auto* expected=std::getenv("MMLTK_DESKTOP_TRANSPORT");expected && std::string_view(expected)!="Auto") REQUIRE(route==expected);
+    const auto& route = active->at("capture_route").at("desktop");
+    REQUIRE(route != enum_name(DesktopTransport::Auto));
+    REQUIRE(selected_desktop.has_value());
+    if (*selected_desktop != DesktopTransport::Auto) REQUIRE(route == enum_name(*selected_desktop));
    } else if (direct) REQUIRE(active->at("capture_route").at("camera")==policy.at("camera").at("transport"));
    if (direct)
     REQUIRE(active->at("native").at("usb").at("final_request_to_ready").at("count").get<unsigned>() > 0);

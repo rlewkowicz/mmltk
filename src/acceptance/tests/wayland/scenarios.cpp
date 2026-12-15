@@ -6,13 +6,25 @@
 #include <string>
 #include <string_view>
 #include <catch2/catch_test_macros.hpp>
+#include <nlohmann/json.hpp>
 #include "session.h"
 #include "src/test_support/environment_test_utils.hpp"
 #include "performance_audit.h"
+#include "src/backend/media/capture/capture_transport.h"
+#include "src/backend/media/capture/source_rate.h"
 #include "src/frameworks/gpu/memory/dma_capability.h"
+#include "src/frameworks/reflection/reflection_metadata.h"
 #include <cuda.h>
 #include "src/controller/contracts/integration_control.h"
 namespace mmltk::acceptance::wayland {
+namespace {
+using backend::media::capture::CaptureTransport;
+using backend::media::capture::DesktopTransport;
+bool transport_requested(const char* variable, auto route) {
+ const auto* value = std::getenv(variable);
+ return value && std::string_view(value) == frameworks::reflection::enum_name(route);
+}
+}  // namespace
 void workspace_wayland_retained() {
  const bool prefer_copy = GENERATE(false, true);
  CAPTURE(prefer_copy);
@@ -93,8 +105,8 @@ TEST_CASE("workspace_wayland_screen_portal", "[.][interactive][screen_portal]") 
  session.RunScenario("live-screen-host", true);
 }
 TEST_CASE("Strict desktop renders the admitted typed source", "[workspace_hardware][workspace_wayland_integration][typed_desktop]") {
- const auto* route=std::getenv("MMLTK_DESKTOP_TRANSPORT");
- if (!route || std::string_view(route)!="DesktopVramDma") SKIP("Strict desktop admission requires the scoped DesktopVramDma treatment");
+ if (!transport_requested("MMLTK_DESKTOP_TRANSPORT", DesktopTransport::DesktopVramDma))
+  SKIP("Strict desktop admission requires the scoped DesktopVramDma treatment");
  WaylandSession session{wayland_inputs(false),TerminationMode::SignalInterrupt,"live-screen-dma",true,false,true,{},true,nullptr,{60000,1001}};
  session.RunScenario("live-screen-dma",true);
 }
@@ -102,12 +114,8 @@ TEST_CASE("workspace_wayland_performance", "[workspace_hardware][workspace_wayla
  using backend::media::capture::SourceRate;
  const auto run = [](SourceRate rate) {
   CAPTURE(rate.numerator, rate.denominator);
-  const auto selected=[](const char* name,std::string_view expected){
-   const char* value=std::getenv(name);
-   return value && std::string_view{value}==expected;
-  };
   nlohmann::json retained;
-  if (selected("MMLTK_CAPTURE_TRANSPORT","UsbVramDma") || selected("MMLTK_DESKTOP_TRANSPORT","DesktopVramDma")) {
+  if (transport_requested("MMLTK_CAPTURE_TRANSPORT", CaptureTransport::UsbVramDma) || transport_requested("MMLTK_DESKTOP_TRANSPORT", DesktopTransport::DesktopVramDma)) {
    WaylandSession companion{wayland_inputs(false),TerminationMode::SignalInterrupt,"retained-reader",true,false,true,{},true,nullptr,rate};
    companion.RunPerformance(retained);
   }
@@ -147,7 +155,7 @@ TEST_CASE("workspace_wayland_performance", "[workspace_hardware][workspace_wayla
   SECTION("selected DMA-BUF rate") {desktop(requested);}
  } else {
   SECTION("shared-memory") {
-   testsupport::ScopedEnvironmentVariable shm("MMLTK_DESKTOP_TRANSPORT","PipeWire");
+   testsupport::ScopedEnvironmentVariable shm("MMLTK_DESKTOP_TRANSPORT", frameworks::reflection::enum_name(DesktopTransport::PipeWire));
    desktop({});
   }
   SECTION("dma-buf 60000/1001") {desktop({60000,1001});}
@@ -163,7 +171,8 @@ TEST_CASE("workspace_wayland_performance", "[workspace_hardware][workspace_wayla
     if (memory.state!=frameworks::gpu::DmaState::CheckPending) SKIP("Strict desktop exporter unavailable: "<<memory.reason);
    }
    testsupport::ScopedEnvironmentVariable count("MMLTK_WAYLAND_SELECTION_CROPS",crops);
-   testsupport::ScopedEnvironmentVariable route("MMLTK_DESKTOP_TRANSPORT",strict?"DesktopVramDma":"PipeWire");
+   const auto transport = strict ? DesktopTransport::DesktopVramDma : DesktopTransport::PipeWire;
+   testsupport::ScopedEnvironmentVariable route("MMLTK_DESKTOP_TRANSPORT", frameworks::reflection::enum_name(transport));
    desktop({240,1});
   }
  }
