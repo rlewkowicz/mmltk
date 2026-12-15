@@ -1,4 +1,6 @@
 #include "src/backend/data/loading/file_dma_reader.h"
+#include "src/backend/data/loading/compiled_slice.h"
+#include "src/backend/models/rfdetr/augmentation/gpu_augment_cuda.h"
 #include "src/controller/presentation/annotation_palette.h"
 #include "src/backend/models/rfdetr/augmentation/sampling.h"
 #include "src/backend/models/rfdetr/augmentation/annotation_support.h"
@@ -1183,9 +1185,8 @@ const rfdetr::AugmentationBatchPlan* GalleryStream::Impl::PrepareImages(const st
    donor.has_mask = label.has_mask();
    if (!scheduler_.current_demand_(State().plan.generation)) return nullptr;
    if (reader.actual()==data::SourceTransfer::DmaRequired) {
-    const data::TensorDraw draw{lane.donor_index,data::tensor::Payload::Numeric};
-    reader.visit({&draw,1},cuda_stream,[&](std::size_t,const data::CompiledSlice& target) {
-     ensure_gallery_cuda(rfdetr::prepare_compiled_donor(reader.numeric(target),static_cast<unsigned>(lane.donor_ordinal),
+    reader.annotations(lane.donor_index,{},false,cuda_stream,[&](const data::AnnotationSlices& inputs) {
+     ensure_gallery_cuda(rfdetr::prepare_compiled_donor(inputs.source,static_cast<unsigned>(lane.donor_ordinal),
        State().store->header().image_width,State().store->header().image_height,
        static_cast<std::int64_t*>(descriptors_.storage_.buffers_.donor_masks_device_.data())+slot*mask_words,static_cast<unsigned>(mask_words),
        static_cast<float*>(descriptors_.storage_.buffers_.donor_boxes_device_.data())+slot*4,cuda_stream),"Explore donor projection failed");

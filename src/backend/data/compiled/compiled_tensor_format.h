@@ -13,7 +13,12 @@
 #include <tuple>
 #include <type_traits>
 #include <vector>
+#include "src/backend/data/catalog/class_catalog.h"
+#include "src/backend/data/catalog/keypoint_schema.h"
 #include "src/backend/data/compiled/compiled_file_layout.h"
+#include "src/backend/data/compiled/compiled_format.h"
+#include "src/backend/data/compiled/compiled_format_limits.h"
+#include "src/backend/data/mask_run.h"
 #include "src/common/io/file_digest.h"
 #include "src/common/math/checked_arithmetic.h"
 #include "src/frameworks/reflection/reflected_declarations.h"
@@ -114,7 +119,37 @@ template<class T> consteval std::size_t width() {
 static_assert(width<Header>() == 256 && width<Section>() == 80 && width<Sample>() == 128 && width<Target>() == 32 && width<Locator>() == 24);
 static_assert(width<ClassJoints>() == 24 && width<Source>() == 24 && width<NumericIdentity>() == 40 && width<PackedInstance>() == 60 && width<RLEPair>() == 8 &&
  width<PackedKeypoint>() == 12 && width<PackedJointSpan>() == 8 && width<PackedJointHeader>() == 8);
+static_assert(std::is_same_v<catalog::JointIndex, std::uint16_t> && width<catalog::SkeletonEdge>() == 4);
 static_assert(std::endian::native == std::endian::little && std::numeric_limits<float>::is_iec559 && std::numeric_limits<double>::is_iec559);
+template<class Record, class Scalar> consteval std::size_t encoded_offset(std::meta::info member) {
+ std::size_t offset = 0;
+ template for (constexpr auto field : std::define_static_array(std::meta::nonstatic_data_members_of(^^Record, std::meta::access_context::current()))) {
+  using Value = typename [:std::meta::type_of(field):];
+  if (member == field) {
+   if constexpr (!std::is_same_v<Value, Scalar>) throw "unexpected encoded field type";
+   return offset;
+  }
+  offset += width<Value>();
+ }
+ throw "missing encoded field";
+}
+inline constexpr SemanticLayout semantic_layout{
+ .prefix = width<std::uint32_t>(),
+ .class_stride = width<ClassJoints>(),
+ .foreground = encoded_offset<ClassJoints, std::uint32_t>(^^ClassJoints::foreground),
+ .flip_count = encoded_offset<ClassJoints, std::uint32_t>(^^ClassJoints::flip_count),
+ .edge_count = encoded_offset<ClassJoints, std::uint32_t>(^^ClassJoints::edge_count),
+ .first_flip = encoded_offset<ClassJoints, std::uint32_t>(^^ClassJoints::first_flip),
+ .first_edge = encoded_offset<ClassJoints, std::uint32_t>(^^ClassJoints::first_edge),
+ .first_sigma = encoded_offset<ClassJoints, std::uint32_t>(^^ClassJoints::first_sigma),
+ .flip_stride = width<catalog::JointIndex>(),
+ .edge_stride = width<catalog::SkeletonEdge>(),
+ .edge_first = encoded_offset<catalog::SkeletonEdge, catalog::JointIndex>(^^catalog::SkeletonEdge::first),
+ .edge_second = encoded_offset<catalog::SkeletonEdge, catalog::JointIndex>(^^catalog::SkeletonEdge::second),
+ .sigma_stride = width<double>(),
+ .joint_limit = catalog::kKeypointsPerClassCapacity,
+ .edge_limit = catalog::kSkeletonEdgeCapacity
+};
 template<class T> void project(std::span<std::uint8_t> out, const T& value) {
  if (out.size() < width<T>()) throw std::out_of_range("short tensor encoding");
  if constexpr (std::is_integral_v<T>) {

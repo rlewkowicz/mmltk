@@ -1,5 +1,6 @@
 #include "src/backend/data/loading/file_dma_reader.h"
-#include "detail/compiled_target_dma.h"
+#include "src/backend/data/loading/compiled_slice.h"
+#include "src/backend/models/rfdetr/augmentation/gpu_augment_cuda.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include "src/backend/ml/cuda/numa_host_tensor.h"
 #include <algorithm>
@@ -171,9 +172,8 @@ void GpuBatchAugmenter::materialize_donors(const mmltk::backend::data::DatasetLo
    if (descriptor.valid) {
     auto& reader=source.reader();
     if (reader.actual()==data::SourceTransfer::DmaRequired) {
-     const data::TensorDraw target{descriptor.image_index,data::tensor::Payload::Numeric};
-     reader.visit({&target,1},stream,[&](std::size_t,const data::CompiledSlice& slice) {
-      ensure_cuda_ok(prepare_compiled_donor(reader.numeric(slice),descriptor.annotation_index,width_,height_,
+     reader.annotations(descriptor.image_index,{},false,stream,[&](const data::AnnotationSlices& inputs) {
+      ensure_cuda_ok(prepare_compiled_donor(inputs.source,descriptor.annotation_index,width_,height_,
        resources_->donor_masks_.data_ptr<std::int64_t>()+slot*mask_words_,mask_words_,resources_->donor_boxes_gpu_.data_ptr<float>()+slot*4,stream),
        "project compiled donor support");
      });

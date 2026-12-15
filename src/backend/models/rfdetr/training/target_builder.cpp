@@ -23,8 +23,10 @@
 #include "src/backend/models/rfdetr/core/detection_types.h"
 #include "src/backend/data/compiled/compiled_format.h"
 #include "src/backend/data/loading/dataset_loader.h"
+#include "src/backend/data/loading/compiled_slice.h"
 #include "src/backend/data/loading/file_dma_reader.h"
 #include "detail/compiled_target_dma.h"
+#include "src/backend/models/rfdetr/augmentation/compiled_annotation.h"
 #include "src/backend/models/rfdetr/augmentation/gpu_augment.h"
 #include "src/backend/models/rfdetr/augmentation/annotation_support.h"
 #include "src/common/io/noexcept_io.h"
@@ -591,24 +593,15 @@ void project_target_rows(const data::Batch& batch,const AugmentationBatchPlan* p
   const auto* plan=plans?&plans->images[i]:nullptr;
   const bool paste=plan && plan->paste_donor_slot>=0;
   const bool flip=plan && plan->horizontal_flip && control.keypoints.size(1);
-  std::array<data::TensorDraw,3> draws{{{batch.image_indices[i],data::tensor::Payload::Numeric}}};
-  unsigned length=1;
-  if (paste) draws[length++]={plan->paste_sampling_identity>>32,data::tensor::Payload::Numeric};
-  if (flip) draws[length++]={batch.image_indices[i],data::tensor::Payload::Semantics};
-  reader.together(std::span(draws).first(length),stream,[&](std::span<const data::CompiledSlice> slices) {
-   const auto original=reader.numeric(slices.front());
-   TargetProjection p{};
+  const auto donor=paste?std::optional{plan->paste_sampling_identity>>32}:std::nullopt;
+  reader.annotations(batch.image_indices[i],donor,flip,stream,[&](const data::AnnotationSlices& inputs) {
+   TargetProjection p{.inputs=inputs};
    p.width=width;
    p.height=height;
    p.words=static_cast<unsigned>(control.mask_words_per_instance);
    p.joint_capacity=static_cast<unsigned>(control.keypoints.size(1));
    p.changed=augmentation_changes_support(plan);
-   if (flip) {
-    p.semantics=slices.back();
-    p.class_stride=data::tensor::width<data::tensor::ClassJoints>();
-    p.flip_offset=offsetof(data::tensor::ClassJoints,first_flip);
-    p.horizontal_flip=true;
-   }
+   p.horizontal_flip=flip;
    if (plan) {
     std::ranges::copy(plan->forward,p.forward);
     std::ranges::copy(plan->inverse,p.inverse);
@@ -617,17 +610,14 @@ void project_target_rows(const data::Batch& batch,const AugmentationBatchPlan* p
    if (paste) {
     p.has_paste=!plan->paste_masked || plan->paste_support_count;
     p.paste_masked=plan->paste_masked;
-    p.paste=reader.numeric(slices[1]);
     p.paste_ordinal=static_cast<unsigned>(plan->paste_sampling_identity);
     std::ranges::copy(plan->paste_inverse,p.paste_inverse);
    }
    for (auto row=first;row<=last;++row) {
     p.row=row;
-    p.donor=ordinals[row]<0;
-    p.source=p.donor?p.paste:original;
-    p.ordinal=p.donor?p.paste_ordinal:static_cast<unsigned>(ordinals[row]);
-    p.occluder=!p.donor && ordinals[last]<0?last:-1;
-    if (p.donor) p.use_donor();
+    p.occluder=ordinals[row]>=0 && ordinals[last]<0?last:-1;
+    if (ordinals[row]<0) p.use_donor();
+    else p.ordinal=static_cast<unsigned>(ordinals[row]);
     ensure_cuda_ok(project_compiled_target(p,destination,stream),"project compiled numeric target");
    }
   },batch.stop);

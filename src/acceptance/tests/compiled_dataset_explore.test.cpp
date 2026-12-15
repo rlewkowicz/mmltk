@@ -22,6 +22,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <limits>
 #include <memory>
@@ -400,11 +401,25 @@ void require_explore_transport(const bool h2d) {
  const auto status = cuDeviceGetAttribute(&dmabuf, static_cast<CUdevice_attribute>(152), 0);
  if (!(status == CUDA_SUCCESS && dmabuf != 0) && ::access("/dev/gdrdrv", R_OK | W_OK) != 0) SKIP("GDR hardware unavailable; Explore GDR acceptance remains unverified");
 }
-static void check_explore_storage(std::optional<bool> backend,bool compare_gdr=false) {
+std::filesystem::path compile_skeleton_gallery(const std::filesystem::path& root) {
+ const data::testsupport::FixtureSpec spec{.root_dir=(root/"pose").string(),.width=32,.height=32,.num_images=12};
+ data::testsupport::create_synthetic_dataset(spec);
+ const std::filesystem::path directory=data::testsupport::dataset_dir(spec);
+ std::ofstream(directory/"categories.json")
+  << R"({"classes":[{"id":0,"name":"plain"},{"id":1,"name":"marker","keypoints":["left","right"],"skeleton":[[0,1]],"horizontal_flip":[1,0],"oks_sigmas":[0.1,0.1]},)"
+  << R"({"id":2,"name":"axis","keypoints":["base","tip","side"],"skeleton":[[1,0],[1,2]],"horizontal_flip":[0,1,2],"oks_sigmas":[0.2,0.2,0.2]}]})";
+ std::ofstream(directory/spec.split/"000011.jsonl")
+  << R"({"class":"marker","bbox_xyxy":[2,2,30,30],"mask_rle_encoding":"row_major_start_length","mask_rle":"","keypoints":[6,16,1,26,16,2]})" << '\n';
+ std::ofstream(directory/spec.split/"000012.jsonl")
+  << R"({"class":"axis","bbox_xyxy":[2,2,30,30],"keypoints":[16,6,2,16,26,1,24,26,2]})" << '\n';
+ data::testsupport::compile_existing_fixture(spec);
+ return data::testsupport::compiled_bin_path(spec);
+}
+static void check_explore_storage(std::optional<bool> backend,bool compare_gdr=false,bool keypoints=false) {
  namespace gpu=mmltk::frameworks::gpu;
  using Clock=std::chrono::steady_clock;
  mmltk::testsupport::ScopedTempDir root{"mmltk-explore-ranges"};
- const auto original=mmltk::testsupport::compile_explore_fixture(root.path(),"fixture",12);
+ const auto original=keypoints?compile_skeleton_gallery(root.path()):mmltk::testsupport::compile_explore_fixture(root.path(),"fixture",12);
  const auto object=root.path()/"gallery";
  std::optional<data::testsupport::PhysicalTargets> targets;
  mmltk::common::io::StagingDirectory destination(root.path()/"dma",".","-XXXXXX","reserve gallery target");
@@ -463,6 +478,13 @@ static void check_explore_storage(std::optional<bool> backend,bool compare_gdr=f
      REQUIRE(view.row_count==1);
      const auto begin=pixels.begin()+pitch*view.card_extent*view.row_origin;
      pixels=std::vector<std::uint8_t>(begin,begin+pitch*view.card_extent);
+     if (keypoints && i==1 && reference==1) {
+      // Before augmentation each card's center lies on a skeleton edge,
+      // clear of its box, mask and joint discs.
+      REQUIRE(view.card_extent==32);
+      CHECK(pixels[16*pitch+16*4+3]==255);
+      CHECK(pixels[16*pitch+48*4+3]==255);
+     }
     }
     if (transfer==data::SourceTransfer::H2d) expected.push_back(std::move(pixels));
     else {
@@ -539,6 +561,10 @@ TEST_CASE("Compiled Explore compares retained planes on fixed GDRCopy storage","
 TEST_CASE("Compiled Explore matches held gallery and detail on physical storage","[acceptance][explore][dma_consumers]") {
  SECTION("authorized file") { check_explore_storage(false); }
  SECTION("enrolled raw") { check_explore_storage(true); }
+}
+TEST_CASE("Compiled Explore retains class skeletons with absent and empty masks","[acceptance][explore][dma_consumers][keypoints]") {
+ SECTION("authorized file") { check_explore_storage(false,false,true); }
+ SECTION("enrolled raw") { check_explore_storage(true,false,true); }
 }
 void test_compiled_explore_sparse_physical_slots() {
  const auto slot_count = GENERATE(66U, 68U);

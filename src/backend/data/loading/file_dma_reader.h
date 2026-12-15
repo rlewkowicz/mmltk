@@ -1,18 +1,23 @@
 #pragma once
-#include <atomic>
-#include <cstdint>
-#include <chrono>
-#include <functional>
 #include <array>
-#include "src/backend/data/loading/data_loading_options.h"
-#include "src/backend/data/loading/compiled_slice.h"
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cuda_runtime_api.h>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <span>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
-#include <stdexcept>
 #include "src/backend/data/compiled/compiled_object_manifest.h"
+#include "src/backend/data/compiled/compiled_tensor_format.h"
+#include "src/backend/data/loading/compiled_slice.h"
+#include "src/backend/data/loading/data_loading_options.h"
 #include "src/frameworks/gpu/memory/device_dma_pool.h"
+#include "src/frameworks/gpu/memory/dma_backing.h"
 #include "src/frameworks/gpu/memory/dma_capability.h"
 namespace mmltk::backend::data {
 struct ReadCancelled final : std::runtime_error {
@@ -111,7 +116,10 @@ class CompiledSourceReader final {
 public:
  using Visitor=std::function_ref<void(std::size_t,const CompiledSlice&)>;
  static constexpr unsigned capacity=32;
- [[nodiscard]] NumericSlice numeric(const CompiledSlice&) const;
+ // Borrow a complete annotation group only while submitting its final
+ // stream reads. An omitted donor or semantic table has an empty view.
+ void annotations(std::uint64_t sample, std::optional<std::uint64_t> donor, bool semantics, cudaStream_t stream,
+                  std::function_ref<void(const AnnotationSlices&)> consume, std::stop_token stop = {});
  static void copy_output(const CompiledSlice&,std::span<float> destination,cudaStream_t);
  [[nodiscard]] static frameworks::gpu::DmaRequest legacy_request(unsigned bytes,std::uint64_t sample=0,unsigned offset=0);
  explicit CompiledSourceReader(const CompiledDataset&,frameworks::gpu::DeviceDmaPool&,DataLoadingOptions,DiskQueue={},std::stop_token={});

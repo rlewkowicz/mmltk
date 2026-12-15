@@ -92,6 +92,19 @@ struct PackedJointHeader {
  std::uint32_t count = 0;
 };
 static_assert(sizeof(PackedJointSpan) == 8 && sizeof(PackedJointHeader) == 8);
+// Non-persisted description of the encoded tensor class table. Native
+// reflection supplies the positions, CUDA only consumes the resulting values.
+struct SemanticLayout final {
+ std::uint8_t prefix{}, class_stride{}, foreground{}, flip_count{}, edge_count{}, first_flip{}, first_edge{}, first_sigma{};
+ std::uint8_t flip_stride{}, edge_stride{}, edge_first{}, edge_second{}, sigma_stride{};
+ std::uint16_t joint_limit{}, edge_limit{};
+#ifdef __CUDACC__
+ __host__ __device__
+#endif
+ constexpr std::uint64_t class_offset(std::uint32_t index) const noexcept {
+  return prefix + std::uint64_t{index} * class_stride;
+ }
+};
 enum class ImageStatus : std::uint8_t { Inactive = 0, Eligible = 1 };
 struct __attribute__((packed)) ImageEntry {
  uint16_t num_instances = 0;

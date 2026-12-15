@@ -1,5 +1,8 @@
 #pragma once
-#include "src/backend/models/rfdetr/augmentation/detail/compiled_annotation_cuda.h"
+#include <cuda_runtime_api.h>
+#include <cstdint>
+#include "src/backend/models/rfdetr/augmentation/compiled_annotation.h"
+#include "src/backend/models/rfdetr/augmentation/gpu_augment_types.h"
 namespace mmltk::backend::models::rfdetr {
 struct TargetDestination final {
  float *boxes{},*area{},*joints{},*inverse{},*occlusion{};

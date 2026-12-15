@@ -1,8 +1,10 @@
 #include "src/controller/subsystems/explore/detail/gallery_descriptor_storage.h"
 #include "src/backend/data/compiled/compiled_format.h"
 #include <algorithm>
+#include <optional>
+#include "src/backend/data/loading/compiled_slice.h"
 #include "src/backend/data/loading/file_dma_reader.h"
-#include "src/backend/data/compiled/compiled_tensor_format.h"
+#include "src/backend/models/rfdetr/augmentation/compiled_annotation.h"
 #include "src/backend/imaging/explore/detail/explore_render_cuda_abi.h"
 #include <stdexcept>
 import mmltk.backend.imaging.explore.explore_render_core;
@@ -59,45 +61,32 @@ void GalleryDescriptorStorage::ProjectNumeric(data::CompiledSourceReader& reader
  auto& buffers=storage_.buffers_;
  const auto& layout=descriptor_layout_;
  bool need_edges=layout.edges.count!=0;
- using ClassJoints=data::tensor::ClassJoints;
- constexpr unsigned stride=data::tensor::width<ClassJoints>();
  for (std::size_t index=0;index<layout.cards.count;++index) {
   if (!demand(generation)) return;
   const auto card=load_payload<explore::ExploreRenderCardDescriptor>(buffers.descriptors_.data(),layout.cards.offset+index*sizeof(explore::ExploreRenderCardDescriptor));
   if (card.placeholder || !card.annotation_count) continue;
   const bool flip=card.flip && layout.joints.count;
-  std::array<data::TensorDraw,3> draws{{{card.compiled_index,data::tensor::Payload::Numeric}}};
-  unsigned count=1;
-  if (card.has_paste) draws[count++]={card.donor_index,data::tensor::Payload::Numeric};
-  if (flip || need_edges) draws[count++]={card.compiled_index,data::tensor::Payload::Semantics};
-  reader.together(std::span(draws).first(count),stream,[&](std::span<const data::CompiledSlice> slices) {
-   mmltk::backend::models::rfdetr::TargetProjection base{};
+  const auto donor=card.has_paste?std::optional{card.donor_index}:std::nullopt;
+  reader.annotations(card.compiled_index,donor,flip || need_edges,stream,[&](const data::AnnotationSlices& inputs) {
+   mmltk::backend::models::rfdetr::TargetProjection base{.inputs=inputs};
    base.width=static_cast<int>(card.source_width);
    base.height=static_cast<int>(card.source_height);
    base.changed=card.transformed;
    base.erasure=card.erasure;
-   base.source=reader.numeric(slices.front());
+   base.horizontal_flip=flip;
    std::ranges::copy(card.forward,base.forward);
    if (card.has_paste) {
     base.has_paste=true;
     base.paste_masked=card.paste_masked;
-    base.paste=reader.numeric(slices[1]);
     base.paste_ordinal=card.donor_ordinal;
     std::ranges::copy(card.paste_inverse,base.paste_inverse);
-   }
-   if (flip || need_edges) {
-    base.horizontal_flip=flip;
-    base.semantics=slices.back();
-    base.class_stride=stride;
-    base.flip_offset=offsetof(ClassJoints,first_flip);
    }
    if (need_edges) {
     for (unsigned category=0;category<layout.classes.count;++category) {
      const auto edges=class_edges_[category];
      if (!edges.count) continue;
      auto* destination=static_cast<explore::detail::ExploreRenderEdgeAbi*>(buffers.edges_device_.data())+edges.offset;
-     const auto table=sizeof(std::uint32_t)+stride*category+offsetof(ClassJoints,first_edge);
-     ensure_gallery_cuda(explore::detail::project_compiled_edges_cuda(base.semantics,table,edges.count,destination,stream),"Explore skeleton projection failed");
+     ensure_gallery_cuda(explore::detail::project_compiled_edges_cuda(inputs.semantics,category,edges.count,destination,stream),"Explore skeleton projection failed");
     }
     need_edges=false;
    }

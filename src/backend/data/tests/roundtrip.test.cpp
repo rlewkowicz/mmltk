@@ -34,6 +34,7 @@
 #include <span>
 #include <vector>
 #include "src/backend/data/compiled/compiled_format.h"
+#include "src/backend/data/compiled/compiled_tensor_format.h"
 #include "src/backend/data/compiled/compiled_file_utils.h"
 #include "src/common/io/file_memory.h"
 #include "src/common/io/file_digest.h"
@@ -2135,6 +2136,21 @@ TEST_CASE("compiled keypoint catalogs and contiguous payloads survive resize and
  REQUIRE(source.class_catalog()->keypoints(0) == catalog::coco_person_keypoint_schema());
  CHECK(source.class_catalog()->keypoints(1).names.size() == 2);
  CHECK(source.class_catalog()->keypoints(2).names.empty());
+ // Fixed v13 wire oracle. The empty class pads to the first sigma boundary,
+ // the marker swaps its two joints and the final single joint needs six pad bytes.
+ auto compact = catalog::ClassCatalog({"plain", "marker", "point"}).record();
+ compact.keypoints = std::vector{catalog::ClassKeypointSchema{},
+   catalog::ClassKeypointSchema{{"left", "right"}, {{0, 1}}, {1, 0}, {.25, .5}},
+   catalog::ClassKeypointSchema{{"tip"}, {}, {0}, {.125}}};
+ const auto table = tensor::encode_semantics(catalog::ClassCatalog(compact));
+ constexpr std::array<std::uint32_t, 30> v13{
+  3, 0, 0, 0, 76, 76, 80, 1, 2, 1, 80, 84, 88, 2, 1, 0, 104, 106, 112,
+  0, 1, 0x00010000, 0, 0x3fd00000, 0, 0x3fe00000, 0, 0, 0, 0x3fc00000};
+ REQUIRE(std::ranges::equal(std::as_bytes(std::span(table)), std::as_bytes(std::span(v13))));
+ CHECK(tensor::semantic_layout.class_offset(3) == 76);
+ const auto marker = tensor::decode<tensor::ClassJoints>(std::span(table).subspan(tensor::semantic_layout.class_offset(1)));
+ CHECK(marker.first_edge == 84);
+ CHECK(marker.first_sigma == 88);
  CHECK(source.annotations(0).labels.empty());
  const auto annotations = source.annotations(1);
  REQUIRE(annotations.labels.size() == 3);

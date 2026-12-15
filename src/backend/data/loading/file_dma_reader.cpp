@@ -17,6 +17,8 @@
 #include "src/common/concurrency/worker_pool.h"
 #include <cstring>
 #include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/data/compiled/compiled_file_layout.h"
+#include "src/backend/data/compiled/compiled_tensor_format.h"
 #include <poll.h>
 #include <stdexcept>
 #include <system_error>
@@ -1065,16 +1067,37 @@ struct CompiledSourceReader::State final {
   return result.draws;
  }
 };
-NumericSlice CompiledSourceReader::numeric(const CompiledSlice& slice) const {
- const auto& object=source().object();
- if (!object || slice.generation!=object->manifest().control.generation) throw std::runtime_error("stale numeric source");
- const auto selected=object->select(slice.sample);
- const auto& row=selected.numeric.source;
- const auto layout=annotation_layout(row.instances,row.runs,row.joints);
- constexpr auto header=tensor::width<tensor::NumericIdentity>();
- if (slice.bytes!=selected.targets.useful || slice.bytes!=header+layout.used_bytes) throw std::runtime_error("invalid numeric annotation projection");
- return {slice,header,static_cast<unsigned>(header+layout.run_offset),static_cast<unsigned>(header+layout.joint_span_offset),
-  static_cast<unsigned>(header+layout.joint_offset),row.instances,row.runs,row.joints};
+void CompiledSourceReader::annotations(std::uint64_t sample, std::optional<std::uint64_t> donor, bool semantics, cudaStream_t stream,
+                                       std::function_ref<void(const AnnotationSlices&)> consume, std::stop_token stop) {
+ std::array<TensorDraw, 3> draws{{{sample, tensor::Payload::Numeric}}};
+ unsigned count = 1;
+ if (donor) draws[count++] = {*donor, tensor::Payload::Numeric};
+ if (semantics) draws[count++] = {sample, tensor::Payload::Semantics};
+ together(std::span(draws).first(count), stream, [&](std::span<const CompiledSlice> slices) {
+  const auto& object = source().object();
+  if (!object) throw std::runtime_error("stale numeric source");
+  const auto generation = object->manifest().control.generation;
+  const auto numeric = [&](const CompiledSlice& slice, const tensor::Selection& selected) -> NumericSlice {
+   if (slice.generation != generation || slice.sample != selected.sample.sample_id) throw std::runtime_error("stale numeric source");
+   const auto& row = selected.numeric.source;
+   const auto layout = annotation_layout(row.instances, row.runs, row.joints);
+   constexpr auto header = tensor::width<tensor::NumericIdentity>();
+   if (slice.bytes != selected.targets.useful || slice.bytes != header + layout.used_bytes || !slice.complete())
+    throw std::runtime_error("invalid numeric annotation projection");
+   return {slice, header, static_cast<unsigned>(header + layout.run_offset), static_cast<unsigned>(header + layout.joint_span_offset),
+           static_cast<unsigned>(header + layout.joint_offset), row.instances, row.runs, row.joints};
+  };
+  const auto selected = object->select(sample);
+  AnnotationSlices views{.source = numeric(slices.front(), selected)};
+  if (donor) views.donor = *donor == sample ? views.source : numeric(slices[1], object->select(*donor));
+  if (semantics) {
+   const auto& table = slices.back();
+   views.semantics = {table, tensor::semantic_layout, source().header().num_classes};
+   if (table.generation != generation || table.sample != sample) throw std::runtime_error("stale semantic source");
+   if (table.bytes != selected.semantics.useful || !views.semantics.valid()) throw std::runtime_error("invalid semantic annotation projection");
+  }
+  consume(views);
+ }, stop);
 }
 void CompiledSourceReader::copy_output(const CompiledSlice& slice,std::span<float> destination,cudaStream_t stream) {
  if (destination.size_bytes()!=slice.bytes || !slice.bytes || slice.bytes>gpu::kDmaSourceBytes) throw std::invalid_argument("invalid retained image output size");

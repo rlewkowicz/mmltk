@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <format>
+#include <iterator>
 #include <sys/random.h>
 #include "src/common/io/file_memory.h"
 #include "src/backend/data/compiler/compile_output_options.h"
@@ -68,20 +69,20 @@ std::uint64_t target_bytes(const Source& source) {
 }
 Bytes encode_semantics(const catalog::ClassCatalog& schema) {
  Bytes result;
- append(result, common::math::checked_cast<std::uint32_t>(schema.size(), "too many tensor classes"));
- std::size_t offset = result.size() + width<ClassJoints>() * schema.size();
- result.resize(offset);
- for (std::size_t index = 0; index < schema.size(); ++index) {
+ const auto classes = common::math::checked_cast<std::uint32_t>(schema.size(), "too many tensor classes");
+ append(result, classes);
+ result.resize(semantic_layout.class_offset(classes));
+ for (std::uint32_t index = 0; index < classes; ++index) {
   const auto& record = schema.keypoints(index);
   const auto position = [&] { return common::math::checked_cast<std::uint32_t>(result.size(), "tensor joint table overflow"); };
-  ClassJoints layout{static_cast<std::uint32_t>(index), static_cast<std::uint32_t>(record.horizontal_flip.size()), static_cast<std::uint32_t>(record.skeleton.size()), position()};
+  ClassJoints layout{index, static_cast<std::uint32_t>(record.horizontal_flip.size()), static_cast<std::uint32_t>(record.skeleton.size()), position()};
   for (auto flip : record.horizontal_flip) append(result, flip);
   layout.first_edge = position();
   for (const auto& edge : record.skeleton) append(result, edge);
-  result.resize(compiled_align_up(result.size(), 8));
+  result.resize(compiled_align_up(result.size(), semantic_layout.sigma_stride));
   layout.first_sigma = position();
   for (auto sigma : record.oks_sigmas) append(result, sigma);
-  project(std::span(result).subspan(4 + index * width<ClassJoints>()), layout);
+  project(std::span(result).subspan(semantic_layout.class_offset(index)), layout);
  }
  return result;
 }

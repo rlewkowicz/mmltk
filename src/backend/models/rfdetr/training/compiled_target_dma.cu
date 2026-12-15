@@ -1,11 +1,13 @@
 #include "detail/compiled_target_dma.h"
 #include <cuda_runtime.h>
+#include "src/backend/models/rfdetr/augmentation/detail/compiled_annotation_cuda.h"
 namespace mmltk::backend::models::rfdetr {
 namespace {
 __global__ void project(TargetProjection p,TargetDestination destination) {
- const auto label=p.source.instance(p.ordinal);
+ const auto label=p.source().instance(p.ordinal);
+ const auto span=p.source().joint_span(p.ordinal,p.joint_capacity);
  if (!threadIdx.x) {
-  destination.joint_counts[p.row]=p.source.joint_count?p.source.data.value<data::PackedJointSpan>(p.source.spans+p.ordinal*sizeof(data::PackedJointSpan)).count:0;
+  destination.joint_counts[p.row]=span.count;
   destination.labels[p.row]=label.class_id;
   if (destination.occluder) {
    destination.occluder[p.row]=p.occluder;
@@ -24,19 +26,18 @@ __global__ void project(TargetProjection p,TargetDestination destination) {
   out[2]=box.x1-box.x0;
   out[3]=box.y1-box.y0;
  });
- if (destination.masks) p.source.pack_mask(label,destination.masks+p.row*p.words,p.words);
+ if (destination.masks) p.source().pack_mask(label,destination.masks+p.row*p.words,p.words);
  compiled_annotation::joints(p,[&](unsigned target,float x,float y,data::catalog::KeypointVisibility visibility){
   auto* out=destination.joints+(p.row*p.joint_capacity+target)*3;
   out[0]=x/p.width;
   out[1]=y/p.height;
   out[2]=static_cast<float>(visibility);
- },label);
+ },label,span);
 }
 }  // namespace
 cudaError_t project_compiled_target(TargetProjection p,TargetDestination destination,cudaStream_t stream) noexcept {
- if (p.width<=0 || p.height<=0 || p.row<0 || p.ordinal>=p.source.instances || (p.has_paste && p.paste_ordinal>=p.paste.instances) ||
-     !destination.boxes || !destination.area || !destination.labels || !destination.joint_counts ||
-     (p.horizontal_flip && p.source.joint_count && !p.semantics.bytes)) return cudaErrorInvalidValue;
+ if (!p.valid() || p.row<0 || !destination.boxes || !destination.area || !destination.labels || !destination.joint_counts ||
+     (p.joint_capacity && !destination.joints)) return cudaErrorInvalidValue;
  project<<<1,256,0,stream>>>(p,destination);
  return cudaGetLastError();
 }

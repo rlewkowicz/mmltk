@@ -4,12 +4,14 @@
 #include <cstdint>
 #include "detail/explore_render_cuda_launch.h"
 #include "mask_sample.h"
+#include "src/backend/models/rfdetr/augmentation/detail/compiled_annotation_cuda.h"
 #include "src/backend/models/rfdetr/augmentation/spatial_erasure.h"
 namespace mmltk::backend::imaging::explore::detail {
 namespace {
 namespace projection=models::rfdetr::compiled_annotation;
 __global__ void project_annotation_kernel(models::rfdetr::TargetProjection p,CompiledAnnotationOutput output) {
- const auto label=p.source.instance(p.ordinal);
+ const auto label=p.source().instance(p.ordinal);
+ const auto span=p.source().joint_span(p.ordinal,p.joint_capacity);
  projection::support(p,label,[&](projection::Box box,float) {
   ExploreRenderAnnotationDescriptorAbi item{};
   item.box_xyxy[0]=box.x0;
@@ -24,32 +26,35 @@ __global__ void project_annotation_kernel(models::rfdetr::TargetProjection p,Com
   item.rle_offset=output.run_offset;
   item.rle_count=min(output.run_count,static_cast<unsigned>(label.mask_rle_pairs));
   item.joint_offset=output.joint_offset;
-  item.joint_count=p.joint_capacity;
+  item.joint_count=span.count;
   item.card_index=output.card;
   item.class_id=label.class_id;
   item.occluder_index=static_cast<int>(p.occluder);
   *output.annotation=item;
  });
  for (unsigned i=threadIdx.x;i<output.run_count;i+=blockDim.x)
-  output.runs[output.run_offset+i]=p.source.run(label,i);
+  output.runs[output.run_offset+i]=p.source().run(label,i);
  for (unsigned i=threadIdx.x;i<p.joint_capacity;i+=blockDim.x) output.joints[output.joint_offset+i]={};
  __syncthreads();
  projection::joints(p,[&](unsigned target,float x,float y,data::catalog::KeypointVisibility visibility) {
   output.joints[output.joint_offset+target]={x,y,visibility};
- },label);
+ },label,span);
 }
-__global__ void project_edges_kernel(data::CompiledSlice slice,unsigned table,unsigned count,ExploreRenderEdgeAbi* edges) {
- const auto base=slice.value<unsigned>(table);
- for (unsigned i=threadIdx.x;i<count;i+=blockDim.x)
-  edges[i]=slice.value<ExploreRenderEdgeAbi>(base+i*sizeof(ExploreRenderEdgeAbi));
+__global__ void project_edges_kernel(data::SemanticSlice slice,unsigned category,unsigned count,ExploreRenderEdgeAbi* edges) {
+ for (unsigned i=threadIdx.x;i<count;i+=blockDim.x) {
+  std::uint16_t first{},second{};
+  edges[i]=slice.edge(category,count,i,first,second)?ExploreRenderEdgeAbi{first,second}:ExploreRenderEdgeAbi{UINT16_MAX,UINT16_MAX};
+ }
 }
 }
 cudaError_t project_compiled_annotation_cuda(const models::rfdetr::TargetProjection& p,CompiledAnnotationOutput output,cudaStream_t stream) {
+ if (!p.valid() || !output.annotation || (p.joint_capacity && !output.joints) || (output.run_count && !output.runs)) return cudaErrorInvalidValue;
  project_annotation_kernel<<<1,256,0,stream>>>(p,output);
  return cudaGetLastError();
 }
-cudaError_t project_compiled_edges_cuda(const data::CompiledSlice& slice,unsigned table,unsigned count,ExploreRenderEdgeAbi* edges,cudaStream_t stream) {
- project_edges_kernel<<<1,128,0,stream>>>(slice,table,count,edges);
+cudaError_t project_compiled_edges_cuda(const data::SemanticSlice& slice,unsigned category,unsigned count,ExploreRenderEdgeAbi* edges,cudaStream_t stream) {
+ if (!slice.valid_edges(category,count) || (count && !edges)) return cudaErrorInvalidValue;
+ project_edges_kernel<<<1,128,0,stream>>>(slice,category,count,edges);
  return cudaGetLastError();
 }
 namespace {

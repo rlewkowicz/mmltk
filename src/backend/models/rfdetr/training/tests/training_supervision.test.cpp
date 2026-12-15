@@ -1,4 +1,5 @@
 #include "src/backend/data/loading/file_dma_reader.h"
+#include "src/backend/data/loading/dataset_loader.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
 #include <optional>
 #include "src/backend/ml/torch/tests/catch_support.h"
@@ -11,6 +12,7 @@
 #include <c10/cuda/CUDACachingAllocator.h>
 #include <torch/csrc/distributed/c10d/Backend.hpp>
 #include "src/backend/models/rfdetr/augmentation/annotation_support.h"
+#include "src/backend/models/rfdetr/core/reflected_tensor_packet.h"
 #include "src/backend/models/rfdetr/core/tests/training_fixture.h"
 #include "src/backend/models/rfdetr/core/detail/training_mask_loss.h"
 #include "src/backend/models/rfdetr/contract/training_metrics.h"
@@ -2071,6 +2073,75 @@ TEST_CASE("test_parallel_wave_drains_failures_and_cancellation", "[model][rfdetr
 TEST_CASE("Seeded supervision, validation, final tests and Resume on physical storage","[rfdetr][training][dma_consumers][dma_inputs]") {
  SECTION("authorized file") { test_all_supervision_routes_execute_fixture_backed_training(false); }
  SECTION("enrolled raw") { test_all_supervision_routes_execute_fixture_backed_training(true); }
+}
+TEST_CASE("Compiled training preserves flipped joint rows and aliased donor occlusion on physical storage","[rfdetr][training][dma_inputs][keypoints]") {
+ namespace data=mmltk::backend::data;
+ const mmltk::testsupport::ScopedTempDir root("compiled-training-joints");
+ const auto compare=[&](bool raw) {
+  data::testsupport::PhysicalTargets targets(raw,root.path());
+  const data::testsupport::FixtureSpec spec{.root_dir=(root.path()/"input").string(),.width=64,.height=64,.num_images=4};
+  data::testsupport::create_compiled_fixture(spec,true);
+  const auto source=data::CompiledDataset::open(targets.publish(data::testsupport::compiled_bin_path(spec),root.path()/"physical"));
+  c10::cuda::CUDAStreamGuard guard(training_test_stream());
+  auto* pool=mmltk::frameworks::gpu::DeviceDmaSession::Application().Find(0);
+  REQUIRE(pool);
+  const std::array<std::uint32_t,2> indices{1,0};
+  const std::array<std::uint64_t,2> keys{77,31};
+  const auto donor=source.annotations(indices[0]);
+  const auto points=donor.instance_joints(1);
+  REQUIRE(points.size()==2);
+  const auto project=[&](data::SourceTransfer mode) {
+   data::CompiledSourceReader reader(source,*pool,data::data_loading_options(mode));
+   REQUIRE(reader.actual()==mode);
+   data::Batch batch{.draw_keys=keys,.num_images=indices.size(),.ranges=&reader,.source=&source,.image_indices=indices.data()};
+   rfdetr::AugmentationBatchPlan plan;
+   plan.active_size=indices.size();
+   plan.images.resize(plan.active_size);
+   plan.transforms_geometry=plan.copy_paste_enabled=true;
+   auto& image=plan.images.front();
+   image.horizontal_flip=true;
+   rfdetr::test_support::set_horizontal_flip_geometry(image);
+   image.paste_donor_slot=0;
+   image.paste_sampling_identity=(std::uint64_t{indices[0]}<<32)|1;
+   image.paste_label=donor.labels[1].class_id;
+   image.paste_joints=points.data();
+   image.paste_joint_count=points.size();
+   image.paste_source_box=rfdetr::augmentation_instance_box(donor.labels[1],64,64);
+   image.paste_inverse[2]=-.5F;
+   image.paste_output_box=image.paste_source_box;
+   image.paste_output_box[0]+=.5F;
+   image.paste_output_box[2]=1.F;
+   rfdetr::TargetScratch scratch(1);
+   const auto rows=rfdetr::build_targets(batch,64,64,true,false,0,scratch,"train",8,{},3,&plan);
+   rfdetr::TargetConsumerLease lease(scratch,rows,0);
+   lease.handoff();
+   REQUIRE(rows.counts==std::vector<std::int64_t>{4,0});
+   REQUIRE(rows.packed_masks);
+   CHECK(rows.all_keypoint_counts.cpu().equal(torch::tensor({17,2,0,2},torch::kInt64)));
+   CHECK(rows.packed_masks->occluder_mask_indices.cpu().equal(torch::tensor({3,3,3,-1},torch::kInt64)));
+   const auto values=rows.all_keypoints.cpu();
+   const auto joints=values.accessor<float,3>();
+   CHECK(joints[1][1][0]==60.F/64.F);
+   CHECK(joints[1][1][2]==1.F);
+   CHECK(joints[3][0][0]==36.F/64.F);
+   CHECK(joints[3][0][2]==2.F);
+   std::vector<torch::Tensor> result;
+   rfdetr::visit_tensor_packet<false>(rows,[&](const torch::Tensor& value) {
+    if (value.defined()) result.push_back(value.cpu());
+   });
+   lease.retire();
+   return result;
+  };
+  const auto expected=project(data::SourceTransfer::H2d);
+  const auto actual=project(data::SourceTransfer::DmaRequired);
+  REQUIRE(actual.size()==expected.size());
+  for (std::size_t field=0;field<actual.size();++field) {
+   CAPTURE(field);
+   CHECK(torch::equal(actual[field],expected[field]));
+  }
+ };
+ SECTION("authorized file") { compare(false); }
+ SECTION("enrolled raw") { compare(true); }
 }
 TEST_CASE("test_all_supervision_routes_execute_fixture_backed_training", "[model][rfdetr][training][supervision][training_supervision]") {
  test_all_supervision_routes_execute_fixture_backed_training();

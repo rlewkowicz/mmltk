@@ -1,6 +1,7 @@
 #include <optional>
 #include "src/backend/data/compiled/compiled_file_utils.h"
 #include "src/backend/data/compiled/compiled_migration.h"
+#include "src/backend/data/compiled/compiled_object_manifest.h"
 #include "src/backend/data/loading/dataset_index_schedule.h"
 #include "src/backend/data/loading/dataset_loader.h"
 #include "src/backend/data/loading/file_dma_reader.h"
@@ -17,6 +18,7 @@
 #include <filesystem>
 #include <memory>
 #include <stop_token>
+#include <stdexcept>
 #include <vector>
 namespace mmltk::backend::data {
 namespace {
@@ -170,7 +172,37 @@ static void check_ranged_epochs(std::optional<bool> backend) {
     REQUIRE(lease);
    }
    REQUIRE_THROWS_AS(strict.together(demand,command,[](auto){FAIL("unadmitted source exposed");},pressure.get_token()),ReadCancelled);
+   pressure=std::stop_source{};
+   REQUIRE_THROWS_AS(strict.annotations(3,3,true,command,[](const AnnotationSlices&){FAIL("unadmitted annotations exposed");},pressure.get_token()),ReadCancelled);
   }
+  const auto generation=source->object()->manifest().control.generation;
+  strict.annotations(3,3,true,command,[&](const AnnotationSlices& inputs) {
+   REQUIRE(inputs.source.valid());
+   REQUIRE(inputs.donor.valid());
+   REQUIRE(inputs.semantics.valid());
+   CHECK(inputs.source.data.fragments[0]==inputs.donor.data.fragments[0]);
+   CHECK(inputs.source.data.fragments[0]!=inputs.semantics.data.fragments[0]);
+   CHECK(inputs.source.data.generation==generation);
+   CHECK(inputs.semantics.data.generation==generation);
+   CHECK(inputs.semantics.classes==source->header().num_classes);
+   CHECK_FALSE(inputs.semantics.valid_edges(inputs.semantics.classes,1));
+   CHECK_FALSE(inputs.semantics.valid_edges(0,UINT32_MAX));
+   CHECK(inputs.semantics.data.sample==3);
+  });
+  REQUIRE_THROWS_AS(strict.annotations(1,3,false,command,[](const AnnotationSlices& inputs) {
+   REQUIRE(inputs.source.instances==0);
+   REQUIRE(inputs.source.joint_count==0);
+   REQUIRE(inputs.donor.instances>0);
+   REQUIRE(inputs.donor.data.sample==3);
+   REQUIRE(inputs.source.data.fragments[0]!=inputs.donor.data.fragments[0]);
+   REQUIRE_FALSE(inputs.semantics.valid());
+   throw std::domain_error("annotation callback failure");
+  }),std::domain_error);
+  strict.annotations(3,{},false,command,[](const AnnotationSlices& inputs) {
+   CHECK(inputs.source.data.sample==3);
+   CHECK_FALSE(inputs.donor.valid());
+   CHECK_FALSE(inputs.semantics.valid());
+  });
   strict.prefetch(std::span(demand).first(1));
   strict.together(demand,command,[&](std::span<const CompiledSlice> slices) {
    REQUIRE(slices.size()==3);
@@ -230,6 +262,7 @@ static void check_ranged_epochs(std::optional<bool> backend) {
  auto& reader=loader.reader();
  bool entered=false;
  REQUIRE_THROWS(reader.images(schedule->image_indices,native,[&](std::size_t,const CompiledSlice&){entered=true;},stopped.get_token()));
+ REQUIRE_THROWS_AS(reader.annotations(3,1,true,native,[&](const AnnotationSlices&){entered=true;},stopped.get_token()), ReadCancelled);
  CHECK_FALSE(entered);
  if (backend && !*backend) {
   const auto member=source->object()->manifest().paths.front();

@@ -1,9 +1,12 @@
 #pragma once
 #include <atomic>
-#include "src/backend/models/rfdetr/augmentation/detail/compiled_annotation_cuda.h"
-#include "src/backend/data/loading/compiled_slice.h"
 #include <cstddef>
 #include <cstdint>
+#include <cuda_runtime_api.h>
+#include "src/backend/data/compiled/compiled_format.h"
+#include "src/backend/data/loading/compiled_slice.h"
+#include "src/backend/data/mask_run.h"
+#include "src/backend/models/rfdetr/augmentation/compiled_annotation.h"
 #include "src/backend/models/rfdetr/augmentation/gpu_augment_types.h"
 namespace mmltk::backend::imaging::explore::detail {
 // Non-owning host submission frontier. Never copied into a CUDA kernel;
@@ -71,7 +74,7 @@ struct CompiledAnnotationOutput final {
  std::uint32_t card{},run_offset{},run_count{},joint_offset{};
 };
 [[nodiscard]] cudaError_t project_compiled_annotation_cuda(const models::rfdetr::TargetProjection&,CompiledAnnotationOutput,cudaStream_t);
-[[nodiscard]] cudaError_t project_compiled_edges_cuda(const data::CompiledSlice&,unsigned table,unsigned count,ExploreRenderEdgeAbi*,cudaStream_t);
+[[nodiscard]] cudaError_t project_compiled_edges_cuda(const data::SemanticSlice&,unsigned category,unsigned count,ExploreRenderEdgeAbi*,cudaStream_t);
 struct ExploreRenderClassDescriptorAbi final {
  std::uint32_t edge_offset = 0, edge_count = 0;
  std::uint8_t color[3U]{255U, 0U, 0U};
