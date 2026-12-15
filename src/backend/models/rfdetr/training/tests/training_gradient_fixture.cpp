@@ -3,8 +3,9 @@
 #include "src/backend/models/rfdetr/contract/preset_catalog.h"
 #include "src/test_support/async_test_utils.hpp"
 #include "training_gradient_fixture.h"
-#include "src/backend/models/rfdetr/training/train.h"
-#include "src/backend/models/rfdetr/training/detail/training_card_exchange.h"
+#include "src/backend/models/rfdetr/contract/workflow_requests.h"
+#include "src/backend/models/rfdetr/training/training_observation.h"
+#include "src/backend/models/rfdetr/training/detail/training_publication_timing.h"
 #include "training_continuation_fixture.h"
 #include "model_state_fixture.h"
 #include "src/backend/models/rfdetr/training/detail/training_ops_private.h"
@@ -816,25 +817,34 @@ struct CollectiveGate final {
 };
 struct CollectiveFacts final {
  int reductions = 0, broadcasts = 0, stream_joins = 0, completion_waits = 0, live_work = 0, aborts = 0;
+ int observer_joins = 0;
+ std::optional<CollectiveOutcome> observer_outcome;
  std::set<const void*> broadcast_storage;
  std::set<const void*> reduction_storage;
  std::vector<std::pair<at::ScalarType, std::int64_t>> reduction_shapes;
 };
 class FixtureCollectiveWork final : public c10d::Work {
 public:
- FixtureCollectiveWork(std::shared_ptr<CollectiveFacts> facts, CollectiveOutcome outcome, tc::TorchCudaStream stream)
-     : c10d::Work(0, c10d::OpType::ALLREDUCE), facts_(std::move(facts)), outcome_(outcome) {
+ FixtureCollectiveWork(std::shared_ptr<CollectiveFacts> facts, CollectiveOutcome outcome, tc::TorchCudaStream stream, tc::TorchCudaStream launch)
+     : c10d::Work(0, c10d::OpType::ALLREDUCE), facts_(std::move(facts)), outcome_(outcome), launch_(launch) {
   ++facts_->live_work;
   completed_.record(stream);
  }
  ~FixtureCollectiveWork() override { --facts_->live_work; }
  bool wait(std::chrono::milliseconds timeout = kNoTimeout) override {
-  if (timeout == kNoTimeout)
+  auto outcome = outcome_;
+  if (timeout == kNoTimeout) {
    ++facts_->stream_joins;
-  else
+   // Identify the optional wait by its stream, independently of call order.
+   if (tc::getCurrentCUDAStream(completed_.device_index()) != launch_) {
+    ++facts_->observer_joins;
+    outcome = facts_->observer_outcome.value_or(outcome_);
+   }
+  } else {
    ++facts_->completion_waits;
-  if (outcome_ == CollectiveOutcome::WaitThrow) throw std::runtime_error("injected collective wait exception");
-  if (outcome_ == CollectiveOutcome::WaitFalse) return false;
+  }
+  if (outcome == CollectiveOutcome::WaitThrow) throw std::runtime_error("injected collective wait exception");
+  if (outcome == CollectiveOutcome::WaitFalse) return false;
   if (timeout == kNoTimeout)
    completed_.block(tc::getCurrentCUDAStream(completed_.device_index()));
   else
@@ -845,6 +855,7 @@ public:
 private:
  std::shared_ptr<CollectiveFacts> facts_;
  CollectiveOutcome outcome_;
+ tc::TorchCudaStream launch_;
  at::cuda::CUDAEvent completed_;
 };
 class FixtureCollectiveBackend final : public c10d::Backend {
@@ -877,7 +888,8 @@ public:
 private:
  c10::intrusive_ptr<c10d::Work> queue(std::vector<at::Tensor>& tensors, int increment) {
   at::cuda::CUDAEvent produced;
-  produced.record(tc::getCurrentCUDAStream(stream_.device_index()));
+  const auto launch = tc::getCurrentCUDAStream(stream_.device_index());
+  produced.record(launch);
   produced.block(stream_);
   tc::TorchCudaStreamGuard guard(stream_);
   torch::NoGradGuard no_grad;
@@ -894,7 +906,7 @@ private:
   tensors.front().add_(increment);
   const auto outcome = facts_->reductions + facts_->broadcasts <= successful_submissions_ ? CollectiveOutcome::Success : outcome_;
   if (outcome == CollectiveOutcome::SubmitThrow) throw std::runtime_error("injected collective exception after queue");
-  return c10::make_intrusive<FixtureCollectiveWork>(facts_, outcome, stream_);
+  return c10::make_intrusive<FixtureCollectiveWork>(facts_, outcome, stream_, launch);
  }
  tc::TorchCudaStream stream_;
  CollectiveOutcome outcome_;
@@ -986,19 +998,23 @@ void exercise_collective_custody(int device) {
  tc::TorchCudaDeviceGuard guard(tc::checked_device_index(device));
  const auto options = torch::TensorOptions().device(tc::cuda_device(device)).dtype(torch::kFloat32);
  // CLEANUP-IGNORE: All-reduce and broadcast share the fixture and weak custody probe; their device operations and retirement assertions are independent.
- for (const auto outcome : {CollectiveOutcome::SubmitThrow, CollectiveOutcome::WaitFalse, CollectiveOutcome::WaitThrow}) {
+ const auto failed_reduction = [&](CollectiveOutcome outcome, std::optional<CollectiveOutcome> observer) {
   auto [facts, gate, backend, group] = CollectiveFixture(device, outcome, true);
+  facts->observer_outcome = observer;
   const auto transport = TrainingDistributedTestAccess::custody(group);
   auto tensor = torch::ones({4}, options);
   std::string failure;
   {
    TrainingCollectiveWork work(device);
    CollectiveRelease release(*backend);
+   std::optional<detail::TrainingPublicationTiming> timing;
    try {
-    detail::TrainingPublicationTiming timing;
-    work.join(work.all_reduce(group, tensor,&timing));
+    work.join(work.all_reduce(group, tensor, observer ? &timing.emplace() : nullptr));
    } catch (const std::exception& error) { failure = error.what(); }
    require(gate->await(), "collective fixture did not reach real in-flight device work");
+   const bool submitted = outcome != CollectiveOutcome::SubmitThrow;
+   require(facts->observer_joins == (observer && submitted) && facts->stream_joins - facts->observer_joins == submitted, "failure skipped the ordinary join");
+   if (submitted && timing) require(timing->recorded == (observer == CollectiveOutcome::Success), "observer result did not match the injected wait");
    require(!failure.empty() && work.uncertain() && work.retire() != cudaSuccess, "failed collective falsely proved physical completion");
    require(tensor.use_count() > 1, "failed collective lost its tensor before retirement");
    require(facts->aborts == 1, "collective failure did not abort exactly once");
@@ -1009,6 +1025,11 @@ void exercise_collective_custody(int device) {
   group = {};
   require(!transport.expired() && tensor.use_count() > 1, "unproved collective reclaimed transport or tensor custody");
   require(facts->live_work == (outcome == CollectiveOutcome::SubmitThrow ? 0 : 1), "unproved collective released its returned Work");
+ };
+ for (const auto outcome : {CollectiveOutcome::SubmitThrow, CollectiveOutcome::WaitFalse, CollectiveOutcome::WaitThrow}) {
+  failed_reduction(outcome, std::nullopt);
+  failed_reduction(outcome, outcome);
+  if (outcome != CollectiveOutcome::SubmitThrow) failed_reduction(outcome, CollectiveOutcome::Success);
  }
  // A checked join is asynchronous: retained tensors stay live until the
  // explicit drained boundary, then slots, Work and events can be reused.
@@ -1018,10 +1039,10 @@ void exercise_collective_custody(int device) {
   TrainingCollectiveWork work(device);
   CollectiveRelease release(*backend);
   for (int attempt = 0; attempt < 4; ++attempt) {
-   detail::TrainingPublicationTiming timing;
+   std::optional<detail::TrainingPublicationTiming> timing;
    const bool measured=attempt%2;
    const int before=facts->stream_joins;
-   work.join(work.all_reduce(group,tensor,measured?&timing:nullptr));
+   work.join(work.all_reduce(group,tensor,measured?&timing.emplace():nullptr));
    require(facts->stream_joins==before+1+measured,"measurement replaced the ordinary backend join");
    work.record_completion();
    require(gate->await(), "joined collective fixture never entered its device hold");
@@ -1031,15 +1052,16 @@ void exercise_collective_custody(int device) {
    tc::getCurrentCUDAStream(tc::checked_device_index(device)).synchronize();
    require(work.release_completed(), "later stream completion did not reclaim the collective without another wait");
    require(tensor.use_count() == 1 && facts->live_work == 0, "settled collective failed to reclaim its bounded slot");
-   if (measured) {require(timing.recorded,"lost observation");timing.end.synchronize();}
+   if (timing) {require(timing->recorded,"lost observation");timing->end.synchronize();}
   }
   require(tensor.eq(5).all().item<bool>(), "delayed device writes did not settle before collective reuse");
  }
  // The reducer returns while the launch stream is deliberately held. Its two
  // Work handles survive the metric's single collective and are reclaimed only
  // after the shared physical handoff. The timeout is a deadlock watchdog.
- {
+ for (const auto observer : {CollectiveOutcome::Success, CollectiveOutcome::WaitFalse, CollectiveOutcome::WaitThrow}) {
   auto [facts, gate, backend, group] = CollectiveFixture(device, CollectiveOutcome::Success);
+  facts->observer_outcome = observer;
   const auto launch = tc::getCurrentCUDAStream(tc::checked_device_index(device));
   auto parameter = torch::ones({4}, options).set_requires_grad(true);
   TrainingGradientReducer reducer(group, device, launch, {"parameter"}, {parameter}, {{parameter}});
@@ -1080,7 +1102,10 @@ void exercise_collective_custody(int device) {
    require(facts->reductions == 3 * (attempt + 1) && facts->live_work == 2, "metric control/sums/statistics were not one collective");
    reducer.finalize_attempt();
    require(parameter.grad().defined() && facts->live_work == 0, "numerical handoff failed to publish usage and reclaim reducer Work");
-   require(observation.publication_samples==static_cast<std::size_t>(attempt) && !observation.missing_publications,"optional publication sample lost");
+   const bool missing = attempt && observer != CollectiveOutcome::Success;
+   require(facts->observer_joins == attempt && facts->stream_joins - facts->observer_joins == facts->reductions && !facts->aborts,
+           "optional wait changed the required stream joins or aborted transport");
+   require(observation.publication_samples == (attempt && !missing) && observation.missing_publications == missing, "incorrect optional publication accounting");
   }
   constexpr auto metric_elements = 5 + 2 * TrainingScalarPacket::size + DetectionStatisticsPacket::size;
   const std::vector<std::pair<at::ScalarType, std::int64_t>> expected_shapes{

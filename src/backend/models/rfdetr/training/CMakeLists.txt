@@ -23,6 +23,7 @@ mmltk_register_public_headers(
     FILES
         training_partition.h
         train.h
+        training_observation.h
         telemetry_writer.h
         checkpoint.h)
 mmltk_register_private_headers(mmltk_backend_models_rfdetr_training detail/evaluation_runtime.h)
@@ -63,6 +64,7 @@ mmltk_register_private_headers(
     mmltk_backend_models_rfdetr_training
     detail/training_card_exchange.h
     detail/training_collective.h
+    detail/training_publication_timing.h
     detail/training_normalization.h
     detail/training_normalization_state.h
     detail/training_batch_balance.h
@@ -104,6 +106,7 @@ target_link_libraries(mmltk_backend_models_rfdetr_training
         mmltk::backend::models::rfdetr::core
         mmltk::common::fd
         mmltk::common::system
+        mmltk::frameworks::reflection
     PRIVATE
         mmltk::backend::models::rfdetr::export
         mmltk::backend::ml::torch_archive_cbor
@@ -117,7 +120,6 @@ target_link_libraries(mmltk_backend_models_rfdetr_training
         mmltk::common::math
         mmltk::common::types
         mmltk::frameworks::gpu
-        mmltk::frameworks::reflection
         mmltk::frameworks::serialization
         CUDA::cudart
         nlohmann_json
@@ -272,6 +274,7 @@ function(mmltk_add_backend_models_rfdetr_training_tests)
         mmltk::controller::direct_services
         "${MMLTK_NVIDIA_native_ROOT}/lib/libnccl.so"
         mmltk::frameworks::process
+        mmltk::frameworks::reflection
         mmltk::common::system
         CUDA::cuda_driver
         mmltk::frameworks::gpu

@@ -1,6 +1,7 @@
 #include "detail/training_model.h"
 #include "detail/training_batch_balance.h"
-#include "train.h"
+#include "training_observation.h"
+#include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "detail/training_normalization.h"
 #include "detail/training_continuation.h"
 #include "src/backend/models/rfdetr/core/detail/synchronized_batch_norm.h"

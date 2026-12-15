@@ -1,6 +1,7 @@
 #include "detail/training_distributed.h"
 #include "detail/training_card_exchange.h"
 #include "detail/training_collective.h"
+#include "detail/training_publication_timing.h"
 #include "training_partition.h"
 #include <sys/socket.h>
 #include <atomic>

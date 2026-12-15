@@ -1,5 +1,6 @@
 #include "detail/training_card_exchange.h"
 #include "detail/training_collective.h"
+#include "detail/training_publication_timing.h"
 #include "src/backend/models/rfdetr/core/batch_moments.h"
 #include "src/backend/models/rfdetr/contract/execution_plan.h"
 #include "src/backend/ml/cuda/torch_cuda_utils.h"

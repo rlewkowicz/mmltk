@@ -8,23 +8,11 @@
 #include <torch/types.h>
 #include <c10/util/intrusive_ptr.h>
 #include <ATen/cuda/CUDAEvent.h>
-#include <cuda_runtime_api.h>
 #include "src/common/io/scoped_fd.h"
 #include "src/frameworks/gpu/cuda/terminal_cuda_retirement_owner.h"
 namespace c10d { class Work; class Backend; }
 namespace mmltk::backend::models::rfdetr::detail {
-struct TrainingPublicationTiming final {
- at::cuda::CUDAEvent begin{cudaEventDefault},end{cudaEventDefault};
- bool recorded{};
- // Timing is optional even on a measured run. Never convert a missing
- // sample into a failed (or successful) application join.
- void start(auto stream) noexcept {
-  try {begin.record(stream); recorded=true;} catch (...) {recorded=false;}
- }
- void finish(auto stream) noexcept {
-  if (recorded) try {end.record(stream);} catch (...) {recorded=false;}
- }
-};
+struct TrainingPublicationTiming;
 // One same-card IPC allocation. The representative alone has a cross-card
 // communicator. The socket only carries recorded event epochs and metadata.
 class TrainingCardExchange final {

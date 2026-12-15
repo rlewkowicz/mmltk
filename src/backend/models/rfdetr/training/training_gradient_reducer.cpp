@@ -1,7 +1,8 @@
 #include "detail/training_gradient_reducer.h"
-#include "detail/training_card_exchange.h"
-#include "train.h"
+#include "detail/training_publication_timing.h"
+#include "training_observation.h"
 #include <chrono>
+#include <optional>
 #include "detail/training_distributed.h"
 #include <torch/csrc/distributed/c10d/reducer.hpp>
 #include <ATen/cuda/CUDAEvent.h>
@@ -149,7 +150,7 @@ struct TrainingGradientReducer::Impl final {
  }
  void mark_ready() noexcept {
   if (observation) {
-   try { gradients_ready.record(accumulation); ready_recorded=true; }
+   try { gradients_ready->record(accumulation); ready_recorded=true; }
    catch (...) { ready_recorded=false; }
   }
  }
@@ -207,7 +208,7 @@ struct TrainingGradientReducer::Impl final {
  std::vector<Bucket> buckets;
  std::vector<Slot> slots;
  at::cuda::CUDAEvent optimizer_done, completed;
- at::cuda::CUDAEvent gradients_ready{cudaEventDefault};
+ std::optional<at::cuda::CUDAEvent> gradients_ready;
  std::vector<detail::TrainingPublicationTiming> timings;
  TrainingRunObservation* observation{};
  bool ready_recorded{};
@@ -268,10 +269,12 @@ void TrainingGradientReducer::begin_attempt(std::size_t count,TrainingRunObserva
  if (p.active || !count) throw std::logic_error("invalid gradient attempt admission");
  torch::NoGradGuard no_grad;
  p.observation=p.work?observation:nullptr;
- p.ready_recorded=false;
  if (p.observation) {
-  try { p.timings.resize(p.buckets.size()); }
-  catch (...) { ++p.observation->missing_publications; p.observation=nullptr; }
+  p.ready_recorded=false;
+  try {
+   if (!p.gradients_ready) p.gradients_ready.emplace(cudaEventDefault);
+   p.timings.resize(p.buckets.size());
+  } catch (...) { ++p.observation->missing_publications; p.observation=nullptr; }
  }
  p.direct = !p.distributed.enabled && count == 1 && p.slots.size() == 1 && p.direct_layout;
  // The optimizer's preceding reads/writes must finish before bucket reuse.
@@ -421,7 +424,7 @@ void TrainingGradientReducer::finalize_attempt() {
     timing.end.synchronize();
     const auto published=timing.begin.elapsed_time(timing.end);
     p.observation->publication_ms+=published;
-    p.observation->overlap_ms+=std::clamp(timing.begin.elapsed_time(p.gradients_ready),0.F,published);
+    p.observation->overlap_ms+=std::clamp(timing.begin.elapsed_time(*p.gradients_ready),0.F,published);
     ++p.observation->publication_samples;
    } catch (...) { ++p.observation->missing_publications; }
    timing.recorded=false;

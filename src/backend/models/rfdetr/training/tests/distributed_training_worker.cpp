@@ -38,6 +38,9 @@
 #include <cmath>
 #include <numeric>
 #include <optional>
+#include <ranges>
+#include <type_traits>
+#include "src/frameworks/reflection/reflected_field_policy.h"
 #include "src/frameworks/reflection/reflection_metadata.h"
 #include <nlohmann/json.hpp>
 #include <filesystem>
@@ -52,6 +55,7 @@
 #include <fstream>
 #include <iterator>
 #include "src/backend/models/rfdetr/training/train.h"
+#include "src/backend/models/rfdetr/training/training_observation.h"
 namespace {
 namespace gpu=mmltk::frameworks::gpu;
 namespace services=mmltk::controller::services;
@@ -72,11 +76,42 @@ void verify_supervision(const r::TrainRequest& request, const r::TrainRunResult&
  if (mode != r::TrainLaneMode::SharedGradients && result.checkpoint_path != std::filesystem::absolute(request.output_dir) / "session.json")
   throw std::runtime_error("rank zero returned the wrong supervision session: " + result.checkpoint_path.string());
 }
-nlohmann::json draw_receipt(const r::TrainingRunObservation& evidence) {
- auto records=nlohmann::json::array();
- for (const auto& schedule:evidence.schedules)
-  records.push_back({{"epoch",schedule.epoch},{"model",schedule.model},{"images",schedule.images},{"unused",schedule.unused},{"sha256",schedule.sha256}});
- return records;
+// Bind only the receipt keys that differ from their native declarations.
+using RunObservation = r::TrainingRunObservation;
+template <auto Member>
+constexpr std::string_view receipt_key = mmltk::frameworks::reflection::materialized_member_name<Member>();
+template <> constexpr std::string_view receipt_key<&RunObservation::epochs> = "training_intervals";
+template <> constexpr std::string_view receipt_key<&RunObservation::chronology> = "attempt_history";
+template <> constexpr std::string_view receipt_key<&RunObservation::schedules> = "draws";
+template <> constexpr std::string_view receipt_key<&RunObservation::sampled_card_used_bytes> = "observed_card_used_bytes";
+template <> constexpr std::string_view receipt_key<&RunObservation::allocator_reserved_peak_bytes> = "observed_allocator_reserved_peak_bytes";
+template <> constexpr std::string_view receipt_key<&RunObservation::first_attempt_seconds> = "first_attempt_including_specialization_seconds";
+template <> constexpr std::string_view receipt_key<&RunObservation::Interval::updates> = "successful_updates";
+template <> constexpr std::string_view receipt_key<&RunObservation::Attempt::consumed> = "attempt";
+template <> constexpr std::string_view receipt_key<&RunObservation::Attempt::rates> = "lr";
+
+template <class Value>
+nlohmann::json observation_receipt(const Value& value) {
+ using nlohmann::json;
+ if constexpr (std::is_arithmetic_v<Value> || std::is_same_v<Value, std::string>) {
+  return value;
+ } else if constexpr (std::ranges::sized_range<Value>) {
+  auto rows = json::array();
+  rows.get_ref<json::array_t&>().reserve(value.size());
+  for (const auto& item : value) rows.push_back(observation_receipt(item));
+  return rows;
+ } else {
+  auto record = json::object();
+  mmltk::frameworks::reflection::visit_materialized_members<Value>([&]<class Field>(const auto&) {
+   if constexpr (std::is_same_v<typename Field::member_type, std::vector<r::EvaluationMetricDetail>>) {
+    // Rank zero combines these rows with the admitted class layout and task summaries.
+    static_assert(Field::pointer == &RunObservation::held_out);
+   } else {
+    record[std::string(receipt_key<Field::pointer>)] = observation_receipt(value.*Field::pointer);
+   }
+  });
+  return record;
+ }
 }
 void measure_training(const r::TrainRequest& request) {
  using namespace std::chrono;
@@ -86,34 +121,12 @@ void measure_training(const r::TrainRequest& request) {
  const auto result=r::run_training(request,[]{return std::stop_token{};},&evidence);
  const auto finished=steady_clock::now();
  const auto seconds=duration<double>(finished-begin).count();
- json record{
-  {"finished_ns",duration_cast<nanoseconds>(finished.time_since_epoch()).count()},
-  {"rank",request.distributed_rank},{"gpu",request.device_id},{"seconds",seconds},{"images",evidence.images},
-  {"launch_request",json::parse(r::encode_train_request_json(request))},
-  {"attempts",evidence.attempts},{"successful_updates",evidence.successful_updates},{"input_wait_seconds",evidence.input_wait_seconds},
-  {"completion_wait_seconds",evidence.completion_wait_seconds},{"training_seconds",evidence.training_seconds},{"barrier_seconds",evidence.barrier_seconds},
-  {"model_setup_seconds",evidence.model_setup_seconds},{"first_attempt_including_specialization_seconds",evidence.first_attempt_seconds},
-  {"admitted_lanes",evidence.admitted_lanes},{"observed_card_used_bytes",evidence.sampled_card_used_bytes},
-  {"observed_allocator_reserved_peak_bytes",evidence.allocator_reserved_peak_bytes},{"observation_wait_seconds",evidence.observation_wait_seconds},
-  {"missing_publications",evidence.missing_publications},{"calibration_seconds",evidence.calibration_seconds},
-  {"recalibration_seconds",evidence.recalibration_seconds},{"warm_allocations",evidence.warm_allocations},{"warm_segments",evidence.warm_segments},
-  {"warm_pinned_requests",evidence.warm_pinned_requests},{"warm_pinned_blocks",evidence.warm_pinned_blocks},
-  {"publication_samples",evidence.publication_samples},{"publication_ms",evidence.publication_ms},{"overlap_ms",evidence.overlap_ms}
- };
- const auto intervals=[](const auto& values) {
-  auto result=json::array();
-  for (const auto& item:values)
-   result.push_back({{"first_attempt",item.first_attempt},{"past_attempt",item.past_attempt},{"images",item.images},{"successful_updates",item.updates},
-    {"start_ns",item.start_ns},{"finish_ns",item.finish_ns}});
-  return result;
- };
- record["draws"]=draw_receipt(evidence);
- record["training_intervals"]=intervals(evidence.epochs);
- record["warm_intervals"]=intervals(evidence.warm_intervals);
- record["attempt_history"]=json::array();
- for (const auto& step:evidence.chronology)
-  record["attempt_history"].push_back({{"model",step.model},{"epoch",step.epoch},{"attempt",step.consumed},{"microbatches",step.microbatches},
-   {"successful",step.successful},{"ema_age",step.ema_age},{"scale",step.scale},{"growth",step.growth},{"lr",step.rates},{"momentum",step.momentum}});
+ auto record=observation_receipt(evidence);
+ record["finished_ns"]=duration_cast<nanoseconds>(finished.time_since_epoch()).count();
+ record["rank"]=request.distributed_rank;
+ record["gpu"]=request.device_id;
+ record["seconds"]=seconds;
+ record["launch_request"]=json::parse(r::encode_train_request_json(request));
  if (!request.distributed_rank) {
   if (result.completed_epochs!=static_cast<std::uint64_t>(request.epochs) || result.history.empty() || !result.history.back().val)
    throw std::runtime_error("incomplete scheduled quality evaluation");
@@ -644,19 +657,19 @@ int main(int argc, char** argv) {
    return 0;
   }
   if (scenario == testsupport::kScratchRun || scenario == testsupport::kSupervisionRun) {
-   const bool trajectory=scenario==testsupport::kScratchRun && !request.rank_batches.empty();
-   if (trajectory) {
+   std::optional<TrainingRunObservation> observed;
+   if (scenario==testsupport::kScratchRun && !request.rank_batches.empty()) {
     at::globalContext().setDeterministicCuDNN(true);
     at::globalContext().setBenchmarkCuDNN(false);
+    observed.emplace();
    }
-   TrainingRunObservation observed;
-   const auto result = run_training(request,[]{return std::stop_token{};},trajectory?&observed:nullptr);
-   if (trajectory) {
-    if (observed.admitted_lanes!=static_cast<std::size_t>(training_execution_lanes(request)))
+   const auto result = run_training(request,[]{return std::stop_token{};},observed?&*observed:nullptr);
+   if (observed) {
+    if (observed->admitted_lanes!=static_cast<std::size_t>(training_execution_lanes(request)))
      throw std::runtime_error("worker did not admit the requested physical lanes");
     std::ofstream output(request.output_dir/("draws-"+std::to_string(rank)+".json"));
     output.exceptions(std::ios::failbit|std::ios::badbit);
-    output<<draw_receipt(observed).dump()<<'\n';
+    output<<observation_receipt(observed->schedules).dump()<<'\n';
     output.close();
    }
    if (scenario == testsupport::kSupervisionRun) verify_supervision(request, result);

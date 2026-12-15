@@ -1,6 +1,6 @@
 #include "src/backend/ml/cuda/torch_cuda_utils.h"
 #include "detail/training_metrics.h"
-#include "train.h"
+#include "training_observation.h"
 #include <ATen/core/CachingHostAllocator.h>
 #include <c10/cuda/CUDACachingAllocator.h>
 #include "src/backend/ml/cuda/numa_host_tensor.h"

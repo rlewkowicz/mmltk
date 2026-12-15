@@ -1,7 +1,8 @@
 #include "src/backend/ml/torch/tests/catch_support.h"
 #include "distributed_launch.h"
 #include "src/backend/models/rfdetr/training/training_partition.h"
-#include "src/backend/models/rfdetr/training/train.h"
+#include "src/backend/models/rfdetr/training/training_observation.h"
+#include "src/backend/models/rfdetr/contract/workflow_requests.h"
 #include "src/backend/data/image_decoder.h"
 #include "src/backend/data/sample_geometry.h"
 #include "src/common/io/file_memory.h"
@@ -446,7 +447,7 @@ json observe(const Job& job,const json& inputs) {
   const auto* key=warm?"warm_intervals":"training_intervals";
   const auto& reference=workers.front().at(key);
   for (const auto& worker:workers) REQUIRE(worker.at(key).size()==reference.size());
-  std::uint64_t first=warm?20:0,cursor=first,updates=0;
+  std::uint64_t first=warm?r::TrainingRunObservation::warmup:0,cursor=first,updates=0;
   double seconds=0.;
   for (std::size_t i=0;i<reference.size();++i) {
    const auto& item=reference.at(i);
@@ -483,7 +484,7 @@ json observe(const Job& job,const json& inputs) {
   REQUIRE(cursor==attempts);
   if (!warm) training_seconds=seconds;
  }
- evidence["warm_allocator_scope"]="all training intervals after 20 attempts";
+ evidence["warm_allocator_scope"]="all training intervals after "+std::to_string(r::TrainingRunObservation::warmup)+" attempts";
  evidence["completed_windows"]=complete;
  evidence["steady_target_met"]=complete==3;
  evidence["training_seconds"]=training_seconds;
@@ -615,7 +616,7 @@ TEST_CASE("Matched Atto detection quality and throughput use immutable Directory
  json inputs{
   {"recipe_reference",fingerprint(recipe,admitted)},{"categories",fingerprint(dataset/"categories.json",admitted)},
   {"seeds",seeds},{"metric","final scheduled detection box AP (0-100)"},{"one_sided_confidence",.95},
-  {"maximum_loss",maximum_loss},{"warmup_attempts",20},{"steady_windows",3},{"minimum_window_seconds",60}
+  {"maximum_loss",maximum_loss},{"warmup_attempts",r::TrainingRunObservation::warmup},{"steady_windows",3},{"minimum_window_seconds",60}
  };
  // The campaign receipt is kept outside source control. Bind it to the
  // evidence on this checkout and reject any mismatched workload.
