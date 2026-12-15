@@ -13,6 +13,9 @@
 #include "src/backend/data/tests/benchmark_http_fixture.h"
 #include "src/backend/data/tests/test_fixture.h"
 #include "src/backend/data/compiled/compiled_file_layout.h"
+#include "src/backend/data/compiled/compiled_migration.h"
+#include "src/backend/data/compiled/compiled_object_manifest.h"
+#include "src/backend/data/compiler/dataset_compiler.h"
 #include "src/backend/data/compiled/compiled_image_geometry.h"
 #include "src/common/io/file_digest.h"
 #include <vector>
@@ -58,19 +61,24 @@ public:
  mutable bool observer_enabled = false;
  mutable bool observer_context = false;
  std::function<void(mmltk::common::concurrency::CancellationObservation)> work;
+ std::function<std::optional<common::io::FileSnapshot>(backend::data::CompiledPublicationDirectory&)> produce;
 
 private:
- void compile_directory(const services::ArtifactCompileRequest&, const std::filesystem::path&, mmltk::common::concurrency::CancellationObservation, services::ArtifactProgressObserver) const override {}
- void compile_benchmark(const services::ArtifactCompileRequest& request, const std::filesystem::path& output, mmltk::common::concurrency::CancellationObservation cancellation,
+ std::optional<common::io::FileSnapshot> compile_directory(const services::ArtifactCompileRequest&, backend::data::CompiledPublicationDirectory&,
+  mmltk::common::concurrency::CancellationObservation, services::ArtifactProgressObserver) const override { return {}; }
+ std::optional<common::io::FileSnapshot> compile_benchmark(const services::ArtifactCompileRequest& request, backend::data::CompiledPublicationDirectory& staging,
+  mmltk::common::concurrency::CancellationObservation cancellation,
   services::ArtifactProgressObserver, services::ArtifactBenchmarkTraceObserver trace) const override {
   selection = request.benchmark_selection;
   layout=request.layout;
-  physical_output = output;
-  publication_output = request.output;
+  physical_output = staging.path();
+  publication_output = staging.output();
   observer_enabled = trace.report != nullptr;
   observer_context = trace.context != nullptr;
   trace("benchmark.direct", R"({"records":1})");
   if (work) work(cancellation);
+  if (produce) return produce(staging);
+  return {};
  }
 };
 void compile_staged_fixture(const std::filesystem::path& output, mmltk::common::concurrency::CancellationObservation cancellation) {
@@ -682,6 +690,42 @@ TEST_CASE("Artifact Directory compilation publishes tensor split paths outside t
  request.layout.destinations={request.output.string()};
  REQUIRE_FALSE(runtime.Compile(request,{},{}).inspection.available());
  REQUIRE(data::CompiledDataset::open(path).eligible_count()==2);
+}
+TEST_CASE("Artifact inspection requires the same coordinator produced in private staging","[controller][dataset][dma_format]") {
+ namespace data=backend::data;
+ namespace fs=std::filesystem;
+ const mmltk::testsupport::ScopedTempDir root{"artifact-inspected-producer"};
+ const data::testsupport::FixtureSpec spec{.root_dir=(root.path()/"source").string(),.width=32,.height=32,.num_images=2,.background_images=1};
+ data::testsupport::create_synthetic_dataset(spec);
+ const auto volume=root.path()/"volume";
+ fs::create_directory(volume);
+ const services::ArtifactCompileRequest request{.kind=services::ArtifactCompileKind::Benchmark,.source={},.output=root.path()/"compiled",
+  .preset="rf-detr-nano",.resolution=32,.layout={.format=data::CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}}};
+ UnusedWeightOperations weights;
+ DiagnosticCompiler compiler;
+ const bool substitute=GENERATE(false,true);
+ compiler.produce=[&](data::CompiledPublicationDirectory& staging) {
+  auto config=data::testsupport::compiler_config(spec);
+  config.output_dir=staging.path().string();
+  config.layout=request.layout;
+  config.num_workers=1;
+  const auto plan=data::DatasetCompiler::prepare(std::move(config),{spec.split},{},&staging);
+  auto produced=data::DatasetCompiler::compile(plan,0);
+  if (substitute) {
+   const auto coordinator=staging.path()/data::tensor::coordinator_name;
+   const auto replacement=staging.path()/"replacement";
+   fs::copy_file(coordinator,replacement);
+   fs::rename(replacement,coordinator);
+  }
+  return produced;
+ };
+ ArtifactDatasetRuntime runtime{services::ArtifactStore{root.path()/"cache",weights,compiler}};
+ const auto result=runtime.Compile(request,{},{});
+ INFO(result.inspection.detail);
+ CHECK_FALSE(result.cancelled);
+ CHECK(result.inspection.compatible==!substitute);
+ CHECK(fs::exists(request.output)==!substitute);
+ if (substitute) CHECK(result.inspection.detail=="missing or changed staged generation");
 }
 TEST_CASE("configured artifact compiler receives every benchmark selection without changing staging paths", "[controller][systems][dataset][benchmark]") {
  namespace data = mmltk::backend::data;

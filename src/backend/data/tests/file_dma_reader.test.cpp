@@ -28,8 +28,12 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include "src/backend/data/compiled/compiled_migration.h"
+#include "src/backend/data/compiled/compiled_block_target.h"
+#include "src/backend/data/compiled/compiled_object_manifest.h"
 #include "src/backend/data/loading/file_dma_reader.h"
 #include "src/backend/data/tests/test_fixture.h"
+#include "src/common/io/file_digest.h"
+#include "src/common/io/file_memory.h"
 #include "src/common/io/staging_directory.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
 #include "src/frameworks/gpu/memory/device_dma_session.h"
@@ -70,8 +74,13 @@ struct PhysicalDataset {
     const auto& fixture=fixtures.emplace_back(std::make_unique<common::io::StagingDirectory>(path/"dma",".","-XXXXXX","reserve DMA fixture"));
     layout.destinations.push_back(fixture->path().string());
    }
-   const auto volumes=tensor::admit_destinations(layout);
-   for (std::size_t i=0;i<volumes.size();++i) REQUIRE(tensor::uuid_text(volumes[i].filesystem)==profile.at(i).at("uuid"));
+   const tensor::Destinations admitted(layout);
+   const auto volumes=admitted.targets();
+   REQUIRE(volumes.size()==profile.size());
+   for (std::size_t i=0;i<volumes.size();++i) {
+    REQUIRE(tensor::uuid_text(volumes[i].filesystem)==profile.at(i).at("uuid"));
+    CHECK(admitted.journal(i+volumes.size(),root.path()/"train.bin",-1).path.parent_path()==volumes[i].path);
+   }
   }
   layout.shards=layout.destinations.size();
   REQUIRE(valid_compile_output(layout));
@@ -510,7 +519,17 @@ TEST_CASE("Hole, short tail and removal invalidate only the affected physical re
 }
 TEST_CASE("Dedicated raw generations retain prior partitions after an aborted append and reopen","[dma_raw]") {
  PhysicalDataset fixture(true);
+ std::vector<std::uint64_t> append;
+ {
+  const tensor::Destinations admitted(fixture.layout);
+  admitted.check();
+  const auto journal=fixture.root.path()/"train.bin";
+  CHECK(admitted.journal(1,journal,-1).path==journal);
+  for (const auto& target:admitted.targets()) append.push_back(target.base);
+ }
  auto first=fixture.publish(0,fixture.layout.shards);
+ REQUIRE(first->manifest().members.size()==append.size());
+ for (unsigned i=0;i<append.size();++i) REQUIRE(first->manifest().members[i].base==append[i]);
  std::atomic<bool> cancel{};
  REQUIRE_THROWS(fixture.publish(0,fixture.layout.shards,common::concurrency::CancellationObservation::Atomic(cancel),{.verified=[&](auto done,auto){cancel=done>1;}}));
  const auto replacement=fixture.publish(0,fixture.layout.shards);

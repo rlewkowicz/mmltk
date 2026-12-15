@@ -1,6 +1,11 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
+#include "src/common/io/file_digest.h"
+#include "src/frameworks/reflection/reflected_declarations.h"
 #include <filesystem>
+#include <memory>
+#include "src/common/io/staging_directory.h"
 #include <span>
 #include <string>
 #include <vector>
@@ -18,6 +23,7 @@ struct Member final {
  std::uint32_t path_bytes{}, alignment{};
 };
 MMLTK_REFLECT_FIELDS(Member)
+static_assert(width<Member>() == 144);
 struct Destination final {
  std::filesystem::path path;
  Uuid filesystem{};
@@ -25,14 +31,40 @@ struct Destination final {
  std::uint32_t alignment{};
  CompileBackend backend{};
  common::io::FileHandle directory;
+ common::io::StagedNode node;
+ void check_identity() const;
+ void check_member(const Member&) const;
  void check() const;
+ static constexpr std::uint64_t working_margin = 8ULL << 20;
+ [[nodiscard]] static constexpr std::uint64_t usable(std::uint64_t bytes) noexcept { return bytes>working_margin ? bytes-working_margin : 0; }
 };
-[[nodiscard]] std::vector<Destination> admit_destinations(const CompileOutputOptions&, std::uint64_t images = 0, std::uint64_t stride = 0);
+class BlockTarget;
+// Only admission opens these destinations. Writers can inspect their facts,
+// but only begin() can transfer an enrolled raw descriptor to a member.
+class Destinations final {
+public:
+ struct Admission final {
+  CompileOutputOptions options;
+  std::vector<Destination> targets;
+ };
+ explicit Destinations(const CompileOutputOptions&);
+ Destinations(Destinations&&) noexcept = default;
+ Destinations(const Destinations&) = delete;
+ [[nodiscard]] std::shared_ptr<const Admission> admission() const noexcept { return admission_; }
+ [[nodiscard]] const CompileOutputOptions& options() const noexcept { return admission_->options; }
+ [[nodiscard]] std::span<const Destination> targets() const noexcept { return admission_->targets; }
+ struct Journal final { std::filesystem::path path; int directory = -1; };
+ [[nodiscard]] Journal journal(std::size_t ordinal, const std::filesystem::path& output, int staging) const;
+ void check() const;
+ [[nodiscard]] std::uint64_t require_population(std::uint64_t images, std::uint64_t stride) const;
+ [[nodiscard]] BlockTarget begin(std::size_t, const Uuid& object, std::uint64_t generation, const Member&);
+private:
+ std::shared_ptr<Admission> admission_;
+};
 [[nodiscard]] std::filesystem::path member_path(const Destination&, const Uuid&);
 class BlockTarget final {
 public:
  [[nodiscard]] std::string raw_controller() const;
- static BlockTarget create(Destination&, const Uuid& object, std::uint64_t generation, Member&);
  static BlockTarget open(const std::filesystem::path&, CompileBackend, const Uuid&, std::uint64_t generation, const Member&);
  BlockTarget(BlockTarget&&) noexcept = default;
  BlockTarget& operator=(BlockTarget&&) noexcept = default;
@@ -48,6 +80,7 @@ public:
  [[nodiscard]] common::io::FileHandle open_direct() const;
  [[nodiscard]] common::io::MappedByteRegion map_cpu() const;
 private:
+ friend class Destinations;
  BlockTarget(std::filesystem::path, CompileBackend, const Uuid&, std::uint64_t, const Member&);
  void raw_generation(unsigned long operation) const;
  std::filesystem::path path_;

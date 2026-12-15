@@ -38,6 +38,8 @@ private:
 class BenchmarkEncodedImage final {
 public:
  static constexpr std::size_t normal_window_bytes = 32ULL << 20;
+ // Cache publication holds the no-follow bucket and temporary file together.
+ static constexpr std::size_t publication_descriptors = 2;
  using Ptr = std::shared_ptr<const BenchmarkEncodedImage>;
  enum class Storage : std::uint8_t { Pooled, Mapped, HeaderOnly };
  class Opened;

@@ -1347,7 +1347,7 @@ void test_benchmark_cached_image_writer_and_loader() {
   const nlohmann::json acquired{
    {"image_cache", nlohmann::json::array({raw_cache_identity})}, {"train", {{"bytes", fs::file_size(output)}}}, {"val", {{"bytes", fs::file_size(perceptual_request.output_path)}}}
   };
-  publish_benchmark_manifest(manifest_config, staged, image_root, acquired, {});
+  write_json_atomically(staged / "benchmark_manifest.json", benchmark_manifest(manifest_config, image_root, acquired), {});
   const auto manifest = read_json_file(staged / "benchmark_manifest.json");
   CHECK(manifest.at("resampling").at("perceptual_downscale").get<bool>() == perceptual);
   CHECK(manifest.at("resampling").at("version").get<unsigned>() == 1U);
@@ -5604,6 +5604,57 @@ TEST_CASE("staged artifact owns cleanup across file-operation and publication fa
  const auto target = root.path() / "published";
  mmltk::testsupport::write_private_text_file(target, "old");
  SECTION("creation") { CHECK_THROWS(detail::StagedArtifact::create(storage, root.path() / "absent" / "file", 4096, "failed creation")); }
+ SECTION("the borrowed staging directory confines creation, cleanup and companion rename") {
+  const auto stage=root.path()/"stage";
+  const auto moved=root.path()/"moved";
+  fs::create_directory(stage);
+  const FileHandle directory(::open(stage.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC));
+  REQUIRE(directory.get()>=0);
+  const auto create=[&](const fs::path& path) {
+   return detail::StagedArtifact::create(storage,path,3,"staged companion",".tmp.XXXXXX",0644,directory.get());
+  };
+  CHECK_THROWS(create(target));
+  CHECK_THROWS(create("../published"));
+  const auto original=mmltk::common::io::FileSnapshot::Read(target);
+  const fs::path image="ab/00000000000000ab.jpg";
+  fs::create_directory(stage/"ab");
+  fs::create_directory_symlink(root.path(),stage/"link");
+  CHECK_THROWS(create("link/published"));
+  CHECK_THROWS(create("ab/deeper/published"));
+  {
+   auto payload=create(image);
+   payload.file().pwrite_all("new",3,0);
+   payload.publish(image,{},detail::StagedArtifact::Publication::Rename);
+   CHECK(mmltk::testsupport::read_text_file(stage/image)=="new");
+   fs::remove(stage/image);
+   auto companion=create(stage/"manifest");
+   CHECK_THROWS(companion.publish("link/published",{},detail::StagedArtifact::Publication::RenameAndSync));
+   auto nested=create("ab/published");
+   companion=std::move(nested);
+   fs::rename(stage/"ab",stage/"saved");
+   fs::create_directory_symlink(root.path(),stage/"ab");
+   CHECK_THROWS(companion.publish("ab/published",{},detail::StagedArtifact::Publication::RenameAndSync));
+  }
+  CHECK(fs::is_empty(stage/"saved"));
+  CHECK(mmltk::common::io::FileSnapshot::Read(target)==original);
+  CHECK(mmltk::testsupport::read_text_file(target)=="old");
+  fs::remove(stage/"link");
+  fs::remove(stage/"ab");
+  fs::remove(stage/"saved");
+  {
+   auto companion=create(stage/"manifest");
+   companion.file().pwrite_all("new",3,0);
+   fs::rename(stage,moved);
+   fs::create_directory(stage);
+   CHECK_THROWS(companion.publish(stage/"manifest",{},detail::StagedArtifact::Publication::RenameAndSync));
+   CHECK_THROWS(companion.publish("../published",{},detail::StagedArtifact::Publication::RenameAndSync));
+   CHECK_THROWS(write_json_atomically(stage/"manifest",nlohmann::json::object(),{},&storage,directory.get()));
+  }
+  CHECK(fs::is_empty(stage));
+  CHECK(fs::is_empty(moved));
+  fs::remove(stage);
+  fs::remove(moved);
+ }
  SECTION("capacity observation") {
   const auto anchor = root.path() / "capacity";
   fs::create_directory(anchor);
@@ -15960,6 +16011,91 @@ TEST_CASE("archive retirement cooperates across byte and descriptor shortages", 
  CHECK(execution.resource_usage().bytes == 0);
  CHECK(execution.resource_usage().descriptors == 0);
  CHECK_FALSE(execution.resource_pressure());
+}
+TEST_CASE("gzip image publication progresses within its complete archive continuation", "[benchmark][archive][resources][pipeline]") {
+ using namespace mmltk::backend::data::detail;
+ using namespace mmltk::backend::data::testsupport;
+ const bool oversized = GENERATE(false, true);
+ const bool repair = GENERATE(false, true);
+ CAPTURE(oversized, repair);
+ mmltk::testsupport::ScopedTempDir root("archive-continuation");
+ const auto path = root.path() / "source.tar.gz", images = root.path() / "images";
+ const std::array inputs{profile_image_fixture(257, 263, FixtureImageEncoding::Png), profile_image_fixture(271, 269, FixtureImageEncoding::Jpeg)};
+ const std::array<std::size_t, 5> order{0, 1, 0, 1, 0};
+ const std::array<std::uint64_t, 5> ids{1, 2, 3, 4, 5};
+ (void)profile_archive_fixture(path, inputs, order);
+ BenchmarkCompilePipeline pipeline(1, {}, {.transient_bytes = oversized ? 1U : 32U << 20, .descriptors = 13});
+ auto& execution = pipeline.execution();
+ if (oversized) REQUIRE(inputs.front().encoded.size() > execution.workspace_capacity());
+ const auto source = archive_image_resources();
+ const auto channel = pipeline.curl().channel(BenchmarkCurl::Class::Artifact, {}, source);
+ const auto other_writer = execution.reserve(CompileResources::handles(1));
+ const auto independent_root = execution.reserve(CompileResources::handles(1, true));
+ const auto lease = ArtifactLease::try_acquire_charged(root.path() / "archive.lock", {}, &execution, source);
+ REQUIRE(lease);
+ PreparedBenchmarkSplit split{.name = "train", .class_names = {"person"}, .sources = {}, .images = {}};
+ auto request = benchmark_write_request(split, root.path() / "pixels.bin", 8, {}, &pipeline);
+ BoundBenchmarkWriter bound(pipeline, request, images, AnnotationSource::Coco);
+ const auto publication = pipeline.source_publication(images, lease, repair ? std::optional(ids.front()) : std::nullopt, true);
+ const auto fixed = execution.resource_usage();
+ REQUIRE(fixed.descriptors + fixed.continuation_descriptors == 13);
+ std::atomic<bool> cancelled{false};
+ std::atomic<std::size_t> header_only{0};
+ for (const bool cancel : {true, false}) {
+  cancelled = false;
+  auto extracting = std::async(std::launch::async, [&] {
+   return extract_selected_archive_images(
+    {.archive_path = path,
+     .source_identity = "full-archive-continuation",
+     .output_root = images,
+     .source = "coco",
+     .shard = "train2017",
+     .selected_image_ids = ids,
+     .image_id_parser = benchmark_archive_image_candidate,
+     .cancel_requested = mmltk::common::concurrency::CancellationObservation::Atomic(cancelled),
+     .validator = [&](std::uint64_t, std::span<const std::uint8_t> bytes) {
+      const auto header = BenchmarkImageDecoder{}.read_header(bytes);
+      if (cancel) cancelled = true;
+      return header;
+     },
+     .image_ready = [&](const CachedImageReady& ready) {
+      if (ready.payload && ready.payload->storage() == BenchmarkEncodedImage::Storage::HeaderOnly && ready.payload->encoded().empty()) ++header_only;
+      publication(ready);
+     },
+     .execution = &pipeline,
+     .parent_allowance = lease->allowance(),
+     .retain_encoded = !repair});
+  });
+  const mmltk::testsupport::ScopedTestCleanup release([&] {
+   if (extracting.valid()) execution.cancel();
+  });
+  REQUIRE(extracting.wait_for(5s) == std::future_status::ready);
+  if (cancel) {
+   REQUIRE(cancelled.load());
+   CHECK_THROWS(extracting.get());
+   CHECK(bound.writer.completed() == 0);
+  } else {
+   const auto result = extracting.get();
+   CHECK(result.image_count == ids.size());
+   CHECK(bound.writer.completed() == ids.size());
+   if (oversized || repair) CHECK(header_only == ids.size());
+   for (std::size_t i = 0; i < ids.size(); ++i)
+    CHECK(mmltk::common::io::sha256_file(cached_image_path(images, ids[i])) == mmltk::common::io::sha256_bytes(inputs[order[i]].encoded));
+  }
+  pipeline.files().join();
+  execution.join();
+  const auto remaining = execution.resource_usage();
+  // A reopened source directory may remain cached until source retirement.
+  CHECK(remaining.descriptors + remaining.continuation_descriptors == 13);
+  CHECK(remaining.descriptors >= fixed.descriptors);
+  CHECK(remaining.descriptors <= fixed.descriptors + (cancel ? 0U : 1U));
+  if (cancel) CHECK(remaining.bytes == fixed.bytes);
+ }
+ pipeline.retire_source(images);
+ const auto retired = execution.resource_usage();
+ CHECK(retired.descriptors == fixed.descriptors);
+ CHECK(retired.continuation_descriptors == fixed.continuation_descriptors);
+ CHECK(retired.bytes == fixed.bytes);
 }
 TEST_CASE("forward publication keeps a decoder for arena pressure and wakes for a useful changed demand", "[benchmark][archive][resources][pipeline]") {
  using namespace mmltk::backend::data::detail;

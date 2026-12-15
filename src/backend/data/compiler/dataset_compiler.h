@@ -10,6 +10,8 @@
 #include <expected>
 #include <functional>
 #include <mutex>
+#include <optional>
+#include "src/common/io/file_digest.h"
 #include <memory>
 #include "src/backend/data/detail/compile_progress_delivery.h"
 #include "src/backend/data/detail/compile_execution_observer.h"
@@ -25,8 +27,9 @@
 #include "src/backend/data/compiler/dataset_compile_phase.h"
 #include "src/backend/data/compiler/dataset_compile_progress.h"
 namespace mmltk::backend::data {
+class CompiledPublicationDirectory;
 namespace detail {
-struct DirectoryTensorPublication;
+struct DirectoryPublication;
 enum class CompileTaskKind : std::uint8_t;
 struct CompileExecutionSnapshot;
 struct CompilePixelObservation;
@@ -173,23 +176,28 @@ static_assert(mmltk::frameworks::reflection::ingress_policies_are_valid<Compiler
 struct DatasetCompileSplitPlan {
  std::string split;
  std::uint32_t image_count = 0;
+ bool operator==(const DatasetCompileSplitPlan&) const = default;
 };
 struct DatasetCompilePlan {
  CompilerConfig config;
  catalog::ClassCatalog class_catalog;
  std::uint8_t source_category_base = 0;
  std::vector<DatasetCompileSplitPlan> splits;
- std::shared_ptr<detail::DirectoryTensorPublication> publication;
  [[nodiscard]] size_t total_steps() const noexcept {
   size_t total = 0;
   const bool joint=config.layout.format==CompileFormat::Tensor13;
   for (const auto& split:splits) total+=joint?split.image_count:directory_steps(split.image_count,false);
   return joint && !splits.empty()?directory_steps(total,true):total;
  }
+private:
+ friend class DatasetCompiler;
+ std::shared_ptr<detail::DirectoryPublication> publication;
 };
 class DatasetCompiler {
 public:
- static DatasetCompilePlan prepare(CompilerConfig config, const std::vector<std::string>& splits, mmltk::common::concurrency::CancellationObservation cancellation = {});
- static void compile(const DatasetCompilePlan& plan, size_t split_index, CompileTelemetry* telemetry = nullptr, mmltk::common::concurrency::CancellationObservation cancellation = {});
+ static DatasetCompilePlan prepare(CompilerConfig config, const std::vector<std::string>& splits, mmltk::common::concurrency::CancellationObservation cancellation = {},
+  CompiledPublicationDirectory* staging = nullptr);
+ // Only the call sealing the complete tensor generation returns its producer snapshot.
+ static std::optional<common::io::FileSnapshot> compile(const DatasetCompilePlan& plan, size_t split_index, CompileTelemetry* telemetry = nullptr, mmltk::common::concurrency::CancellationObservation cancellation = {});
 };
 }  // namespace mmltk::backend::data

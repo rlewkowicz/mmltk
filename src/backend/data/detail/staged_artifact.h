@@ -51,6 +51,7 @@ private:
   std::map<std::size_t, std::size_t> occupied;
  };
  [[nodiscard]] bool unchanged() const noexcept;
+ [[nodiscard]] int parent() const noexcept;
  void discard() noexcept;
  [[nodiscard]] std::uint64_t reconcile_locked();
  void forget_range(std::size_t begin, std::size_t end, std::map<std::size_t, std::size_t>& prepared);
@@ -65,6 +66,8 @@ private:
  bool cleanup_ = false;
  // Optional borrowed directory; its owner outlives this staged publication.
  int directory_ = -1;
+ // Only a two-component cache name requires a second, owned directory.
+ common::io::FileHandle bucket_;
  mmltk::common::io::FileHandle file_;
 };
 }  // namespace mmltk::backend::data::detail

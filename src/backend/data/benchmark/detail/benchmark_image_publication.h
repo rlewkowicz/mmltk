@@ -43,6 +43,7 @@ public:
   friend class BenchmarkImagePublication;
   std::shared_ptr<Buffers> pool;
   detail::CompileAllowance output;
+  detail::CompileAllowance restored_output;
   bool restored_decoder = false;
   std::vector<std::uint8_t> standalone;
  };

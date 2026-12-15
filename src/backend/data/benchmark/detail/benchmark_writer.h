@@ -1,4 +1,5 @@
 #pragma once  // backend.data private implementation boundary
+#include "src/backend/data/compiled/compiled_block_target.h"
 #include "src/backend/data/benchmark/detail/benchmark_trace.h"
 #include "src/backend/data/detail/staged_artifact.h"
 #include "src/backend/data/detail/compile_execution.h"
@@ -9,7 +10,6 @@
 #include "src/backend/data/detail/compile_pixel_workspace.h"
 #include <atomic>
 #include "src/backend/data/detail/compiled_slot_storage.h"
-#include "src/backend/data/compiled/compiled_migration.h"
 #include <array>
 #include <cstdint>
 #include <cstddef>
@@ -55,9 +55,7 @@ struct BenchmarkSealedSplit final {
  detail::StagedArtifact artifact;
  CompiledDatasetInfo info;
  detail::TensorPixelSources pixels;
- detail::StorageReservationPool* ledger=nullptr;
 };
-[[nodiscard]] TensorPublication publish_benchmark_splits(std::array<BenchmarkSealedSplit,2>&, const CompileOutputOptions&, common::concurrency::CancellationObservation, std::vector<tensor::Destination>,detail::TensorWorkers&,const MigrationProgress&);
 struct BenchmarkWriteProgressEvent final {
  void* context = nullptr;
  void (*image_completed)(void*) = nullptr;
@@ -88,7 +86,7 @@ struct BenchmarkWriteRequest {
  // Effect-only physical preparation observation, outside source/facts locks.
  BenchmarkImageReadObserver extent_preparing{};
  BenchmarkTraceSink trace{};
- std::filesystem::path tensor_scratch;
+ tensor::Destinations::Journal journal;
 };
 // Physical slots are stable across sparse growth. Calls on different
 // slots may overlap; execution lends an exclusive pixel context and arena.
@@ -130,6 +128,8 @@ public:
  void write_pixel(std::size_t slot, std::size_t lane, const std::shared_ptr<BenchmarkPixelInput>&, CompileAllowance, detail::CompilePixelWorkspace&);
  void write_pixel(std::size_t slot, std::size_t lane);
  void write_remaining(const BenchmarkWriteRequest&);
+ // Release the cached input directory without retiring any bound products.
+ void release_input_directory();
  void invalidate_source(const std::filesystem::path&);
  void invalidate_image(std::size_t slot);
  [[nodiscard]] std::uint64_t allocated_bytes() const;

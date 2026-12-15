@@ -13,6 +13,7 @@ using detail::CompileChange;
 using detail::CompileExecution;
 using detail::CompileResources;
 BenchmarkImagePublication::Payload::~Payload() {
+ restored_output = {};
  allowance = {};
  output = {};
  if (pool) {
@@ -107,17 +108,17 @@ BenchmarkImagePublication::Input BenchmarkImagePublication::acquire(std::size_t 
      pressure.reset();
      writes_.reap();
      const bool active_decoder = reader_.retained_workspace_bytes() != 0;
-     // The output descriptor and pinned input are unaccepted local custody.
-     // A paused decoder joins that same input lineage nonblockingly before
-     // either owner can wait behind a newly ready exclusive consumer.
-     auto failed = CompileResources::handles(1, true);
+     // Keep an active reader moving when both handles fit. A paused reader
+     // uses one input continuation first for restoration, then for the write.
+     const auto continuation = active_decoder ? 0U : 1U;
+     auto failed = CompileResources::handles(BenchmarkEncodedImage::publication_descriptors - continuation);
      const CompileAllowance* failed_parent = &parent_;
      auto output = owner.try_reserve(failed, parent_);
      if (output) {
       input->output = std::move(*output);
       failed = {
        .bytes = size,
-       .continuation_descriptors = active_decoder ? 0U : 1U,
+       .continuation_descriptors = continuation,
        .supplied_workspace = true,
        .workspace_class = detail::CompileWorkClass::Extraction,
        .workspace_window = detail::CompileWorkspaceWindow::SharedSource
@@ -179,7 +180,15 @@ void BenchmarkImagePublication::read(const Input& input, const BenchmarkArchive:
   if (input->restored_decoder) reader_.suspend(parent_);
   throw;
  }
- if (input->restored_decoder) reader_.suspend(parent_);
+ if (input->restored_decoder) {
+  reader_.suspend(parent_);
+  // Physical suspension returned the promised descriptor to this input.
+  // Drawing from the same lineage also works with an exclusive arena.
+  auto output = execution_->execution().try_reserve(
+   CompileResources::handles(BenchmarkEncodedImage::publication_descriptors - input->output.descriptors()), input->allowance);
+  if (!output) throw std::logic_error("archive decoder did not return its publication continuation");
+  input->restored_output = std::move(*output);
+ }
 }
 void BenchmarkImagePublication::submit(std::uint64_t id, Input admitted_input, BenchmarkImageHeader header, CachedImageReadySink ready, Settled settled) {
  throw_if_benchmark_cancelled(cancellation_);
@@ -223,7 +232,11 @@ void BenchmarkImagePublication::submit(std::uint64_t id, Input admitted_input, B
  };
  auto completed = [this, id, header, publication, ready = std::move(ready)](std::exception_ptr failure) {
   auto input = std::exchange(publication->input, {});
-  input->output.retire_descriptors();
+  if (input->restored_output) {
+   input->restored_output = {};
+   input->allowance.release_unused_continuation();
+  }
+  input->output = {};
   if (failure) std::rethrow_exception(failure);
   publication->fact = publication->file->header_only();
   // Published file backing lets synchronous consumers release an exceptional

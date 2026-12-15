@@ -61,7 +61,8 @@ void throw_if_benchmark_cancelled(mmltk::common::concurrency::CancellationObserv
 // Allocation and capacity failures cannot become cache misses or transfer retries.
 [[nodiscard]] bool is_benchmark_capacity_failure(const std::exception& error) noexcept;
 std::uint64_t write_json_atomically(
- const std::filesystem::path& path, const nlohmann::json& value, mmltk::common::concurrency::CancellationObservation cancellation, detail::StorageReservationPool* storage = nullptr);
+ const std::filesystem::path& path, const nlohmann::json& value, mmltk::common::concurrency::CancellationObservation cancellation, detail::StorageReservationPool* storage = nullptr,
+ int directory = -1);
 [[nodiscard]] nlohmann::json read_json_file(const std::filesystem::path& path, std::uint64_t* extent = nullptr);
 [[nodiscard]] bool is_safe_cache_component(std::string_view value) noexcept;
 void remove_cache_path(const std::filesystem::path& path);

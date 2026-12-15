@@ -1,8 +1,11 @@
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_message.hpp>
 #include <array>
 #include <filesystem>
 #include <limits>
+#include <type_traits>
+#include "src/backend/data/compiled/compiled_block_target.h"
 #include "src/backend/data/compiled/compiled_object_manifest.h"
 #include "src/test_support/filesystem_test_utils.hpp"
 namespace mmltk::backend::data::tensor {
@@ -23,6 +26,34 @@ TEST_CASE("Tensor fields have stable LE addresses and checked region-relative ar
  REQUIRE_THROWS(extent_end(maximum-1,2,maximum));
  REQUIRE_THROWS(extent_end(17,0,16));
 }
+TEST_CASE("Tensor placement charges each aligned table, including the separate empty shard digest","[dma_format]") {
+ for (std::size_t alignment:{4096U,8192U,65536U}) {
+  CAPTURE(alignment);
+  ShardIndex index;
+  index.header.alignment=static_cast<std::uint32_t>(alignment);
+  const auto fixed=ShardIndex::fixed_bytes(33,alignment+1,alignment);
+  REQUIRE(fixed==5*alignment);
+  index.layout(33,alignment+1,alignment+4);
+  REQUIRE(index.header.object_bytes==6*alignment);
+  REQUIRE(index.checksums.size()==1);
+  REQUIRE(index.row_growth(0,0)==4*alignment);
+  REQUIRE(index.row_growth(alignment+4,40)==7*alignment);
+  std::uint64_t planned=fixed;
+  for (std::size_t i=0;i<=alignment/128;++i) {
+   planned+=i ? index.row_growth(0,0) : index.row_growth(alignment+4,40);
+   index.samples.emplace_back().status=i ? 0 : 1;
+   index.sources.emplace_back();
+   index.targets.emplace_back();
+  }
+  index.layout(33,alignment+1,alignment+4);
+  CHECK(index.header.object_bytes==planned);
+  CHECK(index.section(Kind::Samples).padded_bytes==2*alignment);
+  CHECK(index.section(Kind::Integrity).padded_bytes==alignment);
+  CHECK(index.section(Kind::Images).padded_bytes==2*alignment);
+  CHECK(index.section(Kind::Targets).padded_bytes==alignment);
+  CHECK(Manifest::member_charge(planned,CompileBackend::RawRegion)==planned+4*4096);
+ }
+}
 TEST_CASE("Only independent verified volumes can hold tensor shards", "[dma_format]") {
  namespace fs = std::filesystem;
  mmltk::testsupport::ScopedTempDir root("tensor-volume");
@@ -30,17 +61,25 @@ TEST_CASE("Only independent verified volumes can hold tensor shards", "[dma_form
  fs::create_directory(target);
  fs::create_directory_symlink(target,alias);
  CompileOutputOptions layout{.format=CompileFormat::Tensor13,.shards=1,.destinations={target.string()}};
- REQUIRE(admit_destinations(layout).size()==1);
- REQUIRE_THROWS(admit_destinations(layout,2,layout.byte_budget/2));
+ static_assert(std::is_move_constructible_v<Destinations> && !std::is_copy_constructible_v<Destinations>);
+ const Destinations admitted(layout);
+ REQUIRE(admitted.targets().size()==1);
+ CHECK(admitted.options()==layout);
+ CHECK(admitted.journal(2,root.path()/"val.bin",-1).path==target/"val.bin");
+ REQUIRE_THROWS(admitted.require_population(2,layout.byte_budget/2));
  layout.destinations={alias.string()};
- REQUIRE_THROWS(admit_destinations(layout));
+ REQUIRE_THROWS(Destinations{layout});
  layout.destinations={(root.path()/"missing").string()};
- REQUIRE_THROWS(admit_destinations(layout));
+ REQUIRE_THROWS(Destinations{layout});
  layout.shards=2;
  layout.destinations={target.string(),target.string()};
  REQUIRE_FALSE(valid_compile_output(layout));
  layout.destinations[1]=root.path().string();
- REQUIRE_THROWS(admit_destinations(layout));
+ REQUIRE_THROWS(Destinations{layout});
+ fs::rename(target,root.path()/"displaced");
+ fs::create_directory(target);
+ REQUIRE_THROWS(admitted.check());
+ REQUIRE_THROWS(admitted.journal(0,root.path()/"train.bin",-1));
  layout.shards=kMaxTensorShards+1;
  REQUIRE_FALSE(valid_compile_output(layout));
 }
@@ -50,7 +89,7 @@ TEST_CASE("Raw compilation refuses mounted disk paths, ordinary files and implic
  REQUIRE_FALSE(valid_compile_output(layout));
  for (const auto& path : {root.path().string(),std::string("/dev/null"),std::string("/dev/nvme0n1")}) {
   layout.destinations={path};
-  REQUIRE_THROWS(admit_destinations(layout));
+  REQUIRE_THROWS(Destinations{layout});
  }
  REQUIRE(std::filesystem::is_empty(root.path()));
 }

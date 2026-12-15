@@ -5,8 +5,10 @@
 #include <limits>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <sys/stat.h>
 #include <utility>
+#include "src/common/math/checked_arithmetic.h"
 #include "src/backend/data/compiled/compiled_file_utils.h"
 namespace mmltk::backend::data::tensor {
 namespace {
@@ -78,28 +80,68 @@ const Membership& Manifest::membership(Split split) const {
  if (found == splits.end()) throw std::runtime_error("missing tensor split");
  return *found;
 }
-Bytes Manifest::encode() {
+std::size_t Manifest::coordinator_bytes(std::size_t catalog_bytes, std::size_t splits, std::size_t slots, std::span<const fs::path> paths) {
+ std::size_t bytes=width<Coordinator>();
+ const auto charge=[&](std::size_t amount) { bytes=checked_add(bytes,amount,"tensor coordinator footprint overflow"); };
+ charge(catalog_bytes);
+ charge(size_of(splits,width<Membership>()));
+ charge(size_of(slots,width<Locator>()));
+ charge(size_of(paths.size(),width<Member>()));
+ for (const auto& path:paths) charge(path.native().size());
+ return bytes;
+}
+std::uint64_t Manifest::member_charge(std::uint64_t bytes, CompileBackend backend) {
+ return checked_add(bytes,backend==CompileBackend::RawRegion ? 4*PAGE_SIZE : 0,"tensor member cost overflow");
+}
+std::uint64_t Manifest::minimum_bytes(const Destinations& targets, std::size_t catalog_bytes, std::size_t semantic_bytes, std::size_t splits, std::size_t images, std::size_t stride) {
+ auto bytes=targets.require_population(images,stride);
+ std::vector<fs::path> paths;
+ paths.reserve(targets.targets().size());
+ for (const auto& target:targets.targets()) {
+  paths.push_back(member_path(target,{}));
+  // Even an empty shard stores its semantic digest. Bound the remaining
+  // row tables jointly until exact placement and label lengths are known.
+  const auto minimum=checked_add(ShardIndex::fixed_bytes(catalog_bytes,semantic_bytes,target.alignment),
+    ShardIndex::table_bytes(0,target.alignment,true),"tensor empty shard overflow");
+  bytes=checked_add(bytes,member_charge(minimum,target.backend),"tensor shard footprint overflow");
+ }
+ bytes=checked_add(bytes,ShardIndex::table_bytes(images,PAGE_SIZE,false),"tensor table footprint overflow");
+ return checked_add(bytes,compiled_align_up(coordinator_bytes(catalog_bytes,splits,images,paths),PAGE_SIZE),"tensor coordinator overflow");
+}
+void Manifest::plan() {
  control.split_count = checked_cast<std::uint16_t>(splits.size(), "too many tensor splits");
  control.shards = checked_cast<std::uint32_t>(members.size(), "too many tensor shards");
  control.sample_count = locations.size();
  control.catalog_bytes = checked_cast<std::uint32_t>(catalog.size(), "tensor catalog limit");
  control.catalog_sha256 = sha256_bytes(catalog);
- Bytes bytes(width<Coordinator>());
+ if (members.size()!=paths.size()) throw std::logic_error("tensor member path count differs");
+ control.bytes=coordinator_bytes(catalog.size(),splits.size(),locations.size(),paths);
+ control.object_bytes=compiled_align_up(control.bytes,PAGE_SIZE);
+ for (std::size_t i=0;i<members.size();++i) {
+  members[i].path_bytes=checked_cast<std::uint32_t>(paths[i].native().size(),"tensor path length");
+  control.object_bytes=checked_add(control.object_bytes,member_charge(members[i].bytes,control.backend),"tensor footprint overflow");
+ }
+}
+Bytes Manifest::encode() {
+ if (control.split_count!=splits.size() || control.shards!=members.size() || control.sample_count!=locations.size() ||
+     control.catalog_bytes!=catalog.size() || paths.size()!=members.size() || control.bytes>COMPILED_METADATA_CAPACITY)
+  throw std::logic_error("tensor manifest changed after planning");
+ Bytes bytes;
+ bytes.reserve(control.bytes);
+ bytes.resize(width<Coordinator>());
  bytes.insert(bytes.end(), catalog.begin(), catalog.end());
  for (const auto& split : splits) append(bytes, split);
- control.object_bytes = 0;
+ std::uint64_t charge=compiled_align_up(control.bytes,PAGE_SIZE);
  for (std::size_t i = 0; i < members.size(); ++i) {
-  const auto& path = paths.at(i).native();
-  auto& member = members[i];
-  member.path_bytes = checked_cast<std::uint32_t>(path.size(), "tensor path length");
+  const auto& path = paths[i].native();
+  const auto& member = members[i];
+  if (member.path_bytes!=path.size()) throw std::logic_error("tensor path changed after planning");
   append(bytes, member);
   bytes.insert(bytes.end(), path.begin(), path.end());
-  const auto charge = checked_add(member.bytes, control.backend == CompileBackend::RawRegion ? 4 * PAGE_SIZE : 0, "tensor member cost overflow");
-  control.object_bytes = checked_add(control.object_bytes, charge, "tensor footprint overflow");
+  charge=checked_add(charge,member_charge(member.bytes,control.backend),"tensor footprint overflow");
  }
  for (const auto& location : locations) append(bytes, location);
- control.bytes = bytes.size();
- control.object_bytes = checked_add(control.object_bytes, compiled_align_up(bytes.size(), PAGE_SIZE), "tensor coordinator overflow");
+ if (control.bytes!=bytes.size() || control.object_bytes!=charge) throw std::logic_error("tensor manifest footprint changed");
  control.checksum = coordinator_digest(control, std::span(bytes).subspan(width<Coordinator>()));
  project(bytes, control);
  return bytes;
@@ -139,20 +181,51 @@ Manifest Manifest::decode_bytes(std::span<const std::uint8_t> bytes, Cancellatio
   const auto name = cursor.take(m.path_bytes);
   result.paths.emplace_back(std::string(name.begin(), name.end()));
   result.members.push_back(m);
-  charge = extent_end(charge, m.bytes, c.object_bytes);
-  if (c.backend == CompileBackend::RawRegion) charge = extent_end(charge, 4 * PAGE_SIZE, c.object_bytes);
+  charge = extent_end(charge, member_charge(m.bytes,c.backend), c.object_bytes);
  }
  require(charge == c.object_bytes && cursor.bytes.size() == size_of(c.sample_count, width<Locator>()), "tensor footprint or locator length differs");
  load(cursor.bytes, result.locations, stop);
  return result;
 }
+namespace {
+template<class Visit>
+void row_tables(std::size_t rows, bool integrity, Visit visit) {
+ visit(Kind::Sources,rows,width<SourceRecord>());
+ visit(Kind::Samples,rows,width<Sample>());
+ visit(Kind::TargetIndex,rows,width<Target>());
+ if (integrity) visit(Kind::Integrity,checked_add(size_of(rows,2),1,"tensor integrity count overflow"),width<Digest>());
+}
+std::size_t directory_end(std::size_t alignment) {
+ return compiled_align_up(checked_add(alignment,size_of(Header{}.directory_count,width<Section>()),"tensor directory overflow"),alignment);
+}
+}
+std::size_t ShardIndex::fixed_bytes(std::size_t catalog_bytes, std::size_t semantic_bytes, std::size_t alignment) {
+ const auto metadata=checked_add(directory_end(alignment),compiled_align_up(catalog_bytes,alignment),"tensor catalog extent overflow");
+ return checked_add(metadata,compiled_align_up(semantic_bytes,alignment),"tensor semantics extent overflow");
+}
+std::size_t ShardIndex::table_bytes(std::size_t rows, std::size_t alignment, bool integrity) {
+ std::size_t total{};
+ row_tables(rows,integrity,[&](Kind,std::size_t count,std::size_t pitch) {
+  total=checked_add(total,compiled_align_up(size_of(count,pitch),alignment),"tensor row tables overflow");
+ });
+ return total;
+}
+std::size_t ShardIndex::row_growth(std::size_t image_bytes, std::size_t numeric_bytes) const {
+ const auto rows=samples.size();
+ const auto alignment=header.alignment;
+ // Charge the semantic digest to the first row only on populated shards.
+ const auto previous=rows ? table_bytes(rows,alignment,true) : 0;
+ const auto tables=table_bytes(checked_add(rows,1,"tensor row count overflow"),alignment,true);
+ const auto payload=checked_add(compiled_align_up(image_bytes,alignment),compiled_align_up(numeric_bytes,alignment),"tensor row extent overflow");
+ return checked_add(tables-previous,payload,"tensor row footprint overflow");
+}
 void ShardIndex::layout(std::size_t catalog_bytes, std::size_t semantic_bytes, std::uint64_t stride) {
  const auto alignment = header.alignment;
  const auto count = samples.size();
  require(count <= (UINT32_MAX - 1) / 2 && count == sources.size() && count == targets.size(), "tensor sample or integrity count overflow");
- checksums.resize(2 * count + 1);
+ header.directory_offset=alignment;
  header.sample_count = count;
- auto cursor = compiled_align_up(header.directory_offset + sections.size() * width<Section>(), alignment);
+ auto cursor = directory_end(alignment);
  const auto add = [&](Kind kind, Type type, std::size_t n, std::size_t pitch, std::size_t useful, std::size_t storage) {
   auto& section = sections.at(section_index(kind));
   section = {kind, type, 0, cursor, compiled_align_up(storage, alignment), useful, n, pitch};
@@ -163,10 +236,8 @@ void ShardIndex::layout(std::size_t catalog_bytes, std::size_t semantic_bytes, s
   add(kind, Type::Record, n, pitch, bytes, bytes);
  };
  fixed(Kind::Catalog, catalog_bytes, 1);
- fixed(Kind::Sources, count, width<SourceRecord>());
- fixed(Kind::Samples, count, width<Sample>());
- fixed(Kind::TargetIndex, count, width<Target>());
- fixed(Kind::Integrity, checksums.size(), width<Digest>());
+ row_tables(count,true,fixed);
+ checksums.resize(section(Kind::Integrity).count);
  require(cursor <= COMPILED_METADATA_CAPACITY, "tensor shard metadata exceeds capacity");
  header.sample_index_offset = section(Kind::Samples).offset;
  const auto active = std::ranges::count(samples, std::uint16_t{1}, &Sample::status);

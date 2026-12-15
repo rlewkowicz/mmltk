@@ -103,6 +103,7 @@ mmltk_register_ordinary_sources(mmltk_backend_data
     compiled/compiled_object_manifest.cpp
     compiled/compiled_block_target.cpp
     compiled/compiled_migration.cpp
+    compiled/compiled_publication.cpp
     compiled/tensor_integrity.cu
     loading/file_dma_reader.cpp
     benchmark/benchmark_json.cpp
@@ -160,6 +161,8 @@ set_source_files_properties(loading/file_dma_reader.cpp PROPERTIES
 install(FILES "${CMAKE_SOURCE_DIR}/platform/gpu-dma/storage-layout.json" DESTINATION share/mmltk)
 mmltk_register_private_headers(mmltk_backend_data
     detail/tensor_integrity.h
+    detail/tensor_compilation.h
+    detail/compiled_publication.h
     benchmark/detail/benchmark_annotation_cache.h
     benchmark/detail/benchmark_json.h
     benchmark/detail/benchmark_annotations.h

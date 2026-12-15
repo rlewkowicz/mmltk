@@ -16,7 +16,9 @@
 #include "src/backend/data/benchmark/coconut/detail/coconut_catalog.h"
 #include "src/backend/data/benchmark/coconut/detail/coconut_inventory.h"
 #include "src/backend/data/benchmark/benchmark_dataset_compiler.h"
+#include "src/common/types/cancellation_observation.h"
 #include <optional>
+#include "src/common/io/file_digest.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -104,7 +106,8 @@ private:
 // Same compiler entry with explicit private source catalog, not a second execution path.
 // Optional effect-only notifications and private execution limits support
 // bounded local catalogs. Membership and scheduling remain compiler-owned.
-void compile_benchmark_recipe(BenchmarkCompilerConfig, const CoconutRecipeCatalog*, const CustomRecipeCatalog* = nullptr,
+std::optional<common::io::FileSnapshot> compile_benchmark_recipe(BenchmarkCompilerConfig, const CoconutRecipeCatalog*, const CustomRecipeCatalog* = nullptr,
  const std::function<void(BenchmarkDatasetSource, std::string_view)>& source_labels_started = {}, const BenchmarkImageReadObserver& image_opened = {}, CompileExecutionLimits = {},
- CocoAnnotationInputObserver stock_input = {}, const std::function<void()>& selection_started = {}, const std::function<void(BenchmarkDatasetSource, std::string_view)>& source_images_acquired = {});
+ CocoAnnotationInputObserver stock_input = {}, const std::function<void()>& selection_started = {}, const std::function<void(BenchmarkDatasetSource, std::string_view)>& source_images_acquired = {},
+ CompiledPublicationDirectory* staging = nullptr);
 }  // namespace mmltk::backend::data::benchmark_internal

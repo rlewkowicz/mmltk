@@ -4,6 +4,7 @@
 #include "src/backend/data/benchmark/benchmark_dataset_options.h"
 #include "src/backend/imaging/resample/image_resize.h"
 #include <atomic>
+#include "src/common/io/file_digest.h"
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -16,6 +17,7 @@
 #include "src/backend/data/compiler/dataset_compile_phase.h"
 #include "src/backend/data/compiler/dataset_compile_progress.h"
 namespace mmltk::backend::data {
+class CompiledPublicationDirectory;
 struct BenchmarkCompileProgress {
  DatasetCompilePhase phase = DatasetCompilePhase::Planning;
  std::string activity;
@@ -52,8 +54,7 @@ struct BenchmarkCompilerConfig {
  BenchmarkProgressCallback progress;
  BenchmarkTraceCallback trace;
  CompileOutputOptions layout{};
- // The caller owns an empty private staging directory and its final exchange.
- bool staged_output{};
 };
-void compile_benchmark_dataset(BenchmarkCompilerConfig config);
+// A caller that supplies staging inspects the produced generation before its own exchange.
+std::optional<common::io::FileSnapshot> compile_benchmark_dataset(BenchmarkCompilerConfig config, CompiledPublicationDirectory* staging = nullptr);
 }  // namespace mmltk::backend::data

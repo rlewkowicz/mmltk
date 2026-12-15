@@ -25,6 +25,7 @@
 #include "src/controller/contracts/gui_settings_states.h"
 #include "src/controller/contracts/model.h"
 namespace mmltk::backend::data {
+class CompiledPublicationDirectory;
 struct BenchmarkCompileProgress;
 struct CompileProgress;
 }  // namespace mmltk::backend::data
@@ -84,9 +85,9 @@ public:
 
 private:
  friend class ArtifactStore;
- virtual void compile_directory(const ArtifactCompileRequest&, const std::filesystem::path& output,
+ virtual std::optional<common::io::FileSnapshot> compile_directory(const ArtifactCompileRequest&, backend::data::CompiledPublicationDirectory&,
   mmltk::common::concurrency::CancellationObservation, ArtifactProgressObserver) const = 0;
- virtual void compile_benchmark(const ArtifactCompileRequest&, const std::filesystem::path& output,
+ virtual std::optional<common::io::FileSnapshot> compile_benchmark(const ArtifactCompileRequest&, backend::data::CompiledPublicationDirectory&,
   mmltk::common::concurrency::CancellationObservation, ArtifactProgressObserver, ArtifactBenchmarkTraceObserver) const = 0;
 };
 struct ArtifactCompileResult final {

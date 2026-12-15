@@ -14,13 +14,18 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <vector>
 #include "src/backend/data/compiled/compiled_file_utils.h"
+#include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/data/detail/compiled_publication.h"
+#include "src/common/io/path_publication.h"
 #include "src/backend/data/compiled/compiled_migration.h"
 #include "src/backend/data/compiled/compiled_object_manifest.h"
 #include "src/backend/data/tests/test_fixture.h"
 #include "src/common/io/file_digest.h"
+#include "src/common/io/file_memory.h"
 #include "src/test_support/filesystem_test_utils.hpp"
 namespace mmltk::backend::data {
 namespace {
@@ -114,6 +119,26 @@ TEST_CASE("Tensor copy preserves ordered samples, variable masks, joints and bac
  REQUIRE(updates==report.slots+1);
  REQUIRE(report.images==before.eligible_count());
  REQUIRE(report.generation==1);
+ const auto coordinator=fixture.output/"dataset.mmltk";
+ const auto bytes=fs::file_size(coordinator);
+ const auto file=common::io::FileHandle::open_readonly(coordinator.string());
+ const auto read=[&]<class T>(std::size_t offset,T& value){file.pread_all(&value,sizeof(value),offset);};
+ std::uint64_t length{},charge{},slots{},member_length{};
+ std::uint32_t catalog{},path_size{};
+ read(40,length);
+ read(48,charge);
+ read(56,slots);
+ read(76,catalog);
+ const auto member=144U+catalog+28U;
+ read(member+48,member_length);
+ read(member+136,path_size);
+ REQUIRE(slots==report.slots);
+ REQUIRE(length==bytes);
+ REQUIRE(bytes==member+144U+path_size+slots*24U);
+ REQUIRE(charge==report.bytes);
+ REQUIRE(charge==member_length+((bytes+4095)/4096)*4096);
+ REQUIRE(member_length==fs::file_size(tensor::Object::open(fixture.train)->manifest().paths.front()));
+ REQUIRE(report.coordinator==common::io::FileSnapshot::Read(file.get(),coordinator));
  REQUIRE(common::io::sha256_file(fixture.source)==digest);
  REQUIRE(read_compiled_header(fixture.train.string()).version==kTensorVersion);
  REQUIRE(inspect_compiled_dataset(fixture.train).image_count==report.images);
@@ -167,13 +192,13 @@ TEST_CASE("Outer publication retains the admitted tree until exchange","[dma_for
  CopyFixture fixture;
  fs::create_directory(fixture.output);
  const auto format=GENERATE(CompileFormat::Legacy12,CompileFormat::Tensor13);
- CompiledPublicationDirectory outer(fixture.output/"",format,".",".tmp.XXXXXX","create staged publication");
+ CompiledPublicationDirectory outer(fixture.output/"",format==CompileFormat::Tensor13?fixture.layout:CompileOutputOptions{},fixture.source,true);
  REQUIRE_THROWS(detail::PublicationLock{fixture.output});
  const auto train=outer.path()/"train.bin";
  if (format==CompileFormat::Tensor13) {
   const std::array inputs{CompiledSplitSource{"train",fixture.source}};
   const auto product=migrate_compiled_dataset(inputs,outer.path(),fixture.layout);
-  outer.seal(tensor::Object::open(train),&product.coordinator);
+  outer.seal(tensor::Object::open(train),product.coordinator);
  } else {
   fs::copy_file(fixture.source,train);
   outer.seal();
@@ -200,6 +225,94 @@ TEST_CASE("Outer publication retains the admitted tree until exchange","[dma_for
  REQUIRE_THROWS(outer.publish(false));
  REQUIRE_FALSE(fs::exists(fixture.train));
 }
+TEST_CASE("Only the staged producer can identify the generation for outer exchange","[dma_format]") {
+ CopyFixture fixture;
+ CompiledPublicationDirectory outer(fixture.output,fixture.layout,fixture.source,true);
+ auto changed=fixture.layout;
+ --changed.byte_budget;
+ REQUIRE_THROWS(outer.take_destinations(outer.path(),changed));
+ REQUIRE_THROWS(outer.take_destinations(fixture.output,fixture.layout));
+ const auto targets=outer.take_destinations(outer.path(),fixture.layout);
+ REQUIRE(targets.options()==fixture.layout);
+ REQUIRE_THROWS(outer.take_destinations(outer.path(),fixture.layout));
+ const std::array inputs{CompiledSplitSource{"train",fixture.source}};
+ const auto first=migrate_compiled_dataset(inputs,outer.path(),fixture.layout);
+ const auto next=migrate_compiled_dataset(inputs,outer.path(),fixture.layout);
+ const auto inspected=tensor::Object::open(outer.path()/"train.bin");
+ REQUIRE_THROWS(outer.seal(inspected));
+ REQUIRE_THROWS(outer.seal(inspected,first.coordinator));
+ REQUIRE_FALSE(fs::exists(fixture.output));
+ outer.seal(inspected,next.coordinator);
+ (void)outer.publish(true);
+ REQUIRE(tensor::Object::open(fixture.train)->manifest().control.generation==2);
+}
+TEST_CASE("Outer publication admits only the original ordered tensor destinations and budget","[dma_format]") {
+ CopyFixture fixture;
+ const auto bytes=fixture.publish().bytes;
+ const auto original=common::io::sha256_file(fixture.output/tensor::coordinator_name);
+ const bool transferred=GENERATE(false,true);
+ auto admitted=fixture.layout;
+ auto actual=fixture.layout;
+ bool replace_volume=false;
+ SECTION("other directory on the same volume") {
+  actual.destinations={(fixture.root.path()/"other").string()};
+  fs::create_directory(actual.destinations.front());
+ }
+ SECTION("member below the old output") {
+  actual.destinations={(fixture.output/"nested").string()};
+  fs::create_directory(actual.destinations.front());
+ }
+ SECTION("one byte below the complete charge") { admitted.byte_budget=bytes-1; }
+ SECTION("same path on a substituted directory") { replace_volume=true; }
+ CompiledPublicationDirectory outer(fixture.output,admitted,fixture.source,true);
+ if (transferred) (void)outer.take_destinations(outer.path(),admitted);
+ if (replace_volume) {
+  fs::rename(fixture.volume,fixture.root.path()/"original");
+  fs::create_directory(fixture.volume);
+ }
+ const std::array inputs{CompiledSplitSource{"train",fixture.source}};
+ const auto product=migrate_compiled_dataset(inputs,outer.path(),actual);
+ const auto inspected=tensor::Object::open(outer.path()/"train.bin");
+ REQUIRE_THROWS(outer.seal(inspected,product.coordinator));
+ CHECK_FALSE(fs::exists(outer.path()/".tensor-exchange"));
+ CHECK_THROWS(outer.publish(true));
+ CHECK(common::io::sha256_file(fixture.output/tensor::coordinator_name)==original);
+ CHECK(fs::is_regular_file(inspected->manifest().paths.front()));
+}
+TEST_CASE("Exchanging a sealed tree rechecks the physical member directory","[dma_format]") {
+ CopyFixture fixture;
+ CompiledPublicationDirectory outer(fixture.output,fixture.layout,fixture.source,true);
+ const std::array inputs{CompiledSplitSource{"train",fixture.source}};
+ const auto product=migrate_compiled_dataset(inputs,outer.path(),fixture.layout);
+ const auto inspected=tensor::Object::open(outer.path()/"train.bin");
+ outer.seal(inspected,product.coordinator);
+ const auto moved=fixture.root.path()/"original";
+ const auto& member=inspected->manifest().paths.front();
+ fs::rename(fixture.volume,moved);
+ fs::create_directory(fixture.volume);
+ fs::rename(moved/member.filename(),member);
+ REQUIRE_THROWS(outer.publish(true));
+ REQUIRE_FALSE(fs::exists(fixture.output));
+}
+TEST_CASE("Direct copy keeps interrupted intent in its original directory","[dma_format][dma_fault]") {
+ CopyFixture fixture;
+ const auto displaced=fixture.root.path()/"displaced";
+ const auto sentinel=fixture.output/"mine";
+ REQUIRE_THROWS(fixture.publish({}, {.copied=[&](auto done,auto) {
+  if (done) return;
+  fs::rename(fixture.output,displaced);
+  fs::create_directory(fixture.output);
+  std::ofstream(sentinel)<<"foreign";
+ }}));
+ REQUIRE(fs::is_regular_file(sentinel));
+ CHECK(mmltk::testsupport::read_text_file(sentinel)=="foreign");
+ CHECK(std::ranges::distance(fs::directory_iterator(fixture.output))==1);
+ const auto retained=inspect_tensor_generations(displaced);
+ REQUIRE(retained.size()==1);
+ REQUIRE(retained.front().state==GenerationState::Pending);
+ REQUIRE(retained.front().path.filename().native().starts_with(".tensor-pending-"));
+ REQUIRE(fs::is_empty(fixture.volume));
+}
 TEST_CASE("An exchanged outer tree survives interruption before optional archival","[dma_format]") {
  CopyFixture fixture;
  const auto legacy=GENERATE(false,true);
@@ -207,10 +320,10 @@ TEST_CASE("An exchanged outer tree survives interruption before optional archiva
   fs::create_directory(fixture.output);
   fs::copy_file(fixture.source,fixture.train);
  } else (void)fixture.publish();
- CompiledPublicationDirectory outer(fixture.output,CompileFormat::Tensor13,".",".tmp.XXXXXX","stage");
+ CompiledPublicationDirectory outer(fixture.output,fixture.layout,fixture.source,true);
  const std::array inputs{CompiledSplitSource{"train",fixture.source}};
  const auto product=migrate_compiled_dataset(inputs,outer.path(),fixture.layout);
- outer.seal(tensor::Object::open(outer.path()/"train.bin"),&product.coordinator);
+ outer.seal(tensor::Object::open(outer.path()/"train.bin"),product.coordinator);
  REQUIRE(common::io::commit_staged_path_atomically(outer.path(),fixture.output,true));
  const auto reports=inspect_tensor_generations(fixture.output);
  REQUIRE(std::ranges::count(reports,GenerationState::Published,&GenerationInspection::state)==1);
@@ -246,10 +359,10 @@ TEST_CASE("Direct and whole-tree recovery follows only exchanged predecessors","
   for (unsigned i=0;i<2;++i) { (void)fixture.publish(); remember(); }
  }
  {
-  CompiledPublicationDirectory outer(fixture.output,CompileFormat::Tensor13,".",".tmp.XXXXXX","stage");
+  CompiledPublicationDirectory outer(fixture.output,fixture.layout,fixture.source,true);
   const std::array inputs{CompiledSplitSource{"train",fixture.source}};
   const auto product=migrate_compiled_dataset(inputs,outer.path(),fixture.layout);
-  outer.seal(tensor::Object::open(outer.path()/"train.bin"),&product.coordinator);
+  outer.seal(tensor::Object::open(outer.path()/"train.bin"),product.coordinator);
   (void)outer.publish(true);
  }
  for (unsigned i=0;i<2;++i) { remember(); (void)fixture.publish(); }
@@ -300,7 +413,7 @@ TEST_CASE("Unexchanged outer roots retain inner attempts without proving a publi
  const auto live=tensor::Object::open(fixture.train);
  fs::path staged;
  {
-  CompiledPublicationDirectory outer(fixture.output,CompileFormat::Tensor13,".",".tmp.XXXXXX","stage");
+  CompiledPublicationDirectory outer(fixture.output,fixture.layout,fixture.source,true);
   const std::array inputs{CompiledSplitSource{"train",fixture.source}};
   const auto product=migrate_compiled_dataset(inputs,outer.path(),fixture.layout);
   const auto next=tensor::Object::open(outer.path()/"train.bin");
@@ -308,7 +421,7 @@ TEST_CASE("Unexchanged outer roots retain inner attempts without proving a publi
   std::atomic<bool> stop{};
   REQUIRE_THROWS(migrate_compiled_dataset(inputs,outer.path(),fixture.layout,common::concurrency::CancellationObservation::Atomic(stop),
    {.copied=[&](auto done,auto){stop=done==1;}}));
-  outer.seal(next,&product.coordinator);
+  outer.seal(next,product.coordinator);
   REQUIRE_THROWS(outer.publish(true,common::concurrency::CancellationObservation::Atomic(stop)));
  }
  const auto reports=inspect_tensor_generations(fixture.output);

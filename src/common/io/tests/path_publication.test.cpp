@@ -1,4 +1,6 @@
 #include "src/common/io/path_publication.h"
+#include "src/common/io/scoped_fd.h"
+#include <fcntl.h>
 #include "src/common/system/tests/denied_syscall.h"
 #include "src/test_support/filesystem_test_utils.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -65,13 +67,36 @@ TEST_CASE("Atomic publication treats empty directories and dangling symlinks as 
  CHECK(std::filesystem::is_directory(status) == !symlink);
  if (symlink) CHECK(std::filesystem::read_symlink(paths.output) == "absent");
 }
+TEST_CASE("Directory-bound publication uses only the original parent and leaf names", "[common][io][publication]") {
+ const PublicationFixture paths{false};
+ const auto original = paths.output.parent_path() / "original";
+ const auto held = paths.output.parent_path() / "held";
+ std::filesystem::create_directory(original);
+ std::filesystem::rename(paths.staging, original / "candidate");
+ const io::ScopedFd directory(::open(original.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+ REQUIRE(directory.get() >= 0);
+ std::filesystem::rename(original, held);
+ write_text_file(original / "candidate", "foreign");
+ for (const auto& unsafe : {paths.output, std::filesystem::path{"../output"}, std::filesystem::path{"."}, std::filesystem::path{".."}}) {
+  CHECK_THROWS_AS(io::commit_staged_path_atomically(unsafe, "output", true, directory.get()), std::invalid_argument);
+  CHECK_THROWS_AS(io::commit_staged_path_atomically("candidate", unsafe, true, directory.get()), std::invalid_argument);
+ }
+ REQUIRE_FALSE(io::commit_staged_path_atomically("candidate", "output", false, directory.get()));
+ CHECK(paths.contents(held / "output") == "candidate");
+ CHECK(paths.contents(original / "candidate") == "foreign");
+ CHECK_FALSE(std::filesystem::exists(original / "output"));
+}
 TEST_CASE("Denied publication parent sync restores candidate and previous generation", "[common][io][publication]") {
  const PublicationFixture paths{GENERATE(false, true)};
  const bool replaced = GENERATE(false, true);
+ const bool bound = GENERATE(false, true);
+ const io::ScopedFd directory(::open(paths.output.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+ REQUIRE(directory.get() >= 0);
  if (replaced) write_text_file(paths.payload(paths.output), "previous");
  CHECK(with_denied_syscall(SYS_fsync, [&] {
   try {
-   (void)io::publish_staged_path_atomically(paths.staging, paths.output, replaced);
+   if (bound) (void)io::commit_staged_path_atomically(paths.staging.filename(), paths.output.filename(), replaced, directory.get());
+   else (void)io::publish_staged_path_atomically(paths.staging, paths.output, replaced);
   } catch (const std::runtime_error& error) { return std::string_view{error.what()}.starts_with("fsync parent directory failed:"); }
   return false;
  }) == 0);

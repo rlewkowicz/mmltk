@@ -143,11 +143,11 @@ struct BenchmarkSplitWriter::Impl {
   }
   if (resolution == 0 || resolution > MAX_IMAGE_EXTENT) throw std::runtime_error("benchmark pixel membership is incomplete");
   const auto layout = compute_file_layout(common_math::checked_cast<std::uint32_t>(images.size(), "benchmark image count overflow"), stride, catalog_bytes.size());
-  (void)common_io::ensure_parent_directory(request.output_path);
-  const auto scratch=request.tensor_scratch.empty()?request.output_path:request.tensor_scratch/request.output_path.filename();
+  if (request.journal.directory<0) (void)common_io::ensure_parent_directory(request.output_path);
+  const auto& scratch=request.journal.path.empty()?request.output_path:request.journal.path;
   detail::StorageReservationPool storage(scratch, {}, execution ? &execution->storage() : nullptr);
-  staging = detail::StagedArtifact::create(storage, scratch, 0, "benchmark sparse staging");
-  slots_storage = std::make_unique<CompiledSlotStorage>(staging, layout,request.tensor_scratch.empty()?nullptr:&pixel_sources);
+  staging = detail::StagedArtifact::create(storage, scratch, 0, "benchmark sparse staging",".tmp.XXXXXX",0644,request.journal.directory);
+  slots_storage = std::make_unique<CompiledSlotStorage>(staging, layout,request.journal.path.empty()?nullptr:&pixel_sources);
   entries.resize(images.size());
   input_roots.resize(images.size());
   if (execution) directory_pressure = std::make_unique<detail::CompileExecution::Readiness>(execution->execution(), detail::CompileChange::Pressure, [this](auto&, auto) { reclaim_directory(); });
@@ -531,6 +531,10 @@ void BenchmarkSplitWriter::invalidate_image(std::size_t slot) {
  }
  if (invalidated && progress.images_invalidated) progress.images_invalidated(progress.context, 1);
 }
+void BenchmarkSplitWriter::release_input_directory() {
+ const std::lock_guard lock(impl_->directory_mutex);
+ impl_->close_directory();
+}
 void BenchmarkSplitWriter::invalidate_source(const std::filesystem::path& root) {
  {
   const std::lock_guard lock(impl_->directory_mutex);
@@ -647,10 +651,7 @@ BenchmarkSealedSplit BenchmarkSplitWriter::seal_slots(const BenchmarkWriteReques
   layout.max_label_bytes = std::max(layout.max_label_bytes, size_t{entry.label_bytes});
   maximum = std::max<std::uint32_t>(maximum, entry.num_instances);
  }
- {
-  const std::lock_guard lock(state.directory_mutex);
-  state.close_directory();
- }
+ release_input_directory();
  const auto header =
   make_file_header({common_math::checked_cast<std::uint32_t>(slots.size(), "benchmark image count overflow"), state.resolution, state.resolution, 3U, maximum, state.stride, state.resize_mode},
    class_catalog->names(), layout);
@@ -665,7 +666,7 @@ BenchmarkSealedSplit BenchmarkSplitWriter::seal_slots(const BenchmarkWriteReques
  state.staging.close();
  throw_if_benchmark_cancelled(request.cancel_requested);
  CompiledDatasetInfo info{request.output_path, header.num_images, header.image_width, header.image_height, header.channels, header.max_instances_per_image, std::move(class_catalog)};
- return {std::move(state.staging), std::move(info),std::move(state.pixel_sources),state.execution?&state.execution->storage():nullptr};
+ return {std::move(state.staging), std::move(info),std::move(state.pixel_sources)};
 }
 void BenchmarkSplitWriter::finish(const BenchmarkWriteRequest& request) {
  auto& files = impl_->output();
@@ -679,24 +680,6 @@ void write_benchmark_split(const BenchmarkWriteRequest& request) {
  BenchmarkSplitWriter writer(request);
  writer.write_remaining(request);
  writer.finish(request);
-}
-TensorPublication publish_benchmark_splits(std::array<BenchmarkSealedSplit,2>& splits, const CompileOutputOptions& layout, common::concurrency::CancellationObservation stop, std::vector<tensor::Destination> destinations,detail::TensorWorkers& workers,const MigrationProgress& verification) {
- if (layout.format == CompileFormat::Tensor13) {
-  std::array<CompiledSplitSource,2> sources;
-  for (std::size_t i = 0; i < sources.size(); ++i)
-   sources[i] = {splits[i].info.path.stem().string(), splits[i].artifact.path(),splits[i].pixels,splits[i].artifact.sealed_snapshot()};
-  auto publication = migrate_compiled_dataset(sources, splits.front().info.path.parent_path(), layout, stop,verification,splits.front().ledger,std::move(destinations),nullptr,&workers);
-  for (auto& split : splits) split.artifact = {};
-  return publication;
- }
- TensorPublication publication;
- for (auto& split : splits) {
-  split.artifact.publish(split.info.path, stop, detail::StagedArtifact::Publication::DurableReplace, false);
-  const auto bytes = std::filesystem::file_size(split.info.path);
-  publication.split_bytes.push_back(bytes);
-  publication.bytes = common::math::checked_add(publication.bytes, bytes, "benchmark compiled byte total overflow");
- }
- return publication;
 }
 std::array<BenchmarkSealedSplit, 2> seal_benchmark_splits(BenchmarkCompilePipeline& pipeline, const std::function<BenchmarkSealedSplit(std::size_t)>& seal) {
  std::array<BenchmarkSealedSplit, 2> results{};

@@ -206,8 +206,11 @@ CachedImageDirectory extract_selected_archive_images(ArchiveExtractionRequest re
  CachedImageWriteProgress resolved_progress(request.progress, 0, selected.size());
  std::unique_ptr<BenchmarkArchive> archive_reader;
  CompileAllowance directory_allowance;
+ // The publication ticket's Header jobs borrow directly from the source.
+ // Keep returned archive and write credits available to that same parent.
+ const auto& source_allowance = request.parent_allowance ? request.parent_allowance : directory_allowance;
  const auto quiesce = [&] {
-  if (archive_reader && archive_reader->reclamation_useful()) archive_reader->suspend(directory_allowance);
+  if (archive_reader && archive_reader->reclamation_useful()) archive_reader->suspend(source_allowance);
  };
  BenchmarkCompletionWindow pixels(
   request.execution ? std::clamp<std::size_t>(request.execution->execution().workers() * 2, 2, 64) : 1, request.execution ? &request.execution->execution() : nullptr, quiesce);
@@ -251,7 +254,8 @@ CachedImageDirectory extract_selected_archive_images(ArchiveExtractionRequest re
    resolved_progress.completed(completed.size() + unavailable.size());
   });
  };
- directory_allowance = request.execution ? request.execution->execution().reserve(CompileResources::handles(1, true, 3), request.parent_allowance) : CompileAllowance{};
+ if (request.execution)
+  directory_allowance = request.execution->execution().reserve(CompileResources::handles(1, true, request.parent_allowance ? 0U : 3U), request.parent_allowance);
  const int output_descriptor = ::open(request.output_root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
  if (output_descriptor < 0) { throw errno_error("cannot open cached benchmark image directory", request.output_root.string()); }
  FileHandle output_directory(output_descriptor);
@@ -267,7 +271,7 @@ CachedImageDirectory extract_selected_archive_images(ArchiveExtractionRequest re
    });
   }
   if (request.trace.accepts("benchmark.images.cache_scan")) { ++inspected; }
-  auto allowance = request.execution ? request.execution->execution().reserve(CompileResources::handles(1, true), directory_allowance) : CompileAllowance{};
+  auto allowance = request.execution ? request.execution->execution().reserve(CompileResources::handles(1, true), source_allowance) : CompileAllowance{};
   std::shared_ptr<const BenchmarkEncodedImage> payload;
   try {
    payload = BenchmarkEncodedImage::open(output_directory.get(), image_id, request.validator, request.cancel_requested, (request.execution ? &request.execution->execution() : nullptr),
@@ -297,11 +301,11 @@ CachedImageDirectory extract_selected_archive_images(ArchiveExtractionRequest re
  scheduled.reserve(pending_writes);
  std::unordered_map<std::uint64_t, std::uint64_t> required_positions;
  required_positions.reserve(pending_writes);
- archive_reader = std::make_unique<BenchmarkArchive>(request.archive_path, (request.execution ? &request.execution->execution() : nullptr), 0, directory_allowance, request.decompression_workers, true,
+ archive_reader = std::make_unique<BenchmarkArchive>(request.archive_path, (request.execution ? &request.execution->execution() : nullptr), 0, source_allowance, request.decompression_workers, true,
   CompileAllowance{}, 1024, 0, 32768, request.trace);
  auto& reader = *archive_reader;
  BenchmarkImagePublication write_pool(
-  request.output_root, request.cancel_requested, request.storage, directory_allowance, request.execution, output_directory.get(), request.retain_encoded, reader, request.trace);
+  request.output_root, request.cancel_requested, request.storage, source_allowance, request.execution, output_directory.get(), request.retain_encoded, reader, request.trace);
  BenchmarkImagePublication::Input input;
  if (request.activity) { request.activity("Scanning archive headers for selected images"); }
  bool extraction_announced = false;

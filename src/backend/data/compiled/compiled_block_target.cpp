@@ -15,7 +15,10 @@
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
+#include <type_traits>
 #include <unistd.h>
+#include <utility>
+#include "src/common/math/checked_arithmetic.h"
 #include "platform/gpu-dma/nvme/nvme_vram_uapi.h"
 #include "src/common/system/runtime_paths.h"
 #include "src/backend/data/detail/storage_reservation.h"
@@ -43,13 +46,20 @@ FileHandle checked_open(const fs::path& path, int flags) {
  if (file.get() < 0) throw errno_error("open tensor member", path.string());
  return file;
 }
+std::uint64_t file_capacity(const Destination& target, std::uint32_t* alignment=nullptr) {
+ struct statvfs space{};
+ if (::fstatvfs(target.directory.get(),&space) || (space.f_flag&ST_RDONLY)) throw errno_error("unavailable tensor destination",target.path.string());
+ if (alignment) *alignment=common::math::checked_cast<std::uint32_t>(std::max<std::size_t>(PAGE_SIZE,space.f_bsize),"tensor block size");
+ return Destination::usable(common::math::checked_multiply<std::uint64_t>(space.f_bavail,space.f_frsize,"tensor volume capacity overflow"));
+}
 void raw_ioctl(int fd, unsigned long op, void* request) {
  if (::ioctl(fd, op, request)) throw errno_error("partition-relative tensor operation");
 }
-nvme_vram_info raw_info(int fd, const fs::path& path) {
+nvme_vram_info raw_info(int fd, const fs::path& path, std::uint64_t* device=nullptr) {
  struct stat st{};
  if (::fstat(fd, &st) || !S_ISCHR(st.st_mode) || path.parent_path() != "/dev" || !path.filename().native().starts_with("mmltk-nvme-"))
   throw std::invalid_argument("raw tensor target requires explicit dedicated partition authority");
+ if (device) *device=st.st_rdev;
  nvme_vram_info info{};
  raw_ioctl(fd, NVME_VRAM_INFO, &info);
  if (info.target.abi != NVME_VRAM_ABI || info.target.partition != -1 || !info.target.base || !info.target.serial[0] ||
@@ -79,8 +89,9 @@ template<class T> void transfer(int fd, std::uint64_t offset, std::span<T> bytes
  }
 }
 }  // namespace
-std::vector<Destination> admit_destinations(const CompileOutputOptions& options, std::uint64_t images, std::uint64_t stride) {
- if (!valid_compile_output(options) || options.format != CompileFormat::Tensor13) throw std::invalid_argument("invalid tensor layout or shard count");
+Destinations::Destinations(const CompileOutputOptions& options) : admission_(std::make_shared<Admission>(options)) {
+ if (!valid_compile_output(options)) throw std::invalid_argument("invalid tensor layout or shard count");
+ if (options.format == CompileFormat::Legacy12) return;
  nlohmann::json profile;
  if (options.destinations.empty()) {
   auto path = common::system::runtime_paths::share_root() / "storage-layout.json";
@@ -88,12 +99,7 @@ std::vector<Destination> admit_destinations(const CompileOutputOptions& options,
   std::ifstream input(path);
   input >> profile;
  }
- // Known input populations can fail before allocating compiler scratch.
- // Charge variable targets and the exact index at final slot selection.
- if (images && (!stride || stride > kTensorObjectBudget || images > options.byte_budget / (compiled_align_up(stride, PAGE_SIZE) + PAGE_SIZE)))
-  throw detail::InsufficientStorage("tensor pixels and numeric identities exceed the output budget");
- std::vector<Destination> result;
- result.reserve(options.shards);
+ admission_->targets.reserve(options.shards);
  for (std::uint32_t i = 0; i < options.shards; ++i) {
   Destination target;
   target.backend = options.backend;
@@ -108,46 +114,77 @@ std::vector<Destination> admit_destinations(const CompileOutputOptions& options,
     throw std::invalid_argument("no dedicated raw target authority");
    (void)frameworks::gpu::disk_dma_producer(frameworks::gpu::DmaRoute::RawRegion);
    target.directory = checked_open(target.path, O_RDWR);
-   const auto info = raw_info(target.directory.get(), target.path);
+   const auto info = raw_info(target.directory.get(), target.path,&target.device);
    target.filesystem = raw_identity(info);
    if (info.target.bytes - info.next < 3 * PAGE_SIZE) throw detail::InsufficientStorage("raw append space exhausted");
    target.base = info.next + 2 * PAGE_SIZE;
-   target.available = info.target.bytes - target.base;
+   target.available = Destination::usable(info.target.bytes - target.base);
    target.alignment = PAGE_SIZE;
   } else {
    target.directory = checked_open(target.path, O_DIRECTORY | O_RDONLY);
    target.filesystem = volume(target.directory.get(), defaults || options.shards > 1);
    struct stat st{};
-   struct statvfs space{};
-   if (::fstat(target.directory.get(), &st) || ::fstatvfs(target.directory.get(), &space) || (space.f_flag & ST_RDONLY))
-    throw errno_error("unavailable tensor destination", target.path.string());
+   if (::fstat(target.directory.get(), &st)) throw errno_error("unavailable tensor destination", target.path.string());
    target.device = st.st_dev;
-   target.available = common::math::checked_multiply<std::uint64_t>(space.f_bavail, space.f_frsize, "tensor volume capacity overflow");
-   target.alignment = common::math::checked_cast<std::uint32_t>(std::max<std::size_t>(PAGE_SIZE, space.f_bsize), "tensor block size");
+   target.available = file_capacity(target,&target.alignment);
    if (!std::has_single_bit(target.alignment) || target.alignment > 65536) throw std::runtime_error("unsupported tensor block alignment");
    if (defaults && profile.at("devices").at(i).at("filesystem_uuid") != uuid_text(target.filesystem))
     throw std::runtime_error("tensor destination mount differs from the admitted profile");
   }
-  for (const auto& previous : result)
+  for (const auto& previous : admission_->targets)
    if (previous.filesystem == target.filesystem || (previous.device && previous.device == target.device)) throw std::runtime_error("duplicate tensor volume");
-  constexpr auto margin = 8ULL << 20;
-  if (target.available <= margin) throw std::runtime_error("insufficient tensor working space");
-  target.available -= margin;
-  if (images) {
-   const auto minimum = compiled_align_up(stride, target.alignment) + target.alignment;
-   images -= std::min(images, target.available / minimum);
-  }
-  result.push_back(std::move(target));
+  if (!target.available) throw std::runtime_error("insufficient tensor working space");
+  target.node=common::io::StagedNode::capture(target.directory.get());
+  if (!target.node.type) throw std::runtime_error("cannot pin tensor destination identity");
+  admission_->targets.push_back(std::move(target));
+ }
+}
+void Destinations::check() const {
+ if (!admission_ || admission_->targets.size() != (admission_->options.format==CompileFormat::Tensor13 ? admission_->options.shards : 0U))
+  throw std::logic_error("tensor destinations no longer owned");
+ for (const auto& target : admission_->targets) target.check();
+}
+Destinations::Journal Destinations::journal(std::size_t ordinal, const fs::path& output, int staging) const {
+ if (admission_->options.format==CompileFormat::Legacy12) return {{},staging};
+ const auto& target=admission_->targets.at(ordinal % admission_->options.shards);
+ target.check();
+ if (target.backend==CompileBackend::RawRegion) return {output,staging};
+ return {target.path/output.filename(),target.directory.get()};
+}
+std::uint64_t Destinations::require_population(std::uint64_t images, std::uint64_t stride) const {
+ check();
+ const auto minimum=[&](std::size_t alignment) {
+  return common::math::checked_add(compiled_align_up(stride,alignment),alignment,"tensor pixel footprint overflow");
+ };
+ if (!stride || stride>kTensorObjectBudget || images>admission_->options.byte_budget/minimum(PAGE_SIZE))
+  throw detail::InsufficientStorage("tensor pixels and numeric identities exceed the output budget");
+ const auto bytes=images*minimum(PAGE_SIZE);
+ for (const auto& target : admission_->targets) {
+  const auto available=target.backend==CompileBackend::File ? file_capacity(target) : target.available;
+  images-=std::min(images,available/minimum(target.alignment));
  }
  if (images) throw detail::InsufficientStorage("insufficient space for tensor pixels and numeric identities");
- return result;
+ return bytes;
+}
+void Destination::check_member(const Member& member) const {
+ if (member.filesystem!=filesystem || member.base!=base || member.alignment!=alignment ||
+     (backend==CompileBackend::File && member.file.inode && member.file.device!=device))
+  throw std::runtime_error("tensor member differs from admitted destination");
+}
+void Destination::check_identity() const {
+ struct stat named{};
+ if (!node.matches(AT_FDCWD,path.c_str()) || fs::canonical(path)!=path ||
+     ::lstat(path.c_str(),&named) || (backend==CompileBackend::RawRegion?named.st_rdev:named.st_dev)!=device ||
+     (backend==CompileBackend::File && volume(directory.get())!=filesystem))
+  throw std::runtime_error("tensor destination mount or identity changed");
 }
 void Destination::check() const {
- struct stat pinned{}, named{};
- if (::fstat(directory.get(),&pinned) || ::lstat(path.c_str(),&named) || pinned.st_dev!=named.st_dev ||
-     pinned.st_ino!=named.st_ino || fs::canonical(path)!=path ||
-     (backend==CompileBackend::File ? volume(directory.get())!=filesystem : raw_identity(raw_info(directory.get(),path))!=filesystem))
-  throw std::runtime_error("tensor destination mount or identity changed");
+ check_identity();
+ if (backend==CompileBackend::RawRegion) {
+  const auto info=raw_info(directory.get(),path);
+  if (raw_identity(info)!=filesystem || info.next!=base-2*PAGE_SIZE || info.target.bytes<base || usable(info.target.bytes-base)!=available)
+   throw std::runtime_error("raw tensor append identity or capacity changed");
+ }
 }
 fs::path member_path(const Destination& destination, const Uuid& shard) {
  if (destination.backend == CompileBackend::RawRegion) return destination.path;
@@ -178,8 +215,13 @@ void BlockTarget::raw_generation(unsigned long operation) const {
  std::ranges::copy(member_.header, generation.digest);
  raw_ioctl(descriptor(), operation, &generation);
 }
-BlockTarget BlockTarget::create(Destination& target, const Uuid& object, std::uint64_t generation, Member& member) {
+BlockTarget Destinations::begin(std::size_t index, const Uuid& object, std::uint64_t generation, const Member& member) {
+ auto& target=admission_->targets.at(index);
  target.check();
+ target.check_member(member);
+ if (target.backend==CompileBackend::File) {
+  if (member.bytes>file_capacity(target)) throw detail::InsufficientStorage("insufficient tensor shard and working space");
+ } else if (member.bytes>target.available) throw detail::InsufficientStorage("insufficient raw append space");
  BlockTarget opened(member_path(target, member.shard), target.backend, object, generation, member);
  if (opened.raw()) {
   opened.file_ = std::move(target.directory);

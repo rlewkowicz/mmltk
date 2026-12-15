@@ -1,6 +1,14 @@
 #pragma once
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <string_view>
+#include "src/backend/data/catalog/class_catalog.h"
+#include "src/backend/data/compiler/compile_output_options.h"
+#include "src/common/io/file_digest.h"
+#include "src/common/io/file_memory.h"
+#include "src/common/types/cancellation_observation.h"
+#include "src/frameworks/reflection/reflected_declarations.h"
 #include <filesystem>
 #include <memory>
 #include <span>
@@ -34,6 +42,7 @@ struct SourceRecord final {
 MMLTK_REFLECT_FIELDS(Coordinator)
 MMLTK_REFLECT_FIELDS(Membership)
 MMLTK_REFLECT_FIELDS(SourceRecord)
+static_assert(width<Coordinator>() == 144 && width<Membership>() == 28 && width<SourceRecord>() == 64);
 enum class Payload : std::uint8_t { Image, Numeric, Semantics };
 struct Extent final {
  std::uint32_t shard{};
@@ -56,6 +65,9 @@ struct ShardIndex final {
  std::vector<Digest> checksums;
  [[nodiscard]] const Section& section(Kind kind) const { return sections.at(section_index(kind)); }
  [[nodiscard]] Selection select(const Locator&, const Coordinator&) const;
+ [[nodiscard]] static std::size_t fixed_bytes(std::size_t catalog_bytes, std::size_t semantic_bytes, std::size_t alignment);
+ [[nodiscard]] static std::size_t table_bytes(std::size_t rows, std::size_t alignment, bool integrity);
+ [[nodiscard]] std::size_t row_growth(std::size_t image_bytes, std::size_t numeric_bytes) const;
  // Derive every address from counts and sizes, independent of placement.
  void layout(std::size_t catalog_bytes, std::size_t semantic_bytes, std::uint64_t image_bytes);
  [[nodiscard]] Bytes encode(std::span<const std::uint8_t> catalog);
@@ -68,6 +80,10 @@ struct Manifest final {
  std::vector<std::filesystem::path> paths;
  std::vector<Locator> locations;
  Bytes catalog;
+ [[nodiscard]] static std::size_t coordinator_bytes(std::size_t catalog_bytes, std::size_t split_count, std::size_t slots, std::span<const std::filesystem::path>);
+ [[nodiscard]] static std::uint64_t member_charge(std::uint64_t bytes, CompileBackend);
+ [[nodiscard]] static std::uint64_t minimum_bytes(const Destinations&, std::size_t catalog_bytes, std::size_t semantic_bytes, std::size_t splits, std::size_t images, std::size_t stride);
+ void plan();
  [[nodiscard]] Bytes encode();
  [[nodiscard]] static Manifest decode_bytes(std::span<const std::uint8_t>, common::concurrency::CancellationObservation = {}, bool intent=false);
  [[nodiscard]] bool same_attempt(const Manifest&) const noexcept;

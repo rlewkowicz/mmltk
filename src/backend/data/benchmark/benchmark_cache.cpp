@@ -146,11 +146,11 @@ bool is_benchmark_capacity_failure(const std::exception& error) noexcept {
  return dynamic_cast<const std::bad_alloc*>(&error) != nullptr || dynamic_cast<const std::length_error*>(&error) != nullptr || dynamic_cast<const std::overflow_error*>(&error) != nullptr;
 }
 std::uint64_t write_json_atomically(
- const std::filesystem::path& path, const nlohmann::json& value, const mmltk::common::concurrency::CancellationObservation cancellation, detail::StorageReservationPool* storage) {
- (void)common_io::ensure_parent_directory(path);
+ const std::filesystem::path& path, const nlohmann::json& value, const mmltk::common::concurrency::CancellationObservation cancellation, detail::StorageReservationPool* storage, int directory) {
+ if (directory<0) (void)common_io::ensure_parent_directory(path);
  const std::string serialized = value.dump(2);
  detail::StorageReservationPool destination(path, {}, storage);
- auto staging = detail::StagedArtifact::create(destination, path, serialized.size(), "benchmark metadata staging", ".next.XXXXXX");
+ auto staging = detail::StagedArtifact::create(destination, path, serialized.size(), "benchmark metadata staging", ".next.XXXXXX",0644,directory);
  staging.preallocate(serialized.size());
  staging.file().pwrite_all(serialized.data(), serialized.size(), 0U);
  staging.file().sync_data();

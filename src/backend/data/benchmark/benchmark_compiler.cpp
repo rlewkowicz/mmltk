@@ -1,5 +1,9 @@
 #include "src/backend/data/compiled/compiled_block_target.h"
 #include "src/backend/data/compiled/compiled_migration.h"
+#include "src/backend/data/compiled/compiled_object_manifest.h"
+#include "src/backend/data/detail/compiled_publication.h"
+#include "src/backend/data/detail/tensor_compilation.h"
+#include "src/common/io/scoped_fd.h"
 #include "src/common/types/container_utils.h"
 #include "src/backend/data/benchmark/detail/benchmark_trace.h"
 #include "src/backend/data/detail/staged_artifact.h"
@@ -125,7 +129,6 @@ struct TracePath final {
  const std::string identity_material = normalized_output.generic_string();
  return mmltk::common::io::sha256_hex(mmltk::common::io::sha256_bytes(std::span(reinterpret_cast<const std::uint8_t*>(identity_material.data()), identity_material.size())));
 }
-[[nodiscard]] bool path_contains(const std::filesystem::path& parent, const std::filesystem::path& child) { return std::ranges::mismatch(parent, child).in1 == parent.end(); }
 DownloadResult acquire_physical_archive(const AdmittedRecipeArchive& admitted, const BenchmarkCacheLayout& cache, ProgressReporter& progress, ArtifactProgressTotals& totals,
  detail::StorageReservationPool& storage, std::size_t workers, common_concurrency::CancellationObservation cancellation, const BenchmarkTraceSink& trace, BenchmarkCompilePipeline* execution) {
  const auto& artifact = admitted.origin.artifact;
@@ -489,19 +492,25 @@ SourceCompileCount append_source_plan(BenchmarkCompilePipeline& execution, const
  return common_math::checked_add(common_math::checked_add(pixels, labels, "benchmark occupied estimate overflow"),
   common_math::checked_add(padding, static_cast<std::uint64_t>(layout.index_size + sizeof(FileHeader) + PAGE_SIZE), "benchmark metadata estimate overflow"), "benchmark output estimate overflow");
 }
-void sync_directory(const std::filesystem::path& path) {
- const int descriptor = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
- if (descriptor < 0) { throw common_io::errno_error("cannot open benchmark directory for sync", path.string()); }
- common_io::ScopedFd directory(descriptor);
- if (::fsync(directory.get()) != 0) { throw common_io::errno_error("cannot sync benchmark directory", path.string()); }
+void sync_directory(const CompiledPublicationDirectory& staging) {
+ if (::fsync(staging.check_staging()) != 0) throw common_io::errno_error("cannot sync benchmark directory", staging.path().string());
 }
-void publish_dataset_directory(CompiledPublicationDirectory& staging, const std::filesystem::path& output, const bool overwrite, const mmltk::common::concurrency::CancellationObservation cancellation,
- const BenchmarkTraceSink& trace, const TensorPublication& product) {
- staging.seal({},product.generation?&product.coordinator:nullptr);
+void check_cache_paths(const std::filesystem::path& cache,const std::filesystem::path& physical,const std::filesystem::path& publication) {
+ detail::protect_compilation_paths(cache,physical);
+ if (!publication.empty() && publication!=physical) detail::protect_compilation_paths(cache,publication);
+}
+void publish_dataset_directory(const BenchmarkCompilerConfig& config,const std::filesystem::path& cache,
+ CompiledPublicationDirectory& staging,bool standalone,common_concurrency::CancellationObservation cancellation,
+ const BenchmarkTraceSink& trace,const std::optional<common_io::FileSnapshot>& produced) {
+ check_cache_paths(cache,config.output_dir,config.publication_dir);
+ staging.check_staging();
+ if (!standalone) return;
+ staging.seal({},produced);
+ const auto& output=staging.output();
  throw_if_benchmark_cancelled(cancellation);
  const bool output_exists = std::filesystem::exists(output);
  trace_benchmark_event(trace, "benchmark.publication.started", [&] { return nlohmann::json{{"output", output.string()}, {"replacing", output_exists}}; });
- const auto publication=staging.publish(overwrite,cancellation);
+ const auto publication=staging.publish(config.overwrite,cancellation);
  if (publication && publication->replaced) {
   trace_benchmark_event(trace, "benchmark.publication.old_generation_cleanup",
    [&] { return nlohmann::json{{"path", staging.path().string()}, {"removed", !publication->cleanup_error}, {"error", publication->cleanup_error ? publication->cleanup_error.message() : std::string{}}}; });
@@ -567,9 +576,7 @@ void write_split_with_progress(BenchmarkSplitWriter& writer, const BenchmarkWrit
 }
 }  // namespace
 bool archive_selection_allows_quarantine(const BenchmarkDatasetSource source, const std::string_view split) noexcept { return source != BenchmarkDatasetSource::kCoco2017 || split == "train2017"; }
-TensorPublication publish_benchmark_manifest(const BenchmarkCompilerConfig& config, const std::filesystem::path& staging_dir, const std::filesystem::path& cache_root, nlohmann::json facts,
- const common_concurrency::CancellationObservation cancelled, BenchmarkCompilePipeline& pipeline, ProgressReporter& progress, const BenchmarkTraceSink& trace,
- std::array<BenchmarkSealedSplit,2>& splits,std::vector<tensor::Destination> targets) {
+nlohmann::json benchmark_manifest(const BenchmarkCompilerConfig& config,const std::filesystem::path& cache_root,nlohmann::json facts) {
  facts["schema_version"] = 3U;
  facts["compiled_format_version"] = static_cast<std::uint32_t>(config.layout.format);
  facts["normalized_annotation_version"] = kNormalizedAnnotationIndexVersion;
@@ -589,74 +596,96 @@ TensorPublication publish_benchmark_manifest(const BenchmarkCompilerConfig& conf
   if (!facts.contains("source_catalog")) facts["source_catalog"] = source_catalog_manifest(custom_recipe_catalog());
   facts["recipe"] = {{"dataset", "coco-custom"}};
  }
+ return facts;
+}
+namespace {
+std::optional<common_io::FileSnapshot> publish_benchmark_outputs(const BenchmarkCompilerConfig& config, CompiledPublicationDirectory& stage,
+ const std::filesystem::path& cache_root,nlohmann::json acquired,common_concurrency::CancellationObservation cancelled,
+ BenchmarkCompilePipeline& pipeline,ProgressReporter& progress,const BenchmarkTraceSink& trace,
+ std::array<BenchmarkSealedSplit,2>& splits,tensor::Destinations& targets) {
+ const auto& staging_dir=stage.path();
+ stage.check_staging();
+ auto facts=benchmark_manifest(config,cache_root,std::move(acquired));
  const bool tensor_output=config.layout.format==CompileFormat::Tensor13;
  const auto destination=staging_dir/"benchmark_manifest.json";
- detail::StorageReservationPool storage(destination,{},&pipeline.storage());
- detail::StagedArtifact companion;
- std::string encoded;
- const auto encode=[&](const TensorPublication& product) {
+ const auto counts=[&](const TensorPublication& product) {
   facts["train"]["bytes"]=product.split_bytes.at(0);
   facts["val"]["bytes"]=product.split_bytes.at(1);
   facts["compiled_bytes"]=product.bytes;
   if (tensor_output || config.selection.dataset==BenchmarkDatasetVariant::Coconut) facts["projected_output_bytes"]=product.bytes;
-  return facts.dump(2);
+ };
+ if (!tensor_output) {
+  TensorPublication product;
+  for (auto& split:splits) {
+   stage.check_staging();
+   split.artifact.publish(split.info.path,cancelled,detail::StagedArtifact::Publication::DurableReplace,false);
+   const auto bytes=std::filesystem::file_size(split.info.path);
+   product.split_bytes.push_back(bytes);
+   product.bytes=common_math::checked_add(product.bytes,bytes,"benchmark compiled byte total overflow");
+  }
+  counts(product);
+  write_json_atomically(destination,facts,cancelled,&pipeline.storage(),stage.check_staging());
+  return {};
+ }
+ // All variable recipe and source records are final. Only four decimal
+ // byte counts remain. Reserve their maximum width once on the real ledger.
+ counts({.bytes=UINT64_MAX,.split_bytes={UINT64_MAX,UINT64_MAX}});
+ const auto bound=facts.dump(2).size();
+ detail::StorageReservationPool storage(destination,{},&pipeline.storage());
+ auto companion=detail::StagedArtifact::create(storage,destination,compiled_align_up(bound,PAGE_SIZE),"complete benchmark manifest",".tmp.XXXXXX",0644,stage.check_staging());
+ std::string encoded;
+ const auto admit=[&](const TensorPublication& product) {
+  counts(product);
+  encoded=facts.dump(2);
+  if (encoded.size()>bound || product.bytes>config.layout.byte_budget || encoded.size()>config.layout.byte_budget-product.bytes)
+   throw detail::InsufficientStorage("tensor object and benchmark manifest exceed configured byte budget");
+  companion.preallocate(encoded.size());
+  progress.phase(DatasetCompilePhase::Pixels);
+  progress.activity("Materializing verified benchmark tensor rows");
+  progress.pixels(0,product.images);
  };
  detail::TensorWorkers workers{pipeline.execution(),pipeline.files()};
- MigrationProgress verification;
- if (tensor_output) {
-  // All variable recipe and source records are final. Only four decimal
-  // byte counts remain. Reserve their maximum width once on the real ledger.
-  const auto bound=encode({.bytes=UINT64_MAX,.split_bytes={UINT64_MAX,UINT64_MAX}}).size();
-  companion=detail::StagedArtifact::create(storage,destination,compiled_align_up(bound,PAGE_SIZE),"complete benchmark manifest");
-  workers.admitted=[&,bound](const TensorPublication& product) {
-   encoded=encode(product);
-   if (encoded.size()>bound || product.bytes>config.layout.byte_budget || encoded.size()>config.layout.byte_budget-product.bytes)
-    throw detail::InsufficientStorage("tensor object and benchmark manifest exceed configured byte budget");
-   companion.preallocate(encoded.size());
-   progress.phase(DatasetCompilePhase::Pixels);
-   progress.activity("Materializing verified benchmark tensor rows");
-   progress.pixels(0,product.images);
-  };
-  if (trace.accepts("compile.pixel")) workers.observe=[&](auto slot,const auto& selection,const auto& value) {
-   trace_benchmark_event(trace,"compile.pixel",[&] {
-    auto fields=benchmark_observation_fields(value);
-    fields["slot"]=slot;
-    fields["source"]=static_cast<unsigned>(selection.numeric.source.annotation);
-    fields["image_id"]=selection.numeric.source.image_id;
-    return fields;
-   });
-  };
-  workers.completed=[&] { progress.pixel_completed(); };
-  verification.verified=[&](auto done,auto total) {
-   if (done) progress.tensor_verified(done,total);
-  };
-  workers.before_commit=[&] { progress.flush(); };
- }
- const auto product=publish_benchmark_splits(splits,config.layout,cancelled,std::move(targets),workers,verification);
- if (!tensor_output) {
-  (void)encode(product);
-  write_json_atomically(destination,facts,cancelled,&pipeline.storage());
- } else {
-  progress.phase(DatasetCompilePhase::Syncing,0,config.selection.dataset==BenchmarkDatasetVariant::Coconut?3:4);
-  progress.activity("Writing benchmark manifest");
-  pipeline.files().submit({.work=[&] {
-   companion.file().pwrite_all(encoded.data(),encoded.size(),0,nullptr,cancelled);
-   companion.file().sync_data();
-   companion.publish(destination,cancelled,detail::StagedArtifact::Publication::RenameAndSync);
-  },.bytes=encoded.size()}).wait();
- }
- return product;
+ if (trace.accepts("compile.pixel")) workers.observe=[&](auto slot,const auto& selection,const auto& value) {
+  trace_benchmark_event(trace,"compile.pixel",[&] {
+   auto fields=benchmark_observation_fields(value);
+   fields["slot"]=slot;
+   fields["source"]=static_cast<unsigned>(selection.numeric.source.annotation);
+   fields["image_id"]=selection.numeric.source.image_id;
+   return fields;
+  });
+ };
+ workers.completed=[&] { progress.pixel_completed(); };
+ workers.progress.verified=[&](auto done,auto total) {
+  if (done) progress.tensor_verified(done,total);
+ };
+ const auto sealed=[&](std::size_t ordinal) {
+  const auto& split=splits.at(ordinal);
+  if (split.info.path.parent_path()!=staging_dir) throw std::logic_error("benchmark split staging path changed");
+  return detail::SealedTensorSplit{split.info.path.stem().string(),split.artifact,split.pixels};
+ };
+ const std::array inputs{sealed(0),sealed(1)};
+ detail::PublicationLock output(staging_dir);
+ stage.check_staging();
+ if (!output.owns(staging_dir) || std::filesystem::exists(std::filesystem::symlink_status(staging_dir/tensor::coordinator_name)))
+  throw std::runtime_error("benchmark staging directory changed before tensor publication");
+ const auto product=detail::compile_tensor(inputs,{output,targets,pipeline.storage(),workers,[&] { progress.flush(); },admit},cancelled);
+ for (auto& split:splits) split.artifact={};
+ progress.phase(DatasetCompilePhase::Syncing,0,config.selection.dataset==BenchmarkDatasetVariant::Coconut?3:4);
+ progress.activity("Writing benchmark manifest");
+ pipeline.files().submit({.work=[&] {
+  stage.check_staging();
+  companion.file().pwrite_all(encoded.data(),encoded.size(),0,nullptr,cancelled);
+  companion.file().sync_data();
+  stage.check_staging();
+  companion.publish(destination,cancelled,detail::StagedArtifact::Publication::RenameAndSync);
+ },.bytes=encoded.size()}).wait();
+ return product.coordinator;
 }
-}  // namespace benchmark_internal
-namespace benchmark_internal {
-namespace {
-void compile_coconut_sources(const BenchmarkCompilerConfig& config, const BenchmarkCacheLayout& cache, const CoconutRecipeCatalog& catalog, bool explicit_catalog, BenchmarkCompilePipeline& pipeline,
+std::optional<common_io::FileSnapshot> compile_coconut_sources(const BenchmarkCompilerConfig& config, const BenchmarkCacheLayout& cache, const CoconutRecipeCatalog& catalog, bool explicit_catalog, BenchmarkCompilePipeline& pipeline,
  ProgressReporter& progress, CoconutFailureReport& failures, common_concurrency::CancellationObservation cancellation, const BenchmarkTraceSink& trace, const BenchmarkImageReadObserver& image_opened,
  CocoAnnotationInputObserver stock_input, const std::function<void(std::exception_ptr)>& fail, const std::function<void(BenchmarkDatasetSource, std::string_view)>& labels_started,
- const std::function<void()>& selection_started, std::vector<tensor::Destination> targets) {
- std::optional<CompiledPublicationDirectory> staging;
- if (!config.staged_output) staging.emplace(config.output_dir, config.layout.format, ".", ".benchmark.tmp.XXXXXX", "cannot create benchmark dataset staging directory");
- const auto& staging_dir=staging?staging->path():config.output_dir;
+ const std::function<void()>& selection_started,tensor::Destinations& targets,CompiledPublicationDirectory& stage,bool standalone) {
+ const auto& staging_dir=stage.path();
  auto train = make_split("train"), validation = make_split("val");
  const BenchmarkWriteProgressEvent pixel_progress = config.layout.format==CompileFormat::Legacy12 && progress.pixel_observer_enabled()
                                                      ? BenchmarkWriteProgressEvent{
@@ -665,16 +694,16 @@ void compile_coconut_sources(const BenchmarkCompilerConfig& config, const Benchm
                                                         .images_invalidated = [](void* owner, std::uint64_t count) { static_cast<ProgressReporter*>(owner)->invalidate_pixels(count); }
                                                        }
                                                      : BenchmarkWriteProgressEvent{};
- const auto request = [&](const PreparedBenchmarkSplit& split) {
+ const auto request = [&](const PreparedBenchmarkSplit& split,std::size_t ordinal) {
   auto result = BenchmarkWriteRequest{
    split, staging_dir / (split.name + ".bin"), config.resolution, static_cast<int>(pipeline.execution().workers()), pipeline.execution().cpus(), false, cancellation, pixel_progress,
    config.perceptual_downscale, config.resize_mode, config.resize_method, image_opened, {}, &pipeline
   };
   result.trace = trace;
-  if (!targets.empty()) result.tensor_scratch=config.layout.backend==CompileBackend::File?targets.at(split.name=="train"?0:1%targets.size()).path:staging_dir;
+  result.journal=targets.journal(ordinal,result.output_path,stage.check_staging());
   return result;
  };
- BenchmarkSplitWriter train_writer(request(train), true), validation_writer(request(validation), true);
+ BenchmarkSplitWriter train_writer(request(train,0), true), validation_writer(request(validation,1), true);
  std::vector<AdmittedRecipeArchive> admitted;
  admitted.reserve(catalog.images.size());
  for (const auto& archive : catalog.images) admitted.push_back({archive, {}});
@@ -830,6 +859,7 @@ void compile_coconut_sources(const BenchmarkCompilerConfig& config, const Benchm
  // an active conversion cannot later replace a replay or borrow its ordinal base.
  pipeline.drain();
  if (selection_started) selection_started();
+ stage.check_staging();
  std::array<std::vector<std::uint32_t>, 2> selected;
  std::uint64_t rows_revisited = 0, settlement_batches = 0, settled_images = 0;
  BenchmarkCostSpan selection_cost(trace, BenchmarkCostKind::Selection, [&] {
@@ -964,7 +994,7 @@ void compile_coconut_sources(const BenchmarkCompilerConfig& config, const Benchm
  progress.rejected(rejected_objects, omitted.size());
  if (config.layout.format==CompileFormat::Legacy12) progress.phase(DatasetCompilePhase::Finalizing, 0, 2);
  auto sealed_splits = seal_benchmark_splits(pipeline, [&](std::size_t i) {
-  auto seal_request = request(i ? validation : train);
+  auto seal_request = request(i ? validation : train,i);
   return (i ? validation_writer : train_writer).seal_slots(seal_request, selected[i]);
  });
  if (config.layout.format==CompileFormat::Legacy12) progress.phase(DatasetCompilePhase::Finalizing, 2, 2);
@@ -986,27 +1016,27 @@ void compile_coconut_sources(const BenchmarkCompilerConfig& config, const Benchm
  }
  manifest["compiled_bytes"] = 0U;
  manifest["projected_output_bytes"] = manifest["compiled_bytes"];
- const auto published=publish_benchmark_manifest(config,staging_dir,cache.root,std::move(manifest),cancellation,pipeline,progress,trace,sealed_splits,std::move(targets));
+ const auto published=publish_benchmark_outputs(config,stage,cache.root,std::move(manifest),cancellation,pipeline,progress,trace,sealed_splits,targets);
  progress.phase(DatasetCompilePhase::Syncing, 2, 3);
  trace_benchmark_event(trace, "benchmark.directory_sync.started", [&] { return nlohmann::json{{"path", staging_dir.string()}}; });
- sync_directory(staging_dir);
+ sync_directory(stage);
  trace_benchmark_event(trace, "benchmark.directory_sync.completed", [&] { return nlohmann::json{{"path", staging_dir.string()}}; });
  progress.phase(DatasetCompilePhase::Syncing, 3, 3);
  progress.phase(DatasetCompilePhase::Publishing, 0, 1);
  progress.flush();
  failures.flush();
- detail::protect_compilation_paths(cache.root,config.output_dir);
- if (!config.publication_dir.empty()) detail::protect_compilation_paths(cache.root,config.publication_dir);
- if (staging) publish_dataset_directory(*staging, config.output_dir, config.overwrite, cancellation, trace,published);
+ publish_dataset_directory(config,cache.root,stage,standalone,cancellation,trace,published);
  trace_benchmark_event(trace, "benchmark.publication.complete", [&] { return nlohmann::json{{"output", config.output_dir.string()}}; });
  progress.phase(DatasetCompilePhase::Publishing, 1, 1);
  progress.flush();
+ return published;
 }
 }  // namespace
 }  // namespace benchmark_internal
-void benchmark_internal::compile_benchmark_recipe(BenchmarkCompilerConfig config, const CoconutRecipeCatalog* explicit_catalog, const CustomRecipeCatalog* explicit_custom_catalog,
+std::optional<common_io::FileSnapshot> benchmark_internal::compile_benchmark_recipe(BenchmarkCompilerConfig config, const CoconutRecipeCatalog* explicit_catalog, const CustomRecipeCatalog* explicit_custom_catalog,
  const std::function<void(BenchmarkDatasetSource, std::string_view)>& source_labels_started, const BenchmarkImageReadObserver& image_opened, CompileExecutionLimits limits,
- CocoAnnotationInputObserver stock_input, const std::function<void()>& selection_started, const std::function<void(BenchmarkDatasetSource, std::string_view)>& source_images_acquired) {
+ CocoAnnotationInputObserver stock_input, const std::function<void()>& selection_started, const std::function<void(BenchmarkDatasetSource, std::string_view)>& source_images_acquired,
+ CompiledPublicationDirectory* staging) {
  mmltk::backend::imaging::resample::RgbImageResizer::require_method(config.resize_method);
  if (!valid_benchmark_selection(config.selection)) throw std::invalid_argument("invalid benchmark dataset selection");
  using namespace benchmark_internal;
@@ -1044,8 +1074,7 @@ void benchmark_internal::compile_benchmark_recipe(BenchmarkCompilerConfig config
   if (config.cache_dir.empty()) { config.cache_dir = "./.cache/benchmark-dataset/v1"; }
   const std::filesystem::path normalized_cache_root = std::filesystem::weakly_canonical(std::filesystem::absolute(config.cache_dir));
   const std::filesystem::path normalized_output = std::filesystem::weakly_canonical(config.output_dir);
-  const std::filesystem::path normalized_publication =
-   config.publication_dir.empty() ? normalized_output : std::filesystem::weakly_canonical(std::filesystem::absolute(config.publication_dir).lexically_normal());
+  if (!config.publication_dir.empty()) config.publication_dir=std::filesystem::absolute(config.publication_dir).lexically_normal();
   trace_benchmark_event(trace, "benchmark.compile.paths", [&] {
    const TracePath cache_path = project_trace_path(normalized_cache_root.native());
    const TracePath output_path = project_trace_path(normalized_output.native());
@@ -1054,30 +1083,21 @@ void benchmark_internal::compile_benchmark_recipe(BenchmarkCompilerConfig config
     {"cache_root_utf8_replaced", cache_path.utf8_replaced}, {"output_root_utf8_replaced", output_path.utf8_replaced}
    };
   });
-  if (path_contains(normalized_cache_root, normalized_output) || path_contains(normalized_output, normalized_cache_root) || path_contains(normalized_cache_root, normalized_publication) ||
-      path_contains(normalized_publication, normalized_cache_root)) {
-   throw std::runtime_error("benchmark output and cache directories must not overlap");
-  }
   try {
-   detail::protect_compilation_paths(normalized_cache_root,normalized_output);
-   detail::protect_compilation_paths(normalized_cache_root,normalized_publication);
+   check_cache_paths(config.cache_dir,config.output_dir,config.publication_dir);
+   // Cache creation uses the resolved root even if the original name changes
+   // while the compiler delivers its path observation.
+   if (normalized_cache_root!=config.cache_dir) check_cache_paths(normalized_cache_root,config.output_dir,config.publication_dir);
   } catch (const std::invalid_argument&) { throw std::runtime_error("benchmark output and cache directories must not overlap"); }
-  if (config.staged_output) {
-   if (config.publication_dir.empty() || !std::filesystem::is_directory(config.output_dir) ||
-       !std::filesystem::is_empty(config.output_dir)) throw std::runtime_error("invalid private benchmark staging directory");
-   detail::protect_compilation_paths(normalized_publication,normalized_output);
-  }
+  if (staging && (config.publication_dir.empty() || detail::publication_path(config.publication_dir)!=staging->output() ||
+      !std::filesystem::is_directory(config.output_dir) || !std::filesystem::is_empty(config.output_dir)))
+   throw std::runtime_error("invalid private benchmark staging directory");
   if (!valid_compile_output(config.layout)) throw std::invalid_argument("invalid benchmark output layout");
-  std::vector<tensor::Destination> targets;
-  if (config.layout.format == CompileFormat::Tensor13) targets=tensor::admit_destinations(config.layout);
-  for (const auto& target : targets) {
-    detail::protect_compilation_paths(target.path,normalized_output);
-    detail::protect_compilation_paths(target.path,normalized_publication);
-    detail::protect_compilation_paths(target.path,normalized_cache_root);
-    if (path_contains(target.path,normalized_output) || path_contains(target.path,normalized_publication) || path_contains(normalized_output, target.path) || path_contains(normalized_publication, target.path) ||
-        path_contains(normalized_cache_root, target.path) || path_contains(target.path, normalized_cache_root))
-     throw std::runtime_error("benchmark shards overlap output or cache");
-  }
+  auto admitted=staging?staging->take_destinations(config.output_dir,config.layout):tensor::Destinations(config.layout);
+  detail::protect_destinations(admitted,config.output_dir);
+  if (!config.publication_dir.empty()) detail::protect_destinations(admitted,config.publication_dir);
+  detail::protect_destinations(admitted,config.cache_dir);
+  if (normalized_cache_root!=config.cache_dir) detail::protect_destinations(admitted,normalized_cache_root);
   progress.activity("Preparing benchmark output directory");
   std::filesystem::create_directories(output_parent);
   progress.activity("Preparing benchmark cache");
@@ -1120,15 +1140,18 @@ void benchmark_internal::compile_benchmark_recipe(BenchmarkCompilerConfig config
   const auto fail_compile = [&](std::exception_ptr error) { cancellation_state.fail(std::move(error)); };
   const auto custom_catalog = explicit_custom_catalog ? *explicit_custom_catalog : coconut ? CustomRecipeCatalog{} : custom_recipe_catalog();
   const auto coconut_catalog = coconut ? (explicit_catalog ? *explicit_catalog : coconut_recipe_catalog(config.selection.validation)) : CoconutRecipeCatalog{};
+  std::optional<CompiledPublicationDirectory> staging_owner;
+  if (!staging) staging_owner.emplace(config.output_dir,std::move(admitted),".",".benchmark.tmp.XXXXXX","cannot create benchmark dataset staging directory");
+  auto& stage=staging_owner?*staging_owner:*staging;
+  const auto& staging_dir=stage.path();
+  auto targets=staging_owner?staging_owner->take_destinations(staging_dir,config.layout):std::move(admitted);
   if (coconut) {
-   compile_coconut_sources(config, cache, coconut_catalog, explicit_catalog != nullptr, pipeline, progress, coconut_failures, cancel_requested, trace, image_opened, std::move(stock_input),
-    fail_compile, source_labels_started, selection_started,std::move(targets));
-   return;
+   return compile_coconut_sources(config, cache, coconut_catalog, explicit_catalog != nullptr, pipeline, progress, coconut_failures, cancel_requested, trace, image_opened, std::move(stock_input),
+    fail_compile, source_labels_started, selection_started,targets,stage,staging_owner.has_value());
   }
   auto& physical_progress = progress.transfers();
   CompileAllowance preparation_allowance;
   constexpr std::size_t input_budget = 2;
-  std::unique_ptr<CompiledPublicationDirectory> staging_owner;
   std::unique_ptr<BenchmarkSplitWriter> retained_train_pixels, retained_validation_pixels;
   CustomRecipePreparation custom{};
   struct PrefetchedArchive {
@@ -1139,8 +1162,6 @@ void benchmark_internal::compile_benchmark_recipe(BenchmarkCompilerConfig config
   std::mutex archive_readiness_mutex;
   std::array<std::future<PrefetchedArchive>, 2> custom_transfers;
   StopFailedAttempt stop_failed_attempt{cancellation_state};
-  if (!config.staged_output && !staging_owner) staging_owner = std::make_unique<CompiledPublicationDirectory>(config.output_dir, config.layout.format, ".", ".benchmark.tmp.XXXXXX", "cannot create benchmark dataset staging directory");
-  const std::filesystem::path& staging_dir = staging_owner?staging_owner->path():config.output_dir;
   const auto pixel_lanes = pipeline.execution().workers();
   if (progress.pixel_observer_enabled()) progress.pixels(0, 0, false);
   const BenchmarkWriteProgressEvent pixel_progress = config.layout.format==CompileFormat::Legacy12 && progress.pixel_observer_enabled()
@@ -1159,10 +1180,8 @@ void benchmark_internal::compile_benchmark_recipe(BenchmarkCompilerConfig config
    empty_validation, staging_dir / "val.bin", config.resolution, static_cast<int>(pixel_lanes), {}, false, cancel_requested, pixel_progress, config.perceptual_downscale, config.resize_mode,
    config.resize_method, image_opened, {}, &pipeline
   };
-  if (!targets.empty()) {
-   train_pixel_request.tensor_scratch=config.layout.backend==CompileBackend::File?targets.front().path:staging_dir;
-   validation_pixel_request.tensor_scratch=config.layout.backend==CompileBackend::File?targets.at(1%targets.size()).path:staging_dir;
-  }
+  train_pixel_request.journal=targets.journal(0,train_pixel_request.output_path,stage.check_staging());
+  validation_pixel_request.journal=targets.journal(1,validation_pixel_request.output_path,stage.check_staging());
   retained_train_pixels = std::make_unique<BenchmarkSplitWriter>(train_pixel_request, true);
   retained_validation_pixels = std::make_unique<BenchmarkSplitWriter>(validation_pixel_request, true);
   auto& train_writer = *retained_train_pixels;
@@ -1327,9 +1346,10 @@ void benchmark_internal::compile_benchmark_recipe(BenchmarkCompilerConfig config
   progress.activity("Checking projected benchmark storage");
   require_storage(cache.root, projected_cache, "benchmark image cache and active archives", trace);
   const auto retained_allocation = (retained_train_pixels ? retained_train_pixels->allocated_bytes() : 0) + (retained_validation_pixels ? retained_validation_pixels->allocated_bytes() : 0);
-  if (targets.empty()) require_storage(output_parent, projected_output_bytes > retained_allocation ? projected_output_bytes - retained_allocation : 0, "benchmark pixels and currently admitted annotations", trace);
+  if (config.layout.format==CompileFormat::Legacy12) require_storage(output_parent, projected_output_bytes > retained_allocation ? projected_output_bytes - retained_allocation : 0, "benchmark pixels and currently admitted annotations", trace);
   progress.phase(DatasetCompilePhase::Extracting);
   if (selection_started) selection_started();
+  stage.check_staging();
   auto& image_transfer_progress = progress.transfers();
   detail::StorageReservationPool cache_storage_reservations(cache.root, storage_observer(trace), &pipeline.storage());
   std::vector<QuarantinedImage> quarantined;
@@ -1558,6 +1578,7 @@ void benchmark_internal::compile_benchmark_recipe(BenchmarkCompilerConfig config
      std::unique_lock lock(archive_readiness_mutex);
      std::pair<std::size_t, PrefetchedArchive> selected{archive_tasks.size(), {}};
      auto deadline = Clock::time_point::max();
+     bool capacity_denied = false;
      throw_if_benchmark_cancelled(cancel_requested);
      for (auto it = waiting_archives.begin(); it != waiting_archives.end(); ++it) {
       const auto index = it->index;
@@ -1582,7 +1603,10 @@ void benchmark_internal::compile_benchmark_recipe(BenchmarkCompilerConfig config
        // A sole controller never claims independent work while either its
        // physical lock or complete source continuation is unavailable.
        auto grant = pipeline.execution().try_reserve(archive_image_resources());
-       if (!grant) continue;
+       if (!grant) {
+        capacity_denied = true;
+        continue;
+       }
        const auto& task = archive_tasks[index];
        const auto path = cache.locks / (std::string(benchmark_source_name(task.source)) + "-" + task.shard + ".images.lock");
        lease = ArtifactLease::try_acquire_charged(path, cancel_requested, std::move(*grant));
@@ -1606,6 +1630,12 @@ void benchmark_internal::compile_benchmark_recipe(BenchmarkCompilerConfig config
       return selected;
      }
      lock.unlock();
+     // A nonblocking draw registers no pressure. Give returned directory
+     // credits a chance to wake this scan through its original generation.
+     if (capacity_denied) {
+      train_writer.release_input_directory();
+      validation_writer.release_input_directory();
+     }
      trace_benchmark_event(trace, "benchmark.archive.admission_wait", [&] {
       const auto used = pipeline.execution().resource_usage();
       return nlohmann::json{
@@ -1779,7 +1809,7 @@ void benchmark_internal::compile_benchmark_recipe(BenchmarkCompilerConfig config
   progress.activity("Checking exact compiled output storage");
   const auto require_additional_output = [&](std::uint64_t estimate) {
    const auto allocated = common_math::checked_add(train_writer.allocated_bytes(), validation_writer.allocated_bytes(), "benchmark allocated output overflow");
-   if (targets.empty()) require_storage(output_parent, estimate > allocated ? estimate - allocated : 0, "additional benchmark compiled output staging", trace);
+   if (config.layout.format==CompileFormat::Legacy12) require_storage(output_parent, estimate > allocated ? estimate - allocated : 0, "additional benchmark compiled output staging", trace);
   };
   require_additional_output(total_output_estimate);
   pipeline.drain();
@@ -1994,11 +2024,11 @@ void benchmark_internal::compile_benchmark_recipe(BenchmarkCompilerConfig config
    manifest["quarantined_images"].push_back({{"source", benchmark_source_name(image.source)}, {"image_id", image.image_id}, {"reason", image.reason}});
   }
   progress.activity("Writing benchmark manifest");
-  const auto published=publish_benchmark_manifest(config,staging_dir,cache.root,std::move(manifest),cancel_requested,pipeline,progress,trace,sealed_splits,std::move(targets));
+  const auto published=publish_benchmark_outputs(config,stage,cache.root,std::move(manifest),cancel_requested,pipeline,progress,trace,sealed_splits,targets);
   progress.phase(DatasetCompilePhase::Syncing, 3U, kSyncStepCount);
   progress.activity("Syncing staged benchmark dataset");
   trace_benchmark_event(trace, "benchmark.directory_sync.started", [&] { return nlohmann::json{{"path", staging_dir.string()}}; });
-  sync_directory(staging_dir);
+  sync_directory(stage);
   trace_benchmark_event(trace, "benchmark.directory_sync.completed", [&] { return nlohmann::json{{"path", staging_dir.string()}}; });
   progress.phase(DatasetCompilePhase::Syncing, kSyncStepCount, kSyncStepCount);
   progress.phase(DatasetCompilePhase::Publishing, 0U, 1U);
@@ -2007,9 +2037,7 @@ void benchmark_internal::compile_benchmark_recipe(BenchmarkCompilerConfig config
   progress.flush();
   coconut_failures.flush();
   throw_if_benchmark_cancelled(cancel_requested);
-  detail::protect_compilation_paths(cache.root,config.output_dir);
-  if (!config.publication_dir.empty()) detail::protect_compilation_paths(cache.root,config.publication_dir);
-  if (staging_owner) publish_dataset_directory(*staging_owner, config.output_dir, config.overwrite, cancel_requested, trace,published);
+  publish_dataset_directory(config,cache.root,stage,staging_owner.has_value(),cancel_requested,trace,published);
   progress.phase(DatasetCompilePhase::Publishing, 1U, 1U);
   progress.flush();
   trace_benchmark_event(trace, "benchmark.publication.complete", [&] {
@@ -2018,13 +2046,15 @@ void benchmark_internal::compile_benchmark_recipe(BenchmarkCompilerConfig config
     {"val_mask_rle_pairs", validation.runs}, {"bytes", total_output_estimate}
    };
   });
-  return;
+  return published;
  } catch (...) {
   cancellation_state.rethrow_failure();
   throw;
  }
 }
-void compile_benchmark_dataset(BenchmarkCompilerConfig config) { benchmark_internal::compile_benchmark_recipe(std::move(config), nullptr); }
+std::optional<common_io::FileSnapshot> compile_benchmark_dataset(BenchmarkCompilerConfig config,CompiledPublicationDirectory* staging) {
+ return benchmark_internal::compile_benchmark_recipe(std::move(config),nullptr,nullptr,{},{},{},{},{},{},staging);
+}
 std::string format_benchmark_source_status(const BenchmarkSourceProgress& progress, const std::string_view default_status) {
  std::string status;
  if (progress.complete && progress.cache_hit) {

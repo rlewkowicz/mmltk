@@ -114,13 +114,12 @@ contracts::ArtifactProgress project_artifact_progress(const mmltk::backend::data
 namespace {
 class RuntimeArtifactCompilerOperations final : public ArtifactCompilerOperations {
 private:
- void compile_benchmark(const ArtifactCompileRequest& request, const std::filesystem::path& output,
+ std::optional<common::io::FileSnapshot> compile_benchmark(const ArtifactCompileRequest& request, backend::data::CompiledPublicationDirectory& staging,
   const mmltk::common::concurrency::CancellationObservation cancellation, const ArtifactProgressObserver progress, const ArtifactBenchmarkTraceObserver trace) const override {
   mmltk::backend::data::BenchmarkCompilerConfig configuration;
   configuration.selection = request.benchmark_selection;
-  configuration.output_dir = output;
-  configuration.publication_dir = request.output;
-  configuration.staged_output=true;
+  configuration.output_dir = staging.path();
+  configuration.publication_dir = staging.output();
   configuration.resolution = request.resolution;
   configuration.layout = request.layout;
   configuration.perceptual_downscale = request.perceptual_downscale;
@@ -134,32 +133,32 @@ private:
   if (trace.report != nullptr) {
    configuration.trace = {trace.selection, [trace](const std::string_view event, const std::string_view json_fields) noexcept { trace(event, json_fields); }};
   }
-  mmltk::backend::data::compile_benchmark_dataset(std::move(configuration));
+  return mmltk::backend::data::compile_benchmark_dataset(std::move(configuration),&staging);
  }
- void compile_directory(const ArtifactCompileRequest& request, const std::filesystem::path& output,
+ std::optional<common::io::FileSnapshot> compile_directory(const ArtifactCompileRequest& request, backend::data::CompiledPublicationDirectory& staging,
   const mmltk::common::concurrency::CancellationObservation cancellation, const ArtifactProgressObserver progress) const override {
   const auto& source=request.source;
   std::array<std::string, contracts::kArtifactSplitCapacity> split_names{};
   std::size_t split_count = 0U;
-  if (cancellation.requested()) return;
+  if (cancellation.requested()) return {};
   for (const auto& entry : std::filesystem::directory_iterator(source)) {
-   if (cancellation.requested()) return;
+   if (cancellation.requested()) return {};
    if (!entry.is_directory()) continue;
-   if (cancellation.requested()) return;
+   if (cancellation.requested()) return {};
    if (split_count == split_names.size()) throw std::runtime_error("artifact source split count is outside the fixed protocol capacity");
    split_names[split_count++] = entry.path().filename().string();
   }
-  if (cancellation.requested()) return;
+  if (cancellation.requested()) return {};
   if (split_count == 0U) throw std::runtime_error("artifact source split count is outside the fixed protocol capacity");
   const std::span populated_splits{split_names.data(), split_count};
   std::ranges::sort(populated_splits);
-  if (cancellation.requested()) return;
+  if (cancellation.requested()) return {};
   std::vector<std::string> splits;
   splits.reserve(split_count);
   splits.insert(splits.end(), populated_splits.begin(), populated_splits.end());
   mmltk::backend::data::CompilerConfig configuration;
   configuration.source_dir = source.string();
-  configuration.output_dir = output.string();
+  configuration.output_dir = staging.path().string();
   configuration.layout = request.layout;
   configuration.perceptual_downscale = request.perceptual_downscale;
   configuration.resize_mode = request.resize_mode;
@@ -167,10 +166,11 @@ private:
   configuration.target_width = request.resolution;
   configuration.target_height = request.resolution;
   configuration.worker_cpus = mmltk::common::system::allowed_cpu_set();
-  auto plan = mmltk::backend::data::DatasetCompiler::prepare(std::move(configuration), std::move(splits), cancellation);
+  auto plan = mmltk::backend::data::DatasetCompiler::prepare(std::move(configuration), splits, cancellation,&staging);
+  std::optional<common::io::FileSnapshot> produced;
   for (std::size_t split = 0; split != plan.splits.size(); ++split) {
    if (progress.report == nullptr) {
-    mmltk::backend::data::DatasetCompiler::compile(plan, split, nullptr, cancellation);
+    produced=mmltk::backend::data::DatasetCompiler::compile(plan, split, nullptr, cancellation);
     continue;
    }
    mmltk::backend::data::CompileTelemetry telemetry{
@@ -178,10 +178,11 @@ private:
     (*static_cast<const ArtifactProgressObserver*>(context))(project_artifact_progress(update));
    }}
    };
-   mmltk::backend::data::DatasetCompiler::compile(plan, split, &telemetry, cancellation);
+   produced=mmltk::backend::data::DatasetCompiler::compile(plan, split, &telemetry, cancellation);
    telemetry.flush();  // Retire this split's observer before its captures and terminal state.
-   if (cancellation.requested()) return;
+   if (cancellation.requested()) return {};
   }
+  return produced;
  }
 };
 const RuntimeArtifactCompilerOperations kRuntimeArtifactCompilerOperations;
@@ -581,22 +582,16 @@ ArtifactCompileResult ArtifactStore::compile(
  if (diagnostics.benchmark.report != nullptr) operation = "compilation";
  try {
   if (request.kind == ArtifactCompileKind::Directory && !std::filesystem::is_directory(request.source)) return failed("artifact source directory is unavailable");
-  if (request.kind==ArtifactCompileKind::Directory) mmltk::backend::data::detail::protect_compilation_paths(request.source,request.output);
-  if (!request.overwrite && std::filesystem::exists(request.output)) return failed("artifact output already exists");
   const bool tensor=request.layout.format==mmltk::backend::data::CompileFormat::Tensor13;
-  if (tensor) {
-   const auto final_path=std::filesystem::weakly_canonical(std::filesystem::absolute(request.output));
-   for (const auto& target:mmltk::backend::data::tensor::admit_destinations(request.layout))
-    mmltk::backend::data::detail::protect_compilation_paths(target.path,final_path);
-  }
-  staging.emplace(request.output, request.layout.format, "", ".tmp.XXXXXX", "failed to stage compiled artifact");
+  staging.emplace(request.output,request.layout,request.kind==ArtifactCompileKind::Directory?request.source:std::filesystem::path{},request.overwrite);
+  std::optional<common::io::FileSnapshot> produced;
   switch (request.kind) {
    case ArtifactCompileKind::Directory:
-    compiler_operations_->compile_directory(request, staging->path(), cancellation_observation, progress);
+    produced=compiler_operations_->compile_directory(request, *staging, cancellation_observation, progress);
     break;
    case ArtifactCompileKind::Benchmark: {
     const ArtifactBenchmarkTraceObserver trace = diagnostics.benchmark;
-    compiler_operations_->compile_benchmark(request, staging->path(), cancellation_observation, progress, trace);
+    produced=compiler_operations_->compile_benchmark(request, *staging, cancellation_observation, progress, trace);
     break;
    }
   }
@@ -623,8 +618,7 @@ ArtifactCompileResult ArtifactStore::compile(
   if (cancellation_observation.requested()) return {.output = {}, .cancelled = true, .inspection = {}};
   if (diagnostics.benchmark.report != nullptr) operation = "final_publication";
   if (tensor && !inspected) return failed("missing inspected tensor generation");
-  if (request.kind==ArtifactCompileKind::Directory) mmltk::backend::data::detail::protect_compilation_paths(request.source,request.output);
-  staging->seal(std::move(inspected));
+  staging->seal(std::move(inspected),produced);
   (void)staging->publish(request.overwrite,cancellation_observation);
   for (auto& split : inspection.splits) { split.path = (request.output / std::filesystem::path{split.path}.filename()).string(); }
   return {.output = request.output, .cancelled = false, .inspection = std::move(inspection)};

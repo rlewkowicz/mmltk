@@ -29,14 +29,17 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <span>
 #include <vector>
 #include "src/backend/data/compiled/compiled_format.h"
 #include "src/backend/data/compiled/compiled_file_utils.h"
 #include "src/common/io/file_memory.h"
+#include "src/common/io/file_digest.h"
 #include <limits>
 #include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/data/compiled/compiled_migration.h"
 #include "src/backend/data/compiled/compiled_image_stream.h"
 #include "src/backend/data/detail/file_work_queue.h"
 #include "src/frameworks/gpu/image/image_buffer.h"
@@ -2269,8 +2272,22 @@ TEST_CASE("Directory tensor compilation seals the requested logical split", "[dm
  auto config=compiler_config(spec);
  config.num_workers=1;
  config.layout={.format=CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
- const auto plan=DatasetCompiler::prepare(config,{spec.split});
- DatasetCompiler::compile(plan,0);
+ auto plan=DatasetCompiler::prepare(config,{spec.split});
+ const auto alternate=root.path()/"alternate";
+ const auto original_output=plan.config.output_dir;
+ plan.config.output_dir=alternate.string();
+ REQUIRE_THROWS(DatasetCompiler::compile(plan,0));
+ CHECK_FALSE(fs::exists(alternate));
+ plan.config.output_dir=original_output;
+ --plan.config.layout.byte_budget;
+ REQUIRE_THROWS(DatasetCompiler::compile(plan,0));
+ plan.config.layout={};
+ REQUIRE_THROWS(DatasetCompiler::compile(plan,0));
+ REQUIRE(fs::is_empty(volume));
+ plan.config.layout=config.layout;
+ const auto produced=DatasetCompiler::compile(plan,0);
+ REQUIRE(produced);
+ REQUIRE(*produced==mmltk::common::io::FileSnapshot::Read(compiled_bin_path(spec)));
  const auto source=CompiledDataset::open(compiled_bin_path(spec));
  REQUIRE(source.header().version==kTensorVersion);
  REQUIRE(source.eligible_count()==spec.num_images);
@@ -2327,9 +2344,8 @@ TEST_CASE("Directory materialization owns pixel observers, cancellation and sour
  }
 }
 
-TEST_CASE("joint Directory publication binds every sealed journal","[dma_format][compile]") {
- mmltk::testsupport::ScopedTempDir root("directory-joint");
- FixtureSpec spec{.root_dir=(root.path()/"data").string(),.split="train",.num_images=3};
+namespace {
+CompilerConfig prepare_directory_splits(const FixtureSpec& spec) {
  create_synthetic_dataset(spec);
  auto config=compiler_config(spec);
  config.num_workers=1;
@@ -2339,6 +2355,70 @@ TEST_CASE("joint Directory publication binds every sealed journal","[dma_format]
  auto catalog=nlohmann::json::parse(std::ifstream(categories));
  catalog["splits"]["val"]=catalog.at("splits").at("train");
  std::ofstream(categories)<<catalog.dump();
+ return config;
+}
+}
+TEST_CASE("Legacy Directory splits retain their original private output until publication","[dma_format][compile]") {
+ mmltk::testsupport::ScopedTempDir root("directory-private");
+ const FixtureSpec spec{.root_dir=(root.path()/"data").string(),.split="train",.num_images=3};
+ auto config=prepare_directory_splits(spec);
+ const auto final=root.path()/"output";
+ const auto standalone=root.path()/"standalone";
+ enum class Case { Standalone, Publish, Changed, Occupied, Before, Between };
+ const auto scenario=GENERATE(Case::Standalone,Case::Publish,Case::Changed,Case::Occupied,Case::Before,Case::Between);
+ if (scenario==Case::Standalone) {
+  config.output_dir=standalone.string();
+  mmltk::testsupport::write_text_file(standalone/"train.bin","old");
+  const auto plan=DatasetCompiler::prepare(config,{"train","val"});
+  REQUIRE_FALSE(DatasetCompiler::compile(plan,0));
+  CHECK(CompiledDataset::open(standalone/"train.bin").eligible_count()==spec.num_images);
+  return;
+ }
+ CompiledPublicationDirectory outer(final,config.layout,config.source_dir,true);
+ config.output_dir=outer.path().string();
+ auto plan=DatasetCompiler::prepare(config,{"train","val"},{},&outer);
+ if (scenario==Case::Publish) {
+  REQUIRE_FALSE(DatasetCompiler::compile(plan,0));
+  REQUIRE_FALSE(DatasetCompiler::compile(plan,1));
+  outer.seal();
+  (void)outer.publish(true);
+  for (const auto* split:{"train.bin","val.bin"}) CHECK(CompiledDataset::open(final/split).eligible_count()==spec.num_images);
+  return;
+ }
+ if (scenario==Case::Changed) {
+  plan.config.output_dir=standalone.string();
+  REQUIRE_THROWS(DatasetCompiler::compile(plan,0));
+  CHECK_FALSE(fs::exists(standalone));
+  return;
+ }
+ if (scenario==Case::Occupied) {
+  const auto path=outer.path()/"train.bin";
+  mmltk::testsupport::write_text_file(path,"foreign");
+  const auto original=mmltk::common::io::FileSnapshot::Read(path);
+  REQUIRE_THROWS(DatasetCompiler::compile(plan,0));
+  CHECK(mmltk::common::io::FileSnapshot::Read(path)==original);
+  return;
+ }
+ {
+  const auto ordinal=scenario==Case::Between?1U:0U;
+  if (ordinal) REQUIRE_FALSE(DatasetCompiler::compile(plan,0));
+  const auto original=root.path()/"original";
+  fs::rename(outer.path(),original);
+  const auto sentinel=outer.path()/(ordinal?"val.bin":"train.bin");
+  mmltk::testsupport::write_text_file(sentinel,"foreign");
+  const auto before=mmltk::common::io::FileSnapshot::Read(sentinel);
+  REQUIRE_THROWS(DatasetCompiler::compile(plan,ordinal));
+  CHECK(mmltk::common::io::FileSnapshot::Read(sentinel)==before);
+  CHECK(mmltk::testsupport::read_text_file(sentinel)=="foreign");
+  CHECK(std::ranges::distance(fs::directory_iterator(outer.path()))==1);
+  CHECK(fs::exists(original/"train.bin")==bool(ordinal));
+  CHECK_FALSE(fs::exists(final));
+ }
+}
+TEST_CASE("joint Directory publication binds every sealed journal","[dma_format][compile]") {
+ mmltk::testsupport::ScopedTempDir root("directory-joint");
+ FixtureSpec spec{.root_dir=(root.path()/"data").string(),.split="train",.num_images=3};
+ auto config=prepare_directory_splits(spec);
  const auto volume=root.path()/"shards";
  fs::create_directory(volume);
  config.layout={.format=CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
@@ -2355,15 +2435,25 @@ TEST_CASE("joint Directory publication binds every sealed journal","[dma_format]
    state.monotonic=state.monotonic && p.done>=state.done && p.total==19 && p.done<=p.total;
    state.done=p.done;
   }}};
-  DatasetCompiler::compile(plan,0,&telemetry);
+  REQUIRE_FALSE(DatasetCompiler::compile(plan,0,&telemetry));
   telemetry.flush();
   CHECK(telemetry.snapshot().done==3);
   CHECK(telemetry.snapshot().total==plan.total_steps());
-  DatasetCompiler::compile(plan,1,&telemetry);
+  REQUIRE(DatasetCompiler::compile(plan,1,&telemetry));
   telemetry.flush();
   CHECK(observed.monotonic);
   CHECK(observed.done==plan.total_steps());
   CHECK(telemetry.snapshot().phase==DatasetCompilePhase::Publishing);
+ }
+ {
+  const auto plan=prepare();
+  auto train=std::async(std::launch::async,[&]{ return DatasetCompiler::compile(plan,0); });
+  const auto validation=DatasetCompiler::compile(plan,1);
+  const auto training=train.get();
+  REQUIRE(training.has_value()!=validation.has_value());
+  const auto produced=training ? *training : *validation;
+  REQUIRE(produced==mmltk::common::io::FileSnapshot::Read(compiled_bin_path(spec)));
+  REQUIRE(produced==mmltk::common::io::FileSnapshot::Read(fs::path(config.output_dir)/"val.bin"));
  }
  const auto before=mmltk::testsupport::read_binary_file(compiled_bin_path(spec));
  fs::path journal;

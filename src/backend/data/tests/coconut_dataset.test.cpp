@@ -33,6 +33,8 @@
 #include "src/backend/data/benchmark/detail/benchmark_pipeline.h"
 #include "benchmark_http_fixture.h"
 #include "src/backend/data/compiled/compiled_dataset.h"
+#include "src/backend/data/compiled/compiled_migration.h"
+#include "src/backend/data/compiled/compiled_object_manifest.h"
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -2322,6 +2324,47 @@ TEST_CASE("Custom benchmark admits its companion before direct materialization",
  CHECK(count()==before);
  CHECK(benchmark_semantics(config.output_dir/"train.bin")==reference);
 }
+TEST_CASE("Both benchmark recipes hand the inspected producer back to the staged publisher","[benchmark][dma_format]") {
+ ScopedTempDir root("benchmark-staged-tensor");
+ LocalCoconutRecipe local(root.path());
+ const bool enhanced=GENERATE(false,true);
+ auto config=local.compiler_config({enhanced?BenchmarkDatasetVariant::Coconut:BenchmarkDatasetVariant::CocoCustom,CoconutValidation::Stock},true);
+ const auto coconut=local.selected(CoconutValidation::Stock);
+ const auto custom=enhanced?CustomRecipeCatalog{}:local_custom_catalog(local);
+ const auto volume=root.path()/"volume";
+ std::filesystem::create_directory(volume);
+ config.layout={.format=CompileFormat::Tensor13,.shards=1,.destinations={volume.string()}};
+ CompiledPublicationDirectory staging(config.output_dir,config.layout,{},true);
+ config.publication_dir=staging.output();
+ config.output_dir=staging.path();
+ const bool substitute=GENERATE(false,true);
+ if (substitute) {
+  const auto sentinel=config.output_dir/"benchmark_manifest.json";
+  const auto displaced=root.path()/"displaced";
+  const auto replace=[&] {
+   std::filesystem::rename(config.output_dir,displaced);
+   std::filesystem::create_directory(config.output_dir);
+   mmltk::testsupport::write_text_file(sentinel,"foreign");
+  };
+  REQUIRE_THROWS(compile_benchmark_recipe(config,enhanced?&coconut:nullptr,enhanced?nullptr:&custom,{},{},{},{},replace,{},&staging));
+  REQUIRE(std::filesystem::is_directory(displaced));
+  CHECK(file_bytes(sentinel)=="foreign");
+  CHECK(std::ranges::distance(std::filesystem::directory_iterator(config.output_dir))==1);
+  CHECK_FALSE(std::filesystem::exists(config.publication_dir/"train.bin"));
+  for (const auto& entry:std::filesystem::directory_iterator(volume)) CHECK(entry.path().extension()!=".mmt");
+  return;
+ }
+ const auto result=compile_benchmark_recipe(config,enhanced?&coconut:nullptr,enhanced?nullptr:&custom,{},{},{},{},{},{},&staging);
+ REQUIRE(result);
+ const auto generation=tensor::Object::open(config.output_dir/"train.bin");
+ REQUIRE(*result==generation->snapshot());
+ REQUIRE(*result==generation->view(config.output_dir/"val.bin")->snapshot());
+ REQUIRE_FALSE(std::filesystem::exists(config.publication_dir/"train.bin"));
+ staging.seal(generation,result);
+ (void)staging.publish(true);
+ REQUIRE(std::filesystem::exists(config.publication_dir/"benchmark_manifest.json"));
+ REQUIRE(tensor::Object::open(config.publication_dir/"val.bin")->snapshot()==*result);
+}
 TEST_CASE("custom and COCONut production transactions preserve output and shared physical caches across switches", "[benchmark][coconut]") {
  ScopedTempDir root("both-native-recipes");
  LocalCoconutRecipe local(root.path());
@@ -4571,6 +4614,90 @@ TEST_CASE("cold benchmark readers finish oversized grants with retained release 
  REQUIRE(result.size() == 1);
  CHECK(result.front().index().image_count() == 1);
  CHECK(execution.execution().try_reserve({65537, 0, true}).has_value());
+}
+TEST_CASE("one archive controller admits the next source after both writers cache input directories", "[benchmark][pipeline]") {
+ using namespace std::chrono_literals;
+ const bool cancel = GENERATE(false, true);
+ ScopedTempDir root("custom-controller-cached-directories");
+ LocalCoconutRecipe local(root.path());
+ auto [catalog, config] = custom_configuration(local);
+ const auto train = local.cache.source_images("coco") / "train2017";
+ const auto validation = local.cache.source_images("coco") / "val2017";
+ const auto open = local.cache.source_images("open-images") / "train";
+ const auto objects = local.cache.source_images("objects365") / "patch-32";
+ // Reuse the actual validation and Open Images proofs. An individual training
+ // cache hit supplies mapped bytes so the training directory starts empty.
+ auto seed = config;
+ seed.output_dir = root.path() / "seed";
+ compile_benchmark_recipe(seed, nullptr, &catalog);
+ invalidate_cached_image_proofs(train);
+ auto delayed = ArtifactLease::acquire(local.cache.locks / "coco-val2017.images.lock", {});
+ mmltk::testsupport::TestGate metadata("metadata before Open Images"), selecting("selector before its first scan"),
+  acquired("Open Images returned its group and root"), next("Objects365 physical pixel");
+ std::atomic<bool> cancelled{false}, denied{false};
+ std::atomic<unsigned> validation_reads{0}, open_reads{0};
+ std::array<std::promise<void>, 3> completed;
+ std::size_t reported = 0;
+ DeferredCancellationGate observation{cancelled};
+ config.cancel_requested = mmltk::common::concurrency::CancellationObservation::Borrow(observation);
+ config.progress = [&](const BenchmarkCompileProgress& value) {
+  while (reported < completed.size() && reported < value.tracks.pixels.completed) completed[reported++].set_value();
+ };
+ config.trace = [&](std::string_view event, std::string_view) {
+  if (event == "benchmark.archive.selection") DeferredCancellationGate::next() = &selecting;
+  if (event == "benchmark.archive.admission_wait") denied = true;
+ };
+ auto work = std::async(std::launch::async, [&] {
+  compile_benchmark_recipe(config, nullptr, &catalog, {}, [&](const std::filesystem::path& source, std::uint64_t) {
+   if (source == validation) ++validation_reads;
+   if (source == open) ++open_reads;
+   if (source == objects) next.receipt().ArriveAndWait();
+  }, {.descriptors = 13}, {}, [&] { metadata.receipt().ArriveAndWait(); }, [&](BenchmarkDatasetSource source, std::string_view) {
+   if (source == BenchmarkDatasetSource::kOpenImagesV7) acquired.receipt().ArriveAndWait();
+  });
+ });
+ const mmltk::testsupport::ScopedTestCleanup release([&] {
+  cancelled = true;
+  delayed = {};
+  metadata.Release();
+  selecting.Release();
+  acquired.Release();
+  next.Release();
+ });
+ REQUIRE(metadata.WaitEntered(5s));
+ mmltk::testsupport::await_test_promise(completed[0], "training pixels before validation", 5s);
+ delayed = {};
+ mmltk::testsupport::await_test_promise(completed[1], "bound validation proof reopened", 5s);
+ metadata.Release();
+ REQUIRE(selecting.WaitEntered(5s));
+ REQUIRE(acquired.WaitEntered(5s));
+ mmltk::testsupport::await_test_promise(completed[2], "warm Open Images pixel completed", 5s);
+ const auto cached = [](const std::filesystem::path& directory) {
+  return std::ranges::any_of(std::filesystem::directory_iterator("/proc/self/fd"), [&](const auto& entry) {
+   std::error_code error;
+   return std::filesystem::read_symlink(entry.path(), error) == directory;
+  });
+ };
+ REQUIRE(cached(validation));
+ REQUIRE(cached(open));
+ selecting.Release();
+ REQUIRE(next.WaitEntered(5s));
+ CHECK(denied.load());
+ CHECK_FALSE(cached(validation));
+ CHECK_FALSE(cached(open));
+ if (cancel) cancelled = true;
+ next.Release();
+ acquired.Release();
+ REQUIRE(work.wait_for(5s) == std::future_status::ready);
+ if (cancel) {
+  CHECK_THROWS(work.get());
+  CHECK_FALSE(std::filesystem::exists(local.output / "benchmark_manifest.json"));
+ } else {
+  work.get();
+  CHECK(validation_reads == 1);
+  CHECK(open_reads == 1);
+  check_custom_compilation(local.output);
+ }
 }
 TEST_CASE("one archive controller selects independent or prefetched work from real capacity", "[benchmark][pipeline]") {
  using namespace std::chrono_literals;

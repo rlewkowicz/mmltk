@@ -112,7 +112,7 @@ template<class T> consteval std::size_t width() {
  }
 }
 static_assert(width<Header>() == 256 && width<Section>() == 80 && width<Sample>() == 128 && width<Target>() == 32 && width<Locator>() == 24);
-static_assert(width<Source>() == 24 && width<NumericIdentity>() == 40 && width<PackedInstance>() == 60 && width<RLEPair>() == 8 &&
+static_assert(width<ClassJoints>() == 24 && width<Source>() == 24 && width<NumericIdentity>() == 40 && width<PackedInstance>() == 60 && width<RLEPair>() == 8 &&
  width<PackedKeypoint>() == 12 && width<PackedJointSpan>() == 8 && width<PackedJointHeader>() == 8);
 static_assert(std::endian::native == std::endian::little && std::numeric_limits<float>::is_iec559 && std::numeric_limits<double>::is_iec559);
 template<class T> void project(std::span<std::uint8_t> out, const T& value) {
